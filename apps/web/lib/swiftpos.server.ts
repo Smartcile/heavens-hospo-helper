@@ -2,7 +2,7 @@
 // matching is pure (lib/swiftpos*.ts) so it unit-tests without a network.
 // Prisma/network — never import from a client component.
 
-import { parseSalesReport, type SwiftPosSale } from '@/lib/swiftpos'
+import { parseSalesReportEnvelope, type SwiftPosSale } from '@/lib/swiftpos'
 import { parseProducts, type SwiftPosProduct } from '@/lib/swiftpos-products'
 import { parseKitchenDockets, type KitchenDocket } from '@/lib/swiftpos-dockets'
 import type { SwiftPosProbeResponse } from '@/lib/swiftpos-connection'
@@ -12,6 +12,26 @@ const TIMEOUT_MS = 15000
 const PROBE_TIMEOUT_MS = 5000
 export const PRODUCT_PAGE_SIZE = 100
 export const PRODUCT_MAX_PAGES = 20
+
+/**
+ * A non-2xx SwiftDOSnet response. The status is kept so a 401/403 (auth) can be
+ * told apart from a per-location failure: auth is global, so it aborts the whole
+ * multi-location report instead of becoming another failed group.
+ */
+export class SwiftPosHttpError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'SwiftPosHttpError'
+    this.status = status
+  }
+}
+
+/** 401 / 403 from SwiftDOSnet — never specific to one location or terminal. */
+export function isSwiftPosAuthFailure(error: unknown): boolean {
+  return error instanceof SwiftPosHttpError && (error.status === 401 || error.status === 403)
+}
 
 /** SwiftDOSnet problem responses (RFC 7807) carry `title` / `detail`. */
 async function problemDetail(res: Response): Promise<string> {
@@ -36,7 +56,8 @@ async function getJson(baseUrl: string, path: string): Promise<unknown> {
   })
   if (!res.ok) {
     const detail = await problemDetail(res)
-    throw new Error(
+    throw new SwiftPosHttpError(
+      res.status,
       `SwiftDOSnet returned ${res.status} ${res.statusText}${detail ? ` — ${detail}` : ''}`,
     )
   }
@@ -81,21 +102,46 @@ export async function fetchSwiftPosProbe(
   }
 }
 
+/** The multi-location filter for one sales call (the vendor takes one of each). */
+export interface SwiftPosSalesFilter {
+  location?: number | null
+  terminal?: number | null
+  /** Future: repeatable `location` values on a single call. */
+  locations?: number[] | null
+}
+
+export interface ProductSalesFetch {
+  sales: SwiftPosSale[]
+  /** The vendor's 1,000-row cap was reached (declared or inferred). */
+  truncated: boolean
+}
+
 /**
  * Pull per-product sales for an inclusive date range from SwiftDOSnet:
  * GET {base}/api/analytics/sales?groupBy=product&from=&to=.
  * `from` / `to` are `YYYY-MM-DD` strings (SwiftDOSnet parses them local).
+ *
+ * `location` values are SwiftPOS `Location_Number`s and `terminal` an int; a
+ * null/omitted value means ALL. A failed call throws `SwiftPosHttpError` so the
+ * caller can tell a per-location failure from an auth failure.
  */
 export async function fetchProductSales(
   baseUrl: string,
   from: string,
   to: string,
-): Promise<SwiftPosSale[]> {
+  filter: SwiftPosSalesFilter = {},
+): Promise<ProductSalesFetch> {
   const base = baseUrl.replace(/\/+$/, '')
   const url = new URL(`${base}/api/analytics/sales`)
   url.searchParams.set('groupBy', 'product')
   url.searchParams.set('from', from)
   url.searchParams.set('to', to)
+  if (filter.locations && filter.locations.length > 0) {
+    for (const location of filter.locations) url.searchParams.append('location', String(location))
+  } else if (filter.location != null) {
+    url.searchParams.set('location', String(filter.location))
+  }
+  if (filter.terminal != null) url.searchParams.set('terminal', String(filter.terminal))
 
   const res = await fetch(url.toString(), {
     headers: { Accept: 'application/json' },
@@ -104,11 +150,13 @@ export async function fetchProductSales(
   })
   if (!res.ok) {
     const detail = await problemDetail(res)
-    throw new Error(
+    throw new SwiftPosHttpError(
+      res.status,
       `SwiftDOSnet returned ${res.status} ${res.statusText}${detail ? ` — ${detail}` : ''}`,
     )
   }
-  return parseSalesReport(await res.json())
+  const parsed = parseSalesReportEnvelope(await res.json())
+  return { sales: parsed.rows, truncated: parsed.truncated }
 }
 
 export interface ProductFetch {

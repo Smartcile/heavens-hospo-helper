@@ -344,6 +344,76 @@ export function summariseLookupCounts(raw: unknown): SwiftPosLookupCounts {
   }
 }
 
+// ── Location / terminal options (the multi-location picker, PR 3 of #221) ──
+// SwiftDOSnet's `location` filter is a `Location_Number` (a short), never the
+// location name, so the picker must carry the number and show the label.
+
+export interface SwiftPosLookupOption {
+  /** The numeric filter value as text — `Location_Number` / `Terminal_Number`. */
+  id: string
+  /** The label the POS gives it (may be empty on a bare list). */
+  name: string
+}
+
+export interface SwiftPosLookupOptions {
+  locations: readonly SwiftPosLookupOption[]
+  terminals: readonly SwiftPosLookupOption[]
+}
+
+export const EMPTY_LOOKUP_OPTIONS: SwiftPosLookupOptions = { locations: [], terminals: [] }
+
+function optionId(row: Record<string, unknown>): string {
+  return str(
+    pick(row, 'value', 'Value', 'id', 'Id', 'number', 'Number', 'code', 'Code', 'locationNumber', 'Location_Number'),
+  )
+}
+
+function optionName(row: Record<string, unknown>): string {
+  return str(
+    pick(row, 'text', 'Text', 'name', 'Name', 'label', 'Label', 'description', 'Description', 'locationName', 'Location_Name'),
+  )
+}
+
+function parseOptionList(value: unknown): SwiftPosLookupOption[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: SwiftPosLookupOption[] = []
+  for (const raw of value) {
+    const option =
+      typeof raw === 'string' || typeof raw === 'number'
+        ? { id: String(raw).trim(), name: '' }
+        : raw && typeof raw === 'object'
+          ? { id: optionId(raw as Record<string, unknown>), name: optionName(raw as Record<string, unknown>) }
+          : null
+    if (!option || !option.id || seen.has(option.id)) continue
+    seen.add(option.id)
+    out.push(option)
+  }
+  // Numeric ids first in numeric order (loc 2 before loc 10), then the rest.
+  const numeric = (id: string) => (/^\d+$/.test(id) ? Number(id) : Number.NaN)
+  return out.sort((a, b) => {
+    const na = numeric(a.id)
+    const nb = numeric(b.id)
+    if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb
+    if (!Number.isNaN(na)) return -1
+    if (!Number.isNaN(nb)) return 1
+    return a.id.localeCompare(b.id)
+  })
+}
+
+/**
+ * Locations + terminals from `GET /api/lookups`, tolerant of the option shape
+ * (`{ value, text }`, `{ id, name }`, a bare list of strings) and of
+ * camelCase/PascalCase. Empty rows are dropped; ids are de-duplicated.
+ */
+export function parseLookupOptions(raw: unknown): SwiftPosLookupOptions {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  return {
+    locations: parseOptionList(pick(o, 'locations', 'Locations')),
+    terminals: parseOptionList(pick(o, 'terminals', 'Terminals')),
+  }
+}
+
 export interface SwiftPosHealthSnapshot {
   checkedAt: string
   ok: boolean
@@ -357,6 +427,12 @@ export interface SwiftPosHealthSnapshot {
    * PR 1 have no `health` key — reads treat that as `HEALTH: NOT AVAILABLE`.
    */
   health: SwiftPosHealthDetail
+  /**
+   * Location/terminal labels from the same `/api/lookups` call — the multi-
+   * location sales picker (PR 3). Additive: a snapshot cached before PR 3 has
+   * no `options` key, and the picker says so instead of guessing.
+   */
+  options?: SwiftPosLookupOptions
 }
 
 export interface SwiftPosHealthInput {
@@ -369,6 +445,8 @@ export interface SwiftPosHealthInput {
   error?: string | null
   /** Best-effort `/api/health` → `/api/status` detail. Never affects `ok`. */
   health?: SwiftPosHealthDetail | null
+  /** Location/terminal labels cached beside the counts. */
+  options?: SwiftPosLookupOptions | null
 }
 
 function countLabel(n: number, singular: string, plural: string): string {
@@ -397,6 +475,7 @@ export function buildSwiftPosHealthSnapshot(input: SwiftPosHealthInput): SwiftPo
     identity: input.identity,
     counts: input.counts,
     health: input.health ?? SWIFTPOS_HEALTH_UNAVAILABLE,
+    options: input.options ?? EMPTY_LOOKUP_OPTIONS,
   }
 }
 

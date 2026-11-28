@@ -7,6 +7,7 @@ import {
   describeSwiftPosAge,
   extractLastSyncAt,
   normaliseSwiftPosBaseUrl,
+  parseLookupOptions,
   parseSwiftPosVersion,
   probeAvailable,
   summariseHealthProbe,
@@ -178,6 +179,55 @@ describe('lookup counts + health snapshot', () => {
     expect(describeLookupCounts({ locations: 1, terminals: 2, clerks: 0 })).toBe(
       '1 LOCATION — 2 TERMINALS — 0 CLERKS',
     )
+  })
+
+  it('caches location/terminal options on the snapshot for the report picker', () => {
+    const snapshot = buildSwiftPosHealthSnapshot({
+      checkedAt: '2026-11-30T00:00:00.000Z',
+      baseUrl: 'http://swift:5080',
+      identity: SWIFTPOS_IDENTITY_MISSING,
+      counts: { locations: 1, terminals: 1, clerks: 0 },
+      latencyMs: 5,
+      options: { locations: [{ id: '1', name: 'MAIN BAR' }], terminals: [{ id: '2', name: 'BAR TILL' }] },
+    })
+    expect(snapshot.options).toEqual({
+      locations: [{ id: '1', name: 'MAIN BAR' }],
+      terminals: [{ id: '2', name: 'BAR TILL' }],
+    })
+  })
+
+  it('defaults the cached options to empty (a pre-PR-3 snapshot has none)', () => {
+    const snapshot = buildSwiftPosHealthSnapshot({
+      checkedAt: '2026-11-30T00:00:00.000Z',
+      baseUrl: 'http://swift:5080',
+      identity: SWIFTPOS_IDENTITY_MISSING,
+      counts: { locations: 0, terminals: 0, clerks: 0 },
+      latencyMs: 5,
+    })
+    expect(snapshot.options).toEqual({ locations: [], terminals: [] })
+  })
+
+  it('parses location/terminal options tolerantly and in numeric order', () => {
+    const options = parseLookupOptions({
+      Locations: [
+        { Value: '10', Text: 'Upstairs' },
+        { value: '2', text: 'Main bar' },
+        { value: '', text: 'no id' },
+        { value: '2', text: 'duplicate' },
+        '3',
+      ],
+      terminals: [{ id: 7, name: 'TILL 7' }, { Id: '5', Name: 'TILL 5' }],
+    })
+    expect(options.locations).toEqual([
+      { id: '2', name: 'Main bar' },
+      { id: '3', name: '' },
+      { id: '10', name: 'Upstairs' },
+    ])
+    expect(options.terminals).toEqual([
+      { id: '5', name: 'TILL 5' },
+      { id: '7', name: 'TILL 7' },
+    ])
+    expect(parseLookupOptions(null)).toEqual({ locations: [], terminals: [] })
   })
 
   it('builds a connected snapshot from identity + lookup counts', () => {

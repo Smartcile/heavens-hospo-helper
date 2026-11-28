@@ -42,6 +42,13 @@ function snapshot(status: IdentityStatus, overrides: Record<string, unknown> = {
     identity: { status, service: status === 'OK' ? 'SwiftDOSNet' : null, apiVersion: status === 'OK' ? '1' : null, authMode: 'none', message: status, canProceed: ok },
     counts: { locations: 3, terminals: 12, clerks: 63 },
     health: { source: 'NONE', available: false, lastSyncAt: null, message: 'HEALTH: NOT AVAILABLE' },
+    options: {
+      locations: [
+        { id: '1', name: 'MAIN BAR' },
+        { id: '2', name: 'UPSTAIRS' },
+      ],
+      terminals: [{ id: '5', name: 'TILL 5' }],
+    },
     ...overrides,
   }
 }
@@ -57,6 +64,9 @@ function mockFetch(options: {
   postStatus?: number
   healthOk?: boolean
   healthStatus?: number
+  report?: unknown
+  reportOk?: boolean
+  reportStatus?: number
 } = {}) {
   return vi.fn((url: string, init?: RequestInit) => {
     const u = String(url)
@@ -66,7 +76,9 @@ function mockFetch(options: {
       }
       return healthResponse(options.health ?? null, options.healthOk ?? true, options.healthStatus ?? 200)
     }
-    if (u.startsWith('/api/admin/swiftpos/sales')) return healthResponse(REPORT)
+    if (u.startsWith('/api/admin/swiftpos/sales')) {
+      return healthResponse(options.report ?? REPORT, options.reportOk ?? true, options.reportStatus ?? 200)
+    }
     if (u.startsWith('/api/admin/venues')) {
       return healthResponse([{ id: 'v1', name: 'DEMO', swiftPosBaseUrl: 'http://swift:5080' }])
     }
@@ -273,5 +285,176 @@ describe('SwiftPosSalesClient', () => {
         screen.getByText('COULD NOT REACH SWIFTDOSNET: connection refused'),
       ).toBeTruthy(),
     )
+  })
+
+  it('sends the selected locations and terminals as repeated query params', async () => {
+    const fetchMock = useFetch({ health: { snapshot: snapshot('OK') } })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('MAIN BAR (1)')).toBeTruthy())
+    fireEvent.click(screen.getByText('MAIN BAR (1)'))
+    fireEvent.click(screen.getByText('UPSTAIRS (2)'))
+    fireEvent.click(screen.getByText('TILL 5 (5)'))
+
+    // Two locations × one terminal = two calls, shown before running.
+    await waitFor(() => expect(screen.getByText(/2 CALLS/)).toBeTruthy())
+    fireEvent.click(screen.getByText('↻ RUN — PULL + DRAWDOWN'))
+
+    await waitFor(() => expect(screen.getByText('UNMATCHED SALES (1)')).toBeTruthy())
+
+    const call = fetchMock.mock.calls.find(([url]) =>
+      String(url).startsWith('/api/admin/swiftpos/sales'),
+    )
+    expect(call).toBeTruthy()
+    const url = new URL(String(call?.[0]), 'http://localhost')
+    expect(url.searchParams.getAll('location')).toEqual(['1', '2'])
+    expect(url.searchParams.getAll('terminal')).toEqual(['5'])
+  })
+
+  it('clears the filter back to all locations and terminals', async () => {
+    useFetch({ health: { snapshot: snapshot('OK') } })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('MAIN BAR (1)')).toBeTruthy())
+    fireEvent.click(screen.getByText('MAIN BAR (1)'))
+    await waitFor(() => expect(screen.getByText('CLEAR FILTERS')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('CLEAR FILTERS'))
+    await waitFor(() => expect(screen.queryByText('CLEAR FILTERS')).toBeNull())
+  })
+
+  it('renders per-location rows and a partial banner, never a complete total', async () => {
+    const failed = {
+      label: 'UPSTAIRS — ALL TERMINALS',
+      locationId: 2,
+      locationName: 'UPSTAIRS',
+      terminalId: null,
+      terminalName: null,
+      ok: false,
+      error: 'SwiftDOSnet returned 503 — SQL is down',
+      truncated: false,
+      totalQty: 0,
+      matchedQty: 0,
+      matchedCount: 0,
+      unmatchedCount: 0,
+      rows: 0,
+    }
+    useFetch({
+      health: { snapshot: snapshot('OK') },
+      report: {
+        ...REPORT,
+        calls: 2,
+        durationMs: 1200,
+        partial: true,
+        truncated: false,
+        complete: false,
+        filter: { locations: [1, 2], terminals: [] },
+        groups: [
+          {
+            label: 'MAIN BAR — ALL TERMINALS',
+            locationId: 1,
+            locationName: 'MAIN BAR',
+            terminalId: null,
+            terminalName: null,
+            ok: true,
+            error: null,
+            truncated: false,
+            totalQty: 20,
+            matchedQty: 15,
+            matchedCount: 1,
+            unmatchedCount: 1,
+            rows: 2,
+          },
+          failed,
+        ],
+        failures: [failed],
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+    fireEvent.click(screen.getByText('↻ RUN — PULL + DRAWDOWN'))
+
+    await waitFor(() =>
+      expect(screen.getByText(/PARTIAL — 1 OF 2 CALLS RETURNED DATA/)).toBeTruthy(),
+    )
+    expect(screen.getByText('BY LOCATION / TERMINAL (2)')).toBeTruthy()
+    expect(screen.getByText('MAIN BAR — ALL TERMINALS')).toBeTruthy()
+    expect(screen.getByText('UPSTAIRS — ALL TERMINALS')).toBeTruthy()
+    expect(screen.getByText('SwiftDOSnet returned 503 — SQL is down')).toBeTruthy()
+    expect(screen.getByText('FAILED')).toBeTruthy()
+    expect(screen.getByText('NO')).toBeTruthy() // COMPLETE: NO
+  })
+
+  it('surfaces a truncated report without calling it complete', async () => {
+    useFetch({
+      health: { snapshot: snapshot('OK') },
+      report: {
+        ...REPORT,
+        calls: 1,
+        durationMs: 400,
+        partial: false,
+        truncated: true,
+        complete: false,
+        groups: [
+          {
+            label: 'MAIN BAR — ALL TERMINALS',
+            locationId: 1,
+            locationName: 'MAIN BAR',
+            terminalId: null,
+            terminalName: null,
+            ok: true,
+            error: null,
+            truncated: true,
+            totalQty: 20,
+            matchedQty: 15,
+            matchedCount: 1,
+            unmatchedCount: 1,
+            rows: 1000,
+          },
+        ],
+        failures: [],
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+    fireEvent.click(screen.getByText('↻ RUN — PULL + DRAWDOWN'))
+
+    await waitFor(() =>
+      expect(screen.getByText(/TRUNCATED — THE POS RETURNED ITS 1,000-ROW LIMIT/)).toBeTruthy(),
+    )
+    expect(screen.getByText('NO')).toBeTruthy() // COMPLETE: NO
+  })
+
+  it('warns before running when the selected range is wider than 31 days', async () => {
+    useFetch({ health: { snapshot: snapshot('OK') } })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('MAIN BAR (1)')).toBeTruthy())
+    const dates = Array.from(document.querySelectorAll<HTMLInputElement>('input[type="date"]'))
+    expect(dates).toHaveLength(2)
+    fireEvent.change(dates[0], { target: { value: '2026-10-01' } })
+    fireEvent.change(dates[1], { target: { value: '2026-12-31' } })
+
+    await waitFor(() => expect(screen.getByText(/WIDE RANGE — 92 DAYS/)).toBeTruthy())
+  })
+
+  it('keeps the health strip mounted above the section tabs when switching away from SALES', async () => {
+    useFetch({ health: { snapshot: snapshot('OK') } })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('● CONNECTED')).toBeTruthy())
+    fireEvent.click(screen.getByText('STAFF SYNC'))
+
+    // The strip lives above the tabs, so it survives the section switch.
+    await waitFor(() => expect(screen.queryByText('↻ RUN — PULL + DRAWDOWN')).toBeNull())
+    expect(screen.getByText('● CONNECTED')).toBeTruthy()
   })
 })

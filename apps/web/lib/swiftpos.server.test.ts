@@ -2,8 +2,10 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   PRODUCT_MAX_PAGES,
   fetchKitchenDockets,
+  fetchProductSales,
   fetchProducts,
   fetchSwiftPosProbe,
+  isSwiftPosAuthFailure,
 } from '@/lib/swiftpos.server'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -67,6 +69,89 @@ describe('fetchProducts', () => {
   it('surfaces the SwiftDOSnet error text', async () => {
     globalThis.fetch = vi.fn(() => Promise.resolve(jsonResponse({ title: 'Catalog unavailable', detail: 'SQL is down' }, 503))) as unknown as typeof fetch
     await expect(fetchProducts('http://swift:5080')).rejects.toThrow(/503.*SQL is down/)
+  })
+})
+
+describe('fetchProductSales', () => {
+  it('sends the date range and no filter for an all-locations report', async () => {
+    const calls: string[] = []
+    globalThis.fetch = vi.fn((url: string) => {
+      calls.push(String(url))
+      return Promise.resolve(jsonResponse({ rows: [{ Key: 'A', Qty: 2 }] }))
+    }) as unknown as typeof fetch
+
+    const result = await fetchProductSales('http://swift:5080/', '2026-11-01', '2026-11-02')
+
+    expect(result.sales.map((s) => s.inventoryCode)).toEqual(['A'])
+    expect(result.truncated).toBe(false)
+    const params = new URL(calls[0]).searchParams
+    expect(params.get('groupBy')).toBe('product')
+    expect(params.get('from')).toBe('2026-11-01')
+    expect(params.get('to')).toBe('2026-11-02')
+    expect(params.get('location')).toBeNull()
+    expect(params.get('terminal')).toBeNull()
+  })
+
+  it('sends one location and one terminal (the vendor filter)', async () => {
+    const calls: string[] = []
+    globalThis.fetch = vi.fn((url: string) => {
+      calls.push(String(url))
+      return Promise.resolve(jsonResponse({ rows: [] }))
+    }) as unknown as typeof fetch
+
+    await fetchProductSales('http://swift:5080', '2026-11-01', '2026-11-02', {
+      location: 3,
+      terminal: 7,
+    })
+
+    const params = new URL(calls[0]).searchParams
+    expect(params.get('location')).toBe('3')
+    expect(params.get('terminal')).toBe('7')
+  })
+
+  it('sends every location when the vendor supports a repeatable parameter', async () => {
+    const calls: string[] = []
+    globalThis.fetch = vi.fn((url: string) => {
+      calls.push(String(url))
+      return Promise.resolve(jsonResponse({ rows: [] }))
+    }) as unknown as typeof fetch
+
+    await fetchProductSales('http://swift:5080', '2026-11-01', '2026-11-02', {
+      locations: [1, 2],
+    })
+
+    expect(new URL(calls[0]).searchParams.getAll('location')).toEqual(['1', '2'])
+  })
+
+  it('reports the declared truncation flag', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ rows: [{ Key: 'A', Qty: 1 }], truncated: true })),
+    ) as unknown as typeof fetch
+
+    const result = await fetchProductSales('http://swift:5080', '2026-11-01', '2026-11-02')
+    expect(result.truncated).toBe(true)
+  })
+
+  it('throws a typed error whose status separates auth from a per-location failure', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ error: 'AUTH_REQUIRED' }, 401)),
+    ) as unknown as typeof fetch
+
+    const failure = await fetchProductSales('http://swift:5080', '2026-11-01', '2026-11-02').catch(
+      (e: unknown) => e,
+    )
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toMatch(/401/)
+    expect(isSwiftPosAuthFailure(failure)).toBe(true)
+
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ title: 'Sales unavailable' }, 503)),
+    ) as unknown as typeof fetch
+    const outage = await fetchProductSales('http://swift:5080', '2026-11-01', '2026-11-02').catch(
+      (e: unknown) => e,
+    )
+    expect(isSwiftPosAuthFailure(outage)).toBe(false)
+    expect(isSwiftPosAuthFailure(new Error('network'))).toBe(false)
   })
 })
 
