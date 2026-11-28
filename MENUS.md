@@ -432,20 +432,52 @@ remains read-only; no stock was mutated.
   `swiftPosHealth`; ATTENTION shows `SWIFT POS LINK — …` when the last check
   failed or is older than 36 h (never for a venue with no URL).
 
+### Built (multi-location sales, 2026-12 — PR 3 of #221)
+
+- **Filters.** `GET /api/admin/swiftpos/sales` accepts repeatable `location`
+  (SwiftPOS `Location_Number`, **not** the name) and `terminal` values (commas
+  work too); a bad value is a 400 so a location is never silently dropped. The
+  labels come from `/api/lookups`, cached on the health snapshot `options`, so
+  the picker needs no extra POS call.
+- **Request plan.** `lib/swiftpos-multi.ts` (pure, client-safe):
+  `buildSalesReportPlan` builds the cartesian product, **cap 16**
+  (422 `TOO MANY LOCATION/TERMINAL COMBINATIONS` over it), and
+  `mapWithConcurrency` fans out with **concurrency 4**. The plan takes a
+  `repeatableLocation` option so the future vendor parameter collapses the
+  N-call merge into one call per terminal — no UI change.
+- **Merge.** Rows merge by **uppercased `inventoryCode`** (qty/gross/net summed);
+  `mergeSalesReport` returns the combined rows plus one `groups[]` row per call
+  (label, ok, totalQty, rows, truncation, error). `parseSalesReportEnvelope`
+  reads the vendor's 1,000-row cap: a declared `truncated` wins, and a full
+  1,000-row page is treated as truncated while the flag is absent.
+- **Partial failure.** A failed combination is excluded from the totals and
+  reported (`partial: true`, `complete: false`, `failures[]`); all failing is a
+  502; an auth failure (401/403 — PR 5) aborts the whole report. A range wider
+  than **31 days** adds a `warnings[]` entry.
+- **UI.** Settings → SWIFT POS → SALES: location/terminal chips (ALL by default,
+  `CLEAR FILTERS`), a live `N CALLS · MAX 16` count, a `PULLING N CALLS…` state,
+  `SCOPE / CALLS / DURATION / COMPLETE` on the summary, a **BY LOCATION /
+  TERMINAL** table, and the `PARTIAL` / `TRUNCATED` banners. The PR 2 connection
+  strip stays mounted above the section tabs.
+- **Docs.** `SOP-SWIFTPOS.md` §5 covers the filters, the cap, partial-failure
+  semantics and the truncation rule.
+
 ### Still to do
 
-1. **Multi-location reports** — combined location/terminal sales (PR 3 of #221).
-2. **WireGuard + relay runbook** — the private link and reachability gate
+1. **WireGuard + relay runbook** — the private link and reachability gate
    (PR 4 of #221).
-3. **Auth client** — Bearer token storage/rotation once SwiftDOSnet ships auth
+2. **Auth client** — Bearer token storage/rotation once SwiftDOSnet ships auth
    (PR 5 of #221, blocked).
-4. **Auto-deduct** (write the drawdown back to stock) vs. review-then-post — a
+3. **Auto-deduct** (write the drawdown back to stock) vs. review-then-post — a
    decision. Currently the tab only *reports*; nothing mutates `totalQty`
    (#116).
-5. **Trading-day window** — SwiftPOS uses a 06:00 start-of-day; the pull
+4. **Trading-day window** — SwiftPOS uses a 06:00 start-of-day; the pull
    currently uses calendar dates from/to (#123).
-6. **Schedule the pull** (internal cron) so drawdown is ready each morning
+5. **Schedule the pull** (internal cron) so drawdown is ready each morning
    (#123). The 04:00 job is a connection check only, not a sales pull.
+6. **Repeatable `location`** — flip `REPEATABLE_LOCATION` in the sales route once
+   the vendor ships `?location=1&location=2`, so a multi-location report is one
+   call per terminal instead of one per combination.
 
 > **Important:** SwiftPOS's own `RecipeTable` / `EJRecipeUsageTable` are **empty**,
 > so SwiftPOS does not supply recipe drawdown — consumption must be computed here
