@@ -33,6 +33,21 @@ enum BreachSubjectType {
   CLIENT
 }
 
+// A staff CONDUCT breach (a manager's record against another person) — NOT an
+// infringement notice. `StaffBreach` is the register; `BreachNotice` above is
+// the parking/vehicle ticket queue. They are separate on purpose.
+enum StaffBreachStatus {
+  OPEN
+  RESOLVED
+}
+
+// Where the breach was recorded from. Stamped server-side from the route, never
+// taken from a request body.
+enum StaffBreachSource {
+  ADMIN
+  WORKER
+}
+
 enum CompletionType {
   TICK
   TICK_NOTE
@@ -457,6 +472,7 @@ model Venue {
   customerGroups      CustomerGroup[]
   customerMemberships CustomerMembership[]
   breachNotices       BreachNotice[]
+  staffBreaches       StaffBreach[]
 }
 
 model Department {
@@ -584,6 +600,10 @@ model Staff {
   breachNoticesSubmitted BreachNotice[] @relation("BreachNoticeSubmittedBy")
   breachNoticesSubject   BreachNotice[] @relation("BreachNoticeSubject")
   breachNoticesReviewed  BreachNotice[] @relation("BreachNoticeReviewedBy")
+  staffBreachesSubject   StaffBreach[]  @relation("StaffBreachSubject")
+  staffBreachesReported  StaffBreach[]  @relation("StaffBreachReportedBy")
+  staffBreachesAcknowledged StaffBreach[] @relation("StaffBreachAcknowledgedBy")
+  staffBreachesResolved  StaffBreach[]  @relation("StaffBreachResolvedBy")
 }
 
 // A single granted function within the permission tree (area → sub-area →
@@ -603,6 +623,51 @@ model StaffPermission {
   venue Venue @relation(fields: [venueId], references: [id])
 
   @@unique([staffId, venueId, permissionKey])
+}
+
+// A staff conduct breach: a manager records it against ANOTHER staff member
+// (subject) from the admin panel or the worker app. Repeat breaches are
+// legitimate, so there is deliberately no unique key — the app warns when an
+// OPEN breach of the same kind already exists for that person on the same day.
+// The subject can ACKNOWLEDGE their own record from the phone; the manager
+// resolves (with a note) independently of the acknowledgement.
+//
+// Not to be confused with `BreachNotice` (a parking/vehicle infringement
+// ticket). Different table, different lifecycle, different permissions.
+model StaffBreach {
+  id               String            @id @default(uuid())
+  venueId          String
+  staffId          String // subject
+  kind             String // registry key in apps/web/lib/staff-breach.ts
+  severity         String            @default("MINOR") // MINOR | SERIOUS | CRITICAL
+  occurredOn       DateTime          @db.Date
+  summary          String // ALL CAPS, one line
+  detail           String?
+  status           StaffBreachStatus @default(OPEN)
+  source           StaffBreachSource @default(ADMIN) // stamped by the route
+  reportedById     String?
+  // Optional correction training handed to the person at record time.
+  linkedGuideId    String?
+  acknowledgedAt   DateTime?
+  acknowledgedById String?
+  resolvedById     String?
+  resolvedAt       DateTime?
+  resolutionNote   String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  deletedAt        DateTime?
+
+  venue          Venue  @relation(fields: [venueId], references: [id])
+  staff          Staff  @relation("StaffBreachSubject", fields: [staffId], references: [id])
+  reportedBy     Staff? @relation("StaffBreachReportedBy", fields: [reportedById], references: [id])
+  acknowledgedBy Staff? @relation("StaffBreachAcknowledgedBy", fields: [acknowledgedById], references: [id])
+  resolvedBy     Staff? @relation("StaffBreachResolvedBy", fields: [resolvedById], references: [id])
+  linkedGuide    Guide? @relation(fields: [linkedGuideId], references: [id])
+
+  @@index([venueId, status])
+  @@index([staffId, occurredOn])
+  @@index([staffId, status])
+  @@index([staffId, acknowledgedAt])
 }
 
 model Task {
@@ -2448,6 +2513,8 @@ model Guide {
   followUps   FollowUp[]
   audiences   GuideAudience[]
   positionRequirements PositionGuideRequirement[]
+  // Correction guides handed out on a staff conduct breach.
+  staffBreaches StaffBreach[]
   // Suppliers that use this guide as their drop-off / delivery instructions.
   supplierDropOffFor Supplier[] @relation("SupplierDropOffGuide")
 

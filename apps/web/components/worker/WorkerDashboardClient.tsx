@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useLiveRefresh } from '@/lib/use-live-refresh'
 import { progressScope } from '@/lib/progress-scope'
 
-type Widget = 'dashboard' | 'notices' | 'tasks' | 'calendar' | 'availability' | 'shifts' | 'guides' | 'floorplan' | 'stocktake' | 'timeclock' | 'events' | 'deliveries' | 'kitchen' | 'giftcards' | 'parking' | 'breach-notices' | 'training-status' | 'tips' | 'help'
+type Widget = 'dashboard' | 'notices' | 'tasks' | 'calendar' | 'availability' | 'shifts' | 'guides' | 'floorplan' | 'stocktake' | 'timeclock' | 'events' | 'deliveries' | 'kitchen' | 'giftcards' | 'parking' | 'breach-notices' | 'breaches' | 'training-status' | 'tips' | 'help'
 
 interface DashData {
   firstName: string
@@ -34,6 +34,9 @@ interface DashData {
   parkingWarning: string | null
   /** Any worker may hand in their own breach notice. */
   breachesAllowed: boolean
+  /** Staff conduct register: managers (venue-wide) or the person's own record. */
+  staffBreachesAllowed: boolean
+  staffBreachesViewAll: boolean
   /** Status-only tips summary for an ADMIN/MANAGER in worker view. No money. */
   tipsTotal: number
   tipsIssued: number
@@ -118,7 +121,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
 
   async function load() {
     const tipsAllowed = role === 'ADMIN' || role === 'MANAGER'
-    const [tasksR, noticesR, calR, guidesR, pathwayR, stocktakeR, clockR, eventsR, giftCardsR, parkingR, breachAccessR, tipsR] = await Promise.all([
+    const [tasksR, noticesR, calR, guidesR, pathwayR, stocktakeR, clockR, eventsR, giftCardsR, parkingR, breachAccessR, staffBreachAccessR, tipsR] = await Promise.all([
       fetch('/api/worker/tasks'),
       fetch('/api/worker/notices'),
       fetch('/api/worker/calendar'),
@@ -131,6 +134,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
       fetch('/api/worker/giftcards/access').catch(() => ({ ok: false } as Response)),
       fetch('/api/worker/parking/access').catch(() => ({ ok: false } as Response)),
       fetch('/api/worker/breach-notices/access').catch(() => ({ ok: false } as Response)),
+      fetch('/api/worker/breaches/access').catch(() => ({ ok: false } as Response)),
       // Tips are never requested for floor staff. The payload is status-only
       // here; no monetary value ever reaches this screen.
       tipsAllowed
@@ -157,6 +161,9 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
     const breachAccess = breachAccessR.ok
       ? await breachAccessR.json().catch(() => ({ allowed: false }))
       : { allowed: false }
+    const staffBreachAccess = staffBreachAccessR.ok
+      ? await staffBreachAccessR.json().catch(() => ({ allowed: false, canViewAll: false }))
+      : { allowed: false, canViewAll: false }
     const tipsData = tipsR && tipsR.ok ? await tipsR.json().catch(() => ({ periods: [] })) : { periods: [] }
     const latestTips = Array.isArray(tipsData?.periods) ? tipsData.periods[0] : null
 
@@ -199,6 +206,8 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           ? parkingAccess.health.message || 'LAST CHECK FAILED'
           : null,
       breachesAllowed: !!breachAccess.allowed,
+      staffBreachesAllowed: !!staffBreachAccess.allowed,
+      staffBreachesViewAll: !!staffBreachAccess.canViewAll,
       tipsTotal: latestTips?.progress?.total ?? 0,
       tipsIssued: latestTips?.progress?.issuedCount ?? 0,
       tipsPercent: latestTips?.progress?.percent ?? 0,
@@ -540,6 +549,18 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           'text-grey-light',
           'border-grey-mid',
           () => openView('breach-notices')
+        )}
+
+        {data?.staffBreachesAllowed && card(
+          'STAFF BREACHES',
+          data.staffBreachesViewAll ? 'CONDUCT REGISTER' : 'BREACHES RECORDED AGAINST YOU',
+          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="square" strokeWidth={1.5} d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+          </svg>,
+          null,
+          'text-grey-light',
+          'border-grey-mid',
+          () => openView('breaches')
         )}
 
         {card(

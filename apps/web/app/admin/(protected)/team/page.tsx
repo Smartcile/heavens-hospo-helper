@@ -31,6 +31,11 @@ export default async function TeamPage() {
     { role: session.user.role, restricted: staff?.restricted ?? false, grants: grants.map((g) => g.permissionKey) },
     'team.availability.edit',
   )
+  const access = {
+    role: session.user.role,
+    restricted: staff?.restricted ?? false,
+    grants: grants.map((g) => g.permissionKey),
+  }
 
   return (
     <TeamClient
@@ -38,6 +43,9 @@ export default async function TeamPage() {
       sessionVenueId={session.user.venueId}
       defaultVenueId={activeVenueId}
       canEditAvailability={canEditAvailability}
+      canViewStaffBreaches={resolveAccess(access, 'team.staffbreaches.view')}
+      canCreateStaffBreaches={resolveAccess(access, 'team.staffbreaches.create')}
+      canResolveStaffBreaches={resolveAccess(access, 'team.staffbreaches.resolve')}
     />
   )
 }
