@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { typeFindFirst, memberFindFirst, compare } = vi.hoisted(() => ({
+const { typeFindFirst, memberFindFirst, venueFindUnique, compare } = vi.hoisted(() => ({
   typeFindFirst: vi.fn(),
   memberFindFirst: vi.fn(),
+  venueFindUnique: vi.fn(),
   compare: vi.fn(),
 }))
 
@@ -10,6 +11,7 @@ vi.mock('@hospo-ops/db', () => ({
   prisma: {
     ftpParkingType: { findFirst: typeFindFirst },
     member: { findFirst: memberFindFirst },
+    venue: { findUnique: venueFindUnique },
   },
 }))
 vi.mock('bcryptjs', () => ({ default: { compare }, compare }))
@@ -26,6 +28,10 @@ const TYPE = {
   venueId: 'v1',
   name: 'RAYC',
   claimUrl: 'https://vpermit.com.au/tld/ClaimableEvents/Claim?code=ABC',
+  credentialMode: 'MEMBER',
+  kioskPinHash: null,
+  availableFrom: null,
+  availableUntil: null,
   adminPinEnabled: true,
   adminPinHash: 'hash',
   adminPinHint: '34',
@@ -35,6 +41,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   typeFindFirst.mockResolvedValue(TYPE)
   memberFindFirst.mockResolvedValue(null)
+  venueFindUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
   compare.mockResolvedValue(false)
 })
 
@@ -102,6 +109,114 @@ describe('resolveFtpCredential', () => {
     })
 
     expect(result).toEqual({ ok: false, reason: 'NOT_FOUND' })
+  })
+})
+
+describe('resolveFtpCredential — event PIN mode', () => {
+  const PIN_TYPE = {
+    ...TYPE,
+    credentialMode: 'PIN',
+    kioskPinHash: 'kiosk-hash',
+    kioskPinHint: '56',
+  }
+
+  it('accepts the shared event PIN and returns an EVENT_PIN credential', async () => {
+    typeFindFirst.mockResolvedValue(PIN_TYPE)
+    compare.mockResolvedValue(true)
+
+    const result = await resolveFtpCredential({
+      venueId: 'v1',
+      typeId: 't1',
+      credential: '123456',
+      mode: 'PIN',
+    })
+
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.credential.kind).toBe('EVENT_PIN')
+      expect(result.credential.member).toBeNull()
+    }
+    expect(compare).toHaveBeenCalledWith('123456', 'kiosk-hash')
+    expect(memberFindFirst).not.toHaveBeenCalled()
+  })
+
+  it('rejects a wrong event PIN without looking up a member', async () => {
+    typeFindFirst.mockResolvedValue(PIN_TYPE)
+
+    const result = await resolveFtpCredential({
+      venueId: 'v1',
+      typeId: 't1',
+      credential: '123456',
+      mode: 'PIN',
+    })
+
+    expect(result).toEqual({ ok: false, reason: 'NOT_FOUND' })
+    expect(memberFindFirst).not.toHaveBeenCalled()
+  })
+
+  it('never falls back to the admin PIN in PIN mode', async () => {
+    typeFindFirst.mockResolvedValue({ ...PIN_TYPE, kioskPinHash: null })
+    compare.mockResolvedValue(true)
+
+    const result = await resolveFtpCredential({
+      venueId: 'v1',
+      typeId: 't1',
+      credential: '123456',
+      mode: 'PIN',
+    })
+
+    expect(result).toEqual({ ok: false, reason: 'NOT_FOUND' })
+    expect(compare).not.toHaveBeenCalled()
+  })
+
+  it('rejects a membership number in member mode on a PIN-only type', async () => {
+    typeFindFirst.mockResolvedValue(PIN_TYPE)
+    memberFindFirst.mockResolvedValue({
+      id: 'm1',
+      membershipNumber: '1234',
+      firstName: 'TEST',
+      lastName: 'MEMBER',
+      plates: [],
+    })
+
+    const result = await resolveFtpCredential({
+      venueId: 'v1',
+      typeId: 't1',
+      credential: '1234',
+      mode: 'MEMBER',
+    })
+
+    expect(result).toEqual({ ok: false, reason: 'NOT_FOUND' })
+    expect(memberFindFirst).not.toHaveBeenCalled()
+  })
+
+  it('rejects PIN mode on a member type', async () => {
+    const result = await resolveFtpCredential({
+      venueId: 'v1',
+      typeId: 't1',
+      credential: '123456',
+      mode: 'PIN',
+    })
+
+    expect(result).toEqual({ ok: false, reason: 'NOT_FOUND' })
+    expect(compare).not.toHaveBeenCalled()
+  })
+
+  it('rejects a type outside its one-off window', async () => {
+    typeFindFirst.mockResolvedValue({
+      ...PIN_TYPE,
+      availableFrom: new Date('2020-01-01T00:00:00.000Z'),
+      availableUntil: new Date('2020-01-02T00:00:00.000Z'),
+    })
+
+    const result = await resolveFtpCredential({
+      venueId: 'v1',
+      typeId: 't1',
+      credential: '123456',
+      mode: 'PIN',
+    })
+
+    expect(result).toEqual({ ok: false, reason: 'TYPE_UNAVAILABLE' })
   })
 })
 

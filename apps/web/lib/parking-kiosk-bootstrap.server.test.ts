@@ -6,6 +6,7 @@ const { prisma, getKioskSession, ftpHealthForVenue, ftpSettingsView } = vi.hoist
     parkingConfig: { findUnique: vi.fn() },
     venue: { findUnique: vi.fn() },
     ftpParkingType: { findMany: vi.fn() },
+    ftpClaim: { findMany: vi.fn() },
   },
   getKioskSession: vi.fn(),
   ftpHealthForVenue: vi.fn(),
@@ -39,8 +40,9 @@ beforeEach(() => {
   })
   prisma.venue.findUnique.mockResolvedValue({ name: 'VENUE', timezone: 'Pacific/Auckland' })
   prisma.ftpParkingType.findMany.mockResolvedValue([
-    { id: 't1', name: 'RAYC', windowLabel: null, durationMinutes: 240 },
+    { id: 't1', venueId: 'v1', name: 'RAYC', windowLabel: null, durationMinutes: 240 },
   ])
+  prisma.ftpClaim.findMany.mockResolvedValue([])
   ftpHealthForVenue.mockResolvedValue([])
   ftpSettingsView.mockReturnValue({ kioskAutoResetSeconds: 60 })
 })
@@ -63,5 +65,90 @@ describe('loadKioskBootstrap', () => {
     if (!result.locked) {
       expect(result.config.fourHourTypes.map((type) => type.id)).toEqual(['t1'])
     }
+  })
+
+  it('hides a PIN-mode type with no event PIN set', async () => {
+    prisma.ftpParkingType.findMany.mockResolvedValue([
+      {
+        id: 't1',
+        venueId: 'v1',
+        name: 'RAYC',
+        windowLabel: null,
+        durationMinutes: 240,
+        credentialMode: 'MEMBER',
+        kioskPinHash: null,
+        availableFrom: null,
+        availableUntil: null,
+        slotLimit: null,
+      },
+      {
+        id: 't2',
+        venueId: 'v1',
+        name: 'EVENT',
+        windowLabel: null,
+        durationMinutes: 360,
+        credentialMode: 'PIN',
+        kioskPinHash: null,
+        availableFrom: null,
+        availableUntil: null,
+        slotLimit: 50,
+      },
+    ])
+
+    const result = await loadKioskBootstrap()
+    expect(result.locked).toBe(false)
+    if (!result.locked) {
+      expect(result.config.fourHourTypes.map((type) => type.id)).toEqual(['t1'])
+    }
+  })
+
+  it('filters a type outside its one-off date window', async () => {
+    prisma.ftpParkingType.findMany.mockResolvedValue([
+      {
+        id: 't1',
+        venueId: 'v1',
+        name: 'EVENT',
+        windowLabel: null,
+        durationMinutes: 360,
+        credentialMode: 'PIN',
+        kioskPinHash: 'hash',
+        availableFrom: new Date('2020-01-01T00:00:00.000Z'),
+        availableUntil: new Date('2020-01-02T00:00:00.000Z'),
+        slotLimit: 50,
+      },
+    ])
+
+    const result = await loadKioskBootstrap()
+    expect(result.locked).toBe(false)
+    if (!result.locked) expect(result.config.fourHourTypes).toEqual([])
+  })
+
+  it('exposes credentialMode and shared-slot usage but never the PIN hash', async () => {
+    prisma.ftpParkingType.findMany.mockResolvedValue([
+      {
+        id: 't1',
+        venueId: 'v1',
+        name: 'EVENT',
+        windowLabel: '6 HOURS',
+        durationMinutes: 360,
+        credentialMode: 'PIN',
+        kioskPinHash: 'secret-hash',
+        availableFrom: null,
+        availableUntil: null,
+        slotLimit: 1,
+      },
+    ])
+    prisma.ftpClaim.findMany.mockResolvedValue([
+      { typeId: 't1', createdAt: new Date(), status: 'CONFIRMED' },
+    ])
+
+    const result = await loadKioskBootstrap()
+    expect(result.locked).toBe(false)
+    if (result.locked) return
+    const [type] = result.config.fourHourTypes
+    expect(type.credentialMode).toBe('PIN')
+    expect(type.usage).toMatchObject({ used: 1, limit: 1, remaining: 0, full: true })
+    expect(type.usage?.nextFreeAt).toEqual(expect.any(String))
+    expect(JSON.stringify(result.config)).not.toContain('secret-hash')
   })
 })

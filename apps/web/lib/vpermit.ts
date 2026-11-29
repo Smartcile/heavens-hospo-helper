@@ -21,6 +21,7 @@ export type FtpClaimStatus =
   | 'ALREADY_CLAIMED'
   | 'EXHAUSTED'
   | 'CAPTCHA_BLOCKED'
+  | 'SLOT_LIMIT'
   | 'MANUAL_OPENED'
   | 'MANUAL_CONFIRMED'
   | 'MANUAL_UNCONFIRMED'
@@ -248,6 +249,7 @@ export function isTerminalClaimStatus(status: string): boolean {
     'ALREADY_CLAIMED',
     'EXHAUSTED',
     'CAPTCHA_BLOCKED',
+    'SLOT_LIMIT',
     'MANUAL_CONFIRMED',
     'MANUAL_UNCONFIRMED',
   ].includes(status)
@@ -263,6 +265,8 @@ export function describeClaimStatus(status: string): string {
       return 'ALREADY CLAIMED'
     case 'EXHAUSTED':
       return 'NO SLOTS'
+    case 'SLOT_LIMIT':
+      return 'SOFT LIMIT'
     case 'CAPTCHA_BLOCKED':
       return 'BLOCKED'
     case 'MANUAL_OPENED':

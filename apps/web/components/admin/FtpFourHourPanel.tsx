@@ -5,6 +5,10 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { claimStatusTone, DEFAULT_FTP_DURATION_MINUTES } from '@/lib/ftp-parking'
+import {
+  describeParkingWindow,
+  parkingTypeWindowState,
+} from '@/lib/parking-window'
 import { describeClaimStatus } from '@/lib/vpermit'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
@@ -27,6 +31,16 @@ interface FtpType {
   adminPinEnabled: boolean
   adminPinSet: boolean
   adminPinHint: string | null
+  credentialMode: 'MEMBER' | 'PIN'
+  kioskPinSet: boolean
+  kioskPinHint: string | null
+  availableFrom: string | null
+  availableUntil: string | null
+  slotLimit: number | null
+  slotUsed: number
+  slotRemaining: number | null
+  slotFull: boolean
+  slotNextFreeAt: string | null
   guestEntryEnabled: boolean
   guestEntryLabel: string | null
   guestEntryPinSet: boolean
@@ -115,6 +129,10 @@ interface TypeForm {
   showOnKiosk: boolean
   adminPinEnabled: boolean
   adminPin: string
+  credentialMode: 'MEMBER' | 'PIN'
+  availableFrom: string
+  availableUntil: string
+  slotLimit: string
   guestEntryEnabled: boolean
   guestEntryLabel: string
   guestPlateLimitEnabled: boolean
@@ -153,6 +171,10 @@ const EMPTY_TYPE: TypeForm = {
   showOnKiosk: true,
   adminPinEnabled: false,
   adminPin: '',
+  credentialMode: 'MEMBER',
+  availableFrom: '',
+  availableUntil: '',
+  slotLimit: '',
   guestEntryEnabled: false,
   guestEntryLabel: '',
   guestPlateLimitEnabled: false,
@@ -190,6 +212,16 @@ function formatDateTime(value: string | null, timezone: string): string {
   }).format(date)
 }
 
+/** The venue-local calendar day as `YYYY-MM-DD` (for OPEN TODAY). */
+function todayKey(timezone: string): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone || 'Pacific/Auckland',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
+}
+
 function typeFormFrom(type: FtpType): TypeForm {
   return {
     name: type.name,
@@ -206,6 +238,10 @@ function typeFormFrom(type: FtpType): TypeForm {
     showOnKiosk: type.showOnKiosk,
     adminPinEnabled: type.adminPinEnabled,
     adminPin: '',
+    credentialMode: type.credentialMode === 'PIN' ? 'PIN' : 'MEMBER',
+    availableFrom: type.availableFrom ?? '',
+    availableUntil: type.availableUntil ?? '',
+    slotLimit: type.slotLimit == null ? '' : String(type.slotLimit),
     guestEntryEnabled: type.guestEntryEnabled,
     guestEntryLabel: type.guestEntryLabel ?? '',
     guestPlateLimitEnabled: type.guestPlateLimitEnabled,
@@ -257,6 +293,9 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
   const [typeOpen, setTypeOpen] = useState(false)
   const [newPin, setNewPin] = useState<{ typeId: string; pin: string } | null>(null)
   const [newGuestPin, setNewGuestPin] = useState<{ typeId: string; pin: string } | null>(
+    null,
+  )
+  const [newKioskPin, setNewKioskPin] = useState<{ typeId: string; pin: string } | null>(
     null,
   )
 
@@ -376,6 +415,8 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     setTypeForm(EMPTY_TYPE)
     setTypeOpen(true)
     setNewPin(null)
+    setNewGuestPin(null)
+    setNewKioskPin(null)
     setError('')
   }
 
@@ -384,6 +425,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     setTypeForm(typeFormFrom(type))
     setTypeOpen(true)
     setNewPin(null)
+    setNewKioskPin(null)
     setError('')
   }
 
@@ -398,6 +440,11 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     if (typeForm.plateRemovalRequiresPin && !plateRemovalPinReady) {
       setMessage('')
       setError('SET AN ADMIN PIN BEFORE REQUIRING IT FOR PLATE REMOVAL')
+      return
+    }
+    if (typeForm.credentialMode === 'PIN' && !editingTypeRow?.kioskPinSet) {
+      setMessage('')
+      setError('SET THE EVENT PIN BEFORE CHOOSING SHARED PIN ENTRY')
       return
     }
     setBusy('type-save')
@@ -419,6 +466,10 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
         plateRemovalRequiresPin: typeForm.plateRemovalRequiresPin,
         showOnKiosk: typeForm.showOnKiosk,
         adminPinEnabled: typeForm.adminPinEnabled,
+        credentialMode: typeForm.credentialMode,
+        availableFrom: typeForm.availableFrom || null,
+        availableUntil: typeForm.availableUntil || null,
+        slotLimit: typeForm.slotLimit.trim() ? Number(typeForm.slotLimit) : null,
         guestEntryEnabled: typeForm.guestEntryEnabled,
         guestEntryLabel: typeForm.guestEntryLabel || null,
         guestPlateLimitEnabled: typeForm.guestPlateLimitEnabled,
@@ -526,6 +577,30 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
       await loadTypes()
     } catch {
       setError('COULD NOT SET THE CUSTOMER ENTRY PIN')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function rotateKioskPin(type: FtpType) {
+    setBusy(`${type.id}-kiosk-pin`)
+    setError('')
+    setNewKioskPin(null)
+    try {
+      const res = await fetch(`/api/admin/parking/ftp/types/${type.id}/kiosk-pin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ venueId }),
+      })
+      const payload = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(payload.error || 'COULD NOT SET THE EVENT PIN')
+        return
+      }
+      setNewKioskPin({ typeId: type.id, pin: payload.pin })
+      await loadTypes()
+    } catch {
+      setError('COULD NOT SET THE EVENT PIN')
     } finally {
       setBusy('')
     }
@@ -769,8 +844,9 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <p className="font-mono text-xs text-grey-light">
-              THE MEMBERSHIP NUMBER (OR OPTIONAL ADMIN PIN) SELECTS THE TYPE. EACH TYPE HAS ITS OWN
-              VPERMIT CLAIM URL AND PLATE LOG.
+              THE MEMBERSHIP NUMBER (OR OPTIONAL ADMIN PIN) SELECTS THE TYPE. A SHARED-PIN
+              TYPE ASKS FOR ONE EVENT PIN INSTEAD. EACH TYPE HAS ITS OWN VPERMIT CLAIM URL,
+              PLATE LOG, OPTIONAL DATE WINDOW AND SLOT POOL.
             </p>
             <Button size="sm" onClick={openNewType}>
               + ADD PARKING TYPE
@@ -856,6 +932,20 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                   onChange={(e) => setTypeForm({ ...typeForm, adminPin: e.target.value })}
                   placeholder="4–8 DIGITS"
                 />
+                <Select
+                  label="Entry mode"
+                  value={typeForm.credentialMode}
+                  onChange={(e) =>
+                    setTypeForm({
+                      ...typeForm,
+                      credentialMode: e.target.value === 'PIN' ? 'PIN' : 'MEMBER',
+                    })
+                  }
+                  options={[
+                    { value: 'MEMBER', label: 'MEMBER NUMBER' },
+                    { value: 'PIN', label: 'SHARED EVENT PIN' },
+                  ]}
+                />
               </div>
               <div className="flex flex-wrap gap-4">
                 <label className="flex items-center gap-2">
@@ -919,6 +1009,116 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                   SET AN ADMIN PIN AND ALLOW ADMIN PIN BEFORE REQUIRING IT FOR PLATE REMOVAL.
                 </p>
               )}
+
+              <div className="space-y-3 border border-grey-mid/60 p-3">
+                <p className="font-mono text-xs font-bold uppercase tracking-wider text-white">
+                  EVENT ENTRY · ONE-OFF WINDOW · SLOTS
+                </p>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  SHARED PIN ASKS GUESTS FOR ONE EVENT PIN AND REJECTS MEMBERSHIP NUMBERS.
+                  MEMBER NUMBER KEEPS THE NORMAL MEMBERSHIP FLOW.
+                </p>
+                {editingType && editingTypeRow && (
+                  <p className="font-mono text-2xs uppercase text-grey-light">
+                    EVENT PIN{' '}
+                    {editingTypeRow.kioskPinSet
+                      ? `••••${editingTypeRow.kioskPinHint ?? ''}`
+                      : 'NOT SET'}
+                    {' · '}SEPARATE FROM THE CUSTOMER ENTRY LINK PIN
+                  </p>
+                )}
+                {role === 'ADMIN' && editingType && editingTypeRow && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void rotateKioskPin(editingTypeRow)}
+                    loading={busy === `${editingTypeRow.id}-kiosk-pin`}
+                  >
+                    {editingTypeRow.kioskPinSet ? 'ROTATE EVENT PIN' : 'SET EVENT PIN'}
+                  </Button>
+                )}
+                {typeForm.credentialMode === 'PIN' && !editingTypeRow?.kioskPinSet && (
+                  <p className="font-mono text-2xs uppercase text-warning">
+                    SET THE EVENT PIN BEFORE THIS TYPE CAN USE SHARED PIN ENTRY.
+                  </p>
+                )}
+                <div className="grid gap-3 md:grid-cols-2">
+                  <Input
+                    label="Available from (optional)"
+                    type="date"
+                    value={typeForm.availableFrom}
+                    onChange={(e) =>
+                      setTypeForm({ ...typeForm, availableFrom: e.target.value })
+                    }
+                  />
+                  <Input
+                    label="Available until (optional)"
+                    type="date"
+                    value={typeForm.availableUntil}
+                    onChange={(e) =>
+                      setTypeForm({ ...typeForm, availableUntil: e.target.value })
+                    }
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      setTypeForm({
+                        ...typeForm,
+                        availableFrom: todayKey(timezone),
+                        availableUntil: todayKey(timezone),
+                      })
+                    }
+                  >
+                    OPEN TODAY
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      setTypeForm({ ...typeForm, availableFrom: '', availableUntil: '' })
+                    }
+                  >
+                    ALWAYS
+                  </Button>
+                </div>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  INCLUSIVE VENUE-LOCAL DATES. LEAVE BOTH BLANK FOR ALWAYS. OUTSIDE THE
+                  WINDOW THE TYPE HIDES FROM THE KIOSK AND ITS CUSTOMER LINK.
+                </p>
+                <div className="w-40">
+                  <Input
+                    label="Type slots"
+                    type="number"
+                    min="1"
+                    max="9999"
+                    value={typeForm.slotLimit}
+                    onChange={(e) => setTypeForm({ ...typeForm, slotLimit: e.target.value })}
+                    placeholder="NO LIMIT"
+                  />
+                </div>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  ONE SHARED POOL PER TYPE: MEMBERS, EVENT PIN, ADMIN PIN AND CUSTOMER
+                  LINKS ALL USE THE SAME SLOTS. A SLOT FREES AFTER{' '}
+                  {typeForm.durationMinutes || DEFAULT_FTP_DURATION_MINUTES} MINUTES. SET
+                  THE DURATION TO HOW LONG A CAR ACTUALLY STAYS.
+                </p>
+                {editingType && editingTypeRow && (
+                  <p className="font-mono text-2xs uppercase text-grey-light">
+                    USAGE{' '}
+                    {editingTypeRow.slotLimit == null
+                      ? `${editingTypeRow.slotUsed} PARKED · NO APP LIMIT`
+                      : editingTypeRow.slotFull
+                        ? `FULL · ${editingTypeRow.slotUsed}/${editingTypeRow.slotLimit}`
+                        : `${editingTypeRow.slotUsed}/${editingTypeRow.slotLimit} USED · ${editingTypeRow.slotRemaining ?? 0} LEFT`}
+                    {editingTypeRow.slotNextFreeAt
+                      ? ` · NEXT FREE ${formatDateTime(editingTypeRow.slotNextFreeAt, timezone)}`
+                      : ''}
+                  </p>
+                )}
+              </div>
               <p className="font-mono text-2xs uppercase text-grey-light">
                 SHOW ON KIOSK OFF = HIDDEN FROM THE 4 HOUR TAB ON THE PUBLIC KIOSK. EVENT GUEST LINKS STILL WORK.
               </p>
@@ -1007,13 +1207,13 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                       className="h-4 w-4 accent-white"
                     />
                     <span className="font-mono text-xs uppercase text-white">
-                      LIMIT PLATES PER ROLLING SLOT
+                      GUEST LINK SUB-LIMIT
                     </span>
                   </label>
                   {typeForm.guestPlateLimitEnabled && (
                     <div className="w-32">
                       <Input
-                        label="Max plates"
+                        label="Guest slots"
                         type="number"
                         min="1"
                         max="9999"
@@ -1026,7 +1226,9 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                   )}
                 </div>
                 <p className="font-mono text-2xs uppercase text-grey-light">
-                  A SLOT FREES AFTER {typeForm.durationMinutes || DEFAULT_FTP_DURATION_MINUTES}{' '}
+                  OPTIONAL CAP FOR THE CUSTOMER ENTRY LINK ONLY. THE EFFECTIVE GUEST CAP IS
+                  THE TIGHTER OF THIS SUB-LIMIT AND THE TYPE&apos;S SLOT POOL. A SLOT FREES
+                  AFTER {typeForm.durationMinutes || DEFAULT_FTP_DURATION_MINUTES}{' '}
                   MINUTES. THE KIOSK SHOWS THE NEXT FREE TIME WHEN FULL.
                 </p>
                 {editingType &&
@@ -1131,6 +1333,21 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
             </div>
           )}
 
+          {newKioskPin && (
+            <div className="border border-success/50 bg-success/5 p-3 space-y-1">
+              <p className="font-mono text-xs font-bold uppercase text-success">
+                NEW EVENT PIN — SHOWN ONCE
+              </p>
+              <p className="font-mono text-2xl tracking-[0.3em] text-white">
+                {newKioskPin.pin}
+              </p>
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                GIVE THIS PIN TO THE EVENT GUESTS. IT ONLY OPENS A SHARED-PIN TYPE AND
+                DOES NOT CHANGE THE CUSTOMER ENTRY LINK PIN.
+              </p>
+            </div>
+          )}
+
           <div className="space-y-2">
             {types.length === 0 ? (
               <p className="font-mono text-xs text-grey-light">
@@ -1152,6 +1369,18 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                       </p>
                       <p className="font-mono text-2xs uppercase text-grey-light">
                         {type.claimUrl ?? 'NO CLAIM URL'}
+                      </p>
+                      <p className="font-mono text-2xs uppercase text-grey-light">
+                        {describeParkingWindow(type, todayKey(timezone))}
+                        {' · '}
+                        {type.slotLimit == null
+                          ? `${type.slotUsed} PARKED · NO APP LIMIT`
+                          : type.slotFull
+                            ? `FULL · ${type.slotUsed}/${type.slotLimit}`
+                            : `${type.slotUsed}/${type.slotLimit} USED · ${type.slotRemaining ?? 0} LEFT`}
+                        {type.slotNextFreeAt
+                          ? ` · NEXT FREE ${formatDateTime(type.slotNextFreeAt, timezone)}`
+                          : ''}
                       </p>
                       <p className="font-mono text-2xs uppercase text-grey-light">
                         {type.guestEntryEnabled
@@ -1193,11 +1422,28 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                           HIDDEN FROM KIOSK
                         </span>
                       )}
+                      {type.credentialMode === 'PIN' && (
+                        <span className="inline-block border border-white/60 px-2 py-0.5 font-mono text-2xs uppercase text-white">
+                          PIN ENTRY
+                        </span>
+                      )}
+                      {parkingTypeWindowState(type, todayKey(timezone)) === 'OPEN' && (
+                        <span className="inline-block border border-success/40 px-2 py-0.5 font-mono text-2xs uppercase text-success">
+                          OPEN TODAY
+                        </span>
+                      )}
                       <p className="font-mono text-2xs uppercase text-grey-light">
                         {type.adminPinSet
                           ? `ADMIN PIN ${type.adminPinHint ? `�?��?�${type.adminPinHint}` : 'SET'}`
                           : 'NO ADMIN PIN'}
                       </p>
+                      {type.credentialMode === 'PIN' && (
+                        <p className="font-mono text-2xs uppercase text-grey-light">
+                          {type.kioskPinSet
+                            ? `EVENT PIN ••••${type.kioskPinHint ?? ''}`
+                            : 'NO EVENT PIN'}
+                        </p>
+                      )}
                     </div>
                   </div>
                   {type.lastCheckMessage && (
@@ -1522,7 +1768,9 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                           ? 'ADMIN PIN'
                           : claim.credentialKind === 'GUEST'
                             ? 'CUSTOMER ENTRY'
-                            : claim.membershipNumber ?? 'MEMBER'}
+                            : claim.credentialKind === 'EVENT_PIN'
+                              ? 'EVENT PIN'
+                              : claim.membershipNumber ?? 'MEMBER'}
                         {claim.contactName ? ` · ${claim.contactName}` : ''}
                       </td>
                       <td className="p-2">

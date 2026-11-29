@@ -5,9 +5,12 @@
 // visible PENDING/FAILED record for the admin.
 
 import { Prisma, prisma } from '@hospo-ops/db'
+import { venueNow } from './availability'
 import { createManualToken } from './ftp-credentials.server'
 import { writeFtpEvidence } from './ftp-evidence.server'
 import { resolveFtpContact, shouldRememberMemberPlate } from './ftp-parking'
+import { ACTIVE_CLAIM_STATUSES, PENDING_RESERVE_MINUTES, claimSlotState } from './parking-capacity'
+import { parkingTypeAvailableOn } from './parking-window'
 import { isValidPlate, normalisePlate, wallClockParts } from './parking'
 import { type FtpClaimStatus } from './vpermit'
 import { claimWithVpermit } from './vpermit.server'
@@ -48,7 +51,7 @@ export interface SubmitFtpClaimArgs {
   venueId: string
   typeId: string
   memberId: string | null
-  credentialKind: 'MEMBER' | 'ADMIN_PIN' | 'GUEST'
+  credentialKind: 'MEMBER' | 'ADMIN_PIN' | 'GUEST' | 'EVENT_PIN'
   plate: string
   timezone: string
 }
@@ -134,6 +137,10 @@ export async function submitFtpClaim(
     },
   })
   if (!type || !type.claimUrl) return failure('THIS PARKING TYPE IS NOT AVAILABLE')
+  // The window gates availability; capacity stays rolling on durationMinutes.
+  if (!parkingTypeAvailableOn(type, venueNow(args.timezone).key)) {
+    return failure('THIS PARKING TYPE IS NOT AVAILABLE TODAY')
+  }
 
   const member = args.memberId
     ? await prisma.member.findFirst({
@@ -166,7 +173,7 @@ export async function submitFtpClaim(
         venueId: args.venueId,
         typeId: type.id,
         licensePlate: storedPlate,
-        status: 'CONFIRMED',
+        status: { in: ['CONFIRMED', 'PENDING'] },
         deletedAt: null,
         createdAt: { gte: since },
       },
@@ -174,7 +181,9 @@ export async function submitFtpClaim(
     })
     const today = wallClockParts(new Date(), args.timezone).date
     const existing = candidates.find(
-      (claim) => wallClockParts(claim.createdAt, args.timezone).date === today,
+      (claim) =>
+        claim.status === 'CONFIRMED' &&
+        wallClockParts(claim.createdAt, args.timezone).date === today,
     )
     if (existing) {
       return {
@@ -196,24 +205,115 @@ export async function submitFtpClaim(
         manualToken: null,
       }
     }
+    // A fresh PENDING row is an in-flight claim: a double tap must not start a
+    // second browser session for the same plate.
+    const pendingSince = Date.now() - PENDING_RESERVE_MINUTES * 60_000
+    const inFlight = candidates.find(
+      (claim) => claim.status === 'PENDING' && claim.createdAt.getTime() >= pendingSince,
+    )
+    if (inFlight) {
+      return {
+        claimId: inFlight.id,
+        status: 'PENDING',
+        ok: false,
+        message: 'THIS PLATE IS ALREADY STARTING — PLEASE WAIT',
+        plate,
+        typeName: type.name,
+        memberName,
+        validFrom: null,
+        validUntil: null,
+        locations: [],
+        fallbackUrl: null,
+        manualToken: null,
+      }
+    }
   }
 
-  const claim = await prisma.ftpClaim.create({
-    data: {
-      venueId: args.venueId,
-      typeId: type.id,
-      typeName: type.name,
-      memberId: member?.id ?? null,
-      membershipNumber: member?.membershipNumber ?? null,
-      credentialKind: args.credentialKind,
-      licensePlate: storedPlate,
-      contactName,
-      contactEmail,
-      contactPhone,
-      claimCode: type.claimCode,
-      status: 'PENDING',
-    },
+  // Reserve a slot under a per-type advisory lock. The credential check is
+  // advisory and two kiosks can race; the lock makes the re-count + insert one
+  // atomic step, so the soft limit cannot be overshot. vPermit is driven
+  // outside the lock (it takes tens of seconds).
+  const now = new Date()
+  const durationMinutes = type.durationMinutes > 0 ? type.durationMinutes : 240
+  const reservation = await prisma.$transaction(async (tx) => {
+    // Serialise the re-count + insert per type. `hashtext` maps the UUID to a
+    // bigint advisory-lock key; the lock releases when the transaction commits.
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${type.id})::bigint)`
+
+    const active = await tx.ftpClaim.findMany({
+      where: {
+        venueId: args.venueId,
+        typeId: type.id,
+        deletedAt: null,
+        status: { in: [...ACTIVE_CLAIM_STATUSES] },
+        createdAt: { gte: new Date(now.getTime() - durationMinutes * 60_000) },
+      },
+      select: { createdAt: true, status: true },
+    })
+    const state = claimSlotState({
+      claims: active,
+      durationMinutes,
+      limit: type.slotLimit,
+      now,
+    })
+    if (state.full) {
+      const refused = await tx.ftpClaim.create({
+        data: {
+          venueId: args.venueId,
+          typeId: type.id,
+          typeName: type.name,
+          memberId: member?.id ?? null,
+          membershipNumber: member?.membershipNumber ?? null,
+          credentialKind: args.credentialKind,
+          licensePlate: null,
+          contactName,
+          contactEmail,
+          contactPhone,
+          claimCode: type.claimCode,
+          status: 'SLOT_LIMIT',
+          message: 'THIS PARKING TYPE IS FULL',
+        },
+      })
+      return { ok: false as const, claimId: refused.id }
+    }
+
+    const created = await tx.ftpClaim.create({
+      data: {
+        venueId: args.venueId,
+        typeId: type.id,
+        typeName: type.name,
+        memberId: member?.id ?? null,
+        membershipNumber: member?.membershipNumber ?? null,
+        credentialKind: args.credentialKind,
+        licensePlate: storedPlate,
+        contactName,
+        contactEmail,
+        contactPhone,
+        claimCode: type.claimCode,
+        status: 'PENDING',
+      },
+    })
+    return { ok: true as const, claimId: created.id }
   })
+
+  if (!reservation.ok) {
+    return {
+      claimId: reservation.claimId,
+      status: 'SLOT_LIMIT',
+      ok: false,
+      message: 'THIS PARKING TYPE IS FULL',
+      plate,
+      typeName: type.name,
+      memberName,
+      validFrom: null,
+      validUntil: null,
+      locations: [],
+      fallbackUrl: null,
+      manualToken: null,
+    }
+  }
+
+  const claim = { id: reservation.claimId }
 
   const result = await claimWithVpermit({
     claimUrl: type.claimUrl,

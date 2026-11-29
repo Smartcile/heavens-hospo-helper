@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   GUEST_CLAIM_CREDENTIAL_KIND,
   describeGuestSlots,
+  effectiveGuestLimit,
   formatGuestNextFree,
   guestEntryLabel,
   guestPinError,
@@ -81,6 +82,35 @@ describe('guestSlotState', () => {
     expect(state.full).toBe(false)
     expect(state.remaining).toBeNull()
     expect(describeGuestSlots(state)).toBe('2 PLATES ENTERED')
+  })
+})
+
+describe('effectiveGuestLimit', () => {
+  it('uses the type pool when the guest sub-limit is off', () => {
+    expect(
+      effectiveGuestLimit({ typeSlotLimit: 50, limitEnabled: false, limit: 10 }),
+    ).toBe(50)
+  })
+
+  it('uses the guest sub-limit when the type has no pool', () => {
+    expect(
+      effectiveGuestLimit({ typeSlotLimit: null, limitEnabled: true, limit: 10 }),
+    ).toBe(10)
+  })
+
+  it('uses the tighter of the two limits', () => {
+    expect(
+      effectiveGuestLimit({ typeSlotLimit: 50, limitEnabled: true, limit: 10 }),
+    ).toBe(10)
+    expect(
+      effectiveGuestLimit({ typeSlotLimit: 5, limitEnabled: true, limit: 10 }),
+    ).toBe(5)
+  })
+
+  it('has no limit when neither is set', () => {
+    expect(
+      effectiveGuestLimit({ typeSlotLimit: null, limitEnabled: false, limit: null }),
+    ).toBeNull()
   })
 })
 

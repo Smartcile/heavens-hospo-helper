@@ -47,6 +47,12 @@ function row(overrides: Record<string, unknown> = {}) {
     adminPinEnabled: false,
     adminPinHash: null,
     adminPinHint: null,
+    credentialMode: 'MEMBER',
+    kioskPinHash: null,
+    kioskPinHint: null,
+    availableFrom: null,
+    availableUntil: null,
+    slotLimit: null,
     guestEntryEnabled: false,
     guestEntryLabel: null,
     guestEntryPinHash: null,
@@ -150,6 +156,54 @@ describe('PUT /api/admin/parking/ftp/types/[id]', () => {
     expect(typeUpdate.mock.calls[0][0].data).toMatchObject({
       plateRemovalRequiresPin: true,
       adminPinHash: 'hashed-pin',
+    })
+  })
+
+  it('rejects PIN entry before an event PIN exists', async () => {
+    const res = await PUT(req({ ...VALID, credentialMode: 'PIN' }), {
+      params: { id: 't1' },
+    })
+    expect(res?.status).toBe(422)
+    expect(await res!.json()).toEqual({
+      error: 'SET THE EVENT PIN BEFORE CHOOSING SHARED PIN ENTRY',
+    })
+    expect(typeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('saves PIN entry, the one-off window and the slot limit', async () => {
+    setLoaded({ kioskPinHash: 'hash', kioskPinHint: '56' })
+    const res = await PUT(
+      req({
+        ...VALID,
+        credentialMode: 'PIN',
+        availableFrom: '2026-11-29',
+        availableUntil: '2026-11-29',
+        slotLimit: 50,
+      }),
+      { params: { id: 't1' } },
+    )
+    expect(res?.status).toBe(200)
+    expect(typeUpdate.mock.calls[0][0].data).toMatchObject({
+      credentialMode: 'PIN',
+      availableFrom: new Date('2026-11-29T00:00:00.000Z'),
+      availableUntil: new Date('2026-11-29T00:00:00.000Z'),
+      slotLimit: 50,
+    })
+  })
+
+  it('clears the window and slot limit when the form leaves them blank', async () => {
+    setLoaded({
+      availableFrom: new Date('2026-11-29T00:00:00.000Z'),
+      availableUntil: new Date('2026-11-29T00:00:00.000Z'),
+      slotLimit: 50,
+    })
+    const res = await PUT(req(VALID), { params: { id: 't1' } })
+    expect(res?.status).toBe(200)
+    expect(typeUpdate.mock.calls[0][0].data).toMatchObject({
+      credentialMode: 'MEMBER',
+      availableFrom: null,
+      availableUntil: null,
+      slotLimit: null,
     })
   })
 })

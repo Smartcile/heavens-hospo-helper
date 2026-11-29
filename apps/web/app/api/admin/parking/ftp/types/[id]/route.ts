@@ -6,6 +6,7 @@ import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseFtpTypeInput } from '@/lib/ftp-parking'
 import { hashAdminPin } from '@/lib/ftp-credentials.server'
 import { ftpTypeAdminView } from '@/lib/ftp-admin-views'
+import { parkingWindowDate } from '@/lib/parking-window'
 import { pinHint } from '@/lib/vpermit'
 
 async function load(req: NextRequest, id: string) {
@@ -53,6 +54,13 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     )
   }
 
+  if (input.value.credentialMode === 'PIN' && !loaded.row.kioskPinHash) {
+    return NextResponse.json(
+      { error: 'SET THE EVENT PIN BEFORE CHOOSING SHARED PIN ENTRY' },
+      { status: 422 },
+    )
+  }
+
   const duplicate = await prisma.ftpParkingType.findFirst({
     where: {
       venueId: loaded.venueId,
@@ -86,6 +94,10 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       ...(newPin
         ? { adminPinHash: await hashAdminPin(newPin), adminPinHint: pinHint(newPin) }
         : {}),
+      credentialMode: input.value.credentialMode,
+      availableFrom: parkingWindowDate(input.value.availableFrom),
+      availableUntil: parkingWindowDate(input.value.availableUntil),
+      slotLimit: input.value.slotLimit,
       guestEntryEnabled: input.value.guestEntryEnabled,
       guestEntryLabel: input.value.guestEntryLabel,
       guestPlateLimitEnabled: input.value.guestPlateLimitEnabled,

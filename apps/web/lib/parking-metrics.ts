@@ -114,6 +114,7 @@ function bucketFor(status: string, system: ParkingMetricSystem): Bucket {
     status === 'FAILED' ||
     status === 'CAPTCHA_BLOCKED' ||
     status === 'EXHAUSTED' ||
+    status === 'SLOT_LIMIT' ||
     status === 'MANUAL_UNCONFIRMED'
   ) {
     return 'failed'

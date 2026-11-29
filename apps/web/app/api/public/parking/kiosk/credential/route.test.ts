@@ -6,11 +6,15 @@ const {
   resolveFtpCredential,
   createCredentialToken,
   ftpCredentialPublicView,
+  slotStateForType,
+  recordSlotLimitRefusal,
 } = vi.hoisted(() => ({
   resolveKioskAccess: vi.fn(),
   resolveFtpCredential: vi.fn(),
   createCredentialToken: vi.fn(),
   ftpCredentialPublicView: vi.fn(),
+  slotStateForType: vi.fn(),
+  recordSlotLimitRefusal: vi.fn(),
 }))
 
 vi.mock('@/lib/parking-kiosk-access.server', () => ({ resolveKioskAccess }))
@@ -18,6 +22,10 @@ vi.mock('@/lib/ftp-credentials.server', () => ({
   resolveFtpCredential,
   createCredentialToken,
   ftpCredentialPublicView,
+}))
+vi.mock('@/lib/parking-capacity.server', () => ({
+  slotStateForType,
+  recordSlotLimitRefusal,
 }))
 
 import { POST } from './route'
@@ -51,6 +59,14 @@ beforeEach(() => {
   })
   createCredentialToken.mockResolvedValue('signed-token')
   ftpCredentialPublicView.mockReturnValue(VIEW)
+  slotStateForType.mockResolvedValue({
+    used: 0,
+    limit: null,
+    remaining: null,
+    full: false,
+    nextFreeAt: null,
+  })
+  recordSlotLimitRefusal.mockResolvedValue('refusal-1')
 })
 
 describe('POST /api/public/parking/kiosk/credential', () => {
@@ -123,5 +139,55 @@ describe('POST /api/public/parking/kiosk/credential', () => {
     resolveFtpCredential.mockResolvedValue({ ok: false, reason: 'TYPE_UNAVAILABLE' })
     const res = await POST(req({ typeId: 't1', credential: '1234' }))
     expect(res.status).toBe(409)
+  })
+
+  it('accepts a shared event PIN in PIN mode', async () => {
+    resolveFtpCredential.mockResolvedValue({
+      ok: true,
+      credential: { kind: 'EVENT_PIN', type: { id: 't1' }, member: null },
+    })
+    ftpCredentialPublicView.mockReturnValue({ ...VIEW, kind: 'EVENT_PIN', member: null })
+
+    const res = await POST(req({ typeId: 't1', credential: '123456', mode: 'PIN' }))
+    expect(res.status).toBe(200)
+    expect(resolveFtpCredential).toHaveBeenCalledWith({
+      venueId: 'v1',
+      typeId: 't1',
+      credential: '123456',
+      mode: 'PIN',
+    })
+  })
+
+  it('rejects a short event PIN before resolving', async () => {
+    const res = await POST(req({ typeId: 't1', credential: '12', mode: 'PIN' }))
+    expect(res.status).toBe(401)
+    expect(resolveFtpCredential).not.toHaveBeenCalled()
+  })
+
+  it('refuses a full type before a token and records a soft-limit row', async () => {
+    slotStateForType.mockResolvedValue({
+      used: 1,
+      limit: 1,
+      remaining: 0,
+      full: true,
+      nextFreeAt: new Date('2026-11-29T12:00:00.000Z'),
+    })
+
+    const res = await POST(req({ typeId: 't1', credential: '123456', mode: 'PIN' }))
+    const body = await res.json()
+
+    expect(res.status).toBe(409)
+    expect(body).toEqual({
+      error: 'THIS PARKING TYPE IS FULL',
+      nextFreeAt: '2026-11-29T12:00:00.000Z',
+    })
+    expect(recordSlotLimitRefusal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        venueId: 'v1',
+        credentialKind: 'MEMBER',
+        message: 'THIS PARKING TYPE IS FULL',
+      }),
+    )
+    expect(createCredentialToken).not.toHaveBeenCalled()
   })
 })
