@@ -110,6 +110,26 @@ describe('claimSlotState', () => {
     )
   })
 
+  it('reports the session that actually frees a slot when used is over the limit', () => {
+    // A manager lowering the limit below the current count leaves the type
+    // over-full: several sessions must expire before a new car fits.
+    const state = claimSlotState({
+      claims: [10, 20, 30, 40, 50, 60, 70].map((minutes) =>
+        claim(minutes, 'CONFIRMED'),
+      ),
+      durationMinutes: 240,
+      limit: 5,
+      now: NOW,
+    })
+    expect(state.used).toBe(7)
+    expect(state.remaining).toBe(0)
+    expect(state.full).toBe(true)
+    // 7 -> 4 needs three expiries; the third oldest is 50 minutes old.
+    expect(state.nextFreeAt?.toISOString()).toBe(
+      new Date(NOW.getTime() + 190 * 60_000).toISOString(),
+    )
+  })
+
   it('counts every credential kind in the one shared pool', () => {
     // The counter deliberately has no credentialKind filter: member, EVENT_PIN,
     // ADMIN_PIN and GUEST claims all occupy the same slots.

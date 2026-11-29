@@ -24,11 +24,19 @@ export function ftpTypeAdminView(
   counts: { members: number; claims: number } = { members: 0, claims: 0 },
   guest: {
     used: number
+    limit: number | null
     remaining: number | null
     full: boolean
     nextFreeAt: string | null
     entryUrl: string
-  } = { used: 0, remaining: null, full: false, nextFreeAt: null, entryUrl: '' },
+  } = {
+    used: 0,
+    limit: null,
+    remaining: null,
+    full: false,
+    nextFreeAt: null,
+    entryUrl: '',
+  },
   usage: FtpTypeUsageView = EMPTY_USAGE,
 ) {
   return {
@@ -65,6 +73,7 @@ export function ftpTypeAdminView(
     guestEntryPinHint: row.guestEntryPinHint,
     guestPlateLimitEnabled: row.guestPlateLimitEnabled,
     guestPlateLimit: row.guestPlateLimit,
+    guestLimit: guest.limit,
     guestUsed: guest.used,
     guestRemaining: guest.remaining,
     guestFull: guest.full,

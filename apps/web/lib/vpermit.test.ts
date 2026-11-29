@@ -167,6 +167,7 @@ describe('claim status labels', () => {
     expect(isTerminalClaimStatus('PENDING')).toBe(false)
     expect(describeClaimStatus('ALREADY_CLAIMED')).toBe('ALREADY CLAIMED')
     expect(describeClaimStatus('CAPTCHA_BLOCKED')).toBe('BLOCKED')
+    expect(describeClaimStatus('SLOT_LIMIT')).toBe('SOFT LIMIT')
     expect(describeClaimStatus('MANUAL_CONFIRMED')).toBe('CONFIRMED MANUALLY')
     expect(describeClaimStatus('nonsense')).toBe('FAILED')
   })

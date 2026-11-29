@@ -4,6 +4,7 @@ const {
   typeFindFirst,
   memberFindFirst,
   claimFindMany,
+  claimFindFirst,
   claimCreate,
   claimUpdate,
   venueFindUnique,
@@ -20,6 +21,7 @@ const {
   typeFindFirst: vi.fn(),
   memberFindFirst: vi.fn(),
   claimFindMany: vi.fn(),
+  claimFindFirst: vi.fn(),
   claimCreate: vi.fn(),
   claimUpdate: vi.fn(),
   venueFindUnique: vi.fn(),
@@ -39,7 +41,12 @@ vi.mock('@hospo-ops/db', () => ({
   prisma: {
     ftpParkingType: { findFirst: typeFindFirst },
     member: { findFirst: memberFindFirst },
-    ftpClaim: { findMany: claimFindMany, create: claimCreate, update: claimUpdate },
+    ftpClaim: {
+      findMany: claimFindMany,
+      findFirst: claimFindFirst,
+      create: claimCreate,
+      update: claimUpdate,
+    },
     venue: { findUnique: venueFindUnique },
     memberPlate: {
       findFirst: plateFindFirst,
@@ -115,6 +122,7 @@ beforeEach(() => {
   typeFindFirst.mockResolvedValue(TYPE)
   memberFindFirst.mockResolvedValue(MEMBER)
   claimFindMany.mockResolvedValue([])
+  claimFindFirst.mockResolvedValue(null)
   claimCreate.mockResolvedValue({ id: 'c1' })
   claimUpdate.mockResolvedValue({})
   venueFindUnique.mockResolvedValue({ name: 'VENUE', timezone: 'Pacific/Auckland' })
@@ -128,7 +136,11 @@ beforeEach(() => {
     async (callback: (tx: unknown) => unknown) =>
       callback({
         $queryRaw: queryRaw,
-        ftpClaim: { findMany: claimFindMany, create: claimCreate },
+        ftpClaim: {
+          findMany: claimFindMany,
+          findFirst: claimFindFirst,
+          create: claimCreate,
+        },
       }),
   )
 })
@@ -208,26 +220,31 @@ describe('submitFtpClaim capacity and in-flight guard', () => {
     expect(claimCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({ status: 'SLOT_LIMIT', licensePlate: null }),
     })
+    expect(claimCreate).toHaveBeenCalledTimes(1)
     expect(claimWithVpermit).not.toHaveBeenCalled()
   })
 
   it('treats a fresh PENDING row for the same plate as in-flight', async () => {
-    claimFindMany.mockResolvedValue([
-      {
-        id: 'c9',
-        status: 'PENDING',
-        createdAt: new Date(),
-        validFrom: null,
-        validUntil: null,
-        locations: null,
-      },
-    ])
+    claimFindFirst.mockResolvedValue({ id: 'c9' })
 
     const result = await submit()
 
     expect(result.status).toBe('PENDING')
     expect(result.message).toContain('ALREADY STARTING')
+    expect(queryRaw).toHaveBeenCalled()
     expect(claimCreate).not.toHaveBeenCalled()
+    expect(claimWithVpermit).not.toHaveBeenCalled()
+  })
+
+  it('allows only one same-plate PENDING insert under the lock', async () => {
+    claimFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'c9' })
+
+    const first = await submit()
+    const second = await submit()
+
+    expect(first.status).toBe('CONFIRMED')
+    expect(second.status).toBe('PENDING')
+    expect(claimCreate).toHaveBeenCalledTimes(1)
   })
 
   it('re-checks the one-off window at claim time', async () => {

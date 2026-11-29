@@ -47,6 +47,7 @@ interface FtpType {
   guestEntryPinHint: string | null
   guestPlateLimitEnabled: boolean
   guestPlateLimit: number | null
+  guestLimit: number | null
   guestUsed: number
   guestRemaining: number | null
   guestFull: boolean
@@ -1241,9 +1242,9 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                           PIN {current.guestEntryPinSet ? `••••${current.guestEntryPinHint ?? ''}` : 'NOT SET'}
                           {' · '}
                           {current.guestFull
-                            ? `FULL · ${current.guestUsed}/${current.guestPlateLimit ?? '—'}`
-                            : current.guestPlateLimitEnabled
-                              ? `${current.guestRemaining ?? 0} OF ${current.guestPlateLimit ?? 0} SLOTS LEFT`
+                            ? `FULL · ${current.guestUsed}/${current.guestLimit ?? current.guestUsed}`
+                            : current.guestRemaining != null
+                              ? `${current.guestRemaining} OF ${current.guestLimit ?? current.guestUsed} SLOTS LEFT`
                               : `${current.guestUsed} PLATES IN THE WINDOW`}
                           {current.guestFull && current.guestNextFreeAt
                             ? ` · NEXT FREE ${formatDateTime(current.guestNextFreeAt, timezone)}`
@@ -1666,6 +1667,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                 { value: 'FAILED', label: 'FAILED' },
                 { value: 'CAPTCHA_BLOCKED', label: 'BLOCKED' },
                 { value: 'EXHAUSTED', label: 'NO SLOTS' },
+                { value: 'SLOT_LIMIT', label: 'SOFT LIMIT' },
                 { value: 'MANUAL_CONFIRMED', label: 'MANUAL CONFIRMED' },
                 { value: 'MANUAL_UNCONFIRMED', label: 'MANUAL NOT CONFIRMED' },
               ]}

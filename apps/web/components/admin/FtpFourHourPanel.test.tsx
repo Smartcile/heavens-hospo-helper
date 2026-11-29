@@ -62,6 +62,7 @@ const TYPE = {
   guestEntryPinHint: null,
   guestPlateLimitEnabled: false,
   guestPlateLimit: null,
+  guestLimit: null,
   guestUsed: 3,
   guestRemaining: null,
   guestFull: false,
@@ -148,5 +149,82 @@ describe('FtpFourHourPanel', () => {
     const [url, init] = fetchMock.mock.calls[1]
     expect(String(url)).toContain('/api/admin/parking/ftp/types/t1/kiosk-pin')
     expect(JSON.parse(String(init.body))).toEqual({ venueId: 'v1' })
+  })
+
+  it('offers SOFT LIMIT in the plate log filter and renders it warning-toned', async () => {
+    const claim = {
+      id: 'claim-1',
+      typeId: 't1',
+      typeName: 'EVENT DAY',
+      memberId: null,
+      membershipNumber: null,
+      credentialKind: 'EVENT_PIN',
+      licensePlate: null,
+      contactName: null,
+      contactEmail: null,
+      contactPhone: null,
+      claimCode: '12345',
+      status: 'SLOT_LIMIT',
+      message: 'THIS PARKING TYPE IS FULL',
+      httpStatus: null,
+      validFrom: null,
+      validUntil: null,
+      locations: [],
+      evidencePdfPath: null,
+      evidenceImagePath: null,
+      evidenceHtmlPath: null,
+      durationMs: null,
+      note: null,
+      createdAt: new Date().toISOString(),
+    }
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) =>
+      String(input).includes('/ftp/claims?')
+        ? jsonResponse({ claims: [claim], total: 1, timezone: 'Pacific/Auckland' })
+        : jsonResponse({ types: [TYPE], timezone: 'Pacific/Auckland' }),
+    )
+
+    render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
+    fireEvent.click(await screen.findByRole('button', { name: /PLATE LOG/ }))
+
+    const statusFilter = (await screen.findByDisplayValue(
+      'ALL STATUSES',
+    )) as HTMLSelectElement
+    expect(
+      Array.from(statusFilter.options).some(
+        (option) => option.value === 'SLOT_LIMIT' && option.textContent === 'SOFT LIMIT',
+      ),
+    ).toBe(true)
+
+    const labels = await screen.findAllByText('SOFT LIMIT')
+    const badge = labels.find((element) => element.tagName !== 'OPTION')
+    expect(badge?.className).toContain('text-warning')
+  })
+
+  it('shows the effective guest limit instead of a missing sub-limit denominator', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        types: [
+          {
+            ...TYPE,
+            guestEntryEnabled: true,
+            guestEntryPinSet: true,
+            guestPlateLimitEnabled: false,
+            guestPlateLimit: null,
+            guestLimit: 5,
+            guestUsed: 7,
+            guestRemaining: 0,
+            guestFull: true,
+            guestNextFreeAt: null,
+          },
+        ],
+        timezone: 'Pacific/Auckland',
+      }),
+    )
+
+    render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'EDIT' }))
+
+    expect(screen.getByText(/FULL · 7\/5/)).toBeInTheDocument()
+    expect(screen.queryByText(/FULL · 7\/—/)).toBeNull()
   })
 })

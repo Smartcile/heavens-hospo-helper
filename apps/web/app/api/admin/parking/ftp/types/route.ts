@@ -58,6 +58,7 @@ export async function GET(req: NextRequest) {
         { members: type._count.members, claims: type._count.claims },
         {
           used: guest.used,
+          limit: guest.limit,
           remaining: guest.remaining,
           full: guest.full,
           nextFreeAt: guest.nextFreeAt,

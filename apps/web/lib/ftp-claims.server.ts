@@ -173,7 +173,7 @@ export async function submitFtpClaim(
         venueId: args.venueId,
         typeId: type.id,
         licensePlate: storedPlate,
-        status: { in: ['CONFIRMED', 'PENDING'] },
+        status: 'CONFIRMED',
         deletedAt: null,
         createdAt: { gte: since },
       },
@@ -181,9 +181,7 @@ export async function submitFtpClaim(
     })
     const today = wallClockParts(new Date(), args.timezone).date
     const existing = candidates.find(
-      (claim) =>
-        claim.status === 'CONFIRMED' &&
-        wallClockParts(claim.createdAt, args.timezone).date === today,
+      (claim) => wallClockParts(claim.createdAt, args.timezone).date === today,
     )
     if (existing) {
       return {
@@ -205,28 +203,6 @@ export async function submitFtpClaim(
         manualToken: null,
       }
     }
-    // A fresh PENDING row is an in-flight claim: a double tap must not start a
-    // second browser session for the same plate.
-    const pendingSince = Date.now() - PENDING_RESERVE_MINUTES * 60_000
-    const inFlight = candidates.find(
-      (claim) => claim.status === 'PENDING' && claim.createdAt.getTime() >= pendingSince,
-    )
-    if (inFlight) {
-      return {
-        claimId: inFlight.id,
-        status: 'PENDING',
-        ok: false,
-        message: 'THIS PLATE IS ALREADY STARTING — PLEASE WAIT',
-        plate,
-        typeName: type.name,
-        memberName,
-        validFrom: null,
-        validUntil: null,
-        locations: [],
-        fallbackUrl: null,
-        manualToken: null,
-      }
-    }
   }
 
   // Reserve a slot under a per-type advisory lock. The credential check is
@@ -239,6 +215,27 @@ export async function submitFtpClaim(
     // Serialise the re-count + insert per type. `hashtext` maps the UUID to a
     // bigint advisory-lock key; the lock releases when the transaction commits.
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${type.id})::bigint)`
+
+    // Same-plate in-flight guard, inside the lock: two near-simultaneous taps
+    // can both pass the earlier CONFIRMED check, so only one may insert PENDING.
+    if (storedPlate) {
+      const pendingSince = new Date(now.getTime() - PENDING_RESERVE_MINUTES * 60_000)
+      const inFlight = await tx.ftpClaim.findFirst({
+        where: {
+          venueId: args.venueId,
+          typeId: type.id,
+          licensePlate: storedPlate,
+          status: 'PENDING',
+          deletedAt: null,
+          createdAt: { gte: pendingSince },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true },
+      })
+      if (inFlight) {
+        return { ok: false as const, kind: 'IN_FLIGHT' as const, claimId: inFlight.id }
+      }
+    }
 
     const active = await tx.ftpClaim.findMany({
       where: {
@@ -274,7 +271,7 @@ export async function submitFtpClaim(
           message: 'THIS PARKING TYPE IS FULL',
         },
       })
-      return { ok: false as const, claimId: refused.id }
+      return { ok: false as const, kind: 'SLOT_LIMIT' as const, claimId: refused.id }
     }
 
     const created = await tx.ftpClaim.create({
@@ -297,6 +294,22 @@ export async function submitFtpClaim(
   })
 
   if (!reservation.ok) {
+    if (reservation.kind === 'IN_FLIGHT') {
+      return {
+        claimId: reservation.claimId,
+        status: 'PENDING',
+        ok: false,
+        message: 'THIS PLATE IS ALREADY STARTING — PLEASE WAIT',
+        plate,
+        typeName: type.name,
+        memberName,
+        validFrom: null,
+        validUntil: null,
+        locations: [],
+        fallbackUrl: null,
+        manualToken: null,
+      }
+    }
     return {
       claimId: reservation.claimId,
       status: 'SLOT_LIMIT',

@@ -105,7 +105,18 @@ export function claimSlotState(input: ClaimSlotInput): ClaimSlotState {
   const limit = normaliseSlotLimit(input.limit)
   const remaining = limit == null ? null : Math.max(0, limit - used)
   const full = limit != null && used >= limit
-  const nextFreeAt = full ? new Date(active[0].getTime() + duration * 60_000) : null
+
+  // The slot frees when enough of the oldest sessions expire to get back under
+  // the limit. When used === limit that is the oldest session; after a limit
+  // reduction (used > limit) it is the (used - limit)-th oldest (0-based).
+  const freeIndex =
+    limit == null || active.length === 0
+      ? 0
+      : Math.max(0, Math.min(active.length - 1, used - limit))
+  const nextFreeAt =
+    full && active.length > 0
+      ? new Date(active[freeIndex].getTime() + duration * 60_000)
+      : null
 
   return { used, limit, remaining, full, nextFreeAt }
 }
