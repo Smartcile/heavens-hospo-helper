@@ -1,6 +1,9 @@
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { cookies } from 'next/headers'
+import { prisma } from '@hospo-ops/db'
+import { resolveAccess } from '@/lib/permissions'
+import { resolveEffectiveVenueId } from '@/lib/venue-scope'
 import { OpsClient } from '@/components/admin/OpsClient'
 
 export default async function OpsPage() {
@@ -9,13 +12,53 @@ export default async function OpsPage() {
 
   // The sidebar venue selection drives this page: the admin-active-venue
   // cookie when set, else the user's default venue.
-  const activeVenueId = cookies().get('admin-active-venue')?.value ?? session.user.defaultVenueId ?? undefined
+  const cookieVenueId = cookies().get('admin-active-venue')?.value ?? null
+  const activeVenueId = cookieVenueId ?? session.user.defaultVenueId ?? undefined
+
+  // The menu builder's REFERENCE TABLE → shortcut opens the playbook: VIEW is
+  // enough to open an existing table, but starting a new one needs CREATE (its
+  // SAVE would 403). A restricted manager's grants decide both.
+  const staff =
+    session.user.role === 'MANAGER'
+      ? await prisma.staff.findUnique({ where: { id: session.user.id }, select: { restricted: true } })
+      : null
+  const effectiveVenueId = resolveEffectiveVenueId(session, cookieVenueId) ?? session.user.venueId
+  const grants = staff?.restricted
+    ? await prisma.staffPermission.findMany({
+        where: { staffId: session.user.id, venueId: effectiveVenueId, deletedAt: null },
+        select: { permissionKey: true },
+      })
+    : []
+  const access = {
+    role: session.user.role,
+    restricted: staff?.restricted ?? false,
+    grants: grants.map((g) => g.permissionKey),
+  }
+  const canViewGuides = resolveAccess(access, 'training.playbook.view')
+  const canCreateGuides = resolveAccess(access, 'training.playbook.create')
+
+  // Which saved menus already have a reference table? Only a view-only manager
+  // needs the list (to hide a shortcut that could not create one); anyone with
+  // CREATE keeps the shortcut on every saved menu. The menu builder and
+  // /api/admin/menus both show a MANAGER their home venue, so match that —
+  // an active-venue cookie must not hide a home-venue table.
+  const menuVenueId = session.user.role === 'ADMIN' ? activeVenueId ?? session.user.venueId : session.user.venueId
+  const linked = canViewGuides && !canCreateGuides
+    ? await prisma.guide.findMany({
+        where: { venueId: menuVenueId, sourceMenuId: { not: null }, deletedAt: null },
+        select: { sourceMenuId: true },
+      })
+    : []
+  const linkedMenuIds = [...new Set(linked.map((g) => g.sourceMenuId).filter((id): id is string => !!id))]
 
   return (
     <OpsClient
       role={session.user.role}
       sessionVenueId={session.user.venueId}
       defaultVenueId={activeVenueId}
+      canViewGuides={canViewGuides}
+      canCreateGuides={canCreateGuides}
+      linkedMenuIds={linkedMenuIds}
     />
   )
 }

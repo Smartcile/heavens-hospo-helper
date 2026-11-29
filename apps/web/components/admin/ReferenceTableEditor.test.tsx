@@ -68,4 +68,26 @@ describe('ReferenceTableEditor', () => {
     setup({ columns: [{ key: 'image', label: 'IMAGE', type: 'MENU_FIELD', menuField: 'IMAGE' }] })
     expect(screen.getByText('SHARED WITH THE PRODUCT')).toBeTruthy()
   })
+
+  it('previews the recipe build and size prices as read-only derived text', () => {
+    setup({
+      columns: [
+        { key: 'build', label: 'RECIPE BUILD', type: 'MENU_FIELD', menuField: 'BUILD' },
+        { key: 'sizes', label: 'PRICE BY SIZE', type: 'MENU_FIELD', menuField: 'SIZES' },
+      ],
+      products: [
+        {
+          ...PRODUCTS[0],
+          build: 'BEEF BURGER\n1.5 KILOGRAM BEEF MINCE',
+          sizes: 'GLASS $12.00\nBOTTLE $48.00',
+        },
+      ],
+    })
+    const hasText = (text: string) => (_: unknown, el: Element | null) => el?.textContent === text
+    expect(screen.getAllByText(hasText('BEEF BURGER\n1.5 KILOGRAM BEEF MINCE')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(hasText('GLASS $12.00\nBOTTLE $48.00')).length).toBeGreaterThan(0)
+    // Derived columns never render an editable input.
+    expect(screen.queryByLabelText('RECIPE BUILD for item 1')).toBeNull()
+    expect(screen.queryByLabelText('PRICE BY SIZE for item 1')).toBeNull()
+  })
 })

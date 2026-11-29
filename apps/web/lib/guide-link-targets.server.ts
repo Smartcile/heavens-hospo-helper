@@ -3,8 +3,7 @@
 // options route so the ~8-query fan-out is defined once.
 
 import { prisma } from '@hospo-ops/db'
-import { summariseMethods, summariseServes } from '@/lib/menu-serves'
-import { formatEquipment } from '@/lib/reference-table'
+import { REFERENCE_MENU_ITEM_SELECT, toReferenceMenuItem } from '@/lib/reference-table.server'
 
 export interface GuideLinkTargetOption {
   value: string
@@ -47,33 +46,7 @@ export async function loadGuideLinkTargets(venueId: string) {
     }),
     prisma.menuItem.findMany({
       where: { ...scope, isActive: true },
-      select: {
-        id: true,
-        name: true,
-        price: true,
-        description: true,
-        imageUrl: true,
-        dietaryInfo: true,
-        tastingNotes: true,
-        vintage: true,
-        howToServe: true,
-        inventoryLinks: {
-          where: { deletedAt: null },
-          select: { qty: true, inventoryItem: { select: { name: true } } },
-        },
-        serves: {
-          where: { deletedAt: null },
-          orderBy: { sortOrder: 'asc' },
-          select: {
-            method: true,
-            label: true,
-            qty: true,
-            uom: { select: { name: true } },
-            recipe: { select: { name: true } },
-            inventoryItem: { select: { name: true } },
-          },
-        },
-      },
+      select: REFERENCE_MENU_ITEM_SELECT,
       orderBy: { name: 'asc' },
     }),
     // Menus (groups) with their ordered, live product ids — lets a reference
@@ -106,23 +79,9 @@ export async function loadGuideLinkTargets(venueId: string) {
       label: s.department ? `${s.department.name} → ${s.name}` : s.name,
     })),
     RECIPE: recipes.map((r) => ({ value: r.id, label: r.name })),
-    // Products for a product-reference table's linked-product column. Full
-    // fields (not just id/name/price) so the editor's derived columns render.
-    MENU_ITEM: menuItems.map((m) => ({
-      value: m.id,
-      label: m.price ? `${m.name} — $${m.price.toFixed(2)}` : m.name,
-      name: m.name,
-      price: m.price,
-      description: m.description,
-      imageUrl: m.imageUrl,
-      dietaryInfo: m.dietaryInfo,
-      tastingNotes: m.tastingNotes,
-      vintage: m.vintage,
-      howToServe: m.howToServe,
-      equipment: formatEquipment(m.inventoryLinks.map((l) => ({ name: l.inventoryItem.name, qty: l.qty }))),
-      serveMethod: summariseMethods(m.serves),
-      serveSummary: summariseServes(m.serves),
-    })),
+    // Products for a product-reference table's linked-product column. The full
+    // derived-cell shape (not just id/name/price) so the editor's columns render.
+    MENU_ITEM: menuItems.map((m) => ({ ...toReferenceMenuItem(m), value: m.id, label: m.price ? `${m.name} — $${m.price.toFixed(2)}` : m.name })),
     // Menus a reference table can source its rows from.
     MENU: menus.map((m) => ({
       value: m.id,
