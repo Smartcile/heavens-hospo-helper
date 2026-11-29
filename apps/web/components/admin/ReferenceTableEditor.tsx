@@ -40,6 +40,8 @@ export interface ReferenceProductOption {
   equipment?: string | null
   serveMethod?: string | null
   serveSummary?: string | null
+  build?: string | null
+  sizes?: string | null
 }
 
 interface Props {
@@ -95,6 +97,8 @@ export function ReferenceTableEditor({
       equipment: p.equipment ?? null,
       serveMethod: p.serveMethod ?? null,
       serveSummary: p.serveSummary ?? null,
+      build: p.build ?? null,
+      sizes: p.sizes ?? null,
     }
   }
 
@@ -233,7 +237,7 @@ export function ReferenceTableEditor({
                           </span>
                         </div>
                       ) : col.type === 'MENU_FIELD' || col.type === 'METHOD' || col.type === 'SERVE' ? (
-                        <span className="font-mono text-xs text-grey-light">
+                        <span className="font-mono text-xs text-grey-light whitespace-pre-line">
                           {displayCellText({ menuItem: mi, cells: row.cells }, col) ?? '—'}
                         </span>
                       ) : col.type === 'IMAGE' ? (

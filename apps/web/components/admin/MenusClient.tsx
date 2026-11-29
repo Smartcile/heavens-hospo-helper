@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { pushToast } from '@/components/ui/Toast'
@@ -11,7 +12,22 @@ import { MenuBuilder, type MenuOptionProduct, type MenuOptionStock } from '@/com
 import { MenuImportModal } from '@/components/admin/MenuImportModal'
 import type { MenuShape } from '@/lib/menu-lines'
 
-export function MenusClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string | null }) {
+export function MenusClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  canViewGuides = true,
+  canCreateGuides = true,
+  linkedMenuIds = [],
+}: {
+  role: string
+  sessionVenueId: string
+  defaultVenueId?: string | null
+  canViewGuides?: boolean
+  canCreateGuides?: boolean
+  linkedMenuIds?: string[]
+}) {
+  const router = useRouter()
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [menus, setMenus] = useState<MenuShape[]>([])
   const [products, setProducts] = useState<MenuOptionProduct[]>([])
@@ -126,6 +142,10 @@ export function MenusClient({ role, sessionVenueId, defaultVenueId }: { role: st
           onClose={() => setSelectedId(null)}
           onSaved={() => { setSelectedId(null); load() }}
           onOpenServes={(line) => setServesItem(line)}
+          canViewGuides={canViewGuides}
+          canCreateGuides={canCreateGuides}
+          hasReferenceTable={!!editingMenu && linkedMenuIds.includes(editingMenu.id)}
+          onOpenReferenceTable={(menuId) => router.push(`/admin/training?tab=playbook&menu=${encodeURIComponent(menuId)}`)}
         />
       )}
 

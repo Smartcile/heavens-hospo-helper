@@ -124,6 +124,28 @@ function selectWithOptionValue(value: string): HTMLSelectElement | undefined {
   ) as HTMLSelectElement | undefined
 }
 
+// A menu-linked PRODUCT_REFERENCE guide, for the REFERENCE TABLE → shortcut.
+const TABLE_GUIDE = {
+  id: 'g3', title: 'TAP BEER REFERENCE', description: null, category: 'BEVERAGE',
+  guideType: 'PRODUCT_REFERENCE', bodyHtml: null, venueId: 'v1', departmentId: null,
+  folderId: null, sourceMenuId: 'menu1', status: 'DRAFT', isTracked: false,
+  isOnboarding: false, requiresSignOff: false, legacyToolsNote: null,
+  steps: [], taskGuides: [], audiences: [], department: null,
+  tableColumns: [{ key: 'item', label: 'ITEM', type: 'MENU_ITEM' }],
+  tableRows: [], _count: { tableRows: 0 },
+}
+
+function mockFetchWithMenuTable() {
+  const base = mockFetchWithMenu()
+  return vi.fn((url: string) => {
+    const u = String(url)
+    if (u.startsWith('/api/admin/guides?') || u === '/api/admin/guides') {
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([TABLE_GUIDE]) })
+    }
+    return base(url)
+  }) as unknown as typeof fetch
+}
+
 describe('GuidesClient', () => {
   beforeEach(() => { globalThis.fetch = mockFetch(); pdfMocks.PdfViewerModal.mockReset() })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
@@ -243,6 +265,58 @@ describe('GuidesClient', () => {
     await waitFor(() => expect(screen.getByText('Items (2)')).toBeTruthy())
     expect(screen.getByText('ASAHI')).toBeTruthy()
     expect(screen.getByText('PERONI')).toBeTruthy()
+  })
+
+  // ?menu=<id> is the menu builder's REFERENCE TABLE → shortcut.
+  it('opens the menu\'s existing reference table for ?menu=<id>', async () => {
+    globalThis.fetch = mockFetchWithMenuTable()
+    const onHandled = vi.fn()
+    // VIEW is enough for an existing table — no CREATE grant needed.
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" initialMenuId="menu1" onInitialMenuHandled={onHandled} canCreateGuides={false} />)
+
+    await waitFor(() => expect(screen.getByText('EDIT GUIDE')).toBeTruthy())
+    expect(screen.getByPlaceholderText('HOW TO CLEAN THE COFFEE MACHINE')).toHaveValue('TAP BEER REFERENCE')
+    await waitFor(() => expect(onHandled).toHaveBeenCalled())
+  })
+
+  it('starts a prefilled reference table when the menu has no table yet', async () => {
+    globalThis.fetch = mockFetchWithMenu()
+    const onHandled = vi.fn()
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" initialMenuId="menu1" onInitialMenuHandled={onHandled} />)
+
+    await waitFor(() => expect(screen.getByText('NEW GUIDE')).toBeTruthy())
+    expect(screen.getByPlaceholderText('HOW TO CLEAN THE COFFEE MACHINE')).toHaveValue('TAP BEER')
+    // PRODUCT_REFERENCE is selected with the default columns and the menu's products.
+    await waitFor(() => expect(screen.getByText('Items (2)')).toBeTruthy())
+    expect(screen.getByText('ASAHI')).toBeTruthy()
+    expect(screen.getByText('PERONI')).toBeTruthy()
+    // The source menu is pinned, so re-sync and provenance keep pointing at it.
+    expect(selectWithOptionValue('menu1')?.value).toBe('menu1')
+    await waitFor(() => expect(onHandled).toHaveBeenCalled())
+
+    fireEvent.click(screen.getByText('SAVE GUIDE'))
+    await waitFor(() => {
+      const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      const post = calls.find(
+        (c) => String(c[0]) === '/api/admin/guides' && (c[1] as RequestInit | undefined)?.method === 'POST',
+      )
+      expect(post).toBeTruthy()
+      const body = JSON.parse((post![1] as RequestInit).body as string)
+      expect(body).toMatchObject({ guideType: 'PRODUCT_REFERENCE', sourceMenuId: 'menu1', title: 'TAP BEER' })
+      expect(body.rows.map((r: { menuItemId: string }) => r.menuItemId)).toEqual(['p1', 'p2'])
+    })
+  })
+
+  it('explains a missing table instead of prefilling it without create access', async () => {
+    globalThis.fetch = mockFetchWithMenu()
+    const onHandled = vi.fn()
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" initialMenuId="menu1" onInitialMenuHandled={onHandled} canCreateGuides={false} />)
+
+    await waitFor(() => expect(screen.getByText('NO REFERENCE TABLE')).toBeTruthy())
+    expect(screen.getByText(/TAP BEER HAS NO REFERENCE TABLE YET/)).toBeTruthy()
+    expect(screen.queryByText('SAVE GUIDE')).toBeNull()
+    expect(screen.queryByText('NEW GUIDE')).toBeNull()
+    await waitFor(() => expect(onHandled).toHaveBeenCalled())
   })
 
   it('files a guide into a folder when its card is dragged onto the folder', async () => {
