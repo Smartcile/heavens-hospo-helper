@@ -5183,6 +5183,22 @@ model FtpParkingType {
   adminPinEnabled  Boolean   @default(false)
   adminPinHash     String?
   adminPinHint     String?
+  // How the public kiosk authenticates this type. MEMBER (default) asks for a
+  // membership number; PIN asks for one shared event PIN (kioskPinHash) and
+  // rejects a membership number. The kiosk PIN is set from Settings -> FTP via
+  // its own route and is separate from the customer-entry PIN.
+  credentialMode   String    @default("MEMBER") // MEMBER | PIN
+  kioskPinHash     String?
+  kioskPinHint     String?
+  // Optional one-off availability window (inclusive venue-local dates). Both
+  // null = always available. Event types use this so the extra vPermit spaces
+  // are only offered on the event day.
+  availableFrom    DateTime? @db.Date
+  availableUntil   DateTime? @db.Date
+  // App-side soft cap on cars parked at once. One shared pool per type: member,
+  // EVENT_PIN, ADMIN_PIN and guest-entry claims all consume the same slots.
+  // null = no app limit; vPermit remains the hard authority.
+  slotLimit        Int?
   // Event guest entry for this link. A shared PIN opens the public page and
   // every plate is submitted to this type's vPermit claim URL. The rolling
   // limit counts confirmed guest claims inside the type's duration window.
@@ -5282,13 +5298,13 @@ model FtpClaim {
   typeName          String
   memberId          String?
   membershipNumber  String?
-  credentialKind    String    @default("MEMBER") // MEMBER | ADMIN_PIN
+  credentialKind    String    @default("MEMBER") // MEMBER | ADMIN_PIN | GUEST | EVENT_PIN
   licensePlate      String?
   contactName       String?
   contactEmail      String?
   contactPhone      String?
   claimCode         String?
-  status            String    @default("PENDING") // PENDING | CONFIRMED | FAILED | ALREADY_CLAIMED | EXHAUSTED | CAPTCHA_BLOCKED | MANUAL_OPENED | MANUAL_CONFIRMED | MANUAL_UNCONFIRMED
+  status            String    @default("PENDING") // PENDING | CONFIRMED | FAILED | ALREADY_CLAIMED | EXHAUSTED | CAPTCHA_BLOCKED | SLOT_LIMIT | MANUAL_OPENED | MANUAL_CONFIRMED | MANUAL_UNCONFIRMED
   message           String?
   httpStatus        Int?
   validFrom         String?

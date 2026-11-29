@@ -5,11 +5,16 @@ import {
   ftpCredentialPublicView,
   resolveFtpCredential,
 } from '@/lib/ftp-credentials.server'
+import {
+  recordSlotLimitRefusal,
+  slotStateForType,
+} from '@/lib/parking-capacity.server'
 import { clientKey, createRateLimiter } from '@/lib/rate-limit'
 import { isValidAdminPin, isValidMembershipNumber } from '@/lib/vpermit'
 
 // Public 4-hour kiosk credential step. A membership number is the primary
-// credential; the type's optional admin PIN is a staff/testing fallback.
+// credential on a MEMBER type; a PIN-mode type asks for its shared event PIN
+// instead. The type's optional admin PIN is a staff/testing fallback.
 // The response is a short-lived signed token, never the member's contact data.
 
 const limiter = createRateLimiter(8, 60_000)
@@ -30,15 +35,25 @@ export async function POST(req: NextRequest) {
 
   const typeId = typeof body.typeId === 'string' ? body.typeId : ''
   const credential = typeof body.credential === 'string' ? body.credential.trim() : ''
-  const mode = body.mode === 'ADMIN' ? 'ADMIN' : 'MEMBER'
+  const mode: 'MEMBER' | 'ADMIN' | 'PIN' =
+    body.mode === 'ADMIN' ? 'ADMIN' : body.mode === 'PIN' ? 'PIN' : 'MEMBER'
   if (!typeId) return noStore({ error: 'CHOOSE A PARKING TYPE' }, 422)
   if (!credential) {
     return noStore(
-      { error: mode === 'ADMIN' ? 'ENTER THE ADMIN PIN' : 'ENTER YOUR MEMBERSHIP NUMBER' },
+      {
+        error:
+          mode === 'ADMIN'
+            ? 'ENTER THE ADMIN PIN'
+            : mode === 'PIN'
+              ? 'ENTER THE EVENT PIN'
+              : 'ENTER YOUR MEMBERSHIP NUMBER',
+      },
       422,
     )
   }
-  if (mode === 'ADMIN' ? !isValidAdminPin(credential) : !isValidMembershipNumber(credential)) {
+  if (
+    mode === 'MEMBER' ? !isValidMembershipNumber(credential) : !isValidAdminPin(credential)
+  ) {
     return noStore({ error: 'NOT RECOGNISED — SPEAK WITH STAFF' }, 401)
   }
 
@@ -53,6 +68,33 @@ export async function POST(req: NextRequest) {
       return noStore({ error: 'THIS PARKING TYPE IS NOT AVAILABLE' }, 409)
     }
     return noStore({ error: 'NOT RECOGNISED — SPEAK WITH STAFF' }, 401)
+  }
+
+  // The soft slot pool is enforced before a token is issued so the kiosk can
+  // show FULL instead of starting a claim that must fail. The claim re-checks
+  // atomically; this check is the honest, early answer. A refusal is logged
+  // with no plate so demand past the soft limit is measurable.
+  const state = await slotStateForType(result.credential.type)
+  if (state.full) {
+    try {
+      await recordSlotLimitRefusal({
+        venueId: access.venueId,
+        type: result.credential.type,
+        memberId: result.credential.member?.id ?? null,
+        membershipNumber: result.credential.member?.membershipNumber ?? null,
+        credentialKind: result.credential.kind,
+        message: 'THIS PARKING TYPE IS FULL',
+      })
+    } catch {
+      // Measurement only; the refusal below still applies.
+    }
+    return noStore(
+      {
+        error: 'THIS PARKING TYPE IS FULL',
+        nextFreeAt: state.nextFreeAt?.toISOString() ?? null,
+      },
+      409,
+    )
   }
 
   const token = await createCredentialToken(result.credential)

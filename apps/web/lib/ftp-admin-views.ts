@@ -3,17 +3,41 @@
 
 import type { FtpClaim, FtpParkingType, Member, MemberPlate } from '@hospo-ops/db'
 import { sortMemberPlates } from './ftp-parking'
+import { parkingDateKey } from './parking-window'
+
+export interface FtpTypeUsageView {
+  used: number
+  remaining: number | null
+  full: boolean
+  nextFreeAt: string | null
+}
+
+const EMPTY_USAGE: FtpTypeUsageView = {
+  used: 0,
+  remaining: null,
+  full: false,
+  nextFreeAt: null,
+}
 
 export function ftpTypeAdminView(
   row: FtpParkingType,
   counts: { members: number; claims: number } = { members: 0, claims: 0 },
   guest: {
     used: number
+    limit: number | null
     remaining: number | null
     full: boolean
     nextFreeAt: string | null
     entryUrl: string
-  } = { used: 0, remaining: null, full: false, nextFreeAt: null, entryUrl: '' },
+  } = {
+    used: 0,
+    limit: null,
+    remaining: null,
+    full: false,
+    nextFreeAt: null,
+    entryUrl: '',
+  },
+  usage: FtpTypeUsageView = EMPTY_USAGE,
 ) {
   return {
     id: row.id,
@@ -33,12 +57,23 @@ export function ftpTypeAdminView(
     adminPinEnabled: row.adminPinEnabled,
     adminPinSet: Boolean(row.adminPinHash),
     adminPinHint: row.adminPinHint,
+    credentialMode: row.credentialMode === 'PIN' ? 'PIN' : 'MEMBER',
+    kioskPinSet: Boolean(row.kioskPinHash),
+    kioskPinHint: row.kioskPinHint,
+    availableFrom: parkingDateKey(row.availableFrom),
+    availableUntil: parkingDateKey(row.availableUntil),
+    slotLimit: row.slotLimit,
+    slotUsed: usage.used,
+    slotRemaining: usage.remaining,
+    slotFull: usage.full,
+    slotNextFreeAt: usage.nextFreeAt,
     guestEntryEnabled: row.guestEntryEnabled,
     guestEntryLabel: row.guestEntryLabel,
     guestEntryPinSet: Boolean(row.guestEntryPinHash),
     guestEntryPinHint: row.guestEntryPinHint,
     guestPlateLimitEnabled: row.guestPlateLimitEnabled,
     guestPlateLimit: row.guestPlateLimit,
+    guestLimit: guest.limit,
     guestUsed: guest.used,
     guestRemaining: guest.remaining,
     guestFull: guest.full,

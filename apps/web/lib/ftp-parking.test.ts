@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   claimStatusTone,
+  credentialLabel,
   defaultMemberPlate,
   describeValidity,
   memberDisplayName,
@@ -129,6 +130,60 @@ describe('normaliseFtpTypeInput', () => {
       expect(off.value.useContactPhone).toBe(false)
     }
   })
+
+  it('defaults to member entry with no window and no slot limit', () => {
+    const result = normaliseFtpTypeInput(typeBody())
+    if (!result.ok) return
+    expect(result.value.credentialMode).toBe('MEMBER')
+    expect(result.value.availableFrom).toBeNull()
+    expect(result.value.availableUntil).toBeNull()
+    expect(result.value.slotLimit).toBeNull()
+  })
+
+  it('accepts PIN mode, a one-off window and a slot limit', () => {
+    const result = normaliseFtpTypeInput(
+      typeBody({
+        credentialMode: 'PIN',
+        availableFrom: '2026-11-29',
+        availableUntil: '2026-11-29',
+        slotLimit: '50',
+      }),
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.credentialMode).toBe('PIN')
+    expect(result.value.availableFrom).toBe('2026-11-29')
+    expect(result.value.availableUntil).toBe('2026-11-29')
+    expect(result.value.slotLimit).toBe(50)
+  })
+
+  it('falls back to member mode for an unknown mode', () => {
+    const result = normaliseFtpTypeInput(typeBody({ credentialMode: 'GUEST' }))
+    if (result.ok) expect(result.value.credentialMode).toBe('MEMBER')
+  })
+
+  it('clamps the slot limit and rejects a backwards window', () => {
+    const clamped = normaliseFtpTypeInput(typeBody({ slotLimit: 99999 }))
+    if (clamped.ok) expect(clamped.value.slotLimit).toBe(9999)
+    const zero = normaliseFtpTypeInput(typeBody({ slotLimit: 0 }))
+    if (zero.ok) expect(zero.value.slotLimit).toBe(1)
+
+    expect(
+      normaliseFtpTypeInput(
+        typeBody({ availableFrom: '2026-11-30', availableUntil: '2026-11-29' }),
+      ),
+    ).toEqual({
+      ok: false,
+      error: 'THE END DATE MUST BE ON OR AFTER THE START DATE',
+    })
+  })
+
+  it('rejects a malformed window date', () => {
+    expect(normaliseFtpTypeInput(typeBody({ availableFrom: '29/11/2026' }))).toEqual({
+      ok: false,
+      error: 'START DATE MUST BE YYYY-MM-DD',
+    })
+  })
 })
 
 describe('resolveFtpContact', () => {
@@ -246,6 +301,12 @@ describe('display helpers', () => {
     expect(describeValidity(null, null)).toBe('NO VALIDITY RETURNED')
     expect(claimStatusTone('CONFIRMED')).toBe('success')
     expect(claimStatusTone('ALREADY_CLAIMED')).toBe('warning')
+    expect(claimStatusTone('SLOT_LIMIT')).toBe('warning')
     expect(claimStatusTone('CAPTCHA_BLOCKED')).toBe('danger')
+  })
+
+  it('labels the event PIN credential kind', () => {
+    expect(credentialLabel('EVENT_PIN')).toBe('EVENT PIN')
+    expect(credentialLabel('GUEST')).toBe('CUSTOMER ENTRY')
   })
 })

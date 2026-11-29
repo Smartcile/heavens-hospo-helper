@@ -97,6 +97,34 @@ describe('/api/admin/parking/ftp/types', () => {
     expect(body.types[0]).toMatchObject({ name: 'RAYC', memberCount: 2, claimCount: 5 })
   })
 
+  it('exposes entry mode, one-off window, slots and usage', async () => {
+    typeFindMany.mockResolvedValue([
+      row({
+        credentialMode: 'PIN',
+        kioskPinHash: 'hash',
+        kioskPinHint: '78',
+        availableFrom: new Date('2026-11-29T00:00:00.000Z'),
+        availableUntil: new Date('2026-11-29T00:00:00.000Z'),
+        slotLimit: 2,
+        _count: { members: 1, claims: 3 },
+      }),
+    ])
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(body.types[0]).toMatchObject({
+      credentialMode: 'PIN',
+      kioskPinSet: true,
+      availableFrom: '2026-11-29',
+      availableUntil: '2026-11-29',
+      slotLimit: 2,
+      slotUsed: 0,
+      slotFull: false,
+    })
+    expect(JSON.stringify(body)).not.toContain('kioskPinHash')
+  })
+
   it('rejects an invalid type', async () => {
     const res = await POST(req({ ...VALID, name: '' }))
     expect(res.status).toBe(422)
@@ -155,6 +183,43 @@ describe('/api/admin/parking/ftp/types', () => {
       plateRemovalRequiresPin: true,
       adminPinEnabled: true,
       adminPinHash: 'hashed-pin',
+    })
+  })
+
+  it('rejects creating a PIN-mode type before the event PIN exists', async () => {
+    const res = await POST(req({ ...VALID, credentialMode: 'PIN' }))
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual({
+      error: 'SAVE THE TYPE FIRST, THEN SET THE EVENT PIN AND CHOOSE SHARED PIN ENTRY',
+    })
+    expect(typeCreate).not.toHaveBeenCalled()
+  })
+
+  it('saves the entry mode, window and slot limit as dates and ints', async () => {
+    const res = await POST(
+      req({
+        ...VALID,
+        availableFrom: '2026-11-29',
+        availableUntil: '2026-11-30',
+        slotLimit: 50,
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(typeCreate.mock.calls[0][0].data).toMatchObject({
+      credentialMode: 'MEMBER',
+      availableFrom: new Date('2026-11-29T00:00:00.000Z'),
+      availableUntil: new Date('2026-11-30T00:00:00.000Z'),
+      slotLimit: 50,
+    })
+  })
+
+  it('rejects a backwards event window', async () => {
+    const res = await POST(
+      req({ ...VALID, availableFrom: '2026-11-30', availableUntil: '2026-11-29' }),
+    )
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual({
+      error: 'THE END DATE MUST BE ON OR AFTER THE START DATE',
     })
   })
 })

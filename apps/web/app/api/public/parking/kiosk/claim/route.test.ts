@@ -19,12 +19,18 @@ vi.mock('@hospo-ops/db', () => ({
 import { POST } from './route'
 
 function req(body: Record<string, unknown>) {
+  ip += 1
   return new NextRequest('http://localhost/api/public/parking/kiosk/claim', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      'x-forwarded-for': `10.1.0.${ip}`,
+    },
     body: JSON.stringify(body),
   })
 }
+
+let ip = 0
 
 const RESULT = {
   claimId: 'claim-1',
@@ -94,5 +100,38 @@ describe('POST /api/public/parking/kiosk/claim', () => {
     const res = await POST(req({ token: 'ok', plate: 'ABC123' }))
     expect(res.status).toBe(401)
     expect(submitFtpClaim).not.toHaveBeenCalled()
+  })
+
+  it('submits an EVENT_PIN claim with no member', async () => {
+    verifyCredentialToken.mockResolvedValue({
+      kind: 'EVENT_PIN',
+      venueId: 'v1',
+      typeId: 't1',
+      memberId: null,
+    })
+
+    await POST(req({ token: 'ok', plate: 'ABC123' }))
+
+    expect(submitFtpClaim).toHaveBeenCalledWith(
+      expect.objectContaining({ memberId: null, credentialKind: 'EVENT_PIN' }),
+    )
+  })
+
+  it('returns a soft-limit refusal with the audit row id', async () => {
+    submitFtpClaim.mockResolvedValue({
+      ...RESULT,
+      claimId: 'refusal-1',
+      status: 'SLOT_LIMIT',
+      ok: false,
+      message: 'THIS PARKING TYPE IS FULL',
+    })
+
+    const res = await POST(req({ token: 'ok', plate: 'ABC123' }))
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({
+      claimId: 'refusal-1',
+      status: 'SLOT_LIMIT',
+    })
   })
 })
