@@ -102,8 +102,10 @@ describe('POST /api/worker/tasks/[id]/push', () => {
   })
 
   it('422 when no list containing the task is open', async () => {
+    // A Monday-only window is closed on the mocked Sunday at any wall-clock
+    // time — an `appearFromTime` gate flips once the real clock passes it.
     applicableChecklistsForStaff.mockResolvedValue({
-      checklists: [list({ appearFromTime: '17:00' })],
+      checklists: [list({ appearFromTime: null, schedules: [{ dayOfWeek: 1, fromTime: '00:00', toTime: null }] })],
       departmentIds: null,
     })
     const res = await POST(req({}), params)
