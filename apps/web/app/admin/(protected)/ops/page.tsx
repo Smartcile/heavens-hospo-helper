@@ -15,8 +15,9 @@ export default async function OpsPage() {
   const cookieVenueId = cookies().get('admin-active-venue')?.value ?? null
   const activeVenueId = cookieVenueId ?? session.user.defaultVenueId ?? undefined
 
-  // The menu builder's REFERENCE TABLE → shortcut opens the playbook, so a
-  // restricted manager without that grant must not see the dead end.
+  // The menu builder's REFERENCE TABLE → shortcut opens the playbook: VIEW is
+  // enough to open an existing table, but starting a new one needs CREATE (its
+  // SAVE would 403). A restricted manager's grants decide both.
   const staff =
     session.user.role === 'MANAGER'
       ? await prisma.staff.findUnique({ where: { id: session.user.id }, select: { restricted: true } })
@@ -28,10 +29,25 @@ export default async function OpsPage() {
         select: { permissionKey: true },
       })
     : []
-  const canViewGuides = resolveAccess(
-    { role: session.user.role, restricted: staff?.restricted ?? false, grants: grants.map((g) => g.permissionKey) },
-    'training.playbook.view',
-  )
+  const access = {
+    role: session.user.role,
+    restricted: staff?.restricted ?? false,
+    grants: grants.map((g) => g.permissionKey),
+  }
+  const canViewGuides = resolveAccess(access, 'training.playbook.view')
+  const canCreateGuides = resolveAccess(access, 'training.playbook.create')
+
+  // Which saved menus already have a reference table? Lets the shortcut hide
+  // when a view-only manager could not create one. Scoped to the venue the
+  // menu builder will show.
+  const menuVenueId = session.user.role === 'ADMIN' ? activeVenueId ?? session.user.venueId : effectiveVenueId
+  const linked = canViewGuides
+    ? await prisma.guide.findMany({
+        where: { venueId: menuVenueId, sourceMenuId: { not: null }, deletedAt: null },
+        select: { sourceMenuId: true },
+      })
+    : []
+  const linkedMenuIds = [...new Set(linked.map((g) => g.sourceMenuId).filter((id): id is string => !!id))]
 
   return (
     <OpsClient
@@ -39,6 +55,8 @@ export default async function OpsPage() {
       sessionVenueId={session.user.venueId}
       defaultVenueId={activeVenueId}
       canViewGuides={canViewGuides}
+      canCreateGuides={canCreateGuides}
+      linkedMenuIds={linkedMenuIds}
     />
   )
 }

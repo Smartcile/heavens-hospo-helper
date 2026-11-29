@@ -150,6 +150,7 @@ export function GuidesClient({
   defaultVenueId,
   initialMenuId,
   onInitialMenuHandled,
+  canCreateGuides = true,
 }: {
   role: string
   sessionVenueId: string
@@ -158,6 +159,8 @@ export function GuidesClient({
   initialMenuId?: string | null
   /** Called once the shortcut has been consumed, so the URL can drop `menu`. */
   onInitialMenuHandled?: () => void
+  /** The shortcut may only prefill a new table when the session can save one. */
+  canCreateGuides?: boolean
 }) {
   const [guides, setGuides] = useState<Guide[]>([])
   const [folders, setFolders] = useState<Folder[]>([])
@@ -173,6 +176,7 @@ export function GuidesClient({
   const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
 
   const [open, setOpen] = useState(false)
+  const [menuNotice, setMenuNotice] = useState<string | null>(null)
   const [editing, setEditing] = useState<Guide | null>(null)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -600,12 +604,14 @@ export function GuidesClient({
     initialMenuHandled.current = initialMenuId
     const existing = guides.find((g) => g.sourceMenuId === initialMenuId)
     if (existing) openEdit(existing)
-    else openCreateFromMenu(initialMenuId)
+    else if (canCreateGuides) openCreateFromMenu(initialMenuId)
+    // View-only: a prefilled editor's SAVE would 403 — explain instead.
+    else setMenuNotice(menuOptions.find((m) => m.value === initialMenuId)?.label ?? 'THIS MENU')
     onInitialMenuHandled?.()
     // The two openers are re-created every render by design; the ref guard
     // above (not the dependency list) is what makes this one-shot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialMenuId, loading, linkTargetsLoaded, guides, onInitialMenuHandled])
+  }, [initialMenuId, loading, linkTargetsLoaded, guides, menuOptions, canCreateGuides, onInitialMenuHandled])
 
   const filteredDepartments = departments.filter((d) => !effectiveVenueId || d.venueId === effectiveVenueId)
   const filteredTasks = tasks.filter((t) => !effectiveVenueId || t.venueId === effectiveVenueId)
@@ -1136,6 +1142,22 @@ export function GuidesClient({
           <div className="flex gap-2 pt-2">
             <Button onClick={handleSave} loading={saving}>SAVE GUIDE</Button>
             <Button variant="ghost" onClick={() => setOpen(false)}>CANCEL</Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* View-only shortcut arrival: no table for this menu, and creating one
+          needs training.playbook.create (a prefilled SAVE would 403). */}
+      <Modal isOpen={!!menuNotice} onClose={() => setMenuNotice(null)} title="NO REFERENCE TABLE">
+        <div className="space-y-3">
+          <p className="font-mono text-xs uppercase text-grey-light">
+            {menuNotice} HAS NO REFERENCE TABLE YET.
+          </p>
+          <p className="font-mono text-xs uppercase text-grey-light">
+            CREATING ONE NEEDS PLAYBOOK CREATE ACCESS — ASK A MANAGER TO BUILD IT.
+          </p>
+          <div className="flex justify-end">
+            <Button size="sm" onClick={() => setMenuNotice(null)}>CLOSE</Button>
           </div>
         </div>
       </Modal>

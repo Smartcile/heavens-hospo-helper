@@ -12,9 +12,11 @@ interface TrainingClientProps {
   role: string
   sessionVenueId: string
   defaultVenueId?: string | null
+  /** Without training.playbook.create, ?menu= shows a read-only notice, not a prefilled editor. */
+  canCreateGuides?: boolean
 }
 
-export function TrainingClient({ role, sessionVenueId, defaultVenueId }: TrainingClientProps) {
+export function TrainingClient({ role, sessionVenueId, defaultVenueId, canCreateGuides = true }: TrainingClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { tab } = resolveTab(TRAINING_TABS, searchParams.get('tab'), null)
@@ -42,6 +44,7 @@ export function TrainingClient({ role, sessionVenueId, defaultVenueId }: Trainin
             {...venueProps}
             initialMenuId={initialMenuId}
             onInitialMenuHandled={handleInitialMenu}
+            canCreateGuides={canCreateGuides}
           />
         )}
         {tab === 'pathways' && <PathwaysClient {...venueProps} />}

@@ -12,7 +12,21 @@ import { MenuBuilder, type MenuOptionProduct, type MenuOptionStock } from '@/com
 import { MenuImportModal } from '@/components/admin/MenuImportModal'
 import type { MenuShape } from '@/lib/menu-lines'
 
-export function MenusClient({ role, sessionVenueId, defaultVenueId, canViewGuides = true }: { role: string; sessionVenueId: string; defaultVenueId?: string | null; canViewGuides?: boolean }) {
+export function MenusClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  canViewGuides = true,
+  canCreateGuides = true,
+  linkedMenuIds = [],
+}: {
+  role: string
+  sessionVenueId: string
+  defaultVenueId?: string | null
+  canViewGuides?: boolean
+  canCreateGuides?: boolean
+  linkedMenuIds?: string[]
+}) {
   const router = useRouter()
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [menus, setMenus] = useState<MenuShape[]>([])
@@ -129,6 +143,8 @@ export function MenusClient({ role, sessionVenueId, defaultVenueId, canViewGuide
           onSaved={() => { setSelectedId(null); load() }}
           onOpenServes={(line) => setServesItem(line)}
           canViewGuides={canViewGuides}
+          canCreateGuides={canCreateGuides}
+          hasReferenceTable={!!editingMenu && linkedMenuIds.includes(editingMenu.id)}
           onOpenReferenceTable={(menuId) => router.push(`/admin/training?tab=playbook&menu=${encodeURIComponent(menuId)}`)}
         />
       )}

@@ -72,6 +72,8 @@ export function MenuBuilder({
   onSaved,
   onOpenServes,
   canViewGuides = true,
+  canCreateGuides = true,
+  hasReferenceTable = true,
   onOpenReferenceTable,
 }: {
   menu: MenuShape | null
@@ -84,6 +86,10 @@ export function MenuBuilder({
   onOpenServes: (line: { id: string; name: string }) => void
   /** Hide the playbook shortcut for a restricted manager without the grant. */
   canViewGuides?: boolean
+  /** Without CREATE a view-only manager must not be sent to a prefilled new table. */
+  canCreateGuides?: boolean
+  /** True when this menu already has a product-reference table (openable read-only). */
+  hasReferenceTable?: boolean
   /** Set on a saved menu — jumps to its product-reference table (or a prefilled new one). */
   onOpenReferenceTable?: (menuId: string) => void
 }) {
@@ -450,7 +456,7 @@ export function MenuBuilder({
             ← BACK TO MENUS
           </button>
           <div className="flex items-center gap-2">
-            {menu && canViewGuides && onOpenReferenceTable && (
+            {menu && canViewGuides && onOpenReferenceTable && (hasReferenceTable || canCreateGuides) && (
               <Button size="sm" variant="ghost" onClick={() => onOpenReferenceTable(menu.id)}>
                 REFERENCE TABLE →
               </Button>

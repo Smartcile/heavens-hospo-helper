@@ -63,9 +63,12 @@ later).
   `GLASS $12.00`, one per line; a product with no sizes is blank (never the base
   price).
 - From a **saved menu** the builder header's **REFERENCE TABLE →** opens the
-  table whose `Guide.sourceMenuId` matches, else starts a new
-  `PRODUCT_REFERENCE` guide prefilled with that menu's products. Nothing is
-  written until SAVE GUIDE, so the shortcut never duplicates a table.
+  table whose `Guide.sourceMenuId` matches; with `training.playbook.create` it
+  otherwise starts a new `PRODUCT_REFERENCE` guide prefilled with that menu's
+  products. Nothing is written until SAVE GUIDE, so the shortcut never
+  duplicates a table. A view-only manager (no CREATE) sees the shortcut only
+  for a menu that already has a table, and a direct `?menu=` link explains the
+  missing table instead of prefilling an editor whose SAVE would 403.
 
 > **Deploy:** `Guide.sourceMenuId` is a nullable column — schema-only, ships via
 > `db push` (no migration script).

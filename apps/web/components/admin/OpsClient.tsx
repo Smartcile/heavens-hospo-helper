@@ -23,9 +23,20 @@ interface OpsClientProps {
   defaultVenueId?: string | null
   /** Restricted managers without training.playbook.view can't open a reference table. */
   canViewGuides?: boolean
+  /** Without training.playbook.create the shortcut must not start a new table. */
+  canCreateGuides?: boolean
+  /** Saved menus that already have a product-reference table (openable read-only). */
+  linkedMenuIds?: string[]
 }
 
-export function OpsClient({ role, sessionVenueId, defaultVenueId, canViewGuides = true }: OpsClientProps) {
+export function OpsClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  canViewGuides = true,
+  canCreateGuides = true,
+  linkedMenuIds = [],
+}: OpsClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { area, sub } = resolveOps(searchParams.get('tab'), searchParams.get('sub'))
@@ -46,7 +57,14 @@ export function OpsClient({ role, sessionVenueId, defaultVenueId, canViewGuides 
 
       {/* Active area */}
       <div className="flex-1 p-4 md:p-6">
-        {area === 'menu' && sub === 'menus' && <MenusClient {...venueProps} canViewGuides={canViewGuides} />}
+        {area === 'menu' && sub === 'menus' && (
+          <MenusClient
+            {...venueProps}
+            canViewGuides={canViewGuides}
+            canCreateGuides={canCreateGuides}
+            linkedMenuIds={linkedMenuIds}
+          />
+        )}
         {area === 'menu' && sub === 'services' && <ServicesClient {...venueProps} />}
         {area === 'bookings' && <BookingClient {...venueProps} sub={sub} />}
         {area === 'orders' && sub === 'dockets' && <KitchenDocketsClient {...venueProps} />}

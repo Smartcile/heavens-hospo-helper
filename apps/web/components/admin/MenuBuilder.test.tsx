@@ -158,4 +158,16 @@ describe('MenuBuilder', () => {
     renderBuilder(MENU, { onOpenReferenceTable: vi.fn(), canViewGuides: false })
     expect(screen.queryByText('REFERENCE TABLE →')).toBeNull()
   })
+
+  it('hides the shortcut when the menu has no table and the session cannot create one', () => {
+    renderBuilder(MENU, { onOpenReferenceTable: vi.fn(), canCreateGuides: false, hasReferenceTable: false })
+    expect(screen.queryByText('REFERENCE TABLE →')).toBeNull()
+  })
+
+  it('still opens an existing reference table without create access', () => {
+    const onOpenReferenceTable = vi.fn()
+    renderBuilder(MENU, { onOpenReferenceTable, canCreateGuides: false, hasReferenceTable: true })
+    fireEvent.click(screen.getByText('REFERENCE TABLE →'))
+    expect(onOpenReferenceTable).toHaveBeenCalledWith('m1')
+  })
 })
