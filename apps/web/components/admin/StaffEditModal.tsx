@@ -15,6 +15,7 @@ interface StaffData {
   id: string; firstName: string; lastName: string; email: string | null; role: string
   venueId: string; departmentId: string | null
   hourlyRate: number | null; employmentType: string | null
+  outcomeReasonPolicy?: string | null
   minHoursPerWeek: number | null; wantedHoursPerWeek: number | null; targetHoursPerWeek: number | null
   taxCode: string | null; kiwiSaverRate: number | null; studentLoan: boolean
   swiftPosId: string | null; myHrId: string | null; loadedReportsId: string | null
@@ -41,6 +42,12 @@ const KIWISAVER_OPTIONS = [
   { value: '6', label: '6%' },
   { value: '8', label: '8%' },
   { value: '10', label: '10%' },
+]
+
+const REASON_POLICY_OPTIONS = [
+  { value: 'INHERIT', label: 'USE LIST / TASK SETTING' },
+  { value: 'REQUIRE', label: 'ALWAYS ASK' },
+  { value: 'WAIVE', label: "DON'T ASK" },
 ]
 
 export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: string; role: string; onClose: () => void; onSaved: () => void }) {
@@ -118,6 +125,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
       firstName: staff.firstName, lastName: staff.lastName,
       email: staff.email || null, departmentId: staff.departmentId || null,
       hourlyRate: staff.hourlyRate, employmentType: staff.employmentType || null,
+      outcomeReasonPolicy: staff.outcomeReasonPolicy ?? 'INHERIT',
       minHoursPerWeek: staff.minHoursPerWeek, wantedHoursPerWeek: staff.wantedHoursPerWeek, targetHoursPerWeek: staff.targetHoursPerWeek,
       taxCode: staff.taxCode || null, kiwiSaverRate: staff.kiwiSaverRate, studentLoan: staff.studentLoan,
       swiftPosId: staff.swiftPosId || null, myHrId: staff.myHrId || null, loadedReportsId: staff.loadedReportsId || null,
@@ -182,6 +190,19 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
               <Input label="Admin Target" type="number" min="0" step="0.5" value={staff.targetHoursPerWeek != null ? String(staff.targetHoursPerWeek) : ''} onChange={(e) => patch({ targetHoursPerWeek: e.target.value ? Number(e.target.value) : null })} placeholder="40" />
             </div>
             <p className="font-mono text-2xs uppercase text-grey-light">PLANNING ONLY — THESE DO NOT AFFECT PAYROLL.</p>
+          </div>
+
+          <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
+            <p className="font-mono text-xs uppercase tracking-wider text-grey-light">REASON FOR NON-DONE OUTCOMES</p>
+            <Select
+              label="Reason Policy"
+              value={staff.outcomeReasonPolicy ?? 'INHERIT'}
+              onChange={(e) => patch({ outcomeReasonPolicy: e.target.value })}
+              options={REASON_POLICY_OPTIONS}
+            />
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              USE LIST / TASK SETTING KEEPS THE CHECKLIST OR TASK RULE. A TASK THAT EXPLICITLY REQUIRES A REASON IS STILL ASKED.
+            </p>
           </div>
 
           <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">

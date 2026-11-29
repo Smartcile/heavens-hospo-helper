@@ -5,7 +5,7 @@
 
 import { prisma } from '@hospo-ops/db'
 import { checklistApplicabilityWhere } from '@/lib/checklist-applicability'
-import type { TaskOutcome } from '@/lib/task-outcomes'
+import type { StaffReasonPolicy, TaskOutcome } from '@/lib/task-outcomes'
 import type { ChecklistEventWindow, ChecklistScheduleWindow } from '@/lib/checklist-activation'
 
 export interface ApplicableChecklistEvent extends ChecklistEventWindow {
@@ -47,7 +47,12 @@ export async function applicableChecklistsForStaff(opts: {
   linkedDepartmentIds?: string[]
   /** Only lists containing this task (completion endpoint). */
   taskId?: string
-}): Promise<{ checklists: ApplicableChecklist[]; departmentIds: string[] | null }> {
+}): Promise<{
+  checklists: ApplicableChecklist[]
+  departmentIds: string[] | null
+  /** The person's non-DONE reason rule, from the staff row this query already loads. */
+  staffReasonPolicy: StaffReasonPolicy
+}> {
   let linkedDepartmentIds = opts.linkedDepartmentIds
   if (linkedDepartmentIds === undefined) {
     linkedDepartmentIds = opts.departmentId
@@ -67,6 +72,9 @@ export async function applicableChecklistsForStaff(opts: {
   const staffCtx = await prisma.staff.findUnique({
     where: { id: opts.staffId },
     select: {
+      // Read the reason rule here rather than in a second query: every policy
+      // consumer already calls this helper, so they all get one value.
+      outcomeReasonPolicy: true,
       sections: { select: { sectionId: true } },
       positions: { select: { positionId: true } },
     },
@@ -129,5 +137,6 @@ export async function applicableChecklistsForStaff(opts: {
       events: c.events.map((e) => e.calendarEvent),
     })),
     departmentIds,
+    staffReasonPolicy: staffCtx?.outcomeReasonPolicy ?? 'INHERIT',
   }
 }

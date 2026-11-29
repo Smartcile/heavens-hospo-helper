@@ -66,6 +66,16 @@ enum TaskOutcome {
   DID_NOT_COMPLETE
 }
 
+// Per-person rule for the note a worker must give on a non-DONE outcome.
+// INHERIT keeps the checklist / task setting (today's behaviour); REQUIRE always
+// asks; WAIVE stops asking — except where a task explicitly authored its own
+// requirement, which a person-level waiver never erases.
+enum OutcomeReasonPolicy {
+  INHERIT
+  REQUIRE
+  WAIVE
+}
+
 // A reading task's pass verdict, denormalised onto the completion at write time
 // so it survives later threshold edits.
 enum ReadingVerdict {
@@ -530,6 +540,10 @@ model Staff {
   // Granular access controls: when true, this admin/manager's access is the
   // granted StaffPermission set only (per venue). False = legacy full access.
   restricted      Boolean   @default(false)
+  // Does this person have to explain a non-DONE task outcome? INHERIT keeps the
+  // checklist / task rule; REQUIRE always asks; WAIVE stops asking unless a task
+  // explicitly overrides its own requirement.
+  outcomeReasonPolicy OutcomeReasonPolicy @default(INHERIT)
   // --- External system links (one profile, many systems). Sync is "coming soon";
   //     these IDs let an admin link a person across systems now. ---
   swiftPosId      String? // SwiftPOS staff id
@@ -774,6 +788,10 @@ model TaskCompletion {
   // What actually happened. Only DONE counts as complete in progress metrics;
   // NOT_REQUIRED / DID_NOT_COMPLETE still settle the task for the day.
   outcome       TaskOutcome   @default(DONE)
+  // Set when a row was written by the bulk "mark group NOT REQUIRED" action.
+  // Every row from one action shares one id, so REOPEN GROUP can retract
+  // exactly those rows and never a normally-completed task. Null = not bulk.
+  groupActionId String?
   // READING completions: the recorded measurement + pass verdict (denormalised).
   value         Float?
   valueStatus   ReadingVerdict @default(NA)

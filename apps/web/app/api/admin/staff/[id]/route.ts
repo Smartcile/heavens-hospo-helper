@@ -6,6 +6,7 @@ import bcrypt from 'bcryptjs'
 import { guardAccess } from '@/lib/permissions'
 import { dismissPendingSectionWorkForGrant } from '@/lib/section-work.server'
 import { parseHourTarget } from '@/lib/roster-hours'
+import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 
 interface Params {
   params: { id: string }
@@ -22,6 +23,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
     select: {
       id: true, firstName: true, lastName: true, email: true, role: true, venueId: true,
       departmentId: true, isActive: true, hourlyRate: true, employmentType: true,
+      outcomeReasonPolicy: true,
       minHoursPerWeek: true, wantedHoursPerWeek: true, targetHoursPerWeek: true,
       taxCode: true, kiwiSaverRate: true, studentLoan: true,
       swiftPosId: true, myHrId: true, loadedReportsId: true,
@@ -86,6 +88,12 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (body.taxCode !== undefined) updates.taxCode = body.taxCode?.trim() || null
   if (body.kiwiSaverRate !== undefined) updates.kiwiSaverRate = body.kiwiSaverRate != null ? Number(body.kiwiSaverRate) : null
   if (body.studentLoan !== undefined) updates.studentLoan = !!body.studentLoan
+  if (body.outcomeReasonPolicy !== undefined) {
+    if (!isStaffReasonPolicy(body.outcomeReasonPolicy)) {
+      return NextResponse.json({ error: 'INVALID REASON POLICY' }, { status: 400 })
+    }
+    updates.outcomeReasonPolicy = body.outcomeReasonPolicy
+  }
   if (defaultVenueId !== undefined) updates.defaultVenueId = defaultVenueId || null
   if (swiftPosId !== undefined) updates.swiftPosId = swiftPosId?.trim() || null
   if (myHrId !== undefined) updates.myHrId = myHrId?.trim() || null
@@ -168,6 +176,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       loadedReportsId: true,
       hourlyRate: true,
       employmentType: true,
+      outcomeReasonPolicy: true,
       minHoursPerWeek: true,
       wantedHoursPerWeek: true,
       targetHoursPerWeek: true,

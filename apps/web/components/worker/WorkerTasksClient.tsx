@@ -17,7 +17,7 @@ import { readingVerdict, criticalVerdict, describeBand } from '@/lib/food-safety
 import { OUTCOME_LABELS, OUTCOME_DESCRIPTIONS, TASK_OUTCOMES, type TaskOutcome } from '@/lib/task-outcomes'
 import { moveItem } from '@/lib/array'
 import { availableParentTasks, orderTasksWithChildren, subtasksOutsideList } from '@/lib/task-subtasks'
-import { groupChecklistTasks, normaliseGroupLabel } from '@/lib/task-groups'
+import { groupChecklistTasks, isBulkSettled, normaliseGroupLabel } from '@/lib/task-groups'
 import { groupCustomTasks } from '@/lib/custom-tasks'
 import { progressScope } from '@/lib/progress-scope'
 import { TaskThread } from '@/components/tasks/TaskThread'
@@ -225,8 +225,9 @@ export function WorkerTasksClient({
   const [clGroups, setClGroups] = useState<Record<string, string>>({})
   const [clSaving, setClSaving] = useState(false)
   const [clError, setClError] = useState('')
-  // Bulk "mark group not required" confirmation.
+  // Bulk group action (MARK NOT REQUIRED / REOPEN GROUP) confirmation.
   const [bulkGroup, setBulkGroup] = useState<{
+    mode: 'NOT_REQUIRED' | 'REOPEN'
     listId: string; listName: string; label: string; taskIds: string[]; requiresNote: boolean
   } | null>(null)
   const [bulkNote, setBulkNote] = useState('')
@@ -435,14 +436,25 @@ export function WorkerTasksClient({
   function openBulkNotRequired(opts: {
     listId: string; listName: string; label: string; taskIds: string[]; requiresNote: boolean
   }) {
-    setBulkGroup(opts)
+    setBulkGroup({ mode: 'NOT_REQUIRED', ...opts })
+    setBulkNote('')
+    setBulkError('')
+    setBulkMessage('')
+  }
+
+  // Reopen only the tasks the bulk action itself settled today. A task in the
+  // same group completed normally is left alone (the server reports untouched).
+  function openBulkReopen(opts: {
+    listId: string; listName: string; label: string; taskIds: string[]
+  }) {
+    setBulkGroup({ mode: 'REOPEN', requiresNote: false, ...opts })
     setBulkNote('')
     setBulkError('')
     setBulkMessage('')
   }
 
   async function submitBulkNotRequired() {
-    if (!bulkGroup) return
+    if (!bulkGroup || bulkGroup.mode !== 'NOT_REQUIRED') return
     if (bulkGroup.requiresNote && !bulkNote.trim()) {
       setBulkError('A REASON IS REQUIRED')
       return
@@ -473,6 +485,44 @@ export function WorkerTasksClient({
       )
       setBulkGroup(null)
       setBulkNote('')
+      await load()
+    } catch (err) {
+      setBulkError((err as Error)?.name === 'AbortError' ? 'REQUEST TIMED OUT - TRY AGAIN' : 'COULD NOT CONNECT - TRY AGAIN')
+    } finally {
+      clearTimeout(timeout)
+      setBulkSaving(false)
+    }
+  }
+
+  async function submitBulkReopen() {
+    if (!bulkGroup || bulkGroup.mode !== 'REOPEN') return
+    setBulkSaving(true)
+    setBulkError('')
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 20_000)
+    try {
+      const r = await fetch(`/api/worker/checklists/${bulkGroup.listId}/not-required/reopen`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ groupLabel: bulkGroup.label }),
+        signal: controller.signal,
+      })
+      if (r.status === 401) { router.push('/w/login'); return }
+      const data = await r.json().catch(() => ({}))
+      if (!r.ok) {
+        setBulkError(data.error ?? 'COULD NOT REOPEN THIS GROUP')
+        return
+      }
+      const reopened = Array.isArray(data.reopened) ? data.reopened.length : 0
+      const untouched = Array.isArray(data.untouched) ? data.untouched.length : 0
+      setBulkMessage(
+        reopened === 0
+          ? 'NOTHING TO REOPEN'
+          : untouched > 0
+            ? `${reopened} TASK${reopened === 1 ? '' : 'S'} REOPENED - ${untouched} LEFT AS THEY WERE`
+            : `${reopened} TASK${reopened === 1 ? '' : 'S'} REOPENED`,
+      )
+      setBulkGroup(null)
       await load()
     } catch (err) {
       setBulkError((err as Error)?.name === 'AbortError' ? 'REQUEST TIMED OUT - TRY AGAIN' : 'COULD NOT CONNECT - TRY AGAIN')
@@ -1627,6 +1677,8 @@ export function WorkerTasksClient({
                     (t.allowedOutcomes?.length ? t.allowedOutcomes : TASK_OUTCOMES).includes('NOT_REQUIRED'),
                   )
                   const requiresNote = eligible.some((t) => t.requireOutcomeReason)
+                  // Only rows the bulk action wrote can be reopened as a group.
+                  const bulkSettled = groupTasks.filter((t) => isBulkSettled(t.completion))
                   return (
                     <div key={`group:${label}`}>
                       <div className="flex items-center justify-between gap-2 px-3 py-2 bg-grey-mid/20 border-b border-grey-mid">
@@ -1638,21 +1690,40 @@ export function WorkerTasksClient({
                             {unsettled.length} LEFT
                           </span>
                         </div>
-                        {!isEditMode && eligible.length > 0 && (
-                          <button
-                            type="button"
-                            aria-label={`MARK GROUP ${label} NOT REQUIRED`}
-                            onClick={() => openBulkNotRequired({
-                              listId: lg.id,
-                              listName: lg.name,
-                              label,
-                              taskIds: eligible.map((t) => t.id),
-                              requiresNote,
-                            })}
-                            className="font-mono text-xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white transition-colors flex-shrink-0"
-                          >
-                            MARK NOT REQUIRED
-                          </button>
+                        {!isEditMode && (eligible.length > 0 || bulkSettled.length > 0) && (
+                          <div className="flex items-center gap-1.5 flex-shrink-0">
+                            {bulkSettled.length > 0 && (
+                              <button
+                                type="button"
+                                aria-label={`REOPEN GROUP ${label}`}
+                                onClick={() => openBulkReopen({
+                                  listId: lg.id,
+                                  listName: lg.name,
+                                  label,
+                                  taskIds: bulkSettled.map((t) => t.id),
+                                })}
+                                className="font-mono text-xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white transition-colors"
+                              >
+                                REOPEN GROUP ({bulkSettled.length})
+                              </button>
+                            )}
+                            {eligible.length > 0 && (
+                              <button
+                                type="button"
+                                aria-label={`MARK GROUP ${label} NOT REQUIRED`}
+                                onClick={() => openBulkNotRequired({
+                                  listId: lg.id,
+                                  listName: lg.name,
+                                  label,
+                                  taskIds: eligible.map((t) => t.id),
+                                  requiresNote,
+                                })}
+                                className="font-mono text-xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white transition-colors"
+                              >
+                                MARK NOT REQUIRED
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                       {bucket.tasks.map(({ task, depth }) => renderTask(task, { depth, sameListIds }))}
@@ -1926,6 +1997,11 @@ export function WorkerTasksClient({
 
             {(activeTask.completionType === 'TICK_NOTE' || activeTask.completionType === 'TICK_PHOTO' || outcome !== 'DONE') && (
               <div className="space-y-2">
+                {outcome !== 'DONE' && activeTask.reasonRequiredBy === 'STAFF' && (
+                  <p className="font-mono text-xs uppercase text-grey-light">
+                    YOUR MANAGER ASKS FOR A REASON ON NON-DONE TASKS
+                  </p>
+                )}
                 <label className="font-mono text-xs uppercase text-grey-light tracking-wider">
                   {outcome !== 'DONE'
                     ? `REASON${activeTask.requireOutcomeReason ? ' (REQUIRED)' : ' (OPTIONAL)'}`
@@ -2593,36 +2669,51 @@ export function WorkerTasksClient({
         </div>
       )}
 
-      {/* Bulk "mark group not required" confirmation */}
+      {/* Bulk group confirmation — MARK NOT REQUIRED / REOPEN GROUP */}
       {bulkGroup && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-grey-dark border border-warning/60 p-4 space-y-3">
-            <div className="font-mono text-xs font-bold uppercase tracking-widest text-warning">
-              MARK GROUP NOT REQUIRED?
+          <div className={`w-full max-w-md bg-grey-dark border p-4 space-y-3 ${bulkGroup.mode === 'REOPEN' ? 'border-grey-mid' : 'border-warning/60'}`}>
+            <div className={`font-mono text-xs font-bold uppercase tracking-widest ${bulkGroup.mode === 'REOPEN' ? 'text-white' : 'text-warning'}`}>
+              {bulkGroup.mode === 'REOPEN' ? 'REOPEN GROUP?' : 'MARK GROUP NOT REQUIRED?'}
             </div>
             <p className="font-mono text-xs uppercase text-white">
               {bulkGroup.listName} - GROUP {bulkGroup.label}
             </p>
-            <p className="font-sans text-xs text-grey-light">
-              This will mark <strong className="text-white">{bulkGroup.taskIds.length} task{bulkGroup.taskIds.length === 1 ? '' : 's'}</strong> as
-              NOT REQUIRED for today. It is not the same as DONE: the tasks stay on the record, do not count
-              towards completion and can be reopened one at a time with REOPEN.
-            </p>
-            <p className="font-mono text-xs uppercase text-warning">
-              ONLY DO THIS IF THE GROUP REALLY IS NOT NEEDED TODAY.
-            </p>
-            <div className="space-y-1">
-              <label className="font-mono text-xs uppercase text-grey-light">
-                REASON {bulkGroup.requiresNote ? '(REQUIRED)' : '(OPTIONAL)'}
-              </label>
-              <textarea
-                value={bulkNote}
-                onChange={(e) => setBulkNote(e.target.value)}
-                rows={2}
-                placeholder="WHY IS THIS GROUP NOT NEEDED?"
-                className="w-full bg-black border border-grey-mid text-white font-sans text-xs px-2 py-1.5 outline-none focus:border-white placeholder:text-grey-light"
-              />
-            </div>
+            {bulkGroup.mode === 'REOPEN' ? (
+              <>
+                <p className="font-sans text-xs text-grey-light">
+                  <strong className="text-white">{bulkGroup.taskIds.length} task{bulkGroup.taskIds.length === 1 ? '' : 's'}</strong> come
+                  back to today&apos;s list. Only tasks this group action settled as NOT REQUIRED are reopened;
+                  a task completed normally stays as it is.
+                </p>
+                <p className="font-mono text-xs uppercase text-grey-light">
+                  TODAY ONLY. THE REASON YOU TYPED IS KEPT ON THE RETRACTED RECORD.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="font-sans text-xs text-grey-light">
+                  This will mark <strong className="text-white">{bulkGroup.taskIds.length} task{bulkGroup.taskIds.length === 1 ? '' : 's'}</strong> as
+                  NOT REQUIRED for today. It is not the same as DONE: the tasks stay on the record, do not count
+                  towards completion and can be reopened with REOPEN GROUP or one at a time with REOPEN.
+                </p>
+                <p className="font-mono text-xs uppercase text-warning">
+                  ONLY DO THIS IF THE GROUP REALLY IS NOT NEEDED TODAY.
+                </p>
+                <div className="space-y-1">
+                  <label className="font-mono text-xs uppercase text-grey-light">
+                    REASON {bulkGroup.requiresNote ? '(REQUIRED)' : '(OPTIONAL)'}
+                  </label>
+                  <textarea
+                    value={bulkNote}
+                    onChange={(e) => setBulkNote(e.target.value)}
+                    rows={2}
+                    placeholder="WHY IS THIS GROUP NOT NEEDED?"
+                    className="w-full bg-black border border-grey-mid text-white font-sans text-xs px-2 py-1.5 outline-none focus:border-white placeholder:text-grey-light"
+                  />
+                </div>
+              </>
+            )}
             {bulkError && <p className="font-mono text-xs text-danger">{bulkError}</p>}
             <div className="flex gap-2 pt-1">
               <button
@@ -2635,11 +2726,13 @@ export function WorkerTasksClient({
               </button>
               <button
                 type="button"
-                onClick={submitBulkNotRequired}
+                onClick={bulkGroup.mode === 'REOPEN' ? submitBulkReopen : submitBulkNotRequired}
                 disabled={bulkSaving}
-                className="flex-1 h-11 bg-warning text-black font-mono font-bold text-xs uppercase tracking-wider hover:opacity-90 disabled:opacity-40"
+                className={`flex-1 h-11 font-mono font-bold text-xs uppercase tracking-wider hover:opacity-90 disabled:opacity-40 ${
+                  bulkGroup.mode === 'REOPEN' ? 'bg-white text-black' : 'bg-warning text-black'
+                }`}
               >
-                {bulkSaving ? 'SAVING_' : 'MARK NOT REQUIRED'}
+                {bulkSaving ? 'SAVING_' : bulkGroup.mode === 'REOPEN' ? 'REOPEN GROUP' : 'MARK NOT REQUIRED'}
               </button>
             </div>
           </div>

@@ -178,6 +178,8 @@ export interface WorkerTaskView {
   /** Outcomes the worker is allowed to pick for this task (always contains DONE). */
   allowedOutcomes: string[]
   requireOutcomeReason: boolean
+  /** Why a non-DONE reason is required. STAFF = the person's own manager-set rule. */
+  reasonRequiredBy?: 'TASK' | 'LIST' | 'DEFAULT' | 'STAFF'
   /** #143 — the open list allows FINISH TOMORROW for this task. */
   canPushToTomorrow?: boolean
   /** Current PARTIAL state, when the task is in progress. */
@@ -193,6 +195,8 @@ export interface WorkerTaskView {
     photoUrl: string | null
     completedAt: Date
     outcome: string
+    /** Set when a bulk group action wrote the row. */
+    groupActionId?: string | null
   } | null
   isOneOff: boolean
   dueDate: string | null

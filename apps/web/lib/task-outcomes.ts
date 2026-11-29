@@ -34,6 +34,15 @@ export function isTaskOutcome(value: unknown): value is TaskOutcome {
   return typeof value === 'string' && (TASK_OUTCOMES as readonly string[]).includes(value)
 }
 
+/** Per-person rule for the note required on a non-DONE outcome. */
+export const STAFF_REASON_POLICIES = ['INHERIT', 'REQUIRE', 'WAIVE'] as const
+
+export type StaffReasonPolicy = (typeof STAFF_REASON_POLICIES)[number]
+
+export function isStaffReasonPolicy(value: unknown): value is StaffReasonPolicy {
+  return typeof value === 'string' && (STAFF_REASON_POLICIES as readonly string[]).includes(value)
+}
+
 /** Every outcome is valid, in display order, always including DONE. */
 export function normaliseOutcomes(allowed?: readonly TaskOutcome[] | null): TaskOutcome[] {
   // null/undefined = "not configured" → all outcomes. An explicit empty array
@@ -69,14 +78,43 @@ export interface ResolvedOutcomePolicy {
   allowed: TaskOutcome[]
   requireReason: boolean
   source: 'TASK' | 'LIST' | 'DEFAULT'
+  /**
+   * Why the final `requireReason` is what it is. `'STAFF'` only when the
+   * person's own policy made the reason mandatory (REQUIRE on a rule that did
+   * not ask). WAIVE leaves the underlying source in place.
+   */
+  reasonSource: 'TASK' | 'LIST' | 'DEFAULT' | 'STAFF'
 }
 
 /**
  * Resolve the effective outcome policy. A task with `overrideOutcomes` wins;
  * otherwise the first applicable checklist supplies the defaults; otherwise all
- * outcomes are available and no reason is required.
+ * outcomes are available and no reason is required. The person's own
+ * `staffPolicy` is applied last, so the worker list, the completion endpoint
+ * and the bulk group action cannot disagree.
  */
 export function resolveOutcomePolicy(
+  task: OutcomePolicyTask,
+  list?: OutcomePolicyList | null,
+  staffPolicy?: StaffReasonPolicy | null,
+): ResolvedOutcomePolicy {
+  const base = resolveBaseOutcomePolicy(task, list)
+  if (!staffPolicy || staffPolicy === 'INHERIT') return base
+
+  if (staffPolicy === 'WAIVE') {
+    // A person-level waiver never erases a requirement the TASK was authored
+    // with (H&S / compliance intent). A list default can be waived.
+    if (task.overrideOutcomes && task.requireOutcomeReason) return base
+    return { ...base, requireReason: false }
+  }
+
+  // REQUIRE only adds a requirement. When the list/task already asks, that is
+  // still the visible reason, so the worker hint line stays truthful.
+  if (base.requireReason) return base
+  return { ...base, requireReason: true, reasonSource: 'STAFF' }
+}
+
+function resolveBaseOutcomePolicy(
   task: OutcomePolicyTask,
   list?: OutcomePolicyList | null,
 ): ResolvedOutcomePolicy {
@@ -85,6 +123,7 @@ export function resolveOutcomePolicy(
       allowed: normaliseOutcomes(task.allowedOutcomes),
       requireReason: !!task.requireOutcomeReason,
       source: 'TASK',
+      reasonSource: 'TASK',
     }
   }
   if (list) {
@@ -96,12 +135,14 @@ export function resolveOutcomePolicy(
         : normaliseOutcomes(null),
       requireReason: !!list.requireOutcomeReason,
       source: 'LIST',
+      reasonSource: 'LIST',
     }
   }
   return {
     allowed: normaliseOutcomes(null),
     requireReason: false,
     source: 'DEFAULT',
+    reasonSource: 'DEFAULT',
   }
 }
 
@@ -125,9 +166,9 @@ export function isDoneOutcome(outcome: TaskOutcome | null | undefined): boolean 
 export function resolveOutcomePolicyForChecklists(
   task: OutcomePolicyTask,
   checklists: readonly OutcomePolicyChecklist[],
-  ctx: { today: Date | string; nowHHmm: string },
+  ctx: { today: Date | string; nowHHmm: string; staffPolicy?: StaffReasonPolicy | null },
 ): ResolvedOutcomePolicy {
-  if (task.overrideOutcomes) return resolveOutcomePolicy(task, null)
+  if (task.overrideOutcomes) return resolveOutcomePolicy(task, null, ctx.staffPolicy)
 
   const dayOfWeek = weekdayOf(ctx.today)
   const sorted = [...checklists].sort(
@@ -146,7 +187,7 @@ export function resolveOutcomePolicyForChecklists(
       c.events,
     ),
   ) ?? null
-  return resolveOutcomePolicy(task, chosen)
+  return resolveOutcomePolicy(task, chosen, ctx.staffPolicy)
 }
 
 /** Returns an error message, or null when the choice is valid. */

@@ -163,7 +163,7 @@ export async function GET(req: NextRequest) {
   // Checklists ("lists") for this floor — they gate visibility by appear-from
   // time and stay until everything's settled. Audience/department rules live in
   // `applicableChecklistsForStaff` so the completion endpoint agrees.
-  const { checklists } = await applicableChecklistsForStaff({
+  const { checklists, staffReasonPolicy } = await applicableChecklistsForStaff({
     staffId: session.staffId,
     venueId: session.venueId,
     departmentId: session.departmentId,
@@ -346,7 +346,7 @@ export async function GET(req: NextRequest) {
         requireOutcomeReason: t.requireOutcomeReason,
       },
       policyListsByTask.get(t.id) ?? [],
-      { today, nowHHmm },
+      { today, nowHHmm, staffPolicy: staffReasonPolicy },
     )
     const canPushToTomorrow =
       !c && isPushAllowed(openPushList(pushListsByTask.get(t.id) ?? [], { today, nowHHmm }))
@@ -367,6 +367,8 @@ export async function GET(req: NextRequest) {
       outcome: c?.outcome ?? null,
       allowedOutcomes: policy.allowed,
       requireOutcomeReason: policy.requireReason,
+      // Why the note is required (STAFF = the person's own manager-set rule).
+      reasonRequiredBy: policy.reasonSource,
       // #143 — FINISH TOMORROW is offered only when the open list enables it.
       canPushToTomorrow,
       inProgress:
@@ -380,7 +382,15 @@ export async function GET(req: NextRequest) {
           : null,
       completedByName: c ? `${c.staff.firstName} ${c.staff.lastName}` : null,
       completion: c
-        ? { id: c.id, note: c.note, photoUrl: c.photoUrl, completedAt: c.completedAt, outcome: c.outcome }
+        ? {
+            id: c.id,
+            note: c.note,
+            photoUrl: c.photoUrl,
+            completedAt: c.completedAt,
+            outcome: c.outcome,
+            // Set when a bulk group action wrote this row; REOPEN GROUP selects it.
+            groupActionId: c.groupActionId,
+          }
         : null,
       isOneOff: t.isOneOff,
       dueDate: t.dueDate,
