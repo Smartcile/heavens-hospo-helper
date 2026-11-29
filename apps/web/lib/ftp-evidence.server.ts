@@ -103,11 +103,13 @@ function buildPdf(
     'Credential',
     input.credentialKind === 'ADMIN_PIN'
       ? 'ADMIN PIN'
-      : input.credentialKind === 'GUEST'
-        ? 'CUSTOMER ENTRY'
-        : input.membershipNumber
-          ? `MEMBER ${input.membershipNumber}`
-          : 'MEMBER',
+      : input.credentialKind === 'EVENT_PIN'
+        ? 'EVENT PIN'
+        : input.credentialKind === 'GUEST'
+          ? 'CUSTOMER ENTRY'
+          : input.membershipNumber
+            ? `MEMBER ${input.membershipNumber}`
+            : 'MEMBER',
   )
   row('Name', input.contactName)
   row('Email', input.contactEmail)

@@ -5,16 +5,24 @@
 import { prisma, type FtpParkingType } from '@hospo-ops/db'
 import bcrypt from 'bcryptjs'
 import { SignJWT, jwtVerify } from 'jose'
+import { venueNow } from './availability'
 import { submitFtpClaim } from './ftp-claims.server'
 import {
   DEFAULT_GUEST_ENTRY_LABEL,
   GUEST_CLAIM_CREDENTIAL_KIND,
   GUEST_TOKEN_TTL_MINUTES,
+  effectiveGuestLimit,
   guestEntryLabel,
   guestSlotState,
   type GuestSlotClaim,
 } from './ftp-guest-entry'
 import { guestEntryUrlFor } from './ftp-settings'
+import {
+  loadCapacityClaimsForTypes,
+  recordSlotLimitRefusal,
+  type CapacityClaim,
+} from './parking-capacity.server'
+import { parkingTypeAvailableOn } from './parking-window'
 
 const secret = new TextEncoder().encode(
   process.env.NEXTAUTH_SECRET ?? 'fallback-dev-secret-change-in-prod',
@@ -69,21 +77,29 @@ export async function resolveGuestEntryType(
   venueId: string,
   typeId: string,
 ): Promise<ResolvedGuestType> {
-  const type = await prisma.ftpParkingType.findFirst({
-    where: {
-      id: typeId,
-      venueId,
-      guestEntryEnabled: true,
-      isActive: true,
-      deletedAt: null,
-      claimUrl: { not: null },
-    },
-  })
+  const [type, venue] = await Promise.all([
+    prisma.ftpParkingType.findFirst({
+      where: {
+        id: typeId,
+        venueId,
+        guestEntryEnabled: true,
+        isActive: true,
+        deletedAt: null,
+        claimUrl: { not: null },
+      },
+    }),
+    prisma.venue.findUnique({ where: { id: venueId }, select: { timezone: true } }),
+  ])
   if (!type) {
     return { ok: false, status: 404, error: 'THIS CUSTOMER ENTRY LINK IS NOT AVAILABLE' }
   }
   if (!type.guestEntryPinHash) {
     return { ok: false, status: 409, error: 'THE PIN HAS NOT BEEN SET FOR THIS LINK' }
+  }
+  // A one-off type dies with its window, so a shared link cannot outlive the
+  // event day it was created for.
+  if (!parkingTypeAvailableOn(type, venueNow(venue?.timezone).key)) {
+    return { ok: false, status: 409, error: 'THIS PARKING TYPE IS NOT AVAILABLE TODAY' }
   }
   return { ok: true, type }
 }
@@ -92,31 +108,26 @@ async function claimsForType(
   type: FtpParkingType,
   now = new Date(),
 ): Promise<GuestSlotClaim[]> {
-  const since = new Date(now.getTime() - type.durationMinutes * 60_000)
-  const rows = await prisma.ftpClaim.findMany({
-    where: {
-      venueId: type.venueId,
-      typeId: type.id,
-      deletedAt: null,
-      status: { in: ['CONFIRMED', 'MANUAL_CONFIRMED'] },
-      createdAt: { gte: since },
-    },
-    select: { createdAt: true },
-    orderBy: { createdAt: 'asc' },
-  })
-  return rows
+  const byType = await loadCapacityClaimsForTypes([type], now)
+  return byType.get(type.id) ?? []
 }
 
 export async function guestSlotStateForType(
   type: FtpParkingType,
   now = new Date(),
+  claims?: CapacityClaim[],
 ) {
-  const claims = await claimsForType(type, now)
-  return guestSlotState({
+  const rows = claims ?? (await claimsForType(type, now))
+  const limit = effectiveGuestLimit({
+    typeSlotLimit: type.slotLimit,
     limitEnabled: type.guestPlateLimitEnabled,
     limit: type.guestPlateLimit,
+  })
+  return guestSlotState({
+    limitEnabled: limit != null,
+    limit,
     durationMinutes: type.durationMinutes,
-    claims,
+    claims: rows,
     now,
   })
 }
@@ -132,7 +143,7 @@ export function guestEntryLinkView(
     label: (type.guestEntryLabel ?? '').trim().toUpperCase() || type.name,
     windowLabel: type.windowLabel,
     durationMinutes: type.durationMinutes,
-    limitEnabled: type.guestPlateLimitEnabled,
+    limitEnabled: state.limit != null,
     limit: state.limit,
     used: state.used,
     remaining: state.remaining,
@@ -187,7 +198,11 @@ export async function loadGuestEntryBootstrap(
     }),
   ])
 
-  const usable = types.filter((type) => Boolean(type.guestEntryPinHash))
+  const usable = types.filter(
+    (type) =>
+      Boolean(type.guestEntryPinHash) &&
+      parkingTypeAvailableOn(type, venueNow(venue?.timezone).key),
+  )
   let chosen = usable
   if (requestedType) {
     const match = usable.find((type) => type.id === requestedType)
@@ -294,6 +309,20 @@ export async function submitGuestEntryPlate(
 
   const before = await guestSlotStateForType(resolved.type)
   if (before.full) {
+    // The guest sub-limit can be tighter than the type pool, so its refusal is
+    // logged as a soft-limit hit too (never as a vPermit failure).
+    try {
+      await recordSlotLimitRefusal({
+        venueId: args.venueId,
+        type: resolved.type,
+        memberId: null,
+        membershipNumber: null,
+        credentialKind: GUEST_CLAIM_CREDENTIAL_KIND,
+        message: 'NO PARKING SLOTS ARE AVAILABLE FOR THIS LINK',
+      })
+    } catch {
+      // Measurement only; the refusal below is what matters.
+    }
     return {
       ok: false,
       full: true,

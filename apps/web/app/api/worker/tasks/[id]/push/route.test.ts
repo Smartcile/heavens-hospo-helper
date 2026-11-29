@@ -102,16 +102,16 @@ describe('POST /api/worker/tasks/[id]/push', () => {
   })
 
   it('422 when no list containing the task is open', async () => {
-    applicableChecklistsForStaff.mockResolvedValue({
-      checklists: [list({ appearFromTime: '17:00' })],
-      departmentIds: null,
-    })
-    // The list opens at 17:00 VENUE time, so the assertion is time-of-day
-    // dependent unless the wall clock is pinned. 02:00 UTC is 15:00 in
-    // Pacific/Auckland — before the list opens.
-    vi.useFakeTimers()
+    // `venueClock` reads the real wall clock for nowHHmm, so pin the clock
+    // before the list's 17:00 appearance time rather than depending on when
+    // the suite runs.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-11-07T20:00:00.000Z')) // 09:00 NZDT
     try {
-      vi.setSystemTime(new Date('2026-11-08T02:00:00.000Z'))
+      applicableChecklistsForStaff.mockResolvedValue({
+        checklists: [list({ appearFromTime: '17:00' })],
+        departmentIds: null,
+      })
       const res = await POST(req({}), params)
       expect(res.status).toBe(422)
       expect(prisma.taskPush.create).not.toHaveBeenCalled()
