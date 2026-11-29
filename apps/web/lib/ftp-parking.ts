@@ -7,6 +7,8 @@ import {
   normaliseEmail,
 } from './ftp-settings'
 import { DEFAULT_HEALTH_PLATE, isValidPlate, normalisePlate } from './parking'
+import { normaliseParkingWindow } from './parking-window'
+import { normaliseSlotLimit } from './parking-capacity'
 import {
   membershipNumberError,
   normaliseMembershipNumber,
@@ -29,6 +31,9 @@ export const FTP_HEALTH_PLATE = DEFAULT_HEALTH_PLATE
 
 export type FtpHealthCheckMode = 'BROWSER' | 'FULL' | 'OFF'
 
+/** MEMBER asks for a membership number; PIN asks for the type's shared event PIN. */
+export type FtpCredentialMode = 'MEMBER' | 'PIN'
+
 export interface FtpTypeInput {
   name: string
   windowLabel: string | null
@@ -45,6 +50,10 @@ export interface FtpTypeInput {
   showOnKiosk: boolean
   adminPinEnabled: boolean
   adminPin: string | null
+  credentialMode: FtpCredentialMode
+  availableFrom: string | null
+  availableUntil: string | null
+  slotLimit: number | null
   guestEntryEnabled: boolean
   guestEntryLabel: string | null
   guestPlateLimitEnabled: boolean
@@ -113,6 +122,11 @@ export function normaliseHealthCheckMode(value: unknown): FtpHealthCheckMode {
   return value === 'FULL' || value === 'OFF' || value === 'BROWSER' ? value : 'BROWSER'
 }
 
+/** Only an explicit PIN is PIN mode; anything else keeps the member flow. */
+export function normaliseCredentialMode(value: unknown): FtpCredentialMode {
+  return value === 'PIN' ? 'PIN' : 'MEMBER'
+}
+
 export function normaliseFtpTypeInput(body: Record<string, unknown>): NormaliseFtpTypeResult {
   const name = upper(body.name)
   if (!name) return { ok: false, error: 'ENTER A NAME FOR THIS PARKING TYPE' }
@@ -155,6 +169,9 @@ export function normaliseFtpTypeInput(body: Record<string, unknown>): NormaliseF
   if (adminPin && !/^[0-9]{4,8}$/.test(adminPin)) {
     return { ok: false, error: 'ADMIN PIN MUST BE 4–8 DIGITS' }
   }
+
+  const availability = normaliseParkingWindow(body.availableFrom, body.availableUntil)
+  if (!availability.ok) return { ok: false, error: availability.error }
 
   const guestEntryLabel = nullableUpper(body.guestEntryLabel, FTP_GUEST_LABEL_MAX)
   if (guestEntryLabel === undefined) {
@@ -199,6 +216,10 @@ export function normaliseFtpTypeInput(body: Record<string, unknown>): NormaliseF
       showOnKiosk: body.showOnKiosk !== false,
       adminPinEnabled,
       adminPin,
+      credentialMode: normaliseCredentialMode(body.credentialMode),
+      availableFrom: availability.from,
+      availableUntil: availability.until,
+      slotLimit: normaliseSlotLimit(body.slotLimit),
       guestEntryEnabled: body.guestEntryEnabled === true,
       guestEntryLabel: guestEntryLabel ?? null,
       guestPlateLimitEnabled,
@@ -331,12 +352,21 @@ export function shouldRememberMemberPlate(input: {
 }
 
 export function credentialLabel(kind: string): string {
-  return kind === 'ADMIN_PIN' ? 'ADMIN PIN' : 'MEMBER'
+  if (kind === 'ADMIN_PIN') return 'ADMIN PIN'
+  if (kind === 'EVENT_PIN') return 'EVENT PIN'
+  if (kind === 'GUEST') return 'CUSTOMER ENTRY'
+  return 'MEMBER'
 }
 
 export function claimStatusTone(status: string): 'success' | 'warning' | 'danger' | 'muted' {
   if (status === 'CONFIRMED' || status === 'MANUAL_CONFIRMED') return 'success'
-  if (status === 'ALREADY_CLAIMED' || status === 'MANUAL_OPENED') return 'warning'
+  if (
+    status === 'ALREADY_CLAIMED' ||
+    status === 'MANUAL_OPENED' ||
+    status === 'SLOT_LIMIT'
+  ) {
+    return 'warning'
+  }
   if (status === 'PENDING') return 'muted'
   return 'danger'
 }
@@ -359,6 +389,7 @@ export function isClaimStatus(status: string): status is FtpClaimStatus {
     'ALREADY_CLAIMED',
     'EXHAUSTED',
     'CAPTCHA_BLOCKED',
+    'SLOT_LIMIT',
     'MANUAL_OPENED',
     'MANUAL_CONFIRMED',
     'MANUAL_UNCONFIRMED',

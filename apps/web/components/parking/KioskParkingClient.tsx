@@ -19,11 +19,28 @@ export interface KioskFourHourHealth {
   message: string
 }
 
+/**
+ * Shared-pool usage for one type. `null` limit means no app limit. This is a
+ * snapshot: the credential and claim steps re-check and are authoritative.
+ */
+export interface KioskFourHourUsage {
+  used: number
+  limit: number | null
+  remaining: number | null
+  full: boolean
+  nextFreeAt: string | null
+}
+
 export interface KioskFourHourType {
   id: string
   name: string
   windowLabel: string | null
   durationMinutes: number
+  /** MEMBER asks for a membership number; PIN asks for the shared event PIN. */
+  credentialMode?: 'MEMBER' | 'PIN'
+  /** True while a scheduled type's date window is open. */
+  openToday?: boolean
+  usage?: KioskFourHourUsage | null
   health: KioskFourHourHealth | null
 }
 
@@ -61,7 +78,7 @@ interface KioskResult {
 }
 
 interface CredentialView {
-  kind: 'MEMBER' | 'ADMIN_PIN'
+  kind: 'MEMBER' | 'ADMIN_PIN' | 'EVENT_PIN'
   type: {
     id: string
     name: string
@@ -101,6 +118,18 @@ function removeLastDigit(value: string): string {
   return value.slice(0, -1)
 }
 
+function formatClock(value: string | null | undefined, timezone: string): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return new Intl.DateTimeFormat('en-NZ', {
+    timeZone: timezone || 'Pacific/Auckland',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date)
+}
+
 function fourTitle(result: KioskResult): string {
   switch (result.status) {
     case 'CONFIRMED':
@@ -109,6 +138,8 @@ function fourTitle(result: KioskResult): string {
       return 'ALREADY REGISTERED'
     case 'EXHAUSTED':
       return 'NO PARKING SLOTS'
+    case 'SLOT_LIMIT':
+      return 'CARPARK FULL'
     case 'MANUAL_CONFIRMED':
       return 'THANK YOU — CONFIRMED'
     case 'MANUAL_UNCONFIRMED':
@@ -125,7 +156,11 @@ function fourTone(result: KioskResult): string {
     return 'text-success'
   }
   if (result.status === 'ALREADY_CLAIMED') return 'text-warning'
-  if (result.status === 'MANUAL_UNCONFIRMED' || result.status === 'EXHAUSTED') {
+  if (
+    result.status === 'MANUAL_UNCONFIRMED' ||
+    result.status === 'EXHAUSTED' ||
+    result.status === 'SLOT_LIMIT'
+  ) {
     return 'text-warning'
   }
   return 'text-danger'
@@ -362,9 +397,11 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
   }
 
   async function submitCredential() {
-    const minimum = adminMode ? 4 : 2
+    const pinMode = selectedType?.credentialMode === 'PIN'
+    const minimum = adminMode ? 4 : pinMode ? 4 : 2
     if (!selectedType || credentialInput.length < minimum) return
     setFourError('')
+    const mode = adminMode ? 'ADMIN' : pinMode ? 'PIN' : 'MEMBER'
     try {
       const res = await fetch('/api/public/parking/kiosk/credential', {
         method: 'POST',
@@ -373,7 +410,7 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
           venueId: config.venueId,
           typeId: selectedType.id,
           credential: credentialInput,
-          mode: adminMode ? 'ADMIN' : 'MEMBER',
+          mode,
         }),
         cache: 'no-store',
       })
@@ -383,7 +420,10 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
         return
       }
       if (!res.ok) {
-        setFourError(body.error || 'COULD NOT CHECK THAT NUMBER')
+        const nextFree = body.nextFreeAt
+          ? ` — NEXT FREE ${formatClock(body.nextFreeAt, config.timezone)}`
+          : ''
+        setFourError(`${body.error || 'COULD NOT CHECK THAT NUMBER'}${nextFree}`)
         return
       }
       const view = body as CredentialView
@@ -701,6 +741,14 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
   const guestSlots = Array.from({ length: 6 }, (_, index) => guestPlate[index] ?? '')
   const fourSlots = Array.from({ length: 6 }, (_, index) => fourPlate[index] ?? '')
   const selectedTypeName = selectedType?.name ?? ''
+  const pinMode = selectedType?.credentialMode === 'PIN'
+  const credentialMaxDigits = adminMode ? 8 : pinMode ? 8 : 5
+  const credentialMinDigits = adminMode ? 4 : pinMode ? 4 : 2
+  const credentialLabel = adminMode
+    ? 'ENTER ADMIN PIN'
+    : pinMode
+      ? 'ENTER THE EVENT PIN'
+      : 'ENTER YOUR MEMBERSHIP NUMBER'
   const guestTitle =
     guestResult?.status === 'CONFIRMED'
       ? 'PARKING REGISTERED'
@@ -938,26 +986,57 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
               </p>
             ) : (
               <div className="grid gap-2 md:grid-cols-2">
-                {config.fourHourTypes.map((type) => (
-                  <button
-                    key={type.id}
-                    type="button"
-                    onClick={() => chooseType(type)}
-                    className="border border-grey-mid bg-grey-dark/30 p-5 text-left active:border-white"
-                  >
-                    <p className="font-mono text-lg font-bold uppercase tracking-widest text-white">
-                      {type.name}
-                    </p>
-                    <p className="mt-1 font-mono text-xs uppercase tracking-wider text-grey-light">
-                      {type.windowLabel || `${type.durationMinutes} MINUTES`}
-                    </p>
-                    {type.health && !type.health.ok && !type.health.stale && (
-                      <p className="mt-2 font-mono text-2xs uppercase text-warning">
-                        SERVICE WARNING — {type.health.message}
+                {config.fourHourTypes.map((type) => {
+                  const usage = type.usage ?? null
+                  const nextFree = usage?.full
+                    ? formatClock(usage.nextFreeAt, config.timezone)
+                    : ''
+                  return (
+                    <button
+                      key={type.id}
+                      type="button"
+                      onClick={() => chooseType(type)}
+                      className="border border-grey-mid bg-grey-dark/30 p-5 text-left active:border-white"
+                    >
+                      <p className="font-mono text-lg font-bold uppercase tracking-widest text-white">
+                        {type.name}
                       </p>
-                    )}
-                  </button>
-                ))}
+                      <p className="mt-1 font-mono text-xs uppercase tracking-wider text-grey-light">
+                        {type.windowLabel || `${type.durationMinutes} MINUTES`}
+                      </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-1">
+                        {type.credentialMode === 'PIN' && (
+                          <span className="border border-white/60 px-2 py-0.5 font-mono text-2xs uppercase tracking-wider text-white">
+                            EVENT · PIN
+                          </span>
+                        )}
+                        {type.openToday && (
+                          <span className="border border-success/50 px-2 py-0.5 font-mono text-2xs uppercase tracking-wider text-success">
+                            OPEN TODAY
+                          </span>
+                        )}
+                        {usage && usage.limit != null && (
+                          <span
+                            className={`border px-2 py-0.5 font-mono text-2xs uppercase tracking-wider ${
+                              usage.full
+                                ? 'border-danger/50 text-danger'
+                                : 'border-success/50 text-success'
+                            }`}
+                          >
+                            {usage.full
+                              ? `FULL · ${usage.used}/${usage.limit}${nextFree ? ` · NEXT ${nextFree}` : ''}`
+                              : `${usage.remaining ?? 0} LEFT`}
+                          </span>
+                        )}
+                      </div>
+                      {type.health && !type.health.ok && !type.health.stale && (
+                        <p className="mt-2 font-mono text-2xs uppercase text-warning">
+                          SERVICE WARNING — {type.health.message}
+                        </p>
+                      )}
+                    </button>
+                  )
+                })}
               </div>
             )}
           </div>
@@ -968,7 +1047,7 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
                 {selectedType?.name}
               </p>
               <p className="mt-1 font-mono text-lg font-bold uppercase tracking-wider text-white md:text-xl">
-                {adminMode ? 'ENTER ADMIN PIN' : 'ENTER YOUR MEMBERSHIP NUMBER'}
+                {credentialLabel}
               </p>
             </div>
             <div className="flex shrink-0 justify-center" aria-live="polite">
@@ -978,7 +1057,9 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
                   adminMode || !credentialInput ? 'text-grey-light' : 'text-white'
                 }`}
               >
-                {adminMode ? 'PIN HIDDEN' : credentialInput || 'ENTER NUMBER'}
+                {adminMode
+                  ? 'PIN HIDDEN'
+                  : credentialInput || (pinMode ? 'ENTER PIN' : 'ENTER NUMBER')}
               </div>
             </div>
             <div className="shrink-0 md:min-h-0 md:flex-1">
@@ -987,7 +1068,9 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
                 tone={adminMode ? 'danger' : 'default'}
                 onKey={(key) => {
                   setFourError('')
-                  setCredentialInput((current) => appendDigit(current, key, adminMode ? 8 : 5))
+                  setCredentialInput((current) =>
+                    appendDigit(current, key, credentialMaxDigits),
+                  )
                 }}
                 onBackspace={() => {
                   setFourError('')
@@ -1010,7 +1093,7 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
             <button
               type="button"
               onClick={() => void submitCredential()}
-              disabled={credentialInput.length < (adminMode ? 4 : 2)}
+              disabled={credentialInput.length < credentialMinDigits}
               className="shrink-0 border border-white bg-white py-5 font-mono text-xl font-bold uppercase tracking-widest text-black disabled:opacity-30"
             >
               CONTINUE
@@ -1291,6 +1374,11 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
             {fourResult.status === 'EXHAUSTED' && (
               <p className="max-w-lg text-center font-mono text-sm uppercase leading-relaxed text-warning">
                 {fourResult.message || 'NO PARKING SESSIONS ARE AVAILABLE'}
+              </p>
+            )}
+            {fourResult.status === 'SLOT_LIMIT' && (
+              <p className="max-w-lg text-center font-mono text-sm uppercase leading-relaxed text-warning">
+                {fourResult.message || 'THIS PARKING TYPE IS FULL — PLEASE SPEAK WITH STAFF'}
               </p>
             )}
             {(fourResult.status === 'MANUAL_CONFIRMED' ||

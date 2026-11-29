@@ -6,10 +6,12 @@ import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseFtpTypeInput } from '@/lib/ftp-parking'
 import { hashAdminPin } from '@/lib/ftp-credentials.server'
 import { ftpTypeAdminView } from '@/lib/ftp-admin-views'
+import { guestEntryLinkView, guestSlotStateForType } from '@/lib/ftp-guest-entry.server'
 import {
-  guestEntryLinkView,
-  guestSlotStateForType,
-} from '@/lib/ftp-guest-entry.server'
+  loadCapacityClaimsForTypes,
+  slotStateFromClaims,
+} from '@/lib/parking-capacity.server'
+import { parkingWindowDate } from '@/lib/parking-window'
 import { guestEntryUrlFor } from '@/lib/ftp-settings'
 import { pinHint } from '@/lib/vpermit'
 
@@ -42,19 +44,31 @@ export async function GET(req: NextRequest) {
   ])
 
   const now = new Date()
+  // One query for every type's shared-pool claims; both the guest sub-limit and
+  // the type usage are derived from the same rows so the numbers cannot drift.
+  const claimsByType = await loadCapacityClaimsForTypes(types, now)
   const views = await Promise.all(
     types.map(async (type) => {
-      const state = await guestSlotStateForType(type, now)
+      const claims = claimsByType.get(type.id) ?? []
+      const state = await guestSlotStateForType(type, now, claims)
+      const usage = slotStateFromClaims(type, claims, now)
       const guest = guestEntryLinkView(type, state, now)
       return ftpTypeAdminView(
         type,
         { members: type._count.members, claims: type._count.claims },
         {
           used: guest.used,
+          limit: guest.limit,
           remaining: guest.remaining,
           full: guest.full,
           nextFreeAt: guest.nextFreeAt,
           entryUrl: guestEntryUrlFor(appUrl(), type.venueId, type.id),
+        },
+        {
+          used: usage.used,
+          remaining: usage.remaining,
+          full: usage.full,
+          nextFreeAt: usage.nextFreeAt?.toISOString() ?? null,
         },
       )
     }),
@@ -103,6 +117,15 @@ export async function POST(req: NextRequest) {
       { status: 422 },
     )
   }
+  if (input.value.credentialMode === 'PIN') {
+    return NextResponse.json(
+      {
+        error:
+          'SAVE THE TYPE FIRST, THEN SET THE EVENT PIN AND CHOOSE SHARED PIN ENTRY',
+      },
+      { status: 422 },
+    )
+  }
 
   const duplicate = await prisma.ftpParkingType.findFirst({
     where: { venueId: scoped.venueId, name: input.value.name, deletedAt: null },
@@ -132,6 +155,10 @@ export async function POST(req: NextRequest) {
       adminPinEnabled: input.value.adminPinEnabled,
       adminPinHash,
       adminPinHint: input.value.adminPin ? pinHint(input.value.adminPin) : null,
+      credentialMode: input.value.credentialMode,
+      availableFrom: parkingWindowDate(input.value.availableFrom),
+      availableUntil: parkingWindowDate(input.value.availableUntil),
+      slotLimit: input.value.slotLimit,
       guestEntryEnabled: input.value.guestEntryEnabled,
       guestEntryLabel: input.value.guestEntryLabel,
       guestPlateLimitEnabled: input.value.guestPlateLimitEnabled,

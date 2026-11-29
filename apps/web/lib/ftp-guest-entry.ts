@@ -5,7 +5,12 @@
 // Keep this file Prisma-free: the public page and its client components import
 // it. The server half lives in `ftp-guest-entry.server.ts`.
 
-import { DEFAULT_FOUR_HOUR_MINUTES } from './ftp-settings'
+import {
+  claimSlotState,
+  normaliseSlotLimit,
+  type CapacityClaim,
+  type ClaimSlotState,
+} from './parking-capacity'
 import { isValidAdminPin } from './vpermit'
 
 export const DEFAULT_GUEST_ENTRY_LABEL = 'CUSTOMER ENTRY'
@@ -36,9 +41,7 @@ export function guestPinError(raw: unknown): string | null {
   return null
 }
 
-export interface GuestSlotClaim {
-  createdAt: Date
-}
+export type GuestSlotClaim = CapacityClaim
 
 export interface GuestSlotInput {
   limitEnabled: boolean
@@ -48,47 +51,36 @@ export interface GuestSlotInput {
   now?: Date
 }
 
-export interface GuestSlotState {
-  used: number
-  limit: number | null
-  remaining: number | null
-  full: boolean
-  /** When the oldest occupied slot expires and a new plate can be entered. */
-  nextFreeAt: Date | null
+export type GuestSlotState = ClaimSlotState
+
+/**
+ * The guest link's effective cap: the tighter of the type's shared slot pool
+ * and the link's own sub-limit. Both unset means no app limit.
+ */
+export function effectiveGuestLimit(input: {
+  typeSlotLimit: number | null | undefined
+  limitEnabled: boolean
+  limit: number | null | undefined
+}): number | null {
+  const typeLimit = normaliseSlotLimit(input.typeSlotLimit)
+  const guestLimit = input.limitEnabled ? normaliseSlotLimit(input.limit) : null
+  if (typeLimit == null) return guestLimit
+  if (guestLimit == null) return typeLimit
+  return Math.min(typeLimit, guestLimit)
 }
 
 /**
- * Rolling slot maths. Each confirmed guest claim occupies one slot for the
- * link's duration. When the link is full, the oldest active claim's expiry is
- * when the next slot frees.
+ * Rolling slot maths for the guest link, on the shared type pool. Each active
+ * claim occupies one slot for the type's duration; when full, the oldest active
+ * claim's expiry is when the next slot frees.
  */
 export function guestSlotState(input: GuestSlotInput): GuestSlotState {
-  const now = input.now ?? new Date()
-  const duration = Math.max(
-    1,
-    Number.isFinite(input.durationMinutes)
-      ? input.durationMinutes
-      : DEFAULT_FOUR_HOUR_MINUTES,
-  )
-  const windowStart = now.getTime() - duration * 60_000
-  const active = input.claims
-    .map((claim) => claim.createdAt)
-    .filter((at) => {
-      const time = at.getTime()
-      return time > windowStart && time <= now.getTime()
-    })
-    .sort((a, b) => a.getTime() - b.getTime())
-
-  const used = active.length
-  const limit =
-    input.limitEnabled && input.limit != null ? normaliseGuestLimit(input.limit) : null
-  const remaining = limit == null ? null : Math.max(0, limit - used)
-  const full = limit != null && used >= limit
-  const nextFreeAt = full
-    ? new Date(active[0].getTime() + duration * 60_000)
-    : null
-
-  return { used, limit, remaining, full, nextFreeAt }
+  return claimSlotState({
+    claims: input.claims,
+    durationMinutes: input.durationMinutes,
+    limit: input.limitEnabled ? input.limit : null,
+    now: input.now,
+  })
 }
 
 export function describeGuestSlots(state: GuestSlotState): string {

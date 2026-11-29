@@ -6,7 +6,9 @@ import { randomInt } from 'node:crypto'
 import { Prisma, prisma, type FtpParkingType } from '@hospo-ops/db'
 import bcrypt from 'bcryptjs'
 import { SignJWT, jwtVerify } from 'jose'
+import { venueNow } from './availability'
 import { sortMemberPlates } from './ftp-parking'
+import { parkingTypeAvailableOn } from './parking-window'
 import { isValidAdminPin, isValidMembershipNumber, normaliseMembershipNumber } from './vpermit'
 
 const secret = new TextEncoder().encode(
@@ -28,7 +30,7 @@ export type FtpMemberWithPlates = Prisma.MemberGetPayload<{ include: { plates: t
 export type FtpTypeRow = FtpParkingType
 
 export interface FtpCredentialToken {
-  kind: 'MEMBER' | 'ADMIN_PIN'
+  kind: 'MEMBER' | 'ADMIN_PIN' | 'EVENT_PIN'
   venueId: string
   typeId: string
   memberId: string | null
@@ -42,6 +44,7 @@ export interface FtpManualToken {
 export type FtpCredential =
   | { kind: 'MEMBER'; type: FtpTypeRow; member: FtpMemberWithPlates }
   | { kind: 'ADMIN_PIN'; type: FtpTypeRow; member: null }
+  | { kind: 'EVENT_PIN'; type: FtpTypeRow; member: null }
 
 export type ResolveFtpCredentialResult =
   | { ok: true; credential: FtpCredential }
@@ -51,17 +54,26 @@ export async function resolveFtpCredential(args: {
   venueId: string
   typeId: string
   credential: string
-  mode?: 'MEMBER' | 'ADMIN'
+  mode?: 'MEMBER' | 'ADMIN' | 'PIN'
 }): Promise<ResolveFtpCredentialResult> {
-  const type = await prisma.ftpParkingType.findFirst({
-    where: {
-      id: args.typeId,
-      venueId: args.venueId,
-      isActive: true,
-      deletedAt: null,
-    },
-  })
+  const [type, venue] = await Promise.all([
+    prisma.ftpParkingType.findFirst({
+      where: {
+        id: args.typeId,
+        venueId: args.venueId,
+        isActive: true,
+        deletedAt: null,
+      },
+    }),
+    prisma.venue.findUnique({
+      where: { id: args.venueId },
+      select: { timezone: true },
+    }),
+  ])
   if (!type || !type.claimUrl) return { ok: false, reason: 'TYPE_UNAVAILABLE' }
+  if (!parkingTypeAvailableOn(type, venueNow(venue?.timezone).key)) {
+    return { ok: false, reason: 'TYPE_UNAVAILABLE' }
+  }
 
   const value = args.credential.trim()
   const mode = args.mode ?? 'MEMBER'
@@ -75,6 +87,23 @@ export async function resolveFtpCredential(args: {
     }
     return { ok: false, reason: 'NOT_FOUND' }
   }
+
+  // Event PIN mode: one shared PIN per type. A membership number is rejected
+  // here; the two credential modes never mix.
+  if (mode === 'PIN') {
+    if (
+      type.credentialMode === 'PIN' &&
+      type.kioskPinHash &&
+      isValidAdminPin(value)
+    ) {
+      const matches = await bcrypt.compare(value, type.kioskPinHash)
+      if (matches) return { ok: true, credential: { kind: 'EVENT_PIN', type, member: null } }
+    }
+    return { ok: false, reason: 'NOT_FOUND' }
+  }
+
+  // A PIN-mode type never accepts a membership number.
+  if (type.credentialMode === 'PIN') return { ok: false, reason: 'NOT_FOUND' }
 
   if (isValidMembershipNumber(value)) {
     const member = await prisma.member.findFirst({
@@ -94,7 +123,7 @@ export async function resolveFtpCredential(args: {
 }
 
 export interface FtpCredentialPublicView {
-  kind: 'MEMBER' | 'ADMIN_PIN'
+  kind: 'MEMBER' | 'ADMIN_PIN' | 'EVENT_PIN'
   type: {
     id: string
     name: string
@@ -179,7 +208,13 @@ export async function verifyCredentialToken(
 ): Promise<FtpCredentialToken | null> {
   try {
     const { payload } = await jwtVerify(token, secret)
-    if (payload.kind !== 'MEMBER' && payload.kind !== 'ADMIN_PIN') return null
+    if (
+      payload.kind !== 'MEMBER' &&
+      payload.kind !== 'ADMIN_PIN' &&
+      payload.kind !== 'EVENT_PIN'
+    ) {
+      return null
+    }
     if (typeof payload.venueId !== 'string' || typeof payload.typeId !== 'string') return null
     return {
       kind: payload.kind,

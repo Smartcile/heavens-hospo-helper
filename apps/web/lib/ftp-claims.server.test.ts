@@ -4,6 +4,7 @@ const {
   typeFindFirst,
   memberFindFirst,
   claimFindMany,
+  claimFindFirst,
   claimCreate,
   claimUpdate,
   venueFindUnique,
@@ -14,10 +15,13 @@ const {
   claimWithVpermit,
   writeFtpEvidence,
   createManualToken,
+  transaction,
+  queryRaw,
 } = vi.hoisted(() => ({
   typeFindFirst: vi.fn(),
   memberFindFirst: vi.fn(),
   claimFindMany: vi.fn(),
+  claimFindFirst: vi.fn(),
   claimCreate: vi.fn(),
   claimUpdate: vi.fn(),
   venueFindUnique: vi.fn(),
@@ -28,6 +32,8 @@ const {
   claimWithVpermit: vi.fn(),
   writeFtpEvidence: vi.fn(),
   createManualToken: vi.fn(),
+  transaction: vi.fn(),
+  queryRaw: vi.fn(),
 }))
 
 vi.mock('@hospo-ops/db', () => ({
@@ -35,7 +41,12 @@ vi.mock('@hospo-ops/db', () => ({
   prisma: {
     ftpParkingType: { findFirst: typeFindFirst },
     member: { findFirst: memberFindFirst },
-    ftpClaim: { findMany: claimFindMany, create: claimCreate, update: claimUpdate },
+    ftpClaim: {
+      findMany: claimFindMany,
+      findFirst: claimFindFirst,
+      create: claimCreate,
+      update: claimUpdate,
+    },
     venue: { findUnique: venueFindUnique },
     memberPlate: {
       findFirst: plateFindFirst,
@@ -43,6 +54,7 @@ vi.mock('@hospo-ops/db', () => ({
       update: plateUpdate,
       count: plateCount,
     },
+    $transaction: transaction,
   },
 }))
 vi.mock('./vpermit.server', () => ({ claimWithVpermit }))
@@ -58,6 +70,10 @@ const TYPE = {
   claimUrl: 'https://vpermit.com.au/tld/ClaimableEvents/Claim?code=12345',
   claimCode: '12345',
   logPlates: true,
+  durationMinutes: 240,
+  slotLimit: null,
+  availableFrom: null,
+  availableUntil: null,
   contactName: null,
   contactEmail: null,
   contactPhone: null,
@@ -106,6 +122,7 @@ beforeEach(() => {
   typeFindFirst.mockResolvedValue(TYPE)
   memberFindFirst.mockResolvedValue(MEMBER)
   claimFindMany.mockResolvedValue([])
+  claimFindFirst.mockResolvedValue(null)
   claimCreate.mockResolvedValue({ id: 'c1' })
   claimUpdate.mockResolvedValue({})
   venueFindUnique.mockResolvedValue({ name: 'VENUE', timezone: 'Pacific/Auckland' })
@@ -115,6 +132,17 @@ beforeEach(() => {
   claimWithVpermit.mockResolvedValue(CLAIM_RESULT)
   writeFtpEvidence.mockResolvedValue({ pdfPath: null, imagePath: null, htmlPath: null })
   createManualToken.mockResolvedValue('manual-token')
+  transaction.mockImplementation(
+    async (callback: (tx: unknown) => unknown) =>
+      callback({
+        $queryRaw: queryRaw,
+        ftpClaim: {
+          findMany: claimFindMany,
+          findFirst: claimFindFirst,
+          create: claimCreate,
+        },
+      }),
+  )
 })
 
 describe('submitFtpClaim plate memory', () => {
@@ -146,8 +174,100 @@ describe('submitFtpClaim plate memory', () => {
     typeFindFirst.mockResolvedValue({ ...TYPE, logPlates: false })
     const result = await submit()
     expect(result.status).toBe('CONFIRMED')
-    expect(claimFindMany).not.toHaveBeenCalled()
+    expect(claimFindMany.mock.calls.some(([args]) => args.where.licensePlate)).toBe(false)
     expect(plateFindFirst).not.toHaveBeenCalled()
     expect(plateCreate).not.toHaveBeenCalled()
+  })
+})
+
+function submitEventPin() {
+  return submitFtpClaim({
+    venueId: 'v1',
+    typeId: 't1',
+    memberId: null,
+    credentialKind: 'EVENT_PIN',
+    plate: 'ABC12',
+    timezone: 'Pacific/Auckland',
+  })
+}
+
+describe('submitFtpClaim capacity and in-flight guard', () => {
+  it('reserves the slot under the advisory lock and inserts PENDING', async () => {
+    const result = await submit()
+    expect(result.status).toBe('CONFIRMED')
+    expect(transaction).toHaveBeenCalled()
+    expect(queryRaw).toHaveBeenCalled()
+    expect(claimCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({ status: 'PENDING' }),
+    })
+  })
+
+  it('refuses at the soft limit and writes a SLOT_LIMIT audit row', async () => {
+    typeFindFirst.mockResolvedValue({ ...TYPE, slotLimit: 1 })
+    // A row inside the rolling window but strictly before `submitFtpClaim`
+    // captures its own `now` (a lazy `new Date()` can land a millisecond after).
+    claimFindMany.mockImplementation(async (args: { where: { licensePlate?: string } }) =>
+      args.where.licensePlate
+        ? []
+        : [{ createdAt: new Date(Date.now() - 60_000), status: 'CONFIRMED' }],
+    )
+
+    const result = await submit()
+
+    expect(result.status).toBe('SLOT_LIMIT')
+    expect(result.ok).toBe(false)
+    expect(result.message).toBe('THIS PARKING TYPE IS FULL')
+    expect(claimCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({ status: 'SLOT_LIMIT', licensePlate: null }),
+    })
+    expect(claimCreate).toHaveBeenCalledTimes(1)
+    expect(claimWithVpermit).not.toHaveBeenCalled()
+  })
+
+  it('treats a fresh PENDING row for the same plate as in-flight', async () => {
+    claimFindFirst.mockResolvedValue({ id: 'c9' })
+
+    const result = await submit()
+
+    expect(result.status).toBe('PENDING')
+    expect(result.message).toContain('ALREADY STARTING')
+    expect(queryRaw).toHaveBeenCalled()
+    expect(claimCreate).not.toHaveBeenCalled()
+    expect(claimWithVpermit).not.toHaveBeenCalled()
+  })
+
+  it('allows only one same-plate PENDING insert under the lock', async () => {
+    claimFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'c9' })
+
+    const first = await submit()
+    const second = await submit()
+
+    expect(first.status).toBe('CONFIRMED')
+    expect(second.status).toBe('PENDING')
+    expect(claimCreate).toHaveBeenCalledTimes(1)
+  })
+
+  it('re-checks the one-off window at claim time', async () => {
+    typeFindFirst.mockResolvedValue({
+      ...TYPE,
+      availableFrom: new Date('2020-01-01T00:00:00.000Z'),
+      availableUntil: new Date('2020-01-02T00:00:00.000Z'),
+    })
+
+    const result = await submit()
+
+    expect(result.status).toBe('FAILED')
+    expect(result.message).toBe('THIS PARKING TYPE IS NOT AVAILABLE TODAY')
+    expect(claimCreate).not.toHaveBeenCalled()
+  })
+
+  it('claims with EVENT_PIN and no member', async () => {
+    const result = await submitEventPin()
+
+    expect(result.status).toBe('CONFIRMED')
+    expect(result.memberName).toBeNull()
+    expect(claimCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({ credentialKind: 'EVENT_PIN', memberId: null }),
+    })
   })
 })

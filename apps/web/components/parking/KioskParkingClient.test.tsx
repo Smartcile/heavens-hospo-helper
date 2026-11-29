@@ -43,6 +43,42 @@ const BOTH_CONFIG: KioskParkingConfig = {
   guestEnabled: true,
 }
 
+const PIN_TYPE = {
+  ...FOUR_CONFIG.fourHourTypes[0],
+  id: 'type-pin',
+  name: 'EVENT DAY',
+  credentialMode: 'PIN' as const,
+  openToday: true,
+  usage: { used: 3, limit: 5, remaining: 2, full: false, nextFreeAt: null },
+}
+
+const PIN_CONFIG: KioskParkingConfig = {
+  ...FOUR_CONFIG,
+  fourHourTypes: [PIN_TYPE],
+}
+
+const PIN_TILE_CONFIG: KioskParkingConfig = {
+  ...FOUR_CONFIG,
+  fourHourTypes: [PIN_TYPE, FOUR_CONFIG.fourHourTypes[0]],
+}
+
+const FULL_PIN_CONFIG: KioskParkingConfig = {
+  ...FOUR_CONFIG,
+  fourHourTypes: [
+    {
+      ...PIN_TYPE,
+      usage: {
+        used: 5,
+        limit: 5,
+        remaining: 0,
+        full: true,
+        nextFreeAt: '2026-11-29T01:00:00.000Z',
+      },
+    },
+    FOUR_CONFIG.fourHourTypes[0],
+  ],
+}
+
 const SUCCESS = {
   status: 'CONFIRMED',
   ok: true,
@@ -96,6 +132,19 @@ const CREDENTIAL_NO_SAVE = {
     plateSavingEnabled: false,
     plates: [],
   },
+}
+
+const CREDENTIAL_EVENT_PIN = {
+  kind: 'EVENT_PIN',
+  type: {
+    id: 'type-1',
+    name: 'EVENT DAY',
+    windowLabel: '6 HOURS',
+    durationMinutes: 360,
+    plateRemovalRequiresPin: false,
+  },
+  member: null,
+  token: 'event-token',
 }
 
 async function openMemberScreen(
@@ -454,5 +503,77 @@ describe('KioskParkingClient — 4 hour', () => {
       await screen.findByRole('button', { name: /REGISTER 90 MINUTES/i }),
     ).toBeInTheDocument()
     expect(screen.getByText('ENTER YOUR NUMBER PLATE')).toBeInTheDocument()
+  })
+})
+
+describe('KioskParkingClient — event PIN and slot usage', () => {
+  it('shows the event badges and the remaining slots on the tile', async () => {
+    render(<KioskParkingClient config={PIN_TILE_CONFIG} />)
+
+    expect(await screen.findByText('EVENT DAY')).toBeInTheDocument()
+    expect(screen.getByText('EVENT · PIN')).toBeInTheDocument()
+    expect(screen.getByText('OPEN TODAY')).toBeInTheDocument()
+    expect(screen.getByText('2 LEFT')).toBeInTheDocument()
+  })
+
+  it('asks for the event PIN with visible digits and posts PIN mode', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(CREDENTIAL_EVENT_PIN))
+    render(<KioskParkingClient config={PIN_CONFIG} />)
+
+    await screen.findByText('ENTER THE EVENT PIN')
+    for (const digit of ['1', '2', '3', '4', '5', '6']) {
+      fireEvent.click(screen.getByRole('button', { name: digit }))
+    }
+    expect(screen.getByTestId('credential-display')).toHaveTextContent('123456')
+
+    fireEvent.click(screen.getByRole('button', { name: 'CONTINUE' }))
+    expect(await screen.findByText('ENTER YOUR NUMBER PLATE')).toBeInTheDocument()
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1].body))
+    expect(body).toMatchObject({
+      typeId: 'type-pin',
+      credential: '123456',
+      mode: 'PIN',
+    })
+  })
+
+  it('shows a full event tile with the next free time', async () => {
+    render(<KioskParkingClient config={FULL_PIN_CONFIG} />)
+
+    expect(await screen.findByText(/FULL · 5\/5/)).toBeInTheDocument()
+    expect(screen.getByText(/NEXT 14:00/)).toBeInTheDocument()
+  })
+
+  it('shows CARPARK FULL when the soft limit refuses the claim', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(CREDENTIAL))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          claimId: 'refusal-1',
+          status: 'SLOT_LIMIT',
+          ok: false,
+          message: 'THIS PARKING TYPE IS FULL',
+          plate: 'ABC123',
+          typeName: 'RAYC',
+          validFrom: null,
+          validUntil: null,
+          locations: [],
+          fallbackUrl: null,
+          manualToken: null,
+        }),
+      )
+    render(<KioskParkingClient config={FOUR_CONFIG} />)
+
+    await screen.findByText('ENTER YOUR MEMBERSHIP NUMBER')
+    for (const digit of ['1', '2', '3', '4']) {
+      fireEvent.click(screen.getByRole('button', { name: digit }))
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'CONTINUE' }))
+    await screen.findByText(/HELLO TEST/)
+    fireEvent.click(screen.getByRole('button', { name: /ABC123/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'CONFIRM PARKING' }))
+
+    expect(await screen.findByText('CARPARK FULL')).toBeInTheDocument()
+    expect(screen.getByText('THIS PARKING TYPE IS FULL')).toBeInTheDocument()
   })
 })

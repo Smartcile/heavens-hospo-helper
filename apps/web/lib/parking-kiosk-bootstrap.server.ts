@@ -3,9 +3,12 @@
 
 import { prisma } from '@hospo-ops/db'
 import type { KioskParkingConfig } from '@/components/parking/KioskParkingClient'
+import { venueNow } from './availability'
 import { ftpHealthForVenue } from './ftp-health-state.server'
 import { ftpSettingsView } from './ftp-settings'
+import { slotStatesForTypes } from './parking-capacity.server'
 import { getKioskSession } from './parking-kiosk.server'
+import { parkingTypeAvailableOn, parkingTypeWindowState } from './parking-window'
 
 export type KioskBootstrapResult =
   | { locked: true; message?: string }
@@ -73,18 +76,36 @@ export async function loadKioskBootstrap(
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       select: {
         id: true,
+        venueId: true,
         name: true,
         windowLabel: true,
         durationMinutes: true,
+        credentialMode: true,
+        kioskPinHash: true,
+        availableFrom: true,
+        availableUntil: true,
+        slotLimit: true,
       },
     }),
     ftpHealthForVenue(settings.venueId),
   ])
 
+  const timezone = venue?.timezone || 'Pacific/Auckland'
+  const now = new Date()
+  const dayKey = venueNow(timezone).key
+  // A pinned event type only appears while its date window is open, and a PIN
+  // type with no PIN set stays hidden (it could never be used).
+  const visibleTypes = types.filter(
+    (type) =>
+      parkingTypeAvailableOn(type, dayKey) &&
+      (type.credentialMode !== 'PIN' || Boolean(type.kioskPinHash)),
+  )
+  const usageByType = await slotStatesForTypes(visibleTypes, now)
+
   const guestEnabled = Boolean(
     config?.enabled === true && !config?.deletedAt && config?.carparkId,
   )
-  if (!guestEnabled && types.length === 0) {
+  if (!guestEnabled && visibleTypes.length === 0) {
     return { locked: true, message: 'PARKING IS NOT ENABLED FOR THIS VENUE' }
   }
 
@@ -100,15 +121,25 @@ export async function loadKioskBootstrap(
       guestEnabled,
       carparkName: config?.carparkName ?? 'CARPARK',
       durationMinutes: config?.durationMinutes ?? 90,
-      timezone: venue?.timezone || 'Pacific/Auckland',
+      timezone,
       resetSeconds: view.kioskAutoResetSeconds,
-      fourHourTypes: types.map((type) => {
+      fourHourTypes: visibleTypes.map((type) => {
         const state = healthById.get(type.id)
+        const usage = usageByType.get(type.id)
         return {
           id: type.id,
           name: type.name,
           windowLabel: type.windowLabel,
           durationMinutes: type.durationMinutes,
+          credentialMode: type.credentialMode === 'PIN' ? 'PIN' : 'MEMBER',
+          openToday: parkingTypeWindowState(type, dayKey) === 'OPEN',
+          usage: {
+            used: usage?.used ?? 0,
+            limit: usage?.limit ?? null,
+            remaining: usage?.remaining ?? null,
+            full: usage?.full ?? false,
+            nextFreeAt: usage?.nextFreeAt?.toISOString() ?? null,
+          },
           health: state
             ? { ok: state.ok, stale: state.stale, message: state.message }
             : null,

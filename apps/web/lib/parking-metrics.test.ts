@@ -48,6 +48,16 @@ describe('summariseAttempts — 4 hour', () => {
     expect(totals.attempts).toBe(4)
     expect(totals.successRate).toBeCloseTo(2 / 3)
   })
+
+  it('counts a soft-limit refusal as failed, not pending', () => {
+    const totals = summariseAttempts(
+      [at('2026-11-12', 'SLOT_LIMIT', 'THIS PARKING TYPE IS FULL')],
+      'VPERMIT_4H',
+    )
+    expect(totals.failed).toBe(1)
+    expect(totals.pending).toBe(0)
+    expect(totals.confirmed).toBe(0)
+  })
 })
 
 describe('combineTotals', () => {

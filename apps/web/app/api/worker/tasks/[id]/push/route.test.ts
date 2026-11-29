@@ -102,15 +102,22 @@ describe('POST /api/worker/tasks/[id]/push', () => {
   })
 
   it('422 when no list containing the task is open', async () => {
-    // A Monday-only window is closed on the mocked Sunday at any wall-clock
-    // time — an `appearFromTime` gate flips once the real clock passes it.
-    applicableChecklistsForStaff.mockResolvedValue({
-      checklists: [list({ appearFromTime: null, schedules: [{ dayOfWeek: 1, fromTime: '00:00', toTime: null }] })],
-      departmentIds: null,
-    })
-    const res = await POST(req({}), params)
-    expect(res.status).toBe(422)
-    expect(prisma.taskPush.create).not.toHaveBeenCalled()
+    // `venueClock` reads the real wall clock for nowHHmm, so pin the clock
+    // before the list's 17:00 appearance time rather than depending on when
+    // the suite runs.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date('2026-11-07T20:00:00.000Z')) // 09:00 NZDT
+    try {
+      applicableChecklistsForStaff.mockResolvedValue({
+        checklists: [list({ appearFromTime: '17:00' })],
+        departmentIds: null,
+      })
+      const res = await POST(req({}), params)
+      expect(res.status).toBe(422)
+      expect(prisma.taskPush.create).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('422 when the open list does not allow FINISH TOMORROW', async () => {
