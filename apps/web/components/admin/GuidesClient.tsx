@@ -144,7 +144,21 @@ function emptyStep(): Step {
   return { id: crypto.randomUUID(), heading: '', content: '', imageUrls: [], videoUrl: '', videoPath: null, links: [] }
 }
 
-export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
+export function GuidesClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  initialMenuId,
+  onInitialMenuHandled,
+}: {
+  role: string
+  sessionVenueId: string
+  defaultVenueId?: string
+  /** `?menu=<id>` from the menu builder's REFERENCE TABLE → shortcut. */
+  initialMenuId?: string | null
+  /** Called once the shortcut has been consumed, so the URL can drop `menu`. */
+  onInitialMenuHandled?: () => void
+}) {
   const [guides, setGuides] = useState<Guide[]>([])
   const [folders, setFolders] = useState<Folder[]>([])
   const [importOpen, setImportOpen] = useState(false)
@@ -183,6 +197,7 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
   const [sourceMenuId, setSourceMenuId] = useState('')
   const [audiences, setAudiences] = useState<Audience[]>([])
   const [linkTargets, setLinkTargets] = useState<LinkTargets>(EMPTY_TARGETS)
+  const [linkTargetsLoaded, setLinkTargetsLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [requireRetrain, setRequireRetrain] = useState(false)
@@ -349,8 +364,9 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
           setProductOptions(Array.isArray(d.MENU_ITEM) ? d.MENU_ITEM : [])
           setMenuOptions(Array.isArray(d.MENU) ? d.MENU : [])
         }
+        setLinkTargetsLoaded(true)
       })
-      .catch(() => { /* picker just stays empty */ })
+      .catch(() => { setLinkTargetsLoaded(true) /* picker just stays empty */ })
   }, [])
 
   useEffect(() => {
@@ -391,6 +407,19 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
     setVenueId(getActiveVenueId(role, sessionVenueId, defaultVenueId))
     setRequireRetrain(false); setChangeSummary('')
     setError(''); setOpen(true)
+  }
+
+  // REFERENCE TABLE → from a saved menu with no matching table: an empty
+  // PRODUCT_REFERENCE guide, titled after the menu and prefilled with its
+  // products. It is never saved until the manager clicks SAVE GUIDE.
+  function openCreateFromMenu(menuId: string) {
+    openCreate()
+    const menu = menuOptions.find((m) => m.value === menuId)
+    setGuideType('PRODUCT_REFERENCE')
+    setTitle(menu?.label ?? 'PRODUCT REFERENCE')
+    setSourceMenuId(menuId)
+    setTableColumns(PRODUCT_REFERENCE_DEFAULT_COLUMNS)
+    setTableRows(menu ? mergeMenuRows([], menu.itemIds) : [])
   }
 
   async function openImport() {
@@ -560,6 +589,24 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
   }
 
   const effectiveVenueId = role === 'ADMIN' ? venueId : sessionVenueId
+
+  // REFERENCE TABLE → from a saved menu. Open the table already linked to that
+  // menu, else a prefilled new one — never create or sync on arrival. One shot
+  // per page load, so closing/saving the popup cannot reopen it.
+  const initialMenuHandled = useRef<string | null>(null)
+  useEffect(() => {
+    if (!initialMenuId || loading || !linkTargetsLoaded) return
+    if (initialMenuHandled.current === initialMenuId) return
+    initialMenuHandled.current = initialMenuId
+    const existing = guides.find((g) => g.sourceMenuId === initialMenuId)
+    if (existing) openEdit(existing)
+    else openCreateFromMenu(initialMenuId)
+    onInitialMenuHandled?.()
+    // The two openers are re-created every render by design; the ref guard
+    // above (not the dependency list) is what makes this one-shot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialMenuId, loading, linkTargetsLoaded, guides, onInitialMenuHandled])
+
   const filteredDepartments = departments.filter((d) => !effectiveVenueId || d.venueId === effectiveVenueId)
   const filteredTasks = tasks.filter((t) => !effectiveVenueId || t.venueId === effectiveVenueId)
   const filteredGuides = guides.filter((g) => !effectiveVenueId || g.venueId === effectiveVenueId)

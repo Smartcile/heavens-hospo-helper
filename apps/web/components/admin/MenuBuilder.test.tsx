@@ -58,7 +58,7 @@ function mockFetch() {
   }) as unknown as typeof fetch
 }
 
-function renderBuilder(menu: MenuShape | null = null) {
+function renderBuilder(menu: MenuShape | null = null, over: Partial<React.ComponentProps<typeof MenuBuilder>> = {}) {
   return render(
     <MenuBuilder
       menu={menu}
@@ -68,6 +68,7 @@ function renderBuilder(menu: MenuShape | null = null) {
       onClose={() => {}}
       onSaved={() => {}}
       onOpenServes={() => {}}
+      {...over}
     />,
   )
 }
@@ -137,5 +138,24 @@ describe('MenuBuilder', () => {
     fireEvent.click(screen.getByText('SAVE MENU'))
     const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
     expect(calls.some((c) => (c[1] as { method?: string } | undefined)?.method === 'PUT')).toBe(false)
+  })
+
+  // REFERENCE TABLE → jumps from a saved menu to its product-reference table.
+  it('opens the reference table from a saved menu', () => {
+    const onOpenReferenceTable = vi.fn()
+    renderBuilder(MENU, { onOpenReferenceTable })
+    fireEvent.click(screen.getByText('REFERENCE TABLE →'))
+    expect(onOpenReferenceTable).toHaveBeenCalledWith('m1')
+  })
+
+  it('hides the reference-table shortcut on a new menu', () => {
+    const onOpenReferenceTable = vi.fn()
+    renderBuilder(null, { onOpenReferenceTable })
+    expect(screen.queryByText('REFERENCE TABLE →')).toBeNull()
+  })
+
+  it('hides the reference-table shortcut when the playbook is not viewable', () => {
+    renderBuilder(MENU, { onOpenReferenceTable: vi.fn(), canViewGuides: false })
+    expect(screen.queryByText('REFERENCE TABLE →')).toBeNull()
   })
 })

@@ -53,11 +53,19 @@ later).
   unchanged. `scopedMenuId` (`lib/guides.server.ts`) validates the source on save.
 - Each `GuideTableRow` links one `MenuItem` (`menuItemId`) and stores manual
   `cells`. Derived columns (`ReferenceColumn.type === 'MENU_FIELD'`) read live
-  from the product: only **NAME / PRICE / DESCRIPTION / IMAGE / DIETARY**
+  from the product: **NAME / PRICE / DESCRIPTION / IMAGE / DIETARY /
+  TASTING_NOTES / VINTAGE / HOW_TO_SERVE / EQUIPMENT / BUILD / SIZES**
   (`lib/reference-table.ts`). `lib/reference-table.server.ts` batch-loads them.
-- **Recipes are still ignored** (the table reads the 5 scalar fields above, never
-  the BOM); the **METHOD / SERVE** columns are derived from the product's serves
-  (built — see §5 / §8).
+- **RECIPE BUILD** (`BUILD`) shows the recipe name then its **direct**
+  `RecipeLineItem` lines (`1.5 KILOGRAM BEEF MINCE`), one per line. It is never
+  exploded — a sub-recipe stays one line — and a product with no recipe is
+  blank. **PRICE BY SIZE** (`SIZES`) shows every `MenuItem.variations` size as
+  `GLASS $12.00`, one per line; a product with no sizes is blank (never the base
+  price).
+- From a **saved menu** the builder header's **REFERENCE TABLE →** opens the
+  table whose `Guide.sourceMenuId` matches, else starts a new
+  `PRODUCT_REFERENCE` guide prefilled with that menu's products. Nothing is
+  written until SAVE GUIDE, so the shortcut never duplicates a table.
 
 > **Deploy:** `Guide.sourceMenuId` is a nullable column — schema-only, ships via
 > `db push` (no migration script).
@@ -176,11 +184,11 @@ Seen in the Loaded knowledge-base screens:
 2. ✅ `link-targets` returns `MENU` (each menu + its ordered product ids) and the
    flat `MENU_ITEM` list. `mergeMenuRows` does the additive merge; the editor
    persists the source on save.
-3. ⬜ Remaining derived column sources: `RECIPE BUILD` (ingredients from
-   `MenuItem.recipe`) and per-variation prices (Glass / Carafe / Bottle) from
-   `MenuItem.variations`.
-4. ⬜ Surface from the **Menus page** as an entry point (it already lives in
-   Training → Playbook; worker phone + PDF already work).
+3. ✅ Remaining derived column sources: **RECIPE BUILD** (the recipe name + its
+   direct `RecipeLineItem` lines) and **PRICE BY SIZE** (Glass / Carafe / Bottle)
+   from `MenuItem.variations` — one column each, both default columns.
+4. ✅ Surface from the **Menus page** as an entry point: **REFERENCE TABLE →**
+   on a saved menu (opens the matching table, else a prefilled new one).
 
 ### Serve spec — the app's POS item link — ✅ BUILT
 
@@ -219,7 +227,9 @@ Seen in the Loaded knowledge-base screens:
   sales are attributed to products, not menus, so per-menu serves would make
   consumption ambiguous. Menus handle *pricing*, not *consumption*.
 - **Per-variation prices** in the reference table (wine Glass/Carafe/Bottle):
-  read from `MenuItem.variations` or store as manual cells for v1?
+  **resolved** — one **PRICE BY SIZE** column reading `MenuItem.variations`
+  live (one line per size), because size labels differ per product and would
+  leave per-size columns blank on most rows.
 
 ## 7 · Worked example — Akarana Beverage Menu
 

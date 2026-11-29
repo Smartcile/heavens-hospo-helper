@@ -71,6 +71,8 @@ export function MenuBuilder({
   onClose,
   onSaved,
   onOpenServes,
+  canViewGuides = true,
+  onOpenReferenceTable,
 }: {
   menu: MenuShape | null
   venueId: string
@@ -80,6 +82,10 @@ export function MenuBuilder({
   onClose: () => void
   onSaved: () => void
   onOpenServes: (line: { id: string; name: string }) => void
+  /** Hide the playbook shortcut for a restricted manager without the grant. */
+  canViewGuides?: boolean
+  /** Set on a saved menu — jumps to its product-reference table (or a prefilled new one). */
+  onOpenReferenceTable?: (menuId: string) => void
 }) {
   const isNew = !menu
   const [name, setName] = useState(menu?.name ?? '')
@@ -443,7 +449,14 @@ export function MenuBuilder({
           >
             ← BACK TO MENUS
           </button>
-          <Button size="sm" onClick={save} loading={saving}>SAVE MENU</Button>
+          <div className="flex items-center gap-2">
+            {menu && canViewGuides && onOpenReferenceTable && (
+              <Button size="sm" variant="ghost" onClick={() => onOpenReferenceTable(menu.id)}>
+                REFERENCE TABLE →
+              </Button>
+            )}
+            <Button size="sm" onClick={save} loading={saving}>SAVE MENU</Button>
+          </div>
         </div>
 
         {/* Menu details */}

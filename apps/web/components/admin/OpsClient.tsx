@@ -21,9 +21,11 @@ interface OpsClientProps {
   role: string
   sessionVenueId: string
   defaultVenueId?: string | null
+  /** Restricted managers without training.playbook.view can't open a reference table. */
+  canViewGuides?: boolean
 }
 
-export function OpsClient({ role, sessionVenueId, defaultVenueId }: OpsClientProps) {
+export function OpsClient({ role, sessionVenueId, defaultVenueId, canViewGuides = true }: OpsClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { area, sub } = resolveOps(searchParams.get('tab'), searchParams.get('sub'))
@@ -44,7 +46,7 @@ export function OpsClient({ role, sessionVenueId, defaultVenueId }: OpsClientPro
 
       {/* Active area */}
       <div className="flex-1 p-4 md:p-6">
-        {area === 'menu' && sub === 'menus' && <MenusClient {...venueProps} />}
+        {area === 'menu' && sub === 'menus' && <MenusClient {...venueProps} canViewGuides={canViewGuides} />}
         {area === 'menu' && sub === 'services' && <ServicesClient {...venueProps} />}
         {area === 'bookings' && <BookingClient {...venueProps} sub={sub} />}
         {area === 'orders' && sub === 'dockets' && <KitchenDocketsClient {...venueProps} />}
