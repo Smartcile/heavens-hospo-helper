@@ -978,7 +978,7 @@ describe('WorkerTasksClient', () => {
     vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request, init?: RequestInit) => {
       calls.push({ url: String(url), init })
       if (String(url) === '/api/worker/tasks') return json({ tasks, checklists, firstName: 'BAR' })
-      return json({ reopened: ['t2'], untouched: [] })
+      return json({ reopened: 1, untouched: [] })
     })
 
     render(<WorkerTasksClient role="STAFF" sessionVenueId="v1" />)
@@ -999,6 +999,50 @@ describe('WorkerTasksClient', () => {
     expect(post.init?.method).toBe('POST')
     expect(JSON.parse(String(post.init?.body))).toEqual({ groupLabel: 'OUTSIDE' })
     await waitFor(() => expect(screen.getByText('1 TASK REOPENED')).toBeDefined())
+  })
+
+  it('keeps REOPEN GROUP visible when every task in the group is settled (#125)', async () => {
+    const tasks = [
+      bulkSettledTask,
+      { ...bulkSettledTask, id: 't3', title: 'SET UP CHAIRS' },
+    ]
+    const checklists = [{
+      ...CHECKLIST_SUMMARY,
+      taskIds: ['t2', 't3'],
+      taskGroups: { t2: 'OUTSIDE', t3: 'OUTSIDE' },
+    }]
+    mockTasks(tasks, checklists)
+
+    render(<WorkerTasksClient role="STAFF" sessionVenueId="v1" />)
+    // The finished filter still hides both settled tasks...
+    await waitFor(() => expect(screen.getByText('SHOW FINISHED (2)')).toBeDefined())
+    expect(screen.queryByText('SET UP TABLES')).toBeNull()
+
+    // ...but the group the bulk action just settled keeps its header + undo.
+    expect(screen.getByText('OUTSIDE')).toBeDefined()
+    expect(screen.getByText('0 LEFT')).toBeDefined()
+    expect(screen.getByRole('button', { name: 'REOPEN GROUP OUTSIDE' })).toBeDefined()
+  })
+
+  it('reports NOTHING TO REOPEN when another device already retracted the rows', async () => {
+    const tasks = [bulkSettledTask]
+    const checklists = [{
+      ...CHECKLIST_SUMMARY,
+      taskIds: ['t2'],
+      taskGroups: { t2: 'OUTSIDE' },
+    }]
+    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      if (String(url) === '/api/worker/tasks') return json({ tasks, checklists, firstName: 'BAR' })
+      return json({ reopened: 0, untouched: [] })
+    })
+
+    render(<WorkerTasksClient role="STAFF" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'REOPEN GROUP OUTSIDE' })).toBeDefined())
+
+    fireEvent.click(screen.getByRole('button', { name: 'REOPEN GROUP OUTSIDE' }))
+    fireEvent.click(screen.getByText('REOPEN GROUP'))
+
+    await waitFor(() => expect(screen.getByText('NOTHING TO REOPEN')).toBeDefined())
   })
 
   it('does not offer REOPEN GROUP when no row carries a bulk stamp (#125)', async () => {
@@ -1035,7 +1079,7 @@ describe('WorkerTasksClient', () => {
 
   // #126 — explain a person-driven reason rule without changing the list/task UI.
   it('explains a manager-driven reason requirement on a non-DONE outcome', async () => {
-    const tasks = [{ ...BASE_TASK, requireOutcomeReason: true, reasonRequiredBy: 'STAFF' }]
+    const tasks = [{ ...BASE_TASK, requireOutcomeReason: true, reasonSource: 'STAFF' }]
     mockTasks(tasks)
 
     render(<WorkerTasksClient role="STAFF" sessionVenueId="v1" />)
@@ -1050,7 +1094,7 @@ describe('WorkerTasksClient', () => {
   })
 
   it('does not explain a list-driven reason requirement', async () => {
-    const tasks = [{ ...BASE_TASK, requireOutcomeReason: true, reasonRequiredBy: 'LIST' }]
+    const tasks = [{ ...BASE_TASK, requireOutcomeReason: true, reasonSource: 'LIST' }]
     mockTasks(tasks)
 
     render(<WorkerTasksClient role="STAFF" sessionVenueId="v1" />)
@@ -1060,6 +1104,22 @@ describe('WorkerTasksClient', () => {
 
     fireEvent.click(screen.getByText('DID NOT COMPLETE'))
     expect(screen.getByText('REASON (REQUIRED)')).toBeDefined()
+    expect(screen.queryByText('YOUR MANAGER ASKS FOR A REASON ON NON-DONE TASKS')).toBeNull()
+  })
+
+  it('does not explain a STAFF source when the reason is not actually required', async () => {
+    // The gate follows `requireOutcomeReason`, not the source label, so a waived
+    // rule can never show the "manager asks" line.
+    const tasks = [{ ...BASE_TASK, requireOutcomeReason: false, reasonSource: 'STAFF' }]
+    mockTasks(tasks)
+
+    render(<WorkerTasksClient role="STAFF" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('WIPE BENCHES')).toBeDefined())
+    fireEvent.click(screen.getByText('WIPE BENCHES'))
+    await waitFor(() => expect(screen.getByText('WHAT HAPPENED?')).toBeDefined())
+
+    fireEvent.click(screen.getByText('DID NOT COMPLETE'))
+    expect(screen.getByText('REASON (OPTIONAL)')).toBeDefined()
     expect(screen.queryByText('YOUR MANAGER ASKS FOR A REASON ON NON-DONE TASKS')).toBeNull()
   })
 

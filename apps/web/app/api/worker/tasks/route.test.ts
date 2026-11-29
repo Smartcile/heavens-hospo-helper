@@ -354,7 +354,7 @@ describe('GET /api/worker/tasks — day-aware partials', () => {
     const body = await res.json()
 
     expect(body.tasks[0].requireOutcomeReason).toBe(true)
-    expect(body.tasks[0].reasonRequiredBy).toBe('STAFF')
+    expect(body.tasks[0].reasonSource).toBe('STAFF')
   })
 
   it('keeps the list as the reason source when the list already asks', async () => {
@@ -369,7 +369,7 @@ describe('GET /api/worker/tasks — day-aware partials', () => {
     const body = await res.json()
 
     expect(body.tasks[0].requireOutcomeReason).toBe(true)
-    expect(body.tasks[0].reasonRequiredBy).toBe('LIST')
+    expect(body.tasks[0].reasonSource).toBe('LIST')
   })
 
   // #125 — the completion projection carries the bulk action stamp.

@@ -323,10 +323,11 @@ describe('reopenNotRequiredGroup (#125)', () => {
       { id: 'c2', taskId: 't2', outcome: 'DONE', groupActionId: null },
       { id: 'c3', taskId: 't3', outcome: 'NOT_REQUIRED', groupActionId: null },
     ])
+    prisma.taskCompletion.updateMany.mockResolvedValue({ count: 1 })
 
     const result = await reopenNotRequiredGroup(reopenInput)
 
-    expect(result).toEqual({ ok: true, reopened: ['t1'], untouched: ['t2', 't3'] })
+    expect(result).toEqual({ ok: true, reopened: 1, untouched: ['t2', 't3'] })
     expect(prisma.taskCompletion.updateMany).toHaveBeenCalledWith({
       where: { id: { in: ['c1'] }, deletedAt: null },
       data: { deletedAt: expect.any(Date), undoneById: 'st1', undoneAt: expect.any(Date) },
@@ -338,24 +339,59 @@ describe('reopenNotRequiredGroup (#125)', () => {
     expect(prisma.taskProgress.deleteMany).not.toHaveBeenCalled()
   })
 
-  it('only looks at today\'s live completions for the group\'s tasks', async () => {
+  it('only looks at today\'s live completions the floor can still see', async () => {
     await reopenNotRequiredGroup(reopenInput)
 
     const args = prisma.taskCompletion.findMany.mock.calls[0][0]
     expect(args.where.deletedAt).toBeNull()
     expect(args.where.scheduledDate).toBeInstanceOf(Date)
     expect(args.where.taskId.in).toEqual(['t1', 't2', 't3', 'settled', 'off', 'pushed'])
+    // Same live-task floor filter the bulk write applies.
+    expect(args.where.task).toEqual({
+      venueId: 'v1',
+      deletedAt: null,
+      isActive: true,
+      status: 'ACTIVE',
+    })
+  })
+
+  it('never retracts a stamped row left behind by a dead task', async () => {
+    // The query's task filter means the row below never reaches the planner;
+    // only the live task's stamped row can be retracted.
+    prisma.taskCompletion.findMany.mockResolvedValue([
+      { id: 'c1', taskId: 't1', outcome: 'NOT_REQUIRED', groupActionId: 'g1' },
+    ])
+    prisma.taskCompletion.updateMany.mockResolvedValue({ count: 1 })
+
+    const result = await reopenNotRequiredGroup(reopenInput)
+
+    expect(result).toEqual({ ok: true, reopened: 1, untouched: [] })
+    expect(prisma.taskCompletion.updateMany.mock.calls[0][0].where.id.in).toEqual(['c1'])
+  })
+
+  it('uses the actual write count so a race cannot over-report', async () => {
+    prisma.taskCompletion.findMany.mockResolvedValue([
+      { id: 'c1', taskId: 't1', outcome: 'NOT_REQUIRED', groupActionId: 'g1' },
+      { id: 'c4', taskId: 't4', outcome: 'NOT_REQUIRED', groupActionId: 'g1' },
+    ])
+    // Another request retracted one of them first.
+    prisma.taskCompletion.updateMany.mockResolvedValue({ count: 1 })
+
+    const result = await reopenNotRequiredGroup(reopenInput)
+
+    expect(result).toEqual({ ok: true, reopened: 1, untouched: [] })
   })
 
   it('is idempotent — a second reopen finds nothing left', async () => {
     prisma.taskCompletion.findMany.mockResolvedValueOnce([
       { id: 'c1', taskId: 't1', outcome: 'NOT_REQUIRED', groupActionId: 'g1' },
     ])
+    prisma.taskCompletion.updateMany.mockResolvedValueOnce({ count: 1 })
     await reopenNotRequiredGroup(reopenInput)
     prisma.taskCompletion.findMany.mockResolvedValueOnce([])
     const second = await reopenNotRequiredGroup(reopenInput)
 
-    expect(second).toEqual({ ok: true, reopened: [], untouched: [] })
+    expect(second).toEqual({ ok: true, reopened: 0, untouched: [] })
     expect(prisma.taskCompletion.updateMany).toHaveBeenCalledTimes(1)
   })
 
@@ -370,7 +406,7 @@ describe('reopenNotRequiredGroup (#125)', () => {
 
     const result = await reopenNotRequiredGroup(reopenInput)
 
-    expect(result).toEqual({ ok: true, reopened: [], untouched: [] })
+    expect(result).toEqual({ ok: true, reopened: 0, untouched: [] })
   })
 
   it('404s when the label is not on this list', async () => {

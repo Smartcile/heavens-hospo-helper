@@ -37,7 +37,7 @@ export type BulkNotRequiredResult =
   | { ok: false; status: number; error: string; skipped?: { taskId: string; reason: BulkSkipReason }[] }
 
 export type ReopenNotRequiredResult =
-  | { ok: true; reopened: string[]; untouched: string[] }
+  | { ok: true; reopened: number; untouched: string[] }
   | { ok: false; status: number; error: string }
 
 function policyList(checklist: ApplicableChecklist): OutcomePolicyChecklist {
@@ -271,19 +271,28 @@ export async function reopenNotRequiredGroup(input: {
   }
 
   const completions = await prisma.taskCompletion.findMany({
-    where: { taskId: { in: groupTaskIds }, scheduledDate: today, deletedAt: null },
+    where: {
+      taskId: { in: groupTaskIds },
+      scheduledDate: today,
+      deletedAt: null,
+      // Same floor filter as the bulk write: a stamped row left behind by a
+      // soft-deleted or deactivated task must never be retracted here.
+      task: { venueId: input.venueId, deletedAt: null, isActive: true, status: 'ACTIVE' },
+    },
     select: { id: true, taskId: true, outcome: true, groupActionId: true },
   })
   const plan = planGroupReopen(completions)
   if (plan.completionIds.length === 0) {
-    return { ok: true, reopened: [], untouched: plan.untouched }
+    return { ok: true, reopened: 0, untouched: plan.untouched }
   }
 
   const undoneAt = new Date()
-  await prisma.taskCompletion.updateMany({
+  const { count } = await prisma.taskCompletion.updateMany({
     where: { id: { in: plan.completionIds }, deletedAt: null },
     data: { deletedAt: undoneAt, undoneById: input.staffId, undoneAt },
   })
 
-  return { ok: true, reopened: plan.taskIds, untouched: plan.untouched }
+  // The DB count is the honest answer for a second device or a race: ids we
+  // planned but another request already retracted are not reported as reopened.
+  return { ok: true, reopened: count, untouched: plan.untouched }
 }

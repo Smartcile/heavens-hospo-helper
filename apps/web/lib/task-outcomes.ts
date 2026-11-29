@@ -110,6 +110,9 @@ export function resolveOutcomePolicy(
 
   // REQUIRE only adds a requirement. When the list/task already asks, that is
   // still the visible reason, so the worker hint line stays truthful.
+  // Deliberately asymmetric with WAIVE: REQUIRE may add friction even to a task
+  // authored with `overrideOutcomes + requireOutcomeReason: false`, whereas
+  // WAIVE can never remove an explicit authored requirement.
   if (base.requireReason) return base
   return { ...base, requireReason: true, reasonSource: 'STAFF' }
 }

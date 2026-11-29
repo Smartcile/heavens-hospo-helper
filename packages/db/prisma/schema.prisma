@@ -342,147 +342,147 @@ enum BeoRequestStatus {
 }
 
 model Venue {
-  id                     String    @id @default(uuid())
-  name                   String
-  address                String?
-  timezone               String    @default("Pacific/Auckland")
-  isActive               Boolean   @default(true)
-  isDemo                 Boolean   @default(false) // seeded demo venue — read-only for non-admins, excluded from syncs
-  sharingEnabled         Boolean   @default(false) // venue can share/receive staff, products, and WooCommerce data
-  sharedWooVenueId       String? // source venue for WooCommerce sync (source-venue model)
-  sharedWooVenue         Venue?    @relation("SharedWooVenue", fields: [sharedWooVenueId], references: [id])
-  wooSourceFor           Venue[]   @relation("SharedWooVenue")
-  autoSeat               Boolean   @default(false) // Woo order auto-seating (off by default — seat manually)
+  id                                 String    @id @default(uuid())
+  name                               String
+  address                            String?
+  timezone                           String    @default("Pacific/Auckland")
+  isActive                           Boolean   @default(true)
+  isDemo                             Boolean   @default(false) // seeded demo venue — read-only for non-admins, excluded from syncs
+  sharingEnabled                     Boolean   @default(false) // venue can share/receive staff, products, and WooCommerce data
+  sharedWooVenueId                   String? // source venue for WooCommerce sync (source-venue model)
+  sharedWooVenue                     Venue?    @relation("SharedWooVenue", fields: [sharedWooVenueId], references: [id])
+  wooSourceFor                       Venue[]   @relation("SharedWooVenue")
+  autoSeat                           Boolean   @default(false) // Woo order auto-seating (off by default — seat manually)
   // The WooCommerce category that holds this venue's gift card products.
   // Purchases in this category auto-create + auto-issue gift cards, and the
   // WooCommerce plugin attaches their PDFs to the order emails. Null = local
   // gift cards only (legacy SKU "GIFT" detection still applies).
-  giftCardWooCategoryId   String?
-  giftCardWooCategoryName String? // denormalised for display in the plugin + admin UI
+  giftCardWooCategoryId              String?
+  giftCardWooCategoryName            String? // denormalised for display in the plugin + admin UI
   // External embeds (pasteable links shown live in the app)
-  loadedRosterUrl        String?
-  googleCalendarUrl      String? // also imported into the planner via its derived iCal feed
-  icalFeedUrl            String? // any .ics subscribe link (e.g. a Loaded/roster calendar feed) — imported
+  loadedRosterUrl                    String?
+  googleCalendarUrl                  String? // also imported into the planner via its derived iCal feed
+  icalFeedUrl                        String? // any .ics subscribe link (e.g. a Loaded/roster calendar feed) — imported
   // SwiftDOSnet base URL (e.g. http://localhost:5080) — the SwiftPOS sales API
   // that drives stock consumption. Null = not connected. See MENUS.md §8.
-  swiftPosBaseUrl        String?
-  externalRefreshMinutes Int       @default(0) // 0 = manual refresh only
-  lastExternalSyncAt     DateTime? // last successful calendar import
+  swiftPosBaseUrl                    String?
+  externalRefreshMinutes             Int       @default(0) // 0 = manual refresh only
+  lastExternalSyncAt                 DateTime? // last successful calendar import
   // Roster availability cut-off: staff cannot add/edit availability on dates
   // within this many days of today. 0 = no lock.
-  availabilityLockDays   Int       @default(0)
+  availabilityLockDays               Int       @default(0)
   // Weekly request deadline: { day: 0-6 (Sun-Sat), time: "HH:mm" }. After that
   // moment, worker changes for the coming roster week file a manager request
   // instead of auto-approving. Null = no deadline.
-  availabilityCutoff     Json?
+  availabilityCutoff                 Json?
   // Custom morning/afternoon/evening quick-pick windows for the worker
   // availability editor: [{ key, label, startTime, endTime }]. Null = defaults.
-  availabilityPresets    Json?
+  availabilityPresets                Json?
   // Worker phone-session inactivity timeout in minutes. Null / 0 = fall back
   // to the WORKER_SESSION_EXPIRY_MINUTES env. Clamped to 5–480 on read/write.
-  workerSessionTimeoutMinutes Int?  @default(15)
+  workerSessionTimeoutMinutes        Int?      @default(15)
   // When true, floor staff may delete their own availability comments. Default
   // false: managers only (staff still add comments; they just cannot remove them).
-  staffCanDeleteAvailabilityComments Boolean @default(false)
+  staffCanDeleteAvailabilityComments Boolean   @default(false)
   // Geo-fence for timeclock punches (centre point + allowed radius in metres).
   // Null means geo-fencing is off for this venue.
-  geoLat                 Float?
-  geoLon                 Float?
-  geoRadius              Int?
-  createdAt              DateTime  @default(now())
-  updatedAt              DateTime  @updatedAt
-  deletedAt              DateTime?
+  geoLat                             Float?
+  geoLon                             Float?
+  geoRadius                          Int?
+  createdAt                          DateTime  @default(now())
+  updatedAt                          DateTime  @updatedAt
+  deletedAt                          DateTime?
 
-  departments         Department[]
-  staff               Staff[]
-  tasks               Task[]
-  qrCodes             QRCode[]
-  budgetPeriods       BudgetPeriod[]
-  trainingModules     TrainingModule[]
-  guides              Guide[]
-  guideFolders        GuideFolder[]
-  guideRetrainRequests GuideRetrainRequest[]
-  taskTemplates       TaskTemplate[]
-  shiftNotes          ShiftNote[]
-  shifts              Shift[]
-  rosterTemplates     RosterTemplate[]
-  rosterSlots         RosterSlot[]
-  timeOffRequests     TimeOffRequest[]
-  staffAvailabilities StaffAvailability[]
-  availabilityComments AvailabilityComment[]
-  notices             Notice[]
-  staffEvents         StaffEvent[]
-  calendarEvents      CalendarEvent[]
-  calendarFeeds       CalendarFeed[]
-  areas               Area[]
-  areaVenues          AreaVenue[]
-  eventStaffing       EventStaffing[]
-  openShifts          OpenShift[]
-  openShiftClaims     OpenShiftClaim[]
-  sections            Section[]
-  sectionWorkReviews  SectionWorkReview[]
-  followUps           FollowUp[]
-  checklists          Checklist[]
-  taskPushes          TaskPush[]
-  floorPlans          FloorPlan[]
-  inventoryCategories InventoryCategory[]
-  inventoryItems      InventoryItem[]
-  paletteDefaults     PaletteDefault[]
-  tableProfiles       TableProfile[]
-  stocktakeRecords    StocktakeRecord[]
-  suppliers           Supplier[]
-  unitsOfMeasure      UnitOfMeasure[]
-  ingredientReferences IngredientReference[]
-  recipes             Recipe[]
-  wooIntegrations     WooIntegration[]
-  menuItems           MenuItem[]
-  menus               Menu[]
-  orderViews          OrderView[]
-  customers           Customer[]
-  customerLinks       CustomerVenue[]
-  wooOrders           WooOrder[]
-  giftCards           GiftCard[]
-  giftCardTemplates   GiftCardTemplate[]
-  timeClocks          TimeClock[]
-  payPeriods          PayPeriod[]
-  payrollSettings     PayrollSettings?
-  publicHolidays      PublicHoliday[]
-  alternativeDays     AlternativeDay[]
-  syncLogs            SyncLog[]
-  staffVenues         StaffVenue[]
-  menuItemVenues      MenuItemVenue[]
-  bookings            Booking[]
-  positions           Position[]
-  pathways            Pathway[]
-  services            Service[]
-  apiKeys             ApiKey[]
-  hsAlerts            HsAlert[]
-  deliveries          Delivery[]
-  staffPermissions    StaffPermission[]
-  events              Event[]
-  menuItemServes      MenuItemServe[]
-  beoTemplates        BeoTemplate[]
-  beoBlockDefs        BeoBlockDef[]
-  beoBlockLinks       BeoBlockLink[]
-  tipsPeriods         TipsPeriod[]
-  purchaseOrders      PurchaseOrder[]
-  supplierInvoices    SupplierInvoice[]
-  supplierPriceMovements SupplierPriceMovement[]
-  parkingConfig       ParkingConfig?
-  parkingRegistrations ParkingRegistration[]
-  parkingKioskEvents  ParkingKioskEvent[]
-  parkingHealthChecks ParkingHealthCheck[]
-  ftpSettings         FtpSettings?
-  ftpParkingTypes     FtpParkingType[]
-  members             Member[]
-  memberPlates        MemberPlate[]
-  ftpClaims           FtpClaim[]
-  staffParkingPlates  StaffParkingPlate[]
+  departments               Department[]
+  staff                     Staff[]
+  tasks                     Task[]
+  qrCodes                   QRCode[]
+  budgetPeriods             BudgetPeriod[]
+  trainingModules           TrainingModule[]
+  guides                    Guide[]
+  guideFolders              GuideFolder[]
+  guideRetrainRequests      GuideRetrainRequest[]
+  taskTemplates             TaskTemplate[]
+  shiftNotes                ShiftNote[]
+  shifts                    Shift[]
+  rosterTemplates           RosterTemplate[]
+  rosterSlots               RosterSlot[]
+  timeOffRequests           TimeOffRequest[]
+  staffAvailabilities       StaffAvailability[]
+  availabilityComments      AvailabilityComment[]
+  notices                   Notice[]
+  staffEvents               StaffEvent[]
+  calendarEvents            CalendarEvent[]
+  calendarFeeds             CalendarFeed[]
+  areas                     Area[]
+  areaVenues                AreaVenue[]
+  eventStaffing             EventStaffing[]
+  openShifts                OpenShift[]
+  openShiftClaims           OpenShiftClaim[]
+  sections                  Section[]
+  sectionWorkReviews        SectionWorkReview[]
+  followUps                 FollowUp[]
+  checklists                Checklist[]
+  taskPushes                TaskPush[]
+  floorPlans                FloorPlan[]
+  inventoryCategories       InventoryCategory[]
+  inventoryItems            InventoryItem[]
+  paletteDefaults           PaletteDefault[]
+  tableProfiles             TableProfile[]
+  stocktakeRecords          StocktakeRecord[]
+  suppliers                 Supplier[]
+  unitsOfMeasure            UnitOfMeasure[]
+  ingredientReferences      IngredientReference[]
+  recipes                   Recipe[]
+  wooIntegrations           WooIntegration[]
+  menuItems                 MenuItem[]
+  menus                     Menu[]
+  orderViews                OrderView[]
+  customers                 Customer[]
+  customerLinks             CustomerVenue[]
+  wooOrders                 WooOrder[]
+  giftCards                 GiftCard[]
+  giftCardTemplates         GiftCardTemplate[]
+  timeClocks                TimeClock[]
+  payPeriods                PayPeriod[]
+  payrollSettings           PayrollSettings?
+  publicHolidays            PublicHoliday[]
+  alternativeDays           AlternativeDay[]
+  syncLogs                  SyncLog[]
+  staffVenues               StaffVenue[]
+  menuItemVenues            MenuItemVenue[]
+  bookings                  Booking[]
+  positions                 Position[]
+  pathways                  Pathway[]
+  services                  Service[]
+  apiKeys                   ApiKey[]
+  hsAlerts                  HsAlert[]
+  deliveries                Delivery[]
+  staffPermissions          StaffPermission[]
+  events                    Event[]
+  menuItemServes            MenuItemServe[]
+  beoTemplates              BeoTemplate[]
+  beoBlockDefs              BeoBlockDef[]
+  beoBlockLinks             BeoBlockLink[]
+  tipsPeriods               TipsPeriod[]
+  purchaseOrders            PurchaseOrder[]
+  supplierInvoices          SupplierInvoice[]
+  supplierPriceMovements    SupplierPriceMovement[]
+  parkingConfig             ParkingConfig?
+  parkingRegistrations      ParkingRegistration[]
+  parkingKioskEvents        ParkingKioskEvent[]
+  parkingHealthChecks       ParkingHealthCheck[]
+  ftpSettings               FtpSettings?
+  ftpParkingTypes           FtpParkingType[]
+  members                   Member[]
+  memberPlates              MemberPlate[]
+  ftpClaims                 FtpClaim[]
+  staffParkingPlates        StaffParkingPlate[]
   staffParkingPlateRequests StaffParkingPlateRequest[]
-  customerGroups      CustomerGroup[]
-  customerMemberships CustomerMembership[]
-  breachNotices       BreachNotice[]
-  staffBreaches       StaffBreach[]
+  customerGroups            CustomerGroup[]
+  customerMemberships       CustomerMembership[]
+  breachNotices             BreachNotice[]
+  staffBreaches             StaffBreach[]
 }
 
 model Department {
@@ -495,7 +495,7 @@ model Department {
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
-  venue             Venue              @relation(fields: [venueId], references: [id])
+  venue             Venue                @relation(fields: [venueId], references: [id])
   staff             Staff[]
   tasks             Task[]
   trainingModules   TrainingModule[]
@@ -506,8 +506,8 @@ model Department {
   checklists        Checklist[]
   budgetCategories  BudgetCategory[]
   moduleDepartments ModuleDepartment[]
-  linkedFrom        DepartmentLink[]   @relation("FromDepartment")
-  linkedTo          DepartmentLink[]   @relation("ToDepartment")
+  linkedFrom        DepartmentLink[]     @relation("FromDepartment")
+  linkedTo          DepartmentLink[]     @relation("ToDepartment")
   positions         Position[]
   pathways          Pathway[]
   positionLinks     PositionDepartment[]
@@ -526,98 +526,98 @@ model DepartmentLink {
 }
 
 model Staff {
-  id              String    @id @default(uuid())
-  firstName       String
-  lastName        String
-  pin             String? // worker QR + PIN login (bcrypt). Optional: pure admins may have none.
-  email           String?   @unique // admin/manager web login + cross-system match key
-  password        String? // admin/manager web login (bcrypt)
-  role            Role      @default(STAFF)
-  venueId         String
-  departmentId    String?
-  profilePhotoUrl String?
-  isActive        Boolean   @default(true)
+  id                  String              @id @default(uuid())
+  firstName           String
+  lastName            String
+  pin                 String? // worker QR + PIN login (bcrypt). Optional: pure admins may have none.
+  email               String?             @unique // admin/manager web login + cross-system match key
+  password            String? // admin/manager web login (bcrypt)
+  role                Role                @default(STAFF)
+  venueId             String
+  departmentId        String?
+  profilePhotoUrl     String?
+  isActive            Boolean             @default(true)
   // Granular access controls: when true, this admin/manager's access is the
   // granted StaffPermission set only (per venue). False = legacy full access.
-  restricted      Boolean   @default(false)
+  restricted          Boolean             @default(false)
   // Does this person have to explain a non-DONE task outcome? INHERIT keeps the
   // checklist / task rule; REQUIRE always asks; WAIVE stops asking unless a task
   // explicitly overrides its own requirement.
   outcomeReasonPolicy OutcomeReasonPolicy @default(INHERIT)
   // --- External system links (one profile, many systems). Sync is "coming soon";
   //     these IDs let an admin link a person across systems now. ---
-  swiftPosId      String? // SwiftPOS staff id
-  myHrId          String? // MyHR id
-  loadedReportsId String? // LoadedReports id
-  hourlyRate      Float? // pay rate per hour
-  employmentType  String? // FULL_TIME | PART_TIME | CASUAL
+  swiftPosId          String? // SwiftPOS staff id
+  myHrId              String? // MyHR id
+  loadedReportsId     String? // LoadedReports id
+  hourlyRate          Float? // pay rate per hour
+  employmentType      String? // FULL_TIME | PART_TIME | CASUAL
   // Weekly hour targets for roster planning visibility only. No payroll effect.
-  minHoursPerWeek    Float? // contractual minimum hours per week
-  wantedHoursPerWeek Float? // casual staff's requested hours per week
-  targetHoursPerWeek Float? // admin's target hours per week
-  defaultVenueId  String? // admin's preferred default venue across all modules
+  minHoursPerWeek     Float? // contractual minimum hours per week
+  wantedHoursPerWeek  Float? // casual staff's requested hours per week
+  targetHoursPerWeek  Float? // admin's target hours per week
+  defaultVenueId      String? // admin's preferred default venue across all modules
   // Dashboard customisation: `{ order: string[], hidden: string[] }` of widget
   // ids — drag-to-reorder + show/hide on /admin. Null = default layout.
-  dashboardLayout Json?
+  dashboardLayout     Json?
   // --- NZ payroll (PAYE) fields ---
-  taxCode         String? // M | S | SB | SH | ST | CAE (+ SL variants). Null = venue default.
-  kiwiSaverRate   Float? // 3 | 4 | 6 | 8 | 10 — null = not enrolled
-  studentLoan     Boolean   @default(false) // student loan repayment withheld
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
-  deletedAt       DateTime?
+  taxCode             String? // M | S | SB | SH | ST | CAE (+ SL variants). Null = venue default.
+  kiwiSaverRate       Float? // 3 | 4 | 6 | 8 | 10 — null = not enrolled
+  studentLoan         Boolean             @default(false) // student loan repayment withheld
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  deletedAt           DateTime?
 
-  venue                Venue                @relation(fields: [venueId], references: [id])
-  department           Department?          @relation(fields: [departmentId], references: [id])
-  taskCompletions      TaskCompletion[]
-  taskCompletionsUndone TaskCompletion[] @relation("TaskCompletionUndoneBy")
-  taskComments         TaskComment[]
-  taskProgress         TaskProgress[]
-  taskPushes           TaskPush[]
-  trainingAssignments  TrainingAssignment[]
-  trainingCompletions  TrainingCompletion[]
-  guideCompletions     GuideCompletion[]
-  guideAssignments     GuideAssignment[]
-  tipsShares           TipsShare[]
-  guideRetrainRequests GuideRetrainRequest[] @relation("GuideRetrainStaff")
-  guideRetrainRequestsMade GuideRetrainRequest[] @relation("GuideRetrainRequestedBy")
-  guideRetrainRequestsResolved GuideRetrainRequest[] @relation("GuideRetrainResolvedBy")
-  shiftNotes           ShiftNote[]
-  shifts               Shift[]
-  timeOffRequests      TimeOffRequest[]
-  availabilities       StaffAvailability[]
-  availabilityComments AvailabilityComment[]
-  noticeAcks           NoticeAck[]
-  staffEventsCreated   StaffEvent[]     @relation("StaffEventCreatedBy")
-  staffEventInvites    StaffEventInvite[]
-  sections             StaffSection[]
-  sectionWorkReviews   SectionWorkReview[] @relation("SectionWorkStaff")
-  reviewedSectionWorkReviews SectionWorkReview[] @relation("SectionWorkReviewer")
-  followUps            FollowUp[]
-  stocktakeCompletions StocktakeRecord[]    @relation("stocktakeCompletedBy")
-  stocktakeAssignments StocktakeRecord[]    @relation("stocktakeAssignedTo")
-  timeClocks           TimeClock[]
-  payrollEntries       PayrollEntry[]
-  alternativeDays      AlternativeDay[]
-  staffVenues          StaffVenue[]
-  maintenanceLogs      MaintenanceLog[]
-  positions            StaffPosition[]
-  resolvedAlerts       HsAlert[]
-  receivedDeliveries   Delivery[]
-  permissions          StaffPermission[]
-  openShiftsFilled     OpenShift[]      @relation("OpenShiftFilledBy")
-  openShiftClaims      OpenShiftClaim[]
-  updateConfirmations  UpdateConfirmation[]
-  parkingRegistrations ParkingRegistration[]
-  staffParkingPlates   StaffParkingPlate[]
-  staffParkingPlateRequests StaffParkingPlateRequest[]
-  breachNoticesSubmitted BreachNotice[] @relation("BreachNoticeSubmittedBy")
-  breachNoticesSubject   BreachNotice[] @relation("BreachNoticeSubject")
-  breachNoticesReviewed  BreachNotice[] @relation("BreachNoticeReviewedBy")
-  staffBreachesSubject   StaffBreach[]  @relation("StaffBreachSubject")
-  staffBreachesReported  StaffBreach[]  @relation("StaffBreachReportedBy")
-  staffBreachesAcknowledged StaffBreach[] @relation("StaffBreachAcknowledgedBy")
-  staffBreachesResolved  StaffBreach[]  @relation("StaffBreachResolvedBy")
+  venue                        Venue                      @relation(fields: [venueId], references: [id])
+  department                   Department?                @relation(fields: [departmentId], references: [id])
+  taskCompletions              TaskCompletion[]
+  taskCompletionsUndone        TaskCompletion[]           @relation("TaskCompletionUndoneBy")
+  taskComments                 TaskComment[]
+  taskProgress                 TaskProgress[]
+  taskPushes                   TaskPush[]
+  trainingAssignments          TrainingAssignment[]
+  trainingCompletions          TrainingCompletion[]
+  guideCompletions             GuideCompletion[]
+  guideAssignments             GuideAssignment[]
+  tipsShares                   TipsShare[]
+  guideRetrainRequests         GuideRetrainRequest[]      @relation("GuideRetrainStaff")
+  guideRetrainRequestsMade     GuideRetrainRequest[]      @relation("GuideRetrainRequestedBy")
+  guideRetrainRequestsResolved GuideRetrainRequest[]      @relation("GuideRetrainResolvedBy")
+  shiftNotes                   ShiftNote[]
+  shifts                       Shift[]
+  timeOffRequests              TimeOffRequest[]
+  availabilities               StaffAvailability[]
+  availabilityComments         AvailabilityComment[]
+  noticeAcks                   NoticeAck[]
+  staffEventsCreated           StaffEvent[]               @relation("StaffEventCreatedBy")
+  staffEventInvites            StaffEventInvite[]
+  sections                     StaffSection[]
+  sectionWorkReviews           SectionWorkReview[]        @relation("SectionWorkStaff")
+  reviewedSectionWorkReviews   SectionWorkReview[]        @relation("SectionWorkReviewer")
+  followUps                    FollowUp[]
+  stocktakeCompletions         StocktakeRecord[]          @relation("stocktakeCompletedBy")
+  stocktakeAssignments         StocktakeRecord[]          @relation("stocktakeAssignedTo")
+  timeClocks                   TimeClock[]
+  payrollEntries               PayrollEntry[]
+  alternativeDays              AlternativeDay[]
+  staffVenues                  StaffVenue[]
+  maintenanceLogs              MaintenanceLog[]
+  positions                    StaffPosition[]
+  resolvedAlerts               HsAlert[]
+  receivedDeliveries           Delivery[]
+  permissions                  StaffPermission[]
+  openShiftsFilled             OpenShift[]                @relation("OpenShiftFilledBy")
+  openShiftClaims              OpenShiftClaim[]
+  updateConfirmations          UpdateConfirmation[]
+  parkingRegistrations         ParkingRegistration[]
+  staffParkingPlates           StaffParkingPlate[]
+  staffParkingPlateRequests    StaffParkingPlateRequest[]
+  breachNoticesSubmitted       BreachNotice[]             @relation("BreachNoticeSubmittedBy")
+  breachNoticesSubject         BreachNotice[]             @relation("BreachNoticeSubject")
+  breachNoticesReviewed        BreachNotice[]             @relation("BreachNoticeReviewedBy")
+  staffBreachesSubject         StaffBreach[]              @relation("StaffBreachSubject")
+  staffBreachesReported        StaffBreach[]              @relation("StaffBreachReportedBy")
+  staffBreachesAcknowledged    StaffBreach[]              @relation("StaffBreachAcknowledgedBy")
+  staffBreachesResolved        StaffBreach[]              @relation("StaffBreachResolvedBy")
 }
 
 // A single granted function within the permission tree (area → sub-area →
@@ -625,12 +625,12 @@ model Staff {
 // stores the leaf key verbatim. Only meaningful when Staff.restricted = true;
 // ADMIN role bypasses all grants.
 model StaffPermission {
-  id            String   @id @default(uuid())
+  id            String    @id @default(uuid())
   staffId       String
   venueId       String
   permissionKey String // e.g. "bookings.create" — must exist in the registry
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
   deletedAt     DateTime?
 
   staff Staff @relation(fields: [staffId], references: [id])
@@ -685,55 +685,55 @@ model StaffBreach {
 }
 
 model Task {
-  id                String         @id @default(uuid())
-  title             String
-  description       String?
-  venueId           String
-  departmentId      String?
-  sectionId         String?
-  assignedToStaffId String?
-  completionType    CompletionType @default(TICK)
-  scheduleType      ScheduleType   @default(DAILY)
-  scheduleDays      Int[]
-  customCron        String?
-  intervalMonths    Int            @default(1) // MONTHLY: run every N months (anchored on createdAt month)
-  monthlyOption     String? // MONTHLY: FIRST_DAY | LAST_DAY | FIFTEENTH | FIRST_WEEKDAY | LAST_WEEKDAY | FIRST_MONDAY | LAST_FRIDAY | SPECIFIC_DAY
-  monthlyDay        Int? // MONTHLY + SPECIFIC_DAY: day of month (1-31, clamped)
-  isActive          Boolean        @default(true)
-  sortOrder         Int            @default(0)
+  id                   String         @id @default(uuid())
+  title                String
+  description          String?
+  venueId              String
+  departmentId         String?
+  sectionId            String?
+  assignedToStaffId    String?
+  completionType       CompletionType @default(TICK)
+  scheduleType         ScheduleType   @default(DAILY)
+  scheduleDays         Int[]
+  customCron           String?
+  intervalMonths       Int            @default(1) // MONTHLY: run every N months (anchored on createdAt month)
+  monthlyOption        String? // MONTHLY: FIRST_DAY | LAST_DAY | FIFTEENTH | FIRST_WEEKDAY | LAST_WEEKDAY | FIRST_MONDAY | LAST_FRIDAY | SPECIFIC_DAY
+  monthlyDay           Int? // MONTHLY + SPECIFIC_DAY: day of month (1-31, clamped)
+  isActive             Boolean        @default(true)
+  sortOrder            Int            @default(0)
   // --- Linked subtasks (max depth 1; a parent stays a normal task) ---
-  parentTaskId      String?
-  subtaskOrder      Int            @default(0)
+  parentTaskId         String?
+  subtaskOrder         Int            @default(0)
   // One-off / side-work task
-  isOneOff          Boolean        @default(false) // ad-hoc task (not recurring)
-  dueDate           DateTime?      @db.Date // must be completed by this date
-  rolloverEnabled   Boolean        @default(false) // if not done by dueDate, show again next day
-  rolledOverFrom    DateTime?      @db.Date // if this is a rollover copy, the original date
-  version           Int            @default(1) // bumped on a "significant change" (drives re-train)
+  isOneOff             Boolean        @default(false) // ad-hoc task (not recurring)
+  dueDate              DateTime?      @db.Date // must be completed by this date
+  rolloverEnabled      Boolean        @default(false) // if not done by dueDate, show again next day
+  rolledOverFrom       DateTime?      @db.Date // if this is a rollover copy, the original date
+  version              Int            @default(1) // bumped on a "significant change" (drives re-train)
   // --- Worker completion outcomes (hierarchy: checklist defaults, task override) ---
   // Empty + overrideOutcomes=false means "inherit the checklist" (or all
   // outcomes when the task is in no list). DONE is always allowed.
-  allowedOutcomes     TaskOutcome[] @default([])
-  overrideOutcomes    Boolean       @default(false) // true = use this task's own allowedOutcomes
-  requireOutcomeReason Boolean      @default(false) // task-level reason requirement (with override)
+  allowedOutcomes      TaskOutcome[]  @default([])
+  overrideOutcomes     Boolean        @default(false) // true = use this task's own allowedOutcomes
+  requireOutcomeReason Boolean        @default(false) // task-level reason requirement (with override)
   // --- Food Health & Safety (Compliance hub) ---
-  status            TaskStatus     @default(ACTIVE) // DRAFT tasks never reach the floor
-  hsCategory        HsCategory? // Chomp-style grouping: FOOD / EQUIPMENT / TEAM / FACILITY
-  linkedItemId      String? // the InventoryItem this check is about (fridge, probe, product)
+  status               TaskStatus     @default(ACTIVE) // DRAFT tasks never reach the floor
+  hsCategory           HsCategory? // Chomp-style grouping: FOOD / EQUIPMENT / TEAM / FACILITY
+  linkedItemId         String? // the InventoryItem this check is about (fridge, probe, product)
   // READING tasks: pass = value inside [readingMin, readingMax]; outside
   // [criticalMin, criticalMax] = CRITICAL alert + auto Notice.
-  readingUnit       String? // e.g. "°C"
-  readingMin        Float?
-  readingMax        Float?
-  criticalMin       Float?
-  criticalMax       Float?
+  readingUnit          String? // e.g. "°C"
+  readingMin           Float?
+  readingMax           Float?
+  criticalMin          Float?
+  criticalMax          Float?
   // --- Threads (#145 Wave B) ---
-  isThread          Boolean        @default(false) // comments + sign-off on the task
-  threadClosedAt    DateTime?
-  threadClosedById  String? // Staff id of the person who signed off (no relation, like ShiftNote.authorId)
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
-  deletedAt         DateTime?
+  isThread             Boolean        @default(false) // comments + sign-off on the task
+  threadClosedAt       DateTime?
+  threadClosedById     String? // Staff id of the person who signed off (no relation, like ShiftNote.authorId)
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+  deletedAt            DateTime?
 
   venue            Venue                  @relation(fields: [venueId], references: [id])
   department       Department?            @relation(fields: [departmentId], references: [id])
@@ -762,13 +762,13 @@ model Task {
 // A comment in a task thread (#145 Wave B). Soft-delete only; photos live as
 // uploaded URLs (same shape as GuideStep.imageUrls).
 model TaskComment {
-  id        String   @id @default(uuid())
+  id        String    @id @default(uuid())
   taskId    String
   staffId   String
   body      String
-  imageUrls String[] @default([])
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  imageUrls String[]  @default([])
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   task  Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
@@ -778,16 +778,16 @@ model TaskComment {
 }
 
 model TaskCompletion {
-  id            String        @id @default(uuid())
+  id            String         @id @default(uuid())
   taskId        String
   staffId       String
-  completedAt   DateTime      @default(now())
+  completedAt   DateTime       @default(now())
   note          String?
   photoUrl      String?
-  scheduledDate DateTime      @db.Date
+  scheduledDate DateTime       @db.Date
   // What actually happened. Only DONE counts as complete in progress metrics;
   // NOT_REQUIRED / DID_NOT_COMPLETE still settle the task for the day.
-  outcome       TaskOutcome   @default(DONE)
+  outcome       TaskOutcome    @default(DONE)
   // Set when a row was written by the bulk "mark group NOT REQUIRED" action.
   // Every row from one action shares one id, so REOPEN GROUP can retract
   // exactly those rows and never a normally-completed task. Null = not bulk.
@@ -795,16 +795,16 @@ model TaskCompletion {
   // READING completions: the recorded measurement + pass verdict (denormalised).
   value         Float?
   valueStatus   ReadingVerdict @default(NA)
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
   // Undo audit. A retracted completion is soft-deleted so it stays in history
   // but no longer counts for any live metric/list.
   deletedAt     DateTime?
   undoneById    String?
   undoneAt      DateTime?
 
-  task    Task  @relation(fields: [taskId], references: [id])
-  staff   Staff @relation(fields: [staffId], references: [id])
+  task     Task   @relation(fields: [taskId], references: [id])
+  staff    Staff  @relation(fields: [staffId], references: [id])
   undoneBy Staff? @relation("TaskCompletionUndoneBy", fields: [undoneById], references: [id])
 }
 
@@ -838,22 +838,22 @@ model TaskProgress {
 // section-work row is written. `fromDate` is the venue-local day the push was
 // made, `toDate` the day the task returns.
 model TaskPush {
-  id        String    @id @default(uuid())
-  taskId    String
-  staffId   String
-  venueId   String
-  fromDate  DateTime  @db.Date
-  toDate    DateTime  @db.Date
-  note      String?
+  id              String    @id @default(uuid())
+  taskId          String
+  staffId         String
+  venueId         String
+  fromDate        DateTime  @db.Date
+  toDate          DateTime  @db.Date
+  note            String?
   // True when THIS push is what created the shared TaskProgress row. Undo then
   // removes the row; when an earlier PARTIAL already existed it is kept (only
   // `pushedToDate` is cleared).
-  createdProgress Boolean @default(false)
+  createdProgress Boolean   @default(false)
   // Set when this push (or the streak it belongs to) raised the manager alert.
-  alertedAt DateTime?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-  deletedAt DateTime?
+  alertedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
 
   task  Task  @relation(fields: [taskId], references: [id])
   staff Staff @relation(fields: [staffId], references: [id])
@@ -868,26 +868,26 @@ model TaskPush {
 // alerts also post a venue Notice. Feeds the Compliance hub's ALERTS tab and
 // the TASKS health widget ("TASKS WITH ALERTS").
 model HsAlert {
-  id              String        @id @default(uuid())
-  venueId         String
-  taskId          String? // the reading task that raised it (null for delivery-only alerts)
-  deliveryItemId  String? // the failed delivery line (when kind = DELIVERY_TEMP)
-  severity        HsSeverity    @default(WARNING)
-  kind            HsAlertKind   @default(OUT_OF_RANGE)
-  message         String
-  value           Float? // the offending reading
-  status          HsAlertStatus @default(OPEN)
-  resolvedById    String?
-  resolvedAt      DateTime?
-  resolutionNote  String?
-  createdAt       DateTime      @default(now())
-  updatedAt       DateTime      @updatedAt
-  deletedAt       DateTime?
+  id             String        @id @default(uuid())
+  venueId        String
+  taskId         String? // the reading task that raised it (null for delivery-only alerts)
+  deliveryItemId String? // the failed delivery line (when kind = DELIVERY_TEMP)
+  severity       HsSeverity    @default(WARNING)
+  kind           HsAlertKind   @default(OUT_OF_RANGE)
+  message        String
+  value          Float? // the offending reading
+  status         HsAlertStatus @default(OPEN)
+  resolvedById   String?
+  resolvedAt     DateTime?
+  resolutionNote String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  deletedAt      DateTime?
 
-  venue          Venue           @relation(fields: [venueId], references: [id])
-  task           Task?           @relation(fields: [taskId], references: [id])
-  deliveryItem   DeliveryItem?   @relation(fields: [deliveryItemId], references: [id])
-  resolvedBy     Staff?          @relation(fields: [resolvedById], references: [id])
+  venue        Venue         @relation(fields: [venueId], references: [id])
+  task         Task?         @relation(fields: [taskId], references: [id])
+  deliveryItem DeliveryItem? @relation(fields: [deliveryItemId], references: [id])
+  resolvedBy   Staff?        @relation(fields: [resolvedById], references: [id])
 
   @@index([venueId])
   @@index([taskId])
@@ -898,28 +898,28 @@ model HsAlert {
 // a vehicle temperature and per-line readings; each line's verdict derives from
 // the product's StorageType (CHILLED ≤ 5°C, FROZEN ≤ -18°C).
 model Delivery {
-  id            String   @id @default(uuid())
-  venueId       String
-  supplierId    String?
-  supplierName  String // snapshot of the supplier name at receipt time
-  deliveredAt   DateTime @default(now())
-  receivedById  String? // the staff member who received it
-  vehicleTemp   Float?
-  vehicleVerdict ReadingVerdict @default(NA)
-  invoiceRef    String?
+  id              String         @id @default(uuid())
+  venueId         String
+  supplierId      String?
+  supplierName    String // snapshot of the supplier name at receipt time
+  deliveredAt     DateTime       @default(now())
+  receivedById    String? // the staff member who received it
+  vehicleTemp     Float?
+  vehicleVerdict  ReadingVerdict @default(NA)
+  invoiceRef      String?
   purchaseOrderId String?
-  invoiceId     String?
-  notes         String?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-  deletedAt     DateTime?
+  invoiceId       String?
+  notes           String?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  deletedAt       DateTime?
 
-  venue       Venue           @relation(fields: [venueId], references: [id])
-  supplier    Supplier?       @relation(fields: [supplierId], references: [id])
-  receivedBy  Staff?          @relation(fields: [receivedById], references: [id])
-  purchaseOrder PurchaseOrder?  @relation(fields: [purchaseOrderId], references: [id])
+  venue         Venue            @relation(fields: [venueId], references: [id])
+  supplier      Supplier?        @relation(fields: [supplierId], references: [id])
+  receivedBy    Staff?           @relation(fields: [receivedById], references: [id])
+  purchaseOrder PurchaseOrder?   @relation(fields: [purchaseOrderId], references: [id])
   invoice       SupplierInvoice? @relation(fields: [invoiceId], references: [id])
-  items       DeliveryItem[]
+  items         DeliveryItem[]
 
   @@index([venueId])
   @@index([supplierId])
@@ -928,27 +928,27 @@ model Delivery {
 }
 
 model DeliveryItem {
-  id                String              @id @default(uuid())
-  deliveryId        String
-  inventoryItemId   String
-  itemName          String // snapshot of the product name at receipt time
-  storageType       StorageType         @default(AMBIENT) // snapshot — rule used for the verdict
-  qty               Float?
-  unit              String?
-  temp              Float?
-  verdict           ReadingVerdict      @default(NA)
-  disposition       DeliveryDisposition @default(ACCEPTED)
-  note              String?
+  id                  String              @id @default(uuid())
+  deliveryId          String
+  inventoryItemId     String
+  itemName            String // snapshot of the product name at receipt time
+  storageType         StorageType         @default(AMBIENT) // snapshot — rule used for the verdict
+  qty                 Float?
+  unit                String?
+  temp                Float?
+  verdict             ReadingVerdict      @default(NA)
+  disposition         DeliveryDisposition @default(ACCEPTED)
+  note                String?
   purchaseOrderLineId String?
-  createdAt         DateTime            @default(now())
-  updatedAt         DateTime            @updatedAt
-  deletedAt         DateTime?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  deletedAt           DateTime?
 
-  delivery      Delivery       @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
-  inventoryItem InventoryItem  @relation(fields: [inventoryItemId], references: [id])
-  purchaseOrderLine PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id])
-  invoiceLines  SupplierInvoiceLine[]
-  alerts        HsAlert[]
+  delivery          Delivery              @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  inventoryItem     InventoryItem         @relation(fields: [inventoryItemId], references: [id])
+  purchaseOrderLine PurchaseOrderLine?    @relation(fields: [purchaseOrderLineId], references: [id])
+  invoiceLines      SupplierInvoiceLine[]
+  alerts            HsAlert[]
 
   @@index([deliveryId])
   @@index([inventoryItemId])
@@ -1178,9 +1178,9 @@ model Notice {
   updatedAt    DateTime       @updatedAt
   deletedAt    DateTime?
 
-  venue      Venue       @relation(fields: [venueId], references: [id])
-  department Department? @relation(fields: [departmentId], references: [id])
-  staffEvent StaffEvent? @relation("StaffEventNotice", fields: [staffEventId], references: [id])
+  venue      Venue            @relation(fields: [venueId], references: [id])
+  department Department?      @relation(fields: [departmentId], references: [id])
+  staffEvent StaffEvent?      @relation("StaffEventNotice", fields: [staffEventId], references: [id])
   acks       NoticeAck[]
   // Who a notice targets. Empty = whole venue (like departmentId null).
   audiences  NoticeAudience[]
@@ -1193,25 +1193,25 @@ model Notice {
 // Publishing creates one linked Notice (so it reaches the existing Notices
 // area) and materialises one StaffEventInvite per targeted active staff member.
 model StaffEvent {
-  id                    String            @id @default(uuid())
-  venueId               String
-  title                 String // ALL CAPS
-  description           String?
-  location              String?
-  startsAt              DateTime
-  endsAt                DateTime?
-  allDay                Boolean           @default(false)
-  attendanceRequired    Boolean           @default(false)
-  allowMaybe            Boolean           @default(false)
-  requireDeclineReason  Boolean           @default(false)
-  responseDeadline      DateTime?
-  notes                 String? // dress code, what to bring
-  status                StaffEventStatus  @default(DRAFT)
-  createdById           String?
-  reminderSentAt        DateTime?
-  createdAt             DateTime          @default(now())
-  updatedAt             DateTime          @updatedAt
-  deletedAt             DateTime?
+  id                   String           @id @default(uuid())
+  venueId              String
+  title                String // ALL CAPS
+  description          String?
+  location             String?
+  startsAt             DateTime
+  endsAt               DateTime?
+  allDay               Boolean          @default(false)
+  attendanceRequired   Boolean          @default(false)
+  allowMaybe           Boolean          @default(false)
+  requireDeclineReason Boolean          @default(false)
+  responseDeadline     DateTime?
+  notes                String? // dress code, what to bring
+  status               StaffEventStatus @default(DRAFT)
+  createdById          String?
+  reminderSentAt       DateTime?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+  deletedAt            DateTime?
 
   venue     Venue                @relation(fields: [venueId], references: [id])
   createdBy Staff?               @relation("StaffEventCreatedBy", fields: [createdById], references: [id])
@@ -1293,29 +1293,29 @@ model NoticeAck {
 // A rostered shift for a person on a date. Times are local "HH:mm" strings —
 // a shift is "this calendar day, from start to end in venue-local time".
 model Shift {
-  id           String      @id @default(uuid())
-  staffId      String
-  venueId      String
-  departmentId String?
-  positionId   String? // the job role this shift covers (drives block colour/label)
+  id              String      @id @default(uuid())
+  staffId         String
+  venueId         String
+  departmentId    String?
+  positionId      String? // the job role this shift covers (drives block colour/label)
   calendarEventId String? // event this shift is rostered for (set on claim approval / manual link)
-  date         DateTime    @db.Date
-  startTime    String // "09:00"
-  endTime      String // "17:00"
-  breakMinutes Int         @default(0) // rostered unpaid break (minutes)
-  colour       String? // block colour (defaults to the position's colour)
-  tag          String? // free label under the time — e.g. "EVENT", "ALTERNATIVE LEAVE"
-  status       ShiftStatus @default(DRAFT) // DRAFT until the roster week is published
-  note         String?
-  createdById  String?
-  createdAt    DateTime    @default(now())
-  updatedAt    DateTime    @updatedAt
-  deletedAt    DateTime?
+  date            DateTime    @db.Date
+  startTime       String // "09:00"
+  endTime         String // "17:00"
+  breakMinutes    Int         @default(0) // rostered unpaid break (minutes)
+  colour          String? // block colour (defaults to the position's colour)
+  tag             String? // free label under the time — e.g. "EVENT", "ALTERNATIVE LEAVE"
+  status          ShiftStatus @default(DRAFT) // DRAFT until the roster week is published
+  note            String?
+  createdById     String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  deletedAt       DateTime?
 
-  staff      Staff       @relation(fields: [staffId], references: [id])
-  venue      Venue       @relation(fields: [venueId], references: [id])
-  department Department? @relation(fields: [departmentId], references: [id])
-  position   Position?   @relation(fields: [positionId], references: [id])
+  staff         Staff          @relation(fields: [staffId], references: [id])
+  venue         Venue          @relation(fields: [venueId], references: [id])
+  department    Department?    @relation(fields: [departmentId], references: [id])
+  position      Position?      @relation(fields: [positionId], references: [id])
   calendarEvent CalendarEvent? @relation(fields: [calendarEventId], references: [id])
 
   @@index([venueId, date])
@@ -1345,20 +1345,20 @@ model RosterTemplate {
 
 // One shift inside a RosterTemplate. `dayIndex` is 0 = Monday … 6 = Sunday.
 model RosterTemplateShift {
-  id           String   @id @default(uuid())
+  id           String    @id @default(uuid())
   templateId   String
   staffId      String
   positionId   String?
   dayIndex     Int
   startTime    String // "HH:mm"
   endTime      String // "HH:mm"
-  breakMinutes Int      @default(0)
+  breakMinutes Int       @default(0)
   colour       String?
   tag          String?
   note         String?
-  sortOrder    Int      @default(0)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  sortOrder    Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?
 
   template RosterTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
@@ -1369,20 +1369,20 @@ model RosterTemplateShift {
 // A reusable shift preset: role + time window + headcount. Placing one on a
 // chosen day creates the matching DRAFT shifts for the selected staff.
 model RosterSlot {
-  id           String   @id @default(uuid())
+  id           String    @id @default(uuid())
   venueId      String
   name         String
   positionId   String?
   startTime    String // "HH:mm"
   endTime      String // "HH:mm"
-  breakMinutes Int      @default(0)
-  headcount    Int      @default(1)
+  breakMinutes Int       @default(0)
+  headcount    Int       @default(1)
   colour       String?
   tag          String?
-  isActive     Boolean  @default(true)
-  sortOrder    Int      @default(0)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  isActive     Boolean   @default(true)
+  sortOrder    Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?
 
   venue Venue @relation(fields: [venueId], references: [id])
@@ -1397,29 +1397,29 @@ model RosterSlot {
 // events at the right layout, and manual CalendarEvents bind straight to it.
 // The event roster groups imported + manual events by Area.
 model Area {
-  id          String   @id @default(uuid())
+  id          String    @id @default(uuid())
   venueId     String
   name        String // ALL CAPS
   colour      String?
   floorPlanId String?
   capacity    Int? // soft max pax — the event form warns when exceeded
-  sortOrder   Int      @default(0)
-  isActive    Boolean  @default(true)
+  sortOrder   Int       @default(0)
+  isActive    Boolean   @default(true)
   notes       String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
 
-    venue     Venue           @relation(fields: [venueId], references: [id])
-    floorPlan FloorPlan?      @relation(fields: [floorPlanId], references: [id])
-    feeds     CalendarFeed[]
-    events    CalendarEvent[]
-    setups    FloorPlanSetup[]
-    // Room sharing (#189). `venueId` above is still the owner; these rows add
-    // the venues the room is shared with (and an owner row for uniform reads).
-    venueLinks AreaVenue[]
-    bookings   Booking[]
-    beoEvents  Event[]
+  venue      Venue            @relation(fields: [venueId], references: [id])
+  floorPlan  FloorPlan?       @relation(fields: [floorPlanId], references: [id])
+  feeds      CalendarFeed[]
+  events     CalendarEvent[]
+  setups     FloorPlanSetup[]
+  // Room sharing (#189). `venueId` above is still the owner; these rows add
+  // the venues the room is shared with (and an owner row for uniform reads).
+  venueLinks AreaVenue[]
+  bookings   Booking[]
+  beoEvents  Event[]
 
   @@index([venueId])
   @@index([venueId, sortOrder])
@@ -1472,15 +1472,15 @@ model CalendarEvent {
   updatedAt     DateTime       @updatedAt
   deletedAt     DateTime?
 
-  venue     Venue            @relation(fields: [venueId], references: [id])
-  feed      CalendarFeed?    @relation(fields: [feedId], references: [id])
-  area      Area?            @relation(fields: [areaId], references: [id])
-  wooOrders WooOrder[]
-  bookings  Booking[]
-  events    Event[]
-  staffing  EventStaffing[]
-  openShifts OpenShift[]
-  shifts    Shift[]
+  venue           Venue            @relation(fields: [venueId], references: [id])
+  feed            CalendarFeed?    @relation(fields: [feedId], references: [id])
+  area            Area?            @relation(fields: [areaId], references: [id])
+  wooOrders       WooOrder[]
+  bookings        Booking[]
+  events          Event[]
+  staffing        EventStaffing[]
+  openShifts      OpenShift[]
+  shifts          Shift[]
   checklistEvents ChecklistEvent[]
 
   @@unique([venueId, source, uid])
@@ -1493,24 +1493,24 @@ model CalendarEvent {
 // imported events group by room on the event roster. Optionally linked to the
 // room's floor plan, which auto-points imported events at the right layout.
 model CalendarFeed {
-  id           String         @id @default(uuid())
-  venueId      String
-  areaId       String? // the area this calendar belongs to (null = unassigned/legacy)
-  name         String // room name, ALL CAPS
-  url          String // .ics URL (or a Google embed link — expanded on save)
-  source       CalendarSource @default(ICAL)
-  colour       String?
-  floorPlanId  String?
-  sortOrder    Int            @default(0)
-  isActive     Boolean        @default(true)
-  lastSyncedAt DateTime?
-  notes        String?
+  id            String         @id @default(uuid())
+  venueId       String
+  areaId        String? // the area this calendar belongs to (null = unassigned/legacy)
+  name          String // room name, ALL CAPS
+  url           String // .ics URL (or a Google embed link — expanded on save)
+  source        CalendarSource @default(ICAL)
+  colour        String?
+  floorPlanId   String?
+  sortOrder     Int            @default(0)
+  isActive      Boolean        @default(true)
+  lastSyncedAt  DateTime?
+  notes         String?
   // A manager removed this feed's room (or deliberately left it unassigned).
   // The boot area migration must never re-infer a room for it.
-  roomDismissed Boolean       @default(false)
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
-  deletedAt    DateTime?
+  roomDismissed Boolean        @default(false)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  deletedAt     DateTime?
 
   venue     Venue           @relation(fields: [venueId], references: [id])
   area      Area?           @relation(fields: [areaId], references: [id])
@@ -1526,19 +1526,19 @@ model CalendarFeed {
 // the event roster editor; FIND STAFF expands each line into `count` OpenShift
 // seats for workers to claim.
 model EventStaffing {
-  id              String   @id @default(uuid())
+  id              String    @id @default(uuid())
   venueId         String
   calendarEventId String
   positionId      String?
   label           String? // free-text role when no Position is configured
-  count           Int      @default(1)
+  count           Int       @default(1)
   startTime       String // "HH:mm"
   endTime         String // "HH:mm"
-  breakMinutes    Int      @default(0)
+  breakMinutes    Int       @default(0)
   note            String?
-  sortOrder       Int      @default(0)
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  sortOrder       Int       @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
   deletedAt       DateTime?
 
   venue         Venue         @relation(fields: [venueId], references: [id])
@@ -1573,11 +1573,11 @@ model OpenShift {
   updatedAt       DateTime        @updatedAt
   deletedAt       DateTime?
 
-  venue         Venue          @relation(fields: [venueId], references: [id])
-  calendarEvent CalendarEvent? @relation(fields: [calendarEventId], references: [id])
-  staffing      EventStaffing? @relation(fields: [staffingId], references: [id])
-  position      Position?      @relation(fields: [positionId], references: [id])
-  filledBy      Staff?         @relation("OpenShiftFilledBy", fields: [filledById], references: [id])
+  venue         Venue            @relation(fields: [venueId], references: [id])
+  calendarEvent CalendarEvent?   @relation(fields: [calendarEventId], references: [id])
+  staffing      EventStaffing?   @relation(fields: [staffingId], references: [id])
+  position      Position?        @relation(fields: [positionId], references: [id])
+  filledBy      Staff?           @relation("OpenShiftFilledBy", fields: [filledById], references: [id])
   claims        OpenShiftClaim[]
 
   @@index([venueId, date])
@@ -2102,37 +2102,37 @@ model BudgetLine {
 // A named, ordered list of LIVE tasks (not copies). Editing a task updates it
 // everywhere it appears. A task can belong to many checklists.
 model Checklist {
-  id             String    @id @default(uuid())
-  name           String // ALL CAPS
-  description    String?
-  venueId        String
-  departmentId   String?
-  sectionId      String?
-  appearFromTime String? // "HH:mm" venue-local — list shows from this time; stays until all done
-  activatedOn    DateTime? @db.Date // admin force-opened the list for this venue-day; null = time gate only
+  id                   String        @id @default(uuid())
+  name                 String // ALL CAPS
+  description          String?
+  venueId              String
+  departmentId         String?
+  sectionId            String?
+  appearFromTime       String? // "HH:mm" venue-local — list shows from this time; stays until all done
+  activatedOn          DateTime?     @db.Date // admin force-opened the list for this venue-day; null = time gate only
   // Default worker outcomes for every task in the list. Empty = all outcomes.
   // DONE is always allowed. A task can override these (Task.overrideOutcomes).
-  allowedOutcomes       TaskOutcome[] @default([])
-  requireOutcomeReason  Boolean       @default(false)
+  allowedOutcomes      TaskOutcome[] @default([])
+  requireOutcomeReason Boolean       @default(false)
   // SIDE WORK / MULTI-DAY — a PARTIAL stays live across days until a terminal
   // outcome. Default false = today-only (a stale partial resets the next day).
-  multiDay       Boolean   @default(false)
+  multiDay             Boolean       @default(false)
   // #143 — keep this list out of the day progress bar (e.g. side work).
-  excludeFromProgress Boolean @default(false)
+  excludeFromProgress  Boolean       @default(false)
   // #143 — FINISH TOMORROW is offered for tasks in this list. A push writes no
   // completion; after `pushAlertAfter` consecutive pushes on one task a pinned
   // manager Notice is raised.
-  allowPushToTomorrow Boolean @default(false)
-  pushAlertAfter      Int     @default(3)
-  sortOrder      Int       @default(0)
-  isActive       Boolean   @default(true)
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
-  deletedAt      DateTime?
+  allowPushToTomorrow  Boolean       @default(false)
+  pushAlertAfter       Int           @default(3)
+  sortOrder            Int           @default(0)
+  isActive             Boolean       @default(true)
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+  deletedAt            DateTime?
 
-  venue         Venue           @relation(fields: [venueId], references: [id])
-  department    Department?     @relation(fields: [departmentId], references: [id])
-  section       Section?        @relation(fields: [sectionId], references: [id])
+  venue         Venue               @relation(fields: [venueId], references: [id])
+  department    Department?         @relation(fields: [departmentId], references: [id])
+  section       Section?            @relation(fields: [sectionId], references: [id])
   tasks         ChecklistTask[]
   trainingSteps TrainingStep[]
   audiences     ChecklistAudience[]
@@ -2145,9 +2145,9 @@ model Checklist {
 model ChecklistSchedule {
   id          String    @id @default(uuid())
   checklistId String
-  dayOfWeek   Int       // 0 = Sunday .. 6 = Saturday
-  fromTime    String    // "HH:mm"
-  toTime      String?   // "HH:mm"; null = open to end of day
+  dayOfWeek   Int // 0 = Sunday .. 6 = Saturday
+  fromTime    String // "HH:mm"
+  toTime      String? // "HH:mm"; null = open to end of day
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
@@ -2207,21 +2207,21 @@ model Section {
   updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?
 
-  venue             Venue              @relation(fields: [venueId], references: [id])
-  department        Department         @relation(fields: [departmentId], references: [id])
-  tasks             Task[]
-  staff             StaffSection[]
-  sectionWorkReviews SectionWorkReview[]
-  resources         ResourceSection[]
-  checklists        Checklist[]
-  floorPlanElements FloorPlanElement[]
-  boundaries        SectionBoundary[]
-  setupItems        SetupItem[]
-  storedItems       InventoryItem[]
-  storageLocations  ItemStorageLocation[]
-  taskSections      TaskSection[]
-  budgetLines       BudgetLine[]
-  pathways          Pathway[]
+  venue                Venue                 @relation(fields: [venueId], references: [id])
+  department           Department            @relation(fields: [departmentId], references: [id])
+  tasks                Task[]
+  staff                StaffSection[]
+  sectionWorkReviews   SectionWorkReview[]
+  resources            ResourceSection[]
+  checklists           Checklist[]
+  floorPlanElements    FloorPlanElement[]
+  boundaries           SectionBoundary[]
+  setupItems           SetupItem[]
+  storedItems          InventoryItem[]
+  storageLocations     ItemStorageLocation[]
+  taskSections         TaskSection[]
+  budgetLines          BudgetLine[]
+  pathways             Pathway[]
   positionRequirements PositionSection[]
 
   @@index([venueId])
@@ -2285,12 +2285,12 @@ model StaffSection {
 }
 
 model StaffVenue {
-  id        String   @id @default(uuid())
-  staffId   String
-  venueId   String
+  id         String   @id @default(uuid())
+  staffId    String
+  venueId    String
   // Optional per-venue base rate (a person may be paid differently per site).
   hourlyRate Float?
-  createdAt DateTime @default(now())
+  createdAt  DateTime @default(now())
 
   staff Staff @relation(fields: [staffId], references: [id], onDelete: Cascade)
   venue Venue @relation(fields: [venueId], references: [id], onDelete: Cascade)
@@ -2316,14 +2316,14 @@ model Position {
   updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?
 
-  venue      Venue           @relation(fields: [venueId], references: [id])
-  department Department?     @relation(fields: [departmentId], references: [id])
-  staff      StaffPosition[]
-  pathways   Pathway[]
-  shifts     Shift[]
-  timeClocks TimeClock[]
-  eventStaffing EventStaffing[]
-  openShifts    OpenShift[]
+  venue               Venue                      @relation(fields: [venueId], references: [id])
+  department          Department?                @relation(fields: [departmentId], references: [id])
+  staff               StaffPosition[]
+  pathways            Pathway[]
+  shifts              Shift[]
+  timeClocks          TimeClock[]
+  eventStaffing       EventStaffing[]
+  openShifts          OpenShift[]
   // What someone in this role must know: extra required guides, sections they
   // must be fully trained in, and default access grants.
   guideRequirements   PositionGuideRequirement[]
@@ -2518,23 +2518,23 @@ model Guide {
   updatedAt       DateTime    @updatedAt
   deletedAt       DateTime?
 
-  venue       Venue             @relation(fields: [venueId], references: [id])
-  department  Department?       @relation(fields: [departmentId], references: [id])
-  folder      GuideFolder?      @relation(fields: [folderId], references: [id])
-  sourceMenu  Menu?             @relation("GuideSourceMenu", fields: [sourceMenuId], references: [id])
-  steps       GuideStep[]
-  tableRows   GuideTableRow[]
-  taskGuides  TaskGuide[]
-  completions GuideCompletion[]
-  assignments GuideAssignment[]
-  retrainRequests GuideRetrainRequest[]
-  followUps   FollowUp[]
-  audiences   GuideAudience[]
+  venue                Venue                      @relation(fields: [venueId], references: [id])
+  department           Department?                @relation(fields: [departmentId], references: [id])
+  folder               GuideFolder?               @relation(fields: [folderId], references: [id])
+  sourceMenu           Menu?                      @relation("GuideSourceMenu", fields: [sourceMenuId], references: [id])
+  steps                GuideStep[]
+  tableRows            GuideTableRow[]
+  taskGuides           TaskGuide[]
+  completions          GuideCompletion[]
+  assignments          GuideAssignment[]
+  retrainRequests      GuideRetrainRequest[]
+  followUps            FollowUp[]
+  audiences            GuideAudience[]
   positionRequirements PositionGuideRequirement[]
   // Correction guides handed out on a staff conduct breach.
-  staffBreaches StaffBreach[]
+  staffBreaches        StaffBreach[]
   // Suppliers that use this guide as their drop-off / delivery instructions.
-  supplierDropOffFor Supplier[] @relation("SupplierDropOffGuide")
+  supplierDropOffFor   Supplier[]                 @relation("SupplierDropOffGuide")
 
   @@index([venueId])
   @@index([venueId, status])
@@ -2742,9 +2742,9 @@ model GuideRetrainRequest {
   updatedAt     DateTime           @updatedAt
   deletedAt     DateTime?
 
-  venue       Venue @relation(fields: [venueId], references: [id])
-  staff       Staff @relation("GuideRetrainStaff", fields: [staffId], references: [id])
-  guide       Guide @relation(fields: [guideId], references: [id], onDelete: Cascade)
+  venue       Venue  @relation(fields: [venueId], references: [id])
+  staff       Staff  @relation("GuideRetrainStaff", fields: [staffId], references: [id])
+  guide       Guide  @relation(fields: [guideId], references: [id], onDelete: Cascade)
   requestedBy Staff? @relation("GuideRetrainRequestedBy", fields: [requestedById], references: [id])
   resolvedBy  Staff? @relation("GuideRetrainResolvedBy", fields: [resolvedById], references: [id])
 
@@ -2862,25 +2862,25 @@ enum BoundaryShape {
 }
 
 model FloorPlan {
-  id        String    @id @default(uuid())
-  venueId   String
-  name      String
-  slug      String
-  isDefault Boolean   @default(false)
-  roomWidth Float     @default(2000) // real-world cm
-  roomDepth Float     @default(1500) // real-world cm
-  gridUnit  Float     @default(50) // snap grid in cm
-  zones     Json? // section zone rectangles [{id,x,y,w,h,sectionId}]
+  id                 String    @id @default(uuid())
+  venueId            String
+  name               String
+  slug               String
+  isDefault          Boolean   @default(false)
+  roomWidth          Float     @default(2000) // real-world cm
+  roomDepth          Float     @default(1500) // real-world cm
+  gridUnit           Float     @default(50) // snap grid in cm
+  zones              Json? // section zone rectangles [{id,x,y,w,h,sectionId}]
   // Scaled reference-image underlay (editor only; never shown outside the builder)
   backgroundImageUrl String? // uploaded drawing under the plan
-  backgroundOpacity  Float   @default(0.35)
-  backgroundOffsetX  Float   @default(0) // cm from the room's left edge
-  backgroundOffsetY  Float   @default(0) // cm from the room's top edge
-  backgroundScale    Float   @default(1) // cm per image pixel
-  isActive  Boolean   @default(true)
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-  deletedAt DateTime?
+  backgroundOpacity  Float     @default(0.35)
+  backgroundOffsetX  Float     @default(0) // cm from the room's left edge
+  backgroundOffsetY  Float     @default(0) // cm from the room's top edge
+  backgroundScale    Float     @default(1) // cm per image pixel
+  isActive           Boolean   @default(true)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  deletedAt          DateTime?
 
   venue             Venue              @relation(fields: [venueId], references: [id])
   elements          FloorPlanElement[]
@@ -2941,11 +2941,11 @@ model FloorPlanSetup {
   /// pax it seats, the service style, and photos of the dressed room. The setup
   /// geometry (SetupItem) remains the single table plan — these fields only
   /// describe how the room looks so events can show a photo card.
-    roomName        String?
-    /// Optional link to the physical room (Area) this setup is for. A room can
-    /// own many named setups; the free-text roomName stays for legacy rows.
-    areaId          String?
-    guestCapacity   Int?
+  roomName        String?
+  /// Optional link to the physical room (Area) this setup is for. A room can
+  /// own many named setups; the free-text roomName stays for legacy rows.
+  areaId          String?
+  guestCapacity   Int?
   setupStyle      String?
   imageUrls       String[]  @default([])
   /// Every floor plan has exactly one default layout: the venue's everyday
@@ -2960,16 +2960,16 @@ model FloorPlanSetup {
   updatedAt       DateTime  @updatedAt
   deletedAt       DateTime?
 
-      floorPlan FloorPlan    @relation(fields: [floorPlanId], references: [id])
-      area      Area?        @relation(fields: [areaId], references: [id], onDelete: SetNull)
-      items     SetupItem[]
-    groups    TableGroup[]
-    services  Service[] // a dated Service can use this layout as its table plan
-    events    Event[] // an Event can pin this layout as its room setup
+  floorPlan FloorPlan    @relation(fields: [floorPlanId], references: [id])
+  area      Area?        @relation(fields: [areaId], references: [id], onDelete: SetNull)
+  items     SetupItem[]
+  groups    TableGroup[]
+  services  Service[] // a dated Service can use this layout as its table plan
+  events    Event[] // an Event can pin this layout as its room setup
 
-    @@index([floorPlanId])
-    @@index([areaId])
-  }
+  @@index([floorPlanId])
+  @@index([areaId])
+}
 
 model SetupItem {
   id              String    @id @default(uuid())
@@ -3243,7 +3243,7 @@ model InventoryItem {
   fallbackCategoryId   String?
   // --- Food-specific shelf life ---
   shelfLifeDays        Int?
-  canFreeze            Boolean   @default(false)
+  canFreeze            Boolean     @default(false)
   freezerShelfLifeDays Int?
   // How received goods must be stored — drives delivery temp checks
   // (CHILLED ≤ 5°C, FROZEN ≤ -18°C per NZ GFMP).
@@ -3252,8 +3252,8 @@ model InventoryItem {
   // densityGramsPerMl: "1 mL of this item weighs X g" — lets recipes convert
   // CUP/TBSP etc. to GRAMS. weightPerUnitGrams: "1 EA weighs X g" (eggs,
   // tomatoes, lemons...). Both nullable — absent means no conversion possible.
-  densityGramsPerMl  Float?
-  weightPerUnitGrams Float?
+  densityGramsPerMl    Float?
+  weightPerUnitGrams   Float?
 
   allergyInfo String? // e.g. "GLUTEN, DAIRY, NUTS" for display on recipe ingredients
 
@@ -3270,35 +3270,35 @@ model InventoryItem {
   maintenanceNotes       String?
   alternativeSupplierIds Json? // array of supplier UUIDs
 
-  venue             Venue                  @relation(fields: [venueId], references: [id])
-  category          InventoryCategory      @relation(fields: [categoryId], references: [id])
-  supplier          Supplier?              @relation(fields: [supplierId], references: [id])
-  countingUnit      UnitOfMeasure?         @relation("CountingUOM", fields: [countingUnitId], references: [id])
-  orderingUnit      UnitOfMeasure?         @relation("OrderingUOM", fields: [orderingUnitId], references: [id])
-  parLevelUnit      UnitOfMeasure?         @relation("ParLevelUOM", fields: [parLevelUnitId], references: [id])
-  fallbackCategory  InventoryCategory?     @relation("FallbackCategory", fields: [fallbackCategoryId], references: [id])
-  storageSection    Section?               @relation(fields: [storageSectionId], references: [id])
+  venue                  Venue                   @relation(fields: [venueId], references: [id])
+  category               InventoryCategory       @relation(fields: [categoryId], references: [id])
+  supplier               Supplier?               @relation(fields: [supplierId], references: [id])
+  countingUnit           UnitOfMeasure?          @relation("CountingUOM", fields: [countingUnitId], references: [id])
+  orderingUnit           UnitOfMeasure?          @relation("OrderingUOM", fields: [orderingUnitId], references: [id])
+  parLevelUnit           UnitOfMeasure?          @relation("ParLevelUOM", fields: [parLevelUnitId], references: [id])
+  fallbackCategory       InventoryCategory?      @relation("FallbackCategory", fields: [fallbackCategoryId], references: [id])
+  storageSection         Section?                @relation(fields: [storageSectionId], references: [id])
   // Where this item is kept — one row per section (an item can live in several).
   // `storageSectionId` above is kept as the primary/first location for legacy
   // readers; new reads use storageLocations.
-  storageLocations  ItemStorageLocation[]
-  menuLinks         MenuItemInventoryItem[]
-  serviceSuppliers  AssetServiceSupplier[]
-  elements          ElementInventoryItem[]
-  tableProfileItems TableProfileItem[]
-  stocktake         StocktakeLineItem[]
-  supplierCodes     SupplierItemCode[]
-  recipeLineItems   RecipeLineItem[]
-  stepLinks         StepInventoryItem[]
-  maintenanceLogs   MaintenanceLog[]
-  hsTasks           Task[]       @relation("TaskLinkedItem")
-  deliveryItems     DeliveryItem[]
-  serves            MenuItemServe[]
-  optionChoices     MenuItemOptionChoice[]
-  menuLines         MenuMenuItem[]
-  purchaseOrderLines   PurchaseOrderLine[]
-  supplierInvoiceLines SupplierInvoiceLine[]
-  supplierItemAliases  SupplierItemAlias[]
+  storageLocations       ItemStorageLocation[]
+  menuLinks              MenuItemInventoryItem[]
+  serviceSuppliers       AssetServiceSupplier[]
+  elements               ElementInventoryItem[]
+  tableProfileItems      TableProfileItem[]
+  stocktake              StocktakeLineItem[]
+  supplierCodes          SupplierItemCode[]
+  recipeLineItems        RecipeLineItem[]
+  stepLinks              StepInventoryItem[]
+  maintenanceLogs        MaintenanceLog[]
+  hsTasks                Task[]                  @relation("TaskLinkedItem")
+  deliveryItems          DeliveryItem[]
+  serves                 MenuItemServe[]
+  optionChoices          MenuItemOptionChoice[]
+  menuLines              MenuMenuItem[]
+  purchaseOrderLines     PurchaseOrderLine[]
+  supplierInvoiceLines   SupplierInvoiceLine[]
+  supplierItemAliases    SupplierItemAlias[]
   supplierPriceMovements SupplierPriceMovement[]
 
   // --- Furniture relations ---
@@ -3449,27 +3449,27 @@ enum UomKind {
 }
 
 model Supplier {
-  id        String    @id @default(uuid())
-  venueId   String
-  name      String
-  contact   String?
-  email     String?
-  phone     String?
-  notes     String?
+  id             String    @id @default(uuid())
+  venueId        String
+  name           String
+  contact        String?
+  email          String?
+  phone          String?
+  notes          String?
   // Optional SUPPLIER_INFO guide with this supplier's drop-off instructions.
   // One guide per supplier; the same guide can be reused across suppliers.
   dropOffGuideId String?
-  isActive  Boolean   @default(true)
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-  deletedAt DateTime?
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
 
-  venue     Venue              @relation(fields: [venueId], references: [id])
-  dropOffGuide Guide?          @relation("SupplierDropOffGuide", fields: [dropOffGuideId], references: [id])
-  itemCodes SupplierItemCode[]
-  items     InventoryItem[]
-  deliveries Delivery[]
-  assetServiceLinks AssetServiceSupplier[]
+  venue                    Venue                     @relation(fields: [venueId], references: [id])
+  dropOffGuide             Guide?                    @relation("SupplierDropOffGuide", fields: [dropOffGuideId], references: [id])
+  itemCodes                SupplierItemCode[]
+  items                    InventoryItem[]
+  deliveries               Delivery[]
+  assetServiceLinks        AssetServiceSupplier[]
   purchaseOrders           PurchaseOrder[]
   supplierInvoices         SupplierInvoice[]
   supplierItemAliases      SupplierItemAlias[]
@@ -3493,15 +3493,15 @@ model UnitOfMeasure {
   updatedAt       DateTime  @updatedAt
   deletedAt       DateTime?
 
-  venue             Venue?             @relation(fields: [venueId], references: [id])
-  countingItems     InventoryItem[]    @relation("CountingUOM")
-  orderingItems     InventoryItem[]    @relation("OrderingUOM")
-  parLevelItems     InventoryItem[]    @relation("ParLevelUOM")
-  recipeYields      Recipe[]           @relation("RecipeYield")
-  recipeLineItems   RecipeLineItem[]
-  supplierItemCodes SupplierItemCode[]
-  serves            MenuItemServe[]
-  optionChoices     MenuItemOptionChoice[]
+  venue                Venue?                 @relation(fields: [venueId], references: [id])
+  countingItems        InventoryItem[]        @relation("CountingUOM")
+  orderingItems        InventoryItem[]        @relation("OrderingUOM")
+  parLevelItems        InventoryItem[]        @relation("ParLevelUOM")
+  recipeYields         Recipe[]               @relation("RecipeYield")
+  recipeLineItems      RecipeLineItem[]
+  supplierItemCodes    SupplierItemCode[]
+  serves               MenuItemServe[]
+  optionChoices        MenuItemOptionChoice[]
   purchaseOrderLines   PurchaseOrderLine[]
   supplierInvoiceLines SupplierInvoiceLine[]
 
@@ -3514,18 +3514,18 @@ model UnitOfMeasure {
 // `weightPerUnitGrams` converts count → mass (1 EA = 50 G). Built-ins are
 // global (venueId null); venues can add their own.
 model IngredientReference {
-  id                 String   @id @default(uuid())
+  id                 String    @id @default(uuid())
   name               String // UPPERCASE — "FLOUR - 00"
   densityGramsPerMl  Float? // grams per millilitre (1 metric cup = 250 mL)
   weightPerUnitGrams Float? // grams per single unit (egg, tomato...)
   notes              String? // "1 CUP ≈ 132G" human summary
-  isBuiltIn          Boolean  @default(false)
+  isBuiltIn          Boolean   @default(false)
   venueId            String?
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
   deletedAt          DateTime?
 
-  venue Venue? @relation(fields: [venueId], references: [id])
+  venue           Venue?           @relation(fields: [venueId], references: [id])
   recipeLineItems RecipeLineItem[]
 
   @@unique([venueId, name])
@@ -3533,16 +3533,16 @@ model IngredientReference {
 }
 
 model SupplierItemCode {
-  id              String   @id @default(uuid())
+  id              String    @id @default(uuid())
   supplierId      String
   inventoryItemId String
   supplierSku     String
   purchasePrice   Float?
   orderingUnitId  String?
-  isPreferred     Boolean  @default(false)
+  isPreferred     Boolean   @default(false)
   notes           String?
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
   deletedAt       DateTime?
 
   supplier      Supplier       @relation(fields: [supplierId], references: [id])
@@ -3593,11 +3593,11 @@ model RecipeLineItem {
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
 
-  recipe               Recipe               @relation("ParentRecipe", fields: [recipeId], references: [id])
-  uom                  UnitOfMeasure        @relation(fields: [uomId], references: [id])
-  inventoryItem        InventoryItem?       @relation(fields: [inventoryItemId], references: [id])
-  childRecipe          Recipe?              @relation("ChildRecipe", fields: [childRecipeId], references: [id])
-  ingredientReference  IngredientReference? @relation(fields: [ingredientReferenceId], references: [id])
+  recipe              Recipe               @relation("ParentRecipe", fields: [recipeId], references: [id])
+  uom                 UnitOfMeasure        @relation(fields: [uomId], references: [id])
+  inventoryItem       InventoryItem?       @relation(fields: [inventoryItemId], references: [id])
+  childRecipe         Recipe?              @relation("ChildRecipe", fields: [childRecipeId], references: [id])
+  ingredientReference IngredientReference? @relation(fields: [ingredientReferenceId], references: [id])
 
   @@index([recipeId])
   @@index([inventoryItemId])
@@ -3608,28 +3608,28 @@ model RecipeLineItem {
 // --- WOOCOMMERCE & MENU MAPPING ---
 
 model WooIntegration {
-  id             String    @id @default(uuid())
-  venueId        String
-  storeUrl       String
-  consumerKey    String
-  consumerSecret String
-  webhookSecret  String?
+  id              String    @id @default(uuid())
+  venueId         String
+  storeUrl        String
+  consumerKey     String
+  consumerSecret  String
+  webhookSecret   String?
   // Maps WooCommerce `meta_data` keys onto our order fields. Necessary because
   // date/party-size plugins expose their value under a key derived from the
   // field label configured inside the plugin — a hardcoded key breaks the
   // moment someone renames a field. Shape: `{ serviceDate: string[], ... }`,
   // each an ordered list of candidate keys. Null = use DEFAULT_META_MAP.
-  metaFieldMap   Json?
-  lastSyncAt     DateTime?
-  isActive       Boolean   @default(true)
+  metaFieldMap    Json?
+  lastSyncAt      DateTime?
+  isActive        Boolean   @default(true)
   // Set by the WordPress plugin's CONNECT flow (credentials + webhook secret
   // pushed from the store). The Settings UI shows the section read-only while
   // this is true; a manual override clears it.
-  managedByPlugin Boolean  @default(false)
+  managedByPlugin Boolean   @default(false)
   pairedAt        DateTime?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
-  deletedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
 
   venue Venue @relation(fields: [venueId], references: [id])
 
@@ -3681,8 +3681,8 @@ model MenuItem {
   updatedAt        DateTime  @updatedAt
   deletedAt        DateTime?
 
-  venue          Venue           @relation(fields: [venueId], references: [id])
-  recipe         Recipe?         @relation(fields: [recipeId], references: [id])
+  venue          Venue                   @relation(fields: [venueId], references: [id])
+  recipe         Recipe?                 @relation(fields: [recipeId], references: [id])
   orderItems     WooOrderItem[]
   venueShares    MenuItemVenue[]
   menuLinks      MenuMenuItem[]
@@ -3700,14 +3700,14 @@ model MenuItem {
 // 750ML") points at the inventory item(s) it draws from, so entering stock
 // details lets training/product references show cost, storage and allergens.
 model MenuItemInventoryItem {
-  id              String   @id @default(uuid())
+  id              String    @id @default(uuid())
   menuItemId      String
   inventoryItemId String
   // Equipment link fields — "the glass this wine is served in". Acts like a
   // guide step link: optional qty + note per linked stock item.
   qty             Int?
   note            String?
-  createdAt       DateTime @default(now())
+  createdAt       DateTime  @default(now())
   deletedAt       DateTime?
 
   menuItem      MenuItem      @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
@@ -3791,17 +3791,17 @@ model MenuItemOptionGroup {
 // stock item. A choice with no target is a no-op for stock. Computed only in
 // #118; nothing posts a deduction yet (that is #116).
 model MenuItemOptionChoice {
-  id              String   @id @default(uuid())
+  id              String    @id @default(uuid())
   groupId         String
   name            String
-  priceDelta      Float    @default(0)
-  isDefault       Boolean  @default(false)
-  sortOrder       Int      @default(0)
+  priceDelta      Float     @default(0)
+  isDefault       Boolean   @default(false)
+  sortOrder       Int       @default(0)
   inventoryItemId String?
   qty             Float?
   uomId           String?
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
   deletedAt       DateTime?
 
   group         MenuItemOptionGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
@@ -3922,37 +3922,37 @@ model MenuItemVenue {
 // existing MenuItems and carries the ordering rules for them. A MenuItem can
 // appear on several menus with different limits on each.
 model Menu {
-  id            String    @id @default(uuid())
-  venueId       String
-  name          String
-  description   String?
+  id             String    @id @default(uuid())
+  venueId        String
+  name           String
+  description    String?
   // Headcount range the menu is offered for (e.g. catering from 20 to 150).
   // Null on either side means unbounded in that direction.
-  minPax        Int?
-  maxPax        Int?
+  minPax         Int?
+  maxPax         Int?
   // How the menu is sold at an event (#192). EACH = a list of priced products;
   // PER_PERSON = a set menu charged per head (pricePerPerson). Null = EACH.
   // Reuses Menu + MenuGroup as the "package" model - no separate package tables.
   pricingMode    String?
   pricePerPerson Float?
-  isActive      Boolean   @default(true)
-  sortOrder     Int       @default(0)
+  isActive       Boolean   @default(true)
+  sortOrder      Int       @default(0)
   // The WooCommerce category this menu is synced to. Menus and categories are
   // the same thing: creating a menu creates/links the store category, and an
   // item's wooCategoryId mirrors the categories of the menus it is on. Null
   // when the venue has no active WooCommerce integration.
-  wooCategoryId String?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
-  deletedAt     DateTime?
+  wooCategoryId  String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
 
-  venue  Venue          @relation(fields: [venueId], references: [id])
-  items  MenuMenuItem[]
-  groups MenuGroup[]
-  orders WooOrder[]
-  events Event[]
+  venue      Venue          @relation(fields: [venueId], references: [id])
+  items      MenuMenuItem[]
+  groups     MenuGroup[]
+  orders     WooOrder[]
+  events     Event[]
   eventLinks EventMenu[]
-  guides Guide[]        @relation("GuideSourceMenu")
+  guides     Guide[]        @relation("GuideSourceMenu")
 
   @@unique([venueId, name])
   @@index([venueId])
@@ -4194,28 +4194,28 @@ enum CustomerMembershipSource {
 // Groups share ONE venue-wide membership number space because they all live in
 // the same SwiftPOS MemberTable.
 model CustomerGroup {
-  id         String            @id @default(uuid())
-  venueId    String
-  name       String
-  slug       String
-  kind       CustomerGroupKind @default(MEMBER_DATABASE)
-  description String?
-  colour     String?
-  isActive   Boolean           @default(true)
-  sortOrder  Int               @default(0)
+  id                    String            @id @default(uuid())
+  venueId               String
+  name                  String
+  slug                  String
+  kind                  CustomerGroupKind @default(MEMBER_DATABASE)
+  description           String?
+  colour                String?
+  isActive              Boolean           @default(true)
+  sortOrder             Int               @default(0)
   // SwiftPOS MemberTable export mapping. Active and inactive (removed) rows use
   // different Membership_Type / Membership_Status values; editable in Settings.
-  swiftPosTypeActive    Int    @default(3)
-  swiftPosStatusActive  Int    @default(1)
-  swiftPosTypeRemoved   Int    @default(9)
-  swiftPosStatusRemoved Int    @default(0)
-  exportEncoding        String @default("UTF8_BOM")
+  swiftPosTypeActive    Int               @default(3)
+  swiftPosStatusActive  Int               @default(1)
+  swiftPosTypeRemoved   Int               @default(9)
+  swiftPosStatusRemoved Int               @default(0)
+  exportEncoding        String            @default("UTF8_BOM")
   // Optional parking link. When set, this group feeds the parking type's
   // member list; the kiosk still reads the existing Member table.
-  parkingTypeId String? @unique
-  createdAt  DateTime          @default(now())
-  updatedAt  DateTime          @updatedAt
-  deletedAt  DateTime?
+  parkingTypeId         String?           @unique
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+  deletedAt             DateTime?
 
   venue          Venue                @relation(fields: [venueId], references: [id])
   memberships    CustomerMembership[]
@@ -4229,10 +4229,10 @@ model CustomerGroup {
 
 // Which parts of the app may search/link a group. Per-area, not per-staff.
 model CustomerGroupArea {
-  id        String                 @id @default(uuid())
+  id        String                @id @default(uuid())
   groupId   String
   area      CustomerGroupAreaKind
-  createdAt DateTime               @default(now())
+  createdAt DateTime              @default(now())
 
   group CustomerGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
 
@@ -4268,10 +4268,10 @@ model CustomerMembership {
   updatedAt        DateTime                 @updatedAt
   deletedAt        DateTime?
 
-  venue    Venue        @relation(fields: [venueId], references: [id])
+  venue    Venue         @relation(fields: [venueId], references: [id])
   group    CustomerGroup @relation(fields: [groupId], references: [id])
-  customer Customer?    @relation(fields: [customerId], references: [id])
-  giftCard GiftCard?    @relation(fields: [giftCardId], references: [id])
+  customer Customer?     @relation(fields: [customerId], references: [id])
+  giftCard GiftCard?     @relation(fields: [giftCardId], references: [id])
 
   @@unique([venueId, membershipNumber])
   @@index([venueId, isActive])
@@ -4377,46 +4377,46 @@ model WooOrderItem {
 }
 
 model GiftCard {
-  id            String         @id @default(uuid())
-  venueId       String
-  number        String
-  amount        Float
-  customerName  String?
-  customerEmail String?
-  message       String?
-  status        GiftCardStatus @default(DRAFT)
-  isInternal    Boolean        @default(false)
-  wooOrderId    String?
+  id             String         @id @default(uuid())
+  venueId        String
+  number         String
+  amount         Float
+  customerName   String?
+  customerEmail  String?
+  message        String?
+  status         GiftCardStatus @default(DRAFT)
+  isInternal     Boolean        @default(false)
+  wooOrderId     String?
   // When this card is a replacement, the id of the card it voided (audit
   // chain — a replacement is VOID old + ISSUE new with corrected details).
-  replacesId    String?
-  issuedAt      DateTime?
-  sentAt        DateTime?
-  expiresAt     DateTime?
+  replacesId     String?
+  issuedAt       DateTime?
+  sentAt         DateTime?
+  expiresAt      DateTime?
   // Partial redemptions are supported: remaining balance is amount -
   // redeemedAmount, and the card only becomes REDEEMED once the balance hits
   // zero. Additive for #110 (gift-card lookup / balance / reuse on iPhone).
-  redeemedAmount Float     @default(0)
+  redeemedAmount Float          @default(0)
   redeemedAt     DateTime?
-  pdfPath       String?
-  notes         String?
+  pdfPath        String?
+  notes          String?
   // Append-only lifecycle log: [{ at, type, note }] — created/issued/sent/
   // status changes/private notes/auto-issue from a WooCommerce order.
-  history       Json          @default("[]")
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
-  deletedAt     DateTime?
+  history        Json           @default("[]")
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  deletedAt      DateTime?
 
   venue              Venue               @relation(fields: [venueId], references: [id])
   wooOrder           WooOrder?           @relation(fields: [wooOrderId], references: [id])
   customerMembership CustomerMembership?
   // A replacement points at the card it replaced; the replaced card's
   // `replacedBy` holds any cards issued in its place.
-  replaces   GiftCard?  @relation("GiftCardReplacement", fields: [replacesId], references: [id])
-  replacedBy GiftCard[] @relation("GiftCardReplacement")
+  replaces           GiftCard?           @relation("GiftCardReplacement", fields: [replacesId], references: [id])
+  replacedBy         GiftCard[]          @relation("GiftCardReplacement")
 
-  @@index([venueId])
   @@unique([venueId, number])
+  @@index([venueId])
   @@index([status])
 }
 
@@ -4424,17 +4424,17 @@ model GiftCard {
 // maps each AcroForm field name to a gift card data key (number / amount /
 // customerName / issueDate / message) plus an optional format.
 model GiftCardTemplate {
-  id           String   @id @default(uuid())
+  id           String    @id @default(uuid())
   venueId      String
   name         String
   // Absolute path of the template PDF on the UPLOAD_PATH storage root.
   // Null when the file was removed — issuing then falls back to the built-in
   // design until a replacement file is uploaded.
   filePath     String?
-  fieldMapping Json     @default("[]") // [{ pdfField, dataKey, format? }]
-  isActive     Boolean  @default(false) // one active template per venue
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  fieldMapping Json      @default("[]") // [{ pdfField, dataKey, format? }]
+  isActive     Boolean   @default(false) // one active template per venue
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?
 
   venue Venue @relation(fields: [venueId], references: [id])
@@ -4473,64 +4473,64 @@ model SyncLog {
 // rows (the drag-from-library builder). Whether it pushes downstream records is
 // per-event (`pushToBookings`) — an event can stay a standalone planning doc.
 model Event {
-  id              String      @id @default(uuid())
-  venueId         String
-  name            String
-  eventType       String? // "WEDDING" / "CONFERENCE" — venue-defined, not an enum
-  status          EventStatus @default(DRAFT)
-  eventDate       DateTime    @db.Date // venue-local calendar date
-  startTime       String? // "HH:mm" venue-local
-  endTime         String? // "HH:mm" venue-local
-  guestCount      Int         @default(0)
-  diningStyle     String? // "PLATED" / "BUFFET" / "COCKTAIL" — venue-defined
+  id                     String        @id @default(uuid())
+  venueId                String
+  name                   String
+  eventType              String? // "WEDDING" / "CONFERENCE" — venue-defined, not an enum
+  status                 EventStatus   @default(DRAFT)
+  eventDate              DateTime      @db.Date // venue-local calendar date
+  startTime              String? // "HH:mm" venue-local
+  endTime                String? // "HH:mm" venue-local
+  guestCount             Int           @default(0)
+  diningStyle            String? // "PLATED" / "BUFFET" / "COCKTAIL" — venue-defined
   // Contact details as captured on the BEO. `customerId` is the deduped link;
   // these stay as the point-in-time record (same pattern as WooOrder).
-  customerId      String?
-  contactName     String?
-  contactEmail    String?
-  contactPhone    String?
-  menuId          String?
-  serviceId       String?
-  setupId         String? // FloorPlanSetup — the room layout for this event
-  areaId          String? // the physical room this event occupies (#189)
-  bookingId       String? // the seated reservation, when one exists
-  calendarEventId String?
-  templateId      String? // provenance — which BeoTemplate this was built from
+  customerId             String?
+  contactName            String?
+  contactEmail           String?
+  contactPhone           String?
+  menuId                 String?
+  serviceId              String?
+  setupId                String? // FloorPlanSetup — the room layout for this event
+  areaId                 String? // the physical room this event occupies (#189)
+  bookingId              String? // the seated reservation, when one exists
+  calendarEventId        String?
+  templateId             String? // provenance — which BeoTemplate this was built from
   // Per-event switch: when true (and the event is CONFIRMED) the event pushes
   // into a Booking + CalendarEvent + FloorPlanSetup. Off by default so a BEO can
   // be a planning doc without touching the floor.
-  pushToBookings  Boolean     @default(false)
-  depositAmount   Float?
-  paymentStatus   PaymentStatus @default(UNPAID)
-  notes           String?
-  internalNotes   String? // never shown on the customer share page
+  pushToBookings         Boolean       @default(false)
+  depositAmount          Float?
+  paymentStatus          PaymentStatus @default(UNPAID)
+  notes                  String?
+  internalNotes          String? // never shown on the customer share page
   // Customer share link. The token is stored hashed (sha256), like ApiKey; the
   // plaintext is returned once when generated and lives in the shared URL.
-  shareTokenHash  String?
-  shareEnabled    Boolean     @default(false)
-  shareExpiresAt  DateTime?
+  shareTokenHash         String?
+  shareEnabled           Boolean       @default(false)
+  shareExpiresAt         DateTime?
   customerApprovedAt     DateTime?
   customerApprovedByName String?
   // Append-only log of what happened to the event: [{ at, type, note }] —
   // created, status changes, block edits, customer link shared, requests
   // raised/resolved, template applied. Rendered by the HISTORY block.
-  history         Json        @default("[]")
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
-  deletedAt       DateTime?
+  history                Json          @default("[]")
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  deletedAt              DateTime?
 
-  venue         Venue              @relation(fields: [venueId], references: [id])
-  customer      Customer?          @relation(fields: [customerId], references: [id])
-  menu          Menu?              @relation(fields: [menuId], references: [id])
-  service       Service?           @relation(fields: [serviceId], references: [id])
-  setup         FloorPlanSetup?    @relation(fields: [setupId], references: [id])
-  area          Area?              @relation(fields: [areaId], references: [id], onDelete: SetNull)
-  booking       Booking?           @relation(fields: [bookingId], references: [id])
-  calendarEvent CalendarEvent?     @relation(fields: [calendarEventId], references: [id])
-  template      BeoTemplate?       @relation(fields: [templateId], references: [id])
-  blocks        BeoBlock[]
+  venue          Venue              @relation(fields: [venueId], references: [id])
+  customer       Customer?          @relation(fields: [customerId], references: [id])
+  menu           Menu?              @relation(fields: [menuId], references: [id])
+  service        Service?           @relation(fields: [serviceId], references: [id])
+  setup          FloorPlanSetup?    @relation(fields: [setupId], references: [id])
+  area           Area?              @relation(fields: [areaId], references: [id], onDelete: SetNull)
+  booking        Booking?           @relation(fields: [bookingId], references: [id])
+  calendarEvent  CalendarEvent?     @relation(fields: [calendarEventId], references: [id])
+  template       BeoTemplate?       @relation(fields: [templateId], references: [id])
+  blocks         BeoBlock[]
   changeRequests BeoChangeRequest[]
-  menuLinks     EventMenu[]
+  menuLinks      EventMenu[]
 
   @@index([venueId, eventDate])
   @@index([venueId])
@@ -4564,9 +4564,9 @@ model BeoBlock {
 // layout. Applying it creates an Event and copies the blocks so the operator
 // only makes the final changes. `venueId` null = built-in (global) template.
 model BeoTemplate {
-  id               String   @id @default(uuid())
+  id               String    @id @default(uuid())
   venueId          String? // null = built-in, shared across venues
-  isBuiltIn        Boolean  @default(false)
+  isBuiltIn        Boolean   @default(false)
   name             String
   description      String?
   category         String?
@@ -4574,17 +4574,17 @@ model BeoTemplate {
   defaultStyle     String?
   // Template block definitions: [{ type, title, config }] — no ids, no eventId.
   // Copied into fresh BeoBlock rows when applied.
-  blocks           Json     @default("[]")
+  blocks           Json      @default("[]")
   defaultMenuId    String?
   defaultServiceId String?
   defaultSetupId   String?
   // The venue's enquiry intake form — the simple, ordered block set a new
   // enquiry is created from. At most one per venue (enforced in the API).
-  isMaster         Boolean  @default(false)
-  isActive         Boolean  @default(true)
-  sortOrder        Int      @default(0)
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  isMaster         Boolean   @default(false)
+  isActive         Boolean   @default(true)
+  sortOrder        Int       @default(0)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
   deletedAt        DateTime?
 
   venue  Venue?  @relation(fields: [venueId], references: [id])
@@ -4600,18 +4600,18 @@ model BeoTemplate {
 // (never bound to an Event column). `guideIds` / `taskIds` / `checklistIds` link
 // the area to playbook references and real work items.
 model BeoBlockDef {
-  id            String   @id @default(uuid())
+  id            String    @id @default(uuid())
   venueId       String
   key           String // library key, e.g. "CUSTOM_BAR_TAB"; unique per venue
   label         String
-  group         String   @default("CUSTOM")
+  group         String    @default("CUSTOM")
   description   String?
-  defaultConfig Json     @default("{}")
-  fields        Json     @default("[]")
-  sortOrder     Int      @default(0)
-  isActive      Boolean  @default(true)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  defaultConfig Json      @default("{}")
+  fields        Json      @default("[]")
+  sortOrder     Int       @default(0)
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
   deletedAt     DateTime?
 
   venue Venue @relation(fields: [venueId], references: [id])
@@ -4708,26 +4708,26 @@ enum TipsShareStatus {
 // treats NULLs as distinct. Approval/issuance are per row; FULLY_ISSUED is
 // applied to every row automatically once the last person is marked ISSUED.
 model TipsShare {
-  id             String          @id @default(uuid())
-  tipsPeriodId   String
-  staffId        String?
-  name           String // snapshot display name (uppercased)
-  hours          Float           @default(0)
-  shareWeight    Float           @default(1)
-  sortOrder      Int             @default(0)
-  status         TipsShareStatus @default(PLANNED)
-  approvedAt     DateTime?
-  approvedById   String?
-  approvalNote   String?
-  issuedAt       DateTime?
-  issuedById     String?
-  issueNote      String?
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  deletedAt      DateTime?
+  id           String          @id @default(uuid())
+  tipsPeriodId String
+  staffId      String?
+  name         String // snapshot display name (uppercased)
+  hours        Float           @default(0)
+  shareWeight  Float           @default(1)
+  sortOrder    Int             @default(0)
+  status       TipsShareStatus @default(PLANNED)
+  approvedAt   DateTime?
+  approvedById String?
+  approvalNote String?
+  issuedAt     DateTime?
+  issuedById   String?
+  issueNote    String?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  deletedAt    DateTime?
 
-  tipsPeriod TipsPeriod       @relation(fields: [tipsPeriodId], references: [id])
-  staff      Staff?           @relation(fields: [staffId], references: [id])
+  tipsPeriod TipsPeriod      @relation(fields: [tipsPeriodId], references: [id])
+  staff      Staff?          @relation(fields: [staffId], references: [id])
   notes      TipsShareNote[]
 
   @@unique([tipsPeriodId, staffId])
@@ -4840,20 +4840,20 @@ enum SupplierAliasSource {
 }
 
 model PurchaseOrder {
-  id          String              @id @default(uuid())
-  venueId     String
-  supplierId  String
-  number      String
-  status      PurchaseOrderStatus @default(DRAFT)
-  orderedAt   DateTime?
-  expectedAt  DateTime?
-  notes       String?
-  subtotal    Float               @default(0)
-  gst         Float               @default(0)
-  total       Float               @default(0)
-  createdAt   DateTime            @default(now())
-  updatedAt   DateTime            @updatedAt
-  deletedAt   DateTime?
+  id         String              @id @default(uuid())
+  venueId    String
+  supplierId String
+  number     String
+  status     PurchaseOrderStatus @default(DRAFT)
+  orderedAt  DateTime?
+  expectedAt DateTime?
+  notes      String?
+  subtotal   Float               @default(0)
+  gst        Float               @default(0)
+  total      Float               @default(0)
+  createdAt  DateTime            @default(now())
+  updatedAt  DateTime            @updatedAt
+  deletedAt  DateTime?
 
   venue      Venue               @relation(fields: [venueId], references: [id])
   supplier   Supplier            @relation(fields: [supplierId], references: [id])
@@ -4880,11 +4880,11 @@ model PurchaseOrderLine {
   updatedAt       DateTime  @updatedAt
   deletedAt       DateTime?
 
-  purchaseOrder  PurchaseOrder        @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
-  inventoryItem  InventoryItem?       @relation(fields: [inventoryItemId], references: [id])
-  uom            UnitOfMeasure?       @relation(fields: [uomId], references: [id])
-  receiptItems   DeliveryItem[]
-  invoiceLines   SupplierInvoiceLine[]
+  purchaseOrder PurchaseOrder         @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  inventoryItem InventoryItem?        @relation(fields: [inventoryItemId], references: [id])
+  uom           UnitOfMeasure?        @relation(fields: [uomId], references: [id])
+  receiptItems  DeliveryItem[]
+  invoiceLines  SupplierInvoiceLine[]
 
   @@index([purchaseOrderId])
   @@index([inventoryItemId])
@@ -4909,9 +4909,9 @@ model SupplierInvoice {
   updatedAt       DateTime              @updatedAt
   deletedAt       DateTime?
 
-  venue         Venue                @relation(fields: [venueId], references: [id])
-  supplier      Supplier             @relation(fields: [supplierId], references: [id])
-  purchaseOrder PurchaseOrder?       @relation(fields: [purchaseOrderId], references: [id])
+  venue         Venue                 @relation(fields: [venueId], references: [id])
+  supplier      Supplier              @relation(fields: [supplierId], references: [id])
+  purchaseOrder PurchaseOrder?        @relation(fields: [purchaseOrderId], references: [id])
   lines         SupplierInvoiceLine[]
   deliveries    Delivery[]
 
@@ -4921,7 +4921,7 @@ model SupplierInvoice {
 }
 
 model SupplierInvoiceLine {
-  id                  String                @id @default(uuid())
+  id                  String                 @id @default(uuid())
   invoiceId           String
   inventoryItemId     String?
   supplierSku         String?
@@ -4933,8 +4933,8 @@ model SupplierInvoiceLine {
   matchStatus         InvoiceLineMatchStatus @default(UNMATCHED)
   purchaseOrderLineId String?
   deliveryItemId      String?
-  createdAt           DateTime              @default(now())
-  updatedAt           DateTime              @updatedAt
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
   deletedAt           DateTime?
 
   invoice           SupplierInvoice    @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
@@ -5110,35 +5110,35 @@ model ParkingHealthCheck {
 // carpark flow requires one, the (not-yet-connected) 4-hour carpark and the
 // staff carpark. See AGENTS.md → "Free the Parking (FTP)".
 model FtpSettings {
-  id                        String    @id @default(uuid())
-  venueId                   String    @unique
+  id                      String    @id @default(uuid())
+  venueId                 String    @unique
   // Email inserted automatically wherever the carpark form requires one.
-  contactEmail              String?
+  contactEmail            String?
   // Customer kiosk (public /park). The code is stored hashed (sha256) and the
   // raw value is only ever shown once when it is set or rotated.
-  kioskEnabled              Boolean   @default(false)
+  kioskEnabled            Boolean   @default(false)
   // OFF by default: the kiosk opens straight to the plate screen. Turn this on
   // to require the kiosk code on the iPad.
-  kioskRequireCode          Boolean   @default(false)
-  kioskCodeHash             String?
-  kioskCodeHint             String?
-  kioskAutoResetSeconds     Int       @default(60)
+  kioskRequireCode        Boolean   @default(false)
+  kioskCodeHash           String?
+  kioskCodeHint           String?
+  kioskAutoResetSeconds   Int       @default(60)
   // Event guest entry (public /guest). Guests open a link with a shared PIN and
   // enter plates for a 4-hour parking type one after another.
-  customerEntryEnabled      Boolean   @default(false)
-  customerEntryLabel        String?
+  customerEntryEnabled    Boolean   @default(false)
+  customerEntryLabel      String?
   // 4-hour carpark — settings only until a flow/URL is available.
-  fourHourName              String?
-  fourHourEnabled           Boolean   @default(false)
-  fourHourEntryUrl          String?
-  fourHourDurationMinutes   Int?
+  fourHourName            String?
+  fourHourEnabled         Boolean   @default(false)
+  fourHourEntryUrl        String?
+  fourHourDurationMinutes Int?
   // Staff carpark + staff plate workflow (worker app only).
-  staffParkingEnabled       Boolean   @default(false)
-  staffCarparkName          String?
-  staffCarparkNotes         String?
-  createdAt                 DateTime  @default(now())
-  updatedAt                 DateTime  @updatedAt
-  deletedAt                 DateTime?
+  staffParkingEnabled     Boolean   @default(false)
+  staffCarparkName        String?
+  staffCarparkNotes       String?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+  deletedAt               DateTime?
 
   venue Venue @relation(fields: [venueId], references: [id])
 }
@@ -5172,19 +5172,19 @@ model StaffParkingPlate {
 // manager approves/rejects; nothing changes on the staff member's record until
 // approved. `reason` is required once the person already has a plate.
 model StaffParkingPlateRequest {
-  id              String    @id @default(uuid())
-  venueId         String
-  staffId         String
-  plate           String
-  previousPlate   String?
-  reason          String?
-  status          String    @default("PENDING") // PENDING | APPROVED | REJECTED
-  reviewedById    String?
-  reviewedAt      DateTime?
-  reviewNote      String?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
-  deletedAt       DateTime?
+  id            String    @id @default(uuid())
+  venueId       String
+  staffId       String
+  plate         String
+  previousPlate String?
+  reason        String?
+  status        String    @default("PENDING") // PENDING | APPROVED | REJECTED
+  reviewedById  String?
+  reviewedAt    DateTime?
+  reviewNote    String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
 
   venue Venue @relation(fields: [venueId], references: [id])
   staff Staff @relation(fields: [staffId], references: [id])
@@ -5223,10 +5223,10 @@ model BreachNotice {
   updatedAt        DateTime           @updatedAt
   deletedAt        DateTime?
 
-  venue       Venue @relation(fields: [venueId], references: [id])
-  submittedBy Staff @relation("BreachNoticeSubmittedBy", fields: [submittedById], references: [id])
+  venue        Venue  @relation(fields: [venueId], references: [id])
+  submittedBy  Staff  @relation("BreachNoticeSubmittedBy", fields: [submittedById], references: [id])
   subjectStaff Staff? @relation("BreachNoticeSubject", fields: [subjectStaffId], references: [id])
-  reviewedBy  Staff? @relation("BreachNoticeReviewedBy", fields: [reviewedById], references: [id])
+  reviewedBy   Staff? @relation("BreachNoticeReviewedBy", fields: [reviewedById], references: [id])
 
   @@index([venueId, status])
   @@index([venueId, submittedById])
@@ -5240,70 +5240,70 @@ model BreachNotice {
 // membership number (or the optional per-type admin PIN) selects the type on
 // the kiosk. The claim URL is the vendor's claimable-event page.
 model FtpParkingType {
-  id               String    @id @default(uuid())
-  venueId          String
-  name             String
-  windowLabel      String?
-  durationMinutes  Int       @default(240)
-  claimUrl         String?
-  claimCode        String?
-  contactName      String?
-  contactEmail     String?
-  contactPhone     String?
+  id                      String    @id @default(uuid())
+  venueId                 String
+  name                    String
+  windowLabel             String?
+  durationMinutes         Int       @default(240)
+  claimUrl                String?
+  claimCode               String?
+  contactName             String?
+  contactEmail            String?
+  contactPhone            String?
   // When true, every claim uses this type's contact email/phone and ignores the
   // member's own email/phone. Both default on so the venue's contact details
   // are used consistently.
-  useContactEmail  Boolean   @default(true)
-  useContactPhone  Boolean   @default(true)
+  useContactEmail         Boolean   @default(true)
+  useContactPhone         Boolean   @default(true)
   // Per-type switch: when false, claims are still logged but the plate is not stored.
-  logPlates        Boolean   @default(true)
+  logPlates               Boolean   @default(true)
   // Optional: when true, removing a remembered member plate at the kiosk
   // requires this type's admin PIN. Setting a default plate is unaffected.
-  plateRemovalRequiresPin Boolean @default(false)
+  plateRemovalRequiresPin Boolean   @default(false)
   // When false the type is hidden from the public kiosk's 4 HOUR tab but still
   // works for event guest-entry links and the admin/test flows.
-  showOnKiosk      Boolean   @default(true)
+  showOnKiosk             Boolean   @default(true)
   // Optional shared fallback credential for staff/testing. The membership
   // number is the primary credential; this is disabled by default.
-  adminPinEnabled  Boolean   @default(false)
-  adminPinHash     String?
-  adminPinHint     String?
+  adminPinEnabled         Boolean   @default(false)
+  adminPinHash            String?
+  adminPinHint            String?
   // How the public kiosk authenticates this type. MEMBER (default) asks for a
   // membership number; PIN asks for one shared event PIN (kioskPinHash) and
   // rejects a membership number. The kiosk PIN is set from Settings -> FTP via
   // its own route and is separate from the customer-entry PIN.
-  credentialMode   String    @default("MEMBER") // MEMBER | PIN
-  kioskPinHash     String?
-  kioskPinHint     String?
+  credentialMode          String    @default("MEMBER") // MEMBER | PIN
+  kioskPinHash            String?
+  kioskPinHint            String?
   // Optional one-off availability window (inclusive venue-local dates). Both
   // null = always available. Event types use this so the extra vPermit spaces
   // are only offered on the event day.
-  availableFrom    DateTime? @db.Date
-  availableUntil   DateTime? @db.Date
+  availableFrom           DateTime? @db.Date
+  availableUntil          DateTime? @db.Date
   // App-side soft cap on cars parked at once. One shared pool per type: member,
   // EVENT_PIN, ADMIN_PIN and guest-entry claims all consume the same slots.
   // null = no app limit; vPermit remains the hard authority.
-  slotLimit        Int?
+  slotLimit               Int?
   // Event guest entry for this link. A shared PIN opens the public page and
   // every plate is submitted to this type's vPermit claim URL. The rolling
   // limit counts confirmed guest claims inside the type's duration window.
-  guestEntryEnabled      Boolean @default(false)
-  guestEntryLabel        String?
-  guestEntryPinHash      String?
-  guestEntryPinHint      String?
-  guestPlateLimitEnabled Boolean @default(false)
-  guestPlateLimit        Int?
-  healthCheckMode  String    @default("BROWSER") // BROWSER | FULL | OFF
-  healthPlate      String    @default("STELLA")
-  lastCheckAt      DateTime?
-  lastCheckOk      Boolean?
-  lastCheckMessage String?
-  sortOrder        Int       @default(0)
-  isActive         Boolean   @default(true)
-  notes            String?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
-  deletedAt        DateTime?
+  guestEntryEnabled       Boolean   @default(false)
+  guestEntryLabel         String?
+  guestEntryPinHash       String?
+  guestEntryPinHint       String?
+  guestPlateLimitEnabled  Boolean   @default(false)
+  guestPlateLimit         Int?
+  healthCheckMode         String    @default("BROWSER") // BROWSER | FULL | OFF
+  healthPlate             String    @default("STELLA")
+  lastCheckAt             DateTime?
+  lastCheckOk             Boolean?
+  lastCheckMessage        String?
+  sortOrder               Int       @default(0)
+  isActive                Boolean   @default(true)
+  notes                   String?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+  deletedAt               DateTime?
 
   venue         Venue          @relation(fields: [venueId], references: [id])
   members       Member[]

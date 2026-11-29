@@ -32,10 +32,10 @@ describe('POST /api/worker/checklists/[id]/not-required/reopen', () => {
     expect(reopenNotRequiredGroup).not.toHaveBeenCalled()
   })
 
-  it('delegates the group and returns the reopened/untouched task ids', async () => {
+  it('delegates the group and returns the reopened count / untouched task ids', async () => {
     reopenNotRequiredGroup.mockResolvedValue({
       ok: true,
-      reopened: ['t1'],
+      reopened: 1,
       untouched: ['t2'],
     })
 
@@ -49,7 +49,7 @@ describe('POST /api/worker/checklists/[id]/not-required/reopen', () => {
       groupLabel: 'outside',
     })
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ reopened: ['t1'], untouched: ['t2'] })
+    expect(await res.json()).toEqual({ reopened: 1, untouched: ['t2'] })
   })
 
   it('passes an error status through and defaults a missing label to blank', async () => {

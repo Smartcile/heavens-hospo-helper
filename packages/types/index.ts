@@ -179,7 +179,7 @@ export interface WorkerTaskView {
   allowedOutcomes: string[]
   requireOutcomeReason: boolean
   /** Why a non-DONE reason is required. STAFF = the person's own manager-set rule. */
-  reasonRequiredBy?: 'TASK' | 'LIST' | 'DEFAULT' | 'STAFF'
+  reasonSource?: 'TASK' | 'LIST' | 'DEFAULT' | 'STAFF'
   /** #143 — the open list allows FINISH TOMORROW for this task. */
   canPushToTomorrow?: boolean
   /** Current PARTIAL state, when the task is in progress. */

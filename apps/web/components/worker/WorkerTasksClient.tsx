@@ -513,7 +513,8 @@ export function WorkerTasksClient({
         setBulkError(data.error ?? 'COULD NOT REOPEN THIS GROUP')
         return
       }
-      const reopened = Array.isArray(data.reopened) ? data.reopened.length : 0
+      // The server reports the DB count, so a second device honestly sees zero.
+      const reopened = typeof data.reopened === 'number' ? data.reopened : 0
       const untouched = Array.isArray(data.untouched) ? data.untouched.length : 0
       setBulkMessage(
         reopened === 0
@@ -1618,6 +1619,24 @@ export function WorkerTasksClient({
               groupLabel: taskGroupMap[task.id] ?? null,
             })),
           )
+          // A group header normally comes from a visible task. A group the
+          // worker just settled in bulk would vanish with the finished filter,
+          // taking REOPEN GROUP with it, so keep its header while a stamped row
+          // for today is present even when every task in it is hidden.
+          const bulkSettledLabels = new Set<string>()
+          for (const t of lg.tasks) {
+            const label = normaliseGroupLabel(taskGroupMap[t.id])
+            if (label && isBulkSettled(t.completion)) bulkSettledLabels.add(label)
+          }
+          const renderedBuckets = [
+            ...taskBuckets,
+            ...[...bulkSettledLabels]
+              .filter((label) => !taskBuckets.some((b) => b.label === label))
+              .map((label) => ({
+                label,
+                tasks: [] as (typeof taskBuckets)[number]['tasks'],
+              })),
+          ]
           const allFinished = lg.tasks.length > 0 && settledCount === lg.tasks.length
           const canToggleFinished = settledCount > 0 && !isEditMode
           // Only an entirely-finished list is toggled by tapping its header;
@@ -1662,7 +1681,7 @@ export function WorkerTasksClient({
                 </div>
               </div>
               <div className="divide-y divide-grey-mid">
-                {taskBuckets.map((bucket) => {
+                {renderedBuckets.map((bucket) => {
                   if (bucket.label === null) {
                     return bucket.tasks.map(({ task, depth }) =>
                       renderTask(task, { depth, sameListIds }),
@@ -1997,7 +2016,7 @@ export function WorkerTasksClient({
 
             {(activeTask.completionType === 'TICK_NOTE' || activeTask.completionType === 'TICK_PHOTO' || outcome !== 'DONE') && (
               <div className="space-y-2">
-                {outcome !== 'DONE' && activeTask.reasonRequiredBy === 'STAFF' && (
+                {outcome !== 'DONE' && activeTask.requireOutcomeReason && activeTask.reasonSource === 'STAFF' && (
                   <p className="font-mono text-xs uppercase text-grey-light">
                     YOUR MANAGER ASKS FOR A REASON ON NON-DONE TASKS
                   </p>

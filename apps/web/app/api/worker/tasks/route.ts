@@ -368,7 +368,7 @@ export async function GET(req: NextRequest) {
       allowedOutcomes: policy.allowed,
       requireOutcomeReason: policy.requireReason,
       // Why the note is required (STAFF = the person's own manager-set rule).
-      reasonRequiredBy: policy.reasonSource,
+      reasonSource: policy.reasonSource,
       // #143 — FINISH TOMORROW is offered only when the open list enables it.
       canPushToTomorrow,
       inProgress:
