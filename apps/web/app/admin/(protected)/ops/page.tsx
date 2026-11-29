@@ -37,11 +37,13 @@ export default async function OpsPage() {
   const canViewGuides = resolveAccess(access, 'training.playbook.view')
   const canCreateGuides = resolveAccess(access, 'training.playbook.create')
 
-  // Which saved menus already have a reference table? Lets the shortcut hide
-  // when a view-only manager could not create one. Scoped to the venue the
-  // menu builder will show.
-  const menuVenueId = session.user.role === 'ADMIN' ? activeVenueId ?? session.user.venueId : effectiveVenueId
-  const linked = canViewGuides
+  // Which saved menus already have a reference table? Only a view-only manager
+  // needs the list (to hide a shortcut that could not create one); anyone with
+  // CREATE keeps the shortcut on every saved menu. The menu builder and
+  // /api/admin/menus both show a MANAGER their home venue, so match that —
+  // an active-venue cookie must not hide a home-venue table.
+  const menuVenueId = session.user.role === 'ADMIN' ? activeVenueId ?? session.user.venueId : session.user.venueId
+  const linked = canViewGuides && !canCreateGuides
     ? await prisma.guide.findMany({
         where: { venueId: menuVenueId, sourceMenuId: { not: null }, deletedAt: null },
         select: { sourceMenuId: true },
