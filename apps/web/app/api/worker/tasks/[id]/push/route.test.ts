@@ -106,9 +106,18 @@ describe('POST /api/worker/tasks/[id]/push', () => {
       checklists: [list({ appearFromTime: '17:00' })],
       departmentIds: null,
     })
-    const res = await POST(req({}), params)
-    expect(res.status).toBe(422)
-    expect(prisma.taskPush.create).not.toHaveBeenCalled()
+    // The list opens at 17:00 VENUE time, so the assertion is time-of-day
+    // dependent unless the wall clock is pinned. 02:00 UTC is 15:00 in
+    // Pacific/Auckland — before the list opens.
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-11-08T02:00:00.000Z'))
+      const res = await POST(req({}), params)
+      expect(res.status).toBe(422)
+      expect(prisma.taskPush.create).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('422 when the open list does not allow FINISH TOMORROW', async () => {

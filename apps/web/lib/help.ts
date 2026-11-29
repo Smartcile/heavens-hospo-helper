@@ -113,6 +113,7 @@ export const HELP_REQUIRED_SLUGS = [
   'compliance',
   'staff-events',
   'breach-notices',
+  'staff-breaches',
   'guide-warnings',
   'free-the-carpark',
 ] as const

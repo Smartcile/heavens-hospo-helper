@@ -8,6 +8,7 @@ import { RosterClient } from '@/components/admin/RosterClient'
 import { AvailabilityAdminClient } from '@/components/admin/AvailabilityAdminClient'
 import { ClocksClient } from '@/components/admin/ClocksClient'
 import { BreachNoticesPanel } from '@/components/admin/BreachNoticesPanel'
+import { StaffBreachesPanel } from '@/components/admin/StaffBreachesPanel'
 import { PayrollClient } from '@/components/admin/PayrollClient'
 
 interface TeamClientProps {
@@ -15,9 +16,20 @@ interface TeamClientProps {
   sessionVenueId: string
   defaultVenueId?: string | null
   canEditAvailability?: boolean
+  canViewStaffBreaches?: boolean
+  canCreateStaffBreaches?: boolean
+  canResolveStaffBreaches?: boolean
 }
 
-export function TeamClient({ role, sessionVenueId, defaultVenueId, canEditAvailability = true }: TeamClientProps) {
+export function TeamClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  canEditAvailability = true,
+  canViewStaffBreaches = false,
+  canCreateStaffBreaches = false,
+  canResolveStaffBreaches = false,
+}: TeamClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { tab } = resolveTab(TEAM_TABS, searchParams.get('tab'), null)
@@ -38,6 +50,14 @@ export function TeamClient({ role, sessionVenueId, defaultVenueId, canEditAvaila
         {tab === 'availability' && <AvailabilityAdminClient {...venueProps} canEdit={canEditAvailability} />}
         {tab === 'clocks' && <ClocksClient {...venueProps} />}
         {tab === 'breaches' && <BreachNoticesPanel {...venueProps} />}
+        {tab === 'staff-breaches' && (
+          <StaffBreachesPanel
+            {...venueProps}
+            canView={canViewStaffBreaches}
+            canCreate={canCreateStaffBreaches}
+            canResolve={canResolveStaffBreaches}
+          />
+        )}
         {tab === 'payroll' && <PayrollClient {...venueProps} />}
       </div>
     </div>

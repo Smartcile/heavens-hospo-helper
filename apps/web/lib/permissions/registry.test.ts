@@ -111,3 +111,25 @@ describe('tips approvals', () => {
     expect(foh?.keys).toContain('performance.tips.approve')
   })
 })
+
+describe('staff breaches', () => {
+  it('is separate from the breach-notice queue and granted to the FOH/BAR/KITCHEN presets', () => {
+    // Choosing a breach-notice reviewer must never silently grant the conduct
+    // register as well (and vice versa) — different data, different grants.
+    expect(allPermissionKeys()).toContain('team.staffbreaches.view')
+    expect(allPermissionKeys()).toContain('team.staffbreaches.create')
+    expect(allPermissionKeys()).toContain('team.staffbreaches.resolve')
+    expect(allPermissionKeys()).not.toContain('team.staffbreaches.review')
+
+    for (const key of ['bar', 'kitchen', 'foh']) {
+      const preset = PERMISSION_PRESETS.find((p) => p.key === key)
+      expect(preset?.keys).toContain('team.staffbreaches.view')
+      expect(preset?.keys).toContain('team.staffbreaches.create')
+    }
+  })
+
+  it('implies view when create or resolve is granted', () => {
+    expect(completeGrantSet(['team.staffbreaches.create'])).toContain('team.staffbreaches.view')
+    expect(completeGrantSet(['team.staffbreaches.resolve'])).toContain('team.staffbreaches.view')
+  })
+})

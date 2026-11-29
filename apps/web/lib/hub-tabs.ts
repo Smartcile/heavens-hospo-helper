@@ -87,6 +87,7 @@ export const TEAM_TABS: TabDef[] = [
   { id: 'availability', label: 'AVAILABILITY', title: 'CONFIRM DECLARED AVAILABILITY + TIME OFF' },
   { id: 'clocks', label: 'CLOCKS' },
   { id: 'breaches', label: 'BREACHES', title: 'BREACH / INFRINGEMENT NOTICES' },
+  { id: 'staff-breaches', label: 'STAFF BREACHES', title: 'STAFF CONDUCT REGISTER — MANAGER ONLY' },
   { id: 'payroll', label: 'PAYROLL' },
 ]
 

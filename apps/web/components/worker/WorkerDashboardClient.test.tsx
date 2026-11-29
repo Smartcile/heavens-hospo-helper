@@ -242,8 +242,45 @@ describe('WorkerDashboardClient chrome', () => {
     expect(screen.queryByText('BREACH NOTICES')).toBeNull()
   })
 
-  it('hides the parking tile when both guest and staff parking are off', async () => {
+  it('shows the Staff Breaches tile only when the access check allows it', async () => {
     vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      if (u === '/api/worker/breaches/access') return json({ allowed: true, canViewAll: true })
+      return json({})
+    })
+
+    const { unmount } = render(<WorkerDashboardClient role="MANAGER" />)
+    await waitFor(() => expect(screen.getByText('STAFF BREACHES')).toBeDefined())
+    expect(screen.getByText('CONDUCT REGISTER')).toBeDefined()
+    unmount()
+
+    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      if (u === '/api/worker/breaches/access') return json({ allowed: false, canViewAll: false })
+      return json({})
+    })
+    render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+    expect(screen.queryByText('STAFF BREACHES')).toBeNull()
+  })
+
+  it('labels the Staff Breaches tile as MY RECORD for a floor staff member with a record', async () => {
+    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      if (u === '/api/worker/breaches/access')
+        return json({ allowed: true, canViewAll: false, hasOwnRecord: true })
+      return json({})
+    })
+
+    render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('STAFF BREACHES')).toBeDefined())
+    expect(screen.getByText('BREACHES RECORDED AGAINST YOU')).toBeDefined()
+  })
+
+  it('hides the parking tile when both guest and staff parking are off', async () => {    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
       const u = String(url)
       if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
       if (u === '/api/worker/parking/access')
