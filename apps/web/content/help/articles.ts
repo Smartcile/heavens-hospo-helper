@@ -563,7 +563,7 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<h3>Undo a whole group (REOPEN GROUP)</h3>',
       '<p>If the group turned out to be needed after all, reverse the whole action in one tap instead of reopening each task.</p>',
       '<ol>',
-      '<li>On the same day, open the list and tap <strong>SHOW FINISHED</strong> so the settled tasks are visible again.</li>',
+      '<li>On the same day, open the list. The group header keeps <strong>REOPEN GROUP (n)</strong> even while its finished tasks are hidden.</li>',
       '<li>On the group header, tap <strong>REOPEN GROUP (n)</strong>. The number is how many tasks the group action settled.</li>',
       '<li>Confirm in the popup. The tasks come back to today\'s list as pending work.</li>',
       '</ol>',
