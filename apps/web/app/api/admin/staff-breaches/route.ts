@@ -30,13 +30,18 @@ export async function GET(req: NextRequest) {
   const scoped = resolveScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-  const [items, canCreate, canResolve] = await Promise.all([
+  const [items, canCreate, canResolve, venue] = await Promise.all([
     listStaffBreaches(scoped.venueId, parseBreachFilters(req.nextUrl.searchParams)),
     canAccess(session, req, 'team.staffbreaches.create'),
     canAccess(session, req, 'team.staffbreaches.resolve'),
+    prisma.venue.findUnique({ where: { id: scoped.venueId }, select: { timezone: true } }),
   ])
 
-  const pickers = await staffBreachPickers(scoped.venueId)
+  const pickers = await staffBreachPickers(scoped.venueId, {
+    // Self-recording is refused server-side; keep the session person out of the
+    // picker so the admin form cannot offer it.
+    excludeStaffId: session.user.id,
+  })
   return NextResponse.json({
     items,
     staffOptions: pickers.staffOptions,
@@ -44,6 +49,8 @@ export async function GET(req: NextRequest) {
     guideOptions: canCreate ? pickers.guideOptions : [],
     canCreate,
     canResolve,
+    // ACK / RESOLVE instants are formatted in the venue's zone by the client.
+    timezone: venue?.timezone ?? 'Pacific/Auckland',
   })
 }
 

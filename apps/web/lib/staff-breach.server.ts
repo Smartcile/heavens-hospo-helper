@@ -160,16 +160,25 @@ export async function listStaffBreaches(
   return sortBreaches(rows.map(toStaffBreachRow))
 }
 
-/** The people + guides a manager can pick from. Venue-scoped, active only. */
-export async function staffBreachPickers(venueId: string): Promise<{
+/**
+ * The people + guides a manager can pick from. Venue-scoped, active only.
+ * `excludeStaffId` drops the session person from the picker — self-recording is
+ * refused server-side (422); this just stops the phone offering it.
+ */
+export async function staffBreachPickers(
+  venueId: string,
+  options: { excludeStaffId?: string | null } = {},
+): Promise<{
   staffOptions: StaffBreachStaffOption[]
   guideOptions: StaffBreachGuideOption[]
 }> {
+  const excludeStaffId = options.excludeStaffId?.trim() || null
   const [staff, guides] = await Promise.all([
     prisma.staff.findMany({
       where: {
         deletedAt: null,
         isActive: true,
+        ...(excludeStaffId ? { id: { not: excludeStaffId } } : {}),
         OR: [{ venueId }, { staffVenues: { some: { venueId } } }],
       },
       select: { id: true, firstName: true, lastName: true },
@@ -264,7 +273,14 @@ export async function createStaffBreach(
 
   if (values.linkedGuideId) {
     const guide = await prisma.guide.findFirst({
-      where: { id: values.linkedGuideId, venueId: args.venueId, deletedAt: null },
+      where: {
+        id: values.linkedGuideId,
+        venueId: args.venueId,
+        deletedAt: null,
+        // Same set the picker offers: a crafted request must not attach (and
+        // auto-assign) a draft correction guide.
+        status: 'PUBLISHED',
+      },
       select: { id: true },
     })
     if (!guide) return { ok: false, status: 400, error: 'GUIDE NOT FOUND IN THIS VENUE' }
@@ -341,14 +357,26 @@ export async function updateStaffBreach(
 
   if (values.linkedGuideId) {
     const guide = await prisma.guide.findFirst({
-      where: { id: values.linkedGuideId, venueId: args.venueId, deletedAt: null },
+      where: {
+        id: values.linkedGuideId,
+        venueId: args.venueId,
+        deletedAt: null,
+        status: 'PUBLISHED',
+      },
       select: { id: true },
     })
     if (!guide) return { ok: false, status: 400, error: 'GUIDE NOT FOUND IN THIS VENUE' }
   }
 
-  const updated = await prisma.staffBreach.update({
-    where: { id: args.id },
+  // Conditional on OPEN: a concurrent RESOLVE must win rather than let an edit
+  // land on a resolved row (same rule as the transition path).
+  const result = await prisma.staffBreach.updateMany({
+    where: {
+      id: args.id,
+      venueId: args.venueId,
+      deletedAt: null,
+      status: 'OPEN',
+    },
     data: {
       kind: values.kind,
       severity: values.severity,
@@ -357,8 +385,21 @@ export async function updateStaffBreach(
       detail: values.detail,
       linkedGuideId: values.linkedGuideId,
     },
+  })
+  if (result.count === 0) {
+    const current = await prisma.staffBreach.findFirst({
+      where: { id: args.id, venueId: args.venueId, deletedAt: null },
+      select: { status: true },
+    })
+    if (!current) return { ok: false, status: 404, error: 'BREACH NOT FOUND' }
+    return { ok: false, status: 409, error: 'REOPEN THIS BREACH BEFORE EDITING IT' }
+  }
+
+  const updated = await prisma.staffBreach.findUnique({
+    where: { id: args.id },
     include: breachInclude,
   })
+  if (!updated) return { ok: false, status: 404, error: 'BREACH NOT FOUND' }
   return { ok: true, breach: toStaffBreachRow(updated) }
 }
 

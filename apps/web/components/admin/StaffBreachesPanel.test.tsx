@@ -47,10 +47,11 @@ const RESOLVED = row({
   severity: 'MINOR',
   summary: 'LATE THREE SHIFTS',
   status: 'RESOLVED',
-  acknowledgedAt: '2026-11-21T01:00:00.000Z',
+  // 09:30 / 09:45 on 21-11-2026 in Pacific/Auckland — the previous UTC day.
+  acknowledgedAt: '2026-11-20T20:30:00.000Z',
   acknowledgedByName: 'JO BLOGGS',
   resolvedByName: 'MAX MANAGER',
-  resolvedAt: '2026-11-21T02:00:00.000Z',
+  resolvedAt: '2026-11-20T20:45:00.000Z',
   resolutionNote: 'TRAINED',
 })
 
@@ -63,6 +64,7 @@ const payload = {
   guideOptions: [{ id: 'g1', title: 'SAFE FRYER USE' }],
   canCreate: true,
   canResolve: true,
+  timezone: 'Pacific/Auckland',
 }
 
 const props = {
@@ -103,6 +105,20 @@ describe('StaffBreachesPanel', () => {
     render(<StaffBreachesPanel {...props} canView={false} />)
     expect(screen.getByText(/YOU DO NOT HAVE ACCESS TO THE STAFF BREACH REGISTER/)).toBeInTheDocument()
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('renders ACK and RESOLVE instants in the venue timezone, not the UTC day', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url).startsWith('/api/admin/staff-breaches?')) return json(payload)
+      return json({})
+    })
+    render(<StaffBreachesPanel {...props} />)
+    await screen.findByText('JO BLOGGS', { selector: 'span' })
+    fireEvent.click(screen.getByText('JO BLOGGS', { selector: 'span' }))
+
+    // Both instants are 20-11-2026 in UTC and 21-11-2026 in Pacific/Auckland.
+    expect(await screen.findByText('21-11-2026 · JO BLOGGS')).toBeInTheDocument()
+    expect(screen.getByText('MAX MANAGER · 21-11-2026')).toBeInTheDocument()
   })
 
   it('reloads with the status filter in the query string', async () => {

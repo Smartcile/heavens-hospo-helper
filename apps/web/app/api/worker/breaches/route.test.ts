@@ -87,7 +87,11 @@ describe('GET /api/worker/breaches', () => {
       access: manager,
       staffOptions: [{ id: 's2', name: 'JANE DOE' }],
       guideOptions: [{ id: 'g1', title: 'SAFE FRYER USE' }],
+      ownStaffId: 's1',
+      timezone: 'Pacific/Auckland',
     })
+    // The session person is never offered as a subject.
+    expect(staffBreachPickers).toHaveBeenCalledWith('v1', { excludeStaffId: 's1' })
   })
 
   it('does not send the person picker to a view-only manager', async () => {

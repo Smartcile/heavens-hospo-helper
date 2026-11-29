@@ -156,7 +156,7 @@ describe('createStaffBreach', () => {
     )
   })
 
-  it('rejects a correction guide outside the venue', async () => {
+  it('rejects a correction guide that is outside the venue or not PUBLISHED', async () => {
     prisma.guide.findFirst.mockResolvedValue(null)
     const result = await createStaffBreach({
       venueId: 'v1',
@@ -166,6 +166,11 @@ describe('createStaffBreach', () => {
       today,
     })
     expect(result).toEqual({ ok: false, status: 400, error: 'GUIDE NOT FOUND IN THIS VENUE' })
+    expect(prisma.guide.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'g9', venueId: 'v1', status: 'PUBLISHED' }),
+      }),
+    )
     expect(prisma.staffBreach.create).not.toHaveBeenCalled()
   })
 
@@ -298,6 +303,21 @@ describe('staffBreachPickers', () => {
       expect.objectContaining({ where: expect.objectContaining({ venueId: 'v1', status: 'PUBLISHED' }) }),
     )
   })
+
+  it('drops the session person from the picker', async () => {
+    await staffBreachPickers('v1', { excludeStaffId: 's1' })
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: { not: 's1' } }),
+      }),
+    )
+  })
+
+  it('does not filter anyone when no exclusion is given', async () => {
+    await staffBreachPickers('v1')
+    const where = prisma.staff.findMany.mock.calls[0][0].where
+    expect(where.id).toBeUndefined()
+  })
 })
 
 describe('ownBreachSummary', () => {
@@ -335,11 +355,50 @@ describe('updateStaffBreach', () => {
       today,
     })
     expect(result.ok).toBe(true)
-    const call = prisma.staffBreach.update.mock.calls[0][0]
-    expect(call.where).toEqual({ id: 'b1' })
+    const call = prisma.staffBreach.updateMany.mock.calls[0][0]
+    // Conditional on OPEN, so a concurrent RESOLVE cannot be overwritten.
+    expect(call.where).toEqual({ id: 'b1', venueId: 'v1', deletedAt: null, status: 'OPEN' })
     expect(call.data).toMatchObject({ summary: 'REVISED' })
     // The subject is never part of the update payload.
     expect(Object.keys(call.data)).not.toContain('staffId')
+  })
+
+  it('only attaches a PUBLISHED correction guide on edit', async () => {
+    prisma.staffBreach.findFirst.mockResolvedValue({ id: 'b1', status: 'OPEN', staffId: 's2' })
+    prisma.guide.findFirst.mockResolvedValue({ id: 'g1' })
+    await updateStaffBreach({
+      id: 'b1',
+      venueId: 'v1',
+      input: { ...input, linkedGuideId: 'g1' },
+      today,
+    })
+    expect(prisma.guide.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'g1', venueId: 'v1', status: 'PUBLISHED' }),
+      }),
+    )
+  })
+
+  it('409s when a concurrent RESOLVE wins the edit race', async () => {
+    prisma.staffBreach.findFirst
+      .mockResolvedValueOnce({ id: 'b1', status: 'OPEN', staffId: 's2' })
+      .mockResolvedValueOnce({ status: 'RESOLVED' })
+    prisma.staffBreach.updateMany.mockResolvedValue({ count: 0 })
+    const result = await updateStaffBreach({ id: 'b1', venueId: 'v1', input, today })
+    expect(result).toEqual({
+      ok: false,
+      status: 409,
+      error: 'REOPEN THIS BREACH BEFORE EDITING IT',
+    })
+  })
+
+  it('404s when the row disappears during the edit', async () => {
+    prisma.staffBreach.findFirst
+      .mockResolvedValueOnce({ id: 'b1', status: 'OPEN', staffId: 's2' })
+      .mockResolvedValueOnce(null)
+    prisma.staffBreach.updateMany.mockResolvedValue({ count: 0 })
+    const result = await updateStaffBreach({ id: 'b1', venueId: 'v1', input, today })
+    expect(result).toEqual({ ok: false, status: 404, error: 'BREACH NOT FOUND' })
   })
 })
 

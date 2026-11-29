@@ -93,7 +93,10 @@ describe('GET /api/admin/staff-breaches', () => {
       guideOptions: [{ id: 'g1', title: 'SAFE FRYER USE' }],
       canCreate: true,
       canResolve: true,
+      timezone: 'Pacific/Auckland',
     })
+    // The session person is never offered as a subject.
+    expect(staffBreachPickers).toHaveBeenCalledWith('v1', { excludeStaffId: 'u1' })
   })
 
   it('hides the correction-guide picker from a view-only manager', async () => {

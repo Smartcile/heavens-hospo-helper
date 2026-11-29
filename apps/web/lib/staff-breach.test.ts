@@ -7,7 +7,9 @@ import {
   breachSummary,
   breachTransitionError,
   canTransitionBreach,
+  dayKeyInTimeZone,
   describeBreachDate,
+  describeBreachInstant,
   isDayKey,
   normaliseBreachInput,
   parseBreachFilters,
@@ -252,5 +254,29 @@ describe('labels', () => {
     expect(isDayKey('2026-11-12')).toBe(true)
     expect(isDayKey('2026-11-12T00:00:00Z')).toBe(false)
     expect(isDayKey('2026-13-01')).toBe(false)
+  })
+})
+
+describe('venue-local instants', () => {
+  // 09:30 on 13-11-2026 in Pacific/Auckland (NZDT, UTC+13) is still
+  // 20:30 on 12-11-2026 in UTC.
+  const instant = '2026-11-12T20:30:00.000Z'
+
+  it('renders an ACK / RESOLVE instant in the venue day, not the UTC day', () => {
+    expect(dayKeyInTimeZone(instant, 'Pacific/Auckland')).toBe('2026-11-13')
+    expect(describeBreachInstant(instant, 'Pacific/Auckland')).toBe('13-11-2026')
+    expect(describeBreachInstant(instant, 'UTC')).toBe('12-11-2026')
+  })
+
+  it('falls back to UTC for a missing or invalid zone', () => {
+    expect(describeBreachInstant(instant, '')).toBe('12-11-2026')
+    expect(describeBreachInstant(instant, null)).toBe('12-11-2026')
+    expect(describeBreachInstant(instant, 'Not/AZone')).toBe('12-11-2026')
+  })
+
+  it('accepts a Date and survives an unparseable value', () => {
+    expect(describeBreachInstant(new Date(instant), 'Pacific/Auckland')).toBe('13-11-2026')
+    expect(dayKeyInTimeZone('nonsense', 'Pacific/Auckland')).toBe('')
+    expect(describeBreachInstant('nonsense', 'Pacific/Auckland')).toBe('')
   })
 })

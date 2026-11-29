@@ -18,7 +18,7 @@ export interface WorkerStaffBreachAccess {
   canViewAll: boolean
   /** Record a breach against another person. */
   canCreate: boolean
-  /** RESOLVE / REOPEN (and delete) a breach from the phone. */
+  /** RESOLVE / REOPEN a breach from the phone (delete is admin-only). */
   canResolve: boolean
   /** At least one live breach names this person — drives the floor tile. */
   hasOwnRecord: boolean

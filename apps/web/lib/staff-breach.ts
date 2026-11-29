@@ -73,6 +73,44 @@ export function describeBreachDate(value: string | Date): string {
   return formatDateDMY(dayKeyOf(value))
 }
 
+/**
+ * The venue-local calendar day (YYYY-MM-DD) for a timestamp. `occurredOn` is a
+ * true @db.Date and needs no conversion; an ACK / RESOLVE *instant* does — a
+ * 9am NZDT action is still the previous UTC day, and must render as today.
+ * An unknown zone falls back to UTC rather than throwing inside a render.
+ */
+export function dayKeyInTimeZone(
+  value: string | Date,
+  timeZone?: string | null,
+): string {
+  const date = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timeZone || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date)
+    const year = parts.find((part) => part.type === 'year')?.value
+    const month = parts.find((part) => part.type === 'month')?.value
+    const day = parts.find((part) => part.type === 'day')?.value
+    if (year && month && day) return `${year}-${month}-${day}`
+  } catch {
+    // Invalid IANA zone — fall through to UTC.
+  }
+  return date.toISOString().slice(0, 10)
+}
+
+/** An ACK / RESOLVE instant rendered as the venue-local day, day-first. */
+export function describeBreachInstant(
+  value: string | Date,
+  timeZone?: string | null,
+): string {
+  const key = dayKeyInTimeZone(value, timeZone)
+  return key ? formatDateDMY(key) : ''
+}
+
 export function isStaffBreachKind(value: unknown): value is string {
   return typeof value === 'string' && STAFF_BREACH_KINDS.some((k) => k.key === value)
 }

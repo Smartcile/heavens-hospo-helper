@@ -14,6 +14,7 @@ import {
   STAFF_BREACH_SEVERITIES,
   breachSummary,
   describeBreachDate,
+  describeBreachInstant,
   staffBreachAckLabel,
   staffBreachKindLabel,
   staffBreachSeverityLabel,
@@ -108,6 +109,8 @@ export function StaffBreachesPanel({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  /** Venue zone — ACK / RESOLVE instants are rendered in the venue's day. */
+  const [timezone, setTimezone] = useState('')
 
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS)
   const [selected, setSelected] = useState<BreachRow | null>(null)
@@ -150,6 +153,7 @@ export function StaffBreachesPanel({
     setItems(Array.isArray(data.items) ? data.items : [])
     setStaffOptions(Array.isArray(data.staffOptions) ? data.staffOptions : [])
     setGuideOptions(Array.isArray(data.guideOptions) ? data.guideOptions : [])
+    setTimezone(typeof data.timezone === 'string' ? data.timezone : '')
     setError('')
     setLoading(false)
   }
@@ -456,7 +460,7 @@ export function StaffBreachesPanel({
                 [
                   'ACKNOWLEDGED',
                   selected.acknowledgedAt
-                    ? `${describeBreachDate(selected.acknowledgedAt)}${
+                    ? `${describeBreachInstant(selected.acknowledgedAt, timezone)}${
                         selected.acknowledgedByName ? ` · ${selected.acknowledgedByName}` : ''
                       }`
                     : 'NOT ACKED',
@@ -487,7 +491,7 @@ export function StaffBreachesPanel({
                 <div className="font-mono text-xs uppercase text-grey-light">RESOLUTION</div>
                 <p className="font-mono text-xs text-white">
                   {selected.resolvedByName || '-'}
-                  {selected.resolvedAt ? ` · ${describeBreachDate(selected.resolvedAt)}` : ''}
+                  {selected.resolvedAt ? ` · ${describeBreachInstant(selected.resolvedAt, timezone)}` : ''}
                 </p>
                 {selected.resolutionNote && (
                   <p className="font-mono text-xs text-white">NOTE: {selected.resolutionNote}</p>

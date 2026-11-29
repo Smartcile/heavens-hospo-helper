@@ -71,7 +71,14 @@ describe('WorkerBreachesClient', () => {
   it('shows the person their own record and acknowledges it', async () => {
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (String(url) === '/api/worker/breaches' && (init?.method ?? 'GET') === 'GET') {
-        return json({ access: floorAccess, items: [row()], staffOptions: [], guideOptions: [] })
+        return json({
+          access: floorAccess,
+          items: [row()],
+          staffOptions: [],
+          guideOptions: [],
+          ownStaffId: 's1',
+          timezone: 'Pacific/Auckland',
+        })
       }
       if (String(url) === '/api/worker/breaches/b1' && init?.method === 'PATCH') {
         return json({ breach: row({ acknowledgedAt: '2026-11-21T01:00:00.000Z' }) })
@@ -92,6 +99,82 @@ describe('WorkerBreachesClient', () => {
     })
   })
 
+  it('does not offer ACK on another person\'s row, even for a manager', async () => {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url) === '/api/worker/breaches' && (init?.method ?? 'GET') === 'GET') {
+        return json({
+          access: managerAccess,
+          items: [row({ staffId: 's2', staffName: 'JO BLOGGS' })],
+          staffOptions: [],
+          guideOptions: [],
+          ownStaffId: 's1',
+          timezone: 'Pacific/Auckland',
+        })
+      }
+      return json({})
+    })
+    render(<WorkerBreachesClient />)
+    await screen.findByText('STAFF BREACHES')
+    fireEvent.click(screen.getByText('NO GLOVES ON THE FRYER'))
+
+    // The server only accepts an ACK from the subject.
+    expect(screen.queryByRole('button', { name: 'I HAVE READ THIS' })).toBeNull()
+    // A manager still gets the lifecycle action on that row.
+    expect(screen.getByRole('button', { name: 'RESOLVE' })).toBeInTheDocument()
+  })
+
+  it('lets a manager acknowledge their OWN record', async () => {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url) === '/api/worker/breaches' && (init?.method ?? 'GET') === 'GET') {
+        return json({
+          access: managerAccess,
+          items: [row()],
+          staffOptions: [],
+          guideOptions: [],
+          ownStaffId: 's1',
+          timezone: 'Pacific/Auckland',
+        })
+      }
+      if (String(url) === '/api/worker/breaches/b1' && init?.method === 'PATCH') {
+        return json({ breach: row({ acknowledgedAt: '2026-11-20T20:30:00.000Z' }) })
+      }
+      return json({})
+    })
+    render(<WorkerBreachesClient />)
+    await screen.findByText('STAFF BREACHES')
+    fireEvent.click(screen.getByText('NO GLOVES ON THE FRYER'))
+    fireEvent.click(screen.getByRole('button', { name: 'I HAVE READ THIS' }))
+
+    await waitFor(() => {
+      const patch = fetchMock.mock.calls.find(([, init]) => (init as RequestInit)?.method === 'PATCH')
+      expect(patch).toBeTruthy()
+      expect(JSON.parse(String((patch?.[1] as RequestInit).body))).toMatchObject({ action: 'ACK' })
+    })
+  })
+
+  it('shows ACKNOWLEDGED in the venue day, with no button, once acked', async () => {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url) === '/api/worker/breaches' && (init?.method ?? 'GET') === 'GET') {
+        return json({
+          access: floorAccess,
+          items: [row({ acknowledgedAt: '2026-11-20T20:30:00.000Z', acknowledgedByName: 'JANE DOE' })],
+          staffOptions: [],
+          guideOptions: [],
+          ownStaffId: 's1',
+          timezone: 'Pacific/Auckland',
+        })
+      }
+      return json({})
+    })
+    render(<WorkerBreachesClient />)
+    await screen.findByText('MY RECORD')
+    fireEvent.click(screen.getByText('NO GLOVES ON THE FRYER'))
+
+    expect(screen.queryByRole('button', { name: 'I HAVE READ THIS' })).toBeNull()
+    // 20:30 UTC is 09:30 the NEXT day in Pacific/Auckland.
+    expect(await screen.findByText(/ACKNOWLEDGED · 21-11-2026/)).toBeInTheDocument()
+  })
+
   it('lets a manager record a breach against another person', async () => {
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (String(url) === '/api/worker/breaches' && (init?.method ?? 'GET') === 'GET') {
@@ -100,6 +183,8 @@ describe('WorkerBreachesClient', () => {
           items: [],
           staffOptions: [{ id: 's2', name: 'JO BLOGGS' }],
           guideOptions: [{ id: 'g1', title: 'SAFE FRYER USE' }],
+          ownStaffId: 's1',
+          timezone: 'Pacific/Auckland',
         })
       }
       if (String(url) === '/api/worker/breaches' && init?.method === 'POST') {
@@ -133,7 +218,14 @@ describe('WorkerBreachesClient', () => {
   it('requires a note before a manager resolves from the phone', async () => {
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (String(url) === '/api/worker/breaches' && (init?.method ?? 'GET') === 'GET') {
-        return json({ access: managerAccess, items: [row()], staffOptions: [], guideOptions: [] })
+        return json({
+          access: managerAccess,
+          items: [row()],
+          staffOptions: [],
+          guideOptions: [],
+          ownStaffId: 's1',
+          timezone: 'Pacific/Auckland',
+        })
       }
       return json({})
     })
@@ -151,7 +243,14 @@ describe('WorkerBreachesClient', () => {
   it('resolves with a note', async () => {
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (String(url) === '/api/worker/breaches' && (init?.method ?? 'GET') === 'GET') {
-        return json({ access: managerAccess, items: [row()], staffOptions: [], guideOptions: [] })
+        return json({
+          access: managerAccess,
+          items: [row()],
+          staffOptions: [],
+          guideOptions: [],
+          ownStaffId: 's1',
+          timezone: 'Pacific/Auckland',
+        })
       }
       if (String(url) === '/api/worker/breaches/b1' && init?.method === 'PATCH') {
         return json({ breach: row({ status: 'RESOLVED', resolutionNote: 'TRAINED' }) })

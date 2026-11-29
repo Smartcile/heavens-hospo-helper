@@ -24,12 +24,23 @@ export async function GET(req: NextRequest) {
   // Never widen the scope for a floor staff member.
   if (!access.canViewAll) filters.staffId = session.staffId
 
-  const items = await listStaffBreaches(session.venueId, filters)
-  const pickers = access.canCreate
-    ? await staffBreachPickers(session.venueId)
-    : { staffOptions: [], guideOptions: [] }
+  const [items, pickers, venue] = await Promise.all([
+    listStaffBreaches(session.venueId, filters),
+    access.canCreate
+      ? staffBreachPickers(session.venueId, { excludeStaffId: session.staffId })
+      : Promise.resolve({ staffOptions: [], guideOptions: [] }),
+    prisma.venue.findUnique({ where: { id: session.venueId }, select: { timezone: true } }),
+  ])
 
-  return NextResponse.json({ access, items, ...pickers })
+  return NextResponse.json({
+    access,
+    items,
+    ...pickers,
+    // The client renders ACK only on a row that names this person.
+    ownStaffId: session.staffId,
+    // ACK / RESOLVE instants are formatted in the venue's zone by the client.
+    timezone: venue?.timezone ?? 'Pacific/Auckland',
+  })
 }
 
 /** POST /api/worker/breaches — record a breach against another person. */

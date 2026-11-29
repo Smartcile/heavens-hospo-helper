@@ -14,6 +14,7 @@ import {
   STAFF_BREACH_SEVERITIES,
   breachSummary,
   describeBreachDate,
+  describeBreachInstant,
   staffBreachAckLabel,
   staffBreachKindLabel,
   staffBreachSeverityLabel,
@@ -99,6 +100,10 @@ export function WorkerBreachesClient() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  /** The session person — ACK is only offered on a row that names them. */
+  const [ownStaffId, setOwnStaffId] = useState('')
+  /** Venue zone — ACK / RESOLVE instants are rendered in the venue's day. */
+  const [timezone, setTimezone] = useState('')
 
   const [mode, setMode] = useState<Mode>('list')
   const [selected, setSelected] = useState<BreachRow | null>(null)
@@ -130,6 +135,8 @@ export function WorkerBreachesClient() {
     setItems(Array.isArray(data.items) ? data.items : [])
     setStaffOptions(Array.isArray(data.staffOptions) ? data.staffOptions : [])
     setGuideOptions(Array.isArray(data.guideOptions) ? data.guideOptions : [])
+    setOwnStaffId(typeof data.ownStaffId === 'string' ? data.ownStaffId : '')
+    setTimezone(typeof data.timezone === 'string' ? data.timezone : '')
     setError('')
     setLoading(false)
   }
@@ -299,6 +306,10 @@ export function WorkerBreachesClient() {
 
   if (mode === 'detail' && selected) {
     const alreadyAcked = !!selected.acknowledgedAt
+    // The server only accepts an ACK from the subject, so never offer the
+    // button on someone else's row (a manager viewing the venue still sees it
+    // on their OWN record).
+    const isOwnRecord = !!ownStaffId && selected.staffId === ownStaffId
     return (
       <div className="min-h-screen bg-black p-4 pb-28 space-y-4">
         <div className="flex items-center justify-between">
@@ -351,7 +362,7 @@ export function WorkerBreachesClient() {
               <div className="font-mono text-xs uppercase text-grey-light">RESOLUTION</div>
               <p className="font-mono text-xs text-white">
                 {selected.resolvedByName || '-'}
-                {selected.resolvedAt ? ` · ${describeBreachDate(selected.resolvedAt)}` : ''}
+                {selected.resolvedAt ? ` · ${describeBreachInstant(selected.resolvedAt, timezone)}` : ''}
               </p>
               {selected.resolutionNote && (
                 <p className="font-mono text-xs text-white">NOTE: {selected.resolutionNote}</p>
@@ -362,17 +373,18 @@ export function WorkerBreachesClient() {
 
         {actionError && <p className="font-mono text-xs uppercase text-danger">{actionError}</p>}
 
-        {!alreadyAcked && (
+        {alreadyAcked ? (
+          <p className="font-mono text-xs uppercase text-success">
+            ACKNOWLEDGED
+            {selected.acknowledgedAt
+              ? ` · ${describeBreachInstant(selected.acknowledgedAt, timezone)}`
+              : ''}
+          </p>
+        ) : isOwnRecord ? (
           <Button onClick={() => act('ACK')} loading={busy} className="w-full">
             I HAVE READ THIS
           </Button>
-        )}
-        {alreadyAcked && (
-          <p className="font-mono text-xs uppercase text-success">
-            ACKNOWLEDGED
-            {selected.acknowledgedAt ? ` · ${describeBreachDate(selected.acknowledgedAt)}` : ''}
-          </p>
-        )}
+        ) : null}
 
         {access.canResolve && (
           <div className="border-t border-grey-mid pt-3 space-y-2">
