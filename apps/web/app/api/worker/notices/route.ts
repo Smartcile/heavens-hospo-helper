@@ -22,6 +22,7 @@ export async function GET() {
     prisma.venue.findUnique({ where: { id: session.venueId }, select: { timezone: true } }),
   ])
   const ctx = {
+    staffId: session.staffId,
     departmentId: staff?.departmentId ?? session.departmentId ?? null,
     sectionIds: new Set((staff?.sections ?? []).map((s) => s.sectionId)),
     positionIds: new Set((staff?.positions ?? []).map((p) => p.positionId)),
