@@ -8,6 +8,7 @@ import { tipsProgress } from '@/lib/tips'
 import { trainingStatusForVenue } from '@/lib/training-status.server'
 import { parkingHealthForVenue } from '@/lib/parking-health.server'
 import { ftpHealthForVenue, worstFtpHealth } from '@/lib/ftp-health-state.server'
+import { swiftPosHealthForVenue } from '@/lib/swiftpos-health.server'
 
 // Data for the draggable dashboard modules that the core /api/admin/dashboard
 // payload doesn't carry: today's bookings/orders, upcoming events, open
@@ -28,7 +29,7 @@ export async function GET(req: NextRequest) {
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
   const today = getTodayDate(venue.timezone ?? 'Pacific/Auckland')
 
-  const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth] = await Promise.all([
+  const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth, swiftPosHealth] = await Promise.all([
     prisma.booking.findMany({
       where: { venueId, deletedAt: null, date: today, status: { notIn: ['CANCELLED', 'NO_SHOW'] } },
       orderBy: { startTime: 'asc' },
@@ -65,6 +66,7 @@ export async function GET(req: NextRequest) {
     trainingStatusForVenue(venueId),
     parkingHealthForVenue(venueId),
     ftpHealthForVenue(venueId),
+    swiftPosHealthForVenue(venueId),
   ])
 
   const scan2PayHealth =
@@ -125,6 +127,7 @@ export async function GET(req: NextRequest) {
     clockedIn,
     training: training ? { summary: training.summary, onShiftActionNeeded: training.staff.filter((s) => s.onShift && s.level !== 'GREEN').length } : null,
     parkingHealth,
+    swiftPosHealth,
     tips,
   })
 }

@@ -485,11 +485,15 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
 - **Settings → SWIFT POS** — set the SwiftDOSnet base URL. For a local Docker
   stack use `http://host.docker.internal:<port>`; `localhost` inside the app
   container is not the host.
-- **Connection check** — `GET/POST /api/admin/swiftpos/health` verifies the
+- **Connection check** - `GET/POST /api/admin/swiftpos/health` verifies the
   target is SwiftDOSnet (`/api/version`) and that `/api/lookups` answers, then
-  caches the result on the venue (`LAST CHECKED`). A missing `/api/version` is
-  an amber warning for older builds; a wrong service or version blocks the
-  data routes.
+  caches the result on the venue. The Settings strip shows the identity, lookups
+  counts, `/api/health` detail (falling back to `/api/status?limit=1`, or
+  `HEALTH: NOT AVAILABLE`) and `LAST CHECKED`, with TEST CONNECTION (tests the
+  saved URL). A missing `/api/version` is an amber warning for older builds; a
+  wrong service or version blocks the data routes. A daily 04:00 check (app
+  `DEFAULT_TIMEZONE`) refreshes it, and the dashboard ATTENTION widget warns
+  when the last check failed or is older than 36 hours.
 - **SALES** — pull a date range and see matched/unmatched products plus the
   stock drawdown. Read-only; nothing is deducted.
 - **STAFF SYNC** — pull the POS clerks and LINK them to staff (setting

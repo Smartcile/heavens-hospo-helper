@@ -50,6 +50,7 @@ interface WidgetExtra {
   clockedIn: number
   training: { summary: { green: number; yellow: number; red: number }; onShiftActionNeeded: number } | null
   parkingHealth: { ok: boolean; stale: boolean; message: string } | null
+  swiftPosHealth: { ok: boolean; stale: boolean; message: string } | null
   tips: {
     label: string
     total: number
@@ -164,7 +165,11 @@ export function DashboardClient({ role }: { role: string }) {
         const pending = stats.overdueCount
         const parkingWarning =
           extra?.parkingHealth && !extra.parkingHealth.ok ? extra.parkingHealth : null
-        if (missed === 0 && pending === 0 && !parkingWarning) {
+        // Failing OR stale (>36h) — the server state already folds staleness
+        // into `ok: false`, so this never warns on a never-configured venue.
+        const swiftPosWarning =
+          extra?.swiftPosHealth && !extra.swiftPosHealth.ok ? extra.swiftPosHealth : null
+        if (missed === 0 && pending === 0 && !parkingWarning && !swiftPosWarning) {
           return (
             <Panel padding="lg" className="status-bar-success h-full">
               <p className="font-mono text-sm text-success uppercase tracking-wider">ALL CLEAR — EVERYTHING ON TRACK</p>
@@ -175,8 +180,8 @@ export function DashboardClient({ role }: { role: string }) {
           )
         }
         return (
-          <Panel padding="lg" className={`${missed > 0 || parkingWarning ? 'status-bar-danger' : 'status-bar-warning'} h-full`}>
-            <p className={`font-mono text-sm uppercase tracking-wider ${missed > 0 || parkingWarning ? 'text-danger' : 'text-warning'}`}>
+          <Panel padding="lg" className={`${missed > 0 || parkingWarning || swiftPosWarning ? 'status-bar-danger' : 'status-bar-warning'} h-full`}>
+            <p className={`font-mono text-sm uppercase tracking-wider ${missed > 0 || parkingWarning || swiftPosWarning ? 'text-danger' : 'text-warning'}`}>
               ATTENTION NEEDED
             </p>
             <p className="font-mono text-xs text-white mt-1">
@@ -187,6 +192,11 @@ export function DashboardClient({ role }: { role: string }) {
             {parkingWarning && (
               <p className="font-mono text-xs text-danger mt-1">
                 PARKING SYNC FAILED — {parkingWarning.message}
+              </p>
+            )}
+            {swiftPosWarning && (
+              <p className="font-mono text-xs text-danger mt-1">
+                SWIFT POS LINK — {swiftPosWarning.message}
               </p>
             )}
           </Panel>

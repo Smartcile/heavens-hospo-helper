@@ -5,8 +5,11 @@
 import { parseSalesReport, type SwiftPosSale } from '@/lib/swiftpos'
 import { parseProducts, type SwiftPosProduct } from '@/lib/swiftpos-products'
 import { parseKitchenDockets, type KitchenDocket } from '@/lib/swiftpos-dockets'
+import type { SwiftPosProbeResponse } from '@/lib/swiftpos-connection'
 
 const TIMEOUT_MS = 15000
+/** Optional health/status probes must not stall the check. */
+const PROBE_TIMEOUT_MS = 5000
 export const PRODUCT_PAGE_SIZE = 100
 export const PRODUCT_MAX_PAGES = 20
 
@@ -43,6 +46,39 @@ async function getJson(baseUrl: string, path: string): Promise<unknown> {
 /** SwiftDOSnet's lookup lists (locations/terminals/clerks/medias/print groups). */
 export async function fetchLookups(baseUrl: string): Promise<unknown> {
   return getJson(baseUrl, '/api/lookups')
+}
+
+/**
+ * Probe an optional endpoint (`/api/health`, `/api/status`) for the connection
+ * check. Never throws: a 404, a non-JSON body or a dead socket means "this
+ * endpoint is not available on this build", not "the connection failed" —
+ * `/api/lookups` already proved reachability. Short timeout so a hanging
+ * endpoint cannot stall the check.
+ */
+export async function fetchSwiftPosProbe(
+  baseUrl: string,
+  path: string,
+): Promise<SwiftPosProbeResponse> {
+  const base = baseUrl.replace(/\/+$/, '')
+  try {
+    const res = await fetch(`${base}${path}`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      cache: 'no-store',
+    })
+    if (!res.ok) return { httpStatus: res.status, body: null }
+
+    const text = await res.text().catch(() => '')
+    if (!text) return { httpStatus: res.status, body: null }
+    try {
+      return { httpStatus: res.status, body: JSON.parse(text) as unknown }
+    } catch {
+      // A 200 with HTML (SPA/index fallback) is not a JSON endpoint.
+      return { httpStatus: res.status, body: null }
+    }
+  } catch {
+    return { httpStatus: null, body: null }
+  }
 }
 
 /**

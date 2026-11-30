@@ -410,23 +410,42 @@ remains read-only; no stock was mutated.
 - **Docs.** `SOP-SWIFTPOS.md` covers the contract split, identity semantics,
   auth staging, the HHH-only-over-HTTP rule and the smoke-test plan.
 
+### Built (observability, 2026-12 — PR 2 of #221)
+
+- **Health detail.** The check probes `/api/health` (per-source freshness /
+  worker state) and falls back to `/api/status?limit=1` (`lastSyncAt`), labelled
+  `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK`; when neither exists it
+  records `HEALTH: NOT AVAILABLE` (the current vendor build). `/api/diagnostics`
+  is never called. Health never makes a reachable link fail.
+- **Settings strip.** `SwiftPosSalesClient` shows a status strip driven by the
+  cached `GET /api/admin/swiftpos/health` (verdict, last message, identity
+  status, lookups counts, health line, `LAST CHECKED`, effective URL) with
+  **TEST CONNECTION** forcing the `POST` (against the saved URL). Amber for a
+  `MISSING` identity while lookups answer; red for `MISMATCH` /
+  `AUTH_REQUIRED` / `UNREACHABLE` or a failed check; green only for `OK`.
+  `NOT CONFIGURED` and `NO ACCESS TO SWIFT POS HEALTH` are neutral grey.
+- **Daily check.** The internal cron runs `runSwiftPosHealthChecks` at 04:00 in
+  `DEFAULT_TIMEZONE`; one check per configured non-demo venue per **venue-local**
+  day, and no network calls when no venue has a URL. One venue throwing is
+  recorded and the run continues.
+- **Dashboard ATTENTION.** `GET /api/admin/dashboard/widgets` returns
+  `swiftPosHealth`; ATTENTION shows `SWIFT POS LINK — …` when the last check
+  failed or is older than 36 h (never for a venue with no URL).
+
 ### Still to do
 
-1. **Connection status UI** — a Settings strip with the identity, both sources,
-   `LAST CHECKED` and TEST CONNECTION, plus a daily 04:00 check and a dashboard
-   ATTENTION row (PR 2 of #221).
-2. **Multi-location reports** — combined location/terminal sales (PR 3 of #221).
-3. **WireGuard + relay runbook** — the private link and reachability gate
+1. **Multi-location reports** — combined location/terminal sales (PR 3 of #221).
+2. **WireGuard + relay runbook** — the private link and reachability gate
    (PR 4 of #221).
-4. **Auth client** — Bearer token storage/rotation once SwiftDOSnet ships auth
+3. **Auth client** — Bearer token storage/rotation once SwiftDOSnet ships auth
    (PR 5 of #221, blocked).
-5. **Auto-deduct** (write the drawdown back to stock) vs. review-then-post — a
+4. **Auto-deduct** (write the drawdown back to stock) vs. review-then-post — a
    decision. Currently the tab only *reports*; nothing mutates `totalQty`
    (#116).
-6. **Trading-day window** — SwiftPOS uses a 06:00 start-of-day; the pull
+5. **Trading-day window** — SwiftPOS uses a 06:00 start-of-day; the pull
    currently uses calendar dates from/to (#123).
-7. **Schedule the pull** (internal cron) so drawdown is ready each morning
-   (#123).
+6. **Schedule the pull** (internal cron) so drawdown is ready each morning
+   (#123). The 04:00 job is a connection check only, not a sales pull.
 
 > **Important:** SwiftPOS's own `RecipeTable` / `EJRecipeUsageTable` are **empty**,
 > so SwiftPOS does not supply recipe drawdown — consumption must be computed here

@@ -3,6 +3,7 @@ import {
   PRODUCT_MAX_PAGES,
   fetchKitchenDockets,
   fetchProducts,
+  fetchSwiftPosProbe,
 } from '@/lib/swiftpos.server'
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -99,5 +100,45 @@ describe('fetchKitchenDockets', () => {
   it('surfaces the problem detail from SwiftDOSnet', async () => {
     globalThis.fetch = vi.fn(() => Promise.resolve(jsonResponse({ title: 'Kitchen dockets are unavailable', detail: 'LIVE SQL OFFLINE' }, 500))) as unknown as typeof fetch
     await expect(fetchKitchenDockets('http://swift:5080', null, '2026-10-27 18:00')).rejects.toThrow(/LIVE SQL OFFLINE/)
+  })
+})
+
+describe('fetchSwiftPosProbe', () => {
+  it('returns the parsed JSON body when the optional endpoint answers', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ lastSyncAt: '2026-11-30T03:00:00Z' })),
+    ) as unknown as typeof fetch
+
+    const probe = await fetchSwiftPosProbe('http://swift:5080/', '/api/status')
+    expect(probe).toEqual({ httpStatus: 200, body: { lastSyncAt: '2026-11-30T03:00:00Z' } })
+  })
+
+  it('reports a 404 as unavailable instead of throwing', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ title: 'Not Found' }, 404)),
+    ) as unknown as typeof fetch
+
+    const probe = await fetchSwiftPosProbe('http://swift:5080', '/api/health')
+    expect(probe).toEqual({ httpStatus: 404, body: null })
+  })
+
+  it('treats a 200 with a non-JSON body (SPA fallback) as unavailable', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () => '<!doctype html>',
+      }),
+    ) as unknown as typeof fetch
+
+    const probe = await fetchSwiftPosProbe('http://swift:5080', '/api/health')
+    expect(probe).toEqual({ httpStatus: 200, body: null })
+  })
+
+  it('never throws when the request itself fails', async () => {
+    globalThis.fetch = vi.fn(() => Promise.reject(new Error('connection refused'))) as unknown as typeof fetch
+
+    const probe = await fetchSwiftPosProbe('http://swift:5080', '/api/health')
+    expect(probe).toEqual({ httpStatus: null, body: null })
   })
 })

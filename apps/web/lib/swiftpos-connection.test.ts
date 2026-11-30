@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
+  SWIFTPOS_HEALTH_UNAVAILABLE,
   SWIFTPOS_IDENTITY_MISSING,
   buildSwiftPosHealthSnapshot,
   describeLookupCounts,
+  describeSwiftPosAge,
+  extractLastSyncAt,
   normaliseSwiftPosBaseUrl,
   parseSwiftPosVersion,
+  probeAvailable,
+  summariseHealthProbe,
   summariseLookupCounts,
+  swiftPosHealthState,
+  swiftPosHealthTone,
   unreachableSwiftPosIdentity,
 } from './swiftpos-connection'
 
@@ -216,5 +223,150 @@ describe('lookup counts + health snapshot', () => {
     })
     expect(snapshot.ok).toBe(false)
     expect(snapshot.message).toBe('NOT CONNECTED — NOT A SWIFTDOSNET ENDPOINT')
+  })
+
+  it('defaults the health detail to NOT AVAILABLE when the probe is omitted', () => {
+    const snapshot = buildSwiftPosHealthSnapshot({
+      checkedAt: '2026-11-30T00:00:00.000Z',
+      baseUrl: 'http://swift:5080',
+      identity: SWIFTPOS_IDENTITY_MISSING,
+      counts: { locations: 1, terminals: 1, clerks: 1 },
+      latencyMs: 40,
+    })
+    expect(snapshot.health).toEqual(SWIFTPOS_HEALTH_UNAVAILABLE)
+    expect(snapshot.health.message).toBe('HEALTH: NOT AVAILABLE')
+  })
+})
+
+describe('summariseHealthProbe — /api/health with the /api/status fallback', () => {
+  const NOW = new Date('2026-11-30T04:00:00Z')
+  const ok = (body: unknown) => ({ httpStatus: 200, body })
+  const missing = { httpStatus: 404, body: null }
+
+  it('uses /api/health when it answers and reports the warehouse sync age', () => {
+    const detail = summariseHealthProbe({
+      health: ok({ sources: [{ name: 'warehouse', lastSyncAt: '2026-11-30T03:56:00Z' }] }),
+      status: null,
+      now: NOW,
+    })
+    expect(detail).toMatchObject({
+      source: 'HEALTH',
+      available: true,
+      lastSyncAt: '2026-11-30T03:56:00Z',
+      message: 'HEALTH: WAREHOUSE SYNCED 4 MIN AGO',
+    })
+  })
+
+  it('falls back to /api/status and labels the fallback', () => {
+    const detail = summariseHealthProbe({
+      health: missing,
+      status: ok({ lastSyncAt: '2026-11-30T03:56:00Z' }),
+      now: NOW,
+    })
+    expect(detail).toMatchObject({ source: 'STATUS', available: true })
+    expect(detail.message).toBe(
+      'HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK — WAREHOUSE SYNCED 4 MIN AGO',
+    )
+  })
+
+  it('reports HEALTH: NOT AVAILABLE when both endpoints are absent', () => {
+    const detail = summariseHealthProbe({ health: missing, status: missing, now: NOW })
+    expect(detail).toEqual(SWIFTPOS_HEALTH_UNAVAILABLE)
+    expect(detail.message).toBe('HEALTH: NOT AVAILABLE')
+  })
+
+  it('treats a 200 with a non-JSON body or a dead socket as unavailable', () => {
+    expect(probeAvailable({ httpStatus: 200, body: null })).toBe(false)
+    expect(probeAvailable({ httpStatus: null, body: null })).toBe(false)
+    expect(probeAvailable({ httpStatus: 500, body: { ok: true } })).toBe(false)
+    expect(probeAvailable({ httpStatus: 200, body: {} })).toBe(true)
+  })
+
+  it('extracts lastSyncAt tolerantly (camel/Pascal, nested, arrays)', () => {
+    expect(extractLastSyncAt({ lastSyncAt: '2026-11-30T03:00:00Z' })).toBe('2026-11-30T03:00:00Z')
+    expect(extractLastSyncAt({ warehouse: { LastSyncAt: '2026-11-30T03:00:00Z' } })).toBe(
+      '2026-11-30T03:00:00Z',
+    )
+    expect(extractLastSyncAt({ sources: [{ lastSyncAt: '2026-11-30T02:00:00Z' }] })).toBe(
+      '2026-11-30T02:00:00Z',
+    )
+    expect(extractLastSyncAt({ status: 'ok' })).toBeNull()
+    expect(extractLastSyncAt(null)).toBeNull()
+  })
+})
+
+describe('describeSwiftPosAge', () => {
+  const NOW = new Date('2026-11-30T12:00:00Z')
+
+  it('renders deterministic ages', () => {
+    expect(describeSwiftPosAge('2026-11-30T11:59:30Z', NOW)).toBe('JUST NOW')
+    expect(describeSwiftPosAge('2026-11-30T11:56:00Z', NOW)).toBe('4 MIN AGO')
+    expect(describeSwiftPosAge('2026-11-30T09:00:00Z', NOW)).toBe('3H AGO')
+    expect(describeSwiftPosAge('2026-11-28T12:00:00Z', NOW)).toBe('2 DAYS AGO')
+    expect(describeSwiftPosAge('2026-11-27T12:00:00Z', NOW)).toBe('3 DAYS AGO')
+  })
+
+  it('returns null for missing/invalid timestamps', () => {
+    expect(describeSwiftPosAge(null, NOW)).toBeNull()
+    expect(describeSwiftPosAge('not a date', NOW)).toBeNull()
+  })
+})
+
+describe('swiftPosHealthTone — MISSING is amber, never green', () => {
+  const identity = (status: 'OK' | 'MISSING' | 'MISMATCH' | 'AUTH_REQUIRED' | 'UNREACHABLE') => ({
+    status,
+  })
+
+  it('is green only for an OK identity with a successful check', () => {
+    expect(swiftPosHealthTone({ ok: true, identity: identity('OK') })).toBe('OK')
+    expect(swiftPosHealthTone({ ok: false, identity: identity('OK') })).toBe('DANGER')
+  })
+
+  it('keys amber off MISSING only while the link itself works', () => {
+    expect(swiftPosHealthTone({ ok: true, identity: identity('MISSING') })).toBe('WARN')
+    // An older build with a failed lookup is an outage, not "unverified".
+    expect(swiftPosHealthTone({ ok: false, identity: identity('MISSING') })).toBe('DANGER')
+  })
+
+  it('is red for MISMATCH / AUTH_REQUIRED / UNREACHABLE', () => {
+    for (const status of ['MISMATCH', 'AUTH_REQUIRED', 'UNREACHABLE'] as const) {
+      expect(swiftPosHealthTone({ ok: true, identity: identity(status) })).toBe('DANGER')
+    }
+  })
+
+  it('is idle before any check has run', () => {
+    expect(swiftPosHealthTone(null)).toBe('IDLE')
+  })
+})
+
+describe('swiftPosHealthState — dashboard staleness', () => {
+  const NOW = new Date('2026-11-30T12:00:00Z')
+
+  it('is stale and not ok when no check has run', () => {
+    expect(swiftPosHealthState(null, null, null, NOW)).toEqual({
+      ok: false,
+      stale: true,
+      message: 'NO CHECK HAS RUN YET',
+    })
+  })
+
+  it('is stale after 36 hours even when the last check passed', () => {
+    const state = swiftPosHealthState(new Date('2026-11-28T12:00:00Z'), true, 'CONNECTED', NOW)
+    expect(state).toEqual({ ok: false, stale: true, message: 'LAST CHECK WAS 48H AGO' })
+  })
+
+  it('keeps a check exactly 36 hours old current (threshold is >36h)', () => {
+    expect(
+      swiftPosHealthState(new Date('2026-11-29T00:00:00Z'), true, 'CONNECTED', NOW),
+    ).toEqual({ ok: true, stale: false, message: 'CONNECTED' })
+  })
+
+  it('reports the cached verdict when the check is fresh', () => {
+    expect(
+      swiftPosHealthState(new Date('2026-11-30T04:00:00Z'), true, 'CONNECTED', NOW),
+    ).toEqual({ ok: true, stale: false, message: 'CONNECTED' })
+    expect(
+      swiftPosHealthState(new Date('2026-11-30T04:00:00Z'), false, 'NOT CONNECTED', NOW),
+    ).toEqual({ ok: false, stale: false, message: 'NOT CONNECTED' })
   })
 })

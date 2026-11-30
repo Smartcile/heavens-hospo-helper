@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   fetchLookups: vi.fn(),
+  fetchSwiftPosProbe: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn(), update: vi.fn() },
   },
@@ -14,7 +15,10 @@ vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
-vi.mock('@/lib/swiftpos.server', () => ({ fetchLookups: mocks.fetchLookups }))
+vi.mock('@/lib/swiftpos.server', () => ({
+  fetchLookups: mocks.fetchLookups,
+  fetchSwiftPosProbe: mocks.fetchSwiftPosProbe,
+}))
 
 // The identity helper is deliberately NOT mocked: the health POST must refresh
 // the same cache the data routes read (reviewer finding on PR 1).
@@ -83,6 +87,8 @@ beforeEach(() => {
   mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
   mocks.guardAccess.mockResolvedValue(null)
   mocks.fetchLookups.mockResolvedValue(LOOKUPS)
+  // The local SwiftDOSNet build answers neither /api/health nor /api/status.
+  mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 404, body: null })
   mocks.prisma.venue.update.mockResolvedValue({ id: 'A' })
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
     Promise.resolve(venueRow(where.id)),
@@ -238,5 +244,44 @@ describe('POST /api/admin/swiftpos/health', () => {
     expect(res.status).toBe(409)
     expect((await res.json()).error).toBe('AUTH REQUIRED — TOKEN NOT CONFIGURED')
     expect(mocks.fetchLookups).not.toHaveBeenCalled()
+  })
+
+  it('records HEALTH: NOT AVAILABLE when neither optional endpoint exists', async () => {
+    const res = await POST(request('/api/admin/swiftpos/health'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.snapshot.health).toMatchObject({ source: 'NONE', available: false })
+    expect(body.snapshot.health.message).toBe('HEALTH: NOT AVAILABLE')
+    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledWith('http://swift-a:5080', '/api/health')
+    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledWith(
+      'http://swift-a:5080',
+      '/api/status?limit=1',
+    )
+  })
+
+  it('falls back to /api/status when /api/health is missing', async () => {
+    mocks.fetchSwiftPosProbe.mockImplementation(
+      (_baseUrl: string, path: string) =>
+        Promise.resolve(
+          path === '/api/health'
+            ? { httpStatus: 404, body: null }
+            : { httpStatus: 200, body: { lastSyncAt: new Date().toISOString() } },
+        ),
+    )
+
+    const res = await POST(request('/api/admin/swiftpos/health'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.snapshot.health).toMatchObject({ source: 'STATUS', available: true })
+    expect(body.snapshot.health.message).toContain('STATUS FALLBACK')
+  })
+
+  it('never calls /api/diagnostics', async () => {
+    await POST(request('/api/admin/swiftpos/health'))
+
+    const paths = mocks.fetchSwiftPosProbe.mock.calls.map((call) => call[1])
+    expect(paths).not.toContain('/api/diagnostics')
   })
 })

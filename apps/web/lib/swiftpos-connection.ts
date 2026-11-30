@@ -186,6 +186,143 @@ export function parseSwiftPosVersion(raw: unknown): SwiftPosIdentity {
   )
 }
 
+// ── Health detail (`/api/health`, falling back to `/api/status`) ──────
+// `/api/diagnostics` is NOT part of the contract and is never called. `/api/health`
+// (SwiftDOSnet issue #4 — per-source freshness / worker state) does not exist on
+// every build yet, so the check degrades to `/api/status` (`lastSyncAt`) and then
+// to an explicit `HEALTH: NOT AVAILABLE`. The health detail never decides whether
+// the connection works — `/api/lookups` does that.
+
+/** Health check age before the dashboard warns, in hours (mirrors parking). */
+export const SWIFTPOS_HEALTH_STALE_HOURS = 36
+
+export const SWIFTPOS_HEALTH_PATH = '/api/health'
+/** `/api/status` is warehouse state (`lastSyncAt`); `limit=1` keeps it cheap. */
+export const SWIFTPOS_STATUS_PATH = '/api/status?limit=1'
+
+/** The raw result of one best-effort endpoint probe. */
+export interface SwiftPosProbeResponse {
+  /** HTTP status, or null when the request itself failed (timeout / refused). */
+  httpStatus: number | null
+  /** Parsed JSON, or null when the body was empty / not JSON. */
+  body: unknown
+}
+
+export type SwiftPosHealthSource = 'HEALTH' | 'STATUS' | 'NONE'
+
+export interface SwiftPosHealthDetail {
+  /** Which vendor endpoint answered — none when both are absent. */
+  source: SwiftPosHealthSource
+  available: boolean
+  lastSyncAt: string | null
+  /** Plain-English, all caps: `HEALTH: …`. */
+  message: string
+}
+
+export const SWIFTPOS_HEALTH_UNAVAILABLE: SwiftPosHealthDetail = {
+  source: 'NONE',
+  available: false,
+  lastSyncAt: null,
+  message: 'HEALTH: NOT AVAILABLE',
+}
+
+/** A probe "answered" when it returned a 2xx with a JSON body. */
+export function probeAvailable(probe: SwiftPosProbeResponse | null | undefined): boolean {
+  if (!probe) return false
+  const status = probe.httpStatus
+  return status !== null && status >= 200 && status < 300 && probe.body !== null && probe.body !== undefined
+}
+
+/**
+ * Tolerant `lastSyncAt` extraction. `/api/health` reports per-source freshness
+ * and the exact envelope is not pinned yet, so scan a few levels for a
+ * `lastSyncAt` (or PascalCase `LastSyncAt`) rather than assuming one shape.
+ */
+export function extractLastSyncAt(raw: unknown, depth = 3): string | null {
+  if (depth < 0 || raw === null || raw === undefined) return null
+  if (Array.isArray(raw)) {
+    for (const row of raw) {
+      const found = extractLastSyncAt(row, depth - 1)
+      if (found) return found
+    }
+    return null
+  }
+  if (typeof raw !== 'object') return null
+
+  const o = raw as Record<string, unknown>
+  const direct = pick(o, 'lastSyncAt', 'LastSyncAt')
+  if (typeof direct === 'string' && direct.trim()) return direct.trim()
+  if (direct instanceof Date) return direct.toISOString()
+
+  for (const value of Object.values(o)) {
+    const found = extractLastSyncAt(value, depth - 1)
+    if (found) return found
+  }
+  return null
+}
+
+/**
+ * Plain-English age of a timestamp (`4 MIN AGO`, `2H AGO`, `3 DAYS AGO`).
+ * Deterministic — the clock is always injected.
+ */
+export function describeSwiftPosAge(
+  value: string | Date | null | undefined,
+  now: Date,
+): string | null {
+  if (!value) return null
+  const at = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(at.getTime())) return null
+
+  const ageMs = now.getTime() - at.getTime()
+  if (ageMs < 60_000) return 'JUST NOW'
+  const minutes = Math.floor(ageMs / 60_000)
+  if (minutes < 60) return `${minutes} MIN AGO`
+  const hours = Math.floor(ageMs / 3_600_000)
+  if (hours < 24) return `${hours}H AGO`
+  const days = Math.floor(ageMs / 86_400_000)
+  return `${days} ${days === 1 ? 'DAY' : 'DAYS'} AGO`
+}
+
+export interface SummariseHealthProbeInput {
+  /** `GET /api/health` result — preferred. */
+  health: SwiftPosProbeResponse | null
+  /** `GET /api/status?limit=1` result — the fallback while /api/health is absent. */
+  status: SwiftPosProbeResponse | null
+  now: Date
+}
+
+/**
+ * Build the health detail from the two best-effort probes:
+ * - `/api/health` answers → use it (freshness / worker state).
+ * - it does not → `/api/status` answers → `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK`.
+ * - neither answers → `HEALTH: NOT AVAILABLE`.
+ */
+export function summariseHealthProbe(input: SummariseHealthProbeInput): SwiftPosHealthDetail {
+  if (probeAvailable(input.health)) {
+    const lastSyncAt = extractLastSyncAt(input.health?.body)
+    const age = describeSwiftPosAge(lastSyncAt, input.now)
+    return {
+      source: 'HEALTH',
+      available: true,
+      lastSyncAt,
+      message: age ? `HEALTH: WAREHOUSE SYNCED ${age}` : 'HEALTH: OK',
+    }
+  }
+
+  if (probeAvailable(input.status)) {
+    const lastSyncAt = extractLastSyncAt(input.status?.body)
+    const age = describeSwiftPosAge(lastSyncAt, input.now)
+    return {
+      source: 'STATUS',
+      available: true,
+      lastSyncAt,
+      message: `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK${age ? ` — WAREHOUSE SYNCED ${age}` : ''}`,
+    }
+  }
+
+  return SWIFTPOS_HEALTH_UNAVAILABLE
+}
+
 export interface SwiftPosLookupCounts {
   locations: number
   terminals: number
@@ -215,6 +352,11 @@ export interface SwiftPosHealthSnapshot {
   latencyMs: number | null
   identity: SwiftPosIdentity
   counts: SwiftPosLookupCounts
+  /**
+   * `/api/health` detail with the `/api/status` fallback. Snapshots cached by
+   * PR 1 have no `health` key — reads treat that as `HEALTH: NOT AVAILABLE`.
+   */
+  health: SwiftPosHealthDetail
 }
 
 export interface SwiftPosHealthInput {
@@ -225,6 +367,8 @@ export interface SwiftPosHealthInput {
   latencyMs: number | null
   /** Lookup/fetch failure detail — makes the snapshot `ok: false`. */
   error?: string | null
+  /** Best-effort `/api/health` → `/api/status` detail. Never affects `ok`. */
+  health?: SwiftPosHealthDetail | null
 }
 
 function countLabel(n: number, singular: string, plural: string): string {
@@ -252,5 +396,73 @@ export function buildSwiftPosHealthSnapshot(input: SwiftPosHealthInput): SwiftPo
     latencyMs: input.latencyMs,
     identity: input.identity,
     counts: input.counts,
+    health: input.health ?? SWIFTPOS_HEALTH_UNAVAILABLE,
+  }
+}
+
+// ── Status strip + dashboard state ─────────────────────────────────────
+
+/**
+ * Visual tone for the Settings strip.
+ *
+ * The strip must NOT key its colour off `ok` alone: an older SwiftDOSNet build
+ * answers `/api/lookups` (so `ok: true`) but has no `/api/version`, which is
+ * `MISSING` — amber, because the identity is unverified. Only `OK` is green;
+ * `MISMATCH` / `AUTH_REQUIRED` / `UNREACHABLE` are red.
+ */
+export type SwiftPosHealthTone = 'OK' | 'WARN' | 'DANGER' | 'IDLE'
+
+export interface SwiftPosHealthToneInput {
+  ok?: boolean | null
+  identity?: { status?: SwiftPosIdentityStatus | string | null } | null
+}
+
+export function swiftPosHealthTone(
+  snapshot: SwiftPosHealthToneInput | null | undefined,
+): SwiftPosHealthTone {
+  if (!snapshot) return 'IDLE'
+  const status = snapshot.identity?.status ?? null
+  // MISSING is only amber while the link itself works. A failed lookup on an
+  // older build (no /api/version) must read red, not "identity unverified".
+  if (status === 'MISSING') return snapshot.ok === true ? 'WARN' : 'DANGER'
+  if (status === 'MISMATCH' || status === 'AUTH_REQUIRED' || status === 'UNREACHABLE') {
+    return 'DANGER'
+  }
+  // `OK`, or a legacy cached snapshot with no identity: trust the check result.
+  return snapshot.ok === true ? 'OK' : 'DANGER'
+}
+
+export interface SwiftPosHealthState {
+  ok: boolean
+  stale: boolean
+  message: string
+}
+
+/**
+ * Dashboard / ATTENTION health: not configured is `null` (never a warning), a
+ * check older than `SWIFTPOS_HEALTH_STALE_HOURS` is stale + not ok, otherwise
+ * the cached verdict. Mirrors `parkingHealthState`.
+ */
+export function swiftPosHealthState(
+  lastCheckAt: Date | string | null | undefined,
+  lastCheckOk: boolean | null | undefined,
+  lastCheckMessage: string | null | undefined,
+  now: Date,
+): SwiftPosHealthState {
+  const at = lastCheckAt instanceof Date ? lastCheckAt : lastCheckAt ? new Date(lastCheckAt) : null
+  if (!at || Number.isNaN(at.getTime())) {
+    return { ok: false, stale: true, message: 'NO CHECK HAS RUN YET' }
+  }
+
+  const ageMs = now.getTime() - at.getTime()
+  if (ageMs > SWIFTPOS_HEALTH_STALE_HOURS * 60 * 60 * 1000) {
+    const hours = Math.max(1, Math.floor(ageMs / 3_600_000))
+    return { ok: false, stale: true, message: `LAST CHECK WAS ${hours}H AGO` }
+  }
+
+  return {
+    ok: lastCheckOk === true,
+    stale: false,
+    message: lastCheckMessage || (lastCheckOk === true ? 'OK' : 'FAILED'),
   }
 }
