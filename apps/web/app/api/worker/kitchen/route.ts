@@ -1,33 +1,51 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
-import { jwtVerify } from 'jose'
+import { getWorkerSession } from '@/lib/worker-session'
+import { getTodayDate } from '@/lib/utils'
+import { KITCHEN_STATUSES, kitchenCounts } from '@/lib/kitchen-status'
 
-async function getVenueId(req: NextRequest): Promise<string | null> {
-  const token = req.cookies.get('hospo-worker-session')?.value
-  if (!token) return null
-  try {
-    const secret = new TextEncoder().encode(process.env.WORKER_SESSION_SECRET || '')
-    const { payload } = await jwtVerify(token, secret)
-    return (payload as { venueId: string }).venueId || null
-  } catch {
-    return null
-  }
+/**
+ * Worker kitchen pass (#120). Returns today's order lines grouped by table.
+ *
+ * The day is the VENUE-LOCAL calendar day (`serviceDate`, falling back to the
+ * legacy `fulfillmentDate`), not the server's midnight: manual orders and BEO
+ * pre-orders write `serviceDate` only, so the old server-local window hid every
+ * order raised in the app.
+ */
+
+interface KitchenLine {
+  id: string
+  orderRef: string
+  name: string
+  dietaryInfo: string | null
+  qty: number
+  kitchenStatus: string
+  kitchenStatusAt: string | null
+  byName: string | null
 }
 
-export async function GET(req: NextRequest) {
-  const venueId = await getVenueId(req)
-  if (!venueId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+export async function GET() {
+  const session = await getWorkerSession()
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const todayStart = new Date()
-  todayStart.setHours(0, 0, 0, 0)
-  const todayEnd = new Date()
-  todayEnd.setHours(23, 59, 59, 999)
+  const venue = await prisma.venue.findUnique({
+    where: { id: session.venueId },
+    select: { timezone: true },
+  })
+  const today = getTodayDate(venue?.timezone)
+  const tomorrow = new Date(today)
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1)
 
   const orders = await prisma.wooOrder.findMany({
     where: {
-      venueId,
-      fulfillmentDate: { gte: todayStart, lte: todayEnd },
+      venueId: session.venueId,
       deletedAt: null,
+      status: { not: 'CANCELLED' },
+      OR: [
+        { serviceDate: today },
+        // Legacy Woo orders only carry fulfillmentDate — keep them visible.
+        { serviceDate: null, fulfillmentDate: { gte: today, lt: tomorrow } },
+      ],
     },
     include: {
       booking: {
@@ -43,7 +61,7 @@ export async function GET(req: NextRequest) {
         },
       },
     },
-    orderBy: { fulfillmentDate: 'asc' },
+    orderBy: [{ serviceTime: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
   })
 
   const eventIds = [...new Set(orders.map((o) => o.calendarEventId).filter(Boolean))] as string[]
@@ -68,8 +86,20 @@ export async function GET(req: NextRequest) {
     setupsByEvent.set(s.calendarEventId, arr)
   }
 
-  const tableItems: Record<string, { tableNumber: string; items: { orderId: string; name: string; dietaryInfo: string | null; qty: number; kitchenStatus: string }[] }> = {}
-  const unassignedItems: { orderId: string; name: string; dietaryInfo: string | null; qty: number; kitchenStatus: string }[] = []
+  // Who tapped the status — plain Staff ids, resolved in one query.
+  const statusById = [
+    ...new Set(orders.flatMap((o) => o.items.map((i) => i.kitchenStatusById)).filter(Boolean)),
+  ] as string[]
+  const staff = statusById.length > 0
+    ? await prisma.staff.findMany({
+        where: { id: { in: statusById } },
+        select: { id: true, firstName: true, lastName: true },
+      })
+    : []
+  const nameById = new Map(staff.map((s) => [s.id, `${s.firstName} ${s.lastName}`.trim()]))
+
+  const tableItems: Record<string, { tableNumber: string; items: KitchenLine[] }> = {}
+  const unassignedItems: KitchenLine[] = []
 
   for (const order of orders) {
     const tables: string[] = []
@@ -92,13 +122,16 @@ export async function GET(req: NextRequest) {
     }
 
     for (const item of order.items) {
-      const entry = {
+      const entry: KitchenLine = {
+        id: item.id,
         // Manual orders carry no wooOrderId — fall back to the local reference.
-        orderId: order.wooOrderId ?? order.orderNumber ?? order.id,
+        orderRef: order.wooOrderId ?? order.orderNumber ?? order.id,
         name: item.menuItem?.name ?? 'UNKNOWN',
         dietaryInfo: item.menuItem?.dietaryInfo ?? null,
         qty: item.qty,
-        kitchenStatus: item.kitchenStatus as string,
+        kitchenStatus: item.kitchenStatus,
+        kitchenStatusAt: item.kitchenStatusAt?.toISOString() ?? null,
+        byName: item.kitchenStatusById ? nameById.get(item.kitchenStatusById) ?? null : null,
       }
 
       if (tables.length > 0) {
@@ -114,6 +147,7 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // PREP TOTALS is the day-wide prep sheet — deliberately unchanged by status.
   const itemTotals: Record<string, { name: string; qty: number; dietaryInfo: string | null }> = {}
   for (const order of orders) {
     for (const item of order.items) {
@@ -125,9 +159,17 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // Counts come from the order lines, not the per-table projection, so a line
+  // repeated across tables is only counted once (kitchenCounts also dedupes).
+  const allLines = orders.flatMap((o) =>
+    o.items.map((i) => ({ id: i.id, qty: i.qty, kitchenStatus: i.kitchenStatus as string })),
+  )
+
   return NextResponse.json({
     tables: Object.values(tableItems),
     unassigned: unassignedItems,
     itemTotals: Object.values(itemTotals).sort((a, b) => b.qty - a.qty),
+    counts: kitchenCounts(allLines),
+    kitchenStatuses: KITCHEN_STATUSES,
   })
 }

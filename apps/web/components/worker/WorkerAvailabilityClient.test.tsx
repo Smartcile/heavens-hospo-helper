@@ -459,11 +459,13 @@ describe('WorkerAvailabilityClient', () => {
 
   it('lights the REQ badge on every day a request targets', async () => {
     useMonthView()
-    const tomorrow = shiftDay(todayKey, 1)
+    // Both dates must sit inside the visible month, whatever today is.
+    const monthStart = `${todayKey.slice(0, 8)}01`
+    const second = shiftDay(monthStart, 1)
     const withTargets = {
       ...payload,
-      // The request is anchored on another day but targets today.
-      requests: [{ id: 'r1', date: tomorrow, scope: 'FROM', action: 'SET', seriesId: 's1', targetDates: [todayKey, tomorrow] }],
+      // The request is anchored on another day but also targets the month start.
+      requests: [{ id: 'r1', date: second, scope: 'FROM', action: 'SET', seriesId: 's1', targetDates: [monthStart, second] }],
     }
     vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, status: 200, json: async () => withTargets } as Response)
 

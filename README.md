@@ -619,7 +619,9 @@ rotates the credentials.
   tells HOSPO OPS which WooCommerce custom fields hold the service date, time slot,
   party size and allergy note. Needed before the Orders page can group by day.
 - Kitchen view: workers access **Menu → KITCHEN** (`/w/kitchen`) for today's orders
-  grouped by table with dietary badges.
+  grouped by table with dietary badges. Each dish has **COOK / READY / SERVED**
+  buttons, the header counts outstanding/ready/served, and a dish waiting too long
+  shows **WAITING n M** in amber.
 
 ### Orders
 
