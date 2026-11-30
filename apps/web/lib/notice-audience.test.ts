@@ -7,6 +7,7 @@ import {
 } from './notice-audience'
 
 const ctx = (over: Partial<NoticeStaffContext> = {}): NoticeStaffContext => ({
+  staffId: 's1',
   departmentId: 'bar',
   sectionIds: new Set(['bar-top']),
   positionIds: new Set(['bartender']),
@@ -51,17 +52,37 @@ describe('noticeAppliesTo', () => {
   it('does not match an unrelated audience', () => {
     expect(noticeAppliesTo({ departmentId: null, audiences: [{ kind: 'SECTION', targetId: 'kitchen' }] }, ctx())).toBe(false)
   })
+
+  it('delivers a recipient-only notice to exactly that person', () => {
+    const notice = { departmentId: null, audiences: [], recipientIds: ['s1'] }
+    expect(noticeAppliesTo(notice, ctx())).toBe(true)
+    expect(noticeAppliesTo(notice, ctx({ staffId: 's2', departmentId: null }))).toBe(false)
+    // A recipient-only notice must never be treated as whole-venue.
+    expect(noticeAppliesTo(notice, ctx({ staffId: 's2' }))).toBe(false)
+  })
+
+  it('applies on a recipient match even outside every audience', () => {
+    const notice = {
+      departmentId: null,
+      audiences: [{ kind: 'DEPARTMENT' as const, targetId: 'kitchen' }],
+      recipientIds: ['s1'],
+    }
+    expect(noticeAppliesTo(notice, ctx())).toBe(true)
+  })
 })
 
 describe('noticeWhereOr', () => {
-  it('always includes the whole-venue clause', () => {
-    const clauses = noticeWhereOr({ departmentId: null, sectionIds: new Set(), positionIds: new Set() })
-    expect(clauses).toHaveLength(1)
-    expect(clauses[0]).toEqual({ AND: [{ audiences: { none: {} } }, { departmentId: null }] })
+  it('always includes the whole-venue clause, excluding recipients', () => {
+    const clauses = noticeWhereOr({ staffId: 's1', departmentId: null, sectionIds: new Set(), positionIds: new Set() })
+    expect(clauses).toHaveLength(2)
+    expect(clauses[0]).toEqual({
+      AND: [{ audiences: { none: {} } }, { departmentId: null }, { recipients: { none: {} } }],
+    })
+    expect(clauses[1]).toEqual({ recipients: { some: { staffId: 's1' } } })
   })
 
-  it('adds whole-venue, dept, section and position clauses when held', () => {
+  it('adds recipient, dept, section and position clauses when held', () => {
     const clauses = noticeWhereOr(ctx())
-    expect(clauses).toHaveLength(5)
+    expect(clauses).toHaveLength(6)
   })
 })

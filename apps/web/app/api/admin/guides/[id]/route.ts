@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { postRetrainNotice } from '@/lib/retrain'
+import { diffGuideContent, guideChangeSnapshot } from '@/lib/guide-change'
+import { previewGuideRetrain } from '@/lib/guide-retrain.server'
 import { resolveStepLinks } from '@/lib/guide-links.server'
 import { loadMenuItemIndex } from '@/lib/reference-table.server'
 import type { ReferenceColumn } from '@/lib/reference-table'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess } from '@/lib/permissions'
 import { isSupplierInfo } from '@/lib/guide-types'
 import {
   cleanAudiences,
@@ -80,7 +81,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'training.playbook.edit')
   if (denied) return denied
 
-  const existing = await prisma.guide.findUnique({ where: { id: params.id } })
+  const existing = await prisma.guide.findUnique({
+    where: { id: params.id },
+    include: { steps: { orderBy: { order: 'asc' }, include: { links: true } } },
+  })
   if (!existing || existing.deletedAt) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
@@ -171,9 +175,20 @@ export async function PUT(req: NextRequest, { params }: Params) {
     updates.tableRows = tableRowsWrite(cleanRows, existingRowIds)
   }
 
-  // "Significant change" → bump version + post a re-train notice to the group.
-  const requireRetrain = !!body.requireRetrain
-  if (requireRetrain) updates.version = { increment: 1 }
+  // "Edited" is not "significant": the diff decides whether this save changed
+  // content a person must re-read (body, steps, step media/links, guide PDF).
+  // Cosmetic saves (title, folder, audiences, task links, step order, reference
+  // table data) never prompt and never touch the retraining clock.
+  const changeDiff = diffGuideContent(
+    guideChangeSnapshot(existing),
+    guideChangeSnapshot({
+      bodyHtml: 'bodyHtml' in updates ? (updates.bodyHtml as string | null) : existing.bodyHtml,
+      pdfPath: 'pdfPath' in updates ? (updates.pdfPath as string | null) : existing.pdfPath,
+      pdfUrl: 'pdfUrl' in updates ? (updates.pdfUrl as string | null) : existing.pdfUrl,
+      steps: cleanSteps ?? existing.steps,
+    }),
+  )
+  if (changeDiff.significant) updates.lastContentChangeAt = new Date()
 
   const guide = await prisma.guide.update({
     where: { id: params.id },
@@ -194,24 +209,19 @@ export async function PUT(req: NextRequest, { params }: Params) {
     await syncStepLinks(guide.steps, cleanSteps)
   }
 
-  // A draft cannot be opened by workers, and a guide with no audience/department
-  // has nobody to target — bump the version but do not post a meaningless notice.
-  const hasAudienceTarget =
-    (guide.audiences?.length ?? 0) > 0 || guide.departmentId != null || guide.isOnboarding
-  if (requireRetrain && guide.status === 'PUBLISHED' && hasAudienceTarget) {
-    try {
-      await postRetrainNotice({
-        venueId: guide.venueId,
-        departmentId: guide.departmentId,
-        title: guide.title,
-        summary: body.changeSummary ?? null,
-        audiences: guide.audiences,
-        createdById: session.user.id,
-      })
-    } catch { /* never block the save */ }
+  // A significant change never schedules by itself. The editor is prompted, and
+  // a schedule only happens when the manager confirms it (see the /retrain route,
+  // which is what actually bumps the version and stamps the significant change).
+  const retrain = { significant: changeDiff.significant, canSchedule: false, summaryText: changeDiff.summaryText }
+  if (changeDiff.significant && guide.status === 'PUBLISHED' && guide.isTracked) {
+    const canAssign = await canAccess(session, req, 'training.playbook.assign')
+    if (canAssign) {
+      const preview = await previewGuideRetrain({ venueId: guide.venueId, guideId: guide.id })
+      retrain.canSchedule = !!preview?.canSchedule
+    }
   }
 
-  return NextResponse.json(guide)
+  return NextResponse.json({ ...guide, retrain })
 }
 
 export async function DELETE(_req: NextRequest, { params }: Params) {

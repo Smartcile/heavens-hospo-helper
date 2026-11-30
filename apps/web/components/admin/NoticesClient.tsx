@@ -23,6 +23,8 @@ interface Notice {
   departmentId: string | null
   departmentName: string | null
   audiences: { kind: string; targetId: string }[]
+  /** Per-person targeting (retrain notices). 0 = not recipient-targeted. */
+  recipientCount?: number
   ackCount: number
   applicableCount: number
   createdAt: string
@@ -241,9 +243,11 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                     <span className="font-mono text-sm font-semibold uppercase text-white">{n.title}</span>
                     <Badge variant={n.priority === 'URGENT' ? 'danger' : n.priority === 'IMPORTANT' ? 'warning' : 'default'}>{n.priority}</Badge>
                     <Badge>
-                      {n.audiences.length === 0
-                        ? n.departmentName ?? 'WHOLE VENUE'
-                        : `${n.audiences.length} TARGET${n.audiences.length === 1 ? '' : 'S'}`}
+                      {(n.recipientCount ?? 0) > 0
+                        ? `${n.recipientCount} ${n.recipientCount === 1 ? 'PERSON' : 'PEOPLE'}`
+                        : n.audiences.length === 0
+                          ? n.departmentName ?? 'WHOLE VENUE'
+                          : `${n.audiences.length} TARGET${n.audiences.length === 1 ? '' : 'S'}`}
                     </Badge>
                     {!n.isActive && <Badge variant="danger">INACTIVE</Badge>}
                   </div>

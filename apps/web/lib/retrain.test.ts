@@ -1,18 +1,36 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const { mockNoticeCreate } = vi.hoisted(() => ({
-  mockNoticeCreate: vi.fn(),
-}))
+const { mockNoticeCreate, mockRecipientCreateMany, mockTransaction } = vi.hoisted(() => {
+  const mockNoticeCreate = vi.fn()
+  const mockRecipientCreateMany = vi.fn()
+  const prisma = {
+    notice: { create: mockNoticeCreate },
+    noticeRecipient: { createMany: mockRecipientCreateMany },
+    $transaction: vi.fn(),
+  }
+  prisma.$transaction.mockImplementation(async (fn: (t: typeof prisma) => unknown) => fn(prisma))
+  return { mockNoticeCreate, mockRecipientCreateMany, mockTransaction: prisma.$transaction }
+})
 
 vi.mock('@hospo-ops/db', () => ({
-  prisma: { notice: { create: mockNoticeCreate } },
+  prisma: {
+    notice: { create: mockNoticeCreate },
+    noticeRecipient: { createMany: mockRecipientCreateMany },
+    $transaction: mockTransaction,
+  },
 }))
 
-import { postRetrainNotice } from '@/lib/retrain'
+import {
+  cleanRecipientIds,
+  postRetrainNotice,
+  retrainNoticeBody,
+  retrainRecipientRows,
+} from '@/lib/retrain'
 
 describe('postRetrainNotice', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockNoticeCreate.mockResolvedValue({ id: 'n1' })
   })
 
   it('creates a notice with title prefixed RE-TRAIN', async () => {
@@ -68,5 +86,61 @@ describe('postRetrainNotice', () => {
     mockNoticeCreate.mockClear()
     await postRetrainNotice({ venueId: 'v1', departmentId: null, title: 'BAR OPEN' })
     expect(mockNoticeCreate.mock.calls[0][0].data).not.toHaveProperty('audiences')
+  })
+
+  it('writes one recipient row per person and narrows the notice to them', async () => {
+    await postRetrainNotice({
+      venueId: 'v1',
+      departmentId: null,
+      title: 'BAR OPEN',
+      summary: 'New rinse step',
+      staffIds: ['s1', 's2', 's1', '  '],
+    })
+
+    expect(mockNoticeCreate.mock.calls[0][0].data).not.toHaveProperty('audiences')
+    expect(mockRecipientCreateMany).toHaveBeenCalledWith({
+      data: [
+        { noticeId: 'n1', staffId: 's1' },
+        { noticeId: 'n1', staffId: 's2' },
+      ],
+    })
+    // The notice and its recipients land in the same transaction, so a failure
+    // can never leave a recipient-less (whole-venue) notice behind.
+    expect(mockTransaction).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not touch recipients on the task path (no staffIds)', async () => {
+    await postRetrainNotice({ venueId: 'v1', departmentId: 'd1', title: 'COFFEE CLEAN' })
+    expect(mockRecipientCreateMany).not.toHaveBeenCalled()
+    expect(mockTransaction).not.toHaveBeenCalled()
+  })
+
+  it('rolls the notice back when writing recipients fails', async () => {
+    mockRecipientCreateMany.mockRejectedValueOnce(new Error('recipient write failed'))
+
+    await expect(
+      postRetrainNotice({ venueId: 'v1', departmentId: null, title: 'BAR OPEN', staffIds: ['s1'] }),
+    ).rejects.toThrow('recipient write failed')
+    // A transactional write means the caller never sees a committed notice that
+    // lost its per-person targeting.
+    expect(mockTransaction).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('retrain helpers', () => {
+  it('builds the shared body copy', () => {
+    expect(retrainNoticeBody('BAR OPEN', '  Updated step 3 ')).toBe(
+      "WHAT CHANGED: Updated step 3\n\nReview the update, then tap GOT IT to confirm you're across it.",
+    )
+    expect(retrainNoticeBody('BAR OPEN')).toContain('"BAR OPEN" was updated')
+  })
+
+  it('cleans and de-dupes recipient ids', () => {
+    expect(cleanRecipientIds(['a', 'a', ' b ', '', null, 3])).toEqual(['a', 'b'])
+    expect(cleanRecipientIds(null)).toEqual([])
+    expect(retrainRecipientRows('n1', ['a', 'a', 'b'])).toEqual([
+      { noticeId: 'n1', staffId: 'a' },
+      { noticeId: 'n1', staffId: 'b' },
+    ])
   })
 })

@@ -13,6 +13,7 @@ import { MultiImagePicker } from '@/components/ui/MultiImagePicker'
 import { VideoPicker } from '@/components/ui/VideoPicker'
 import { RichTextEditor } from '@/components/ui/RichTextEditor'
 import { GuideReaderContent, type GuideReaderGuide } from '@/components/GuideReaderContent'
+import { ScheduleRetrainModal } from '@/components/guides/ScheduleRetrainModal'
 import { ReferenceTableEditor, type ReferenceRowDraft, type ReferenceProductOption } from '@/components/admin/ReferenceTableEditor'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { moveItem } from '@/lib/array'
@@ -204,8 +205,13 @@ export function GuidesClient({
   const [linkTargetsLoaded, setLinkTargetsLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [requireRetrain, setRequireRetrain] = useState(false)
-  const [changeSummary, setChangeSummary] = useState('')
+  // The retraining prompt. NOT NOW writes nothing; SCHEDULE RETRAINING declares
+  // this change and asks only the people the guide applies to.
+  const [retrainPrompt, setRetrainPrompt] = useState<{
+    guideTitle: string
+    endpoint: string
+    summary: string | null
+  } | null>(null)
   const linkedRef = useRef<ComboboxHandle>(null)
   const compRef = useRef<ComboboxHandle>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
@@ -409,7 +415,6 @@ export function GuidesClient({
     setLinkedTaskIds([]); setCompetencyTaskIds([])
     setSteps([emptyStep()]); setTableColumns([]); setTableRows([]); setSourceMenuId(''); setAudiences([])
     setVenueId(getActiveVenueId(role, sessionVenueId, defaultVenueId))
-    setRequireRetrain(false); setChangeSummary('')
     setError(''); setOpen(true)
   }
 
@@ -477,7 +482,6 @@ export function GuidesClient({
       })),
     )
     setAudiences(g.audiences ?? [])
-    setRequireRetrain(false); setChangeSummary('')
     setError(''); setOpen(true)
   }
 
@@ -539,7 +543,6 @@ export function GuidesClient({
       })),
       taskGuides,
       audiences,
-      ...(editing ? { requireRetrain, changeSummary: changeSummary || null } : {}),
       ...(guideType === 'PRODUCT_REFERENCE'
         ? {
             tableColumns,
@@ -555,10 +558,31 @@ export function GuidesClient({
     })
     setSaving(false)
     if (!r.ok) { const d = await r.json(); setError(d.error ?? 'SAVE FAILED'); return }
-    setOpen(false); load()
+    const saved = await r.json().catch(() => null)
+    setOpen(false)
+    // A significant content change PROMPTS; it never retrains by itself. The
+    // server decides both flags so a cosmetic save cannot open this.
+    if (editing && saved?.retrain?.significant && saved?.retrain?.canSchedule) {
+      setRetrainPrompt({
+        guideTitle: saved.title ?? title,
+        endpoint: `/api/admin/guides/${editing.id}/retrain`,
+        summary: saved.retrain.summaryText ?? null,
+      })
+    }
+    load()
     // A guide created or renamed just now must appear in other guides' `+ LINK →
     // GUIDE` picker immediately — the initial fetch predates it.
     loadLinkTargets(role === 'ADMIN' ? venueId : sessionVenueId)
+  }
+
+  // Re-open the prompt later (deferred decision, or a change a floor editor
+  // saved without permission to schedule).
+  function openScheduleRetrain(g: Guide) {
+    setRetrainPrompt({
+      guideTitle: g.title,
+      endpoint: `/api/admin/guides/${g.id}/retrain`,
+      summary: null,
+    })
   }
 
   async function handleDelete(g: Guide) {
@@ -921,22 +945,14 @@ export function GuidesClient({
             <p className="font-mono text-xs text-grey-light">REFERENCE GUIDES ARE NOT TRACKED. SIGN-OFF DOES NOT APPLY.</p>
           )}
 
-          {editing && (
+          {editing && editing.status === 'PUBLISHED' && isTracked && (role === 'ADMIN' || role === 'MANAGER') && (
             <div className="border-l-4 border-l-warning pl-3 space-y-2">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input type="checkbox" checked={requireRetrain} onChange={(e) => setRequireRetrain(e.target.checked)} className="w-4 h-4 accent-white" />
-                <span className="font-mono text-xs uppercase text-white">Require re-training (notify staff of this change)</span>
-              </label>
-              {requireRetrain && (
-                <Input label="What changed? (optional)" value={changeSummary} onChange={(e) => setChangeSummary(e.target.value)} placeholder="e.g. NEW GLASS-RINSE STEP ADDED" />
-              )}
-              <p className="font-mono text-xs text-grey-light">POSTS A MUST-ACKNOWLEDGE NOTICE TO THE RELEVANT GROUP; STAFF TAP GOT IT TO CONFIRM.</p>
-              {requireRetrain && editing.status === 'DRAFT' && (
-                <p className="font-mono text-xs text-warning">DRAFT — NO NOTICE IS SENT UNTIL THIS GUIDE IS PUBLISHED.</p>
-              )}
-              {requireRetrain && audiences.length === 0 && !editing.departmentId && !editing.isOnboarding && (
-                <p className="font-mono text-xs text-warning">NO AUDIENCE — ADD AN AUDIENCE TO NOTIFY. VERSION IS BUMPED, BUT NO NOTICE IS POSTED.</p>
-              )}
+              <Button size="sm" variant="ghost" onClick={() => openScheduleRetrain(editing)}>
+                SCHEDULE RETRAINING
+              </Button>
+              <p className="font-mono text-xs uppercase text-grey-light">
+                DECLARING A SIGNIFICANT CHANGE ASKS ONLY THE PEOPLE THIS GUIDE APPLIES TO. NOTHING IS SENT UNTIL YOU CONFIRM IT.
+              </p>
             </div>
           )}
 
@@ -1215,6 +1231,16 @@ export function GuidesClient({
       )}
 
       {pdfTarget && <PdfViewerModal target={pdfTarget} onClose={() => setPdfTarget(null)} />}
+
+      {retrainPrompt && (
+        <ScheduleRetrainModal
+          guideTitle={retrainPrompt.guideTitle}
+          endpoint={retrainPrompt.endpoint}
+          initialSummary={retrainPrompt.summary}
+          onClose={() => setRetrainPrompt(null)}
+          onScheduled={load}
+        />
+      )}
     </div>
   )
 }

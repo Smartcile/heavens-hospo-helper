@@ -588,6 +588,7 @@ model Staff {
   availabilities       StaffAvailability[]
   availabilityComments AvailabilityComment[]
   noticeAcks           NoticeAck[]
+  noticeRecipients     NoticeRecipient[]
   staffEventsCreated   StaffEvent[]     @relation("StaffEventCreatedBy")
   staffEventInvites    StaffEventInvite[]
   sections             StaffSection[]
@@ -1184,6 +1185,9 @@ model Notice {
   acks       NoticeAck[]
   // Who a notice targets. Empty = whole venue (like departmentId null).
   audiences  NoticeAudience[]
+  // Individual recipients. Unlike audiences these are per-person targeting, so a
+  // notice with recipients is NOT whole-venue even when it has no audiences.
+  recipients NoticeRecipient[]
 }
 
 // --- STAFF ATTENDANCE EVENTS ---
@@ -1286,6 +1290,22 @@ model NoticeAck {
   staff  Staff  @relation(fields: [staffId], references: [id])
 
   @@unique([noticeId, staffId])
+}
+
+// One person a notice is delivered to. Audiences (department/section/position)
+// describe a group; a recipient names exactly one person — the only way to reach
+// someone a guide applies to only via an individual assignment.
+model NoticeRecipient {
+  id        String   @id @default(uuid())
+  noticeId  String
+  staffId   String
+  createdAt DateTime @default(now())
+
+  notice Notice @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+  staff  Staff  @relation(fields: [staffId], references: [id])
+
+  @@unique([noticeId, staffId])
+  @@index([staffId])
 }
 
 // --- CALENDAR: roster + time off ---
@@ -2513,7 +2533,14 @@ model Guide {
   isOnboarding    Boolean     @default(false)
   requiresSignOff Boolean     @default(false)
   legacyToolsNote String?
-  version         Int         @default(1) // bumped on a "significant change" (drives re-train)
+  version         Int         @default(1) // bumped when a retraining event is declared
+  // "Edited" is not "significant". lastContentChangeAt is stamped by any save
+  // whose content actually changed (a typo included). lastSignificantChangeAt is
+  // stamped ONLY when a manager schedules retraining, and is the single clock the
+  // STALE badge is derived from — so a rename, folder move or audience change can
+  // never mass-retrain the floor. Null = no significant change declared.
+  lastContentChangeAt     DateTime?
+  lastSignificantChangeAt DateTime?
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
   deletedAt       DateTime?

@@ -21,6 +21,7 @@ export async function GET(req: NextRequest) {
       department: { select: { id: true, name: true } },
       venue: { select: { id: true, name: true } },
       audiences: { select: { kind: true, targetId: true } },
+      recipients: { select: { staffId: true } },
       _count: { select: { acks: true } },
     },
     orderBy: [{ pinned: 'desc' }, { createdAt: 'desc' }],
@@ -30,6 +31,7 @@ export async function GET(req: NextRequest) {
   const staff = await prisma.staff.findMany({
     where: { deletedAt: null, isActive: true, ...(venueScope ? { venueId: venueScope } : {}) },
     select: {
+      id: true,
       venueId: true,
       departmentId: true,
       sections: { select: { sectionId: true } },
@@ -40,13 +42,19 @@ export async function GET(req: NextRequest) {
     venueId: string
     departmentId: string | null
     audiences: { kind: string; targetId: string }[]
+    recipients: { staffId: string }[]
   }) =>
     staff.filter(
       (s) =>
         s.venueId === n.venueId &&
         noticeAppliesTo(
-          { departmentId: n.departmentId, audiences: n.audiences.map((a) => ({ kind: a.kind as NoticeAudienceKind, targetId: a.targetId })) },
           {
+            departmentId: n.departmentId,
+            audiences: n.audiences.map((a) => ({ kind: a.kind as NoticeAudienceKind, targetId: a.targetId })),
+            recipientIds: n.recipients.map((r) => r.staffId),
+          },
+          {
+            staffId: s.id,
             departmentId: s.departmentId,
             sectionIds: new Set(s.sections.map((x) => x.sectionId)),
             positionIds: new Set(s.positions.map((x) => x.positionId)),
@@ -70,6 +78,7 @@ export async function GET(req: NextRequest) {
       departmentId: n.departmentId,
       departmentName: n.department?.name ?? null,
       audiences: n.audiences,
+      recipientCount: n.recipients.length,
       ackCount: n._count.acks,
       applicableCount: applicableCount(n),
       createdAt: n.createdAt,

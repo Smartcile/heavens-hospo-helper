@@ -5,7 +5,9 @@
 //
 // A warning is one of:
 //   MISSING             a required tracked guide has no completion
-//   STALE               the completion predates the guide's last change
+//   STALE               the completion predates the guide's last DECLARED
+//                       significant change (never a plain edit — see
+//                       lib/guide-change.ts)
 //   SIGN_OFF_PENDING    a sign-off guide has no completion (staff cannot self-complete)
 //   RETRAIN_REQUESTED   someone explicitly marked this person for retraining
 //   OVERDUE             an explicit retrain request older than the due window
@@ -45,8 +47,12 @@ export interface WarningGuide {
   title: string
   folderId: string | null
   requiresSignOff: boolean
-  /** ISO timestamp of the guide's last change. */
-  updatedAt: string
+  /**
+   * ISO timestamp of the last DECLARED significant change. Null means no
+   * retraining event has ever been declared, so a completion is never stale
+   * from edits — that is what stops a typo fix retiring the whole floor.
+   */
+  lastSignificantChangeAt: string | null
 }
 
 export interface WarningCompletion {
@@ -210,7 +216,7 @@ export function buildWarnings(input: WarningBuildInput): GuideWarning[] {
         folderId,
         folderName,
         reasonText: warningReasonText(kind, {
-          changedAt: guide?.updatedAt ?? null,
+          changedAt: guide?.lastSignificantChangeAt ?? null,
           requestedAt: request.requestedAt,
           due: due.toISOString(),
           reason: request.reason,
@@ -228,10 +234,15 @@ export function buildWarnings(input: WarningBuildInput): GuideWarning[] {
       if (!guide) continue
       const completion = person.completions[guideId]
       const completedAt = completion?.completedAt ?? null
-      const guideChangedAt = guide.updatedAt
-      const changedMs = new Date(guideChangedAt).getTime()
+      // Staleness is measured ONLY against a declared significant change, but a
+      // missing completion is always a MISSING / SIGN_OFF_PENDING warning: the
+      // guide still applies to this person whether or not a change was declared.
+      const significantAt = guide.lastSignificantChangeAt
+      const changedMs = significantAt ? new Date(significantAt).getTime() : null
       const completedMs = completedAt ? new Date(completedAt).getTime() : null
-      const upToDate = completedMs != null && !Number.isNaN(changedMs) && completedMs >= changedMs
+      const upToDate =
+        completedMs != null &&
+        (changedMs == null || Number.isNaN(changedMs) || completedMs >= changedMs)
       if (upToDate) continue
 
       const kind: WarningKind = completion
@@ -252,10 +263,10 @@ export function buildWarnings(input: WarningBuildInput): GuideWarning[] {
         folderId,
         folderName,
         reasonText: warningReasonText(kind, {
-          changedAt: guideChangedAt,
+          changedAt: significantAt,
           completedAt,
         }),
-        since: kind === 'STALE' ? guideChangedAt : null,
+        since: kind === 'STALE' ? significantAt : null,
         due: null,
         requestId: null,
         followUpId: null,
@@ -380,7 +391,8 @@ export function groupWarningsByFolder(
 // ── Per-guide state (sign-off modal / worker list) ─────────────────────────
 
 export interface GuideTrainingStateInput {
-  updatedAt: string
+  /** The guide's last DECLARED significant change (null = none ever). */
+  lastSignificantChangeAt: string | null
   requiresSignOff: boolean
   completion: { completedAt: string } | null
   request: WarningRetrainRequest | null
@@ -416,7 +428,7 @@ export function guideTrainingState(input: GuideTrainingStateInput): GuideTrainin
       stale: true,
       severity: overdue ? 'CRITICAL' : 'WARNING',
       reasonText: warningReasonText(kind, {
-        changedAt: input.updatedAt,
+        changedAt: input.lastSignificantChangeAt,
         requestedAt: input.request.requestedAt,
         due: due.toISOString(),
         reason: input.request.reason,
@@ -426,14 +438,15 @@ export function guideTrainingState(input: GuideTrainingStateInput): GuideTrainin
   }
 
   if (completionMs != null) {
-    const changedMs = new Date(input.updatedAt).getTime()
-    if (!Number.isNaN(changedMs) && completionMs < changedMs) {
+    const significantAt = input.lastSignificantChangeAt
+    const changedMs = significantAt ? new Date(significantAt).getTime() : NaN
+    if (significantAt && !Number.isNaN(changedMs) && completionMs < changedMs) {
       return {
         needsAction: true,
         stale: true,
         severity: 'CRITICAL',
         reasonText: warningReasonText('STALE', {
-          changedAt: input.updatedAt,
+          changedAt: significantAt,
           completedAt: input.completion!.completedAt,
         }),
         requestId: null,
@@ -447,7 +460,7 @@ export function guideTrainingState(input: GuideTrainingStateInput): GuideTrainin
     needsAction: true,
     stale: false,
     severity: 'WARNING',
-    reasonText: warningReasonText(kind, { changedAt: input.updatedAt }),
+    reasonText: warningReasonText(kind, { changedAt: input.lastSignificantChangeAt }),
     requestId: null,
   }
 }
