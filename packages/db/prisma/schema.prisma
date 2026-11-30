@@ -4348,6 +4348,10 @@ model WooOrderItem {
   customerNote        String? // customer request against this line
   allergenNote        String? // allergy requirement for this line — kitchen alert
   kitchenStatus       KitchenStatus @default(PENDING)
+  // Attribution for the worker pass (#120): who moved the line, and when.
+  // Plain Staff id with no relation, like ShiftNote.authorId.
+  kitchenStatusAt     DateTime?
+  kitchenStatusById   String?
   createdAt           DateTime      @default(now())
   updatedAt           DateTime      @updatedAt
 
