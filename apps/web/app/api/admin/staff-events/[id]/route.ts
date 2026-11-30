@@ -30,10 +30,24 @@ export async function GET(req: NextRequest, { params }: Params) {
     include: {
       audiences: { select: { kind: true, targetId: true } },
       createdBy: { select: { firstName: true, lastName: true } },
-      venue: { select: { name: true } },
+      venue: { select: { name: true, timezone: true } },
       invites: {
         where: { deletedAt: null },
-        include: { staff: { select: { id: true, firstName: true, lastName: true, department: { select: { name: true } } } } },
+        include: {
+          staff: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              department: { select: { name: true } },
+              // StaffPosition has no deletedAt; a purged Position does.
+              positions: {
+                where: { position: { deletedAt: null } },
+                select: { position: { select: { name: true } } },
+              },
+            },
+          },
+        },
         orderBy: [{ response: 'asc' }, { staff: { lastName: 'asc' } }],
       },
     },
@@ -58,6 +72,7 @@ export async function GET(req: NextRequest, { params }: Params) {
     reminderSentAt: event.reminderSentAt,
     venueId: event.venueId,
     venueName: event.venue.name,
+    venueTimezone: event.venue.timezone,
     organiserName: event.createdBy ? `${event.createdBy.firstName} ${event.createdBy.lastName}` : null,
     audiences: event.audiences,
     attendance: attendanceFor(event.invites),
@@ -66,6 +81,7 @@ export async function GET(req: NextRequest, { params }: Params) {
       staffId: i.staffId,
       staffName: `${i.staff.firstName} ${i.staff.lastName}`,
       departmentName: i.staff.department?.name ?? null,
+      positionNames: i.staff.positions.map((p) => p.position.name),
       response: i.response,
       respondedAt: i.respondedAt,
       reason: i.reason,

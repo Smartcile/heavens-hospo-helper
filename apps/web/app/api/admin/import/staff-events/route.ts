@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { normaliseImportKey } from '@/lib/import/similarity'
 import { buildStaffEventFields } from '@/lib/staff-events'
+import { defaultEndTime } from '@/lib/import/staff-event'
 import type { ImportRowAction, ImportSummary } from '@/lib/import/types'
 import type { StaffEventImportValues } from '@/lib/import/staff-event'
 
@@ -95,11 +96,23 @@ export async function POST(req: NextRequest) {
           continue
         }
 
+        // The parser already defaults a missing end time; the route re-checks
+        // because it never trusts the client, and a hand-edited row can still
+        // arrive without one. Missing stays a WARNING, never a silent skip.
+        let endTime = String(values.endTime ?? '').trim()
+        if (!values.allDay && !endTime && String(values.startTime ?? '').trim()) {
+          endTime = defaultEndTime(String(values.startTime).trim())
+          if (endTime) {
+            out.warnings.push(`"${values.title ?? 'EVENT'}" HAD NO END TIME - DEFAULTED TO ${endTime}. CHECK IT BEFORE PUBLISHING.`)
+          }
+        }
+
         const built = buildStaffEventFields({
           title: values.title,
           date: values.date,
+          endDate: values.endDate,
           startTime: values.startTime,
-          endTime: values.endTime,
+          endTime,
           allDay: values.allDay,
           location: values.location,
           description: values.description,

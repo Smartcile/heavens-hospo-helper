@@ -18,7 +18,7 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 
-import { DELETE, PUT } from './route'
+import { DELETE, GET, PUT } from './route'
 
 const params = { params: { id: 'e1' } }
 const req = (body: unknown) => ({ json: async () => body } as unknown as NextRequest)
@@ -67,6 +67,90 @@ beforeEach(() => {
   prisma.notice.update.mockResolvedValue({})
   prisma.notice.updateMany.mockResolvedValue({ count: 1 })
   prisma.$transaction.mockImplementation(async (fn: (tx: typeof prisma) => unknown) => fn(prisma))
+})
+
+describe('GET /api/admin/staff-events/[id]', () => {
+  it('returns every invite with live roles and the venue timezone', async () => {
+    prisma.staffEvent.findFirst.mockResolvedValue({
+      ...existing,
+      description: null,
+      location: 'FUNCTION ROOM',
+      startsAt: new Date('2026-11-12T18:00:00Z'),
+      endsAt: new Date('2026-11-12T20:00:00Z'),
+      allDay: false,
+      attendanceRequired: true,
+      allowMaybe: true,
+      requireDeclineReason: false,
+      responseDeadline: null,
+      notes: null,
+      status: 'PUBLISHED',
+      reminderSentAt: null,
+      createdBy: { firstName: 'ADA', lastName: 'MANAGER' },
+      venue: { name: 'THE EATERY', timezone: 'Pacific/Auckland' },
+      invites: [
+        {
+          id: 'i1',
+          staffId: 's1',
+          response: 'ACCEPTED',
+          respondedAt: new Date('2026-11-01T00:00:00Z'),
+          reason: null,
+          reminderSentAt: null,
+          staff: {
+            id: 's1',
+            firstName: 'JANE',
+            lastName: 'DOE',
+            department: { name: 'KITCHEN' },
+            positions: [{ position: { name: 'CHEF' } }, { position: { name: 'BARISTA' } }],
+          },
+        },
+      ],
+    })
+    const res = await GET({} as NextRequest, params)
+    const data = await res.json()
+    expect(res.status).toBe(200)
+    expect(data.venueTimezone).toBe('Pacific/Auckland')
+    expect(data.organiserName).toBe('ADA MANAGER')
+    expect(data.invites[0]).toMatchObject({
+      staffName: 'JANE DOE',
+      departmentName: 'KITCHEN',
+      positionNames: ['CHEF', 'BARISTA'],
+      response: 'ACCEPTED',
+    })
+    expect(data.attendance).toMatchObject({ accepted: 1, total: 1 })
+  })
+
+  it('only selects live positions (a purged Position is filtered out)', async () => {
+    prisma.staffEvent.findFirst.mockResolvedValue({
+      ...existing,
+      startsAt: new Date('2026-11-12T18:00:00Z'),
+      endsAt: null,
+      allDay: false,
+      attendanceRequired: true,
+      allowMaybe: false,
+      requireDeclineReason: false,
+      responseDeadline: null,
+      status: 'DRAFT',
+      reminderSentAt: null,
+      description: null,
+      location: null,
+      notes: null,
+      createdBy: null,
+      venue: { name: 'THE EATERY', timezone: 'Pacific/Auckland' },
+      invites: [],
+    })
+    const res = await GET({} as NextRequest, params)
+    expect(res.status).toBe(200)
+    const include = prisma.staffEvent.findFirst.mock.calls[0][0].include
+    expect(include.invites.include.staff.select.positions).toMatchObject({
+      where: { position: { deletedAt: null } },
+    })
+  })
+
+  it('blocks a manager from another venue', async () => {
+    getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER', venueId: 'vm' } })
+    const res = await GET({} as NextRequest, params)
+    expect(res.status).toBe(403)
+  })
 })
 
 describe('PUT /api/admin/staff-events/[id]', () => {

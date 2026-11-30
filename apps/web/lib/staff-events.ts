@@ -3,6 +3,8 @@
 // windows, invitee resolution, attendance counts and .ics generation live here.
 
 import { isValidTime } from '@/lib/calendar'
+import { formatDateDMY } from '@/lib/date-nav'
+import { wallClockParts } from '@/lib/parking'
 
 export type StaffEventResponseValue = 'ACCEPTED' | 'DECLINED' | 'MAYBE'
 export type AttendanceStatus = 'PENDING' | StaffEventResponseValue
@@ -43,6 +45,8 @@ export interface StaffEventInput {
   notes?: unknown
   date?: unknown
   startTime?: unknown
+  /** Optional closing day for a multi-day event; blank = the start day. */
+  endDate?: unknown
   endTime?: unknown
   allDay?: unknown
   attendanceRequired?: unknown
@@ -78,21 +82,31 @@ export function buildStaffEventFields(input: StaffEventInput): StaffEventFieldsR
   const date = trim(input.date)
   if (!validDate(date)) return { ok: false, error: 'A VALID DATE IS REQUIRED' }
 
+  // A blank end date means the event closes on its start day (the old
+  // behaviour). A later end date is how a multi-day event is expressed.
+  const endDateInput = trim(input.endDate)
+  const endDate = endDateInput || date
+  if (endDateInput && !validDate(endDateInput)) return { ok: false, error: 'THE END DATE IS INVALID' }
+  if (endDate < date) return { ok: false, error: 'THE END DATE IS BEFORE THE START DATE' }
+
   const allDay = !!input.allDay
   const startsAt = new Date(`${date}T${allDay ? '00:00' : trim(input.startTime)}:00Z`)
   let endsAt: Date | null = null
 
   if (allDay) {
-    endsAt = new Date(`${date}T23:59:00Z`)
+    endsAt = new Date(`${endDate}T23:59:00Z`)
   } else {
     if (!isValidTime(trim(input.startTime))) {
       return { ok: false, error: 'A VALID START TIME IS REQUIRED' }
     }
     const endTime = trim(input.endTime)
     if (!isValidTime(endTime)) return { ok: false, error: 'A VALID END TIME IS REQUIRED' }
-    endsAt = new Date(`${date}T${endTime}:00Z`)
-    // An end at or before the start rolls to the next day (overnight event).
-    if (endsAt.getTime() <= startsAt.getTime()) endsAt = new Date(endsAt.getTime() + 86_400_000)
+    endsAt = new Date(`${endDate}T${endTime}:00Z`)
+    // An end at or before the start only rolls to the next day on a same-day
+    // event; an explicit later end date already says where it closes.
+    if (endDate === date && endsAt.getTime() <= startsAt.getTime()) {
+      endsAt = new Date(endsAt.getTime() + 86_400_000)
+    }
   }
 
   let responseDeadline: Date | null = null
@@ -163,6 +177,18 @@ export function wallClockNow(now: Date, timezone?: string | null): Date {
   } catch {
     return now
   }
+}
+
+/**
+ * A real instant (an invite's `respondedAt`) rendered as the venue's wall clock:
+ * "01-11-2026 13:00". Staff-event dates are stored as wall clock in UTC fields,
+ * so only genuine instants go through here. Shares `wallClockParts` with the
+ * parking integration rather than growing a second venue-local formatter.
+ */
+export function formatVenueStamp(date: Date, timezone?: string | null): string {
+  if (Number.isNaN(date.getTime())) return ''
+  const parts = wallClockParts(date, timezone || 'UTC')
+  return `${formatDateDMY(parts.date)} ${parts.time.slice(0, 5)}`
 }
 
 export function isResponseOpen(event: StaffEventWindow, now: Date): boolean {

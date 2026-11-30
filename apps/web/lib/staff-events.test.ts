@@ -9,6 +9,7 @@ import {
   formatIcsDate,
   formatIcsLocal,
   formatIcsStamp,
+  formatVenueStamp,
   isResponseOpen,
   isStaffEventOver,
   quoteIcsParam,
@@ -55,6 +56,44 @@ describe('buildStaffEventFields', () => {
     expect(buildStaffEventFields({ title: 'X', date: '12/11/2026', startTime: '18:00', endTime: '20:00' })).toEqual({ ok: false, error: 'A VALID DATE IS REQUIRED' })
   })
 
+  it('closes a timed event on an explicit later end date', () => {
+    const result = buildStaffEventFields({
+      title: 'CONFERENCE', date: '2026-11-12', endDate: '2026-11-14', startTime: '09:00', endTime: '17:00',
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.startsAt.toISOString()).toBe('2026-11-12T09:00:00.000Z')
+    expect(result.value.endsAt?.toISOString()).toBe('2026-11-14T17:00:00.000Z')
+  })
+
+  it('does not roll onto a second day when the end date is explicit', () => {
+    const result = buildStaffEventFields({
+      title: 'LATE', date: '2026-11-12', endDate: '2026-11-13', startTime: '22:00', endTime: '01:00',
+    })
+    expect(result.ok && result.value.endsAt?.toISOString()).toBe('2026-11-13T01:00:00.000Z')
+  })
+
+  it('builds a multi-day all-day event', () => {
+    const result = buildStaffEventFields({ title: 'FESTIVAL', date: '2026-11-12', endDate: '2026-11-14', allDay: true })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.startsAt.toISOString()).toBe('2026-11-12T00:00:00.000Z')
+    expect(result.value.endsAt?.toISOString()).toBe('2026-11-14T23:59:00.000Z')
+  })
+
+  it('rejects an end date before the start date', () => {
+    expect(buildStaffEventFields({
+      title: 'X', date: '2026-11-12', endDate: '2026-11-10', startTime: '18:00', endTime: '20:00',
+    })).toEqual({ ok: false, error: 'THE END DATE IS BEFORE THE START DATE' })
+    expect(buildStaffEventFields({ title: 'X', date: '2026-11-12', endDate: 'nope', startTime: '18:00', endTime: '20:00' }))
+      .toEqual({ ok: false, error: 'THE END DATE IS INVALID' })
+  })
+
+  it('is unchanged when no end date is supplied', () => {
+    const result = buildStaffEventFields({ title: 'X', date: '2026-11-12', startTime: '18:00', endTime: '20:00' })
+    expect(result.ok && result.value.endsAt?.toISOString()).toBe('2026-11-12T20:00:00.000Z')
+  })
+
   it('requires valid start and end times for a timed event', () => {
     expect(buildStaffEventFields({ title: 'X', date: '2026-11-12', startTime: 'nope', endTime: '20:00' })).toEqual({ ok: false, error: 'A VALID START TIME IS REQUIRED' })
     expect(buildStaffEventFields({ title: 'X', date: '2026-11-12', startTime: '18:00' })).toEqual({ ok: false, error: 'A VALID END TIME IS REQUIRED' })
@@ -76,8 +115,19 @@ describe('buildStaffEventFields', () => {
   })
 })
 
-describe('response options and windows', () => {
-  const base = {
+describe('formatVenueStamp', () => {
+  it('prints a real instant in the venue timezone, day first', () => {
+    expect(formatVenueStamp(new Date('2026-11-01T00:00:00Z'), 'Pacific/Auckland')).toBe('01-11-2026 13:00')
+    expect(formatVenueStamp(new Date('2026-11-01T00:00:00Z'), 'UTC')).toBe('01-11-2026 00:00')
+  })
+
+  it('falls back to UTC and tolerates an invalid date', () => {
+    expect(formatVenueStamp(new Date('2026-11-01T00:00:00Z'))).toBe('01-11-2026 00:00')
+    expect(formatVenueStamp(new Date('nope'))).toBe('')
+  })
+})
+
+describe('response options and windows', () => {  const base = {
     status: 'PUBLISHED',
     startsAt: new Date('2026-11-12T18:00:00Z'),
     endsAt: new Date('2026-11-12T20:00:00Z'),
