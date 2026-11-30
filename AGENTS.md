@@ -141,8 +141,8 @@ BudgetDayAllocation shape) → `prisma db push --accept-data-loss` (with a
 `--force-reset` fallback for ancient DBs) → `db:migrate-furniture` →
 `db:migrate-uom` → `db:migrate-step-links` + `db:backfill-guide-audiences` →
 `db:migrate-timeoff` → `db:migrate-calendar-feeds` → `db:migrate-areas` →
-`db:migrate-availability-comments` → `db:migrate-tips-shares` → `db:seed`
-(idempotent) →
+`db:migrate-availability-comments` → `db:migrate-tips-shares` →
+`db:migrate-guide-retrain` → `db:seed` (idempotent) →
 `db:seed-help` (Heavenly Help sync, writes only
 changed articles) → `next start -H 0.0.0.0 -p 3000`.
 Every migration step is non-fatal (`|| echo …`) except the db push reset. No
@@ -184,7 +184,9 @@ cd packages/db && npx prisma studio
 `docker-entrypoint.sh` unless noted): `db:migrate-budget`,
 `db:migrate-furniture`, `db:migrate-uom`, `db:migrate-step-links`,
 `db:backfill-guide-audiences`, `db:migrate-timeoff`, `db:migrate-calendar-feeds`,
-`db:migrate-areas`, `db:migrate-availability-comments`, `db:migrate-tips-shares`.
+`db:migrate-areas`, `db:migrate-availability-comments`, `db:migrate-tips-shares`,
+`db:migrate-guide-retrain` (stamps `lastSignificantChangeAt = updatedAt` for
+guides with `version > 1`).
 Manual/dev-only:
 `db:migrate-to-guides` (not wired — the legacy Training models now only exist
 to keep old deployments migratable), `db:backfill-orders`,
@@ -577,10 +579,40 @@ request, an overdue retrain request (pending > 14 days), or an open
   `/w/training-status`). The worker `/api/worker/guide-warnings` and
   `/api/worker/guide-retrain` routes still exist but have **no live worker UI**
   after this change (a staff own-training view remains out of scope).
+- **Significant-change staleness (#114, built 2026-11).** `Guide.lastContentChangeAt`
+  / `Guide.lastSignificantChangeAt`. STALE now means
+  `completion.completedAt < lastSignificantChangeAt`; a `null` significant stamp
+  means no significant change was ever declared, so edits alone never make a
+  guide stale. `lib/guide-change.ts` (pure) defines **significant** — body, step
+  add/remove/heading/content/photos/video/links, and the guide PDF — vs
+  **cosmetic**: title, description, category, type, folder, audiences, task
+  links, tracked/sign-off flags, step order and reference-table data.
+- **The save prompts; scheduling is explicit.** `PUT /api/admin/guides/[id]`
+  returns `retrain { significant, canSchedule, summaryText }`; cosmetic saves
+  never prompt. `requireRetrain` / `changeSummary` are ignored for guides (the
+  old "Re-train on significant change" checkbox is gone — tasks still use
+  theirs). `ScheduleRetrainModal` offers NOT NOW (writes nothing) / SCHEDULE
+  RETRAINING through `GET/POST /api/admin/guides/[id]/retrain` (+ worker
+  mirror). Scheduling resolves the same applicability union (assigned ∪
+  onboarding ∪ section ∪ position ∪ department ∪ legacy), skips already-current
+  and already-pending people, then in one transaction bumps the version, writes
+  one `GuideRetrainRequest` per person and one pinned must-ack notice to exactly
+  those people; only PUBLISHED + tracked guides can schedule, an empty set
+  writes nothing, and a race is a 409.
+- **Advisory `NoticeRecipient`.** `NoticeRecipient` (`noticeId`, `staffId`, a
+  unique pair) plus recipient-aware `lib/notice-audience.ts`: explicit
+  recipients always apply, recipient-only is **not** whole-venue, and worker
+  notices, the admin ack list and applicable counts honour them.
+- **Migration + release note.** `db:migrate-guide-retrain` backfills
+  `lastSignificantChangeAt = updatedAt` only for guides with `version > 1`.
+  **Version-1 guides deliberately lose their old STALE badges** (a significant
+  change was never declared); MISSING and SIGN_OFF_PENDING are unaffected.
 - **Help:** the `guide-warnings` Heavenly Help article (TEAM / EVERYONE,
   sortOrder 620) covers the admin warnings list, folder grouping, retrain
   reasons and the red guide highlight. It ships with two screenshots:
-  `/help/guide-warnings-admin.png` and `/help/guide-warnings-modal.png`.
+  `/help/guide-warnings-admin.png` and `/help/guide-warnings-modal.png`. The
+  article also covers significant-change retraining and the schedule prompt; its
+  schedule-modal screenshot is **pending**.
 - **Deploy note:** additive only. `prisma db push` creates the enum + table; no
   data migration or backfill is required.
 
@@ -1901,6 +1933,28 @@ Route: `GET /api/admin/swiftpos/dockets?venueId=&minutes=` (guard
 `orders.orders.view`; default 60; 400 when not connected, 502 with the
 SwiftDOSnet problem `detail`/`title`).
 
+**Contract, identity + URL hardening (Phase 1 of #221, built 2026-11).** HHH
+only ever connects HTTP to SwiftDOSnet — **never** to the real SQL Server. The
+venue URL accepts `http`/`https` only and rejects `sqlserver:` / `mssql:` /
+`tcp:` / `file:`, userinfo and ports 1433/1434 (`PUT /api/admin/venues/[id]`
+returns 422). `/api/version` reports identity (`{ service: "SwiftDOSNet",
+apiVersion: "1", authMode: "none" | "token" }`); the service name is matched
+case-insensitively, the result is cached for 5 minutes, and the guard sits on
+sales, staff, menu-links and dockets. `MISSING` is amber and data proceeds (the
+AUTH NONE stage); `MISMATCH` or an unsupported `authMode` is a 409 that fails
+closed, and `authMode: token` while HHH is AUTH NONE short-circuits with `AUTH
+REQUIRED — TOKEN NOT CONFIGURED`. `GET/POST /api/admin/swiftpos/health` checks
+identity + `/api/lookups` only (`/api/diagnostics` is **never** part of the
+contract); `Venue.swiftPosLastCheckAt` / `swiftPosLastCheckOk` /
+`swiftPosLastCheck Json?` cache the snapshot (additive, no backfill), it is
+cleared when the normalised URL changes, and the POST force-refreshes the
+identity cache. The sales route uses `resolveScopedVenueId`, validates
+`YYYY-MM-DD` and from/to, and reports duplicate `swiftPosId` codes as
+`duplicates`/`ambiguous` — it never silently picks a product, and drawdown
+reports the ambiguity. Setup is documented in `SOP-SWIFTPOS.md` (README/MENUS
+updated). PRs 2-5 of #221 remain; the Bearer auth client is blocked on
+SwiftDOSnet #17.
+
 
 ### Guest parking (Scan2Pay) — optional, OFF by default (built 2026-11)
 
@@ -2333,8 +2387,25 @@ The in-app user help is a **global, read-only catalogue**, not per-venue guides.
   group with a header and **MARK NOT REQUIRED** (confirmation popup required),
   and both checklist editors have a per-task `GROUP` input. `taskGroups` is an
   additive checklist POST/PUT field (`{taskId: label|null}`); GETs return
-  `groupLabel` per task. Bulk undo/reopen stays per task (#87). Route:
+  `groupLabel` per task. Single-task undo/reopen stays per task (#87); a bulk
+  group reopens together (#125). Route:
   `POST /api/worker/checklists/[id]/not-required`.
+- **Group reopen (#125).** `TaskCompletion.groupActionId String?` carries one
+  UUID per bulk MARK NOT REQUIRED action. `POST
+  /api/worker/checklists/[id]/not-required/reopen` soft-deletes that group's
+  **today**, live, stamped `NOT_REQUIRED` rows (the usual undo stamp; the reason
+  is kept for audit) and reports `reopened` + `untouched`, so a fully settled
+  group keeps its **`REOPEN GROUP (n)`** action. Pure `isBulkSettled` /
+  `planGroupReopen` in `lib/task-groups.ts`; additive `db push`, no backfill;
+  help `tasks-groups` updated.
+- **Per-staff outcome reason policy (#126).** `OutcomeReasonPolicy { INHERIT,
+  REQUIRE, WAIVE }` + `Staff.outcomeReasonPolicy @default(INHERIT)` are applied
+  **last** in the shared outcome resolver (`lib/task-outcomes.ts`). `REQUIRE`
+  makes a non-DONE reason mandatory (`reasonSource: 'STAFF'`); `WAIVE` clears a
+  list requirement but **never** an explicit `overrideOutcomes +
+  requireOutcomeReason` task rule. The Staff form edits the setting, and the
+  worker shows a hint when the requirement is staff-driven. Additive `db push`,
+  no backfill.
 - **Event-linked lists (Phase 3 of #68).** `ChecklistEvent` links a list to one
   or more `CalendarEvent` rows (`@@unique([checklistId, calendarEventId])`,
   soft-deleted wholesale on replace; the unique key spans deleted rows, so a
@@ -2367,17 +2438,16 @@ The in-app user help is a **global, read-only catalogue**, not per-venue guides.
   let a legacy training/SOP step embed a whole checklist; the guide reader shows
   live task titles as an in-session tick-off list. Legacy — the Training UI is
   gone and the guide system owns this now.
-- **Re-train on significant change.** `Task.version` / `TrainingModule.version`
-  / `Guide.version` bump when a save includes `requireRetrain: true` (a "Require
-  re-training" toggle on the Task and guide edit forms, with an optional
+- **Re-train on significant change (tasks).** `Task.version` /
+  `TrainingModule.version` bump when a save includes `requireRetrain: true` (the
+  "Require re-training" toggle on the Task edit form, with an optional
   `changeSummary`). `lib/retrain.ts:postRetrainNotice` then auto-creates a
-  must-acknowledge `Notice` (priority IMPORTANT, pinned) targeted at the saved
-  guide audiences (or the item's department, null = whole venue) — `NoticeAudience`
-  mirrors `GuideAudience` so a section/position-scoped guide notifies only that
-  group. Guide rules: only ADMIN/MANAGER can trigger it (floor editors can save
-  but the flag is ignored), a DRAFT bumps the version but posts nothing until it
-  is PUBLISHED, and a guide with no audience/department/onboarding is untargeted
-  so it bumps the version without a notice (the editor shows a hint). Staff
+  must-acknowledge `Notice` (priority IMPORTANT, pinned) targeted at the item's
+  department (null = whole venue) — `NoticeAudience` mirrors the guide
+  audiences. **Guides no longer use this flag**: a save that changes significant
+  content prompts SCHEDULE RETRAINING instead (see "Guide warnings + retraining
+  (#130)"), only ADMIN/MANAGER can schedule, a DRAFT bumps the version but
+  posts nothing until PUBLISHED, and the audience is resolved per person. Staff
   acknowledge via the existing `/w/notices` GOT IT flow; managers track acks on
   `/admin/notices`. Reuses notice/ack infra - no new worker screen. Best-effort
   (never blocks the save).
@@ -3846,7 +3916,15 @@ view renderers on `/admin/orders` (see "Orders Rework — Phase 4"), fed by
 > depends on it.
 
 ### Kitchen Worker View (`/w/kitchen`)
-`GET /api/worker/kitchen` (JWT via `jose`) returns today's order items grouped by table with dietary badges, unassigned items section, and prep totals grid. Auto-refreshes every 15s. The worker dashboard has a KITCHEN tile (the old `WorkerHamburgerMenu.tsx` is **dead code** — no longer imported anywhere). Admin nav has KITCHEN under Dashboard. Groundwork for future live service mode: `KitchenStatus` enum (PENDING/COOKING/READY/SERVED) on `WooOrderItem.kitchenStatus`.
+`GET /api/worker/kitchen` (JWT via `jose`) returns today's order items grouped by table with dietary badges, unassigned items section, and prep totals grid. Auto-refreshes every 15s. The worker dashboard has a KITCHEN tile (the old `WorkerHamburgerMenu.tsx` is **dead code** — no longer imported anywhere). Admin nav has KITCHEN under Dashboard.
+
+**Live status tracking (#120, built 2026-11).** The `KitchenStatus` enum (PENDING/COOKING/READY/SERVED) already sat on `WooOrderItem.kitchenStatus` but was dormant; it now has writers and reads.
+
+- `WooOrderItem.kitchenStatusAt DateTime?` + `kitchenStatusById String?` (a plain Staff id, attribution only) — additive `db push`, no backfill.
+- `lib/kitchen-status.ts` is the single pure rule: statuses/labels/tones, qty-weighted `counts` deduped by line id, and the waiting flags READY > 5 min / COOKING > 20 min.
+- `GET /api/worker/kitchen` is venue-local (`getTodayDate(venue.timezone)`) — `serviceDate` primary with a legacy `fulfillmentDate` fallback — excludes cancelled and soft-deleted orders, and returns per-line `id`, `orderRef`, `kitchenStatusAt`, `byName` plus root `counts`.
+- `PATCH /api/worker/kitchen/[id]` `{ status }` is the only writer: any authenticated worker in the venue, 400/404/409, and an unchanged status is a no-op. Status follows the order until it is finalised (no daily reset).
+- `WorkerKitchenClient` gives each line COOK/READY/SERVED (44 px, `aria-pressed`) with a 15 s live refresh, an optimistic write + rollback and waiting colour; PREP TOTALS is unchanged. Help `ops-orders-bookings` updated.
 
 ## 2026-10-10 UI/UX PASS (all built)
 
