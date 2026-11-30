@@ -1,8 +1,9 @@
 # Standard Operating Procedure: SwiftPOS via SwiftDOSnet
 
-> **Status:** skeleton (PR 1 of #221). The contract + identity handshake and
-> URL hardening are built; the health strip, daily check, multi-location
-> reports and the WireGuard runbook land in the follow-up PRs. This file is the
+> **Status:** PR 1 (contract + identity + URL hardening) and PR 2 (observability:
+> health strip, `/api/health` → `/api/status` fallback, daily 04:00 check,
+> dashboard ATTENTION) are built. Multi-location reports (PR 3), the WireGuard
+> runbook (PR 4) and the auth client (PR 5) are still to come. This file is the
 > HHH half of the integration contract — see **Ownership** below.
 
 ---
@@ -66,8 +67,15 @@ an unreachable target until it is re-saved.
 | Auth errors | `401 { error: "AUTH_REQUIRED" \| "AUTH_INVALID" }`, `403 { error: "SCOPE_DENIED" }` |
 
 Endpoints HHH consumes: `/api/version`, `/api/lookups`, `/api/products`,
-`/api/analytics/sales`, `/api/table-tracking/kitchen-dockets`.
-`/api/diagnostics` is **not** part of the HHH contract and must not be used.
+`/api/analytics/sales`, `/api/table-tracking/kitchen-dockets`. The connection
+check additionally probes **`/api/health`** (per-source freshness / worker
+state) with **`/api/status`** (`lastSyncAt`) as the fallback.
+`/api/diagnostics` is **not** part of the HHH contract and is never called.
+
+> **Not shipped yet:** the local 4-day-old SwiftDOSnet build answers neither
+> `/api/health` nor `/api/status`. That is supported — the strip and snapshot
+> show `HEALTH: NOT AVAILABLE`, and the connection still reads as connected
+> when `/api/lookups` answers.
 
 ### Identity outcomes (one brain: `parseSwiftPosVersion`)
 
@@ -84,14 +92,22 @@ stage requires `OK`.
 
 ---
 
-## 4 · Connection check
+## 4 · Connection check + observability
 
 `GET /api/admin/swiftpos/health` returns the cached snapshot from
-`Venue.swiftPosLastCheck` (never calls the POS). `POST` runs the check:
+`Venue.swiftPosLastCheck` (never calls the POS). `POST` runs the check
+(**TEST CONNECTION** in Settings → SWIFT POS):
 
-1. the `/api/version` identity handshake, then
+1. the `/api/version` identity handshake (forced — never the 5-minute cache);
 2. `GET /api/lookups` — proves the API's active read path and counts
-   locations/terminals/clerks.
+   locations/terminals/clerks;
+3. best-effort `GET /api/health`; if that endpoint is absent, `GET /api/status`
+   (`lastSyncAt`), labelled `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK`;
+   if both are absent, `HEALTH: NOT AVAILABLE`.
+
+Health detail is **best-effort only** — a missing or failing `/api/health` and
+`/api/status` never makes a reachable link fail. `/api/diagnostics` is never
+called.
 
 The result is cached on the venue:
 
@@ -99,16 +115,49 @@ The result is cached on the venue:
 |---|---|
 | `swiftPosLastCheckAt` | When the check ran |
 | `swiftPosLastCheckOk` | `true` when lookups answered and identity is not `MISMATCH`/`AUTH_REQUIRED` |
-| `swiftPosLastCheck` | JSON snapshot (`message`, `identity`, `counts`, `latencyMs`, `checkedAt`, `baseUrl`) |
+| `swiftPosLastCheck` | JSON snapshot (`message`, `identity`, `counts`, `health`, `latencyMs`, `checkedAt`, `baseUrl`) |
 
 - A failed check is **also cached** (502/409) so the UI can show the reason.
 - Guard: `ops.inventory.view`. MANAGER is venue-locked to the active venue; an
   ADMIN may name an accessible venue (with none, `resolveScopedVenueId` falls
   back to the session's home venue).
-- `/api/lookups` is the only reachability probe in PR 1. `/api/health` (per-source
-  freshness) and the daily 04:00 check are PR 2; `/api/diagnostics` is dropped.
 - Identity cache in the app process: 5 minutes (`resolveSwiftPosIdentity`), so
-  four data routes do not re-fetch per request.
+  the four data routes do not re-fetch per request. The check always forces.
+
+### Settings strip
+
+Under the SWIFT POS heading: the verdict, the last message, `IDENTITY: …`
+(`OK` / `MISSING` / `MISMATCH` / `AUTH_REQUIRED` / `UNREACHABLE`), the lookups
+counts, the health line, `LAST CHECKED <age>` and the effective URL, plus
+**TEST CONNECTION** (POST). `GET` only, until the button is pressed.
+
+| State | Colour |
+|---|---|
+| Identity `OK` and lookups answered | green |
+| Identity `MISSING` (older build, lookups answered) | **amber** — unverified identity, not a failure |
+| `MISMATCH` / `AUTH_REQUIRED` / `UNREACHABLE` | red |
+| No check has run | grey |
+
+### Daily check + alert
+
+- The internal cron runs `runSwiftPosHealthChecks` at **04:00** venue-local
+  (`SWIFTPOS_HEALTH_HOUR`), before parking health at 05:00.
+- Only active, non-demo venues with a `swiftPosBaseUrl` are checked; at most
+  once per venue-local day. With no configured venue there are **no network
+  calls at all**.
+- Each run updates the same cached snapshot, so the Settings strip and the
+  dashboard see the daily result.
+- The dashboard **ATTENTION** widget shows `SWIFT POS LINK — <message>` when the
+  last check failed or is older than **36 hours**. A venue with no URL never
+  warns.
+
+Example snapshot health lines:
+
+```
+HEALTH: WAREHOUSE SYNCED 4 MIN AGO
+HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK — WAREHOUSE SYNCED 4 MIN AGO
+HEALTH: NOT AVAILABLE
+```
 
 ---
 
@@ -118,7 +167,9 @@ The result is cached on the venue:
 2. Enter the SwiftDOSnet **API-only** base URL, e.g.
    `http://host.docker.internal:5080` (local Docker) or `http://10.88.0.2:5080`
    (private WireGuard peer). Save.
-3. Run the connection check (health `POST`) and confirm the target identity.
+3. Press **TEST CONNECTION** in the status strip and confirm the target
+   identity, the lookups counts and the health line. `LAST CHECKED` should say
+   `JUST NOW`; the daily 04:00 check keeps it fresh afterwards.
 4. SALES / STAFF SYNC / MENU LINKS / DOCKETS work as before.
 
 **Never point HHH at the SwiftDOSnet GUI (`/`).** The GUI exposes
@@ -153,9 +204,14 @@ container is the container itself — use `host.docker.internal` or the LAN/WG I
   one mirror pass, `HOST_BIND=0.0.0.0` for the test only.
 - HHH points at `http://host.docker.internal:5080`.
 - Identity: `MISSING` is allowed here (amber); an `OK` is better.
+- The strip shows the identity, lookups counts, the health line
+  (`HEALTH: NOT AVAILABLE` on the current build) and `LAST CHECKED`; TEST
+  CONNECTION refreshes it.
 - Lookups counts render; STAFF SYNC, MENU LINKS, DOCKETS and SALES all answer.
 - Save `sqlserver://…` and `http://host:1433` → **422**; point at a dummy HTTP
   service → identity `MISMATCH` and data routes **409**.
+- Break the link (stop SwiftDOSnet) and press TEST CONNECTION → red strip and,
+  after the next dashboard load, a `SWIFT POS LINK — …` ATTENTION row.
 
 **Stage 1 — WireGuard, AUTH NONE.**
 - URL `http://10.88.0.2:5080`; repeat Stage 0; capture `wg show` and the

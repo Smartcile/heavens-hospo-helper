@@ -4,7 +4,9 @@
 // Started once from instrumentation.ts on server boot.
 //
 // Jobs:
-//   EXPIRY SCAN  — daily at 03:00 (DEFAULT_TIMEZONE)
+//   EXPIRY SCAN    — daily at 03:00 (DEFAULT_TIMEZONE)
+//   SWIFTPOS HEALTH — daily at 04:00 (one request per configured venue)
+//   PARKING HEALTH — daily at 05:00
 //
 // WooCommerce background pulls were removed in Phase 0 of the integration
 // retirement. Disable with INTERNAL_CRON=false to use an external scheduler
@@ -12,15 +14,18 @@
 // ──────────────────────────────────────────────────────────────────────
 
 export const EXPIRY_SCAN_HOUR = 3
+export const SWIFTPOS_HEALTH_HOUR = 4
 export const PARKING_HEALTH_HOUR = 5
 
 export interface CronState {
   lastExpiryScanDate: string | null
+  lastSwiftPosHealthDate: string | null
   lastParkingHealthDate: string | null
 }
 
 export interface DueJobs {
   expiryScan: boolean
+  swiftPosHealth: boolean
   parkingHealth: boolean
 }
 
@@ -46,10 +51,12 @@ export function localParts(now: Date, timezone: string): { dateKey: string; hour
 export function dueJobs(state: CronState, now: Date, timezone: string): DueJobs {
   const { dateKey, hour } = localParts(now, timezone)
   const expiryScan = hour >= EXPIRY_SCAN_HOUR && state.lastExpiryScanDate !== dateKey
+  const swiftPosHealth =
+    hour >= SWIFTPOS_HEALTH_HOUR && state.lastSwiftPosHealthDate !== dateKey
   const parkingHealth =
     hour >= PARKING_HEALTH_HOUR && state.lastParkingHealthDate !== dateKey
 
-  return { expiryScan, parkingHealth }
+  return { expiryScan, swiftPosHealth, parkingHealth }
 }
 
 // ── Runtime ───────────────────────────────────────────────────────────
@@ -74,6 +81,21 @@ async function tick(state: CronState) {
       console.log(`[internal-cron] expiry scan: ${result.message}`)
     } catch (e) {
       console.error('[internal-cron] expiry scan failed:', e)
+    }
+  }
+
+  if (due.swiftPosHealth) {
+    state.lastSwiftPosHealthDate = localParts(now, timezone).dateKey
+    try {
+      const { runSwiftPosHealthChecks } = await import('@/lib/swiftpos-health.server')
+      const rows = await runSwiftPosHealthChecks({ now })
+      const checked = rows.filter((r) => r.result)
+      const failed = checked.filter((r) => r.result && !r.result.ok)
+      console.log(
+        `[internal-cron] swiftpos health: ${checked.length} checked, ${failed.length} failed, ${rows.length - checked.length} skipped`,
+      )
+    } catch (e) {
+      console.error('[internal-cron] swiftpos health failed:', e)
     }
   }
 
@@ -110,10 +132,16 @@ export function startInternalCron() {
   }
   if (globalThis.__hospoInternalCron?.started) return
 
-  const state: CronState = { lastExpiryScanDate: null, lastParkingHealthDate: null }
+  const state: CronState = {
+    lastExpiryScanDate: null,
+    lastSwiftPosHealthDate: null,
+    lastParkingHealthDate: null,
+  }
   globalThis.__hospoInternalCron = { started: true, state }
 
-  console.log('[internal-cron] started — expiry scan daily 03:00, parking health daily 05:00')
+  console.log(
+    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00',
+  )
   setInterval(() => {
     tick(state).catch((e) => console.error('[internal-cron] tick failed:', e))
   }, TICK_MS)

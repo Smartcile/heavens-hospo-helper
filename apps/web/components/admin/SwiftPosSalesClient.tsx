@@ -13,11 +13,27 @@ import { Input } from '@/components/ui/Input'
 import { DateInput } from '@/components/ui/DateInput'
 import { pushToast } from '@/components/ui/Toast'
 import { getActiveVenueId } from '@/lib/active-venue'
+import {
+  describeLookupCounts,
+  describeSwiftPosAge,
+  swiftPosHealthTone,
+  type SwiftPosHealthSnapshot,
+} from '@/lib/swiftpos-connection'
 import { SwiftPosStaffSync } from '@/components/admin/SwiftPosStaffSync'
 import { SwiftPosMenuLinks } from '@/components/admin/SwiftPosMenuLinks'
 import { SwiftPosMembersPanel } from '@/components/admin/SwiftPosMembersPanel'
 
 interface VenueRow { id: string; name: string; swiftPosBaseUrl: string | null }
+
+interface HealthResponse {
+  venueId?: string
+  venueName?: string
+  baseUrl?: string
+  lastCheckAt?: string | null
+  lastCheckOk?: boolean | null
+  snapshot?: SwiftPosHealthSnapshot | null
+  error?: string
+}
 
 interface SaleRow {
   inventoryCode: string
@@ -79,6 +95,11 @@ export function SwiftPosSalesClient({
   const [report, setReport] = useState<Report | null>(null)
   const [error, setError] = useState('')
   const [section, setSection] = useState<'sales' | 'staff' | 'menu' | 'members'>('sales')
+  const [health, setHealth] = useState<HealthResponse | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [healthNote, setHealthNote] = useState('')
+
+  const healthUrl = `/api/admin/swiftpos/health${venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''}`
 
   useEffect(() => {
     fetch('/api/admin/venues')
@@ -90,6 +111,16 @@ export function SwiftPosSalesClient({
       .catch(() => setLoaded(true))
   }, [venueId])
 
+  // Cached health only — the GET never calls the POS.
+  useEffect(() => {
+    let alive = true
+    fetch(healthUrl)
+      .then(async (r) => (await r.json().catch(() => null)) as HealthResponse | null)
+      .then((body) => { if (alive) setHealth(body) })
+      .catch(() => { if (alive) setHealth(null) })
+    return () => { alive = false }
+  }, [healthUrl])
+
   async function saveUrl() {
     if (!venueId) return
     setSaving(true)
@@ -100,6 +131,30 @@ export function SwiftPosSalesClient({
     })
     setSaving(false)
     pushToast(r.ok ? 'SWIFT POS URL SAVED' : 'SAVE FAILED', r.ok ? 'success' : 'error')
+    if (!r.ok) return
+    // The cached snapshot belongs to the old URL — refresh the strip.
+    fetch(healthUrl)
+      .then(async (res) => (await res.json().catch(() => null)) as HealthResponse | null)
+      .then((body) => setHealth(body))
+      .catch(() => { /* the strip is best-effort */ })
+  }
+
+  async function testConnection() {
+    if (!venueId) return
+    setChecking(true)
+    setHealthNote('')
+    try {
+      const r = await fetch(healthUrl, { method: 'POST' })
+      const body = (await r.json().catch(() => null)) as HealthResponse | null
+      if (body) setHealth(body)
+      if (!r.ok) {
+        setHealthNote(String(body?.error ?? `CHECK FAILED (${r.status})`))
+      }
+    } catch {
+      setHealthNote('COULD NOT REACH THE SERVER')
+    } finally {
+      setChecking(false)
+    }
   }
 
   async function run() {
@@ -131,6 +186,50 @@ export function SwiftPosSalesClient({
 
   const consumption = report?.consumption
 
+  const snapshot = health?.snapshot ?? null
+  const identity = snapshot?.identity ?? null
+  const identityStatus = identity?.status ?? null
+  const baseTone = swiftPosHealthTone(snapshot)
+  const tone = baseTone === 'IDLE' && health?.error ? 'DANGER' : baseTone
+  const toneText = {
+    OK: 'text-success',
+    WARN: 'text-warning',
+    DANGER: 'text-danger',
+    IDLE: 'text-grey-light',
+  }[tone]
+  const toneBorder = tone === 'DANGER' ? 'border-danger' : 'border-grey-mid'
+  const verdict =
+    tone === 'OK'
+      ? 'CONNECTED'
+      : tone === 'WARN'
+        ? 'IDENTITY UNVERIFIED'
+        : tone === 'DANGER'
+          ? 'NOT CONNECTED'
+          : 'NOT CHECKED YET'
+  const lastChecked = describeSwiftPosAge(
+    snapshot?.checkedAt ?? health?.lastCheckAt ?? null,
+    new Date(),
+  )
+  const identityLine = identityStatus
+    ? [
+        identityStatus,
+        identity?.apiVersion ? `API ${identity.apiVersion}` : null,
+        identity?.authMode ? `AUTH ${identity.authMode.toUpperCase()}` : null,
+      ]
+        .filter(Boolean)
+        .join(' — ')
+    : 'UNKNOWN'
+  const lookupsLine = snapshot
+    ? snapshot.ok
+      ? describeLookupCounts(snapshot.counts)
+      : identity?.canProceed === false
+        ? 'NOT CHECKED — IDENTITY BLOCKED'
+        : 'FAILED'
+    : 'NOT CHECKED'
+  const healthLine = snapshot?.health?.message ?? 'HEALTH: NOT AVAILABLE'
+  const effectiveUrl = snapshot?.baseUrl ?? health?.baseUrl ?? (baseUrl.trim() || null)
+  const lastMessage = snapshot?.message ?? health?.error ?? '—'
+
   return (
     <div className="max-w-5xl space-y-4">
       <div>
@@ -138,6 +237,37 @@ export function SwiftPosSalesClient({
         <p className="font-mono text-xs text-grey-light mt-1 uppercase">
           PULL SALES AND CLERKS FROM SWIFTDOSNET. SALES ARE READ-ONLY — NOTHING IS DEDUCTED.
         </p>
+      </div>
+
+      {/* Connection status strip — cached health (GET) + TEST CONNECTION (POST) */}
+      <div className={`border ${toneBorder} p-3 space-y-1.5`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className={`font-mono text-xs uppercase tracking-wider ${toneText}`}>
+            ● {verdict}
+          </p>
+          <Button size="sm" variant="ghost" onClick={testConnection} loading={checking}>
+            TEST CONNECTION
+          </Button>
+        </div>
+        <p className={`font-mono text-2xs uppercase ${toneText}`}>LAST MESSAGE: {lastMessage}</p>
+        <div className="grid gap-x-6 gap-y-1 font-mono text-2xs uppercase text-grey-light sm:grid-cols-2">
+          <span>
+            IDENTITY: <span className="text-white">{identityLine}</span>
+          </span>
+          <span>
+            LOOKUPS: <span className="text-white">{lookupsLine}</span>
+          </span>
+          <span className="sm:col-span-2">
+            {healthLine}
+          </span>
+          <span>
+            LAST CHECKED: <span className="text-white">{lastChecked ?? 'NEVER'}</span>
+          </span>
+          <span className="truncate">
+            EFFECTIVE URL: <span className="text-white">{effectiveUrl ?? 'NOT SET'}</span>
+          </span>
+        </div>
+        {healthNote && <p className="font-mono text-xs text-danger">{healthNote}</p>}
       </div>
 
       {/* Connection */}
