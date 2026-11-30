@@ -191,6 +191,41 @@ export function formatVenueStamp(date: Date, timezone?: string | null): string {
   return `${formatDateDMY(parts.date)} ${parts.time.slice(0, 5)}`
 }
 
+/** The ISO stamp a caller gave us: `Date` → ISO, ISO `string` → trimmed as-is. */
+function wallClockIso(value: Date | string | null | undefined): string | null {
+  if (value == null) return null
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString()
+  const trimmed = value.trim()
+  return trimmed || null
+}
+
+/**
+ * A multi-day staff event's day range — "12-11-2026 – 14-11-2026" (all-day) or
+ * "12-11-2026 09:00 – 14-11-2026 17:00" (timed) — or `null` for a single-day
+ * event, so every caller keeps its existing single-day text byte-for-byte.
+ *
+ * Staff-event dates are venue wall clock stored in UTC fields, so the UTC parts
+ * are read directly (never `toLocaleDateString`). Accepts a `Date` (server) or
+ * an ISO `string` (worker payloads). A closing day at or before the start day
+ * is treated as single-day, which also guards a reversed legacy row.
+ */
+export function staffEventRangeLabel(
+  startsAt: Date | string,
+  endsAt: Date | string | null | undefined,
+  allDay: boolean,
+): string | null {
+  const start = wallClockIso(startsAt)
+  const end = wallClockIso(endsAt)
+  if (!start || !end) return null
+  const startKey = start.slice(0, 10)
+  const endKey = end.slice(0, 10)
+  if (!validDate(startKey) || !validDate(endKey) || endKey <= startKey) return null
+  if (allDay) return `${formatDateDMY(startKey)} – ${formatDateDMY(endKey)}`
+  const startTime = start.slice(11, 16)
+  const endTime = end.slice(11, 16)
+  return `${formatDateDMY(startKey)}${startTime ? ` ${startTime}` : ''} – ${formatDateDMY(endKey)}${endTime ? ` ${endTime}` : ''}`
+}
+
 export function isResponseOpen(event: StaffEventWindow, now: Date): boolean {
   return event.status === 'PUBLISHED' && now.getTime() <= responseDeadlineAt(event).getTime()
 }
@@ -398,7 +433,12 @@ export function buildStaffEventIcs(options: StaffEventIcsOptions): string {
   ]
 
   if (options.allDay) {
-    const exclusiveEnd = new Date(Date.UTC(options.startsAt.getUTCFullYear(), options.startsAt.getUTCMonth(), options.startsAt.getUTCDate() + 1))
+    // DTEND is exclusive (RFC 5545 §3.8.2.2), so add one day to the CLOSING
+    // date — a multi-day event must not collapse to a single day. A closing
+    // stamp before the start is clamped to the start (legacy reversed row).
+    const rawEnd = options.endsAt ?? options.startsAt
+    const closing = rawEnd.getTime() > options.startsAt.getTime() ? rawEnd : options.startsAt
+    const exclusiveEnd = new Date(Date.UTC(closing.getUTCFullYear(), closing.getUTCMonth(), closing.getUTCDate() + 1))
     lines.push(`DTSTART;VALUE=DATE:${formatIcsDate(options.startsAt)}`)
     lines.push(`DTEND;VALUE=DATE:${formatIcsDate(exclusiveEnd)}`)
   } else {

@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { staffEventRangeLabel } from '@/lib/staff-events'
 
 export interface StaffEventNoticeData {
   id: string
@@ -35,6 +36,13 @@ function timeLabel(event: Pick<StaffEventNoticeData, 'startsAt' | 'endsAt' | 'al
   const start = event.startsAt.slice(11, 16)
   const end = event.endsAt?.slice(11, 16)
   return end ? `${start}–${end}` : start
+}
+
+/** A multi-day event names both days; a single-day event keeps its old line. */
+function whenLabel(event: Pick<StaffEventNoticeData, 'startsAt' | 'endsAt' | 'allDay'>): string {
+  const range = staffEventRangeLabel(event.startsAt, event.endsAt, event.allDay)
+  if (range) return event.allDay ? `${range} · ALL DAY` : range
+  return `${dayLabel(event.startsAt)} · ${timeLabel(event)}`
 }
 
 const RESPONSE_LABEL: Record<string, string> = {
@@ -90,7 +98,7 @@ export function StaffEventNoticeCard({
       </div>
 
       <div className="mt-3 space-y-1">
-        <div className="font-mono text-sm text-white uppercase">{dayLabel(event.startsAt)} · {timeLabel(event)}</div>
+        <div className="font-mono text-sm text-white uppercase">{whenLabel(event)}</div>
         <div className="font-mono text-xs uppercase text-grey-light">{event.location?.trim() || 'LOCATION TO BE CONFIRMED'}</div>
         {event.responseDeadline ? (
           <div className="font-mono text-xs uppercase text-grey-light">

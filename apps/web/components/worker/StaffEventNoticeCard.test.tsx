@@ -42,6 +42,34 @@ describe('StaffEventNoticeCard', () => {
     expect(screen.getByText(/NOTES: Bring a notebook./)).toBeInTheDocument()
   })
 
+  it('names both days for a timed multi-day event', () => {
+    render(<StaffEventNoticeCard
+      event={{ ...base, startsAt: '2026-11-12T09:00:00.000Z', endsAt: '2026-11-14T17:00:00.000Z' }}
+      busy={false}
+      onRespond={() => {}}
+    />)
+    expect(screen.getByText('12-11-2026 09:00 – 14-11-2026 17:00')).toBeInTheDocument()
+    expect(screen.queryByText(/thu, 12 nov/i)).not.toBeInTheDocument()
+  })
+
+  it('names both days and marks an all-day multi-day event', () => {
+    render(<StaffEventNoticeCard
+      event={{ ...base, allDay: true, startsAt: '2026-11-12T00:00:00.000Z', endsAt: '2026-11-14T23:59:00.000Z' }}
+      busy={false}
+      onRespond={() => {}}
+    />)
+    expect(screen.getByText('12-11-2026 – 14-11-2026 · ALL DAY')).toBeInTheDocument()
+  })
+
+  it('keeps the single-day all-day label unchanged', () => {
+    render(<StaffEventNoticeCard
+      event={{ ...base, allDay: true, startsAt: '2026-11-12T00:00:00.000Z', endsAt: '2026-11-12T23:59:00.000Z' }}
+      busy={false}
+      onRespond={() => {}}
+    />)
+    expect(screen.getByText(/thu, 12 nov · all day/i)).toBeInTheDocument()
+  })
+
   it('sends ACCEPT and hides Maybe when the event does not allow it', () => {
     const onRespond = vi.fn()
     render(<StaffEventNoticeCard event={base} busy={false} onRespond={onRespond} />)
