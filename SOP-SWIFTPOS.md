@@ -101,9 +101,10 @@ stage requires `OK`.
 1. the `/api/version` identity handshake (forced — never the 5-minute cache);
 2. `GET /api/lookups` — proves the API's active read path and counts
    locations/terminals/clerks;
-3. best-effort `GET /api/health`; if that endpoint is absent, `GET /api/status`
-   (`lastSyncAt`), labelled `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK`;
-   if both are absent, `HEALTH: NOT AVAILABLE`.
+3. best-effort `GET /api/health`; if that endpoint is absent,
+   `GET /api/status?limit=1` (`lastSyncAt`), labelled
+   `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK`; if both are absent,
+   `HEALTH: NOT AVAILABLE`.
 
 Health detail is **best-effort only** — a missing or failing `/api/health` and
 `/api/status` never makes a reachable link fail. `/api/diagnostics` is never
@@ -130,21 +131,27 @@ Under the SWIFT POS heading: the verdict, the last message, `IDENTITY: …`
 (`OK` / `MISSING` / `MISMATCH` / `AUTH_REQUIRED` / `UNREACHABLE`), the lookups
 counts, the health line, `LAST CHECKED <age>` and the effective URL, plus
 **TEST CONNECTION** (POST). `GET` only, until the button is pressed.
+**TEST CONNECTION tests the *saved* URL** — save a new value first
+(`SAVE THE URL FIRST`); it never tests unsaved typing.
 
 | State | Colour |
 |---|---|
 | Identity `OK` and lookups answered | green |
-| Identity `MISSING` (older build, lookups answered) | **amber** — unverified identity, not a failure |
-| `MISMATCH` / `AUTH_REQUIRED` / `UNREACHABLE` | red |
-| No check has run | grey |
+| Identity `MISSING` **and lookups answered** (older build) | **amber** — unverified identity, not a failure |
+| `MISMATCH` / `AUTH_REQUIRED` / `UNREACHABLE`, or `MISSING` with a failed lookup | red |
+| No check has run | grey — `NOT CHECKED YET` |
+| Venue has no `swiftPosBaseUrl` | grey — `NOT CONFIGURED`, not an outage |
+| No `ops.inventory.view` grant | grey — `NO ACCESS TO SWIFT POS HEALTH`, not an outage |
 
 ### Daily check + alert
 
-- The internal cron runs `runSwiftPosHealthChecks` at **04:00** venue-local
-  (`SWIFTPOS_HEALTH_HOUR`), before parking health at 05:00.
-- Only active, non-demo venues with a `swiftPosBaseUrl` are checked; at most
-  once per venue-local day. With no configured venue there are **no network
-  calls at all**.
+- The internal cron runs `runSwiftPosHealthChecks` at **04:00** in the app's
+  `DEFAULT_TIMEZONE` (`SWIFTPOS_HEALTH_HOUR`), before parking health at 05:00.
+- Only active, non-demo venues with a `swiftPosBaseUrl` are checked; a venue
+  already checked earlier the same **venue-local** day is skipped. With no
+  configured venue there are **no network calls at all**. One venue throwing
+  never aborts the rest — it is recorded as an errored row and the run
+  continues.
 - Each run updates the same cached snapshot, so the Settings strip and the
   dashboard see the daily result.
 - The dashboard **ATTENTION** widget shows `SWIFT POS LINK — <message>` when the

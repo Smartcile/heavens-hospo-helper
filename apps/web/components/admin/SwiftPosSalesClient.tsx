@@ -35,6 +35,22 @@ interface HealthResponse {
   error?: string
 }
 
+/**
+ * The health GET is auth-only on top of the venue scope. A missing grant (401 /
+ * 403) or an unconfigured venue (400) is **not** a SwiftDOSnet outage, so it
+ * must not render the red strip.
+ */
+type HealthAccess = 'OK' | 'DENIED' | 'NOT_CONFIGURED'
+
+function healthFromResponse(
+  status: number,
+  body: HealthResponse | null,
+): { access: HealthAccess; health: HealthResponse | null } {
+  if (status === 401 || status === 403) return { access: 'DENIED', health: null }
+  if (status === 400) return { access: 'NOT_CONFIGURED', health: null }
+  return { access: 'OK', health: body }
+}
+
 interface SaleRow {
   inventoryCode: string
   label: string
@@ -96,6 +112,7 @@ export function SwiftPosSalesClient({
   const [error, setError] = useState('')
   const [section, setSection] = useState<'sales' | 'staff' | 'menu' | 'members'>('sales')
   const [health, setHealth] = useState<HealthResponse | null>(null)
+  const [healthAccess, setHealthAccess] = useState<HealthAccess>('OK')
   const [checking, setChecking] = useState(false)
   const [healthNote, setHealthNote] = useState('')
 
@@ -111,13 +128,23 @@ export function SwiftPosSalesClient({
       .catch(() => setLoaded(true))
   }, [venueId])
 
-  // Cached health only — the GET never calls the POS.
+  // Cached health only — the GET never calls the POS. 401/403 (no grant) and
+  // 400 (no URL) are neutral states, never a red "not connected" strip.
   useEffect(() => {
     let alive = true
     fetch(healthUrl)
-      .then(async (r) => (await r.json().catch(() => null)) as HealthResponse | null)
-      .then((body) => { if (alive) setHealth(body) })
-      .catch(() => { if (alive) setHealth(null) })
+      .then(async (r) => {
+        const body = (await r.json().catch(() => null)) as HealthResponse | null
+        const next = healthFromResponse(r.status, body)
+        if (!alive) return
+        setHealthAccess(next.access)
+        setHealth(next.health)
+      })
+      .catch(() => {
+        if (!alive) return
+        setHealthAccess('OK')
+        setHealth(null)
+      })
     return () => { alive = false }
   }, [healthUrl])
 
@@ -134,8 +161,12 @@ export function SwiftPosSalesClient({
     if (!r.ok) return
     // The cached snapshot belongs to the old URL — refresh the strip.
     fetch(healthUrl)
-      .then(async (res) => (await res.json().catch(() => null)) as HealthResponse | null)
-      .then((body) => setHealth(body))
+      .then(async (res) => {
+        const body = (await res.json().catch(() => null)) as HealthResponse | null
+        const next = healthFromResponse(res.status, body)
+        setHealthAccess(next.access)
+        setHealth(next.health)
+      })
       .catch(() => { /* the strip is best-effort */ })
   }
 
@@ -146,6 +177,12 @@ export function SwiftPosSalesClient({
     try {
       const r = await fetch(healthUrl, { method: 'POST' })
       const body = (await r.json().catch(() => null)) as HealthResponse | null
+      const next = healthFromResponse(r.status, body)
+      setHealthAccess(next.access)
+      if (next.access !== 'OK') {
+        setHealth(null)
+        return
+      }
       if (body) setHealth(body)
       if (!r.ok) {
         setHealthNote(String(body?.error ?? `CHECK FAILED (${r.status})`))
@@ -240,35 +277,58 @@ export function SwiftPosSalesClient({
       </div>
 
       {/* Connection status strip — cached health (GET) + TEST CONNECTION (POST) */}
-      <div className={`border ${toneBorder} p-3 space-y-1.5`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className={`font-mono text-xs uppercase tracking-wider ${toneText}`}>
-            ● {verdict}
+      {healthAccess === 'DENIED' ? (
+        <div className="border border-grey-mid p-3 space-y-1">
+          <p className="font-mono text-xs uppercase tracking-wider text-grey-light">
+            ● NO ACCESS TO SWIFT POS HEALTH
           </p>
-          <Button size="sm" variant="ghost" onClick={testConnection} loading={checking}>
-            TEST CONNECTION
-          </Button>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            YOUR ACCOUNT NEEDS THE OPS → INVENTORY VIEW GRANT.
+          </p>
         </div>
-        <p className={`font-mono text-2xs uppercase ${toneText}`}>LAST MESSAGE: {lastMessage}</p>
-        <div className="grid gap-x-6 gap-y-1 font-mono text-2xs uppercase text-grey-light sm:grid-cols-2">
-          <span>
-            IDENTITY: <span className="text-white">{identityLine}</span>
-          </span>
-          <span>
-            LOOKUPS: <span className="text-white">{lookupsLine}</span>
-          </span>
-          <span className="sm:col-span-2">
-            {healthLine}
-          </span>
-          <span>
-            LAST CHECKED: <span className="text-white">{lastChecked ?? 'NEVER'}</span>
-          </span>
-          <span className="truncate">
-            EFFECTIVE URL: <span className="text-white">{effectiveUrl ?? 'NOT SET'}</span>
-          </span>
+      ) : healthAccess === 'NOT_CONFIGURED' ? (
+        <div className="border border-grey-mid p-3 space-y-1">
+          <p className="font-mono text-xs uppercase tracking-wider text-grey-light">
+            ● NOT CONFIGURED
+          </p>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            SAVE THE SWIFTDOSNET URL BELOW, THEN TEST CONNECTION.
+          </p>
         </div>
-        {healthNote && <p className="font-mono text-xs text-danger">{healthNote}</p>}
-      </div>
+      ) : (
+        <div className={`border ${toneBorder} p-3 space-y-1.5`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className={`font-mono text-xs uppercase tracking-wider ${toneText}`}>
+              ● {verdict}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-2xs uppercase text-grey-light">SAVE THE URL FIRST</span>
+              <Button size="sm" variant="ghost" onClick={testConnection} loading={checking}>
+                TEST CONNECTION
+              </Button>
+            </div>
+          </div>
+          <p className={`font-mono text-2xs uppercase ${toneText}`}>LAST MESSAGE: {lastMessage}</p>
+          <div className="grid gap-x-6 gap-y-1 font-mono text-2xs uppercase text-grey-light sm:grid-cols-2">
+            <span>
+              IDENTITY: <span className="text-white">{identityLine}</span>
+            </span>
+            <span>
+              LOOKUPS: <span className="text-white">{lookupsLine}</span>
+            </span>
+            <span className="sm:col-span-2">
+              {healthLine}
+            </span>
+            <span>
+              LAST CHECKED: <span className="text-white">{lastChecked ?? 'NEVER'}</span>
+            </span>
+            <span className="truncate">
+              EFFECTIVE URL: <span className="text-white">{effectiveUrl ?? 'NOT SET'}</span>
+            </span>
+          </div>
+          {healthNote && <p className="font-mono text-xs text-danger">{healthNote}</p>}
+        </div>
+      )}
 
       {/* Connection */}
       <div className="border border-grey-mid p-3 space-y-2">

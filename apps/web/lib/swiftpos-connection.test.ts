@@ -322,8 +322,10 @@ describe('swiftPosHealthTone — MISSING is amber, never green', () => {
     expect(swiftPosHealthTone({ ok: false, identity: identity('OK') })).toBe('DANGER')
   })
 
-  it('keys amber off MISSING even when the check itself succeeded', () => {
+  it('keys amber off MISSING only while the link itself works', () => {
     expect(swiftPosHealthTone({ ok: true, identity: identity('MISSING') })).toBe('WARN')
+    // An older build with a failed lookup is an outage, not "unverified".
+    expect(swiftPosHealthTone({ ok: false, identity: identity('MISSING') })).toBe('DANGER')
   })
 
   it('is red for MISMATCH / AUTH_REQUIRED / UNREACHABLE', () => {
@@ -351,6 +353,12 @@ describe('swiftPosHealthState — dashboard staleness', () => {
   it('is stale after 36 hours even when the last check passed', () => {
     const state = swiftPosHealthState(new Date('2026-11-28T12:00:00Z'), true, 'CONNECTED', NOW)
     expect(state).toEqual({ ok: false, stale: true, message: 'LAST CHECK WAS 48H AGO' })
+  })
+
+  it('keeps a check exactly 36 hours old current (threshold is >36h)', () => {
+    expect(
+      swiftPosHealthState(new Date('2026-11-29T00:00:00Z'), true, 'CONNECTED', NOW),
+    ).toEqual({ ok: true, stale: false, message: 'CONNECTED' })
   })
 
   it('reports the cached verdict when the check is fresh', () => {

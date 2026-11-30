@@ -55,6 +55,8 @@ function mockFetch(options: {
   post?: unknown
   postOk?: boolean
   postStatus?: number
+  healthOk?: boolean
+  healthStatus?: number
 } = {}) {
   return vi.fn((url: string, init?: RequestInit) => {
     const u = String(url)
@@ -62,7 +64,7 @@ function mockFetch(options: {
       if (init?.method === 'POST') {
         return healthResponse(options.post ?? null, options.postOk ?? true, options.postStatus ?? 200)
       }
-      return healthResponse(options.health ?? null)
+      return healthResponse(options.health ?? null, options.healthOk ?? true, options.healthStatus ?? 200)
     }
     if (u.startsWith('/api/admin/swiftpos/sales')) return healthResponse(REPORT)
     if (u.startsWith('/api/admin/venues')) {
@@ -109,6 +111,19 @@ describe('SwiftPosSalesClient', () => {
     expect(screen.getByText('HEALTH: NOT AVAILABLE')).toBeTruthy()
     expect(screen.getByText('4 MIN AGO')).toBeTruthy()
     expect(screen.getByText('http://swift:5080')).toBeTruthy()
+    // TEST CONNECTION checks the saved URL, never the unsaved input.
+    expect(screen.getByText('SAVE THE URL FIRST')).toBeTruthy()
+  })
+
+  it('treats a PR 1 snapshot with no health key as HEALTH: NOT AVAILABLE', async () => {
+    const legacy = { ...snapshot('OK') } as Record<string, unknown>
+    delete legacy.health
+    useFetch({ health: { snapshot: legacy } })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('● CONNECTED')).toBeTruthy())
+    expect(screen.getByText('HEALTH: NOT AVAILABLE')).toBeTruthy()
   })
 
   it('shows amber for a MISSING identity even when the check reports ok', async () => {
@@ -121,6 +136,22 @@ describe('SwiftPosSalesClient', () => {
     expect(verdict.className).toContain('text-warning')
     expect(verdict.className).not.toContain('text-success')
     expect(screen.getByText('MISSING — AUTH NONE')).toBeTruthy()
+  })
+
+  it('shows red for a MISSING identity when the link itself failed', async () => {
+    useFetch({
+      health: {
+        snapshot: snapshot('MISSING', {
+          ok: false,
+          message: 'NOT CONNECTED — SwiftDOSnet returned 503',
+        }),
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('● NOT CONNECTED')).toBeTruthy())
+    expect(screen.getByText('● NOT CONNECTED').className).toContain('text-danger')
   })
 
   it('shows red for a contract mismatch', async () => {
@@ -152,6 +183,55 @@ describe('SwiftPosSalesClient', () => {
     await waitFor(() =>
       expect(screen.getByText('HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK')).toBeTruthy(),
     )
+  })
+
+  it('treats a missing health grant (403) as neutral, not an outage', async () => {
+    useFetch({ health: { error: 'Forbidden' }, healthOk: false, healthStatus: 403 })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('● NO ACCESS TO SWIFT POS HEALTH')).toBeTruthy())
+    expect(screen.getByText('● NO ACCESS TO SWIFT POS HEALTH').className).toContain('text-grey-light')
+    expect(screen.queryByText('● NOT CONNECTED')).toBeNull()
+    expect(screen.queryByText('TEST CONNECTION')).toBeNull()
+  })
+
+  it('treats an unconfigured venue (400) as neutral NOT CONFIGURED', async () => {
+    useFetch({
+      health: { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
+      healthOk: false,
+      healthStatus: 400,
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('● NOT CONFIGURED')).toBeTruthy())
+    expect(screen.getByText('● NOT CONFIGURED').className).toContain('text-grey-light')
+    expect(screen.queryByText('● NOT CONNECTED')).toBeNull()
+    expect(screen.queryByText('TEST CONNECTION')).toBeNull()
+  })
+
+  it('shows red when TEST CONNECTION receives a 502 with a snapshot', async () => {
+    useFetch({
+      health: null,
+      post: {
+        error: 'COULD NOT REACH SWIFTDOSNET: connection refused',
+        snapshot: snapshot('OK', {
+          ok: false,
+          message: 'NOT CONNECTED — COULD NOT REACH SWIFTDOSNET: connection refused',
+        }),
+      },
+      postOk: false,
+      postStatus: 502,
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('● NOT CHECKED YET')).toBeTruthy())
+    fireEvent.click(screen.getByText('TEST CONNECTION'))
+
+    await waitFor(() => expect(screen.getByText('● NOT CONNECTED')).toBeTruthy())
+    expect(screen.getByText('● NOT CONNECTED').className).toContain('text-danger')
   })
 
   it('TEST CONNECTION forces a POST and shows the refreshed verdict', async () => {

@@ -49,10 +49,11 @@ export interface SwiftPosCheckResult {
   snapshot: SwiftPosHealthSnapshot
 }
 
-/** One row from the daily runner — either a real check or a same-day skip. */
+/** One row from the daily runner — a real check, a same-day skip, or a crash. */
 export type SwiftPosHealthRunRow =
-  | { venueId: string; skipped: string; result?: undefined }
-  | { venueId: string; skipped?: undefined; result: SwiftPosCheckResult }
+  | { venueId: string; skipped: string; result?: undefined; error?: undefined }
+  | { venueId: string; result: SwiftPosCheckResult; skipped?: undefined; error?: undefined }
+  | { venueId: string; error: string; skipped?: undefined; result?: undefined }
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -170,9 +171,11 @@ export async function checkSwiftPosVenue(
 }
 
 /**
- * The daily check (internal cron, 04:00 venue-local): every active non-demo
- * venue with a SwiftDOSNet URL, at most once per venue-local day. With no
- * configured venue this returns immediately — **no network calls at all**.
+ * The daily check (internal cron, 04:00 in the app's `DEFAULT_TIMEZONE`): every
+ * active non-demo venue with a SwiftDOSNet URL. A venue already checked earlier
+ * the same **venue-local** day is skipped. With no configured venue this
+ * returns immediately — **no network calls at all**. One venue throwing never
+ * aborts the run: it is recorded as an `error` row and the rest continue.
  */
 export async function runSwiftPosHealthChecks(args: {
   now?: Date
@@ -205,7 +208,12 @@ export async function runSwiftPosHealthChecks(args: {
       continue
     }
 
-    rows.push({ venueId: venue.id, result: await checkSwiftPosVenue(venue, { now, force: true }) })
+    try {
+      rows.push({ venueId: venue.id, result: await checkSwiftPosVenue(venue, { now, force: true }) })
+    } catch (e) {
+      // A DB/cache write failure on one venue must not stop the others.
+      rows.push({ venueId: venue.id, error: errorText(e) })
+    }
   }
   return rows
 }

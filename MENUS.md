@@ -413,19 +413,21 @@ remains read-only; no stock was mutated.
 ### Built (observability, 2026-12 — PR 2 of #221)
 
 - **Health detail.** The check probes `/api/health` (per-source freshness /
-  worker state) and falls back to `/api/status` (`lastSyncAt`), labelled
+  worker state) and falls back to `/api/status?limit=1` (`lastSyncAt`), labelled
   `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK`; when neither exists it
   records `HEALTH: NOT AVAILABLE` (the current vendor build). `/api/diagnostics`
   is never called. Health never makes a reachable link fail.
 - **Settings strip.** `SwiftPosSalesClient` shows a status strip driven by the
   cached `GET /api/admin/swiftpos/health` (verdict, last message, identity
   status, lookups counts, health line, `LAST CHECKED`, effective URL) with
-  **TEST CONNECTION** forcing the `POST`. Amber for a `MISSING` identity even
-  when lookups answered; red for `MISMATCH` / `AUTH_REQUIRED` / `UNREACHABLE`;
-  green only for `OK`.
-- **Daily check.** The internal cron runs `runSwiftPosHealthChecks` at 04:00
-  (venue-local, one check per configured non-demo venue per day; no network
-  calls when no venue has a URL). The failure is cached like a manual check.
+  **TEST CONNECTION** forcing the `POST` (against the saved URL). Amber for a
+  `MISSING` identity while lookups answer; red for `MISMATCH` /
+  `AUTH_REQUIRED` / `UNREACHABLE` or a failed check; green only for `OK`.
+  `NOT CONFIGURED` and `NO ACCESS TO SWIFT POS HEALTH` are neutral grey.
+- **Daily check.** The internal cron runs `runSwiftPosHealthChecks` at 04:00 in
+  `DEFAULT_TIMEZONE`; one check per configured non-demo venue per **venue-local**
+  day, and no network calls when no venue has a URL. One venue throwing is
+  recorded and the run continues.
 - **Dashboard ATTENTION.** `GET /api/admin/dashboard/widgets` returns
   `swiftPosHealth`; ATTENTION shows `SWIFT POS LINK — …` when the last check
   failed or is older than 36 h (never for a venue with no URL).

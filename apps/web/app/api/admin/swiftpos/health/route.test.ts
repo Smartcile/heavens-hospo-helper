@@ -254,7 +254,10 @@ describe('POST /api/admin/swiftpos/health', () => {
     expect(body.snapshot.health).toMatchObject({ source: 'NONE', available: false })
     expect(body.snapshot.health.message).toBe('HEALTH: NOT AVAILABLE')
     expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledWith('http://swift-a:5080', '/api/health')
-    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledWith('http://swift-a:5080', '/api/status')
+    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledWith(
+      'http://swift-a:5080',
+      '/api/status?limit=1',
+    )
   })
 
   it('falls back to /api/status when /api/health is missing', async () => {

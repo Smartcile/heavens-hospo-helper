@@ -197,7 +197,8 @@ export function parseSwiftPosVersion(raw: unknown): SwiftPosIdentity {
 export const SWIFTPOS_HEALTH_STALE_HOURS = 36
 
 export const SWIFTPOS_HEALTH_PATH = '/api/health'
-export const SWIFTPOS_STATUS_PATH = '/api/status'
+/** `/api/status` is warehouse state (`lastSyncAt`); `limit=1` keeps it cheap. */
+export const SWIFTPOS_STATUS_PATH = '/api/status?limit=1'
 
 /** The raw result of one best-effort endpoint probe. */
 export interface SwiftPosProbeResponse {
@@ -421,11 +422,13 @@ export function swiftPosHealthTone(
 ): SwiftPosHealthTone {
   if (!snapshot) return 'IDLE'
   const status = snapshot.identity?.status ?? null
-  if (status === 'MISSING') return 'WARN'
+  // MISSING is only amber while the link itself works. A failed lookup on an
+  // older build (no /api/version) must read red, not "identity unverified".
+  if (status === 'MISSING') return snapshot.ok === true ? 'WARN' : 'DANGER'
   if (status === 'MISMATCH' || status === 'AUTH_REQUIRED' || status === 'UNREACHABLE') {
     return 'DANGER'
   }
-  if (status === 'OK') return snapshot.ok === true ? 'OK' : 'DANGER'
+  // `OK`, or a legacy cached snapshot with no identity: trust the check result.
   return snapshot.ok === true ? 'OK' : 'DANGER'
 }
 

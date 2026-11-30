@@ -138,6 +138,24 @@ describe('runSwiftPosHealthChecks', () => {
 
     expect(rows.map((r) => r.result?.venueId)).toEqual(['v1', 'v2'])
   })
+
+  it('continues after one venue throws and records a failed row', async () => {
+    venueMock.findMany.mockResolvedValue([
+      venueRow({ id: 'v1' }),
+      venueRow({ id: 'v2', swiftPosBaseUrl: 'http://swift-v2:5080' }),
+    ])
+    // v1's cache write blows up; v2 must still be checked.
+    venueMock.update.mockImplementation(({ where }: { where: { id: string } }) =>
+      where.id === 'v1' ? Promise.reject(new Error('db write failed')) : Promise.resolve({ id: 'v2' }),
+    )
+
+    const rows = await runSwiftPosHealthChecks({ now: NOW })
+
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({ venueId: 'v1', error: 'db write failed' })
+    expect(rows[0].result).toBeUndefined()
+    expect(rows[1]).toMatchObject({ venueId: 'v2', result: { ok: true } })
+  })
 })
 
 describe('checkSwiftPosVenue', () => {
@@ -222,11 +240,11 @@ describe('checkSwiftPosVenue', () => {
     )
   })
 
-  it('never calls /api/diagnostics', async () => {
+  it('probes /api/health then /api/status?limit=1 — never /api/diagnostics', async () => {
     await checkSwiftPosVenue(venueRow(), { now: NOW })
 
     const paths = probeMock.mock.calls.map((call) => call[1])
-    expect(paths).toEqual(['/api/health', '/api/status'])
+    expect(paths).toEqual(['/api/health', '/api/status?limit=1'])
     expect(paths).not.toContain('/api/diagnostics')
   })
 })

@@ -4,9 +4,9 @@
 // Started once from instrumentation.ts on server boot.
 //
 // Jobs:
-//   EXPIRY SCAN    — daily at 03:00 (DEFAULT_TIMEZONE)
-//   SWIFTPOS HEALTH — daily at 04:00 (one request per configured venue)
-//   PARKING HEALTH — daily at 05:00
+//   EXPIRY SCAN     — daily at 03:00 (DEFAULT_TIMEZONE)
+//   SWIFTPOS HEALTH — daily at 04:00 (DEFAULT_TIMEZONE; one request per configured venue)
+//   PARKING HEALTH  — daily at 05:00
 //
 // WooCommerce background pulls were removed in Phase 0 of the integration
 // retirement. Disable with INTERNAL_CRON=false to use an external scheduler
@@ -91,8 +91,9 @@ async function tick(state: CronState) {
       const rows = await runSwiftPosHealthChecks({ now })
       const checked = rows.filter((r) => r.result)
       const failed = checked.filter((r) => r.result && !r.result.ok)
+      const errored = rows.filter((r) => r.error)
       console.log(
-        `[internal-cron] swiftpos health: ${checked.length} checked, ${failed.length} failed, ${rows.length - checked.length} skipped`,
+        `[internal-cron] swiftpos health: ${checked.length} checked, ${failed.length} failed, ${errored.length} errored, ${rows.length - checked.length - errored.length} skipped`,
       )
     } catch (e) {
       console.error('[internal-cron] swiftpos health failed:', e)
