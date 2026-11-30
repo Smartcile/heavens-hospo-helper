@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, resolveScopedVenueId, bcrypt, resolveSwiftPosIdentity } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, resolveScopedVenueId, bcrypt, resolveSwiftPosIdentity, fetchLookups } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
     staff: { findMany: vi.fn(), update: vi.fn(), create: vi.fn() },
@@ -11,6 +11,7 @@ const { prisma, getServerSession, guardAccess, resolveScopedVenueId, bcrypt, res
   resolveScopedVenueId: vi.fn(),
   bcrypt: { hash: vi.fn(), compare: vi.fn() },
   resolveSwiftPosIdentity: vi.fn(),
+  fetchLookups: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -19,12 +20,17 @@ vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('bcryptjs', () => ({ default: bcrypt }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
-vi.mock('@/lib/swiftpos.server', () => ({ fetchLookups: vi.fn() }))
+vi.mock('@/lib/swiftpos.server', () => ({ fetchLookups }))
 vi.mock('@/lib/swiftpos-identity.server', () => ({ resolveSwiftPosIdentity }))
 
-import { POST } from './route'
+import { GET, POST } from './route'
 
 const req = (body: unknown) => ({ json: async () => body } as unknown as NextRequest)
+const getReq = () =>
+  ({
+    nextUrl: new URL('http://localhost/api/admin/swiftpos/staff'),
+    json: async () => null,
+  }) as unknown as NextRequest
 
 const target = {
   id: 's1',
@@ -40,13 +46,40 @@ beforeEach(() => {
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
-  prisma.venue.findUnique.mockResolvedValue({ id: 'v1' })
+  prisma.venue.findUnique.mockResolvedValue({ id: 'v1', name: 'VENUE', swiftPosBaseUrl: 'http://swift:5080' })
   prisma.staff.findMany.mockResolvedValue([target])
   prisma.staff.update.mockImplementation(
     async ({ data }: { data: Record<string, unknown> }) => ({ id: 's1', ...data }),
   )
   bcrypt.hash.mockResolvedValue('hashed-pin')
   bcrypt.compare.mockResolvedValue(false)
+  resolveSwiftPosIdentity.mockResolvedValue({
+    status: 'OK',
+    service: 'SwiftDOSNet',
+    apiVersion: '1',
+    authMode: 'none',
+    message: 'SWIFTDOSNET — API 1 — AUTH NONE',
+    canProceed: true,
+  })
+})
+
+describe('GET /api/admin/swiftpos/staff identity guard', () => {
+  it('blocks the clerk list on a MISMATCH before calling SwiftDOSnet', async () => {
+    resolveSwiftPosIdentity.mockResolvedValue({
+      status: 'MISMATCH',
+      service: 'OtherPOS',
+      apiVersion: '1',
+      authMode: 'none',
+      message: 'NOT A SWIFTDOSNET ENDPOINT',
+      canProceed: false,
+    })
+
+    const res = await GET(getReq())
+
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toBe('NOT A SWIFTDOSNET ENDPOINT')
+    expect(fetchLookups).not.toHaveBeenCalled()
+  })
 })
 
 describe('POST /api/admin/swiftpos/staff LINK', () => {

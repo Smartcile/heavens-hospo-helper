@@ -7,7 +7,7 @@ import type { Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { fetchLookups } from '@/lib/swiftpos.server'
-import { fetchSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import {
   buildSwiftPosHealthSnapshot,
   summariseLookupCounts,
@@ -114,8 +114,10 @@ export async function POST(req: NextRequest) {
   const baseUrl = venue.swiftPosBaseUrl
 
   const startedAt = Date.now()
-  // Force: TEST CONNECTION must never answer from the short identity cache.
-  const identity = await fetchSwiftPosIdentity(baseUrl)
+  // Force: TEST CONNECTION must never answer from the short identity cache, and
+  // a fresh MISMATCH/AUTH_REQUIRED must replace a cached OK so the data routes
+  // see the same verdict within this request.
+  const identity = await resolveSwiftPosIdentity(baseUrl, { force: true })
   const checkedAt = new Date().toISOString()
 
   // A wrong service, an apiVersion drift or a vendor AUTH REQUIRED mode is a

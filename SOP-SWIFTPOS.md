@@ -48,8 +48,10 @@ URL is saved (`PUT /api/admin/venues/[id]`, **422** on failure):
 - Ports **1433 / 1434** are rejected.
 - Trailing slashes are stripped.
 
-The same validator is used by the health route and covered by tests, so a typo
-cannot point the app at the POS database.
+The validator runs on the venue save only (`PUT /api/admin/venues/[id]`,
+**422** on failure). The health and data routes do **not** re-validate: they
+fetch the stored value, so a legacy row saved before this rule simply fails as
+an unreachable target until it is re-saved.
 
 ---
 
@@ -60,9 +62,8 @@ cannot point the app at the POS database.
 | Identity | `GET /api/version` → `{ service: "SwiftDOSNet", apiVersion: "1", authMode: "none" \| "token" }` |
 | Identity auth | Unauthenticated metadata, never touches the DB |
 | Versioning | No `/v1` URL prefix — `apiVersion` is a contract label |
-| Auth (v1) | `Authorization: Bearer <token>` only, **not implemented in HHH yet** (`AUTH NONE` stage) |
+| Auth staging | HHH ships `AUTH NONE` until PR 5. The SwiftDOSNet v1 contract supports `authMode: "none" \| "token"` (Bearer `sdos_…`); token storage/header injection is the blocked PR 5, after SwiftDOSnet lands auth |
 | Auth errors | `401 { error: "AUTH_REQUIRED" \| "AUTH_INVALID" }`, `403 { error: "SCOPE_DENIED" }` |
-| Auth staging | HHH ships `AUTH NONE`. Token storage/header injection is the blocked PR 5, after SwiftDOSnet lands auth |
 
 Endpoints HHH consumes: `/api/version`, `/api/lookups`, `/api/products`,
 `/api/analytics/sales`, `/api/table-tracking/kitchen-dockets`.
@@ -101,8 +102,9 @@ The result is cached on the venue:
 | `swiftPosLastCheck` | JSON snapshot (`message`, `identity`, `counts`, `latencyMs`, `checkedAt`, `baseUrl`) |
 
 - A failed check is **also cached** (502/409) so the UI can show the reason.
-- Guard: `ops.inventory.view`. MANAGER is venue-locked to the active venue;
-  ADMIN must name an accessible venue.
+- Guard: `ops.inventory.view`. MANAGER is venue-locked to the active venue; an
+  ADMIN may name an accessible venue (with none, `resolveScopedVenueId` falls
+  back to the session's home venue).
 - `/api/lookups` is the only reachability probe in PR 1. `/api/health` (per-source
   freshness) and the daily 04:00 check are PR 2; `/api/diagnostics` is dropped.
 - Identity cache in the app process: 5 minutes (`resolveSwiftPosIdentity`), so
@@ -173,8 +175,9 @@ no live venue data leaves the site.
 
 - Every POS call is **read-only**. Nothing writes to SwiftPOS or SwiftDOSnet;
   stock drawdown is a report, never a deduction (#116).
-- SwiftDOSnet is unauthenticated in v1 — keep it on the private link and never
-  expose port 5080 publicly.
+- HHH ships `AUTH NONE` until PR 5; the SwiftDOSNet v1 contract supports
+  `authMode: none | token`, and its token auth is the vendor-side prerequisite.
+  Keep the link private and never expose port 5080 publicly.
 - Sales/docket dates follow SwiftDOSnet's wall clock; the app assumes it matches
   the venue timezone.
 - The manager-editable URL is an SSRF surface: validation narrows it (http/

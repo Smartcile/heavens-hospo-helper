@@ -32,6 +32,21 @@ describe('normaliseSwiftPosBaseUrl', () => {
     })
   })
 
+  it('accepts uppercase schemes, localhost, Docker hostnames and multi-slash paths', () => {
+    expect(normaliseSwiftPosBaseUrl('HTTP://LOCALHOST:5080')).toEqual({
+      ok: true,
+      url: 'http://localhost:5080',
+    })
+    expect(normaliseSwiftPosBaseUrl('http://host.docker.internal:5080')).toEqual({
+      ok: true,
+      url: 'http://host.docker.internal:5080',
+    })
+    expect(normaliseSwiftPosBaseUrl('http://host:5080/api//')).toEqual({
+      ok: true,
+      url: 'http://host:5080/api',
+    })
+  })
+
   it('requires a value and a scheme', () => {
     expect(normaliseSwiftPosBaseUrl('')).toMatchObject({ ok: false, error: /REQUIRED/ })
     expect(normaliseSwiftPosBaseUrl(null)).toMatchObject({ ok: false, error: /REQUIRED/ })

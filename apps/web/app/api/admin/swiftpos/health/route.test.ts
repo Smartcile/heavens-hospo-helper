@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   fetchLookups: vi.fn(),
-  fetchSwiftPosIdentity: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn(), update: vi.fn() },
   },
@@ -16,11 +15,14 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
 vi.mock('@/lib/swiftpos.server', () => ({ fetchLookups: mocks.fetchLookups }))
-vi.mock('@/lib/swiftpos-identity.server', () => ({
-  fetchSwiftPosIdentity: mocks.fetchSwiftPosIdentity,
-}))
 
+// The identity helper is deliberately NOT mocked: the health POST must refresh
+// the same cache the data routes read (reviewer finding on PR 1).
 import { GET, POST } from './route'
+import {
+  resetSwiftPosIdentityCache,
+  resolveSwiftPosIdentity,
+} from '@/lib/swiftpos-identity.server'
 
 function session(role: 'ADMIN' | 'MANAGER', homeVenueId: string, availableVenueIds: string[]) {
   return {
@@ -50,14 +52,23 @@ function venueRow(id: string, overrides: Record<string, unknown> = {}) {
   }
 }
 
-const OK_IDENTITY = {
-  status: 'OK',
-  service: 'SwiftDOSNet',
-  apiVersion: '1',
-  authMode: 'none',
-  message: 'SWIFTDOSNET — API 1 — AUTH NONE',
-  canProceed: true,
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status < 400,
+    status,
+    statusText: status === 200 ? 'OK' : 'Error',
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  } as unknown as Response
 }
+
+function mockVersion(body: unknown, status = 200): void {
+  globalThis.fetch = vi.fn(() =>
+    Promise.resolve(jsonResponse(body, status)),
+  ) as unknown as typeof fetch
+}
+
+const VERSION = { service: 'SwiftDOSNet', apiVersion: '1', authMode: 'none' }
 
 const LOOKUPS = {
   locations: [{}, {}, {}],
@@ -67,9 +78,10 @@ const LOOKUPS = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetSwiftPosIdentityCache()
+  mockVersion(VERSION)
   mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
   mocks.guardAccess.mockResolvedValue(null)
-  mocks.fetchSwiftPosIdentity.mockResolvedValue(OK_IDENTITY)
   mocks.fetchLookups.mockResolvedValue(LOOKUPS)
   mocks.prisma.venue.update.mockResolvedValue({ id: 'A' })
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
@@ -134,7 +146,6 @@ describe('GET /api/admin/swiftpos/health', () => {
     expect(res.status).toBe(200)
     expect(body).toMatchObject({ lastCheckOk: true, snapshot })
     expect(mocks.fetchLookups).not.toHaveBeenCalled()
-    expect(mocks.fetchSwiftPosIdentity).not.toHaveBeenCalled()
   })
 })
 
@@ -153,7 +164,6 @@ describe('POST /api/admin/swiftpos/health', () => {
     expect(body.snapshot.message).toBe(
       'CONNECTED — SWIFTDOSNET — API 1 — AUTH NONE — 3 LOCATIONS — 12 TERMINALS — 63 CLERKS',
     )
-    expect(mocks.fetchSwiftPosIdentity).toHaveBeenCalledWith('http://swift-a:5080')
     expect(mocks.prisma.venue.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'A' },
@@ -162,15 +172,28 @@ describe('POST /api/admin/swiftpos/health', () => {
     )
   })
 
+  it('refreshes a cached OK when the forced check reports a mismatch', async () => {
+    // Seed the cache the data routes read with a good identity.
+    const cached = await resolveSwiftPosIdentity('http://swift-a:5080')
+    expect(cached.status).toBe('OK')
+
+    // The vendor target changed; TEST CONNECTION must override the cached OK.
+    mockVersion({ service: 'OtherPOS', apiVersion: '1', authMode: 'none' })
+    const res = await POST(request('/api/admin/swiftpos/health'))
+    const body = await res.json()
+
+    expect(res.status).toBe(409)
+    expect(body.snapshot.identity.status).toBe('MISMATCH')
+    expect(body.error).toBe('NOT A SWIFTDOSNET ENDPOINT')
+
+    // ...and the cache now matches the health verdict for the data routes.
+    const after = await resolveSwiftPosIdentity('http://swift-a:5080')
+    expect(after.status).toBe('MISMATCH')
+    expect(after.canProceed).toBe(false)
+  })
+
   it('fails closed on an identity mismatch and still caches the failure', async () => {
-    mocks.fetchSwiftPosIdentity.mockResolvedValue({
-      status: 'MISMATCH',
-      service: 'OtherPOS',
-      apiVersion: '1',
-      authMode: 'none',
-      message: 'NOT A SWIFTDOSNET ENDPOINT',
-      canProceed: false,
-    })
+    mockVersion({ service: 'OtherPOS', apiVersion: '1', authMode: 'none' })
 
     const res = await POST(request('/api/admin/swiftpos/health'))
     const body = await res.json()
@@ -198,14 +221,7 @@ describe('POST /api/admin/swiftpos/health', () => {
   })
 
   it('allows a MISSING identity (older build) when lookups answer', async () => {
-    mocks.fetchSwiftPosIdentity.mockResolvedValue({
-      status: 'MISSING',
-      service: null,
-      apiVersion: null,
-      authMode: null,
-      message: 'IDENTITY UNVERIFIED — SWIFTDOSNET BUILD HAS NO /api/version',
-      canProceed: true,
-    })
+    mockVersion({}, 404)
 
     const res = await POST(request('/api/admin/swiftpos/health'))
     const body = await res.json()
@@ -216,14 +232,7 @@ describe('POST /api/admin/swiftpos/health', () => {
   })
 
   it('short-circuits AUTH REQUIRED instead of calling lookups', async () => {
-    mocks.fetchSwiftPosIdentity.mockResolvedValue({
-      status: 'AUTH_REQUIRED',
-      service: 'SwiftDOSNet',
-      apiVersion: '1',
-      authMode: 'token',
-      message: 'AUTH REQUIRED — TOKEN NOT CONFIGURED',
-      canProceed: false,
-    })
+    mockVersion({ service: 'SwiftDOSNet', apiVersion: '1', authMode: 'token' })
 
     const res = await POST(request('/api/admin/swiftpos/health'))
     expect(res.status).toBe(409)

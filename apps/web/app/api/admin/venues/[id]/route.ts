@@ -36,15 +36,29 @@ export async function PUT(req: NextRequest, { params }: Params) {
   // schemes, userinfo, a query/hash and ports 1433/1434 are rejected (422).
   if (swiftPosBaseUrl !== undefined) {
     const raw = typeof swiftPosBaseUrl === 'string' ? swiftPosBaseUrl.trim() : ''
-    if (!raw) {
-      data.swiftPosBaseUrl = null
-    } else {
+    let nextUrl: string | null = null
+    if (raw) {
       const parsed = normaliseSwiftPosBaseUrl(raw)
       if (!parsed.ok) {
         return NextResponse.json({ error: parsed.error }, { status: 422 })
       }
-      data.swiftPosBaseUrl = parsed.url
+      nextUrl = parsed.url
     }
+
+    // A different target invalidates the cached connection check — the snapshot
+    // describes the old URL, not the new one. (The health/data routes cache
+    // their verdicts because a save does not re-run the check.)
+    const current = await prisma.venue.findUnique({
+      where: { id: params.id },
+      select: { swiftPosBaseUrl: true },
+    })
+    const previous = current?.swiftPosBaseUrl?.trim() || null
+    if (nextUrl !== previous) {
+      data.swiftPosLastCheckAt = null
+      data.swiftPosLastCheckOk = null
+      data.swiftPosLastCheck = Prisma.DbNull
+    }
+    data.swiftPosBaseUrl = nextUrl
   }
   if (externalRefreshMinutes !== undefined) data.externalRefreshMinutes = Number(externalRefreshMinutes) || 0
   // Roster availability cut-off (0 = no lock) — admin or the venue's manager.

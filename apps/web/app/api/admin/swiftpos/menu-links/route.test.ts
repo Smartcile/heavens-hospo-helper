@@ -114,6 +114,24 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
     expect(res.status).toBe(403)
     expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
   })
+
+  it('blocks the product list on a MISMATCH before calling SwiftDOSnet', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.resolveSwiftPosIdentity.mockResolvedValue({
+      status: 'MISMATCH',
+      service: 'OtherPOS',
+      apiVersion: '1',
+      authMode: 'none',
+      message: 'NOT A SWIFTDOSNET ENDPOINT',
+      canProceed: false,
+    })
+
+    const res = await GET(request('/api/admin/swiftpos/menu-links'))
+
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toBe('NOT A SWIFTDOSNET ENDPOINT')
+    expect(mocks.fetchProducts).not.toHaveBeenCalled()
+  })
 })
 
 describe('PUT /api/admin/swiftpos/menu-links venue scoping', () => {

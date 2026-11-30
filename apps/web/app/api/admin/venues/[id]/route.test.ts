@@ -4,13 +4,14 @@ import { NextRequest } from 'next/server'
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   venueUpdate: vi.fn(),
+  venueFindUnique: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({
-  prisma: { venue: { update: mocks.venueUpdate } },
-  Prisma: { DbNull: null },
+  prisma: { venue: { update: mocks.venueUpdate, findUnique: mocks.venueFindUnique } },
+  Prisma: { DbNull: 'DbNull' },
 }))
 
 import { PUT } from './route'
@@ -31,6 +32,9 @@ beforeEach(() => {
     user: { role: 'ADMIN', venueId: 'venue-1', availableVenueIds: [] },
   })
   mocks.venueUpdate.mockResolvedValue({ id: 'venue-1', workerSessionTimeoutMinutes: 15 })
+  // Default: the stored URL already matches the normalised form used in the
+  // "saves a normalised URL" case, so saving it is not a target change.
+  mocks.venueFindUnique.mockResolvedValue({ swiftPosBaseUrl: 'http://10.88.0.2:5080' })
 })
 
 describe('PUT /api/admin/venues/[id] — worker session timeout', () => {
@@ -93,11 +97,41 @@ describe('PUT /api/admin/venues/[id] — SwiftDOSnet URL validation', () => {
     })
   })
 
-  it('clears the URL when blank', async () => {
+  it('clears the URL and the cached connection check when blank', async () => {
     await PUT(request({ swiftPosBaseUrl: '   ' }), params)
     expect(mocks.venueUpdate).toHaveBeenLastCalledWith({
       where: { id: 'venue-1' },
-      data: { swiftPosBaseUrl: null },
+      data: {
+        swiftPosBaseUrl: null,
+        swiftPosLastCheckAt: null,
+        swiftPosLastCheckOk: null,
+        swiftPosLastCheck: 'DbNull',
+      },
+    })
+  })
+
+  it('clears the cached connection check when the target URL changes', async () => {
+    mocks.venueFindUnique.mockResolvedValue({ swiftPosBaseUrl: 'http://old:5080' })
+
+    const res = await PUT(request({ swiftPosBaseUrl: 'http://new:5080' }), params)
+
+    expect(res.status).toBe(200)
+    expect(mocks.venueUpdate).toHaveBeenLastCalledWith({
+      where: { id: 'venue-1' },
+      data: {
+        swiftPosBaseUrl: 'http://new:5080',
+        swiftPosLastCheckAt: null,
+        swiftPosLastCheckOk: null,
+        swiftPosLastCheck: 'DbNull',
+      },
+    })
+  })
+
+  it('keeps the cached connection check when the URL is unchanged', async () => {
+    await PUT(request({ swiftPosBaseUrl: 'http://10.88.0.2:5080/' }), params)
+    expect(mocks.venueUpdate).toHaveBeenLastCalledWith({
+      where: { id: 'venue-1' },
+      data: { swiftPosBaseUrl: 'http://10.88.0.2:5080' },
     })
   })
 
