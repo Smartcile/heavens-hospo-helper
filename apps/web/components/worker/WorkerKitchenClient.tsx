@@ -199,13 +199,13 @@ export function WorkerKitchenClient() {
   const hasData = tables.length > 0 || unassigned.length > 0
   const nowMs = Date.now()
 
-  const renderLine = (line: KitchenLine) => {
+  const renderLine = (line: KitchenLine, index: number) => {
     const state = statusById[line.id] ?? line
     const late = isWaitingTooLong(state.kitchenStatus, state.kitchenStatusAt, nowMs)
     const minutes = late ? waitingMinutes(state.kitchenStatusAt, nowMs) : null
 
     return (
-      <div key={line.id} className="px-3 py-2 space-y-2">
+      <div key={`${line.id}-${index}`} className="px-3 py-2 space-y-2">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <span className="font-mono text-sm text-white uppercase">{line.name}</span>
