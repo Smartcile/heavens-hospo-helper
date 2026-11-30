@@ -99,13 +99,42 @@ describe('POST /api/admin/import/staff-events', () => {
     expect(data.warnings).toContain('IMPORTED STAFF EVENTS ARE DRAFT - PUBLISH THEM TO SEND THE NOTICE TO STAFF')
   })
 
-  it('skips a row with no end time', async () => {
-    const bad = row({ values: { ...row().values, endTime: '' } })
-    const res = await POST(postReq({ rows: [bad] }))
+  it('defaults a missing end time instead of skipping the row', async () => {
+    const noEnd = row({ values: { ...row().values, endTime: '' } })
+    const res = await POST(postReq({ rows: [noEnd] }))
     const data = await res.json()
-    expect(data.created).toBe(0)
-    expect(data.skipped).toBe(1)
-    expect(prisma.staffEvent.create).not.toHaveBeenCalled()
+    expect(data.created).toBe(1)
+    expect(data.skipped).toBe(0)
+    expect(prisma.staffEvent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        startsAt: new Date('2026-11-12T18:00:00Z'),
+        endsAt: new Date('2026-11-12T19:00:00Z'),
+      }),
+    }))
+    expect(data.warnings.some((w: string) => w.includes('DEFAULTED TO 19:00'))).toBe(true)
+  })
+
+  it('creates a multi-day event from the imported end date', async () => {
+    const multi = row({ values: { ...row().values, endDate: '2026-11-14' } })
+    await POST(postReq({ rows: [multi] }))
+    expect(prisma.staffEvent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        startsAt: new Date('2026-11-12T18:00:00Z'),
+        endsAt: new Date('2026-11-14T20:00:00Z'),
+      }),
+    }))
+  })
+
+  it('closes an all-day event on its imported end date', async () => {
+    const allDay = row({ values: { ...row().values, allDay: true, startTime: '', endTime: '', endDate: '2026-11-13' } })
+    await POST(postReq({ rows: [allDay] }))
+    expect(prisma.staffEvent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        allDay: true,
+        startsAt: new Date('2026-11-12T00:00:00Z'),
+        endsAt: new Date('2026-11-13T23:59:00Z'),
+      }),
+    }))
   })
 
   it('creates a DRAFT with no invites and a loud warning when the audience is unknown', async () => {

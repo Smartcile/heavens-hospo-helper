@@ -1,15 +1,17 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Textarea } from '@/components/ui/Textarea'
 import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
+import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { ImportModal } from '@/components/import/ImportModal'
 import { getActiveVenueId } from '@/lib/active-venue'
-import type { AttendanceCounts } from '@/lib/staff-events'
+import { inlinePdfUrl } from '@/lib/pdf-actions'
+import { formatVenueStamp, type AttendanceCounts } from '@/lib/staff-events'
 import {
   buildStaffEventImportPrompt,
   matchStaffEventRows,
@@ -51,8 +53,23 @@ interface StaffLite {
   sections: { sectionId: string }[]
   positions: { positionId: string }[]
 }
-interface InviteRow { id: string; staffId: string; staffName: string; departmentName: string | null; response: string; reason: string | null; respondedAt: string | null }
-interface Detail extends StaffEvent { organiserName: string | null; invites: InviteRow[] }
+interface InviteRow {
+  id: string
+  staffId: string
+  staffName: string
+  departmentName: string | null
+  /** Live job titles held by the person (not sections). */
+  positionNames?: string[]
+  response: string
+  reason: string | null
+  respondedAt: string | null
+}
+interface Detail extends StaffEvent {
+  organiserName: string | null
+  /** Venue timezone for a real instant such as `respondedAt`. */
+  venueTimezone?: string | null
+  invites: InviteRow[]
+}
 
 const AUDIENCE_KINDS: { value: Audience['kind']; label: string }[] = [
   { value: 'DEPARTMENT', label: 'DEPARTMENT' },
@@ -75,6 +92,8 @@ const EMPTY = {
   description: '',
   location: '',
   date: todayKey(),
+  /** "" = the event closes on `date` (the everyday single-day event). */
+  endDate: '',
   startTime: '18:00',
   endTime: '20:00',
   allDay: false,
@@ -97,7 +116,12 @@ function timeOf(iso: string | null): string {
 }
 function whenLabel(e: StaffEvent): string {
   const day = new Date(e.startsAt).toLocaleDateString('en-NZ', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' })
-  if (e.allDay) return `${day} · ALL DAY`
+  const multiDay = !!e.endsAt && dateOf(e.startsAt) !== dateOf(e.endsAt)
+  const endDay = e.endsAt
+    ? new Date(e.endsAt).toLocaleDateString('en-NZ', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' })
+    : ''
+  if (e.allDay) return multiDay ? `${day} – ${endDay} · ALL DAY` : `${day} · ALL DAY`
+  if (multiDay) return `${day} ${timeOf(e.startsAt)} – ${endDay} ${timeOf(e.endsAt)}`
   return `${day} · ${timeOf(e.startsAt)}–${timeOf(e.endsAt)}`
 }
 
@@ -159,6 +183,10 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
   const [attendanceForEvent, setAttendanceForEvent] = useState<Detail | null>(null)
   const [attendanceLoading, setAttendanceLoading] = useState(false)
   const [reminding, setReminding] = useState<string | null>(null)
+  const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
+  // The operator's half-typed times while ALL DAY is ticked in the import
+  // preview, so unticking restores them instead of guessing.
+  const importTimesRef = useRef<Record<string, { startTime: string; endTime: string }>>({})
 
   const [importOpen, setImportOpen] = useState(false)
   const [importExisting, setImportExisting] = useState<{ id: string; name: string }[]>([])
@@ -208,6 +236,7 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
       description: e.description ?? '',
       location: e.location ?? '',
       date: dateOf(e.startsAt),
+      endDate: e.endsAt && dateOf(e.endsAt) !== dateOf(e.startsAt) ? dateOf(e.endsAt) : '',
       startTime: timeOf(e.startsAt) || '18:00',
       endTime: timeOf(e.endsAt) || '20:00',
       allDay: e.allDay,
@@ -310,6 +339,17 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
     setAttendanceLoading(false)
   }
 
+  /** The attendance sheet opens in the in-app viewer (never a stranded tab). */
+  function openAttendancePdf(e: { id: string; title: string }) {
+    const path = `/api/admin/staff-events/${e.id}/pdf`
+    setPdfTarget({
+      url: inlinePdfUrl(path),
+      downloadUrl: path,
+      filename: `STAFF EVENT ATTENDANCE - ${e.title}.pdf`,
+      title: 'STAFF EVENT ATTENDANCE',
+    })
+  }
+
   async function openImport() {
     const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
     const venueParam = activeVenueId ? `?venueId=${encodeURIComponent(activeVenueId)}` : ''
@@ -359,7 +399,10 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
                     <span className="text-success">{e.attendance.accepted} YES</span> · <span className="text-danger">{e.attendance.declined} NO</span> · <span className="text-warning">{e.attendance.maybe} MAYBE</span> · <span>{e.attendance.pending} NO REPLY</span>
                   </p>
                 </div>
-                <button onClick={() => showAttendance(e)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">ATTENDANCE</button>
+                <div className="flex items-center gap-3">
+                  <button onClick={() => showAttendance(e)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">ATTENDANCE</button>
+                  <button onClick={() => openAttendancePdf(e)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">PDF</button>
+                </div>
               </div>
               <div className="flex flex-wrap gap-3 pt-2 border-t border-grey-mid">
                 {e.status === 'DRAFT' && <button onClick={() => publish(e)} className="font-mono text-xs uppercase text-success hover:text-white transition-colors">PUBLISH</button>}
@@ -397,6 +440,12 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
               <Input label="End" type="time" value={form.endTime} onChange={(e) => setForm({ ...form, endTime: e.target.value })} />
             </div>
           )}
+          <Input
+            label="End date (optional — blank = same day)"
+            type="date"
+            value={form.endDate}
+            onChange={(e) => setForm({ ...form, endDate: e.target.value })}
+          />
           <div className="grid grid-cols-2 gap-3">
             <Input label="Response deadline date (optional)" type="date" value={form.responseDeadlineDate} onChange={(e) => setForm({ ...form, responseDeadlineDate: e.target.value })} />
             <Input label="Deadline time" type="time" value={form.responseDeadlineTime} onChange={(e) => setForm({ ...form, responseDeadlineTime: e.target.value })} />
@@ -475,6 +524,22 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
           <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
         ) : (
           <div className="space-y-3">
+            <div className="border border-grey-mid p-3 space-y-1">
+              <p className="font-mono text-sm font-semibold uppercase text-white">{attendanceForEvent.title}</p>
+              <p className="font-mono text-xs uppercase text-grey-light">
+                {whenLabel(attendanceForEvent)} · {attendanceForEvent.location?.trim() || 'LOCATION TBC'}
+              </p>
+              <p className="font-mono text-xs uppercase text-grey-light">
+                {attendanceForEvent.attendanceRequired ? 'REQUIRED' : 'OPTIONAL'} ·{' '}
+                {attendanceForEvent.allowMaybe ? 'MAYBE ALLOWED' : 'NO MAYBE'}
+                {attendanceForEvent.responseDeadline
+                  ? ` · REPLY BY ${dateOf(attendanceForEvent.responseDeadline)} ${timeOf(attendanceForEvent.responseDeadline)}`
+                  : ''}
+              </p>
+              <div className="pt-1">
+                <Button size="sm" variant="ghost" onClick={() => openAttendancePdf(attendanceForEvent)}>⬇ ATTENDANCE PDF</Button>
+              </div>
+            </div>
             <div className="grid grid-cols-4 gap-2">
               {[
                 { label: 'YES', value: attendanceForEvent.attendance.accepted, colour: 'text-success' },
@@ -492,10 +557,19 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
               {attendanceForEvent.invites.length === 0 ? (
                 <p className="p-2 font-mono text-xs text-grey-light">NOBODY INVITED.</p>
               ) : attendanceForEvent.invites.map((i) => (
-                <div key={i.id} className="p-2 flex items-center justify-between gap-2">
+                <div key={i.id} className="p-2 flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="font-mono text-xs text-white">{i.staffName}</div>
-                    {i.departmentName && <div className="font-mono text-2xs uppercase text-grey-light">{i.departmentName}</div>}
+                    {(i.departmentName || (i.positionNames?.length ?? 0) > 0) && (
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        {[i.departmentName, ...(i.positionNames ?? [])].filter(Boolean).join(' / ')}
+                      </div>
+                    )}
+                    {i.respondedAt && (
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        RESPONDED {formatVenueStamp(new Date(i.respondedAt), attendanceForEvent.venueTimezone)}
+                      </div>
+                    )}
                     {i.reason && <div className="font-mono text-2xs text-grey-light mt-0.5">REASON: {i.reason}</div>}
                   </div>
                   <span className={`font-mono text-2xs uppercase border px-1.5 py-0.5 shrink-0 ${
@@ -522,11 +596,36 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
           }}
           renderSummary={(v) => ({
             title: v.title,
-            meta: `${v.date}${v.allDay ? ' · ALL DAY' : ` · ${v.startTime}–${v.endTime}`}${v.audienceName ? ` · ${v.audienceName}` : ''}`,
+            meta: `${v.date}${v.endDate && v.endDate !== v.date ? ` → ${v.endDate}` : ''}${v.allDay ? ' · ALL DAY' : ` · ${v.startTime}–${v.endTime}`}${v.audienceName ? ` · ${v.audienceName}` : ''}`,
           })}
+          renderRowControls={(row, patch) => (
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={row.values.allDay}
+                aria-label={`ALL DAY FOR ${row.values.title}`}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    importTimesRef.current[row.id] = { startTime: row.values.startTime, endTime: row.values.endTime }
+                    patch({ allDay: true, startTime: '', endTime: '' })
+                  } else {
+                    const saved = importTimesRef.current[row.id]
+                    patch({
+                      allDay: false,
+                      startTime: saved?.startTime || '18:00',
+                      endTime: saved?.endTime || '20:00',
+                    })
+                  }
+                }}
+                className="w-3.5 h-3.5 accent-white"
+              />
+              <span className="font-mono text-xs uppercase text-grey-light">ALL DAY</span>
+            </label>
+          )}
           fields={[
             { key: 'title', label: 'TITLE' },
             { key: 'date', label: 'DATE (YYYY-MM-DD)' },
+            { key: 'endDate', label: 'END DATE (YYYY-MM-DD, BLANK = SAME DAY)' },
             { key: 'startTime', label: 'START (HH:mm)' },
             { key: 'endTime', label: 'END (HH:mm)' },
             { key: 'location', label: 'LOCATION' },
@@ -537,6 +636,8 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
           onImported={load}
         />
       )}
+
+      <PdfViewerModal target={pdfTarget} onClose={() => setPdfTarget(null)} />
     </div>
   )
 }
