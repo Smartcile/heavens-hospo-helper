@@ -65,9 +65,13 @@ export function parseSalesReportEnvelope(raw: unknown): SalesReportEnvelope {
   const o = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>
   const rawRows = Array.isArray(raw) ? raw : pick(o, 'rows', 'Rows')
   const declared = pick(o, 'truncated', 'Truncated')
-  const flag = declared === true || String(declared).toLowerCase() === 'true'
+  // A declared flag is authoritative either way — `truncated: false` on exactly
+  // 1,000 rows means the vendor says the page is whole.
+  if (declared === true || declared === false) return { rows, truncated: declared }
+  if (String(declared).toLowerCase() === 'true') return { rows, truncated: true }
+  if (String(declared).toLowerCase() === 'false') return { rows, truncated: false }
   const capReached = Array.isArray(rawRows) && rawRows.length >= SWIFTPOS_SALES_ROW_CAP
-  return { rows, truncated: flag || capReached }
+  return { rows, truncated: capReached }
 }
 
 function one(raw: unknown): SwiftPosSale[] {

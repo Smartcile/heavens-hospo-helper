@@ -93,6 +93,27 @@ describe('buildSalesReportPlan', () => {
     })
   })
 
+  it('fails a huge cartesian selection fast, before materialising it', () => {
+    const many = (n: number) => Array.from({ length: n }, (_, i) => i + 1)
+    const plan = buildSalesReportPlan(many(500), many(500))
+    expect(plan).toEqual({
+      ok: false,
+      combinations: 250_000,
+      error: `TOO MANY LOCATION/TERMINAL COMBINATIONS (250000) — NARROW THE FILTERS (MAX ${SWIFTPOS_MAX_REPORT_CALLS})`,
+    })
+  })
+
+  it('caps the repeatable-location bypass by its terminal count', () => {
+    const terminals = Array.from({ length: 17 }, (_, i) => i + 1)
+    expect(buildSalesReportPlan([1, 2], terminals, { repeatableLocation: true })).toMatchObject({
+      ok: false,
+      combinations: 17,
+    })
+    expect(buildSalesReportPlan([1, 2], terminals.slice(0, 16), { repeatableLocation: true })).toMatchObject({
+      ok: true,
+    })
+  })
+
   it('bypasses the N-call merge when the vendor supports a repeatable location', () => {
     // One call with every location when no terminal is chosen…
     expect(
@@ -153,6 +174,23 @@ describe('mapWithConcurrency', () => {
     ).rejects.toThrow('AUTH FAILED')
     // With one worker the failure at 2 stops 3..6 from starting.
     expect(started).toEqual([1, 2])
+  })
+
+  it('stops starting new work at the production limit of 4', async () => {
+    const started: number[] = []
+    await expect(
+      mapWithConcurrency(Array.from({ length: 20 }, (_, i) => i + 1), 4, async (n) => {
+        started.push(n)
+        if (n === 1) throw new Error('AUTH FAILED')
+        return n
+      }),
+    ).rejects.toThrow('AUTH FAILED')
+
+    // Only the first batch is in flight; the rest never start.
+    expect(started).toContain(1)
+    expect(started.length).toBeGreaterThan(1)
+    expect(started.length).toBeLessThanOrEqual(8)
+    expect(started.length).toBeLessThan(20)
   })
 })
 

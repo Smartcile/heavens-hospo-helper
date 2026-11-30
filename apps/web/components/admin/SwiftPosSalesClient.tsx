@@ -22,6 +22,7 @@ import { getActiveVenueId } from '@/lib/active-venue'
 import { salesRangeWarning } from '@/lib/swiftpos'
 import {
   SWIFTPOS_MAX_REPORT_CALLS,
+  SWIFTPOS_REPEATABLE_LOCATION,
   buildSalesReportPlan,
 } from '@/lib/swiftpos-multi'
 import {
@@ -155,10 +156,17 @@ export function SwiftPosSalesClient({
   role,
   sessionVenueId,
   defaultVenueId,
+  repeatableLocation = SWIFTPOS_REPEATABLE_LOCATION,
 }: {
   role: string
   sessionVenueId: string
   defaultVenueId?: string | null
+  /**
+   * Whether the vendor accepts one repeatable `location` parameter. Defaults to
+   * the shared constant; injectable so the wiring can be tested and so flipping
+   * the constant needs no change here.
+   */
+  repeatableLocation?: boolean
 }) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [baseUrl, setBaseUrl] = useState('')
@@ -258,7 +266,7 @@ export function SwiftPosSalesClient({
   }
 
   async function run() {
-    const plan = buildSalesReportPlan(locations, terminals)
+    const plan = buildSalesReportPlan(locations, terminals, { repeatableLocation })
     if (!plan.ok) {
       setError(plan.error)
       return
@@ -341,7 +349,7 @@ export function SwiftPosSalesClient({
   // no extra POS call. A snapshot from before PR 3 (or no check yet) has none.
   const lookupOptions = snapshot?.options ?? EMPTY_LOOKUP_OPTIONS
   const filterReady = lookupOptions.locations.length > 0 || lookupOptions.terminals.length > 0
-  const plan = buildSalesReportPlan(locations, terminals)
+  const plan = buildSalesReportPlan(locations, terminals, { repeatableLocation })
   const combinations = plan.ok ? plan.targets.length : plan.combinations
   const rangeWarning = from && to ? salesRangeWarning(from, to) : null
   const groups = report?.groups ?? []
@@ -672,8 +680,9 @@ function FilterRow({
   onToggle: (id: number) => void
   onClear: () => void
 }) {
-  // The POS filter values are numbers; a stray label-only entry is not filterable.
-  const usable = options.filter((option) => /^\d+$/.test(option.id))
+  // The POS filter values are positive numbers; a stray `0` or label-only entry
+  // is not filterable (the route rejects it), so it never renders as a chip.
+  const usable = options.filter((option) => /^[1-9]\d*$/.test(option.id))
   return (
     <div className="space-y-1">
       <div className="font-mono text-2xs uppercase text-grey-light">{label}</div>

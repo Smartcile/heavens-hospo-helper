@@ -12,6 +12,7 @@ import {
   salesRangeWarning,
 } from '@/lib/swiftpos'
 import {
+  SWIFTPOS_REPEATABLE_LOCATION,
   SWIFTPOS_REPORT_CONCURRENCY,
   buildSalesReportPlan,
   mapWithConcurrency,
@@ -29,13 +30,6 @@ import { computeSwiftPosConsumption } from '@/lib/swiftpos-consumption.server'
 import { summariseServes } from '@/lib/menu-serves'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
-
-/**
- * SwiftDOSnet takes ONE `location` per call today. Flip this when the vendor
- * ships a repeatable `location` parameter: the plan then makes one call per
- * terminal with every selected location, and the UI needs no change.
- */
-const REPEATABLE_LOCATION = false
 
 /** The labels cached by the connection check — no extra POS call per report. */
 function cachedLookupOptions(cached: unknown): SwiftPosLookupOptions {
@@ -102,7 +96,7 @@ export async function GET(req: NextRequest) {
   }
 
   const plan = buildSalesReportPlan(locations.ids, terminals.ids, {
-    repeatableLocation: REPEATABLE_LOCATION,
+    repeatableLocation: SWIFTPOS_REPEATABLE_LOCATION,
   })
   if (!plan.ok) return NextResponse.json({ error: plan.error }, { status: 422 })
 

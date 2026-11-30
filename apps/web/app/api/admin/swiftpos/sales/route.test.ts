@@ -352,6 +352,20 @@ describe('GET /api/admin/swiftpos/sales multi-location', () => {
     expect(mocks.prisma.menuItem.findMany).not.toHaveBeenCalled()
   })
 
+  it('aborts on a 403 (scope denied) the same way', async () => {
+    mocks.fetchProductSales.mockRejectedValue(
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden'),
+    )
+
+    const res = await GET(
+      request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02&location=1&location=2'),
+    )
+
+    expect(res.status).toBe(502)
+    expect((await res.json()).error).toContain('AUTH FAILED')
+    expect(mocks.prisma.menuItem.findMany).not.toHaveBeenCalled()
+  })
+
   it('returns a 502 with every failure when no combination succeeded', async () => {
     mocks.fetchProductSales.mockRejectedValue(new Error('connection refused'))
 

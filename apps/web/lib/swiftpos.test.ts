@@ -15,27 +15,30 @@ import {
 
 describe('parseSalesReportEnvelope', () => {
   const row = (key: string) => ({ key, qty: 1 })
+  const page = (n: number) => Array.from({ length: n }, (_, i) => row(`P${i}`))
 
-  it('reads the declared truncated flag (camel and Pascal)', () => {
-    expect(parseSalesReportEnvelope({ rows: [row('A')], truncated: true })).toMatchObject({
-      truncated: true,
-    })
-    expect(parseSalesReportEnvelope({ rows: [row('A')], Truncated: 'true' })).toMatchObject({
-      truncated: true,
-    })
-    expect(parseSalesReportEnvelope({ rows: [row('A')] })).toEqual({
-      rows: [{ inventoryCode: 'A', label: '', qty: 1, gross: 0, net: 0 }],
-      truncated: false,
-    })
+  it('returns a declared flag as-is — false on a full page is still whole', () => {
+    expect(parseSalesReportEnvelope({ rows: page(10), truncated: true }).truncated).toBe(true)
+    expect(parseSalesReportEnvelope({ rows: page(10), Truncated: 'true' }).truncated).toBe(true)
+    // An explicit `false` wins even at exactly the vendor cap.
+    expect(
+      parseSalesReportEnvelope({ rows: page(SWIFTPOS_SALES_ROW_CAP), truncated: false }).truncated,
+    ).toBe(false)
+    expect(
+      parseSalesReportEnvelope({ rows: page(SWIFTPOS_SALES_ROW_CAP), Truncated: 'false' }).truncated,
+    ).toBe(false)
   })
 
-  it('infers truncation when the vendor 1,000-row cap is reached', () => {
-    const rows = Array.from({ length: SWIFTPOS_SALES_ROW_CAP }, (_, i) => row(`P${i}`))
-    expect(parseSalesReportEnvelope({ rows }).truncated).toBe(true)
-    expect(parseSalesReportEnvelope({ rows: rows.slice(0, -1) }).truncated).toBe(false)
+  it('infers truncation from the raw page only when the flag is absent', () => {
+    expect(parseSalesReportEnvelope({ rows: page(SWIFTPOS_SALES_ROW_CAP) }).truncated).toBe(true)
+    expect(parseSalesReportEnvelope({ rows: page(SWIFTPOS_SALES_ROW_CAP - 1) }).truncated).toBe(false)
+    expect(parseSalesReportEnvelope({ rows: page(10) })).toEqual({
+      rows: page(10).map((r) => ({ inventoryCode: r.key, label: '', qty: 1, gross: 0, net: 0 })),
+      truncated: false,
+    })
     // The raw page counts, so an unkeyed row cannot hide a capped response.
     expect(
-      parseSalesReportEnvelope({ rows: [...rows.slice(0, -1), { qty: 1 }] }).truncated,
+      parseSalesReportEnvelope({ rows: [...page(SWIFTPOS_SALES_ROW_CAP - 1), { qty: 1 }] }).truncated,
     ).toBe(true)
   })
 

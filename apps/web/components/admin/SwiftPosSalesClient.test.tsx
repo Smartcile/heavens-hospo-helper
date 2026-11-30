@@ -457,4 +457,90 @@ describe('SwiftPosSalesClient', () => {
     await waitFor(() => expect(screen.queryByText('↻ RUN — PULL + DRAWDOWN')).toBeNull())
     expect(screen.getByText('● CONNECTED')).toBeTruthy()
   })
+
+  it('says the filter list is not loaded for a pre-PR-3 snapshot without options', async () => {
+    const legacy = { ...snapshot('OK') } as Record<string, unknown>
+    delete legacy.options
+    useFetch({ health: { snapshot: legacy } })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() =>
+      expect(screen.getByText(/LIST NOT LOADED — RUN TEST CONNECTION/)).toBeTruthy(),
+    )
+    expect(screen.queryByText('MAIN BAR (1)')).toBeNull()
+  })
+
+  it('never renders a 0 (or non-numeric) location as a chip the route would reject', async () => {
+    useFetch({
+      health: {
+        snapshot: snapshot('OK', {
+          options: {
+            locations: [
+              { id: '0', name: 'ZERO' },
+              { id: 'MAIN', name: 'NOT A NUMBER' },
+              { id: '1', name: 'MAIN BAR' },
+            ],
+            terminals: [],
+          },
+        }),
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('MAIN BAR (1)')).toBeTruthy())
+    expect(screen.queryByText('ZERO (0)')).toBeNull()
+    expect(screen.queryByText('NOT A NUMBER (MAIN)')).toBeNull()
+  })
+
+  it('blocks an over-16 selection when the vendor takes one location per call', async () => {
+    const many = {
+      locations: [1, 2, 3, 4, 5].map((n) => ({ id: String(n), name: `LOC ${n}` })),
+      terminals: [1, 2, 3, 4].map((n) => ({ id: String(n), name: `TILL ${n}` })),
+    }
+    useFetch({ health: { snapshot: snapshot('OK', { options: many }) } })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('LOC 1 (1)')).toBeTruthy())
+    for (const n of [1, 2, 3, 4, 5]) fireEvent.click(screen.getByText(`LOC ${n} (${n})`))
+    for (const n of [1, 2, 3, 4]) fireEvent.click(screen.getByText(`TILL ${n} (${n})`))
+
+    // 5 × 4 = 20 calls — over the cap, so RUN is disabled and the reason shows.
+    await waitFor(() => expect(screen.getByText(/20 CALLS/)).toBeTruthy())
+    expect(screen.getByText(/TOO MANY LOCATION\/TERMINAL COMBINATIONS \(20\)/)).toBeTruthy()
+    expect((screen.getByText('↻ RUN — PULL + DRAWDOWN') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('plans one call per terminal when the repeatable-location bypass is on', async () => {
+    const many = {
+      locations: [1, 2, 3, 4, 5].map((n) => ({ id: String(n), name: `LOC ${n}` })),
+      terminals: [1, 2, 3, 4].map((n) => ({ id: String(n), name: `TILL ${n}` })),
+    }
+    const fetchMock = useFetch({ health: { snapshot: snapshot('OK', { options: many }) } })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" repeatableLocation />)
+
+    await waitFor(() => expect(screen.getByText('LOC 1 (1)')).toBeTruthy())
+    for (const n of [1, 2, 3, 4, 5]) fireEvent.click(screen.getByText(`LOC ${n} (${n})`))
+    for (const n of [1, 2, 3, 4]) fireEvent.click(screen.getByText(`TILL ${n} (${n})`))
+
+    // One call per terminal (4), not the cartesian product (20), so RUN stays live.
+    await waitFor(() => expect(screen.getByText(/4 CALLS/)).toBeTruthy())
+    expect(screen.queryByText(/TOO MANY LOCATION\/TERMINAL COMBINATIONS/)).toBeNull()
+    const runButton = screen.getByText('↻ RUN — PULL + DRAWDOWN') as HTMLButtonElement
+    expect(runButton.disabled).toBe(false)
+
+    fireEvent.click(runButton)
+    await waitFor(() => expect(screen.getByText('UNMATCHED SALES (1)')).toBeTruthy())
+
+    // The client sends the raw selection; the server collapses it into 4 calls.
+    const call = fetchMock.mock.calls.find(([url]) =>
+      String(url).startsWith('/api/admin/swiftpos/sales'),
+    )
+    const url = new URL(String(call?.[0]), 'http://localhost')
+    expect(url.searchParams.getAll('location')).toEqual(['1', '2', '3', '4', '5'])
+    expect(url.searchParams.getAll('terminal')).toEqual(['1', '2', '3', '4'])
+  })
 })

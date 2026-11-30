@@ -20,6 +20,15 @@ import { EMPTY_LOOKUP_OPTIONS, type SwiftPosLookupOptions } from './swiftpos-con
 export const SWIFTPOS_MAX_REPORT_CALLS = 16
 /** Bounded concurrency for the fan-out — never hammer the POS. */
 export const SWIFTPOS_REPORT_CONCURRENCY = 4
+/**
+ * Whether the vendor accepts a repeatable `location` parameter on one call
+ * (`?location=1&location=2`). The v1 contract takes ONE location per call, so
+ * this is false: a report is one call per combination. When SwiftDOSnet ships
+ * the repeatable parameter, flip it here — the route and the Settings picker
+ * both read this constant, so the plan collapses to one call per terminal with
+ * no other change.
+ */
+export const SWIFTPOS_REPEATABLE_LOCATION = false
 
 /** SwiftPOS `Location_Number` is a `short`; `terminal` is an int. */
 const MAX_LOCATION_NUMBER = 32767
@@ -93,34 +102,42 @@ export function buildSalesReportPlan(
   terminals: readonly number[],
   options: SwiftPosReportPlanOptions = {},
 ): SwiftPosReportPlan {
-  const check = (targets: SwiftPosReportTarget[]): SwiftPosReportPlan =>
-    targets.length <= SWIFTPOS_MAX_REPORT_CALLS
-      ? { ok: true, targets }
-      : {
-          ok: false,
-          combinations: targets.length,
-          error: `TOO MANY LOCATION/TERMINAL COMBINATIONS (${targets.length}) — NARROW THE FILTERS (MAX ${SWIFTPOS_MAX_REPORT_CALLS})`,
-        }
+  const capError = (combinations: number): SwiftPosReportPlan => ({
+    ok: false,
+    combinations,
+    error: `TOO MANY LOCATION/TERMINAL COMBINATIONS (${combinations}) — NARROW THE FILTERS (MAX ${SWIFTPOS_MAX_REPORT_CALLS})`,
+  })
 
   if (locations.length === 0 && terminals.length === 0) {
-    return check([{ location: null, terminal: null }])
+    return { ok: true, targets: [{ location: null, terminal: null }] }
   }
 
   // The repeatable-location bypass: one call per terminal (or a single call when
   // there is no terminal filter), each carrying every location.
   if (options.repeatableLocation && locations.length > 0) {
     const picked = [...locations]
-    if (terminals.length === 0) return check([{ location: null, terminal: null, locations: picked }])
-    return check(terminals.map((terminal) => ({ location: null, terminal, locations: picked })))
+    if (terminals.length === 0) {
+      return { ok: true, targets: [{ location: null, terminal: null, locations: picked }] }
+    }
+    if (terminals.length > SWIFTPOS_MAX_REPORT_CALLS) return capError(terminals.length)
+    return {
+      ok: true,
+      targets: terminals.map((terminal) => ({ location: null, terminal, locations: picked })),
+    }
   }
 
   const locationAxis: (number | null)[] = locations.length > 0 ? [...locations] : [null]
   const terminalAxis: (number | null)[] = terminals.length > 0 ? [...terminals] : [null]
+  // Refuse BEFORE materialising the cartesian product — a huge selection must
+  // fail fast, not allocate thousands of targets to reject them.
+  const combinations = locationAxis.length * terminalAxis.length
+  if (combinations > SWIFTPOS_MAX_REPORT_CALLS) return capError(combinations)
+
   const targets: SwiftPosReportTarget[] = []
   for (const location of locationAxis) {
     for (const terminal of terminalAxis) targets.push({ location, terminal })
   }
-  return check(targets)
+  return { ok: true, targets }
 }
 
 /**
