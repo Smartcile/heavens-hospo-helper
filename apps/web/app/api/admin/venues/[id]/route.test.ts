@@ -82,3 +82,35 @@ describe('PUT /api/admin/venues/[id] — availability comment deletion', () => {
     })
   })
 })
+
+describe('PUT /api/admin/venues/[id] — SwiftDOSnet URL validation', () => {
+  it('saves a normalised http/https URL (trailing slash stripped)', async () => {
+    const res = await PUT(request({ swiftPosBaseUrl: ' http://10.88.0.2:5080/ ' }), params)
+    expect(res.status).toBe(200)
+    expect(mocks.venueUpdate).toHaveBeenLastCalledWith({
+      where: { id: 'venue-1' },
+      data: { swiftPosBaseUrl: 'http://10.88.0.2:5080' },
+    })
+  })
+
+  it('clears the URL when blank', async () => {
+    await PUT(request({ swiftPosBaseUrl: '   ' }), params)
+    expect(mocks.venueUpdate).toHaveBeenLastCalledWith({
+      where: { id: 'venue-1' },
+      data: { swiftPosBaseUrl: null },
+    })
+  })
+
+  it('rejects SQL Server schemes with 422 and writes nothing', async () => {
+    const res = await PUT(request({ swiftPosBaseUrl: 'sqlserver://sa:pass@sql:1433' }), params)
+    expect(res.status).toBe(422)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('rejects ports 1433/1434 with 422 and writes nothing', async () => {
+    const res = await PUT(request({ swiftPosBaseUrl: 'http://sql:1433' }), params)
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toMatch(/1433\/1434/)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+})

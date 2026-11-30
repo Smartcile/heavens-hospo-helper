@@ -3,8 +3,10 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { fetchProductSales } from '@/lib/swiftpos.server'
-import { matchSalesToItems } from '@/lib/swiftpos'
+import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import { matchSalesToItems, salesDateRangeError } from '@/lib/swiftpos'
 import { computeSwiftPosConsumption } from '@/lib/swiftpos-consumption.server'
 import { summariseServes } from '@/lib/menu-serves'
 import { getTodayDate } from '@/lib/utils'
@@ -13,15 +15,18 @@ import { formatDateKey } from '@/lib/scheduling'
 // What the POS sold for a date range, matched to products — the input to stock
 // consumption. Reads SwiftDOSnet's /api/analytics/sales (groupBy=product) and
 // joins each sale's Inventory_Code to a MenuItem via MenuItem.swiftPosId.
-// See MENUS.md §8.
+// See MENUS.md §8 and SOP-SWIFTPOS.md.
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, req, 'ops.inventory.view')
   if (denied) return denied
 
-  const venueParam = req.nextUrl.searchParams.get('venueId')
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : venueParam || session.user.venueId
+  // Same scoping rule as the staff / menu-links / dockets routes: a MANAGER is
+  // bound to the active venue cookie, an ADMIN must name an accessible venue.
+  const scoped = resolveScopedVenueId(session, req)
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scoped.venueId
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
@@ -38,6 +43,17 @@ export async function GET(req: NextRequest) {
   const today = formatDateKey(getTodayDate(venue.timezone))
   const from = req.nextUrl.searchParams.get('from') || today
   const to = req.nextUrl.searchParams.get('to') || today
+
+  const dateError = salesDateRangeError(from, to)
+  if (dateError) return NextResponse.json({ error: dateError }, { status: 400 })
+
+  // Prove the target is SwiftDOSnet before calling it. MISSING (older build)
+  // and UNREACHABLE proceed; a wrong service, a version mismatch or a vendor
+  // AUTH REQUIRED mode fails closed instead of firing a doomed request.
+  const identity = await resolveSwiftPosIdentity(venue.swiftPosBaseUrl)
+  if (!identity.canProceed) {
+    return NextResponse.json({ error: identity.message, identity }, { status: 409 })
+  }
 
   let sales
   try {
@@ -92,6 +108,10 @@ export async function GET(req: NextRequest) {
       serveSummary: m.itemId ? servesById.get(m.itemId) ?? null : null,
     })),
     unmatched: match.unmatched,
+    // A SwiftPOS code carried by several local products is surfaced, never
+    // resolved by silently picking one (the MENU LINKS rule).
+    duplicates: match.duplicates,
+    ambiguous: match.ambiguous,
     ...(consumption ? { consumption } : {}),
   })
 }

@@ -365,7 +365,14 @@ model Venue {
   icalFeedUrl            String? // any .ics subscribe link (e.g. a Loaded/roster calendar feed) — imported
   // SwiftDOSnet base URL (e.g. http://localhost:5080) — the SwiftPOS sales API
   // that drives stock consumption. Null = not connected. See MENUS.md §8.
+  // Validated as http/https only — HHH never talks to SQL Server (#221 PR 1).
   swiftPosBaseUrl        String?
+  // Cached result of the last SwiftDOSnet connection check (identity handshake
+  // + /api/lookups reachability). `swiftPosLastCheck` is the JSON snapshot;
+  // null = never checked. See SOP-SWIFTPOS.md.
+  swiftPosLastCheckAt    DateTime?
+  swiftPosLastCheckOk    Boolean?
+  swiftPosLastCheck      Json?
   externalRefreshMinutes Int       @default(0) // 0 = manual refresh only
   lastExternalSyncAt     DateTime? // last successful calendar import
   // Roster availability cut-off: staff cannot add/edit availability on dates

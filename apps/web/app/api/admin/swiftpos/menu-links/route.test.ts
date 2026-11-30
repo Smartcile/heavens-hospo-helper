@@ -5,6 +5,7 @@ import { GET, PUT } from '@/app/api/admin/swiftpos/menu-links/route'
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   fetchProducts: vi.fn(),
+  resolveSwiftPosIdentity: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn() },
     menuItem: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
@@ -17,6 +18,9 @@ vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 vi.mock('@/lib/swiftpos.server', () => ({ fetchProducts: mocks.fetchProducts }))
+vi.mock('@/lib/swiftpos-identity.server', () => ({
+  resolveSwiftPosIdentity: mocks.resolveSwiftPosIdentity,
+}))
 
 function session(role: 'ADMIN' | 'MANAGER', homeVenueId: string, availableVenueIds: string[]) {
   return {
@@ -52,6 +56,14 @@ const venue = (id: string) => ({
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.fetchProducts.mockResolvedValue({ rows: [], total: 0, truncated: false })
+  mocks.resolveSwiftPosIdentity.mockResolvedValue({
+    status: 'OK',
+    service: 'SwiftDOSNet',
+    apiVersion: '1',
+    authMode: 'none',
+    message: 'SWIFTDOSNET — API 1 — AUTH NONE',
+    canProceed: true,
+  })
   mocks.prisma.staff.findUnique.mockResolvedValue({ restricted: true })
   mocks.prisma.staffPermission.findUnique.mockResolvedValue({ id: 'grant' })
   mocks.prisma.menuItem.findMany.mockResolvedValue([])

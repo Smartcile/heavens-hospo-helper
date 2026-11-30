@@ -477,11 +477,19 @@ Plan a banquet event end to end under **EVENTS → BEO Planner**
 ### SWIFTPOS INTEGRATION
 
 HOSPO OPS can read a **SwiftPOS** feed through **SwiftDOSnet**, a separate local
-service that mirrors the POS. It never talks to SwiftPOS directly.
+service that mirrors the POS. It never talks to SwiftPOS directly, and the
+base URL is validated as http/https only — the app will not accept a SQL Server
+scheme or port. Setup, the contract split, the identity handshake and the
+smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
 
 - **Settings → SWIFT POS** — set the SwiftDOSnet base URL. For a local Docker
   stack use `http://host.docker.internal:<port>`; `localhost` inside the app
   container is not the host.
+- **Connection check** — `GET/POST /api/admin/swiftpos/health` verifies the
+  target is SwiftDOSnet (`/api/version`) and that `/api/lookups` answers, then
+  caches the result on the venue (`LAST CHECKED`). A missing `/api/version` is
+  an amber warning for older builds; a wrong service or version blocks the
+  data routes.
 - **SALES** — pull a date range and see matched/unmatched products plus the
   stock drawdown. Read-only; nothing is deducted.
 - **STAFF SYNC** — pull the POS clerks and LINK them to staff (setting

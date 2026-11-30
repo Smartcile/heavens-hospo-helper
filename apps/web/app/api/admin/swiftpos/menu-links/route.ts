@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { fetchProducts } from '@/lib/swiftpos.server'
+import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import { buildProductLinks } from '@/lib/swiftpos-products'
 
 // The SwiftPOS ↔ product mapping view. Reads the SwiftDOSnet product master and
@@ -37,6 +38,11 @@ export async function GET(req: NextRequest) {
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
     )
+  }
+
+  const identity = await resolveSwiftPosIdentity(venue.swiftPosBaseUrl)
+  if (!identity.canProceed) {
+    return NextResponse.json({ error: identity.message, identity }, { status: 409 })
   }
 
   let products

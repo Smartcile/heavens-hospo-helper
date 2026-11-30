@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { fetchKitchenDockets } from '@/lib/swiftpos.server'
+import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import { docketWindow, normaliseDocketMinutes } from '@/lib/swiftpos-dockets'
 
 // Live kitchen dockets — the open sales SwiftDOSnet reads straight from the POS.
@@ -32,6 +33,11 @@ export async function GET(req: NextRequest) {
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
     )
+  }
+
+  const identity = await resolveSwiftPosIdentity(venue.swiftPosBaseUrl)
+  if (!identity.canProceed) {
+    return NextResponse.json({ error: identity.message, identity }, { status: 409 })
   }
 
   const minutes = normaliseDocketMinutes(req.nextUrl.searchParams.get('minutes'))

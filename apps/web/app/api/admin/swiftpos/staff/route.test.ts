@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, resolveScopedVenueId, bcrypt } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, resolveScopedVenueId, bcrypt, resolveSwiftPosIdentity } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
     staff: { findMany: vi.fn(), update: vi.fn(), create: vi.fn() },
@@ -10,6 +10,7 @@ const { prisma, getServerSession, guardAccess, resolveScopedVenueId, bcrypt } = 
   guardAccess: vi.fn(),
   resolveScopedVenueId: vi.fn(),
   bcrypt: { hash: vi.fn(), compare: vi.fn() },
+  resolveSwiftPosIdentity: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -19,6 +20,7 @@ vi.mock('bcryptjs', () => ({ default: bcrypt }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
 vi.mock('@/lib/swiftpos.server', () => ({ fetchLookups: vi.fn() }))
+vi.mock('@/lib/swiftpos-identity.server', () => ({ resolveSwiftPosIdentity }))
 
 import { POST } from './route'
 

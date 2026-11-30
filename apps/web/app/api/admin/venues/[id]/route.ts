@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { resolveAvailabilityPresets, parseAvailabilityCutoff } from '@/lib/availability'
 import { parseVenueWorkerSessionMinutes } from '@/lib/worker-session-timeout'
+import { normaliseSwiftPosBaseUrl } from '@/lib/swiftpos-connection'
 
 interface Params {
   params: { id: string }
@@ -31,7 +32,20 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (googleCalendarUrl !== undefined) data.googleCalendarUrl = googleCalendarUrl?.trim() || null
   if (icalFeedUrl !== undefined) data.icalFeedUrl = icalFeedUrl?.trim() || null
   // SwiftDOSnet base URL — the SwiftPOS sales feed that drives consumption.
-  if (swiftPosBaseUrl !== undefined) data.swiftPosBaseUrl = swiftPosBaseUrl?.trim() || null
+  // http/https only: HHH never holds a SQL Server driver/host/port, so SQL
+  // schemes, userinfo, a query/hash and ports 1433/1434 are rejected (422).
+  if (swiftPosBaseUrl !== undefined) {
+    const raw = typeof swiftPosBaseUrl === 'string' ? swiftPosBaseUrl.trim() : ''
+    if (!raw) {
+      data.swiftPosBaseUrl = null
+    } else {
+      const parsed = normaliseSwiftPosBaseUrl(raw)
+      if (!parsed.ok) {
+        return NextResponse.json({ error: parsed.error }, { status: 422 })
+      }
+      data.swiftPosBaseUrl = parsed.url
+    }
+  }
   if (externalRefreshMinutes !== undefined) data.externalRefreshMinutes = Number(externalRefreshMinutes) || 0
   // Roster availability cut-off (0 = no lock) — admin or the venue's manager.
   if (availabilityLockDays !== undefined) data.availabilityLockDays = Math.max(0, Math.floor(Number(availabilityLockDays) || 0))
