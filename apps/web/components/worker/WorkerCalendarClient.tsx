@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { formatBreaks } from '@/lib/breaks'
+import { staffEventRangeLabel } from '@/lib/staff-events'
 
 interface Shift {
   id: string
@@ -36,6 +37,13 @@ function eventTime(e: StaffEvent): string {
   const start = e.startsAt.slice(11, 16)
   const end = e.endsAt?.slice(11, 16)
   return end ? `${start}–${end}` : start
+}
+
+/** A multi-day event names both days; a single-day event keeps its old line. */
+function eventWhen(e: StaffEvent): string {
+  const range = staffEventRangeLabel(e.startsAt, e.endsAt, e.allDay)
+  if (range) return e.allDay ? `${range} · ALL DAY` : range
+  return `${fmt(e.startsAt)} · ${eventTime(e)}`
 }
 
 const RESPONSE_LABEL: Record<string, string> = {
@@ -106,7 +114,7 @@ export function WorkerCalendarClient() {
                   {RESPONSE_LABEL[e.response] ?? 'NO REPLY YET'}
                 </span>
               </div>
-              <div className="font-mono text-xs text-grey-light uppercase">{fmt(e.startsAt)} · {eventTime(e)}</div>
+              <div className="font-mono text-xs text-grey-light uppercase">{eventWhen(e)}</div>
               <div className="font-mono text-xs text-grey-light uppercase">{e.location?.trim() || 'LOCATION TO BE CONFIRMED'}</div>
               <div className="font-mono text-2xs uppercase text-grey-light">{e.attendanceRequired ? 'ATTENDANCE REQUIRED' : 'OPTIONAL'}</div>
               <div className="flex items-center gap-3 pt-1">

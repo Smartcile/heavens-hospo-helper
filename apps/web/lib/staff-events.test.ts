@@ -15,6 +15,7 @@ import {
   quoteIcsParam,
   resolveStaffEventTargets,
   responseDeadlineAt,
+  staffEventRangeLabel,
   validateStaffEventResponse,
   wallClockNow,
 } from './staff-events'
@@ -227,6 +228,55 @@ describe('resolveStaffEventTargets', () => {
   })
 })
 
+describe('staffEventRangeLabel', () => {
+  it('returns null when there is no closing day, so single-day text is unchanged', () => {
+    expect(staffEventRangeLabel(new Date('2026-11-12T18:00:00Z'), null, false)).toBeNull()
+    expect(staffEventRangeLabel(new Date('2026-11-12T18:00:00Z'), undefined, true)).toBeNull()
+  })
+
+  it('returns null when the closing day is the start day', () => {
+    expect(staffEventRangeLabel(new Date('2026-11-12T09:00:00Z'), new Date('2026-11-12T17:00:00Z'), false)).toBeNull()
+    expect(staffEventRangeLabel(new Date('2026-11-12T00:00:00Z'), new Date('2026-11-12T23:59:00Z'), true)).toBeNull()
+  })
+
+  it('names both days for a timed multi-day event', () => {
+    expect(staffEventRangeLabel(new Date('2026-11-12T09:00:00Z'), new Date('2026-11-14T17:00:00Z'), false))
+      .toBe('12-11-2026 09:00 – 14-11-2026 17:00')
+  })
+
+  it('names both days for an all-day multi-day event', () => {
+    expect(staffEventRangeLabel(new Date('2026-11-12T00:00:00Z'), new Date('2026-11-14T23:59:00Z'), true))
+      .toBe('12-11-2026 – 14-11-2026')
+  })
+
+  it('reads UTC parts only — a timed event crossing midnight names both days', () => {
+    expect(staffEventRangeLabel(new Date('2026-11-12T22:00:00Z'), new Date('2026-11-13T02:00:00Z'), false))
+      .toBe('12-11-2026 22:00 – 13-11-2026 02:00')
+  })
+
+  it('accepts the ISO strings the worker payloads carry', () => {
+    expect(staffEventRangeLabel('2026-11-12T09:00:00.000Z', '2026-11-14T17:00:00.000Z', false))
+      .toBe('12-11-2026 09:00 – 14-11-2026 17:00')
+    expect(staffEventRangeLabel('2026-11-12T00:00:00.000Z', '2026-11-14T23:59:00.000Z', true))
+      .toBe('12-11-2026 – 14-11-2026')
+  })
+
+  it('treats a reversed legacy row as single-day instead of printing a backwards label', () => {
+    expect(staffEventRangeLabel(new Date('2026-11-14T09:00:00Z'), new Date('2026-11-12T17:00:00Z'), false)).toBeNull()
+  })
+
+  it('returns null for a missing or invalid date instead of throwing', () => {
+    expect(staffEventRangeLabel('', '2026-11-14T17:00:00Z', false)).toBeNull()
+    expect(staffEventRangeLabel(new Date('nope'), new Date('2026-11-14T17:00:00Z'), false)).toBeNull()
+    expect(staffEventRangeLabel('2026-11-12T09:00:00Z', '2026-11-99T17:00:00Z', false)).toBeNull()
+  })
+
+  it('renders both full dates across a month and year boundary', () => {
+    expect(staffEventRangeLabel(new Date('2026-12-30T09:00:00Z'), new Date('2027-01-02T17:00:00Z'), false))
+      .toBe('30-12-2026 09:00 – 02-01-2027 17:00')
+  })
+})
+
 describe('ICS generation', () => {
   it('escapes commas, semicolons, backslashes and newlines', () => {
     expect(escapeIcsText('A, B; C\\D\nE')).toBe('A\\, B\\; C\\\\D\\nE')
@@ -303,6 +353,41 @@ describe('ICS generation', () => {
     })
     expect(ics).toContain('DTSTART;VALUE=DATE:20261112')
     expect(ics).toContain('DTEND;VALUE=DATE:20261113')
+  })
+
+  it('spans an all-day multi-day event with the exclusive DTEND on the day after the closing day', () => {
+    const ics = buildStaffEventIcs({
+      uid: 'staff-event-4@hospo-ops',
+      title: 'CONFERENCE',
+      startsAt: new Date('2026-11-12T00:00:00Z'),
+      endsAt: new Date('2026-11-14T23:59:00Z'),
+      allDay: true,
+    })
+    expect(ics).toContain('DTSTART;VALUE=DATE:20261112')
+    expect(ics).toContain('DTEND;VALUE=DATE:20261115')
+  })
+
+  it('clamps a reversed all-day closing date to a single day instead of an invalid range', () => {
+    const ics = buildStaffEventIcs({
+      uid: 'staff-event-5@hospo-ops',
+      title: 'LEGACY DAY',
+      startsAt: new Date('2026-11-14T00:00:00Z'),
+      endsAt: new Date('2026-11-12T23:59:00Z'),
+      allDay: true,
+    })
+    expect(ics).toContain('DTSTART;VALUE=DATE:20261114')
+    expect(ics).toContain('DTEND;VALUE=DATE:20261115')
+  })
+
+  it('keeps the real closing timestamp for a timed multi-day event', () => {
+    const ics = buildStaffEventIcs({
+      uid: 'staff-event-6@hospo-ops',
+      title: 'WEEKEND RETREAT',
+      startsAt: new Date('2026-11-12T09:00:00Z'),
+      endsAt: new Date('2026-11-14T17:00:00Z'),
+    })
+    expect(ics).toContain('DTSTART:20261112T090000')
+    expect(ics).toContain('DTEND:20261114T170000')
   })
 
   it('adds a display reminder when asked', () => {

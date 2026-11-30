@@ -5,6 +5,7 @@
 import { prisma } from '@hospo-ops/db'
 import {
   resolveStaffEventTargets,
+  staffEventRangeLabel,
   type AudienceStaffMember,
   type StaffEventAudienceRef,
 } from './staff-events'
@@ -31,9 +32,11 @@ function audienceRefs(event: StaffEventWithAudiences): StaffEventAudienceRef[] {
 
 /** Plain-text Notice body; the worker card renders the real details inline. */
 export function staffEventNoticeBody(event: Pick<StaffEventWithAudiences, 'startsAt' | 'endsAt' | 'allDay' | 'location' | 'attendanceRequired' | 'description'>): string {
-  const when = event.allDay
+  // A multi-day event names both days; a single-day event keeps its old line.
+  const range = staffEventRangeLabel(event.startsAt, event.endsAt, event.allDay)
+  const when = range ?? (event.allDay
     ? event.startsAt.toISOString().slice(0, 10)
-    : `${event.startsAt.toISOString().slice(0, 10)} ${event.startsAt.toISOString().slice(11, 16)}–${(event.endsAt ?? event.startsAt).toISOString().slice(11, 16)}`
+    : `${event.startsAt.toISOString().slice(0, 10)} ${event.startsAt.toISOString().slice(11, 16)}–${(event.endsAt ?? event.startsAt).toISOString().slice(11, 16)}`)
   const lines = [when]
   lines.push(event.location?.trim() || 'LOCATION TO BE CONFIRMED')
   lines.push(event.attendanceRequired ? 'ATTENDANCE REQUIRED' : 'OPTIONAL')

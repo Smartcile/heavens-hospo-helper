@@ -146,4 +146,19 @@ describe('staffEventNoticeBody', () => {
     expect(body).toContain('ATTENDANCE REQUIRED')
     expect(body).toContain('Monthly briefing')
   })
+
+  it('keeps the single-day all-day body as just the start date', () => {
+    const body = staffEventNoticeBody({ ...event, allDay: true, endsAt: new Date('2026-11-12T23:59:00Z') })
+    expect(body.split('\n')[0]).toBe('2026-11-12')
+  })
+
+  it('names both days for a timed multi-day event', () => {
+    const body = staffEventNoticeBody({ ...event, endsAt: new Date('2026-11-14T17:00:00Z') })
+    expect(body.split('\n')[0]).toBe('12-11-2026 18:00 – 14-11-2026 17:00')
+  })
+
+  it('names both days for an all-day multi-day event', () => {
+    const body = staffEventNoticeBody({ ...event, allDay: true, endsAt: new Date('2026-11-14T23:59:00Z') })
+    expect(body.split('\n')[0]).toBe('12-11-2026 – 14-11-2026')
+  })
 })
