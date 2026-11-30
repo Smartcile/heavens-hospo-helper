@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, waitFor, fireEvent } from '@testing-library/react'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
 
-function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[] } = {}) {
+function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; outcomeReasonPolicy?: string } = {}) {
   return vi.spyOn(global, 'fetch').mockImplementation((url: string | URL | Request, init?: RequestInit) => {
     const u = String(url)
     let body: unknown = []
@@ -10,6 +10,7 @@ function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[] } =
       body = {
         id: 's1', firstName: 'JANE', lastName: 'SMITH', email: null, role: 'STAFF', venueId: 'v1',
         departmentId: null, isActive: true, hourlyRate: null, employmentType: null,
+        outcomeReasonPolicy: overrides.outcomeReasonPolicy ?? 'INHERIT',
         swiftPosId: null, myHrId: null, loadedReportsId: null, sections: [],
         sectionWorkReviews: overrides.sectionWorkReviews ?? [],
         positions: [{ positionId: 'p1', hourlyRate: 30 }],
@@ -73,6 +74,23 @@ describe('StaffEditModal', () => {
       const body = JSON.parse((put![1] as RequestInit).body as string)
       expect(body.positions).toEqual([{ positionId: 'p1', hourlyRate: 30 }])
       expect(body.positionIds).toBeUndefined()
+    })
+  })
+
+  it('shows the saved reason policy and sends it in the PUT body (#126)', async () => {
+    const spy = mockFetch({ outcomeReasonPolicy: 'WAIVE' })
+    const { getByText, getByDisplayValue } = render(
+      <StaffEditModal staffId="s1" role="ADMIN" onClose={() => {}} onSaved={() => {}} />
+    )
+
+    await waitFor(() => expect(getByDisplayValue('JANE')).toBeTruthy())
+    expect(getByDisplayValue("DON'T ASK")).toBeTruthy()
+
+    fireEvent.click(getByText('SAVE'))
+    await waitFor(() => {
+      const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
+      const body = JSON.parse((put![1] as RequestInit).body as string)
+      expect(body.outcomeReasonPolicy).toBe('WAIVE')
     })
   })
 })

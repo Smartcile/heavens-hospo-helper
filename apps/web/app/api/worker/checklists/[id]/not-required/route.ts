@@ -35,5 +35,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     completed: result.completed,
     skipped: result.skipped,
     requiresNote: result.requiresNote,
+    // The shared stamp on every row this action wrote; REOPEN GROUP targets it.
+    groupActionId: result.groupActionId,
   })
 }

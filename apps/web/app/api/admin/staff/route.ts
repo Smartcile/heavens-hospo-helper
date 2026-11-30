@@ -6,6 +6,7 @@ import bcrypt from 'bcryptjs'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { parseHourTarget } from '@/lib/roster-hours'
+import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 
 const STAFF_SELECT = {
   id: true,
@@ -18,6 +19,7 @@ const STAFF_SELECT = {
   profilePhotoUrl: true,
   isActive: true,
   restricted: true,
+  outcomeReasonPolicy: true,
   hourlyRate: true,
   employmentType: true,
   minHoursPerWeek: true,
@@ -94,6 +96,7 @@ export async function POST(req: NextRequest) {
     departmentId,
     hourlyRate,
     employmentType,
+    outcomeReasonPolicy,
     minHoursPerWeek,
     wantedHoursPerWeek,
     targetHoursPerWeek,
@@ -158,6 +161,9 @@ export async function POST(req: NextRequest) {
   if (!minHours.ok || !wantedHours.ok || !targetHours.ok) {
     return NextResponse.json({ error: 'HOUR TARGETS MUST BE NON-NEGATIVE NUMBERS' }, { status: 400 })
   }
+  if (outcomeReasonPolicy !== undefined && !isStaffReasonPolicy(outcomeReasonPolicy)) {
+    return NextResponse.json({ error: 'INVALID REASON POLICY' }, { status: 400 })
+  }
 
   const normalisedEmail = email?.trim().toLowerCase() || null
   if (normalisedEmail) {
@@ -182,6 +188,7 @@ export async function POST(req: NextRequest) {
       departmentId: departmentId ?? null,
       hourlyRate: hourlyRate != null ? Number(hourlyRate) : null,
       employmentType: employmentType || null,
+      outcomeReasonPolicy: outcomeReasonPolicy ?? 'INHERIT',
       minHoursPerWeek: minHours.value,
       wantedHoursPerWeek: wantedHours.value,
       targetHoursPerWeek: targetHours.value,

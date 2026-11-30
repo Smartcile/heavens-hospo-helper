@@ -87,12 +87,13 @@ function partial(progressDate: Date) {
   }
 }
 
-function multiDayChecklist() {
+function multiDayChecklist(overrides: Record<string, unknown> = {}) {
   return {
     id: 'c1', name: 'SIDE WORK', appearFromTime: null, activatedOn: null,
     schedules: [], events: [], allowedOutcomes: [], requireOutcomeReason: false,
     multiDay: true, excludeFromProgress: false, allowPushToTomorrow: false, pushAlertAfter: 3,
     tasks: [{ taskId: 't1' }],
+    ...overrides,
   }
 }
 
@@ -340,5 +341,57 @@ describe('GET /api/worker/tasks — day-aware partials', () => {
     const body = await res.json()
 
     expect(body.tasks[0].canPushToTomorrow).toBe(false)
+  })
+
+  // #126 — the payload carries the person-driven reason rule.
+  it('reports a person-driven reason requirement as STAFF', async () => {
+    prisma.task.findMany.mockResolvedValue([floorTask({ scheduleType: 'DAILY' })])
+    applicableChecklistsForStaff.mockResolvedValue({
+      checklists: [], departmentIds: null, staffReasonPolicy: 'REQUIRE',
+    })
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(body.tasks[0].requireOutcomeReason).toBe(true)
+    expect(body.tasks[0].reasonSource).toBe('STAFF')
+  })
+
+  it('keeps the list as the reason source when the list already asks', async () => {
+    prisma.task.findMany.mockResolvedValue([floorTask({ scheduleType: 'DAILY' })])
+    applicableChecklistsForStaff.mockResolvedValue({
+      checklists: [multiDayChecklist({ requireOutcomeReason: true })],
+      departmentIds: null,
+      staffReasonPolicy: 'INHERIT',
+    })
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(body.tasks[0].requireOutcomeReason).toBe(true)
+    expect(body.tasks[0].reasonSource).toBe('LIST')
+  })
+
+  // #125 — the completion projection carries the bulk action stamp.
+  it('projects the group action id on a settled completion', async () => {
+    prisma.task.findMany.mockResolvedValue([
+      floorTask({
+        taskCompletions: [{
+          id: 'tc1',
+          outcome: 'NOT_REQUIRED',
+          note: 'RAIN',
+          photoUrl: null,
+          completedAt: new Date('2026-11-08T09:00:00.000Z'),
+          groupActionId: 'g1',
+          staff: { firstName: 'ANN', lastName: 'B' },
+        }],
+      }),
+    ])
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(body.tasks[0].completion.groupActionId).toBe('g1')
+    expect(body.tasks[0].outcome).toBe('NOT_REQUIRED')
   })
 })

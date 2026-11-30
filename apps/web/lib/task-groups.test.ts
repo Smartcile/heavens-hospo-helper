@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   groupChecklistTasks,
   groupLabels,
+  isBulkSettled,
   normaliseGroupLabel,
   parseTaskGroups,
   planBulkNotRequired,
+  planGroupReopen,
   type BulkGroupCandidate,
 } from '@/lib/task-groups'
 
@@ -125,5 +127,49 @@ describe('planBulkNotRequired', () => {
     const plan = planBulkNotRequired([{ ...base, requireReason: true }], '  RAIN  ')
     expect(plan.requiresNote).toBe(true)
     expect(plan.reasonMissing).toBe(false)
+  })
+})
+
+describe('isBulkSettled', () => {
+  it('accepts only a NOT_REQUIRED row stamped by a bulk action', () => {
+    expect(isBulkSettled({ outcome: 'NOT_REQUIRED', groupActionId: 'g1' })).toBe(true)
+    expect(isBulkSettled({ outcome: 'NOT_REQUIRED', groupActionId: null })).toBe(false)
+    expect(isBulkSettled({ outcome: 'DONE', groupActionId: 'g1' })).toBe(false)
+    expect(isBulkSettled({ outcome: 'DID_NOT_COMPLETE', groupActionId: 'g1' })).toBe(false)
+    expect(isBulkSettled(null)).toBe(false)
+    expect(isBulkSettled(undefined)).toBe(false)
+  })
+})
+
+describe('planGroupReopen', () => {
+  const row = {
+    id: 'c1',
+    taskId: 't1',
+    outcome: 'NOT_REQUIRED',
+    groupActionId: 'g1',
+  }
+
+  it('selects only the bulk rows and leaves normal settlements untouched', () => {
+    const plan = planGroupReopen([
+      row,
+      { id: 'c2', taskId: 't2', outcome: 'DONE', groupActionId: null },
+      { id: 'c3', taskId: 't3', outcome: 'NOT_REQUIRED', groupActionId: null },
+      { id: 'c4', taskId: 't4', outcome: 'NOT_REQUIRED', groupActionId: 'g1' },
+    ])
+
+    expect(plan.completionIds).toEqual(['c1', 'c4'])
+    expect(plan.taskIds).toEqual(['t1', 't4'])
+    expect(plan.untouched).toEqual(['t2', 't3'])
+  })
+
+  it('never selects a row from another action id unless it is stamped', () => {
+    const plan = planGroupReopen([
+      { id: 'c1', taskId: 't1', outcome: 'NOT_REQUIRED', groupActionId: 'g2' },
+    ])
+    expect(plan).toEqual({ completionIds: ['c1'], taskIds: ['t1'], untouched: [] })
+  })
+
+  it('returns an empty plan when nothing was settled', () => {
+    expect(planGroupReopen([])).toEqual({ completionIds: [], taskIds: [], untouched: [] })
   })
 })

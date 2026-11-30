@@ -91,13 +91,17 @@ export async function POST(req: NextRequest, { params }: Params) {
   // Outcome policy hierarchy: task override → first open checklist → all.
   // Uses the same audience rules as the worker task list, so the outcome the
   // worker saw is always accepted here.
-  const { checklists } = await applicableChecklistsForStaff({
+  const { checklists, staffReasonPolicy } = await applicableChecklistsForStaff({
     staffId: session.staffId,
     venueId: session.venueId,
     departmentId: session.departmentId,
     taskId: params.id,
   })
-  const policy = resolveOutcomePolicyForChecklists(task, checklists, { today, nowHHmm })
+  const policy = resolveOutcomePolicyForChecklists(task, checklists, {
+    today,
+    nowHHmm,
+    staffPolicy: staffReasonPolicy,
+  })
 
   const outcome: TaskOutcome = (rawOutcome || 'DONE') as TaskOutcome
   const invalid = outcomeValidationError({

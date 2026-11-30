@@ -170,4 +170,96 @@ describe('POST /api/worker/tasks/[id]/complete', () => {
     expect(res.status).toBe(404)
     expect(prisma.taskCompletion.update).not.toHaveBeenCalled()
   })
+
+  // #126 — the route must enforce exactly what the phone showed.
+  async function useRealPolicy() {
+    const real = await vi.importActual<typeof import('@/lib/task-outcomes')>('@/lib/task-outcomes')
+    resolveOutcomePolicyForChecklists.mockImplementation(real.resolveOutcomePolicyForChecklists)
+    outcomeValidationError.mockImplementation(real.outcomeValidationError)
+  }
+
+  it('passes the person reason rule into the resolver', async () => {
+    await useRealPolicy()
+    applicableChecklistsForStaff.mockResolvedValue({
+      checklists: [],
+      departmentIds: null,
+      staffReasonPolicy: 'REQUIRE',
+    })
+    prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) =>
+      fn({
+        taskCompletion: { create: async () => ({ id: 'c1' }) },
+        taskProgress: { deleteMany: async () => ({ count: 0 }) },
+      }),
+    )
+
+    await POST(req({ outcome: 'DID_NOT_COMPLETE', note: 'NO STOCK' }), { params: { id: 't1' } })
+
+    const ctx = resolveOutcomePolicyForChecklists.mock.calls[0][2]
+    expect(ctx.staffPolicy).toBe('REQUIRE')
+  })
+
+  it('rejects a note-less non-DONE outcome when the person rule requires one', async () => {
+    await useRealPolicy()
+    applicableChecklistsForStaff.mockResolvedValue({
+      checklists: [],
+      departmentIds: null,
+      staffReasonPolicy: 'REQUIRE',
+    })
+
+    const res = await POST(req({ outcome: 'DID_NOT_COMPLETE' }), { params: { id: 't1' } })
+
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual({ error: 'A REASON IS REQUIRED' })
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('accepts a note-less outcome when the person rule waives the list requirement', async () => {
+    await useRealPolicy()
+    applicableChecklistsForStaff.mockResolvedValue({
+      checklists: [{
+        name: 'OPENING',
+        appearFromTime: null,
+        activatedOn: null,
+        schedules: [],
+        events: [],
+        allowedOutcomes: ['DONE', 'NOT_REQUIRED'],
+        requireOutcomeReason: true,
+      }],
+      departmentIds: null,
+      staffReasonPolicy: 'WAIVE',
+    })
+
+    const res = await POST(req({ outcome: 'NOT_REQUIRED' }), { params: { id: 't1' } })
+
+    expect(res.status).toBe(201)
+  })
+
+  it('does not let WAIVE erase an explicit task-level requirement', async () => {
+    await useRealPolicy()
+    prisma.task.findUnique.mockResolvedValue({
+      id: 't1',
+      title: 'WIPE BENCHES',
+      venueId: 'v1',
+      departmentId: 'd1',
+      completionType: 'TICK',
+      readingUnit: null,
+      readingMin: null,
+      readingMax: null,
+      criticalMin: null,
+      criticalMax: null,
+      allowedOutcomes: ['DONE', 'DID_NOT_COMPLETE'],
+      overrideOutcomes: true,
+      requireOutcomeReason: true,
+    })
+    applicableChecklistsForStaff.mockResolvedValue({
+      checklists: [],
+      departmentIds: null,
+      staffReasonPolicy: 'WAIVE',
+    })
+
+    const res = await POST(req({ outcome: 'DID_NOT_COMPLETE' }), { params: { id: 't1' } })
+
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual({ error: 'A REASON IS REQUIRED' })
+  })
 })

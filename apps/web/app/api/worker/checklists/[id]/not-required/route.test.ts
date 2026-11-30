@@ -38,6 +38,7 @@ describe('POST /api/worker/checklists/[id]/not-required', () => {
       completed: ['t1'],
       skipped: [{ taskId: 't2', reason: 'ALREADY SETTLED' }],
       requiresNote: false,
+      groupActionId: 'g1',
     })
 
     const res = await POST(
@@ -59,6 +60,7 @@ describe('POST /api/worker/checklists/[id]/not-required', () => {
       completed: ['t1'],
       skipped: [{ taskId: 't2', reason: 'ALREADY SETTLED' }],
       requiresNote: false,
+      groupActionId: 'g1',
     })
   })
 

@@ -6,6 +6,7 @@
 // just the task, so the same task can be ungrouped on another list.
 
 import { prisma } from '@hospo-ops/db'
+import { randomUUID } from 'crypto'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateKey, isTaskDueOnDate } from '@/lib/scheduling'
 import { carryTaskToday } from '@/lib/task-progress'
@@ -19,6 +20,7 @@ import {
 import {
   normaliseGroupLabel,
   planBulkNotRequired,
+  planGroupReopen,
   type BulkGroupCandidate,
   type BulkSkipReason,
 } from '@/lib/task-groups'
@@ -29,8 +31,14 @@ export type BulkNotRequiredResult =
       completed: string[]
       skipped: { taskId: string; reason: BulkSkipReason }[]
       requiresNote: boolean
+      /** Shared stamp on every row this action wrote (null when nothing was written). */
+      groupActionId: string | null
     }
   | { ok: false; status: number; error: string; skipped?: { taskId: string; reason: BulkSkipReason }[] }
+
+export type ReopenNotRequiredResult =
+  | { ok: true; reopened: number; untouched: string[] }
+  | { ok: false; status: number; error: string }
 
 function policyList(checklist: ApplicableChecklist): OutcomePolicyChecklist {
   return {
@@ -72,7 +80,7 @@ export async function bulkNotRequiredGroup(input: {
 
   // The list must be visible to this worker (same audience rules as the task
   // list), and open now — a closed list is not on the floor to act on.
-  const { checklists } = await applicableChecklistsForStaff({
+  const { checklists, staffReasonPolicy } = await applicableChecklistsForStaff({
     staffId: input.staffId,
     venueId: input.venueId,
     departmentId: input.departmentId,
@@ -149,7 +157,11 @@ export async function bulkNotRequiredGroup(input: {
   // so a task that excludes NOT_REQUIRED (task override) is reported, not forced.
   const candidates: BulkGroupCandidate[] = tasks.map((task) => {
     const listsForTask = checklists.filter((c) => c.tasks.some((t) => t.taskId === task.id))
-    const policy = resolveOutcomePolicyForChecklists(task, listsForTask.map(policyList), { today, nowHHmm })
+    const policy = resolveOutcomePolicyForChecklists(task, listsForTask.map(policyList), {
+      today,
+      nowHHmm,
+      staffPolicy: staffReasonPolicy,
+    })
     return {
       taskId: task.id,
       isSettled: settled.has(task.id),
@@ -178,10 +190,19 @@ export async function bulkNotRequiredGroup(input: {
     }
   }
   if (plan.eligible.length === 0) {
-    return { ok: true, completed: [], skipped: plan.skipped, requiresNote: plan.requiresNote }
+    return {
+      ok: true,
+      completed: [],
+      skipped: plan.skipped,
+      requiresNote: plan.requiresNote,
+      groupActionId: null,
+    }
   }
 
   const note = input.note?.trim() || null
+  // One id for the whole action: REOPEN GROUP selects exactly these rows and
+  // can never touch a task completed normally.
+  const groupActionId = randomUUID()
   await prisma.$transaction(async (tx) => {
     for (const taskId of plan.eligible) {
       await tx.taskCompletion.create({
@@ -191,6 +212,7 @@ export async function bulkNotRequiredGroup(input: {
           scheduledDate: today,
           note,
           outcome: 'NOT_REQUIRED',
+          groupActionId,
         },
       })
     }
@@ -203,5 +225,74 @@ export async function bulkNotRequiredGroup(input: {
     completed: plan.eligible,
     skipped: plan.skipped,
     requiresNote: plan.requiresNote,
+    groupActionId,
   }
+}
+
+/**
+ * Reopen every row the bulk action wrote for one group TODAY. The stamp is the
+ * whole safety contract: only live NOT_REQUIRED rows carrying a groupActionId
+ * are retracted, so a normal DONE or a task marked NOT_REQUIRED by hand is left
+ * alone and reported as untouched. There is deliberately no isChecklistOpen
+ * gate — a settled task stays visible in its list after it time-closes, so the
+ * undo must still work. Nothing writes TaskProgress: the task simply returns as
+ * pending.
+ */
+export async function reopenNotRequiredGroup(input: {
+  staffId: string
+  venueId: string
+  departmentId: string | null
+  checklistId: string
+  groupLabel: string
+}): Promise<ReopenNotRequiredResult> {
+  const label = normaliseGroupLabel(input.groupLabel)
+  if (!label) return { ok: false, status: 400, error: 'GROUP LABEL IS REQUIRED' }
+
+  const venue = await prisma.venue.findUnique({
+    where: { id: input.venueId },
+    select: { timezone: true },
+  })
+  const today = getTodayDate(venue?.timezone)
+
+  // Same audience rules as the bulk write; visibility is still required.
+  const { checklists } = await applicableChecklistsForStaff({
+    staffId: input.staffId,
+    venueId: input.venueId,
+    departmentId: input.departmentId,
+  })
+  const checklist = checklists.find((c) => c.id === input.checklistId)
+  if (!checklist) return { ok: false, status: 404, error: 'Not found' }
+
+  const groupTaskIds = checklist.tasks
+    .filter((task) => normaliseGroupLabel(task.groupLabel) === label)
+    .map((task) => task.taskId)
+  if (groupTaskIds.length === 0) {
+    return { ok: false, status: 404, error: 'GROUP NOT FOUND IN THIS LIST' }
+  }
+
+  const completions = await prisma.taskCompletion.findMany({
+    where: {
+      taskId: { in: groupTaskIds },
+      scheduledDate: today,
+      deletedAt: null,
+      // Same floor filter as the bulk write: a stamped row left behind by a
+      // soft-deleted or deactivated task must never be retracted here.
+      task: { venueId: input.venueId, deletedAt: null, isActive: true, status: 'ACTIVE' },
+    },
+    select: { id: true, taskId: true, outcome: true, groupActionId: true },
+  })
+  const plan = planGroupReopen(completions)
+  if (plan.completionIds.length === 0) {
+    return { ok: true, reopened: 0, untouched: plan.untouched }
+  }
+
+  const undoneAt = new Date()
+  const { count } = await prisma.taskCompletion.updateMany({
+    where: { id: { in: plan.completionIds }, deletedAt: null },
+    data: { deletedAt: undoneAt, undoneById: input.staffId, undoneAt },
+  })
+
+  // The DB count is the honest answer for a second device or a race: ids we
+  // planned but another request already retracted are not reported as reopened.
+  return { ok: true, reopened: count, untouched: plan.untouched }
 }
