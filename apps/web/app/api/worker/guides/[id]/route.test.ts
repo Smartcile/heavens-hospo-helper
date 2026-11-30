@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const { db, getWorkerSession, workerGuideAccess, workerMayAssignTraining, previewGuideRetrain } = vi.hoisted(() => ({
   db: {
     guide: { findUnique: vi.fn(), update: vi.fn() },
+    guideFolder: { findFirst: vi.fn() },
     supplier: { count: vi.fn() },
     guideStep: { findMany: vi.fn() },
     guideStepLink: {
@@ -67,6 +68,7 @@ describe('/api/worker/guides/[id]', () => {
     db.guide.findUnique.mockResolvedValue(storedGuide)
     db.supplier.count.mockResolvedValue(0)
     db.guideStep.findMany.mockResolvedValue([{ id: 's1' }])
+    db.guideFolder.findFirst.mockResolvedValue({ id: 'f2' })
     workerMayAssignTraining.mockResolvedValue(true)
     previewGuideRetrain.mockResolvedValue({ canSchedule: true })
     db.guide.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
@@ -161,6 +163,43 @@ describe('/api/worker/guides/[id]', () => {
     expect(await res.json()).toMatchObject({
       retrain: { significant: false, canSchedule: false, summaryText: null },
     })
+  })
+
+  it('does not treat a stored guide PDF as removed on a cosmetic save', async () => {
+    // The worker editor does not send pdfPath/pdfUrl, so omitting them from the
+    // after-snapshot used to normalise to null and read as "PDF removed" on
+    // EVERY save — opening the prompt and stamping the content clock.
+    db.guide.findUnique.mockResolvedValue({
+      ...storedGuide,
+      pdfPath: '/api/upload/guide.pdf',
+      pdfUrl: 'https://example.test/guide.pdf',
+    })
+    db.guide.update.mockResolvedValueOnce(
+      savedGuide({ pdfPath: '/api/upload/guide.pdf', pdfUrl: 'https://example.test/guide.pdf' }),
+    )
+
+    const res = await PUT(jsonRequest({ title: 'NEW TITLE' }), { params: { id: 'g1' } })
+
+    const data = db.guide.update.mock.calls[0][0].data as Record<string, unknown>
+    expect(data.title).toBe('NEW TITLE')
+    expect(data).not.toHaveProperty('lastContentChangeAt')
+    expect(previewGuideRetrain).not.toHaveBeenCalled()
+    expect(await res.json()).toMatchObject({
+      retrain: { significant: false, canSchedule: false, summaryText: null },
+    })
+  })
+
+  it('does not prompt on the folder drag-and-drop save of a guide with a stored PDF', async () => {
+    db.guide.findUnique.mockResolvedValue({ ...storedGuide, pdfPath: '/api/upload/guide.pdf' })
+    db.guide.update.mockResolvedValueOnce(savedGuide({ folderId: 'f2', pdfPath: '/api/upload/guide.pdf' }))
+
+    const res = await PUT(jsonRequest({ folderId: 'f2' }), { params: { id: 'g1' } })
+
+    const data = db.guide.update.mock.calls[0][0].data as Record<string, unknown>
+    expect(data.folderId).toBe('f2')
+    expect(data).not.toHaveProperty('lastContentChangeAt')
+    expect(previewGuideRetrain).not.toHaveBeenCalled()
+    expect(await res.json()).toMatchObject({ retrain: { significant: false } })
   })
 
   it('does not prompt a floor STAFF editor without the assign grant', async () => {

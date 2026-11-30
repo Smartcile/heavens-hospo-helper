@@ -187,7 +187,13 @@ describe('scheduleGuideRetrain', () => {
 
     expect(result).toMatchObject({ ok: true, scheduled: 1, noticeId: 'n1', message: null })
     expect(tx.guide.updateMany).toHaveBeenCalledWith({
-      where: { id: 'g1', version: 3 },
+      where: {
+        id: 'g1',
+        deletedAt: null,
+        version: 3,
+        lastContentChangeAt: new Date('2026-11-01T00:00:00Z'),
+        updatedAt: new Date('2026-11-02T00:00:00Z'),
+      },
       data: { version: { increment: 1 }, lastSignificantChangeAt: new Date('2026-11-01T00:00:00Z') },
     })
     expect(tx.guideRetrainRequest.createMany).toHaveBeenCalledWith({
@@ -240,6 +246,19 @@ describe('scheduleGuideRetrain', () => {
     })
     expect(tx.guideRetrainRequest.createMany).not.toHaveBeenCalled()
     expect(tx.notice.create).not.toHaveBeenCalled()
+  })
+
+  it('guards a legacy guide with a null content stamp (matches NULL, not version alone)', async () => {
+    prisma.guide.findFirst.mockResolvedValue(guide({ isOnboarding: true, lastContentChangeAt: null }))
+    await scheduleGuideRetrain({ venueId: 'v1', guideId: 'g1' })
+
+    expect(tx.guide.updateMany.mock.calls[0][0].where).toEqual({
+      id: 'g1',
+      deletedAt: null,
+      version: 3,
+      lastContentChangeAt: null,
+      updatedAt: new Date('2026-11-02T00:00:00Z'),
+    })
   })
 
   it('422s a draft guide before touching the database', async () => {

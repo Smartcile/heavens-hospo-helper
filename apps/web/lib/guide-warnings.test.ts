@@ -75,6 +75,43 @@ describe('buildWarnings', () => {
     expect(warnings.find((w) => w.guideId === 'g1')).toBeUndefined()
   })
 
+  it('still reports MISSING when no completion exists and no change was declared', () => {
+    const warnings = buildWarnings({
+      ...input(),
+      guides: {
+        ...guides,
+        g5: { ...guides.g5, lastSignificantChangeAt: null },
+      },
+    })
+    expect(warnings.find((w) => w.guideId === 'g5')?.kind).toBe('MISSING')
+  })
+
+  it('still reports SIGN_OFF_PENDING when a sign-off guide has no completion and no change was declared', () => {
+    const warnings = buildWarnings({
+      ...input(),
+      guides: {
+        ...guides,
+        g2: { ...guides.g2, lastSignificantChangeAt: null },
+      },
+    })
+    const row = warnings.find((w) => w.guideId === 'g2')
+    expect(row?.kind).toBe('SIGN_OFF_PENDING')
+    expect(row?.severity).toBe('WARNING')
+  })
+
+  it('treats a completion with no declared change as current (the guide is not re-edited)', () => {
+    const warnings = buildWarnings({
+      ...input(),
+      guides: {
+        ...guides,
+        g1: { ...guides.g1, lastSignificantChangeAt: null },
+        g3: { ...guides.g3, lastSignificantChangeAt: null },
+      },
+    })
+    expect(warnings.find((w) => w.guideId === 'g1')).toBeUndefined()
+    expect(warnings.find((w) => w.guideId === 'g3')).toBeUndefined()
+  })
+
   it('treats a completion at/after the significant stamp as current', () => {
     const warnings = buildWarnings(
       input({

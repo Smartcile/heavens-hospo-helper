@@ -1,14 +1,22 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const { mockNoticeCreate, mockRecipientCreateMany } = vi.hoisted(() => ({
-  mockNoticeCreate: vi.fn(),
-  mockRecipientCreateMany: vi.fn(),
-}))
+const { mockNoticeCreate, mockRecipientCreateMany, mockTransaction } = vi.hoisted(() => {
+  const mockNoticeCreate = vi.fn()
+  const mockRecipientCreateMany = vi.fn()
+  const prisma = {
+    notice: { create: mockNoticeCreate },
+    noticeRecipient: { createMany: mockRecipientCreateMany },
+    $transaction: vi.fn(),
+  }
+  prisma.$transaction.mockImplementation(async (fn: (t: typeof prisma) => unknown) => fn(prisma))
+  return { mockNoticeCreate, mockRecipientCreateMany, mockTransaction: prisma.$transaction }
+})
 
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
     notice: { create: mockNoticeCreate },
     noticeRecipient: { createMany: mockRecipientCreateMany },
+    $transaction: mockTransaction,
   },
 }))
 
@@ -96,11 +104,26 @@ describe('postRetrainNotice', () => {
         { noticeId: 'n1', staffId: 's2' },
       ],
     })
+    // The notice and its recipients land in the same transaction, so a failure
+    // can never leave a recipient-less (whole-venue) notice behind.
+    expect(mockTransaction).toHaveBeenCalledTimes(1)
   })
 
   it('does not touch recipients on the task path (no staffIds)', async () => {
     await postRetrainNotice({ venueId: 'v1', departmentId: 'd1', title: 'COFFEE CLEAN' })
     expect(mockRecipientCreateMany).not.toHaveBeenCalled()
+    expect(mockTransaction).not.toHaveBeenCalled()
+  })
+
+  it('rolls the notice back when writing recipients fails', async () => {
+    mockRecipientCreateMany.mockRejectedValueOnce(new Error('recipient write failed'))
+
+    await expect(
+      postRetrainNotice({ venueId: 'v1', departmentId: null, title: 'BAR OPEN', staffIds: ['s1'] }),
+    ).rejects.toThrow('recipient write failed')
+    // A transactional write means the caller never sees a committed notice that
+    // lost its per-person targeting.
+    expect(mockTransaction).toHaveBeenCalledTimes(1)
   })
 })
 

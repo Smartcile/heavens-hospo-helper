@@ -1,17 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { getWorkerSession, workerGuideAccess, workerMayAssignTraining, previewGuideRetrain, scheduleGuideRetrain } =
+const { getWorkerSession, workerMayAssignTraining, previewGuideRetrain, scheduleGuideRetrain } =
   vi.hoisted(() => ({
     getWorkerSession: vi.fn(),
-    workerGuideAccess: vi.fn(),
     workerMayAssignTraining: vi.fn(),
     previewGuideRetrain: vi.fn(),
     scheduleGuideRetrain: vi.fn(),
   }))
 
 vi.mock('@/lib/worker-session', () => ({ getWorkerSession }))
-vi.mock('@/lib/worker-guide-access', () => ({ workerGuideAccess, workerMayAssignTraining }))
+vi.mock('@/lib/worker-guide-access', () => ({ workerMayAssignTraining }))
 vi.mock('@/lib/guide-retrain.server', () => ({ previewGuideRetrain, scheduleGuideRetrain }))
 
 import { GET, POST } from './route'
@@ -37,7 +36,6 @@ const preview = {
 beforeEach(() => {
   vi.clearAllMocks()
   getWorkerSession.mockResolvedValue({ staffId: 'staff1', venueId: 'venue1', role: 'MANAGER', firstName: 'ALEX' })
-  workerGuideAccess.mockResolvedValue({ canEdit: true, canPublish: true })
   workerMayAssignTraining.mockResolvedValue(true)
   previewGuideRetrain.mockResolvedValue(preview)
   scheduleGuideRetrain.mockResolvedValue({
@@ -57,8 +55,8 @@ describe('worker retrain route', () => {
     expect((await POST(req(), { params: { id: 'g1' } })).status).toBe(401)
   })
 
-  it('403s the preview for someone who cannot edit guides', async () => {
-    workerGuideAccess.mockResolvedValue({ canEdit: false, canPublish: false })
+  it('403s the preview without the assign grant (names + completion dates are sensitive)', async () => {
+    workerMayAssignTraining.mockResolvedValue(false)
     expect((await GET(req(), { params: { id: 'g1' } })).status).toBe(403)
     expect(previewGuideRetrain).not.toHaveBeenCalled()
   })

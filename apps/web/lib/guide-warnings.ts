@@ -234,15 +234,15 @@ export function buildWarnings(input: WarningBuildInput): GuideWarning[] {
       if (!guide) continue
       const completion = person.completions[guideId]
       const completedAt = completion?.completedAt ?? null
-      // Staleness is measured ONLY against a declared significant change. No
-      // declaration (null) = up to date, whatever the row's updatedAt says.
+      // Staleness is measured ONLY against a declared significant change, but a
+      // missing completion is always a MISSING / SIGN_OFF_PENDING warning: the
+      // guide still applies to this person whether or not a change was declared.
       const significantAt = guide.lastSignificantChangeAt
       const changedMs = significantAt ? new Date(significantAt).getTime() : null
       const completedMs = completedAt ? new Date(completedAt).getTime() : null
       const upToDate =
-        changedMs == null ||
-        Number.isNaN(changedMs) ||
-        (completedMs != null && completedMs >= changedMs)
+        completedMs != null &&
+        (changedMs == null || Number.isNaN(changedMs) || completedMs >= changedMs)
       if (upToDate) continue
 
       const kind: WarningKind = completion

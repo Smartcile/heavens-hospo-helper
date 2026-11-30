@@ -142,6 +142,22 @@ describe('PUT /api/admin/guides/[id] content clock + retraining prompt', () => {
     })
     expect(previewGuideRetrain).not.toHaveBeenCalled()
   })
+
+  it('keeps a stored guide PDF in the diff: cosmetic is silent, a real swap is significant', async () => {
+    prisma.guide.findUnique.mockResolvedValue({ ...existing, pdfPath: '/api/upload/old.pdf' })
+
+    // A cosmetic save does not send pdfPath — the stored one must be carried.
+    let res = await PUT(req({ title: 'NEW TITLE' }), { params: { id: 'g1' } })
+    expect((await res.json()).retrain.significant).toBe(false)
+    expect(prisma.guide.update.mock.calls[0][0].data).not.toHaveProperty('lastContentChangeAt')
+
+    saved = { ...saved, pdfPath: '/api/upload/new.pdf' }
+    res = await PUT(req({ pdfPath: '/api/upload/new.pdf' }), { params: { id: 'g1' } })
+    expect((await res.json()).retrain).toMatchObject({
+      significant: true,
+      summaryText: 'GUIDE PDF CHANGED',
+    })
+  })
 })
 
 describe('PUT /api/admin/guides/[id] reference-only supplier guides', () => {

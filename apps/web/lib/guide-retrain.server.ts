@@ -44,13 +44,24 @@ export interface GuideRetrainPreview {
 }
 
 /**
- * Everyone the guide applies to, with what scheduling would do to each. Fixed
- * query count (5) regardless of venue size.
+ * The preview plus the exact stored stamps the schedule must re-match. Kept
+ * internal so the API payload stays people + counts, while a conditional bump
+ * can prove nothing was saved between preview and schedule.
  */
-export async function previewGuideRetrain(args: {
+interface RetrainContext {
+  preview: GuideRetrainPreview
+  guard: {
+    version: number
+    lastContentChangeAt: Date | null
+    updatedAt: Date
+  }
+}
+
+/** One guide load + four batched reads; shared by preview and schedule. */
+async function loadRetrainContext(args: {
   venueId: string
   guideId: string
-}): Promise<GuideRetrainPreview | null> {
+}): Promise<RetrainContext | null> {
   const guide = await prisma.guide.findFirst({
     where: { id: args.guideId, venueId: args.venueId, deletedAt: null },
     select: {
@@ -149,20 +160,39 @@ export async function previewGuideRetrain(args: {
   else if (people.length === 0) blockedReason = 'NOBODY SEES THIS GUIDE — ADD AN AUDIENCE OR ASSIGN IT FIRST'
 
   return {
-    guideId: guide.id,
-    guideTitle: guide.title,
-    guideStatus: guide.status,
-    isTracked: guide.isTracked,
-    guideVersion: guide.version,
-    changeAt: changeAt.toISOString(),
-    people,
-    applicable: people.length,
-    willAsk,
-    alreadyCompleted,
-    alreadyRequested,
-    canSchedule: blockedReason === null,
-    blockedReason,
+    preview: {
+      guideId: guide.id,
+      guideTitle: guide.title,
+      guideStatus: guide.status,
+      isTracked: guide.isTracked,
+      guideVersion: guide.version,
+      changeAt: changeAt.toISOString(),
+      people,
+      applicable: people.length,
+      willAsk,
+      alreadyCompleted,
+      alreadyRequested,
+      canSchedule: blockedReason === null,
+      blockedReason,
+    },
+    guard: {
+      version: guide.version,
+      lastContentChangeAt: guide.lastContentChangeAt,
+      updatedAt: guide.updatedAt,
+    },
   }
+}
+
+/**
+ * Everyone the guide applies to, with what scheduling would do to each. Fixed
+ * query count (5) regardless of venue size.
+ */
+export async function previewGuideRetrain(args: {
+  venueId: string
+  guideId: string
+}): Promise<GuideRetrainPreview | null> {
+  const context = await loadRetrainContext(args)
+  return context?.preview ?? null
 }
 
 export type ScheduleRetrainOutcome =
@@ -191,8 +221,9 @@ export async function scheduleGuideRetrain(args: {
   requestedById?: string | null
   summary?: string | null
 }): Promise<ScheduleRetrainOutcome> {
-  const preview = await previewGuideRetrain({ venueId: args.venueId, guideId: args.guideId })
-  if (!preview) return { ok: false, status: 404, error: 'GUIDE NOT FOUND' }
+  const context = await loadRetrainContext({ venueId: args.venueId, guideId: args.guideId })
+  if (!context) return { ok: false, status: 404, error: 'GUIDE NOT FOUND' }
+  const { preview, guard } = context
   if (!preview.canSchedule) {
     return { ok: false, status: 422, error: preview.blockedReason ?? 'CANNOT SCHEDULE RETRAINING' }
   }
@@ -214,10 +245,18 @@ export async function scheduleGuideRetrain(args: {
 
   try {
     const noticeId = await prisma.$transaction(async (tx) => {
-      // Conditional on the version we previewed: a concurrent save/schedule
-      // wins and this attempt writes nothing.
+      // Conditional on EXACTLY what the preview described: still live, still the
+      // same version, and no save (content or cosmetic) in between — updatedAt
+      // moves on every write, so a concurrent edit can never be silently
+      // declared significant. A loser writes nothing and gets a 409.
       const bumped = await tx.guide.updateMany({
-        where: { id: args.guideId, version: preview.guideVersion },
+        where: {
+          id: args.guideId,
+          deletedAt: null,
+          version: guard.version,
+          lastContentChangeAt: guard.lastContentChangeAt,
+          updatedAt: guard.updatedAt,
+        },
         data: { version: { increment: 1 }, lastSignificantChangeAt: changeAt },
       })
       if (bumped.count === 0) throw new RetrainVersionConflict()

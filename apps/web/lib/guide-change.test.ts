@@ -139,18 +139,36 @@ describe('diffGuideContent', () => {
     expect(diff(snap(), snap({ pdfUrl: 'https://x.test/a.pdf' })).changes).toEqual(['GUIDE PDF CHANGED'])
   })
 
-  it('ignores cosmetic fields entirely', () => {
-    const before: GuideChangeSnapshotInput = {
+  it('ignores cosmetic guide fields (they are outside the content snapshot)', () => {
+    // A full guide row carries plenty of cosmetic fields. Passing them through
+    // the normaliser must change nothing — this fails the day someone adds one
+    // of them to GuideChangeSnapshot.
+    const row = (cosmetic: Record<string, unknown>) => ({
       bodyHtml: '<p>MAKE COFFEE</p>',
       steps: [{ id: 's1', content: 'Grind' }],
-    }
-    // Title / folder / audiences / task links live outside the snapshot, so the
-    // diff can only see content. A cosmetic save therefore never lands here.
-    const after: GuideChangeSnapshotInput = {
-      bodyHtml: '<p>MAKE COFFEE</p>',
-      steps: [{ id: 's1', content: 'Grind' }],
-    }
-    expect(diff(before, after).significant).toBe(false)
+      ...cosmetic,
+    })
+    const before = guideChangeSnapshot(row({ title: 'COFFEE', folderId: 'f1' }))
+    const after = guideChangeSnapshot(
+      row({
+        title: 'COFFEE MENU',
+        description: 'UPDATED',
+        category: 'BAR',
+        guideType: 'SOP',
+        folderId: 'f2',
+        isTracked: false,
+        requiresSignOff: true,
+        isOnboarding: true,
+        departmentId: 'd2',
+        audiences: [{ kind: 'SECTION', targetId: 's9' }],
+        taskGuides: [{ taskId: 't1', isRequiredForCompetency: true }],
+        tableColumns: [{ key: 'a' }],
+        rows: [{ id: 'r1', cells: { a: '1' } }],
+      }),
+    )
+
+    expect(after).toEqual(before)
+    expect(diffGuideContent(before, after).significant).toBe(false)
   })
 
   it('lists several changes in a stable order', () => {

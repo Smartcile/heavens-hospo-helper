@@ -128,10 +128,15 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   // "Edited" is not "significant" — see lib/guide-change.ts. Only content a
   // person must re-read stamps lastContentChangeAt; cosmetic saves do not.
+  // pdfPath/pdfUrl are carried through even though the worker editor does not
+  // write them yet: omitting them normalises to null and a stored guide PDF
+  // would read as "removed", so every save would falsely prompt.
   const changeDiff = diffGuideContent(
     guideChangeSnapshot(existing),
     guideChangeSnapshot({
       bodyHtml: 'bodyHtml' in updates ? (updates.bodyHtml as string | null) : existing.bodyHtml,
+      pdfPath: 'pdfPath' in updates ? (updates.pdfPath as string | null) : existing.pdfPath,
+      pdfUrl: 'pdfUrl' in updates ? (updates.pdfUrl as string | null) : existing.pdfUrl,
       steps: cleanSteps ?? existing.steps,
     }),
   )

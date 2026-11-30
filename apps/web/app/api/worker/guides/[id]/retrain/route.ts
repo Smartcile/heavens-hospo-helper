@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
-import { workerGuideAccess, workerMayAssignTraining } from '@/lib/worker-guide-access'
+import { workerMayAssignTraining } from '@/lib/worker-guide-access'
 import { previewGuideRetrain, scheduleGuideRetrain } from '@/lib/guide-retrain.server'
 
 interface Params {
@@ -8,20 +8,19 @@ interface Params {
 }
 
 // Worker mirror of the admin retrain routes: the same preview and schedule, but
-// only for managers/admins or someone with the ASSIGN grant. A floor editor can
-// save content and is never shown a dead prompt.
+// only for managers/admins or someone with the ASSIGN grant. The preview names
+// people and their completion dates, so it uses the SAME gate as scheduling — a
+// floor editor can save content and is never shown a dead prompt or this list.
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const access = await workerGuideAccess(session)
-  if (!access.canEdit) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!(await workerMayAssignTraining(session))) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
-  const [preview, canAssign] = await Promise.all([
-    previewGuideRetrain({ venueId: session.venueId, guideId: params.id }),
-    workerMayAssignTraining(session),
-  ])
+  const preview = await previewGuideRetrain({ venueId: session.venueId, guideId: params.id })
   if (!preview) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  return NextResponse.json({ ...preview, canAssign })
+  return NextResponse.json({ ...preview, canAssign: true })
 }
 
 export async function POST(req: NextRequest, { params }: Params) {

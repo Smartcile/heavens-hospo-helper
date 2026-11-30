@@ -67,6 +67,21 @@ describe('GET /api/worker/notices — per-person notices', () => {
   })
 
   it('returns nothing when the person is not a recipient', async () => {
+    // A recipient-only notice exists, but it is addressed to somebody else. The
+    // route must ask for THIS person: the recipient clause is scoped to the
+    // session staff id, and the only clause that ignores department/audiences
+    // additionally requires `recipients: none` — so a notice addressed to
+    // staff1 cannot be returned for staff2.
+    getWorkerSession.mockResolvedValue({ ...session, staffId: 'staff2' })
+    await GET()
+
+    const where = prisma.notice.findMany.mock.calls[0][0].where
+    expect(where.OR).toContainEqual({ recipients: { some: { staffId: 'staff2' } } })
+    expect(where.OR).not.toContainEqual({ recipients: { some: { staffId: 'staff1' } } })
+    expect(where.OR).toContainEqual({
+      AND: [{ audiences: { none: {} } }, { departmentId: null }, { recipients: { none: {} } }],
+    })
+
     const body = await (await GET()).json()
     expect(body.items).toEqual([])
     expect(body.unackedRequired).toBe(0)

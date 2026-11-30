@@ -80,11 +80,20 @@ export function retrainRecipientRows(noticeId: string, staffIds: readonly string
 
 export async function postRetrainNotice(opts: RetrainNoticeOptions): Promise<void> {
   const recipients = cleanRecipientIds(opts.staffIds)
-  const notice = await prisma.notice.create({
-    data: retrainNoticeCreateData(opts),
-    select: { id: true },
-  })
-  if (recipients.length) {
-    await prisma.noticeRecipient.createMany({ data: retrainRecipientRows(notice.id, recipients) })
+
+  // Task path (no per-person targeting): one notice write, unchanged.
+  if (!recipients.length) {
+    await prisma.notice.create({ data: retrainNoticeCreateData(opts) })
+    return
   }
+
+  // Per-person path: the notice and its recipients must land together. A notice
+  // that exists without its recipient rows would silently become whole-venue.
+  await prisma.$transaction(async (tx) => {
+    const notice = await tx.notice.create({
+      data: retrainNoticeCreateData(opts),
+      select: { id: true },
+    })
+    await tx.noticeRecipient.createMany({ data: retrainRecipientRows(notice.id, recipients) })
+  })
 }
