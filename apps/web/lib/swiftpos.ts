@@ -69,35 +69,88 @@ export interface MatchedSale extends SwiftPosSale {
   itemName: string | null
 }
 
+export interface SaleMatchItemRef {
+  id: string
+  name: string
+}
+
+/** One SwiftPOS code carried by more than one local product. */
+export interface DuplicateSwiftPosCode {
+  code: string
+  items: SaleMatchItemRef[]
+}
+
+/** A sale whose code maps to several products — never resolved by picking one. */
+export interface AmbiguousSale {
+  sale: SwiftPosSale
+  candidates: SaleMatchItemRef[]
+}
+
 export interface SalesMatch {
   sales: SwiftPosSale[]
-  /** Sales whose code matched a product, in POS order. */
+  /** Sales whose code matched exactly one product, in POS order. */
   matched: MatchedSale[]
   /** Sales with no matching product — the mapping gap to fix. */
   unmatched: SwiftPosSale[]
+  /** Sales whose code is duplicated locally — reported, never silently mapped. */
+  ambiguous: AmbiguousSale[]
+  /** Every local code carried by more than one product (the MENU LINKS rule). */
+  duplicates: DuplicateSwiftPosCode[]
   totalQty: number
   matchedQty: number
 }
 
 /**
+ * Local products sharing a SwiftPOS code (case-insensitive). `swiftPosId` has
+ * no unique index, so this is the ambiguity a sale must never resolve silently.
+ */
+export function findDuplicateSwiftPosCodes(items: MatchableItem[]): DuplicateSwiftPosCode[] {
+  const byCode = new Map<string, DuplicateSwiftPosCode>()
+  for (const it of items) {
+    const code = it.swiftPosId?.trim()
+    if (!code) continue
+    const key = code.toUpperCase()
+    const entry = byCode.get(key) ?? { code, items: [] }
+    entry.items.push({ id: it.id, name: it.name })
+    byCode.set(key, entry)
+  }
+  return [...byCode.values()]
+    .filter((entry) => entry.items.length > 1)
+    .sort((a, b) => a.code.localeCompare(b.code))
+}
+
+/**
  * Match POS sales to products by `swiftPosId`. Exact, case-insensitive code
- * match; a product with no code maps only itself until one is set.
+ * match. A code carried by several products is **ambiguous**: the sale is
+ * reported (not matched) so it cannot silently pick one product; a product
+ * with no code maps only itself until one is set.
  */
 export function matchSalesToItems(sales: SwiftPosSale[], items: MatchableItem[]): SalesMatch {
-  const byCode = new Map<string, MatchableItem>()
+  const byCode = new Map<string, MatchableItem[]>()
   for (const it of items) {
-    if (it.swiftPosId) byCode.set(it.swiftPosId.trim().toUpperCase(), it)
+    if (!it.swiftPosId) continue
+    const key = it.swiftPosId.trim().toUpperCase()
+    const list = byCode.get(key) ?? []
+    list.push(it)
+    byCode.set(key, list)
   }
 
   const matched: MatchedSale[] = []
   const unmatched: SwiftPosSale[] = []
+  const ambiguous: AmbiguousSale[] = []
   let matchedQty = 0
 
   for (const s of sales) {
-    const item = byCode.get(s.inventoryCode.trim().toUpperCase())
-    if (item) {
+    const candidates = byCode.get(s.inventoryCode.trim().toUpperCase()) ?? []
+    if (candidates.length === 1) {
+      const item = candidates[0]
       matched.push({ ...s, itemId: item.id, itemName: item.name })
       matchedQty += s.qty
+    } else if (candidates.length > 1) {
+      ambiguous.push({
+        sale: s,
+        candidates: candidates.map((c) => ({ id: c.id, name: c.name })),
+      })
     } else {
       unmatched.push(s)
     }
@@ -107,7 +160,26 @@ export function matchSalesToItems(sales: SwiftPosSale[], items: MatchableItem[])
     sales,
     matched,
     unmatched,
+    ambiguous,
+    duplicates: findDuplicateSwiftPosCodes(items),
     totalQty: sales.reduce((sum, s) => sum + s.qty, 0),
     matchedQty,
   }
+}
+
+const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/
+
+/** True for a real calendar date in `YYYY-MM-DD` form (no month/day rollover). */
+export function isSalesDateKey(value: string): boolean {
+  if (!DATE_KEY.test(value)) return false
+  const parsed = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+}
+
+/** Plain-English 400 message for an invalid sales date range, else null. */
+export function salesDateRangeError(from: string, to: string): string | null {
+  if (!isSalesDateKey(from)) return 'FROM MUST BE A YYYY-MM-DD DATE'
+  if (!isSalesDateKey(to)) return 'TO MUST BE A YYYY-MM-DD DATE'
+  if (from > to) return 'FROM MUST NOT BE AFTER TO'
+  return null
 }

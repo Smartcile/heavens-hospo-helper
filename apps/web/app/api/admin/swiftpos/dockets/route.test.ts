@@ -5,6 +5,7 @@ import { GET } from '@/app/api/admin/swiftpos/dockets/route'
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   fetchKitchenDockets: vi.fn(),
+  resolveSwiftPosIdentity: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn() },
     staff: { findUnique: vi.fn() },
@@ -17,6 +18,9 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 vi.mock('@/lib/swiftpos.server', () => ({
   fetchKitchenDockets: mocks.fetchKitchenDockets,
+}))
+vi.mock('@/lib/swiftpos-identity.server', () => ({
+  resolveSwiftPosIdentity: mocks.resolveSwiftPosIdentity,
 }))
 
 function session(role: 'ADMIN' | 'MANAGER', homeVenueId: string, availableVenueIds: string[]) {
@@ -50,6 +54,14 @@ const venue = (id: string) => ({
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.fetchKitchenDockets.mockResolvedValue([])
+  mocks.resolveSwiftPosIdentity.mockResolvedValue({
+    status: 'OK',
+    service: 'SwiftDOSNet',
+    apiVersion: '1',
+    authMode: 'none',
+    message: 'SWIFTDOSNET — API 1 — AUTH NONE',
+    canProceed: true,
+  })
   mocks.prisma.staff.findUnique.mockResolvedValue({ restricted: true })
   mocks.prisma.staffPermission.findUnique.mockResolvedValue({ id: 'grant' })
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
@@ -97,5 +109,40 @@ describe('GET /api/admin/swiftpos/dockets venue scoping', () => {
     expect(res.status).toBe(403)
     expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
     expect(mocks.fetchKitchenDockets).not.toHaveBeenCalled()
+  })
+
+  it('blocks the docket feed on a MISMATCH before calling SwiftDOSnet', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.resolveSwiftPosIdentity.mockResolvedValue({
+      status: 'MISMATCH',
+      service: 'OtherPOS',
+      apiVersion: '1',
+      authMode: 'none',
+      message: 'NOT A SWIFTDOSNET ENDPOINT',
+      canProceed: false,
+    })
+
+    const res = await GET(request('/api/admin/swiftpos/dockets'))
+
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toBe('NOT A SWIFTDOSNET ENDPOINT')
+    expect(mocks.fetchKitchenDockets).not.toHaveBeenCalled()
+  })
+
+  it('proceeds when /api/version is MISSING (older build)', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.resolveSwiftPosIdentity.mockResolvedValue({
+      status: 'MISSING',
+      service: null,
+      apiVersion: null,
+      authMode: null,
+      message: 'IDENTITY UNVERIFIED — SWIFTDOSNET BUILD HAS NO /api/version',
+      canProceed: true,
+    })
+
+    const res = await GET(request('/api/admin/swiftpos/dockets'))
+
+    expect(res.status).toBe(200)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalled()
   })
 })

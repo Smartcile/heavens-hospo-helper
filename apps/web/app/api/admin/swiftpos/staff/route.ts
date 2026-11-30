@@ -6,6 +6,7 @@ import bcrypt from 'bcryptjs'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { fetchLookups } from '@/lib/swiftpos.server'
+import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import {
   buildClerkRows,
   clerkCodeConflict,
@@ -45,6 +46,11 @@ export async function GET(req: NextRequest) {
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
     )
+  }
+
+  const identity = await resolveSwiftPosIdentity(venue.swiftPosBaseUrl)
+  if (!identity.canProceed) {
+    return NextResponse.json({ error: identity.message, identity }, { status: 409 })
   }
 
   let raw: unknown

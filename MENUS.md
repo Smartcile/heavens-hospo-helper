@@ -295,7 +295,10 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
 ### Built
 
 - `lib/swiftpos.ts` (pure): `parseSalesReport` + `matchSalesToItems`
-  (case-insensitive code match, returns matched + unmatched + totals). 5 tests.
+  (case-insensitive code match; returns matched + unmatched + totals, and
+  reports duplicate local codes as `duplicates` + `ambiguous` sales rather than
+  silently picking one product) + `salesDateRangeError` (`YYYY-MM-DD`,
+  `from <= to`).
 - `lib/swiftpos.server.ts`: `fetchProductSales(baseUrl, from, to)`.
 - `lib/swiftpos-consumption.server.ts` `computeSwiftPosConsumption` — the
   **stock drawdown**: expand each matched sale through the product's serves
@@ -376,13 +379,54 @@ listed clerks, menu links listed the product catalogue, kitchen dockets rendered
 and the linked worker PIN verified against the SwiftPOS clerk id. Everything
 remains read-only; no stock was mutated.
 
+### Built (connection contract + identity, 2026-11 — PR 1 of #221)
+
+- **Base URL validation.** `PUT /api/admin/venues/[id]` runs
+  `normaliseSwiftPosBaseUrl` (`lib/swiftpos-connection.ts`): http/https only,
+  host required, optional proxy path, no userinfo/query/hash, ports 1433/1434
+  rejected, `sqlserver:`/`mssql:`/`tcp:`/`file:` rejected (422). HHH only ever
+  talks HTTP to SwiftDOSnet, never SQL Server.
+- **Identity handshake.** `GET /api/version` is expected to return
+  `{ service: "SwiftDOSNet", apiVersion: "1", authMode: "none" }`
+  (`SWIFTPOS_API_VERSION = '1'`). `parseSwiftPosVersion` classifies it:
+  `OK`; `MISSING` (older build — amber, data proceeds); `MISMATCH` (wrong
+  service/version or unsupported `authMode` — data routes 409); `AUTH_REQUIRED`
+  (vendor `authMode: token` while HHH is AUTH NONE — 409
+  `AUTH REQUIRED — TOKEN NOT CONFIGURED`, no doomed 401). `UNREACHABLE` lets the
+  data call fail with its normal 502. `lib/swiftpos-identity.server.ts` caches
+  the result for 5 minutes and guards the **sales, staff, menu-links and
+  dockets** routes.
+- **Health check.** `GET/POST /api/admin/swiftpos/health` (guard
+  `ops.inventory.view`): POST runs identity + `/api/lookups` reachability and
+  caches the snapshot on `Venue.swiftPosLastCheckAt` / `swiftPosLastCheckOk` /
+  `swiftPosLastCheck Json?`; GET returns that cache. A failed check is cached
+  too. `/api/diagnostics` is not used.
+- **Sales hardening.** `GET /api/admin/swiftpos/sales` now uses
+  `resolveScopedVenueId` (same rule as staff/menu-links/dockets), validates
+  `from`/`to` as `YYYY-MM-DD` with `from <= to` (400), and reports duplicate
+  local `swiftPosId` codes (`duplicates`) plus the affected sales
+  (`ambiguous`) instead of silently matching one product. The drawdown reports
+  those ambiguous sales as errors.
+- **Docs.** `SOP-SWIFTPOS.md` covers the contract split, identity semantics,
+  auth staging, the HHH-only-over-HTTP rule and the smoke-test plan.
+
 ### Still to do
 
-1. **Auto-deduct** (write the drawdown back to stock) vs. review-then-post — a
-   decision. Currently the tab only *reports*; nothing mutates `totalQty`.
-2. **Trading-day window** — SwiftPOS uses a 06:00 start-of-day; the pull currently
-   uses calendar dates from/to.
-3. **Schedule the pull** (internal cron) so drawdown is ready each morning.
+1. **Connection status UI** — a Settings strip with the identity, both sources,
+   `LAST CHECKED` and TEST CONNECTION, plus a daily 04:00 check and a dashboard
+   ATTENTION row (PR 2 of #221).
+2. **Multi-location reports** — combined location/terminal sales (PR 3 of #221).
+3. **WireGuard + relay runbook** — the private link and reachability gate
+   (PR 4 of #221).
+4. **Auth client** — Bearer token storage/rotation once SwiftDOSnet ships auth
+   (PR 5 of #221, blocked).
+5. **Auto-deduct** (write the drawdown back to stock) vs. review-then-post — a
+   decision. Currently the tab only *reports*; nothing mutates `totalQty`
+   (#116).
+6. **Trading-day window** — SwiftPOS uses a 06:00 start-of-day; the pull
+   currently uses calendar dates from/to (#123).
+7. **Schedule the pull** (internal cron) so drawdown is ready each morning
+   (#123).
 
 > **Important:** SwiftPOS's own `RecipeTable` / `EJRecipeUsageTable` are **empty**,
 > so SwiftPOS does not supply recipe drawdown — consumption must be computed here
