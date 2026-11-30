@@ -102,6 +102,13 @@ echo "▸ Backfilling legacy tips JSON onto TipsShare rows (post-sync)..."
 npm run db:migrate-tips-shares || echo "⚠ Tips share backfill failed (see error above) — continuing to start the app."
 
 echo ""
+echo "▸ Backfilling declared guide retraining events (post-sync)..."
+# Staleness is now measured only against Guide.lastSignificantChangeAt. Guides a
+# manager previously flagged (version > 1) inherit their last update as the
+# significant stamp; everything else stops producing false STALE badges.
+npm run db:migrate-guide-retrain || echo "⚠ Guide retrain backfill failed (see error above) — continuing to start the app."
+
+echo ""
 echo "▸ Seeding database (safe to re-run)..."
 cd /app/packages/db
 npm run db:seed || echo "⚠ Seed step failed (see error above) — continuing to start the app."

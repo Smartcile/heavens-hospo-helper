@@ -21,11 +21,11 @@ const folders: Record<string, WarningFolder> = {
 }
 
 const guides: Record<string, WarningGuide> = {
-  g1: { id: 'g1', title: 'COFFEE MENU', folderId: 'f1', requiresSignOff: false, updatedAt: '2026-10-01T00:00:00Z' },
-  g2: { id: 'g2', title: 'SIGN OFF SHEET', folderId: 'f1', requiresSignOff: true, updatedAt: '2026-10-01T00:00:00Z' },
-  g3: { id: 'g3', title: 'UP TO DATE', folderId: 'f2', requiresSignOff: false, updatedAt: '2026-09-01T00:00:00Z' },
-  g4: { id: 'g4', title: 'ALLERGY PROCESS', folderId: 'f2', requiresSignOff: false, updatedAt: '2026-09-01T00:00:00Z' },
-  g5: { id: 'g5', title: 'OPENING LIST', folderId: null, requiresSignOff: false, updatedAt: '2026-09-01T00:00:00Z' },
+  g1: { id: 'g1', title: 'COFFEE MENU', folderId: 'f1', requiresSignOff: false, lastSignificantChangeAt: '2026-10-01T00:00:00Z' },
+  g2: { id: 'g2', title: 'SIGN OFF SHEET', folderId: 'f1', requiresSignOff: true, lastSignificantChangeAt: '2026-10-01T00:00:00Z' },
+  g3: { id: 'g3', title: 'UP TO DATE', folderId: 'f2', requiresSignOff: false, lastSignificantChangeAt: '2026-09-01T00:00:00Z' },
+  g4: { id: 'g4', title: 'ALLERGY PROCESS', folderId: 'f2', requiresSignOff: false, lastSignificantChangeAt: '2026-09-01T00:00:00Z' },
+  g5: { id: 'g5', title: 'OPENING LIST', folderId: null, requiresSignOff: false, lastSignificantChangeAt: '2026-09-01T00:00:00Z' },
 }
 
 function input(overrides: Partial<WarningBuildInput['staff'][number]> = {}): WarningBuildInput {
@@ -62,6 +62,28 @@ describe('buildWarnings', () => {
     expect(byGuide.get('g2')?.kind).toBe('SIGN_OFF_PENDING')
     expect(byGuide.get('g3')).toBeUndefined()
     expect(byGuide.get('g5')?.kind).toBe('MISSING')
+  })
+
+  it('never marks a completion stale when no significant change was declared', () => {
+    const warnings = buildWarnings({
+      ...input(),
+      guides: {
+        ...guides,
+        g1: { ...guides.g1, lastSignificantChangeAt: null },
+      },
+    })
+    expect(warnings.find((w) => w.guideId === 'g1')).toBeUndefined()
+  })
+
+  it('treats a completion at/after the significant stamp as current', () => {
+    const warnings = buildWarnings(
+      input({
+        completions: {
+          g1: { completedAt: '2026-10-01T00:00:00Z', selfCompleted: true, signedOffById: null },
+        },
+      }),
+    )
+    expect(warnings.find((w) => w.guideId === 'g1')).toBeUndefined()
   })
 
   it('uses an explicit retrain request instead of a duplicate stale warning', () => {
@@ -162,7 +184,7 @@ describe('filter / sort / group', () => {
 describe('guideTrainingState', () => {
   it('flags a stale completion with a reason', () => {
     const state = guideTrainingState({
-      updatedAt: '2026-10-01T00:00:00Z',
+      lastSignificantChangeAt: '2026-10-01T00:00:00Z',
       requiresSignOff: false,
       completion: { completedAt: '2026-09-01T00:00:00Z' },
       request: null,
@@ -173,9 +195,22 @@ describe('guideTrainingState', () => {
     expect(state.severity).toBe('CRITICAL')
   })
 
+  it('does not flag staleness when no significant change was declared', () => {
+    const state = guideTrainingState({
+      lastSignificantChangeAt: null,
+      requiresSignOff: false,
+      completion: { completedAt: '2026-09-01T00:00:00Z' },
+      request: null,
+      now: NOW,
+    })
+    expect(state.needsAction).toBe(false)
+    expect(state.stale).toBe(false)
+    expect(state.reasonText).toBeNull()
+  })
+
   it('says a pending request is the reason', () => {
     const state = guideTrainingState({
-      updatedAt: '2026-09-01T00:00:00Z',
+      lastSignificantChangeAt: '2026-09-01T00:00:00Z',
       requiresSignOff: false,
       completion: { completedAt: '2026-11-01T00:00:00Z' },
       request: { id: 'r1', guideId: 'g1', reason: 'SEEN UNSAFE', requestedAt: '2026-11-10T00:00:00Z' },
@@ -186,9 +221,9 @@ describe('guideTrainingState', () => {
     expect(state.reasonText).toContain('SEEN UNSAFE')
   })
 
-  it('clears when the completion is newer than the guide change', () => {
+  it('clears when the completion is newer than the significant change', () => {
     const state = guideTrainingState({
-      updatedAt: '2026-09-01T00:00:00Z',
+      lastSignificantChangeAt: '2026-09-01T00:00:00Z',
       requiresSignOff: false,
       completion: { completedAt: '2026-11-01T00:00:00Z' },
       request: null,

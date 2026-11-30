@@ -60,7 +60,9 @@ export async function GET(req: NextRequest) {
   const shape = (g: (typeof resolved.items)[number]) => {
     const request = requestByGuide.get(g.id) ?? null
     const state = guideTrainingState({
-      updatedAt: g.updatedAt.toISOString(),
+      lastSignificantChangeAt: g.lastSignificantChangeAt
+        ? g.lastSignificantChangeAt.toISOString()
+        : null,
       requiresSignOff: g.requiresSignOff,
       completion: g.completion ? { completedAt: g.completion.completedAt.toISOString() } : null,
       request: request
@@ -88,6 +90,9 @@ export async function GET(req: NextRequest) {
       folderId: g.folderId,
       folderName: g.folder?.name ?? null,
       updatedAt: g.updatedAt.toISOString(),
+      lastSignificantChangeAt: g.lastSignificantChangeAt
+        ? g.lastSignificantChangeAt.toISOString()
+        : null,
       stale: state.stale,
       needsAction: state.needsAction,
       severity: state.severity,

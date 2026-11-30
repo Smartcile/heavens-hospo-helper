@@ -74,7 +74,7 @@ export async function guideWarningsForVenue(
       select: {
         id: true,
         title: true,
-        updatedAt: true,
+        lastSignificantChangeAt: true,
         isOnboarding: true,
         departmentId: true,
         requiresSignOff: true,
@@ -144,7 +144,9 @@ export async function guideWarningsForVenue(
       title: g.title,
       folderId: g.folderId,
       requiresSignOff: g.requiresSignOff,
-      updatedAt: g.updatedAt.toISOString(),
+      lastSignificantChangeAt: g.lastSignificantChangeAt
+        ? g.lastSignificantChangeAt.toISOString()
+        : null,
     }
   }
   const folderList: WarningFolder[] = folders.map((f) => ({

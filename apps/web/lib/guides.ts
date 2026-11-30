@@ -132,8 +132,10 @@ export interface ResolvedGuide {
   isOnboarding: boolean
   folderId: string | null
   folder: { id: string; name: string } | null
-  /** Last guide change — used to derive the re-training warning. */
+  /** Last guide change — informational only; staleness uses the significant stamp. */
   updatedAt: Date
+  /** Last DECLARED significant change (null = none, so never stale from edits). */
+  lastSignificantChangeAt: Date | null
   source: GuideSource
   assignmentReason: string | null
   completed: boolean
@@ -310,6 +312,7 @@ export async function resolveStaffGuides(
       folderId: g.folderId ?? null,
       folder: g.folder,
       updatedAt: g.updatedAt,
+      lastSignificantChangeAt: g.lastSignificantChangeAt ?? null,
       source,
       assignmentReason: reasonMap.get(g.id) ?? null,
       completed: !!comp,
@@ -356,6 +359,7 @@ export async function resolveStaffGuides(
       folderId: g.folderId ?? null,
       folder: g.folder,
       updatedAt: g.updatedAt,
+      lastSignificantChangeAt: g.lastSignificantChangeAt ?? null,
       source,
       assignmentReason: reasonMap.get(g.id) ?? null,
       completed: false,

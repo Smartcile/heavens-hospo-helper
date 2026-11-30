@@ -74,7 +74,7 @@ export async function trainingStatusForVenue(venueId: string): Promise<VenueTrai
       select: {
         id: true,
         title: true,
-        updatedAt: true,
+        lastSignificantChangeAt: true,
         isOnboarding: true,
         departmentId: true,
         audiences: { select: { kind: true, targetId: true } },
@@ -146,7 +146,7 @@ export async function trainingStatusForVenue(venueId: string): Promise<VenueTrai
       if (!completedAt) {
         missing++
         missingGuides.push(g.title)
-      } else if (completedAt < g.updatedAt) {
+      } else if (g.lastSignificantChangeAt && completedAt < g.lastSignificantChangeAt) {
         stale++
         staleGuides.push(g.title)
       }
