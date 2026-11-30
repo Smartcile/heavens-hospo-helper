@@ -173,40 +173,102 @@ describe('WorkerGuideEditor', () => {
     })
   })
 
-  it('shows the re-training control only on edit, and only for managers', async () => {
-    globalThis.fetch = mockFetch(EXISTING_GUIDE)
-    const { rerender } = render(
+  it('shows SCHEDULE RETRAINING only on a published guide, and only for managers', async () => {
+    globalThis.fetch = mockFetch({ ...EXISTING_GUIDE, status: 'PUBLISHED' })
+    const staff = render(
       <WorkerGuideEditor guideId="g1" canPublish role="STAFF" onClose={() => {}} onSaved={() => {}} />,
     )
     await screen.findByDisplayValue('CLEANING BASICS')
-    expect(screen.queryByText(/Require re-training/)).toBeNull()
+    expect(screen.queryByText('SCHEDULE RETRAINING')).toBeNull()
+    staff.unmount()
 
-    rerender(<WorkerGuideEditor guideId="g1" canPublish role="MANAGER" onClose={() => {}} onSaved={() => {}} />)
+    globalThis.fetch = mockFetch({ ...EXISTING_GUIDE, status: 'PUBLISHED' })
+    const manager = render(
+      <WorkerGuideEditor guideId="g1" canPublish role="MANAGER" onClose={() => {}} onSaved={() => {}} />,
+    )
     await screen.findByDisplayValue('CLEANING BASICS')
-    expect(screen.getByText(/Require re-training/)).toBeTruthy()
+    expect(screen.getByText('SCHEDULE RETRAINING')).toBeTruthy()
+    manager.unmount()
+
+    // A draft cannot be scheduled yet.
+    globalThis.fetch = mockFetch(EXISTING_GUIDE)
+    const draft = render(
+      <WorkerGuideEditor guideId="g1" canPublish role="MANAGER" onClose={() => {}} onSaved={() => {}} />,
+    )
+    await screen.findByDisplayValue('CLEANING BASICS')
+    expect(screen.queryByText('SCHEDULE RETRAINING')).toBeNull()
+    draft.unmount()
 
     // Creating a guide never offers it.
-    rerender(<WorkerGuideEditor guideId={null} canPublish role="MANAGER" onClose={() => {}} onSaved={() => {}} />)
+    globalThis.fetch = mockFetch()
+    render(<WorkerGuideEditor guideId={null} canPublish role="MANAGER" onClose={() => {}} onSaved={() => {}} />)
     await screen.findByText('NEW GUIDE')
-    expect(screen.queryByText(/Require re-training/)).toBeNull()
+    expect(screen.queryByText('SCHEDULE RETRAINING')).toBeNull()
   })
 
-  it('sends requireRetrain + changeSummary on PUT when a manager ticks it', async () => {
+  it('prompts to schedule retraining after a significant save and closes on the decision', async () => {
+    const spy = mockFetch(EXISTING_GUIDE)
+    const put = spy
+    globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
+      if (String(url) === '/api/worker/guides/g1/retrain' && !init?.method) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({
+            guideId: 'g1',
+            guideTitle: 'CLEANING BASICS',
+            guideStatus: 'PUBLISHED',
+            isTracked: true,
+            changeAt: '2026-11-01T00:00:00.000Z',
+            applicable: 3,
+            willAsk: 2,
+            alreadyCompleted: 1,
+            alreadyRequested: 0,
+            canSchedule: true,
+            blockedReason: null,
+          }),
+        })
+      }
+      if (String(url) === '/api/worker/guides/g1' && init?.method === 'PUT') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({
+            id: 'g1',
+            retrain: { significant: true, canSchedule: true, summaryText: 'STEP 1 CONTENT CHANGED' },
+          }),
+        })
+      }
+      return put(url, init)
+    }) as unknown as FetchSpy
+
+    const onSaved = vi.fn()
+    render(<WorkerGuideEditor guideId="g1" canPublish role="MANAGER" onClose={() => {}} onSaved={onSaved} />)
+    await screen.findByDisplayValue('CLEANING BASICS')
+
+    fireEvent.click(screen.getByText('SAVE'))
+    expect(await screen.findByText('WILL BE ASKED')).toBeTruthy()
+    // The editor stays open under the prompt until the manager decides.
+    expect(onSaved).not.toHaveBeenCalled()
+    expect((screen.getByPlaceholderText(/NEW GLASS-RINSE STEP/) as HTMLTextAreaElement).value).toBe(
+      'STEP 1 CONTENT CHANGED',
+    )
+
+    fireEvent.click(screen.getByText('NOT NOW'))
+    expect(onSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it('never sends requireRetrain / changeSummary on PUT', async () => {
     const spy = mockFetch(EXISTING_GUIDE)
     globalThis.fetch = spy
     render(<WorkerGuideEditor guideId="g1" canPublish role="MANAGER" onClose={() => {}} onSaved={() => {}} />)
     await screen.findByDisplayValue('CLEANING BASICS')
 
-    fireEvent.click(screen.getByText(/Require re-training/))
-    fireEvent.change(screen.getByPlaceholderText('e.g. NEW GLASS-RINSE STEP ADDED'), {
-      target: { value: 'Added rinse step' },
-    })
     fireEvent.click(screen.getByText('SAVE'))
-
     await waitFor(() => {
       const body = savedBody(spy, 'PUT')
-      expect(body.requireRetrain).toBe(true)
-      expect(body.changeSummary).toBe('Added rinse step')
+      expect(body).not.toHaveProperty('requireRetrain')
+      expect(body).not.toHaveProperty('changeSummary')
     })
   })
 })

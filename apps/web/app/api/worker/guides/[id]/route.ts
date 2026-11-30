@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
-import { workerGuideAccess } from '@/lib/worker-guide-access'
-import { postRetrainNotice } from '@/lib/retrain'
+import { workerGuideAccess, workerMayAssignTraining } from '@/lib/worker-guide-access'
+import { diffGuideContent, guideChangeSnapshot } from '@/lib/guide-change'
+import { previewGuideRetrain } from '@/lib/guide-retrain.server'
 import { isSupplierInfo } from '@/lib/guide-types'
 import { prisma } from '@hospo-ops/db'
 import {
@@ -50,7 +51,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const access = await workerGuideAccess(session)
   if (!access.canEdit) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-  const existing = await prisma.guide.findUnique({ where: { id: params.id } })
+  const existing = await prisma.guide.findUnique({
+    where: { id: params.id },
+    include: { steps: { orderBy: { order: 'asc' }, include: { links: true } } },
+  })
   if (!existing || existing.deletedAt || existing.venueId !== session.venueId) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
@@ -122,11 +126,16 @@ export async function PUT(req: NextRequest, { params }: Params) {
     updates.audiences = { deleteMany: {}, create: cleanAudiences(body.audiences) }
   }
 
-  // Only ADMIN/MANAGER may trigger a re-train notice; a granted floor editor can
-  // still save, but the flag is ignored so they cannot post a venue-wide notice.
-  const canNotify = session.role === 'ADMIN' || session.role === 'MANAGER'
-  const requireRetrain = canNotify && !!body.requireRetrain
-  if (requireRetrain) updates.version = { increment: 1 }
+  // "Edited" is not "significant" — see lib/guide-change.ts. Only content a
+  // person must re-read stamps lastContentChangeAt; cosmetic saves do not.
+  const changeDiff = diffGuideContent(
+    guideChangeSnapshot(existing),
+    guideChangeSnapshot({
+      bodyHtml: 'bodyHtml' in updates ? (updates.bodyHtml as string | null) : existing.bodyHtml,
+      steps: cleanSteps ?? existing.steps,
+    }),
+  )
+  if (changeDiff.significant) updates.lastContentChangeAt = new Date()
 
   const guide = await prisma.guide.update({
     where: { id: params.id },
@@ -146,22 +155,16 @@ export async function PUT(req: NextRequest, { params }: Params) {
     await syncStepLinks(guide.steps, cleanSteps)
   }
 
-  // Target the audiences JUST SAVED, not the pre-save ones. A draft or an
-  // untargeted guide still bumps the version but posts no notice.
-  const hasAudienceTarget =
-    (guide.audiences?.length ?? 0) > 0 || guide.departmentId != null || guide.isOnboarding
-  if (requireRetrain && guide.status === 'PUBLISHED' && hasAudienceTarget) {
-    try {
-      await postRetrainNotice({
-        venueId: guide.venueId,
-        departmentId: guide.departmentId,
-        title: guide.title,
-        summary: body.changeSummary ?? null,
-        audiences: guide.audiences,
-        createdById: session.staffId,
-      })
-    } catch { /* never block the save */ }
+  // A significant change prompts; it never schedules by itself. Only people who
+  // can schedule (managers/admins or the ASSIGN grant) get the prompt at all, so
+  // a floor editor never sees a dead action.
+  const retrain = { significant: changeDiff.significant, canSchedule: false, summaryText: changeDiff.summaryText }
+  if (changeDiff.significant && guide.status === 'PUBLISHED' && guide.isTracked) {
+    if (await workerMayAssignTraining(session)) {
+      const preview = await previewGuideRetrain({ venueId: guide.venueId, guideId: guide.id })
+      retrain.canSchedule = !!preview?.canSchedule
+    }
   }
 
-  return NextResponse.json(guide)
+  return NextResponse.json({ ...guide, retrain })
 }

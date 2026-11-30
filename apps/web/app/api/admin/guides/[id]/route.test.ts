@@ -1,22 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, postRetrainNotice } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, canAccess, previewGuideRetrain } = vi.hoisted(() => ({
   prisma: {
     guide: { findUnique: vi.fn(), update: vi.fn() },
+    guideStep: { findMany: vi.fn(async () => [{ id: 's1' }]) },
+    guideTableRow: { findMany: vi.fn(async () => []) },
     supplier: { updateMany: vi.fn(), count: vi.fn() },
     $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
-  postRetrainNotice: vi.fn(),
+  canAccess: vi.fn(),
+  previewGuideRetrain: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
-vi.mock('@/lib/retrain', () => ({ postRetrainNotice }))
+vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
+vi.mock('@/lib/guide-retrain.server', () => ({ previewGuideRetrain }))
 vi.mock('@/lib/guide-links.server', () => ({ resolveStepLinks: vi.fn(async () => []) }))
 vi.mock('@/lib/reference-table.server', () => ({ loadMenuItemIndex: vi.fn(async () => new Map()) }))
 vi.mock('@/lib/guides.server', () => ({
@@ -48,6 +51,11 @@ const existing = {
   status: 'PUBLISHED',
   departmentId: null,
   isOnboarding: false,
+  isTracked: true,
+  bodyHtml: null,
+  pdfPath: null,
+  pdfUrl: null,
+  steps: [{ id: 's1', heading: null, content: 'Grind the beans', imageUrls: [], videoUrl: null, videoPath: null, links: [] }],
   deletedAt: null,
 }
 
@@ -57,6 +65,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
+  canAccess.mockResolvedValue(true)
+  previewGuideRetrain.mockResolvedValue({ canSchedule: true })
   prisma.guide.findUnique.mockResolvedValue(existing)
   saved = {
     ...existing,
@@ -67,62 +77,70 @@ beforeEach(() => {
   prisma.supplier.count.mockResolvedValue(0)
 })
 
-describe('PUT /api/admin/guides/[id] re-training', () => {
-  it('bumps the version and posts to the saved audiences for a published guide', async () => {
+describe('PUT /api/admin/guides/[id] content clock + retraining prompt', () => {
+  it('stamps the content clock and reports a significant change for a changed step', async () => {
     const res = await PUT(
-      req({ requireRetrain: true, changeSummary: 'Added rinse step' }),
+      req({ steps: [{ id: 's1', content: 'Grind the beans finely' }] }),
       { params: { id: 'g1' } },
     )
 
     expect(res.status).toBe(200)
     const call = prisma.guide.update.mock.calls[0][0]
-    expect(call.data.version).toEqual({ increment: 1 })
-    expect(call.include.audiences).toBeTruthy()
-    expect(postRetrainNotice).toHaveBeenCalledWith(
-      expect.objectContaining({
-        venueId: 'v1',
-        departmentId: null,
-        audiences: [{ kind: 'SECTION', targetId: 's1' }],
-        summary: 'Added rinse step',
-      }),
-    )
+    expect(call.data.lastContentChangeAt).toBeInstanceOf(Date)
+    expect(call.data).not.toHaveProperty('version')
+    const body = await res.json()
+    expect(body.retrain).toEqual({
+      significant: true,
+      canSchedule: true,
+      summaryText: 'STEP 1 CONTENT CHANGED',
+    })
+    expect(previewGuideRetrain).toHaveBeenCalledWith({ venueId: 'v1', guideId: 'g1' })
   })
 
-  it('does nothing when requireRetrain is omitted', async () => {
-    await PUT(req({ title: 'NEW TITLE' }), { params: { id: 'g1' } })
-
+  it('never schedules anything by itself (no version bump, no notice)', async () => {
+    await PUT(
+      req({ requireRetrain: true, changeSummary: 'Added rinse step', steps: [{ id: 's1', content: 'NEW' }] }),
+      { params: { id: 'g1' } },
+    )
     const call = prisma.guide.update.mock.calls[0][0]
     expect(call.data).not.toHaveProperty('version')
-    expect(postRetrainNotice).not.toHaveBeenCalled()
   })
 
-  it('bumps the version but posts no notice for a DRAFT guide', async () => {
+  it('does not stamp the clock or prompt on a cosmetic save', async () => {
+    const res = await PUT(
+      req({ title: 'NEW TITLE', audiences: [{ kind: 'SECTION', targetId: 's2' }] }),
+      { params: { id: 'g1' } },
+    )
+
+    const call = prisma.guide.update.mock.calls[0][0]
+    expect(call.data).not.toHaveProperty('lastContentChangeAt')
+    expect(previewGuideRetrain).not.toHaveBeenCalled()
+    const body = await res.json()
+    expect(body.retrain).toEqual({ significant: false, canSchedule: false, summaryText: null })
+  })
+
+  it('never prompts for a DRAFT or an untracked guide', async () => {
     saved = { ...saved, status: 'DRAFT' }
+    let res = await PUT(req({ steps: [{ id: 's1', content: 'NEW' }] }), { params: { id: 'g1' } })
+    expect((await res.json()).retrain.canSchedule).toBe(false)
 
-    await PUT(req({ requireRetrain: true }), { params: { id: 'g1' } })
-
-    const call = prisma.guide.update.mock.calls[0][0]
-    expect(call.data.version).toEqual({ increment: 1 })
-    expect(postRetrainNotice).not.toHaveBeenCalled()
+    saved = { ...saved, status: 'PUBLISHED', isTracked: false }
+    res = await PUT(req({ steps: [{ id: 's1', content: 'NEW' }] }), { params: { id: 'g1' } })
+    expect((await res.json()).retrain.canSchedule).toBe(false)
+    expect(previewGuideRetrain).not.toHaveBeenCalled()
   })
 
-  it('bumps the version but posts no notice with no audience or department', async () => {
-    saved = { ...saved, audiences: [] }
+  it('does not prompt someone who cannot schedule retraining', async () => {
+    canAccess.mockImplementation(async (_s: unknown, _r: unknown, key: string) => key !== 'training.playbook.assign')
 
-    await PUT(req({ requireRetrain: true }), { params: { id: 'g1' } })
+    const res = await PUT(req({ steps: [{ id: 's1', content: 'NEW' }] }), { params: { id: 'g1' } })
 
-    const call = prisma.guide.update.mock.calls[0][0]
-    expect(call.data.version).toEqual({ increment: 1 })
-    expect(postRetrainNotice).not.toHaveBeenCalled()
-  })
-
-  it('still returns 200 when posting the notice fails', async () => {
-    postRetrainNotice.mockRejectedValueOnce(new Error('db down'))
-
-    const res = await PUT(req({ requireRetrain: true }), { params: { id: 'g1' } })
-
-    expect(res.status).toBe(200)
-    expect(postRetrainNotice).toHaveBeenCalled()
+    expect((await res.json()).retrain).toEqual({
+      significant: true,
+      canSchedule: false,
+      summaryText: 'STEP 1 CONTENT CHANGED',
+    })
+    expect(previewGuideRetrain).not.toHaveBeenCalled()
   })
 })
 

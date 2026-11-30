@@ -5,6 +5,7 @@ import { RichTextEditor } from '@/components/ui/RichTextEditor'
 import { MultiImagePicker } from '@/components/ui/MultiImagePicker'
 import { VideoPicker } from '@/components/ui/VideoPicker'
 import { AddSelect } from '@/components/ui/AddSelect'
+import { ScheduleRetrainModal } from '@/components/guides/ScheduleRetrainModal'
 import { mergeStepImages } from '@/lib/guide-media'
 import { GUIDE_TYPES, GUIDE_TYPE_LABELS } from '@/lib/guide-types'
 import { moveItem } from '@/lib/array'
@@ -120,8 +121,8 @@ export function WorkerGuideEditor({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [requireRetrain, setRequireRetrain] = useState(false)
-  const [changeSummary, setChangeSummary] = useState('')
+  // The retraining prompt (see lib/guide-change.ts). NOT NOW writes nothing.
+  const [retrainPrompt, setRetrainPrompt] = useState<{ summary: string | null } | null>(null)
   const [form, setForm] = useState<FormState>(blankForm)
   const [stepDragIdx, setStepDragIdx] = useState<number | null>(null)
   const [options, setOptions] = useState<EditorOptions>({
@@ -135,8 +136,7 @@ export function WorkerGuideEditor({
   useEffect(() => {
     let cancelled = false
     async function load() {
-      setRequireRetrain(false)
-      setChangeSummary('')
+      setRetrainPrompt(null)
       const [oR, gR] = await Promise.all([
         fetch('/api/worker/guides/options'),
         guideId ? fetch(`/api/worker/guides/${guideId}`) : Promise.resolve(null),
@@ -290,7 +290,6 @@ export function WorkerGuideEditor({
         })),
       taskGuides: form.taskLinks,
       audiences: form.audiences,
-      ...(guideId && canNotify ? { requireRetrain, changeSummary: changeSummary || null } : {}),
     }
     const url = guideId ? `/api/worker/guides/${guideId}` : '/api/worker/guides'
     const r = await fetch(url, {
@@ -300,6 +299,13 @@ export function WorkerGuideEditor({
     })
     setSaving(false)
     if (!r.ok) { const d = await r.json().catch(() => ({})); setError(d.error ?? 'SAVE FAILED'); return }
+    const saved = await r.json().catch(() => null)
+    // A significant content change prompts; the editor stays mounted under the
+    // prompt and closes once the decision is made.
+    if (guideId && saved?.retrain?.significant && saved?.retrain?.canSchedule) {
+      setRetrainPrompt({ summary: saved.retrain.summaryText ?? null })
+      return
+    }
     onSaved()
   }
 
@@ -420,25 +426,18 @@ export function WorkerGuideEditor({
           <label className={CHECK}><input type="checkbox" checked={form.requiresSignOff} disabled={!form.isTracked} onChange={(e) => set('requiresSignOff', e.target.checked)} className="accent-white disabled:opacity-40" /> Manager sign-off</label>
         </div>
 
-        {guideId && canNotify && (
+        {guideId && canNotify && form.status === 'PUBLISHED' && form.isTracked && (
           <div className="border-l-4 border-l-warning pl-3 space-y-2">
-            <label className={CHECK}>
-              <input type="checkbox" checked={requireRetrain} onChange={(e) => setRequireRetrain(e.target.checked)} className="accent-white" />
-              Require re-training (notify staff of this change)
-            </label>
-            {requireRetrain && (
-              <div className="space-y-1">
-                <label className={LABEL}>What changed? (optional)</label>
-                <input value={changeSummary} onChange={(e) => setChangeSummary(e.target.value)} placeholder="e.g. NEW GLASS-RINSE STEP ADDED" className={FIELD} />
-              </div>
-            )}
-            <p className="font-mono text-xs text-grey-light">POSTS A MUST-ACKNOWLEDGE NOTICE; STAFF TAP GOT IT TO CONFIRM.</p>
-            {requireRetrain && form.status === 'DRAFT' && (
-              <p className="font-mono text-xs text-warning">DRAFT — NO NOTICE IS SENT UNTIL THIS GUIDE IS PUBLISHED.</p>
-            )}
-            {requireRetrain && form.audiences.length === 0 && (
-              <p className="font-mono text-xs text-warning">NO AUDIENCE — ADD AN AUDIENCE TO NOTIFY. VERSION IS BUMPED, BUT NO NOTICE IS POSTED.</p>
-            )}
+            <button
+              type="button"
+              onClick={() => setRetrainPrompt({ summary: null })}
+              className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-white hover:border-white transition-colors"
+            >
+              SCHEDULE RETRAINING
+            </button>
+            <p className="font-mono text-xs text-grey-light">
+              ASKS ONLY THE PEOPLE THIS GUIDE APPLIES TO. NOTHING IS SENT UNTIL YOU CONFIRM IT.
+            </p>
           </div>
         )}
 
@@ -539,6 +538,18 @@ export function WorkerGuideEditor({
           </button>
         )}
       </div>
+
+      {retrainPrompt && guideId && (
+        <ScheduleRetrainModal
+          guideTitle={form.title}
+          endpoint={`/api/worker/guides/${guideId}/retrain`}
+          initialSummary={retrainPrompt.summary}
+          onClose={() => {
+            setRetrainPrompt(null)
+            onSaved()
+          }}
+        />
+      )}
     </div>
   )
 }

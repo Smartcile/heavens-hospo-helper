@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const { db, getWorkerSession, workerGuideAccess, postRetrainNotice } = vi.hoisted(() => ({
+const { db, getWorkerSession, workerGuideAccess, workerMayAssignTraining, previewGuideRetrain } = vi.hoisted(() => ({
   db: {
     guide: { findUnique: vi.fn(), update: vi.fn() },
     supplier: { count: vi.fn() },
@@ -13,13 +13,14 @@ const { db, getWorkerSession, workerGuideAccess, postRetrainNotice } = vi.hoiste
   },
   getWorkerSession: vi.fn(),
   workerGuideAccess: vi.fn(),
-  postRetrainNotice: vi.fn(),
+  workerMayAssignTraining: vi.fn(),
+  previewGuideRetrain: vi.fn(),
 }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma: db }))
 vi.mock('@/lib/worker-session', () => ({ getWorkerSession }))
-vi.mock('@/lib/worker-guide-access', () => ({ workerGuideAccess }))
-vi.mock('@/lib/retrain', () => ({ postRetrainNotice }))
+vi.mock('@/lib/worker-guide-access', () => ({ workerGuideAccess, workerMayAssignTraining }))
+vi.mock('@/lib/guide-retrain.server', () => ({ previewGuideRetrain }))
 
 import { GET, PUT } from '@/app/api/worker/guides/[id]/route'
 
@@ -66,6 +67,8 @@ describe('/api/worker/guides/[id]', () => {
     db.guide.findUnique.mockResolvedValue(storedGuide)
     db.supplier.count.mockResolvedValue(0)
     db.guideStep.findMany.mockResolvedValue([{ id: 's1' }])
+    workerMayAssignTraining.mockResolvedValue(true)
+    previewGuideRetrain.mockResolvedValue({ canSchedule: true })
     db.guide.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
       ...data,
       id: 'g1',
@@ -121,69 +124,68 @@ describe('/api/worker/guides/[id]', () => {
     status: 'PUBLISHED',
     departmentId: null,
     isOnboarding: false,
+    isTracked: true,
     audiences: [{ kind: 'SECTION', targetId: 's1' }],
     steps: [{ id: 's1' }],
     ...over,
   })
 
-  it('bumps the version and posts to the saved audiences for a PUBLISHED guide', async () => {
+  it('stamps the content clock and prompts for a significant save', async () => {
     db.guide.update.mockResolvedValueOnce(savedGuide())
 
     const res = await PUT(
-      jsonRequest({ requireRetrain: true, changeSummary: 'Added rinse step' }),
+      jsonRequest({
+        steps: [{ id: 's1', content: 'Scrub the probe, then rinse.', links: [{ kind: 'ITEM', targetId: 'i1' }] }],
+      }),
       { params: { id: 'g1' } },
     )
 
     expect(res.status).toBe(200)
     const data = db.guide.update.mock.calls[0][0].data as Record<string, unknown>
-    expect(data.version).toEqual({ increment: 1 })
-    expect(postRetrainNotice).toHaveBeenCalledWith(
-      expect.objectContaining({
-        venueId: 'venue1',
-        departmentId: null,
-        audiences: [{ kind: 'SECTION', targetId: 's1' }],
-        summary: 'Added rinse step',
-        createdById: 'staff1',
-      }),
-    )
-  })
-
-  it('does nothing when requireRetrain is omitted', async () => {
-    await PUT(jsonRequest({ title: 'NEW TITLE' }), { params: { id: 'g1' } })
-
-    const data = db.guide.update.mock.calls[0][0].data as Record<string, unknown>
+    expect(data.lastContentChangeAt).toBeInstanceOf(Date)
     expect(data).not.toHaveProperty('version')
-    expect(postRetrainNotice).not.toHaveBeenCalled()
+    expect(await res.json()).toMatchObject({
+      retrain: { significant: true, canSchedule: true, summaryText: 'STEP 1 CONTENT CHANGED' },
+    })
+    expect(previewGuideRetrain).toHaveBeenCalledWith({ venueId: 'venue1', guideId: 'g1' })
   })
 
-  it('ignores requireRetrain from a floor STAFF editor', async () => {
-    getWorkerSession.mockResolvedValue({ ...session, role: 'STAFF' })
-
-    await PUT(jsonRequest({ requireRetrain: true }), { params: { id: 'g1' } })
-
-    const data = db.guide.update.mock.calls[0][0].data as Record<string, unknown>
-    expect(data).not.toHaveProperty('version')
-    expect(postRetrainNotice).not.toHaveBeenCalled()
-  })
-
-  it('bumps the version but posts no notice for a DRAFT guide', async () => {
-    db.guide.update.mockResolvedValueOnce(savedGuide({ status: 'DRAFT' }))
-
-    await PUT(jsonRequest({ requireRetrain: true }), { params: { id: 'g1' } })
-
-    const data = db.guide.update.mock.calls[0][0].data as Record<string, unknown>
-    expect(data.version).toEqual({ increment: 1 })
-    expect(postRetrainNotice).not.toHaveBeenCalled()
-  })
-
-  it('still returns 200 when posting the notice fails', async () => {
+  it('does not stamp or prompt on a cosmetic save', async () => {
     db.guide.update.mockResolvedValueOnce(savedGuide())
-    postRetrainNotice.mockRejectedValueOnce(new Error('db down'))
 
-    const res = await PUT(jsonRequest({ requireRetrain: true }), { params: { id: 'g1' } })
+    const res = await PUT(jsonRequest({ title: 'NEW TITLE' }), { params: { id: 'g1' } })
 
-    expect(res.status).toBe(200)
-    expect(postRetrainNotice).toHaveBeenCalled()
+    const data = db.guide.update.mock.calls[0][0].data as Record<string, unknown>
+    expect(data).not.toHaveProperty('lastContentChangeAt')
+    expect(previewGuideRetrain).not.toHaveBeenCalled()
+    expect(await res.json()).toMatchObject({
+      retrain: { significant: false, canSchedule: false, summaryText: null },
+    })
+  })
+
+  it('does not prompt a floor STAFF editor without the assign grant', async () => {
+    getWorkerSession.mockResolvedValue({ ...session, role: 'STAFF' })
+    workerMayAssignTraining.mockResolvedValue(false)
+    db.guide.update.mockResolvedValueOnce(savedGuide())
+
+    const res = await PUT(
+      jsonRequest({ steps: [{ id: 's1', content: 'Scrub the probe.' }] }),
+      { params: { id: 'g1' } },
+    )
+
+    expect(await res.json()).toMatchObject({ retrain: { significant: true, canSchedule: false } })
+    expect(previewGuideRetrain).not.toHaveBeenCalled()
+  })
+
+  it('does not prompt for a DRAFT or untracked guide', async () => {
+    db.guide.update.mockResolvedValueOnce(savedGuide({ status: 'DRAFT' }))
+    let res = await PUT(jsonRequest({ steps: [{ id: 's1', content: 'X' }] }), { params: { id: 'g1' } })
+    expect((await res.json()).retrain.canSchedule).toBe(false)
+
+    db.guide.update.mockResolvedValueOnce(savedGuide({ isTracked: false }))
+    res = await PUT(jsonRequest({ steps: [{ id: 's1', content: 'X' }] }), { params: { id: 'g1' } })
+    expect((await res.json()).retrain.canSchedule).toBe(false)
+    expect(previewGuideRetrain).not.toHaveBeenCalled()
   })
 
   it('keeps a stored SUPPLIER_INFO guide reference-only when the type is omitted', async () => {

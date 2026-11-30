@@ -37,6 +37,45 @@ const RESOLVED_GUIDE = {
   steps: [{ id: 's1', heading: null, content: 'Wash hands thoroughly', imageUrl: null, videoUrl: null, links: [] }],
 }
 
+// A save the server judged significant (and scheduleable), plus the preview the
+// retraining prompt fetches on open.
+function mockFetchWithRetrain(retrain: { significant: boolean; canSchedule: boolean; summaryText: string | null }) {
+  return vi.fn((url: string, init?: RequestInit) => {
+    const json = (data: unknown) => Promise.resolve({
+      ok: true, status: 200,
+      json: () => Promise.resolve(data),
+      blob: () => Promise.resolve(new Blob(['pdf'], { type: 'application/pdf' })),
+      headers: { get: () => null },
+    })
+    const u = String(url)
+    if (u === '/api/admin/guides/g1/retrain') {
+      return json({
+        guideId: 'g1',
+        guideTitle: 'FOOD SAFETY BASICS',
+        guideStatus: 'PUBLISHED',
+        isTracked: true,
+        changeAt: '2026-11-01T00:00:00.000Z',
+        applicable: 6,
+        willAsk: 2,
+        alreadyCompleted: 3,
+        alreadyRequested: 1,
+        canSchedule: retrain.canSchedule,
+        blockedReason: null,
+        canAssign: true,
+      })
+    }
+    if (u === '/api/admin/guides/g1' && init?.method === 'PUT') return json({ ...RESOLVED_GUIDE, retrain })
+    if (u === '/api/admin/guides/g1') return json(RESOLVED_GUIDE)
+    if (u.startsWith('/api/admin/guides?') || u === '/api/admin/guides') return json(GUIDES)
+    if (u.startsWith('/api/admin/guides/link-targets')) return json({ ITEM: [], TASK: [], CHECKLIST: [], GUIDE: [], SECTION: [], RECIPE: [] })
+    if (u.startsWith('/api/admin/positions')) return json([])
+    if (u.startsWith('/api/admin/departments')) return json([])
+    if (u.startsWith('/api/admin/tasks')) return json([])
+    if (u.startsWith('/api/admin/venues')) return json([{ id: 'v1', name: 'DEMO VENUE — AUCKLAND' }])
+    return json(null)
+  }) as unknown as typeof fetch
+}
+
 function mockFetch() {
   return vi.fn((url: string) => {
     const json = (data: unknown) => Promise.resolve({
@@ -446,48 +485,26 @@ describe('GuidesClient', () => {
     })
   })
 
-  it('only offers the re-training control when editing an existing guide', async () => {
+  it('offers SCHEDULE RETRAINING only while editing a published, tracked guide', async () => {
     render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
     await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
 
     fireEvent.click(screen.getByText('+ NEW GUIDE'))
-    expect(screen.queryByText(/Require re-training/)).toBeNull()
+    expect(screen.queryByText('SCHEDULE RETRAINING')).toBeNull()
     fireEvent.click(screen.getByText('CANCEL'))
 
     const card = cardFor('FOOD SAFETY BASICS')
     fireEvent.click([...card.querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
-    expect(await screen.findByText(/Require re-training/)).toBeTruthy()
+    expect(await screen.findByText('SCHEDULE RETRAINING')).toBeTruthy()
   })
 
-  it('sends requireRetrain + changeSummary on PUT, but never on POST', async () => {
+  it('never sends the removed requireRetrain / changeSummary fields', async () => {
     render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
     await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
 
-    // POST omits both fields.
-    fireEvent.click(screen.getByText('+ NEW GUIDE'))
-    fireEvent.change(screen.getByPlaceholderText('HOW TO CLEAN THE COFFEE MACHINE'), {
-      target: { value: 'NEW GUIDE' },
-    })
-    fireEvent.click(screen.getByText('SAVE GUIDE'))
-    await waitFor(() => {
-      const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
-      const post = calls.find(
-        (c) => String(c[0]) === '/api/admin/guides' && (c[1] as RequestInit | undefined)?.method === 'POST',
-      )
-      expect(post).toBeTruthy()
-      const body = JSON.parse((post![1] as RequestInit).body as string)
-      expect(body).not.toHaveProperty('requireRetrain')
-      expect(body).not.toHaveProperty('changeSummary')
-    })
-
-    // PUT carries both.
     const card = cardFor('FOOD SAFETY BASICS')
     fireEvent.click([...card.querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
-    await screen.findByText(/Require re-training/)
-    fireEvent.click(screen.getByText(/Require re-training/))
-    fireEvent.change(screen.getByPlaceholderText('e.g. NEW GLASS-RINSE STEP ADDED'), {
-      target: { value: 'Added rinse step' },
-    })
+    await screen.findByText('SCHEDULE RETRAINING')
     fireEvent.click(screen.getByText('SAVE GUIDE'))
 
     await waitFor(() => {
@@ -497,8 +514,55 @@ describe('GuidesClient', () => {
       )
       expect(put).toBeTruthy()
       const body = JSON.parse((put![1] as RequestInit).body as string)
-      expect(body.requireRetrain).toBe(true)
-      expect(body.changeSummary).toBe('Added rinse step')
+      expect(body).not.toHaveProperty('requireRetrain')
+      expect(body).not.toHaveProperty('changeSummary')
     })
+  })
+
+  it('prompts to schedule retraining after a significant save', async () => {
+    globalThis.fetch = mockFetchWithRetrain({
+      significant: true,
+      canSchedule: true,
+      summaryText: 'STEP 1 CONTENT CHANGED',
+    })
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+
+    const card = cardFor('FOOD SAFETY BASICS')
+    fireEvent.click([...card.querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
+    await screen.findByText('SCHEDULE RETRAINING')
+    fireEvent.click(screen.getByText('SAVE GUIDE'))
+
+    // The prompt appears with the auto "what changed" summary and the counts.
+    expect(await screen.findByText('WILL BE ASKED')).toBeTruthy()
+    expect((screen.getByPlaceholderText(/NEW GLASS-RINSE STEP/) as HTMLTextAreaElement).value).toBe(
+      'STEP 1 CONTENT CHANGED',
+    )
+    expect(screen.getByRole('button', { name: 'NOT NOW' })).toBeTruthy()
+  })
+
+  it('does not prompt on a cosmetic save', async () => {
+    globalThis.fetch = mockFetchWithRetrain({
+      significant: false,
+      canSchedule: false,
+      summaryText: null,
+    })
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+
+    const card = cardFor('FOOD SAFETY BASICS')
+    fireEvent.click([...card.querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
+    await screen.findByText('SCHEDULE RETRAINING')
+    fireEvent.click(screen.getByText('SAVE GUIDE'))
+
+    await waitFor(() => {
+      const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      expect(
+        calls.some(
+          (c) => String(c[0]) === '/api/admin/guides/g1' && (c[1] as RequestInit | undefined)?.method === 'PUT',
+        ),
+      ).toBe(true)
+    })
+    expect(screen.queryByText('WILL BE ASKED')).toBeNull()
   })
 })
