@@ -509,6 +509,32 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
 - **Kitchen dockets** — **Ops → Orders → DOCKETS** shows live open sales,
   refreshing every 30 seconds while visible (30/60/120 min / ALL LINES windows).
 
+### IVVY (READ-ONLY)
+
+iVvy bookings, sessions and room blockouts are imported into the existing
+Calendar; BEO PDFs are cached and can be opened on demand. **Nothing is written
+back to iVvy**, and no BEO is created in the planner unless a manager explicitly
+imports it.
+
+- **Settings → IVVY** — enter the iVvy host (AU/US/UK), API key + secret, pick
+  the iVvy venue with TEST CONNECTION, choose the sync window (30 days back /
+  365 forward by default) and which booking statuses to import. Cancelled
+  bookings are never imported; **selecting no statuses imports nothing** (the
+  page warns, and existing IVVY calendar rows are removed on the next clean
+  sync). A venue can share another venue's connection (Settings → VENUE SHARING
+  + the shared iVvy link), which is read-only here.
+- **Sync** — SYNC NOW, or automatically once a day at 06:00 (iVvy bills per
+  call, so it never runs more often). Sessions become calendar events with the
+  booking code, status, contact, pax and BEO numbers; blockouts show as
+  `BLOCKED — <name>` on the planner and the roster EVENTS tab.
+- **Rooms** — map each HHH room to an iVvy function space. A shared room appears
+  in both venues' calendars; an unmapped iVvy space is reported after a sync.
+  With no mapping at all the first sync imports everything and warns you.
+- **BEOs** — open a booking on the calendar and click **BEO**. The cached PDF
+  opens in the in-app viewer. **IMPORT TO BEO PLANNER** creates one `Event` per
+  booking per venue (re-import updates it and replaces the PDF); blocks are
+  authored in HHH.
+
 ### FREE THE PARKING (FTP)
 
 The customer-facing parking layer. Everything lives in **Settings → FTP**.
@@ -605,7 +631,7 @@ for plain compose). Everything else is derived automatically.
 | `DB_DATA` | No | `postgres_data` | Where PostgreSQL stores its data. Default is a named Docker volume (auto-scoped per stack). Set to a host path (e.g. `/mnt/data/db`) for a bind mount |
 | `UPLOADS_DATA` | No | `uploads_data` | Where task photos / uploads are stored. Default is a named Docker volume (auto-scoped per stack). Set to a host path (e.g. `/mnt/data/uploads`) for a bind mount |
 | `WORKER_SESSION_EXPIRY_MINUTES` | No | `15` | Fallback worker idle timeout when a venue leaves its WORKER SESSION setting blank/0 |
-| `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather` covers weather) |
+| `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, daily iVvy sync at 06:00, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather`, `/api/cron/ivvy` cover weather and iVvy) |
 | `CRON_SECRET` | No | — | Bearer token for the `/api/cron/*` endpoints — only needed for external schedulers or manual triggers |
 
 > `DATABASE_URL` and `NEXTAUTH_URL` are **not** set by hand — the compose file

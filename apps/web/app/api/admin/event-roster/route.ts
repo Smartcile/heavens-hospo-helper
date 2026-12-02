@@ -128,6 +128,8 @@ export async function GET(req: NextRequest) {
         description: e.description,
         location: e.location,
         source: e.source,
+        uid: e.uid,
+        blockout: e.source === 'IVVY' && e.uid.startsWith('ivvy-blockout-'),
         startsAt: e.startsAt.toISOString(),
         endsAt: e.endsAt ? e.endsAt.toISOString() : null,
         allDay: e.allDay,

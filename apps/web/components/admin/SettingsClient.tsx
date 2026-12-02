@@ -18,6 +18,7 @@ import { UomsClient } from '@/app/admin/(protected)/uoms/UomsClient'
 import { SuppliersClient } from '@/app/admin/(protected)/suppliers/SuppliersClient'
 import { QRCodesClient } from '@/components/admin/QRCodesClient'
 import { SwiftPosSalesClient } from '@/components/admin/SwiftPosSalesClient'
+import { IvvySettingsClient } from '@/components/admin/IvvySettingsClient'
 import { FtpSettingsClient } from '@/components/admin/FtpSettingsClient'
 import { WeatherSettingsClient } from '@/components/admin/WeatherSettingsClient'
 import {
@@ -414,6 +415,8 @@ export function SettingsClient({
   const settingsTabs = SETTINGS_TABS.filter((t) => {
     if (t.id === 'files' || t.id === 'updates') return role === 'ADMIN'
     if (t.id === 'rooms') return !grantedAreas || grantedAreas.includes('team')
+    // IVVY reads/writes the events area (bookings + BEOs).
+    if (t.id === 'ivvy') return !grantedAreas || grantedAreas.includes('events')
     // WEATHER reads/writes the dashboard.overview grant pair (#234).
     if (t.id === 'weather') return !grantedAreas || grantedAreas.includes('dashboard')
     if (t.id === 'floorplans') return !grantedAreas || grantedAreas.includes('floorplans')
@@ -817,6 +820,9 @@ export function SettingsClient({
         {tab === 'suppliers' && <SuppliersClient />}
         {tab === 'qrcodes' && <QRCodesClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId ?? undefined} />}
         {tab === 'swiftpos' && <SwiftPosSalesClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId ?? undefined} />}
+        {tab === 'ivvy' && (!grantedAreas || grantedAreas.includes('events')) && (
+          <IvvySettingsClient role={role} venueId={venueId} />
+        )}
         {tab === 'ftp' && (
           <FtpSettingsClient
             role={role}

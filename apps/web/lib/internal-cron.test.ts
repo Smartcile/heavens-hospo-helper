@@ -11,6 +11,8 @@ const UTC_1500 = new Date('2026-07-15T15:00:00Z')
 const UTC_1600 = new Date('2026-07-15T16:00:00Z')
 // 2026-07-15 17:00 UTC = 2026-07-16 05:00 NZST
 const UTC_1700 = new Date('2026-07-15T17:00:00Z')
+// 2026-07-15 18:00 UTC = 2026-07-16 06:00 NZST
+const UTC_1800 = new Date('2026-07-15T18:00:00Z')
 
 function state(overrides: Partial<CronState> = {}): CronState {
   return {
@@ -18,6 +20,7 @@ function state(overrides: Partial<CronState> = {}): CronState {
     lastSwiftPosHealthDate: null,
     lastParkingHealthDate: null,
     lastWeatherSyncHour: null,
+    lastIvvySyncDate: null,
     ...overrides,
   }
 }
@@ -112,5 +115,23 @@ describe('dueJobs — parking health', () => {
 
   it('is due again the next local day', () => {
     expect(dueJobs(state({ lastParkingHealthDate: '2026-07-15' }), UTC_1700, TZ).parkingHealth).toBe(true)
+  })
+})
+
+describe('dueJobs — iVvy sync', () => {
+  it('is NOT due before 06:00 local time', () => {
+    expect(dueJobs(state(), UTC_1700, TZ).ivvySync).toBe(false) // 05:00 local
+  })
+
+  it('is due at 06:00 local time when not yet run today', () => {
+    expect(dueJobs(state(), UTC_1800, TZ).ivvySync).toBe(true) // 06:00 local
+  })
+
+  it('is NOT due again on the same local date', () => {
+    expect(dueJobs(state({ lastIvvySyncDate: '2026-07-16' }), UTC_1800, TZ).ivvySync).toBe(false)
+  })
+
+  it('is due again the next local day', () => {
+    expect(dueJobs(state({ lastIvvySyncDate: '2026-07-15' }), UTC_1800, TZ).ivvySync).toBe(true)
   })
 })

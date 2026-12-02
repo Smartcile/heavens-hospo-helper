@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
 import { CalendarEventFormModal } from '@/components/admin/CalendarEventFormModal'
+import { IvvyBeoPanel } from '@/components/admin/IvvyBeoPanel'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
 import { formatBreaks } from '@/lib/breaks'
@@ -33,6 +34,10 @@ interface EventItem {
   pdfUrl: string | null
   startsAt: string
   endsAt: string | null
+  /** iVvy booking behind this session — opens the BEO panel. */
+  ivvyBookingId?: number | null
+  /** iVvy room blockout (`BLOCKED — <name>`). */
+  blockout?: boolean
   floorPlanSlug?: string | null
   floorPlanName?: string | null
 }
@@ -98,6 +103,7 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
   const [editEventId, setEditEventId] = useState<string | null>(null)
   const [createEventOpen, setCreateEventOpen] = useState(false)
   const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
+  const [beoBookingId, setBeoBookingId] = useState<number | null>(null)
   // Selected day for the compact weather strip. Empty = the venue-local today
   // from the forecast payload (falling back to the device day only while the
   // payload is loading), so a device in another timezone does not start on a
@@ -503,11 +509,17 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
                 <div className="space-y-1">
                   {openDayData.events.map((ev) => {
                     const manual = ev.source === 'MANUAL'
+                    const ivvy = ev.source === 'IVVY'
                     return (
-                      <div key={ev.id} className="border border-grey-mid p-2 space-y-1">
+                      <div
+                        key={ev.id}
+                        className={`border p-2 space-y-1 ${ev.blockout ? 'border-dashed border-grey-mid' : 'border-grey-mid'}`}
+                      >
                         <div className="flex items-center justify-between gap-2">
-                          <div className="font-mono text-xs text-accent truncate">
-                            ◆ {ev.allDay ? 'ALL DAY' : ev.time} · {ev.title}
+                          <div
+                            className={`font-mono text-xs truncate ${ev.blockout ? 'text-grey-light' : 'text-accent'}`}
+                          >
+                            {ev.blockout ? '⛔' : '◆'} {ev.allDay ? 'ALL DAY' : ev.time} · {ev.title}
                           </div>
                           {manual ? (
                             <div className="flex items-center gap-2 shrink-0">
@@ -515,8 +527,8 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
                               <button onClick={() => deleteEvent(ev.id)} className="font-mono text-2xs uppercase text-grey-light hover:text-danger transition-colors">DEL</button>
                             </div>
                           ) : (
-                            <span className="font-mono text-2xs uppercase text-grey-light shrink-0">
-                              {ev.source === 'GOOGLE' ? 'GOOGLE' : 'ICAL'}
+                            <span className={`font-mono text-2xs uppercase shrink-0 ${ev.blockout ? 'text-warning' : 'text-grey-light'}`}>
+                              {ivvy ? (ev.blockout ? 'IVVY · BLOCKOUT' : 'IVVY') : ev.source === 'GOOGLE' ? 'GOOGLE' : 'ICAL'}
                             </span>
                           )}
                         </div>
@@ -527,10 +539,19 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
                             {ev.location && ev.location !== ev.areaName ? ev.location : ''}
                           </div>
                         )}
-                        {(typeof ev.pax === 'number' || ev.pdfPath || ev.pdfUrl) && (
-                          <div className="flex items-center gap-3">
+                        {(typeof ev.pax === 'number' || ev.pdfPath || ev.pdfUrl || ev.ivvyBookingId != null) && (
+                          <div className="flex items-center gap-3 flex-wrap">
                             {typeof ev.pax === 'number' && (
                               <span className="font-mono text-2xs uppercase text-grey-light">{ev.pax} PAX</span>
+                            )}
+                            {ev.ivvyBookingId != null && (
+                              <button
+                                type="button"
+                                onClick={() => setBeoBookingId(ev.ivvyBookingId as number)}
+                                className="font-mono text-2xs uppercase text-accent hover:text-white"
+                              >
+                                📄 BEO
+                              </button>
                             )}
                             {ev.pdfPath ? (
                               <button
@@ -561,8 +582,8 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
                             ) : null}
                           </div>
                         )}
-                        {ev.description && <p className="font-mono text-2xs text-grey-light">{ev.description}</p>}
-                        {!manual && (
+                        {ev.description && <p className="font-mono text-2xs text-grey-light whitespace-pre-line">{ev.description}</p>}
+                        {!manual && !ev.blockout && (
                           <div className="flex items-center gap-2">
                             <select value={ev.floorPlanSlug ?? ''}
                               onChange={(e) => {
@@ -649,6 +670,14 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
       )}
 
       {pdfTarget && <PdfViewerModal target={pdfTarget} onClose={() => setPdfTarget(null)} />}
+      {beoBookingId != null && (
+        <IvvyBeoPanel
+          role={role}
+          venueId={venueId}
+          bookingId={beoBookingId}
+          onClose={() => setBeoBookingId(null)}
+        />
+      )}
     </div>
   )
 }
