@@ -174,6 +174,31 @@ describe('IvvySettingsClient', () => {
     })
   })
 
+  it('warns loudly when no booking status is selected', async () => {
+    setup((call) => {
+      if (call.url.startsWith('/api/admin/ivvy/rooms')) {
+        return { body: { rooms: ROOMS, spaces: null, spaceError: null } }
+      }
+      return {
+        body: {
+          venue: { id: 'v1', name: 'VENUE ONE' },
+          sourceVenue: null,
+          shared: false,
+          canEdit: true,
+          config: { ...CONFIG, includeStatuses: [] },
+        },
+      }
+    })
+    render(<IvvySettingsClient role="ADMIN" venueId="v1" />)
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'NO BOOKING STATUSES SELECTED — NOTHING WILL IMPORT AND EXISTING IVVY CALENDAR ROWS WILL BE REMOVED ON THE NEXT CLEAN SYNC.',
+        ),
+      ).toBeTruthy(),
+    )
+  })
+
   it('is read-only for a shared consumer', async () => {
     setup((call) => {
       if (call.url.startsWith('/api/admin/ivvy/rooms')) {

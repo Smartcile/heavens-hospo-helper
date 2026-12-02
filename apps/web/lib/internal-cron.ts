@@ -27,6 +27,8 @@ export interface CronState {
   lastParkingHealthDate: string | null
   /** `YYYY-MM-DD-HH` in DEFAULT_TIMEZONE — the hourly weather sync marker. */
   lastWeatherSyncHour: string | null
+  /** `YYYY-MM-DD` in DEFAULT_TIMEZONE — the once-a-day iVvy sync marker. */
+  lastIvvySyncDate: string | null
 }
 
 export interface DueJobs {
@@ -65,7 +67,7 @@ export function dueJobs(state: CronState, now: Date, timezone: string): DueJobs 
     hour >= PARKING_HEALTH_HOUR && state.lastParkingHealthDate !== dateKey
   const hourKey = `${dateKey}-${String(hour).padStart(2, '0')}`
   const weatherSync = state.lastWeatherSyncHour !== hourKey
-  const ivvySync = hour >= IVVY_SYNC_HOUR
+  const ivvySync = hour >= IVVY_SYNC_HOUR && state.lastIvvySyncDate !== dateKey
 
   return { expiryScan, swiftPosHealth, parkingHealth, weatherSync, ivvySync }
 }
@@ -153,10 +155,10 @@ async function tick(state: CronState) {
   }
 
   if (due.ivvySync) {
-    // Once per venue-local day. `runIvvySyncAll` owns the persisted marker
-    // (`IvvyIntegration.lastSyncAt`) and a per-venue in-process attempt guard;
-    // pass anything attempted today by this process so a failure is not retried
-    // on every minute tick.
+    // Once per day, like expiry/parking. `runIvvySyncAll` also checks the
+    // persisted `IvvyIntegration.lastSyncAt`, so a restart after today's run
+    // does not repeat it.
+    state.lastIvvySyncDate = localParts(now, timezone).dateKey
     try {
       const { runIvvySyncAll } = await import('@/lib/ivvy.server')
       const results = await runIvvySyncAll({ now })
@@ -182,6 +184,7 @@ export function startInternalCron() {
     lastSwiftPosHealthDate: null,
     lastParkingHealthDate: null,
     lastWeatherSyncHour: null,
+    lastIvvySyncDate: null,
   }
   globalThis.__hospoInternalCron = { started: true, state }
 

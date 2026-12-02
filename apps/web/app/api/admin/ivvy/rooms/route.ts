@@ -142,11 +142,19 @@ export async function PUT(req: NextRequest) {
   const ownedIds = new Set(owned.map((a) => a.id))
   const allowed = updates.filter((u) => ownedIds.has(u.areaId))
 
-  await prisma.$transaction(
-    allowed.map((u) =>
+  // `@@unique([venueId, ivvySpaceId])` makes a direct swap collide (A→B while
+  // B still holds B). Clear the affected rows first, then apply every mapping
+  // in the same transaction so the swap is atomic.
+  const clear = prisma.area.updateMany({
+    where: { id: { in: allowed.map((u) => u.areaId) } },
+    data: { ivvySpaceId: null },
+  })
+  await prisma.$transaction([
+    clear,
+    ...allowed.map((u) =>
       prisma.area.update({ where: { id: u.areaId }, data: { ivvySpaceId: u.ivvySpaceId } }),
     ),
-  )
+  ])
 
   return NextResponse.json({ ok: true, updated: allowed.length, skipped: updates.length - allowed.length })
 }

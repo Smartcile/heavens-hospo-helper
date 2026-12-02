@@ -162,11 +162,15 @@ describe('ivvy — status maps', () => {
   it('sanitises the include list and always skips cancelled', () => {
     expect(normaliseIncludeStatuses([1, 2, 2, 4, 8, 99, '3'])).toEqual([1, 2, 3, 8])
     expect(normaliseIncludeStatuses('nope')).toEqual([1, 2, 3, 5])
+    // An explicit empty list is preserved: it means "import nothing".
+    expect(normaliseIncludeStatuses([])).toEqual([])
     expect(bookingIncluded(4, [1, 2, 3, 4, 5])).toBe(false)
     expect(bookingIncluded(null, [3])).toBe(true)
     expect(bookingIncluded(1, [2, 3])).toBe(false)
     expect(bookingIncluded(3, [2, 3])).toBe(true)
     expect(bookingIncluded(8, [1, 2, 3, 5])).toBe(false)
+    expect(bookingIncluded(3, [])).toBe(false)
+    expect(bookingIncluded(null, [])).toBe(false)
   })
 })
 

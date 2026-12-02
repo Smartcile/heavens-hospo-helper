@@ -5,13 +5,14 @@ import { join } from 'path'
 
 const { prisma } = vi.hoisted(() => ({
   prisma: {
-    venue: { findFirst: vi.fn() },
+    venue: { findFirst: vi.fn(), findMany: vi.fn() },
     ivvyIntegration: { findUnique: vi.fn(), update: vi.fn(), findMany: vi.fn() },
-    area: { findMany: vi.fn() },
+    area: { findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     calendarEvent: {
       upsert: vi.fn(),
       updateMany: vi.fn(),
       findMany: vi.fn(),
+      findFirst: vi.fn(),
       count: vi.fn(),
     },
     ivvyBeo: {
@@ -28,10 +29,13 @@ const { prisma } = vi.hoisted(() => ({
 vi.mock('@hospo-ops/db', () => ({ prisma, Prisma: {} }))
 
 import {
+  createIvvyClient,
   importIvvyBookingToEvent,
   ivvyBookingPanel,
   ivvyConfigView,
   ivvyVenueContext,
+  resetIvvyDailyAttempts,
+  runIvvySyncAll,
   syncIvvyVenue,
   testIvvyConnection,
   type IvvyClient,
@@ -107,16 +111,20 @@ let uploadRoot: string
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetIvvyDailyAttempts()
   uploadRoot = mkdtempSync(join(tmpdir(), 'ivvy-test-'))
   process.env.UPLOAD_PATH = uploadRoot
 
   prisma.venue.findFirst.mockResolvedValue(VENUE)
+  prisma.venue.findMany.mockResolvedValue([])
   prisma.ivvyIntegration.findUnique.mockResolvedValue(INTEGRATION)
   prisma.ivvyIntegration.update.mockResolvedValue(INTEGRATION)
+  prisma.ivvyIntegration.findMany.mockResolvedValue([{ venueId: 'v1', lastSyncAt: null }])
   prisma.area.findMany.mockResolvedValue([{ id: 'a7', name: 'BALLROOM', ivvySpaceId: 7 }])
   prisma.calendarEvent.upsert.mockResolvedValue({ id: 'ce1' })
   prisma.calendarEvent.updateMany.mockResolvedValue({ count: 0 })
   prisma.calendarEvent.findMany.mockResolvedValue([])
+  prisma.calendarEvent.findFirst.mockResolvedValue(null)
   prisma.calendarEvent.count.mockResolvedValue(0)
   prisma.ivvyBeo.findMany.mockResolvedValue([])
   prisma.ivvyBeo.findFirst.mockResolvedValue(null)
@@ -276,6 +284,57 @@ describe('ivvy server — sync engine', () => {
     expect(sweeps).toContain('ivvy-blockout-')
   })
 
+  it('never sweeps sessions when the booking read failed', async () => {
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockRejectedValue(new Error('502 BOOKINGS'))
+    vi.mocked(client.getBookingSessionList).mockResolvedValue(page([SESSION]))
+
+    const result = await syncIvvyVenue('v1', { client, now: NOW })
+
+    expect(result.ok).toBe(false)
+    expect(result.skippedSessions).toBe(1)
+    expect(result.removed).toBe(0)
+    expect(result.errors.some((e) => e.includes('BOOKINGS'))).toBe(true)
+    expect(result.errors.some((e) => e.includes('SESSION SWEEP SKIPPED'))).toBe(true)
+    const sweeps = prisma.calendarEvent.updateMany.mock.calls.map((c) => c[0].where.uid.startsWith)
+    expect(sweeps).not.toContain('ivvy-session-')
+    expect(prisma.calendarEvent.upsert).not.toHaveBeenCalled()
+    // The failure is persisted, not reported as a clean sync.
+    const update = prisma.ivvyIntegration.update.mock.calls[0][0]
+    expect(update.data.lastError).toContain('BOOKINGS')
+    expect(update.data.lastSyncAt).toBeUndefined()
+  })
+
+  it('treats a 200 error body as a failed read, not an empty page', async () => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(JSON.stringify({ error: 'venue access denied' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    ) as unknown as typeof fetch
+    const client = createIvvyClient(INTEGRATION, fetchImpl)
+    await expect(client.getBookingList(10, 0, {})).rejects.toThrow('venue access denied')
+  })
+
+  it('imports nothing when no booking status is selected', async () => {
+    prisma.ivvyIntegration.findUnique.mockResolvedValue({ ...INTEGRATION, includeStatuses: [] })
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
+    vi.mocked(client.getBookingSessionList).mockResolvedValue(page([SESSION]))
+
+    const result = await syncIvvyVenue('v1', { client, now: NOW })
+    expect(result.bookings).toBe(0)
+    expect(result.imported).toBe(0)
+    expect(result.skippedSessions).toBe(0)
+    expect(prisma.calendarEvent.upsert).not.toHaveBeenCalled()
+    // The explicit empty allow-list is a clean run: old session rows are swept.
+    const sweeps = prisma.calendarEvent.updateMany.mock.calls.find(
+      (c) => c[0].where.uid.startsWith === 'ivvy-session-',
+    )
+    expect(sweeps).toBeTruthy()
+    expect(sweeps![0].where.uid.notIn).toBeUndefined()
+  })
+
   it('maps a whole-day blockout to an all-day BLOCKED event', async () => {
     const client = emptyClient()
     vi.mocked(client.getSpaceBlockoutList).mockResolvedValue(
@@ -433,6 +492,142 @@ describe('ivvy server — explicit BEO import', () => {
     expect(imported.ok).toBe(false)
     if (!imported.ok) expect(imported.status).toBe(404)
     expect(prisma.event.create).not.toHaveBeenCalled()
+  })
+
+  it('recovers from the P2002 race instead of failing the import', async () => {
+    prisma.calendarEvent.findMany.mockResolvedValue([
+      {
+        title: 'SMITH WEDDING',
+        startsAt: new Date('2026-12-12T18:00:00Z'),
+        endsAt: null,
+        pax: 120,
+        areaId: null,
+      },
+    ])
+    prisma.event.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 'e-race', history: [] })
+    prisma.event.create.mockRejectedValue({ code: 'P2002' })
+
+    const imported = await importIvvyBookingToEvent({ venueId: 'v1', bookingId: 55, now: NOW })
+    expect(imported.ok).toBe(true)
+    if (imported.ok) {
+      expect(imported.result).toMatchObject({ created: false, eventId: 'e-race' })
+    }
+    expect(prisma.event.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'e-race' } }),
+    )
+  })
+
+  it('copies the cached BEO into the event attachment', async () => {
+    prisma.calendarEvent.findMany.mockResolvedValue([
+      {
+        title: 'SMITH WEDDING',
+        startsAt: new Date('2026-12-12T18:00:00Z'),
+        endsAt: new Date('2026-12-12T23:00:00Z'),
+        pax: 120,
+        areaId: 'a7',
+      },
+    ])
+    const storagePath = join('ivvy', 'beo', 'v1', '55', 'BEO-001.pdf')
+    mkdirSync(join(uploadRoot, 'ivvy', 'beo', 'v1', '55'), { recursive: true })
+    writeFileSync(join(uploadRoot, storagePath), '%PDF-1.4 cached')
+    prisma.ivvyBeo.findFirst.mockResolvedValue({
+      id: 'b1',
+      filename: 'BEO-001.pdf',
+      storagePath,
+      deletedAt: null,
+    })
+    prisma.event.create.mockResolvedValue({ id: 'e-pdf' })
+
+    const imported = await importIvvyBookingToEvent({ venueId: 'v1', bookingId: 55, now: NOW })
+    expect(imported.ok).toBe(true)
+    if (!imported.ok) return
+    expect(imported.result).toMatchObject({ created: true, pdfAttached: true, eventId: 'e-pdf' })
+    const data = prisma.event.create.mock.calls[0][0].data
+    expect(data.pdfName).toBe('BEO-001.pdf')
+    expect(data.pdfPath).toMatch(/^\/api\/upload\/[0-9a-f-]+-BEO-001\.pdf$/)
+    const copied = join(uploadRoot, String(data.pdfPath).replace('/api/upload/', ''))
+    expect(existsSync(copied)).toBe(true)
+  })
+})
+
+describe('ivvy server — daily runner', () => {
+  function bookingClient(): IvvyClient {
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
+    vi.mocked(client.getBookingSessionList).mockResolvedValue(page([SESSION]))
+    return client
+  }
+
+  it('syncs each venue once per day and skips a same-day second run', async () => {
+    let marker: Date | null = null
+    prisma.ivvyIntegration.findMany.mockImplementation(async () => [
+      { venueId: 'v1', lastSyncAt: marker },
+    ])
+    prisma.ivvyIntegration.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+      if (data.lastSyncAt instanceof Date) marker = data.lastSyncAt
+      return { ...INTEGRATION, lastSyncAt: marker }
+    })
+
+    const first = await runIvvySyncAll({ now: NOW, client: bookingClient() })
+    expect(first).toHaveLength(1)
+    expect(first[0]).toMatchObject({ venueId: 'v1', skipped: false })
+    expect(prisma.calendarEvent.upsert).toHaveBeenCalledTimes(1)
+
+    // A restart loses the in-process guard; the persisted marker must still
+    // prevent a second paid sync on the same day.
+    resetIvvyDailyAttempts()
+    const second = await runIvvySyncAll({ now: NOW, client: bookingClient() })
+    expect(second).toEqual([{ venueId: 'v1', skipped: true }])
+    expect(prisma.calendarEvent.upsert).toHaveBeenCalledTimes(1)
+  })
+
+  it('includes a shared consumer and writes each venue exactly once', async () => {
+    let marker: Date | null = null
+    prisma.ivvyIntegration.findMany.mockImplementation(async () => [
+      { venueId: 'v1', lastSyncAt: marker },
+    ])
+    prisma.ivvyIntegration.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+      if (data.lastSyncAt instanceof Date) marker = data.lastSyncAt
+      return { ...INTEGRATION, lastSyncAt: marker }
+    })
+    prisma.venue.findMany.mockResolvedValue([{ id: 'v2' }])
+    prisma.venue.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) =>
+      where.id === 'v2'
+        ? {
+            ...VENUE,
+            id: 'v2',
+            name: 'VENUE TWO',
+            sharingEnabled: true,
+            sharedIvvyVenueId: 'v1',
+            sharedIvvyVenue: { id: 'v1', name: 'VENUE ONE', deletedAt: null },
+          }
+        : VENUE,
+    )
+
+    const first = await runIvvySyncAll({ now: NOW, client: bookingClient() })
+    expect(first.map((r) => [r.venueId, r.skipped])).toEqual([
+      ['v1', false],
+      ['v2', false],
+    ])
+    const createdVenues = prisma.calendarEvent.upsert.mock.calls.map(
+      (c) => c[0].create.venueId,
+    )
+    expect(createdVenues).toEqual(['v1', 'v2'])
+
+    resetIvvyDailyAttempts()
+    const second = await runIvvySyncAll({ now: NOW, client: bookingClient() })
+    expect(second.every((r) => r.skipped)).toBe(true)
+    expect(prisma.calendarEvent.upsert).toHaveBeenCalledTimes(2)
+  })
+
+  it('honours ?force for a re-run', async () => {
+    const first = await runIvvySyncAll({ now: NOW, client: bookingClient() })
+    expect(first[0].skipped).toBe(false)
+    const forced = await runIvvySyncAll({ now: NOW, force: true, client: bookingClient() })
+    expect(forced[0].skipped).toBe(false)
+    expect(prisma.calendarEvent.upsert).toHaveBeenCalledTimes(2)
   })
 })
 

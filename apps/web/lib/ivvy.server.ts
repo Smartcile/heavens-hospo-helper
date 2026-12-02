@@ -28,6 +28,7 @@ import {
   beoStorageFilename,
   bookingIncluded,
   buildIvvyRequest,
+  IVVY_DEFAULT_INCLUDE_STATUSES,
   ivvyNextStart,
   IVVY_BLOCKOUT_UID_PREFIX,
   IVVY_DEFAULT_HOST,
@@ -47,6 +48,7 @@ import {
   pickLatestBeo,
   readNumber,
   readString,
+  sessionDate,
   venueDateKey,
   wallClockDateKey,
   wallClockTime,
@@ -145,6 +147,25 @@ async function ivvyCall(
       text.slice(0, 200) ??
       response.statusText
     throw new IvvyApiError(`iVvy ${action} failed (${response.status}): ${detail}`, response.status, code)
+  }
+
+  // Some proxies/edge cases answer 200 with an error body instead of a
+  // collection. That must be a failed read, never an "empty clean page" — an
+  // empty page would sweep every imported row for the dataset.
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const rec = payload as IvvyRecord
+    const hasCollection = ['data', 'result', 'items', 'results', 'rows'].some((key) => key in rec)
+    const errorText = readString(rec, [
+      'error',
+      'error.message',
+      'errors',
+      'errors.message',
+      'errorMessage',
+      'message',
+    ])
+    if (!hasCollection && errorText) {
+      throw new IvvyApiError(`iVvy ${action} failed (200): ${errorText}`, response.status)
+    }
   }
 
   return parseIvvyEnvelope(payload)
@@ -295,7 +316,9 @@ function requireIntegration(context: IvvyVenueContext): IvvyIntegration {
 export interface IvvyVenueSummary {
   id: number
   name: string
-}function venueRows(rows: IvvyRecord[]): IvvyVenueSummary[] {
+}
+
+function venueRows(rows: IvvyRecord[]): IvvyVenueSummary[] {
   const out: IvvyVenueSummary[] = []
   for (const row of rows) {
     const id = readNumber(row, ['id', 'venueId'])
@@ -334,6 +357,8 @@ export interface IvvySyncResult {
   removed: number
   bookings: number
   sessions: number
+  /** Sessions fetched but skipped because their booking was not in this run. */
+  skippedSessions: number
   blockouts: number
   beosDownloaded: number
   beosSkipped: number
@@ -353,6 +378,7 @@ function failure(venueId: string, sourceVenueId: string, error: string): IvvySyn
     removed: 0,
     bookings: 0,
     sessions: 0,
+    skippedSessions: 0,
     blockouts: 0,
     beosDownloaded: 0,
     beosSkipped: 0,
@@ -593,9 +619,9 @@ export async function syncIvvyVenue(
   const now = opts.now ?? new Date()
   const ivvyVenueId = integration.ivvyVenueId!
   const window = ivvyWindow(now, context.timezone, integration.syncPastDays, integration.syncFutureDays)
-  const includeStatuses = integration.includeStatuses?.length
-    ? integration.includeStatuses
-    : [1, 2, 3, 5]
+  // Explicit allow-list. An empty list means NOTHING imports (the settings UI
+  // warns about it) — it is never silently replaced with the defaults.
+  const includeStatuses = integration.includeStatuses ?? []
 
   const errors: string[] = []
   let imported = 0
@@ -605,6 +631,7 @@ export async function syncIvvyVenue(
   let bookingsClean = false
   let sessionsClean = false
   let blockoutsClean = false
+  let sessionsSkippedUnknownBooking = 0
   let beosDownloaded = 0
   let beosSkipped = 0
 
@@ -709,10 +736,17 @@ export async function syncIvvyVenue(
   }
 
   for (const session of sessions) {
-    const start = sessionDateOf(session)
+    const start = sessionDate(session.dateStart, session.startTime)
     if (!start || !withinWindow(start, window)) continue
     const booking = (session.bookingId != null ? bookingMap.get(session.bookingId) : null) ?? session.booking
-    if (!booking || !bookingIncluded(booking.status, includeStatuses)) continue
+    if (!booking) {
+      // The session's booking was not in this run (failed/partial booking read,
+      // or a booking outside the booking filter). We cannot prove the row is
+      // gone, so the session sweep is suppressed below.
+      sessionsSkippedUnknownBooking++
+      continue
+    }
+    if (!bookingIncluded(booking.status, includeStatuses)) continue
 
     const mapped = session.spaceId != null ? roomMap.get(session.spaceId) : undefined
     if (roomsMapped && session.spaceId != null && !mapped) {
@@ -774,9 +808,18 @@ export async function syncIvvyVenue(
     }
   }
 
-  // Clean-fetch sweeps, per dataset.
-  if (sessionsClean) {
+  // Clean-fetch sweeps, per dataset. A session sweep additionally requires the
+  // booking read to be clean and every session to have been matched to its
+  // booking: a failed booking list leaves `seenSessions` empty, and sweeping
+  // with an empty seen set would soft-delete every imported session.
+  const sessionSweepSafe =
+    bookingsClean && sessionsClean && sessionsSkippedUnknownBooking === 0
+  if (sessionSweepSafe) {
     removed += await sweepIvvyEvents(targetId, IVVY_SESSION_UID_PREFIX, seenSessions)
+  } else if (sessionsClean && sessionsSkippedUnknownBooking > 0) {
+    errors.push(
+      `${sessionsSkippedUnknownBooking} SESSION(S) HAD NO BOOKING IN THIS RUN — SESSION SWEEP SKIPPED`,
+    )
   }
   if (blockoutsClean) {
     removed += await sweepIvvyEvents(targetId, IVVY_BLOCKOUT_UID_PREFIX, seenBlockouts)
@@ -786,7 +829,10 @@ export async function syncIvvyVenue(
     .sort((a, b) => a - b)
     .map((id) => ({ id, name: spaceNames.get(id) ?? `SPACE ${id}` }))
 
-  const ok = sessionsClean || blockoutsClean || bookingsClean
+  // A failed booking read makes the whole run unsafe to treat as a success even
+  // when sessions/blockouts fetched: it is recorded as a failure and nothing is
+  // swept from the session dataset.
+  const ok = bookingsClean && (sessionsClean || blockoutsClean)
   await prisma.ivvyIntegration.update({
     where: { id: integration.id },
     data: ok
@@ -802,6 +848,7 @@ export async function syncIvvyVenue(
     removed,
     bookings: includedBookings.length,
     sessions: seenSessions.size,
+    skippedSessions: sessionsSkippedUnknownBooking,
     blockouts: seenBlockouts.size,
     beosDownloaded,
     beosSkipped,
@@ -815,21 +862,7 @@ export async function syncIvvyVenue(
   }
 }
 
-/** Start date for a session (dateStart with time, else date + startTime). */
-function sessionDateOf(session: IvvySessionRecord): Date | null {
-  const parsed = parseIvvyWallClock(session.dateStart)
-  if (!parsed) return null
-  if (/\d{2}:\d{2}/.test(session.dateStart ?? '')) return parsed
-  const match = /^(\d{1,2}):(\d{2})/.exec(session.startTime ?? '')
-  if (!match) return parsed
-  const hour = Number(match[1])
-  const minute = Number(match[2])
-  if (hour > 23 || minute > 59) return parsed
-  return new Date(
-    Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate(), hour, minute),
-  )
-}
-
+/** Start date for a session — the pure helper shared with the mapper. */
 /** On-demand BEO refresh for one booking (from the calendar BEO panel). */
 export async function refreshIvvyBeos(
   venueId: string,
@@ -1016,7 +1049,7 @@ export function ivvyConfigView(integration: IvvyIntegration | null): IvvyConfigV
       isActive: false,
       syncPastDays: 30,
       syncFutureDays: 365,
-      includeStatuses: [1, 2, 3, 5],
+      includeStatuses: [...IVVY_DEFAULT_INCLUDE_STATUSES],
       lastSyncAt: null,
       lastError: null,
     }
@@ -1197,22 +1230,22 @@ export function resetIvvyDailyAttempts(): void {
 
 /**
  * Sync every enabled venue at most once per venue-local day. The persisted
- * `lastSyncAt` on the venue's newest IVVY calendar row is the per-venue marker;
- * the in-memory map stops a failing venue being retried on every minute tick of
- * the same process. iVvy bills per call, so this deliberately never runs more
- * often than daily.
+ * marker is the source `IvvyIntegration.lastSyncAt`, snapshotted before any
+ * venue is synced (a shared connection's watchers must all sync in the same
+ * run), plus a per-process `dailyAttempts` guard. iVvy bills per call, so this
+ * deliberately never runs more often than daily.
  *
  * A consumer venue (sharing the source connection) is included: the source
  * caches credentials + BEOs once, and every shared venue writes its own
  * room-scoped calendar rows.
  */
 export async function runIvvySyncAll(
-  opts: { now?: Date; force?: boolean } = {},
+  opts: { now?: Date; force?: boolean; client?: IvvyClient } = {},
 ): Promise<IvvyDailyResult[]> {
   const now = opts.now ?? new Date()
   const integrations = await prisma.ivvyIntegration.findMany({
     where: { isActive: true, deletedAt: null },
-    select: { venueId: true },
+    select: { venueId: true, lastSyncAt: true },
   })
   const consumers = integrations.length
     ? await prisma.venue.findMany({
@@ -1228,6 +1261,11 @@ export async function runIvvySyncAll(
     ...integrations.map((i) => i.venueId),
     ...consumers.map((c) => c.id).filter((id) => !integrations.some((i) => i.venueId === id)),
   ]
+  // Snapshot BEFORE syncing: the first sync writes lastSyncAt and must not make
+  // a consumer sharing the same source look "already done" in this run.
+  const lastSyncBySource = new Map(
+    integrations.map((i) => [i.venueId, i.lastSyncAt] as const),
+  )
   const out: IvvyDailyResult[] = []
 
   for (const venueId of targets) {
@@ -1245,24 +1283,15 @@ export async function runIvvySyncAll(
       out.push({ venueId, skipped: true })
       continue
     }
-
-    // Per-venue persisted marker: the newest synced IVVY row for THIS venue.
-    const latest = await prisma.calendarEvent.findFirst({
-      where: { venueId, source: 'IVVY', deletedAt: null },
-      orderBy: { lastSyncedAt: 'desc' },
-      select: { lastSyncedAt: true },
-    })
-    if (
-      !opts.force &&
-      !ivvySyncDue(latest?.lastSyncedAt ?? null, now, resolved.context.timezone)
-    ) {
+    const lastSyncAt = lastSyncBySource.get(resolved.context.sourceVenueId) ?? null
+    if (!opts.force && !ivvySyncDue(lastSyncAt, now, resolved.context.timezone)) {
       out.push({ venueId, skipped: true })
       continue
     }
 
     dailyAttempts.set(venueId, dayKey)
     try {
-      const result = await syncIvvyVenue(venueId, { now })
+      const result = await syncIvvyVenue(venueId, { now, client: opts.client })
       out.push({ venueId, skipped: false, result })
     } catch (e) {
       out.push({ venueId, skipped: false, error: errorMessage(e) })

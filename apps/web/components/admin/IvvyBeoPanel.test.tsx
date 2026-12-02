@@ -77,7 +77,7 @@ afterEach(() => {
 describe('IvvyBeoPanel', () => {
   it('shows the booking summary and cached documents', async () => {
     setup()
-    render(<IvvyBeoPanel venueId="v1" bookingId={55} onClose={() => {}} />)
+    render(<IvvyBeoPanel role="ADMIN" venueId="v1" bookingId={55} onClose={() => {}} />)
     await waitFor(() => expect(screen.getByText('ABC123')).toBeTruthy())
     expect(screen.getByText('CONFIRMED')).toBeTruthy()
     expect(screen.getByText('120')).toBeTruthy()
@@ -96,7 +96,7 @@ describe('IvvyBeoPanel', () => {
       }
       return { body: PANEL }
     })
-    render(<IvvyBeoPanel venueId="v1" bookingId={55} onClose={() => {}} />)
+    render(<IvvyBeoPanel role="ADMIN" venueId="v1" bookingId={55} onClose={() => {}} />)
     await waitFor(() => expect(screen.getByText('IMPORT TO BEO PLANNER')).toBeTruthy())
     fireEvent.click(screen.getByText('IMPORT TO BEO PLANNER'))
     await waitFor(() => expect(screen.getByTestId('ivvy-import-form')).toBeTruthy())
@@ -111,7 +111,7 @@ describe('IvvyBeoPanel', () => {
 
   it('refreshes a single booking from iVvy', async () => {
     const calls = setup()
-    render(<IvvyBeoPanel venueId="v1" bookingId={55} onClose={() => {}} />)
+    render(<IvvyBeoPanel role="ADMIN" venueId="v1" bookingId={55} onClose={() => {}} />)
     await waitFor(() => expect(screen.getByText('REFRESH FROM IVVY')).toBeTruthy())
     fireEvent.click(screen.getByText('REFRESH FROM IVVY'))
     await waitFor(() =>
@@ -121,9 +121,34 @@ describe('IvvyBeoPanel', () => {
 
   it('hides import for a read-only caller', async () => {
     setup(() => ({ body: { ...PANEL, canImport: false, canRefresh: false } }))
-    render(<IvvyBeoPanel venueId="v1" bookingId={55} onClose={() => {}} />)
+    render(<IvvyBeoPanel role="ADMIN" venueId="v1" bookingId={55} onClose={() => {}} />)
     await waitFor(() => expect(screen.getByText('BEO-001 · Banquet · SENT')).toBeTruthy())
     expect(screen.queryByText('IMPORT TO BEO PLANNER')).toBeNull()
     expect(screen.queryByText('REFRESH FROM IVVY')).toBeNull()
+  })
+
+  it('locks a manager to their own venue (no destination picker)', async () => {
+    const calls = setup((call) => {
+      if (call.url === '/api/admin/ivvy/import') {
+        return { body: { ok: true, eventId: 'e1', created: true, pdfAttached: false, venueId: 'v1' } }
+      }
+      if (call.url.startsWith('/api/admin/venues')) {
+        return { body: [{ id: 'v1', name: 'VENUE ONE' }, { id: 'v2', name: 'VENUE TWO' }] }
+      }
+      return { body: PANEL }
+    })
+    render(<IvvyBeoPanel role="MANAGER" venueId="v1" bookingId={55} onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByText('IMPORT TO BEO PLANNER')).toBeTruthy())
+    fireEvent.click(screen.getByText('IMPORT TO BEO PLANNER'))
+    await waitFor(() => expect(screen.getByTestId('ivvy-import-form')).toBeTruthy())
+    // A manager gets the effective venue shown, never a picker.
+    expect(screen.queryByRole('combobox')).toBeNull()
+    expect(screen.getByText('VENUE ONE')).toBeTruthy()
+    fireEvent.click(screen.getByText('IMPORT'))
+    await waitFor(() =>
+      expect(screen.getByText('CREATED IN THE BEO PLANNER')).toBeTruthy(),
+    )
+    const post = calls.find((c) => c.url === '/api/admin/ivvy/import')
+    expect(post?.body).toEqual({ bookingId: 55, venueId: 'v1' })
   })
 })

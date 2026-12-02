@@ -519,8 +519,10 @@ imports it.
 - **Settings → IVVY** — enter the iVvy host (AU/US/UK), API key + secret, pick
   the iVvy venue with TEST CONNECTION, choose the sync window (30 days back /
   365 forward by default) and which booking statuses to import. Cancelled
-  bookings are never imported. A venue can share another venue's connection
-  (Settings → VENUE SHARING + the shared iVvy link), which is read-only here.
+  bookings are never imported; **selecting no statuses imports nothing** (the
+  page warns, and existing IVVY calendar rows are removed on the next clean
+  sync). A venue can share another venue's connection (Settings → VENUE SHARING
+  + the shared iVvy link), which is read-only here.
 - **Sync** — SYNC NOW, or automatically once a day at 06:00 (iVvy bills per
   call, so it never runs more often). Sessions become calendar events with the
   booking code, status, contact, pax and BEO numbers; blockouts show as

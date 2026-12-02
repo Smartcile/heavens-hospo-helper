@@ -964,7 +964,9 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
                   <div className="mt-1 space-y-0.5">
                     {(eventCells[d] ?? []).map(({ event, area }) => {
                       const fill = seatFillStatus(event.openShifts)
-                      const blocked = event.title.startsWith('BLOCKED')
+                      const blocked =
+                        event.blockout === true ||
+                        (event.source === 'IVVY' && (event.uid ?? '').startsWith('ivvy-blockout-'))
                       return (
                         <button
                           key={event.id}

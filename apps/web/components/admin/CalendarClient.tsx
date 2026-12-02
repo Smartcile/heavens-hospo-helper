@@ -672,6 +672,7 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
       {pdfTarget && <PdfViewerModal target={pdfTarget} onClose={() => setPdfTarget(null)} />}
       {beoBookingId != null && (
         <IvvyBeoPanel
+          role={role}
           venueId={venueId}
           bookingId={beoBookingId}
           onClose={() => setBeoBookingId(null)}

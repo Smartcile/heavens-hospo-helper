@@ -78,12 +78,14 @@ export function normaliseIncludeStatuses(input: unknown): number[] {
 }
 
 /**
- * Whether a booking status is in the configured set. An unknown (null) status
- * is imported rather than silently dropped; cancelled (4) never is. A numeric
- * status outside the configured list is skipped — that is how prospective /
- * tentative are turned off.
+ * Whether a booking status is in the configured set. `includeStatuses` is an
+ * explicit allow-list: an EMPTY list means "import nothing" (the settings UI
+ * warns about it). Null/unknown statuses are imported only when at least one
+ * status is selected, so an accidental empty save can never silently import
+ * the default set. Cancelled (4) is always skipped.
  */
 export function bookingIncluded(status: number | null, includeStatuses: number[]): boolean {
+  if (includeStatuses.length === 0) return false
   if (status == null) return true
   if (status === 4) return false
   return includeStatuses.includes(status)
@@ -531,7 +533,7 @@ export function bookingIdFromUid(uid: string): number | null {
 }
 
 /** Session start: dateStart (with time) or the date plus `startTime`. */
-function sessionDate(date: string | null, time: string | null): Date | null {
+export function sessionDate(date: string | null, time: string | null): Date | null {
   const parsed = parseIvvyWallClock(date)
   if (!parsed) return null
   if (hasTimeComponent(date)) return parsed

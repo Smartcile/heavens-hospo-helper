@@ -31,7 +31,7 @@ import { computeEventTotals, type EventBlockLike } from '@/lib/event-pricing'
 import { venueNow } from '@/lib/availability'
 import { localDayKey } from '@/lib/date-nav'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
-import { inlinePdfUrl } from '@/lib/pdf-actions'
+import { inlinePdfUrl, sanitisePdfFilename } from '@/lib/pdf-actions'
 
 export interface BeoBlockRow {
   id: string
@@ -683,7 +683,7 @@ export function EventBuilder({
                 setPdfTarget({
                   url: inlinePdfUrl(event.pdfPath as string),
                   downloadUrl: event.pdfPath as string,
-                  filename: `${event.pdfName ?? `${event.name} - BEO`}.pdf`,
+                  filename: sanitisePdfFilename(event.pdfName ?? `${event.name} - BEO`),
                   title: `${event.name} — ATTACHED BEO`,
                 })
               }

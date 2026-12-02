@@ -45,10 +45,12 @@ interface PanelData {
 }
 
 export function IvvyBeoPanel({
+  role,
   venueId,
   bookingId,
   onClose,
 }: {
+  role: string
   venueId: string
   bookingId: number
   onClose: () => void
@@ -245,12 +247,21 @@ export function IvvyBeoPanel({
                   <p className="font-mono text-xs uppercase text-grey-light">
                     CHOOSE THE DESTINATION VENUE — ONE EVENT PER BOOKING PER VENUE.
                   </p>
-                  <Select
-                    label="Destination venue"
-                    value={destination}
-                    onChange={(e) => setDestination(e.target.value)}
-                    options={venues.map((v) => ({ value: v.id, label: v.name }))}
-                  />
+                  {role === 'ADMIN' ? (
+                    <Select
+                      label="Destination venue"
+                      value={destination}
+                      onChange={(e) => setDestination(e.target.value)}
+                      options={venues.map((v) => ({ value: v.id, label: v.name }))}
+                    />
+                  ) : (
+                    <div>
+                      <div className="mb-1 font-mono text-xs uppercase text-grey-light">Destination venue</div>
+                      <div className="border border-grey-mid bg-black px-2 py-1.5 font-mono text-xs text-white">
+                        {venues.find((v) => v.id === venueId)?.name ?? 'THIS VENUE'}
+                      </div>
+                    </div>
+                  )}
                   {importMessage && <p className="font-mono text-xs text-danger">{importMessage}</p>}
                   <div className="flex gap-2">
                     <Button size="sm" onClick={doImport} loading={importing}>

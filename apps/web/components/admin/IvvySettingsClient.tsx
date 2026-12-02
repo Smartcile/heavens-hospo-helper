@@ -209,6 +209,7 @@ export function IvvySettingsClient({
     setApiSecret('')
     if (body.config) {
       setHasSecret(body.config.hasSecret)
+      setIncludeStatuses(body.config.includeStatuses)
       setLastSyncAt(body.config.lastSyncAt)
       setLastError(body.config.lastError)
     }
@@ -418,6 +419,12 @@ export function IvvySettingsClient({
           <p className="mt-1 font-mono text-2xs uppercase text-grey-light">
             CANCELLED BOOKINGS ARE NEVER IMPORTED. IVVY BILLS PER CALL — THE SYNC RUNS ONCE A DAY.
           </p>
+          {includeStatuses.length === 0 && (
+            <p className="mt-1 border border-warning p-2 font-mono text-2xs uppercase text-warning">
+              NO BOOKING STATUSES SELECTED — NOTHING WILL IMPORT AND EXISTING IVVY CALENDAR ROWS WILL
+              BE REMOVED ON THE NEXT CLEAN SYNC.
+            </p>
+          )}
         </div>
         <div className="grid grid-cols-2 gap-3 border-t border-grey-mid pt-3">
           <div>

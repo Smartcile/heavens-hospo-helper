@@ -20,6 +20,7 @@ function state(overrides: Partial<CronState> = {}): CronState {
     lastSwiftPosHealthDate: null,
     lastParkingHealthDate: null,
     lastWeatherSyncHour: null,
+    lastIvvySyncDate: null,
     ...overrides,
   }
 }
@@ -122,9 +123,15 @@ describe('dueJobs — iVvy sync', () => {
     expect(dueJobs(state(), UTC_1700, TZ).ivvySync).toBe(false) // 05:00 local
   })
 
-  it('is due from 06:00 local time every tick', () => {
-    // The once-per-venue-per-day marker lives on IvvyIntegration.lastSyncAt +
-    // the runner's in-process guard — the hour check just opens the window.
+  it('is due at 06:00 local time when not yet run today', () => {
     expect(dueJobs(state(), UTC_1800, TZ).ivvySync).toBe(true) // 06:00 local
+  })
+
+  it('is NOT due again on the same local date', () => {
+    expect(dueJobs(state({ lastIvvySyncDate: '2026-07-16' }), UTC_1800, TZ).ivvySync).toBe(false)
+  })
+
+  it('is due again the next local day', () => {
+    expect(dueJobs(state({ lastIvvySyncDate: '2026-07-15' }), UTC_1800, TZ).ivvySync).toBe(true)
   })
 })
