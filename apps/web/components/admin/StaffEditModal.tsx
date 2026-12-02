@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { useDirty } from '@/lib/use-dirty'
+import { generateStaffPin } from '@/lib/secret-codes'
 
 interface Department { id: string; name: string; venueId: string }
 interface Section { id: string; name: string; venueId: string; departmentId: string }
@@ -23,6 +24,7 @@ interface StaffData {
   sectionWorkReviews?: { sectionId: string }[]
   positions?: { positionId: string; hourlyRate: number | null }[]
   staffVenues: { venueId: string }[]
+  pinSet?: boolean
 }
 
 interface PositionOption { id: string; name: string; venueId: string; hourlyRate?: number | null }
@@ -62,6 +64,8 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
   const [positionRates, setPositionRates] = useState<Record<string, string>>({})
   const [venueIds, setVenueIds] = useState<string[]>([])
   const [pin, setPin] = useState('')
+  const [revealedPin, setRevealedPin] = useState('')
+  const [revealBusy, setRevealBusy] = useState(false)
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -113,6 +117,24 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
   }
 
   const isWebUser = staff ? (staff.role === 'ADMIN' || staff.role === 'MANAGER') : false
+
+  async function revealPin() {
+    setRevealBusy(true)
+    setError('')
+    try {
+      const res = await fetch(`/api/admin/staff/${staffId}/pin`)
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(body.error || 'COULD NOT REVEAL THE PIN')
+        return
+      }
+      setRevealedPin(body.pin)
+    } catch {
+      setError('COULD NOT REVEAL THE PIN')
+    } finally {
+      setRevealBusy(false)
+    }
+  }
 
   async function handleSave() {
     if (!staff) return
@@ -305,7 +327,30 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
             </div>
           )}
 
-          <Input label={isWebUser ? 'Floor PIN — optional (leave blank to keep)' : 'New PIN (leave blank to keep)'} type="password" value={pin} onChange={(e) => setPin(e.target.value)} placeholder="••••" maxLength={4} pattern="\d{2,4}" />
+          <div className="space-y-2">
+            <Input label={isWebUser ? 'Floor PIN — optional (leave blank to keep)' : 'New PIN (leave blank to keep)'} type="password" value={pin} onChange={(e) => setPin(e.target.value)} placeholder="••••" maxLength={4} pattern="\d{2,4}" />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" size="sm" variant="ghost" onClick={() => setPin(generateStaffPin())}>
+                GENERATE
+              </Button>
+              {isAdmin && staff.pinSet && (
+                <Button type="button" size="sm" variant="ghost" loading={revealBusy} onClick={() => void revealPin()}>
+                  REVEAL
+                </Button>
+              )}
+              {revealedPin && (
+                <p className="font-mono text-xs uppercase text-grey-light">
+                  CURRENT PIN <span className="tracking-[0.2em] text-white">{revealedPin}</span>
+                </p>
+              )}
+            </div>
+            {isAdmin && staff.pinSet && !revealedPin && (
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                REVEAL SHOWS THE CURRENT PIN. A PIN SET BEFORE THIS FEATURE SHOWS SET A NEW PIN TO
+                REVEAL — THE OLD PIN STILL WORKS.
+              </p>
+            )}
+          </div>
 
           <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
             <p className="font-mono text-xs uppercase tracking-wider text-grey-light">STAFF SYNC IDS</p>

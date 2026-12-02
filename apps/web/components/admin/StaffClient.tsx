@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/Badge'
 import { StaffGuidesModal } from '@/components/admin/StaffGuidesModal'
 import { StaffAccessDrawer } from '@/components/admin/StaffAccessDrawer'
 import { getActiveVenueId } from '@/lib/active-venue'
+import { generateStaffPin } from '@/lib/secret-codes'
 
 interface StaffMember {
   id: string
@@ -40,6 +41,7 @@ interface StaffMember {
     hourlyRate: number | null
     position: { id: string; name: string; hourlyRate: number | null }
   }[]
+  pinSet?: boolean
 }
 
 interface Venue { id: string; name: string }
@@ -129,6 +131,8 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [revealedPin, setRevealedPin] = useState('')
+  const [revealBusy, setRevealBusy] = useState(false)
 
   const isAdmin = role === 'ADMIN'
 
@@ -157,6 +161,7 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
     setEditing(null)
     setForm({ ...EMPTY_FORM, venueId: isAdmin ? getActiveVenueId(role, sessionVenueId, defaultVenueId) : sessionVenueId })
     setError('')
+    setRevealedPin('')
     setModalOpen(true)
   }
 
@@ -192,7 +197,26 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
       ),
     })
     setError('')
+    setRevealedPin('')
     setModalOpen(true)
+  }
+
+  async function revealPin(staffId: string) {
+    setRevealBusy(true)
+    setError('')
+    try {
+      const res = await fetch(`/api/admin/staff/${staffId}/pin`)
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(body.error || 'COULD NOT REVEAL THE PIN')
+        return
+      }
+      setRevealedPin(body.pin)
+    } catch {
+      setError('COULD NOT REVEAL THE PIN')
+    } finally {
+      setRevealBusy(false)
+    }
   }
 
   async function handleSave() {
@@ -617,23 +641,57 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
           )}
 
           {/* Worker PIN (floor login via QR + numpad) */}
-          <Input
-            label={
-              isWebUser
-                ? editing
-                  ? 'Floor PIN — optional (leave blank to keep)'
-                  : 'Floor PIN — optional (2-4 digits)'
-                : editing
-                  ? 'New PIN (leave blank to keep)'
-                  : 'PIN (2-4 digits)'
-            }
-            type="password"
-            value={form.pin}
-            onChange={(e) => setForm({ ...form, pin: e.target.value })}
-            placeholder="••••"
-            maxLength={4}
-            pattern="\d{2,4}"
-          />
+          <div className="space-y-2">
+            <Input
+              label={
+                isWebUser
+                  ? editing
+                    ? 'Floor PIN — optional (leave blank to keep)'
+                    : 'Floor PIN — optional (2-4 digits)'
+                  : editing
+                    ? 'New PIN (leave blank to keep)'
+                    : 'PIN (2-4 digits)'
+              }
+              type="password"
+              value={form.pin}
+              onChange={(e) => setForm({ ...form, pin: e.target.value })}
+              placeholder="••••"
+              maxLength={4}
+              pattern="\d{2,4}"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setForm({ ...form, pin: generateStaffPin() })}
+              >
+                GENERATE
+              </Button>
+              {isAdmin && editing?.pinSet && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  loading={revealBusy}
+                  onClick={() => void revealPin(editing.id)}
+                >
+                  REVEAL
+                </Button>
+              )}
+              {revealedPin && (
+                <p className="font-mono text-xs uppercase text-grey-light">
+                  CURRENT PIN <span className="tracking-[0.2em] text-white">{revealedPin}</span>
+                </p>
+              )}
+            </div>
+            {isAdmin && editing?.pinSet && !revealedPin && (
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                REVEAL SHOWS THE CURRENT PIN. A PIN SET BEFORE THIS FEATURE SHOWS SET A NEW PIN TO
+                REVEAL — THE OLD PIN STILL WORKS.
+              </p>
+            )}
+          </div>
 
           {/* One profile, linked across systems */}
           <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">

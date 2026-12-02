@@ -614,6 +614,9 @@ model Staff {
   firstName       String
   lastName        String
   pin             String? // worker QR + PIN login (bcrypt). Optional: pure admins may have none.
+  // Encrypted copy of the floor PIN for the ADMIN-only reveal (#242). The
+  // bcrypt `pin` above remains the verification source; this is display only.
+  pinEncrypted    String?
   email           String?   @unique // admin/manager web login + cross-system match key
   password        String? // admin/manager web login (bcrypt)
   role            Role      @default(STAFF)
@@ -5252,6 +5255,9 @@ model FtpSettings {
   kioskRequireCode          Boolean   @default(false)
   kioskCodeHash             String?
   kioskCodeHint             String?
+  // Encrypted copy for the ADMIN-only reveal (#242); the sha256 hash stays the
+  // verification source. Null on rows set before the encrypted copy existed.
+  kioskCodeEncrypted        String?
   kioskAutoResetSeconds     Int       @default(60)
   // Event guest entry (public /guest). Guests open a link with a shared PIN and
   // enter plates for a 4-hour parking type one after another.
@@ -5398,6 +5404,10 @@ model FtpParkingType {
   adminPinEnabled  Boolean   @default(false)
   adminPinHash     String?
   adminPinHint     String?
+  // Encrypted copies for the ADMIN-only reveal (#242). The bcrypt hashes stay
+  // the verification source; a legacy row has no encrypted copy and must be set
+  // again before it can be revealed.
+  adminPinEncrypted String?
   // How the public kiosk authenticates this type. MEMBER (default) asks for a
   // membership number; PIN asks for one shared event PIN (kioskPinHash) and
   // rejects a membership number. The kiosk PIN is set from Settings -> FTP via
@@ -5405,6 +5415,7 @@ model FtpParkingType {
   credentialMode   String    @default("MEMBER") // MEMBER | PIN
   kioskPinHash     String?
   kioskPinHint     String?
+  kioskPinEncrypted String?
   // Optional one-off availability window (inclusive venue-local dates). Both
   // null = always available. Event types use this so the extra vPermit spaces
   // are only offered on the event day.
@@ -5421,6 +5432,7 @@ model FtpParkingType {
   guestEntryLabel        String?
   guestEntryPinHash      String?
   guestEntryPinHint      String?
+  guestEntryPinEncrypted String?
   guestPlateLimitEnabled Boolean @default(false)
   guestPlateLimit        Int?
   healthCheckMode  String    @default("BROWSER") // BROWSER | FULL | OFF

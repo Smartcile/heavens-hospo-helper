@@ -783,13 +783,13 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<li>Open <strong>Settings → FTP</strong>.</li>',
       '<li>In <strong>90 MINUTE CAR PARK</strong>, connect the carpark (see the Guest Parking section below) and add your <strong>custom email</strong> if the parking form asks for one. The app inserts that email for you, so guests never have to type it.</li>',
       '<li>In <strong>CUSTOMER KIOSK</strong>, tick <strong>ENABLE THE KIOSK</strong>.</li>',
-      '<li><strong>Optional lock:</strong> tick <strong>REQUIRE KIOSK CODE</strong> and click <strong>SET CODE</strong>. The code appears <strong>once</strong>. Leave the box unticked and the kiosk opens straight to the plate screen with no code.</li>',
+      '<li><strong>Optional lock:</strong> tick <strong>REQUIRE KIOSK CODE</strong>. Type a code or press <strong>GENERATE</strong>, then <strong>SAVE CODE</strong>. An admin can press <strong>REVEAL</strong> to see the current code later. Leave the box unticked and the kiosk opens straight to the plate screen with no code.</li>',
       '<li>Set the <strong>auto-reset seconds</strong>. This is how long the end time and QR code stay on screen after a guest registers. 60 seconds is a good start.</li>',
       '<li>Click <strong>COPY URL</strong> and open that URL on the iPad. If the code is on, enter it once. Otherwise it goes straight to the customer screen.</li>',
       '<li>For the hardest lock, turn on <strong>iPad Guided Access</strong> (Settings → Accessibility → Guided Access, then triple-click the side button while the kiosk is open). The app has its own exit gate as well.</li>',
       '</ol>',
       '<img src="/help/ftp-settings.png" alt="The FTP settings page with the customer kiosk, 90 minute, 4 hour and staff carpark areas">',
-      '<p>The FTP settings page. The kiosk code is only ever shown once, so write it down.</p>',
+      '<p>The FTP settings page. The kiosk code is stored encrypted and an admin can reveal it here later.</p>',
 
       '<h3>What a guest sees</h3>',
       '<ol>',
@@ -808,6 +808,11 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
 
       '<h3>Leaving kiosk mode (staff)</h3>',
       '<p>The customer screen has no visible exit. Press and <strong>hold the bottom instruction box for five seconds</strong>. There is no animation and no prompt; it simply returns to the landing page. A short tap does nothing. The kiosk code is only used when opening the kiosk on the iPad.</p>',
+
+      '<h3>Codes and PINs — set, generate, reveal</h3>',
+      '<p>The kiosk code, each 4-hour type&rsquo;s <strong>admin PIN</strong>, <strong>event PIN</strong> and <strong>customer-entry PIN</strong>, and the staff floor PIN all work the same way:</p>',
+      '<ul><li><strong>Set it yourself.</strong> Type the value and save it. No value is ever generated silently.</li><li><strong>GENERATE (optional).</strong> Fills the input with a random value so you can see and copy it before saving.</li><li><strong>REVEAL (ADMIN only).</strong> Shows the current value. Managers cannot reveal or change these secrets.</li><li><strong>Stored safely.</strong> The app keeps the normal verification hash plus an encrypted copy used only by REVEAL. Nothing is stored as plain text.</li></ul>',
+      '<p><strong>One-time reset after upgrading:</strong> older values were stored as hashes only, so they cannot be revealed. They keep working exactly as before. To make one revealable, set a new PIN or code once (type it or press GENERATE), save it, and REVEAL works from then on. Staff floor PINs are on the Staff form and in <strong>Settings → GENERAL → CHANGE FLOOR PIN</strong>.</p>',
 
       '<h3>Staff number plates</h3>',
       '<ol>',
@@ -832,7 +837,7 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<h3>One-off event parking (shared PIN)</h3>',
       '<p>Use a shared-PIN type when you want to open extra vPermit spaces on a special day without creating members. Open <strong>Settings → FTP → 4 HOUR CAR PARK</strong>, edit the type and set <strong>ENTRY MODE</strong> to <strong>SHARED EVENT PIN</strong>. A guest then taps <strong>4 HOUR</strong>, chooses <strong>EVENT · PIN</strong>, enters the event PIN and the plate — a membership number is rejected on that type.</p>',
       '<ol>',
-      '<li>Set the <strong>EVENT PIN</strong> with <strong>SET EVENT PIN</strong> (admin only). It is shown once and stored hashed. It is a <strong>separate PIN</strong> from the customer entry link, so rotating one never changes the other.</li>',
+      '<li>Set the <strong>EVENT PIN</strong> with <strong>SAVE EVENT PIN</strong>, or press <strong>GENERATE</strong> first (admin only). It is stored hashed plus encrypted, so an admin can <strong>REVEAL</strong> it later. It is a <strong>separate PIN</strong> from the customer entry link, so rotating one never changes the other.</li>',
       '<li>Set a <strong>ONE-OFF WINDOW</strong>. <strong>OPEN TODAY</strong> fills both dates with the venue-local today; <strong>ALWAYS</strong> clears them. The dates are inclusive and venue-local. Outside the window the type disappears from the kiosk and its customer entry link stops working.</li>',
       '<li>Set <strong>TYPE SLOTS</strong> to the number of cars you can have parked at once. Leave it blank for no app limit. One pool serves every credential on that type — members, the event PIN, the admin PIN and customer entry links.</li>',
       '<li>Set the duration to how long a car actually stays (for example 360 for a six-hour event). A slot frees after that many minutes, and the kiosk shows <strong>FULL · NEXT HH:mm</strong> until then.</li>',
@@ -847,7 +852,7 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<p>The <strong>90-minute</strong> kiosk deliberately <strong>does not store guest number plates</strong>; the plate lives only on the screen and in the parking provider&rsquo;s session, and the app wipes it when the timer ends. The kiosk records an <strong>anonymous attempt</strong> (success/already/failed, time and duration) so metrics can count it, but no plate or plate hash. The <strong>4-hour</strong> flow stores the plate, type, member, time and vendor confirmation so you have evidence for infringements. Turn <strong>LOG PLATES</strong> off on a type if you do not want the plate stored. Staff plates are stored because they are a record you manage.</p>',
 
       '<h3>If something goes wrong</h3>',
-      '<ul><li><strong>The kiosk says parking is not enabled.</strong> Enable the 90 minute integration OR add an active 4 hour parking type with a vPermit URL, then enable the kiosk.</li><li><strong>The kiosk code is lost.</strong> A manager with admin access can rotate it. Rotating locks every iPad until the new code is entered.</li><li><strong>A guest cannot register (90 minutes).</strong> The kiosk shows a failure message; try again or use the Scan2Pay link.</li><li><strong>The 4 hour automatic start fails.</strong> Use <strong>OPEN PARKING PAGE</strong> to finish in Safari, then answer <strong>DID THE PARKING START?</strong> Check <strong>Settings → FTP → 4 HOUR → HEALTH</strong> and run a <strong>BROWSER CHECK</strong>.</li><li><strong>A staff plate is wrong.</strong> Reject the request with a note and ask the staff member to send a change.</li></ul>',
+      '<ul><li><strong>The kiosk says parking is not enabled.</strong> Enable the 90 minute integration OR add an active 4 hour parking type with a vPermit URL, then enable the kiosk.</li><li><strong>The kiosk code is lost.</strong> An admin opens <strong>Settings → FTP → CUSTOMER KIOSK</strong> and presses <strong>REVEAL</strong>. If the code was set before this feature, it shows <strong>SET A NEW CODE TO REVEAL</strong> — save a new code and re-enter it on the iPad. Saving locks every iPad until the new code is entered.</li><li><strong>A guest cannot register (90 minutes).</strong> The kiosk shows a failure message; try again or use the Scan2Pay link.</li><li><strong>The 4 hour automatic start fails.</strong> Use <strong>OPEN PARKING PAGE</strong> to finish in Safari, then answer <strong>DID THE PARKING START?</strong> Check <strong>Settings → FTP → 4 HOUR → HEALTH</strong> and run a <strong>BROWSER CHECK</strong>.</li><li><strong>A staff plate is wrong.</strong> Reject the request with a note and ask the staff member to send a change.</li></ul>',
     ].join(''),
   },
   {

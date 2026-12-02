@@ -7,6 +7,7 @@ import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
+import { encryptSecret } from '@/lib/secret-encryption.server'
 
 const STAFF_SELECT = {
   id: true,
@@ -62,11 +63,15 @@ export async function GET(req: NextRequest) {
 
   const staff = await prisma.staff.findMany({
     where,
-    select: STAFF_SELECT,
+    select: { ...STAFF_SELECT, pin: true },
     orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
   })
 
-  return NextResponse.json(staff)
+  // Never return the PIN hash; the UI only needs to know whether one is set
+  // (and therefore whether REVEAL can be offered).
+  return NextResponse.json(
+    staff.map(({ pin, ...row }) => ({ ...row, pinSet: Boolean(pin) })),
+  )
 }
 
 async function syncStaffVenues(staffId: string, venueIds: string[]) {
@@ -181,6 +186,7 @@ export async function POST(req: NextRequest) {
       firstName: String(firstName).toUpperCase().trim(),
       lastName: String(lastName).toUpperCase().trim(),
       pin: pin ? await bcrypt.hash(String(pin), 10) : null,
+      pinEncrypted: pin ? encryptSecret(String(pin)) : null,
       email: normalisedEmail,
       password: password ? await bcrypt.hash(String(password), 10) : null,
       role: finalRole,

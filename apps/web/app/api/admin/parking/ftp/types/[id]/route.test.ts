@@ -7,18 +7,21 @@ const {
   typeFindFirst,
   typeUpdate,
   hashAdminPin,
+  encryptSecret,
 } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   resolveScopedVenueId: vi.fn(),
   typeFindFirst: vi.fn(),
   typeUpdate: vi.fn(),
   hashAdminPin: vi.fn(),
+  encryptSecret: vi.fn(() => 'v1:encrypted'),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
 vi.mock('@/lib/ftp-credentials.server', () => ({ hashAdminPin }))
+vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret }))
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
     ftpParkingType: { findFirst: typeFindFirst, update: typeUpdate },
@@ -141,7 +144,7 @@ describe('PUT /api/admin/parking/ftp/types/[id]', () => {
     })
   })
 
-  it('hashes a new admin PIN before allowing plate-removal PIN', async () => {
+  it('hashes a new admin PIN, stores the encrypted copy, before allowing plate-removal PIN', async () => {
     const res = await PUT(
       req({
         ...VALID,
@@ -153,9 +156,11 @@ describe('PUT /api/admin/parking/ftp/types/[id]', () => {
     )
     expect(res?.status).toBe(200)
     expect(hashAdminPin).toHaveBeenCalledWith('1234')
+    expect(encryptSecret).toHaveBeenCalledWith('1234')
     expect(typeUpdate.mock.calls[0][0].data).toMatchObject({
       plateRemovalRequiresPin: true,
       adminPinHash: 'hashed-pin',
+      adminPinEncrypted: 'v1:encrypted',
     })
   })
 

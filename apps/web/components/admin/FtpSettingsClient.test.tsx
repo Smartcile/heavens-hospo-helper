@@ -36,7 +36,8 @@ function install() {
     const u = String(url)
     if (u === '/api/admin/venues') return jsonResponse([{ id: 'v1', name: 'THE VENUE' }])
     if (u.startsWith('/api/admin/parking/ftp/kiosk-code')) {
-      return jsonResponse({ code: 'ABCD2345', hint: '45' })
+      if (init?.method === 'POST') return jsonResponse({ code: 'ABCD2345', hint: '45' })
+      return jsonResponse({ code: 'RC2026' })
     }
     if (u.startsWith('/api/admin/parking/ftp/types')) {
       return jsonResponse({ types: [], timezone: 'Pacific/Auckland' })
@@ -128,14 +129,61 @@ describe('FtpSettingsClient', () => {
     expect(body).toMatchObject({ venueId: 'v1', contactEmail: 'carpark@venue.nz' })
   })
 
-  it('shows a new kiosk code once', async () => {
+  it('shows a new kiosk code once after a manual save', async () => {
     install()
     render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
     await screen.findByText('FREE THE PARKING (FTP)')
 
-    fireEvent.click(screen.getByRole('button', { name: 'ROTATE CODE' }))
+    fireEvent.change(screen.getByPlaceholderText('ABCD2345'), {
+      target: { value: 'RC2026' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE CODE' }))
+
     expect(await screen.findByText('ABCD2345')).toBeInTheDocument()
-    expect(screen.getByText(/SHOWN ONCE/)).toBeInTheDocument()
+    expect(screen.getByText(/KIOSK CODE SAVED — SHOWN ONCE/)).toBeInTheDocument()
+    const post = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).startsWith('/api/admin/parking/ftp/kiosk-code') &&
+        (init as RequestInit)?.method === 'POST',
+    )
+    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({
+      venueId: 'v1',
+      code: 'RC2026',
+    })
+  })
+
+  it('GENERATE fills the input without saving', async () => {
+    install()
+    render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('FREE THE PARKING (FTP)')
+
+    fireEvent.click(screen.getByRole('button', { name: 'GENERATE' }))
+
+    const input = screen.getByDisplayValue(/^[A-Z0-9]{8}$/) as HTMLInputElement
+    expect(input.value).toMatch(/^[A-Z0-9]{8}$/)
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).startsWith('/api/admin/parking/ftp/kiosk-code') &&
+          (init as RequestInit)?.method === 'POST',
+      ),
+    ).toBe(false)
+  })
+
+  it('REVEAL shows the stored kiosk code', async () => {
+    install()
+    render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('FREE THE PARKING (FTP)')
+
+    fireEvent.click(screen.getByRole('button', { name: 'REVEAL' }))
+
+    expect(await screen.findByText('RC2026')).toBeInTheDocument()
+    const get = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).startsWith('/api/admin/parking/ftp/kiosk-code?venueId=') &&
+        !(init as RequestInit | undefined)?.method,
+    )
+    expect(String(get?.[0])).toContain('venueId=v1')
   })
 
   it('renders the 4 hour parking types panel', async () => {

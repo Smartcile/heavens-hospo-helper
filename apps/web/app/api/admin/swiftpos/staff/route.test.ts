@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, resolveScopedVenueId, bcrypt, resolveSwiftPosIdentity, fetchLookups } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, resolveScopedVenueId, bcrypt, resolveSwiftPosIdentity, fetchLookups, encryptSecret } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
     staff: { findMany: vi.fn(), update: vi.fn(), create: vi.fn() },
@@ -12,6 +12,7 @@ const { prisma, getServerSession, guardAccess, resolveScopedVenueId, bcrypt, res
   bcrypt: { hash: vi.fn(), compare: vi.fn() },
   resolveSwiftPosIdentity: vi.fn(),
   fetchLookups: vi.fn(),
+  encryptSecret: vi.fn(() => 'v1:encrypted'),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -22,6 +23,7 @@ vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
 vi.mock('@/lib/swiftpos.server', () => ({ fetchLookups }))
 vi.mock('@/lib/swiftpos-identity.server', () => ({ resolveSwiftPosIdentity }))
+vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret }))
 
 import { GET, POST } from './route'
 
@@ -87,7 +89,9 @@ describe('POST /api/admin/swiftpos/staff LINK', () => {
     const res = await POST(req({ action: 'LINK', clerkId: '15', staffId: 's1' }))
 
     expect(prisma.staff.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { swiftPosId: '15', pin: 'hashed-pin' } }),
+      expect.objectContaining({
+        data: { swiftPosId: '15', pin: 'hashed-pin', pinEncrypted: 'v1:encrypted' },
+      }),
     )
     expect(await res.json()).toMatchObject({ ok: true, pinSet: true })
   })
@@ -125,5 +129,29 @@ describe('POST /api/admin/swiftpos/staff LINK', () => {
       pinSet: false,
       pinWarning: 'NO PIN SET — PIN 15 IS ALREADY IN USE BY SAM WILSON',
     })
+  })
+})
+
+describe('POST /api/admin/swiftpos/staff CREATE', () => {
+  beforeEach(() => {
+    prisma.staff.findMany.mockResolvedValue([])
+    prisma.staff.create.mockImplementation(
+      async ({ data }: { data: Record<string, unknown> }) => ({ id: 's9', ...data }),
+    )
+  })
+
+  it('creates the staff member with the clerk PIN and its encrypted copy', async () => {
+    const res = await POST(req({ action: 'CREATE', clerkId: '15', clerkName: 'NEW PERSON' }))
+
+    expect(res.status).toBe(201)
+    expect(prisma.staff.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          swiftPosId: '15',
+          pin: 'hashed-pin',
+          pinEncrypted: 'v1:encrypted',
+        }),
+      }),
+    )
   })
 })

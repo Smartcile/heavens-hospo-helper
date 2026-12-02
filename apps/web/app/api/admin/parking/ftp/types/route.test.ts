@@ -9,6 +9,7 @@ const {
   typeCreate,
   hashAdminPin,
   healthFindFirst,
+  encryptSecret,
 } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   resolveScopedVenueId: vi.fn(),
@@ -17,12 +18,14 @@ const {
   typeCreate: vi.fn(),
   hashAdminPin: vi.fn(),
   healthFindFirst: vi.fn(),
+  encryptSecret: vi.fn(() => 'v1:encrypted'),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
 vi.mock('@/lib/ftp-credentials.server', () => ({ hashAdminPin }))
+vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret }))
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
     ftpParkingType: {
@@ -172,10 +175,11 @@ describe('/api/admin/parking/ftp/types', () => {
     expect(res.status).toBe(409)
   })
 
-  it('hashes an admin PIN and creates the type', async () => {
+  it('hashes an admin PIN, stores the encrypted copy and creates the type', async () => {
     const res = await POST(req({ ...VALID, adminPinEnabled: true, adminPin: '1234' }))
     expect(res.status).toBe(201)
     expect(hashAdminPin).toHaveBeenCalledWith('1234')
+    expect(encryptSecret).toHaveBeenCalledWith('1234')
     const data = typeCreate.mock.calls[0][0].data
     expect(data).toMatchObject({
       venueId: 'v1',
@@ -183,6 +187,7 @@ describe('/api/admin/parking/ftp/types', () => {
       adminPinEnabled: true,
       adminPinHash: 'hashed-pin',
       adminPinHint: '34',
+      adminPinEncrypted: 'v1:encrypted',
     })
   })
 

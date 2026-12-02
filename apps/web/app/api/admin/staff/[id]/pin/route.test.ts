@@ -1,0 +1,85 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const { getServerSession, findFirst, decryptSecret } = vi.hoisted(() => ({
+  getServerSession: vi.fn(),
+  findFirst: vi.fn(),
+  decryptSecret: vi.fn(),
+}))
+
+vi.mock('next-auth', () => ({ getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@hospo-ops/db', () => ({ prisma: { staff: { findFirst } } }))
+vi.mock('@/lib/secret-encryption.server', () => ({ decryptSecret }))
+
+import { GET } from './route'
+
+const ADMIN = {
+  user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+}
+
+function req() {
+  return new NextRequest('http://localhost/api/admin/staff/s1/pin')
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  getServerSession.mockResolvedValue(ADMIN)
+  findFirst.mockResolvedValue({ pin: 'bcrypt-hash', pinEncrypted: 'v1:encrypted' })
+  decryptSecret.mockReturnValue('1234')
+})
+
+describe('GET /api/admin/staff/[id]/pin', () => {
+  it('requires a session', async () => {
+    getServerSession.mockResolvedValue(null)
+    expect((await GET(req(), { params: { id: 's1' } })).status).toBe(401)
+  })
+
+  it('is ADMIN only', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u2', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    const res = await GET(req(), { params: { id: 's1' } })
+    expect(res.status).toBe(403)
+    expect(findFirst).not.toHaveBeenCalled()
+  })
+
+  it('is scoped to the venues the admin can access', async () => {
+    const res = await GET(req(), { params: { id: 's1' } })
+    expect(res.status).toBe(200)
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 's1',
+          deletedAt: null,
+          OR: [
+            { venueId: { in: ['v1', 'v2'] } },
+            { staffVenues: { some: { venueId: { in: ['v1', 'v2'] } } } },
+          ],
+        }),
+      }),
+    )
+  })
+
+  it('reveals the PIN without caching', async () => {
+    const res = await GET(req(), { params: { id: 's1' } })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ pin: '1234' })
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+  })
+
+  it('404s a staff member outside the accessible venues', async () => {
+    findFirst.mockResolvedValue(null)
+    const res = await GET(req(), { params: { id: 's1' } })
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'NOT FOUND' })
+  })
+
+  it('404s a legacy hash-only PIN with a clear message', async () => {
+    findFirst.mockResolvedValue({ pin: 'bcrypt-hash', pinEncrypted: null })
+    decryptSecret.mockReturnValue(null)
+    const res = await GET(req(), { params: { id: 's1' } })
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'SET A NEW PIN TO REVEAL' })
+  })
+})

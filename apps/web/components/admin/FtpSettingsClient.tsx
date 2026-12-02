@@ -7,6 +7,7 @@ import { Select } from '@/components/ui/Select'
 import { GuestParkingSettings } from '@/components/admin/GuestParkingSettings'
 import { StaffPlatesPanel } from '@/components/admin/StaffPlatesPanel'
 import { FtpFourHourPanel } from '@/components/admin/FtpFourHourPanel'
+import { generateKioskCodeValue } from '@/lib/secret-codes'
 import {
   DEFAULT_CUSTOMER_ENTRY_LABEL,
   DEFAULT_FOUR_HOUR_MINUTES,
@@ -81,7 +82,10 @@ export function FtpSettingsClient({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [codeBusy, setCodeBusy] = useState(false)
+  const [codeInput, setCodeInput] = useState('')
   const [newCode, setNewCode] = useState('')
+  const [revealedCode, setRevealedCode] = useState('')
+  const [revealBusy, setRevealBusy] = useState(false)
   const [copied, setCopied] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
@@ -168,7 +172,15 @@ export function FtpSettingsClient({
     }
   }
 
-  async function rotateCode() {
+  // Save a manually typed code. Nothing is generated on save; GENERATE only
+  // fills the input so the admin sees the value before saving.
+  async function saveCode() {
+    const code = codeInput.trim()
+    if (!code) {
+      setMessage('')
+      setError('ENTER A CODE OR PRESS GENERATE')
+      return
+    }
     setCodeBusy(true)
     setMessage('')
     setError('')
@@ -177,19 +189,50 @@ export function FtpSettingsClient({
       const res = await fetch('/api/admin/parking/ftp/kiosk-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ venueId }),
+        body: JSON.stringify({ venueId, code }),
       })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setError(body.error || 'COULD NOT CREATE A KIOSK CODE')
+        setError(body.error || 'COULD NOT SAVE THE KIOSK CODE')
         return
       }
+      setCodeInput('')
+      setRevealedCode('')
       setNewCode(body.code)
       await load()
     } catch {
-      setError('COULD NOT CREATE A KIOSK CODE')
+      setError('COULD NOT SAVE THE KIOSK CODE')
     } finally {
       setCodeBusy(false)
+    }
+  }
+
+  function generateCode() {
+    setMessage('')
+    setError('')
+    setNewCode('')
+    setCodeInput(generateKioskCodeValue(8))
+  }
+
+  async function revealCode() {
+    setRevealBusy(true)
+    setMessage('')
+    setError('')
+    try {
+      const res = await fetch(
+        `/api/admin/parking/ftp/kiosk-code?venueId=${encodeURIComponent(venueId)}`,
+      )
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(body.error || 'COULD NOT REVEAL THE KIOSK CODE')
+        return
+      }
+      setRevealedCode(body.code)
+      setNewCode('')
+    } catch {
+      setError('COULD NOT REVEAL THE KIOSK CODE')
+    } finally {
+      setRevealBusy(false)
     }
   }
 
@@ -288,18 +331,58 @@ export function FtpSettingsClient({
                 value={String(form.kioskAutoResetSeconds)}
                 onChange={(e) => patch('kioskAutoResetSeconds', Number(e.target.value))}
               />
-              <div className="space-y-1">
+              <div className="space-y-2">
                 <p className="font-mono text-xs uppercase text-grey-light">Kiosk code</p>
                 <p className="font-mono text-sm text-white">
                   {form.kioskCodeHint ? `••••${form.kioskCodeHint}` : 'NOT SET'}
                 </p>
                 {role === 'ADMIN' ? (
-                  <Button onClick={() => void rotateCode()} loading={codeBusy} size="sm" variant="ghost">
-                    {form.kioskCodeHint ? 'ROTATE CODE' : 'SET CODE'}
-                  </Button>
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        onClick={() => void revealCode()}
+                        loading={revealBusy}
+                        size="sm"
+                        variant="ghost"
+                      >
+                        REVEAL
+                      </Button>
+                      {revealedCode && (
+                        <>
+                          <span className="font-mono text-sm tracking-[0.2em] text-white">
+                            {revealedCode}
+                          </span>
+                          <Button size="sm" variant="ghost" onClick={() => void copy(revealedCode)}>
+                            {copied ? 'COPIED' : 'COPY CODE'}
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-end gap-2 border-t border-grey-mid pt-2">
+                      <div className="min-w-[12rem] flex-1">
+                        <Input
+                          label="New kiosk code (6–24 letters/numbers)"
+                          value={codeInput}
+                          onChange={(e) => setCodeInput(e.target.value)}
+                          placeholder="ABCD2345"
+                          autoComplete="off"
+                        />
+                      </div>
+                      <Button type="button" size="sm" variant="ghost" onClick={generateCode}>
+                        GENERATE
+                      </Button>
+                      <Button onClick={() => void saveCode()} loading={codeBusy} size="sm">
+                        SAVE CODE
+                      </Button>
+                    </div>
+                    <p className="font-mono text-2xs uppercase text-grey-light">
+                      TYPE A CODE OR PRESS GENERATE, THEN SAVE. THE CODE IS ENCRYPTED AT REST AND ONLY
+                      AN ADMIN CAN REVEAL IT. SAVING LOCKS EVERY EXISTING iPAD.
+                    </p>
+                  </div>
                 ) : (
                   <p className="font-mono text-2xs uppercase text-grey-light">
-                    ONLY AN ADMIN CAN CHANGE THE KIOSK CODE.
+                    ONLY AN ADMIN CAN CHANGE OR REVEAL THE KIOSK CODE.
                   </p>
                 )}
               </div>
@@ -308,11 +391,11 @@ export function FtpSettingsClient({
             {newCode && (
               <div className="border border-success/50 bg-success/5 p-3 space-y-2">
                 <p className="font-mono text-xs font-bold uppercase text-success">
-                  NEW KIOSK CODE — SHOWN ONCE
+                  KIOSK CODE SAVED — SHOWN ONCE
                 </p>
                 <p className="font-mono text-2xl tracking-[0.3em] text-white">{newCode}</p>
                 <p className="font-mono text-2xs uppercase text-grey-light">
-                  WRITE IT DOWN. ROTATING IT LOCKS EVERY EXISTING iPAD.
+                  AN ADMIN CAN REVEAL IT LATER. SAVING IT LOCKS EVERY EXISTING iPAD.
                 </p>
                 <Button size="sm" variant="ghost" onClick={() => void copy(newCode)}>
                   {copied ? 'COPIED' : 'COPY CODE'}

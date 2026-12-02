@@ -4,12 +4,14 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { generateAdminPin, hashAdminPin } from '@/lib/ftp-credentials.server'
+import { encryptSecret } from '@/lib/secret-encryption.server'
 import { isValidAdminPin, pinHint } from '@/lib/vpermit'
 
 // Set or rotate the shared PIN that opens a PIN-mode parking type on the 4-hour
 // kiosk. This is a separate secret from the customer-entry PIN: rotating one
-// must never change the other. The raw PIN is returned once and only the bcrypt
-// hash is stored. ADMIN only, mirroring the guest PIN route.
+// must never change the other. The bcrypt hash stays the verification source;
+// the encrypted copy is for the ADMIN-only reveal. Nothing is generated
+// silently: send `{ pin }` or `{ generate: true }`.
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -33,13 +35,24 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (!row) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
 
   const wanted = typeof body.pin === 'string' ? body.pin.trim() : ''
+  const generate = body.generate === true
+  if (!wanted && !generate) {
+    return NextResponse.json({ error: 'ENTER A PIN OR PRESS GENERATE' }, { status: 422 })
+  }
   if (wanted && !isValidAdminPin(wanted)) {
     return NextResponse.json({ error: 'PIN MUST BE 4–8 DIGITS' }, { status: 422 })
   }
   const pin = wanted || generateAdminPin(6)
   await prisma.ftpParkingType.update({
     where: { id: row.id },
-    data: { kioskPinHash: await hashAdminPin(pin), kioskPinHint: pinHint(pin) },
+    data: {
+      kioskPinHash: await hashAdminPin(pin),
+      kioskPinHint: pinHint(pin),
+      kioskPinEncrypted: encryptSecret(pin),
+    },
   })
-  return NextResponse.json({ pin, hint: pinHint(pin) })
+  return NextResponse.json(
+    { pin, hint: pinHint(pin) },
+    { headers: { 'Cache-Control': 'no-store' } },
+  )
 }

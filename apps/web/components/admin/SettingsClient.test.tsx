@@ -73,6 +73,17 @@ describe('SettingsClient tabs', () => {
     expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
   })
 
+  it('generates and fills both floor PIN fields', () => {
+    render(<SettingsClient {...props} />)
+    const inputs = screen.getAllByPlaceholderText('••••') as HTMLInputElement[]
+    expect(inputs).toHaveLength(2)
+
+    fireEvent.click(screen.getByRole('button', { name: 'GENERATE' }))
+
+    expect(inputs[0].value).toMatch(/^\d{4}$/)
+    expect(inputs[1].value).toBe(inputs[0].value)
+  })
+
   it('switching a tab pushes the settings URL', () => {
     render(<SettingsClient {...props} />)
     fireEvent.click(screen.getByRole('button', { name: 'SWIFT POS' }))

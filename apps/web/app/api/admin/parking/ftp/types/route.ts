@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseFtpTypeInput } from '@/lib/ftp-parking'
 import { hashAdminPin } from '@/lib/ftp-credentials.server'
+import { encryptSecret } from '@/lib/secret-encryption.server'
 import { ftpTypeAdminView } from '@/lib/ftp-admin-views'
 import { FTP_CLAIM_PIPELINE_SOURCE } from '@/lib/parking'
 import { guestEntryLinkView, guestSlotStateForType } from '@/lib/ftp-guest-entry.server'
@@ -169,6 +170,7 @@ export async function POST(req: NextRequest) {
       adminPinEnabled: input.value.adminPinEnabled,
       adminPinHash,
       adminPinHint: input.value.adminPin ? pinHint(input.value.adminPin) : null,
+      adminPinEncrypted: input.value.adminPin ? encryptSecret(input.value.adminPin) : null,
       credentialMode: input.value.credentialMode,
       availableFrom: parkingWindowDate(input.value.availableFrom),
       availableUntil: parkingWindowDate(input.value.availableUntil),

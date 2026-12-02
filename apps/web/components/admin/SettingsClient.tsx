@@ -21,6 +21,7 @@ import { SwiftPosSalesClient } from '@/components/admin/SwiftPosSalesClient'
 import { IvvySettingsClient } from '@/components/admin/IvvySettingsClient'
 import { FtpSettingsClient } from '@/components/admin/FtpSettingsClient'
 import { WeatherSettingsClient } from '@/components/admin/WeatherSettingsClient'
+import { generateStaffPin } from '@/lib/secret-codes'
 import {
   AVAILABILITY_WEEKDAYS,
   quarterHourEndOptions,
@@ -792,7 +793,23 @@ export function SettingsClient({
           <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">CHANGE FLOOR PIN</h2>
           <p className="font-mono text-xs text-grey-light mb-3">FOR QR + NUMPAD WORKER LOGIN.</p>
           <div className="space-y-3">
-            <Input label="New PIN (2-4 digits)" type="password" value={newPin} onChange={(e) => setNewPin(e.target.value)} placeholder="••••" maxLength={4} />
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <Input label="New PIN (2-4 digits)" type="password" value={newPin} onChange={(e) => setNewPin(e.target.value)} placeholder="••••" maxLength={4} />
+              </div>
+              <Button
+                type="button"
+                onClick={() => {
+                  const generated = generateStaffPin()
+                  setNewPin(generated)
+                  setConfirmPin(generated)
+                }}
+                size="sm"
+                variant="ghost"
+              >
+                GENERATE
+              </Button>
+            </div>
             <Input label="Confirm" type="password" value={confirmPin} onChange={(e) => setConfirmPin(e.target.value)} placeholder="••••" maxLength={4} />
             {pinError && <p className="font-mono text-xs text-danger">{pinError}</p>}
             {pinMessage && <p className="font-mono text-xs text-success">{pinMessage}</p>}
