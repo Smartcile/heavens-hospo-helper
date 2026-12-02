@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { formatBreaks } from '@/lib/breaks'
 import { staffEventRangeLabel } from '@/lib/staff-events'
+import { WeatherStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
 
 interface Shift {
   id: string
@@ -58,6 +59,9 @@ export function WorkerCalendarClient() {
   const [shifts, setShifts] = useState<Shift[]>([])
   const [staffEvents, setStaffEvents] = useState<StaffEvent[]>([])
   const [loading, setLoading] = useState(true)
+  // Read-only weather strip — hidden entirely when the venue has no weather
+  // location configured. A failed fetch renders nothing.
+  const { weather } = useWeatherForecast('/api/worker/weather', { days: 7 })
 
   async function load() {
     const r = await fetch('/api/worker/calendar')
@@ -79,6 +83,12 @@ export function WorkerCalendarClient() {
       <div className="px-4 pt-6 pb-4 border-b border-grey-mid flex items-start justify-between">
         <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">MY SCHEDULE</h1>
       </div>
+
+      {weather && weather.days.length > 0 && (
+        <div className="px-4 pt-4">
+          <WeatherStrip weather={weather} day={weather.days[0].day.date} label="TODAY" />
+        </div>
+      )}
 
       {/* Upcoming shifts */}
       <div className="px-4 py-4 space-y-2">

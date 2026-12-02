@@ -12,6 +12,8 @@ import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerM
 import { inlinePdfUrl } from '@/lib/pdf-actions'
 import { formatBreaks } from '@/lib/breaks'
 import { getActiveVenueId } from '@/lib/active-venue'
+import { localDayKey } from '@/lib/date-nav'
+import { WeatherDayIcon, WeatherStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
 
 interface ShiftItem { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }
 interface TimeOffItem { id: string; staffId: string; staffName: string; status: string }
@@ -96,6 +98,10 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
   const [editEventId, setEditEventId] = useState<string | null>(null)
   const [createEventOpen, setCreateEventOpen] = useState(false)
   const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
+  // Selected day for the compact weather strip. A day cell click updates it;
+  // today is the default. The module renders nothing without venue coords.
+  const [weatherDay, setWeatherDay] = useState(() => localDayKey())
+  const { weather } = useWeatherForecast('/api/admin/weather', { venueId, days: 16 })
 
   async function load() {
     setLoading(true)
@@ -344,6 +350,19 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
         </Link>
       )}
 
+      {/* Weather + deck strip for the selected day (#234). Hidden entirely when
+          the venue has no coordinates or WEATHER is off. */}
+      {view === 'planner' && (
+        <div className="space-y-1">
+          <WeatherStrip weather={weather} day={weatherDay} />
+          {weather && (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              CLICK A DAY TO SEE ITS FORECAST · WIND IS THE DIRECTION IT COMES FROM
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Live floor */}
       {view === 'planner' && liveFloor.length > 0 && (
         <div className="bg-grey-dark border border-grey-mid">
@@ -383,12 +402,15 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
               return (
                 <button
                   key={i}
-                  onClick={() => { setOpenDay(k); setError(''); setNewStaffId('') }}
+                  onClick={() => { setOpenDay(k); setWeatherDay(k); setError(''); setNewStaffId('') }}
                   className="min-h-24 border-b border-r border-grey-mid p-1.5 text-left align-top hover:bg-grey-dark transition-colors flex flex-col gap-0.5"
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-xs text-white">{day}</span>
-                    {data?.dutiesRequired && <span className="w-1.5 h-1.5 bg-accent" title="Duties due" />}
+                    <span className="flex items-center gap-1">
+                      <WeatherDayIcon summary={weather?.days.find((d) => d.day.date === k)} />
+                      {data?.dutiesRequired && <span className="w-1.5 h-1.5 bg-accent" title="Duties due" />}
+                    </span>
                   </div>
                   {data?.shifts.slice(0, 3).map((s) => (
                     <div key={s.id} className="font-mono text-xs text-success truncate leading-tight">

@@ -17,6 +17,7 @@ function state(overrides: Partial<CronState> = {}): CronState {
     lastExpiryScanDate: null,
     lastSwiftPosHealthDate: null,
     lastParkingHealthDate: null,
+    lastWeatherSyncHour: null,
     ...overrides,
   }
 }
@@ -65,6 +66,34 @@ describe('dueJobs — SwiftPOS health', () => {
 
   it('is due again the next local day', () => {
     expect(dueJobs(state({ lastSwiftPosHealthDate: '2026-07-15' }), UTC_1600, TZ).swiftPosHealth).toBe(true)
+  })
+})
+
+describe('dueJobs — weather sync', () => {
+  // 2026-07-15 14:25 UTC = 2026-07-16 02:25 NZST — every hour is valid, not
+  // just the daily 03:00–05:00 window.
+  const UTC_1425 = new Date('2026-07-15T14:25:00Z')
+
+  it('is due in any hour when that hour has not run yet', () => {
+    expect(dueJobs(state(), UTC_1425, TZ).weatherSync).toBe(true)
+  })
+
+  it('is NOT due twice in the same venue-local hour', () => {
+    expect(
+      dueJobs(state({ lastWeatherSyncHour: '2026-07-16-02' }), UTC_1425, TZ).weatherSync,
+    ).toBe(false)
+  })
+
+  it('is due again in the next hour', () => {
+    expect(
+      dueJobs(state({ lastWeatherSyncHour: '2026-07-16-01' }), UTC_1425, TZ).weatherSync,
+    ).toBe(true)
+  })
+
+  it('is due in a new local day even at the same hour number', () => {
+    expect(
+      dueJobs(state({ lastWeatherSyncHour: '2026-07-15-02' }), UTC_1425, TZ).weatherSync,
+    ).toBe(true)
   })
 })
 

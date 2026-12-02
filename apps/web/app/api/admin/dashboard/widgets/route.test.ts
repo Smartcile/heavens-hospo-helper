@@ -9,6 +9,7 @@ const {
   parkingHealthForVenue,
   ftpHealthForVenue,
   worstFtpHealth,
+  getVenueWeather,
 } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
@@ -25,6 +26,7 @@ const {
   parkingHealthForVenue: vi.fn(),
   ftpHealthForVenue: vi.fn(),
   worstFtpHealth: vi.fn(),
+  getVenueWeather: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -34,6 +36,7 @@ vi.mock('@/lib/permissions', () => ({ canAccess }))
 vi.mock('@/lib/training-status.server', () => ({ trainingStatusForVenue }))
 vi.mock('@/lib/parking-health.server', () => ({ parkingHealthForVenue }))
 vi.mock('@/lib/ftp-health-state.server', () => ({ ftpHealthForVenue, worstFtpHealth }))
+vi.mock('@/lib/weather.server', () => ({ getVenueWeather }))
 
 import { GET } from './route'
 
@@ -83,11 +86,45 @@ beforeEach(() => {
   parkingHealthForVenue.mockResolvedValue({ message: 'NOT CONFIGURED' })
   ftpHealthForVenue.mockResolvedValue([])
   worstFtpHealth.mockReturnValue(null)
+  getVenueWeather.mockResolvedValue({ configured: false })
   prisma.tipsPeriod.findFirst.mockResolvedValue({
     label: 'FEBRUARY 2026',
     fromDate: new Date('2026-02-01T00:00:00.000Z'),
     toDate: new Date('2026-02-28T00:00:00.000Z'),
     shares: [{ status: 'PLANNED' }, { status: 'APPROVED' }, { status: 'ISSUED' }],
+  })
+})
+
+describe('GET /api/admin/dashboard/widgets weather projection', () => {
+  it('returns today + tomorrow verdicts when the venue has weather configured', async () => {
+    getVenueWeather.mockResolvedValue({
+      configured: true,
+      stale: false,
+      venue: { timezone: 'Pacific/Auckland' },
+      days: [
+        {
+          day: { date: '2026-12-03', conditionLabel: 'CLOUDY', tempMaxC: 21, windSpeedMaxKph: 38, windDirection: 'SW' },
+          verdict: 'BAD',
+        },
+        {
+          day: { date: '2026-12-04', conditionLabel: 'CLEAR', tempMaxC: 24, windSpeedMaxKph: 12, windDirection: 'NE' },
+          verdict: 'GOOD',
+        },
+      ],
+    })
+    const res = await GET(req())
+    const body = await res.json()
+    expect(body.weather).toMatchObject({
+      stale: false,
+      today: { date: '2026-12-03', verdict: 'BAD' },
+      tomorrow: { date: '2026-12-04', verdict: 'GOOD' },
+    })
+  })
+
+  it('omits weather when nothing is configured or the fetch fails', async () => {
+    getVenueWeather.mockRejectedValueOnce(new Error('offline'))
+    const body = await (await GET(req())).json()
+    expect(body.weather).toBeNull()
   })
 })
 

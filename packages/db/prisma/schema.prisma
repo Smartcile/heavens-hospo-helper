@@ -396,6 +396,14 @@ model Venue {
   geoLat                 Float?
   geoLon                 Float?
   geoRadius              Int?
+  // Weather + deck outlook (#234). Additive: nothing is fetched and no module
+  // renders until a venue saves coordinates AND enables weather.
+  latitude               Float?
+  longitude              Float?
+  locationLabel          String?
+  weatherEnabled         Boolean   @default(false)
+  weatherLastFetchedAt   DateTime?
+  weatherLastError       String?
   createdAt              DateTime  @default(now())
   updatedAt              DateTime  @updatedAt
   deletedAt              DateTime?
@@ -481,6 +489,9 @@ model Venue {
   parkingHealthChecks ParkingHealthCheck[]
   ftpSettings         FtpSettings?
   ftpParkingTypes     FtpParkingType[]
+  weatherCache        WeatherCache?
+  weatherRules        WeatherRule[]
+  weatherAlerts       WeatherAlert[]
   members             Member[]
   memberPlates        MemberPlate[]
   ftpClaims           FtpClaim[]
@@ -1195,6 +1206,7 @@ model Notice {
   // Individual recipients. Unlike audiences these are per-person targeting, so a
   // notice with recipients is NOT whole-venue even when it has no audiences.
   recipients NoticeRecipient[]
+  weatherAlerts WeatherAlert[]
 }
 
 // --- STAFF ATTENDANCE EVENTS ---
@@ -1447,6 +1459,8 @@ model Area {
     venueLinks AreaVenue[]
     bookings   Booking[]
     beoEvents  Event[]
+    // Deck/weather rules scoped to this room (#234).
+    weatherRules WeatherRule[]
 
   @@index([venueId])
   @@index([venueId, sortOrder])
@@ -5452,4 +5466,96 @@ model FtpClaim {
   @@index([venueId, licensePlate, createdAt])
   @@index([venueId, memberId])
   @@index([venueId, status])
+}
+
+// --- WEATHER + DECK OUTLOOK (#234) ---
+//
+// A venue optionally stores a location (lat/lon), fetches a forecast from
+// Open-Meteo and evaluates simple deck rules. Everything is additive and OFF
+// until `Venue.weatherEnabled` is true with coordinates saved.
+
+enum WeatherMetric {
+  WIND_DIRECTION
+  WIND_SPEED
+  PRECIPITATION
+}
+
+enum WeatherVerdict {
+  GOOD
+  BAD
+}
+
+enum WeatherAlertStatus {
+  OPEN
+  DISMISSED
+}
+
+// One cached Open-Meteo payload per venue. Survives restarts, so the calendar
+// keeps showing the last forecast when the provider is unavailable.
+model WeatherCache {
+  id        String   @id @default(uuid())
+  venueId   String   @unique
+  fetchedAt DateTime
+  expiresAt DateTime
+  payload   Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+}
+
+// A configurable deck rule. `areaId` null = the venue-wide set (also the
+// fallback for an Area with no rule of its own). Directions are 16-point
+// compass values for the wind's meteorological "from" direction.
+model WeatherRule {
+  id            String        @id @default(uuid())
+  venueId       String
+  areaId        String?
+  name          String
+  metric        WeatherMetric
+  verdict       WeatherVerdict
+  directions    String[]      @default([])
+  minSpeedKph   Float?
+  maxSpeedKph   Float?
+  minLeadHours  Int           @default(0)
+  isActive      Boolean       @default(true)
+  sortOrder     Int           @default(0)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  deletedAt     DateTime?
+
+  venue  Venue         @relation(fields: [venueId], references: [id])
+  area   Area?         @relation(fields: [areaId], references: [id])
+  alerts WeatherAlert[]
+
+  @@index([venueId, isActive])
+  @@index([venueId, areaId])
+}
+
+// One evaluated rule for one venue-local day. The unique key makes a repeated
+// evaluation idempotent: a forecast change updates the row but never posts a
+// second notice. `noticeId` is the linked in-app Notice (all staff).
+model WeatherAlert {
+  id          String             @id @default(uuid())
+  venueId     String
+  ruleId      String
+  date        DateTime           @db.Date
+  // The venue-local day window this alert covers (UTC instants).
+  windowStart DateTime?
+  windowEnd   DateTime?
+  verdict     WeatherVerdict
+  payload     Json
+  noticeId    String?
+  status      WeatherAlertStatus @default(OPEN)
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+  deletedAt   DateTime?
+
+  venue  Venue       @relation(fields: [venueId], references: [id])
+  rule   WeatherRule @relation(fields: [ruleId], references: [id])
+  notice Notice?     @relation(fields: [noticeId], references: [id])
+
+  @@unique([ruleId, date])
+  @@index([venueId, date])
 }

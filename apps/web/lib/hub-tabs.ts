@@ -108,6 +108,7 @@ export const SETTINGS_TABS: TabDef[] = [
   { id: 'venue', label: 'VENUE SETUP' },
   { id: 'structure', label: 'STRUCTURE' },
   { id: 'rooms', label: 'ROOMS' }, // Areas + their calendars — see SettingsClient
+  { id: 'weather', label: 'WEATHER' }, // Location + deck rules (#234)
   { id: 'uoms', label: 'UNITS OF MEASURE' },
   { id: 'suppliers', label: 'SUPPLIERS' },
   { id: 'qrcodes', label: 'QR CODES' },

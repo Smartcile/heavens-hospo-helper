@@ -8,6 +8,7 @@ import { DateNav } from '@/components/admin/DateNav'
 import { EventStaffingModal, EventClaimsModal } from '@/components/admin/EventStaffingModal'
 import { SpaceAvailabilityModal } from '@/components/admin/SpaceAvailabilityModal'
 import { CalendarEventFormModal } from '@/components/admin/CalendarEventFormModal'
+import { WeatherWeekStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
 import { RosterTemplatesModal } from '@/components/admin/RosterTemplatesModal'
 import { RosterCopyWeekModal } from '@/components/admin/RosterCopyWeekModal'
@@ -178,6 +179,8 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
   const weekDays = useMemo(() => (view === 'week' ? weekKeys(weekStart) : [weekStart]), [view, weekStart])
   const todayKey = keyOfDay(new Date())
   const rangeEnd = useMemo(() => shiftDay(weekStart, view === 'week' ? 6 : 0), [weekStart, view])
+  // Weather is best-effort and invisible until the venue enables it (#234).
+  const { weather } = useWeatherForecast('/api/admin/weather', { venueId, days: 16 })
 
   // Events data loads only on the EVENTS tab (chips overlay the staff grid).
   const eventRoster = useEventRoster(venueId, weekStart, rangeEnd, tab === 'events')
@@ -930,6 +933,9 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
         <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 border border-grey-mid bg-danger/5" /><span className="font-mono text-2xs uppercase text-grey-light">Time off</span></span>
         <span className="font-mono text-2xs uppercase text-grey-light">HOVER A BADGE FOR FREE TIME · CLICK A DAY HEADER TO FLOAT WHO IS FREE TO THE TOP</span>
       </div>
+
+      {/* Weather + deck week strip (#234) — hidden until the venue enables it. */}
+      <WeatherWeekStrip weather={weather} days={weekDays} todayKey={todayKey} />
 
       {/* Grid */}
       {refreshing && !loading && (

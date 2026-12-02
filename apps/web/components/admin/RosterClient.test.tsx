@@ -62,7 +62,12 @@ const availData = {
 function mockFetch(responses: unknown[]) {
   const spy = vi.spyOn(global, 'fetch')
   let i = 0
-  spy.mockImplementation(async () => {
+  spy.mockImplementation(async (url: unknown) => {
+    // The weather strip is best-effort and off by default; never consume a
+    // sequenced response for it.
+    if (String(url).includes('/api/admin/weather')) {
+      return { ok: true, json: async () => ({ configured: false }) } as Response
+    }
     const r = responses[Math.min(i, responses.length - 1)]
     i += 1
     return { ok: true, json: async () => r } as Response

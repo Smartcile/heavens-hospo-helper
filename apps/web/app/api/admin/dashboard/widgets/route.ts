@@ -9,6 +9,8 @@ import { trainingStatusForVenue } from '@/lib/training-status.server'
 import { parkingHealthForVenue } from '@/lib/parking-health.server'
 import { ftpHealthForVenue, worstFtpHealth } from '@/lib/ftp-health-state.server'
 import { swiftPosHealthForVenue } from '@/lib/swiftpos-health.server'
+import { getVenueWeather } from '@/lib/weather.server'
+import { localDateKey } from '@/lib/weather'
 
 // Data for the draggable dashboard modules that the core /api/admin/dashboard
 // payload doesn't carry: today's bookings/orders, upcoming events, open
@@ -118,6 +120,42 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // Today's + tomorrow's deck verdicts (#234). Best-effort and venue-local; a
+  // provider failure (or an unconfigured venue) simply omits the weather entry
+  // from ATTENTION — the dashboard is never blocked.
+  let weather: {
+    stale: boolean
+    today: { date: string; verdict: string | null; conditionLabel: string; tempMaxC: number | null; windSpeedMaxKph: number | null; windDirection: string | null } | null
+    tomorrow: { date: string; verdict: string | null; conditionLabel: string; tempMaxC: number | null; windSpeedMaxKph: number | null; windDirection: string | null } | null
+  } | null = null
+  try {
+    const result = await getVenueWeather(venueId, { days: 3, timeoutMs: 5000 })
+    if (result.configured && result.days.length > 0) {
+      const todayKey = localDateKey(new Date(), result.venue.timezone)
+      const find = (offset: number) => {
+        const summary = result.days[offset]
+        if (!summary) return null
+        return {
+          date: summary.day.date,
+          verdict: summary.verdict,
+          conditionLabel: summary.day.conditionLabel,
+          tempMaxC: summary.day.tempMaxC,
+          windSpeedMaxKph: summary.day.windSpeedMaxKph,
+          windDirection: summary.day.windDirection,
+        }
+      }
+      const first = result.days.find((s) => s.day.date === todayKey)
+      const firstOffset = first ? result.days.indexOf(first) : 0
+      weather = {
+        stale: result.stale,
+        today: find(firstOffset),
+        tomorrow: find(firstOffset + 1),
+      }
+    }
+  } catch {
+    weather = null
+  }
+
   return NextResponse.json({
     date: today.toISOString().slice(0, 10),
     bookings: { count: bookingCount, next: bookings },
@@ -128,6 +166,7 @@ export async function GET(req: NextRequest) {
     training: training ? { summary: training.summary, onShiftActionNeeded: training.staff.filter((s) => s.onShift && s.level !== 'GREEN').length } : null,
     parkingHealth,
     swiftPosHealth,
+    weather,
     tips,
   })
 }
