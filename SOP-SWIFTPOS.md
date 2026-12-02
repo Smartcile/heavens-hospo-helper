@@ -1,10 +1,11 @@
 # Standard Operating Procedure: SwiftPOS via SwiftDOSnet
 
-> **Status:** PR 1 (contract + identity + URL hardening) and PR 2 (observability:
+> **Status:** PR 1 (contract + identity + URL hardening), PR 2 (observability:
 > health strip, `/api/health` → `/api/status` fallback, daily 04:00 check,
-> dashboard ATTENTION) are built. Multi-location reports (PR 3), the WireGuard
-> runbook (PR 4) and the auth client (PR 5) are still to come. This file is the
-> HHH half of the integration contract — see **Ownership** below.
+> dashboard ATTENTION) and PR 3 (multi-location / multi-terminal sales reports)
+> are built. The networking runbook (PR 4) and the auth client (PR 5) are still
+> to come. This file is the HHH half of the integration contract — see
+> **Ownership** below.
 
 ---
 
@@ -116,7 +117,13 @@ The result is cached on the venue:
 |---|---|
 | `swiftPosLastCheckAt` | When the check ran |
 | `swiftPosLastCheckOk` | `true` when lookups answered and identity is not `MISMATCH`/`AUTH_REQUIRED` |
-| `swiftPosLastCheck` | JSON snapshot (`message`, `identity`, `counts`, `health`, `latencyMs`, `checkedAt`, `baseUrl`) |
+| `swiftPosLastCheck` | JSON snapshot (`message`, `identity`, `counts`, `options`, `health`, `latencyMs`, `checkedAt`, `baseUrl`) |
+
+The snapshot also caches the **location and terminal lists** from
+`/api/lookups` (`options`), so the sales filter picker needs no extra POS call.
+A snapshot cached before PR 3 has no `options` key — the picker then says
+`LOCATION/TERMINAL LIST NOT LOADED` until TEST CONNECTION (or the daily check)
+refreshes it.
 
 - A failed check is **also cached** (502/409) so the UI can show the reason.
 - Guard: `ops.inventory.view`. MANAGER is venue-locked to the active venue; an
@@ -168,7 +175,69 @@ HEALTH: NOT AVAILABLE
 
 ---
 
-## 5 · HHH setup
+## 5 · Sales reports: dates, locations and completeness
+
+`GET /api/admin/swiftpos/sales?from=&to=&location=&terminal=&drawdown=1`
+(guard `ops.inventory.view`, venue via `resolveScopedVenueId`, identity guard).
+
+### Filters
+
+- `location` is a SwiftPOS **`Location_Number`** (a short), never a name; the
+  labels come from `/api/lookups` (cached on the health snapshot `options`).
+- `location` and `terminal` are **repeatable** (`?location=1&location=2`) and
+  commas are accepted. Values must be positive whole numbers — a typo is a
+  **400**, never a silently dropped location.
+- Blank = ALL (one call with neither value).
+
+### One call per combination, capped
+
+The vendor takes **one** `location` and **one** `terminal` per call, so a
+combined report is the cartesian product:
+
+- **Hard cap: 16 combinations.** Over the cap is **422**
+  `TOO MANY LOCATION/TERMINAL COMBINATIONS (N) — NARROW THE FILTERS (MAX 16)` —
+  the selection is never silently trimmed, because a dropped location would make
+  the total lie.
+- **Concurrency 4** (`mapWithConcurrency`) — at most four requests in flight.
+- Rows merge by **uppercased `inventoryCode`**: the same product sold at two
+  locations is one line with the summed qty/gross/net.
+- The response carries the combined totals **plus** `groups[]` (one row per
+  call: location/terminal, ok, totalQty, matchedQty, counts, rows, truncation,
+  error) and `calls` + `durationMs`.
+- **Future repeatable `location`:** `buildSalesReportPlan(…, { repeatableLocation:
+  true })` collapses the N-call merge into one call per terminal. The route has
+  one constant to flip; the UI needs no change.
+
+### Partial failure — never a silent "complete"
+
+- A failed combination is reported **per group** (`ok: false`, `error`) and is
+  excluded from the totals; the report sets `partial: true` and `complete: false`.
+- Every combination failing is a **502** with the first problem — there is no
+  honest total.
+- An **auth** failure (401/403, once PR 5 ships) aborts the whole report: auth is
+  global, not per location.
+
+### Truncation and wide ranges
+
+- `/api/analytics/sales` is capped at **1,000 rows per call** today. `truncated`
+  is an additive vendor field; while it is absent, a full 1,000-row page is
+  treated as truncated. Either way the report sets `truncated: true` and
+  `complete: false` — a truncated total is never labelled complete.
+- A range wider than **31 days** carries a `warnings[]` entry
+  (`WIDE RANGE — N DAYS …`) and the same hint shows before RUN.
+
+### Settings UI
+
+SALES tab: location/terminal chips from the cached lookups (ALL by default,
+`CLEAR FILTERS`), a live combination count (`N CALLS · MAX 16`), a RUN-time
+`PULLING N CALLS…` state, the combined summary with `SCOPE / CALLS / DURATION /
+COMPLETE`, a **BY LOCATION / TERMINAL** table, and the `PARTIAL` / `TRUNCATED`
+banners. The read-only drawdown runs on the merged set. The connection strip
+stays mounted above the section tabs.
+
+---
+
+## 6 · HHH setup
 
 1. **Settings → SWIFT POS** (ADMIN or the venue's own manager).
 2. Enter the SwiftDOSnet **API-only** base URL, e.g.
@@ -176,7 +245,8 @@ HEALTH: NOT AVAILABLE
    (private WireGuard peer). Save.
 3. Press **TEST CONNECTION** in the status strip and confirm the target
    identity, the lookups counts and the health line. `LAST CHECKED` should say
-   `JUST NOW`; the daily 04:00 check keeps it fresh afterwards.
+   `JUST NOW`; the daily 04:00 check keeps it fresh afterwards. This also loads
+   the location/terminal filter list.
 4. SALES / STAFF SYNC / MENU LINKS / DOCKETS work as before.
 
 **Never point HHH at the SwiftDOSnet GUI (`/`).** The GUI exposes
@@ -186,7 +256,7 @@ container is the container itself — use `host.docker.internal` or the LAN/WG I
 
 ---
 
-## 6 · Networking (fills in with PR 4)
+## 7 · Networking (fills in with PR 4)
 
 - Production must be private: WireGuard hub on the HHH host, spoke on the
   SwiftDOSnet host (outbound only). No public/LAN exposure of SwiftDOSnet.
@@ -204,7 +274,7 @@ container is the container itself — use `host.docker.internal` or the LAN/WG I
 
 ---
 
-## 7 · Smoke-test checklist
+## 8 · Smoke-test checklist
 
 **Stage 0 — direct, AUTH NONE (contract only).**
 - SwiftDOSnet web/postgres/worker + a sample SQL Server (`SalesSource__Provider=sqlserver`),
@@ -215,6 +285,10 @@ container is the container itself — use `host.docker.internal` or the LAN/WG I
   (`HEALTH: NOT AVAILABLE` on the current build) and `LAST CHECKED`; TEST
   CONNECTION refreshes it.
 - Lookups counts render; STAFF SYNC, MENU LINKS, DOCKETS and SALES all answer.
+- SALES with **two locations selected** → the report shows `BY LOCATION /
+  TERMINAL`, merged totals, `CALLS` and `COMPLETE`. Pick a range wider than 31
+  days → the `WIDE RANGE` warning. Select enough values to exceed 16
+  combinations → **422** and no request is sent.
 - Save `sqlserver://…` and `http://host:1433` → **422**; point at a dummy HTTP
   service → identity `MISMATCH` and data routes **409**.
 - Break the link (stop SwiftDOSnet) and press TEST CONNECTION → red strip and,
@@ -234,7 +308,7 @@ no live venue data leaves the site.
 
 ---
 
-## 8 · Read-only and safety notes
+## 9 · Read-only and safety notes
 
 - Every POS call is **read-only**. Nothing writes to SwiftPOS or SwiftDOSnet;
   stock drawdown is a report, never a deduction (#116).
@@ -243,6 +317,8 @@ no live venue data leaves the site.
   Keep the link private and never expose port 5080 publicly.
 - Sales/docket dates follow SwiftDOSnet's wall clock; the app assumes it matches
   the venue timezone.
+- A multi-location report is capped (16 calls, 4 at a time) and partial-aware.
+  The vendor has no rate limiting in v1, so HHH keeps its own discipline.
 - The manager-editable URL is an SSRF surface: validation narrows it (http/
   https only, no SQL ports), but does not stop an internal address. A network
   allowlist is out of scope and should be named in reviews.

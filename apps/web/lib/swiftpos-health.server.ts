@@ -20,6 +20,7 @@ import {
   SWIFTPOS_HEALTH_PATH,
   SWIFTPOS_STATUS_PATH,
   buildSwiftPosHealthSnapshot,
+  parseLookupOptions,
   probeAvailable,
   summariseHealthProbe,
   summariseLookupCounts,
@@ -28,6 +29,7 @@ import {
   type SwiftPosHealthSnapshot,
   type SwiftPosHealthState,
   type SwiftPosLookupCounts,
+  type SwiftPosLookupOptions,
 } from './swiftpos-connection'
 
 const EMPTY_COUNTS: SwiftPosLookupCounts = { locations: 0, terminals: 0, clerks: 0 }
@@ -134,8 +136,11 @@ export async function checkSwiftPosVenue(
   }
 
   let counts: SwiftPosLookupCounts
+  let lookupOptions: SwiftPosLookupOptions
   try {
-    counts = summariseLookupCounts(await fetchLookups(baseUrl))
+    const lookups = await fetchLookups(baseUrl)
+    counts = summariseLookupCounts(lookups)
+    lookupOptions = parseLookupOptions(lookups)
   } catch (e) {
     const detail = errorText(e)
     const snapshot = buildSwiftPosHealthSnapshot({
@@ -164,6 +169,7 @@ export async function checkSwiftPosVenue(
     counts,
     latencyMs: Date.now() - startedAt,
     health,
+    options: lookupOptions,
   })
   await cacheSnapshot(venue.id, snapshot)
 

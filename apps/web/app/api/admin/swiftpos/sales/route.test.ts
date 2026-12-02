@@ -17,7 +17,11 @@ vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
-vi.mock('@/lib/swiftpos.server', () => ({ fetchProductSales: mocks.fetchProductSales }))
+// Keep the real SwiftPosHttpError / isSwiftPosAuthFailure; replace only the fetch.
+vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/swiftpos.server')>()
+  return { ...actual, fetchProductSales: mocks.fetchProductSales }
+})
 vi.mock('@/lib/swiftpos-identity.server', () => ({
   resolveSwiftPosIdentity: mocks.resolveSwiftPosIdentity,
 }))
@@ -25,6 +29,7 @@ vi.mock('@/lib/swiftpos-consumption.server', () => ({
   computeSwiftPosConsumption: mocks.computeSwiftPosConsumption,
 }))
 
+import { SwiftPosHttpError } from '@/lib/swiftpos.server'
 import { GET } from './route'
 
 function session(role: 'ADMIN' | 'MANAGER', homeVenueId: string, availableVenueIds: string[]) {
@@ -42,10 +47,12 @@ function request(path: string, cookies?: Record<string, string>): NextRequest {
   } as unknown as NextRequest
 }
 
-const venue = (id: string) => ({
+const venue = (id: string, overrides: Record<string, unknown> = {}) => ({
   id,
   swiftPosBaseUrl: `http://swift-${id.toLowerCase()}:5080`,
   timezone: 'Pacific/Auckland',
+  swiftPosLastCheck: null,
+  ...overrides,
 })
 
 const OK_IDENTITY = {
@@ -63,13 +70,22 @@ const ITEMS = [
   { id: 'm3', name: 'HEINEKEN', swiftPosId: 'BTL HEINEKEN', serves: [] },
 ]
 
+const sale = (inventoryCode: string, qty: number) => ({
+  inventoryCode,
+  label: inventoryCode,
+  qty,
+  gross: qty * 10,
+  net: qty * 9,
+})
+
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
   mocks.guardAccess.mockResolvedValue(null)
   mocks.resolveSwiftPosIdentity.mockResolvedValue(OK_IDENTITY)
-  mocks.fetchProductSales.mockResolvedValue([])
+  mocks.fetchProductSales.mockResolvedValue({ sales: [], truncated: false })
   mocks.prisma.menuItem.findMany.mockResolvedValue(ITEMS)
+  // A = the admin's home venue; B is also accessible.
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
     Promise.resolve(venue(where.id)),
   )
@@ -117,6 +133,7 @@ describe('GET /api/admin/swiftpos/sales hardening', () => {
       'http://swift-b:5080',
       '2026-11-01',
       '2026-11-02',
+      expect.objectContaining({ location: null, terminal: null }),
     )
     expect(mocks.prisma.menuItem.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { venueId: 'B', deletedAt: null } }),
@@ -149,10 +166,10 @@ describe('GET /api/admin/swiftpos/sales hardening', () => {
   })
 
   it('surfaces duplicate codes and ambiguous sales instead of picking one product', async () => {
-    mocks.fetchProductSales.mockResolvedValue([
-      { inventoryCode: 'TAP ASAHI', label: 'Asahi', qty: 4, gross: 40, net: 0 },
-      { inventoryCode: 'BTL HEINEKEN', label: 'Heineken', qty: 2, gross: 20, net: 0 },
-    ])
+    mocks.fetchProductSales.mockResolvedValue({
+      truncated: false,
+      sales: [sale('TAP ASAHI', 4), sale('BTL HEINEKEN', 2)],
+    })
 
     const res = await GET(
       request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02'),
@@ -174,5 +191,221 @@ describe('GET /api/admin/swiftpos/sales hardening', () => {
     expect(body.ambiguous).toHaveLength(1)
     expect(body.ambiguous[0].sale.inventoryCode).toBe('TAP ASAHI')
     expect(body.ambiguous[0].candidates).toHaveLength(2)
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales multi-location', () => {
+  it('keeps the single-call response shape when no filter is given', async () => {
+    mocks.fetchProductSales.mockResolvedValue({ sales: [sale('BTL HEINEKEN', 2)], truncated: false })
+
+    const res = await GET(request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(1)
+    expect(body).toMatchObject({
+      from: '2026-11-01',
+      to: '2026-11-02',
+      totalQty: 2,
+      matchedQty: 2,
+      calls: 1,
+      partial: false,
+      truncated: false,
+      complete: true,
+      filter: { locations: [], terminals: [] },
+    })
+    expect(body.groups).toHaveLength(1)
+    expect(body.groups[0]).toMatchObject({
+      label: 'ALL LOCATIONS — ALL TERMINALS',
+      locationId: null,
+      terminalId: null,
+      ok: true,
+      totalQty: 2,
+      rows: 1,
+    })
+    expect(body.failures).toEqual([])
+  })
+
+  it('makes one call per location × terminal combination and merges by code', async () => {
+    mocks.fetchProductSales.mockImplementation(
+      (_base: string, _from: string, _to: string, filter: { location: number | null }) =>
+        Promise.resolve({
+          // The same product at both locations must become one combined line.
+          sales: [sale('BTL HEINEKEN', filter.location === 1 ? 2 : 3)],
+          truncated: false,
+        }),
+    )
+
+    const res = await GET(
+      request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02&location=1&location=2&terminal=5'),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchProductSales).toHaveBeenNthCalledWith(
+      1,
+      'http://swift-a:5080',
+      '2026-11-01',
+      '2026-11-02',
+      expect.objectContaining({ location: 1, terminal: 5 }),
+    )
+    expect(mocks.fetchProductSales).toHaveBeenNthCalledWith(
+      2,
+      'http://swift-a:5080',
+      '2026-11-01',
+      '2026-11-02',
+      expect.objectContaining({ location: 2, terminal: 5 }),
+    )
+    expect(body.filter).toEqual({ locations: [1, 2], terminals: [5] })
+    expect(body.calls).toBe(2)
+    expect(body.complete).toBe(true)
+    expect(body.totalQty).toBe(5)
+    expect(body.matched).toHaveLength(1)
+    expect(body.matched[0].qty).toBe(5)
+    expect(body.groups).toHaveLength(2)
+    expect(body.groups.map((g: { locationId: number }) => g.locationId)).toEqual([1, 2])
+  })
+
+  it('labels the groups from the snapshot lookups when they are cached', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosLastCheck: {
+          options: {
+            locations: [{ id: '1', name: 'MAIN BAR' }],
+            terminals: [{ id: '5', name: 'TILL 5' }],
+          },
+        },
+      }),
+    )
+
+    const res = await GET(
+      request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02&location=1&terminal=5'),
+    )
+    const body = await res.json()
+
+    expect(body.groups[0]).toMatchObject({
+      label: 'MAIN BAR — TILL 5',
+      locationName: 'MAIN BAR',
+      terminalName: 'TILL 5',
+    })
+  })
+
+  it('rejects a non-numeric location instead of dropping it from the total', async () => {
+    const res = await GET(
+      request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02&location=MAIN'),
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toContain('LOCATION MUST BE A POSITIVE NUMBER')
+    expect(mocks.fetchProductSales).not.toHaveBeenCalled()
+  })
+
+  it('rejects more than 16 combinations with a 422 and no calls', async () => {
+    const params = Array.from({ length: 17 }, (_, i) => `location=${i + 1}`).join('&')
+    const res = await GET(
+      request(`/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02&${params}`),
+    )
+
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toContain('TOO MANY LOCATION/TERMINAL COMBINATIONS (17)')
+    expect(mocks.fetchProductSales).not.toHaveBeenCalled()
+  })
+
+  it('reports one failed combination as partial and never sums it into the total', async () => {
+    mocks.fetchProductSales.mockImplementation(
+      (_base: string, _from: string, _to: string, filter: { location: number | null }) =>
+        filter.location === 2
+          ? Promise.reject(new Error('SwiftDOSnet returned 503 — SQL is down'))
+          : Promise.resolve({ sales: [sale('BTL HEINEKEN', 4)], truncated: false }),
+    )
+
+    const res = await GET(
+      request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02&location=1&location=2'),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.partial).toBe(true)
+    expect(body.complete).toBe(false)
+    expect(body.calls).toBe(2)
+    expect(body.totalQty).toBe(4)
+    expect(body.failures).toHaveLength(1)
+    expect(body.failures[0]).toMatchObject({
+      locationId: 2,
+      ok: false,
+      error: 'SwiftDOSnet returned 503 — SQL is down',
+    })
+    expect(body.groups[1]).toMatchObject({ ok: false, totalQty: 0, rows: 0 })
+  })
+
+  it('aborts the whole report on an auth failure (auth is global, not per location)', async () => {
+    mocks.fetchProductSales.mockRejectedValue(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized'),
+    )
+
+    const res = await GET(
+      request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02&location=1&location=2'),
+    )
+
+    expect(res.status).toBe(502)
+    expect((await res.json()).error).toContain('AUTH FAILED')
+    expect(mocks.prisma.menuItem.findMany).not.toHaveBeenCalled()
+  })
+
+  it('aborts on a 403 (scope denied) the same way', async () => {
+    mocks.fetchProductSales.mockRejectedValue(
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden'),
+    )
+
+    const res = await GET(
+      request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02&location=1&location=2'),
+    )
+
+    expect(res.status).toBe(502)
+    expect((await res.json()).error).toContain('AUTH FAILED')
+    expect(mocks.prisma.menuItem.findMany).not.toHaveBeenCalled()
+  })
+
+  it('returns a 502 with every failure when no combination succeeded', async () => {
+    mocks.fetchProductSales.mockRejectedValue(new Error('connection refused'))
+
+    const res = await GET(
+      request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02&location=1&location=2'),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(502)
+    expect(body.error).toContain('COULD NOT REACH SWIFTDOSNET')
+    expect(body.failures).toHaveLength(2)
+  })
+
+  it('surfaces a truncated page and never calls the report complete', async () => {
+    mocks.fetchProductSales.mockResolvedValue({
+      sales: [sale('BTL HEINEKEN', 990)],
+      truncated: true,
+    })
+
+    const res = await GET(request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02&location=1'))
+    const body = await res.json()
+
+    expect(body.truncated).toBe(true)
+    expect(body.complete).toBe(false)
+    expect(body.groups[0].truncated).toBe(true)
+  })
+
+  it('warns on a range wider than 31 days', async () => {
+    const res = await GET(
+      request('/api/admin/swiftpos/sales?from=2026-10-01&to=2026-12-31'),
+    )
+    const body = await res.json()
+
+    expect(body.warnings).toHaveLength(1)
+    expect(body.warnings[0]).toContain('WIDE RANGE')
+    expect(body.warnings[0]).toContain('1,000 ROWS')
+  })
+
+  it('has no warning for a short range', async () => {
+    const res = await GET(request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-30'))
+    expect((await res.json()).warnings).toEqual([])
   })
 })

@@ -42,6 +42,38 @@ export function parseSalesReport(raw: unknown): SwiftPosSale[] {
   return Array.isArray(rows) ? rows.flatMap((r) => one(r)) : []
 }
 
+/**
+ * SwiftDOSnet caps `/api/analytics/sales` at 1,000 rows per call. `truncated`
+ * is an additive field on newer builds; while it is absent, a full page of
+ * 1,000 rows is the only signal that the answer may be cut short.
+ */
+export const SWIFTPOS_SALES_ROW_CAP = 1000
+
+export interface SalesReportEnvelope {
+  rows: SwiftPosSale[]
+  truncated: boolean
+}
+
+/**
+ * The sales response plus its truncation state. A declared `truncated` wins;
+ * otherwise hitting the vendor's 1,000-row cap is treated as truncated, because
+ * a total built from a capped page must never be presented as complete. The raw
+ * row count is used (not the parsed rows), so an unkeyed row still counts.
+ */
+export function parseSalesReportEnvelope(raw: unknown): SalesReportEnvelope {
+  const rows = parseSalesReport(raw)
+  const o = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>
+  const rawRows = Array.isArray(raw) ? raw : pick(o, 'rows', 'Rows')
+  const declared = pick(o, 'truncated', 'Truncated')
+  // A declared flag is authoritative either way — `truncated: false` on exactly
+  // 1,000 rows means the vendor says the page is whole.
+  if (declared === true || declared === false) return { rows, truncated: declared }
+  if (String(declared).toLowerCase() === 'true') return { rows, truncated: true }
+  if (String(declared).toLowerCase() === 'false') return { rows, truncated: false }
+  const capReached = Array.isArray(rawRows) && rawRows.length >= SWIFTPOS_SALES_ROW_CAP
+  return { rows, truncated: capReached }
+}
+
 function one(raw: unknown): SwiftPosSale[] {
   if (!raw || typeof raw !== 'object') return []
   const r = raw as Record<string, unknown>
@@ -182,4 +214,26 @@ export function salesDateRangeError(from: string, to: string): string | null {
   if (!isSalesDateKey(to)) return 'TO MUST BE A YYYY-MM-DD DATE'
   if (from > to) return 'FROM MUST NOT BE AFTER TO'
   return null
+}
+
+/**
+ * Warn above this many inclusive days. Each vendor call is capped at 1,000
+ * rows, so a wide range is where a "complete" total goes quietly short.
+ */
+export const SWIFTPOS_WIDE_RANGE_DAYS = 31
+
+/** Inclusive day count for a valid range; 0 when the dates are invalid. */
+export function salesRangeDays(from: string, to: string): number {
+  if (!isSalesDateKey(from) || !isSalesDateKey(to) || from > to) return 0
+  const start = Date.parse(`${from}T00:00:00.000Z`)
+  const end = Date.parse(`${to}T00:00:00.000Z`)
+  return Math.floor((end - start) / 86_400_000) + 1
+}
+
+/** Advisory wide-range warning (never a block), else null. */
+export function salesRangeWarning(from: string, to: string): string | null {
+  const days = salesRangeDays(from, to)
+  if (days <= SWIFTPOS_WIDE_RANGE_DAYS) return null
+  const cap = String(SWIFTPOS_SALES_ROW_CAP).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return `WIDE RANGE — ${days} DAYS. THE POS RETURNS AT MOST ${cap} ROWS PER CALL, SO A TOTAL CAN BE INCOMPLETE — NARROW THE RANGE OR THE LOCATION.`
 }

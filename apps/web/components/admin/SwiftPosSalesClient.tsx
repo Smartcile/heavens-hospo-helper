@@ -6,6 +6,12 @@
 // date range: what the POS sold (matched to products), the mapping gaps, and how
 // that would draw down stock through each product's serves. Read-only — nothing
 // is deducted. See MENUS.md §8.
+//
+// Multi-location (PR 3 of #221): the SALES tab can select several locations
+// and/or terminals. SwiftDOSnet takes one of each per call, so the report is one
+// call per combination (cap 16, concurrency 4) merged by product code. A failed
+// call is shown per row and the totals are labelled partial; a truncated page is
+// never presented as complete.
 
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
@@ -13,11 +19,19 @@ import { Input } from '@/components/ui/Input'
 import { DateInput } from '@/components/ui/DateInput'
 import { pushToast } from '@/components/ui/Toast'
 import { getActiveVenueId } from '@/lib/active-venue'
+import { salesRangeWarning } from '@/lib/swiftpos'
 import {
+  SWIFTPOS_MAX_REPORT_CALLS,
+  SWIFTPOS_REPEATABLE_LOCATION,
+  buildSalesReportPlan,
+} from '@/lib/swiftpos-multi'
+import {
+  EMPTY_LOOKUP_OPTIONS,
   describeLookupCounts,
   describeSwiftPosAge,
   swiftPosHealthTone,
   type SwiftPosHealthSnapshot,
+  type SwiftPosLookupOption,
 } from '@/lib/swiftpos-connection'
 import { SwiftPosStaffSync } from '@/components/admin/SwiftPosStaffSync'
 import { SwiftPosMenuLinks } from '@/components/admin/SwiftPosMenuLinks'
@@ -71,6 +85,23 @@ interface DrawdownRow {
   variance: number | null
 }
 
+/** One POS call in a multi-location report. */
+interface GroupRow {
+  label: string
+  locationId: number | null
+  locationName: string | null
+  terminalId: number | null
+  terminalName: string | null
+  ok: boolean
+  error: string | null
+  truncated: boolean
+  totalQty: number
+  matchedQty: number
+  matchedCount: number
+  unmatchedCount: number
+  rows: number
+}
+
 interface Report {
   from: string
   to: string
@@ -80,6 +111,18 @@ interface Report {
   matchedQty: number
   matched: SaleRow[]
   unmatched: SaleRow[]
+  filter?: { locations: number[]; terminals: number[] }
+  calls?: number
+  durationMs?: number
+  /** At least one combination failed — the totals exclude it. */
+  partial?: boolean
+  /** At least one call hit the POS row cap. */
+  truncated?: boolean
+  /** False when the report is partial or truncated — never shown as whole. */
+  complete?: boolean
+  groups?: GroupRow[]
+  failures?: GroupRow[]
+  warnings?: string[]
   consumption?: {
     matchedQty: number
     totalQty: number
@@ -92,14 +135,38 @@ function fmt(n: number): string {
   return Number.isInteger(n) ? String(n) : n.toFixed(2)
 }
 
+function toggleId(list: number[], id: number): number[] {
+  return list.includes(id) ? list.filter((value) => value !== id) : [...list, id]
+}
+
+function scopeLabel(filter: Report['filter']): string {
+  const locations = filter?.locations?.length ?? 0
+  const terminals = filter?.terminals?.length ?? 0
+  if (locations === 0 && terminals === 0) return 'ALL'
+  return `${locations || 'ALL'} LOC / ${terminals || 'ALL'} TERM`
+}
+
+function groupStatus(group: GroupRow): string {
+  if (!group.ok) return 'FAILED'
+  if (group.truncated) return 'TRUNCATED'
+  return 'OK'
+}
+
 export function SwiftPosSalesClient({
   role,
   sessionVenueId,
   defaultVenueId,
+  repeatableLocation = SWIFTPOS_REPEATABLE_LOCATION,
 }: {
   role: string
   sessionVenueId: string
   defaultVenueId?: string | null
+  /**
+   * Whether the vendor accepts one repeatable `location` parameter. Defaults to
+   * the shared constant; injectable so the wiring can be tested and so flipping
+   * the constant needs no change here.
+   */
+  repeatableLocation?: boolean
 }) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [baseUrl, setBaseUrl] = useState('')
@@ -115,6 +182,10 @@ export function SwiftPosSalesClient({
   const [healthAccess, setHealthAccess] = useState<HealthAccess>('OK')
   const [checking, setChecking] = useState(false)
   const [healthNote, setHealthNote] = useState('')
+  // The multi-location filter. Ids, not names — SwiftDOSnet's `location` is a
+  // Location_Number and `terminal` an int.
+  const [locations, setLocations] = useState<number[]>([])
+  const [terminals, setTerminals] = useState<number[]>([])
 
   const healthUrl = `/api/admin/swiftpos/health${venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''}`
 
@@ -195,6 +266,11 @@ export function SwiftPosSalesClient({
   }
 
   async function run() {
+    const plan = buildSalesReportPlan(locations, terminals, { repeatableLocation })
+    if (!plan.ok) {
+      setError(plan.error)
+      return
+    }
     setRunning(true)
     setError('')
     setReport(null)
@@ -202,6 +278,8 @@ export function SwiftPosSalesClient({
     if (venueId) params.set('venueId', venueId)
     if (from) params.set('from', from)
     if (to) params.set('to', to)
+    for (const location of locations) params.append('location', String(location))
+    for (const terminal of terminals) params.append('terminal', String(terminal))
     try {
       const r = await fetch(`/api/admin/swiftpos/sales?${params.toString()}`)
       const d = await r.json()
@@ -266,6 +344,18 @@ export function SwiftPosSalesClient({
   const healthLine = snapshot?.health?.message ?? 'HEALTH: NOT AVAILABLE'
   const effectiveUrl = snapshot?.baseUrl ?? health?.baseUrl ?? (baseUrl.trim() || null)
   const lastMessage = snapshot?.message ?? health?.error ?? '—'
+
+  // Location/terminal labels cached by the connection check — the picker needs
+  // no extra POS call. A snapshot from before PR 3 (or no check yet) has none.
+  const lookupOptions = snapshot?.options ?? EMPTY_LOOKUP_OPTIONS
+  const filterReady = lookupOptions.locations.length > 0 || lookupOptions.terminals.length > 0
+  const plan = buildSalesReportPlan(locations, terminals, { repeatableLocation })
+  const combinations = plan.ok ? plan.targets.length : plan.combinations
+  const rangeWarning = from && to ? salesRangeWarning(from, to) : null
+  const groups = report?.groups ?? []
+  const failures = report?.failures ?? []
+  const failedCalls = failures.length
+  const okCalls = groups.length - failedCalls
 
   return (
     <div className="max-w-5xl space-y-4">
@@ -369,9 +459,64 @@ export function SwiftPosSalesClient({
             <label className="font-mono text-xs uppercase text-grey-light block mb-1">To</label>
             <DateInput value={to} onChange={(e) => setTo(e.target.value)} />
           </div>
-          <Button size="sm" onClick={run} loading={running}>↻ RUN — PULL + DRAWDOWN</Button>
+          <Button size="sm" onClick={run} loading={running} disabled={!plan.ok}>
+            ↻ RUN — PULL + DRAWDOWN
+          </Button>
           <span className="font-mono text-2xs uppercase text-grey-light">BLANK DATES = TODAY (VENUE TIME)</span>
         </div>
+        {rangeWarning && <p className="font-mono text-2xs uppercase text-warning">{rangeWarning}</p>}
+        {running && (
+          <p className="font-mono text-2xs uppercase text-grey-light loading-cursor">
+            PULLING {combinations} {combinations === 1 ? 'CALL' : 'CALLS'}…
+          </p>
+        )}
+      </div>
+
+      {/* Multi-location / terminal filter */}
+      <div className="border border-grey-mid p-3 space-y-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">Locations &amp; terminals</h3>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {locations.length === 0 && terminals.length === 0
+              ? 'ALL LOCATIONS — ALL TERMINALS'
+              : `${combinations} ${combinations === 1 ? 'CALL' : 'CALLS'}`}
+            {' · MAX '}{SWIFTPOS_MAX_REPORT_CALLS}
+          </span>
+        </div>
+        {!filterReady ? (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            LOCATION/TERMINAL LIST NOT LOADED — RUN TEST CONNECTION ABOVE TO LOAD THE SWIFTDOSNET LOOKUPS.
+          </p>
+        ) : (
+          <>
+            <FilterRow
+              label="Locations"
+              allLabel="ALL LOCATIONS"
+              options={lookupOptions.locations}
+              selected={locations}
+              onToggle={(id) => setLocations((current) => toggleId(current, id))}
+              onClear={() => setLocations([])}
+            />
+            <FilterRow
+              label="Terminals"
+              allLabel="ALL TERMINALS"
+              options={lookupOptions.terminals}
+              selected={terminals}
+              onToggle={(id) => setTerminals((current) => toggleId(current, id))}
+              onClear={() => setTerminals([])}
+            />
+            {(locations.length > 0 || terminals.length > 0) && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => { setLocations([]); setTerminals([]) }}
+              >
+                CLEAR FILTERS
+              </Button>
+            )}
+          </>
+        )}
+        {!plan.ok && <p className="font-mono text-xs text-danger">{plan.error}</p>}
       </div>
 
       {error && <p className="font-mono text-xs text-danger border border-danger p-2">{error}</p>}
@@ -386,7 +531,61 @@ export function SwiftPosSalesClient({
               <Stat label="UNITS SOLD" value={fmt(report.totalQty)} />
               <Stat label="UNITS MATCHED" value={fmt(report.matchedQty)} />
             </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3 pt-3 border-t border-grey-mid">
+              <Stat label="SCOPE" value={scopeLabel(report.filter)} />
+              <Stat label="CALLS" value={String(report.calls ?? 1)} />
+              <Stat
+                label="DURATION"
+                value={report.durationMs != null ? `${(report.durationMs / 1000).toFixed(1)}S` : '—'}
+              />
+              <Stat label="COMPLETE" value={report.complete === false ? 'NO' : 'YES'} />
+            </div>
           </div>
+
+          {/* Never present a partial or truncated total as complete. */}
+          {(report.partial || report.truncated) && (
+            <div className="border border-danger p-3 space-y-1">
+              {report.partial && (
+                <p className="font-mono text-xs uppercase text-danger">
+                  PARTIAL — {okCalls} OF {groups.length} CALLS RETURNED DATA. THE TOTALS EXCLUDE THE FAILED ONES.
+                </p>
+              )}
+              {report.truncated && (
+                <p className="font-mono text-xs uppercase text-danger">
+                  TRUNCATED — THE POS RETURNED ITS 1,000-ROW LIMIT, SO THIS TOTAL IS NOT COMPLETE. NARROW THE DATE RANGE OR THE LOCATION.
+                </p>
+              )}
+            </div>
+          )}
+
+          {(report.warnings?.length ?? 0) > 0 && (
+            <div className="border border-warning p-3 space-y-1">
+              {report.warnings?.map((warning, i) => (
+                <p key={i} className="font-mono text-xs uppercase text-warning">{warning}</p>
+              ))}
+            </div>
+          )}
+
+          {/* Per-call rows — the failed ones are excluded from the totals above. */}
+          {groups.length > 1 && (
+            <Section
+              title={`BY LOCATION / TERMINAL (${groups.length})`}
+              hint="One row per POS call. A failed call is never summed into the totals."
+            >
+              <Table
+                head={['SCOPE', 'STATUS', 'UNITS', 'MATCHED', 'ROWS', 'PROBLEM']}
+                rows={groups.map((group) => [
+                  group.label,
+                  groupStatus(group),
+                  fmt(group.totalQty),
+                  fmt(group.matchedQty),
+                  String(group.rows),
+                  group.error ?? '—',
+                ])}
+                danger={groups.map((group) => !group.ok || group.truncated)}
+              />
+            </Section>
+          )}
 
           {/* Unmatched — the mapping gaps */}
           <Section
@@ -462,6 +661,62 @@ function Stat({ label, value }: { label: string; value: string }) {
     <div>
       <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">{label}</div>
       <div className="font-mono text-sm text-white">{value}</div>
+    </div>
+  )
+}
+
+function FilterRow({
+  label,
+  allLabel,
+  options,
+  selected,
+  onToggle,
+  onClear,
+}: {
+  label: string
+  allLabel: string
+  options: readonly SwiftPosLookupOption[]
+  selected: number[]
+  onToggle: (id: number) => void
+  onClear: () => void
+}) {
+  // The POS filter values are positive numbers; a stray `0` or label-only entry
+  // is not filterable (the route rejects it), so it never renders as a chip.
+  const usable = options.filter((option) => /^[1-9]\d*$/.test(option.id))
+  return (
+    <div className="space-y-1">
+      <div className="font-mono text-2xs uppercase text-grey-light">{label}</div>
+      {usable.length === 0 ? (
+        <p className="font-mono text-2xs uppercase text-grey-light">NONE IN THE LOOKUPS</p>
+      ) : (
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            aria-pressed={selected.length === 0}
+            onClick={onClear}
+            title={allLabel}
+            className={`border px-2 py-1 font-mono text-2xs uppercase tracking-wider ${selected.length === 0 ? 'border-white bg-white text-black' : 'border-grey-mid text-white hover:border-white'}`}
+          >
+            {allLabel}
+          </button>
+          {usable.map((option) => {
+            const id = Number(option.id)
+            const active = selected.includes(id)
+            return (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onToggle(id)}
+                title={option.name ? `${option.name} (${option.id})` : `#${option.id}`}
+                className={`border px-2 py-1 font-mono text-2xs uppercase tracking-wider ${active ? 'border-white bg-white text-black' : 'border-grey-mid text-white hover:border-white'}`}
+              >
+                {option.name ? `${option.name} (${option.id})` : option.id}
+              </button>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }

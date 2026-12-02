@@ -1,12 +1,52 @@
 import { describe, it, expect } from 'vitest'
 import {
+  SWIFTPOS_SALES_ROW_CAP,
+  SWIFTPOS_WIDE_RANGE_DAYS,
   findDuplicateSwiftPosCodes,
   isSalesDateKey,
   matchSalesToItems,
   parseSalesReport,
+  parseSalesReportEnvelope,
   salesDateRangeError,
+  salesRangeDays,
+  salesRangeWarning,
   type MatchableItem,
 } from './swiftpos'
+
+describe('parseSalesReportEnvelope', () => {
+  const row = (key: string) => ({ key, qty: 1 })
+  const page = (n: number) => Array.from({ length: n }, (_, i) => row(`P${i}`))
+
+  it('returns a declared flag as-is — false on a full page is still whole', () => {
+    expect(parseSalesReportEnvelope({ rows: page(10), truncated: true }).truncated).toBe(true)
+    expect(parseSalesReportEnvelope({ rows: page(10), Truncated: 'true' }).truncated).toBe(true)
+    // An explicit `false` wins even at exactly the vendor cap.
+    expect(
+      parseSalesReportEnvelope({ rows: page(SWIFTPOS_SALES_ROW_CAP), truncated: false }).truncated,
+    ).toBe(false)
+    expect(
+      parseSalesReportEnvelope({ rows: page(SWIFTPOS_SALES_ROW_CAP), Truncated: 'false' }).truncated,
+    ).toBe(false)
+  })
+
+  it('infers truncation from the raw page only when the flag is absent', () => {
+    expect(parseSalesReportEnvelope({ rows: page(SWIFTPOS_SALES_ROW_CAP) }).truncated).toBe(true)
+    expect(parseSalesReportEnvelope({ rows: page(SWIFTPOS_SALES_ROW_CAP - 1) }).truncated).toBe(false)
+    expect(parseSalesReportEnvelope({ rows: page(10) })).toEqual({
+      rows: page(10).map((r) => ({ inventoryCode: r.key, label: '', qty: 1, gross: 0, net: 0 })),
+      truncated: false,
+    })
+    // The raw page counts, so an unkeyed row cannot hide a capped response.
+    expect(
+      parseSalesReportEnvelope({ rows: [...page(SWIFTPOS_SALES_ROW_CAP - 1), { qty: 1 }] }).truncated,
+    ).toBe(true)
+  })
+
+  it('tolerates a bare array and junk', () => {
+    expect(parseSalesReportEnvelope([row('A')])).toMatchObject({ truncated: false })
+    expect(parseSalesReportEnvelope(null)).toEqual({ rows: [], truncated: false })
+  })
+})
 
 describe('parseSalesReport', () => {
   it('reads the { rows } shape (camelCase)', () => {
@@ -123,5 +163,20 @@ describe('sales date range', () => {
     expect(salesDateRangeError('2026-11-30', '2026-11-01')).toBe('FROM MUST NOT BE AFTER TO')
     expect(salesDateRangeError('2026-11-01', '2026-11-30')).toBeNull()
     expect(salesDateRangeError('2026-11-30', '2026-11-30')).toBeNull()
+  })
+
+  it('counts inclusive days and ignores an invalid range', () => {
+    expect(salesRangeDays('2026-11-01', '2026-11-01')).toBe(1)
+    expect(salesRangeDays('2026-11-01', '2026-11-30')).toBe(30)
+    expect(salesRangeDays('2026-11-30', '2026-11-01')).toBe(0)
+    expect(salesRangeDays('nope', '2026-11-01')).toBe(0)
+  })
+
+  it(`warns on a range wider than ${SWIFTPOS_WIDE_RANGE_DAYS} days`, () => {
+    expect(salesRangeWarning('2026-11-01', '2026-12-01')).toBeNull() // 31 days
+    const warning = salesRangeWarning('2026-11-01', '2026-12-02') // 32 days
+    expect(warning).toContain('WIDE RANGE — 32 DAYS')
+    expect(warning).toContain('1,000 ROWS')
+    expect(salesRangeWarning('2026-12-02', '2026-11-01')).toBeNull()
   })
 })

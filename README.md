@@ -495,7 +495,12 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   `DEFAULT_TIMEZONE`) refreshes it, and the dashboard ATTENTION widget warns
   when the last check failed or is older than 36 hours.
 - **SALES** — pull a date range and see matched/unmatched products plus the
-  stock drawdown. Read-only; nothing is deducted.
+  stock drawdown. Read-only; nothing is deducted. **Locations & terminals** can
+  be multi-selected: each location/terminal combination is one POS call (max 16,
+  4 at a time) merged by product code, with combined totals plus a per-call
+  table. A failed combination is shown as partial and left out of the totals, and
+  a report that hits the POS 1,000-row cap or a range wider than 31 days is never
+  presented as complete.
 - **STAFF SYNC** — pull the POS clerks and LINK them to staff (setting
   `Staff.swiftPosId`, and the worker PIN from the clerk id when the staff has no
   PIN) or CREATE a floor profile (clerk number as the PIN).
