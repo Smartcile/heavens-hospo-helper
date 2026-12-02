@@ -475,11 +475,13 @@ export function WeatherSettingsClient({ venueId }: { venueId: string }) {
           </div>
         )}
 
-        {canEdit && drafts.length > 0 && (
+        {canEdit && (
           <div className="border-t border-grey-mid pt-3 flex flex-wrap items-center gap-2">
             <Button size="sm" onClick={() => void save()} loading={saving}>SAVE RULES</Button>
             <span className="font-mono text-2xs uppercase text-grey-light">
-              LEAD TIME ONLY GATES THE NOTICE — THE VERDICT STILL SHOWS ON THE DAY.
+              {drafts.length === 0
+                ? 'SAVING AN EMPTY SET REMOVES EVERY RULE — NO VERDICTS WILL BE SHOWN.'
+                : 'LEAD TIME ONLY GATES THE NOTICE — THE VERDICT STILL SHOWS ON THE DAY.'}
             </span>
           </div>
         )}

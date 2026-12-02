@@ -16,10 +16,13 @@ export async function POST(req: NextRequest) {
   const denied = await guardAccess(session, req, 'dashboard.overview.view')
   if (denied) return denied
 
-  const scoped = resolveScopedVenueId(session, req)
+  const body = await req.json().catch(() => ({}))
+  const requestedVenue = typeof (body as { venueId?: unknown }).venueId === 'string'
+    ? ((body as { venueId: string }).venueId)
+    : undefined
+  const scoped = resolveScopedVenueId(session, req, requestedVenue)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-  const body = await req.json().catch(() => ({}))
   const days = Number((body as { days?: unknown }).days)
 
   try {

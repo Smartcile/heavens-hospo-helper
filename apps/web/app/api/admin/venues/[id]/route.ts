@@ -66,10 +66,16 @@ export async function PUT(req: NextRequest, { params }: Params) {
   // like the other integration settings. Coordinates are validated, and weather
   // cannot be enabled without them. A moved venue drops the cached forecast so
   // the next read fetches for the new point.
-  if (latitude !== undefined || longitude !== undefined || locationLabel !== undefined || weatherEnabled !== undefined) {
+  if (
+    latitude !== undefined ||
+    longitude !== undefined ||
+    locationLabel !== undefined ||
+    weatherEnabled !== undefined ||
+    (isAdmin && timezone !== undefined)
+  ) {
     const current = await prisma.venue.findUnique({
       where: { id: params.id },
-      select: { latitude: true, longitude: true },
+      select: { latitude: true, longitude: true, timezone: true },
     })
     const nextLat = latitude !== undefined ? optionalLatitude(latitude) : (current?.latitude ?? null)
     const nextLon = longitude !== undefined ? optionalLongitude(longitude) : (current?.longitude ?? null)
@@ -90,7 +96,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
     const coordsChanged =
       (latitude !== undefined && nextLat !== (current?.latitude ?? null)) ||
       (longitude !== undefined && nextLon !== (current?.longitude ?? null))
-    if (coordsChanged) {
+    // The cache groups hourly samples into venue-local days, so a timezone
+    // change invalidates it just like a move.
+    const timezoneChanged =
+      isAdmin && timezone !== undefined && String(timezone) !== (current?.timezone ?? '')
+    if (coordsChanged || timezoneChanged) {
       data.weatherLastFetchedAt = null
       await prisma.weatherCache.updateMany({
         where: { venueId: params.id, deletedAt: null },

@@ -86,7 +86,14 @@ export function WorkerCalendarClient() {
 
       {weather && weather.days.length > 0 && (
         <div className="px-4 pt-4">
-          <WeatherStrip weather={weather} day={weather.days[0].day.date} label="TODAY" />
+          <WeatherStrip
+            weather={weather}
+            day={
+              weather.days.find((d) => d.day.date === weather.today)?.day.date ??
+              weather.days[0].day.date
+            }
+            label="TODAY"
+          />
         </div>
       )}
 

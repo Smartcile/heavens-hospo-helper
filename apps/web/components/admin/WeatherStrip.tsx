@@ -28,6 +28,8 @@ export interface WeatherStripDay {
 
 export interface WeatherStripData {
   configured: boolean
+  /** Venue-local today, when the API supplies it (worker strip). */
+  today?: string
   venue: { name: string; timezone: string; locationLabel?: string | null }
   fetchedAt: string | null
   stale: boolean

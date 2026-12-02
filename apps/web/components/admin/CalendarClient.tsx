@@ -98,10 +98,13 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
   const [editEventId, setEditEventId] = useState<string | null>(null)
   const [createEventOpen, setCreateEventOpen] = useState(false)
   const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
-  // Selected day for the compact weather strip. A day cell click updates it;
-  // today is the default. The module renders nothing without venue coords.
-  const [weatherDay, setWeatherDay] = useState(() => localDayKey())
+  // Selected day for the compact weather strip. Empty = the venue-local today
+  // from the forecast payload (falling back to the device day only while the
+  // payload is loading), so a device in another timezone does not start on a
+  // day with no forecast. A day-cell click pins that date.
+  const [weatherDay, setWeatherDay] = useState('')
   const { weather } = useWeatherForecast('/api/admin/weather', { venueId, days: 16 })
+  const weatherDayKey = weatherDay || weather?.days[0]?.day.date || localDayKey()
 
   async function load() {
     setLoading(true)
@@ -354,7 +357,7 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
           the venue has no coordinates or WEATHER is off. */}
       {view === 'planner' && (
         <div className="space-y-1">
-          <WeatherStrip weather={weather} day={weatherDay} />
+          <WeatherStrip weather={weather} day={weatherDayKey} />
           {weather && (
             <p className="font-mono text-2xs uppercase text-grey-light">
               CLICK A DAY TO SEE ITS FORECAST · WIND IS THE DIRECTION IT COMES FROM

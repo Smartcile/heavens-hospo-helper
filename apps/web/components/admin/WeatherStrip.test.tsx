@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
 import {
   WeatherDayIcon,
   WeatherStrip,
   WeatherWeekStrip,
+  useWeatherForecast,
   type WeatherStripData,
   type WeatherStripDay,
 } from './WeatherStrip'
@@ -24,6 +25,7 @@ function forecast(overrides: Partial<DayForecast> = {}): DayForecast {
     windDirectionDeg: 225,
     windDirection: 'SW',
     windDirections: ['SW'],
+    windSectorMaxKph: { SW: 38 },
     windArrowRotation: 45,
     windArrowGlyph: '↗',
     ...overrides,
@@ -82,6 +84,54 @@ describe('WeatherDayIcon', () => {
   it('renders nothing without a forecast day', () => {
     const { container } = render(<WeatherDayIcon summary={undefined} />)
     expect(container).toBeEmptyDOMElement()
+  })
+})
+
+function HookHarness({ url, venueId, days }: { url: string; venueId?: string; days?: number }) {
+  const { weather, loading } = useWeatherForecast(url, { venueId, days })
+  return (
+    <div data-testid="hook-state">
+      {loading ? 'LOADING' : weather ? `OK ${weather.days.length}` : 'HIDDEN'}
+    </div>
+  )
+}
+
+describe('useWeatherForecast', () => {
+  const fetchMock = vi.fn()
+
+  beforeEach(() => {
+    fetchMock.mockReset()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('requests the venue + days and exposes a configured payload', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => data(),
+    } as Response)
+    render(<HookHarness url="/api/admin/weather" venueId="v1" days={16} />)
+
+    await waitFor(() => expect(screen.getByTestId('hook-state')).toHaveTextContent('OK 1'))
+    const url = String(fetchMock.mock.calls[0][0])
+    expect(url).toContain('/api/admin/weather?')
+    expect(url).toContain('venueId=v1')
+    expect(url).toContain('days=16')
+  })
+
+  it('hides the module when the API says unconfigured', async () => {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ...data(), configured: false }) } as Response)
+    render(<HookHarness url="/api/admin/weather" venueId="v1" />)
+    await waitFor(() => expect(screen.getByTestId('hook-state')).toHaveTextContent('HIDDEN'))
+  })
+
+  it('fails closed on a network/HTTP error', async () => {
+    fetchMock.mockResolvedValue({ ok: false, json: async () => ({ error: 'offline' }) } as Response)
+    render(<HookHarness url="/api/worker/weather" />)
+    await waitFor(() => expect(screen.getByTestId('hook-state')).toHaveTextContent('HIDDEN'))
   })
 })
 

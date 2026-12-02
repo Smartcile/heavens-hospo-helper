@@ -1,12 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest, NextResponse } from 'next/server'
 
-const { getServerSession, guardAccess, canAccess, resolveScopedVenueId, prisma, loadWeatherRules } =
+const { getServerSession, guardAccess, canAccess, prisma, loadWeatherRules } =
   vi.hoisted(() => ({
     getServerSession: vi.fn(),
     guardAccess: vi.fn(),
     canAccess: vi.fn(),
-    resolveScopedVenueId: vi.fn(),
     loadWeatherRules: vi.fn(),
     prisma: {
       area: { findMany: vi.fn() },
@@ -18,7 +17,8 @@ const { getServerSession, guardAccess, canAccess, resolveScopedVenueId, prisma, 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
+// Deliberately NOT mocked: the route must pass the body's venueId through the
+// real resolver, so these tests prove ADMIN venue scoping instead of erasing it.
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/weather.server', () => ({ loadWeatherRules }))
 
@@ -34,10 +34,11 @@ function req(body?: unknown, url = 'http://localhost/api/admin/weather/rules') {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
+  getServerSession.mockResolvedValue({
+    user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+  })
   guardAccess.mockResolvedValue(null)
   canAccess.mockResolvedValue(true)
-  resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   prisma.area.findMany.mockResolvedValue([{ id: 'a1', name: 'DECK' }])
   prisma.weatherRule.findMany.mockResolvedValue([])
   prisma.weatherRule.update.mockResolvedValue({})
@@ -153,6 +154,50 @@ describe('PUT /api/admin/weather/rules', () => {
         data: expect.objectContaining({ deletedAt: expect.any(Date) }),
       }),
     )
+  })
+
+  it('writes the venue B the ADMIN is editing, not the login-time home venue', async () => {
+    const res = await PUT(
+      req({
+        venueId: 'v2',
+        rules: [
+          { name: 'DECK B', metric: 'WIND_DIRECTION', verdict: 'BAD', directions: ['SW'] },
+        ],
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.weatherRule.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ venueId: 'v2' }) }),
+    )
+    expect(prisma.weatherRule.create.mock.calls[0][0].data.venueId).toBe('v2')
+    expect(prisma.weatherRule.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ venueId: 'v2' }) }),
+    )
+    expect(loadWeatherRules).toHaveBeenCalledWith('v2')
+  })
+
+  it('refuses an ADMIN venue outside availableVenueIds', async () => {
+    const res = await PUT(
+      req({
+        venueId: 'v3',
+        rules: [{ name: 'DECK', metric: 'WIND_DIRECTION', verdict: 'BAD', directions: ['SW'] }],
+      }),
+    )
+    expect(res.status).toBe(403)
+    expect(prisma.weatherRule.create).not.toHaveBeenCalled()
+  })
+
+  it('keeps a MANAGER on their effective venue regardless of the body', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    await PUT(
+      req({
+        venueId: 'v2',
+        rules: [{ name: 'DECK', metric: 'WIND_DIRECTION', verdict: 'BAD', directions: ['SW'] }],
+      }),
+    )
+    expect(prisma.weatherRule.create.mock.calls[0][0].data.venueId).toBe('v1')
   })
 
   it('soft-deletes every existing rule when the set is cleared', async () => {

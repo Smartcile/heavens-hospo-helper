@@ -6,7 +6,7 @@ vi.mock('@hospo-ops/db', () => {
     weatherCache: { findUnique: vi.fn(), upsert: vi.fn() },
     weatherRule: { findMany: vi.fn() },
     weatherAlert: { findUnique: vi.fn(), update: vi.fn(), create: vi.fn() },
-    notice: { create: vi.fn() },
+    notice: { create: vi.fn(), update: vi.fn() },
     $transaction: vi.fn(),
   }
   prisma.$transaction.mockImplementation(async (fn: (tx: typeof prisma) => unknown) => fn(prisma))
@@ -30,7 +30,7 @@ const db = prisma as unknown as {
   weatherCache: { findUnique: Mock; upsert: Mock }
   weatherRule: { findMany: Mock }
   weatherAlert: { findUnique: Mock; update: Mock; create: Mock }
-  notice: { create: Mock }
+  notice: { create: Mock; update: Mock }
   $transaction: Mock
 }
 
@@ -95,10 +95,12 @@ beforeEach(() => {
   db.weatherCache.findUnique.mockResolvedValue(null)
   db.weatherCache.upsert.mockResolvedValue({})
   db.weatherRule.findMany.mockResolvedValue([])
+  db.weatherAlert.findUnique.mockReset()
   db.weatherAlert.findUnique.mockResolvedValue(null)
   db.weatherAlert.update.mockResolvedValue({})
   db.weatherAlert.create.mockResolvedValue({})
   db.notice.create.mockResolvedValue({ id: 'n1' })
+  db.notice.update.mockResolvedValue({})
 })
 
 describe('mapGeocodeResults / geocodeLocation', () => {
@@ -159,6 +161,7 @@ describe('fetchForecast', () => {
       conditionLabel: 'CLOUDY',
     })
     expect(result.days[0].windDirections).toEqual(['SW'])
+    expect(result.days[0].windSectorMaxKph).toEqual({ SW: 35 })
     expect(result.current).toMatchObject({ tempC: 18.4, windDirection: 'SW' })
   })
 
@@ -241,6 +244,20 @@ describe('getVenueWeather', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
+  it('never uses a soft-deleted cache — fresh or stale', async () => {
+    db.weatherCache.findUnique.mockResolvedValue({
+      fetchedAt: new Date('2026-12-04T20:00:00Z'),
+      expiresAt: new Date('2026-12-04T20:30:00Z'),
+      payload: payload(),
+      deletedAt: new Date('2026-12-04T21:00:00Z'),
+    })
+    const fetchImpl = vi.fn().mockRejectedValue(new Error('offline'))
+
+    await expect(getVenueWeather('v1', { now: NOW, fetchImpl })).rejects.toBeInstanceOf(WeatherError)
+    await expect(syncVenueWeather('v1', { now: NOW, fetchImpl })).rejects.toBeInstanceOf(WeatherError)
+    expect(db.notice.create).not.toHaveBeenCalled()
+  })
+
   it('falls back to the stale cache when the provider fails', async () => {
     db.weatherCache.findUnique.mockResolvedValue({
       fetchedAt: new Date('2026-12-04T20:00:00Z'),
@@ -309,7 +326,73 @@ describe('syncVenueWeather', () => {
     expect(notice.title).toContain('DECK BAD')
     expect(notice.body).toContain('DECK BAD SW')
     expect(notice.body).toContain('2026-12-05')
+    // Pinned only for the day it describes (venue-local midnight window end).
+    expect(notice.endsAt).toEqual(new Date('2026-12-05T11:00:00.000Z'))
     expect(db.weatherAlert.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('only raises notices for today and tomorrow', async () => {
+    const threeDays = {
+      ...RAW_FORECAST,
+      daily: {
+        ...RAW_FORECAST.daily,
+        time: ['2026-12-05', '2026-12-06', '2026-12-07'],
+        weather_code: [3, 3, 3],
+        temperature_2m_max: [21.2, 21, 20],
+        temperature_2m_min: [12.1, 12, 11],
+        precipitation_sum: [0, 0, 0],
+        precipitation_probability_max: [10, 10, 10],
+        wind_speed_10m_max: [38, 38, 38],
+        wind_gusts_10m_max: [52, 52, 52],
+        wind_direction_10m_dominant: [225, 225, 225],
+      },
+      hourly: {
+        ...RAW_FORECAST.hourly,
+        wind_speed_10m: [20, 35, 1], // 06 Dec's NNE hour is calm
+      },
+    }
+    db.weatherCache.findUnique.mockResolvedValue({
+      fetchedAt: new Date('2026-12-04T23:40:00Z'),
+      expiresAt: new Date('2026-12-05T00:10:00Z'),
+      payload: mapForecastPayload(threeDays, 'Pacific/Auckland', NOW),
+      deletedAt: null,
+    })
+    db.weatherRule.findMany.mockResolvedValue([BAD_RULE])
+    const result = await syncVenueWeather('v1', { now: NOW, fetchImpl: fetchJson(threeDays) })
+
+    // 2026-12-07 is outside the today/tomorrow window.
+    expect(result.daysEvaluated).toBe(3)
+    expect(result.alertsCreated).toBe(2)
+    expect(db.notice.create).toHaveBeenCalledTimes(2)
+  })
+
+  it('flips the linked notice when an existing alert changes verdict', async () => {
+    cached()
+    db.weatherRule.findMany.mockResolvedValue([BAD_RULE])
+    db.weatherAlert.findUnique.mockResolvedValue({
+      id: 'a1',
+      deletedAt: null,
+      noticeId: 'n1',
+      verdict: 'GOOD',
+      payload: { reason: 'WIND FROM SW' },
+    })
+
+    const result = await syncVenueWeather('v1', { now: NOW, fetchImpl: fetchJson(RAW_FORECAST) })
+
+    expect(result.noticesCreated).toBe(0)
+    expect(db.notice.create).not.toHaveBeenCalled()
+    expect(db.notice.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'n1' },
+        data: expect.objectContaining({ title: expect.stringContaining('DECK BAD') }),
+      }),
+    )
+    expect(db.weatherAlert.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'a1' },
+        data: expect.objectContaining({ verdict: 'BAD' }),
+      }),
+    )
   })
 
   it('does not post a second notice when the (ruleId, date) alert already exists', async () => {

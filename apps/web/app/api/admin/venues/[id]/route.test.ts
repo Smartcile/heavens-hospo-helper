@@ -5,12 +5,16 @@ const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   venueUpdate: vi.fn(),
   venueFindUnique: vi.fn(),
+  weatherCacheUpdateMany: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({
-  prisma: { venue: { update: mocks.venueUpdate, findUnique: mocks.venueFindUnique } },
+  prisma: {
+    venue: { update: mocks.venueUpdate, findUnique: mocks.venueFindUnique },
+    weatherCache: { updateMany: mocks.weatherCacheUpdateMany },
+  },
   Prisma: { DbNull: 'DbNull' },
 }))
 
@@ -35,6 +39,7 @@ beforeEach(() => {
   // Default: the stored URL already matches the normalised form used in the
   // "saves a normalised URL" case, so saving it is not a target change.
   mocks.venueFindUnique.mockResolvedValue({ swiftPosBaseUrl: 'http://10.88.0.2:5080' })
+  mocks.weatherCacheUpdateMany.mockResolvedValue({ count: 1 })
 })
 
 describe('PUT /api/admin/venues/[id] — worker session timeout', () => {
@@ -84,6 +89,70 @@ describe('PUT /api/admin/venues/[id] — availability comment deletion', () => {
       where: { id: 'venue-1' },
       data: { staffCanDeleteAvailabilityComments: false },
     })
+  })
+})
+
+describe('PUT /api/admin/venues/[id] — weather location', () => {
+  it('refuses to enable weather without coordinates', async () => {
+    const res = await PUT(request({ weatherEnabled: true }), params)
+    expect(res.status).toBe(422)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid latitude/longitude', async () => {
+    expect((await PUT(request({ latitude: 120, longitude: 174.7 }), params)).status).toBe(422)
+    expect((await PUT(request({ latitude: -36.8, longitude: 200 }), params)).status).toBe(422)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('saves coordinates, an UPPERCASE label and the weather toggle', async () => {
+    const res = await PUT(
+      request({
+        latitude: -36.8276,
+        longitude: 174.7953,
+        locationLabel: ' devonport · auckland ',
+        weatherEnabled: true,
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(mocks.venueUpdate).toHaveBeenLastCalledWith({
+      where: { id: 'venue-1' },
+      data: {
+        latitude: -36.8276,
+        longitude: 174.7953,
+        locationLabel: 'DEVONPORT · AUCKLAND',
+        weatherEnabled: true,
+        weatherLastFetchedAt: null,
+      },
+    })
+    expect(mocks.weatherCacheUpdateMany).toHaveBeenCalled()
+  })
+
+  it('invalidates the cached forecast when coordinates move', async () => {
+    mocks.venueFindUnique.mockResolvedValue({ latitude: -36.8, longitude: 174.7, timezone: 'Pacific/Auckland' })
+    await PUT(request({ latitude: -36.9, longitude: 174.8 }), params)
+    expect(mocks.weatherCacheUpdateMany).toHaveBeenCalledWith({
+      where: { venueId: 'venue-1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    })
+  })
+
+  it('invalidates the cached forecast when the timezone changes', async () => {
+    mocks.venueFindUnique.mockResolvedValue({ latitude: -36.8, longitude: 174.7, timezone: 'Pacific/Auckland' })
+    const res = await PUT(request({ timezone: 'Australia/Sydney' }), params)
+    expect(res.status).toBe(200)
+    expect(mocks.venueUpdate).toHaveBeenLastCalledWith({
+      where: { id: 'venue-1' },
+      data: { timezone: 'Australia/Sydney', weatherLastFetchedAt: null },
+    })
+    expect(mocks.weatherCacheUpdateMany).toHaveBeenCalled()
+  })
+
+  it('keeps the cache when coordinates and timezone are unchanged', async () => {
+    mocks.venueFindUnique.mockResolvedValue({ latitude: -36.8, longitude: 174.7, timezone: 'Pacific/Auckland' })
+    await PUT(request({ latitude: -36.8, longitude: 174.7 }), params)
+    expect(mocks.weatherCacheUpdateMany).not.toHaveBeenCalled()
   })
 })
 

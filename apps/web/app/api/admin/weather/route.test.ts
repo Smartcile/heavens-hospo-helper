@@ -1,17 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest, NextResponse } from 'next/server'
 
-const { getServerSession, guardAccess, resolveScopedVenueId, getVenueWeather } = vi.hoisted(() => ({
+const { getServerSession, guardAccess, getVenueWeather } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
-  resolveScopedVenueId: vi.fn(),
   getVenueWeather: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
+// Real venue scoping: the GET must prove ADMIN/query resolution.
 vi.mock('@/lib/weather.server', async () => {
   const actual = await vi.importActual<typeof import('@/lib/weather.server')>('@/lib/weather.server')
   return { ...actual, getVenueWeather }
@@ -37,9 +36,10 @@ function req(url = 'http://localhost/api/admin/weather') {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
+  getServerSession.mockResolvedValue({
+    user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+  })
   guardAccess.mockResolvedValue(null)
-  resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   getVenueWeather.mockResolvedValue(RESULT)
 })
 
@@ -57,19 +57,15 @@ describe('GET /api/admin/weather', () => {
   })
 
   it('rejects a venue the session cannot scope to', async () => {
-    resolveScopedVenueId.mockReturnValue({ error: 'FORBIDDEN' })
-    const res = await GET(req('http://localhost/api/admin/weather?venueId=v2'))
+    const res = await GET(req('http://localhost/api/admin/weather?venueId=v3'))
     expect(res.status).toBe(403)
-    expect(resolveScopedVenueId).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-    )
+    expect(getVenueWeather).not.toHaveBeenCalled()
   })
 
-  it('returns the cached forecast and passes days through', async () => {
-    const res = await GET(req('http://localhost/api/admin/weather?days=7'))
+  it('resolves the ADMIN query venue and passes days through', async () => {
+    const res = await GET(req('http://localhost/api/admin/weather?venueId=v2&days=7'))
     expect(res.status).toBe(200)
-    expect(getVenueWeather).toHaveBeenCalledWith('v1', { days: 7 })
+    expect(getVenueWeather).toHaveBeenCalledWith('v2', { days: 7 })
     expect(await res.json()).toMatchObject({ configured: true, stale: false })
   })
 

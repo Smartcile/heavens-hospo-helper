@@ -38,6 +38,7 @@ function day(overrides: Partial<DayForecast> = {}): DayForecast {
     windDirectionDeg: 225,
     windDirection: 'SW',
     windDirections: ['SW'],
+    windSectorMaxKph: { SW: 25 },
     windArrowRotation: 45,
     windArrowGlyph: '↗',
     ...overrides,
@@ -139,9 +140,41 @@ describe('sector matching', () => {
 describe('rule evaluation', () => {
   it('matches a direction rule with an optional speed floor (BAD for SW above 30)', () => {
     const r = rule({ minSpeedKph: 30 })
-    expect(evaluateRule(r, day({ windSpeedMaxKph: 30 })).matched).toBe(true)
-    expect(evaluateRule(r, day({ windSpeedMaxKph: 29 })).matched).toBe(false)
+    expect(evaluateRule(r, day({ windSectorMaxKph: { SW: 30 } })).matched).toBe(true)
+    expect(evaluateRule(r, day({ windSectorMaxKph: { SW: 29 } })).matched).toBe(false)
     expect(evaluateRule(r, day({ windDirections: ['N'], windDirection: 'N' })).matched).toBe(false)
+  })
+
+  it('couples a direction threshold to the same sector’s hourly peak, not the day max', () => {
+    // A calm-SW / gusty-NW day must not satisfy "SW ≥ 30" from the NW gust.
+    const r = rule({ minSpeedKph: 30 })
+    const gustyNw = day({
+      windSpeedMaxKph: 45,
+      windDirection: 'NW',
+      windDirections: ['SW', 'NW'],
+      windSectorMaxKph: { SW: 20, NW: 45 },
+    })
+    const ev = evaluateRule(r, gustyNw)
+    expect(ev.matched).toBe(false)
+    expect(ev.reason).toContain('SW PEAK 20 KM/H')
+
+    const gustySw = day({
+      ...gustyNw,
+      windSectorMaxKph: { SW: 35, NW: 45 },
+    })
+    expect(evaluateRule(r, gustySw).matched).toBe(true)
+    expect(evaluateRule(r, gustySw).reason).toContain('SW PEAK 35 KM/H')
+  })
+
+  it('uses the sector peak for a direction-filtered wind-speed rule too', () => {
+    const r = rule({ metric: 'WIND_SPEED', directions: ['SW'], minSpeedKph: 30 })
+    const gustyNw = day({
+      windSpeedMaxKph: 45,
+      windDirections: ['SW', 'NW'],
+      windSectorMaxKph: { SW: 18, NW: 45 },
+    })
+    expect(evaluateRule(r, gustyNw).matched).toBe(false)
+    expect(evaluateRule(r, { ...gustyNw, windSectorMaxKph: { SW: 32, NW: 45 } }).matched).toBe(true)
   })
 
   it('applies inclusive min/max wind speed bounds', () => {
@@ -167,9 +200,8 @@ describe('rule evaluation', () => {
   })
 
   it('explains a match in plain English', () => {
-    const e = evaluateRule(rule({ minSpeedKph: 30 }), day({ windSpeedMaxKph: 35 }))
-    expect(e.reason).toContain('WIND FROM SW')
-    expect(e.reason).toContain('KM/H')
+    const e = evaluateRule(rule({ minSpeedKph: 30 }), day({ windSectorMaxKph: { SW: 35 } }))
+    expect(e.reason).toContain('SW PEAK 35 KM/H')
     expect(e.leadSatisfied).toBe(true)
   })
 })

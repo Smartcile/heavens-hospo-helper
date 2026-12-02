@@ -42,6 +42,7 @@ const DAY: DayForecast = {
   windDirectionDeg: 225,
   windDirection: 'SW',
   windDirections: ['SW'],
+  windSectorMaxKph: { SW: 38 },
   windArrowRotation: 45,
   windArrowGlyph: '↗',
 }
@@ -142,6 +143,22 @@ describe('WeatherSettingsClient (rule editor)', () => {
         ([url, init]) => String(url).startsWith('/api/admin/weather/rules') && (init as RequestInit)?.method === 'PUT',
       ),
     ).toBe(false)
+  })
+
+  it('can save an empty rule set (removes every rule)', async () => {
+    install({ rules: [] })
+    render(<WeatherSettingsClient venueId="v1" />)
+    await screen.findByText(/NO RULES/)
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE RULES' }))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) => String(url).startsWith('/api/admin/weather/rules') && (init as RequestInit)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String((put![1] as RequestInit).body)).rules).toEqual([])
+    })
   })
 
   it('shows a location-not-set banner when the module is off', async () => {

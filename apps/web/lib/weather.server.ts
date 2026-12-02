@@ -189,14 +189,15 @@ function daySummaryFrom(
   date: string,
   index: number,
   data: OpenMeteoForecast,
-  hourlyByDate: Map<string, { directions: CompassPoint[] }>,
+  hourlyByDate: Map<string, { directions: CompassPoint[]; maxBySector: Partial<Record<CompassPoint, number>> }>,
 ): DayForecast {
   const daily = data.daily ?? {}
   const code = num(daily.weather_code?.[index])
   const condition = weatherCondition(code)
   const dominant = num(daily.wind_direction_10m_dominant?.[index])
   const direction = degreesToCompass(dominant)
-  const windDirections = hourlyByDate.get(date)?.directions ?? (direction ? [direction] : [])
+  const hourly = hourlyByDate.get(date)
+  const windDirections = hourly?.directions ?? (direction ? [direction] : [])
   return {
     date,
     weatherCode: code ?? -1,
@@ -211,6 +212,7 @@ function daySummaryFrom(
     windDirectionDeg: dominant,
     windDirection: direction,
     windDirections,
+    windSectorMaxKph: hourly?.maxBySector ?? (direction ? { [direction]: num(daily.wind_speed_10m_max?.[index]) ?? 0 } : {}),
     windArrowRotation: dominant === null ? null : windArrowRotation(dominant),
     windArrowGlyph: windArrowGlyph(dominant),
   }
@@ -228,7 +230,10 @@ export function mapForecastPayload(
 
   // Per-day distinct hourly "from" sectors. Hourly timestamps are already in
   // the requested timezone, so slicing the local date is correct (DST-safe).
-  const hourlyByDate = new Map<string, { directions: CompassPoint[] }>()
+  const hourlyByDate = new Map<
+    string,
+    { directions: CompassPoint[]; maxBySector: Partial<Record<CompassPoint, number>> }
+  >()
   const hourlyTimes = data.hourly?.time ?? []
   const hourlySpeeds = data.hourly?.wind_speed_10m ?? []
   const hourlyDirections = data.hourly?.wind_direction_10m ?? []
@@ -240,8 +245,9 @@ export function mapForecastPayload(
     if (speed === null || speed < 2) continue // calm hours carry no useful sector
     const point = degreesToCompass(num(hourlyDirections[i]))
     if (!point) continue
-    const bucket = hourlyByDate.get(dayKey) ?? { directions: [] }
+    const bucket = hourlyByDate.get(dayKey) ?? { directions: [], maxBySector: {} }
     if (!bucket.directions.includes(point)) bucket.directions.push(point)
+    bucket.maxBySector[point] = Math.max(bucket.maxBySector[point] ?? 0, speed)
     hourlyByDate.set(dayKey, bucket)
   }
 
@@ -426,12 +432,13 @@ export async function getVenueWeather(
 
   const rules = await loadWeatherRules(venueId)
   const cache = await prisma.weatherCache.findUnique({ where: { venueId } })
-  const cachedPayload = cache ? parseCachedPayload(cache.payload) : null
+  // A soft-deleted cache belongs to a previous location — never use it as a
+  // fresh or a fallback forecast.
+  const cachedPayload = cache && !cache.deletedAt ? parseCachedPayload(cache.payload) : null
   const cacheValid =
     cache &&
-    !cache.deletedAt &&
-    cache.expiresAt.getTime() > now.getTime() &&
     cachedPayload !== null &&
+    cache.expiresAt.getTime() > now.getTime() &&
     // A short old payload must not starve a later month-cell request.
     cachedPayload.days.length >= Math.min(days, MAX_FORECAST_DAYS)
 
@@ -536,6 +543,12 @@ function alertDate(dateKey: string): Date {
   return new Date(`${dateKey}T00:00:00.000Z`)
 }
 
+function alertReason(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null
+  const reason = (payload as { reason?: unknown }).reason
+  return typeof reason === 'string' ? reason : null
+}
+
 function noticeBody(summary: DaySummary, evaluation: RuleEvaluation): string {
   const area = evaluation.rule.areaId ? (evaluation.rule.areaName ?? 'AREA') : 'VENUE-WIDE'
   const day = summary.day
@@ -576,12 +589,16 @@ export async function syncVenueWeather(
   }
 
   const todayKey = localDateKey(now, result.venue.timezone)
+  const tomorrowDate = new Date(`${todayKey}T00:00:00.000Z`)
+  tomorrowDate.setUTCDate(tomorrowDate.getUTCDate() + 1)
+  const tomorrowKey = tomorrowDate.toISOString().slice(0, 10)
   let alertsCreated = 0
   let alertsSkipped = 0
   let noticesCreated = 0
-
+  // Volume guard: only today + tomorrow raise alerts (matching the dashboard
+  // ATTENTION scope), so a first sync cannot pin ten days of notices per rule.
   for (const summary of result.days) {
-    if (summary.day.date < todayKey) continue
+    if (summary.day.date !== todayKey && summary.day.date !== tomorrowKey) continue
     for (const evaluation of summary.rules) {
       if (!evaluation.leadSatisfied) continue
       const date = alertDate(summary.day.date)
@@ -589,34 +606,79 @@ export async function syncVenueWeather(
       const nextDay = new Date(`${summary.day.date}T00:00:00.000Z`)
       nextDay.setUTCDate(nextDay.getUTCDate() + 1)
       const windowEnd = zonedTimeToUtc(nextDay.toISOString().slice(0, 10), '00:00', result.venue.timezone)
-      const existing = await prisma.weatherAlert.findUnique({
-        where: { ruleId_date: { ruleId: evaluation.rule.id, date } },
-        select: { id: true, deletedAt: true, noticeId: true },
-      })
-      if (existing && !existing.deletedAt) {
-        alertsSkipped += 1
-        // A forecast refresh keeps the alert current without a second notice.
-        await prisma.weatherAlert.update({
-          where: { id: existing.id },
-          data: {
-            verdict: evaluation.rule.verdict,
-            windowStart,
-            windowEnd,
-            payload: {
-              reason: evaluation.reason,
-              value: evaluation.value,
-              unit: evaluation.unit,
-              day: summary.day,
-            } as unknown as Prisma.InputJsonValue,
-          },
-        })
-        continue
-      }
-
+      const payload = {
+        reason: evaluation.reason,
+        value: evaluation.value,
+        unit: evaluation.unit,
+        day: summary.day,
+      } as unknown as Prisma.InputJsonValue
       const title =
         evaluation.rule.verdict === 'BAD'
           ? `DECK BAD — ${summary.day.date}`
           : `DECK GOOD — ${summary.day.date}`
+      const body = noticeBody(summary, evaluation)
+
+      const existing = await prisma.weatherAlert.findUnique({
+        where: { ruleId_date: { ruleId: evaluation.rule.id, date } },
+        select: { id: true, deletedAt: true, noticeId: true, verdict: true, payload: true },
+      })
+      if (existing) {
+        alertsSkipped += 1
+        const unchanged =
+          !existing.deletedAt &&
+          existing.verdict === evaluation.rule.verdict &&
+          alertReason(existing.payload) === evaluation.reason
+        if (unchanged) continue
+
+        // Flip the linked notice with the alert: a rule edited GOOD -> BAD must
+        // never leave a stale "DECK GOOD" pinned. A missing notice is created;
+        // a soft-deleted one is revived.
+        let noticeId = existing.noticeId
+        await prisma.$transaction(async (tx) => {
+          if (noticeId) {
+            await tx.notice.update({
+              where: { id: noticeId },
+              data: {
+                title,
+                body,
+                endsAt: windowEnd,
+                isActive: true,
+                deletedAt: null,
+              },
+            })
+          } else {
+            const notice = await tx.notice.create({
+              data: {
+                venueId,
+                departmentId: null,
+                title,
+                body,
+                priority: 'IMPORTANT',
+                pinned: true,
+                requiresAck: false,
+                isActive: true,
+                endsAt: windowEnd,
+              },
+              select: { id: true },
+            })
+            noticeId = notice.id
+            noticesCreated += 1
+          }
+          await tx.weatherAlert.update({
+            where: { id: existing.id },
+            data: {
+              verdict: evaluation.rule.verdict,
+              windowStart,
+              windowEnd,
+              payload,
+              noticeId,
+              status: 'OPEN',
+              deletedAt: null,
+            },
+          })
+        })
+        continue
+      }
 
       await prisma.$transaction(async (tx) => {
         const notice = await tx.notice.create({
@@ -624,11 +686,12 @@ export async function syncVenueWeather(
             venueId,
             departmentId: null,
             title,
-            body: noticeBody(summary, evaluation),
+            body,
             priority: 'IMPORTANT',
             pinned: true,
             requiresAck: false,
             isActive: true,
+            endsAt: windowEnd,
           },
           select: { id: true },
         })
@@ -640,12 +703,7 @@ export async function syncVenueWeather(
             windowStart,
             windowEnd,
             verdict: evaluation.rule.verdict,
-            payload: {
-              reason: evaluation.reason,
-              value: evaluation.value,
-              unit: evaluation.unit,
-              day: summary.day,
-            } as unknown as Prisma.InputJsonValue,
+            payload,
             noticeId: notice.id,
             status: 'OPEN',
           },

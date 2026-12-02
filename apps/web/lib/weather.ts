@@ -207,6 +207,12 @@ export interface DayForecast {
   windDirection: CompassPoint | null
   /** Every distinct hourly "from" sector in the local day. */
   windDirections: CompassPoint[]
+  /**
+   * Peak hourly wind speed per "from" sector (calm hours ignored). Direction
+   * rules compare the selected sector against ITS OWN peak — never the daily
+   * max from a different sector.
+   */
+  windSectorMaxKph: Partial<Record<CompassPoint, number>>
   windArrowRotation: number | null
   windArrowGlyph: string | null
 }
@@ -301,6 +307,38 @@ function inRange(value: number | null | undefined, min: number | null, max: numb
   return true
 }
 
+interface SectorSpeed {
+  point: CompassPoint
+  speed: number
+}
+
+/**
+ * The selected sectors that actually occurred in the day, each with its own
+ * peak hourly speed. A wildcard (`ALL` / `*`) covers every observed sector.
+ * A legacy cached payload without `windSectorMaxKph` falls back to the daily
+ * max for the matching sector (never for a sector that did not occur).
+ */
+function sectorsForRule(day: DayForecast, directions: readonly string[]): SectorSpeed[] {
+  const wildcard = directions.includes('ALL') || directions.includes('*')
+  const selected = wildcard
+    ? day.windDirections
+    : directions
+        .map((d) => d.trim().toUpperCase())
+        .filter((d): d is CompassPoint => COMPASS_POINTS.includes(d as CompassPoint))
+  const seen = new Set<CompassPoint>()
+  const out: SectorSpeed[] = []
+  for (const point of selected) {
+    if (seen.has(point) || !day.windDirections.includes(point)) continue
+    seen.add(point)
+    const peak = day.windSectorMaxKph?.[point]
+    out.push({
+      point,
+      speed: typeof peak === 'number' && Number.isFinite(peak) ? peak : (day.windSpeedMaxKph ?? 0),
+    })
+  }
+  return out
+}
+
 export interface RuleEvaluation {
   rule: WeatherRuleLike
   matched: boolean
@@ -323,38 +361,76 @@ export function evaluateRule(
   const label = WEATHER_METRIC_LABELS[rule.metric]
 
   if (rule.metric === 'WIND_DIRECTION') {
-    const dirHit = directionMatches(directions, day.windDirections)
-    const speedHit = inRange(day.windSpeedMaxKph, rule.minSpeedKph, rule.maxSpeedKph)
-    const speedText =
-      rule.minSpeedKph !== null || rule.maxSpeedKph !== null
-        ? ` · ${rangeText(rule.minSpeedKph, rule.maxSpeedKph, 'KM/H')}`
-        : ''
+    const sectors = sectorsForRule(day, directions)
+    if (sectors.length === 0) {
+      return {
+        rule,
+        matched: false,
+        reason: `WIND NOT FROM ${directions.join('/') || '—'}`,
+        value: day.windSpeedMaxKph,
+        unit: 'KM/H',
+        leadSatisfied,
+      }
+    }
+    const bounded = rule.minSpeedKph !== null || rule.maxSpeedKph !== null
+    const passing = bounded
+      ? sectors.filter((s) => inRange(s.speed, rule.minSpeedKph, rule.maxSpeedKph))
+      : sectors
+    const matched = passing.length > 0
+    const best = (matched ? passing : sectors).reduce((a, b) => (b.speed > a.speed ? b : a))
+    const peakText = `${best.point} PEAK ${best.speed ?? '—'} KM/H`
     return {
       rule,
-      matched: dirHit && speedHit,
-      reason: dirHit && speedHit
-        ? `WIND FROM ${directions.join('/')}${speedText}`
-        : dirHit
-          ? `WIND FROM ${directions.join('/')} BUT SPEED OUTSIDE ${rangeText(rule.minSpeedKph, rule.maxSpeedKph, 'KM/H')}`
-          : `WIND NOT FROM ${directions.join('/')}`,
-      value: day.windSpeedMaxKph,
+      matched,
+      reason: matched
+        ? bounded
+          ? `${peakText} (${rangeText(rule.minSpeedKph, rule.maxSpeedKph, 'KM/H')})`
+          : `WIND FROM ${best.point}`
+        : `${peakText} OUTSIDE ${rangeText(rule.minSpeedKph, rule.maxSpeedKph, 'KM/H')}`,
+      value: best.speed,
       unit: 'KM/H',
       leadSatisfied,
     }
   }
 
   if (rule.metric === 'WIND_SPEED') {
-    const speedHit = inRange(day.windSpeedMaxKph, rule.minSpeedKph, rule.maxSpeedKph)
-    const dirHit = directions.length === 0 || directionMatches(directions, day.windDirections)
+    // With no sector filter this is the day's maximum. With a sector filter,
+    // the speed is that sector's own peak — the same hourly sample the sector
+    // came from — so "SW at 30" can never be satisfied by an NW gust.
+    if (directions.length === 0) {
+      const speedHit = inRange(day.windSpeedMaxKph, rule.minSpeedKph, rule.maxSpeedKph)
+      return {
+        rule,
+        matched: speedHit,
+        reason: speedHit
+          ? `DAY MAX ${day.windSpeedMaxKph ?? '—'} KM/H (${rangeText(rule.minSpeedKph, rule.maxSpeedKph, 'KM/H')})`
+          : `DAY MAX ${day.windSpeedMaxKph ?? '—'} KM/H OUTSIDE ${rangeText(rule.minSpeedKph, rule.maxSpeedKph, 'KM/H')}`,
+        value: day.windSpeedMaxKph,
+        unit: 'KM/H',
+        leadSatisfied,
+      }
+    }
+    const sectors = sectorsForRule(day, directions)
+    if (sectors.length === 0) {
+      return {
+        rule,
+        matched: false,
+        reason: `WIND NOT FROM ${directions.join('/')}`,
+        value: day.windSpeedMaxKph,
+        unit: 'KM/H',
+        leadSatisfied,
+      }
+    }
+    const passing = sectors.filter((s) => inRange(s.speed, rule.minSpeedKph, rule.maxSpeedKph))
+    const matched = passing.length > 0
+    const best = (matched ? passing : sectors).reduce((a, b) => (b.speed > a.speed ? b : a))
     return {
       rule,
-      matched: speedHit && dirHit,
-      reason: speedHit && dirHit
-        ? `WIND ${day.windSpeedMaxKph ?? '—'} KM/H (${rangeText(rule.minSpeedKph, rule.maxSpeedKph, 'KM/H')})`
-        : speedHit
-          ? `WIND FROM ${directions.join('/')} MATCHES BUT SPEED ${day.windSpeedMaxKph ?? '—'} KM/H`
-          : `WIND ${day.windSpeedMaxKph ?? '—'} KM/H OUTSIDE ${rangeText(rule.minSpeedKph, rule.maxSpeedKph, 'KM/H')}`,
-      value: day.windSpeedMaxKph,
+      matched,
+      reason: matched
+        ? `${best.point} PEAK ${best.speed ?? '—'} KM/H (${rangeText(rule.minSpeedKph, rule.maxSpeedKph, 'KM/H')})`
+        : `${best.point} PEAK ${best.speed ?? '—'} KM/H OUTSIDE ${rangeText(rule.minSpeedKph, rule.maxSpeedKph, 'KM/H')}`,
+      value: best.speed,
       unit: 'KM/H',
       leadSatisfied,
     }

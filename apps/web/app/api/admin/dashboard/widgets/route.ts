@@ -31,7 +31,7 @@ export async function GET(req: NextRequest) {
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
   const today = getTodayDate(venue.timezone ?? 'Pacific/Auckland')
 
-  const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth, swiftPosHealth] = await Promise.all([
+  const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth, swiftPosHealth, weatherResult] = await Promise.all([
     prisma.booking.findMany({
       where: { venueId, deletedAt: null, date: today, status: { notIn: ['CANCELLED', 'NO_SHOW'] } },
       orderBy: { startTime: 'asc' },
@@ -69,6 +69,9 @@ export async function GET(req: NextRequest) {
     parkingHealthForVenue(venueId),
     ftpHealthForVenue(venueId),
     swiftPosHealthForVenue(venueId),
+    // Weather runs in the same fan-out with a short cap so it can never hold
+    // the rest of the dashboard hostage; failure simply omits the entry.
+    getVenueWeather(venueId, { days: 3, timeoutMs: 2000 }).catch(() => null),
   ])
 
   const scan2PayHealth =
@@ -128,32 +131,27 @@ export async function GET(req: NextRequest) {
     today: { date: string; verdict: string | null; conditionLabel: string; tempMaxC: number | null; windSpeedMaxKph: number | null; windDirection: string | null } | null
     tomorrow: { date: string; verdict: string | null; conditionLabel: string; tempMaxC: number | null; windSpeedMaxKph: number | null; windDirection: string | null } | null
   } | null = null
-  try {
-    const result = await getVenueWeather(venueId, { days: 3, timeoutMs: 5000 })
-    if (result.configured && result.days.length > 0) {
-      const todayKey = localDateKey(new Date(), result.venue.timezone)
-      const find = (offset: number) => {
-        const summary = result.days[offset]
-        if (!summary) return null
-        return {
-          date: summary.day.date,
-          verdict: summary.verdict,
-          conditionLabel: summary.day.conditionLabel,
-          tempMaxC: summary.day.tempMaxC,
-          windSpeedMaxKph: summary.day.windSpeedMaxKph,
-          windDirection: summary.day.windDirection,
-        }
-      }
-      const first = result.days.find((s) => s.day.date === todayKey)
-      const firstOffset = first ? result.days.indexOf(first) : 0
-      weather = {
-        stale: result.stale,
-        today: find(firstOffset),
-        tomorrow: find(firstOffset + 1),
+  if (weatherResult && weatherResult.configured && weatherResult.days.length > 0) {
+    const todayKey = localDateKey(new Date(), weatherResult.venue.timezone)
+    const find = (offset: number) => {
+      const summary = weatherResult.days[offset]
+      if (!summary) return null
+      return {
+        date: summary.day.date,
+        verdict: summary.verdict,
+        conditionLabel: summary.day.conditionLabel,
+        tempMaxC: summary.day.tempMaxC,
+        windSpeedMaxKph: summary.day.windSpeedMaxKph,
+        windDirection: summary.day.windDirection,
       }
     }
-  } catch {
-    weather = null
+    const first = weatherResult.days.find((s) => s.day.date === todayKey)
+    const firstOffset = first ? weatherResult.days.indexOf(first) : 0
+    weather = {
+      stale: weatherResult.stale,
+      today: find(firstOffset),
+      tomorrow: find(firstOffset + 1),
+    }
   }
 
   return NextResponse.json({

@@ -65,10 +65,13 @@ export async function PUT(req: NextRequest) {
   const denied = await guardAccess(session, req, 'dashboard.overview.edit')
   if (denied) return denied
 
-  const scoped = resolveScopedVenueId(session, req)
+  const body = await req.json().catch(() => null)
+  const requestedVenue = typeof (body as { venueId?: unknown } | null)?.venueId === 'string'
+    ? ((body as { venueId: string }).venueId)
+    : undefined
+  const scoped = resolveScopedVenueId(session, req, requestedVenue)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-  const body = await req.json().catch(() => null)
   const incoming = (body as { rules?: unknown } | null)?.rules
   if (!Array.isArray(incoming)) {
     return NextResponse.json({ error: 'RULES ARRAY REQUIRED' }, { status: 400 })
