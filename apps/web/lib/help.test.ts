@@ -7,6 +7,7 @@ import {
   visibleHelpArticles,
   HELP_REQUIRED_SLUGS,
 } from '@/lib/help'
+import { sanitiseHelpRichText } from '@/lib/rich-text'
 import { HELP_ARTICLES } from '../content/help/articles'
 
 const sample = [
@@ -71,6 +72,12 @@ describe('content pack', () => {
   it('uses lists, not tables, in every body (the sanitiser drops table tags)', () => {
     for (const article of HELP_ARTICLES) {
       expect(article.bodyHtml).not.toMatch(/<table|<thead|<td/i)
+    }
+  })
+
+  it('survives the help sanitiser unchanged (allowlisted tags and attributes only)', () => {
+    for (const article of HELP_ARTICLES) {
+      expect(sanitiseHelpRichText(article.bodyHtml)).toBe(article.bodyHtml)
     }
   })
 })
