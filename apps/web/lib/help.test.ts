@@ -67,4 +67,10 @@ describe('content pack', () => {
       expect(article.bodyHtml.length).toBeGreaterThan(20)
     }
   })
+
+  it('uses lists, not tables, in every body (the sanitiser drops table tags)', () => {
+    for (const article of HELP_ARTICLES) {
+      expect(article.bodyHtml).not.toMatch(/<table|<thead|<td/i)
+    }
+  })
 })
