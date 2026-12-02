@@ -96,6 +96,7 @@ export function helpContentHash(article: HelpArticleLike): string {
 export const HELP_REQUIRED_SLUGS = [
   'getting-started',
   'dashboard',
+  'menu-training',
   'ops-menu',
   'ops-orders-bookings',
   'customer-databases',
