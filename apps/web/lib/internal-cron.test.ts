@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { dueJobs, localParts, type CronState } from './internal-cron'
+import { claimPipelineSlot, dueJobs, localParts, type CronState } from './internal-cron'
 
 const TZ = 'Pacific/Auckland'
 
@@ -19,6 +19,7 @@ function state(overrides: Partial<CronState> = {}): CronState {
     lastExpiryScanDate: null,
     lastSwiftPosHealthDate: null,
     lastParkingHealthDate: null,
+    lastClaimPipelineSlot: null,
     lastWeatherSyncHour: null,
     lastIvvySyncDate: null,
     ...overrides,
@@ -26,13 +27,29 @@ function state(overrides: Partial<CronState> = {}): CronState {
 }
 
 describe('localParts', () => {
-  it('converts UTC to the venue-local date and hour', () => {
-    expect(localParts(UTC_1500, TZ)).toEqual({ dateKey: '2026-07-16', hour: 3 })
+  it('converts UTC to the venue-local date, hour and minute', () => {
+    expect(localParts(UTC_1500, TZ)).toEqual({
+      dateKey: '2026-07-16',
+      hour: 3,
+      minute: 0,
+    })
   })
 
   it('handles midnight as hour 0', () => {
     const midnight = new Date('2026-07-15T12:00:00Z') // 00:00 NZST on the 16th
-    expect(localParts(midnight, TZ)).toEqual({ dateKey: '2026-07-16', hour: 0 })
+    expect(localParts(midnight, TZ)).toEqual({
+      dateKey: '2026-07-16',
+      hour: 0,
+      minute: 0,
+    })
+  })
+
+  it('carries the venue-local minute', () => {
+    expect(localParts(new Date('2026-07-15T14:25:00Z'), TZ)).toEqual({
+      dateKey: '2026-07-16',
+      hour: 2,
+      minute: 25,
+    })
   })
 })
 
@@ -115,6 +132,58 @@ describe('dueJobs — parking health', () => {
 
   it('is due again the next local day', () => {
     expect(dueJobs(state({ lastParkingHealthDate: '2026-07-15' }), UTC_1700, TZ).parkingHealth).toBe(true)
+  })
+})
+
+describe('dueJobs — FTP claim pipeline', () => {
+  const UTC_1425 = new Date('2026-07-15T14:25:00Z') // 02:25 local
+
+  it('is due when the current 5-minute slot has not run yet', () => {
+    expect(dueJobs(state(), UTC_1425, TZ).claimPipeline).toBe(true)
+  })
+
+  it('is NOT due twice in the same 5-minute slot', () => {
+    expect(
+      dueJobs(
+        state({ lastClaimPipelineSlot: '2026-07-16-02-25' }),
+        UTC_1425,
+        TZ,
+      ).claimPipeline,
+    ).toBe(false)
+  })
+
+  it('is due again in the next 5-minute slot', () => {
+    expect(
+      dueJobs(
+        state({ lastClaimPipelineSlot: '2026-07-16-02-20' }),
+        UTC_1425,
+        TZ,
+      ).claimPipeline,
+    ).toBe(true)
+  })
+
+  it('is due in a new local day even at the same slot', () => {
+    expect(
+      dueJobs(
+        state({ lastClaimPipelineSlot: '2026-07-15-02-25' }),
+        UTC_1425,
+        TZ,
+      ).claimPipeline,
+    ).toBe(true)
+  })
+})
+
+describe('claimPipelineSlot', () => {
+  it('rounds the minute down to the 5-minute bucket', () => {
+    expect(claimPipelineSlot(new Date('2026-07-15T14:25:00Z'), TZ)).toBe(
+      '2026-07-16-02-25',
+    )
+    expect(claimPipelineSlot(new Date('2026-07-15T14:29:59Z'), TZ)).toBe(
+      '2026-07-16-02-25',
+    )
+    expect(claimPipelineSlot(new Date('2026-07-15T14:30:00Z'), TZ)).toBe(
+      '2026-07-16-02-30',
+    )
   })
 })
 

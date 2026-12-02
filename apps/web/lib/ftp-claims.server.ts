@@ -214,7 +214,9 @@ export async function submitFtpClaim(
   const reservation = await prisma.$transaction(async (tx) => {
     // Serialise the re-count + insert per type. `hashtext` maps the UUID to a
     // bigint advisory-lock key; the lock releases when the transaction commits.
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${type.id})::bigint)`
+    // pg_advisory_xact_lock returns void. Prisma 7.8's PG adapter cannot
+    // deserialize a void column, so keep it in a subquery and return an int.
+    await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtext(${type.id})::bigint)) AS lock_acquired`
 
     // Same-plate in-flight guard, inside the lock: two near-simultaneous taps
     // can both pass the earlier CONFIRMED check, so only one may insert PENDING.

@@ -58,6 +58,9 @@ interface FtpType {
   lastCheckAt: string | null
   lastCheckOk: boolean | null
   lastCheckMessage: string | null
+  pipelineCheckAt: string | null
+  pipelineCheckOk: boolean | null
+  pipelineCheckMessage: string | null
   sortOrder: number
   isActive: boolean
   notes: string | null
@@ -1857,7 +1860,8 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
         <div className="space-y-3">
           <p className="font-mono text-xs text-grey-light">
             BROWSER CHECKS LOAD THE CLAIM PAGE (NO SLOT). FULL CHECKS SUBMIT A REAL TEST CLAIM AND
-            USE ONE SLOT.
+            USE ONE SLOT. THE CLAIM PIPELINE RUNS EVERY 5 MINUTES AND CHECKS THE APP&apos;S OWN CLAIM
+            SAVE PATH — IT NEVER CALLS VPERMIT OR USES A SLOT.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -1888,6 +1892,15 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                         ? `LAST CHECK ${formatDateTime(type.lastCheckAt, timezone)}`
                         : 'NEVER CHECKED'}
                       {type.lastCheckMessage ? ` · ${type.lastCheckMessage}` : ''}
+                    </p>
+                    <p className="font-mono text-2xs uppercase text-grey-light">
+                      CLAIM PIPELINE{' '}
+                      {type.pipelineCheckAt
+                        ? `${type.pipelineCheckOk === true ? 'OK' : 'FAILED'} · ${formatDateTime(
+                            type.pipelineCheckAt,
+                            timezone,
+                          )}${type.pipelineCheckMessage ? ` · ${type.pipelineCheckMessage}` : ''}`
+                        : 'NOT RUN YET'}
                     </p>
                   </div>
                   <span

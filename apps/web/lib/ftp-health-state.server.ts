@@ -3,7 +3,12 @@
 // without loading Playwright.
 
 import { prisma } from '@hospo-ops/db'
-import { parkingHealthState, wallClockParts, type ParkingHealthState } from './parking'
+import {
+  FTP_CLAIM_PIPELINE_SOURCE,
+  parkingHealthState,
+  wallClockParts,
+  type ParkingHealthState,
+} from './parking'
 
 export interface FtpTypeHealth extends ParkingHealthState {
   typeId: string
@@ -13,6 +18,23 @@ export interface FtpTypeHealth extends ParkingHealthState {
 
 function localDate(date: Date, timezone: string): string {
   return wallClockParts(date, timezone).date
+}
+
+/**
+ * The frequent claim-pipeline probe is the check that catches an app-side DB
+ * regression (#241). A failing (or stale) pipeline row makes the type unhealthy
+ * even when the daily vPermit BROWSER check is green.
+ */
+export function combinePipelineState(
+  state: ParkingHealthState,
+  pipeline: ParkingHealthState | null,
+): ParkingHealthState {
+  if (!pipeline || pipeline.ok) return state
+  return {
+    ok: false,
+    stale: state.stale || pipeline.stale,
+    message: pipeline.message,
+  }
 }
 
 export async function ftpHealthForVenue(
@@ -27,6 +49,25 @@ export async function ftpHealthForVenue(
     prisma.venue.findUnique({ where: { id: venueId }, select: { timezone: true } }),
   ])
   const timezone = venue?.timezone || 'Pacific/Auckland'
+
+  // One indexed lookup per configured type (a handful). `distinct` would fetch
+  // every health row into memory, and the probe writes one per type every 5 min.
+  const pipelineRows = await Promise.all(
+    types.map((type) =>
+      prisma.parkingHealthCheck.findFirst({
+        where: {
+          venueId,
+          source: FTP_CLAIM_PIPELINE_SOURCE,
+          typeId: type.id,
+          deletedAt: null,
+        },
+        orderBy: { checkedAt: 'desc' },
+        select: { checkedAt: true, ok: true, message: true },
+      }),
+    ),
+  )
+  const pipelineByType = new Map(types.map((type, index) => [type.id, pipelineRows[index]]))
+
   return types.map((type) => {
     const state = parkingHealthState(
       type.lastCheckAt,
@@ -34,19 +75,36 @@ export async function ftpHealthForVenue(
       type.lastCheckMessage,
       now,
     )
+    const pipeline = pipelineByType.get(type.id)
+    const combined = combinePipelineState(
+      state,
+      pipeline
+        ? parkingHealthState(
+            pipeline.checkedAt,
+            pipeline.ok,
+            pipeline.message,
+            now,
+          )
+        : null,
+    )
     if (
       type.lastCheckAt &&
       localDate(type.lastCheckAt, timezone) !== localDate(now, timezone)
     ) {
       return {
-        ...state,
+        ...combined,
         stale: true,
         typeId: type.id,
         name: type.name,
         lastCheckAt: type.lastCheckAt,
       }
     }
-    return { ...state, typeId: type.id, name: type.name, lastCheckAt: type.lastCheckAt }
+    return {
+      ...combined,
+      typeId: type.id,
+      name: type.name,
+      lastCheckAt: type.lastCheckAt,
+    }
   })
 }
 

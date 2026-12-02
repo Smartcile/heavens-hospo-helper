@@ -6,6 +6,7 @@ import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseFtpTypeInput } from '@/lib/ftp-parking'
 import { hashAdminPin } from '@/lib/ftp-credentials.server'
 import { ftpTypeAdminView } from '@/lib/ftp-admin-views'
+import { FTP_CLAIM_PIPELINE_SOURCE } from '@/lib/parking'
 import { guestEntryLinkView, guestSlotStateForType } from '@/lib/ftp-guest-entry.server'
 import {
   loadCapacityClaimsForTypes,
@@ -53,6 +54,18 @@ export async function GET(req: NextRequest) {
       const state = await guestSlotStateForType(type, now, claims)
       const usage = slotStateFromClaims(type, claims, now)
       const guest = guestEntryLinkView(type, state, now)
+      // Latest 5-minute claim-pipeline probe (#241). One indexed lookup per
+      // configured type; the growing health table is never scanned wholesale.
+      const pipeline = await prisma.parkingHealthCheck.findFirst({
+        where: {
+          venueId: scoped.venueId,
+          source: FTP_CLAIM_PIPELINE_SOURCE,
+          typeId: type.id,
+          deletedAt: null,
+        },
+        orderBy: { checkedAt: 'desc' },
+        select: { checkedAt: true, ok: true, message: true },
+      })
       return ftpTypeAdminView(
         type,
         { members: type._count.members, claims: type._count.claims },
@@ -70,6 +83,7 @@ export async function GET(req: NextRequest) {
           full: usage.full,
           nextFreeAt: usage.nextFreeAt?.toISOString() ?? null,
         },
+        pipeline,
       )
     }),
   )

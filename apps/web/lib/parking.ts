@@ -310,6 +310,11 @@ export function cookieHeader(jar: CookieJar): string {
 
 // ── Health ────────────────────────────────────────────────────────────
 
+/** `ParkingHealthCheck.source` for the frequent claim-pipeline probe (#241). */
+export const FTP_CLAIM_PIPELINE_SOURCE = 'FTP_CLAIM_PIPELINE'
+/** `ParkingHealthCheck.mode` for the frequent claim-pipeline probe (#241). */
+export const FTP_CLAIM_PIPELINE_MODE = 'PIPELINE'
+
 export function parkingHealthState(
   lastCheckAt: Date | null | undefined,
   lastCheckOk: boolean | null | undefined,

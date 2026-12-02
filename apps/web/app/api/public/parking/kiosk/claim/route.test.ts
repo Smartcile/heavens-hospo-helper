@@ -117,6 +117,29 @@ describe('POST /api/public/parking/kiosk/claim', () => {
     )
   })
 
+  it('returns a clear no-store 503 and logs an unexpected claim failure', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      submitFtpClaim.mockRejectedValue(
+        new Error("Failed to deserialize column of type 'void'."),
+      )
+
+      const res = await POST(req({ token: 'ok', plate: 'ABC123' }))
+
+      expect(res.status).toBe(503)
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(await res.json()).toEqual({
+        error: 'PARKING IS TEMPORARILY UNAVAILABLE — SPEAK WITH STAFF',
+      })
+      expect(spy).toHaveBeenCalledWith(
+        expect.stringContaining('kiosk-claim'),
+        expect.any(Error),
+      )
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('returns a soft-limit refusal with the audit row id', async () => {
     submitFtpClaim.mockResolvedValue({
       ...RESULT,
