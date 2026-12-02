@@ -28,7 +28,7 @@ describe('hub-tabs', () => {
     expect(TRAINING_TABS.map((t) => t.id)).toEqual(['playbook', 'pathways', 'status'])
     // Floor plans moved to Events → Rooms & Plans; ROOMS lives in Settings;
     // FILES and UPDATES are admin-only.
-    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(['general', 'venue', 'structure', 'rooms', 'uoms', 'suppliers', 'qrcodes', 'swiftpos', 'ftp', 'files', 'updates'])
+    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(['general', 'venue', 'structure', 'rooms', 'weather', 'uoms', 'suppliers', 'qrcodes', 'swiftpos', 'ftp', 'files', 'updates'])
     expect(EVENTS_TABS.map((t) => t.id)).toContain('rooms')
     expect(resolveTab(EVENTS_TABS, 'rooms', null)).toEqual({ tab: 'rooms', sub: 'table-plans' })
     // The ROOMS sub-tab moved to Settings — a legacy URL falls back safely.

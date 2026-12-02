@@ -19,6 +19,7 @@ import { SuppliersClient } from '@/app/admin/(protected)/suppliers/SuppliersClie
 import { QRCodesClient } from '@/components/admin/QRCodesClient'
 import { SwiftPosSalesClient } from '@/components/admin/SwiftPosSalesClient'
 import { FtpSettingsClient } from '@/components/admin/FtpSettingsClient'
+import { WeatherSettingsClient } from '@/components/admin/WeatherSettingsClient'
 import {
   AVAILABILITY_WEEKDAYS,
   quarterHourEndOptions,
@@ -413,6 +414,8 @@ export function SettingsClient({
   const settingsTabs = SETTINGS_TABS.filter((t) => {
     if (t.id === 'files' || t.id === 'updates') return role === 'ADMIN'
     if (t.id === 'rooms') return !grantedAreas || grantedAreas.includes('team')
+    // WEATHER reads/writes the dashboard.overview grant pair (#234).
+    if (t.id === 'weather') return !grantedAreas || grantedAreas.includes('dashboard')
     if (t.id === 'floorplans') return !grantedAreas || grantedAreas.includes('floorplans')
     return true
   })
@@ -806,6 +809,9 @@ export function SettingsClient({
         )}
         {tab === 'floorplans' && (!grantedAreas || grantedAreas.includes('floorplans')) && (
           <FloorPlansClient role={role} venueId={sessionVenueId} />
+        )}
+        {tab === 'weather' && (!grantedAreas || grantedAreas.includes('dashboard')) && (
+          <WeatherSettingsClient venueId={venueId} />
         )}
         {tab === 'uoms' && <UomsClient />}
         {tab === 'suppliers' && <SuppliersClient />}

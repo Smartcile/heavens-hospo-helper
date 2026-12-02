@@ -34,7 +34,19 @@ export const PERMISSION_TREE: PermissionArea[] = [
   {
     key: 'dashboard',
     label: 'DASHBOARD',
-    subAreas: [{ key: 'overview', label: 'OVERVIEW', functions: [{ key: 'view', label: 'VIEW' }] }],
+    subAreas: [
+      {
+        key: 'overview',
+        label: 'OVERVIEW',
+        functions: [
+          { key: 'view', label: 'VIEW' },
+          // Venue-level settings the dashboard area owns: location + the weather
+          // rule set (#234). Masters the venue-settings write, mirroring the
+          // existing "settings are ungated" behaviour for unrestricted managers.
+          { key: 'edit', label: 'EDIT VENUE SETTINGS' },
+        ],
+      },
+    ],
   },
   {
     key: 'calendar',

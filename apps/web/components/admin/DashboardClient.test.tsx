@@ -57,6 +57,37 @@ describe('DashboardClient — ATTENTION widget', () => {
     )
   })
 
+  it('shows today/tomorrow deck verdicts in ATTENTION — BAD wins the tone', async () => {
+    globalThis.fetch = mockFetch({
+      weather: {
+        stale: false,
+        today: { date: '2026-12-03', verdict: 'BAD', conditionLabel: 'CLOUDY', tempMaxC: 21, windSpeedMaxKph: 38, windDirection: 'SW' },
+        tomorrow: { date: '2026-12-04', verdict: 'GOOD', conditionLabel: 'CLEAR', tempMaxC: 24, windSpeedMaxKph: 12, windDirection: 'NE' },
+      },
+    })
+
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ATTENTION NEEDED')).toBeTruthy())
+    expect(screen.getByText(/DECK TODAY BAD — CLOUDY · 21°C · SW 38 KM\/H/)).toBeTruthy()
+    expect(screen.getByText(/DECK TOMORROW GOOD — CLEAR · 24°C · NE 12 KM\/H/)).toBeTruthy()
+  })
+
+  it('keeps GOOD deck days quiet in the ALL CLEAR panel', async () => {
+    globalThis.fetch = mockFetch({
+      weather: {
+        stale: false,
+        today: { date: '2026-12-03', verdict: 'GOOD', conditionLabel: 'CLEAR', tempMaxC: 24, windSpeedMaxKph: 12, windDirection: 'NE' },
+        tomorrow: null,
+      },
+    })
+
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
+    expect(screen.getByText(/DECK TODAY GOOD — CLEAR/)).toBeTruthy()
+  })
+
   it('stays ALL CLEAR when SwiftPOS is healthy or not configured', async () => {
     globalThis.fetch = mockFetch({
       parkingHealth: null,

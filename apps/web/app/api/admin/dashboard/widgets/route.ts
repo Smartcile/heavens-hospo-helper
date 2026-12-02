@@ -9,6 +9,8 @@ import { trainingStatusForVenue } from '@/lib/training-status.server'
 import { parkingHealthForVenue } from '@/lib/parking-health.server'
 import { ftpHealthForVenue, worstFtpHealth } from '@/lib/ftp-health-state.server'
 import { swiftPosHealthForVenue } from '@/lib/swiftpos-health.server'
+import { getVenueWeather } from '@/lib/weather.server'
+import { localDateKey } from '@/lib/weather'
 
 // Data for the draggable dashboard modules that the core /api/admin/dashboard
 // payload doesn't carry: today's bookings/orders, upcoming events, open
@@ -29,7 +31,7 @@ export async function GET(req: NextRequest) {
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
   const today = getTodayDate(venue.timezone ?? 'Pacific/Auckland')
 
-  const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth, swiftPosHealth] = await Promise.all([
+  const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth, swiftPosHealth, weatherResult] = await Promise.all([
     prisma.booking.findMany({
       where: { venueId, deletedAt: null, date: today, status: { notIn: ['CANCELLED', 'NO_SHOW'] } },
       orderBy: { startTime: 'asc' },
@@ -67,6 +69,9 @@ export async function GET(req: NextRequest) {
     parkingHealthForVenue(venueId),
     ftpHealthForVenue(venueId),
     swiftPosHealthForVenue(venueId),
+    // Weather runs in the same fan-out with a short cap so it can never hold
+    // the rest of the dashboard hostage; failure simply omits the entry.
+    getVenueWeather(venueId, { days: 3, timeoutMs: 2000 }).catch(() => null),
   ])
 
   const scan2PayHealth =
@@ -118,6 +123,37 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // Today's + tomorrow's deck verdicts (#234). Best-effort and venue-local; a
+  // provider failure (or an unconfigured venue) simply omits the weather entry
+  // from ATTENTION — the dashboard is never blocked.
+  let weather: {
+    stale: boolean
+    today: { date: string; verdict: string | null; conditionLabel: string; tempMaxC: number | null; windSpeedMaxKph: number | null; windDirection: string | null } | null
+    tomorrow: { date: string; verdict: string | null; conditionLabel: string; tempMaxC: number | null; windSpeedMaxKph: number | null; windDirection: string | null } | null
+  } | null = null
+  if (weatherResult && weatherResult.configured && weatherResult.days.length > 0) {
+    const todayKey = localDateKey(new Date(), weatherResult.venue.timezone)
+    const find = (offset: number) => {
+      const summary = weatherResult.days[offset]
+      if (!summary) return null
+      return {
+        date: summary.day.date,
+        verdict: summary.verdict,
+        conditionLabel: summary.day.conditionLabel,
+        tempMaxC: summary.day.tempMaxC,
+        windSpeedMaxKph: summary.day.windSpeedMaxKph,
+        windDirection: summary.day.windDirection,
+      }
+    }
+    const first = weatherResult.days.find((s) => s.day.date === todayKey)
+    const firstOffset = first ? weatherResult.days.indexOf(first) : 0
+    weather = {
+      stale: weatherResult.stale,
+      today: find(firstOffset),
+      tomorrow: find(firstOffset + 1),
+    }
+  }
+
   return NextResponse.json({
     date: today.toISOString().slice(0, 10),
     bookings: { count: bookingCount, next: bookings },
@@ -128,6 +164,7 @@ export async function GET(req: NextRequest) {
     training: training ? { summary: training.summary, onShiftActionNeeded: training.staff.filter((s) => s.onShift && s.level !== 'GREEN').length } : null,
     parkingHealth,
     swiftPosHealth,
+    weather,
     tips,
   })
 }

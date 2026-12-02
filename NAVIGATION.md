@@ -47,7 +47,7 @@ with its default sub-tab, e.g. OPS HUB → Menu & Services → MENUS & CATEGORIE
 │ ▾ PERFORMANCE (the "Results")                                 │
 │     REPORTS · BUDGET · TIPS · GIFT CARDS                      │
 │ ▾ SETUP & CONFIG (the "Plumbing" — bottom)                    │
-│     SETTINGS          /admin/settings — 11 tabs (below)       │
+│     SETTINGS          /admin/settings — 12 tabs (below)       │
 │ SIGN OUT                                                     │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -57,7 +57,7 @@ with its default sub-tab, e.g. OPS HUB → Menu & Services → MENUS & CATEGORIE
 | Item | URL | What it does |
 |---|---|---|
 | **Overview** | `/admin` | Landing page. Venue overview: today's due tasks, overdue/missed last 7 days, par-level alerts, stocktake pending, guides completion %, timeclock summary, orders/booking quick stats. Quick actions: + TASK, + STAFF, + QR CODE (jump to the hubs) |
-| **Calendar** | `/admin/calendar` | Month calendar combining staff shifts (roster) + approved time off + calendar events. Manage shifts; time-off/availability confirmations live in TEAM → AVAILABILITY (the calendar banners pending days with a link). Tabs: PLANNER (event calendar), LOADED ROSTER (iframe embed), EVENTS (Google Calendar embed). Syncs external feeds (.ics / Google) server-side. Shows NZ rest/meal break entitlements per shift |
+| **Calendar** | `/admin/calendar` | Month calendar combining staff shifts (roster) + approved time off + calendar events. Manage shifts; time-off/availability confirmations live in TEAM → AVAILABILITY (the calendar banners pending days with a link). Tabs: PLANNER (event calendar), LOADED ROSTER (iframe embed), EVENTS (Google Calendar embed). Syncs external feeds (.ics / Google) server-side. Shows NZ rest/meal break entitlements per shift. When the venue has a weather location, a compact strip shows the selected day's condition, min/max °C, rain chance, wind (arrow points where it blows TO) and the deck GOOD/BAD verdict; month cells carry a small condition icon. Hidden entirely without coordinates |
 | **Kitchen** | `/w/kitchen` | Worker-side kitchen view opened from admin: today's order items grouped by table with allergy badges, prep totals grid, per-dish COOK / READY / SERVED buttons, outstanding/ready/served header counts and a WAITING n M amber cue, auto-refresh 15s |
 
 ### OPS HUB group
@@ -115,7 +115,7 @@ that area's fine tabs** (section 2). Old standalone pages redirect here.
 
 | Item | URL | What it does |
 |---|---|---|
-| **Settings** | `/admin/settings` | 11 tabs — GENERAL · VENUE SETUP · STRUCTURE · ROOMS (event spaces + calendar feeds) · UNITS OF MEASURE · SUPPLIERS · QR CODES · SWIFT POS (SALES / STAFF SYNC / MENU LINKS / MEMBERS) · FTP (customer kiosk, custom email, 4 hour carpark, staff plates) · FILES (admin) · UPDATES (admin) (section 3). Table plans and room setups live under Events → Rooms & Plans |
+| **Settings** | `/admin/settings` | 12 tabs — GENERAL · VENUE SETUP · STRUCTURE · ROOMS (event spaces + calendar feeds) · WEATHER (location + deck rules) · UNITS OF MEASURE · SUPPLIERS · QR CODES · SWIFT POS (SALES / STAFF SYNC / MENU LINKS / MEMBERS) · FTP (customer kiosk, custom email, 4 hour carpark, staff plates) · FILES (admin) · UPDATES (admin) (section 3). Table plans and room setups live under Events → Rooms & Plans |
 
 **Bottom utility links:** `✕ HEAVENLY HELP` → `/admin/help` (global in-app help catalogue, seeded from the repo and searchable) and `WORKER VIEW →`.
 
@@ -152,14 +152,15 @@ keeping other query params.
 
 ---
 
-## 3. SETTINGS — the 10 tabs (`/admin/settings`)
+## 3. SETTINGS — the 12 tabs (`/admin/settings`)
 
 | Tab | What it does |
 |---|---|
 | **GENERAL** | Integrations (Loaded roster embed + auto-refresh interval), WooCommerce (store keys, webhook secret, order field mapping, API keys — plugin-paired stores show MANAGED BY PLUGIN read-only with MANUAL OVERRIDE), DEMO VENUE, BACKUP & RESTORE, VENUE SHARING, NZ break entitlements, default venue, change password/PIN |
-| **VENUE SETUP** | Stand up a venue in one place: **venues** (add / remove test ones), **roles** (Positions — with training requirements, team readiness, default access, per-role rate), **departments** and **sections** (add / edit / delete without leaving the page) |
+| **VENUE SETUP** | Stand up a venue in one place: **LOCATION** (address, Open-Meteo GEOCODE, lat/lon, map preview, timezone confirmation and the WEATHER toggle — hidden module until saved + enabled), **venues** (add / remove test ones), **roles** (Positions — with training requirements, team readiness, default access, per-role rate), **departments** and **sections** (add / edit / delete without leaving the page) |
 | **STRUCTURE** | The org tree + workflow node map (TREE/MAP) — moved here from the sidebar |
 | **ROOMS** | Event spaces (Areas) as a compact table (name, pax max, table plan, calendars) with a modal editor per room. Calendars are attached to a room or deliberately UNASSIGNED — a calendar never creates a room. Also lists likely-junk rooms (names that look like calendar ids) with RE-HOME / REMOVE. Guarded by the `team` grant (the room/calendar APIs use `team.roster.view|edit`) |
+| **WEATHER** | Deck rule editor (#234). Rules are GOOD/BAD, one metric (wind direction, wind speed or rain), an optional 16-point compass multi-select, optional min/max (km/h or mm) and a lead time. Scope is venue-wide (the fallback) or one Area; when GOOD and BAD both match, **BAD wins** and both are listed. No rules = raw conditions only, never a guessed verdict. TEST AGAINST FORECAST evaluates the saved rules against the cached Open-Meteo forecast. Alerts go to **all staff** as one pinned IMPORTANT in-app notice per rule per day (read-only audience, no email). Guarded by `dashboard.overview.view|edit` |
 | **UNITS OF MEASURE** | UOM list + CRUD with base-unit ratios and kind (VOLUME/MASS/COUNT) |
 | **SUPPLIERS** | Supplier list + CRUD (used by inventory equipment tracking). Selecting a supplier shows the purchasing panel: SUPPLIER SKUs (SKU → inventory item + purchase price), LINE ALIASES (invoice text → item), and INVOICE TEMPLATES with LEARN TEMPLATE (copy a prompt to an external LLM, paste its JSON back) |
 | **QR CODES** | Worker login QR generation/download per venue |
@@ -204,7 +205,7 @@ keeping other query params.
 | **Tips** | `/w/tips` | Manager-only (ADMIN/MANAGER) issuance desk: pick a period, see every share with its cash-rounded amount, approval note and status, and MARK ISSUED each approved person with an optional note. FULLY_ISSUED is automatic once everyone is paid. Regular floor staff never see tips or any tip value; the dashboard TIPS tile is status-only (counts/percent, no money) |
 | **Kitchen** | `/w/kitchen` | Today's order items by table, allergy badges, prep totals, and per-dish COOK / READY / SERVED status with outstanding/ready/served counts. Auto-refresh 15s |
 | **Stocktake** | `/w/stocktake` | Assigned stocktakes: count list, submit IN_PROGRESS / COMPLETED |
-| **Calendar** | `/w/calendar` | My upcoming (published) shifts + a pointer to the availability calendar |
+| **Calendar** | `/w/calendar` | My upcoming (published) shifts + a pointer to the availability calendar. A read-only weather strip shows today's condition, min/max °C, rain chance, wind (arrow points where it blows TO) and any deck verdict — hidden when the venue has no weather location |
 | **Availability** | `/w/availability` | Declare when I can work: MONTH grid + WEEK view, tap a day → AVAILABLE / UNAVAILABLE, all-day or multiple 15-minute windows (an AVAILABLE window auto-fills the rest of the day UNAVAILABLE), MORNING/AFTERNOON/EVENING quick picks, TIME OFF REQUEST tick, repeat weekly (end date/weeks or NO END DATE) and JUST THIS / FROM THIS DAY ONWARDS / ALL IN THE SERIES when editing a series. UNAVAILABLE + time off go PENDING for manager confirmation; approved or past days can only be changed by asking for an edit. Time off now lives here, not on the calendar |
 | **Available Shifts** | `/w/shifts` | Event shifts listed for pickup — only seats for positions I hold (or with no role requirement), never past dates. MONTH grid (per-day count badge) + WEEK list, tap a day → shift cards with role, event, breaks, and an AVAILABILITY CONFLICT warning; CLAIM sends a note-bearing request for the manager to confirm (WITHDRAW while pending, CONFIRMED panel after). Dashboard tile shows the count |
 | **Floor Plan** | `/w/floorplan` | Read-only plan: zoom/pan, setup switcher, event-mode banner. Active room setup shows its label, pax/style and photos to all staff; managers also get `EDIT SETUP` |

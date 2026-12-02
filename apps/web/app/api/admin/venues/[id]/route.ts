@@ -24,7 +24,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   const body = await req.json()
-  const { name, address, timezone, isActive, loadedRosterUrl, googleCalendarUrl, icalFeedUrl, swiftPosBaseUrl, externalRefreshMinutes, availabilityLockDays, availabilityCutoff, availabilityPresets, staffCanDeleteAvailabilityComments, workerSessionTimeoutMinutes, sharingEnabled, sharedWooVenueId } = body
+  const { name, address, timezone, isActive, loadedRosterUrl, googleCalendarUrl, icalFeedUrl, swiftPosBaseUrl, externalRefreshMinutes, availabilityLockDays, availabilityCutoff, availabilityPresets, staffCanDeleteAvailabilityComments, workerSessionTimeoutMinutes, sharingEnabled, sharedWooVenueId, latitude, longitude, locationLabel, weatherEnabled } = body
 
   const data: Record<string, unknown> = {}
   // Integration settings — editable by an admin or the venue's own manager.
@@ -61,6 +61,53 @@ export async function PUT(req: NextRequest, { params }: Params) {
     data.swiftPosBaseUrl = nextUrl
   }
   if (externalRefreshMinutes !== undefined) data.externalRefreshMinutes = Number(externalRefreshMinutes) || 0
+
+  // Weather location (#234) — editable by an admin or the venue's own manager,
+  // like the other integration settings. Coordinates are validated, and weather
+  // cannot be enabled without them. A moved venue drops the cached forecast so
+  // the next read fetches for the new point.
+  if (
+    latitude !== undefined ||
+    longitude !== undefined ||
+    locationLabel !== undefined ||
+    weatherEnabled !== undefined ||
+    (isAdmin && timezone !== undefined)
+  ) {
+    const current = await prisma.venue.findUnique({
+      where: { id: params.id },
+      select: { latitude: true, longitude: true, timezone: true },
+    })
+    const nextLat = latitude !== undefined ? optionalLatitude(latitude) : (current?.latitude ?? null)
+    const nextLon = longitude !== undefined ? optionalLongitude(longitude) : (current?.longitude ?? null)
+    if (nextLat === 'INVALID' || nextLon === 'INVALID') {
+      return NextResponse.json({ error: 'Coordinates must be valid latitude/longitude numbers' }, { status: 422 })
+    }
+    if (weatherEnabled === true && (nextLat === null || nextLon === null)) {
+      return NextResponse.json({ error: 'Set coordinates before enabling weather' }, { status: 422 })
+    }
+    if (latitude !== undefined) data.latitude = nextLat
+    if (longitude !== undefined) data.longitude = nextLon
+    if (locationLabel !== undefined) {
+      data.locationLabel = typeof locationLabel === 'string' && locationLabel.trim()
+        ? locationLabel.toUpperCase().trim()
+        : null
+    }
+    if (weatherEnabled !== undefined) data.weatherEnabled = weatherEnabled === true
+    const coordsChanged =
+      (latitude !== undefined && nextLat !== (current?.latitude ?? null)) ||
+      (longitude !== undefined && nextLon !== (current?.longitude ?? null))
+    // The cache groups hourly samples into venue-local days, so a timezone
+    // change invalidates it just like a move.
+    const timezoneChanged =
+      isAdmin && timezone !== undefined && String(timezone) !== (current?.timezone ?? '')
+    if (coordsChanged || timezoneChanged) {
+      data.weatherLastFetchedAt = null
+      await prisma.weatherCache.updateMany({
+        where: { venueId: params.id, deletedAt: null },
+        data: { deletedAt: new Date() },
+      })
+    }
+  }
   // Roster availability cut-off (0 = no lock) — admin or the venue's manager.
   if (availabilityLockDays !== undefined) data.availabilityLockDays = Math.max(0, Math.floor(Number(availabilityLockDays) || 0))
   // Weekly request deadline (null = no deadline) — validated against the
@@ -118,6 +165,21 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   const venue = await prisma.venue.update({ where: { id: params.id }, data })
   return NextResponse.json(venue)
+}
+
+/** null/blank = clear; a finite number in range = use it; anything else = INVALID. */
+function optionalLatitude(value: unknown): number | null | 'INVALID' {
+  if (value === null || value === undefined || value === '') return null
+  const n = Number(value)
+  if (!Number.isFinite(n) || n < -90 || n > 90) return 'INVALID'
+  return n
+}
+
+function optionalLongitude(value: unknown): number | null | 'INVALID' {
+  if (value === null || value === undefined || value === '') return null
+  const n = Number(value)
+  if (!Number.isFinite(n) || n < -180 || n > 180) return 'INVALID'
+  return n
 }
 
 export async function DELETE(_req: NextRequest, { params }: Params) {

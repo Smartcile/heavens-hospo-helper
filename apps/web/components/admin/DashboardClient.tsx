@@ -34,6 +34,15 @@ interface OverdueData {
   items: MissedItem[]
 }
 
+interface WeatherVerdictDay {
+  date: string
+  verdict: string | null
+  conditionLabel: string
+  tempMaxC: number | null
+  windSpeedMaxKph: number | null
+  windDirection: string | null
+}
+
 interface WidgetExtra {
   date: string
   bookings: {
@@ -51,6 +60,11 @@ interface WidgetExtra {
   training: { summary: { green: number; yellow: number; red: number }; onShiftActionNeeded: number } | null
   parkingHealth: { ok: boolean; stale: boolean; message: string } | null
   swiftPosHealth: { ok: boolean; stale: boolean; message: string } | null
+  weather: {
+    stale: boolean
+    today: WeatherVerdictDay | null
+    tomorrow: WeatherVerdictDay | null
+  } | null
   tips: {
     label: string
     total: number
@@ -169,19 +183,39 @@ export function DashboardClient({ role }: { role: string }) {
         // into `ok: false`, so this never warns on a never-configured venue.
         const swiftPosWarning =
           extra?.swiftPosHealth && !extra.swiftPosHealth.ok ? extra.swiftPosHealth : null
-        if (missed === 0 && pending === 0 && !parkingWarning && !swiftPosWarning) {
+        // Deck verdicts (#234): a BAD day is attention-worthy; a GOOD day is
+        // shown quietly in the all-clear panel. No verdict = nothing to say.
+        const weatherDays: Array<{ label: string; day: WeatherVerdictDay }> = []
+        if (extra?.weather?.today?.verdict) weatherDays.push({ label: 'TODAY', day: extra.weather.today })
+        if (extra?.weather?.tomorrow?.verdict) weatherDays.push({ label: 'TOMORROW', day: extra.weather.tomorrow })
+        const weatherBad = weatherDays.filter((w) => w.day.verdict === 'BAD')
+        const weatherGood = weatherDays.filter((w) => w.day.verdict === 'GOOD')
+        if (
+          missed === 0 &&
+          pending === 0 &&
+          !parkingWarning &&
+          !swiftPosWarning &&
+          weatherBad.length === 0
+        ) {
           return (
             <Panel padding="lg" className="status-bar-success h-full">
               <p className="font-mono text-sm text-success uppercase tracking-wider">ALL CLEAR — EVERYTHING ON TRACK</p>
               <p className="font-mono text-xs text-grey-light mt-1">
                 NO MISSED TASKS IN THE LAST {overdue.days} DAYS AND NOTHING OUTSTANDING TODAY.
               </p>
+              {weatherGood.map((w) => (
+                <p key={w.label} className="font-mono text-xs text-success mt-1">
+                  DECK {w.label} GOOD — {w.day.conditionLabel}
+                  {w.day.windSpeedMaxKph !== null ? ` · ${w.day.windDirection ?? ''} ${w.day.windSpeedMaxKph} KM/H` : ''}
+                </p>
+              ))}
             </Panel>
           )
         }
+        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || weatherBad.length > 0
         return (
-          <Panel padding="lg" className={`${missed > 0 || parkingWarning || swiftPosWarning ? 'status-bar-danger' : 'status-bar-warning'} h-full`}>
-            <p className={`font-mono text-sm uppercase tracking-wider ${missed > 0 || parkingWarning || swiftPosWarning ? 'text-danger' : 'text-warning'}`}>
+          <Panel padding="lg" className={`${danger ? 'status-bar-danger' : 'status-bar-warning'} h-full`}>
+            <p className={`font-mono text-sm uppercase tracking-wider ${danger ? 'text-danger' : 'text-warning'}`}>
               ATTENTION NEEDED
             </p>
             <p className="font-mono text-xs text-white mt-1">
@@ -189,6 +223,16 @@ export function DashboardClient({ role }: { role: string }) {
               {missed > 0 && pending > 0 && <span className="text-grey-light"> · </span>}
               {pending > 0 && <span className="text-warning">{pending} STILL PENDING TODAY</span>}
             </p>
+            {weatherDays.map((w) => (
+              <p
+                key={w.label}
+                className={`font-mono text-xs mt-1 ${w.day.verdict === 'BAD' ? 'text-danger' : 'text-success'}`}
+              >
+                DECK {w.label} {w.day.verdict} — {w.day.conditionLabel}
+                {w.day.tempMaxC !== null ? ` · ${w.day.tempMaxC}°C` : ''}
+                {w.day.windSpeedMaxKph !== null ? ` · ${w.day.windDirection ?? ''} ${w.day.windSpeedMaxKph} KM/H` : ''}
+              </p>
+            ))}
             {parkingWarning && (
               <p className="font-mono text-xs text-danger mt-1">
                 PARKING SYNC FAILED — {parkingWarning.message}

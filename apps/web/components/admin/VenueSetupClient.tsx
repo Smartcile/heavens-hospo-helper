@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/Input'
 import { PositionsPanel } from '@/components/admin/PositionsPanel'
 import { DepartmentsClient } from '@/components/admin/DepartmentsClient'
 import { SectionsClient } from '@/components/admin/SectionsClient'
+import { VenueLocationPanel } from '@/components/admin/VenueLocationPanel'
 import { getActiveVenueId } from '@/lib/active-venue'
 
 interface Venue { id: string; name: string; isActive: boolean }
@@ -73,7 +74,7 @@ export function VenueSetupClient({
       <div>
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest">VENUE SETUP</h1>
         <p className="font-mono text-xs text-grey-light mt-1 uppercase">
-          DEPARTMENTS · SECTIONS · ROLES (WITH TRAINING REQUIREMENTS + DEFAULT ACCESS){role === 'ADMIN' ? ' · VENUES' : ''}
+          LOCATION · DEPARTMENTS · SECTIONS · ROLES (WITH TRAINING REQUIREMENTS + DEFAULT ACCESS){role === 'ADMIN' ? ' · VENUES' : ''}
         </p>
       </div>
 
@@ -114,6 +115,8 @@ export function VenueSetupClient({
           {error && <p className="font-mono text-xs text-danger">{error}</p>}
         </div>
       )}
+
+      <VenueLocationPanel role={role} venueId={venueId} />
 
       <PositionsPanel venueId={venueId} />
 

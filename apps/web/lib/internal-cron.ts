@@ -7,6 +7,7 @@
 //   EXPIRY SCAN     — daily at 03:00 (DEFAULT_TIMEZONE)
 //   SWIFTPOS HEALTH — daily at 04:00 (DEFAULT_TIMEZONE; one request per configured venue)
 //   PARKING HEALTH  — daily at 05:00
+//   WEATHER SYNC    — hourly (venue-local), enabled venues only (#234)
 //
 // WooCommerce background pulls were removed in Phase 0 of the integration
 // retirement. Disable with INTERNAL_CRON=false to use an external scheduler
@@ -21,12 +22,15 @@ export interface CronState {
   lastExpiryScanDate: string | null
   lastSwiftPosHealthDate: string | null
   lastParkingHealthDate: string | null
+  /** `YYYY-MM-DD-HH` in DEFAULT_TIMEZONE — the hourly weather sync marker. */
+  lastWeatherSyncHour: string | null
 }
 
 export interface DueJobs {
   expiryScan: boolean
   swiftPosHealth: boolean
   parkingHealth: boolean
+  weatherSync: boolean
 }
 
 // Local calendar date key + hour for a timezone, e.g. { dateKey: '2026-07-15', hour: 3 }
@@ -55,8 +59,10 @@ export function dueJobs(state: CronState, now: Date, timezone: string): DueJobs 
     hour >= SWIFTPOS_HEALTH_HOUR && state.lastSwiftPosHealthDate !== dateKey
   const parkingHealth =
     hour >= PARKING_HEALTH_HOUR && state.lastParkingHealthDate !== dateKey
+  const hourKey = `${dateKey}-${String(hour).padStart(2, '0')}`
+  const weatherSync = state.lastWeatherSyncHour !== hourKey
 
-  return { expiryScan, swiftPosHealth, parkingHealth }
+  return { expiryScan, swiftPosHealth, parkingHealth, weatherSync }
 }
 
 // ── Runtime ───────────────────────────────────────────────────────────
@@ -124,6 +130,22 @@ async function tick(state: CronState) {
       console.error('[internal-cron] FTP claim health failed:', e)
     }
   }
+
+  if (due.weatherSync) {
+    const { dateKey, hour } = localParts(now, timezone)
+    state.lastWeatherSyncHour = `${dateKey}-${String(hour).padStart(2, '0')}`
+    try {
+      const { runWeatherSync } = await import('@/lib/weather.server')
+      const results = await runWeatherSync({ now })
+      const alerts = results.reduce((sum, r) => sum + r.alertsCreated, 0)
+      const failed = results.filter((r) => r.error && r.configured)
+      console.log(
+        `[internal-cron] weather sync: ${results.length} venues, ${alerts} alerts, ${failed.length} failed`,
+      )
+    } catch (e) {
+      console.error('[internal-cron] weather sync failed:', e)
+    }
+  }
 }
 
 export function startInternalCron() {
@@ -137,11 +159,12 @@ export function startInternalCron() {
     lastExpiryScanDate: null,
     lastSwiftPosHealthDate: null,
     lastParkingHealthDate: null,
+    lastWeatherSyncHour: null,
   }
   globalThis.__hospoInternalCron = { started: true, state }
 
   console.log(
-    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00',
+    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, weather hourly',
   )
   setInterval(() => {
     tick(state).catch((e) => console.error('[internal-cron] tick failed:', e))
