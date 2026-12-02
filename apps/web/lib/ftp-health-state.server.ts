@@ -16,6 +16,18 @@ export interface FtpTypeHealth extends ParkingHealthState {
   lastCheckAt: Date | null
 }
 
+/** What the public kiosk may show when a check has failed. */
+export const PUBLIC_FTP_HEALTH_FAILURE_MESSAGE =
+  'PARKING SERVICE CHECK FAILED — SPEAK WITH STAFF'
+
+export interface FtpHealthOptions {
+  /**
+   * Public surfaces (the kiosk) must never receive raw DB/vendor error text;
+   * the detailed message stays in the ParkingHealthCheck row and admin views.
+   */
+  publicView?: boolean
+}
+
 function localDate(date: Date, timezone: string): string {
   return wallClockParts(date, timezone).date
 }
@@ -40,6 +52,7 @@ export function combinePipelineState(
 export async function ftpHealthForVenue(
   venueId: string,
   now: Date = new Date(),
+  options: FtpHealthOptions = {},
 ): Promise<FtpTypeHealth[]> {
   const [types, venue] = await Promise.all([
     prisma.ftpParkingType.findMany({
@@ -87,12 +100,18 @@ export async function ftpHealthForVenue(
           )
         : null,
     )
+    // The kiosk gets a generic warning; raw Prisma/DB text would leak host,
+    // port and SQL details on a public page.
+    const visible =
+      options.publicView && !combined.ok
+        ? { ...combined, message: PUBLIC_FTP_HEALTH_FAILURE_MESSAGE }
+        : combined
     if (
       type.lastCheckAt &&
       localDate(type.lastCheckAt, timezone) !== localDate(now, timezone)
     ) {
       return {
-        ...combined,
+        ...visible,
         stale: true,
         typeId: type.id,
         name: type.name,
@@ -100,7 +119,7 @@ export async function ftpHealthForVenue(
       }
     }
     return {
-      ...combined,
+      ...visible,
       typeId: type.id,
       name: type.name,
       lastCheckAt: type.lastCheckAt,

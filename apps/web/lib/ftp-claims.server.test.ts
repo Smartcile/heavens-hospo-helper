@@ -189,11 +189,10 @@ describe('submitFtpClaim advisory lock', () => {
 
     expect(queryRaw).toHaveBeenCalledTimes(1)
     const [strings, ...values] = queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]]
-    const sql = strings.join('?')
+    const sql = strings.join('?').replace(/\s+/g, ' ').trim()
 
     expect(sql).toContain('SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock')
     expect(sql).toContain('AS lock_acquired')
-    expect(sql).not.toMatch(/^\s*SELECT pg_advisory_xact_lock/)
     expect(values).toEqual(['t1'])
   })
 })

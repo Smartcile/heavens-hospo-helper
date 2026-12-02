@@ -72,6 +72,21 @@ export interface SubmitFtpClaimResult {
   manualToken: string | null
 }
 
+/**
+ * Take the per-type advisory lock inside the caller's transaction. The lock is
+ * released when that transaction ends. `key` is hashed by PostgreSQL; real
+ * claims pass the type id and the health probe passes `health:<typeId>` so the
+ * two never queue behind each other.
+ */
+export async function acquireClaimTypeLock(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  key: string,
+): Promise<void> {
+  // pg_advisory_xact_lock returns void. Prisma 7.8's PG adapter cannot
+  // deserialize a void column, so keep it in a subquery and return an int.
+  await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtext(${key})::bigint)) AS lock_acquired`
+}
+
 function failure(message: string): SubmitFtpClaimResult {
   return {
     claimId: '',
@@ -214,9 +229,7 @@ export async function submitFtpClaim(
   const reservation = await prisma.$transaction(async (tx) => {
     // Serialise the re-count + insert per type. `hashtext` maps the UUID to a
     // bigint advisory-lock key; the lock releases when the transaction commits.
-    // pg_advisory_xact_lock returns void. Prisma 7.8's PG adapter cannot
-    // deserialize a void column, so keep it in a subquery and return an int.
-    await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtext(${type.id})::bigint)) AS lock_acquired`
+    await acquireClaimTypeLock(tx, type.id)
 
     // Same-plate in-flight guard, inside the lock: two near-simultaneous taps
     // can both pass the earlier CONFIRMED check, so only one may insert PENDING.

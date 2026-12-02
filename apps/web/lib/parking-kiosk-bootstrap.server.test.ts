@@ -67,6 +67,13 @@ describe('loadKioskBootstrap', () => {
     }
   })
 
+  it('asks for the sanitised public FTP health view', async () => {
+    await loadKioskBootstrap()
+    expect(ftpHealthForVenue).toHaveBeenCalledWith('v1', undefined, {
+      publicView: true,
+    })
+  })
+
   it('hides a PIN-mode type with no event PIN set', async () => {
     prisma.ftpParkingType.findMany.mockResolvedValue([
       {

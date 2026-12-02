@@ -15,6 +15,7 @@ vi.mock('@hospo-ops/db', () => ({
 }))
 
 import {
+  PUBLIC_FTP_HEALTH_FAILURE_MESSAGE,
   combinePipelineState,
   ftpHealthForVenue,
   worstFtpHealth,
@@ -77,6 +78,55 @@ describe('ftpHealthForVenue', () => {
     expect(state.message).toBe('CLAIM PIPELINE FAILED: database down')
   })
 
+  it('masks raw DB error text for a public caller', async () => {
+    typeFindMany.mockResolvedValue([type()])
+    healthFindFirst.mockResolvedValue({
+      checkedAt: new Date('2026-12-03T09:55:00.000Z'),
+      ok: false,
+      message:
+        "CLAIM PIPELINE FAILED: Can't reach database server at db.internal:5432 — SELECT pg_advisory_xact_lock",
+    })
+
+    const states = await ftpHealthForVenue('v1', NOW, { publicView: true })
+
+    expect(states[0]).toMatchObject({
+      ok: false,
+      message: PUBLIC_FTP_HEALTH_FAILURE_MESSAGE,
+    })
+    const serialised = JSON.stringify(states)
+    expect(serialised).not.toContain('db.internal')
+    expect(serialised).not.toContain('5432')
+    expect(serialised).not.toContain('pg_advisory_xact_lock')
+  })
+
+  it('keeps the detailed DB error for the admin view', async () => {
+    typeFindMany.mockResolvedValue([type()])
+    healthFindFirst.mockResolvedValue({
+      checkedAt: new Date('2026-12-03T09:55:00.000Z'),
+      ok: false,
+      message: 'CLAIM PIPELINE FAILED: database down',
+    })
+
+    const [state] = await ftpHealthForVenue('v1', NOW)
+
+    expect(state.message).toBe('CLAIM PIPELINE FAILED: database down')
+  })
+
+  it('still alarms when an old pipeline row passed but the daily check is fresh', async () => {
+    typeFindMany.mockResolvedValue([type()]) // daily check from an hour ago, OK
+    healthFindFirst.mockResolvedValue({
+      checkedAt: new Date(NOW.getTime() - 40 * 60 * 60 * 1000),
+      ok: true,
+      message: 'CLAIM PIPELINE OK',
+    })
+
+    const [state] = await ftpHealthForVenue('v1', NOW)
+
+    expect(state.ok).toBe(false)
+    expect(state.stale).toBe(true)
+    expect(state.message).toMatch(/LAST CHECK WAS \d+H AGO/)
+  })
+
   it('keeps a failing daily check when the pipeline probe passes', async () => {
     typeFindMany.mockResolvedValue([type({ lastCheckOk: false, lastCheckMessage: 'NO FORM' })])
     healthFindFirst.mockResolvedValue({
@@ -126,9 +176,18 @@ describe('combinePipelineState', () => {
       combinePipelineState(daily, {
         ok: true,
         stale: false,
-        message: 'CLAIM PIPELINE: CLAIM PIPELINE OK',
+        message: 'CLAIM PIPELINE OK',
       }),
     ).toBe(daily)
+  })
+
+  it('alarms on a stale pipeline state even when its last run passed', () => {
+    expect(
+      combinePipelineState(
+        { ok: true, stale: false, message: 'CLAIM FORM READY' },
+        { ok: false, stale: true, message: 'LAST CHECK WAS 40H AGO' },
+      ),
+    ).toEqual({ ok: false, stale: true, message: 'LAST CHECK WAS 40H AGO' })
   })
 })
 

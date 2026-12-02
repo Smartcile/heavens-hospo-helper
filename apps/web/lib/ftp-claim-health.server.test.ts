@@ -15,12 +15,18 @@ const {
 }))
 
 vi.mock('@hospo-ops/db', () => ({
+  Prisma: { JsonNull: null },
   prisma: {
     ftpParkingType: { findMany: typeFindMany },
     parkingHealthCheck: { create: healthCreate },
     $transaction: transaction,
   },
 }))
+// The probe imports the REAL acquireClaimTypeLock from ftp-claims.server, so
+// stub only its heavy siblings — the advisory-lock query itself must run.
+vi.mock('./vpermit.server', () => ({ claimWithVpermit: vi.fn() }))
+vi.mock('./ftp-evidence.server', () => ({ writeFtpEvidence: vi.fn() }))
+vi.mock('./ftp-credentials.server', () => ({ createManualToken: vi.fn() }))
 
 import { runFtpClaimPipelineHealthChecks } from './ftp-claim-health.server'
 
@@ -35,7 +41,7 @@ const TYPE = {
 
 function lockSql(): string {
   const [strings] = queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]]
-  return strings.join('?')
+  return strings.join('?').replace(/\s+/g, ' ').trim()
 }
 
 beforeEach(() => {
@@ -61,8 +67,8 @@ describe('runFtpClaimPipelineHealthChecks', () => {
     )
     expect(transaction).toHaveBeenCalledTimes(1)
 
-    // Same supported outer-column shape as submitFtpClaim, with a namespaced
-    // key so the probe can never block a real claim.
+    // The shared acquireClaimTypeLock helper produced the real query shape,
+    // with a namespaced key so the probe can never block a real claim.
     expect(lockSql()).toContain('SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock')
     expect(lockSql()).toContain('AS lock_acquired')
     expect((queryRaw.mock.calls[0] as unknown[]).slice(1)).toEqual(['health:t1'])
@@ -103,22 +109,37 @@ describe('runFtpClaimPipelineHealthChecks', () => {
     ])
   })
 
-  it('rolls the transaction back and does not report the sentinel as a failure', async () => {
+  it('inserts the health claim, then rolls back without reporting a failure', async () => {
     let rolledBack = false
+    let claimsBeforeRollback = 0
     transaction.mockImplementation(async (callback: (tx: unknown) => unknown) => {
       try {
         return await callback({ $queryRaw: queryRaw, ftpClaim: { create: claimCreate } })
       } catch (error) {
         rolledBack = true
+        claimsBeforeRollback = claimCreate.mock.calls.length
         throw error
       }
     })
 
     const [result] = await runFtpClaimPipelineHealthChecks({ now: NOW })
 
+    // The real insert ran before the sentinel rolled the transaction back.
+    expect(claimsBeforeRollback).toBe(1)
+    expect(claimCreate).toHaveBeenCalledTimes(1)
     expect(rolledBack).toBe(true)
+    // The sentinel is not a probe failure and the health row is still recorded.
     expect(result.ok).toBe(true)
     expect(result.message).toBe('CLAIM PIPELINE OK')
+    expect(healthCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        source: 'FTP_CLAIM_PIPELINE',
+        mode: 'PIPELINE',
+        ok: true,
+        message: 'CLAIM PIPELINE OK',
+        checkedAt: NOW,
+      }),
+    })
   })
 
   it('records a failure when the lock/insert transaction throws (the #241 P2010)', async () => {

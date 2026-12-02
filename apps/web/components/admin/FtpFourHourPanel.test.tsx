@@ -203,6 +203,29 @@ describe('FtpFourHourPanel', () => {
     expect(badge?.className).toContain('text-warning')
   })
 
+  it('turns the HEALTH badge red when only the claim pipeline failed', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        types: [
+          {
+            ...TYPE,
+            lastCheckAt: new Date().toISOString(),
+            lastCheckOk: true,
+            pipelineCheckAt: new Date().toISOString(),
+            pipelineCheckOk: false,
+            pipelineCheckMessage: 'CLAIM PIPELINE FAILED: database down',
+          },
+        ],
+        timezone: 'Pacific/Auckland',
+      }),
+    )
+
+    render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
+
+    const badge = await screen.findByText('HEALTH FAILED')
+    expect(badge.className).toContain('text-danger')
+  })
+
   it('shows the automatic claim-pipeline result in the HEALTH tab', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({

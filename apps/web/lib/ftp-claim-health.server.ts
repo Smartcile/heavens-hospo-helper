@@ -7,6 +7,7 @@
 // calls vPermit and never leaves a claim behind.
 
 import { prisma } from '@hospo-ops/db'
+import { acquireClaimTypeLock } from './ftp-claims.server'
 import { FTP_CLAIM_PIPELINE_MODE, FTP_CLAIM_PIPELINE_SOURCE } from './parking'
 
 export interface FtpClaimPipelineHealthResult {
@@ -45,8 +46,10 @@ async function probeType(
 
   try {
     await prisma.$transaction(async (tx) => {
-      // Namespaced key so the probe never queues behind a real claim.
-      await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtext(${`health:${type.id}`})::bigint)) AS lock_acquired`
+      // The SAME lock helper the real claim uses, with a namespaced key so the
+      // probe never queues behind a real claim. If the real lock query ever
+      // regresses (e.g. Prisma's void deserialization, #241), this fails too.
+      await acquireClaimTypeLock(tx, `health:${type.id}`)
       await tx.ftpClaim.create({
         data: {
           venueId: type.venueId,

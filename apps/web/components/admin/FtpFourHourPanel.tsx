@@ -1408,18 +1408,18 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                         className={`inline-block border px-2 py-0.5 font-mono text-2xs uppercase ${
                           !type.isActive
                             ? 'border-grey-mid text-grey-light'
-                            : type.lastCheckOk === false
+                            : type.lastCheckOk === false || type.pipelineCheckOk === false
                               ? 'border-danger/40 text-danger'
                               : 'border-success/40 text-success'
                         }`}
                       >
                         {!type.isActive
                           ? 'INACTIVE'
-                          : type.lastCheckAt
-                            ? type.lastCheckOk
+                          : type.lastCheckOk === false || type.pipelineCheckOk === false
+                            ? 'HEALTH FAILED'
+                            : type.lastCheckAt
                               ? 'HEALTH OK'
-                              : 'HEALTH FAILED'
-                            : 'NOT CHECKED'}
+                              : 'NOT CHECKED'}
                       </span>
                       {!type.showOnKiosk && (
                         <span className="inline-block border border-grey-mid px-2 py-0.5 font-mono text-2xs uppercase text-grey-light">
