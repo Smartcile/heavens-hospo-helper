@@ -22,38 +22,47 @@ export async function POST(req: NextRequest) {
     return noStore({ error: 'TOO MANY ATTEMPTS — WAIT A MINUTE' }, 429)
   }
 
-  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
-  const token = typeof body.token === 'string' ? body.token : ''
-  const credential = await verifyCredentialToken(token)
-  if (!credential) {
-    return noStore({ error: 'START AGAIN — THE KIOSK SESSION EXPIRED' }, 401)
+  try {
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+    const token = typeof body.token === 'string' ? body.token : ''
+    const credential = await verifyCredentialToken(token)
+    if (!credential) {
+      return noStore({ error: 'START AGAIN — THE KIOSK SESSION EXPIRED' }, 401)
+    }
+
+    const access = await resolveKioskAccess({ venueId: credential.venueId })
+    if (!access.ok) return noStore({ error: access.error }, access.status)
+
+    const plate = normalisePlate(typeof body.plate === 'string' ? body.plate : '')
+    if (!isValidPlate(plate)) {
+      return noStore({ error: 'NUMBER PLATE MUST BE 1–6 LETTERS OR DIGITS' }, 422)
+    }
+
+    const venue = await prisma.venue.findUnique({
+      where: { id: credential.venueId },
+      select: { timezone: true },
+    })
+    const timezone = venue?.timezone || 'Pacific/Auckland'
+
+    const result = await submitFtpClaim({
+      venueId: credential.venueId,
+      typeId: credential.typeId,
+      memberId: credential.memberId,
+      credentialKind: credential.kind,
+      plate,
+      timezone,
+    })
+
+    if (!result.claimId) {
+      return noStore({ error: result.message }, 422)
+    }
+    return noStore(result)
+  } catch (error) {
+    // Never let an unexpected claim error reach the kiosk as an empty 500.
+    console.error('[kiosk-claim] claim failed:', error)
+    return noStore(
+      { error: 'PARKING IS TEMPORARILY UNAVAILABLE — SPEAK WITH STAFF' },
+      503,
+    )
   }
-
-  const access = await resolveKioskAccess({ venueId: credential.venueId })
-  if (!access.ok) return noStore({ error: access.error }, access.status)
-
-  const plate = normalisePlate(typeof body.plate === 'string' ? body.plate : '')
-  if (!isValidPlate(plate)) {
-    return noStore({ error: 'NUMBER PLATE MUST BE 1–6 LETTERS OR DIGITS' }, 422)
-  }
-
-  const venue = await prisma.venue.findUnique({
-    where: { id: credential.venueId },
-    select: { timezone: true },
-  })
-  const timezone = venue?.timezone || 'Pacific/Auckland'
-
-  const result = await submitFtpClaim({
-    venueId: credential.venueId,
-    typeId: credential.typeId,
-    memberId: credential.memberId,
-    credentialKind: credential.kind,
-    plate,
-    timezone,
-  })
-
-  if (!result.claimId) {
-    return noStore({ error: result.message }, 422)
-  }
-  return noStore(result)
 }

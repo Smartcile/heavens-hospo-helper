@@ -19,6 +19,13 @@ const EMPTY_USAGE: FtpTypeUsageView = {
   nextFreeAt: null,
 }
 
+/** Latest `ParkingHealthCheck` row from the 5-minute claim pipeline probe. */
+export interface FtpPipelineCheckView {
+  checkedAt: Date
+  ok: boolean
+  message: string
+}
+
 export function ftpTypeAdminView(
   row: FtpParkingType,
   counts: { members: number; claims: number } = { members: 0, claims: 0 },
@@ -38,6 +45,7 @@ export function ftpTypeAdminView(
     entryUrl: '',
   },
   usage: FtpTypeUsageView = EMPTY_USAGE,
+  pipeline: FtpPipelineCheckView | null = null,
 ) {
   return {
     id: row.id,
@@ -84,6 +92,9 @@ export function ftpTypeAdminView(
     lastCheckAt: row.lastCheckAt,
     lastCheckOk: row.lastCheckOk,
     lastCheckMessage: row.lastCheckMessage,
+    pipelineCheckAt: pipeline?.checkedAt ?? null,
+    pipelineCheckOk: pipeline?.ok ?? null,
+    pipelineCheckMessage: pipeline?.message ?? null,
     sortOrder: row.sortOrder,
     isActive: row.isActive,
     notes: row.notes,

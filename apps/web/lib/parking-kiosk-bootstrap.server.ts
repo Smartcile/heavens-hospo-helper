@@ -87,7 +87,8 @@ export async function loadKioskBootstrap(
         slotLimit: true,
       },
     }),
-    ftpHealthForVenue(settings.venueId),
+    // Public view: never expose raw DB/vendor error text on the kiosk.
+    ftpHealthForVenue(settings.venueId, undefined, { publicView: true }),
   ])
 
   const timezone = venue?.timezone || 'Pacific/Auckland'

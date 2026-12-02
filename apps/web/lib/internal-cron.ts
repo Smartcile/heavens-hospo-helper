@@ -7,6 +7,7 @@
 //   EXPIRY SCAN     — daily at 03:00 (DEFAULT_TIMEZONE)
 //   SWIFTPOS HEALTH — daily at 04:00 (DEFAULT_TIMEZONE; one request per configured venue)
 //   PARKING HEALTH  — daily at 05:00
+//   FTP PIPELINE    — every 5 minutes (#241; the app's own claim DB path)
 //   WEATHER SYNC    — hourly (venue-local), enabled venues only (#234)
 //   IVVY SYNC       — daily at 06:00, once per venue-local day (#233; iVvy bills
 //                     per call, so it must never run more often than daily)
@@ -20,11 +21,15 @@ export const EXPIRY_SCAN_HOUR = 3
 export const SWIFTPOS_HEALTH_HOUR = 4
 export const PARKING_HEALTH_HOUR = 5
 export const IVVY_SYNC_HOUR = 6
+/** The FTP claim-pipeline probe runs once per bucket of this many minutes. */
+export const CLAIM_PIPELINE_INTERVAL_MINUTES = 5
 
 export interface CronState {
   lastExpiryScanDate: string | null
   lastSwiftPosHealthDate: string | null
   lastParkingHealthDate: string | null
+  /** `YYYY-MM-DD-HH-mm` in DEFAULT_TIMEZONE — the 5-minute claim pipeline marker. */
+  lastClaimPipelineSlot: string | null
   /** `YYYY-MM-DD-HH` in DEFAULT_TIMEZONE — the hourly weather sync marker. */
   lastWeatherSyncHour: string | null
   /** `YYYY-MM-DD` in DEFAULT_TIMEZONE — the once-a-day iVvy sync marker. */
@@ -35,18 +40,24 @@ export interface DueJobs {
   expiryScan: boolean
   swiftPosHealth: boolean
   parkingHealth: boolean
+  claimPipeline: boolean
   weatherSync: boolean
   ivvySync: boolean
 }
 
-// Local calendar date key + hour for a timezone, e.g. { dateKey: '2026-07-15', hour: 3 }
-export function localParts(now: Date, timezone: string): { dateKey: string; hour: number } {
+// Local calendar date key, hour and minute for a timezone,
+// e.g. { dateKey: '2026-07-15', hour: 3, minute: 25 }
+export function localParts(
+  now: Date,
+  timezone: string,
+): { dateKey: string; hour: number; minute: number } {
   const fmt = new Intl.DateTimeFormat('en-CA', {
     timeZone: timezone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
+    minute: '2-digit',
     hour12: false,
   })
   const parts = fmt.formatToParts(now)
@@ -54,7 +65,16 @@ export function localParts(now: Date, timezone: string): { dateKey: string; hour
   return {
     dateKey: `${get('year')}-${get('month')}-${get('day')}`,
     hour: parseInt(get('hour'), 10) % 24,
+    minute: parseInt(get('minute'), 10),
   }
+}
+
+/** `YYYY-MM-DD-HH-mm` in DEFAULT_TIMEZONE, minute rounded down to a 5-min slot. */
+export function claimPipelineSlot(now: Date, timezone: string): string {
+  const { dateKey, hour, minute } = localParts(now, timezone)
+  const slotMinute =
+    Math.floor(minute / CLAIM_PIPELINE_INTERVAL_MINUTES) * CLAIM_PIPELINE_INTERVAL_MINUTES
+  return `${dateKey}-${String(hour).padStart(2, '0')}-${String(slotMinute).padStart(2, '0')}`
 }
 
 // Pure: which jobs are due right now given the last-run state.
@@ -65,11 +85,19 @@ export function dueJobs(state: CronState, now: Date, timezone: string): DueJobs 
     hour >= SWIFTPOS_HEALTH_HOUR && state.lastSwiftPosHealthDate !== dateKey
   const parkingHealth =
     hour >= PARKING_HEALTH_HOUR && state.lastParkingHealthDate !== dateKey
+  const claimPipeline = state.lastClaimPipelineSlot !== claimPipelineSlot(now, timezone)
   const hourKey = `${dateKey}-${String(hour).padStart(2, '0')}`
   const weatherSync = state.lastWeatherSyncHour !== hourKey
   const ivvySync = hour >= IVVY_SYNC_HOUR && state.lastIvvySyncDate !== dateKey
 
-  return { expiryScan, swiftPosHealth, parkingHealth, weatherSync, ivvySync }
+  return {
+    expiryScan,
+    swiftPosHealth,
+    parkingHealth,
+    claimPipeline,
+    weatherSync,
+    ivvySync,
+  }
 }
 
 // ── Runtime ───────────────────────────────────────────────────────────
@@ -138,6 +166,22 @@ async function tick(state: CronState) {
     }
   }
 
+  if (due.claimPipeline) {
+    state.lastClaimPipelineSlot = claimPipelineSlot(now, timezone)
+    try {
+      const { runFtpClaimPipelineHealthChecks } = await import(
+        '@/lib/ftp-claim-health.server'
+      )
+      const results = await runFtpClaimPipelineHealthChecks({ now })
+      const failed = results.filter((result) => !result.ok)
+      console.log(
+        `[internal-cron] FTP claim pipeline: ${results.length} checked, ${failed.length} failed`,
+      )
+    } catch (e) {
+      console.error('[internal-cron] FTP claim pipeline check failed:', e)
+    }
+  }
+
   if (due.weatherSync) {
     const { dateKey, hour } = localParts(now, timezone)
     state.lastWeatherSyncHour = `${dateKey}-${String(hour).padStart(2, '0')}`
@@ -183,13 +227,14 @@ export function startInternalCron() {
     lastExpiryScanDate: null,
     lastSwiftPosHealthDate: null,
     lastParkingHealthDate: null,
+    lastClaimPipelineSlot: null,
     lastWeatherSyncHour: null,
     lastIvvySyncDate: null,
   }
   globalThis.__hospoInternalCron = { started: true, state }
 
   console.log(
-    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, weather hourly',
+    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, weather hourly, FTP claim pipeline every 5 minutes',
   )
   setInterval(() => {
     tick(state).catch((e) => console.error('[internal-cron] tick failed:', e))

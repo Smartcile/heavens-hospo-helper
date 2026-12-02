@@ -23,60 +23,69 @@ export async function POST(req: NextRequest) {
     return noStore({ error: 'TOO MANY PLATES — WAIT A MINUTE' }, 429)
   }
 
-  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
-  const token = typeof body.token === 'string' ? body.token : ''
-  const credential = await verifyGuestEntryToken(token)
-  if (!credential) {
-    return noStore({ error: 'START AGAIN — THE ENTRY SESSION EXPIRED' }, 401)
-  }
+  try {
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+    const token = typeof body.token === 'string' ? body.token : ''
+    const credential = await verifyGuestEntryToken(token)
+    if (!credential) {
+      return noStore({ error: 'START AGAIN — THE ENTRY SESSION EXPIRED' }, 401)
+    }
 
-  const plate = normalisePlate(typeof body.plate === 'string' ? body.plate : '')
-  if (!isValidPlate(plate)) {
-    return noStore({ error: 'NUMBER PLATE MUST BE 1–6 LETTERS OR DIGITS' }, 422)
-  }
+    const plate = normalisePlate(typeof body.plate === 'string' ? body.plate : '')
+    if (!isValidPlate(plate)) {
+      return noStore({ error: 'NUMBER PLATE MUST BE 1–6 LETTERS OR DIGITS' }, 422)
+    }
 
-  const venue = await prisma.venue.findUnique({
-    where: { id: credential.venueId },
-    select: { timezone: true },
-  })
-  const timezone = venue?.timezone || 'Pacific/Auckland'
+    const venue = await prisma.venue.findUnique({
+      where: { id: credential.venueId },
+      select: { timezone: true },
+    })
+    const timezone = venue?.timezone || 'Pacific/Auckland'
 
-  const result = await submitGuestEntryPlate({
-    venueId: credential.venueId,
-    typeId: credential.typeId,
-    plate,
-    timezone,
-  })
+    const result = await submitGuestEntryPlate({
+      venueId: credential.venueId,
+      typeId: credential.typeId,
+      plate,
+      timezone,
+    })
 
-  if (!result.ok) {
+    if (!result.ok) {
+      return noStore(
+        {
+          error: result.error,
+          full: result.full,
+          slots: result.slots,
+        },
+        result.full ? 409 : 404,
+      )
+    }
+
+    if (!result.claim.claimId) {
+      return noStore(
+        { error: result.claim.message, slots: result.slots },
+        422,
+      )
+    }
+
+    return noStore({
+      status: result.claim.status,
+      ok: result.claim.ok,
+      message: result.claim.message,
+      plate: result.claim.plate || plate,
+      typeName: result.claim.typeName,
+      validFrom: result.claim.validFrom,
+      validUntil: result.claim.validUntil,
+      locations: result.claim.locations,
+      fallbackUrl: result.claim.fallbackUrl,
+      manualToken: result.claim.manualToken,
+      slots: result.slots,
+    })
+  } catch (error) {
+    // The customer-entry path shares submitFtpClaim; fail like the kiosk does.
+    console.error('[guest-entry] plate claim failed:', error)
     return noStore(
-      {
-        error: result.error,
-        full: result.full,
-        slots: result.slots,
-      },
-      result.full ? 409 : 404,
+      { error: 'PARKING IS TEMPORARILY UNAVAILABLE — SPEAK WITH STAFF' },
+      503,
     )
   }
-
-  if (!result.claim.claimId) {
-    return noStore(
-      { error: result.claim.message, slots: result.slots },
-      422,
-    )
-  }
-
-  return noStore({
-    status: result.claim.status,
-    ok: result.claim.ok,
-    message: result.claim.message,
-    plate: result.claim.plate || plate,
-    typeName: result.claim.typeName,
-    validFrom: result.claim.validFrom,
-    validUntil: result.claim.validUntil,
-    locations: result.claim.locations,
-    fallbackUrl: result.claim.fallbackUrl,
-    manualToken: result.claim.manualToken,
-    slots: result.slots,
-  })
 }

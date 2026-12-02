@@ -5217,9 +5217,9 @@ model ParkingKioskEvent {
 model ParkingHealthCheck {
   id         String    @id @default(uuid())
   venueId    String
-  source     String    @default("SCAN2PAY") // SCAN2PAY | FTP_CLAIM
+  source     String    @default("SCAN2PAY") // SCAN2PAY | FTP_CLAIM | FTP_CLAIM_PIPELINE
   typeId     String? // FtpParkingType id for FTP_CLAIM rows
-  mode       String // READINESS | BROWSER | FULL
+  mode       String // READINESS | BROWSER | FULL | PIPELINE
   ok         Boolean
   httpStatus Int?
   message    String
@@ -5513,7 +5513,7 @@ model FtpClaim {
   typeName          String
   memberId          String?
   membershipNumber  String?
-  credentialKind    String    @default("MEMBER") // MEMBER | ADMIN_PIN | GUEST | EVENT_PIN
+  credentialKind    String    @default("MEMBER") // MEMBER | ADMIN_PIN | GUEST | EVENT_PIN | HEALTH
   licensePlate      String?
   contactName       String?
   contactEmail      String?

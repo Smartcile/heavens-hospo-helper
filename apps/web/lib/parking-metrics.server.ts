@@ -2,6 +2,7 @@
 // parking-metrics.ts.
 
 import { prisma } from '@hospo-ops/db'
+import { FTP_CLAIM_PIPELINE_SOURCE } from './parking'
 import {
   buildParkingMetrics,
   type ParkingMetricAttempt,
@@ -25,6 +26,15 @@ export async function loadParkingMetrics(args: {
   const range = args.from
     ? { gte: args.from, lte: args.to }
     : { lte: args.to }
+
+  // The 5-minute claim-pipeline probe (#241) writes hundreds of health rows a
+  // day. The metrics card is about the daily BROWSER/FULL/Scan2Pay checks, so
+  // exclude the probe from both its counts and its "last check" row.
+  const healthWhere = {
+    venueId: args.venueId,
+    deletedAt: null,
+    source: { not: FTP_CLAIM_PIPELINE_SOURCE },
+  }
 
   const [
     venue,
@@ -110,11 +120,11 @@ export async function loadParkingMetrics(args: {
     }),
     prisma.parkingHealthCheck.groupBy({
       by: ['ok'],
-      where: { venueId: args.venueId, deletedAt: null, checkedAt: range },
+      where: { ...healthWhere, checkedAt: range },
       _count: { _all: true },
     }),
     prisma.parkingHealthCheck.findFirst({
-      where: { venueId: args.venueId, deletedAt: null },
+      where: healthWhere,
       orderBy: { checkedAt: 'desc' },
       select: { checkedAt: true, ok: true, message: true },
     }),

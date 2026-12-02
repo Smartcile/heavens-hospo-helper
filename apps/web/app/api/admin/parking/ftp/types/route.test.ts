@@ -1,15 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { getServerSession, resolveScopedVenueId, typeFindMany, typeFindFirst, typeCreate, hashAdminPin } =
-  vi.hoisted(() => ({
-    getServerSession: vi.fn(),
-    resolveScopedVenueId: vi.fn(),
-    typeFindMany: vi.fn(),
-    typeFindFirst: vi.fn(),
-    typeCreate: vi.fn(),
-    hashAdminPin: vi.fn(),
-  }))
+const {
+  getServerSession,
+  resolveScopedVenueId,
+  typeFindMany,
+  typeFindFirst,
+  typeCreate,
+  hashAdminPin,
+  healthFindFirst,
+} = vi.hoisted(() => ({
+  getServerSession: vi.fn(),
+  resolveScopedVenueId: vi.fn(),
+  typeFindMany: vi.fn(),
+  typeFindFirst: vi.fn(),
+  typeCreate: vi.fn(),
+  hashAdminPin: vi.fn(),
+  healthFindFirst: vi.fn(),
+}))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
@@ -23,6 +31,7 @@ vi.mock('@hospo-ops/db', () => ({
       create: typeCreate,
     },
     ftpClaim: { findMany: vi.fn().mockResolvedValue([]) },
+    parkingHealthCheck: { findFirst: healthFindFirst },
     venue: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Pacific/Auckland' }) },
   },
 }))
@@ -87,6 +96,7 @@ beforeEach(() => {
     row({ ...data, id: 'created' }),
   )
   hashAdminPin.mockResolvedValue('hashed-pin')
+  healthFindFirst.mockResolvedValue(null)
 })
 
 describe('/api/admin/parking/ftp/types', () => {
@@ -123,6 +133,32 @@ describe('/api/admin/parking/ftp/types', () => {
       slotFull: false,
     })
     expect(JSON.stringify(body)).not.toContain('kioskPinHash')
+  })
+
+  it('exposes the latest 5-minute claim-pipeline result per type', async () => {
+    healthFindFirst.mockResolvedValue({
+      checkedAt: new Date('2026-12-03T09:55:00.000Z'),
+      ok: false,
+      message: 'CLAIM PIPELINE FAILED: database down',
+    })
+
+    const res = await GET(req())
+    const body = await res.json()
+
+    expect(healthFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          venueId: 'v1',
+          source: 'FTP_CLAIM_PIPELINE',
+          typeId: 't1',
+        }),
+      }),
+    )
+    expect(body.types[0]).toMatchObject({
+      pipelineCheckAt: '2026-12-03T09:55:00.000Z',
+      pipelineCheckOk: false,
+      pipelineCheckMessage: 'CLAIM PIPELINE FAILED: database down',
+    })
   })
 
   it('rejects an invalid type', async () => {

@@ -73,6 +73,9 @@ const TYPE = {
   lastCheckAt: null,
   lastCheckOk: null,
   lastCheckMessage: null,
+  pipelineCheckAt: null,
+  pipelineCheckOk: null,
+  pipelineCheckMessage: null,
   sortOrder: 0,
   isActive: true,
   notes: null,
@@ -198,6 +201,51 @@ describe('FtpFourHourPanel', () => {
     const labels = await screen.findAllByText('SOFT LIMIT')
     const badge = labels.find((element) => element.tagName !== 'OPTION')
     expect(badge?.className).toContain('text-warning')
+  })
+
+  it('turns the HEALTH badge red when only the claim pipeline failed', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        types: [
+          {
+            ...TYPE,
+            lastCheckAt: new Date().toISOString(),
+            lastCheckOk: true,
+            pipelineCheckAt: new Date().toISOString(),
+            pipelineCheckOk: false,
+            pipelineCheckMessage: 'CLAIM PIPELINE FAILED: database down',
+          },
+        ],
+        timezone: 'Pacific/Auckland',
+      }),
+    )
+
+    render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
+
+    const badge = await screen.findByText('HEALTH FAILED')
+    expect(badge.className).toContain('text-danger')
+  })
+
+  it('shows the automatic claim-pipeline result in the HEALTH tab', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        types: [
+          {
+            ...TYPE,
+            pipelineCheckAt: new Date().toISOString(),
+            pipelineCheckOk: false,
+            pipelineCheckMessage: 'CLAIM PIPELINE FAILED: database down',
+          },
+        ],
+        timezone: 'Pacific/Auckland',
+      }),
+    )
+
+    render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'HEALTH' }))
+
+    expect(await screen.findByText(/CLAIM PIPELINE FAILED ·/)).toBeInTheDocument()
+    expect(screen.getByText(/database down/)).toBeInTheDocument()
   })
 
   it('shows the effective guest limit instead of a missing sub-limit denominator', async () => {

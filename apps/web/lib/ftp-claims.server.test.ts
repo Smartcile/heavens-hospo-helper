@@ -180,6 +180,23 @@ describe('submitFtpClaim plate memory', () => {
   })
 })
 
+describe('submitFtpClaim advisory lock', () => {
+  it('keeps the void lock in a subquery and returns a supported int column', async () => {
+    // Prisma 7.8's PG adapter cannot deserialize `pg_advisory_xact_lock`'s void
+    // return, so the outer select must project an int instead (#241). The mock
+    // cannot reproduce the driver error, but it can guard the SQL shape.
+    await submit()
+
+    expect(queryRaw).toHaveBeenCalledTimes(1)
+    const [strings, ...values] = queryRaw.mock.calls[0] as [TemplateStringsArray, ...unknown[]]
+    const sql = strings.join('?').replace(/\s+/g, ' ').trim()
+
+    expect(sql).toContain('SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock')
+    expect(sql).toContain('AS lock_acquired')
+    expect(values).toEqual(['t1'])
+  })
+})
+
 function submitEventPin() {
   return submitFtpClaim({
     venueId: 'v1',

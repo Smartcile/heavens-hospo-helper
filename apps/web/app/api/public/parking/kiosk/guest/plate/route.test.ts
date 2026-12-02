@@ -58,6 +58,29 @@ describe('POST /api/public/parking/kiosk/guest/plate', () => {
     expect((await res.json()).full).toBe(true)
   })
 
+  it('returns the same clear 503 and logs an unexpected claim failure', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      submitGuestEntryPlate.mockRejectedValue(
+        new Error("Failed to deserialize column of type 'void'."),
+      )
+
+      const res = await POST(req({ token: 'good', plate: 'ABC123' }))
+
+      expect(res.status).toBe(503)
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(await res.json()).toEqual({
+        error: 'PARKING IS TEMPORARILY UNAVAILABLE — SPEAK WITH STAFF',
+      })
+      expect(spy).toHaveBeenCalledWith(
+        expect.stringContaining('guest-entry'),
+        expect.any(Error),
+      )
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('submits a plate and returns the remaining slots', async () => {
     submitGuestEntryPlate.mockResolvedValue({
       ok: true,
