@@ -70,6 +70,10 @@ export interface EventDetail {
   paymentStatus: string
   notes: string | null
   internalNotes: string | null
+  /** Attached BEO document, e.g. a PDF imported from iVvy (#233). */
+  pdfPath?: string | null
+  pdfName?: string | null
+  ivvyBookingId?: number | null
   shareEnabled?: boolean
   shareExpiresAt?: string | null
   blocks: BeoBlockRow[]
@@ -672,6 +676,22 @@ export function EventBuilder({
               </button>
             )
           })}
+          {event.pdfPath && (
+            <button
+              type="button"
+              onClick={() =>
+                setPdfTarget({
+                  url: inlinePdfUrl(event.pdfPath as string),
+                  downloadUrl: event.pdfPath as string,
+                  filename: `${event.pdfName ?? `${event.name} - BEO`}.pdf`,
+                  title: `${event.name} — ATTACHED BEO`,
+                })
+              }
+              className="font-mono text-xs uppercase tracking-wider border border-grey-mid text-accent px-2 py-1 hover:border-white transition-colors"
+            >
+              ATTACHED BEO
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">

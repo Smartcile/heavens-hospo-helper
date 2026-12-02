@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { monthDays, formatDateKey, dateKeysBetween } from '@/lib/calendar'
 import { isTaskDueOnDate } from '@/lib/scheduling'
 import { guardAccess } from '@/lib/permissions'
+import { bookingIdFromUid, IVVY_BLOCKOUT_UID_PREFIX, IVVY_SESSION_UID_PREFIX } from '@/lib/ivvy'
 
 interface DayData {
   shifts: { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }[]
@@ -25,6 +26,10 @@ interface DayData {
     pdfUrl: string | null
     startsAt: string
     endsAt: string | null
+    /** iVvy booking behind this session (opens the BEO panel). */
+    ivvyBookingId: number | null
+    /** True for an iVvy room blockout — rendered `BLOCKED — <name>`. */
+    blockout: boolean
   }[]
   staffEvents: {
     id: string
@@ -164,6 +169,11 @@ export async function GET(req: NextRequest) {
       pdfUrl: ev.pdfUrl,
       startsAt: ev.startsAt.toISOString(),
       endsAt: ev.endsAt ? ev.endsAt.toISOString() : null,
+      ivvyBookingId:
+        ev.source === 'IVVY' && ev.uid.startsWith(IVVY_SESSION_UID_PREFIX)
+          ? bookingIdFromUid(ev.uid)
+          : null,
+      blockout: ev.source === 'IVVY' && ev.uid.startsWith(IVVY_BLOCKOUT_UID_PREFIX),
     }
     for (const key of dateKeysBetween(ev.startsAt, rangeEnd)) {
       if (dayMap[key]) dayMap[key].events.push(entry)

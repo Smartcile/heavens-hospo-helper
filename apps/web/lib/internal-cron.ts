@@ -8,6 +8,8 @@
 //   SWIFTPOS HEALTH — daily at 04:00 (DEFAULT_TIMEZONE; one request per configured venue)
 //   PARKING HEALTH  — daily at 05:00
 //   WEATHER SYNC    — hourly (venue-local), enabled venues only (#234)
+//   IVVY SYNC       — daily at 06:00, once per venue-local day (#233; iVvy bills
+//                     per call, so it must never run more often than daily)
 //
 // WooCommerce background pulls were removed in Phase 0 of the integration
 // retirement. Disable with INTERNAL_CRON=false to use an external scheduler
@@ -17,6 +19,7 @@
 export const EXPIRY_SCAN_HOUR = 3
 export const SWIFTPOS_HEALTH_HOUR = 4
 export const PARKING_HEALTH_HOUR = 5
+export const IVVY_SYNC_HOUR = 6
 
 export interface CronState {
   lastExpiryScanDate: string | null
@@ -31,6 +34,7 @@ export interface DueJobs {
   swiftPosHealth: boolean
   parkingHealth: boolean
   weatherSync: boolean
+  ivvySync: boolean
 }
 
 // Local calendar date key + hour for a timezone, e.g. { dateKey: '2026-07-15', hour: 3 }
@@ -61,8 +65,9 @@ export function dueJobs(state: CronState, now: Date, timezone: string): DueJobs 
     hour >= PARKING_HEALTH_HOUR && state.lastParkingHealthDate !== dateKey
   const hourKey = `${dateKey}-${String(hour).padStart(2, '0')}`
   const weatherSync = state.lastWeatherSyncHour !== hourKey
+  const ivvySync = hour >= IVVY_SYNC_HOUR
 
-  return { expiryScan, swiftPosHealth, parkingHealth, weatherSync }
+  return { expiryScan, swiftPosHealth, parkingHealth, weatherSync, ivvySync }
 }
 
 // ── Runtime ───────────────────────────────────────────────────────────
@@ -146,6 +151,23 @@ async function tick(state: CronState) {
       console.error('[internal-cron] weather sync failed:', e)
     }
   }
+
+  if (due.ivvySync) {
+    // Once per venue-local day. `runIvvySyncAll` owns the persisted marker
+    // (`IvvyIntegration.lastSyncAt`) and a per-venue in-process attempt guard;
+    // pass anything attempted today by this process so a failure is not retried
+    // on every minute tick.
+    try {
+      const { runIvvySyncAll } = await import('@/lib/ivvy.server')
+      const results = await runIvvySyncAll({ now })
+      const synced = results.filter((r) => !r.skipped)
+      console.log(
+        `[internal-cron] ivvy sync: ${synced.length} venues synced, ${results.length - synced.length} skipped`,
+      )
+    } catch (e) {
+      console.error('[internal-cron] ivvy sync failed:', e)
+    }
+  }
 }
 
 export function startInternalCron() {
@@ -164,7 +186,7 @@ export function startInternalCron() {
   globalThis.__hospoInternalCron = { started: true, state }
 
   console.log(
-    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, weather hourly',
+    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, weather hourly',
   )
   setInterval(() => {
     tick(state).catch((e) => console.error('[internal-cron] tick failed:', e))

@@ -168,6 +168,7 @@ enum CalendarSource {
   GOOGLE
   ICAL
   MANUAL
+  IVVY // read-only iVvy sessions + room blockouts (#233)
 }
 
 enum BookingStatus {
@@ -352,6 +353,14 @@ model Venue {
   sharedWooVenueId       String? // source venue for WooCommerce sync (source-venue model)
   sharedWooVenue         Venue?    @relation("SharedWooVenue", fields: [sharedWooVenueId], references: [id])
   wooSourceFor           Venue[]   @relation("SharedWooVenue")
+  // Read-only iVvy connection (#233). Mirrors the WooCommerce source-venue
+  // model: null = this venue owns its own connection; otherwise credentials,
+  // sync and the BEO cache belong to the linked venue. Only meaningful when
+  // `sharingEnabled` is true.
+  sharedIvvyVenueId      String?
+  sharedIvvyVenue        Venue?    @relation("SharedIvvyVenue", fields: [sharedIvvyVenueId], references: [id])
+  ivvySourceFor          Venue[]   @relation("SharedIvvyVenue")
+  ivvyIntegration        IvvyIntegration?
   autoSeat               Boolean   @default(false) // Woo order auto-seating (off by default — seat manually)
   // The WooCommerce category that holds this venue's gift card products.
   // Purchases in this category auto-create + auto-issue gift cards, and the
@@ -501,6 +510,63 @@ model Venue {
   customerMemberships CustomerMembership[]
   breachNotices       BreachNotice[]
   staffBreaches       StaffBreach[]
+  ivvyBeos            IvvyBeo[]
+}
+
+// One read-only iVvy connection per HHH venue (#233). HHH only ever reads
+// bookings/sessions/blockouts/BEOs — no write action is implemented. Keys are
+// stored server-side only and never returned by an API GET. `includeStatuses`
+// is the booking-status allow-list (1 prospective, 2 tentative, 3 confirmed,
+// 4 cancelled, 5 ordering, 8 not accepted, 9 prospective hold); cancelled is
+// always skipped regardless of this list.
+model IvvyIntegration {
+  id              String   @id @default(uuid())
+  venueId         String   @unique
+  host            String   @default("api.ap-southeast-2.ivvy.com")
+  ivvyVenueId     Int?
+  apiKey          String?
+  apiSecret       String?
+  isActive        Boolean  @default(false)
+  syncPastDays    Int      @default(30)
+  syncFutureDays  Int      @default(365)
+  includeStatuses Int[]    @default([1, 2, 3, 5])
+  lastSyncAt      DateTime?
+  lastError       String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  deletedAt       DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([isActive])
+}
+
+// The latest downloaded BEO per (cache venue, iVvy BEO). The file is cached
+// once on the source venue and served privately; superseded versions are
+// overwritten, never kept. `deletedAt` marks a BEO no longer returned by a
+// clean sync.
+model IvvyBeo {
+  id            String    @id @default(uuid())
+  venueId       String // cache owner (source venue for a shared connection)
+  ivvyBookingId Int
+  ivvyBeoId     Int
+  beoNumber     String
+  beoType       String?
+  templateName  String?
+  status        Int?
+  filename      String
+  storagePath   String // storage-root-relative, e.g. ivvy/beo/<venueId>/<bookingId>/<n>.pdf
+  ivvyVersion   String?
+  downloadedAt  DateTime?
+  lastSeenAt    DateTime  @default(now())
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, ivvyBeoId])
+  @@index([venueId, ivvyBookingId])
 }
 
 model Department {
@@ -1441,7 +1507,10 @@ model Area {
   name        String // ALL CAPS
   colour      String?
   floorPlanId String?
-  capacity    Int? // soft max pax — the event form warns when exceeded
+  capacity    Int? // soft max pax - the event form warns when exceeded
+  // iVvy function-space id (#233). Maps an iVvy room to this HHH Area for the
+  // room-scoped read-only sync. Null = not mapped.
+  ivvySpaceId Int?
   sortOrder   Int      @default(0)
   isActive    Boolean  @default(true)
   notes       String?
@@ -1464,6 +1533,7 @@ model Area {
 
   @@index([venueId])
   @@index([venueId, sortOrder])
+  @@unique([venueId, ivvySpaceId])
 }
 
 // A venue a room (Area) is shared with. The Area's own `venueId` stays the
@@ -4548,6 +4618,13 @@ model Event {
   bookingId       String? // the seated reservation, when one exists
   calendarEventId String?
   templateId      String? // provenance — which BeoTemplate this was built from
+  // The iVvy booking this event was explicitly imported from (#233). Re-import
+  // updates in place; the unique key is per HHH venue (one iVvy booking may be
+  // imported into two venues).
+  ivvyBookingId   Int?
+  // Attached BEO document (copied from the iVvy cache on import).
+  pdfPath         String? // stored file, served via /api/upload/<file>
+  pdfName         String?
   // Per-event switch: when true (and the event is CONFIRMED) the event pushes
   // into a Booking + CalendarEvent + FloorPlanSetup. Off by default so a BEO can
   // be a planning doc without touching the floor.
@@ -4589,6 +4666,7 @@ model Event {
   @@index([customerId])
   @@index([status])
   @@index([areaId])
+  @@unique([venueId, ivvyBookingId])
 }
 
 // One composable section of a BEO. `type` is a library key defined in

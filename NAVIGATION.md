@@ -47,7 +47,7 @@ with its default sub-tab, e.g. OPS HUB → Menu & Services → MENUS & CATEGORIE
 │ ▾ PERFORMANCE (the "Results")                                 │
 │     REPORTS · BUDGET · TIPS · GIFT CARDS                      │
 │ ▾ SETUP & CONFIG (the "Plumbing" — bottom)                    │
-│     SETTINGS          /admin/settings — 12 tabs (below)       │
+│     SETTINGS          /admin/settings - 13 tabs (below)       │
 │ SIGN OUT                                                     │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -115,7 +115,7 @@ that area's fine tabs** (section 2). Old standalone pages redirect here.
 
 | Item | URL | What it does |
 |---|---|---|
-| **Settings** | `/admin/settings` | 12 tabs — GENERAL · VENUE SETUP · STRUCTURE · ROOMS (event spaces + calendar feeds) · WEATHER (location + deck rules) · UNITS OF MEASURE · SUPPLIERS · QR CODES · SWIFT POS (SALES / STAFF SYNC / MENU LINKS / MEMBERS) · FTP (customer kiosk, custom email, 4 hour carpark, staff plates) · FILES (admin) · UPDATES (admin) (section 3). Table plans and room setups live under Events → Rooms & Plans |
+| **Settings** | `/admin/settings` | 13 tabs - GENERAL · VENUE SETUP · STRUCTURE · ROOMS (event spaces + calendar feeds) · WEATHER (location + deck rules) · UNITS OF MEASURE · SUPPLIERS · QR CODES · SWIFT POS (SALES / STAFF SYNC / MENU LINKS / MEMBERS) · IVVY (read-only bookings + BEOs) · FTP (customer kiosk, custom email, 4 hour carpark, staff plates) · FILES (admin) · UPDATES (admin) (section 3). Table plans and room setups live under Events → Rooms & Plans |
 
 **Bottom utility links:** `✕ HEAVENLY HELP` → `/admin/help` (global in-app help catalogue, seeded from the repo and searchable) and `WORKER VIEW →`.
 
@@ -152,7 +152,7 @@ keeping other query params.
 
 ---
 
-## 3. SETTINGS — the 12 tabs (`/admin/settings`)
+## 3. SETTINGS - the 13 tabs (`/admin/settings`)
 
 | Tab | What it does |
 |---|---|
@@ -165,6 +165,7 @@ keeping other query params.
 | **SUPPLIERS** | Supplier list + CRUD (used by inventory equipment tracking). Selecting a supplier shows the purchasing panel: SUPPLIER SKUs (SKU → inventory item + purchase price), LINE ALIASES (invoice text → item), and INVOICE TEMPLATES with LEARN TEMPLATE (copy a prompt to an external LLM, paste its JSON back) |
 | **QR CODES** | Worker login QR generation/download per venue |
 | **SWIFT POS** | SwiftPOS connection + reporting: SALES / STAFF SYNC / MENU LINKS, plus live kitchen dockets under Ops → Orders |
+| **IVVY** | Read-only iVvy connection: host, API key/secret (write-only, never returned), iVvy venue picker (TEST CONNECTION), sync window and booking-status filter, SYNC NOW, last sync/error, and the per-venue room map (HHH Area ⇄ iVvy function space, APPLY ALL). Sync is manually triggered or daily at 06:00; a consumer venue sharing another venue's connection is read-only. Bookings render on the Calendar; each session has a **BEO** button with the cached PDF and **IMPORT TO BEO PLANNER** |
 | **FTP** | Free the Parking: enable and code the customer kiosk (public `/park`, opened by the small car icon on the landing page), set the custom carpark email, and run the staff plate approval list (APPROVE / REJECT / ENTERED IN SYSTEM). **4 HOUR** has PARKING TYPES (vPermit URL, contact, optional admin PIN, SHOW ON KIOSK), TEST MEMBERS, PLATE LOG (filter/CSV/evidence PDF) and HEALTH. The kiosk code and admin PIN controls are admin-only |
 | **FILES** | File manager (admin only — hidden from managers) — tree over the server's media + backups folders. Click a file to preview it in a popup (images/PDFs) with **usage tags** (gift card templates, issued card PDFs, product/staff/guide/task photos). DELETE is disabled for linked files |
 | **UPDATES** | Update verification (admin only — hidden from managers) — every GitHub issue in the committed release snapshot, grouped by `[AREA]`, CLOSED by default with an OPEN toggle, search, per-row issue link, progress (`x/y VERIFIED`) and a live-saving tick per admin. Ticks are keyed to the snapshot version, so starting a new release keeps the old batch's ticks. Snapshot regenerated with `npm run sync:updates` |

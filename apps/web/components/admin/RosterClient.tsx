@@ -964,15 +964,16 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
                   <div className="mt-1 space-y-0.5">
                     {(eventCells[d] ?? []).map(({ event, area }) => {
                       const fill = seatFillStatus(event.openShifts)
+                      const blocked = event.title.startsWith('BLOCKED')
                       return (
                         <button
                           key={event.id}
                           onClick={() => setOpenEventId(event.id)}
                           title={[event.title, area?.name, typeof event.pax === 'number' ? `${event.pax} PAX` : null].filter(Boolean).join(' · ')}
-                          className="block w-full text-left border border-grey-mid bg-black/40 hover:border-white px-1 py-0.5 transition-colors"
+                          className={`block w-full text-left border bg-black/40 hover:border-white px-1 py-0.5 transition-colors ${blocked ? 'border-dashed border-grey-mid' : 'border-grey-mid'}`}
                           style={area?.colour ? { borderLeft: `3px solid ${area.colour}` } : undefined}
                         >
-                          <div className="font-mono text-2xs font-bold text-white truncate leading-tight">
+                          <div className={`font-mono text-2xs font-bold truncate leading-tight ${blocked ? 'text-grey-light' : 'text-white'}`}>
                             {formatEventTime(event)} {event.title}
                           </div>
                           <div className="font-mono text-2xs text-grey-light truncate leading-tight">
