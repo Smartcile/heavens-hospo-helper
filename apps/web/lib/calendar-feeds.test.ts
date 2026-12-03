@@ -41,6 +41,19 @@ describe('expandRoomFeed', () => {
     expect(rows[0].name).toBe('HUI ROOM')
   })
 
+  it('expands a modern base64 embed into the real calendar ids', () => {
+    const embed =
+      'https://calendar.google.com/calendar/embed?height=600&wkst=1&src=YXRocWR4dnF6bTFkd2k0QGdyb3VwLmNhbGVuZGFyLmdvb2dsZS5jb20&src=Y18xODg1YTFiMmMzZDRlNWY2QGdyb3VwLmNhbGVuZGFyLmdvb2dsZS5jb20&color=%230B8043'
+    const rows = expandRoomFeed('EVENTS', embed)
+    expect(rows).toHaveLength(2)
+    expect(rows.map((r) => r.name)).toEqual(['EVENTS 1', 'EVENTS 2'])
+    expect(rows.map((r) => r.url)).toEqual([
+      'https://calendar.google.com/calendar/ical/athqdxvqzm1dwi4%40group.calendar.google.com/public/basic.ics',
+      'https://calendar.google.com/calendar/ical/c_1885a1b2c3d4e5f6%40group.calendar.google.com/public/basic.ics',
+    ])
+    expect(rows.every((r) => r.source === 'GOOGLE')).toBe(true)
+  })
+
   it('returns empty for unusable links', () => {
     expect(expandRoomFeed('X', '')).toEqual([])
     expect(expandRoomFeed('X', 'not-a-url')).toEqual([])
@@ -52,6 +65,12 @@ describe('suggestRoomName', () => {
   it('extracts the Google calendar id local-part', () => {
     const url = 'https://calendar.google.com/calendar/ical/hmsccomms%40gmail.com/public/basic.ics'
     expect(suggestRoomName(url)).toBe('HMSCCOMMS')
+  })
+
+  it('reads a readable room name from a decoded modern-embed feed', () => {
+    const url =
+      'https://calendar.google.com/calendar/ical/athqdxvqzm1dwi4%40group.calendar.google.com/public/basic.ics'
+    expect(suggestRoomName(url)).toBe('ATHQDXVQZM1DWI4')
   })
 
   it('returns null when there is no calendar id', () => {

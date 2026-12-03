@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
+import { localDateKey } from '@/lib/weather'
 
 const {
   prisma,
@@ -70,6 +71,12 @@ function allKeys(value: unknown, keys: string[] = []): string[] {
   return keys
 }
 
+/** The day after a `YYYY-MM-DD` key (calendar arithmetic, no tz/time maths). */
+function nextDayKey(key: string): string {
+  const [year, month, day] = key.split('-').map(Number)
+  return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10)
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER', venueId: 'v1' } })
@@ -97,17 +104,20 @@ beforeEach(() => {
 
 describe('GET /api/admin/dashboard/widgets weather projection', () => {
   it('returns today + tomorrow verdicts when the venue has weather configured', async () => {
+    const timezone = 'Pacific/Auckland'
+    const todayKey = localDateKey(Date.now(), timezone)
+    const tomorrowKey = nextDayKey(todayKey)
     getVenueWeather.mockResolvedValue({
       configured: true,
       stale: false,
-      venue: { timezone: 'Pacific/Auckland' },
+      venue: { timezone },
       days: [
         {
-          day: { date: '2026-12-03', conditionLabel: 'CLOUDY', tempMaxC: 21, windSpeedMaxKph: 38, windDirection: 'SW' },
+          day: { date: todayKey, conditionLabel: 'CLOUDY', tempMaxC: 21, windSpeedMaxKph: 38, windDirection: 'SW' },
           verdict: 'BAD',
         },
         {
-          day: { date: '2026-12-04', conditionLabel: 'CLEAR', tempMaxC: 24, windSpeedMaxKph: 12, windDirection: 'NE' },
+          day: { date: tomorrowKey, conditionLabel: 'CLEAR', tempMaxC: 24, windSpeedMaxKph: 12, windDirection: 'NE' },
           verdict: 'GOOD',
         },
       ],
@@ -116,8 +126,8 @@ describe('GET /api/admin/dashboard/widgets weather projection', () => {
     const body = await res.json()
     expect(body.weather).toMatchObject({
       stale: false,
-      today: { date: '2026-12-03', verdict: 'BAD' },
-      tomorrow: { date: '2026-12-04', verdict: 'GOOD' },
+      today: { date: todayKey, verdict: 'BAD' },
+      tomorrow: { date: tomorrowKey, verdict: 'GOOD' },
     })
   })
 
