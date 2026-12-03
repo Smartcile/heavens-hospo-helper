@@ -371,6 +371,53 @@ describe('summariseHealthProbe — /api/health with the /api/status fallback', (
     expect(detail.message).not.toContain('connection refused')
   })
 
+  it('names only a partially unreadable source as ATTENTION, never UNAVAILABLE', () => {
+    const detail = summariseHealthProbe({
+      health: ok({
+        ok: false,
+        sources: [
+          { name: 'warehouse', state: 'fresh' },
+          {
+            name: 'SwiftPOS',
+            state: 'unknown',
+            lastError: 'ledger unavailable',
+            watermarkAt: '2026-11-10T04:00:00Z',
+          },
+        ],
+      }),
+      status: null,
+      now: NOW,
+    })
+    expect(detail).toMatchObject({ ok: false, degraded: true, unreadable: false })
+    expect(detail.message).toBe(
+      'HEALTH: ATTENTION — SWIFTPOS UNREADABLE — WAREHOUSE SYNCED 20 DAYS AGO',
+    )
+    expect(detail.message).not.toContain('UNAVAILABLE')
+  })
+
+  it('treats a bare unknown (never run) as degraded but a running source as healthy', () => {
+    const unknown = summariseHealthProbe({
+      health: ok({ ok: true, sources: [{ name: 'warehouse', state: 'unknown' }] }),
+      status: null,
+      now: NOW,
+    })
+    expect(unknown).toMatchObject({ ok: true, degraded: true, unreadable: false })
+    expect(unknown.message).toBe('HEALTH: ATTENTION — WAREHOUSE UNKNOWN')
+    // An identity-OK snapshot with a never-run source is amber, not green.
+    expect(
+      swiftPosHealthTone({ ok: true, identity: { status: 'OK' }, health: unknown }),
+    ).toBe('WARN')
+
+    // A live sync in progress is not a failure.
+    const running = summariseHealthProbe({
+      health: ok({ ok: true, sources: [{ name: 'warehouse', state: 'running' }] }),
+      status: null,
+      now: NOW,
+    })
+    expect(running).toMatchObject({ ok: true, degraded: false })
+    expect(running.message).toBe('HEALTH: OK')
+  })
+
   it('prefers the newest watermarkAt, then lastSuccess.finishedAt, then legacy lastSyncAt', () => {
     const viaFinished = summariseHealthProbe({
       health: ok({

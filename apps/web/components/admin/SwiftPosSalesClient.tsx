@@ -314,8 +314,10 @@ export function SwiftPosSalesClient({
   }[tone]
   const toneBorder = tone === 'DANGER' ? 'border-danger' : 'border-grey-mid'
   // Amber is either "the identity is unverified" (older build) or "the link
-  // works but the vendor reports a stale/unreadable warehouse source".
+  // works but the vendor reports a stale/unknown/unreadable warehouse source".
   const healthDegraded = snapshot?.health?.degraded === true || snapshot?.health?.ok === false
+  const dataUnavailable =
+    identityStatus === 'OK' && snapshot?.health?.unreadable === true
   const verdict =
     tone === 'OK'
       ? 'CONNECTED'
@@ -324,7 +326,9 @@ export function SwiftPosSalesClient({
           ? 'ATTENTION'
           : 'IDENTITY UNVERIFIED'
         : tone === 'DANGER'
-          ? 'NOT CONNECTED'
+          ? dataUnavailable
+            ? 'DATA UNAVAILABLE'
+            : 'NOT CONNECTED'
           : 'NOT CHECKED YET'
   const lastChecked = describeSwiftPosAge(
     snapshot?.checkedAt ?? health?.lastCheckAt ?? null,

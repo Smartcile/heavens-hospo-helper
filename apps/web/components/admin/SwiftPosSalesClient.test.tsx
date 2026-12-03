@@ -179,6 +179,31 @@ describe('SwiftPosSalesClient', () => {
     ).toBeTruthy()
   })
 
+  it('shows DATA UNAVAILABLE (red) when the identity is OK but every source is unreadable', async () => {
+    useFetch({
+      health: {
+        snapshot: snapshot('OK', {
+          health: {
+            source: 'HEALTH',
+            available: true,
+            lastSyncAt: null,
+            ok: false,
+            degraded: true,
+            unreadable: true,
+            message: 'HEALTH: UNAVAILABLE — WAREHOUSE UNREADABLE',
+          },
+        }),
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('● DATA UNAVAILABLE')).toBeTruthy())
+    expect(screen.getByText('● DATA UNAVAILABLE').className).toContain('text-danger')
+    expect(screen.queryByText('● NOT CONNECTED')).toBeNull()
+    expect(screen.getByText('HEALTH: UNAVAILABLE — WAREHOUSE UNREADABLE')).toBeTruthy()
+  })
+
   it('shows red for a MISSING identity when the link itself failed', async () => {
     useFetch({
       health: {

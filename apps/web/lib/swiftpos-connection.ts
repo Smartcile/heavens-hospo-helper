@@ -224,7 +224,7 @@ export interface SwiftPosHealthDetail {
    * the old behaviour when it is `null`/missing.
    */
   ok?: boolean | null
-  /** A stale source, an unreadable source, or `ok: false` — never green. */
+  /** `ok: false`, a stale source, or a never-run/unknown source — never green. */
   degraded?: boolean
   /** Every expected source is `unknown` with a `lastError` (warehouse down). */
   unreadable?: boolean
@@ -380,8 +380,8 @@ function healthSourceName(name: string): string {
 /**
  * Build the health detail from the two best-effort probes:
  * - `/api/health` answers → read the pinned verdict (`ok` + per-source `state`)
- *   and name the first stale/unreadable source; raw ledger messages are never
- *   echoed.
+ *   and name the first stale/unknown/unreadable source; raw ledger messages are
+ *   never echoed.
  * - it does not → `/api/status` answers → `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK`.
  * - neither answers → `HEALTH: NOT AVAILABLE`.
  */
@@ -392,11 +392,12 @@ export function summariseHealthProbe(input: SummariseHealthProbeInput): SwiftPos
     const sources = parseHealthSources(body)
     const expected = sources.filter((source) => source.expected)
     const stale = expected.find((source) => source.state === 'stale')
-    const unreadableSources = expected.filter(
-      (source) => source.state === 'unknown' && source.lastError !== null,
-    )
+    const unknownSources = expected.filter((source) => source.state === 'unknown')
+    const unreadableSources = unknownSources.filter((source) => source.lastError !== null)
     const unreadable = expected.length > 0 && unreadableSources.length === expected.length
-    const degraded = ok === false || stale !== undefined || unreadableSources.length > 0
+    // `running` is a live sync in progress, not a failure. A never-run source
+    // (`unknown`, even with no lastError) is not fresh, so it degrades too.
+    const degraded = ok === false || stale !== undefined || unknownSources.length > 0
     // Newest warehouse watermark: watermarkAt → lastSuccess.finishedAt → the
     // legacy top-level `lastSyncAt` scan.
     const lastSyncAt =
@@ -407,15 +408,23 @@ export function summariseHealthProbe(input: SummariseHealthProbeInput): SwiftPos
     const ageSuffix = age ? ` — WAREHOUSE SYNCED ${age}` : ''
 
     let message: string
-    if (unreadableSources.length > 0) {
+    if (unreadable) {
       message = `HEALTH: UNAVAILABLE — ${healthSourceName(unreadableSources[0].name)} UNREADABLE${ageSuffix}`
+    } else if (unreadableSources.length > 0) {
+      // Only some expected sources are unreadable — the link itself is up.
+      message = `HEALTH: ATTENTION — ${healthSourceName(unreadableSources[0].name)} UNREADABLE${ageSuffix}`
+    } else if (stale) {
+      message = `HEALTH: ATTENTION — ${healthSourceName(stale.name)} STALE${ageSuffix}`
+    } else if (unknownSources.length > 0) {
+      message = `HEALTH: ATTENTION — ${healthSourceName(unknownSources[0].name)} UNKNOWN${ageSuffix}`
     } else if (degraded) {
-      const flagged =
-        stale ??
-        expected.find(
-          (source) =>
-            source.state !== '' && source.state !== 'fresh' && source.state !== 'running',
-        )
+      const flagged = expected.find(
+        (source) =>
+          source.state !== '' &&
+          source.state !== 'fresh' &&
+          source.state !== 'running' &&
+          source.state !== 'disabled',
+      )
       message = flagged
         ? `HEALTH: ATTENTION — ${healthSourceName(flagged.name)} ${flagged.state.toUpperCase()}${ageSuffix}`
         : `HEALTH: ATTENTION — WAREHOUSE NOT FRESH${ageSuffix}`

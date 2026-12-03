@@ -130,18 +130,21 @@ The pinned v1 shape is:
 `ok` is `false` iff a source is stale. HHH's verdict:
 
 - **degraded** = `ok: false`, **or** any expected source is `stale`, **or** any
-  expected source is `unknown` with a non-null `lastError`;
+  expected source is `unknown` (never run), with or without a `lastError`;
 - **unreadable** = every expected source is `unknown` with a `lastError`
   (warehouse unreachable) — the strip goes red, not amber;
+- **running** is a live sync in progress, so it is healthy, not degraded;
 - the age comes from the **newest** `watermarkAt`, falling back to
   `lastSuccess.finishedAt` and then the legacy `lastSyncAt`;
 - `disabled` sources are never treated as expected.
 
 | Vendor result | Health line | Strip |
 |---|---|---|
-| `ok: true`, expected sources `fresh`/`disabled` | `HEALTH: OK — WAREHOUSE SYNCED <age>` | green |
+| `ok: true`, expected sources `fresh`/`running`/`disabled` | `HEALTH: OK — WAREHOUSE SYNCED <age>` | green |
 | `ok: false` or an expected source `stale` | `HEALTH: ATTENTION — <SOURCE> STALE — WAREHOUSE SYNCED <age>` | **amber** — `ATTENTION` |
-| an expected source `unknown` with `lastError` | `HEALTH: UNAVAILABLE — <SOURCE> UNREADABLE — WAREHOUSE SYNCED <age>` | amber; red when every expected source is unreadable |
+| an expected source `unknown` (never run) | `HEALTH: ATTENTION — <SOURCE> UNKNOWN — WAREHOUSE SYNCED <age>` | **amber** — `ATTENTION` |
+| some expected sources `unknown` with `lastError` | `HEALTH: ATTENTION — <SOURCE> UNREADABLE — WAREHOUSE SYNCED <age>` | **amber** — `ATTENTION` |
+| every expected source `unknown` with `lastError` | `HEALTH: UNAVAILABLE — <SOURCE> UNREADABLE — WAREHOUSE SYNCED <age>` | red — `DATA UNAVAILABLE` when the identity is `OK` |
 | a cached snapshot written before this parser | its stored `health.message` | old behaviour (no verdict fields) |
 | `/api/status` fallback | `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK — WAREHOUSE SYNCED <age>` | unaffected |
 | neither endpoint | `HEALTH: NOT AVAILABLE` | unaffected |
@@ -182,7 +185,7 @@ counts, the health line, `LAST CHECKED <age>` and the effective URL, plus
 | Identity `OK` but the health verdict is degraded (stale/unknown) | **amber** — `ATTENTION`, not `CONNECTED` |
 | Identity `MISSING` **and lookups answered** (older build) | **amber** — `IDENTITY UNVERIFIED`, not a failure |
 | `MISMATCH` / `AUTH_REQUIRED` / `UNREACHABLE`, or `MISSING` with a failed lookup | red |
-| Every expected health source unreadable | red |
+| Every expected health source unreadable | red — `DATA UNAVAILABLE` when the identity is `OK` |
 | No check has run | grey — `NOT CHECKED YET` |
 | Venue has no `swiftPosBaseUrl` | grey — `NOT CONFIGURED`, not an outage |
 | No `ops.inventory.view` grant | grey — `NO ACCESS TO SWIFT POS HEALTH`, not an outage |
@@ -207,6 +210,8 @@ Example snapshot health lines:
 ```
 HEALTH: OK — WAREHOUSE SYNCED 4 MIN AGO
 HEALTH: ATTENTION — SWIFTPOS STALE — WAREHOUSE SYNCED 20 DAYS AGO
+HEALTH: ATTENTION — WAREHOUSE UNKNOWN
+HEALTH: ATTENTION — SWIFTPOS UNREADABLE — WAREHOUSE SYNCED 20 DAYS AGO
 HEALTH: UNAVAILABLE — WAREHOUSE UNREADABLE — WAREHOUSE SYNCED 20 DAYS AGO
 HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK — WAREHOUSE SYNCED 4 MIN AGO
 HEALTH: NOT AVAILABLE
@@ -323,7 +328,9 @@ container is the container itself — use `host.docker.internal` or the LAN/WG I
 - The strip shows the identity, lookups counts, the health line
   (`HEALTH: OK — …` when `/api/health` answers; `HEALTH: NOT AVAILABLE` on a
   build with neither endpoint) and `LAST CHECKED`; TEST CONNECTION refreshes it.
-  With a stale `/api/health` source the strip is amber `ATTENTION`, never green.
+  With a stale/unknown `/api/health` source (or only some sources unreadable)
+  the strip is amber `ATTENTION`, never green; every expected source unreadable
+  is red `DATA UNAVAILABLE`.
 - Lookups counts render; STAFF SYNC, MENU LINKS, DOCKETS and SALES all answer.
   A negative-quantity docket line (a vendor reversal) is never rendered as an
   ordered item — the card reports `N REVERSALS HIDDEN`, and a docket with only

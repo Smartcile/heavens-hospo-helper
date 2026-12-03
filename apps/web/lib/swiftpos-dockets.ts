@@ -37,9 +37,9 @@ export interface KitchenDocket {
   /**
    * Negative-quantity vendor lines (reversals/voids) excluded from `lines`.
    * The raw payload keeps them for diagnostics; the kitchen never sees them
-   * as ordered items.
+   * as ordered items. Optional so hand-built/legacy payloads stay type-safe.
    */
-  hiddenReversals: number
+  hiddenReversals?: number
 }
 
 export interface DocketWindow {
