@@ -313,11 +313,16 @@ export function SwiftPosSalesClient({
     IDLE: 'text-grey-light',
   }[tone]
   const toneBorder = tone === 'DANGER' ? 'border-danger' : 'border-grey-mid'
+  // Amber is either "the identity is unverified" (older build) or "the link
+  // works but the vendor reports a stale/unreadable warehouse source".
+  const healthDegraded = snapshot?.health?.degraded === true || snapshot?.health?.ok === false
   const verdict =
     tone === 'OK'
       ? 'CONNECTED'
       : tone === 'WARN'
-        ? 'IDENTITY UNVERIFIED'
+        ? identityStatus !== 'MISSING' && healthDegraded
+          ? 'ATTENTION'
+          : 'IDENTITY UNVERIFIED'
         : tone === 'DANGER'
           ? 'NOT CONNECTED'
           : 'NOT CHECKED YET'

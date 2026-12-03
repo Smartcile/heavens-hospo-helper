@@ -293,9 +293,23 @@ describe('summariseHealthProbe — /api/health with the /api/status fallback', (
   const ok = (body: unknown) => ({ httpStatus: 200, body })
   const missing = { httpStatus: 404, body: null }
 
-  it('uses /api/health when it answers and reports the warehouse sync age', () => {
+  it('reads the pinned verdict: ok:true with fresh sources is green', () => {
     const detail = summariseHealthProbe({
-      health: ok({ sources: [{ name: 'warehouse', lastSyncAt: '2026-11-30T03:56:00Z' }] }),
+      health: ok({
+        checkedAt: '2026-11-30T03:59:00Z',
+        ok: true,
+        sources: [
+          {
+            name: 'warehouse',
+            label: 'Warehouse',
+            state: 'fresh',
+            expected: true,
+            watermarkAt: '2026-11-30T03:56:00Z',
+            lastSuccess: { finishedAt: '2026-11-30T03:55:00Z' },
+            lastError: null,
+          },
+        ],
+      }),
       status: null,
       now: NOW,
     })
@@ -303,8 +317,102 @@ describe('summariseHealthProbe — /api/health with the /api/status fallback', (
       source: 'HEALTH',
       available: true,
       lastSyncAt: '2026-11-30T03:56:00Z',
-      message: 'HEALTH: WAREHOUSE SYNCED 4 MIN AGO',
+      ok: true,
+      degraded: false,
+      unreadable: false,
+      message: 'HEALTH: OK — WAREHOUSE SYNCED 4 MIN AGO',
     })
+  })
+
+  it('flags a stale source (ok:false) and names the source + newest watermark age', () => {
+    const detail = summariseHealthProbe({
+      health: ok({
+        ok: false,
+        sources: [
+          { name: 'SwiftPOS', state: 'stale', watermarkAt: '2026-11-10T04:00:00Z' },
+        ],
+      }),
+      status: null,
+      now: NOW,
+    })
+    expect(detail).toMatchObject({ source: 'HEALTH', available: true, ok: false, degraded: true })
+    expect(detail.unreadable).toBe(false)
+    expect(detail.message).toBe(
+      'HEALTH: ATTENTION — SWIFTPOS STALE — WAREHOUSE SYNCED 20 DAYS AGO',
+    )
+  })
+
+  it('flags an unknown source carrying a lastError as unavailable/degraded', () => {
+    const detail = summariseHealthProbe({
+      health: ok({
+        ok: false,
+        sources: [
+          {
+            name: 'warehouse',
+            state: 'unknown',
+            lastError: 'SQL Server unreachable — connection refused',
+            watermarkAt: '2026-11-09T04:00:00Z',
+          },
+        ],
+      }),
+      status: null,
+      now: NOW,
+    })
+    expect(detail).toMatchObject({
+      source: 'HEALTH',
+      available: true,
+      ok: false,
+      degraded: true,
+      unreadable: true,
+    })
+    expect(detail.message).toBe(
+      'HEALTH: UNAVAILABLE — WAREHOUSE UNREADABLE — WAREHOUSE SYNCED 21 DAYS AGO',
+    )
+    expect(detail.message).not.toContain('connection refused')
+  })
+
+  it('prefers the newest watermarkAt, then lastSuccess.finishedAt, then legacy lastSyncAt', () => {
+    const viaFinished = summariseHealthProbe({
+      health: ok({
+        ok: true,
+        sources: [
+          {
+            name: 'warehouse',
+            state: 'fresh',
+            lastSuccess: { finishedAt: '2026-11-30T03:50:00Z' },
+          },
+        ],
+      }),
+      status: null,
+      now: NOW,
+    })
+    expect(viaFinished.lastSyncAt).toBe('2026-11-30T03:50:00Z')
+    expect(viaFinished.message).toBe('HEALTH: OK — WAREHOUSE SYNCED 10 MIN AGO')
+
+    // A legacy /api/health body with only a lastSyncAt still works.
+    const legacy = summariseHealthProbe({
+      health: ok({ sources: [{ name: 'warehouse', lastSyncAt: '2026-11-30T03:56:00Z' }] }),
+      status: null,
+      now: NOW,
+    })
+    expect(legacy.lastSyncAt).toBe('2026-11-30T03:56:00Z')
+    expect(legacy.message).toBe('HEALTH: OK — WAREHOUSE SYNCED 4 MIN AGO')
+  })
+
+  it('tolerates PascalCase sources/verdict and ignores disabled sources', () => {
+    const detail = summariseHealthProbe({
+      health: ok({
+        Ok: true,
+        Sources: [
+          { Name: 'Warehouse', State: 'Fresh', WatermarkAt: '2026-11-30T03:56:00Z' },
+          { Name: 'Off', State: 'Disabled', LastError: 'not used' },
+        ],
+      }),
+      status: null,
+      now: NOW,
+    })
+    expect(detail.degraded).toBe(false)
+    expect(detail.message).toBe('HEALTH: OK — WAREHOUSE SYNCED 4 MIN AGO')
   })
 
   it('falls back to /api/status and labels the fallback', () => {
@@ -317,6 +425,9 @@ describe('summariseHealthProbe — /api/health with the /api/status fallback', (
     expect(detail.message).toBe(
       'HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK — WAREHOUSE SYNCED 4 MIN AGO',
     )
+    // The fallback has no vendor verdict — reads keep the old behaviour.
+    expect(detail.ok).toBeUndefined()
+    expect(detail.degraded).toBeUndefined()
   })
 
   it('reports HEALTH: NOT AVAILABLE when both endpoints are absent', () => {
@@ -366,9 +477,17 @@ describe('swiftPosHealthTone — MISSING is amber, never green', () => {
   const identity = (status: 'OK' | 'MISSING' | 'MISMATCH' | 'AUTH_REQUIRED' | 'UNREACHABLE') => ({
     status,
   })
+  const health = (overrides: Record<string, unknown> = {}) => ({
+    available: true,
+    ok: true,
+    degraded: false,
+    unreadable: false,
+    ...overrides,
+  })
 
   it('is green only for an OK identity with a successful check', () => {
     expect(swiftPosHealthTone({ ok: true, identity: identity('OK') })).toBe('OK')
+    expect(swiftPosHealthTone({ ok: true, identity: identity('OK'), health: health() })).toBe('OK')
     expect(swiftPosHealthTone({ ok: false, identity: identity('OK') })).toBe('DANGER')
   })
 
@@ -380,8 +499,30 @@ describe('swiftPosHealthTone — MISSING is amber, never green', () => {
 
   it('is red for MISMATCH / AUTH_REQUIRED / UNREACHABLE', () => {
     for (const status of ['MISMATCH', 'AUTH_REQUIRED', 'UNREACHABLE'] as const) {
-      expect(swiftPosHealthTone({ ok: true, identity: identity(status) })).toBe('DANGER')
+      expect(swiftPosHealthTone({ ok: true, identity: identity(status), health: health() })).toBe(
+        'DANGER',
+      )
     }
+  })
+
+  it('warns when the identity is fine but the vendor health verdict is degraded', () => {
+    expect(
+      swiftPosHealthTone({ ok: true, identity: identity('OK'), health: health({ ok: false, degraded: true }) }),
+    ).toBe('WARN')
+    // An older cached health detail has no ok/degraded — old behaviour.
+    expect(
+      swiftPosHealthTone({ ok: true, identity: identity('OK'), health: { available: true } }),
+    ).toBe('OK')
+  })
+
+  it('is red when every expected health source is unreadable', () => {
+    expect(
+      swiftPosHealthTone({
+        ok: true,
+        identity: identity('OK'),
+        health: health({ ok: false, degraded: true, unreadable: true }),
+      }),
+    ).toBe('DANGER')
   })
 
   it('is idle before any check has run', () => {
