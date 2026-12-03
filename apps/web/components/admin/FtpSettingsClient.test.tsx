@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { FtpSettingsClient } from './FtpSettingsClient'
 
 const fetchMock = vi.fn()
@@ -104,6 +104,29 @@ describe('FtpSettingsClient', () => {
     expect(screen.getByText('4 HOUR CAR PARK')).toBeInTheDocument()
     expect(screen.getAllByText('STAFF CAR PARK').length).toBeGreaterThan(0)
     expect(screen.getByText('https://venue.nz/park')).toBeInTheDocument()
+  })
+
+  it('groups the settings sections into two columns', async () => {
+    install()
+    render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('FREE THE PARKING (FTP)')
+
+    const left = screen.getByTestId('ftp-column-left')
+    expect(within(left).getByText('CUSTOMER KIOSK')).toBeInTheDocument()
+    expect(within(left).getByText('CUSTOMER ENTRY (EVENT GUESTS)')).toBeInTheDocument()
+    expect(within(left).getByText('90 MINUTE CAR PARK')).toBeInTheDocument()
+    expect(within(left).queryByText('4 HOUR CAR PARK')).toBeNull()
+
+    const right = screen.getByTestId('ftp-column-right')
+    expect(within(right).getByText('4 HOUR CAR PARK')).toBeInTheDocument()
+    expect(within(right).getAllByText('STAFF CAR PARK').length).toBeGreaterThan(0)
+    expect(within(right).queryByText('CUSTOMER KIOSK')).toBeNull()
+
+    // The page header and the action bar stay full width, outside both columns.
+    expect(within(left).queryByText('FREE THE PARKING (FTP)')).toBeNull()
+    expect(within(right).queryByRole('button', { name: 'SAVE FTP SETTINGS' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'SAVE FTP SETTINGS' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '↻ RELOAD' })).toBeInTheDocument()
   })
 
   it('saves the FTP fields', async () => {
