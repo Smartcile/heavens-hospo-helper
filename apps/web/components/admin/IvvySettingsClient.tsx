@@ -102,6 +102,7 @@ export function IvvySettingsClient({
   const [spaceError, setSpaceError] = useState('')
   const [roomsBusy, setRoomsBusy] = useState(false)
   const [roomsMessage, setRoomsMessage] = useState('')
+  const [creatingSpaceId, setCreatingSpaceId] = useState<number | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -285,6 +286,38 @@ export function IvvySettingsClient({
     setRoomsMessage(`SAVED ${body.updated ?? 0} ROOM MAPPING${body.updated === 1 ? '' : 'S'}`)
     void loadRooms(false)
   }
+
+  async function createRoom(space: { id: number; name: string }) {
+    if (
+      !window.confirm(
+        `CREATE A ROOM "${space.name}" AND MAP IT TO IVVY SPACE #${space.id}?`,
+      )
+    ) {
+      return
+    }
+    setCreatingSpaceId(space.id)
+    setRoomsMessage('')
+    const res = await fetch('/api/admin/areas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ venueId, name: space.name, ivvySpaceId: space.id }),
+    })
+    const body = (await res.json().catch(() => ({}))) as { error?: string }
+    setCreatingSpaceId(null)
+    if (!res.ok) {
+      setRoomsMessage(body.error ?? 'COULD NOT CREATE THE ROOM')
+      return
+    }
+    setRoomsMessage(`CREATED ${space.name.toUpperCase()}`)
+    // Reload the rooms only — the loaded iVvy space list is kept, so the new
+    // room appears mapped and the space leaves the unmapped list.
+    void loadRooms(false)
+  }
+
+  const mappedSpaceIds = new Set(
+    rooms.map((r) => r.ivvySpaceId).filter((id): id is number => id != null),
+  )
+  const unmappedSpaces = (spaces ?? []).filter((s) => !mappedSpaceIds.has(s.id))
 
   const disabled = !canEdit || shared || loading
 
@@ -545,6 +578,44 @@ export function IvvySettingsClient({
               </div>
             ))}
           </div>
+        )}
+        {spaces ? (
+          <div className="space-y-2 border-t border-grey-mid pt-3">
+            <h3 className="font-mono text-xs uppercase tracking-wider text-grey-light">
+              IVVY SPACES NOT MAPPED
+            </h3>
+            {unmappedSpaces.length === 0 ? (
+              <p className="font-mono text-xs text-grey-light">EVERY IVVY SPACE IS MAPPED TO A ROOM.</p>
+            ) : (
+              <div className="divide-y divide-grey-mid border border-grey-mid">
+                {unmappedSpaces.map((space) => (
+                  <div
+                    key={space.id}
+                    data-testid="ivvy-unmapped-space"
+                    className="flex flex-wrap items-center gap-2 p-2"
+                  >
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-white">
+                      {space.name} (#{space.id})
+                    </span>
+                    {canEdit && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => createRoom(space)}
+                        loading={creatingSpaceId === space.id}
+                      >
+                        CREATE ROOM
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            PRESS LOAD IVVY SPACES TO SEE WHICH SPACES HAVE NO ROOM.
+          </p>
         )}
       </Panel>
     </div>

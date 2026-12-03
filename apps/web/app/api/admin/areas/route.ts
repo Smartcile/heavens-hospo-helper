@@ -108,6 +108,7 @@ export async function POST(req: NextRequest) {
     capacity?: number | string | null
     notes?: string | null
     url?: string | null
+    ivvySpaceId?: number | string | null
   } | null
 
   const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
@@ -122,6 +123,38 @@ export async function POST(req: NextRequest) {
     : Number(body.capacity)
   if (capacity !== null && (!Number.isInteger(capacity) || capacity < 0)) {
     return NextResponse.json({ error: 'CAPACITY MUST BE A WHOLE NUMBER' }, { status: 400 })
+  }
+
+  // A room may be created straight from an unmapped iVvy function space (#253):
+  // one space maps to one room, so the mapping is written with the create.
+  let ivvySpaceId: number | null = null
+  const rawSpaceId = body?.ivvySpaceId
+  if (rawSpaceId !== null && rawSpaceId !== undefined && String(rawSpaceId).trim() !== '') {
+    const parsed = Number(rawSpaceId)
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      return NextResponse.json({ error: 'IVVY SPACE IDS MUST BE WHOLE NUMBERS' }, { status: 422 })
+    }
+    ivvySpaceId = parsed
+  }
+
+  let staleMapping: { id: string } | null = null
+  if (ivvySpaceId !== null) {
+    const mapped = await prisma.area.findFirst({
+      where: { deletedAt: null, ivvySpaceId, ...areaWhereForVenues([venueId]) },
+      select: { id: true, name: true },
+    })
+    if (mapped) {
+      return NextResponse.json(
+        { error: `SPACE #${ivvySpaceId} IS ALREADY MAPPED TO ${mapped.name}` },
+        { status: 409 },
+      )
+    }
+    // The unique key spans soft-deleted rows, so release a stale mapping in the
+    // transaction instead of letting the insert fail with a raw P2002.
+    staleMapping = await prisma.area.findFirst({
+      where: { venueId, ivvySpaceId, deletedAt: { not: null } },
+      select: { id: true },
+    })
   }
 
   const url = (body?.url ?? '').trim()
@@ -149,6 +182,9 @@ export async function POST(req: NextRequest) {
   const sortOrder = (last?.sortOrder ?? -1) + 1
 
   const area = await prisma.$transaction(async (tx) => {
+    if (staleMapping) {
+      await tx.area.update({ where: { id: staleMapping.id }, data: { ivvySpaceId: null } })
+    }
     const created = await tx.area.create({
       data: {
         venueId,
@@ -157,6 +193,7 @@ export async function POST(req: NextRequest) {
         floorPlanId: body?.floorPlanId || null,
         capacity,
         notes: body?.notes?.trim() || null,
+        ivvySpaceId,
         sortOrder,
       },
     })
