@@ -48,8 +48,9 @@ interface VenueForSync {
 
 async function loadFeeds(venue: VenueForSync): Promise<RoomFeed[]> {
   // Off = no feed rows and no legacy URL fallback. Checked at the top so a
-  // disabled venue is a true no-op (no query, no fetch, no sweep).
-  if (venue.calendarImportEnabled === false) return []
+  // disabled venue is a true no-op (no query, no fetch, no sweep). Fails closed
+  // if the flag is ever missing from a caller's select.
+  if (!venue.calendarImportEnabled) return []
 
   const rows = await prisma.calendarFeed.findMany({
     where: { venueId: venue.id, deletedAt: null, isActive: true },

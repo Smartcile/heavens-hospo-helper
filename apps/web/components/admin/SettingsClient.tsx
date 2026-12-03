@@ -99,6 +99,7 @@ export function SettingsClient({
   const [venueId, setVenueId] = useState(sessionVenueId)
   const [loadedUrl, setLoadedUrl] = useState('')
   const [googleCalendarUrl, setGoogleCalendarUrl] = useState('')
+  const [icalFeedUrl, setIcalFeedUrl] = useState('')
   const [calendarImportEnabled, setCalendarImportEnabled] = useState(true)
   const [refresh, setRefresh] = useState('0')
   const [intSaving, setIntSaving] = useState(false)
@@ -194,6 +195,7 @@ export function SettingsClient({
     setVenueId(v.id)
     setLoadedUrl(v.loadedRosterUrl ?? '')
     setGoogleCalendarUrl(v.googleCalendarUrl ?? '')
+    setIcalFeedUrl(v.icalFeedUrl ?? '')
     setCalendarImportEnabled(v.calendarImportEnabled ?? true)
     setRefresh(String(v.externalRefreshMinutes ?? 0))
     setLockDays(String(v.availabilityLockDays ?? 0))
@@ -305,7 +307,7 @@ export function SettingsClient({
     if (!venueId) return
     if (
       !confirm(
-        'REMOVE THE GOOGLE CALENDAR LINK? THIS ALSO REMOVES THE CALENDAR → EVENTS IFRAME. EXISTING IMPORTED EVENTS AND FEEDS ARE NOT DELETED.',
+        'REMOVE THE GOOGLE CALENDAR LINK AND THE LEGACY .ICS SUBSCRIPTION? THIS ALSO REMOVES THE CALENDAR → EVENTS IFRAME. EXISTING IMPORTED EVENTS AND FEEDS ARE NOT DELETED.',
       )
     ) {
       return
@@ -317,13 +319,17 @@ export function SettingsClient({
       body: JSON.stringify({
         loadedRosterUrl: loadedUrl,
         googleCalendarUrl: '',
+        icalFeedUrl: '',
         calendarImportEnabled,
         externalRefreshMinutes: Number(refresh),
       }),
     })
     setIntSaving(false)
     if (r.ok) {
+      const v = await r.json()
+      setVenues((prev) => prev.map((x) => (x.id === v.id ? { ...x, ...v } : x)))
       setGoogleCalendarUrl('')
+      setIcalFeedUrl('')
       setIntMessage('LINK REMOVED')
     } else setIntMessage('REMOVE FAILED')
   }
@@ -490,6 +496,17 @@ export function SettingsClient({
           <Textarea label="Loaded roster — public link (live embed tab only)" value={loadedUrl} onChange={(e) => setLoadedUrl(e.target.value)} placeholder="https://loadedhub.com/App/PublicRoster#/roster/..." />
           <Select label="Auto-refresh / re-sync interval" value={refresh} onChange={(e) => setRefresh(e.target.value)} options={REFRESH_OPTIONS} />
           <Textarea label="Google Calendar — embed link (live embed + planner import)" value={googleCalendarUrl} onChange={(e) => setGoogleCalendarUrl(e.target.value)} placeholder="https://calendar.google.com/calendar/embed?src=..." />
+          {icalFeedUrl && (
+            <div className="border border-grey-mid p-3 space-y-1">
+              <div className="font-mono text-2xs uppercase text-grey-light tracking-wider">
+                Legacy .ics subscription — imported, read-only
+              </div>
+              <div className="font-mono text-xs text-white break-all">{icalFeedUrl}</div>
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                REMOVE GOOGLE CALENDAR LINK ALSO CLEARS THIS SUBSCRIPTION.
+              </p>
+            </div>
+          )}
 
           <div className="border border-grey-mid p-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
