@@ -24,13 +24,16 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   const body = await req.json()
-  const { name, address, timezone, isActive, loadedRosterUrl, googleCalendarUrl, icalFeedUrl, swiftPosBaseUrl, externalRefreshMinutes, availabilityLockDays, availabilityCutoff, availabilityPresets, staffCanDeleteAvailabilityComments, workerSessionTimeoutMinutes, sharingEnabled, sharedWooVenueId, latitude, longitude, locationLabel, weatherEnabled } = body
+  const { name, address, timezone, isActive, loadedRosterUrl, googleCalendarUrl, icalFeedUrl, calendarImportEnabled, swiftPosBaseUrl, externalRefreshMinutes, availabilityLockDays, availabilityCutoff, availabilityPresets, staffCanDeleteAvailabilityComments, workerSessionTimeoutMinutes, sharingEnabled, sharedWooVenueId, latitude, longitude, locationLabel, weatherEnabled } = body
 
   const data: Record<string, unknown> = {}
   // Integration settings — editable by an admin or the venue's own manager.
   if (loadedRosterUrl !== undefined) data.loadedRosterUrl = loadedRosterUrl?.trim() || null
   if (googleCalendarUrl !== undefined) data.googleCalendarUrl = googleCalendarUrl?.trim() || null
   if (icalFeedUrl !== undefined) data.icalFeedUrl = icalFeedUrl?.trim() || null
+  // Calendar import switch (#254) — off stops new imports/feed creation only;
+  // existing events and feeds are left for the admin to remove.
+  if (calendarImportEnabled !== undefined) data.calendarImportEnabled = calendarImportEnabled === true
   // SwiftDOSnet base URL — the SwiftPOS sales feed that drives consumption.
   // http/https only: HHH never holds a SQL Server driver/host/port, so SQL
   // schemes, userinfo, a query/hash and ports 1433/1434 are rejected (422).

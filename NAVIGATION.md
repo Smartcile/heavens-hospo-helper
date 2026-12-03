@@ -156,7 +156,7 @@ keeping other query params.
 
 | Tab | What it does |
 |---|---|
-| **GENERAL** | Integrations (Loaded roster embed + auto-refresh interval), WooCommerce (store keys, webhook secret, order field mapping, API keys — plugin-paired stores show MANAGED BY PLUGIN read-only with MANUAL OVERRIDE), DEMO VENUE, BACKUP & RESTORE, VENUE SHARING, NZ break entitlements, default venue, change password/PIN |
+| **GENERAL** | Integrations (Loaded roster embed, Google Calendar link + calendar import on/off + auto-refresh interval), WooCommerce (store keys, webhook secret, order field mapping, API keys — plugin-paired stores show MANAGED BY PLUGIN read-only with MANUAL OVERRIDE), DEMO VENUE, BACKUP & RESTORE, VENUE SHARING, NZ break entitlements, default venue, change password/PIN |
 | **VENUE SETUP** | Stand up a venue in one place: **LOCATION** (address, Open-Meteo GEOCODE, lat/lon, map preview, timezone confirmation and the WEATHER toggle — hidden module until saved + enabled), **venues** (add / remove test ones), **roles** (Positions — with training requirements, team readiness, default access, per-role rate), **departments** and **sections** (add / edit / delete without leaving the page) |
 | **STRUCTURE** | The org tree + workflow node map (TREE/MAP) — moved here from the sidebar |
 | **ROOMS** | Event spaces (Areas) as a compact table (name, pax max, table plan, calendars) with a modal editor per room. Calendars are attached to a room or deliberately UNASSIGNED — a calendar never creates a room. Also lists likely-junk rooms (names that look like calendar ids) with RE-HOME / REMOVE. Guarded by the `team` grant (the room/calendar APIs use `team.roster.view|edit`) |

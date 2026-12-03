@@ -7,9 +7,12 @@
  * importable URL (a multi-`src` Google embed expands to one feed per calendar)
  * and names it from the calendar id so the manager can rename it to the room.
  *
- * Idempotent: a venue that already has any CalendarFeed row is skipped, and the
- * legacy venue columns are left untouched (the sync still uses them as a
- * fallback while a venue has no feeds).
+ * Idempotent: a venue that already has any live CalendarFeed row is skipped, a
+ * venue with calendar import switched off (#254) is skipped, and the legacy
+ * venue columns are left untouched (the sync still uses them as a fallback
+ * while a venue has no feeds).
+ *
+ * Not wired into the boot entrypoint since #252 — kept correct for manual runs.
  *
  * Must run AFTER `prisma db push` (the new table is created by it).
  *
@@ -17,54 +20,34 @@
  */
 
 import { prisma } from '../index'
-import { googleEmbedToIcal } from '../../../apps/web/lib/ical'
-
-function suggestName(url: string, index: number, total: number): string {
-  const m = url.match(/\/ical\/([^/]+)\//i)
-  if (m) {
-    const id = decodeURIComponent(m[1])
-    const local = id.split('@')[0]?.replace(/[^a-z0-9]+/gi, ' ').trim()
-    if (local && local.length > 1) {
-      const base = local.toUpperCase()
-      return total > 1 ? `${base} ${index + 1}` : base
-    }
-  }
-  return `ROOM ${index + 1}`
-}
+import { planCalendarFeedMigration } from './calendar-feed-migration'
 
 async function main() {
   const venues = await prisma.venue.findMany({
     where: { deletedAt: null },
-    select: { id: true, name: true, googleCalendarUrl: true, icalFeedUrl: true },
+    select: {
+      id: true,
+      name: true,
+      googleCalendarUrl: true,
+      icalFeedUrl: true,
+      calendarImportEnabled: true,
+    },
   })
 
   let created = 0
   let skipped = 0
+  let disabled = 0
 
   for (const venue of venues) {
     const existing = await prisma.calendarFeed.count({
       where: { venueId: venue.id, deletedAt: null },
     })
-    if (existing > 0) {
-      skipped++
+    const rows = planCalendarFeedMigration({ ...venue, existingFeeds: existing })
+    if (!rows) {
+      if (!venue.calendarImportEnabled) disabled++
+      else if (existing > 0) skipped++
       continue
     }
-
-    const rows: { name: string; url: string; source: 'GOOGLE' | 'ICAL' }[] = []
-
-    const google = (venue.googleCalendarUrl ?? '').trim()
-    if (google) {
-      const urls = googleEmbedToIcal(google)
-      urls.forEach((url, i) => rows.push({ name: suggestName(url, i, urls.length), url, source: 'GOOGLE' }))
-    }
-
-    const ical = (venue.icalFeedUrl ?? '').trim()
-    if (ical) {
-      const url = ical.replace(/^webcal:\/\//i, 'https://')
-      rows.push({ name: suggestName(url, rows.length, rows.length + 1), url, source: 'ICAL' })
-    }
-
-    if (rows.length === 0) continue
 
     let sortOrder = 0
     for (const row of rows) {
@@ -75,7 +58,9 @@ async function main() {
     }
   }
 
-  console.log(`[calendar-feeds] created ${created} feed(s) across ${venues.length} venue(s), ${skipped} already had feeds`)
+  console.log(
+    `[calendar-feeds] created ${created} feed(s) across ${venues.length} venue(s), ${skipped} already had feeds, ${disabled} with calendar import disabled`,
+  )
 }
 
 main()
