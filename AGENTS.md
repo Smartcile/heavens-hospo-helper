@@ -1956,6 +1956,26 @@ updated). PRs 2-5 of #221 remain; the Bearer auth client is blocked on
 SwiftDOSnet #17.
 
 
+**SwiftPOS health + docket hardening (#255, #256, built 2026-12).**
+`lib/swiftpos-connection.ts` `summariseHealthProbe` now parses the pinned v1
+`/api/health` shape - top-level `ok`, `sources[].state`, `watermarkAt` and
+`lastSuccess.finishedAt` - instead of scanning for `lastSyncAt`.
+`SwiftPosHealthDetail` gains optional `ok` / `degraded` / `unreadable`; cached
+snapshots without them keep the old path. `HEALTH: OK` is shown only when the
+vendor is not degraded; a stale or unknown expected source renders
+`HEALTH: ATTENTION - <SOURCE> <STATE>` and an all-unreadable set renders
+`HEALTH: UNAVAILABLE - <SOURCE> UNREADABLE`. `swiftPosHealthTone` makes a
+reachable-but-degraded link amber (`ATTENTION`); all sources unreadable is red
+`DATA UNAVAILABLE` while identity is OK. `running` counts as healthy, and the
+`/api/status?limit=1` fallback is unchanged. `lib/swiftpos-dockets.ts` drops
+`quantity < 0` reversal lines (counted in the additive `hiddenReversals`, shown
+as `N REVERSAL(S) HIDDEN` on the dockets header) and drops a docket left with no
+lines; zero-qty/instruction lines are kept. The dashboard ATTENTION widget
+remains connectivity-based (follow-up). Vendor companions merged in SwiftDOSnet:
+#37 covers projection order, #38 negative-quantity docket filter, #40 additive
+`degraded` on `/api/health`; #39 documents that mirror-snapshot lookups can
+differ from live SQL.
+
 ### Guest parking (Scan2Pay) — optional, OFF by default (built 2026-11)
 
 Registers a guest's number plate with the Scan2Pay carpark so they get the
