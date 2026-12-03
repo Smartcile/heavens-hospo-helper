@@ -34,6 +34,12 @@ export interface KitchenDocket {
   /** Wall-clock `yyyy-MM-dd HH:mm:ss`. */
   opened: string
   lines: DocketLine[]
+  /**
+   * Negative-quantity vendor lines (reversals/voids) excluded from `lines`.
+   * The raw payload keeps them for diagnostics; the kitchen never sees them
+   * as ordered items. Optional so hand-built/legacy payloads stay type-safe.
+   */
+  hiddenReversals?: number
 }
 
 export interface DocketWindow {
@@ -104,12 +110,17 @@ export function parseKitchenDockets(raw: unknown): KitchenDocket[] {
     const transactionId = num(pick(r, 'transactionId', 'TransactionId', 'TransactionID'))
     if (!transactionId) continue
     const rawLines = pick(r, 'lines', 'Lines')
-    const lines = Array.isArray(rawLines)
+    const parsedLines = Array.isArray(rawLines)
       ? rawLines.flatMap((l) => {
           const line = parseLine(l)
           return line ? [line] : []
         })
       : []
+    // A reversal is a negative-qty line, never an ordered item. Zero-qty lines
+    // (instruction / modifier rows) stay. A docket whose only lines are
+    // reversals has nothing to cook, so it is dropped entirely.
+    const lines = parsedLines.filter((line) => line.quantity >= 0)
+    if (parsedLines.length > 0 && lines.length === 0) continue
     out.push({
       transactionId,
       tableNumber: num(pick(r, 'tableNumber', 'TableNumber')),
@@ -120,6 +131,7 @@ export function parseKitchenDockets(raw: unknown): KitchenDocket[] {
       terminal: str(pick(r, 'terminal', 'Terminal')),
       opened: str(pick(r, 'opened', 'Opened')),
       lines,
+      hiddenReversals: parsedLines.length - lines.length,
     })
   }
   return out

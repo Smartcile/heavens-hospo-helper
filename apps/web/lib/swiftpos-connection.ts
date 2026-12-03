@@ -187,9 +187,10 @@ export function parseSwiftPosVersion(raw: unknown): SwiftPosIdentity {
 }
 
 // ── Health detail (`/api/health`, falling back to `/api/status`) ──────
-// `/api/diagnostics` is NOT part of the contract and is never called. `/api/health`
-// (SwiftDOSnet issue #4 — per-source freshness / worker state) does not exist on
-// every build yet, so the check degrades to `/api/status` (`lastSyncAt`) and then
+// `/api/diagnostics` is NOT part of the contract and is never called. The v1
+// `/api/health` shape carries the vendor's own verdict (`ok`, per-source
+// `state` / `watermarkAt` / `lastError`), which is read below; older builds do
+// not answer it, so the check degrades to `/api/status` (`lastSyncAt`) and then
 // to an explicit `HEALTH: NOT AVAILABLE`. The health detail never decides whether
 // the connection works — `/api/lookups` does that.
 
@@ -217,6 +218,16 @@ export interface SwiftPosHealthDetail {
   lastSyncAt: string | null
   /** Plain-English, all caps: `HEALTH: …`. */
   message: string
+  /**
+   * The vendor's top-level `/api/health` verdict. Absent on a cached snapshot /
+   * `/api/status` fallback written before the verdict parser — reads must keep
+   * the old behaviour when it is `null`/missing.
+   */
+  ok?: boolean | null
+  /** `ok: false`, a stale source, or a never-run/unknown source — never green. */
+  degraded?: boolean
+  /** Every expected source is `unknown` with a `lastError` (warehouse down). */
+  unreadable?: boolean
 }
 
 export const SWIFTPOS_HEALTH_UNAVAILABLE: SwiftPosHealthDetail = {
@@ -291,22 +302,137 @@ export interface SummariseHealthProbeInput {
   now: Date
 }
 
+/** One `/api/health` source row, normalised (camel/Pascal tolerant). */
+interface SwiftPosHealthSourceRow {
+  name: string
+  state: string
+  expected: boolean
+  lastError: string | null
+  watermarkAt: string | null
+  finishedAt: string | null
+}
+
+function isoText(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) return value.trim()
+  if (value instanceof Date) return value.toISOString()
+  return null
+}
+
+/** The `/api/health` `sources` array with each row's verdict + watermark. */
+function parseHealthSources(raw: unknown): SwiftPosHealthSourceRow[] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
+  const list = pick(raw as Record<string, unknown>, 'sources', 'Sources')
+  if (!Array.isArray(list)) return []
+  const out: SwiftPosHealthSourceRow[] = []
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue
+    const o = entry as Record<string, unknown>
+    const name = str(pick(o, 'name', 'Name', 'label', 'Label'))
+    if (!name) continue
+    const state = str(pick(o, 'state', 'State')).toLowerCase()
+    const lastSuccess = pick(o, 'lastSuccess', 'LastSuccess')
+    out.push({
+      name,
+      state,
+      // `disabled` sources are configured off, so they are never "expected";
+      // an omitted flag means the source should run.
+      expected: pick(o, 'expected', 'Expected') !== false && state !== 'disabled',
+      lastError: str(pick(o, 'lastError', 'LastError')) || null,
+      watermarkAt: isoText(pick(o, 'watermarkAt', 'WatermarkAt')),
+      finishedAt:
+        lastSuccess && typeof lastSuccess === 'object'
+          ? isoText(pick(lastSuccess as Record<string, unknown>, 'finishedAt', 'FinishedAt'))
+          : null,
+    })
+  }
+  return out
+}
+
+/** Newest parseable timestamp — waterfall age never picks a stale source. */
+function newestStamp(values: (string | null)[]): string | null {
+  let best: string | null = null
+  let bestMs = Number.NEGATIVE_INFINITY
+  for (const value of values) {
+    if (!value) continue
+    const ms = new Date(value).getTime()
+    if (Number.isNaN(ms) || ms <= bestMs) continue
+    best = value
+    bestMs = ms
+  }
+  return best
+}
+
+/** Top-level `ok` (camel/Pascal, boolean or `"true"`/`"false"`). */
+function parseHealthVerdict(raw: unknown): boolean | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const value = pick(raw as Record<string, unknown>, 'ok', 'Ok', 'OK')
+  if (typeof value === 'boolean') return value
+  const text = str(value).toLowerCase()
+  if (text === 'true') return true
+  if (text === 'false') return false
+  return null
+}
+
+function healthSourceName(name: string): string {
+  return name.trim().toUpperCase() || 'WAREHOUSE'
+}
+
 /**
  * Build the health detail from the two best-effort probes:
- * - `/api/health` answers → use it (freshness / worker state).
+ * - `/api/health` answers → read the pinned verdict (`ok` + per-source `state`)
+ *   and name the first stale/unknown/unreadable source; raw ledger messages are
+ *   never echoed.
  * - it does not → `/api/status` answers → `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK`.
  * - neither answers → `HEALTH: NOT AVAILABLE`.
  */
 export function summariseHealthProbe(input: SummariseHealthProbeInput): SwiftPosHealthDetail {
   if (probeAvailable(input.health)) {
-    const lastSyncAt = extractLastSyncAt(input.health?.body)
+    const body = input.health?.body
+    const ok = parseHealthVerdict(body)
+    const sources = parseHealthSources(body)
+    const expected = sources.filter((source) => source.expected)
+    const stale = expected.find((source) => source.state === 'stale')
+    const unknownSources = expected.filter((source) => source.state === 'unknown')
+    const unreadableSources = unknownSources.filter((source) => source.lastError !== null)
+    const unreadable = expected.length > 0 && unreadableSources.length === expected.length
+    // `running` is a live sync in progress, not a failure. A never-run source
+    // (`unknown`, even with no lastError) is not fresh, so it degrades too.
+    const degraded = ok === false || stale !== undefined || unknownSources.length > 0
+    // Newest warehouse watermark: watermarkAt → lastSuccess.finishedAt → the
+    // legacy top-level `lastSyncAt` scan.
+    const lastSyncAt =
+      newestStamp(sources.map((source) => source.watermarkAt)) ??
+      newestStamp(sources.map((source) => source.finishedAt)) ??
+      extractLastSyncAt(body)
     const age = describeSwiftPosAge(lastSyncAt, input.now)
-    return {
-      source: 'HEALTH',
-      available: true,
-      lastSyncAt,
-      message: age ? `HEALTH: WAREHOUSE SYNCED ${age}` : 'HEALTH: OK',
+    const ageSuffix = age ? ` — WAREHOUSE SYNCED ${age}` : ''
+
+    let message: string
+    if (unreadable) {
+      message = `HEALTH: UNAVAILABLE — ${healthSourceName(unreadableSources[0].name)} UNREADABLE${ageSuffix}`
+    } else if (unreadableSources.length > 0) {
+      // Only some expected sources are unreadable — the link itself is up.
+      message = `HEALTH: ATTENTION — ${healthSourceName(unreadableSources[0].name)} UNREADABLE${ageSuffix}`
+    } else if (stale) {
+      message = `HEALTH: ATTENTION — ${healthSourceName(stale.name)} STALE${ageSuffix}`
+    } else if (unknownSources.length > 0) {
+      message = `HEALTH: ATTENTION — ${healthSourceName(unknownSources[0].name)} UNKNOWN${ageSuffix}`
+    } else if (degraded) {
+      const flagged = expected.find(
+        (source) =>
+          source.state !== '' &&
+          source.state !== 'fresh' &&
+          source.state !== 'running' &&
+          source.state !== 'disabled',
+      )
+      message = flagged
+        ? `HEALTH: ATTENTION — ${healthSourceName(flagged.name)} ${flagged.state.toUpperCase()}${ageSuffix}`
+        : `HEALTH: ATTENTION — WAREHOUSE NOT FRESH${ageSuffix}`
+    } else {
+      message = `HEALTH: OK${ageSuffix}`
     }
+
+    return { source: 'HEALTH', available: true, lastSyncAt, message, ok, degraded, unreadable }
   }
 
   if (probeAvailable(input.status)) {
@@ -494,6 +620,16 @@ export type SwiftPosHealthTone = 'OK' | 'WARN' | 'DANGER' | 'IDLE'
 export interface SwiftPosHealthToneInput {
   ok?: boolean | null
   identity?: { status?: SwiftPosIdentityStatus | string | null } | null
+  /**
+   * The cached `/api/health` detail. Older snapshots have no `ok`/`degraded`/
+   * `unreadable`, so the tone keeps today's behaviour for them.
+   */
+  health?: {
+    available?: boolean
+    ok?: boolean | null
+    degraded?: boolean
+    unreadable?: boolean
+  } | null
 }
 
 export function swiftPosHealthTone(
@@ -507,7 +643,15 @@ export function swiftPosHealthTone(
   if (status === 'MISMATCH' || status === 'AUTH_REQUIRED' || status === 'UNREACHABLE') {
     return 'DANGER'
   }
-  // `OK`, or a legacy cached snapshot with no identity: trust the check result.
+  // The identity is fine, but a stale/unreadable warehouse source is never
+  // green. Every expected source unreadable is an outage, not a warning.
+  const health = snapshot.health
+  if (health?.available === true) {
+    if (health.unreadable === true) return 'DANGER'
+    if (health.degraded === true || health.ok === false) return 'WARN'
+  }
+  // `OK`, or a legacy cached snapshot with no identity/health verdict: trust
+  // the check result.
   return snapshot.ok === true ? 'OK' : 'DANGER'
 }
 

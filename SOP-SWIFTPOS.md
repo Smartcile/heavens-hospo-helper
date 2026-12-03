@@ -69,12 +69,12 @@ an unreachable target until it is re-saved.
 
 Endpoints HHH consumes: `/api/version`, `/api/lookups`, `/api/products`,
 `/api/analytics/sales`, `/api/table-tracking/kitchen-dockets`. The connection
-check additionally probes **`/api/health`** (per-source freshness / worker
-state) with **`/api/status`** (`lastSyncAt`) as the fallback.
+check additionally probes **`/api/health`** (the vendor's own per-source
+freshness verdict) with **`/api/status`** (`lastSyncAt`) as the fallback.
 `/api/diagnostics` is **not** part of the HHH contract and is never called.
 
-> **Not shipped yet:** the local 4-day-old SwiftDOSnet build answers neither
-> `/api/health` nor `/api/status`. That is supported — the strip and snapshot
+> **Older builds:** a SwiftDOSnet build that predates `/api/health` (or answers
+> neither `/api/health` nor `/api/status`) is supported — the strip and snapshot
 > show `HEALTH: NOT AVAILABLE`, and the connection still reads as connected
 > when `/api/lookups` answers.
 
@@ -102,14 +102,52 @@ stage requires `OK`.
 1. the `/api/version` identity handshake (forced — never the 5-minute cache);
 2. `GET /api/lookups` — proves the API's active read path and counts
    locations/terminals/clerks;
-3. best-effort `GET /api/health`; if that endpoint is absent,
+3. best-effort `GET /api/health` — reads the vendor's verdict directly:
+   top-level `ok`, `sources[].state` (`fresh | stale | running | unknown |
+   disabled`), `sources[].lastError`, `sources[].watermarkAt` and
+   `sources[].lastSuccess.finishedAt`. If the endpoint is absent,
    `GET /api/status?limit=1` (`lastSyncAt`), labelled
    `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK`; if both are absent,
    `HEALTH: NOT AVAILABLE`.
 
 Health detail is **best-effort only** — a missing or failing `/api/health` and
 `/api/status` never makes a reachable link fail. `/api/diagnostics` is never
-called.
+called. The parser never echoes a raw vendor/ledger message; it names the
+source and its state in plain English.
+
+### Health verdict (`/api/health`)
+
+The pinned v1 shape is:
+
+```json
+{ "checkedAt": "…", "ok": true,
+  "sources": [{ "name": "warehouse", "label": "Warehouse", "state": "fresh",
+                "expected": true, "watermarkAt": "…", "lastSuccess": { "finishedAt": "…" },
+                "lastError": null }],
+  "importer": { "…": "…" } }
+```
+
+`ok` is `false` iff a source is stale. HHH's verdict:
+
+- **degraded** = `ok: false`, **or** any expected source is `stale`, **or** any
+  expected source is `unknown` (never run), with or without a `lastError`;
+- **unreadable** = every expected source is `unknown` with a `lastError`
+  (warehouse unreachable) — the strip goes red, not amber;
+- **running** is a live sync in progress, so it is healthy, not degraded;
+- the age comes from the **newest** `watermarkAt`, falling back to
+  `lastSuccess.finishedAt` and then the legacy `lastSyncAt`;
+- `disabled` sources are never treated as expected.
+
+| Vendor result | Health line | Strip |
+|---|---|---|
+| `ok: true`, expected sources `fresh`/`running`/`disabled` | `HEALTH: OK — WAREHOUSE SYNCED <age>` | green |
+| `ok: false` or an expected source `stale` | `HEALTH: ATTENTION — <SOURCE> STALE — WAREHOUSE SYNCED <age>` | **amber** — `ATTENTION` |
+| an expected source `unknown` (never run) | `HEALTH: ATTENTION — <SOURCE> UNKNOWN — WAREHOUSE SYNCED <age>` | **amber** — `ATTENTION` |
+| some expected sources `unknown` with `lastError` | `HEALTH: ATTENTION — <SOURCE> UNREADABLE — WAREHOUSE SYNCED <age>` | **amber** — `ATTENTION` |
+| every expected source `unknown` with `lastError` | `HEALTH: UNAVAILABLE — <SOURCE> UNREADABLE — WAREHOUSE SYNCED <age>` | red — `DATA UNAVAILABLE` when the identity is `OK` |
+| a cached snapshot written before this parser | its stored `health.message` | old behaviour (no verdict fields) |
+| `/api/status` fallback | `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK — WAREHOUSE SYNCED <age>` | unaffected |
+| neither endpoint | `HEALTH: NOT AVAILABLE` | unaffected |
 
 The result is cached on the venue:
 
@@ -143,9 +181,11 @@ counts, the health line, `LAST CHECKED <age>` and the effective URL, plus
 
 | State | Colour |
 |---|---|
-| Identity `OK` and lookups answered | green |
-| Identity `MISSING` **and lookups answered** (older build) | **amber** — unverified identity, not a failure |
+| Identity `OK`, lookups answered and health `ok`/fresh | green — `CONNECTED` |
+| Identity `OK` but the health verdict is degraded (stale/unknown) | **amber** — `ATTENTION`, not `CONNECTED` |
+| Identity `MISSING` **and lookups answered** (older build) | **amber** — `IDENTITY UNVERIFIED`, not a failure |
 | `MISMATCH` / `AUTH_REQUIRED` / `UNREACHABLE`, or `MISSING` with a failed lookup | red |
+| Every expected health source unreadable | red — `DATA UNAVAILABLE` when the identity is `OK` |
 | No check has run | grey — `NOT CHECKED YET` |
 | Venue has no `swiftPosBaseUrl` | grey — `NOT CONFIGURED`, not an outage |
 | No `ops.inventory.view` grant | grey — `NO ACCESS TO SWIFT POS HEALTH`, not an outage |
@@ -168,7 +208,11 @@ counts, the health line, `LAST CHECKED <age>` and the effective URL, plus
 Example snapshot health lines:
 
 ```
-HEALTH: WAREHOUSE SYNCED 4 MIN AGO
+HEALTH: OK — WAREHOUSE SYNCED 4 MIN AGO
+HEALTH: ATTENTION — SWIFTPOS STALE — WAREHOUSE SYNCED 20 DAYS AGO
+HEALTH: ATTENTION — WAREHOUSE UNKNOWN
+HEALTH: ATTENTION — SWIFTPOS UNREADABLE — WAREHOUSE SYNCED 20 DAYS AGO
+HEALTH: UNAVAILABLE — WAREHOUSE UNREADABLE — WAREHOUSE SYNCED 20 DAYS AGO
 HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK — WAREHOUSE SYNCED 4 MIN AGO
 HEALTH: NOT AVAILABLE
 ```
@@ -282,9 +326,15 @@ container is the container itself — use `host.docker.internal` or the LAN/WG I
 - HHH points at `http://host.docker.internal:5080`.
 - Identity: `MISSING` is allowed here (amber); an `OK` is better.
 - The strip shows the identity, lookups counts, the health line
-  (`HEALTH: NOT AVAILABLE` on the current build) and `LAST CHECKED`; TEST
-  CONNECTION refreshes it.
+  (`HEALTH: OK — …` when `/api/health` answers; `HEALTH: NOT AVAILABLE` on a
+  build with neither endpoint) and `LAST CHECKED`; TEST CONNECTION refreshes it.
+  With a stale/unknown `/api/health` source (or only some sources unreadable)
+  the strip is amber `ATTENTION`, never green; every expected source unreadable
+  is red `DATA UNAVAILABLE`.
 - Lookups counts render; STAFF SYNC, MENU LINKS, DOCKETS and SALES all answer.
+  A negative-quantity docket line (a vendor reversal) is never rendered as an
+  ordered item — the card reports `N REVERSALS HIDDEN`, and a docket with only
+  reversals does not appear.
 - SALES with **two locations selected** → the report shows `BY LOCATION /
   TERMINAL`, merged totals, `CALLS` and `COMPLETE`. Pick a range wider than 31
   days → the `WIDE RANGE` warning. Select enough values to exceed 16

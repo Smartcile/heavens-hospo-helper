@@ -150,6 +150,60 @@ describe('SwiftPosSalesClient', () => {
     expect(screen.getByText('MISSING — AUTH NONE')).toBeTruthy()
   })
 
+  it('shows ATTENTION (amber) when the identity is OK but the health verdict is degraded', async () => {
+    useFetch({
+      health: {
+        snapshot: snapshot('OK', {
+          health: {
+            source: 'HEALTH',
+            available: true,
+            lastSyncAt: '2026-11-10T04:00:00Z',
+            ok: false,
+            degraded: true,
+            unreadable: false,
+            message: 'HEALTH: ATTENTION — SWIFTPOS STALE — WAREHOUSE SYNCED 20 DAYS AGO',
+          },
+        }),
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('● ATTENTION')).toBeTruthy())
+    const verdict = screen.getByText('● ATTENTION')
+    expect(verdict.className).toContain('text-warning')
+    expect(verdict.className).not.toContain('text-success')
+    expect(screen.queryByText('● CONNECTED')).toBeNull()
+    expect(
+      screen.getByText('HEALTH: ATTENTION — SWIFTPOS STALE — WAREHOUSE SYNCED 20 DAYS AGO'),
+    ).toBeTruthy()
+  })
+
+  it('shows DATA UNAVAILABLE (red) when the identity is OK but every source is unreadable', async () => {
+    useFetch({
+      health: {
+        snapshot: snapshot('OK', {
+          health: {
+            source: 'HEALTH',
+            available: true,
+            lastSyncAt: null,
+            ok: false,
+            degraded: true,
+            unreadable: true,
+            message: 'HEALTH: UNAVAILABLE — WAREHOUSE UNREADABLE',
+          },
+        }),
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('● DATA UNAVAILABLE')).toBeTruthy())
+    expect(screen.getByText('● DATA UNAVAILABLE').className).toContain('text-danger')
+    expect(screen.queryByText('● NOT CONNECTED')).toBeNull()
+    expect(screen.getByText('HEALTH: UNAVAILABLE — WAREHOUSE UNREADABLE')).toBeTruthy()
+  })
+
   it('shows red for a MISSING identity when the link itself failed', async () => {
     useFetch({
       health: {

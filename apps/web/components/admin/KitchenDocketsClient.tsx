@@ -157,6 +157,11 @@ function DocketCard({ docket }: { docket: KitchenDocket }) {
         <div className="font-mono text-2xs uppercase text-grey-light mt-0.5">
           {[docket.clerk, docket.terminal, docket.opened].filter(Boolean).join(' · ') || '—'}
         </div>
+        {(docket.hiddenReversals ?? 0) > 0 && (
+          <div className="font-mono text-2xs uppercase text-warning mt-0.5">
+            {docket.hiddenReversals} REVERSAL{docket.hiddenReversals === 1 ? '' : 'S'} HIDDEN
+          </div>
+        )}
       </div>
       <div className="divide-y divide-grey-mid">
         {docket.lines.length === 0 && (

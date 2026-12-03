@@ -178,7 +178,7 @@ describe('checkSwiftPosVenue', () => {
       counts: { locations: 3, terminals: 12, clerks: 63 },
       health: { source: 'HEALTH', available: true, lastSyncAt: '2026-11-12T15:56:00Z' },
     })
-    expect(result.snapshot.health.message).toBe('HEALTH: WAREHOUSE SYNCED 4 MIN AGO')
+    expect(result.snapshot.health.message).toBe('HEALTH: OK — WAREHOUSE SYNCED 4 MIN AGO')
     expect(venueMock.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'v1' },
