@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   decryptSecret,
   encryptSecret,
@@ -90,5 +90,31 @@ describe('secret-encryption', () => {
     expect(isEncryptedSecret('')).toBe(false)
     expect(isEncryptedSecret('$2a$10$abcdefghijklmnopqrstuv')).toBe(false)
     expect(isEncryptedSecret('v1:aaaa:bbbb:cccc')).toBe(false)
+  })
+
+  it('throws in production instead of silently using the dev fallback key', () => {
+    delete process.env.PARKING_SECRET_KEY
+    delete process.env.NEXTAUTH_SECRET
+    vi.stubEnv('NODE_ENV', 'production')
+    try {
+      expect(() => encryptSecret('1234')).toThrow(/PARKING_SECRET_KEY/)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('warns once and still works in development when no key is set', () => {
+    delete process.env.PARKING_SECRET_KEY
+    delete process.env.NEXTAUTH_SECRET
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const encrypted = encryptSecret('1234')
+      expect(decryptSecret(encrypted)).toBe('1234')
+      encryptSecret('5678')
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(String(warn.mock.calls[0][0])).toMatch(/INSECURE development key/)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

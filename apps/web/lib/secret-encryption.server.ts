@@ -5,9 +5,10 @@
 //   v1:<iv base64>:<tag base64>:<ciphertext base64>
 //
 // The key comes from the optional PARKING_SECRET_KEY, falling back to a
-// documented derivation from NEXTAUTH_SECRET + a context string. Rotating either
-// value makes existing encrypted copies unrevealable — the bcrypt/sha256 hashes
-// still verify logins and claims, and an admin simply sets a new value.
+// documented derivation from NEXTAUTH_SECRET + a context string. Rotating
+// PARKING_SECRET_KEY — or rotating NEXTAUTH_SECRET while PARKING_SECRET_KEY is
+// blank — makes existing encrypted copies unrevealable. The bcrypt/sha256
+// hashes still verify logins and claims, and an admin sets a new value.
 //
 // Never log a plaintext secret. The encrypted copy is display-only; the hash
 // remains the verification source.
@@ -18,14 +19,29 @@ const VERSION = 'v1'
 const IV_BYTES = 12
 const TAG_BYTES = 16
 const KEY_CONTEXT = 'hospo-ops:secret-encryption:v1'
+const DEV_FALLBACK_KEY = 'fallback-dev-secret-change-in-prod'
+
+let warnedMissingKey = false
 
 /** Base material for the key: the explicit env first, then NEXTAUTH_SECRET. */
 function keyMaterial(): string {
-  return (
-    process.env.PARKING_SECRET_KEY?.trim() ||
-    process.env.NEXTAUTH_SECRET?.trim() ||
-    'fallback-dev-secret-change-in-prod'
-  )
+  const explicit = process.env.PARKING_SECRET_KEY?.trim()
+  if (explicit) return explicit
+  const nextauth = process.env.NEXTAUTH_SECRET?.trim()
+  if (nextauth) return nextauth
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'PARKING_SECRET_KEY or NEXTAUTH_SECRET is required to encrypt revealable secrets',
+    )
+  }
+  if (!warnedMissingKey) {
+    warnedMissingKey = true
+    // Loud but one-time, and never includes a secret value.
+    console.warn(
+      '[secret-encryption] PARKING_SECRET_KEY and NEXTAUTH_SECRET are unset — using an INSECURE development key. Set one before deploying.',
+    )
+  }
+  return DEV_FALLBACK_KEY
 }
 
 /** 32-byte AES key derived from the key material + a fixed context string. */

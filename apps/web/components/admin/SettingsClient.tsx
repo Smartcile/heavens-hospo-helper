@@ -83,6 +83,7 @@ export function SettingsClient({
   // Change PIN
   const [newPin, setNewPin] = useState('')
   const [confirmPin, setConfirmPin] = useState('')
+  const [generatedPin, setGeneratedPin] = useState('')
   const [pinSaving, setPinSaving] = useState(false)
   const [pinMessage, setPinMessage] = useState('')
   const [pinError, setPinError] = useState('')
@@ -269,7 +270,7 @@ export function SettingsClient({
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: newPin }),
     })
     setPinSaving(false)
-    if (r.ok) { setPinMessage('PIN UPDATED'); setNewPin(''); setConfirmPin('') }
+    if (r.ok) { setPinMessage('PIN UPDATED'); setNewPin(''); setConfirmPin(''); setGeneratedPin('') }
     else { const d = await r.json(); setPinError(d.error ?? 'UPDATE FAILED') }
   }
 
@@ -795,7 +796,7 @@ export function SettingsClient({
           <div className="space-y-3">
             <div className="flex items-end gap-2">
               <div className="flex-1">
-                <Input label="New PIN (2-4 digits)" type="password" value={newPin} onChange={(e) => setNewPin(e.target.value)} placeholder="••••" maxLength={4} />
+                <Input label="New PIN (2-4 digits)" type="password" value={newPin} onChange={(e) => { setNewPin(e.target.value); setGeneratedPin('') }} placeholder="••••" maxLength={4} />
               </div>
               <Button
                 type="button"
@@ -803,6 +804,7 @@ export function SettingsClient({
                   const generated = generateStaffPin()
                   setNewPin(generated)
                   setConfirmPin(generated)
+                  setGeneratedPin(generated)
                 }}
                 size="sm"
                 variant="ghost"
@@ -810,7 +812,12 @@ export function SettingsClient({
                 GENERATE
               </Button>
             </div>
-            <Input label="Confirm" type="password" value={confirmPin} onChange={(e) => setConfirmPin(e.target.value)} placeholder="••••" maxLength={4} />
+            {generatedPin && (
+              <p className="font-mono text-xs uppercase text-success" aria-live="polite">
+                GENERATED PIN: <span className="tracking-widest text-white">{generatedPin}</span>
+              </p>
+            )}
+            <Input label="Confirm" type="password" value={confirmPin} onChange={(e) => { setConfirmPin(e.target.value); setGeneratedPin('') }} placeholder="••••" maxLength={4} />
             {pinError && <p className="font-mono text-xs text-danger">{pinError}</p>}
             {pinMessage && <p className="font-mono text-xs text-success">{pinMessage}</p>}
             <Button onClick={handleChangePin} loading={pinSaving} size="sm" variant="ghost">UPDATE PIN</Button>

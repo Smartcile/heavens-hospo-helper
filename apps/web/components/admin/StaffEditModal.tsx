@@ -64,6 +64,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
   const [positionRates, setPositionRates] = useState<Record<string, string>>({})
   const [venueIds, setVenueIds] = useState<string[]>([])
   const [pin, setPin] = useState('')
+  const [generatedPin, setGeneratedPin] = useState('')
   const [revealedPin, setRevealedPin] = useState('')
   const [revealBusy, setRevealBusy] = useState(false)
   const [password, setPassword] = useState('')
@@ -328,9 +329,18 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
           )}
 
           <div className="space-y-2">
-            <Input label={isWebUser ? 'Floor PIN — optional (leave blank to keep)' : 'New PIN (leave blank to keep)'} type="password" value={pin} onChange={(e) => setPin(e.target.value)} placeholder="••••" maxLength={4} pattern="\d{2,4}" />
+            <Input label={isWebUser ? 'Floor PIN — optional (leave blank to keep)' : 'New PIN (leave blank to keep)'} type="password" value={pin} onChange={(e) => { setPin(e.target.value); setGeneratedPin('') }} placeholder="••••" maxLength={4} pattern="\d{2,4}" />
             <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" size="sm" variant="ghost" onClick={() => setPin(generateStaffPin())}>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  const generated = generateStaffPin()
+                  setPin(generated)
+                  setGeneratedPin(generated)
+                }}
+              >
                 GENERATE
               </Button>
               {isAdmin && staff.pinSet && (
@@ -344,6 +354,11 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
                 </p>
               )}
             </div>
+            {generatedPin && (
+              <p className="font-mono text-xs uppercase text-success" aria-live="polite">
+                GENERATED PIN: <span className="tracking-widest text-white">{generatedPin}</span>
+              </p>
+            )}
             {isAdmin && staff.pinSet && !revealedPin && (
               <p className="font-mono text-2xs uppercase text-grey-light">
                 REVEAL SHOWS THE CURRENT PIN. A PIN SET BEFORE THIS FEATURE SHOWS SET A NEW PIN TO

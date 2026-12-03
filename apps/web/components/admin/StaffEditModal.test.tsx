@@ -97,7 +97,7 @@ describe('StaffEditModal', () => {
     })
   })
 
-  it('GENERATE fills the floor PIN without saving', async () => {
+  it('GENERATE fills the floor PIN and shows it in plain text', async () => {
     const spy = mockFetch()
     const { getByText, getByPlaceholderText, getByDisplayValue } = render(
       <StaffEditModal staffId="s1" role="ADMIN" onClose={() => {}} onSaved={() => {}} />
@@ -108,6 +108,8 @@ describe('StaffEditModal', () => {
 
     const input = getByPlaceholderText('••••') as HTMLInputElement
     expect(input.value).toMatch(/^\d{4}$/)
+    // The input is masked, so the generated value is also shown as text.
+    expect(getByText(/GENERATED PIN:/).textContent).toContain(input.value)
     expect(spy.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')).toBe(false)
   })
 

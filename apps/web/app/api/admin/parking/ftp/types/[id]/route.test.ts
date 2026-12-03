@@ -164,6 +164,24 @@ describe('PUT /api/admin/parking/ftp/types/[id]', () => {
     })
   })
 
+  it('leaves the stored admin PIN untouched when the form leaves it blank', async () => {
+    setLoaded({
+      adminPinEnabled: true,
+      adminPinHash: 'hash',
+      adminPinHint: '34',
+      adminPinEncrypted: 'v1:old',
+    })
+    const res = await PUT(req({ ...VALID, adminPinEnabled: true }), {
+      params: { id: 't1' },
+    })
+    expect(res?.status).toBe(200)
+    const data = typeUpdate.mock.calls[0][0].data
+    expect(data.adminPinHash).toBeUndefined()
+    expect(data.adminPinHint).toBeUndefined()
+    expect(data.adminPinEncrypted).toBeUndefined()
+    expect(hashAdminPin).not.toHaveBeenCalled()
+  })
+
   it('rejects PIN entry before an event PIN exists', async () => {
     const res = await PUT(req({ ...VALID, credentialMode: 'PIN' }), {
       params: { id: 't1' },

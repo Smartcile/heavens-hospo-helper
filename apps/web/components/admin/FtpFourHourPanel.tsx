@@ -425,6 +425,11 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     if (tab === 'members') void loadMembers()
   }, [tab, loadMembers])
 
+  // Revealed values must not linger when the admin moves to another tab.
+  useEffect(() => {
+    setRevealedPins(null)
+  }, [tab])
+
   useEffect(() => {
     if (tab !== 'log') return
     void loadClaims()

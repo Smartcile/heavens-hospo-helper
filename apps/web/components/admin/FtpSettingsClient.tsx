@@ -134,6 +134,14 @@ export function FtpSettingsClient({
     void load()
   }, [load])
 
+  // A code typed or revealed for one venue must never be copied or saved
+  // against another venue.
+  useEffect(() => {
+    setCodeInput('')
+    setNewCode('')
+    setRevealedCode('')
+  }, [venueId])
+
   function patch<K extends keyof FtpSettings>(key: K, value: FtpSettings[K]) {
     setForm((current) => ({ ...current, [key]: value }))
   }
@@ -218,6 +226,7 @@ export function FtpSettingsClient({
     setRevealBusy(true)
     setMessage('')
     setError('')
+    setRevealedCode('')
     try {
       const res = await fetch(
         `/api/admin/parking/ftp/kiosk-code?venueId=${encodeURIComponent(venueId)}`,

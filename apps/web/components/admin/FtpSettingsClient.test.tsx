@@ -31,10 +31,10 @@ const FTP = {
   kioskUrl: 'https://venue.nz/park',
 }
 
-function install() {
+function install(venues: { id: string; name: string }[] = [{ id: 'v1', name: 'THE VENUE' }]) {
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     const u = String(url)
-    if (u === '/api/admin/venues') return jsonResponse([{ id: 'v1', name: 'THE VENUE' }])
+    if (u === '/api/admin/venues') return jsonResponse(venues)
     if (u.startsWith('/api/admin/parking/ftp/kiosk-code')) {
       if (init?.method === 'POST') return jsonResponse({ code: 'ABCD2345', hint: '45' })
       return jsonResponse({ code: 'RC2026' })
@@ -184,6 +184,30 @@ describe('FtpSettingsClient', () => {
         !(init as RequestInit | undefined)?.method,
     )
     expect(String(get?.[0])).toContain('venueId=v1')
+  })
+
+  it('clears a revealed code when the admin switches venue', async () => {
+    install([
+      { id: 'v1', name: 'ONE' },
+      { id: 'v2', name: 'TWO' },
+    ])
+    render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('FREE THE PARKING (FTP)')
+
+    fireEvent.click(screen.getByRole('button', { name: 'REVEAL' }))
+    expect(await screen.findByText('RC2026')).toBeInTheDocument()
+
+    const venueSelect = screen
+      .getAllByRole('combobox')
+      .find((element) =>
+        Array.from((element as HTMLSelectElement).options).some(
+          (option) => option.textContent === 'TWO',
+        ),
+      )
+    expect(venueSelect).toBeTruthy()
+    fireEvent.change(venueSelect as HTMLSelectElement, { target: { value: 'v2' } })
+
+    await waitFor(() => expect(screen.queryByText('RC2026')).toBeNull())
   })
 
   it('renders the 4 hour parking types panel', async () => {

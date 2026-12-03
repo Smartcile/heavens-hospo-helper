@@ -73,7 +73,7 @@ describe('SettingsClient tabs', () => {
     expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
   })
 
-  it('generates and fills both floor PIN fields', () => {
+  it('generates a readable floor PIN in both fields', () => {
     render(<SettingsClient {...props} />)
     const inputs = screen.getAllByPlaceholderText('••••') as HTMLInputElement[]
     expect(inputs).toHaveLength(2)
@@ -82,6 +82,9 @@ describe('SettingsClient tabs', () => {
 
     expect(inputs[0].value).toMatch(/^\d{4}$/)
     expect(inputs[1].value).toBe(inputs[0].value)
+    // The field is masked, so the generated value must also be shown in plain text.
+    const visible = screen.getByText(/GENERATED PIN:/)
+    expect(visible.textContent).toContain(inputs[0].value)
   })
 
   it('switching a tab pushes the settings URL', () => {

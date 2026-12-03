@@ -132,6 +132,7 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [revealedPin, setRevealedPin] = useState('')
+  const [generatedPin, setGeneratedPin] = useState('')
   const [revealBusy, setRevealBusy] = useState(false)
 
   const isAdmin = role === 'ADMIN'
@@ -162,6 +163,7 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
     setForm({ ...EMPTY_FORM, venueId: isAdmin ? getActiveVenueId(role, sessionVenueId, defaultVenueId) : sessionVenueId })
     setError('')
     setRevealedPin('')
+    setGeneratedPin('')
     setModalOpen(true)
   }
 
@@ -198,6 +200,7 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
     })
     setError('')
     setRevealedPin('')
+    setGeneratedPin('')
     setModalOpen(true)
   }
 
@@ -654,7 +657,10 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
               }
               type="password"
               value={form.pin}
-              onChange={(e) => setForm({ ...form, pin: e.target.value })}
+              onChange={(e) => {
+                setForm({ ...form, pin: e.target.value })
+                setGeneratedPin('')
+              }}
               placeholder="••••"
               maxLength={4}
               pattern="\d{2,4}"
@@ -664,7 +670,11 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
                 type="button"
                 size="sm"
                 variant="ghost"
-                onClick={() => setForm({ ...form, pin: generateStaffPin() })}
+                onClick={() => {
+                  const generated = generateStaffPin()
+                  setForm({ ...form, pin: generated })
+                  setGeneratedPin(generated)
+                }}
               >
                 GENERATE
               </Button>
@@ -685,6 +695,11 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
                 </p>
               )}
             </div>
+            {generatedPin && (
+              <p className="font-mono text-xs uppercase text-success" aria-live="polite">
+                GENERATED PIN: <span className="tracking-widest text-white">{generatedPin}</span>
+              </p>
+            )}
             {isAdmin && editing?.pinSet && !revealedPin && (
               <p className="font-mono text-2xs uppercase text-grey-light">
                 REVEAL SHOWS THE CURRENT PIN. A PIN SET BEFORE THIS FEATURE SHOWS SET A NEW PIN TO
