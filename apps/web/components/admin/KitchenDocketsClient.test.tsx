@@ -25,6 +25,7 @@ const PAYLOAD = {
         { detailId: 1, addedAt: '2026-10-27 18:04:00', inventoryCode: 'STEAK', description: 'STEAK', quantity: 2, value: 60, seat: 2, clerk: 7, printGroup: 'GRILL', pluText: '', system: false, instruction: false },
         { detailId: 2, addedAt: '2026-10-27 18:04:00', inventoryCode: '', description: 'NO SAUCE', quantity: 0, value: 0, seat: null, clerk: 7, printGroup: 'GRILL', pluText: '', system: false, instruction: true },
       ],
+      hiddenReversals: 1,
     },
     {
       transactionId: 9002,
@@ -80,6 +81,9 @@ describe('KitchenDocketsClient', () => {
     expect(screen.getByText('LAGER')).toBeTruthy()
     expect(screen.getByText('2×')).toBeTruthy()
     expect(screen.getByText(/4 COVERS/)).toBeTruthy()
+    // A dropped reversal is reported, never rendered as an ordered item.
+    expect(screen.getByText('1 REVERSAL HIDDEN')).toBeTruthy()
+    expect(screen.queryByText('-1×')).toBeNull()
   })
 
   it('re-fetches on manual refresh', async () => {

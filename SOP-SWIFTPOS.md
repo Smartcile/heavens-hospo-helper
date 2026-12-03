@@ -325,6 +325,9 @@ container is the container itself — use `host.docker.internal` or the LAN/WG I
   build with neither endpoint) and `LAST CHECKED`; TEST CONNECTION refreshes it.
   With a stale `/api/health` source the strip is amber `ATTENTION`, never green.
 - Lookups counts render; STAFF SYNC, MENU LINKS, DOCKETS and SALES all answer.
+  A negative-quantity docket line (a vendor reversal) is never rendered as an
+  ordered item — the card reports `N REVERSALS HIDDEN`, and a docket with only
+  reversals does not appear.
 - SALES with **two locations selected** → the report shows `BY LOCATION /
   TERMINAL`, merged totals, `CALLS` and `COMPLETE`. Pick a range wider than 31
   days → the `WIDE RANGE` warning. Select enough values to exceed 16

@@ -20,6 +20,7 @@ describe('parseKitchenDockets', () => {
         lines: [
           { detailId: 1, addedAt: '2026-10-27 18:04:00', inventoryCode: 'STEAK', description: 'Steak', quantity: 2, value: 60, seat: 2, clerk: 7, printGroup: 'GRILL', pluText: 'STEAK', system: false, instruction: false },
           { detailId: 2, addedAt: '2026-10-27 18:04:00', inventoryCode: '', description: 'No sauce', quantity: 0, value: 0, seat: null, clerk: 7, printGroup: 'GRILL', pluText: '', system: false, instruction: true },
+          { detailId: 3, addedAt: '2026-10-27 18:05:00', inventoryCode: 'STEAK', description: 'Steak', quantity: -1, value: -30, seat: 2, clerk: 7, printGroup: 'GRILL', pluText: 'STEAK', system: false, instruction: false },
         ],
       },
     ])
@@ -27,6 +28,30 @@ describe('parseKitchenDockets', () => {
     expect(dockets[0]).toMatchObject({ transactionId: 9001, booking: 'SMITH', covers: 4, opened: '2026-10-27 18:03:12' })
     expect(dockets[0].lines[0]).toMatchObject({ description: 'Steak', quantity: 2, seat: 2, printGroup: 'GRILL' })
     expect(dockets[0].lines[1]).toMatchObject({ instruction: true, description: 'No sauce' })
+    // The reversal is never an ordered item — it is counted for diagnostics.
+    expect(dockets[0].lines).toHaveLength(2)
+    expect(dockets[0].hiddenReversals).toBe(1)
+  })
+
+  it('drops negative-quantity reversal lines and a docket with only reversals', () => {
+    const dockets = parseKitchenDockets([
+      {
+        transactionId: 10,
+        lines: [{ detailId: 1, description: 'LONG BLACK', quantity: -1, value: 5 }],
+      },
+      {
+        transactionId: 11,
+        lines: [
+          { detailId: 2, description: 'LONG BLACK', quantity: 1, value: 5 },
+          { detailId: 3, description: 'LONG BLACK', quantity: -1, value: 5 },
+        ],
+      },
+    ])
+    expect(dockets).toHaveLength(1)
+    expect(dockets[0].transactionId).toBe(11)
+    expect(dockets[0].lines).toHaveLength(1)
+    expect(dockets[0].hiddenReversals).toBe(1)
+    expect(dockets[0].lines.every((line) => line.quantity >= 0)).toBe(true)
   })
 
   it('reads PascalCase and keeps unzoned timestamps as strings', () => {
