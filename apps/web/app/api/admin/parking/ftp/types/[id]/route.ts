@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseFtpTypeInput } from '@/lib/ftp-parking'
 import { hashAdminPin } from '@/lib/ftp-credentials.server'
+import { encryptSecret } from '@/lib/secret-encryption.server'
 import { ftpTypeAdminView } from '@/lib/ftp-admin-views'
 import { parkingWindowDate } from '@/lib/parking-window'
 import { pinHint } from '@/lib/vpermit'
@@ -92,7 +93,11 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       showOnKiosk: input.value.showOnKiosk,
       adminPinEnabled: input.value.adminPinEnabled,
       ...(newPin
-        ? { adminPinHash: await hashAdminPin(newPin), adminPinHint: pinHint(newPin) }
+        ? {
+            adminPinHash: await hashAdminPin(newPin),
+            adminPinHint: pinHint(newPin),
+            adminPinEncrypted: encryptSecret(newPin),
+          }
         : {}),
       credentialMode: input.value.credentialMode,
       availableFrom: parkingWindowDate(input.value.availableFrom),

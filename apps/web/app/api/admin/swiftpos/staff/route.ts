@@ -7,6 +7,7 @@ import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { fetchLookups } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import { encryptSecret } from '@/lib/secret-encryption.server'
 import {
   buildClerkRows,
   clerkCodeConflict,
@@ -141,7 +142,9 @@ export async function POST(req: NextRequest) {
 
     // Linking carries the clerk id into the worker PIN by default, but never
     // overwrites a PIN the person already has (they may have changed it).
-    const data: { swiftPosId: string; pin?: string } = { swiftPosId: clerkId }
+    const data: { swiftPosId: string; pin?: string; pinEncrypted?: string } = {
+      swiftPosId: clerkId,
+    }
     let pinSet = false
     let pinWarning: string | undefined
 
@@ -155,6 +158,7 @@ export async function POST(req: NextRequest) {
           pinWarning = `NO PIN SET — PIN ${pin} IS ALREADY IN USE BY ${pinClash.firstName} ${pinClash.lastName}`
         } else {
           data.pin = await bcrypt.hash(pin, 10)
+          data.pinEncrypted = encryptSecret(pin)
           pinSet = true
         }
       }
@@ -195,6 +199,7 @@ export async function POST(req: NextRequest) {
       firstName,
       lastName,
       pin: await bcrypt.hash(pin, 10),
+      pinEncrypted: encryptSecret(pin),
       role: 'STAFF',
       venueId,
       swiftPosId: clerkId,

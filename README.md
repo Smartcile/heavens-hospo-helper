@@ -624,6 +624,7 @@ for plain compose). Everything else is derived automatically.
 | `DB_PASSWORD` | **Yes** | — | PostgreSQL password |
 | `NEXTAUTH_SECRET` | **Yes** | — | Admin session signing secret (`openssl rand -base64 32`) |
 | `WORKER_SESSION_SECRET` | **Yes** | — | Worker PIN session signing secret (`openssl rand -base64 32`) |
+| `PARKING_SECRET_KEY` | No | derived from `NEXTAUTH_SECRET` | Key for the ADMIN-only PIN/code reveal (parking kiosk code, parking type PINs, staff floor PIN). Values are stored as a hash **plus** an AES-256-GCM encrypted copy; rotating this key — or rotating `NEXTAUTH_SECRET` while this is blank — makes existing copies unrevealable. The old PIN still verifies, and an admin sets a new one to reveal it again |
 | `APP_URL` | **Yes** | — | The one public URL (incl. port if not 80/443). Drives admin login **and** QR codes |
 | `APP_PORT` | No | `3000` | Host port the app is published on. **Must be unique per stack** for multi-instance deploys |
 | `APP_NAME` | No | `HOSPO OPS` | Display / white-label name |

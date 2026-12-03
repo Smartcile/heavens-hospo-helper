@@ -3,11 +3,17 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { kioskCodeError, normaliseKioskCode } from '@/lib/parking-kiosk'
 import { generateKioskCode, hashKioskCode, kioskCodeHint } from '@/lib/parking-kiosk.server'
+import { decryptSecret, encryptSecret } from '@/lib/secret-encryption.server'
 
-// Mint (or rotate) the kiosk code. The raw value is returned exactly once and
-// only the sha256 hash is stored. ADMIN only — managers can run the kiosk but
-// not change the device code.
+// Set, rotate or reveal the kiosk code. A manual code is stored as a sha256
+// hash (verification) plus an AES-256-GCM encrypted copy (ADMIN reveal only).
+// Nothing is generated silently: the caller sends `{ code }` or
+// `{ generate: true }`. ADMIN only — managers can run the kiosk but not change
+// or read the device code.
+
+const NO_STORE = { 'Cache-Control': 'no-store' } as const
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -24,10 +30,20 @@ export async function POST(req: NextRequest) {
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-  const code = generateKioskCode()
+  const wanted = typeof body.code === 'string' ? body.code.trim() : ''
+  const generate = body.generate === true
+  if (!wanted && !generate) {
+    return NextResponse.json({ error: 'ENTER A CODE OR PRESS GENERATE' }, { status: 422 })
+  }
+
+  const code = wanted ? normaliseKioskCode(wanted) : generateKioskCode(8)
+  const invalid = kioskCodeError(code)
+  if (invalid) return NextResponse.json({ error: invalid }, { status: 422 })
+
   const data = {
     kioskCodeHash: hashKioskCode(code),
     kioskCodeHint: kioskCodeHint(code),
+    kioskCodeEncrypted: encryptSecret(code),
     deletedAt: null,
   }
 
@@ -37,5 +53,29 @@ export async function POST(req: NextRequest) {
     update: data,
   })
 
-  return NextResponse.json({ code, hint: data.kioskCodeHint })
+  return NextResponse.json({ code, hint: data.kioskCodeHint }, { headers: NO_STORE })
+}
+
+export async function GET(req: NextRequest) {
+  const session = await getServerSession(authOptions)
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (session.user.role !== 'ADMIN') {
+    return NextResponse.json({ error: 'ADMIN ONLY' }, { status: 403 })
+  }
+
+  const scoped = resolveScopedVenueId(session, req)
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+
+  const row = await prisma.ftpSettings.findFirst({
+    where: { venueId: scoped.venueId, deletedAt: null },
+    select: { kioskCodeEncrypted: true, kioskCodeHash: true },
+  })
+  const code = decryptSecret(row?.kioskCodeEncrypted)
+  if (!code) {
+    return NextResponse.json(
+      { error: row?.kioskCodeHash ? 'SET A NEW CODE TO REVEAL' : 'NO KIOSK CODE SET' },
+      { status: 404, headers: NO_STORE },
+    )
+  }
+  return NextResponse.json({ code }, { headers: NO_STORE })
 }

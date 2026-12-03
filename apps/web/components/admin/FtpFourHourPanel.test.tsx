@@ -139,19 +139,53 @@ describe('FtpFourHourPanel', () => {
     })
   })
 
-  it('calls the dedicated kiosk PIN route and shows the raw PIN once', async () => {
+  it('saves a manually typed event PIN and shows the raw PIN once', async () => {
     render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
 
     fireEvent.click(await screen.findByRole('button', { name: 'EDIT' }))
+    fireEvent.change(screen.getByPlaceholderText('EVENT PIN'), {
+      target: { value: '778899' },
+    })
     fetchMock.mockResolvedValueOnce(jsonResponse({ pin: '778899', hint: '99' }))
 
-    fireEvent.click(screen.getByRole('button', { name: 'ROTATE EVENT PIN' }))
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE EVENT PIN' }))
 
     expect(await screen.findByText('NEW EVENT PIN — SHOWN ONCE')).toBeInTheDocument()
     expect(screen.getByText('778899')).toBeInTheDocument()
     const [url, init] = fetchMock.mock.calls[1]
     expect(String(url)).toContain('/api/admin/parking/ftp/types/t1/kiosk-pin')
-    expect(JSON.parse(String(init.body))).toEqual({ venueId: 'v1' })
+    expect(JSON.parse(String(init.body))).toEqual({ venueId: 'v1', pin: '778899' })
+  })
+
+  it('GENERATE fills the event PIN without saving', async () => {
+    render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'EDIT' }))
+    fireEvent.click(screen.getByRole('button', { name: 'GENERATE EVENT PIN' }))
+
+    const input = screen.getByPlaceholderText('EVENT PIN') as HTMLInputElement
+    expect(input.value).toMatch(/^\d{6}$/)
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).includes('/kiosk-pin')),
+    ).toBe(false)
+  })
+
+  it('REVEAL PINS shows the current values and a legacy reset prompt', async () => {
+    render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
+    expect(await screen.findByText('EVENT DAY · 6 HOURS')).toBeInTheDocument()
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ adminPin: '123456', kioskPin: null, guestEntryPin: null }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'REVEAL PINS' }))
+
+    expect(await screen.findByText('123456')).toBeInTheDocument()
+    // The event PIN has a hash but no encrypted copy, so it must tell the admin
+    // to set a new one; the customer PIN has never been set.
+    expect(screen.getAllByText(/SET A NEW PIN TO REVEAL/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/NOT SET/).length).toBeGreaterThan(0)
+    const [url] = fetchMock.mock.calls[1]
+    expect(String(url)).toContain('/api/admin/parking/ftp/types/t1/pins?venueId=v1')
   })
 
   it('offers SOFT LIMIT in the plate log filter and renders it warning-toned', async () => {

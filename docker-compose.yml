@@ -77,6 +77,9 @@ services:
       # Worker PIN session — separate secret, signs the worker JWT cookie.
       WORKER_SESSION_SECRET: ${WORKER_SESSION_SECRET:?set WORKER_SESSION_SECRET in Portainer env}
       WORKER_SESSION_EXPIRY_MINUTES: ${WORKER_SESSION_EXPIRY_MINUTES:-15}
+      # Optional key for the ADMIN-only PIN/code reveal (#242). Blank derives it
+      # from NEXTAUTH_SECRET; rotating either one means setting each secret again.
+      PARKING_SECRET_KEY: ${PARKING_SECRET_KEY:-}
       # The single public URL — also baked into scannable QR codes.
       APP_URL: ${APP_URL:?set APP_URL in Portainer env}
       # White-label display name, exposed to both server and client.

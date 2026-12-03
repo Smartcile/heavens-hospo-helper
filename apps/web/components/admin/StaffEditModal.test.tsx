@@ -6,7 +6,9 @@ function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; ou
   return vi.spyOn(global, 'fetch').mockImplementation((url: string | URL | Request, init?: RequestInit) => {
     const u = String(url)
     let body: unknown = []
-    if (/\/api\/admin\/staff\/[^/]+$/.test(u) && (init?.method ?? 'GET') === 'GET') {
+    if (/\/api\/admin\/staff\/[^/]+\/pin$/.test(u)) {
+      body = { pin: '4321' }
+    } else if (/\/api\/admin\/staff\/[^/]+$/.test(u) && (init?.method ?? 'GET') === 'GET') {
       body = {
         id: 's1', firstName: 'JANE', lastName: 'SMITH', email: null, role: 'STAFF', venueId: 'v1',
         departmentId: null, isActive: true, hourlyRate: null, employmentType: null,
@@ -14,6 +16,7 @@ function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; ou
         swiftPosId: null, myHrId: null, loadedReportsId: null, sections: [],
         sectionWorkReviews: overrides.sectionWorkReviews ?? [],
         positions: [{ positionId: 'p1', hourlyRate: 30 }],
+        pinSet: true,
       }
     } else if (u.includes('/api/admin/venues')) {
       body = [{ id: 'v1', name: 'MAIN' }]
@@ -92,5 +95,45 @@ describe('StaffEditModal', () => {
       const body = JSON.parse((put![1] as RequestInit).body as string)
       expect(body.outcomeReasonPolicy).toBe('WAIVE')
     })
+  })
+
+  it('GENERATE fills the floor PIN and shows it in plain text', async () => {
+    const spy = mockFetch()
+    const { getByText, getByPlaceholderText, getByDisplayValue } = render(
+      <StaffEditModal staffId="s1" role="ADMIN" onClose={() => {}} onSaved={() => {}} />
+    )
+
+    await waitFor(() => expect(getByDisplayValue('JANE')).toBeTruthy())
+    fireEvent.click(getByText('GENERATE'))
+
+    const input = getByPlaceholderText('••••') as HTMLInputElement
+    expect(input.value).toMatch(/^\d{4}$/)
+    // The input is masked, so the generated value is also shown as text.
+    expect(getByText(/GENERATED PIN:/).textContent).toContain(input.value)
+    expect(spy.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')).toBe(false)
+  })
+
+  it('REVEAL shows the stored floor PIN for an admin', async () => {
+    mockFetch()
+    const { getByText, findByText, getByDisplayValue } = render(
+      <StaffEditModal staffId="s1" role="ADMIN" onClose={() => {}} onSaved={() => {}} />
+    )
+
+    await waitFor(() => expect(getByDisplayValue('JANE')).toBeTruthy())
+    fireEvent.click(getByText('REVEAL'))
+
+    expect(await findByText('4321')).toBeTruthy()
+  })
+
+  it('does not offer REVEAL to a manager', async () => {
+    mockFetch()
+    const { queryByText, getByDisplayValue } = render(
+      <StaffEditModal staffId="s1" role="MANAGER" onClose={() => {}} onSaved={() => {}} />
+    )
+
+    await waitFor(() => expect(getByDisplayValue('JANE')).toBeTruthy())
+    expect(queryByText('REVEAL')).toBeNull()
+    // The manager still gets GENERATE and can set a new PIN.
+    expect(queryByText('GENERATE')).toBeTruthy()
   })
 })

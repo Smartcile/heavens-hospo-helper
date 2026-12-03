@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { claimStatusTone, DEFAULT_FTP_DURATION_MINUTES } from '@/lib/ftp-parking'
+import { generateDigits } from '@/lib/secret-codes'
 import {
   describeParkingWindow,
   parkingTypeWindowState,
@@ -280,6 +281,22 @@ function toneClass(status: string): string {
   return 'text-danger border-danger/40'
 }
 
+/** One revealed secret line; a legacy hash-only value says how to make it readable. */
+function PinValue({ label, value, set }: { label: string; value: string | null; set: boolean }) {
+  return (
+    <p className="font-mono text-2xs uppercase text-grey-light">
+      {label}{' '}
+      {value ? (
+        <span className="tracking-[0.2em] text-white">{value}</span>
+      ) : set ? (
+        'SET A NEW PIN TO REVEAL'
+      ) : (
+        'NOT SET'
+      )}
+    </p>
+  )
+}
+
 export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: string }) {
   const [tab, setTab] = useState<PanelTab>('types')
   const [types, setTypes] = useState<FtpType[]>([])
@@ -295,7 +312,14 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
   const [typeForm, setTypeForm] = useState<TypeForm>(EMPTY_TYPE)
   const [editingType, setEditingType] = useState<string | null>(null)
   const [typeOpen, setTypeOpen] = useState(false)
-  const [newPin, setNewPin] = useState<{ typeId: string; pin: string } | null>(null)
+  const [eventPinDraft, setEventPinDraft] = useState('')
+  const [guestPinDraft, setGuestPinDraft] = useState('')
+  const [revealedPins, setRevealedPins] = useState<{
+    typeId: string
+    adminPin: string | null
+    kioskPin: string | null
+    guestEntryPin: string | null
+  } | null>(null)
   const [newGuestPin, setNewGuestPin] = useState<{ typeId: string; pin: string } | null>(
     null,
   )
@@ -401,6 +425,11 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     if (tab === 'members') void loadMembers()
   }, [tab, loadMembers])
 
+  // Revealed values must not linger when the admin moves to another tab.
+  useEffect(() => {
+    setRevealedPins(null)
+  }, [tab])
+
   useEffect(() => {
     if (tab !== 'log') return
     void loadClaims()
@@ -418,7 +447,9 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     setEditingType(null)
     setTypeForm(EMPTY_TYPE)
     setTypeOpen(true)
-    setNewPin(null)
+    setEventPinDraft('')
+    setGuestPinDraft('')
+    setRevealedPins(null)
     setNewGuestPin(null)
     setNewKioskPin(null)
     setError('')
@@ -428,7 +459,9 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     setEditingType(type.id)
     setTypeForm(typeFormFrom(type))
     setTypeOpen(true)
-    setNewPin(null)
+    setEventPinDraft('')
+    setGuestPinDraft('')
+    setRevealedPins(null)
     setNewKioskPin(null)
     setError('')
   }
@@ -504,6 +537,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
       }
       flash(editingType ? 'PARKING TYPE SAVED' : 'PARKING TYPE CREATED')
       setTypeOpen(false)
+      setRevealedPins(null)
       await loadTypes()
     } catch {
       setError('SAVE FAILED')
@@ -535,76 +569,71 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     }
   }
 
-  async function rotatePin(type: FtpType) {
-    setBusy(`${type.id}-pin`)
+  // Save a manually typed secret or a value the GENERATE button filled in. The
+  // route stores the hash plus the encrypted copy; nothing is generated here.
+  async function saveTypePin(
+    kind: 'kiosk-pin' | 'guest-pin',
+    typeId: string,
+    pin: string,
+    label: string,
+  ) {
+    const wanted = pin.trim()
+    if (!wanted) {
+      setMessage('')
+      setError('ENTER A PIN OR PRESS GENERATE')
+      return
+    }
+    setBusy(`${typeId}-${kind}`)
+    setMessage('')
     setError('')
-    setNewPin(null)
     try {
-      const res = await fetch(`/api/admin/parking/ftp/types/${type.id}/admin-pin`, {
+      const res = await fetch(`/api/admin/parking/ftp/types/${typeId}/${kind}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ venueId }),
+        body: JSON.stringify({ venueId, pin: wanted }),
       })
       const payload = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setError(payload.error || 'COULD NOT SET THE ADMIN PIN')
+        setError(payload.error || 'COULD NOT SET THE PIN')
         return
       }
-      setNewPin({ typeId: type.id, pin: payload.pin })
+      if (kind === 'kiosk-pin') {
+        setEventPinDraft('')
+        setNewKioskPin({ typeId, pin: payload.pin })
+      } else {
+        setGuestPinDraft('')
+        setNewGuestPin({ typeId, pin: payload.pin })
+      }
+      flash(`${label} SAVED`)
+      setRevealedPins(null)
       await loadTypes()
     } catch {
-      setError('COULD NOT SET THE ADMIN PIN')
+      setError('COULD NOT SET THE PIN')
     } finally {
       setBusy('')
     }
   }
 
-  async function rotateGuestPin(type: FtpType) {
-    setBusy(`${type.id}-guest-pin`)
+  async function revealPins(type: FtpType) {
+    setBusy(`${type.id}-reveal`)
     setError('')
-    setNewGuestPin(null)
     try {
       const res = await fetch(
-        `/api/admin/parking/ftp/types/${type.id}/guest-pin`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ venueId }),
-        },
+        `/api/admin/parking/ftp/types/${type.id}/pins?venueId=${encodeURIComponent(venueId)}`,
       )
       const payload = await res.json().catch(() => ({}))
       if (!res.ok) {
-        setError(payload.error || 'COULD NOT SET THE CUSTOMER ENTRY PIN')
+        setError(payload.error || 'COULD NOT REVEAL THE PINS')
         return
       }
-      setNewGuestPin({ typeId: type.id, pin: payload.pin })
-      await loadTypes()
-    } catch {
-      setError('COULD NOT SET THE CUSTOMER ENTRY PIN')
-    } finally {
-      setBusy('')
-    }
-  }
-
-  async function rotateKioskPin(type: FtpType) {
-    setBusy(`${type.id}-kiosk-pin`)
-    setError('')
-    setNewKioskPin(null)
-    try {
-      const res = await fetch(`/api/admin/parking/ftp/types/${type.id}/kiosk-pin`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ venueId }),
+      setRevealedPins({
+        typeId: type.id,
+        adminPin: payload.adminPin ?? null,
+        kioskPin: payload.kioskPin ?? null,
+        guestEntryPin: payload.guestEntryPin ?? null,
       })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setError(payload.error || 'COULD NOT SET THE EVENT PIN')
-        return
-      }
-      setNewKioskPin({ typeId: type.id, pin: payload.pin })
-      await loadTypes()
     } catch {
-      setError('COULD NOT SET THE EVENT PIN')
+      setError('COULD NOT REVEAL THE PINS')
     } finally {
       setBusy('')
     }
@@ -926,16 +955,57 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                   value={typeForm.sortOrder}
                   onChange={(e) => setTypeForm({ ...typeForm, sortOrder: e.target.value })}
                 />
-                <Input
-                  label={
-                    editingType
-                      ? 'Admin PIN (leave blank to keep the current PIN)'
-                      : 'Admin PIN (optional, 4–8 digits)'
-                  }
-                  value={typeForm.adminPin}
-                  onChange={(e) => setTypeForm({ ...typeForm, adminPin: e.target.value })}
-                  placeholder="4–8 DIGITS"
-                />
+                <div className="flex flex-col gap-1">
+                  <Input
+                    label={
+                      editingType
+                        ? 'Admin PIN (leave blank to keep the current PIN)'
+                        : 'Admin PIN (optional, 4–8 digits)'
+                    }
+                    value={typeForm.adminPin}
+                    onChange={(e) => setTypeForm({ ...typeForm, adminPin: e.target.value })}
+                    placeholder="4–8 DIGITS"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label="GENERATE ADMIN PIN"
+                    onClick={() => setTypeForm({ ...typeForm, adminPin: generateDigits(6) })}
+                  >
+                    GENERATE
+                  </Button>
+                  {editingType && editingTypeRow && (
+                    <p className="font-mono text-2xs uppercase text-grey-light">
+                      ADMIN PIN{' '}
+                      {editingTypeRow.adminPinSet
+                        ? `••••${editingTypeRow.adminPinHint ?? ''}`
+                        : 'NOT SET'}
+                      {' · '}TYPE A NEW PIN OR PRESS GENERATE, THEN SAVE TYPE.
+                    </p>
+                  )}
+                  {role === 'ADMIN' && editingType && editingTypeRow && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void revealPins(editingTypeRow)}
+                        loading={busy === `${editingTypeRow.id}-reveal`}
+                      >
+                        REVEAL
+                      </Button>
+                      <PinValue
+                        label="CURRENT ADMIN PIN"
+                        value={
+                          revealedPins?.typeId === editingTypeRow.id
+                            ? revealedPins.adminPin
+                            : null
+                        }
+                        set={editingTypeRow.adminPinSet}
+                      />
+                    </div>
+                  )}
+                </div>
                 <Select
                   label="Entry mode"
                   value={typeForm.credentialMode}
@@ -1032,14 +1102,64 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                   </p>
                 )}
                 {role === 'ADMIN' && editingType && editingTypeRow && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void rotateKioskPin(editingTypeRow)}
-                    loading={busy === `${editingTypeRow.id}-kiosk-pin`}
-                  >
-                    {editingTypeRow.kioskPinSet ? 'ROTATE EVENT PIN' : 'SET EVENT PIN'}
-                  </Button>
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-end gap-2">
+                      <div className="min-w-[10rem] flex-1">
+                        <Input
+                          label="Event PIN (4–8 digits)"
+                          value={eventPinDraft}
+                          onChange={(e) => setEventPinDraft(e.target.value)}
+                          placeholder="EVENT PIN"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label="GENERATE EVENT PIN"
+                        onClick={() => setEventPinDraft(generateDigits(6))}
+                      >
+                        GENERATE
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() =>
+                          void saveTypePin(
+                            'kiosk-pin',
+                            editingTypeRow.id,
+                            eventPinDraft,
+                            'EVENT PIN',
+                          )
+                        }
+                        loading={busy === `${editingTypeRow.id}-kiosk-pin`}
+                      >
+                        SAVE EVENT PIN
+                      </Button>
+                    </div>
+                    <p className="font-mono text-2xs uppercase text-grey-light">
+                      TYPE THE PIN THE EVENT GUESTS WILL USE, OR PRESS GENERATE AND COPY IT. ONLY
+                      AN ADMIN CAN SET OR REVEAL IT.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void revealPins(editingTypeRow)}
+                        loading={busy === `${editingTypeRow.id}-reveal`}
+                      >
+                        REVEAL
+                      </Button>
+                      <PinValue
+                        label="CURRENT EVENT PIN"
+                        value={
+                          revealedPins?.typeId === editingTypeRow.id
+                            ? revealedPins.kioskPin
+                            : null
+                        }
+                        set={editingTypeRow.kioskPinSet}
+                      />
+                    </div>
+                  </div>
                 )}
                 {typeForm.credentialMode === 'PIN' && !editingTypeRow?.kioskPinSet && (
                   <p className="font-mono text-2xs uppercase text-warning">
@@ -1254,14 +1374,64 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                             : ''}
                         </p>
                         {role === 'ADMIN' && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => void rotateGuestPin(current)}
-                            loading={busy === `${current.id}-guest-pin`}
-                          >
-                            {current.guestEntryPinSet ? 'ROTATE CUSTOMER PIN' : 'SET CUSTOMER PIN'}
-                          </Button>
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-end gap-2">
+                              <div className="min-w-[10rem] flex-1">
+                                <Input
+                                  label="Customer entry PIN (4–8 digits)"
+                                  value={guestPinDraft}
+                                  onChange={(e) => setGuestPinDraft(e.target.value)}
+                                  placeholder="CUSTOMER PIN"
+                                />
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                aria-label="GENERATE CUSTOMER PIN"
+                                onClick={() => setGuestPinDraft(generateDigits(6))}
+                              >
+                                GENERATE
+                              </Button>
+                              <Button
+                                size="sm"
+                                onClick={() =>
+                                  void saveTypePin(
+                                    'guest-pin',
+                                    current.id,
+                                    guestPinDraft,
+                                    'CUSTOMER ENTRY PIN',
+                                  )
+                                }
+                                loading={busy === `${current.id}-guest-pin`}
+                              >
+                                SAVE PIN
+                              </Button>
+                            </div>
+                            <p className="font-mono text-2xs uppercase text-grey-light">
+                              SHARE THIS PIN WITH THE EVENT GUESTS. ONLY AN ADMIN CAN SET OR
+                              REVEAL IT.
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => void revealPins(current)}
+                                loading={busy === `${current.id}-reveal`}
+                              >
+                                REVEAL
+                              </Button>
+                              <PinValue
+                                label="CURRENT CUSTOMER PIN"
+                                value={
+                                  revealedPins?.typeId === current.id
+                                    ? revealedPins.guestEntryPin
+                                    : null
+                                }
+                                set={current.guestEntryPinSet}
+                              />
+                            </div>
+                          </div>
                         )}
                         <div className="space-y-1">
                           <p className="break-all font-mono text-2xs text-white">
@@ -1295,6 +1465,47 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                   LEAVE BLANK TO KEEP THE CURRENT PIN.
                 </p>
               )}
+              {role === 'ADMIN' && editingType && editingTypeRow && (
+                <div className="space-y-2 border border-grey-mid/60 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-mono text-xs font-bold uppercase tracking-wider text-white">
+                      REVEAL PINS
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => void revealPins(editingTypeRow)}
+                      loading={busy === `${editingTypeRow.id}-reveal`}
+                    >
+                      REVEAL
+                    </Button>
+                  </div>
+                  {revealedPins?.typeId === editingTypeRow.id ? (
+                    <div className="space-y-1">
+                      <PinValue
+                        label="ADMIN PIN"
+                        value={revealedPins.adminPin}
+                        set={editingTypeRow.adminPinSet}
+                      />
+                      <PinValue
+                        label="EVENT PIN"
+                        value={revealedPins.kioskPin}
+                        set={editingTypeRow.kioskPinSet}
+                      />
+                      <PinValue
+                        label="CUSTOMER PIN"
+                        value={revealedPins.guestEntryPin}
+                        set={editingTypeRow.guestEntryPinSet}
+                      />
+                    </div>
+                  ) : (
+                    <p className="font-mono text-2xs uppercase text-grey-light">
+                      REVEAL SHOWS THE CURRENT PIN. A PIN SET BEFORE THIS FEATURE SHOWS
+                      SET A NEW PIN TO REVEAL — THE OLD PIN STILL WORKS.
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="flex flex-wrap gap-2 border-t border-grey-mid pt-3">
                 <Button size="sm" onClick={() => void saveType()} loading={busy === 'type-save'}>
                   SAVE TYPE
@@ -1310,16 +1521,6 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                   CANCEL
                 </Button>
               </div>
-            </div>
-          )}
-
-          {newPin && (
-            <div className="border border-success/50 bg-success/5 p-3 space-y-1">
-              <p className="font-mono text-xs font-bold uppercase text-success">
-                NEW ADMIN PIN — SHOWN ONCE
-              </p>
-              <p className="font-mono text-2xl tracking-[0.3em] text-white">{newPin.pin}</p>
-              <p className="font-mono text-2xs uppercase text-grey-light">WRITE IT DOWN.</p>
             </div>
           )}
 
@@ -1463,10 +1664,10 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => void rotatePin(type)}
-                        loading={busy === `${type.id}-pin`}
+                        onClick={() => void revealPins(type)}
+                        loading={busy === `${type.id}-reveal`}
                       >
-                        {type.adminPinSet ? 'ROTATE ADMIN PIN' : 'SET ADMIN PIN'}
+                        REVEAL PINS
                       </Button>
                     )}
                     <Button
@@ -1481,6 +1682,17 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                       DELETE
                     </Button>
                   </div>
+                  {role === 'ADMIN' && revealedPins?.typeId === type.id && (
+                    <div className="space-y-1 border border-warning/40 bg-warning/5 p-2">
+                      <PinValue label="ADMIN PIN" value={revealedPins.adminPin} set={type.adminPinSet} />
+                      <PinValue label="EVENT PIN" value={revealedPins.kioskPin} set={type.kioskPinSet} />
+                      <PinValue
+                        label="CUSTOMER PIN"
+                        value={revealedPins.guestEntryPin}
+                        set={type.guestEntryPinSet}
+                      />
+                    </div>
+                  )}
                 </div>
               ))
             )}

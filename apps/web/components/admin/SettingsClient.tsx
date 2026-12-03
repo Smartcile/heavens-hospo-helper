@@ -21,6 +21,7 @@ import { SwiftPosSalesClient } from '@/components/admin/SwiftPosSalesClient'
 import { IvvySettingsClient } from '@/components/admin/IvvySettingsClient'
 import { FtpSettingsClient } from '@/components/admin/FtpSettingsClient'
 import { WeatherSettingsClient } from '@/components/admin/WeatherSettingsClient'
+import { generateStaffPin } from '@/lib/secret-codes'
 import {
   AVAILABILITY_WEEKDAYS,
   quarterHourEndOptions,
@@ -82,6 +83,7 @@ export function SettingsClient({
   // Change PIN
   const [newPin, setNewPin] = useState('')
   const [confirmPin, setConfirmPin] = useState('')
+  const [generatedPin, setGeneratedPin] = useState('')
   const [pinSaving, setPinSaving] = useState(false)
   const [pinMessage, setPinMessage] = useState('')
   const [pinError, setPinError] = useState('')
@@ -268,7 +270,7 @@ export function SettingsClient({
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: newPin }),
     })
     setPinSaving(false)
-    if (r.ok) { setPinMessage('PIN UPDATED'); setNewPin(''); setConfirmPin('') }
+    if (r.ok) { setPinMessage('PIN UPDATED'); setNewPin(''); setConfirmPin(''); setGeneratedPin('') }
     else { const d = await r.json(); setPinError(d.error ?? 'UPDATE FAILED') }
   }
 
@@ -792,8 +794,30 @@ export function SettingsClient({
           <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">CHANGE FLOOR PIN</h2>
           <p className="font-mono text-xs text-grey-light mb-3">FOR QR + NUMPAD WORKER LOGIN.</p>
           <div className="space-y-3">
-            <Input label="New PIN (2-4 digits)" type="password" value={newPin} onChange={(e) => setNewPin(e.target.value)} placeholder="••••" maxLength={4} />
-            <Input label="Confirm" type="password" value={confirmPin} onChange={(e) => setConfirmPin(e.target.value)} placeholder="••••" maxLength={4} />
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <Input label="New PIN (2-4 digits)" type="password" value={newPin} onChange={(e) => { setNewPin(e.target.value); setGeneratedPin('') }} placeholder="••••" maxLength={4} />
+              </div>
+              <Button
+                type="button"
+                onClick={() => {
+                  const generated = generateStaffPin()
+                  setNewPin(generated)
+                  setConfirmPin(generated)
+                  setGeneratedPin(generated)
+                }}
+                size="sm"
+                variant="ghost"
+              >
+                GENERATE
+              </Button>
+            </div>
+            {generatedPin && (
+              <p className="font-mono text-xs uppercase text-success" aria-live="polite">
+                GENERATED PIN: <span className="tracking-widest text-white">{generatedPin}</span>
+              </p>
+            )}
+            <Input label="Confirm" type="password" value={confirmPin} onChange={(e) => { setConfirmPin(e.target.value); setGeneratedPin('') }} placeholder="••••" maxLength={4} />
             {pinError && <p className="font-mono text-xs text-danger">{pinError}</p>}
             {pinMessage && <p className="font-mono text-xs text-success">{pinMessage}</p>}
             <Button onClick={handleChangePin} loading={pinSaving} size="sm" variant="ghost">UPDATE PIN</Button>

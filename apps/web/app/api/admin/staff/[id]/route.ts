@@ -7,6 +7,7 @@ import { guardAccess } from '@/lib/permissions'
 import { dismissPendingSectionWorkForGrant } from '@/lib/section-work.server'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
+import { encryptSecret } from '@/lib/secret-encryption.server'
 
 interface Params {
   params: { id: string }
@@ -27,6 +28,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
       minHoursPerWeek: true, wantedHoursPerWeek: true, targetHoursPerWeek: true,
       taxCode: true, kiwiSaverRate: true, studentLoan: true,
       swiftPosId: true, myHrId: true, loadedReportsId: true,
+      pin: true,
       sections: { select: { sectionId: true } },
       sectionWorkReviews: {
         where: { deletedAt: null, status: 'PENDING' },
@@ -37,7 +39,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
     },
   })
   if (!staff) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  return NextResponse.json(staff)
+  const { pin: pinHash, ...rest } = staff
+  return NextResponse.json({ ...rest, pinSet: Boolean(pinHash) })
 }
 
 export async function PUT(req: NextRequest, { params }: Params) {
@@ -131,6 +134,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       return NextResponse.json({ error: 'PIN must be 2-4 digits' }, { status: 400 })
     }
     updates.pin = await bcrypt.hash(String(pin), 10)
+    updates.pinEncrypted = encryptSecret(String(pin))
   }
 
   if (email !== undefined) {
