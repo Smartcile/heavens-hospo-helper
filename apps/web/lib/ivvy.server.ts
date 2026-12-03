@@ -69,7 +69,9 @@ const REQUEST_TIMEOUT_MS = 30_000
 // ── Client ───────────────────────────────────────────────────────────────────
 
 export class IvvyApiError extends Error {
+  /** HTTP status from iVvy (0 for a transport failure). */
   status: number
+  /** iVvy's `specificCode`, e.g. 23002 — kept separate from the HTTP status. */
   code: string | null
 
   constructor(message: string, status: number, code: string | null = null) {
@@ -139,14 +141,27 @@ async function ivvyCall(
   if (!response.ok) {
     const rec = typeof payload === 'object' && payload !== null ? (payload as IvvyRecord) : {}
     const code =
-      readString(rec, ['specificCode', 'errorCode', 'code']) ??
+      readString(rec, [
+        'specificCode',
+        'errorCode',
+        'code',
+        'error.specificCode',
+        'error.code',
+        'errors.specificCode',
+      ]) ??
       readNumber(rec, ['specificCode', 'errorCode'])?.toString() ??
       null
     const detail =
-      readString(rec, ['message', 'error', 'errorMessage', 'detail']) ??
+      readString(rec, ['message', 'error.message', 'error', 'errorMessage', 'detail']) ??
       text.slice(0, 200) ??
       response.statusText
-    throw new IvvyApiError(`iVvy ${action} failed (${response.status}): ${detail}`, response.status, code)
+    // The vendor's specificCode (e.g. 23002) is part of the message so it
+    // reaches `lastError` and the sync result, not just the thrown object.
+    throw new IvvyApiError(
+      `iVvy ${action} failed (${response.status}${code ? `/${code}` : ''}): ${detail}`,
+      response.status,
+      code,
+    )
   }
 
   // Some proxies/edge cases answer 200 with an error body instead of a
@@ -164,7 +179,18 @@ async function ivvyCall(
       'message',
     ])
     if (!hasCollection && errorText) {
-      throw new IvvyApiError(`iVvy ${action} failed (200): ${errorText}`, response.status)
+      const code = readString(rec, [
+        'specificCode',
+        'errorCode',
+        'code',
+        'error.specificCode',
+        'error.code',
+      ])
+      throw new IvvyApiError(
+        `iVvy ${action} failed (200${code ? `/${code}` : ''}): ${errorText}`,
+        response.status,
+        code,
+      )
     }
   }
 
