@@ -140,7 +140,7 @@ On container start, `apps/web/docker-entrypoint.sh` runs, in order:
 BudgetDayAllocation shape) → `prisma db push --accept-data-loss` (with a
 `--force-reset` fallback for ancient DBs) → `db:migrate-furniture` →
 `db:migrate-uom` → `db:migrate-step-links` + `db:backfill-guide-audiences` →
-`db:migrate-timeoff` → `db:migrate-calendar-feeds` → `db:migrate-areas` →
+`db:migrate-timeoff` → `db:migrate-areas` →
 `db:migrate-availability-comments` → `db:migrate-tips-shares` →
 `db:migrate-guide-retrain` → `db:seed` (idempotent) →
 `db:seed-help` (Heavenly Help sync, writes only
@@ -183,13 +183,15 @@ cd packages/db && npx prisma studio
 **One-off migration/backfill scripts** (idempotent; wired into
 `docker-entrypoint.sh` unless noted): `db:migrate-budget`,
 `db:migrate-furniture`, `db:migrate-uom`, `db:migrate-step-links`,
-`db:backfill-guide-audiences`, `db:migrate-timeoff`, `db:migrate-calendar-feeds`,
+`db:backfill-guide-audiences`, `db:migrate-timeoff`,
 `db:migrate-areas`, `db:migrate-availability-comments`, `db:migrate-tips-shares`,
 `db:migrate-guide-retrain` (stamps `lastSignificantChangeAt = updatedAt` for
 guides with `version > 1`).
 Manual/dev-only:
 `db:migrate-to-guides` (not wired — the legacy Training models now only exist
-to keep old deployments migratable), `db:backfill-orders`,
+to keep old deployments migratable), `db:migrate-calendar-feeds` (no longer
+booted since #252; it now reuses `googleEmbedToIcal` and skips venues with
+`calendarImportEnabled: false`), `db:backfill-orders`,
 `db:mock-furniture`, `db:mock-menu`, `db:verify-furniture`.
 
 ## ENVIRONMENT VARIABLES
@@ -646,6 +648,85 @@ Two mechanisms:
 `lib/breaks.ts` computes NZ rest/meal break entitlements from shift length
 (`formatBreaks(start,end)`), shown on each roster shift and as a reference table
 in Settings.
+
+### iVvy — read-only events sync (built 2026-12, hardened #251/#253)
+
+A per-venue, **read-only** iVvy connection imports bookings, sessions and room
+blockouts into the existing calendar and caches BEO PDFs. Nothing is ever written
+back to iVvy. Settings → **IVVY** (ADMIN for the connection and room map) stores
+`host`, `ivvyVenueId`, `apiKey`, `apiSecret` (write-only), `isActive`,
+`syncPastDays` / `syncFutureDays`, `includeStatuses` (explicit allow-list; empty =
+import nothing; cancelled is always skipped), `lastSyncAt` / `lastError`, and the
+room map (`Area.ivvySpaceId`, `@@unique([venueId, ivvySpaceId])`).
+
+**API contract (#251).** Every call is
+`POST https://{host}/api/1.0/venue?action=…`, signed with **hex HMAC-SHA1**
+(`X-Api-Authorization: IWS <key>:<sig>`), `Content-MD5`, `IVVY-Date`
+(`YYYY-MM-DD HH:mm:ss` UTC) and `X-Api-Version: 1.0`. Collections return
+`{ meta: { totalResults, start, perPage, count }, results: [...] }`.
+`getBookingList`, `getBookingSessionList` and `getBookingBeoList` **require
+`perPage`** (100) alongside `start`; `getBookingBeoList` also requires `venueId`.
+Filters are flat `field__GREATERTHAN` / `field__LESSTHAN` keys
+(`ivvyDateRangeFilter`): `dateEventStart` for bookings, `startDate` for sessions.
+Booking status is `currentStatus`. Sessions carry `startDate` / `endDate` +
+`startTime` / `endTime` and attendee counts (pax: expected → agreed → guaranteed →
+set → actual → `booking.guestCount`). Blockouts carry `startDate` / `startTime` /
+`endDate` / `endTime`. BEOs expose `file.filename`; `beoType` is stored as a label
+(3/6/11/12 → BOOKING/SESSION/E-BOOKING/E-SESSION BEO). Times are venue wall clock
+stored in UTC parts — never `new Date(value)`.
+
+**Sync.** Window = `syncPastDays`/`syncFutureDays` in the venue timezone. One
+`CalendarEvent` per session (`uid = ivvy-session-<bookingId>-<sessionId>`) and per
+blockout (`uid = ivvy-blockout-<id>`), source `IVVY`, area from the mapped room.
+Unmapped spaces with activity are reported, never silently dropped; a venue with
+**no** mapping imports everything and warns. Sweeps soft-delete IVVY rows only for
+a dataset whose every page fetched cleanly; the session sweep additionally requires
+a clean booking read and every session matched. BEOs are cached under
+`UPLOAD_PATH/ivvy/beo/<venueId>/<bookingId>/` (latest version only; the pre-signed
+URL is never stored). An explicit IMPORT creates one BEO-planner `Event` per
+`(venueId, ivvyBookingId)`. Sync is manual + daily; iVvy bills per call, never poll.
+
+**Rooms from unmapped spaces (#253).** `POST /api/admin/areas` accepts an optional
+`ivvySpaceId` (integer > 0, else 422). Attaching a mapping is **ADMIN-only** (403);
+a manager can still create a plain room. A space already mapped to a live room the
+venue can see (owned or shared) returns 409
+`SPACE #<id> IS ALREADY MAPPED TO <ROOM>`; a soft-deleted room's stale unique key
+is cleared in the create transaction. Settings → IVVY → ROOMS lists **IVVY SPACES
+NOT MAPPED** after LOAD IVVY SPACES, with a confirm-gated **CREATE ROOM** that
+posts `{ venueId, name, ivvySpaceId }`.
+
+**Routes:** `/api/admin/ivvy` (GET/PUT config), `/api/admin/ivvy/test` (POST),
+`/api/admin/ivvy/sync` (POST, one venue), `/api/admin/ivvy/rooms` (GET/PUT),
+`/api/admin/ivvy/beos` (+ `/[id]/pdf`, `/import`), `/api/cron/ivvy`
+(`CRON_SECRET`).
+
+### Calendar room feeds + per-venue import switch (#252, #254)
+
+`lib/room-names.ts` `isHumanRoomName` strips a trailing `" <number>"` (including
+repeats) before judging a name and rejects any whitespace-separated token over 24
+characters, so base64 calendar ids with a `" 1"` suffix are flagged as junk. Both
+the **LIKELY JUNK ROOMS** panel (Settings → ROOMS) and the boot `migrate-areas`
+use it. `lib/ical.ts` `googleEmbedToIcal` decodes standard/URL-safe base64
+(padded or not) `src` values to the real calendar id before building the `.ics`
+URL; a plain `name@domain` src is untouched and a non-id decode falls back to the
+raw value. `migrate-calendar-feeds` reuses that helper and is **no longer wired
+into `docker-entrypoint.sh`** (manual-only; the script stays in
+`packages/db/package.json`), so a reboot cannot resurrect room feeds from the
+legacy `Venue.googleCalendarUrl`.
+
+`Venue.calendarImportEnabled Boolean @default(true)` (Settings → GENERAL →
+INTEGRATIONS, admin or the venue's own manager) stops **new** imports only. When
+off, `lib/external-sync.ts` `loadFeeds` fails closed and returns `[]` before any
+query/fetch (no feed rows and no legacy `googleCalendarUrl` / `icalFeedUrl`
+fallback), `syncAllVenues` filters disabled venues, and the manual
+`db:migrate-calendar-feeds` skips the venue via the pure
+`packages/db/prisma/calendar-feed-migration.ts` planner. Existing `CalendarFeed`
+rows and imported `CalendarEvent`s are never deleted by the switch. The same block
+shows/edits `googleCalendarUrl`, shows `icalFeedUrl` read-only when set, and has
+**REMOVE GOOGLE CALENDAR LINK**, which confirms and saves `googleCalendarUrl: ''`
+**and** `icalFeedUrl: ''` (it also removes the Calendar → EVENTS iframe); the PUT
+response is merged into the venue list so switching venue cannot resurrect the
+links.
 
 ### Calendar (roster + time off)
 `Shift` (per-staff, per-date, `startTime`/`endTime` as local "HH:mm" strings) drives a
@@ -4180,6 +4261,7 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `lib/calendar.ts` — `monthDays`, `isValidTime`, `dateKeysBetween` | ✅ |
 | `lib/checklist-pdf.ts` — `generateChecklistPdf` (A4 printable checkbox list), `checklistPdfToBuffer` | ✅ (4 tests) |
 | `lib/ical.ts` — `feedsForVenue`, `googleEmbedToIcal` | ✅ |
+| `lib/room-names.ts` — human vs calendar-identifier names, feed name suggestion | ✅ |
 | `lib/scheduling.ts` — `isTaskDueOnDate`, `describeSchedule`, `formatDateKey` | ✅ |
 | `lib/utils.ts` — all 8 exports | ✅ |
 | `lib/training.ts` — REMOVED with the legacy training UI | — |
@@ -4193,7 +4275,9 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `lib/guide-links.ts` — `groupTargetIdsByKind`, `attachTargets`, `targetKey` | ✅ (14 tests) |
 | `lib/pathway-progress.ts` — `resolvePathwayProgress`, `findPathwayCycle`, `levelForPoints`, `nextLevelThreshold` | ✅ (28 tests) |
 | `lib/training.ts` — REMOVED with the legacy training UI | — |
-| `lib/external-sync.ts` — `syncVenueCalendar` | ✅ |
+| `lib/external-sync.ts` — `syncVenueCalendar`, disabled `calendarImportEnabled` no-op | ✅ |
+| `lib/ivvy.ts` / `lib/ivvy.server.ts` — signing/paging/parsers, request bodies (`perPage`, BEO `venueId`), flat filters, sync/sweep/BEO cache | ✅ (65 tests) |
+| `lib/calendar-feed-migration.ts` — disabled/existing/legacy feed planning | ✅ (5 tests) |
 | `lib/floorplan-inventory.ts` — `calculateSetupInventory`, `computeSetupSectionTotals`, `pointInPolygon`, geometry fns | ✅ (49 tests) |
 | `lib/furniture.ts` — `outlineOf`, `logicalEdges`, `pointAtPerimeter`, `projectToPerimeter`, `defaultChairSlots`, `chairWorldPlacements`, `chairTFromWorld`, `validatePolygon`, chair-set editing | ✅ (66 tests) |
 | `lib/furniture.ts` — `setupItemFurnitureKey` (null-key trap) | ✅ (6 tests) |
