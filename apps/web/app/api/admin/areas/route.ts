@@ -127,9 +127,17 @@ export async function POST(req: NextRequest) {
 
   // A room may be created straight from an unmapped iVvy function space (#253):
   // one space maps to one room, so the mapping is written with the create.
-  let ivvySpaceId: number | null = null
+  // The room map itself is ADMIN-only (matching the mapping PUT): a manager may
+  // create a plain room, but cannot attach an iVvy space in the same action.
   const rawSpaceId = body?.ivvySpaceId
-  if (rawSpaceId !== null && rawSpaceId !== undefined && String(rawSpaceId).trim() !== '') {
+  const hasSpace =
+    rawSpaceId !== null && rawSpaceId !== undefined && String(rawSpaceId).trim() !== ''
+  if (hasSpace && session.user.role !== 'ADMIN') {
+    return NextResponse.json({ error: 'ONLY AN ADMIN CAN MAP AN IVVY SPACE' }, { status: 403 })
+  }
+
+  let ivvySpaceId: number | null = null
+  if (hasSpace) {
     const parsed = Number(rawSpaceId)
     if (!Number.isInteger(parsed) || parsed <= 0) {
       return NextResponse.json({ error: 'IVVY SPACE IDS MUST BE WHOLE NUMBERS' }, { status: 422 })

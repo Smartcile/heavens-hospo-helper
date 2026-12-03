@@ -25,6 +25,10 @@ const session = {
   user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
 }
 
+const adminSession = {
+  user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] },
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   guardAccess.mockResolvedValue(null)
@@ -97,6 +101,7 @@ describe('POST /api/admin/areas', () => {
   })
 
   it('creates the room from an unmapped iVvy space', async () => {
+    getServerSession.mockResolvedValue(adminSession)
     prisma.area.findFirst
       .mockResolvedValueOnce(null) // no live room maps the space
       .mockResolvedValueOnce(null) // no soft-deleted room holds the key
@@ -115,6 +120,7 @@ describe('POST /api/admin/areas', () => {
   })
 
   it('names the existing room when the space is already mapped', async () => {
+    getServerSession.mockResolvedValue(adminSession)
     prisma.area.findFirst.mockResolvedValueOnce({ id: 'a1', name: 'THE LANDING' })
     const req = new NextRequest('http://localhost/api/admin/areas', {
       method: 'POST',
@@ -128,6 +134,7 @@ describe('POST /api/admin/areas', () => {
   })
 
   it('releases a soft-deleted room mapping before creating', async () => {
+    getServerSession.mockResolvedValue(adminSession)
     prisma.area.findFirst
       .mockResolvedValueOnce(null) // no live room maps the space
       .mockResolvedValueOnce({ id: 'old' }) // a soft-deleted room holds the unique key
@@ -147,6 +154,7 @@ describe('POST /api/admin/areas', () => {
   })
 
   it('rejects a non-integer iVvy space id', async () => {
+    getServerSession.mockResolvedValue(adminSession)
     const req = new NextRequest('http://localhost/api/admin/areas', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -155,6 +163,33 @@ describe('POST /api/admin/areas', () => {
     const res = await POST(req)
     expect(res.status).toBe(422)
     expect((await res.json()).error).toBe('IVVY SPACE IDS MUST BE WHOLE NUMBERS')
+  })
+
+  it('is ADMIN only when creating a room with an iVvy space', async () => {
+    const req = new NextRequest('http://localhost/api/admin/areas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'The Landing', ivvySpaceId: 113590 }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('ONLY AN ADMIN CAN MAP AN IVVY SPACE')
+    expect(prisma.area.create).not.toHaveBeenCalled()
+  })
+
+  it('still lets a manager create a room without an iVvy space', async () => {
+    prisma.area.findFirst.mockResolvedValue({ sortOrder: -1 })
+    prisma.area.create.mockResolvedValue({ id: 'a1' })
+    const req = new NextRequest('http://localhost/api/admin/areas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'NEW ROOM' }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(201)
+    expect(prisma.area.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ name: 'NEW ROOM', ivvySpaceId: null }),
+    })
   })
 
   it('is forbidden for a manager without access', async () => {
