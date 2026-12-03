@@ -11,6 +11,8 @@ import {
   hasTimeComponent,
   hmacSha1Hex,
   ivvyCanonicalString,
+  ivvyDateHeader,
+  ivvyErrorInfo,
   ivvyNextStart,
   ivvyPageStart,
   ivvySessionUid,
@@ -53,18 +55,63 @@ describe('ivvy — content hashes + signing', () => {
     )
   })
 
-  it('builds the newline-joined AWS-style canonical string', () => {
+  it('builds the documented lowercased concatenation, not a newline string', () => {
     expect(
       ivvyCanonicalString({
         method: 'post',
-        contentMd5: 'abc',
+        contentMd5: 'a09f600c77a6dbd947db24c61e8935ca',
         contentType: 'application/json',
-        date: '2026-12-03T00:00:00.000Z',
-        resource: '/api/1.0/venue?action=getVenueList',
+        date: '',
+        resource: '/api/1.0/test?action=ping',
+        apiVersion: '1.0',
+        ivvyHeaders: { 'IVVY-Date': '2012-04-03 22:23:24' },
       }),
     ).toBe(
-      'POST\nabc\napplication/json\n2026-12-03T00:00:00.000Z\n/api/1.0/venue?action=getVenueList',
+      'posta09f600c77a6dbd947db24c61e8935caapplication/json/api/1.0/test?action=ping1.0ivvydate=2012-04-03 22:23:24',
     )
+  })
+
+  it('lowercases the whole string and folds only IVVY* headers', () => {
+    expect(
+      ivvyCanonicalString({
+        method: 'POST',
+        contentMd5: 'ABCDEF',
+        contentType: 'application/json',
+        date: '',
+        resource: '/api/1.0/venue?action=getVenueList',
+        apiVersion: '1.0',
+        ivvyHeaders: {
+          'X-Api-Version': '1.0',
+          'IVVY-Date': '2026-12-03 01:02:03',
+          'IVVY_Request_Id': 'ABC',
+        },
+      }),
+    ).toBe(
+      'postabcdefapplication/json/api/1.0/venue?action=getvenuelist1.0ivvydate=2026-12-03 01:02:03&ivvyrequestid=abc',
+    )
+  })
+
+  it('reproduces the iVvy docs signed-request vector', () => {
+    const plan = buildIvvyRequest({
+      host: 'api.ap-southeast-2.ivvy.com',
+      apiKey: 'test-key',
+      apiSecret: 'test-secret',
+      namespace: 'test',
+      action: 'ping',
+      params: { example: 'body' },
+      now: new Date('2012-04-03T22:23:24.000Z'),
+    })
+    expect(plan.body).toBe('{"example":"body"}')
+    expect(plan.headers['Content-MD5']).toBe('a09f600c77a6dbd947db24c61e8935ca')
+    expect(plan.headers['IVVY-Date']).toBe('2012-04-03 22:23:24')
+    expect(plan.headers['X-Api-Authorization']).toBe(
+      'IWS test-key:0f1594d7b0923c439edceb01041aa910398d6284',
+    )
+  })
+
+  it('formats IVVY-Date as UTC YYYY-MM-DD HH:mm:ss', () => {
+    expect(ivvyDateHeader(new Date('2026-12-03T01:02:03.456Z'))).toBe('2026-12-03 01:02:03')
+    expect(ivvyDateHeader(new Date('2026-01-02T23:59:59Z'))).toBe('2026-01-02 23:59:59')
   })
 
   it('builds a signed request with the documented headers', () => {
@@ -83,15 +130,31 @@ describe('ivvy — content hashes + signing', () => {
     expect(plan.body).toBe('{"venueId":1,"start":0}')
     expect(plan.headers['Content-Type']).toBe('application/json')
     expect(plan.headers['Content-MD5']).toBe(md5Hex(plan.body))
-    expect(plan.headers['IVVY-Date']).toBe('2026-12-03T01:02:03.000Z')
+    expect(plan.headers['IVVY-Date']).toBe('2026-12-03 01:02:03')
     expect(plan.headers['X-Api-Version']).toBe('1.0')
     expect(plan.headers['X-Api-Authorization']).toBe(`IWS KEY:${hmacSha1Hex('SECRET', ivvyCanonicalString({
-      method: 'POST',
+      method: 'post',
       contentMd5: plan.headers['Content-MD5'],
       contentType: 'application/json',
-      date: plan.headers['IVVY-Date'],
+      date: '',
       resource: '/api/1.0/venue?action=getBookingList',
+      apiVersion: '1.0',
+      ivvyHeaders: { 'IVVY-Date': '2026-12-03 01:02:03' },
     }))}`)
+  })
+
+  it('reads duck-typed error details without instanceof', () => {
+    expect(ivvyErrorInfo({ status: 401, code: '23002', message: 'nope' })).toEqual({
+      status: 401,
+      code: '23002',
+      message: 'nope',
+    })
+    expect(ivvyErrorInfo(Object.assign(new Error('boom'), { status: 409 }))).toEqual({
+      status: 409,
+      code: null,
+      message: 'boom',
+    })
+    expect(ivvyErrorInfo(null)).toEqual({ status: 0, code: null, message: 'UNKNOWN ERROR' })
   })
 
   it('accepts only ivvy.com hosts', () => {

@@ -12,9 +12,19 @@
 //   • headers        X-Api-Authorization: IWS <key>:<signature>
 //                    Content-MD5, Content-Type, IVVY-Date, X-Api-Version: 1.0
 //   • collections cap at 100 per page; page with `start` + `meta.totalResults`
-//   • the signature is HEX HMAC-SHA1 over the canonical AWS-style string
-//     (method, Content-MD5, Content-Type, IVVY-Date, path?query). The signing
-//     docs show hex output but do not say so; base64 is rejected (401/23002).
+//   • the signature is HEX HMAC-SHA1 over iVvy's documented canonical string:
+//       {method}{contentSign}{date}{requestString}{apiVersion}{ivvyHeaders}
+//     — a lowercased concatenation, NOT newline-joined:
+//       method        = `post` (lowercase)
+//       contentSign   = Content-MD5 + Content-Type
+//       date          = empty when the IVVY-Date header carries the date
+//       requestString = /api/1.0/{namespace}?action={action} (no host)
+//       apiVersion    = 1.0
+//       ivvyHeaders   = every IVVY* header, dashes/underscores removed,
+//                       lowercased, alphabetical, joined with `&`
+//     The WHOLE string is lowercased before signing. Base64 is rejected
+//     (401 / specificCode 23002).
+//   • IVVY-Date is `YYYY-MM-DD HH:mm:ss` in UTC — never an ISO timestamp.
 //   • BEO `file.url` is a pre-signed S3 link valid for five minutes and may be
 //     null while the PDF is still being built.
 
@@ -120,23 +130,59 @@ export function hmacSha1Hex(secret: string, value: string): string {
 }
 
 export interface IvvyCanonicalParts {
+  /** HTTP method — `post` for every iVvy action (the whole string is lowercased). */
   method: string
   contentMd5: string
   contentType: string
-  date: string
-  /** Path plus query, e.g. `/api/1.0/venue?action=getVenueList`. */
+  /** Empty when the `IVVY-Date` header carries the date. */
+  date?: string
+  /** Path plus query, e.g. `/api/1.0/venue?action=getVenueList`. Never the host. */
   resource: string
+  /** `X-Api-Version`; defaults to 1.0. */
+  apiVersion?: string
+  /** Headers that start with `IVVY` (e.g. `IVVY-Date`). Other headers are ignored. */
+  ivvyHeaders?: Record<string, string>
 }
 
-/** The newline-joined string that is HMAC-SHA1 signed (hex output). */
+function ivvyHeaderSegment(headers: Record<string, string> | undefined): string {
+  if (!headers) return ''
+  const pairs: Array<[string, string]> = []
+  for (const [key, value] of Object.entries(headers)) {
+    const normalised = key.replace(/[-_]/g, '').toLowerCase()
+    if (!normalised.startsWith('ivvy')) continue
+    pairs.push([normalised, value])
+  }
+  pairs.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return pairs.map(([key, value]) => `${key}=${value}`).join('&')
+}
+
+/**
+ * The documented iVvy signing string. It is a **lowercased concatenation**, not
+ * a newline-joined AWS-style string:
+ *
+ *   {method}{contentMd5 + contentType}{date}{requestString}{apiVersion}{ivvyHeaders}
+ *
+ * `date` is empty because the date travels in the `IVVY-Date` header, which is
+ * folded into the final `ivvydate=…` segment.
+ */
 export function ivvyCanonicalString(parts: IvvyCanonicalParts): string {
-  return [
-    parts.method.toUpperCase(),
-    parts.contentMd5,
-    parts.contentType,
-    parts.date,
+  const raw = [
+    parts.method,
+    `${parts.contentMd5}${parts.contentType}`,
+    parts.date ?? '',
     parts.resource,
-  ].join('\n')
+    parts.apiVersion ?? IVVY_API_VERSION,
+    ivvyHeaderSegment(parts.ivvyHeaders),
+  ].join('')
+  return raw.toLowerCase()
+}
+
+/** `IVVY-Date` header value: `YYYY-MM-DD HH:mm:ss` in UTC. */
+export function ivvyDateHeader(now: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())} ${pad(
+    now.getUTCHours(),
+  )}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())}`
 }
 
 export interface IvvyRequestInput {
@@ -166,14 +212,22 @@ export interface IvvyRequestPlan {
 export function buildIvvyRequest(input: IvvyRequestInput): IvvyRequestPlan {
   const host = normaliseIvvyHost(input.host)
   if (!host) throw new Error('INVALID IVVY HOST')
-  const date = (input.now ?? new Date()).toISOString()
+  const date = ivvyDateHeader(input.now ?? new Date())
   const body = JSON.stringify(input.params ?? {})
   const contentType = 'application/json'
   const contentMd5 = md5Hex(body)
   const resource = `/api/1.0/${input.namespace}?action=${encodeURIComponent(input.action)}`
   const signature = hmacSha1Hex(
     input.apiSecret,
-    ivvyCanonicalString({ method: 'POST', contentMd5, contentType, date, resource }),
+    ivvyCanonicalString({
+      method: 'post',
+      contentMd5,
+      contentType,
+      date: '',
+      resource,
+      apiVersion: IVVY_API_VERSION,
+      ivvyHeaders: { 'IVVY-Date': date },
+    }),
   )
 
   return {
@@ -188,6 +242,36 @@ export function buildIvvyRequest(input: IvvyRequestInput): IvvyRequestPlan {
       'X-Api-Authorization': `IWS ${input.apiKey}:${signature}`,
     },
   }
+}
+
+// ── Errors ───────────────────────────────────────────────────────────────────
+
+export interface IvvyErrorInfo {
+  status: number
+  code: string | null
+  message: string
+}
+
+/**
+ * Read `{ status, code, message }` from an unknown error without `instanceof`.
+ * Next.js can load `ivvy.server` more than once (route bundles, hot reload), and
+ * a duplicated `IvvyApiError` class fails an `instanceof` check across copies.
+ * iVvy's `specificCode` (e.g. 23002) is surfaced separately from the HTTP status.
+ */
+export function ivvyErrorInfo(error: unknown): IvvyErrorInfo {
+  const record =
+    typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : null
+  const status =
+    typeof record?.status === 'number' && Number.isFinite(record.status) ? record.status : 0
+  const rawCode = record?.code ?? record?.specificCode
+  const code = rawCode == null || rawCode === '' ? null : String(rawCode)
+  const message =
+    typeof record?.message === 'string' && record.message.trim()
+      ? record.message.trim()
+      : typeof error === 'string' && error.trim()
+        ? error.trim()
+        : 'UNKNOWN ERROR'
+  return { status, code, message }
 }
 
 // ── Paging ───────────────────────────────────────────────────────────────────

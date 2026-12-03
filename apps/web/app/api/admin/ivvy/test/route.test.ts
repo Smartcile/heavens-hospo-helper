@@ -57,7 +57,7 @@ describe('POST /api/admin/ivvy/test', () => {
       venues: [{ id: 10, name: 'The Grand' }],
     })
     const body = await (await POST(post())).json()
-    expect(body).toMatchObject({ ok: true, venueName: 'The Grand' })
+    expect(body).toMatchObject({ ok: true, venueId: 10, venueName: 'The Grand' })
     expect(body.venues).toHaveLength(1)
   })
 
@@ -70,5 +70,60 @@ describe('POST /api/admin/ivvy/test', () => {
     const res = await POST(post())
     expect(res.status).toBe(404)
     expect(testIvvyConnection).not.toHaveBeenCalled()
+  })
+
+  it('returns JSON (not an opaque platform 502) when the handler itself throws', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    getServerSession.mockRejectedValue(new Error('SESSION LOOKUP BLEW UP'))
+    const res = await POST(post())
+    expect(res.status).toBe(502)
+    expect(res.headers.get('content-type')).toContain('application/json')
+    const body = await res.json()
+    expect(body.error).toContain('SESSION LOOKUP BLEW UP')
+    expect(log).toHaveBeenCalled()
+    log.mockRestore()
+  })
+
+  it('keeps the status of a disabled / unconfigured connection', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // Duck-typed on purpose: this is not an IvvyApiError instance.
+    testIvvyConnection.mockRejectedValue({
+      status: 409,
+      code: null,
+      message: 'THE IVVY CONNECTION IS TURNED OFF',
+    })
+    const res = await POST(post())
+    expect(res.status).toBe(409)
+    expect(await res.json()).toMatchObject({ error: 'THE IVVY CONNECTION IS TURNED OFF' })
+    log.mockRestore()
+  })
+
+  it('keeps the status of a missing credential', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    testIvvyConnection.mockRejectedValue({
+      status: 422,
+      code: null,
+      message: 'IVVY API KEY AND SECRET ARE REQUIRED',
+    })
+    const res = await POST(post())
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ error: 'IVVY API KEY AND SECRET ARE REQUIRED' })
+    log.mockRestore()
+  })
+
+  it('returns a JSON 502 with the iVvy specificCode for an upstream error', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    testIvvyConnection.mockRejectedValue({
+      status: 401,
+      code: '23002',
+      message: 'iVvy getVenueList failed (401/23002): Signature does not match',
+    })
+    const res = await POST(post())
+    expect(res.status).toBe(502)
+    const body = await res.json()
+    expect(body.code).toBe('23002')
+    expect(body.error).toContain('401/23002')
+    expect(log).toHaveBeenCalled()
+    log.mockRestore()
   })
 })

@@ -34,12 +34,14 @@ import {
   ivvyBookingPanel,
   ivvyConfigView,
   ivvyVenueContext,
+  IvvyApiError,
   resetIvvyDailyAttempts,
   runIvvySyncAll,
   syncIvvyVenue,
   testIvvyConnection,
   type IvvyClient,
 } from './ivvy.server'
+import { ivvyErrorInfo } from './ivvy'
 import { storageDir } from './storage'
 
 const NOW = new Date('2026-12-01T00:00:00Z')
@@ -204,6 +206,40 @@ describe('ivvy server — connection resolution', () => {
 
     vi.mocked(client.getVenueList).mockResolvedValue(page([{ id: 99, name: 'OTHER' }]))
     await expect(testIvvyConnection(context.context, { client })).rejects.toThrow('CANNOT SEE')
+  })
+})
+
+describe('ivvy server — API errors', () => {
+  it('surfaces iVvy specificCode in the message and error shape', async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ specificCode: 23002, message: 'Signature does not match' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        }),
+    ) as unknown as typeof fetch
+    const client = createIvvyClient(INTEGRATION, fetchImpl)
+    await expect(client.getVenueList()).rejects.toThrow('401/23002')
+    try {
+      await client.getVenueList()
+    } catch (e) {
+      expect(ivvyErrorInfo(e)).toMatchObject({
+        status: 401,
+        code: '23002',
+        message: expect.stringContaining('401/23002'),
+      })
+    }
+  })
+
+  it('records the specificCode in the sync result and lastError', async () => {
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockRejectedValue(
+      new IvvyApiError('iVvy getBookingList failed (401/23005): denied', 401, '23005'),
+    )
+    const result = await syncIvvyVenue('v1', { client, now: NOW })
+    expect(result.ok).toBe(false)
+    expect(result.errors.some((e) => e.includes('401/23005'))).toBe(true)
+    expect(prisma.ivvyIntegration.update.mock.calls[0][0].data.lastError).toContain('23005')
   })
 })
 
