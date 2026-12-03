@@ -38,6 +38,7 @@ interface Venue {
   loadedRosterUrl: string | null
   googleCalendarUrl: string | null
   icalFeedUrl: string | null
+  calendarImportEnabled: boolean
   externalRefreshMinutes: number
   availabilityLockDays: number
   availabilityCutoff: unknown
@@ -97,6 +98,9 @@ export function SettingsClient({
   const [venues, setVenues] = useState<Venue[]>([])
   const [venueId, setVenueId] = useState(sessionVenueId)
   const [loadedUrl, setLoadedUrl] = useState('')
+  const [googleCalendarUrl, setGoogleCalendarUrl] = useState('')
+  const [icalFeedUrl, setIcalFeedUrl] = useState('')
+  const [calendarImportEnabled, setCalendarImportEnabled] = useState(true)
   const [refresh, setRefresh] = useState('0')
   const [intSaving, setIntSaving] = useState(false)
   const [intMessage, setIntMessage] = useState('')
@@ -190,6 +194,9 @@ export function SettingsClient({
   function applyVenue(v: Venue) {
     setVenueId(v.id)
     setLoadedUrl(v.loadedRosterUrl ?? '')
+    setGoogleCalendarUrl(v.googleCalendarUrl ?? '')
+    setIcalFeedUrl(v.icalFeedUrl ?? '')
+    setCalendarImportEnabled(v.calendarImportEnabled ?? true)
     setRefresh(String(v.externalRefreshMinutes ?? 0))
     setLockDays(String(v.availabilityLockDays ?? 0))
     const cutoff = parseAvailabilityCutoff(v.availabilityCutoff)
@@ -280,7 +287,13 @@ export function SettingsClient({
     const r = await fetch(`/api/admin/venues/${venueId}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ loadedRosterUrl: loadedUrl, externalRefreshMinutes: Number(refresh) }),
+      // Send the whole block so one save never clobbers the other fields.
+      body: JSON.stringify({
+        loadedRosterUrl: loadedUrl,
+        googleCalendarUrl,
+        calendarImportEnabled,
+        externalRefreshMinutes: Number(refresh),
+      }),
     })
     setIntSaving(false)
     if (r.ok) {
@@ -288,6 +301,37 @@ export function SettingsClient({
       setVenues((prev) => prev.map((x) => (x.id === v.id ? { ...x, ...v } : x)))
       setIntMessage('SAVED')
     } else setIntMessage('SAVE FAILED')
+  }
+
+  async function removeGoogleCalendarLink() {
+    if (!venueId) return
+    if (
+      !confirm(
+        'REMOVE THE GOOGLE CALENDAR LINK AND THE LEGACY .ICS SUBSCRIPTION? THIS ALSO REMOVES THE CALENDAR → EVENTS IFRAME. EXISTING IMPORTED EVENTS AND FEEDS ARE NOT DELETED.',
+      )
+    ) {
+      return
+    }
+    setIntSaving(true); setIntMessage('')
+    const r = await fetch(`/api/admin/venues/${venueId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        loadedRosterUrl: loadedUrl,
+        googleCalendarUrl: '',
+        icalFeedUrl: '',
+        calendarImportEnabled,
+        externalRefreshMinutes: Number(refresh),
+      }),
+    })
+    setIntSaving(false)
+    if (r.ok) {
+      const v = await r.json()
+      setVenues((prev) => prev.map((x) => (x.id === v.id ? { ...x, ...v } : x)))
+      setGoogleCalendarUrl('')
+      setIcalFeedUrl('')
+      setIntMessage('LINK REMOVED')
+    } else setIntMessage('REMOVE FAILED')
   }
 
   async function saveAvailabilityLock() {
@@ -442,7 +486,7 @@ export function SettingsClient({
       <div className="max-w-2xl border-l-4 border-l-white pl-4">
         <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">INTEGRATIONS</h2>
         <p className="font-mono text-xs text-grey-light mb-3">
-          ROOMS AND THEIR CALENDARS NOW LIVE IN SETTINGS → ROOMS. THIS PAGE KEEPS THE LOADED ROSTER EMBED LINK AND THE AUTO-REFRESH INTERVAL.
+          ROOMS AND THEIR CALENDARS NOW LIVE IN SETTINGS → ROOMS. THIS PAGE KEEPS THE LOADED ROSTER EMBED LINK, THE GOOGLE CALENDAR LINK + IMPORT SWITCH, AND THE AUTO-REFRESH INTERVAL.
         </p>
         <div className="space-y-3">
           {role === 'ADMIN' && venues.length > 1 && (
@@ -451,8 +495,41 @@ export function SettingsClient({
 
           <Textarea label="Loaded roster — public link (live embed tab only)" value={loadedUrl} onChange={(e) => setLoadedUrl(e.target.value)} placeholder="https://loadedhub.com/App/PublicRoster#/roster/..." />
           <Select label="Auto-refresh / re-sync interval" value={refresh} onChange={(e) => setRefresh(e.target.value)} options={REFRESH_OPTIONS} />
-          {intMessage && <p className={`font-mono text-xs ${intMessage === 'SAVED' ? 'text-success' : 'text-danger'}`}>{intMessage}</p>}
-          <Button onClick={saveIntegrations} loading={intSaving} size="sm">SAVE INTEGRATIONS</Button>
+          <Textarea label="Google Calendar — embed link (live embed + planner import)" value={googleCalendarUrl} onChange={(e) => setGoogleCalendarUrl(e.target.value)} placeholder="https://calendar.google.com/calendar/embed?src=..." />
+          {icalFeedUrl && (
+            <div className="border border-grey-mid p-3 space-y-1">
+              <div className="font-mono text-2xs uppercase text-grey-light tracking-wider">
+                Legacy .ics subscription — imported, read-only
+              </div>
+              <div className="font-mono text-xs text-white break-all">{icalFeedUrl}</div>
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                REMOVE GOOGLE CALENDAR LINK ALSO CLEARS THIS SUBSCRIPTION.
+              </p>
+            </div>
+          )}
+
+          <div className="border border-grey-mid p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-mono text-2xs uppercase text-grey-light tracking-wider">Calendar import</div>
+              <button
+                type="button"
+                aria-label="Calendar import"
+                onClick={() => setCalendarImportEnabled(!calendarImportEnabled)}
+                className={`font-mono text-xs uppercase px-3 py-1.5 border ${calendarImportEnabled ? 'border-success text-success' : 'border-grey-mid text-grey-light'}`}
+              >
+                {calendarImportEnabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              OFF STOPS NEW CALENDAR IMPORTS AND FEED/ROOM CREATION. EXISTING IMPORTED EVENTS AND FEEDS ARE NOT DELETED. THE LINK STILL POWERS THE CALENDAR → EVENTS EMBED.
+            </p>
+          </div>
+
+          {intMessage && <p className={`font-mono text-xs ${intMessage.includes('FAILED') ? 'text-danger' : 'text-success'}`}>{intMessage}</p>}
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button onClick={saveIntegrations} loading={intSaving} size="sm">SAVE INTEGRATIONS</Button>
+            <Button onClick={removeGoogleCalendarLink} loading={intSaving} size="sm" variant="danger">REMOVE GOOGLE CALENDAR LINK</Button>
+          </div>
         </div>
       </div>
 

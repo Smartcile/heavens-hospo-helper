@@ -372,6 +372,11 @@ model Venue {
   loadedRosterUrl        String?
   googleCalendarUrl      String? // also imported into the planner via its derived iCal feed
   icalFeedUrl            String? // any .ics subscribe link (e.g. a Loaded/roster calendar feed) — imported
+  // Calendar import switch (#254). When false, the calendar-feeds migration
+  // creates no feeds and external-sync imports nothing (feed rows and the
+  // legacy URL fallback are both ignored). Existing imported events/feeds are
+  // left alone.
+  calendarImportEnabled  Boolean   @default(true)
   // SwiftDOSnet base URL (e.g. http://localhost:5080) — the SwiftPOS sales API
   // that drives stock consumption. Null = not connected. See MENUS.md §8.
   // Validated as http/https only — HHH never talks to SQL Server (#221 PR 1).

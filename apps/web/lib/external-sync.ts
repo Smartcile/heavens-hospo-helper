@@ -10,6 +10,11 @@
 // googleCalendarUrl / icalFeedUrl fields (until the calendar-feeds migration
 // has run). Events imported from a feed inherit the feed's floor plan, so the
 // worker floor plan auto-switches to the right room layout.
+//
+// Calendar import can be switched off per venue (#254). When off, loadFeeds
+// returns nothing — no feed rows and no legacy fallback — so nothing is
+// imported. Existing CalendarFeed rows and imported events are left untouched;
+// the switch only stops new imports/creation.
 
 import { prisma } from '@hospo-ops/db'
 import type { CalendarSource } from '@hospo-ops/db'
@@ -36,11 +41,17 @@ interface RoomFeed {
 
 interface VenueForSync {
   id: string
+  calendarImportEnabled: boolean
   googleCalendarUrl: string | null
   icalFeedUrl: string | null
 }
 
 async function loadFeeds(venue: VenueForSync): Promise<RoomFeed[]> {
+  // Off = no feed rows and no legacy URL fallback. Checked at the top so a
+  // disabled venue is a true no-op (no query, no fetch, no sweep). Fails closed
+  // if the flag is ever missing from a caller's select.
+  if (!venue.calendarImportEnabled) return []
+
   const rows = await prisma.calendarFeed.findMany({
     where: { venueId: venue.id, deletedAt: null, isActive: true },
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
@@ -81,7 +92,7 @@ async function loadFeeds(venue: VenueForSync): Promise<RoomFeed[]> {
 export async function syncVenueCalendar(venueId: string): Promise<SyncResult> {
   const venue = await prisma.venue.findFirst({
     where: { id: venueId, deletedAt: null },
-    select: { id: true, googleCalendarUrl: true, icalFeedUrl: true },
+    select: { id: true, calendarImportEnabled: true, googleCalendarUrl: true, icalFeedUrl: true },
   })
   if (!venue) return { ok: false, imported: 0, removed: 0, errors: ['VENUE NOT FOUND'] }
 
@@ -213,6 +224,9 @@ export async function syncAllVenues(): Promise<SyncResult> {
     where: {
       deletedAt: null,
       isDemo: false,
+      // Disabled venues are also gated per-venue in syncVenueCalendar, but
+      // skipping them here avoids a no-op round trip per venue (#254).
+      calendarImportEnabled: true,
       OR: [
         { calendarFeeds: { some: { deletedAt: null, isActive: true } } },
         { googleCalendarUrl: { not: null } },

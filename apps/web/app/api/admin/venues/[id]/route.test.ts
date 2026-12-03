@@ -92,6 +92,46 @@ describe('PUT /api/admin/venues/[id] — availability comment deletion', () => {
   })
 })
 
+describe('PUT /api/admin/venues/[id] — calendar import switch', () => {
+  it('persists the switch for an admin', async () => {
+    const res = await PUT(request({ calendarImportEnabled: false }), params)
+    expect(res.status).toBe(200)
+    expect(mocks.venueUpdate).toHaveBeenLastCalledWith({
+      where: { id: 'venue-1' },
+      data: { calendarImportEnabled: false },
+    })
+  })
+
+  it('coerces anything other than true to false', async () => {
+    await PUT(request({ calendarImportEnabled: 'yes' }), params)
+    expect(mocks.venueUpdate).toHaveBeenLastCalledWith({
+      where: { id: 'venue-1' },
+      data: { calendarImportEnabled: false },
+    })
+  })
+
+  it("lets the venue's own manager save it", async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+    })
+    const res = await PUT(request({ calendarImportEnabled: true }), params)
+    expect(res.status).toBe(200)
+    expect(mocks.venueUpdate).toHaveBeenLastCalledWith({
+      where: { id: 'venue-1' },
+      data: { calendarImportEnabled: true },
+    })
+  })
+
+  it('is 403 for a manager of another venue and writes nothing', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-2', availableVenueIds: ['venue-2'] },
+    })
+    const res = await PUT(request({ calendarImportEnabled: false }), params)
+    expect(res.status).toBe(403)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+})
+
 describe('PUT /api/admin/venues/[id] — weather location', () => {
   it('refuses to enable weather without coordinates', async () => {
     const res = await PUT(request({ weatherEnabled: true }), params)

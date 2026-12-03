@@ -268,3 +268,180 @@ describe('SettingsClient — worker session timeout', () => {
     )
   })
 })
+
+describe('SettingsClient — calendar import', () => {
+  const LINK = 'https://calendar.google.com/calendar/embed?src=abc%40group.calendar.google.com'
+  const ICAL = 'https://example.com/legacy.ics'
+  interface TestVenue {
+    id: string
+    name: string
+    loadedRosterUrl: string | null
+    googleCalendarUrl: string | null
+    icalFeedUrl: string | null
+    calendarImportEnabled: boolean
+    externalRefreshMinutes: number
+    availabilityLockDays: number
+    availabilityCutoff: unknown
+    availabilityPresets: unknown
+    workerSessionTimeoutMinutes: number | null
+    staffCanDeleteAvailabilityComments: boolean
+    sharingEnabled: boolean
+  }
+  const VENUE: TestVenue = {
+    id: 'v1',
+    name: 'TEST VENUE',
+    loadedRosterUrl: 'https://loadedhub.com/App/PublicRoster#/roster/main',
+    googleCalendarUrl: LINK,
+    icalFeedUrl: ICAL,
+    calendarImportEnabled: true,
+    externalRefreshMinutes: 15,
+    availabilityLockDays: 0,
+    availabilityCutoff: null,
+    availabilityPresets: null,
+    workerSessionTimeoutMinutes: 15,
+    staffCanDeleteAvailabilityComments: false,
+    sharingEnabled: false,
+  }
+
+  let fetchMock: ReturnType<typeof installFetchMock>
+
+  function response(body: unknown, status = 200) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    } as Response
+  }
+
+  function installFetchMock(
+    venueOverride: Partial<TestVenue> = {},
+    extraVenue?: Partial<TestVenue>
+  ) {
+    const venue = { ...VENUE, ...venueOverride }
+    const venues = extraVenue ? [venue, { ...VENUE, ...extraVenue }] : [venue]
+    return vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+
+        if (url === '/api/admin/venues' && method === 'GET') return response(venues)
+        if (url.startsWith('/api/admin/venues/') && method === 'PUT') {
+          const id = url.split('/').pop()
+          const target = venues.find((v) => v.id === id) ?? venue
+          const body = JSON.parse(String(init?.body))
+          return response({ ...target, ...body })
+        }
+        if (url.startsWith('/api/admin/api-keys')) return response([])
+        if (url.startsWith('/api/admin/settings/demo-venue')) return response({ venue: null })
+        return response({})
+      })
+  }
+
+  function putBodies() {
+    return fetchMock.mock.calls
+      .filter(
+        ([url, init]) =>
+          String(url).startsWith('/api/admin/venues/') &&
+          (init as RequestInit | undefined)?.method === 'PUT'
+      )
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)))
+  }
+
+  beforeEach(() => {
+    mocks.push.mockClear()
+    mocks.params = new URLSearchParams()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    fetchMock = installFetchMock()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('renders the saved links and the import switch after load', async () => {
+    fetchMock.mockRestore()
+    fetchMock = installFetchMock({ calendarImportEnabled: false })
+
+    render(<SettingsClient {...props} />)
+
+    expect(await screen.findByDisplayValue(LINK)).toBeTruthy()
+    expect(screen.getByText(ICAL)).toBeTruthy()
+    expect(screen.getByLabelText('Calendar import').textContent).toBe('OFF')
+  })
+
+  it('saves the toggle and the link together', async () => {
+    render(<SettingsClient {...props} />)
+
+    const toggle = await screen.findByLabelText('Calendar import')
+    expect(toggle.textContent).toBe('ON')
+    fireEvent.click(toggle)
+    expect(toggle.textContent).toBe('OFF')
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE INTEGRATIONS' }))
+
+    await waitFor(() =>
+      expect(putBodies()).toContainEqual({
+        loadedRosterUrl: VENUE.loadedRosterUrl,
+        googleCalendarUrl: LINK,
+        calendarImportEnabled: false,
+        externalRefreshMinutes: 15,
+      })
+    )
+  })
+
+  it('confirms, clears both links and keeps the import flag in the remove payload', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<SettingsClient {...props} />)
+
+    await screen.findByDisplayValue(LINK)
+    expect(screen.getByText(ICAL)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'REMOVE GOOGLE CALENDAR LINK' }))
+
+    await waitFor(() =>
+      expect(putBodies()).toContainEqual({
+        loadedRosterUrl: VENUE.loadedRosterUrl,
+        googleCalendarUrl: '',
+        icalFeedUrl: '',
+        calendarImportEnabled: true,
+        externalRefreshMinutes: 15,
+      })
+    )
+    expect(confirmSpy).toHaveBeenCalled()
+    expect(screen.queryByDisplayValue(LINK)).toBeNull()
+    expect(screen.queryByText(ICAL)).toBeNull()
+    expect(screen.getByText('LINK REMOVED')).toBeTruthy()
+  })
+
+  it('does not resurrect removed links when switching venue away and back', async () => {
+    fetchMock.mockRestore()
+    fetchMock = installFetchMock({}, { id: 'v2', name: 'OTHER VENUE', googleCalendarUrl: null, icalFeedUrl: null })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<SettingsClient {...props} />)
+
+    await screen.findByDisplayValue(LINK)
+    fireEvent.click(screen.getByRole('button', { name: 'REMOVE GOOGLE CALENDAR LINK' }))
+    await waitFor(() => expect(screen.getByText('LINK REMOVED')).toBeTruthy())
+
+    const section = screen.getByText('INTEGRATIONS').closest('div') as HTMLElement
+    const venueSelect = within(section).getAllByRole('combobox')[0] as HTMLSelectElement
+
+    fireEvent.change(venueSelect, { target: { value: 'v2' } })
+    await waitFor(() => expect(screen.queryByDisplayValue(LINK)).toBeNull())
+    fireEvent.change(venueSelect, { target: { value: 'v1' } })
+
+    await waitFor(() => expect(screen.queryByDisplayValue(LINK)).toBeNull())
+    expect(screen.queryByText(ICAL)).toBeNull()
+  })
+
+  it('keeps the link when the remove confirm is cancelled', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    render(<SettingsClient {...props} />)
+
+    await screen.findByDisplayValue(LINK)
+    fireEvent.click(screen.getByRole('button', { name: 'REMOVE GOOGLE CALENDAR LINK' }))
+
+    expect(putBodies()).toHaveLength(0)
+    expect(screen.getByDisplayValue(LINK)).toBeTruthy()
+  })
+})
