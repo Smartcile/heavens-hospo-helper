@@ -4,6 +4,7 @@ import {
   beoNeedsDownload,
   beoStatusLabel,
   beoStorageFilename,
+  beoTypeLabel,
   bookingIdFromUid,
   bookingIncluded,
   bookingStatusLabel,
@@ -12,6 +13,7 @@ import {
   hmacSha1Hex,
   ivvyCanonicalString,
   ivvyDateHeader,
+  ivvyDateRangeFilter,
   ivvyErrorInfo,
   ivvyNextStart,
   ivvyPageStart,
@@ -33,6 +35,7 @@ import {
   parseIvvySpace,
   parseIvvyWallClock,
   pickLatestBeo,
+  sessionPax,
   venueDateKey,
   wallClockDateKey,
   wallClockTime,
@@ -273,38 +276,101 @@ describe('ivvy — wall clock + window', () => {
   })
 })
 
+describe('ivvy — date range filters', () => {
+  it('builds the flat filter the list actions accept', () => {
+    expect(ivvyDateRangeFilter('dateEventStart', '2026-11-03', '2027-12-03')).toEqual({
+      dateEventStart__GREATERTHAN: '2026-11-03 00:00:00',
+      dateEventStart__LESSTHAN: '2027-12-03 23:59:59',
+    })
+    expect(ivvyDateRangeFilter('startDate', '2026-12-01', '2026-12-31')).toEqual({
+      startDate__GREATERTHAN: '2026-12-01 00:00:00',
+      startDate__LESSTHAN: '2026-12-31 23:59:59',
+    })
+  })
+})
+
 describe('ivvy — record parsing + mapping', () => {
+  // Documented booking-list payload (trimmed): the status is `currentStatus`
+  // and the contact is nested.
   const bookingRaw = {
     id: 55,
+    venueId: 10,
     code: 'ABC123',
     name: 'Smith Wedding',
-    status: 3,
-    dateEventStart: '2026-12-12',
-    contactName: 'Jane Smith',
-    contactEmail: 'jane@example.com',
-    contactPhone: '021 123 4567',
-    guestNumber: 120,
+    currentStatus: 3,
+    contact: {
+      id: 3,
+      firstName: 'Jane',
+      lastName: 'Smith',
+      email: 'jane@example.com',
+      phone: '021 123 4567',
+    },
+    dateEventStart: '2026-12-12 00:00:00 UTC',
+    dateEventEnd: '2026-12-13 00:00:00 UTC',
   }
+  // Documented booking-session payload (trimmed): dates and times are separate
+  // fields and pax lives in the attendee counts.
   const sessionRaw = {
     id: 900,
     bookingId: 55,
+    name: 'Dinner',
+    startDate: '2026-12-12',
+    endDate: '2026-12-12',
+    startTime: '18:00:00',
+    endTime: '23:00:00',
     spaceId: 7,
-    dateStart: '2026-12-12T18:00:00',
-    dateEnd: '2026-12-12T23:00:00',
+    expectedAttendees: 120,
+    agreedAttendees: 110,
+    guaranteedAttendees: 100,
+    setAttendees: 118,
+    actualAttendees: 115,
+    booking: {
+      name: 'Smith Wedding',
+      code: 'ABC123',
+      contact: { firstName: 'Jane', lastName: 'Smith', email: 'jane@example.com' },
+    },
   }
 
-  it('parses a booking and a session', () => {
+  it('parses a booking, preferring currentStatus over status', () => {
     const booking = parseIvvyBooking(bookingRaw)!
     expect(booking).toMatchObject({
       id: 55,
       code: 'ABC123',
       name: 'Smith Wedding',
       status: 3,
-      guestCount: 120,
+      guestCount: null,
       contactName: 'Jane Smith',
+      contactEmail: 'jane@example.com',
+      contactPhone: '021 123 4567',
     })
+    expect(booking.dateStart).toBe('2026-12-12 00:00:00 UTC')
+    expect(booking.dateEnd).toBe('2026-12-13 00:00:00 UTC')
+    // `currentStatus` wins over a legacy `status`; the legacy key still works.
+    expect(parseIvvyBooking({ ...bookingRaw, status: 1 })!.status).toBe(3)
+    expect(parseIvvyBooking({ id: 56, status: 2 })!.status).toBe(2)
+  })
+
+  it('parses the documented session dates, times and attendee counts', () => {
     const session = parseIvvySession(sessionRaw)!
-    expect(session).toMatchObject({ id: 900, bookingId: 55, spaceId: 7 })
+    expect(session).toMatchObject({
+      id: 900,
+      bookingId: 55,
+      spaceId: 7,
+      dateStart: '2026-12-12',
+      dateEnd: '2026-12-12',
+      startTime: '18:00:00',
+      endTime: '23:00:00',
+      attendees: { expected: 120, agreed: 110, guaranteed: 100, set: 118, actual: 115 },
+    })
+    // A session that puts the time in the date field still parses.
+    expect(
+      parseIvvySession({
+        id: 901,
+        bookingId: 55,
+        dateStart: '2026-12-12T18:00:00',
+        dateEnd: '2026-12-12T23:00:00',
+      })!.dateStart,
+    ).toBe('2026-12-12T18:00:00')
   })
 
   it('maps a session to one CalendarEvent keyed by booking+session', () => {
@@ -334,18 +400,30 @@ describe('ivvy — record parsing + mapping', () => {
     expect(bookingIdFromUid('ivvy-blockout-1')).toBeNull()
   })
 
-  it('combines a date-only session with startTime', () => {
-    const booking = parseIvvyBooking(bookingRaw)!
-    const session = parseIvvySession({
-      ...sessionRaw,
-      dateStart: '2026-12-12',
-      startTime: '18:30',
-      dateEnd: '2026-12-12',
-      endTime: '22:00',
+  it('takes pax from the attendee counts, falling back to booking.guestCount', () => {
+    const booking = { ...parseIvvyBooking(bookingRaw)!, guestCount: 80 }
+    const session = parseIvvySession(sessionRaw)!
+    expect(sessionPax(session)).toBe(120)
+    expect(sessionPax(parseIvvySession({ ...sessionRaw, expectedAttendees: null })!)).toBe(110)
+    expect(mapIvvySessionToEvent({ booking, session, areaId: null })!.pax).toBe(120)
+
+    const bare = parseIvvySession({
+      id: 902,
+      bookingId: 55,
+      startDate: '2026-12-12',
+      startTime: '18:00:00',
+      endDate: '2026-12-12',
+      endTime: '23:00:00',
     })!
-    const fields = mapIvvySessionToEvent({ booking, session, areaId: null })!
-    expect(fields.startsAt.toISOString()).toBe('2026-12-12T18:30:00.000Z')
-    expect(fields.endsAt?.toISOString()).toBe('2026-12-12T22:00:00.000Z')
+    expect(bare.attendees).toEqual({
+      expected: null,
+      agreed: null,
+      guaranteed: null,
+      set: null,
+      actual: null,
+    })
+    expect(sessionPax(bare)).toBeNull()
+    expect(mapIvvySessionToEvent({ booking, session: bare, areaId: null })!.pax).toBe(80)
   })
 
   it('round-trips the booking description', () => {
@@ -366,29 +444,41 @@ describe('ivvy — record parsing + mapping', () => {
     })
   })
 
-  it('maps a blockout, including the all-day rule', () => {
+  it('maps a blockout at its real start and end times', () => {
     const blockout = parseIvvyBlockout({
       id: 3,
+      venueId: 10,
       spaceId: 7,
       name: 'Maintenance',
-      description: 'Carpet clean',
-      dateStart: '2026-12-20T00:00:00',
-      dateEnd: '2026-12-20T23:59:00',
+      startDate: '2026-12-20',
+      startTime: '10:00:00',
+      endDate: '2026-12-20',
+      endTime: '12:00:00',
+      bookedById: 1,
     })!
     const fields = mapIvvyBlockoutToEvent({ blockout, areaId: 'area-7' })!
     expect(fields.uid).toBe(ivvyBlockoutUid(3))
     expect(fields.title).toBe('BLOCKED — MAINTENANCE')
-    expect(fields.allDay).toBe(true)
-    expect(fields.description).toBe('Carpet clean')
+    expect(fields.startsAt.toISOString()).toBe('2026-12-20T10:00:00.000Z')
+    expect(fields.endsAt?.toISOString()).toBe('2026-12-20T12:00:00.000Z')
+    expect(fields.allDay).toBe(false)
+    expect(fields.description).toBeNull()
+  })
 
-    const timed = parseIvvyBlockout({
+  it('keeps a 00:00–23:59 blockout all-day', () => {
+    const blockout = parseIvvyBlockout({
       id: 4,
       spaceId: 7,
-      name: 'Setup',
-      dateStart: '2026-12-20T10:00:00',
-      dateEnd: '2026-12-20T12:00:00',
+      name: 'Public Holiday',
+      startDate: '2026-12-20',
+      startTime: '00:00:00',
+      endDate: '2026-12-20',
+      endTime: '23:59:00',
     })!
-    expect(mapIvvyBlockoutToEvent({ blockout: timed, areaId: null })!.allDay).toBe(false)
+    const fields = mapIvvyBlockoutToEvent({ blockout, areaId: null })!
+    expect(fields.allDay).toBe(true)
+    expect(fields.startsAt.toISOString()).toBe('2026-12-20T00:00:00.000Z')
+    expect(fields.endsAt?.toISOString()).toBe('2026-12-20T23:59:00.000Z')
   })
 
   it('parses spaces', () => {
@@ -398,30 +488,54 @@ describe('ivvy — record parsing + mapping', () => {
 })
 
 describe('ivvy — BEO documents', () => {
+  // Documented booking-BEO payload (trimmed).
   const beo = (overrides: Record<string, unknown> = {}) => ({
-    id: 11,
+    id: 1114,
+    venueId: 1,
     bookingId: 55,
-    beoNumber: 'BEO-001',
-    beoType: 'Banquet',
-    templateName: 'Standard',
-    status: 5,
-    version: 2,
-    file: { url: 'https://signed.example/b.pdf', name: 'BEO-001.pdf' },
+    beoType: 3,
+    beoNumber: 360,
+    version: 1,
+    versionNote: '',
+    file: {
+      url: 'https://signed.example/b.pdf',
+      urlExpiry: '2026-12-03 01:08:24 UTC',
+      filename: 'BEO-360.pdf',
+    },
+    templateName: 'Generic Venue Booking BEO',
+    status: 4,
+    createdBy: 1,
+    createdDate: '2025-04-24 01:33:39 UTC',
     ...overrides,
   })
 
   it('parses a BEO and tolerates a pending file', () => {
     const parsed = parseIvvyBeo(beo())!
     expect(parsed).toMatchObject({
-      id: 11,
+      id: 1114,
       bookingId: 55,
-      beoNumber: 'BEO-001',
-      status: 5,
-      version: '2',
+      beoNumber: '360',
+      beoType: 'BOOKING BEO',
+      templateName: 'Generic Venue Booking BEO',
+      status: 4,
+      version: '1',
       url: 'https://signed.example/b.pdf',
+      filename: 'BEO-360.pdf',
     })
     expect(parseIvvyBeo(beo({ file: null }))?.url).toBeNull()
     expect(parseIvvyBeo({ beoNumber: 'no id' })).toBeNull()
+  })
+
+  it('maps every documented BEO type to a readable label', () => {
+    expect(beoTypeLabel(3)).toBe('BOOKING BEO')
+    expect(beoTypeLabel(6)).toBe('SESSION BEO')
+    expect(beoTypeLabel(11)).toBe('E-BOOKING BEO')
+    expect(beoTypeLabel(12)).toBe('E-SESSION BEO')
+    // Numeric strings arrive when a value is read tolerantly.
+    expect(beoTypeLabel('6')).toBe('SESSION BEO')
+    expect(beoTypeLabel('Banquet')).toBe('Banquet')
+    expect(beoTypeLabel(99)).toBe('TYPE 99')
+    expect(beoTypeLabel(null)).toBeNull()
   })
 
   it('keeps only the latest version', () => {

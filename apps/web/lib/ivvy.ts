@@ -11,7 +11,10 @@
 //   • every call is  POST https://{host}/api/1.0/{namespace}?action={action}
 //   • headers        X-Api-Authorization: IWS <key>:<signature>
 //                    Content-MD5, Content-Type, IVVY-Date, X-Api-Version: 1.0
-//   • collections cap at 100 per page; page with `start` + `meta.totalResults`
+//   • list actions REQUIRE `perPage` alongside `start`; page with
+//     `start` + `meta.totalResults` (collections cap at 100 per page)
+//   • filters are flat modifier keys inside `filter`, never a nested object:
+//       { filter: { dateEventStart__GREATERTHAN: '…', dateEventStart__LESSTHAN: '…' } }
 //   • the signature is HEX HMAC-SHA1 over iVvy's documented canonical string:
 //       {method}{contentSign}{date}{requestString}{apiVersion}{ivvyHeaders}
 //     — a lowercased concatenation, NOT newline-joined:
@@ -55,6 +58,14 @@ export const IVVY_BEO_STATUS: Record<number, string> = {
   9: 'FINALISED',
 }
 
+/** BEO `beoType` exactly as documented (a number, not a name). */
+export const IVVY_BEO_TYPE: Record<number, string> = {
+  3: 'BOOKING BEO',
+  6: 'SESSION BEO',
+  11: 'E-BOOKING BEO',
+  12: 'E-SESSION BEO',
+}
+
 /** Default booking statuses to import: prospective, tentative, confirmed, ordering. */
 export const IVVY_DEFAULT_INCLUDE_STATUSES = [1, 2, 3, 5]
 
@@ -69,6 +80,25 @@ export function bookingStatusLabel(status: number | null | undefined): string | 
 export function beoStatusLabel(status: number | null | undefined): string | null {
   if (status == null) return null
   return IVVY_BEO_STATUS[status] ?? `STATUS ${status}`
+}
+
+/**
+ * Readable label for a BEO type. iVvy returns a NUMBER (3 / 6 / 11 / 12); older
+ * rows may carry a name, which passes straight through. Accepted as `unknown`
+ * because it reads a tolerant field.
+ */
+export function beoTypeLabel(type: unknown): string | null {
+  if (typeof type === 'number' && Number.isInteger(type) && type > 0) {
+    return IVVY_BEO_TYPE[type] ?? `TYPE ${type}`
+  }
+  if (typeof type === 'string') {
+    const trimmed = type.trim()
+    if (!trimmed) return null
+    const n = Number(trimmed)
+    if (Number.isInteger(n) && n > 0) return IVVY_BEO_TYPE[n] ?? `TYPE ${n}`
+    return trimmed
+  }
+  return null
 }
 
 /**
@@ -466,6 +496,22 @@ export function ivvyWindow(
   return { from: addDaysToKey(today, -back), to: addDaysToKey(today, forward) }
 }
 
+/**
+ * A date-range filter as iVvy documents it: FLAT modifier keys inside `filter`
+ * (`field__GREATERTHAN` / `field__LESSTHAN`), never a nested object per field.
+ * Values use the iVvy timestamp format (venue-local date + time).
+ */
+export function ivvyDateRangeFilter(
+  field: string,
+  from: string,
+  to: string,
+): Record<string, string> {
+  return {
+    [`${field}__GREATERTHAN`]: `${from} 00:00:00`,
+    [`${field}__LESSTHAN`]: `${to} 23:59:59`,
+  }
+}
+
 // ── Records ──────────────────────────────────────────────────────────────────
 
 export interface IvvyBookingRecord {
@@ -494,7 +540,7 @@ export function parseIvvyBooking(raw: IvvyRecord): IvvyBookingRecord | null {
       readString(raw, ['name', 'bookingName', 'eventName', 'title']) ??
       readString(raw, ['contactName', 'contact.name']) ??
       `BOOKING ${id}`,
-    status: readNumber(raw, ['status', 'statusId', 'bookingStatus']),
+    status: readNumber(raw, ['currentStatus', 'status', 'statusId', 'bookingStatus']),
     dateStart: readString(raw, ['dateEventStart', 'dateStart', 'eventDate', 'startDate', 'start']),
     dateEnd: readString(raw, ['dateEventEnd', 'dateEnd', 'eventEnd', 'endDate', 'end']),
     contactName: readString(raw, ['contactName', 'contact.name']) ?? (combined || null),
@@ -511,6 +557,15 @@ export function parseIvvyBooking(raw: IvvyRecord): IvvyBookingRecord | null {
   }
 }
 
+/** Attendee counts a session carries (expected / agreed / guaranteed / set / actual). */
+export interface IvvySessionAttendees {
+  expected: number | null
+  agreed: number | null
+  guaranteed: number | null
+  set: number | null
+  actual: number | null
+}
+
 export interface IvvySessionRecord {
   id: number
   bookingId: number | null
@@ -520,6 +575,8 @@ export interface IvvySessionRecord {
   dateEnd: string | null
   startTime: string | null
   endTime: string | null
+  /** `expectedAttendees` … `actualAttendees`; the booking list carries no pax. */
+  attendees: IvvySessionAttendees
   /** Embedded booking when `includeBookingDetails` was requested. */
   booking: IvvyBookingRecord | null
 }
@@ -540,12 +597,28 @@ export function parseIvvySession(raw: IvvyRecord): IvvySessionRecord | null {
       'locationId',
     ]),
     name: readString(raw, ['name', 'title', 'description']),
-    dateStart: readString(raw, ['dateStart', 'start', 'startDateTime', 'date', 'from']),
-    dateEnd: readString(raw, ['dateEnd', 'end', 'endDateTime', 'to']),
+    dateStart: readString(raw, ['startDate', 'dateStart', 'start', 'startDateTime', 'date', 'from']),
+    dateEnd: readString(raw, ['endDate', 'dateEnd', 'end', 'endDateTime', 'to']),
     startTime: readString(raw, ['startTime', 'timeStart']),
     endTime: readString(raw, ['endTime', 'timeEnd']),
+    attendees: {
+      expected: readNumber(raw, ['expectedAttendees']),
+      agreed: readNumber(raw, ['agreedAttendees']),
+      guaranteed: readNumber(raw, ['guaranteedAttendees']),
+      set: readNumber(raw, ['setAttendees']),
+      actual: readNumber(raw, ['actualAttendees']),
+    },
     booking: embedded,
   }
+}
+
+/**
+ * Pax for a session: the first attendee count iVvy reports, else null so the
+ * caller can fall back to the booking's guest count.
+ */
+export function sessionPax(session: Pick<IvvySessionRecord, 'attendees'>): number | null {
+  const a = session.attendees
+  return a.expected ?? a.agreed ?? a.guaranteed ?? a.set ?? a.actual
 }
 
 export interface IvvyBlockoutRecord {
@@ -555,6 +628,8 @@ export interface IvvyBlockoutRecord {
   description: string | null
   dateStart: string | null
   dateEnd: string | null
+  startTime: string | null
+  endTime: string | null
   allDay: boolean
 }
 
@@ -568,8 +643,10 @@ export function parseIvvyBlockout(raw: IvvyRecord): IvvyBlockoutRecord | null {
       readString(raw, ['name', 'title', 'description', 'reason']) ??
       `BLOCKOUT ${id}`,
     description: readString(raw, ['description', 'notes', 'reason', 'comment']),
-    dateStart: readString(raw, ['dateStart', 'start', 'startDate', 'dateFrom', 'from', 'date']),
-    dateEnd: readString(raw, ['dateEnd', 'end', 'endDate', 'dateTo', 'to']),
+    dateStart: readString(raw, ['startDate', 'dateStart', 'start', 'dateFrom', 'from', 'date']),
+    dateEnd: readString(raw, ['endDate', 'dateEnd', 'end', 'dateTo', 'to']),
+    startTime: readString(raw, ['startTime', 'timeStart']),
+    endTime: readString(raw, ['endTime', 'timeEnd']),
     allDay: raw.allDay === true || raw.isAllDay === true,
   }
 }
@@ -637,7 +714,11 @@ function line(label: string, value: string | null | undefined): string | null {
   return trimmed ? `${label}: ${trimmed}` : null
 }
 
-function describeBooking(booking: IvvyBookingRecord, beoNumbers: string[]): string | null {
+function describeBooking(
+  booking: IvvyBookingRecord,
+  beoNumbers: string[],
+  pax: number | null,
+): string | null {
   const contact = [booking.contactName, booking.contactEmail, booking.contactPhone]
     .filter(Boolean)
     .join(' · ')
@@ -645,7 +726,7 @@ function describeBooking(booking: IvvyBookingRecord, beoNumbers: string[]): stri
     line('BOOKING', booking.code ?? String(booking.id)),
     line('STATUS', bookingStatusLabel(booking.status)),
     line('CONTACT', contact),
-    line('PAX', booking.guestCount == null ? null : String(booking.guestCount)),
+    line('PAX', pax == null ? null : String(pax)),
     line('BEO', beoNumbers.length ? beoNumbers.join(', ') : null),
   ].filter((l): l is string => Boolean(l))
   return lines.length ? lines.join('\n') : null
@@ -653,7 +734,8 @@ function describeBooking(booking: IvvyBookingRecord, beoNumbers: string[]): stri
 
 /**
  * One CalendarEvent per session. Title = booking name, description carries the
- * code / status / contact / pax / BEO numbers the calendar detail shows.
+ * code / status / contact / pax / BEO numbers the calendar detail shows. Pax is
+ * the session's attendee count, falling back to the booking's guest count.
  */
 export function mapIvvySessionToEvent(input: {
   booking: IvvyBookingRecord
@@ -665,17 +747,18 @@ export function mapIvvySessionToEvent(input: {
   const startsAt = sessionDate(input.session.dateStart, input.session.startTime)
   if (!startsAt) return null
   const endsAt = sessionDate(input.session.dateEnd, input.session.endTime)
+  const pax = sessionPax(input.session) ?? input.booking.guestCount
   return {
     uid: ivvySessionUid(input.booking.id, input.session.id),
     title: (input.booking.name || input.session.name || `BOOKING ${input.booking.id}`)
       .trim()
       .toUpperCase(),
-    description: describeBooking(input.booking, input.beoNumbers ?? []),
+    description: describeBooking(input.booking, input.beoNumbers ?? [], pax),
     location: input.spaceName?.trim() || null,
     startsAt,
     endsAt,
     allDay: false,
-    pax: input.booking.guestCount,
+    pax,
     areaId: input.areaId,
   }
 }
@@ -698,9 +781,9 @@ export function mapIvvyBlockoutToEvent(input: {
   areaId: string | null
   spaceName?: string | null
 }): IvvyCalendarEventFields | null {
-  const startsAt = parseIvvyWallClock(input.blockout.dateStart)
+  const startsAt = sessionDate(input.blockout.dateStart, input.blockout.startTime)
   if (!startsAt) return null
-  const endsAt = parseIvvyWallClock(input.blockout.dateEnd)
+  const endsAt = sessionDate(input.blockout.dateEnd, input.blockout.endTime)
   return {
     uid: ivvyBlockoutUid(input.blockout.id),
     title: `BLOCKED — ${input.blockout.name}`.toUpperCase(),
@@ -750,12 +833,12 @@ export function parseIvvyBeo(raw: IvvyRecord): IvvyBeoRecord | null {
     bookingId: readId(raw, ['bookingId', 'booking.id', 'booking.bookingId']),
     beoNumber:
       readString(raw, ['beoNumber', 'number', 'code', 'beoNumberText']) ?? `BEO ${id}`,
-    beoType: readString(raw, ['beoType', 'type', 'beoTypeName']),
+    beoType: beoTypeLabel(readField(raw, ['beoType', 'type', 'beoTypeName'])),
     templateName: readString(raw, ['templateName', 'template', 'template.name']),
     status: readNumber(raw, ['status', 'statusId']),
     version,
     url: readString(raw, ['file.url', 'fileUrl', 'url', 'documentUrl', 'file.downloadUrl']),
-    filename: readString(raw, ['file.name', 'fileName', 'documentName']),
+    filename: readString(raw, ['file.filename', 'fileName', 'file.name', 'documentName']),
   }
 }
 
