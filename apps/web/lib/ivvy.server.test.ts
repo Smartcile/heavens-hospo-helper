@@ -35,13 +35,14 @@ import {
   ivvyConfigView,
   ivvyVenueContext,
   IvvyApiError,
+  refreshIvvyBeos,
   resetIvvyDailyAttempts,
   runIvvySyncAll,
   syncIvvyVenue,
   testIvvyConnection,
   type IvvyClient,
 } from './ivvy.server'
-import { ivvyErrorInfo } from './ivvy'
+import { ivvyDateRangeFilter, ivvyErrorInfo } from './ivvy'
 import { storageDir } from './storage'
 
 const NOW = new Date('2026-12-01T00:00:00Z')
@@ -73,24 +74,45 @@ const INTEGRATION = {
   deletedAt: null,
 }
 
+// Documented booking-list payload (trimmed): `currentStatus` + nested contact.
 const BOOKING = {
   id: 55,
+  venueId: 10,
   code: 'ABC123',
   name: 'Smith Wedding',
-  status: 3,
-  dateEventStart: '2026-12-12',
-  contactName: 'Jane Smith',
-  contactEmail: 'jane@example.com',
-  contactPhone: '021 123 4567',
-  guestNumber: 120,
+  currentStatus: 3,
+  contact: {
+    id: 3,
+    firstName: 'Jane',
+    lastName: 'Smith',
+    email: 'jane@example.com',
+    phone: '021 123 4567',
+  },
+  dateEventStart: '2026-12-12 00:00:00 UTC',
+  dateEventEnd: '2026-12-13 00:00:00 UTC',
 }
 
+// Documented booking-session payload (trimmed): startDate/endDate + times, pax
+// in the attendee counts.
 const SESSION = {
   id: 900,
   bookingId: 55,
+  name: 'Dinner',
+  startDate: '2026-12-12',
+  endDate: '2026-12-12',
+  startTime: '18:00:00',
+  endTime: '23:00:00',
   spaceId: 7,
-  dateStart: '2026-12-12T18:00:00',
-  dateEnd: '2026-12-12T23:00:00',
+  expectedAttendees: 120,
+  agreedAttendees: 110,
+  guaranteedAttendees: 100,
+  setAttendees: 118,
+  actualAttendees: 115,
+  booking: {
+    name: 'Smith Wedding',
+    code: 'ABC123',
+    contact: { firstName: 'Jane', lastName: 'Smith', email: 'jane@example.com' },
+  },
 }
 
 function page(rows: unknown[]) {
@@ -243,6 +265,67 @@ describe('ivvy server — API errors', () => {
   })
 })
 
+describe('ivvy server — request bodies', () => {
+  function captureClient() {
+    const bodies: Array<{ url: string; body: Record<string, unknown> }> = []
+    const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
+      bodies.push({ url: String(url), body: JSON.parse(String(init.body)) })
+      return new Response(JSON.stringify({ results: [], meta: { totalResults: 0 } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }) as unknown as typeof fetch
+    return { bodies, client: createIvvyClient(INTEGRATION, fetchImpl) }
+  }
+
+  it('sends perPage and a flat date filter on both list calls', async () => {
+    const { bodies, client } = captureClient()
+    await client.getBookingList(10, 0, ivvyDateRangeFilter('dateEventStart', '2026-11-03', '2027-12-03'))
+    await client.getBookingSessionList(
+      10,
+      0,
+      ivvyDateRangeFilter('startDate', '2026-11-03', '2027-12-03'),
+    )
+
+    expect(bodies[0].body).toEqual({
+      venueId: 10,
+      start: 0,
+      perPage: 100,
+      filter: {
+        dateEventStart__GREATERTHAN: '2026-11-03 00:00:00',
+        dateEventStart__LESSTHAN: '2027-12-03 23:59:59',
+      },
+    })
+    expect(bodies[1].body).toEqual({
+      venueId: 10,
+      start: 0,
+      perPage: 100,
+      filter: {
+        startDate__GREATERTHAN: '2026-11-03 00:00:00',
+        startDate__LESSTHAN: '2027-12-03 23:59:59',
+      },
+      includeBookingDetails: true,
+    })
+    // Flat keys — never a nested object under the field name.
+    expect(Object.keys(bodies[0].body.filter as Record<string, unknown>)).toEqual([
+      'dateEventStart__GREATERTHAN',
+      'dateEventStart__LESSTHAN',
+    ])
+  })
+
+  it('sends venueId, start and perPage to the BEO list', async () => {
+    const { bodies, client } = captureClient()
+    await client.getBookingBeoList(10, 55)
+    expect(bodies[0].body).toEqual({
+      venueId: 10,
+      bookingId: 55,
+      start: 0,
+      perPage: 100,
+      onlyGenerated: false,
+    })
+  })
+})
+
 describe('ivvy server — sync engine', () => {
   it('imports sessions in mapped rooms and reports unmapped spaces', async () => {
     const client = emptyClient()
@@ -283,9 +366,26 @@ describe('ivvy server — sync engine', () => {
     expect(sweeps).toContain('ivvy-blockout-')
   })
 
+  it('filters the sync reads by dateEventStart and startDate', async () => {
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
+    vi.mocked(client.getBookingSessionList).mockResolvedValue(page([SESSION]))
+
+    await syncIvvyVenue('v1', { client, now: NOW })
+
+    expect(client.getBookingList).toHaveBeenCalledWith(10, 0, {
+      dateEventStart__GREATERTHAN: '2026-11-01 00:00:00',
+      dateEventStart__LESSTHAN: '2027-12-01 23:59:59',
+    })
+    expect(client.getBookingSessionList).toHaveBeenCalledWith(10, 0, {
+      startDate__GREATERTHAN: '2026-11-01 00:00:00',
+      startDate__LESSTHAN: '2027-12-01 23:59:59',
+    })
+  })
+
   it('skips cancelled bookings and their sessions', async () => {
     const client = emptyClient()
-    vi.mocked(client.getBookingList).mockResolvedValue(page([{ ...BOOKING, status: 4 }]))
+    vi.mocked(client.getBookingList).mockResolvedValue(page([{ ...BOOKING, currentStatus: 4 }]))
     vi.mocked(client.getBookingSessionList).mockResolvedValue(page([SESSION]))
 
     const result = await syncIvvyVenue('v1', { client, now: NOW })
@@ -371,37 +471,71 @@ describe('ivvy server — sync engine', () => {
     expect(sweeps![0].where.uid.notIn).toBeUndefined()
   })
 
-  it('maps a whole-day blockout to an all-day BLOCKED event', async () => {
+  it('imports blockouts at their real start and end times', async () => {
     const client = emptyClient()
     vi.mocked(client.getSpaceBlockoutList).mockResolvedValue(
       page([
         {
           id: 3,
+          venueId: 10,
           spaceId: 7,
           name: 'Maintenance',
-          description: 'Carpet clean',
-          dateStart: '2026-12-20T00:00:00',
-          dateEnd: '2026-12-20T23:59:00',
+          startDate: '2026-12-20',
+          startTime: '12:00:00',
+          endDate: '2026-12-20',
+          endTime: '13:00:00',
+          bookedById: 1,
+        },
+        {
+          id: 4,
+          venueId: 10,
+          spaceId: 7,
+          name: 'Public Holiday',
+          startDate: '2026-12-21',
+          startTime: '00:00:00',
+          endDate: '2026-12-21',
+          endTime: '23:59:00',
+          bookedById: 1,
         },
       ]),
     )
     const result = await syncIvvyVenue('v1', { client, now: NOW })
-    expect(result.blockouts).toBe(1)
-    const create = prisma.calendarEvent.upsert.mock.calls[0][0].create
-    expect(create.uid).toBe('ivvy-blockout-3')
-    expect(create.title).toBe('BLOCKED — MAINTENANCE')
-    expect(create.allDay).toBe(true)
+    expect(result.blockouts).toBe(2)
+
+    const timed = prisma.calendarEvent.upsert.mock.calls[0][0].create
+    expect(timed.uid).toBe('ivvy-blockout-3')
+    expect(timed.title).toBe('BLOCKED — MAINTENANCE')
+    expect(timed.startsAt.toISOString()).toBe('2026-12-20T12:00:00.000Z')
+    expect(timed.endsAt.toISOString()).toBe('2026-12-20T13:00:00.000Z')
+    expect(timed.allDay).toBe(false)
+
+    const allDay = prisma.calendarEvent.upsert.mock.calls[1][0].create
+    expect(allDay.uid).toBe('ivvy-blockout-4')
+    expect(allDay.allDay).toBe(true)
+    expect(allDay.startsAt.toISOString()).toBe('2026-12-21T00:00:00.000Z')
+    expect(allDay.endsAt.toISOString()).toBe('2026-12-21T23:59:00.000Z')
   })
 })
 
 describe('ivvy server — BEO cache', () => {
+  // Documented booking-BEO payload (trimmed).
   const beoRaw = {
-    id: 11,
+    id: 1114,
+    venueId: 10,
     bookingId: 55,
-    beoNumber: 'BEO-001',
-    status: 5,
-    version: 2,
-    file: { url: 'https://signed.example/b.pdf', name: 'BEO-001.pdf' },
+    beoType: 3,
+    beoNumber: 360,
+    version: 1,
+    versionNote: '',
+    file: {
+      url: 'https://signed.example/b.pdf',
+      urlExpiry: '2026-12-01 00:05:00 UTC',
+      filename: 'BEO-360.pdf',
+    },
+    templateName: 'Generic Venue Booking BEO',
+    status: 4,
+    createdBy: 1,
+    createdDate: '2025-04-24 01:33:39 UTC',
   }
 
   it('downloads a new BEO immediately and stores it under the cache venue', async () => {
@@ -411,21 +545,33 @@ describe('ivvy server — BEO cache', () => {
 
     const result = await syncIvvyVenue('v1', { client, now: NOW })
     expect(result.beosDownloaded).toBe(1)
+    // The list call carries the integration venue id, not the cache venue.
+    expect(client.getBookingBeoList).toHaveBeenCalledWith(10, 55)
     expect(client.downloadBeo).toHaveBeenCalledWith('https://signed.example/b.pdf')
     const upsert = prisma.ivvyBeo.upsert.mock.calls[0][0]
-    expect(upsert.where).toEqual({ venueId_ivvyBeoId: { venueId: 'v1', ivvyBeoId: 11 } })
+    expect(upsert.where).toEqual({ venueId_ivvyBeoId: { venueId: 'v1', ivvyBeoId: 1114 } })
     expect(upsert.create).toMatchObject({
       venueId: 'v1',
       ivvyBookingId: 55,
-      beoNumber: 'BEO-001',
-      storagePath: join('ivvy', 'beo', 'v1', '55', 'BEO-001.pdf'),
-      ivvyVersion: '2',
+      beoNumber: '360',
+      beoType: 'BOOKING BEO',
+      storagePath: join('ivvy', 'beo', 'v1', '55', '360.pdf'),
+      ivvyVersion: '1',
     })
-    expect(existsSync(join(uploadRoot, 'ivvy', 'beo', 'v1', '55', 'BEO-001.pdf'))).toBe(true)
+    expect(existsSync(join(uploadRoot, 'ivvy', 'beo', 'v1', '55', '360.pdf'))).toBe(true)
+  })
+
+  it('refreshes one booking BEO with the integration venue id', async () => {
+    const client = emptyClient()
+    vi.mocked(client.getBookingBeoList).mockResolvedValue(page([beoRaw]))
+
+    const result = await refreshIvvyBeos('v1', 55, { client, now: NOW })
+    expect(result).toMatchObject({ ok: true, downloaded: 1 })
+    expect(client.getBookingBeoList).toHaveBeenCalledWith(10, 55)
   })
 
   it('skips a download when the version is unchanged and the file exists', async () => {
-    const abs = storageDir('ivvy', 'beo', 'v1', '55', 'BEO-001.pdf')
+    const abs = storageDir('ivvy', 'beo', 'v1', '55', '360.pdf')
     mkdirSync(join(uploadRoot, 'ivvy', 'beo', 'v1', '55'), { recursive: true })
     writeFileSync(abs, '%PDF-1.4 cached')
 
@@ -433,14 +579,14 @@ describe('ivvy server — BEO cache', () => {
       id: 'b1',
       venueId: 'v1',
       ivvyBookingId: 55,
-      ivvyBeoId: 11,
-      beoNumber: 'BEO-001',
-      storagePath: join('ivvy', 'beo', 'v1', '55', 'BEO-001.pdf'),
-      ivvyVersion: '2',
-      filename: 'BEO-001.pdf',
-      status: 5,
-      beoType: null,
-      templateName: null,
+      ivvyBeoId: 1114,
+      beoNumber: '360',
+      storagePath: join('ivvy', 'beo', 'v1', '55', '360.pdf'),
+      ivvyVersion: '1',
+      filename: '360.pdf',
+      status: 4,
+      beoType: 'BOOKING BEO',
+      templateName: 'Generic Venue Booking BEO',
       downloadedAt: NOW,
     })
 
@@ -457,7 +603,7 @@ describe('ivvy server — BEO cache', () => {
   })
 
   it('keeps the cache when a BEO file is still pending', async () => {
-    prisma.ivvyBeo.findFirst.mockResolvedValue({ id: 'b1', ivvyBeoId: 11 })
+    prisma.ivvyBeo.findFirst.mockResolvedValue({ id: 'b1', ivvyBeoId: 1114 })
     const client = emptyClient()
     vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
     vi.mocked(client.getBookingBeoList).mockResolvedValue(page([{ ...beoRaw, file: null }]))

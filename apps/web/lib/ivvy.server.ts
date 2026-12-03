@@ -29,9 +29,11 @@ import {
   bookingIncluded,
   buildIvvyRequest,
   IVVY_DEFAULT_INCLUDE_STATUSES,
+  ivvyDateRangeFilter,
   ivvyNextStart,
   IVVY_BLOCKOUT_UID_PREFIX,
   IVVY_DEFAULT_HOST,
+  IVVY_PAGE_SIZE,
   IVVY_SESSION_UID_PREFIX,
   ivvySyncDue,
   ivvyWindow,
@@ -92,7 +94,7 @@ export interface IvvyClient {
   ): Promise<IvvyEnvelope>
   getSpaceBlockoutList(venueId: number, start: number): Promise<IvvyEnvelope>
   getFunctionSpaceList(venueId: number, start: number): Promise<IvvyEnvelope>
-  getBookingBeoList(bookingId: number): Promise<IvvyEnvelope>
+  getBookingBeoList(venueId: number, bookingId: number): Promise<IvvyEnvelope>
   downloadBeo(url: string): Promise<Buffer>
 }
 
@@ -210,7 +212,7 @@ export function createIvvyClient(
         credentials,
         'venue',
         'getBookingList',
-        { venueId, start, filter },
+        { venueId, start, perPage: IVVY_PAGE_SIZE, filter },
         fetchImpl,
       ),
     getBookingSessionList: (venueId, start, filter) =>
@@ -218,15 +220,21 @@ export function createIvvyClient(
         credentials,
         'venue',
         'getBookingSessionList',
-        { venueId, start, filter, includeBookingDetails: true },
+        { venueId, start, perPage: IVVY_PAGE_SIZE, filter, includeBookingDetails: true },
         fetchImpl,
       ),
     getSpaceBlockoutList: (venueId, start) =>
       ivvyCall(credentials, 'venue', 'getSpaceBlockoutList', { venueId, start }, fetchImpl),
     getFunctionSpaceList: (venueId, start) =>
       ivvyCall(credentials, 'venue', 'getFunctionSpaceList', { venueId, start }, fetchImpl),
-    getBookingBeoList: (bookingId) =>
-      ivvyCall(credentials, 'venue', 'getBookingBeoList', { bookingId, onlyGenerated: false }, fetchImpl),
+    getBookingBeoList: (venueId, bookingId) =>
+      ivvyCall(
+        credentials,
+        'venue',
+        'getBookingBeoList',
+        { venueId, bookingId, start: 0, perPage: IVVY_PAGE_SIZE, onlyGenerated: false },
+        fetchImpl,
+      ),
     downloadBeo: async (url) => {
       const parsed = new URL(url)
       if (!/^https?:$/.test(parsed.protocol)) throw new IvvyApiError('INVALID BEO URL', 0)
@@ -418,14 +426,6 @@ function errorMessage(e: unknown): string {
   return (e as Error).message || 'UNKNOWN ERROR'
 }
 
-/** The `dateStart`-style filter every iVvy list action accepts. */
-function dateFilter(from: string, to: string): Record<string, unknown> {
-  return {
-    __GREATERTHAN: `${from} 00:00:00`,
-    __LESSTHAN: `${to} 23:59:59`,
-  }
-}
-
 async function upsertIvvyEvent(
   venueId: string,
   fields: NonNullable<ReturnType<typeof mapIvvySessionToEvent>>,
@@ -491,11 +491,12 @@ interface BeoSyncOutcome {
  */
 async function syncBeosForBookings(args: {
   client: IvvyClient
+  ivvyVenueId: number
   cacheVenueId: string
   bookingIds: number[]
   now: Date
 }): Promise<BeoSyncOutcome> {
-  const { client, cacheVenueId, bookingIds, now } = args
+  const { client, ivvyVenueId, cacheVenueId, bookingIds, now } = args
   const seen = new Set<number>()
   const errors: string[] = []
   let downloaded = 0
@@ -505,7 +506,7 @@ async function syncBeosForBookings(args: {
   for (const bookingId of bookingIds) {
     let rows: IvvyBeoRecord[]
     try {
-      const envelope = await client.getBookingBeoList(bookingId)
+      const envelope = await client.getBookingBeoList(ivvyVenueId, bookingId)
       rows = envelope.rows.map(parseIvvyBeo).filter((r): r is IvvyBeoRecord => r !== null)
     } catch (e) {
       clean = false
@@ -697,7 +698,11 @@ export async function syncIvvyVenue(
   let bookings: IvvyBookingRecord[] = []
   try {
     const page = await collectPages((start) =>
-      client.getBookingList(ivvyVenueId, start, { dateEventStart: dateFilter(window.from, window.to) }),
+      client.getBookingList(
+        ivvyVenueId,
+        start,
+        ivvyDateRangeFilter('dateEventStart', window.from, window.to),
+      ),
     )
     bookings = page.rows.map(parseIvvyBooking).filter((b): b is IvvyBookingRecord => b !== null)
     bookingsClean = page.clean
@@ -717,6 +722,7 @@ export async function syncIvvyVenue(
   if (bookingsClean) {
     const beos = await syncBeosForBookings({
       client,
+      ivvyVenueId,
       cacheVenueId: sourceVenueId,
       bookingIds: includedBookings.map((b) => b.id),
       now,
@@ -730,9 +736,11 @@ export async function syncIvvyVenue(
   let sessions: IvvySessionRecord[] = []
   try {
     const page = await collectPages((start) =>
-      client.getBookingSessionList(ivvyVenueId, start, {
-        dateStart: dateFilter(window.from, window.to),
-      }),
+      client.getBookingSessionList(
+        ivvyVenueId,
+        start,
+        ivvyDateRangeFilter('startDate', window.from, window.to),
+      ),
     )
     sessions = page.rows
       .map(parseIvvySession)
@@ -906,6 +914,7 @@ export async function refreshIvvyBeos(
   const client = opts.client ?? createIvvyClient(integration)
   const outcome = await syncBeosForBookings({
     client,
+    ivvyVenueId: integration.ivvyVenueId!,
     cacheVenueId: resolved.context.sourceVenueId,
     bookingIds: [bookingId],
     now: opts.now ?? new Date(),
