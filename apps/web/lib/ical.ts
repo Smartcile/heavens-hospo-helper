@@ -50,6 +50,34 @@ export function feedsForVenue(venue: VenueFeedConfig): CalendarFeed[] {
   return feeds
 }
 
+// Base64 → text for the calendar ids in a modern Google embed. Accepts the
+// standard and URL-safe alphabets, with or without `=` padding. `atob` is a
+// browser and Node 18+ global, so this stays dependency-free (this module is
+// also bundled for the admin room form).
+function decodeBase64Text(value: string): string | null {
+  const normalised = value.trim().replace(/-/g, '+').replace(/_/g, '/')
+  if (!normalised || !/^[A-Za-z0-9+/]+={0,2}$/.test(normalised)) return null
+  const padded = normalised + '='.repeat((4 - (normalised.length % 4)) % 4)
+  try {
+    return atob(padded)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A modern Google embed base64-encodes each calendar id (`src=…`). Decode it
+ * back to the real id before building the `.ics` URL; a plain `name@domain`
+ * src is already an id and is left untouched. Anything that does not decode to
+ * an id keeps the raw value, so old embeds and hand-pasted ids still work.
+ */
+function calendarIdFromSrc(src: string): string {
+  const value = src.trim()
+  if (!value || value.includes('@')) return value
+  const decoded = decodeBase64Text(value)
+  return decoded && decoded.includes('@') ? decoded : value
+}
+
 /**
  * Turn a Google Calendar link into one or more public iCal feed URLs.
  * - An embed link (…/embed?src=ID&src=ID2) → one feed per `src` calendar id.
@@ -62,7 +90,8 @@ export function googleEmbedToIcal(link: string): string[] {
     const srcs = u.searchParams.getAll('src').filter(Boolean)
     if (srcs.length === 0) return []
     return srcs.map(
-      (id) => `https://calendar.google.com/calendar/ical/${encodeURIComponent(id)}/public/basic.ics`,
+      (src) =>
+        `https://calendar.google.com/calendar/ical/${encodeURIComponent(calendarIdFromSrc(src))}/public/basic.ics`,
     )
   } catch {
     return []

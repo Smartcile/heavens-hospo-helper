@@ -17,22 +17,7 @@
  */
 
 import { prisma } from '../index'
-
-function expandUrls(raw: string): string[] {
-  const link = raw.trim()
-  if (!link) return []
-  if (/\/ical\/.*\.ics/i.test(link)) return [link]
-  try {
-    const u = new URL(link)
-    const srcs = u.searchParams.getAll('src').filter(Boolean)
-    if (srcs.length === 0) return link.includes('/embed?') ? [] : [link]
-    return srcs.map(
-      (id) => `https://calendar.google.com/calendar/ical/${encodeURIComponent(id)}/public/basic.ics`,
-    )
-  } catch {
-    return []
-  }
-}
+import { googleEmbedToIcal } from '../../../apps/web/lib/ical'
 
 function suggestName(url: string, index: number, total: number): string {
   const m = url.match(/\/ical\/([^/]+)\//i)
@@ -69,7 +54,7 @@ async function main() {
 
     const google = (venue.googleCalendarUrl ?? '').trim()
     if (google) {
-      const urls = expandUrls(google)
+      const urls = googleEmbedToIcal(google)
       urls.forEach((url, i) => rows.push({ name: suggestName(url, i, urls.length), url, source: 'GOOGLE' }))
     }
 

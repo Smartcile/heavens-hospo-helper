@@ -8,9 +8,12 @@ describe('isHumanRoomName', () => {
     expect(isHumanRoomName('BAR')).toBe(true)
   })
 
-  it('accepts names with spaces', () => {
+  it('accepts names with spaces and an import index suffix', () => {
     expect(isHumanRoomName('MCK 3')).toBe(true)
+    expect(isHumanRoomName('HUT 12')).toBe(true)
     expect(isHumanRoomName('TE KAWAU ROOM')).toBe(true)
+    expect(isHumanRoomName('TE KAWAU ROOM 2')).toBe(true)
+    expect(isHumanRoomName('TE KAWAU ROOM 1 2')).toBe(true)
   })
 
   it('accepts long word-like names with a small number suffix', () => {
@@ -26,6 +29,20 @@ describe('isHumanRoomName', () => {
   it('rejects hashes and base64 blobs', () => {
     expect(isHumanRoomName('3f9a2b7c8d1e4f5a6b7c8d9e0f1a2b3c')).toBe(false)
     expect(isHumanRoomName('aGVsbG8gd29ybGQgdGhpcyBpcyBhIHRlc3Q')).toBe(false)
+  })
+
+  it('rejects a base64 calendar id with an appended import index', () => {
+    // The live junk shape: the boot migration used the base64 `src` verbatim
+    // and appended " 1"…" 8", so the name gained the space that used to pass.
+    const blob = 'YXRocWR4dnF6bTFkd2k0QGdyb3VwLmNhbGVuZGFyLmdvb2dsZS5jb20'
+    expect(isHumanRoomName(`${blob} 1`)).toBe(false)
+    expect(isHumanRoomName(`${blob} 8`)).toBe(false)
+    expect(isHumanRoomName(`${blob} 1 2`)).toBe(false)
+  })
+
+  it('rejects an opaque blob even when it sits beside human words', () => {
+    expect(isHumanRoomName('ROOM aGVsbG8gd29ybGQgdGhpcyBpcyBhIHRlc3Q')).toBe(false)
+    expect(isHumanRoomName('TE KAWAU aGVsbG8gd29ybGQgdGhpcyBpcyBhIHRlc3Q 1')).toBe(false)
   })
 
   it('rejects empty and whitespace-only names', () => {
