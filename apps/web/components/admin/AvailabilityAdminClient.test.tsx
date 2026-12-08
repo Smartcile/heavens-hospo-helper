@@ -35,6 +35,12 @@ const data = {
   },
 }
 
+function zIndexOf(el: Element | null): number {
+  if (!el) return -1
+  const match = (el as HTMLElement).className.match(/(?:^|\s)z-(\d+)(?=\s|$)/)
+  return match ? Number(match[1]) : 0
+}
+
 function mockFetch(payload: unknown = data) {
   const spy = vi.spyOn(global, 'fetch').mockImplementation(async (_url: unknown, init?: RequestInit) => {
     if (init?.method === 'POST') return { ok: true, status: 200, json: async () => ({ success: true }) } as Response
@@ -71,6 +77,43 @@ describe('AvailabilityAdminClient', () => {
     await waitFor(() => {
       expect(screen.getAllByText('TIME OFF — CHECK PAY / EXTERNAL ENTRY').length).toBeGreaterThan(1)
     })
+  })
+
+  it('pins the day header inside a capped scroll container above the staff column', async () => {
+    mockFetch()
+    const { container } = render(<AvailabilityAdminClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findAllByText('TAYLOR REED')
+
+    // The sticky day row only works when its nearest scrollport is the capped
+    // grid box (not <main>), so the class contract is the regression guard.
+    const scroller = container.querySelector('[data-scroll-key="availability-grid"]') as HTMLElement
+    expect(scroller).not.toBeNull()
+    expect(scroller.className).toContain('overflow-auto')
+    expect(scroller.className).toContain('overscroll-contain')
+    expect(scroller.className).toContain('max-h-[70vh]')
+    // Soft-save scroll restore keys off this attribute — keep it on the wrapper.
+    expect(scroller.getAttribute('data-scroll-key')).toBe('availability-grid')
+
+    const grid = scroller.querySelector('.grid') as HTMLElement
+    const corner = Array.from(grid.children).find((el) =>
+      (el as HTMLElement).className.includes('sticky top-0') && el.textContent === 'TEAM') as HTMLElement
+    const dayHeader = screen.getAllByTitle('PIN AVAILABLE STAFF FOR THIS DAY')[0]
+    const staffCell = screen.getAllByTitle('EDIT STAFF')[0].parentElement as HTMLElement
+
+    expect(zIndexOf(corner)).toBe(30)
+    expect(zIndexOf(dayHeader)).toBe(20)
+    expect(zIndexOf(staffCell)).toBe(10)
+    // The day row must paint over the horizontally pinned staff column.
+    expect(zIndexOf(dayHeader)).toBeGreaterThan(zIndexOf(staffCell))
+
+    // A pinned day keeps an opaque header background (no translucent success wash)
+    // so scrolled rows cannot show through it.
+    fireEvent.click(dayHeader)
+    expect(await screen.findByText('● AVAILABLE FIRST')).toBeDefined()
+    expect(dayHeader.className).toContain('bg-black')
+    expect(dayHeader.className).not.toContain('bg-success/20')
+    expect(dayHeader.className).toContain('border-t-success')
   })
 
   it('warns that an edit request removes time off (#266)', async () => {
