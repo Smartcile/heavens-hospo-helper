@@ -122,10 +122,14 @@ export function claimSlotState(input: ClaimSlotInput): ClaimSlotState {
 }
 
 /**
- * The same rows as `claimSlotState`, with the expiry each one frees at. Used by
- * the live parking board (and by `claimSlotState`, so the two cannot disagree).
+ * The same rows as `claimSlotState`, with the expiry each one frees at and the
+ * original row. Used by the live parking board (and by `claimSlotState`, so the
+ * two cannot disagree). The claim is generic so the board keeps its plate and
+ * credential fields without a second lookup.
  */
-export function activeSlotSessions(input: ClaimSlotInput): ActiveSlotSession[] {
+export function activeSlotSessions<T extends CapacityClaim>(
+  input: Omit<ClaimSlotInput, 'claims'> & { claims: T[] },
+): (ActiveSlotSession & { claim: T })[] {
   const now = input.now ?? new Date()
   const duration = durationOf(input.durationMinutes)
   const pendingSince = new Date(now.getTime() - PENDING_RESERVE_MINUTES * 60_000)
@@ -135,11 +139,17 @@ export function activeSlotSessions(input: ClaimSlotInput): ActiveSlotSession[] {
     .map((claim) => {
       const at = toDate(claim.createdAt)
       return {
+        claim,
         createdAt: at,
         expiresAt: new Date(at.getTime() + duration * 60_000),
         pending: claim.status === 'PENDING',
       }
     })
-    .filter((session) => !Number.isNaN(session.createdAt.getTime()) && session.expiresAt > now)
+    .filter(
+      (session) =>
+        !Number.isNaN(session.createdAt.getTime()) &&
+        session.createdAt <= now &&
+        session.expiresAt > now,
+    )
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
 }

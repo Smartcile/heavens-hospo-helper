@@ -107,6 +107,39 @@ describe('buildParkingMetrics', () => {
     expect(metrics.staff.entered).toBe(2)
   })
 
+  it('reports a SLOT_LIMIT refusal in the 4-hour byType and top failures', () => {
+    const metrics = buildParkingMetrics({
+      timezone: 'Pacific/Auckland',
+      kiosk90: [],
+      worker90: [],
+      claims: [
+        {
+          ...at('2026-11-12', 'SLOT_LIMIT', 'THIS PARKING TYPE IS FULL'),
+          typeId: 't1',
+          typeName: 'RAYC',
+        },
+      ],
+      staff: {
+        activePlates: 0,
+        entered: 0,
+        awaitingEntry: 0,
+        pending: 0,
+        approved: 0,
+        rejected: 0,
+      },
+      members: 0,
+      memberPlates: 0,
+      health: { ok: 0, failed: 0, lastCheckAt: null, lastCheckOk: null, message: null },
+    })
+
+    // Unmet demand is a failure in the REPORT, not a pending attempt.
+    expect(metrics.vpermit4h.byType).toHaveLength(1)
+    expect(metrics.vpermit4h.byType[0].totals.failed).toBe(1)
+    expect(metrics.vpermit4h.topFailures).toEqual([
+      { message: 'THIS PARKING TYPE IS FULL', count: 1 },
+    ])
+  })
+
   it('buckets days in the venue timezone', () => {
     const metrics = buildParkingMetrics({
       timezone: 'Pacific/Auckland',
