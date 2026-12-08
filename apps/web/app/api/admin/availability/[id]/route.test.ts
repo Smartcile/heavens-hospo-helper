@@ -7,6 +7,9 @@ const { db, getServerSession, guardAccess, getManagerVenueId } = vi.hoisted(() =
       findUnique: vi.fn(),
       update: vi.fn(),
     },
+    availabilityComment: {
+      create: vi.fn(),
+    },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -43,6 +46,7 @@ beforeEach(() => {
     lockedAt: null,
     ...data,
   }))
+  db.availabilityComment.create.mockResolvedValue({ id: 'c1' })
 })
 
 describe('PATCH /api/admin/availability/[id]', () => {
@@ -128,5 +132,114 @@ describe('PATCH /api/admin/availability/[id]', () => {
 
     expect(res.status).toBe(400)
     expect(db.staffAvailability.update).not.toHaveBeenCalled()
+  })
+})
+
+describe('PATCH leave processed marker (#270)', () => {
+  const approvedLeave = {
+    id: 'row1',
+    venueId: 'v1',
+    staffId: 'st1',
+    date: new Date('2026-10-15T00:00:00.000Z'),
+    seriesId: null,
+    deletedAt: null,
+    notes: 'RANG THE VENUE',
+    status: 'APPROVED',
+    timeOff: true,
+    leaveProcessedAt: null,
+    lockedAt: null,
+  }
+
+  it('marks an approved time-off day and writes a SYSTEM audit comment', async () => {
+    db.staffAvailability.findUnique.mockResolvedValueOnce(approvedLeave)
+    db.staffAvailability.update.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...approvedLeave,
+      ...data,
+    }))
+
+    const res = await PATCH(
+      req({ leaveProcessed: true, leaveProcessedNote: '  PAY RUN 44  ' }),
+      { params: { id: 'row1' } },
+    )
+
+    expect(res.status).toBe(200)
+    const data = db.staffAvailability.update.mock.calls[0][0].data
+    expect(data.leaveProcessedAt).toBeInstanceOf(Date)
+    expect(data.leaveProcessedById).toBe('u1')
+    expect(data.leaveProcessedNote).toBe('PAY RUN 44')
+    // Only the marker fields — availability, status, lock and notes untouched.
+    expect(Object.keys(data).sort()).toEqual(['leaveProcessedAt', 'leaveProcessedById', 'leaveProcessedNote'])
+
+    // The audit comment is recorded but NOT mirrored onto `notes`.
+    expect(db.availabilityComment.create).toHaveBeenCalledTimes(1)
+    const comment = db.availabilityComment.create.mock.calls[0][0].data
+    expect(comment).toMatchObject({
+      venueId: 'v1',
+      staffId: 'st1',
+      source: 'SYSTEM',
+      authorId: 'u1',
+    })
+    expect(comment.body).toContain('PROCESSED')
+    expect(comment.body).toContain('PAY RUN 44')
+    // A comment write must never mirror to the day's note (#152).
+    expect(db.staffAvailability.update).toHaveBeenCalledTimes(1)
+    expect(await res.json()).toMatchObject({ leaveProcessedById: 'u1', leaveProcessedNote: 'PAY RUN 44' })
+  })
+
+  it('rejects a day that is not an approved time-off day', async () => {
+    db.staffAvailability.findUnique.mockResolvedValueOnce({ ...approvedLeave, status: 'PENDING' })
+
+    const res = await PATCH(req({ leaveProcessed: true }), { params: { id: 'row1' } })
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'NOT AN APPROVED TIME OFF DAY' })
+    expect(db.staffAvailability.update).not.toHaveBeenCalled()
+    expect(db.availabilityComment.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects an approved day that is not time off', async () => {
+    db.staffAvailability.findUnique.mockResolvedValueOnce({ ...approvedLeave, timeOff: false })
+
+    const res = await PATCH(req({ leaveProcessed: true }), { params: { id: 'row1' } })
+
+    expect(res.status).toBe(400)
+    expect(db.staffAvailability.update).not.toHaveBeenCalled()
+  })
+
+  it('undoes the marker and keeps the SYSTEM comment as the record', async () => {
+    db.staffAvailability.findUnique.mockResolvedValueOnce({
+      ...approvedLeave,
+      leaveProcessedAt: new Date('2026-10-16T00:00:00.000Z'),
+      leaveProcessedById: 'u1',
+      leaveProcessedNote: 'PAY RUN 44',
+    })
+    db.staffAvailability.update.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...approvedLeave,
+      ...data,
+    }))
+
+    const res = await PATCH(req({ leaveProcessed: false }), { params: { id: 'row1' } })
+
+    expect(res.status).toBe(200)
+    expect(db.staffAvailability.update.mock.calls[0][0].data).toEqual({
+      leaveProcessedAt: null,
+      leaveProcessedById: null,
+      leaveProcessedNote: null,
+    })
+    expect(db.availabilityComment.create.mock.calls[0][0].data.body).toContain('NOT PROCESSED')
+    expect(await res.json()).toMatchObject({ leaveProcessedAt: null })
+  })
+
+  it('caps the note at the comment limit', async () => {
+    db.staffAvailability.findUnique.mockResolvedValueOnce(approvedLeave)
+    db.staffAvailability.update.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...approvedLeave,
+      ...data,
+    }))
+
+    await PATCH(req({ leaveProcessed: true, leaveProcessedNote: 'X'.repeat(600) }), { params: { id: 'row1' } })
+
+    expect(db.staffAvailability.update.mock.calls[0][0].data.leaveProcessedNote).toHaveLength(500)
+    expect(db.availabilityComment.create.mock.calls[0][0].data.body.length).toBeLessThan(600)
   })
 })

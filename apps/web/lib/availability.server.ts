@@ -42,6 +42,7 @@ import {
   type Repeat,
   type RequestPayloadWithDates,
 } from '@/lib/availability'
+import { leaveContentChanged } from '@/lib/availability-leave'
 import { getTodayDate } from '@/lib/utils'
 
 export interface AvailabilityPayload {
@@ -120,6 +121,9 @@ interface AvailabilityRow {
   lockedById: string | null
   lockedReason: string | null
   declinedAt: Date | null
+  leaveProcessedAt: Date | null
+  leaveProcessedById: string | null
+  leaveProcessedNote: string | null
 }
 
 const utcDay = (key: string) => new Date(`${key}T00:00:00Z`)
@@ -152,6 +156,9 @@ export function mapAvailabilityEntry(row: AvailabilityRow): AvailabilityEntry {
     lockedById: row.lockedById ?? null,
     lockedReason: row.lockedReason ?? null,
     declinedAt: row.declinedAt ? row.declinedAt.toISOString() : null,
+    leaveProcessedAt: row.leaveProcessedAt ? row.leaveProcessedAt.toISOString() : null,
+    leaveProcessedById: row.leaveProcessedById ?? null,
+    leaveProcessedNote: row.leaveProcessedNote ?? null,
   }
 }
 
@@ -679,6 +686,26 @@ export async function executeSet(
 
   await prisma.$transaction(async (tx) => {
     if (dates.length > 0) {
+      // Read the touched rows BEFORE the write: they decide which dates are
+      // created and whether a leave-processed marker survives the write.
+      const before = await tx.staffAvailability.findMany({
+        where: { staffId, date: { in: dates } },
+        select: {
+          date: true,
+          deletedAt: true,
+          type: true,
+          isAllDay: true,
+          startTime: true,
+          endTime: true,
+          segments: true,
+          timeOff: true,
+          status: true,
+          leaveProcessedAt: true,
+        },
+      })
+      const have = new Set(before.map((r) => formatDateKey(r.date)))
+      const toCreate = plan.writeDates.filter((d) => !have.has(d))
+
       for (const group of groups) {
         if (group.dates.length === 0) continue
         await tx.staffAvailability.updateMany({
@@ -686,18 +713,40 @@ export async function executeSet(
           data: { ...rowDataFor(group.previous), deletedAt: null },
         })
       }
-      const existing = await tx.staffAvailability.findMany({
-        where: { staffId, date: { in: dates } },
-        select: { date: true },
-      })
-      const have = new Set(existing.map((r) => formatDateKey(r.date)))
-      const toCreate = plan.writeDates.filter((d) => !have.has(d))
       if (toCreate.length > 0) {
         for (const group of previousStateGroups(toCreate, previousStates)) {
           await tx.staffAvailability.createMany({
             data: group.dates.map((d) => ({ staffId, venueId, date: utcDay(d), ...rowDataFor(group.previous) })),
           })
         }
+      }
+
+      // #270 — an approved leave day's paid/external marker survives a write
+      // that leaves the leave unchanged (a lock, a re-tag, a no-op series
+      // edit) and is cleared when the leave actually changes, is removed or
+      // the row is new. A second updateMany keeps the marker out of
+      // `sharedRowData`, so a normal availability write never stamps it.
+      const clearDates = before
+        .filter((row) => !!row.leaveProcessedAt)
+        .filter((row) => leaveContentChanged(
+          {
+            status: row.status,
+            deletedAt: row.deletedAt,
+            type: row.type as AvailabilityType,
+            isAllDay: row.isAllDay,
+            startTime: row.startTime,
+            endTime: row.endTime,
+            windows: row.isAllDay ? [] : normaliseWindows(row.segments ?? []),
+            timeOff: row.timeOff,
+          },
+          payload,
+        ))
+        .map((row) => row.date)
+      if (clearDates.length > 0) {
+        await tx.staffAvailability.updateMany({
+          where: { staffId, date: { in: clearDates }, leaveProcessedAt: { not: null } },
+          data: { leaveProcessedAt: null, leaveProcessedById: null, leaveProcessedNote: null },
+        })
       }
     }
     await applyRemovals(tx, staffId, plan)

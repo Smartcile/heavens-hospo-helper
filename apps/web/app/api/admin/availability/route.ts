@@ -45,7 +45,7 @@ export async function GET(req: NextRequest) {
   const start = new Date(`${startKey}T00:00:00Z`)
   const end = new Date(`${endKey}T23:59:59Z`)
 
-  const [venue, staff, positions, rows, pendingRows, requests] = await Promise.all([
+  const [venue, staff, positions, rows, pendingRows, requests, leaveToProcessCount] = await Promise.all([
     prisma.venue.findUnique({
       where: { id: venueId },
       select: { availabilityPresets: true, availabilityCutoff: true, timezone: true },
@@ -79,6 +79,11 @@ export async function GET(req: NextRequest) {
       where: { venueId, deletedAt: null, status: 'PENDING' },
       orderBy: { createdAt: 'asc' },
       take: 100,
+    }),
+    // #270 — approved time off that still has no paid / external-entry marker,
+    // so the toolbar can badge the TIME OFF TO PROCESS list.
+    prisma.staffAvailability.count({
+      where: { venueId, deletedAt: null, timeOff: true, status: 'APPROVED', leaveProcessedAt: null },
     }),
   ])
 
@@ -137,6 +142,7 @@ export async function GET(req: NextRequest) {
       pending: pendingRows.map(mapAvailabilityEntry),
       requests: requests.map(mapEditRequest),
     },
+    leaveToProcessCount,
   })
 }
 

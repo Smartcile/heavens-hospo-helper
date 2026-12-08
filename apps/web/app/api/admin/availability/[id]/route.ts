@@ -4,13 +4,17 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
+import { leaveProcessedCommentBody, normaliseLeaveNote } from '@/lib/availability-leave'
 
-// Notes, review note + day-level lock for one availability row.
+// Notes, review note + day-level lock for one availability row, plus the
+// approved-leave "paid / entered externally" marker (#270).
 //
 // `notes` and `reviewNote` are always writable — including on a locked or past
 // day — so a manager and worker can keep communicating without changing
 // availability. `locked` sets/clears the three lock fields; a locked day never
-// accepts an availability write until it is unlocked.
+// accepts an availability write until it is unlocked. `leaveProcessed` stamps
+// (or clears) the processed marker on an APPROVED time-off day and appends a
+// SYSTEM comment as its audit trail.
 export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -22,6 +26,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     reviewNote?: string | null
     locked?: boolean
     lockedReason?: string | null
+    leaveProcessed?: boolean
+    leaveProcessedNote?: string | null
   } | null
 
   const row = await prisma.staffAvailability.findUnique({ where: { id: params.id } })
@@ -38,6 +44,9 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     lockedAt?: Date | null
     lockedById?: string | null
     lockedReason?: string | null
+    leaveProcessedAt?: Date | null
+    leaveProcessedById?: string | null
+    leaveProcessedNote?: string | null
   } = {}
 
   if ('notes' in (body ?? {})) {
@@ -62,15 +71,53 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     }
   }
 
+  // Only an APPROVED time-off day is the leave record; anything else has
+  // nothing to pay or log externally. UNDO may clear a stale marker anywhere.
+  const leaveAction: 'PROCESS' | 'UNDO' | null =
+    typeof body?.leaveProcessed === 'boolean' ? (body.leaveProcessed ? 'PROCESS' : 'UNDO') : null
+  if (leaveAction === 'PROCESS') {
+    if (!row.timeOff || row.status !== 'APPROVED') {
+      return NextResponse.json({ error: 'NOT AN APPROVED TIME OFF DAY' }, { status: 400 })
+    }
+    data.leaveProcessedAt = new Date()
+    data.leaveProcessedById = session.user.id
+    data.leaveProcessedNote = normaliseLeaveNote(body?.leaveProcessedNote)
+  } else if (leaveAction === 'UNDO') {
+    data.leaveProcessedAt = null
+    data.leaveProcessedById = null
+    data.leaveProcessedNote = null
+  }
+
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ error: 'NOTHING TO UPDATE' }, { status: 400 })
   }
 
   const updated = await prisma.staffAvailability.update({ where: { id: params.id }, data })
+
+  if (leaveAction) {
+    // Audit only: deliberately NOT mirrored onto `StaffAvailability.notes`, so
+    // a pay-processing event can never overwrite a worker/manager note in the
+    // grid and month cells. The thread keeps the full history.
+    await prisma.availabilityComment.create({
+      data: {
+        venueId: row.venueId,
+        staffId: row.staffId,
+        date: row.date,
+        seriesId: row.seriesId,
+        body: leaveProcessedCommentBody(leaveAction, body?.leaveProcessedNote),
+        source: 'SYSTEM',
+        authorId: session.user.id,
+      },
+    })
+  }
+
   return NextResponse.json({
     success: true,
     locked: !!updated.lockedAt,
     notes: updated.notes,
     reviewNote: updated.reviewNote,
+    leaveProcessedAt: updated.leaveProcessedAt ? updated.leaveProcessedAt.toISOString() : null,
+    leaveProcessedById: updated.leaveProcessedById ?? null,
+    leaveProcessedNote: updated.leaveProcessedNote ?? null,
   })
 }
