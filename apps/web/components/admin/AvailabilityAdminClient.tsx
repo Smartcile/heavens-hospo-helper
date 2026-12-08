@@ -24,6 +24,7 @@ import {
   type SeriesConflictState,
 } from '@/components/availability/SeriesConflictModal'
 import { AvailabilityHistoryModal } from '@/components/admin/AvailabilityHistoryModal'
+import { AvailabilityLocksModal } from '@/components/admin/AvailabilityLocksModal'
 import { TimeOffToProcessModal } from '@/components/admin/TimeOffToProcessModal'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
 import { moveItem } from '@/lib/array'
@@ -162,7 +163,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
   const [clearSelectionOpen, setClearSelectionOpen] = useState(false)
   const [lockSelectionOpen, setLockSelectionOpen] = useState(false)
   const [unlockSelectionOpen, setUnlockSelectionOpen] = useState(false)
-  const [seriesModalMode, setSeriesModalMode] = useState<'UNLOCK' | 'DELETE' | null>(null)
+  const [seriesDeleteOpen, setSeriesDeleteOpen] = useState(false)
   const [seriesReview, setSeriesReview] = useState<{ date: string; locked: boolean; lockedAt: string | null; lockedReason: string | null }[] | null>(null)
   const [seriesSelected, setSeriesSelected] = useState<Set<string>>(new Set())
   const [seriesLoading, setSeriesLoading] = useState(false)
@@ -181,6 +182,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
   const [openPersonId, setOpenPersonId] = useState<string | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyStaffId, setHistoryStaffId] = useState<string | null>(null)
+  const [locksOpen, setLocksOpen] = useState(false)
   const [timeOffOpen, setTimeOffOpen] = useState(false)
   const [filterOpen, setFilterOpen] = useState(false)
   const [visibleStaffIds, setVisibleStaffIds] = useState<Set<string> | null>(null)
@@ -536,8 +538,9 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     setNotice(`${targets.length} DAY${targets.length === 1 ? '' : 'S'} LOCKED${skipped > 0 ? ` · ${skipped} SKIPPED` : ''}`)
   }
 
-  // Bulk unlock: every selected day that is currently locked is PATCHed back to
-  // unlocked. Blank and already-unlocked days are skipped and reported.
+  // Bulk unlock: every selected day that is currently locked goes through the
+  // one bulk route (one transaction per person, one lock event per day). Blank
+  // and already-unlocked days are skipped and reported.
   async function unlockSelected() {
     const targets = selectedEntries.filter((t) => isEntryLocked(t.entry))
     const skipped = selection.size - targets.length
@@ -556,29 +559,22 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     }
 
     setBusy(true); setError('')
-    const results = await Promise.all(targets.map((t) =>
-      fetch(`/api/admin/availability/${t.entry.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ locked: false, lockedReason: null }),
-      }),
-    ))
+    const r = await fetch('/api/admin/availability/locks/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ venueId, ids: targets.map((t) => t.entry.id) }),
+    })
+    const d = await r.json().catch(() => ({})) as { error?: string; count?: number }
     setBusy(false)
-    const failedResults = results.filter((r) => !r.ok)
     await load(true)
 
-    if (failedResults.length > 0) {
-      let detail = ''
-      for (const r of failedResults) {
-        const d = await r.json().catch(() => ({}))
-        if (!detail && typeof d.error === 'string') detail = d.error
-      }
-      const saved = targets.length - failedResults.length
-      setError(`${saved} UNLOCKED · ${failedResults.length} DAY${failedResults.length === 1 ? '' : 'S'} FAILED TO UNLOCK${detail ? ` — ${detail.toUpperCase()}` : ''}`)
+    if (!r.ok) {
+      setError(`FAILED TO UNLOCK${d.error ? ` — ${String(d.error).toUpperCase()}` : ''}`)
       return
     }
 
-    setNotice(`${targets.length} DAY${targets.length === 1 ? '' : 'S'} UNLOCKED${skipped > 0 ? ` · ${skipped} SKIPPED` : ''}`)
+    const unlocked = typeof d.count === 'number' ? d.count : targets.length
+    setNotice(`${unlocked} DAY${unlocked === 1 ? '' : 'S'} UNLOCKED${skipped > 0 ? ` · ${skipped} SKIPPED` : ''}`)
   }
 
   // Person-centred approvals: group pending declarations (by series) and edit
@@ -981,25 +977,25 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     }
   }
 
-  // Open the series-actions modal and load every occurrence with its lock
-  // state. Locked dates are selected by default so an accepted action really
-  // happens; the manager can untick a stray day.
-  async function openSeriesModal(mode: 'UNLOCK' | 'DELETE') {
+  // Open the DELETE SERIES per-date review and load every occurrence with its
+  // lock state. Locked dates are selected by default so an accepted delete
+  // really happens; the manager can untick a stray day.
+  async function openDeleteSeries() {
     if (!editor) return
     const entry = editor.entry ?? entryFor(editor.staffId, editor.date)
     if (!entry?.seriesId) { setError('THIS DAY IS NOT PART OF A SERIES'); return }
     setError(''); setNotice('')
-    setSeriesModalMode(mode)
+    setSeriesDeleteOpen(true)
     setSeriesReview(null)
     setSeriesSelected(new Set())
     setSeriesLoading(true)
     const qs = new URLSearchParams({ venueId, staffId: editor.staffId, seriesId: entry.seriesId })
-    const r = await fetch(`/api/admin/availability/unlock-series?${qs.toString()}`)
+    const r = await fetch(`/api/admin/availability/series?${qs.toString()}`)
     setSeriesLoading(false)
     if (!r.ok) {
       const d = await r.json().catch(() => ({}))
       setError((d.error ?? 'COULD NOT LOAD THE SERIES').toUpperCase())
-      setSeriesModalMode(null)
+      setSeriesDeleteOpen(false)
       return
     }
     const d = await r.json().catch(() => ({})) as {
@@ -1025,32 +1021,6 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     if (scope === 'THIS') return [anchor]
     if (scope === 'FROM') return all.filter((d) => d >= anchor)
     return all
-  }
-
-  // Unlock the selected occurrences of a series (never a detached day).
-  async function unlockSelectedSeries() {
-    if (!editor) return
-    const entry = editor.entry ?? entryFor(editor.staffId, editor.date)
-    if (!entry?.seriesId) { setError('THIS DAY IS NOT PART OF A SERIES'); return }
-    const dates = [...seriesSelected]
-    if (dates.length === 0) { setError('SELECT AT LEAST ONE LOCKED DAY'); return }
-    setBusy(true); setError(''); setNotice('')
-    const r = await fetch('/api/admin/availability/unlock-series', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ venueId, staffId: editor.staffId, seriesId: entry.seriesId, dates }),
-    })
-    setBusy(false)
-    if (!r.ok) {
-      const d = await r.json().catch(() => ({}))
-      setError((d.error ?? 'COULD NOT UNLOCK THE SERIES').toUpperCase())
-      return
-    }
-    const d = await r.json().catch(() => ({})) as { count?: number }
-    setNotice(`${d.count ?? dates.length} DAY${(d.count ?? dates.length) === 1 ? '' : 'S'} UNLOCKED`)
-    setSeriesModalMode(null)
-    setSeriesReview(null)
-    load(true)
   }
 
   // Delete a weekly series (this day / from this day / whole series). Locked
@@ -1087,7 +1057,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     const skipped = Array.isArray(out.skipped) ? out.skipped : []
     const unlockedCount = typeof out.unlockedCount === 'number' ? out.unlockedCount : 0
     setBusy(false)
-    setSeriesModalMode(null)
+    setSeriesDeleteOpen(false)
     setSeriesReview(null)
     setEditor(null)
     if (skipped.length > 0) setNotice(`SKIPPED (LOCKED): ${describeSkippedDates(skipped)} — UNLOCK FIRST.`)
@@ -1096,38 +1066,26 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
   }
 
   // Owner rule: pressing accept must actually apply. Unlock the request's
-  // locked target days first (series via the bulk route, a detached day via
-  // the per-row PATCH), then APPLY. A remaining 409 is surfaced and the
-  // request stays pending.
+  // specific locked target days by row id through the bulk unlock route, then
+  // APPLY. No series-wide unlock — only the rows this request actually targets.
+  // A remaining 409 is surfaced and the request stays pending.
   async function unlockAndApply(target: { req: AdminEditRequest; dates: string[] }) {
     setBusy(true); setError(''); setNotice('')
-    let ok = true
-    if (target.req.seriesId) {
-      const r = await fetch('/api/admin/availability/unlock-series', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          venueId,
-          staffId: target.req.staffId,
-          seriesId: target.req.seriesId,
-          dates: target.dates,
-        }),
-      })
-      ok = r.ok
-    } else {
-      for (const date of target.dates) {
-        const id = entryFor(target.req.staffId, date)?.id
-        if (!id) continue
-        const r = await fetch(`/api/admin/availability/${id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ locked: false, lockedReason: null }),
-        })
-        if (!r.ok) { ok = false; break }
-      }
+    const ids = target.dates
+      .map((date) => entryFor(target.req.staffId, date)?.id)
+      .filter((id): id is string => !!id)
+    if (ids.length === 0) {
+      setBusy(false)
+      setError('COULD NOT FIND THE LOCKED TARGET DAYS')
+      return
     }
+    const r = await fetch('/api/admin/availability/locks/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ venueId, ids }),
+    })
     setBusy(false)
-    if (!ok) { setError('COULD NOT UNLOCK THE REQUESTED DAYS'); return }
+    if (!r.ok) { setError('COULD NOT UNLOCK THE REQUESTED DAYS'); return }
     setUnlockApply(null)
     await resolveRequest(target.req.id, 'APPLY')
   }
@@ -1642,6 +1600,44 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
         }}
       />
 
+      {/* Locked-days pop-up — day-level locks only, with multi-select unlock */}
+      <AvailabilityLocksModal
+        isOpen={locksOpen}
+        onClose={() => setLocksOpen(false)}
+        venueId={venueId}
+        canEdit={canEdit}
+        onChanged={() => void load(true)}
+        onOpenDay={(row) => setEditor({
+          staffId: row.staffId,
+          date: row.date,
+          entry: {
+            id: row.id,
+            staffId: row.staffId,
+            date: row.date,
+            type: row.type as AvailabilityEntry['type'],
+            isAllDay: row.isAllDay,
+            startTime: null,
+            endTime: null,
+            windows: row.windows,
+            status: row.status,
+            timeOff: row.timeOff ?? false,
+            notes: row.notes ?? null,
+            reason: null,
+            reviewNote: null,
+            seriesId: row.seriesId ?? null,
+            seriesEndDate: row.seriesEndDate ?? null,
+            lockedAt: row.lockedAt,
+            lockedById: row.lockedById ?? null,
+            lockedReason: row.lockedReason ?? null,
+            declinedAt: null,
+            leaveProcessedAt: null,
+            leaveProcessedById: null,
+            leaveProcessedNote: null,
+          },
+          scope: row.seriesId ? 'THIS' : null,
+        })}
+      />
+
       {/* Approved time off still to pay / log externally (#270) */}
       <TimeOffToProcessModal
         isOpen={timeOffOpen}
@@ -1681,6 +1677,13 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
             className="font-mono text-xs uppercase px-3 py-1.5 border border-grey-mid text-grey-light hover:border-white hover:text-white transition-colors"
           >
             HISTORY
+          </button>
+          <button
+            type="button"
+            onClick={() => { setHistoryOpen(false); setHistoryStaffId(null); setLocksOpen(true) }}
+            className="font-mono text-xs uppercase px-3 py-1.5 border border-grey-mid text-grey-light hover:border-white hover:text-white transition-colors"
+          >
+            🔒 LOCKS
           </button>
           <button
             type="button"
@@ -1925,11 +1928,9 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
             onSetLeaveProcessed={canEdit
               ? (processed, note) => void setLeaveProcessed(editor, processed, note)
               : undefined}
-            canUnlockSeries={role === 'ADMIN' || canEdit}
-            onRequestUnlockSeries={() => void openSeriesModal('UNLOCK')}
             canDeleteSeries={role === 'ADMIN' || canEdit}
-            onRequestDeleteSeries={() => void openSeriesModal('DELETE')}
-            onClose={() => { if (!busy) { setEditor(null); setSeriesModalMode(null) } }}
+            onRequestDeleteSeries={() => void openDeleteSeries()}
+            onClose={() => { if (!busy) { setEditor(null); setSeriesDeleteOpen(false) } }}
           />
         )}
       </Modal>
@@ -1947,14 +1948,14 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
         onAdjust={() => setConflict(null)}
       />
 
-      {/* Series actions — per-date lock review, then UNLOCK or DELETE */}
+      {/* DELETE SERIES — per-date review; selected locked days unlock first */}
       <Modal
-        isOpen={!!seriesModalMode}
-        onClose={() => { if (!busy) { setSeriesModalMode(null); setSeriesReview(null) } }}
-        title={seriesModalMode === 'DELETE' ? 'DELETE AVAILABILITY SERIES' : 'UNLOCK AVAILABILITY SERIES'}
+        isOpen={seriesDeleteOpen}
+        onClose={() => { if (!busy) { setSeriesDeleteOpen(false); setSeriesReview(null) } }}
+        title="DELETE AVAILABILITY SERIES"
         size="sm"
       >
-        {editor && seriesModalMode && (
+        {editor && seriesDeleteOpen && (
           <div className="space-y-4">
             <p className="font-mono text-sm text-white uppercase">
               {staffName(editor.staffId)} — {formatDateLong(editor.date)}
@@ -2004,44 +2005,23 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
                   )}
                 </div>
 
-                {seriesModalMode === 'UNLOCK' ? (
-                  <>
-                    <p className="font-mono text-2xs uppercase text-grey-light">
-                      UNLOCKING FREES THE SELECTED DAYS WITHOUT CHANGING THEIR AVAILABILITY. UNLOCKED DAYS ARE NOT TOUCHED.
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        disabled={busy || seriesSelected.size === 0}
-                        onClick={() => void unlockSelectedSeries()}
-                      >
-                        UNLOCK SELECTED ({seriesSelected.size})
-                      </Button>
-                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setSeriesModalMode(null); setSeriesReview(null) }}>CANCEL</Button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <p className="font-mono text-2xs uppercase text-danger border border-danger/60 bg-danger/10 px-2 py-1.5">
-                      WARNING: THIS DELETES THE AVAILABILITY PERMANENTLY. LOCKED DAYS ARE ONLY REMOVED WHEN YOU SELECT THEM.
-                    </p>
-                    <p className="font-mono text-2xs uppercase text-grey-light">
-                      {seriesSelected.size > 0
-                        ? `UNLOCK & DELETE — ${seriesSelected.size} SELECTED LOCKED DAY${seriesSelected.size === 1 ? '' : 'S'} WILL BE UNLOCKED FIRST.`
-                        : 'LOCKED DAYS YOU DO NOT SELECT ARE SKIPPED AND REPORTED.'}
-                      {' '}CHOOSE HOW MUCH OF THE SERIES TO REMOVE:
-                    </p>
-                    <div className="grid grid-cols-1 gap-2">
-                      <Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteSeries(editor, 'THIS')}>
-                        {seriesSelected.has(editor.date) ? 'UNLOCK & DELETE THIS DAY' : 'JUST THIS DAY'}
-                      </Button>
-                      <Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteSeries(editor, 'FROM')}>FROM THIS DAY ONWARDS</Button>
-                      <Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteSeries(editor, 'ALL')}>WHOLE SERIES</Button>
-                    </div>
-                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setSeriesModalMode(null); setSeriesReview(null) }}>CANCEL</Button>
-                  </>
-                )}
+                <p className="font-mono text-2xs uppercase text-danger border border-danger/60 bg-danger/10 px-2 py-1.5">
+                  WARNING: THIS DELETES THE AVAILABILITY PERMANENTLY. LOCKED DAYS ARE ONLY REMOVED WHEN YOU SELECT THEM.
+                </p>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  {seriesSelected.size > 0
+                    ? `UNLOCK & DELETE — ${seriesSelected.size} SELECTED LOCKED DAY${seriesSelected.size === 1 ? '' : 'S'} WILL BE UNLOCKED FIRST.`
+                    : 'LOCKED DAYS YOU DO NOT SELECT ARE SKIPPED AND REPORTED.'}
+                  {' '}CHOOSE HOW MUCH OF THE SERIES TO REMOVE:
+                </p>
+                <div className="grid grid-cols-1 gap-2">
+                  <Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteSeries(editor, 'THIS')}>
+                    {seriesSelected.has(editor.date) ? 'UNLOCK & DELETE THIS DAY' : 'JUST THIS DAY'}
+                  </Button>
+                  <Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteSeries(editor, 'FROM')}>FROM THIS DAY ONWARDS</Button>
+                  <Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteSeries(editor, 'ALL')}>WHOLE SERIES</Button>
+                </div>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setSeriesDeleteOpen(false); setSeriesReview(null) }}>CANCEL</Button>
               </>
             )}
             {error && <p className="font-mono text-xs text-danger">{error}</p>}

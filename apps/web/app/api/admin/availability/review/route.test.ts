@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NextRequest } from 'next/server'
 
-const { db, getServerSession, guardAccess, getManagerVenueId, cancelPendingAvailability, supersedeRequestsCoveredBy, mirrorAvailabilityCommentNotes } = vi.hoisted(() => ({
+const { db, getServerSession, guardAccess, getManagerVenueId, cancelPendingAvailability, recordAvailabilityLockEvents, supersedeRequestsCoveredBy, mirrorAvailabilityCommentNotes } = vi.hoisted(() => ({
   db: {
     staffAvailability: {
       updateMany: vi.fn(),
@@ -15,6 +15,7 @@ const { db, getServerSession, guardAccess, getManagerVenueId, cancelPendingAvail
   guardAccess: vi.fn(),
   getManagerVenueId: vi.fn(),
   cancelPendingAvailability: vi.fn(),
+  recordAvailabilityLockEvents: vi.fn(),
   supersedeRequestsCoveredBy: vi.fn(),
   mirrorAvailabilityCommentNotes: vi.fn(),
 }))
@@ -24,7 +25,7 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ getManagerVenueId }))
 vi.mock('@hospo-ops/db', () => ({ prisma: db, Prisma: { DbNull: null } }))
-vi.mock('@/lib/availability.server', () => ({ cancelPendingAvailability, supersedeRequestsCoveredBy }))
+vi.mock('@/lib/availability.server', () => ({ cancelPendingAvailability, recordAvailabilityLockEvents, supersedeRequestsCoveredBy }))
 vi.mock('@/lib/availability-comments.server', () => ({ mirrorAvailabilityCommentNotes }))
 
 import { POST } from './route'
@@ -42,6 +43,7 @@ beforeEach(() => {
   db.staffAvailability.findMany.mockResolvedValue([])
   db.availabilityComment.create.mockResolvedValue({ id: 'c1' })
   supersedeRequestsCoveredBy.mockResolvedValue(0)
+  recordAvailabilityLockEvents.mockResolvedValue(undefined)
 })
 
 describe('POST /api/admin/availability/review NOTE', () => {
@@ -107,6 +109,10 @@ describe('POST /api/admin/availability/review APPROVE lock rule', () => {
       dates: ['2026-10-20'],
       actorId: 'u1',
     })
+    // The auto-lock is a real lock action: one LOCK event for the confirmed day.
+    expect(recordAvailabilityLockEvents).toHaveBeenCalledWith([
+      expect.objectContaining({ venueId: 'v1', staffId: 'st1', date: '2026-10-20', action: 'LOCK', actorId: 'u1' }),
+    ])
   })
 
   it('does not lock a multi-day selection', async () => {
@@ -117,6 +123,7 @@ describe('POST /api/admin/availability/review APPROVE lock rule', () => {
     const data = db.staffAvailability.updateMany.mock.calls[0][0].data
     expect(data).not.toHaveProperty('lockedAt')
     expect(data).not.toHaveProperty('lockedById')
+    expect(recordAvailabilityLockEvents).not.toHaveBeenCalled()
   })
 
   it('does not lock a series approval', async () => {

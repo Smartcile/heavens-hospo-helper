@@ -5,6 +5,8 @@ import { prisma } from '@hospo-ops/db'
 import { getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { leaveProcessedCommentBody, normaliseLeaveNote } from '@/lib/availability-leave'
+import { recordAvailabilityLockEvents } from '@/lib/availability.server'
+import { formatDateKey } from '@/lib/scheduling'
 
 // Notes, review note + day-level lock for one availability row, plus the
 // approved-leave "paid / entered externally" marker (#270).
@@ -97,6 +99,24 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   // comment is only meaningful once the marker is really cleared).
   const updated = await prisma.$transaction(async (tx) => {
     const rowUpdate = await tx.staffAvailability.update({ where: { id: params.id }, data })
+    // Lock/unlock are day-level actions: record the audit event in the same
+    // transaction as the columns so history cannot lag behind the row.
+    if (typeof body?.locked === 'boolean') {
+      const action = body.locked ? 'LOCK' as const : (row.lockedAt ? 'UNLOCK' as const : null)
+      if (action) {
+        await recordAvailabilityLockEvents(
+          [{
+            venueId: row.venueId,
+            staffId: row.staffId,
+            date: formatDateKey(row.date),
+            action,
+            actorId: session.user.id,
+            reason: action === 'LOCK' ? data.lockedReason ?? null : null,
+          }],
+          tx,
+        )
+      }
+    }
     if (leaveAction) {
       // Audit only: deliberately NOT mirrored onto `StaffAvailability.notes`, so
       // a pay-processing event can never overwrite a worker/manager note in the

@@ -276,6 +276,13 @@ enum AvailabilityCommentSource {
   SYSTEM
 }
 
+// The lock/unlock audit action (#264 PR 2). Every lock or unlock writes one
+// AvailabilityLockEvent so the history survives the lock columns being cleared.
+enum AvailabilityLockAction {
+  LOCK
+  UNLOCK
+}
+
 // Time clock session approval — only APPROVED sessions count for payroll.
 enum ApprovalStatus {
   PENDING
@@ -439,6 +446,7 @@ model Venue {
   timeOffRequests     TimeOffRequest[]
   staffAvailabilities StaffAvailability[]
   availabilityComments AvailabilityComment[]
+  availabilityLockEvents AvailabilityLockEvent[]
   notices             Notice[]
   staffEvents         StaffEvent[]
   calendarEvents      CalendarEvent[]
@@ -679,6 +687,7 @@ model Staff {
   timeOffRequests      TimeOffRequest[]
   availabilities       StaffAvailability[]
   availabilityComments AvailabilityComment[]
+  availabilityLockEvents AvailabilityLockEvent[]
   noticeAcks           NoticeAck[]
   noticeRecipients     NoticeRecipient[]
   staffEventsCreated   StaffEvent[]     @relation("StaffEventCreatedBy")
@@ -1872,6 +1881,30 @@ model StaffAvailability {
   @@unique([staffId, date])
   @@index([venueId, date])
   @@index([seriesId])
+}
+
+// Append-only audit of every day-level lock/unlock (#264 PR 2). The lock
+// columns on StaffAvailability say whether a day is locked NOW; this table keeps
+// who locked/unlocked it and why after an unlock clears those columns. Written
+// by the shared lock/unlock helpers so a writer cannot miss an event. Locks made
+// before this table existed have no events — the popup shows LOCKED SINCE.
+model AvailabilityLockEvent {
+  id        String                 @id @default(uuid())
+  venueId   String
+  staffId   String
+  date      DateTime               @db.Date
+  action    AvailabilityLockAction
+  actorId   String? // attribution only (a plain Staff id)
+  reason    String?
+  createdAt DateTime               @default(now())
+  updatedAt DateTime               @updatedAt
+  deletedAt DateTime?
+
+  staff Staff @relation(fields: [staffId], references: [id])
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId, date])
+  @@index([staffId, date])
 }
 
 // A worker's requested change to an APPROVED availability day or series. The

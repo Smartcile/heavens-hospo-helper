@@ -618,7 +618,6 @@ describe('AvailabilityAdminClient', () => {
     fireEvent.click(screen.getByText('00:00–24:00'))
 
     expect(screen.queryByText('DELETE SERIES')).toBeNull()
-    expect(screen.queryByText('UNLOCK SERIES')).toBeNull()
   })
 
   it('offers series actions to a restricted manager with the edit grant', async () => {
@@ -641,7 +640,6 @@ describe('AvailabilityAdminClient', () => {
     fireEvent.click(screen.getByText('00:00–24:00'))
 
     expect(await screen.findByText('DELETE SERIES')).toBeDefined()
-    expect(screen.getByText('UNLOCK SERIES')).toBeDefined()
   })
 
   it('shows a stored note on an approved grid day', async () => {
@@ -1173,14 +1171,22 @@ describe('AvailabilityAdminClient', () => {
     expect(await screen.findByText('1 DAY LOCKED · 2 SKIPPED')).toBeDefined()
   })
 
-  it('bulk unlocks every locked selected day', async () => {
-    const spy = mockFetch({
-      ...data,
-      entries: [
-        avEntry('e1', monday, '2026-10-20T01:00:00.000Z'),
-        avEntry('e3', shiftDay(monday, 2), '2026-10-20T01:00:00.000Z'),
-      ],
-      queue: { pending: [], requests: [] },
+  it('bulk unlocks every locked selected day through the bulk route', async () => {
+    const spy = vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown, init?: RequestInit) => {
+      if (String(url).includes('/locks/unlock') && init?.method === 'POST') {
+        return { ok: true, status: 200, json: async () => ({ success: true, unlocked: [monday, shiftDay(monday, 2)], count: 2 }) } as Response
+      }
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          ...data,
+          entries: [
+            avEntry('e1', monday, '2026-10-20T01:00:00.000Z'),
+            avEntry('e3', shiftDay(monday, 2), '2026-10-20T01:00:00.000Z'),
+          ],
+          queue: { pending: [], requests: [] },
+        }),
+      } as Response
     })
     render(<AvailabilityAdminClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
 
@@ -1193,18 +1199,14 @@ describe('AvailabilityAdminClient', () => {
     fireEvent.click(screen.getByRole('button', { name: 'UNLOCK' }))
 
     await waitFor(() => {
-      const patches = spy.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === 'PATCH')
-      expect(patches).toHaveLength(2)
-      expect(patches.map((c) => String(c[0])).sort()).toEqual([
-        '/api/admin/availability/e1',
-        '/api/admin/availability/e3',
-      ])
-      for (const patch of patches) {
-        expect(JSON.parse((patch[1] as RequestInit).body as string)).toEqual({
-          locked: false,
-          lockedReason: null,
-        })
-      }
+      const post = spy.mock.calls.find((c) =>
+        String(c[0]).includes('/api/admin/availability/locks/unlock') &&
+        (c[1] as RequestInit | undefined)?.method === 'POST')
+      expect(post).toBeDefined()
+      expect(JSON.parse((post![1] as RequestInit).body as string)).toEqual({
+        venueId: 'v1',
+        ids: ['e1', 'e3'],
+      })
     })
     expect(await screen.findByText(/2 DAYS UNLOCKED/)).toBeDefined()
   })
@@ -1228,8 +1230,8 @@ describe('AvailabilityAdminClient', () => {
   })
 
   it('surfaces a failed bulk unlock inline', async () => {
-    vi.spyOn(global, 'fetch').mockImplementation(async (_url: unknown, init?: RequestInit) => {
-      if (init?.method === 'PATCH') {
+    vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown, init?: RequestInit) => {
+      if (String(url).includes('/locks/unlock') && init?.method === 'POST') {
         return { ok: false, status: 409, json: async () => ({ error: 'UNLOCK REJECTED' }) } as Response
       }
       return {
@@ -1443,39 +1445,6 @@ describe('AvailabilityAdminClient', () => {
     }
   }
 
-  it('loads the series dates and unlocks the selected locked days', async () => {
-    const { week2, data: withSeries, seriesDates } = seriesWithLocks()
-    const spy = vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown, init?: RequestInit) => {
-      const u = String(url)
-      if (u.includes('/unlock-series') && init?.method === 'POST') {
-        return { ok: true, status: 200, json: async () => ({ success: true, unlocked: [monday, week2], count: 2 }) } as Response
-      }
-      if (u.includes('/unlock-series')) {
-        return { ok: true, status: 200, json: async () => ({ staffId: 'st1', seriesId: 's1', total: 3, lockedCount: 2, dates: seriesDates }) } as Response
-      }
-      if (init?.method === 'POST') return { ok: true, status: 200, json: async () => ({ success: true }) } as Response
-      return { ok: true, status: 200, json: async () => withSeries } as Response
-    })
-    render(<AvailabilityAdminClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
-
-    await screen.findAllByText('TAYLOR REED')
-    fireEvent.click(screen.getByText('00:00–24:00'))
-    fireEvent.click(await screen.findByText('UNLOCK SERIES'))
-
-    expect(await screen.findByText('2 OF 3 DAYS LOCKED')).toBeDefined()
-    expect(screen.getByText(formatDateDayDMY(week2))).toBeDefined()
-    fireEvent.click(screen.getByRole('button', { name: 'UNLOCK SELECTED (2)' }))
-
-    await waitFor(() => {
-      const post = spy.mock.calls.find((c) =>
-        String(c[0]).includes('/unlock-series') && (c[1] as RequestInit | undefined)?.method === 'POST')
-      expect(post).toBeDefined()
-      const body = JSON.parse((post![1] as RequestInit).body as string)
-      expect(body).toMatchObject({ staffId: 'st1', seriesId: 's1' })
-      expect([...body.dates].sort()).toEqual([monday, week2].sort())
-    })
-  })
-
   it('passes the selected locked days as unlockDates when deleting a series', async () => {
     const { week2, data: withSeries, seriesDates } = seriesWithLocks()
     const spy = vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown, init?: RequestInit) => {
@@ -1483,7 +1452,7 @@ describe('AvailabilityAdminClient', () => {
       if (u.includes('/delete-series') && init?.method === 'POST') {
         return { ok: true, status: 200, json: async () => ({ mode: 'SAVED', skipped: [], unlocked: [monday, week2], unlockedCount: 2 }) } as Response
       }
-      if (u.includes('/unlock-series')) {
+      if (u.includes('/availability/series')) {
         return { ok: true, status: 200, json: async () => ({ staffId: 'st1', seriesId: 's1', total: 3, lockedCount: 2, dates: seriesDates }) } as Response
       }
       return { ok: true, status: 200, json: async () => withSeries } as Response
@@ -1494,6 +1463,8 @@ describe('AvailabilityAdminClient', () => {
     fireEvent.click(screen.getByText('00:00–24:00'))
     fireEvent.click(await screen.findByText('DELETE SERIES'))
     expect(await screen.findByText('2 OF 3 DAYS LOCKED')).toBeDefined()
+    // The per-date review now reads the series from the read-only series route.
+    expect(spy.mock.calls.some((c) => String(c[0]).includes('/api/admin/availability/series?'))).toBe(true)
 
     fireEvent.click(screen.getByRole('button', { name: 'WHOLE SERIES' }))
 
@@ -1531,7 +1502,7 @@ describe('AvailabilityAdminClient', () => {
       },
     }
     const spy = vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown, init?: RequestInit) => {
-      if (String(url).includes('/unlock-series') && init?.method === 'POST') {
+      if (String(url).includes('/locks/unlock') && init?.method === 'POST') {
         return { ok: true, status: 200, json: async () => ({ success: true, unlocked: [monday], count: 1 }) } as Response
       }
       if (String(url).includes('/requests/req1') && init?.method === 'POST') {
@@ -1549,11 +1520,12 @@ describe('AvailabilityAdminClient', () => {
     fireEvent.click(screen.getByRole('button', { name: 'UNLOCK & CONTINUE' }))
 
     await waitFor(() => {
+      // Only the request's locked target row is unlocked — never a whole series.
       const unlock = spy.mock.calls.find((c) =>
-        String(c[0]).includes('/unlock-series') && (c[1] as RequestInit | undefined)?.method === 'POST')
+        String(c[0]).includes('/api/admin/availability/locks/unlock') && (c[1] as RequestInit | undefined)?.method === 'POST')
       expect(unlock).toBeDefined()
-      expect(JSON.parse((unlock![1] as RequestInit).body as string)).toMatchObject({
-        staffId: 'st1', seriesId: 's1', dates: [monday],
+      expect(JSON.parse((unlock![1] as RequestInit).body as string)).toEqual({
+        venueId: 'v1', ids: ['e1'],
       })
       const apply = spy.mock.calls.find((c) => String(c[0]).includes('/requests/req1'))
       expect(apply).toBeDefined()
@@ -1623,6 +1595,58 @@ describe('AvailabilityAdminClient', () => {
       expect(scoped.length).toBeGreaterThan(1)
       expect((screen.getByLabelText('Filter history by staff') as HTMLSelectElement).value).toBe('st1')
     })
+  })
+
+  it('opens the locked-days pop-up from the toolbar and unlocks a row', async () => {
+    const locked = {
+      venueId: 'v1',
+      today: monday,
+      timezone: 'Pacific/Auckland',
+      from: monday,
+      to: shiftDay(monday, 90),
+      status: 'ALL',
+      staff: [{ id: 'st1', name: 'TAYLOR REED' }],
+      rows: [{
+        id: 'a1', staffId: 'st1', staffName: 'TAYLOR REED', date: monday,
+        type: 'AVAILABLE', isAllDay: true, windows: [], status: 'APPROVED',
+        lockedAt: '2026-10-20T01:00:00.000Z', lockedById: 'm1', lockedByName: 'SAM LEE',
+        lockedReason: 'PHONE', seriesId: null, seriesStartDate: null, seriesEndDate: null,
+      }],
+      series: [],
+      events: [],
+      counts: { total: 1, pending: 0, approved: 1, declined: 0, people: 1, series: 0, standalone: 1 },
+      eventCounts: { total: 0, locks: 0, unlocks: 0 },
+      truncated: false,
+    }
+    const spy = vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown, init?: RequestInit) => {
+      if (String(url).includes('/locks/unlock') && init?.method === 'POST') {
+        return { ok: true, status: 200, json: async () => ({ success: true, unlocked: [monday], count: 1 }) } as Response
+      }
+      if (String(url).includes('/availability/locks')) {
+        return { ok: true, status: 200, json: async () => locked } as Response
+      }
+      return { ok: true, status: 200, json: async () => data } as Response
+    })
+    render(<AvailabilityAdminClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findAllByText('TAYLOR REED')
+    fireEvent.click(screen.getByRole('button', { name: '🔒 LOCKS' }))
+
+    expect(await screen.findByText('LOCKED DAYS')).toBeDefined()
+    expect(screen.getByText(formatDateDayDMY(monday))).toBeDefined()
+    expect(screen.getByText(/LOCKED BY SAM LEE/)).toBeDefined()
+    expect(screen.getByText('LOCKED SINCE 20-10-2026')).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: 'UNLOCK' }))
+
+    await waitFor(() => {
+      const post = spy.mock.calls.find((c) =>
+        String(c[0]).includes('/api/admin/availability/locks/unlock') &&
+        (c[1] as RequestInit | undefined)?.method === 'POST')
+      expect(post).toBeDefined()
+      expect(JSON.parse((post![1] as RequestInit).body as string)).toEqual({ venueId: 'v1', ids: ['a1'] })
+    })
+    expect(await screen.findByText('1 DAY UNLOCKED')).toBeDefined()
   })
 
   it('badges and opens the approved time off to process list (#270)', async () => {

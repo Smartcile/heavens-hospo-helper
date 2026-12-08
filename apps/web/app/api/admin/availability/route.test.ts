@@ -83,6 +83,40 @@ describe('GET /api/admin/availability (off-range edit requests)', () => {
     expect(db.staffAvailability.findMany).toHaveBeenCalledTimes(3)
   })
 
+  it('loads every off-range target day of a request, not only its anchor', async () => {
+    db.venue.findUnique.mockResolvedValue({ availabilityPresets: null })
+    db.staff.findMany.mockResolvedValue([
+      { id: 'st1', firstName: 'ANN', lastName: 'LEE', employmentType: 'FULL_TIME', positions: [] },
+    ])
+    db.position.findMany.mockResolvedValue([])
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+    db.availabilityEditRequest.findMany.mockResolvedValue([{
+      id: 'r1',
+      staffId: 'st1',
+      date: new Date('2026-10-27T00:00:00Z'),
+      action: 'SET',
+      scope: 'FROM',
+      payload: { writeDates: ['2026-10-27', '2026-11-03'], removeDates: ['2026-11-10'] },
+      reason: null,
+      status: 'PENDING',
+      reviewNote: null,
+      createdAt: new Date(),
+      seriesId: 's1',
+    }])
+
+    await GET(new NextRequest('http://localhost/api/admin/availability?venueId=v1&start=2026-12-01&end=2026-12-07'))
+
+    const requestRowsCall = db.staffAvailability.findMany.mock.calls[2][0]
+    expect(requestRowsCall.where.OR).toEqual([
+      { staffId: 'st1', date: new Date('2026-10-27T00:00:00Z') },
+      { staffId: 'st1', date: new Date('2026-11-03T00:00:00Z') },
+      { staffId: 'st1', date: new Date('2026-11-10T00:00:00Z') },
+    ])
+  })
+
   it('badges the approved time off still to process (#270)', async () => {
     db.venue.findUnique.mockResolvedValue({ availabilityPresets: null })
     db.staff.findMany.mockResolvedValue([])

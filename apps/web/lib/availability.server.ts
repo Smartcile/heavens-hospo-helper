@@ -111,6 +111,56 @@ export interface AvailabilitySetLock {
   reason?: string | null
 }
 
+/** One audit row for the day-level lock history (#264 PR 2). */
+export interface AvailabilityLockEventInput {
+  venueId: string
+  staffId: string
+  /** YYYY-MM-DD */
+  date: string
+  action: 'LOCK' | 'UNLOCK'
+  actorId?: string | null
+  reason?: string | null
+}
+
+/** The subset of Prisma a lock-event write needs (works for `prisma` and `tx`). */
+type LockEventClient = {
+  availabilityLockEvent: {
+    createMany: (args: {
+      data: {
+        venueId: string
+        staffId: string
+        date: Date
+        action: 'LOCK' | 'UNLOCK'
+        actorId: string | null
+        reason: string | null
+      }[]
+    }) => Promise<unknown>
+  }
+}
+
+/**
+ * Write one lock/unlock audit row per event. Every lock writer calls this, so a
+ * new writer cannot forget the history. Pass the transaction client when the
+ * lock change commits with other writes.
+ */
+export async function recordAvailabilityLockEvents(
+  events: AvailabilityLockEventInput[],
+  client: LockEventClient = prisma as unknown as LockEventClient,
+): Promise<void> {
+  if (events.length === 0) return
+  await client.availabilityLockEvent.createMany({
+    data: events.map((event) => ({
+      venueId: event.venueId,
+      staffId: event.staffId,
+      date: utcDay(event.date),
+      action: event.action,
+      actorId: event.actorId ?? null,
+      reason: event.reason?.trim() || null,
+    })),
+  })
+}
+
+
 export type PlanOutcome =
   | {
       ok: true
@@ -952,6 +1002,8 @@ function sharedRowData(
 export interface ExecuteSetOptions {
   /** Per-date snapshot captured by a PENDING write (see `capturePreviousStates`). */
   previousStates?: Map<string, AvailabilitySnapshot | null> | null
+  /** Who is performing the write — stamped on a lock/unlock audit event. */
+  actorId?: string | null
 }
 
 export async function executeSet(
@@ -994,9 +1046,14 @@ export async function executeSet(
   await prisma.$transaction(async (tx) => {
     // A confirmed series edit may clear the exact locked days it named —
     // inside the same transaction as the write, so a failed write cannot leave
-    // the locks half-removed. (PR 2 replaces this with the lock-event writer.)
+    // the locks half-removed. The unlock writes an audit event too (#264 PR 2).
     if (plan.unlockDates && plan.unlockDates.length > 0) {
-      await unlockDayLocks(tx, staffId, plan.unlockDates)
+      await unlockDayLocks(tx, {
+        staffId,
+        venueId,
+        dates: plan.unlockDates,
+        actorId: options?.actorId ?? null,
+      })
     }
     if (dates.length > 0) {
       // Read the touched rows BEFORE the write: they decide which dates are
@@ -1062,6 +1119,21 @@ export async function executeSet(
         })
       }
     }
+    // A lock stamped by this write is a real lock action — record it even
+    // though the row itself already carries `lockedAt` (#264 PR 2).
+    if (lock && plan.writeDates.length > 0) {
+      await recordAvailabilityLockEvents(
+        plan.writeDates.map((date) => ({
+          venueId,
+          staffId,
+          date,
+          action: 'LOCK' as const,
+          actorId: lock.byId,
+          reason: lock.reason ?? null,
+        })),
+        tx as unknown as LockEventClient,
+      )
+    }
     await applyRemovals(tx, staffId, plan)
     await applySeriesTakeovers(tx, staffId, plan)
   })
@@ -1095,15 +1167,44 @@ export async function executeClear(staffId: string, plan: AvailabilityPlan): Pro
   })
 }
 
-/** Clear the lock columns on exactly the named days. Used by a confirmed
- *  series unlock. Notes and every other field stay untouched. */
-async function unlockDayLocks(tx: Prisma.TransactionClient, staffId: string, dates: string[]) {
-  const unique = [...new Set(dates.filter(Boolean))]
-  if (unique.length === 0) return
+/** Clear the lock columns on exactly the named days and record the unlock. Used
+ *  by a confirmed series unlock / an applied request retry. Notes and every
+ *  other field stay untouched. */
+async function unlockDayLocks(
+  tx: Prisma.TransactionClient,
+  input: {
+    staffId: string
+    venueId: string
+    dates: string[]
+    actorId?: string | null
+    reason?: string | null
+  },
+): Promise<string[]> {
+  const unique = [...new Set(input.dates.filter(Boolean))]
+  if (unique.length === 0) return []
+  const rows = await tx.staffAvailability.findMany({
+    where: { staffId: input.staffId, venueId: input.venueId, deletedAt: null, date: { in: unique.map(utcDay) }, lockedAt: { not: null } },
+    select: { date: true },
+    orderBy: { date: 'asc' },
+  })
+  if (rows.length === 0) return []
+  const unlocked = rows.map((row) => formatDateKey(row.date)).sort()
   await tx.staffAvailability.updateMany({
-    where: { staffId, date: { in: unique.map(utcDay) }, lockedAt: { not: null } },
+    where: { staffId: input.staffId, venueId: input.venueId, date: { in: unlocked.map(utcDay) }, lockedAt: { not: null } },
     data: { lockedAt: null, lockedById: null, lockedReason: null },
   })
+  await recordAvailabilityLockEvents(
+    unlocked.map((date) => ({
+      venueId: input.venueId,
+      staffId: input.staffId,
+      date,
+      action: 'UNLOCK' as const,
+      actorId: input.actorId ?? null,
+      reason: input.reason ?? null,
+    })),
+    tx as unknown as LockEventClient,
+  )
+  return unlocked
 }
 
 /** Re-pin a series' remaining rows to its first / last live date. A series
@@ -1211,6 +1312,8 @@ export interface SaveInput {
   /** Admin: perform only the confirmed unlock (no availability write). The
    *  client then retries the save so any remaining overlap is confirmed. */
   unlockOnly?: boolean
+  /** Who is performing an admin write — stamped on lock/unlock audit events. */
+  actorId?: string | null
 }
 
 async function storeRequest(
@@ -1337,10 +1440,16 @@ export async function saveAvailability(input: SaveInput, gate: AvailabilityGate)
     // Nothing was locked: this is a no-op, not an unlock. The client may retry
     // the plan (which still asks about any overlap).
     if (unlocked.length === 0) return { mode: 'UNCHANGED', skipped: planned.skipped }
-    await prisma.$transaction(async (tx) => {
-      await unlockDayLocks(tx, input.staffId, unlocked)
+    const result = await unlockAvailabilityDays({
+      staffId: input.staffId,
+      venueId: input.venueId,
+      dates: unlocked,
+      actorId: input.actorId ?? input.lockById ?? null,
     })
-    return { mode: 'UNLOCKED', unlocked }
+    // A race may have unlocked the days already: that is not an UNLOCKED
+    // result, and the client should just retry/inspect the plan.
+    if (result.count === 0) return { mode: 'UNCHANGED', skipped: planned.skipped }
+    return { mode: 'UNLOCKED', unlocked: result.unlocked }
   }
 
   let currentRows: PlanDateRow[] = []
@@ -1424,7 +1533,7 @@ export async function saveAvailability(input: SaveInput, gate: AvailabilityGate)
     planned.plan,
     status,
     lock,
-    { previousStates },
+    { previousStates, actorId: input.actorId ?? input.lockById ?? null },
   )
   return { mode: 'SAVED', plan: planned.plan, skipped: planned.skipped }
 }
@@ -1469,39 +1578,62 @@ export async function clearAvailability(
 }
 
 /**
- * Unlock every locked occurrence of one weekly series (or a subset of its
- * dates). Only rows carrying the exact `seriesId` are touched — a day detached
- * with a THIS edit has `seriesId: null` and keeps its own manual lock.
+ * Unlock day-level locks and record one UNLOCK event per truly-locked row.
+ *
+ * Scope is always one staff member + one venue. Callers pass either row `ids`
+ * (the locked-days pop-up, UNLOCK & APPLY) or date keys (delete-series). Rows
+ * that are already unlocked, soft-deleted or belong to another venue are left
+ * alone — never an error, just skipped. One transaction, so a bulk unlock of a
+ * 104-day series is a single round trip and its history cannot be half-written.
  */
-export async function unlockSeriesAvailability(input: {
+export async function unlockAvailabilityDays(input: {
   staffId: string
   venueId: string
-  seriesId: string
-  /** Optional subset; omit/empty = the whole series. */
+  /** Row ids to unlock (takes precedence when both are supplied). */
+  ids?: string[]
+  /** Date keys (YYYY-MM-DD) to unlock when no ids are supplied. */
   dates?: string[]
-  actorId: string
+  actorId?: string | null
+  reason?: string | null
 }): Promise<{ unlocked: string[]; count: number }> {
-  const subset = (input.dates ?? []).filter(Boolean)
-  const where = {
-    staffId: input.staffId,
-    venueId: input.venueId,
-    seriesId: input.seriesId,
-    deletedAt: null,
-    lockedAt: { not: null },
-    ...(subset.length > 0 ? { date: { in: subset.map(utcDay) } } : {}),
-  }
-  const rows = await prisma.staffAvailability.findMany({
-    where,
-    select: { date: true },
-    orderBy: { date: 'asc' },
+  const ids = [...new Set((input.ids ?? []).filter(Boolean))]
+  const dates = [...new Set((input.dates ?? []).filter(Boolean))]
+  if (ids.length === 0 && dates.length === 0) return { unlocked: [], count: 0 }
+  const scope = ids.length > 0
+    ? { id: { in: ids } }
+    : { date: { in: dates.map(utcDay) } }
+
+  return prisma.$transaction(async (tx) => {
+    const rows = await tx.staffAvailability.findMany({
+      where: {
+        staffId: input.staffId,
+        venueId: input.venueId,
+        ...scope,
+        deletedAt: null,
+        lockedAt: { not: null },
+      },
+      select: { id: true, date: true },
+      orderBy: { date: 'asc' },
+    })
+    const unlocked = rows.map((row) => formatDateKey(row.date)).sort()
+    if (rows.length === 0) return { unlocked: [], count: 0 }
+    await tx.staffAvailability.updateMany({
+      where: { id: { in: rows.map((row) => row.id) }, lockedAt: { not: null } },
+      data: { lockedAt: null, lockedById: null, lockedReason: null },
+    })
+    await recordAvailabilityLockEvents(
+      unlocked.map((date) => ({
+        venueId: input.venueId,
+        staffId: input.staffId,
+        date,
+        action: 'UNLOCK' as const,
+        actorId: input.actorId ?? null,
+        reason: input.reason ?? null,
+      })),
+      tx as unknown as LockEventClient,
+    )
+    return { unlocked, count: unlocked.length }
   })
-  const unlocked = rows.map((r) => formatDateKey(r.date)).sort()
-  if (unlocked.length === 0) return { unlocked: [], count: 0 }
-  await prisma.staffAvailability.updateMany({
-    where: { ...where, date: { in: unlocked.map(utcDay) } },
-    data: { lockedAt: null, lockedById: null, lockedReason: null },
-  })
-  return { unlocked, count: unlocked.length }
 }
 
 export type SeriesRemovalOutcome =

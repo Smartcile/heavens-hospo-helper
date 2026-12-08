@@ -165,6 +165,14 @@ describe('AvailabilityDayEditor', () => {
     expect(screen.queryByText('CLEAR')).toBeNull()
   })
 
+  it('has no UNLOCK SERIES action — locks are day-level only', () => {
+    renderEditor({ entry: entry({ seriesId: 's1' }), series, canDeleteSeries: true, onRequestDeleteSeries: vi.fn() })
+
+    expect(screen.queryByText('UNLOCK SERIES')).toBeNull()
+    // The series concept is not removed wholesale: DELETE SERIES still works.
+    expect(screen.getByText('DELETE SERIES')).toBeDefined()
+  })
+
   it('shows DELETE SERIES only for a series when the admin allows it', () => {
     const onRequestDeleteSeries = vi.fn()
     renderEditor({

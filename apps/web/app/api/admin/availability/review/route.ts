@@ -15,7 +15,7 @@ import {
 import { mirrorAvailabilityCommentNotes } from '@/lib/availability-comments.server'
 import { formatDateKey } from '@/lib/scheduling'
 import { formatDateDMY } from '@/lib/date-nav'
-import { cancelPendingAvailability, supersedeRequestsCoveredBy } from '@/lib/availability.server'
+import { cancelPendingAvailability, recordAvailabilityLockEvents, supersedeRequestsCoveredBy } from '@/lib/availability.server'
 
 /** A type-aware one-line summary of an availability row, using the shared
  *  window helpers so the comment and the grid cannot describe a day differently. */
@@ -240,6 +240,21 @@ export async function POST(req: NextRequest) {
   }
   for (const [staffId, dates] of byStaff) {
     superseded += await supersedeRequestsCoveredBy({ staffId, venueId, dates, actorId: session.user.id })
+  }
+
+  // A single-day approval auto-locks the day (see `approvalLockFields`), so it
+  // is a real lock writer — record one LOCK event per confirmed row. The rows
+  // above are exactly the APPROVED rows this request just touched.
+  if (lockSingleDay && result.count > 0) {
+    await recordAvailabilityLockEvents(
+      confirmed.map((row) => ({
+        venueId,
+        staffId: row.staffId,
+        date: formatDateKey(row.date),
+        action: 'LOCK' as const,
+        actorId: session.user.id,
+      })),
+    )
   }
 
   return NextResponse.json({ updated: result.count, superseded })

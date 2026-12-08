@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NextRequest } from 'next/server'
 
-const { db, getServerSession, guardAccess, getManagerVenueId } = vi.hoisted(() => ({
+const { db, getServerSession, guardAccess, getManagerVenueId, recordAvailabilityLockEvents } = vi.hoisted(() => ({
   db: {
     staffAvailability: {
       findUnique: vi.fn(),
@@ -15,12 +15,14 @@ const { db, getServerSession, guardAccess, getManagerVenueId } = vi.hoisted(() =
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   getManagerVenueId: vi.fn(),
+  recordAvailabilityLockEvents: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ getManagerVenueId }))
+vi.mock('@/lib/availability.server', () => ({ recordAvailabilityLockEvents }))
 vi.mock('@hospo-ops/db', () => ({ prisma: db }))
 
 import { PATCH } from './route'
@@ -37,6 +39,8 @@ beforeEach(() => {
   db.staffAvailability.findUnique.mockResolvedValue({
     id: 'row1',
     venueId: 'v1',
+    staffId: 'st1',
+    date: new Date('2026-10-20T00:00:00.000Z'),
     deletedAt: null,
     notes: null,
     lockedAt: null,
@@ -48,6 +52,7 @@ beforeEach(() => {
     ...data,
   }))
   db.availabilityComment.create.mockResolvedValue({ id: 'c1' })
+  recordAvailabilityLockEvents.mockResolvedValue(undefined)
   db.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(db))
 })
 
@@ -86,6 +91,36 @@ describe('PATCH /api/admin/availability/[id]', () => {
     expect(data.lockedById).toBe('u1')
     expect(data.lockedReason).toBe('AGREED ON THE PHONE')
     expect(data).not.toHaveProperty('notes')
+    expect(recordAvailabilityLockEvents).toHaveBeenCalledWith(
+      [expect.objectContaining({ action: 'LOCK', staffId: 'st1', venueId: 'v1', actorId: 'u1' })],
+      expect.anything(),
+    )
+  })
+
+  it('records an UNLOCK event when clearing a previously locked day', async () => {
+    db.staffAvailability.findUnique.mockResolvedValueOnce({
+      id: 'row1',
+      venueId: 'v1',
+      staffId: 'st1',
+      date: new Date('2026-10-20T00:00:00.000Z'),
+      deletedAt: null,
+      lockedAt: new Date('2026-10-20T01:00:00.000Z'),
+    })
+
+    const res = await PATCH(req({ locked: false }), { params: { id: 'row1' } })
+
+    expect(res.status).toBe(200)
+    expect(recordAvailabilityLockEvents).toHaveBeenCalledWith(
+      [expect.objectContaining({ action: 'UNLOCK', staffId: 'st1', venueId: 'v1', actorId: 'u1' })],
+      expect.anything(),
+    )
+  })
+
+  it('does not record a lock event for an unlock of an already-unlocked day', async () => {
+    const res = await PATCH(req({ locked: false }), { params: { id: 'row1' } })
+
+    expect(res.status).toBe(200)
+    expect(recordAvailabilityLockEvents).not.toHaveBeenCalled()
   })
 
   it('writes only the review note, including on a locked row', async () => {
