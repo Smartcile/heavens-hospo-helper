@@ -4367,6 +4367,9 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `lib/array.ts` — `moveItem` | ✅ |
 | `lib/cell-fill.ts` — `fillRect`, `fillTargets`, `inFillRect` (drag-fill rectangles), `dayRange`, `toggleSelection` (bulk-clear selection) | ✅ (11 tests) |
 | `lib/availability-comments.ts` / `availability-comments.server.ts` - source/limit + real calendar-date validation; mirror the newest live body onto notes | ✅ (2 + 2 tests) |
+| `lib/availability-series.test.ts` — declared series start/range expansion (FROM/ALL), overlap detection, takeover/merge planning, re-pinning | ✅ (17 tests) |
+| `lib/availability-leave.test.ts` — time-off invariant helpers, leave comment bodies, approval/request chips, processed-marker rules | ✅ (13 tests) |
+| `lib/availability-locks.test.ts` — lock counts, `LOCKED n× · LAST UNLOCKED`, history labels, caps + filters | ✅ (14 tests) |
 | `packages/db/prisma/availability-comment-backfill.ts` - legacy column conversion, deterministic refs, tombstone/legacyRef boot planner | ✅ (11 tests) |
 | `lib/use-scroll-restore.ts` — `captureScroll`, `restoreScroll`, `useScrollRestore` (in-place refresh) | ✅ (4 tests) |
 | `lib/use-live-refresh.ts` — `shouldPoll` + `useLiveRefresh` (visibility-gated interval, focus/visibility refresh, SSE `streamUrl` open/message debounce/error fallback, cleanup) | ✅ (13 tests) |
@@ -4462,8 +4465,6 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `lib/image-annotations.ts` / `image-thumb.ts` | ✅ (24 + 4) |
 | `lib/tips.ts` / `swiftpos.ts` / `swiftpos-staff.ts` / `woo-pairing.ts` / `woo-oauth.ts` / `woo-categories.ts` | ✅ (tested) |
 | `lib/worker-tips-access.test.ts` — `resolveWorkerTipsAccess` grant matrix (`allowed` = view, independent approve/issue, ADMIN + unrestricted MANAGER bypass, floor STAFF denied) | ✅ (8 tests) |
-| `app/api/worker/tips/[shareId]/approve/route.test.ts` — grants + venue, note cap, PERIOD IS LOCKED 409, atomic per-row approval | ✅ (8 tests) |
-| `app/api/worker/tips/periods/[periodId]/approve-all/route.test.ts` — grants + venue, PERIOD IS LOCKED 409, idempotent double tap (`approved: 0`) | ✅ (7 tests) |
 | `lib/swiftpos-products.ts` — product parsing, link/orphan/duplicate report, category grouping | ✅ (7 tests) |
 | `lib/swiftpos-dockets.ts` — docket parsing (unzoned timestamps), window + supported minutes | ✅ (8 tests) |
 | `lib/swiftpos.server.ts` — paged `fetchProducts` cap, `fetchKitchenDockets` window, problem-detail errors | ✅ (6 tests) |
@@ -4563,9 +4564,6 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `app/api/admin/availability/route.test.ts` — GET includes the off-range edit request's current row; POST returns the locked-day 409 | ✅ (2 tests) |
 | `app/api/admin/availability/review/route.test.ts` — NOTE actions; APPROVE locks only a single day and writes a lock event only when a pending row was approved; only APPROVED rows supersede pending requests (a DECLINED occurrence never covers one); DECLINE restores a captured APPROVED state, writes the revert comment and keeps the proposal when there is no snapshot | ✅ (18 tests) |
 | `app/api/admin/availability/requests/[id]/route.test.ts` — APPLY 409 LOCKED/PAST/RESOLVED + partial apply; DISCARD/MARK_APPLIED | ✅ (6 tests) |
-| `lib/availability-series.test.ts` — declared series start/range expansion (FROM/ALL), overlap detection, takeover/merge planning, re-pinning | ✅ (17 tests) |
-| `lib/availability-leave.test.ts` — time-off invariant helpers, leave comment bodies, approval/request chips, processed-marker rules | ✅ (13 tests) |
-| `lib/availability-locks.test.ts` — lock counts, `LOCKED n× · LAST UNLOCKED`, history labels, caps + filters | ✅ (14 tests) |
 | `app/api/admin/availability/series/route.test.ts` — series read for DELETE SERIES, admin venue selection, malformed dates | ✅ (7 tests) |
 | `app/api/admin/availability/locks/route.test.ts` — locked rows + history, person/status filters, caps, admin venue selection | ✅ (14 tests) |
 | `app/api/admin/availability/locks/unlock/route.test.ts` — auth/grant, id/venue filtering, cap 200, reason, delegated unlock | ✅ (8 tests) |
@@ -4624,6 +4622,8 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `app/api/admin/parking/staff-plates/[id]/review/route.test.ts` — 404/403, invalid action, double review 409, reject, approve replaces plate | ✅ (6 tests) |
 | `app/api/admin/parking/staff-plates/[id]/route.test.ts` — 404/403, mark entered, clear stamp | ✅ (4 tests) |
 | `app/api/worker/parking/staff-plate/route.test.ts` — auth, disabled, own plates, note required, add/change, other owner | ✅ (8 tests) |
+| `app/api/worker/tips/[shareId]/approve/route.test.ts` — grants + venue, note cap, PERIOD IS LOCKED 409, atomic per-row approval | ✅ (8 tests) |
+| `app/api/worker/tips/periods/[periodId]/approve-all/route.test.ts` — grants + venue, PERIOD IS LOCKED 409, idempotent double tap (`approved: 0`) | ✅ (7 tests) |
 
 ## PRE-COMMIT CHECKLIST
 
