@@ -117,6 +117,24 @@ describe('WorkerStaffPlateCard', () => {
     ).toBeInTheDocument()
   })
 
+  it('falls back to the legacy flat payload when areas is missing', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        enabled: true,
+        plates: [PLATE],
+        requests: [REQUEST],
+        settings: { name: 'STAFF CARPARK', notes: null },
+      }),
+    )
+    render(<WorkerStaffPlateCard />)
+
+    expect(await screen.findByText('OLD1')).toBeInTheDocument()
+    expect(screen.getByText('STAFF CARPARK')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: '+ ADD ANOTHER PLATE' }),
+    ).toBeInTheDocument()
+  })
+
   it('sends an add/change request with the area and a required note', async () => {
     fetchMock.mockImplementation((_url: string, init?: RequestInit) =>
       init?.method === 'POST' ? jsonResponse({ request: { id: 'r2' } }) : jsonResponse(TWO_AREAS),

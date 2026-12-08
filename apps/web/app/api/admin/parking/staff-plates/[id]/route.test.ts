@@ -72,6 +72,20 @@ describe('PATCH /api/admin/parking/staff-plates/[id] — entered tick', () => {
     )
   })
 
+  it('requires an explicit enteredInSystem for the tick path', async () => {
+    const res = await call({})
+    expect(res.status).toBe(422)
+    expect(prisma.staffParkingPlate.update).not.toHaveBeenCalled()
+  })
+
+  it('422s an explicit but empty or invalid area value instead of ticking', async () => {
+    expect((await call({ staffParkingAreaId: '' })).status).toBe(422)
+    expect((await call({ staffParkingAreaId: null })).status).toBe(422)
+    expect((await call({ staffParkingAreaId: 42 })).status).toBe(422)
+    expect(prisma.staffParkingPlate.update).not.toHaveBeenCalled()
+    expect(prisma.staffParkingArea.findUnique).not.toHaveBeenCalled()
+  })
+
   it('clears the entered stamp', async () => {
     await call({ enteredInSystem: false })
     const data = prisma.staffParkingPlate.update.mock.calls[0][0].data

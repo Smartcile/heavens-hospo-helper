@@ -49,6 +49,14 @@ interface FtpTypeSummary {
   adminPinSet: boolean
 }
 
+interface StaffAreaSummary {
+  id: string
+  name: string
+  isActive: boolean
+  plateCount: number
+  pendingCount: number
+}
+
 interface FtpData {
   settings: FtpSettings
   parking: { enabled: boolean; carparkName: string | null; durationMinutes: number }
@@ -89,6 +97,7 @@ export function FtpSettingsClient({
   const [venueId, setVenueId] = useState(initialVenueId || sessionVenueId)
   const [data, setData] = useState<FtpData | null>(null)
   const [types, setTypes] = useState<FtpTypeSummary[]>([])
+  const [staffAreas, setStaffAreas] = useState<StaffAreaSummary[]>([])
   const [form, setForm] = useState<FtpSettings>(EMPTY)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -140,6 +149,24 @@ export function FtpSettingsClient({
     }
   }, [venueId])
 
+  // One ACCESS SUMMARY row per staff area (the owner decision: staff areas are
+  // separate parking places, not one venue-wide staff carpark).
+  const loadStaffAreas = useCallback(async () => {
+    try {
+      const res = await fetch(
+        `/api/admin/parking/staff-areas?venueId=${encodeURIComponent(venueId)}`,
+      )
+      if (!res.ok) {
+        setStaffAreas([])
+        return
+      }
+      const body = await res.json()
+      setStaffAreas(body.areas ?? [])
+    } catch {
+      setStaffAreas([])
+    }
+  }, [venueId])
+
   const load = useCallback(async () => {
     setLoading(true)
     try {
@@ -149,14 +176,14 @@ export function FtpSettingsClient({
         return
       }
       apply(await res.json())
-      await loadTypes()
+      await Promise.all([loadTypes(), loadStaffAreas()])
       setError('')
     } catch {
       setError('COULD NOT LOAD FTP SETTINGS')
     } finally {
       setLoading(false)
     }
-  }, [venueId, apply, loadTypes])
+  }, [venueId, apply, loadTypes, loadStaffAreas])
 
   useEffect(() => {
     void load()
@@ -330,7 +357,7 @@ export function FtpSettingsClient({
             </h2>
             <p className="font-mono text-xs text-grey-light">
               READ-ONLY. NO SECRETS ARE SHOWN — ONLY SET / NOT SET. CHANGE ANYTHING IN THE
-              SECTIONS BELOW. CUSTOMER AREAS AND THE STAFF CARPARK ARE LISTED SEPARATELY.
+              SECTIONS BELOW. CUSTOMER AREAS AND EACH STAFF AREA ARE LISTED SEPARATELY.
             </p>
             <div className="overflow-x-auto border border-grey-mid">
               <table className="w-full text-left">
@@ -418,30 +445,40 @@ export function FtpSettingsClient({
                       </tr>
                     )
                   })}
-                  <tr className="border-t border-grey-mid align-top">
-                    <td className="p-2 font-mono text-xs text-white">
-                      {form.staffCarparkName || DEFAULT_STAFF_CARPARK_NAME}
-                    </td>
-                    <td className="p-2 font-mono text-2xs uppercase text-grey-light">STAFF</td>
-                    <td className="p-2 font-mono text-2xs uppercase text-grey-light">
-                      APPROVED STAFF
-                    </td>
-                    <td className="p-2 font-mono text-2xs uppercase text-grey-light">
-                      APPROVED PLATE · NO PIN
-                    </td>
-                    <td className="p-2 font-mono text-2xs uppercase text-grey-light">
-                      WORKER PARKING
-                    </td>
-                    <td className="p-2 font-mono text-2xs uppercase text-grey-light">
-                      {form.staffParkingEnabled ? 'ENABLED' : 'NOT ENABLED'}
-                    </td>
-                  </tr>
+                  {staffAreas.map((area) => (
+                    <tr key={area.id} className="border-t border-grey-mid align-top">
+                      <td className="p-2 font-mono text-xs text-white">{area.name}</td>
+                      <td className="p-2 font-mono text-2xs uppercase text-grey-light">STAFF</td>
+                      <td className="p-2 font-mono text-2xs uppercase text-grey-light">
+                        APPROVED STAFF
+                      </td>
+                      <td className="p-2 font-mono text-2xs uppercase text-grey-light">
+                        APPROVED PLATE · NO PIN
+                      </td>
+                      <td className="p-2 font-mono text-2xs uppercase text-grey-light">
+                        WORKER PARKING
+                      </td>
+                      <td className="p-2 font-mono text-2xs uppercase text-grey-light">
+                        {!form.staffParkingEnabled
+                          ? 'STAFF PARKING NOT ENABLED'
+                          : area.isActive
+                            ? `ACTIVE · ${area.plateCount} PLATE(S)`
+                            : `INACTIVE · ${area.plateCount} PLATE(S)`}
+                        {area.pendingCount > 0 ? ` · ${area.pendingCount} PENDING` : ''}
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
             {types.length === 0 && (
               <p className="font-mono text-2xs uppercase text-grey-light">
                 NO CUSTOMER 4 HOUR AREAS YET. ADD ONE UNDER 4 HOUR PARKING TYPES.
+              </p>
+            )}
+            {staffAreas.length === 0 && (
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                NO STAFF PARKING AREAS YET. ADD ONE UNDER STAFF PLATES.
               </p>
             )}
           </section>

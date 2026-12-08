@@ -50,18 +50,49 @@ export async function GET() {
       requests.some((row) => row.staffParkingAreaId === area.id),
   )
 
+  const unassignedPlates = plates.filter((row) => !row.staffParkingAreaId)
+  const unassignedRequests = requests.filter((row) => !row.staffParkingAreaId)
+
+  const areaRows: {
+    id: string
+    name: string
+    notes: string | null
+    isActive: boolean
+    assignable: boolean
+    sortOrder: number
+    plates: typeof plates
+    requests: typeof requests
+  }[] = visibleAreas.map((area) => ({
+    id: area.id,
+    name: area.name,
+    notes: area.notes,
+    isActive: area.isActive,
+    assignable: area.isActive,
+    sortOrder: area.sortOrder,
+    plates: plates.filter((row) => row.staffParkingAreaId === area.id),
+    requests: requests.filter((row) => row.staffParkingAreaId === area.id),
+  }))
+
+  // One-release upgrade safety: if the boot backfill has not assigned a plate
+  // or request yet, show it under a synthetic, non-assignable UNASSIGNED area
+  // rather than letting it disappear from the phone.
+  if (unassignedPlates.length > 0 || unassignedRequests.length > 0) {
+    areaRows.push({
+      id: 'unassigned',
+      name: 'UNASSIGNED',
+      notes: 'THE PARKING BACKFILL HAS NOT PUT THIS PLATE IN AN AREA YET.',
+      isActive: true,
+      assignable: false,
+      sortOrder: Number.MAX_SAFE_INTEGER,
+      plates: unassignedPlates,
+      requests: unassignedRequests,
+    })
+  }
+
   const view = ftpSettingsView(settings)
   return NextResponse.json({
     enabled: true,
-    areas: visibleAreas.map((area) => ({
-      id: area.id,
-      name: area.name,
-      notes: area.notes,
-      isActive: area.isActive,
-      sortOrder: area.sortOrder,
-      plates: plates.filter((row) => row.staffParkingAreaId === area.id),
-      requests: requests.filter((row) => row.staffParkingAreaId === area.id),
-    })),
+    areas: areaRows,
     // Legacy flat arrays for one release so a cached worker page keeps working.
     plates,
     requests,

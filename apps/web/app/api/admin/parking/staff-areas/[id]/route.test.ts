@@ -93,13 +93,43 @@ describe('DELETE /api/admin/parking/staff-areas/[id]', () => {
     expect((await call('DELETE')).status).toBe(404)
   })
 
-  it('409s while live plates or requests reference it', async () => {
+  it('409s while active plates or pending requests reference it', async () => {
     prisma.staffParkingPlate.count.mockResolvedValue(2)
     prisma.staffParkingPlateRequest.count.mockResolvedValue(1)
     const res = await call('DELETE')
     expect(res.status).toBe(409)
-    expect((await res.json()).error).toContain('MOVE')
+    expect((await res.json()).error).toContain('MOVE OR DEACTIVATE')
     expect(prisma.staffParkingArea.update).not.toHaveBeenCalled()
+    expect(prisma.staffParkingPlate.count).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ staffParkingAreaId: 'a1', status: 'ACTIVE' }),
+      }),
+    )
+    expect(prisma.staffParkingPlateRequest.count).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ staffParkingAreaId: 'a1', status: 'PENDING' }),
+      }),
+    )
+  })
+
+  it('409s when only a pending request remains', async () => {
+    prisma.staffParkingPlateRequest.count.mockResolvedValue(1)
+    const res = await call('DELETE')
+    expect(res.status).toBe(409)
+    expect((await res.json()).requests).toBe(1)
+    expect(prisma.staffParkingArea.update).not.toHaveBeenCalled()
+  })
+
+  it('allows deletion when only retired plates or closed requests remain', async () => {
+    // The route counts ACTIVE / PENDING only, so history rows do not block.
+    prisma.staffParkingPlate.count.mockResolvedValue(0)
+    prisma.staffParkingPlateRequest.count.mockResolvedValue(0)
+    const res = await call('DELETE')
+    expect(res.status).toBe(200)
+    expect(prisma.staffParkingArea.update).toHaveBeenCalledWith({
+      where: { id: 'a1' },
+      data: { deletedAt: expect.any(Date) },
+    })
   })
 
   it('soft-deletes an unused area', async () => {

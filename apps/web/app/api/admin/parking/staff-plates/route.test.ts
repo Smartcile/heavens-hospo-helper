@@ -27,13 +27,31 @@ beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(MANAGER)
   prisma.staffParkingPlateRequest.findMany.mockResolvedValue([
-    { id: 'r1', status: 'PENDING', plate: 'ABC123' },
-    { id: 'r2', status: 'APPROVED', plate: 'OLD1' },
+    { id: 'r1', status: 'PENDING', plate: 'ABC123', area: { id: 'a1', name: 'BACK LOT' } },
+    { id: 'r2', status: 'APPROVED', plate: 'OLD1', area: { id: 'a2', name: 'BASEMENT' } },
   ])
   prisma.staffParkingPlate.findMany.mockResolvedValue([
-    { id: 'p1', status: 'ACTIVE', plate: 'OLD1', enteredInSystem: false },
-    { id: 'p2', status: 'ACTIVE', plate: 'ABC123', enteredInSystem: true },
-    { id: 'p3', status: 'RETIRED', plate: 'GONE1', enteredInSystem: true },
+    {
+      id: 'p1',
+      status: 'ACTIVE',
+      plate: 'OLD1',
+      enteredInSystem: false,
+      area: { id: 'a1', name: 'BACK LOT' },
+    },
+    {
+      id: 'p2',
+      status: 'ACTIVE',
+      plate: 'ABC123',
+      enteredInSystem: true,
+      area: { id: 'a2', name: 'BASEMENT' },
+    },
+    {
+      id: 'p3',
+      status: 'RETIRED',
+      plate: 'GONE1',
+      enteredInSystem: true,
+      area: { id: 'a1', name: 'BACK LOT' },
+    },
   ])
   prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
   prisma.staff.findUnique.mockResolvedValue({ restricted: false })
@@ -48,8 +66,13 @@ describe('GET /api/admin/parking/staff-plates', () => {
   it('returns requests, plates and counts for the manager venue', async () => {
     const body = await (await GET(get('?venueId=v9'))).json()
     expect(prisma.staffParkingPlateRequest.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { venueId: 'v1', deletedAt: null } }),
+      expect.objectContaining({
+        where: { venueId: 'v1', deletedAt: null },
+        include: expect.objectContaining({ area: { select: { id: true, name: true } } }),
+      }),
     )
+    expect(body.requests[0].area).toEqual({ id: 'a1', name: 'BACK LOT' })
+    expect(body.plates[0].area).toEqual({ id: 'a1', name: 'BACK LOT' })
     expect(body.counts).toEqual({ pending: 1, toEnter: 1, active: 2 })
     expect(body.timezone).toBe('Pacific/Auckland')
   })

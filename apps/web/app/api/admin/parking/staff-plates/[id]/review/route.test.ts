@@ -135,4 +135,17 @@ describe('POST /api/admin/parking/staff-plates/[id]/review', () => {
       data: expect.objectContaining({ staffParkingAreaId: 'a1' }),
     })
   })
+
+  it('keeps a legacy request approvable when no active area exists', async () => {
+    prisma.staffParkingPlateRequest.findUnique.mockResolvedValue({
+      ...REQUEST,
+      staffParkingAreaId: null,
+    })
+    prisma.staffParkingArea.findFirst.mockResolvedValue(null)
+    const res = await call({ action: 'APPROVE' })
+    expect(res.status).toBe(200)
+    expect(tx.staffParkingPlate.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ staffParkingAreaId: null }),
+    })
+  })
 })

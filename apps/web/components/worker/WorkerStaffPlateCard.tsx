@@ -27,6 +27,8 @@ interface StaffArea {
   name: string
   notes: string | null
   isActive: boolean
+  /** False for a deactivated area or the synthetic UNASSIGNED bucket. */
+  assignable?: boolean
   sortOrder: number
   plates: StaffPlate[]
   requests: StaffPlateRequest[]
@@ -158,6 +160,7 @@ export function WorkerStaffPlateCard() {
       ) : (
         areas.map((area) => {
           const activeInArea = area.plates.filter((row) => row.status === 'ACTIVE')
+          const canAssign = area.assignable ?? area.isActive
           const areaForm = form && form.areaId === area.id ? form : null
           return (
             <section
@@ -200,7 +203,7 @@ export function WorkerStaffPlateCard() {
                             : 'NOT IN THE SYSTEM YET'}
                         </p>
                       </div>
-                      {area.isActive && (
+                      {canAssign && (
                         <button
                           type="button"
                           onClick={() => openChange(area, row)}
@@ -307,7 +310,7 @@ export function WorkerStaffPlateCard() {
                   </div>
                 </form>
               ) : (
-                area.isActive && (
+                canAssign && (
                   <button
                     type="button"
                     onClick={() => openAdd(area)}

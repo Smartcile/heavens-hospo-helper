@@ -64,6 +64,18 @@ const DATA = {
       area: { id: 'a1', name: 'BACK LOT' },
       staff: { firstName: 'ALEX', lastName: 'SMITH' },
     },
+    {
+      id: 'p2',
+      staffId: 's1',
+      plate: 'GONE1',
+      status: 'RETIRED',
+      enteredInSystem: true,
+      approvedAt: null,
+      createdAt: '2026-10-01T09:00:00.000Z',
+      staffParkingAreaId: 'a1',
+      area: { id: 'a1', name: 'BACK LOT' },
+      staff: { firstName: 'ALEX', lastName: 'SMITH' },
+    },
   ],
   counts: { pending: 1, toEnter: 1, active: 1 },
   timezone: 'Pacific/Auckland',
@@ -75,7 +87,10 @@ beforeEach(() => {
     const u = String(url)
     if (u.includes('/staff-areas')) {
       if (init?.method === 'DELETE') {
-        return jsonResponse({ error: 'MOVE OR REMOVE THE PLATES IN THIS AREA FIRST' }, 409)
+        return jsonResponse(
+          { error: 'MOVE OR DEACTIVATE THE ACTIVE PLATES AND RESOLVE THE PENDING REQUESTS FIRST' },
+          409,
+        )
       }
       if (init?.method === 'POST') return jsonResponse({ area: { id: 'a3' } }, 201)
       if (init?.method === 'PUT') return jsonResponse({ area: { id: 'a1' } })
@@ -212,6 +227,45 @@ describe('StaffPlatesPanel', () => {
     })
   })
 
+  it('edits an area', async () => {
+    render(<StaffPlatesPanel venueId="v1" />)
+    await screen.findAllByText('BASEMENT')
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'EDIT' })[0])
+    fireEvent.change(screen.getByDisplayValue('BACK LOT'), {
+      target: { value: 'back lot 2' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE AREA' }))
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) =>
+            String(url).includes('/staff-areas/a1') &&
+            (init as RequestInit)?.method === 'PUT',
+        ),
+      ).toBe(true),
+    )
+    const call = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).includes('/staff-areas/a1') && (init as RequestInit)?.method === 'PUT',
+    )
+    expect(JSON.parse(String((call?.[1] as RequestInit).body))).toMatchObject({
+      venueId: 'v1',
+      name: 'back lot 2',
+      isActive: true,
+    })
+  })
+
+  it('hides MOVE on retired plates', async () => {
+    render(<StaffPlatesPanel venueId="v1" />)
+    await screen.findAllByText('BASEMENT')
+
+    fireEvent.click(screen.getByRole('button', { name: 'ALL PLATES' }))
+    expect(screen.getByText(/GONE1/)).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'MOVE' })).toHaveLength(1)
+  })
+
   it('shows the delete 409 message', async () => {
     render(<StaffPlatesPanel venueId="v1" />)
     await screen.findAllByText('BASEMENT')
@@ -220,7 +274,9 @@ describe('StaffPlatesPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'CONFIRM DELETE' }))
 
     expect(
-      await screen.findByText('MOVE OR REMOVE THE PLATES IN THIS AREA FIRST'),
+      await screen.findByText(
+        'MOVE OR DEACTIVATE THE ACTIVE PLATES AND RESOLVE THE PENDING REQUESTS FIRST',
+      ),
     ).toBeInTheDocument()
   })
 })

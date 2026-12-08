@@ -103,6 +103,27 @@ describe('GET /api/worker/parking/staff-plate', () => {
     expect(body.areas.map((area: { id: string }) => area.id)).toEqual(['a1', 'a2'])
     expect(body.areas[1].isActive).toBe(false)
   })
+
+  it('keeps a live null-area plate visible under a non-assignable UNASSIGNED area', async () => {
+    prisma.staffParkingArea.findMany.mockResolvedValue([])
+    prisma.staffParkingPlate.findMany.mockResolvedValue([
+      {
+        id: 'p1',
+        plate: 'OLD1',
+        status: 'ACTIVE',
+        staffParkingAreaId: null,
+        area: null,
+      },
+    ])
+    const body = await (await GET()).json()
+    expect(body.areas).toHaveLength(1)
+    expect(body.areas[0]).toMatchObject({
+      id: 'unassigned',
+      name: 'UNASSIGNED',
+      assignable: false,
+    })
+    expect(body.areas[0].plates).toHaveLength(1)
+  })
 })
 
 describe('POST /api/worker/parking/staff-plate', () => {

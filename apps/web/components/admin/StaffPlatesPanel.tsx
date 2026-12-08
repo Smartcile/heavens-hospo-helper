@@ -298,6 +298,8 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
   const moveOptions = areas.filter((area) => area.isActive)
 
   function renderMove(plate: StaffPlate) {
+    // Retired rows keep their historical area.
+    if (plate.status !== 'ACTIVE') return null
     if (movePlateId !== plate.id) {
       const hasOther = moveOptions.some((area) => area.id !== plate.area?.id)
       if (!hasOther) return null

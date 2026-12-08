@@ -804,7 +804,7 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<li><strong>Customer kiosk row</strong> — kind DEVICE. Anyone using the iPad. The kiosk code locks the device. Public surface: <strong>/park</strong>.</li>',
       '<li><strong>90 MINUTE CAR PARK row</strong> — kind 90 MINUTE. Guests and staff. Plate only, no PIN. Public surfaces: the kiosk 90 MINUTE tab and the worker parking form.</li>',
       '<li><strong>One row per 4 HOUR PARKING TYPE</strong> — kind CUSTOMER 4 HOUR. Members (membership number) or event guests (kiosk event PIN). The credential column lists the membership number or kiosk event PIN, plus the guest link PIN and admin PIN when they are turned on. Public surfaces: KIOSK 4 HOUR and/or GUEST LINK. Configured shows ACTIVE / INACTIVE and whether a claim URL is set.</li>',
-      '<li><strong>Staff area row</strong> — kind STAFF. Approved staff for that area. An approved plate, no PIN. Public surface: worker parking.</li>',
+      '<li><strong>One row per staff area</strong> — kind STAFF. Approved staff for that area. An approved plate, no PIN. Public surface: worker parking.</li>',
       '</ul>',
       '<p>A <strong>parking area</strong> means a named place a person is allowed to park. A customer area is one 4 HOUR PARKING TYPE (RAYC, TRUST, an event). Staff carparks are separate named areas (for example BACK LOT and BASEMENT); every approved staff plate belongs to exactly one staff area. Areas are not room/floor-plan records and not per-person assignments. Customer areas and staff areas always appear as separate rows.</p>',
 
@@ -860,7 +860,7 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<ol>',
       '<li>A manager turns on <strong>ENABLE STAFF NUMBER PLATES</strong> in <strong>Settings → FTP → STAFF PLATES</strong>. The name and note beside it are the fallback used to create the first area when the app is upgraded.</li>',
       '<li>In the same section, <strong>PARKING AREAS</strong> lists every area with its active plate count and pending request count. <strong>+ ADD AREA</strong> creates one (name, optional note, active switch, sort order). <strong>EDIT</strong> renames or deactivates one. An inactive area stops new requests but keeps the plates already approved there.</li>',
-      '<li><strong>DELETE</strong> is refused while any plate or request still belongs to the area — move or remove those plates first. Nothing cascades.</li>',
+      '<li><strong>DELETE</strong> is refused while the area still has an <strong>ACTIVE</strong> plate or a <strong>PENDING</strong> request — use <strong>MOVE</strong> or deactivate the active plates and resolve the pending requests first. Retired plates and approved/rejected requests keep their history and do not block deletion. Nothing cascades.</li>',
       '<li>A staff member opens the <strong>PARKING</strong> tile in the worker app and finds <strong>MY NUMBER PLATE</strong>, with one section per area they can use.</li>',
       '<li>The first plate <strong>in an area</strong> needs no explanation. Click <strong>ADD MY NUMBER PLATE</strong>, type the plate and send it. The button also names the area.</li>',
       '<li>To add a second car to the same area or change a plate, use <strong>ADD ANOTHER PLATE</strong> or <strong>CHANGE</strong>. A short <strong>note explaining why</strong> is required. A note is not needed for the first plate in a different area.</li>',

@@ -29,9 +29,16 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
 
-  const targetAreaId =
-    typeof body.staffParkingAreaId === 'string' ? body.staffParkingAreaId.trim() : ''
-  if (targetAreaId) {
+  // MOVE and the entered tick share this route. Be explicit about which action
+  // was requested so a malformed area value can never fall through to a tick
+  // that clears the entered stamps.
+  if (Object.prototype.hasOwnProperty.call(body, 'staffParkingAreaId')) {
+    const targetAreaId =
+      typeof body.staffParkingAreaId === 'string' ? body.staffParkingAreaId.trim() : ''
+    if (!targetAreaId) {
+      return NextResponse.json({ error: 'A PARKING AREA IS REQUIRED TO MOVE A PLATE' }, { status: 422 })
+    }
+
     const targetArea = await prisma.staffParkingArea.findUnique({
       where: { id: targetAreaId },
       select: { id: true, venueId: true, isActive: true, deletedAt: true },
@@ -82,7 +89,14 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     return NextResponse.json({ plate: moved })
   }
 
-  const enteredInSystem = body.enteredInSystem === true
+  if (typeof body.enteredInSystem !== 'boolean') {
+    return NextResponse.json(
+      { error: 'SEND enteredInSystem OR staffParkingAreaId' },
+      { status: 422 },
+    )
+  }
+
+  const enteredInSystem = body.enteredInSystem
 
   const updated = await prisma.staffParkingPlate.update({
     where: { id: plate.id },

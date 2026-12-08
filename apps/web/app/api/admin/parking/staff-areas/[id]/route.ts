@@ -67,17 +67,27 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
 
   const [plates, requests] = await Promise.all([
     prisma.staffParkingPlate.count({
-      where: { venueId: area.venueId, staffParkingAreaId: area.id, deletedAt: null },
+      where: {
+        venueId: area.venueId,
+        staffParkingAreaId: area.id,
+        deletedAt: null,
+        status: 'ACTIVE',
+      },
     }),
     prisma.staffParkingPlateRequest.count({
-      where: { venueId: area.venueId, staffParkingAreaId: area.id, deletedAt: null },
+      where: {
+        venueId: area.venueId,
+        staffParkingAreaId: area.id,
+        deletedAt: null,
+        status: 'PENDING',
+      },
     }),
   ])
 
   if (plates + requests > 0) {
     return NextResponse.json(
       {
-        error: 'MOVE OR REMOVE THE PLATES IN THIS AREA FIRST',
+        error: 'MOVE OR DEACTIVATE THE ACTIVE PLATES AND RESOLVE THE PENDING REQUESTS FIRST',
         plates,
         requests,
       },

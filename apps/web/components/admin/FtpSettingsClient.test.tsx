@@ -72,6 +72,30 @@ function install(
       if (init?.method === 'PUT') return jsonResponse({ settings: ftp.settings, kioskUrl: ftp.kioskUrl })
       return jsonResponse(ftp)
     }
+    if (u.startsWith('/api/admin/parking/staff-areas')) {
+      return jsonResponse({
+        areas: [
+          {
+            id: 'sa1',
+            name: 'BACK LOT',
+            notes: null,
+            isActive: true,
+            sortOrder: 0,
+            plateCount: 2,
+            pendingCount: 1,
+          },
+          {
+            id: 'sa2',
+            name: 'BASEMENT',
+            notes: null,
+            isActive: false,
+            sortOrder: 1,
+            plateCount: 0,
+            pendingCount: 0,
+          },
+        ],
+      })
+    }
     if (u.startsWith('/api/admin/parking/staff-plates')) {
       return jsonResponse({
         requests: [],
@@ -151,7 +175,13 @@ describe('FtpSettingsClient', () => {
     expect(within(summary).getByText('CUSTOMER KIOSK')).toBeInTheDocument()
     expect(within(summary).getByText('90 MINUTE CAR PARK · THE LANDING')).toBeInTheDocument()
     expect(within(summary).getByText('RAYC')).toBeInTheDocument()
-    expect(within(summary).getByText('STAFF CARPARK')).toBeInTheDocument()
+    // One row per staff area, not a single venue-wide staff carpark row.
+    expect(within(summary).getByText('BACK LOT')).toBeInTheDocument()
+    expect(within(summary).getByText('BASEMENT')).toBeInTheDocument()
+    expect(within(summary).getAllByText('STAFF')).toHaveLength(2)
+    expect(within(summary).getByText('ACTIVE · 2 PLATE(S) · 1 PENDING')).toBeInTheDocument()
+    expect(within(summary).getByText('INACTIVE · 0 PLATE(S)')).toBeInTheDocument()
+    expect(within(summary).queryByText('STAFF CARPARK')).toBeNull()
     expect(within(summary).getByText(/MEMBER NUMBER/)).toBeInTheDocument()
     expect(within(summary).getByText(/GUEST LINK PIN SET/)).toBeInTheDocument()
     expect(within(summary).getByText(/ADMIN PIN NOT SET/)).toBeInTheDocument()

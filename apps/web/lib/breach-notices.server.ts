@@ -105,7 +105,12 @@ export async function autoFileBreachPlateRequest(input: {
 
     // No area yet means staff parking has not been set up; a request without an
     // area would break the one-area-per-plate rule.
-    if (!firstArea) return false
+    if (!firstArea) {
+      console.warn(
+        `[breach-notices] no active staff parking area for venue ${input.venueId}; plate request not filed`,
+      )
+      return false
+    }
 
     const label = (input.noticeLabel ?? '').trim()
     const reason = `BREACH NOTICE${label ? ` ${label}` : ''} - PLATE FROM NOTICE`.slice(0, PLATE_REASON_MAX)

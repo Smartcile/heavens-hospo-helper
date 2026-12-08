@@ -238,6 +238,36 @@ describe('autoFileBreachPlateRequest', () => {
     expect(await autoFileBreachPlateRequest({ venueId: 'v1', staffId: 's1', plate: 'AB123' })).toBe(false)
     expect(prisma.staffParkingPlateRequest.create).not.toHaveBeenCalled()
   })
+
+  it('files a first plate request into the first active area', async () => {
+    prisma.staffParkingPlate.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+    prisma.staffParkingPlateRequest.findMany.mockResolvedValue([])
+    const result = await autoFileBreachPlateRequest({
+      venueId: 'v1',
+      staffId: 's1',
+      plate: 'ab 123',
+    })
+    expect(result).toBe(true)
+    expect(prisma.staffParkingPlateRequest.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        venueId: 'v1',
+        staffId: 's1',
+        plate: 'AB123',
+        staffParkingAreaId: 'a1',
+        status: 'PENDING',
+      }),
+    })
+  })
+
+  it('does not file a plate request when staff parking has no active area', async () => {
+    prisma.staffParkingPlate.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([])
+    prisma.staffParkingArea.findFirst.mockResolvedValue(null)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(await autoFileBreachPlateRequest({ venueId: 'v1', staffId: 's1', plate: 'AB123' })).toBe(false)
+    expect(prisma.staffParkingPlateRequest.create).not.toHaveBeenCalled()
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
 })
 
 describe('reviewBreachNotice', () => {
