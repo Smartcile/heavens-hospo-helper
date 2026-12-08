@@ -529,6 +529,7 @@ model Venue {
   breachNotices       BreachNotice[]
   staffBreaches       StaffBreach[]
   ivvyBeos            IvvyBeo[]
+  calendarNotifications CalendarNotification[]
 }
 
 // One read-only iVvy connection per HHH venue (#233). HHH only ever reads
@@ -1295,6 +1296,7 @@ model Notice {
   // notice with recipients is NOT whole-venue even when it has no audiences.
   recipients NoticeRecipient[]
   weatherAlerts WeatherAlert[]
+  calendarNotification CalendarNotification?
 }
 
 // --- STAFF ATTENDANCE EVENTS ---
@@ -1413,6 +1415,40 @@ model NoticeRecipient {
 
   @@unique([noticeId, staffId])
   @@index([staffId])
+}
+
+// --- CALENDAR NOTIFICATIONS (#269 Phase 1) ---
+//
+// A dated, targeted calendar placement over a Notice. The Notice owns the
+// title/body/targeting/ack; this wrapper owns the kind, displayed date range,
+// recurrence, location and visibility. It is deliberately not a CalendarEvent:
+// a notification must never appear as a booking in space availability, open
+// shifts, the checklist event picker or the worker floor plan.
+enum CalendarVisibility {
+  EVERYONE
+  MANAGERS
+  ADMIN
+}
+
+model CalendarNotification {
+  id             String             @id @default(uuid())
+  venueId        String
+  noticeId       String             @unique
+  kind           String             @default("NOTICE") // library key: ACCESS_CLOSURE | ACTIVATION | NOTICE
+  startsAt       DateTime
+  endsAt         DateTime? // null = open-ended single occurrence
+  allDay         Boolean            @default(false)
+  location       String?
+  visibility     CalendarVisibility @default(EVERYONE)
+  recurrenceRule String? // RRULE subset; null = one-off
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  deletedAt      DateTime?
+
+  venue  Venue  @relation(fields: [venueId], references: [id])
+  notice Notice @relation(fields: [noticeId], references: [id])
+
+  @@index([venueId, startsAt])
 }
 
 // --- CALENDAR: roster + time off ---

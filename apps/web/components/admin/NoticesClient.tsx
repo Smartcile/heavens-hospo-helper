@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
@@ -10,7 +11,17 @@ import { Badge } from '@/components/ui/Badge'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { formatDate } from '@/lib/utils'
 import { StaffEventsPanel } from '@/components/admin/StaffEventsPanel'
+import { AudiencePicker, type AudienceRow } from '@/components/admin/AudiencePicker'
 import type { NoticeResponseVisibility } from '@/lib/notice-visibility'
+
+interface CalendarNoticeSummary {
+  id: string
+  kind: string
+  visibility: string
+  startsAt: string
+  endsAt: string | null
+  recurrenceRule: string | null
+}
 
 interface Notice {
   id: string
@@ -26,6 +37,8 @@ interface Notice {
   audiences: { kind: string; targetId: string }[]
   /** Per-person targeting (retrain notices). 0 = not recipient-targeted. */
   recipientCount?: number
+  /** Present when this notice is a calendar notification; edit it in the calendar. */
+  calendarNotification?: CalendarNoticeSummary | null
   ackCount: number
   applicableCount: number
   createdAt: string
@@ -34,14 +47,7 @@ interface Venue { id: string; name: string }
 interface Department { id: string; name: string; venueId: string }
 interface Section { id: string; name: string; venueId: string; departmentId: string }
 interface Position { id: string; name: string; venueId: string }
-interface Audience { kind: 'DEPARTMENT' | 'SECTION' | 'POSITION'; targetId: string }
 interface AckRow { id: string; name: string; acked: boolean; ackedAt: string | null }
-
-const AUDIENCE_KINDS: { value: Audience['kind']; label: string }[] = [
-  { value: 'DEPARTMENT', label: 'DEPARTMENT' },
-  { value: 'SECTION', label: 'SECTION' },
-  { value: 'POSITION', label: 'ROLE' },
-]
 
 const PRIORITY_OPTIONS = [
   { value: 'INFO', label: 'INFO' },
@@ -49,47 +55,8 @@ const PRIORITY_OPTIONS = [
   { value: 'URGENT', label: 'URGENT' },
 ]
 
-const EMPTY = { title: '', body: '', priority: 'INFO', pinned: false, requiresAck: false, audiences: [] as Audience[] }
+const EMPTY = { title: '', body: '', priority: 'INFO', pinned: false, requiresAck: false, audiences: [] as AudienceRow[] }
 
-// Module-level so it isn't remounted on every parent render (keeps focus).
-function AddAudience({
-  options,
-  onAdd,
-}: {
-  options: Record<Audience['kind'], { value: string; label: string }[]>
-  onAdd: (kind: Audience['kind'], targetId: string) => void
-}) {
-  const [kind, setKind] = useState<Audience['kind']>('DEPARTMENT')
-  const [targetId, setTargetId] = useState('')
-  const opts = options[kind] ?? []
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <select
-        value={kind}
-        onChange={(e) => { setKind(e.target.value as Audience['kind']); setTargetId('') }}
-        className="bg-black border border-grey-mid text-white font-mono text-xs uppercase px-2 py-1.5 outline-none focus:border-white"
-      >
-        {AUDIENCE_KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
-      </select>
-      <select
-        value={targetId}
-        onChange={(e) => setTargetId(e.target.value)}
-        className="flex-1 min-w-[10rem] bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
-      >
-        <option value="">{opts.length ? 'SELECT…' : 'NONE AVAILABLE'}</option>
-        {opts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
-      <button
-        type="button"
-        disabled={!targetId}
-        onClick={() => { onAdd(kind, targetId); setTargetId('') }}
-        className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-grey-light hover:border-white hover:text-white transition-colors disabled:opacity-40"
-      >
-        + ADD
-      </button>
-    </div>
-  )
-}
 
 export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
   const [view, setView] = useState<'notices' | 'staff'>('notices')
@@ -159,7 +126,7 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     setForm({
       title: n.title, body: n.body, priority: n.priority, pinned: n.pinned, requiresAck: n.requiresAck, venueId: n.venueId,
       audiences: (n.audiences ?? []).length
-        ? n.audiences.map((a) => ({ kind: a.kind as Audience['kind'], targetId: a.targetId }))
+        ? n.audiences.map((a) => ({ kind: a.kind as AudienceRow['kind'], targetId: a.targetId }))
         : n.departmentId
           ? [{ kind: 'DEPARTMENT' as const, targetId: n.departmentId }]
           : [],
@@ -223,20 +190,10 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   }
 
   const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
-  const audienceOptions: Record<Audience['kind'], { value: string; label: string }[]> = {
+  const audienceOptions: Record<AudienceRow['kind'], { value: string; label: string }[]> = {
     DEPARTMENT: departments.filter((d) => d.venueId === form.venueId).map((d) => ({ value: d.id, label: d.name })),
     SECTION: sections.filter((s) => s.venueId === form.venueId).map((s) => ({ value: s.id, label: s.name })),
     POSITION: positions.filter((p) => p.venueId === form.venueId).map((p) => ({ value: p.id, label: p.name })),
-  }
-  const audienceLabel = (a: Audience) =>
-    audienceOptions[a.kind].find((o) => o.value === a.targetId)?.label ?? 'REMOVED'
-  function addAudience(kind: Audience['kind'], targetId: string) {
-    if (!targetId) return
-    setForm((f) =>
-      f.audiences.some((x) => x.kind === kind && x.targetId === targetId)
-        ? f
-        : { ...f, audiences: [...f.audiences, { kind, targetId }] },
-    )
   }
 
   return (
@@ -343,6 +300,7 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                     {n.pinned && <span className="font-mono text-xs text-accent">📌</span>}
                     <span className="font-mono text-sm font-semibold uppercase text-white">{n.title}</span>
                     <Badge variant={n.priority === 'URGENT' ? 'danger' : n.priority === 'IMPORTANT' ? 'warning' : 'default'}>{n.priority}</Badge>
+                    {n.calendarNotification && <Badge variant="warning">CALENDAR</Badge>}
                     <Badge>
                       {(n.recipientCount ?? 0) > 0
                         ? `${n.recipientCount} ${n.recipientCount === 1 ? 'PERSON' : 'PEOPLE'}`
@@ -362,8 +320,24 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                     READ {n.ackCount}/{n.applicableCount}
                   </button>
                 )}
-                <button onClick={() => toggleActive(n)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">{n.isActive ? 'DEACTIVATE' : 'ACTIVATE'}</button>
-                <button onClick={() => openEdit(n)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">EDIT</button>
+                {n.calendarNotification ? (
+                  <>
+                    <Link
+                      href={`/admin/calendar?notification=${n.calendarNotification.id}&month=${n.calendarNotification.startsAt.slice(0, 7)}`}
+                      className="font-mono text-xs uppercase text-accent hover:text-white transition-colors"
+                    >
+                      OPEN IN CALENDAR →
+                    </Link>
+                    <span className="font-mono text-2xs uppercase text-grey-light self-center">
+                      EDIT THIS IN THE CALENDAR
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <button onClick={() => toggleActive(n)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">{n.isActive ? 'DEACTIVATE' : 'ACTIVATE'}</button>
+                    <button onClick={() => openEdit(n)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">EDIT</button>
+                  </>
+                )}
                 <button onClick={() => remove(n)} className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors">DELETE</button>
               </div>
             </div>
@@ -385,29 +359,11 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
             <Select label="Priority" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} options={PRIORITY_OPTIONS} />
           </div>
 
-          <div className="border border-grey-mid p-3 space-y-2">
-            <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Applies to</label>
-            {form.audiences.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
-                {form.audiences.map((a) => (
-                  <span key={`${a.kind}:${a.targetId}`} className="inline-flex items-center gap-1.5 border border-grey-mid px-2 py-0.5 font-mono text-xs uppercase text-white">
-                    <span className="text-grey-light">{a.kind}</span>
-                    {audienceLabel(a)}
-                    <button
-                      type="button"
-                      onClick={() => setForm((f) => ({ ...f, audiences: f.audiences.filter((x) => !(x.kind === a.kind && x.targetId === a.targetId)) }))}
-                      className="text-grey-light hover:text-danger transition-colors"
-                    >
-                      ✕
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <p className="font-mono text-xs uppercase text-grey-light">WHOLE VENUE — ADD TARGETS TO NARROW IT.</p>
-            )}
-            <AddAudience options={audienceOptions} onAdd={addAudience} />
-          </div>
+          <AudiencePicker
+            audiences={form.audiences}
+            onChange={(audiences) => setForm((f) => ({ ...f, audiences }))}
+            options={audienceOptions}
+          />
           <div className="flex flex-wrap gap-4">
             <label className="flex items-center gap-2 cursor-pointer">
               <input type="checkbox" checked={form.pinned} onChange={(e) => setForm({ ...form, pinned: e.target.checked })} className="w-4 h-4 accent-white" />

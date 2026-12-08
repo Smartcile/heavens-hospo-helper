@@ -1,0 +1,132 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const { prisma, getWorkerSession } = vi.hoisted(() => ({
+  prisma: {
+    venue: { findUnique: vi.fn() },
+    staff: { findUnique: vi.fn() },
+    shift: { findMany: vi.fn() },
+    staffPosition: { findMany: vi.fn() },
+    openShift: { count: vi.fn() },
+    staffEvent: { findMany: vi.fn() },
+    calendarNotification: { findMany: vi.fn() },
+  },
+  getWorkerSession: vi.fn(),
+}))
+
+vi.mock('@hospo-ops/db', () => ({ prisma }))
+vi.mock('@/lib/worker-session', () => ({ getWorkerSession }))
+vi.mock('@/lib/utils', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/utils')>()
+  return { ...actual, getTodayDate: () => new Date('2026-11-10T00:00:00.000Z') }
+})
+
+import { GET } from './route'
+
+function notificationRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'cal-1',
+    venueId: 'v1',
+    noticeId: 'notice-1',
+    kind: 'ACCESS_CLOSURE',
+    startsAt: new Date('2026-11-16T09:00:00Z'),
+    endsAt: new Date('2026-11-16T17:00:00Z'),
+    allDay: false,
+    location: 'ACCESS ROAD',
+    visibility: 'EVERYONE',
+    recurrenceRule: null,
+    notice: {
+      id: 'notice-1',
+      title: 'ROAD CLOSURE',
+      requiresAck: true,
+      acks: [],
+    },
+    ...overrides,
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  getWorkerSession.mockResolvedValue({
+    staffId: 's1',
+    venueId: 'v1',
+    firstName: 'AMY',
+    role: 'STAFF',
+    departmentId: 'bar',
+  })
+  prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
+  prisma.staff.findUnique.mockResolvedValue({
+    departmentId: 'bar',
+    sections: [{ sectionId: 'front' }],
+    positions: [{ positionId: 'barista' }],
+  })
+  prisma.shift.findMany.mockResolvedValue([])
+  prisma.staffPosition.findMany.mockResolvedValue([{ positionId: 'barista' }])
+  prisma.openShift.count.mockResolvedValue(0)
+  prisma.staffEvent.findMany.mockResolvedValue([])
+  prisma.calendarNotification.findMany.mockResolvedValue([notificationRow()])
+})
+
+describe('GET /api/worker/calendar — notifications', () => {
+  it('requires a worker session', async () => {
+    getWorkerSession.mockResolvedValue(null)
+    expect((await GET()).status).toBe(401)
+  })
+
+  it('filters by visibility: a floor STAFF member never requests ADMIN or MANAGERS rows', async () => {
+    await GET()
+    const where = prisma.calendarNotification.findMany.mock.calls[0][0].where
+    expect(where.visibility).toEqual({ in: ['EVERYONE'] })
+    expect(where.venueId).toBe('v1')
+    expect(where.notice).toMatchObject({
+      deletedAt: null,
+      isActive: true,
+      OR: expect.any(Array),
+    })
+    // The shared notice predicate keeps the staff ctx: department + section + role.
+    expect(JSON.stringify(where.notice.OR)).toContain('front')
+    expect(JSON.stringify(where.notice.OR)).toContain('barista')
+  })
+
+  it('includes MANAGERS rows for a manager and ADMIN rows for an admin', async () => {
+    getWorkerSession.mockResolvedValueOnce({ staffId: 's1', venueId: 'v1', firstName: 'AMY', role: 'MANAGER' })
+    await GET()
+    expect(prisma.calendarNotification.findMany.mock.calls[0][0].where.visibility).toEqual({
+      in: ['EVERYONE', 'MANAGERS'],
+    })
+
+    getWorkerSession.mockResolvedValueOnce({ staffId: 's1', venueId: 'v1', firstName: 'AMY', role: 'ADMIN' })
+    await GET()
+    expect(prisma.calendarNotification.findMany.mock.calls[1][0].where.visibility).toEqual({
+      in: ['EVERYONE', 'MANAGERS', 'ADMIN'],
+    })
+  })
+
+  it('expands recurrence over the next 60 days and flags an unacked GOT IT', async () => {
+    prisma.calendarNotification.findMany.mockResolvedValue([
+      notificationRow({
+        startsAt: new Date('2026-11-02T09:00:00Z'),
+        endsAt: new Date('2026-11-02T17:00:00Z'),
+        recurrenceRule: 'FREQ=WEEKLY;BYDAY=MO',
+      }),
+    ])
+
+    const body = await (await GET()).json()
+    expect(body.notifications.length).toBeGreaterThan(0)
+    expect(body.notifications[0]).toMatchObject({
+      noticeId: 'notice-1',
+      title: 'ROAD CLOSURE',
+      needsAck: true,
+      repeats: true,
+    })
+    expect(body.notifications.every((n: { startsAt: string }) => n.startsAt >= '2026-11-10')).toBe(true)
+    expect(body.notifications[0].startsAt.startsWith('2026-11-16')).toBe(true)
+  })
+
+  it('clears NEEDS GOT IT once the person has acknowledged it', async () => {
+    prisma.calendarNotification.findMany.mockResolvedValue([
+      notificationRow({ notice: { id: 'notice-1', title: 'ROAD CLOSURE', requiresAck: true, acks: [{ id: 'ack-1' }] } }),
+    ])
+    const body = await (await GET()).json()
+    expect(body.notifications[0].needsAck).toBe(false)
+  })
+})

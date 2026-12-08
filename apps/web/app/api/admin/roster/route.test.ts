@@ -1,0 +1,114 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
+  prisma: {
+    staff: { findMany: vi.fn() },
+    shift: { findMany: vi.fn() },
+    staffAvailability: { findMany: vi.fn() },
+    budgetDay: { findMany: vi.fn() },
+  },
+  getServerSession: vi.fn(),
+  guardAccess: vi.fn(),
+}))
+
+vi.mock('next-auth', () => ({ getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@hospo-ops/db', () => ({ prisma }))
+vi.mock('@/lib/permissions', () => ({ guardAccess }))
+
+import { GET } from './route'
+
+const req = (query = '') =>
+  ({ nextUrl: new URL(`http://localhost/api/admin/roster${query}`) }) as never
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER', venueId: 'v1' } })
+  guardAccess.mockResolvedValue(null)
+  prisma.staff.findMany.mockResolvedValue([
+    {
+      id: 's1',
+      firstName: 'AMY',
+      lastName: 'SMITH',
+      hourlyRate: 25,
+      employmentType: 'FULL_TIME',
+      minHoursPerWeek: 20,
+      wantedHoursPerWeek: null,
+      targetHoursPerWeek: 30,
+      department: { name: 'BAR' },
+      positions: [
+        { positionId: 'p1', hourlyRate: null, position: { id: 'p1', name: 'BARISTA', colour: '#fff', hourlyRate: 28 } },
+      ],
+    },
+  ])
+  prisma.shift.findMany.mockResolvedValue([
+    {
+      id: 'sh1',
+      staffId: 's1',
+      date: new Date('2026-11-02T00:00:00Z'),
+      startTime: '09:00',
+      endTime: '17:00',
+      breakMinutes: 30,
+      colour: null,
+      tag: null,
+      note: null,
+      status: 'DRAFT',
+      positionId: 'p1',
+      calendarEventId: null,
+      position: { name: 'BARISTA', colour: '#fff' },
+    },
+  ])
+  prisma.staffAvailability.findMany.mockResolvedValue([
+    {
+      id: 'a1',
+      staffId: 's1',
+      date: new Date('2026-11-02T00:00:00Z'),
+      timeOff: true,
+      status: 'APPROVED',
+      type: 'UNAVAILABLE',
+      isAllDay: true,
+      startTime: null,
+      endTime: null,
+      segments: [],
+      notes: null,
+    },
+  ])
+  prisma.budgetDay.findMany.mockResolvedValue([
+    {
+      date: new Date('2026-11-02T00:00:00Z'),
+      allocations: [
+        { amount: 1000, category: { name: 'REVENUE' } },
+        { amount: 300, category: { name: 'BEVERAGE' } },
+      ],
+    },
+  ])
+})
+
+describe('GET /api/admin/roster (shared week reader regression)', () => {
+  it('returns the same grid shape and summary after the extraction', async () => {
+    const res = await GET(req('?start=2026-11-02&end=2026-11-02'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.shifts).toHaveLength(1)
+    expect(body.shifts[0]).toMatchObject({
+      id: 'sh1',
+      date: '2026-11-02',
+      positionName: 'BARISTA',
+      status: 'DRAFT',
+    })
+    expect(body.budgetedSalesByDate).toEqual({ '2026-11-02': 1000 })
+    // 8h - 0.5h break = 7.5 paid hours at the role rate (28).
+    expect(body.summary.totalPaidHours).toBe(7.5)
+    expect(body.summary.totalCost).toBe(210)
+    expect(body.summary.budgetedSales).toBe(1000)
+    expect(body.summary.staffingRatio).toBe(21)
+    expect(body.blockedDays).toEqual({ s1: ['2026-11-02'] })
+    expect(body.staff[0].positions[0].rate).toBe(28)
+  })
+
+  it('requires a session', async () => {
+    getServerSession.mockResolvedValue(null)
+    expect((await GET(req())).status).toBe(401)
+  })
+})

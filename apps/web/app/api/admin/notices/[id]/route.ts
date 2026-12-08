@@ -15,10 +15,18 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'notices.notices.post')
   if (denied) return denied
 
-  const existing = await prisma.notice.findUnique({ where: { id: params.id } })
+  const existing = await prisma.notice.findUnique({
+    where: { id: params.id },
+    include: { calendarNotification: { select: { id: true } } },
+  })
   if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (session.user.role === 'MANAGER' && existing.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  // A calendar notification is edited as a whole (Notice + date/visibility) in
+  // the calendar. A generic notice PUT would silently leave the wrapper stale.
+  if (existing.calendarNotification) {
+    return NextResponse.json({ error: 'MANAGE IN CALENDAR' }, { status: 409 })
   }
 
   const body = await req.json()
@@ -46,6 +54,29 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, _req, 'notices.notices.delete')
   if (denied) return denied
 
-  await prisma.notice.update({ where: { id: params.id }, data: { deletedAt: new Date(), isActive: false } })
+  const existing = await prisma.notice.findUnique({
+    where: { id: params.id },
+    include: { calendarNotification: { select: { id: true, deletedAt: true } } },
+  })
+  if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (session.user.role === 'MANAGER' && existing.venueId !== session.user.venueId) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  const now = new Date()
+  await prisma.$transaction([
+    prisma.notice.update({
+      where: { id: params.id },
+      data: { deletedAt: now, isActive: false },
+    }),
+    ...(existing.calendarNotification && !existing.calendarNotification.deletedAt
+      ? [
+          prisma.calendarNotification.update({
+            where: { id: existing.calendarNotification.id },
+            data: { deletedAt: now },
+          }),
+        ]
+      : []),
+  ])
   return NextResponse.json({ success: true })
 }

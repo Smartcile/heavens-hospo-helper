@@ -9,6 +9,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { ImportModal } from '@/components/import/ImportModal'
+import { AudiencePicker, type AudienceRow } from '@/components/admin/AudiencePicker'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
 import { formatVenueStamp, type AttendanceCounts } from '@/lib/staff-events'
@@ -19,7 +20,7 @@ import {
   type StaffEventImportValues,
 } from '@/lib/import/staff-event'
 
-interface Audience { kind: 'DEPARTMENT' | 'SECTION' | 'POSITION'; targetId: string }
+type Audience = AudienceRow
 interface StaffEvent {
   id: string
   title: string
@@ -71,12 +72,6 @@ interface Detail extends StaffEvent {
   invites: InviteRow[]
 }
 
-const AUDIENCE_KINDS: { value: Audience['kind']; label: string }[] = [
-  { value: 'DEPARTMENT', label: 'DEPARTMENT' },
-  { value: 'SECTION', label: 'SECTION' },
-  { value: 'POSITION', label: 'ROLE' },
-]
-
 const STATUS_VARIANT: Record<string, 'default' | 'success' | 'warning' | 'danger'> = {
   DRAFT: 'warning',
   PUBLISHED: 'success',
@@ -123,45 +118,6 @@ function whenLabel(e: StaffEvent): string {
   if (e.allDay) return multiDay ? `${day} – ${endDay} · ALL DAY` : `${day} · ALL DAY`
   if (multiDay) return `${day} ${timeOf(e.startsAt)} – ${endDay} ${timeOf(e.endsAt)}`
   return `${day} · ${timeOf(e.startsAt)}–${timeOf(e.endsAt)}`
-}
-
-function AddAudience({
-  options,
-  onAdd,
-}: {
-  options: Record<Audience['kind'], { value: string; label: string }[]>
-  onAdd: (kind: Audience['kind'], targetId: string) => void
-}) {
-  const [kind, setKind] = useState<Audience['kind']>('DEPARTMENT')
-  const [targetId, setTargetId] = useState('')
-  const opts = options[kind] ?? []
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <select
-        value={kind}
-        onChange={(e) => { setKind(e.target.value as Audience['kind']); setTargetId('') }}
-        className="bg-black border border-grey-mid text-white font-mono text-xs uppercase px-2 py-1.5 outline-none focus:border-white"
-      >
-        {AUDIENCE_KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
-      </select>
-      <select
-        value={targetId}
-        onChange={(e) => setTargetId(e.target.value)}
-        className="flex-1 min-w-[10rem] bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
-      >
-        <option value="">{opts.length ? 'SELECT…' : 'NONE AVAILABLE'}</option>
-        {opts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
-      <button
-        type="button"
-        disabled={!targetId}
-        onClick={() => { onAdd(kind, targetId); setTargetId('') }}
-        className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-grey-light hover:border-white hover:text-white transition-colors disabled:opacity-40"
-      >
-        + ADD
-      </button>
-    </div>
-  )
 }
 
 export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
@@ -277,11 +233,6 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
     DEPARTMENT: departments.filter((d) => d.venueId === form.venueId).map((d) => ({ value: d.id, label: d.name })),
     SECTION: sections.filter((s) => s.venueId === form.venueId).map((s) => ({ value: s.id, label: s.name })),
     POSITION: positions.filter((p) => p.venueId === form.venueId).map((p) => ({ value: p.id, label: p.name })),
-  }
-  const audienceLabel = (a: Audience) => audienceOptions[a.kind].find((o) => o.value === a.targetId)?.label ?? 'REMOVED'
-  function addAudience(kind: Audience['kind'], targetId: string) {
-    if (!targetId) return
-    setForm((f) => f.audiences.some((x) => x.kind === kind && x.targetId === targetId) ? f : { ...f, audiences: [...f.audiences, { kind, targetId }] })
   }
   const staffLabel = (id: string) => {
     const p = staff.find((s) => s.id === id)
@@ -473,23 +424,12 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
             )}
           </div>
 
-          <div className="border border-grey-mid p-3 space-y-2">
-            <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Applies to</label>
-            {form.audiences.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
-                {form.audiences.map((a) => (
-                  <span key={`${a.kind}:${a.targetId}`} className="inline-flex items-center gap-1.5 border border-grey-mid px-2 py-0.5 font-mono text-xs uppercase text-white">
-                    <span className="text-grey-light">{a.kind}</span>
-                    {audienceLabel(a)}
-                    <button type="button" onClick={() => setForm((f) => ({ ...f, audiences: f.audiences.filter((x) => !(x.kind === a.kind && x.targetId === a.targetId)) }))} className="text-grey-light hover:text-danger transition-colors">✕</button>
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <p className="font-mono text-xs uppercase text-grey-light">WHOLE VENUE — ADD TARGETS OR PICK SPECIFIC PEOPLE.</p>
-            )}
-            <AddAudience options={audienceOptions} onAdd={addAudience} />
-          </div>
+          <AudiencePicker
+            audiences={form.audiences}
+            onChange={(audiences) => setForm((f) => ({ ...f, audiences }))}
+            options={audienceOptions}
+            wholeVenueHint="WHOLE VENUE — ADD TARGETS OR PICK SPECIFIC PEOPLE."
+          />
 
           <div className="border border-grey-mid p-3 space-y-2">
             <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Specific people</label>
