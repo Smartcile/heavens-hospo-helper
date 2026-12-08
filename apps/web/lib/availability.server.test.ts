@@ -1730,6 +1730,22 @@ describe('unlockAvailabilityDays', () => {
     expect(find.where.id).toBeUndefined()
   })
 
+  it('ids take precedence when both ids and dates are supplied', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([{ id: 'r1', date: day('2026-10-15') }])
+
+    await unlockAvailabilityDays({
+      staffId: 'st1',
+      venueId: 'v1',
+      ids: ['r1'],
+      dates: ['2026-10-22'],
+      actorId: 'admin1',
+    })
+
+    const find = db.staffAvailability.findMany.mock.calls[0][0]
+    expect(find.where.id.in).toEqual(['r1'])
+    expect(find.where.date).toBeUndefined()
+  })
+
   it('is a no-op when no row is still locked — and writes no event', async () => {
     db.staffAvailability.findMany.mockResolvedValueOnce([])
 

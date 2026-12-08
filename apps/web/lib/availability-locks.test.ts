@@ -16,6 +16,7 @@ import {
   type AvailabilityLockEventRow,
   type LockedAvailabilityRow,
 } from '@/lib/availability-locks'
+import { formatDateDMY, localDayKey } from '@/lib/date-nav'
 
 function row(over: Partial<LockedAvailabilityRow> = {}): LockedAvailabilityRow {
   return {
@@ -152,6 +153,23 @@ describe('summariseLockEvents / describeLockHistory', () => {
   it('describes a pre-deploy lock by its lock date', () => {
     expect(describeLockedSince('2026-12-01T01:00:00.000Z')).toBe('LOCKED SINCE 01-12-2026')
     expect(describeLockedSince(null)).toBe('')
+  })
+
+  it('uses the local day for a UTC+13 morning lock — never the previous UTC day', () => {
+    // 09:00 on 01-12-2026 in UTC+13 is 30-11-2026T20:00Z. A raw ISO slice would
+    // show 30-11-2026; the modal's `when()` (and this helper) use the local day.
+    const iso = '2026-12-01T09:00:00+13:00'
+    const local = formatDateDMY(localDayKey(new Date(iso)))
+    const utcSlice = formatDateDMY(iso.slice(0, 10))
+
+    expect(describeLockedSince(iso)).toBe(`LOCKED SINCE ${local}`)
+    const summary = summariseLockEvents([
+      event({ action: 'UNLOCK', createdAt: iso, actorName: 'SAM LEE' }),
+    ]).get('st1:2026-12-10')
+    expect(describeLockHistory(summary)).toContain(`LAST UNLOCKED ${local}`)
+    if (local !== utcSlice) {
+      expect(describeLockedSince(iso)).not.toContain(utcSlice)
+    }
   })
 })
 

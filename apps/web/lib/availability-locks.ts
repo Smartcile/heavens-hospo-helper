@@ -5,7 +5,7 @@
 // client-safe: the GET route and the modal share the same filter/group/summary
 // rules, so the list and the history tab can never describe a row differently.
 
-import { formatDateDMY } from '@/lib/date-nav'
+import { formatDateDMY, localDayKey } from '@/lib/date-nav'
 import type { AvailabilityStatus, AvailabilityType, AvailabilityWindow } from '@/lib/availability'
 
 /** The GET caps: a 104-week series must never flood the payload. */
@@ -218,15 +218,27 @@ export function lockEventKey(staffId: string, date: string): string {
   return `${staffId}:${date}`
 }
 
+/**
+ * A day-first label for an instant in the DEVICE/venue-local day, matching the
+ * modal's `when()`. Never slice the raw ISO string: a 09:00 lock in UTC+13 is
+ * still the same calendar day even though its UTC date is the day before.
+ */
+function localStampLabel(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return null
+  return formatDateDMY(localDayKey(d))
+}
+
 /** "LOCKED 3× · LAST UNLOCKED 04-12-2026 BY SAM" — empty with no events. */
 export function describeLockHistory(summary: LockHistorySummary | null | undefined): string {
   if (!summary || (summary.lockCount === 0 && summary.unlockCount === 0)) return ''
   const parts: string[] = []
   if (summary.lockCount > 0) parts.push(`LOCKED ${summary.lockCount}×`)
-  if (summary.lastUnlockedAt) {
-    const day = summary.lastUnlockedAt.slice(0, 10)
+  const lastUnlocked = localStampLabel(summary.lastUnlockedAt)
+  if (lastUnlocked) {
     const by = summary.lastUnlockedByName ? ` BY ${summary.lastUnlockedByName.toUpperCase()}` : ''
-    parts.push(`LAST UNLOCKED ${isDayKey(day) ? formatDateDMY(day) : day}${by}`)
+    parts.push(`LAST UNLOCKED ${lastUnlocked}${by}`)
   }
   return parts.join(' · ')
 }
@@ -267,9 +279,8 @@ export function summariseLockEvents(events: AvailabilityLockEventRow[]): Map<str
 
 /** Rows that predate the event table show when they were locked instead. */
 export function describeLockedSince(lockedAt: string | null | undefined): string {
-  if (!lockedAt) return ''
-  const day = lockedAt.slice(0, 10)
-  return `LOCKED SINCE ${isDayKey(day) ? formatDateDMY(day) : day}`
+  const label = localStampLabel(lockedAt)
+  return label ? `LOCKED SINCE ${label}` : ''
 }
 
 export function lockCounts(rows: LockedAvailabilityRow[]): LockedCounts {

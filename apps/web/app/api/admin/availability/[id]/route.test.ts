@@ -123,6 +123,24 @@ describe('PATCH /api/admin/availability/[id]', () => {
     expect(recordAvailabilityLockEvents).not.toHaveBeenCalled()
   })
 
+  it('does not duplicate a LOCK event when re-locking an already-locked day', async () => {
+    db.staffAvailability.findUnique.mockResolvedValueOnce({
+      id: 'row1',
+      venueId: 'v1',
+      staffId: 'st1',
+      date: new Date('2026-10-20T00:00:00.000Z'),
+      deletedAt: null,
+      lockedAt: new Date('2026-10-20T01:00:00.000Z'),
+    })
+
+    const res = await PATCH(req({ locked: true, lockedReason: 'NEW REASON' }), { params: { id: 'row1' } })
+
+    expect(res.status).toBe(200)
+    // The columns/reason still update, but the history is not inflated.
+    expect(db.staffAvailability.update.mock.calls[0][0].data.lockedReason).toBe('NEW REASON')
+    expect(recordAvailabilityLockEvents).not.toHaveBeenCalled()
+  })
+
   it('writes only the review note, including on a locked row', async () => {
     const lockedAt = new Date('2026-10-20T01:00:00.000Z')
     db.staffAvailability.findUnique.mockResolvedValueOnce({

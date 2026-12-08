@@ -121,6 +121,18 @@ describe('GET /api/admin/availability/locks', () => {
     expect(where).toMatchObject({ venueId: 'v1', deletedAt: null, lockedAt: { not: null } })
     expect(where.date).toEqual({ gte: utcDay(today), lte: utcDay(shiftDay(today, 90)) })
     expect(json.rows[0]).toMatchObject({ id: 'a1', staffName: 'TAYLOR REED', lockedByName: 'SAM LEE' })
+    // Soft-deleted staff never appear in the picker, and the lock actor lookup
+    // still resolves historical names by id.
+    expect(db.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: 'v1', deletedAt: null } }),
+    )
+  })
+
+  it('falls back to the ADMIN home venue when no cookie or param names a venue', async () => {
+    const res = await GET(makeReq('http://localhost/api/admin/availability/locks'))
+    expect(res.status).toBe(200)
+    expect(db.staffAvailability.findMany.mock.calls[0][0].where.venueId).toBe('v1')
+    expect(resolveScopedVenueId).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'v1')
   })
 
   it('locks a MANAGER to their own venue', async () => {
@@ -144,6 +156,9 @@ describe('GET /api/admin/availability/locks', () => {
     await GET(makeReq('http://localhost/api/admin/availability/locks?venueId=v1&status=pending&staffId=st1'))
     const where = db.staffAvailability.findMany.mock.calls[0][0].where
     expect(where).toMatchObject({ status: 'PENDING', staffId: 'st1' })
+    expect(db.staff.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'st1', venueId: 'v1', deletedAt: null } }),
+    )
   })
 
   it('rejects an invalid date window', async () => {

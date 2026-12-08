@@ -100,9 +100,13 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   const updated = await prisma.$transaction(async (tx) => {
     const rowUpdate = await tx.staffAvailability.update({ where: { id: params.id }, data })
     // Lock/unlock are day-level actions: record the audit event in the same
-    // transaction as the columns so history cannot lag behind the row.
+    // transaction as the columns so history cannot lag behind the row. A
+    // re-lock of an already-locked day updates the reason but is not a new
+    // LOCK action, so it does not inflate the history count.
     if (typeof body?.locked === 'boolean') {
-      const action = body.locked ? 'LOCK' as const : (row.lockedAt ? 'UNLOCK' as const : null)
+      const action = body.locked
+        ? (row.lockedAt ? null : 'LOCK' as const)
+        : (row.lockedAt ? 'UNLOCK' as const : null)
       if (action) {
         await recordAvailabilityLockEvents(
           [{

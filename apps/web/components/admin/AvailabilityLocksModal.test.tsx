@@ -132,6 +132,7 @@ describe('AvailabilityLocksModal', () => {
     await screen.findAllByText('TAYLOR REED')
     expect(screen.queryByText(/UNLOCK SELECTED/)).toBeNull()
     expect(screen.queryByLabelText(`Select locked day ${monday}`)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'UNLOCK' })).toBeNull()
     // OPEN always stays available.
     expect(screen.getAllByText('OPEN').length).toBeGreaterThan(0)
   })

@@ -87,7 +87,7 @@ export async function GET(req: NextRequest) {
   const staffId = params.get('staffId')
   if (staffId) {
     const staff = await prisma.staff.findFirst({
-      where: { id: staffId, venueId },
+      where: { id: staffId, venueId, deletedAt: null },
       select: { id: true },
     })
     if (!staff) return NextResponse.json({ error: 'STAFF NOT FOUND' }, { status: 404 })
@@ -99,7 +99,7 @@ export async function GET(req: NextRequest) {
 
   const [venueStaff, rawRows, rawEvents] = await Promise.all([
     prisma.staff.findMany({
-      where: { venueId },
+      where: { venueId, deletedAt: null },
       select: { id: true, firstName: true, lastName: true },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
     }),

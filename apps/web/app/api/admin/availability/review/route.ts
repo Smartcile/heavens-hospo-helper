@@ -206,32 +206,56 @@ export async function POST(req: NextRequest) {
   // Only a single-day declaration locks its row. A series (or a multi-day
   // selection) is protected by the cut-off gate and the edit-request path, so
   // approving one must not lock every occurrence. Declining never locks.
+  //
+  // The lock write, the confirmed-row read and the LOCK audit event commit in
+  // ONE transaction: a failed event insert rolls the approval back rather than
+  // leaving an approved-but-unaudited lock behind, and the route never reports
+  // success after a partial write.
   const lockSingleDay = ids.length === 1 && !body?.seriesId
-  const result = await prisma.staffAvailability.updateMany({
-    where: { ...where, venueId, deletedAt: null, status: 'PENDING' },
-    data: {
-      status: 'APPROVED',
-      reviewedById: session.user.id,
-      reviewedAt: at,
-      reviewNote,
-      // The declaration is now the truth: neither a captured previous state nor
-      // a "was declined" marker survives an approval.
-      previousState: Prisma.DbNull,
-      declinedAt: null,
-      ...approvalLockFields(lockSingleDay, session.user.id),
-    },
+  const { result, confirmed } = await prisma.$transaction(async (tx) => {
+    const result = await tx.staffAvailability.updateMany({
+      where: { ...where, venueId, deletedAt: null, status: 'PENDING' },
+      data: {
+        status: 'APPROVED',
+        reviewedById: session.user.id,
+        reviewedAt: at,
+        reviewNote,
+        // The declaration is now the truth: neither a captured previous state nor
+        // a "was declined" marker survives an approval.
+        previousState: Prisma.DbNull,
+        declinedAt: null,
+        ...approvalLockFields(lockSingleDay, session.user.id),
+      },
+    })
+
+    // Confirming a declaration covers any pending request whose whole target set
+    // now sits inside the confirmed dates. Only genuinely APPROVED rows count: a
+    // DECLINED occurrence in the same series is not evidence that covers it.
+    const confirmed = await tx.staffAvailability.findMany({
+      where: { ...where, venueId, deletedAt: null, status: 'APPROVED' },
+      select: { staffId: true, date: true },
+    })
+
+    // A single-day approval auto-locks the day (see `approvalLockFields`), so it
+    // is a real lock writer — record one LOCK event per confirmed row inside the
+    // same transaction.
+    if (lockSingleDay && result.count > 0) {
+      await recordAvailabilityLockEvents(
+        confirmed.map((row) => ({
+          venueId,
+          staffId: row.staffId,
+          date: formatDateKey(row.date),
+          action: 'LOCK' as const,
+          actorId: session.user.id,
+        })),
+        tx,
+      )
+    }
+
+    return { result, confirmed }
   })
 
-  // Confirming a declaration covers any pending request whose whole target set
-  // now sits inside the confirmed dates — otherwise confirming would silently
-  // orphan the request in the queue. Only genuinely APPROVED rows count:
-  // a DECLINED occurrence in the same series is not evidence that covers it.
-  // Partial overlaps stay PENDING.
   let superseded = 0
-  const confirmed = await prisma.staffAvailability.findMany({
-    where: { ...where, venueId, deletedAt: null, status: 'APPROVED' },
-    select: { staffId: true, date: true },
-  })
   const byStaff = new Map<string, string[]>()
   for (const row of confirmed) {
     const dates = byStaff.get(row.staffId) ?? []
@@ -240,21 +264,6 @@ export async function POST(req: NextRequest) {
   }
   for (const [staffId, dates] of byStaff) {
     superseded += await supersedeRequestsCoveredBy({ staffId, venueId, dates, actorId: session.user.id })
-  }
-
-  // A single-day approval auto-locks the day (see `approvalLockFields`), so it
-  // is a real lock writer — record one LOCK event per confirmed row. The rows
-  // above are exactly the APPROVED rows this request just touched.
-  if (lockSingleDay && result.count > 0) {
-    await recordAvailabilityLockEvents(
-      confirmed.map((row) => ({
-        venueId,
-        staffId: row.staffId,
-        date: formatDateKey(row.date),
-        action: 'LOCK' as const,
-        actorId: session.user.id,
-      })),
-    )
   }
 
   return NextResponse.json({ updated: result.count, superseded })
