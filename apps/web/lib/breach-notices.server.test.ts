@@ -7,6 +7,7 @@ const { prisma } = vi.hoisted(() => ({
     breachNotice: { findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
     staffParkingPlate: { findMany: vi.fn() },
     staffParkingPlateRequest: { findMany: vi.fn(), create: vi.fn() },
+    staffParkingArea: { findFirst: vi.fn() },
   },
 }))
 
@@ -45,6 +46,7 @@ beforeEach(() => {
   prisma.staffParkingPlate.findMany.mockResolvedValue([])
   prisma.staffParkingPlateRequest.findMany.mockResolvedValue([])
   prisma.staffParkingPlateRequest.create.mockResolvedValue({ id: 'r1' })
+  prisma.staffParkingArea.findFirst.mockResolvedValue({ id: 'a1' })
 })
 
 describe('createBreachNotice', () => {

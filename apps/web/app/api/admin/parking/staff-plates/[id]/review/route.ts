@@ -76,6 +76,19 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     (row) => row.plate === plan.plate && row.status === 'ACTIVE',
   )
 
+  // A request created before areas existed (or by the breach auto-file path)
+  // may still have a null area. Stamp the venue's first active area so the
+  // approved plate always belongs somewhere.
+  let areaId = request.staffParkingAreaId
+  if (!areaId) {
+    const firstArea = await prisma.staffParkingArea.findFirst({
+      where: { venueId: request.venueId, deletedAt: null, isActive: true },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      select: { id: true },
+    })
+    areaId = firstArea?.id ?? null
+  }
+
   const result = await prisma.$transaction(async (tx) => {
     if (plan.retireIds.length > 0) {
       await tx.staffParkingPlate.updateMany({
@@ -90,6 +103,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
           data: {
             venueId: request.venueId,
             staffId: request.staffId,
+            staffParkingAreaId: areaId,
             plate: plan.plate,
             status: 'ACTIVE',
             enteredInSystem: false,

@@ -9,6 +9,7 @@ const { getServerSession, prisma, tx } = vi.hoisted(() => {
   const prisma = {
     staffParkingPlateRequest: { findUnique: vi.fn(), update: vi.fn() },
     staffParkingPlate: { findMany: vi.fn() },
+    staffParkingArea: { findFirst: vi.fn() },
     staff: { findUnique: vi.fn() },
     $transaction: vi.fn(),
   }
@@ -30,6 +31,7 @@ const REQUEST = {
   plate: 'NEW99',
   previousPlate: 'OLD1',
   status: 'PENDING',
+  staffParkingAreaId: 'a1',
   deletedAt: null,
 }
 
@@ -50,6 +52,7 @@ beforeEach(() => {
   prisma.staffParkingPlate.findMany.mockResolvedValue([
     { id: 'p1', plate: 'OLD1', status: 'ACTIVE' },
   ])
+  prisma.staffParkingArea.findFirst.mockResolvedValue({ id: 'a1' })
   prisma.$transaction.mockImplementation(async (callback: (inner: typeof tx) => unknown) =>
     callback(tx),
   )
@@ -96,7 +99,7 @@ describe('POST /api/admin/parking/staff-plates/[id]/review', () => {
     )
   })
 
-  it('approves by retiring the replaced plate and creating the new one', async () => {
+  it('approves by retiring the replaced plate, creating the new one in the request area', async () => {
     const res = await call({ action: 'APPROVE', note: 'ok' })
     expect(res.status).toBe(200)
 
@@ -108,6 +111,7 @@ describe('POST /api/admin/parking/staff-plates/[id]/review', () => {
       data: expect.objectContaining({
         venueId: 'v1',
         staffId: 's1',
+        staffParkingAreaId: 'a1',
         plate: 'NEW99',
         status: 'ACTIVE',
         enteredInSystem: false,
@@ -118,5 +122,17 @@ describe('POST /api/admin/parking/staff-plates/[id]/review', () => {
         data: expect.objectContaining({ status: 'APPROVED', reviewNote: 'ok' }),
       }),
     )
+  })
+
+  it('stamps the first active area on a legacy request with no area', async () => {
+    prisma.staffParkingPlateRequest.findUnique.mockResolvedValue({
+      ...REQUEST,
+      staffParkingAreaId: null,
+    })
+    await call({ action: 'APPROVE' })
+    expect(prisma.staffParkingArea.findFirst).toHaveBeenCalled()
+    expect(tx.staffParkingPlate.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ staffParkingAreaId: 'a1' }),
+    })
   })
 })

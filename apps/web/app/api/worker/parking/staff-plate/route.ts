@@ -6,7 +6,10 @@ import { plateSubmissionError } from '@/lib/staff-parking'
 import { ftpSettingsView } from '@/lib/ftp-settings'
 
 // Staff number plates are worker-app only (their own phone/PIN session), never
-// the shared customer kiosk. Every add/change becomes a manager-approved request.
+// the shared customer kiosk. Every add/change becomes a manager-approved
+// request. A plate belongs to exactly one parking area (#240 PR 2).
+
+const areaSelect = { select: { id: true, name: true } } as const
 
 export async function GET() {
   const session = await getWorkerSession()
@@ -18,22 +21,48 @@ export async function GET() {
   const enabled = Boolean(settings && !settings.deletedAt && settings.staffParkingEnabled)
   if (!enabled) return NextResponse.json({ enabled: false })
 
-  const [plates, requests] = await Promise.all([
+  const [areas, plates, requests] = await Promise.all([
+    prisma.staffParkingArea.findMany({
+      where: { venueId: session.venueId, deletedAt: null },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      select: { id: true, name: true, notes: true, isActive: true, sortOrder: true },
+    }),
     prisma.staffParkingPlate.findMany({
       where: { venueId: session.venueId, staffId: session.staffId, deletedAt: null },
       orderBy: { createdAt: 'desc' },
       take: 50,
+      include: { area: areaSelect },
     }),
     prisma.staffParkingPlateRequest.findMany({
       where: { venueId: session.venueId, staffId: session.staffId, deletedAt: null },
       orderBy: { createdAt: 'desc' },
       take: 50,
+      include: { area: areaSelect },
     }),
   ])
+
+  // Active areas are places to add a plate. An inactive area is only listed
+  // when the person already has history there, so their plate never vanishes.
+  const visibleAreas = areas.filter(
+    (area) =>
+      area.isActive ||
+      plates.some((row) => row.staffParkingAreaId === area.id) ||
+      requests.some((row) => row.staffParkingAreaId === area.id),
+  )
 
   const view = ftpSettingsView(settings)
   return NextResponse.json({
     enabled: true,
+    areas: visibleAreas.map((area) => ({
+      id: area.id,
+      name: area.name,
+      notes: area.notes,
+      isActive: area.isActive,
+      sortOrder: area.sortOrder,
+      plates: plates.filter((row) => row.staffParkingAreaId === area.id),
+      requests: requests.filter((row) => row.staffParkingAreaId === area.id),
+    })),
+    // Legacy flat arrays for one release so a cached worker page keeps working.
     plates,
     requests,
     settings: {
@@ -60,10 +89,47 @@ export async function POST(req: NextRequest) {
   const replacePlateId =
     typeof body.replacePlateId === 'string' && body.replacePlateId ? body.replacePlateId : null
 
+  // One-release fallback for cached clients that do not send an area.
+  let areaId =
+    typeof body.staffParkingAreaId === 'string' && body.staffParkingAreaId.trim()
+      ? body.staffParkingAreaId.trim()
+      : null
+  if (!areaId) {
+    const first = await prisma.staffParkingArea.findFirst({
+      where: { venueId: session.venueId, deletedAt: null, isActive: true },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      select: { id: true },
+    })
+    if (!first) {
+      return NextResponse.json(
+        { error: 'ASK A MANAGER TO SET UP A PARKING AREA' },
+        { status: 422 },
+      )
+    }
+    areaId = first.id
+  }
+
+  const area = await prisma.staffParkingArea.findUnique({
+    where: { id: areaId },
+    select: { id: true, name: true, venueId: true, isActive: true, deletedAt: true },
+  })
+  if (!area || area.deletedAt || area.venueId !== session.venueId) {
+    return NextResponse.json({ error: 'PARKING AREA NOT FOUND' }, { status: 422 })
+  }
+  if (!area.isActive) {
+    return NextResponse.json({ error: 'PARKING AREA IS NOT ACTIVE' }, { status: 422 })
+  }
+
   const [activePlates, pending, owners] = await Promise.all([
     prisma.staffParkingPlate.findMany({
       where: { venueId: session.venueId, staffId: session.staffId, deletedAt: null },
-      select: { id: true, plate: true, status: true },
+      select: {
+        id: true,
+        plate: true,
+        status: true,
+        staffParkingAreaId: true,
+        area: areaSelect,
+      },
     }),
     prisma.staffParkingPlateRequest.findMany({
       where: {
@@ -72,8 +138,9 @@ export async function POST(req: NextRequest) {
         status: 'PENDING',
         deletedAt: null,
       },
-      select: { plate: true },
+      select: { plate: true, staffParkingAreaId: true, area: areaSelect },
     }),
+    // Venue-wide: another staff member cannot own the same plate in any area.
     prisma.staffParkingPlate.findMany({
       where: { venueId: session.venueId, plate, status: 'ACTIVE', deletedAt: null },
       select: { staffId: true, plate: true },
@@ -83,7 +150,10 @@ export async function POST(req: NextRequest) {
   let previousPlate: string | null = null
   if (replacePlateId) {
     const target = activePlates.find(
-      (row) => row.id === replacePlateId && row.status === 'ACTIVE',
+      (row) =>
+        row.id === replacePlateId &&
+        row.status === 'ACTIVE' &&
+        row.staffParkingAreaId === area.id,
     )
     if (!target) {
       return NextResponse.json({ error: 'PLATE TO CHANGE NOT FOUND' }, { status: 404 })
@@ -97,10 +167,21 @@ export async function POST(req: NextRequest) {
   const error = plateSubmissionError({
     plate,
     reason,
-    activePlates: activePlates.filter((row) => row.status === 'ACTIVE'),
-    pendingPlates: pending.map((row) => row.plate),
+    activePlates: activePlates.map((row) => ({
+      id: row.id,
+      plate: row.plate,
+      status: row.status,
+      staffParkingAreaId: row.staffParkingAreaId,
+      areaName: row.area?.name ?? null,
+    })),
+    pendingPlates: pending.map((row) => ({
+      plate: row.plate,
+      staffParkingAreaId: row.staffParkingAreaId,
+      areaName: row.area?.name ?? null,
+    })),
     otherOwners: owners,
     staffId: session.staffId,
+    staffParkingAreaId: area.id,
   })
   if (error) return NextResponse.json({ error }, { status: 422 })
 
@@ -108,6 +189,7 @@ export async function POST(req: NextRequest) {
     data: {
       venueId: session.venueId,
       staffId: session.staffId,
+      staffParkingAreaId: area.id,
       plate,
       previousPlate,
       reason: reason || null,

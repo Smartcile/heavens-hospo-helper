@@ -9,6 +9,7 @@ import { resolveScopedVenueId } from '@/lib/venue-scope'
 // plus the approved plates with their "entered in the system" tick.
 
 const staffSelect = { select: { id: true, firstName: true, lastName: true } }
+const areaSelect = { select: { id: true, name: true } }
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -24,13 +25,13 @@ export async function GET(req: NextRequest) {
       where: { venueId: scoped.venueId, deletedAt: null },
       orderBy: { createdAt: 'desc' },
       take: 200,
-      include: { staff: staffSelect },
+      include: { staff: staffSelect, area: areaSelect },
     }),
     prisma.staffParkingPlate.findMany({
       where: { venueId: scoped.venueId, deletedAt: null },
       orderBy: { createdAt: 'desc' },
       take: 500,
-      include: { staff: staffSelect },
+      include: { staff: staffSelect, area: areaSelect },
     }),
     prisma.venue.findUnique({
       where: { id: scoped.venueId },

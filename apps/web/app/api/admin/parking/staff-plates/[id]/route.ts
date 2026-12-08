@@ -4,8 +4,12 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { plateMoveError } from '@/lib/staff-parking'
 
-// Tick a plate off once it has been entered into the external parking system.
+// Two manager actions on an approved plate:
+//   • tick it off once it has been entered into the external parking system,
+//   • MOVE it to another parking area (#240 PR 2) — the area changes only,
+//     status and entered stamps are untouched.
 
 export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -24,6 +28,60 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   }
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+
+  const targetAreaId =
+    typeof body.staffParkingAreaId === 'string' ? body.staffParkingAreaId.trim() : ''
+  if (targetAreaId) {
+    const targetArea = await prisma.staffParkingArea.findUnique({
+      where: { id: targetAreaId },
+      select: { id: true, venueId: true, isActive: true, deletedAt: true },
+    })
+
+    let duplicateInTarget = false
+    if (targetArea && !targetArea.deletedAt && targetArea.venueId === plate.venueId) {
+      const [activePlate, pendingRequest] = await Promise.all([
+        prisma.staffParkingPlate.findFirst({
+          where: {
+            venueId: plate.venueId,
+            plate: plate.plate,
+            staffParkingAreaId: targetAreaId,
+            status: 'ACTIVE',
+            deletedAt: null,
+          },
+          select: { id: true },
+        }),
+        prisma.staffParkingPlateRequest.findFirst({
+          where: {
+            venueId: plate.venueId,
+            plate: plate.plate,
+            staffParkingAreaId: targetAreaId,
+            status: 'PENDING',
+            deletedAt: null,
+          },
+          select: { id: true },
+        }),
+      ])
+      duplicateInTarget = Boolean(activePlate || pendingRequest)
+    }
+
+    const moveError = plateMoveError({
+      plateVenueId: plate.venueId,
+      currentAreaId: plate.staffParkingAreaId,
+      targetAreaId,
+      targetArea,
+      duplicateInTarget,
+    })
+    if (moveError) {
+      return NextResponse.json({ error: moveError.error }, { status: moveError.status })
+    }
+
+    const moved = await prisma.staffParkingPlate.update({
+      where: { id: plate.id },
+      data: { staffParkingAreaId: targetAreaId },
+    })
+    return NextResponse.json({ plate: moved })
+  }
+
   const enteredInSystem = body.enteredInSystem === true
 
   const updated = await prisma.staffParkingPlate.update({

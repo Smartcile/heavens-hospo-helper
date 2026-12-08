@@ -66,14 +66,24 @@ export async function autoFileBreachPlateRequest(input: {
     const plate = normalisePlate(input.plate)
     if (!plate) return false
 
-    const [plates, pending, otherOwners] = await Promise.all([
+    const [plates, pending, otherOwners, firstArea] = await Promise.all([
       prisma.staffParkingPlate.findMany({
         where: { venueId: input.venueId, staffId: input.staffId, deletedAt: null },
-        select: { id: true, plate: true, status: true },
+        select: {
+          id: true,
+          plate: true,
+          status: true,
+          staffParkingAreaId: true,
+          area: { select: { name: true } },
+        },
       }),
       prisma.staffParkingPlateRequest.findMany({
         where: { venueId: input.venueId, staffId: input.staffId, status: 'PENDING', deletedAt: null },
-        select: { plate: true },
+        select: {
+          plate: true,
+          staffParkingAreaId: true,
+          area: { select: { name: true } },
+        },
       }),
       prisma.staffParkingPlate.findMany({
         where: {
@@ -85,7 +95,17 @@ export async function autoFileBreachPlateRequest(input: {
         },
         select: { staffId: true, plate: true },
       }),
+      // One area per plate: file the request into the venue's first active area.
+      prisma.staffParkingArea.findFirst({
+        where: { venueId: input.venueId, deletedAt: null, isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+        select: { id: true },
+      }),
     ])
+
+    // No area yet means staff parking has not been set up; a request without an
+    // area would break the one-area-per-plate rule.
+    if (!firstArea) return false
 
     const label = (input.noticeLabel ?? '').trim()
     const reason = `BREACH NOTICE${label ? ` ${label}` : ''} - PLATE FROM NOTICE`.slice(0, PLATE_REASON_MAX)
@@ -94,10 +114,23 @@ export async function autoFileBreachPlateRequest(input: {
     const error = plateSubmissionError({
       plate,
       reason,
-      activePlates: plates.filter((row) => row.status === 'ACTIVE'),
-      pendingPlates: pending.map((row) => row.plate),
+      activePlates: plates
+        .filter((row) => row.status === 'ACTIVE')
+        .map((row) => ({
+          id: row.id,
+          plate: row.plate,
+          status: row.status,
+          staffParkingAreaId: row.staffParkingAreaId,
+          areaName: row.area?.name ?? null,
+        })),
+      pendingPlates: pending.map((row) => ({
+        plate: row.plate,
+        staffParkingAreaId: row.staffParkingAreaId,
+        areaName: row.area?.name ?? null,
+      })),
       otherOwners,
       staffId: input.staffId,
+      staffParkingAreaId: firstArea.id,
     })
     if (error) return false
 
@@ -105,6 +138,7 @@ export async function autoFileBreachPlateRequest(input: {
       data: {
         venueId: input.venueId,
         staffId: input.staffId,
+        staffParkingAreaId: firstArea.id,
         plate,
         previousPlate: null,
         reason,
