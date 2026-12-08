@@ -23,6 +23,9 @@
 #   CRON_SECRET             (optional)  bearer token for the /api/cron endpoints
 #                                       (only needed for EXTERNAL schedulers or
 #                                       manual curl triggers)
+#   AUTOMATION_SECRET_BROKER (optional) none (default) or vaultwarden for the
+#                                       optional supplier-automation secret broker
+#                                       (see docker-compose.vaultwarden.yml + README)
 #   IMAGE_TAG               (optional)  Docker image tag to pull (default latest,
 #                                       or set to develop for the latest fixes)
 #
@@ -94,6 +97,14 @@ services:
       INTERNAL_CRON: ${INTERNAL_CRON:-true}
       # Bearer auth for the /api/cron endpoints (external schedulers only).
       CRON_SECRET: ${CRON_SECRET:-}
+      # Optional supplier-document automation secret broker (#231 Phase B).
+      # Default "none" — the app never contacts a vault until this is set to
+      # "vaultwarden". See docker-compose.vaultwarden.yml and the README.
+      AUTOMATION_SECRET_BROKER: ${AUTOMATION_SECRET_BROKER:-none}
+      VAULTWARDEN_URL: ${VAULTWARDEN_URL:-}
+      BW_CLIENTID: ${BW_CLIENTID:-}
+      BW_CLIENTSECRET: ${BW_CLIENTSECRET:-}
+      BW_PASSWORD: ${BW_PASSWORD:-}
     volumes:
       # Set UPLOADS_DATA to a host path (e.g. /mnt/data/uploads) for a bind mount,
       # or leave it as the default named volume (scoped per stack in Portainer).
