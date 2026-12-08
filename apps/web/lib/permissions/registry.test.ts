@@ -110,6 +110,21 @@ describe('tips approvals', () => {
     const foh = PERMISSION_PRESETS.find((p) => p.key === 'foh')
     expect(foh?.keys).toContain('performance.tips.approve')
   })
+
+  it('has a separate issue grant for marking payouts paid', () => {
+    expect(allPermissionKeys()).toContain('performance.tips.issue')
+    const foh = PERMISSION_PRESETS.find((p) => p.key === 'foh')
+    expect(foh?.keys).toContain('performance.tips.issue')
+    // OWNER inherits every leaf key, including the new grant.
+    const owner = PERMISSION_PRESETS.find((p) => p.key === 'owner')
+    expect(owner?.keys).toContain('performance.tips.issue')
+  })
+
+  it('implies view when approve or issue is granted', () => {
+    expect(completeGrantSet(['performance.tips.issue'])).toContain('performance.tips.view')
+    expect(completeGrantSet(['performance.tips.approve'])).toContain('performance.tips.view')
+    expect(registryErrors()).toEqual([])
+  })
 })
 
 describe('staff breaches', () => {

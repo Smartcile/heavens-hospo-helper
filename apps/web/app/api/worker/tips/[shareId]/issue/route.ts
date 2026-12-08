@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma, TipsShareStatus } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
-import { workerMayAccessTips } from '@/lib/worker-tips-access'
+import { workerTipsAccess } from '@/lib/worker-tips-access.server'
 import { maybeFullyIssuePeriod } from '@/lib/tips.server'
 
 interface Params {
@@ -12,13 +12,15 @@ interface Params {
  * POST /api/worker/tips/[shareId]/issue
  * { note? }
  *
- * The admin (in worker view) marks an APPROVED share as paid. Only APPROVED
- * rows can transition; a double tap / second tab gets a 409. When the last
- * share is issued the period becomes FULLY_ISSUED automatically.
+ * The admin (in worker view) marks an APPROVED share as paid. Requires
+ * `performance.tips.issue` (restricted managers), independently of approve.
+ * Only APPROVED rows can transition; a double tap / second tab gets a 409.
+ * When the last share is issued the period becomes FULLY_ISSUED automatically.
  */
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
-  if (!workerMayAccessTips(session?.role)) {
+  const access = await workerTipsAccess(session)
+  if (!access.canIssue) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }
 

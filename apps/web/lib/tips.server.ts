@@ -105,6 +105,109 @@ export function buildTipsPeriodPayload(period: StoredTipsPeriod): TipsPeriodPayl
 }
 
 /**
+ * True when any live share in the period has been paid out. Mirrors
+ * `isTipsPeriodLocked` in `lib/tips.ts` — approval after the first payout is a
+ * 409 so a paid person can never be un-approved or re-approved by a stale phone.
+ *
+ * This is the standalone read (dashboard/other callers). The approval writes
+ * below repeat the check inside their own transaction so a payout cannot slip
+ * in between the check and the write.
+ */
+export async function tipsPeriodHasIssuedShares(tipsPeriodId: string): Promise<boolean> {
+  const count = await prisma.tipsShare.count({
+    where: {
+      tipsPeriodId,
+      deletedAt: null,
+      status: { in: [TipsShareStatus.ISSUED, TipsShareStatus.FULLY_ISSUED] },
+    },
+  })
+  return count > 0
+}
+
+export type ApproveTipsShareOutcome = 'APPROVED' | 'LOCKED' | 'NOT_PLANNED'
+
+/**
+ * Approve one PLANNED share (shared by the admin PATCH and the worker route).
+ * The lock check and the conditional update run in one transaction, so a payout
+ * cannot land between them; a second tap is a clean NOT_PLANNED rather than a
+ * second approval.
+ */
+export async function approveTipsShareRow(input: {
+  tipsPeriodId: string
+  shareId: string
+  approvedById: string
+  note: string | null
+}): Promise<ApproveTipsShareOutcome> {
+  return prisma.$transaction(async (tx) => {
+    const issued = await tx.tipsShare.count({
+      where: {
+        tipsPeriodId: input.tipsPeriodId,
+        deletedAt: null,
+        status: { in: [TipsShareStatus.ISSUED, TipsShareStatus.FULLY_ISSUED] },
+      },
+    })
+    if (issued > 0) return 'LOCKED'
+
+    const updated = await tx.tipsShare.updateMany({
+      where: {
+        id: input.shareId,
+        tipsPeriodId: input.tipsPeriodId,
+        status: TipsShareStatus.PLANNED,
+        deletedAt: null,
+      },
+      data: {
+        status: TipsShareStatus.APPROVED,
+        approvedAt: new Date(),
+        approvedById: input.approvedById,
+        approvalNote: input.note,
+      },
+    })
+    return updated.count > 0 ? 'APPROVED' : 'NOT_PLANNED'
+  })
+}
+
+/**
+ * Approve every PLANNED share in a period (the phone's APPROVE ALL). The lock
+ * check and the write run in one transaction; a locked period refuses the whole
+ * action, issued rows are never touched, and a double tap returns
+ * `approved: 0` with the already-approved rows counted as skipped.
+ */
+export async function approveAllTipsShares(input: {
+  tipsPeriodId: string
+  approvedById: string
+  note: string | null
+}): Promise<{ locked: boolean; approved: number; skipped: number }> {
+  return prisma.$transaction(async (tx) => {
+    const live = await tx.tipsShare.count({
+      where: { tipsPeriodId: input.tipsPeriodId, deletedAt: null },
+    })
+    const issued = await tx.tipsShare.count({
+      where: {
+        tipsPeriodId: input.tipsPeriodId,
+        deletedAt: null,
+        status: { in: [TipsShareStatus.ISSUED, TipsShareStatus.FULLY_ISSUED] },
+      },
+    })
+    if (issued > 0) return { locked: true, approved: 0, skipped: 0 }
+
+    const updated = await tx.tipsShare.updateMany({
+      where: {
+        tipsPeriodId: input.tipsPeriodId,
+        deletedAt: null,
+        status: TipsShareStatus.PLANNED,
+      },
+      data: {
+        status: TipsShareStatus.APPROVED,
+        approvedAt: new Date(),
+        approvedById: input.approvedById,
+        approvalNote: input.note,
+      },
+    })
+    return { locked: false, approved: updated.count, skipped: Math.max(0, live - updated.count) }
+  })
+}
+
+/**
  * Automatic FULLY_ISSUED: once every live row is ISSUED (or already
  * FULLY_ISSUED) and at least one row exists, stamp the whole period. Called
  * after an issue; safe to re-run and safe under a double tap because it only

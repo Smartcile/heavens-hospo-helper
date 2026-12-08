@@ -1,12 +1,13 @@
 import { getWorkerSession } from '@/lib/worker-session'
-import { workerMayAccessTips } from '@/lib/worker-tips-access'
+import { workerTipsAccess } from '@/lib/worker-tips-access.server'
 import { WorkerTipsClient } from '@/components/worker/WorkerTipsClient'
 
 export const dynamic = 'force-dynamic'
 
 export default async function WorkerTipsPage() {
   const session = await getWorkerSession()
-  if (!workerMayAccessTips(session?.role)) {
+  const access = await workerTipsAccess(session)
+  if (!access.allowed) {
     return (
       <div className="min-h-screen bg-black p-6">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">TIPS</h1>
@@ -17,5 +18,5 @@ export default async function WorkerTipsPage() {
       </div>
     )
   }
-  return <WorkerTipsClient />
+  return <WorkerTipsClient canApprove={access.canApprove} canIssue={access.canIssue} />
 }

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
-import { workerMayAccessTips } from '@/lib/worker-tips-access'
+import { workerTipsAccess } from '@/lib/worker-tips-access.server'
 import { buildTipsPeriodPayload } from '@/lib/tips.server'
 
 /**
@@ -11,10 +11,13 @@ import { buildTipsPeriodPayload } from '@/lib/tips.server'
  *                   POS, pool, weights or per-person amounts.
  *
  * Floor staff get 403 — tips and every monetary value are hidden from them.
+ * Restricted managers need `performance.tips.view`; the action grants only
+ * decide the buttons.
  */
 export async function GET(req: NextRequest) {
   const session = await getWorkerSession()
-  if (!workerMayAccessTips(session?.role)) {
+  const access = await workerTipsAccess(session)
+  if (!access.allowed) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }
 

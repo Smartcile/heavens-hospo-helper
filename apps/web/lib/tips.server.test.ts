@@ -10,14 +10,33 @@ const { prisma } = vi.hoisted(() => ({
 
 vi.mock('@hospo-ops/db', () => ({
   prisma,
-  TipsShareStatus: { ISSUED: 'ISSUED', FULLY_ISSUED: 'FULLY_ISSUED' },
+  TipsShareStatus: {
+    PLANNED: 'PLANNED',
+    APPROVED: 'APPROVED',
+    ISSUED: 'ISSUED',
+    FULLY_ISSUED: 'FULLY_ISSUED',
+  },
 }))
 
-import { buildTipsPeriodPayload, maybeFullyIssuePeriod } from './tips.server'
+import {
+  approveAllTipsShares,
+  approveTipsShareRow,
+  buildTipsPeriodPayload,
+  maybeFullyIssuePeriod,
+  tipsPeriodHasIssuedShares,
+} from './tips.server'
 
 beforeEach(() => {
   vi.clearAllMocks()
-  prisma.$transaction.mockImplementation(async (ops: unknown[]) => Promise.all(ops))
+  // Supports both transaction forms used in this file: the array form
+  // (`maybeFullyIssuePeriod`) and the interactive callback form (approval).
+  prisma.$transaction.mockImplementation(async (arg: unknown) => {
+    if (typeof arg === 'function') {
+      return (arg as (tx: typeof prisma) => Promise<unknown>)(prisma)
+    }
+    if (Array.isArray(arg)) return Promise.all(arg)
+    throw new Error('unexpected transaction argument')
+  })
   prisma.tipsShare.updateMany.mockResolvedValue({ count: 2 })
   prisma.tipsPeriod.updateMany.mockResolvedValue({ count: 1 })
 })
@@ -53,6 +72,106 @@ describe('maybeFullyIssuePeriod', () => {
     prisma.tipsShare.count.mockResolvedValueOnce(0).mockResolvedValueOnce(0).mockResolvedValueOnce(0)
     await expect(maybeFullyIssuePeriod('p1')).resolves.toBe(false)
     expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+})
+
+describe('tipsPeriodHasIssuedShares', () => {
+  it('is true once any live share is ISSUED or FULLY_ISSUED', async () => {
+    prisma.tipsShare.count.mockResolvedValue(1)
+    await expect(tipsPeriodHasIssuedShares('p1')).resolves.toBe(true)
+    expect(prisma.tipsShare.count).toHaveBeenCalledWith({
+      where: {
+        tipsPeriodId: 'p1',
+        deletedAt: null,
+        status: { in: ['ISSUED', 'FULLY_ISSUED'] },
+      },
+    })
+  })
+
+  it('is false while every share is still planned/approved', async () => {
+    prisma.tipsShare.count.mockResolvedValue(0)
+    await expect(tipsPeriodHasIssuedShares('p1')).resolves.toBe(false)
+  })
+})
+
+describe('approveTipsShareRow', () => {
+  const input = { tipsPeriodId: 'p1', shareId: 'r1', approvedById: 's1', note: 'CASH' }
+
+  it('refuses to approve once any payout exists', async () => {
+    prisma.tipsShare.count.mockResolvedValue(1)
+    await expect(approveTipsShareRow(input)).resolves.toBe('LOCKED')
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('approves only a PLANNED row and stamps the actor + note', async () => {
+    prisma.tipsShare.count.mockResolvedValue(0)
+    prisma.tipsShare.updateMany.mockResolvedValue({ count: 1 })
+    await expect(approveTipsShareRow(input)).resolves.toBe('APPROVED')
+    expect(prisma.tipsShare.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        id: 'r1',
+        tipsPeriodId: 'p1',
+        status: 'PLANNED',
+        deletedAt: null,
+      }),
+      data: expect.objectContaining({
+        status: 'APPROVED',
+        approvedById: 's1',
+        approvalNote: 'CASH',
+        approvedAt: expect.any(Date),
+      }),
+    })
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a lost race as NOT_PLANNED', async () => {
+    prisma.tipsShare.count.mockResolvedValue(0)
+    prisma.tipsShare.updateMany.mockResolvedValue({ count: 0 })
+    await expect(approveTipsShareRow(input)).resolves.toBe('NOT_PLANNED')
+  })
+})
+
+describe('approveAllTipsShares', () => {
+  const input = { tipsPeriodId: 'p1', approvedById: 's1', note: 'BULK' }
+
+  it('refuses the whole period once any payout exists', async () => {
+    prisma.tipsShare.count.mockResolvedValueOnce(3).mockResolvedValueOnce(1)
+    await expect(approveAllTipsShares(input)).resolves.toEqual({
+      locked: true,
+      approved: 0,
+      skipped: 0,
+    })
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('approves only PLANNED rows and counts the rest as skipped', async () => {
+    prisma.tipsShare.count.mockResolvedValueOnce(3).mockResolvedValueOnce(0)
+    prisma.tipsShare.updateMany.mockResolvedValue({ count: 2 })
+    await expect(approveAllTipsShares(input)).resolves.toEqual({
+      locked: false,
+      approved: 2,
+      skipped: 1,
+    })
+    expect(prisma.tipsShare.updateMany).toHaveBeenCalledWith({
+      where: { tipsPeriodId: 'p1', deletedAt: null, status: 'PLANNED' },
+      data: expect.objectContaining({
+        status: 'APPROVED',
+        approvedById: 's1',
+        approvalNote: 'BULK',
+        approvedAt: expect.any(Date),
+      }),
+    })
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
+  })
+
+  it('is idempotent on a double tap — 200 with everything skipped', async () => {
+    prisma.tipsShare.count.mockResolvedValueOnce(2).mockResolvedValueOnce(0)
+    prisma.tipsShare.updateMany.mockResolvedValue({ count: 0 })
+    await expect(approveAllTipsShares(input)).resolves.toEqual({
+      locked: false,
+      approved: 0,
+      skipped: 2,
+    })
   })
 })
 

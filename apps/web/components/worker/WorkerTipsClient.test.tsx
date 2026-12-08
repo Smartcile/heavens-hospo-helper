@@ -54,6 +54,52 @@ const PERIOD = {
   ],
 }
 
+const PLANNED_PERIOD = {
+  ...PERIOD,
+  progress: {
+    total: 2,
+    planned: 2,
+    approved: 0,
+    issued: 0,
+    fullyIssued: 0,
+    issuedCount: 0,
+    percent: 0,
+    approvedPercent: 0,
+    stage: 'PLANNED',
+    complete: false,
+  },
+  shares: [
+    {
+      id: 'r3',
+      staffId: 's3',
+      name: 'NOAH KING',
+      hours: 8,
+      shareWeight: 1,
+      sortOrder: 0,
+      status: 'PLANNED',
+      amount: 50,
+      hoursShare: 1,
+      suggestedWeight: 1,
+      suggestedAmount: 50,
+      departmentName: 'FOH',
+    },
+    {
+      id: 'r4',
+      staffId: 's4',
+      name: 'MIA LEE',
+      hours: 8,
+      shareWeight: 1,
+      sortOrder: 1,
+      status: 'PLANNED',
+      amount: 50,
+      hoursShare: 1,
+      suggestedWeight: 1,
+      suggestedAmount: 50,
+      departmentName: 'FOH',
+    },
+  ],
+}
+
 const json = (data: unknown, ok = true, status = 200) =>
   Promise.resolve({ ok, status, json: () => Promise.resolve(data) } as Response)
 
@@ -73,7 +119,7 @@ describe('WorkerTipsClient', () => {
     })
     globalThis.fetch = fetchMock as unknown as typeof fetch
 
-    render(<WorkerTipsClient />)
+    render(<WorkerTipsClient canApprove canIssue />)
     await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
     expect(screen.getAllByText('$50.00').length).toBeGreaterThan(0)
 
@@ -89,6 +135,129 @@ describe('WorkerTipsClient', () => {
       const body = JSON.parse((issueCall![1] as RequestInit).body as string)
       expect(body.note).toBe('CASH HANDED')
     })
+    // A successful transition reloads the desk.
+    expect(fetchMock.mock.calls.filter(([u]) => String(u) === '/api/worker/tips').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('shows the per-status counts on the period', async () => {
+    globalThis.fetch = vi.fn(() => json({ periods: [PERIOD] })) as unknown as typeof fetch
+
+    render(<WorkerTipsClient canApprove canIssue />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+    expect(screen.getByText(/0 PLANNED · 1 APPROVED · 1 ISSUED/)).toBeTruthy()
+  })
+
+  it('approves a planned share and posts the optional note to the approve route', async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (String(url) === '/api/worker/tips') return json({ periods: [PLANNED_PERIOD] })
+      if (String(url).includes('/approve')) return json({ share: {} })
+      return json({})
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    render(<WorkerTipsClient canApprove canIssue />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+
+    fireEvent.change(screen.getByLabelText('Approval note for NOAH KING'), {
+      target: { value: 'CHECKED HOURS' },
+    })
+    fireEvent.click(screen.getAllByText('APPROVE')[0])
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u]) => String(u).includes('/approve'))
+      expect(call).toBeTruthy()
+      expect(String(call![0])).toBe('/api/worker/tips/r3/approve')
+      const body = JSON.parse((call![1] as RequestInit).body as string)
+      expect(body.note).toBe('CHECKED HOURS')
+    })
+    // A successful transition reloads the desk.
+    expect(fetchMock.mock.calls.filter(([u]) => String(u) === '/api/worker/tips').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('requires confirmation for APPROVE ALL and posts the bulk note', async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (String(url) === '/api/worker/tips') return json({ periods: [PLANNED_PERIOD] })
+      if (String(url).includes('/approve-all')) return json({ approved: 2, skipped: 0 })
+      return json({})
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    render(<WorkerTipsClient canApprove canIssue />)
+    await waitFor(() => expect(screen.getByText('APPROVE ALL (2)')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('APPROVE ALL (2)'))
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/approve-all'))).toBe(false)
+
+    fireEvent.change(screen.getByLabelText('Bulk approval note'), { target: { value: 'ALL GOOD' } })
+    fireEvent.click(screen.getByText('CONFIRM'))
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u]) => String(u).includes('/approve-all'))
+      expect(call).toBeTruthy()
+      expect(String(call![0])).toBe('/api/worker/tips/periods/p1/approve-all')
+      const body = JSON.parse((call![1] as RequestInit).body as string)
+      expect(body.note).toBe('ALL GOOD')
+    })
+    await waitFor(() => expect(screen.getByText('2 APPROVED · 0 SKIPPED')).toBeTruthy())
+  })
+
+  it('hides APPROVE ALL when the period is locked by a payout', async () => {
+    const lockedPeriod = {
+      ...PLANNED_PERIOD,
+      progress: { ...PLANNED_PERIOD.progress, planned: 1, issued: 1, issuedCount: 1, stage: 'ISSUED' },
+      shares: [
+        PLANNED_PERIOD.shares[0],
+        { ...PLANNED_PERIOD.shares[1], status: 'ISSUED' },
+      ],
+    }
+    globalThis.fetch = vi.fn(() =>
+      json({ periods: [lockedPeriod] }),
+    ) as unknown as typeof fetch
+
+    render(<WorkerTipsClient canApprove canIssue />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+    expect(screen.queryByText(/APPROVE ALL/)).toBeNull()
+    // The stray PLANNED row also loses per-person approval while locked.
+    expect(screen.queryByText('APPROVE')).toBeNull()
+  })
+
+  it('hides APPROVE ALL when the manager cannot approve', async () => {
+    globalThis.fetch = vi.fn(() =>
+      json({ periods: [PLANNED_PERIOD] }),
+    ) as unknown as typeof fetch
+
+    render(<WorkerTipsClient canApprove={false} canIssue />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+    expect(screen.queryByText(/APPROVE ALL/)).toBeNull()
+  })
+
+  it('hides APPROVE ALL when no share is planned', async () => {
+    globalThis.fetch = vi.fn(() => json({ periods: [PERIOD] })) as unknown as typeof fetch
+
+    render(<WorkerTipsClient canApprove canIssue />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+    expect(screen.queryByText(/APPROVE ALL/)).toBeNull()
+  })
+
+  it('gates MARK ISSUED on canIssue independently of canApprove', async () => {
+    const mixedPeriod = {
+      ...PLANNED_PERIOD,
+      progress: { ...PLANNED_PERIOD.progress, planned: 1, approved: 1 },
+      shares: [PLANNED_PERIOD.shares[0], PERIOD.shares[1]],
+    }
+    globalThis.fetch = vi.fn(() => json({ periods: [mixedPeriod] })) as unknown as typeof fetch
+
+    const issueOnly = render(<WorkerTipsClient canApprove={false} canIssue />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+    expect(screen.getByText('MARK ISSUED')).toBeTruthy()
+    expect(screen.queryByText('APPROVE')).toBeNull()
+    issueOnly.unmount()
+
+    const approveOnly = render(<WorkerTipsClient canApprove canIssue={false} />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+    expect(screen.queryByText('MARK ISSUED')).toBeNull()
+    expect(screen.getByText('APPROVE')).toBeTruthy()
+    approveOnly.unmount()
   })
 
   it('shows a fully-issued banner', async () => {
@@ -105,7 +274,7 @@ describe('WorkerTipsClient', () => {
       }),
     ) as unknown as typeof fetch
 
-    render(<WorkerTipsClient />)
+    render(<WorkerTipsClient canApprove canIssue />)
     await waitFor(() => expect(screen.getAllByText(/FULLY ISSUED/).length).toBeGreaterThan(0))
     expect(screen.queryByText('MARK ISSUED')).toBeNull()
   })
@@ -113,7 +282,7 @@ describe('WorkerTipsClient', () => {
   it('shows each person\u2019s department on the issuance desk', async () => {
     globalThis.fetch = vi.fn(() => json({ periods: [PERIOD] })) as unknown as typeof fetch
 
-    render(<WorkerTipsClient />)
+    render(<WorkerTipsClient canApprove canIssue />)
     await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
     expect(screen.getByText(/FOH/)).toBeTruthy()
     expect(screen.getByText(/KITCHEN/)).toBeTruthy()
@@ -122,7 +291,7 @@ describe('WorkerTipsClient', () => {
   it('shows access denied when the route refuses floor staff', async () => {
     globalThis.fetch = vi.fn(() => json({ error: 'ACCESS DENIED' }, false, 403)) as unknown as typeof fetch
 
-    render(<WorkerTipsClient />)
+    render(<WorkerTipsClient canApprove canIssue />)
     await waitFor(() => expect(screen.getByText('ACCESS DENIED — MANAGERS ONLY')).toBeTruthy())
   })
 
@@ -146,7 +315,7 @@ describe('WorkerTipsClient', () => {
     })
     globalThis.fetch = fetchMock as unknown as typeof fetch
 
-    render(<WorkerTipsClient />)
+    render(<WorkerTipsClient canApprove canIssue />)
     await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
     expect(fetchMock.mock.calls.some(([u]) => String(u) === '/api/worker/tips?notes=1')).toBe(false)
     expect(screen.queryByText('LIAM SMITH NOTE')).toBeNull()
