@@ -36,6 +36,7 @@ import {
   buildAvailabilityPayload,
   cancelPendingAvailability,
   clearAvailability,
+  executeSet,
   loadPendingRequests,
   mapEditRequest,
   markEditRequestApplied,
@@ -47,8 +48,9 @@ import {
   unlockSeriesAvailability,
   withdrawEditRequest,
   type AvailabilityPayload,
+  type AvailabilityPlan,
 } from '@/lib/availability.server'
-import { SERIES_HORIZON_WEEKS, WORKER_EDIT_SCOPES } from '@/lib/availability'
+import { SERIES_HORIZON_WEEKS, WORKER_EDIT_SCOPES, type AvailabilitySnapshot } from '@/lib/availability'
 
 const day = (key: string) => new Date(`${key}T00:00:00Z`)
 
@@ -453,6 +455,48 @@ describe('previous state capture (#250)', () => {
     expect(out).toMatchObject({ mode: 'REQUEST' })
     expect(db.availabilityEditRequest.create).toHaveBeenCalledTimes(1)
     expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('executeSet groups write dates by their distinct snapshots', async () => {
+    const plan: AvailabilityPlan = {
+      action: 'SET',
+      anchor: '2026-10-15',
+      scope: 'THIS',
+      availability: { isAllDay: true, type: 'UNAVAILABLE', windows: [], timeOff: false, notes: null },
+      writeDates: ['2026-10-15', '2026-10-16'],
+      removeDates: [],
+      seriesId: null,
+      syncSeriesId: null,
+      seriesEndDate: null,
+      syncSeriesEnd: false,
+    }
+    const first: AvailabilitySnapshot = {
+      status: 'APPROVED', type: 'AVAILABLE', isAllDay: true, windows: [], timeOff: false,
+    }
+    const second: AvailabilitySnapshot = {
+      status: 'APPROVED', type: 'UNAVAILABLE', isAllDay: true, windows: [], timeOff: false,
+    }
+    const previousStates = new Map<string, AvailabilitySnapshot | null>([
+      ['2026-10-15', first],
+      ['2026-10-16', second],
+    ])
+    // Both dates already exist, so the transaction only updates (no creates).
+    db.staffAvailability.findMany.mockResolvedValue([
+      { date: day('2026-10-15') },
+      { date: day('2026-10-16') },
+    ])
+
+    await executeSet('st1', 'v1', plan, 'PENDING', undefined, { previousStates })
+
+    expect(db.staffAvailability.updateMany).toHaveBeenCalledTimes(2)
+    const writes = db.staffAvailability.updateMany.mock.calls.map((c) => c[0])
+    expect(writes[0].where.date.in).toEqual([day('2026-10-15')])
+    expect(writes[0].data.previousState).toEqual(first)
+    expect(writes[0].data.declinedAt).toBeNull()
+    expect(writes[1].where.date.in).toEqual([day('2026-10-16')])
+    expect(writes[1].data.previousState).toEqual(second)
+    // The grouping must not invent duplicate rows.
+    expect(db.staffAvailability.createMany).not.toHaveBeenCalled()
   })
 })
 

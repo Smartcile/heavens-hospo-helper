@@ -290,9 +290,6 @@ export interface AvailabilitySnapshot {
   timeOff: boolean
 }
 
-/** A restored snapshot's typed row fields (same shape, validated on read). */
-export type RestoredAvailability = AvailabilitySnapshot
-
 /**
  * True only for an existing APPROVED row: a PENDING declaration is the one that
  * must capture what it replaces, a PENDING row keeps the earliest snapshot it
@@ -331,7 +328,7 @@ export function availabilitySnapshot(row: {
  * windowed day with no readable windows is treated as unreadable (null), so a
  * malformed snapshot can never wipe a day.
  */
-export function restoreSnapshot(value: unknown): RestoredAvailability | null {
+export function restoreSnapshot(value: unknown): AvailabilitySnapshot | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const raw = value as Record<string, unknown>
   if (raw.status !== 'APPROVED') return null

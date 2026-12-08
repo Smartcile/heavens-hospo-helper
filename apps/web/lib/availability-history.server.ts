@@ -5,9 +5,11 @@
 // availability rows. `AvailabilityEditRequest` keeps every request in every
 // status (including soft-deleted withdrawals) and `StaffAvailability` keeps the
 // current declaration with its review/lock stamp, so no new table or column is
-// needed. Previous day values overwritten in place are NOT recoverable — the
-// history shows the current day, the request that proposed a change, and the
-// decision.
+// needed. A DECLINED declaration is reverted to the APPROVED snapshot captured
+// before it (`previousState`) and that revert is kept as a SYSTEM comment;
+// values overwritten by an APPROVED declaration are otherwise not recoverable —
+// the history shows the current day, the request that proposed a change, and
+// the decision.
 
 import { prisma } from '@hospo-ops/db'
 import { formatDateKey } from '@/lib/scheduling'

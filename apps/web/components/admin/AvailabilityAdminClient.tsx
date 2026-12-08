@@ -1330,7 +1330,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
                     {entry.status !== 'APPROVED' && (
                       <span className={`font-mono text-2xs uppercase border px-1 ${statusMeta(entry.status).badge}`}>{entry.status}</span>
                     )}
-                    {entry.declinedAt && (
+                    {entry.declinedAt && entry.status !== 'DECLINED' && (
                       <span className="font-mono text-2xs uppercase border border-danger px-1 text-danger">
                         DECLINED {formatDateDMY(localDayKey(new Date(entry.declinedAt)))}
                       </span>

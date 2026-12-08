@@ -4,11 +4,45 @@ import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
-import { approvalLockFields, describeWindows, restoreSnapshot } from '@/lib/availability'
+import {
+  approvalLockFields,
+  describeWindows,
+  entryWindows,
+  normaliseWindows,
+  restoreSnapshot,
+  type AvailabilityType,
+} from '@/lib/availability'
 import { mirrorAvailabilityCommentNotes } from '@/lib/availability-comments.server'
 import { formatDateKey } from '@/lib/scheduling'
 import { formatDateDMY } from '@/lib/date-nav'
 import { cancelPendingAvailability, supersedeRequestsCoveredBy } from '@/lib/availability.server'
+
+/** A type-aware one-line summary of an availability row, using the shared
+ *  window helpers so the comment and the grid cannot describe a day differently. */
+function availabilityLabel(row: {
+  type: string
+  isAllDay: boolean
+  startTime: string | null
+  endTime: string | null
+  segments: unknown
+  timeOff: boolean
+}): string {
+  const type = row.type as AvailabilityType
+  const label = row.isAllDay
+    ? `ALL DAY ${row.type}`
+    : `${row.type} ${describeWindows(
+        entryWindows({
+          type,
+          isAllDay: false,
+          startTime: row.startTime,
+          endTime: row.endTime,
+          windows: normaliseWindows(row.segments ?? []),
+        }),
+        false,
+        type,
+      )}`
+  return row.timeOff ? `${label} · TIME OFF` : label
+}
 
 // Confirm, decline or cancel declared availability. `ids` reviews individual
 // days; `seriesId` (+ staffId) reviews every still-pending occurrence of a
@@ -85,7 +119,19 @@ export async function POST(req: NextRequest) {
     // second manager from double-restoring the same declaration.
     const pending = await prisma.staffAvailability.findMany({
       where: { ...where, venueId, deletedAt: null, status: 'PENDING' },
-      select: { id: true, staffId: true, date: true, seriesId: true, previousState: true },
+      select: {
+        id: true,
+        staffId: true,
+        date: true,
+        seriesId: true,
+        previousState: true,
+        type: true,
+        isAllDay: true,
+        startTime: true,
+        endTime: true,
+        segments: true,
+        timeOff: true,
+      },
       orderBy: { date: 'asc' },
     })
     const reverted: string[] = []
@@ -96,7 +142,7 @@ export async function POST(req: NextRequest) {
       const audit = { reviewedById: session.user.id, reviewedAt: at, reviewNote }
       if (snapshot) {
         const restored = await prisma.staffAvailability.updateMany({
-          where: { id: row.id, status: 'PENDING' },
+          where: { id: row.id, venueId, status: 'PENDING', deletedAt: null },
           data: {
             type: snapshot.type,
             isAllDay: snapshot.isAllDay,
@@ -117,10 +163,16 @@ export async function POST(req: NextRequest) {
         reverted.push(dateKey)
         // The human-readable record of what was declined and what came back.
         // The comment thread keeps it after `declinedAt` is cleared later.
-        const restoredLabel = snapshot.isAllDay
-          ? `ALL DAY ${snapshot.type}`
-          : describeWindows(snapshot.windows, false, snapshot.type)
-        const commentBody = `DECLINED ${formatDateDMY(dateKey)} — REVERTED TO ${restoredLabel}${reviewNote ? ` — ${reviewNote}` : ''}`.slice(0, 500)
+        const requestedLabel = availabilityLabel(row)
+        const restoredLabel = availabilityLabel({
+          type: snapshot.type,
+          isAllDay: snapshot.isAllDay,
+          startTime: null,
+          endTime: null,
+          segments: snapshot.windows,
+          timeOff: snapshot.timeOff,
+        })
+        const commentBody = `DECLINED ${formatDateDMY(dateKey)} — REQUESTED ${requestedLabel}, REVERTED TO ${restoredLabel}${reviewNote ? ` — ${reviewNote}` : ''}`.slice(0, 500)
         await prisma.availabilityComment.create({
           data: {
             venueId,
@@ -136,7 +188,7 @@ export async function POST(req: NextRequest) {
         // No previous state (a brand-new day, a cleared day, or an unreadable
         // snapshot): keep the declined proposal visible, reads DEFAULT.
         const declined = await prisma.staffAvailability.updateMany({
-          where: { id: row.id, status: 'PENDING' },
+          where: { id: row.id, venueId, status: 'PENDING', deletedAt: null },
           data: {
             status: 'DECLINED',
             previousState: Prisma.DbNull,
