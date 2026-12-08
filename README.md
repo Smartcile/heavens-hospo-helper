@@ -607,6 +607,61 @@ routes return 403.
   carpark name (fallback **STAFF CARPARK**). It only fills empty areas, so a
   later MOVE survives every reboot and a renamed area is never duplicated.
 
+### SUPPLIER-DOCUMENT AUTOMATION — SECRET BROKER (OPTIONAL, #231)
+
+Automation **Phase B** ships the secret broker only: supplier-portal logins are
+resolved at run time from a self-hosted **Vaultwarden** vault by reference
+(`vaultwarden://item/<item-id-or-name>`). No credential is ever stored in the
+HOSPO OPS database, logs or job output. Portal capture (Phase C) is not shipped
+yet, so the broker has no job using it — the ADMIN-only diagnostic routes below
+are the only current surface.
+
+The broker is **off by default** and fails closed. With
+`AUTOMATION_SECRET_BROKER=none` (or a vault that is unreachable, locked or
+missing the item) every lookup fails with a typed error — there is no cached
+credential and no fallback value. The manual invoice upload path remains the
+fallback for capture.
+
+**Enable it**
+
+1. Deploy the optional vault: set `INSTANCE_NAME`, `VAULTWARDEN_PUBLIC_URL`
+   (the vault's own private TLS hostname — or the internal Docker URL if that
+   is all you use), `VAULTWARDEN_URL` (the URL the app uses) and a **hashed**
+   `VAULTWARDEN_ADMIN_TOKEN` in `.env`, then
+   `docker compose -f docker-compose.vaultwarden.yml up -d`. No host port is
+   published. The app reaches it at
+   `http://<instance>-vaultwarden:80` (Docker network) or through a private TLS
+   hostname.
+2. Create a **dedicated machine account** (set `VAULTWARDEN_SIGNUPS=true` for
+   the first run only, create the account, then return it to `false`). Never use
+   a personal Bitwarden account — this vault is infrastructure and must be
+   treated as such.
+3. Add a vault item with the supplier-portal **username/password** (and TOTP if
+   the portal needs it), then create the account's **personal API key**
+   (Settings → Security → Keys).
+4. Set the app stack env: `AUTOMATION_SECRET_BROKER=vaultwarden`,
+   `VAULTWARDEN_URL`, `BW_CLIENTID`, `BW_CLIENTSECRET` and `BW_PASSWORD` (the
+   account's master password), then redeploy the app.
+
+The `bw` CLI is pinned in the app image. Each lookup runs
+`bw config server` → `bw login --apikey` → `bw unlock --passwordenv` →
+`bw get item` → `bw lock`, in a fresh temporary CLI data directory that is
+deleted afterwards. The session key is held in memory only — rotating a vault
+item takes effect on the next run with no redeploy.
+
+**Deployment secret + backups.** `BW_PASSWORD` is the vault account's master
+password and must be treated as a deployment secret (never committed, never
+logged). Back up the `vw_data` volume (SQLite database + attachments) and keep
+the master password somewhere safe: losing either the volume or the master
+password breaks every automation run. The vault must not be exposed publicly.
+
+**Diagnostics (ADMIN only).** `GET /api/admin/automation/secret-broker/status`
+reports the mode, whether the env is complete, the missing variable names, the
+server URL and the last redacted error. `POST
+/api/admin/automation/secret-broker/test` with `{ "secretRef":
+"vaultwarden://item/<id|name>" }` resolves one item and returns `{ ok, fields }`
+— presence flags only, never a username, password or TOTP secret.
+
 ---
 
 ## HOW TO GENERATE AND PRINT A QR CODE
@@ -663,6 +718,11 @@ for plain compose). Everything else is derived automatically.
 | `WORKER_SESSION_EXPIRY_MINUTES` | No | `15` | Fallback worker idle timeout when a venue leaves its WORKER SESSION setting blank/0 |
 | `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, daily iVvy sync at 06:00, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather`, `/api/cron/ivvy` cover weather and iVvy) |
 | `CRON_SECRET` | No | — | Bearer token for the `/api/cron/*` endpoints — only needed for external schedulers or manual triggers |
+| `AUTOMATION_SECRET_BROKER` | No | `none` | `none` disables the supplier-document automation secret broker. `vaultwarden` resolves portal logins from the optional Vaultwarden stack (`docker-compose.vaultwarden.yml`). Fails closed |
+| `VAULTWARDEN_URL` | No | — | URL the app uses to reach the Vaultwarden vault (private TLS hostname or `http://<instance>-vaultwarden:80`). Must be http(s) |
+| `BW_CLIENTID` | No | — | Personal API key **client id** of the dedicated vault machine account |
+| `BW_CLIENTSECRET` | No | — | Personal API key **client secret** of that machine account |
+| `BW_PASSWORD` | No | — | Master password of that vault account — a **deployment secret**. Unattended runs unlock with it; never commit or log it |
 
 > `DATABASE_URL` and `NEXTAUTH_URL` are **not** set by hand — the compose file
 > builds `DATABASE_URL` from `DB_USER`/`DB_PASSWORD` and derives `NEXTAUTH_URL`

@@ -37,6 +37,11 @@ FROM base AS runner
 # Headless Chromium drives the vPermit 4-hour claim form (reCAPTCHA v3 needs a
 # real browser). Playwright Core uses this system binary.
 RUN apk add --no-cache chromium nss freetype harfbuzz ca-certificates ttf-freefont
+# Bitwarden CLI for the optional supplier-document automation secret broker
+# (#231 Phase B). Pinned and pure JavaScript (Node >= 22, which the base image
+# provides). It is only invoked when AUTOMATION_SECRET_BROKER=vaultwarden.
+RUN npm install -g --no-fund --no-audit @bitwarden/cli@2026.11.1 \
+    && bw --version
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=3000
