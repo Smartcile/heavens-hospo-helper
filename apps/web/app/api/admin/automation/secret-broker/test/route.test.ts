@@ -1,14 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { getServerSession, testSecretBroker } = vi.hoisted(() => ({
-  getServerSession: vi.fn(),
-  testSecretBroker: vi.fn(),
-}))
+const { getServerSession, markSecretBrokerTest, secretBrokerTestCooldown, testSecretBroker } =
+  vi.hoisted(() => ({
+    getServerSession: vi.fn(),
+    markSecretBrokerTest: vi.fn(),
+    secretBrokerTestCooldown: vi.fn(() => 0),
+    testSecretBroker: vi.fn(),
+  }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@/lib/automation/secret-broker.server', () => ({ testSecretBroker }))
+vi.mock('@/lib/automation/secret-broker.server', () => ({
+  markSecretBrokerTest,
+  secretBrokerTestCooldown,
+  testSecretBroker,
+}))
 
 import { POST } from './route'
 
@@ -26,6 +33,7 @@ function req(body: Record<string, unknown> | null) {
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(ADMIN)
+  secretBrokerTestCooldown.mockReturnValue(0)
   testSecretBroker.mockResolvedValue({
     ok: true,
     broker: 'vaultwarden',
@@ -37,13 +45,17 @@ beforeEach(() => {
 describe('POST /api/admin/automation/secret-broker/test', () => {
   it('is 401 without a session', async () => {
     getServerSession.mockResolvedValue(null)
-    expect((await POST(req({ secretRef: 'vaultwarden://item/x' }))).status).toBe(401)
+    const res = await POST(req({ secretRef: 'vaultwarden://item/x' }))
+    expect(res.status).toBe(401)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
     expect(testSecretBroker).not.toHaveBeenCalled()
   })
 
   it('is ADMIN only', async () => {
     getServerSession.mockResolvedValue(MANAGER)
-    expect((await POST(req({ secretRef: 'vaultwarden://item/x' }))).status).toBe(403)
+    const res = await POST(req({ secretRef: 'vaultwarden://item/x' }))
+    expect(res.status).toBe(403)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
     expect(testSecretBroker).not.toHaveBeenCalled()
   })
 
@@ -52,6 +64,18 @@ describe('POST /api/admin/automation/secret-broker/test', () => {
     expect((await POST(req({ secretRef: '   ' }))).status).toBe(422)
     expect((await POST(req(null))).status).toBe(422)
     expect(testSecretBroker).not.toHaveBeenCalled()
+    expect(markSecretBrokerTest).not.toHaveBeenCalled()
+  })
+
+  it('throttles repeated tests per process', async () => {
+    secretBrokerTestCooldown.mockReturnValue(4_200)
+    const res = await POST(req({ secretRef: 'vaultwarden://item/BIDFOOD' }))
+    expect(res.status).toBe(429)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    expect(res.headers.get('Retry-After')).toBe('5')
+    expect(await res.json()).toEqual({ error: 'TEST COOLDOWN — RETRY IN 5s' })
+    expect(testSecretBroker).not.toHaveBeenCalled()
+    expect(markSecretBrokerTest).not.toHaveBeenCalled()
   })
 
   it('returns metadata only and never a credential value', async () => {
@@ -67,6 +91,7 @@ describe('POST /api/admin/automation/secret-broker/test', () => {
     expect(Object.keys(body).sort()).toEqual(['broker', 'durationMs', 'fields', 'ok'])
     expect(Object.values(body.fields).every((value) => typeof value === 'boolean')).toBe(true)
     expect(testSecretBroker).toHaveBeenCalledWith('vaultwarden://item/BIDFOOD')
+    expect(markSecretBrokerTest).toHaveBeenCalledTimes(1)
     expect(res.headers.get('Cache-Control')).toBe('no-store')
   })
 

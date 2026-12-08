@@ -638,7 +638,11 @@ fallback for capture.
    treated as such.
 3. Add a vault item with the supplier-portal **username/password** (and TOTP if
    the portal needs it), then create the account's **personal API key**
-   (Settings → Security → Keys).
+   (Settings → Security → Keys). Name references
+   (`vaultwarden://item/<name>`) search that account's **personal vault only**;
+   a TOTP stored on the item is returned as-is for the adapter to generate.
+   Organisation items must be referenced by item **id**
+   (`vaultwarden://item/<uuid>`).
 4. Set the app stack env: `AUTOMATION_SECRET_BROKER=vaultwarden`,
    `VAULTWARDEN_URL`, `BW_CLIENTID`, `BW_CLIENTSECRET` and `BW_PASSWORD` (the
    account's master password), then redeploy the app.
@@ -657,10 +661,14 @@ password breaks every automation run. The vault must not be exposed publicly.
 
 **Diagnostics (ADMIN only).** `GET /api/admin/automation/secret-broker/status`
 reports the mode, whether the env is complete, the missing variable names, the
-server URL and the last redacted error. `POST
-/api/admin/automation/secret-broker/test` with `{ "secretRef":
+server URL and the last redacted error. `lastError` is kept in memory **per app
+process**, so a multi-instance deploy may show a different status on each
+instance. `POST /api/admin/automation/secret-broker/test` with `{ "secretRef":
 "vaultwarden://item/<id|name>" }` resolves one item and returns `{ ok, fields }`
-— presence flags only, never a username, password or TOTP secret.
+— presence flags only, never a username, password or TOTP secret. It is
+throttled to one test every 5 seconds per process (each test is a full vault
+login). The broker never puts the session key on the command line and gives the
+`bw` binary only a minimal env, never the app's own variables.
 
 ---
 

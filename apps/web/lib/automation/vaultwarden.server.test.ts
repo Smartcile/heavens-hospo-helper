@@ -3,6 +3,8 @@ import { SecretBrokerError } from './secret-broker'
 import {
   createVaultwardenBroker,
   parseSessionKey,
+  toRunResult,
+  type BwEnv,
   type BwRunResult,
   type BwRunner,
 } from './vaultwarden.server'
@@ -36,7 +38,7 @@ interface RunnerOverrides {
 
 function makeRunner(overrides: RunnerOverrides = {}) {
   const calls: string[][] = []
-  const envs: NodeJS.ProcessEnv[] = []
+  const envs: BwEnv[] = []
   const run: BwRunner = async (args, options) => {
     calls.push(args)
     envs.push(options.env)
@@ -61,6 +63,7 @@ function makeRunner(overrides: RunnerOverrides = {}) {
       stderr: '',
       timedOut: false,
       failedToStart: false,
+      outputOverflow: false,
       ...override,
     }
   }
@@ -80,6 +83,8 @@ async function fail(promise: Promise<unknown>): Promise<{ code: string; message:
 
 afterEach(() => {
   delete process.env.BW_SESSION
+  delete process.env.DATABASE_URL
+  delete process.env.NEXTAUTH_SECRET
 })
 
 describe('Vaultwarden broker', () => {
@@ -103,16 +108,20 @@ describe('Vaultwarden broker', () => {
       ['config', 'server', 'https://vault.internal'],
       ['login', '--apikey'],
       ['unlock', '--passwordenv', 'BW_PASSWORD', '--raw'],
-      ['get', 'item', ITEM_ID, '--session', SESSION],
+      ['get', 'item', ITEM_ID],
       ['lock'],
     ])
+    // Session key travels in the child env, never in argv.
+    expect(calls.flat()).not.toContain(SESSION)
+    expect(envs[3].BW_SESSION).toBe(SESSION)
     expect(envs[0].BITWARDENCLI_APPDATA_DIR).toBeTruthy()
     expect(envs[0].BW_PASSWORD).toBe(OPTIONS.password)
     expect(envs[0].BW_SESSION).toBeUndefined()
   })
 
-  it('never inherits an ambient BW_SESSION', async () => {
-    process.env.BW_SESSION = 'ambient-session-must-not-be-used'
+  it('passes only a minimal env to the CLI', async () => {
+    process.env.DATABASE_URL = 'postgresql://user:secret@db/hospo'
+    process.env.NEXTAUTH_SECRET = 'nextauth-secret'
     const { run, envs } = makeRunner({
       unlock: { stdout: SESSION },
       get: { stdout: JSON.stringify(ITEM) },
@@ -122,7 +131,33 @@ describe('Vaultwarden broker', () => {
       `vaultwarden://item/${ITEM_ID}`,
     )
 
-    for (const env of envs) expect(env.BW_SESSION).toBeUndefined()
+    for (const env of envs) {
+      expect(env.DATABASE_URL).toBeUndefined()
+      expect(env.NEXTAUTH_SECRET).toBeUndefined()
+      expect(env.PATH).toBe(process.env.PATH)
+      expect(env.HOME).toBeTruthy()
+      expect(env.BITWARDENCLI_APPDATA_DIR).toBeTruthy()
+      expect(env.BW_CLIENTID).toBe(OPTIONS.clientId)
+      expect(env.BW_CLIENTSECRET).toBe(OPTIONS.clientSecret)
+      expect(env.BW_PASSWORD).toBe(OPTIONS.password)
+    }
+  })
+
+  it('never inherits an ambient BW_SESSION', async () => {
+    process.env.BW_SESSION = 'ambient-session-must-not-be-used'
+    const { run, calls, envs } = makeRunner({
+      unlock: { stdout: SESSION },
+      get: { stdout: JSON.stringify(ITEM) },
+    })
+
+    await createVaultwardenBroker({ ...OPTIONS, run }).getCredential(
+      `vaultwarden://item/${ITEM_ID}`,
+    )
+
+    expect(envs[0].BW_SESSION).toBeUndefined()
+    expect(envs[1].BW_SESSION).toBeUndefined()
+    expect(envs[2].BW_SESSION).toBeUndefined()
+    expect(calls.flat()).not.toContain('ambient-session-must-not-be-used')
   })
 
   it('searches by exact item name before reading it', async () => {
@@ -142,9 +177,10 @@ describe('Vaultwarden broker', () => {
     )
 
     expect(credential.username).toBe('buyer@example.com')
-    expect(calls[3]).toEqual(['list', 'items', '--search', 'Bidfood Portal', '--session', SESSION])
-    expect(calls[4]).toEqual(['get', 'item', ITEM_ID, '--session', SESSION])
+    expect(calls[3]).toEqual(['list', 'items', '--search', 'Bidfood Portal'])
+    expect(calls[4]).toEqual(['get', 'item', ITEM_ID])
     expect(calls[5]).toEqual(['lock'])
+    expect(calls.flat()).not.toContain(SESSION)
   })
 
   it('reports a missing item instead of matching a similar name', async () => {
@@ -299,6 +335,84 @@ describe('Vaultwarden broker', () => {
       createVaultwardenBroker({ ...OPTIONS, run }).getCredential(`vaultwarden://item/${ITEM_ID}`),
     )
     expect(calls[calls.length - 1]).toEqual(['lock'])
+  })
+
+  it('never echoes item JSON left on stdout by a failed read', async () => {
+    const { run } = makeRunner({
+      unlock: { stdout: SESSION },
+      get: { code: 1, stdout: JSON.stringify(ITEM), stderr: 'could not read item' },
+    })
+
+    const result = await fail(
+      createVaultwardenBroker({ ...OPTIONS, run }).getCredential(`vaultwarden://item/${ITEM_ID}`),
+    )
+    expect(result.message).toContain('could not read item')
+    expect(result.message).not.toContain('portal-password')
+    expect(result.message).not.toContain('buyer@example.com')
+    expect(result.message).not.toContain('account 12345')
+  })
+
+  it('reports a buffer overflow as a bounded-output failure, not a missing CLI', async () => {
+    const { run } = makeRunner({
+      unlock: { stdout: SESSION },
+      get: { code: null, outputOverflow: true },
+    })
+
+    const result = await fail(
+      createVaultwardenBroker({ ...OPTIONS, run }).getCredential(`vaultwarden://item/${ITEM_ID}`),
+    )
+    expect(result.code).toBe('VAULT_UNAVAILABLE')
+    expect(result.message).toContain('BUFFER LIMIT')
+    expect(result.message).not.toContain('INSTALLED')
+  })
+
+  it('serialises overlapping lookups so CLI calls never interleave', async () => {
+    const events: string[] = []
+    const scripted = (label: string): BwRunner => async (args) => {
+      events.push(`${label}:start:${args[0]}`)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      events.push(`${label}:end:${args[0]}`)
+      const stdout =
+        args[0] === 'unlock' ? SESSION : args[0] === 'get' ? JSON.stringify(ITEM) : ''
+      return {
+        code: 0,
+        stdout,
+        stderr: '',
+        timedOut: false,
+        failedToStart: false,
+        outputOverflow: false,
+      }
+    }
+
+    const first = createVaultwardenBroker({ ...OPTIONS, run: scripted('A') })
+    const second = createVaultwardenBroker({ ...OPTIONS, run: scripted('B') })
+    await Promise.all([
+      first.getCredential(`vaultwarden://item/${ITEM_ID}`),
+      second.getCredential(`vaultwarden://item/${ITEM_ID}`),
+    ])
+
+    const lastA = events.reduce((last, event, index) => (event === 'A:end:lock' ? index : last), -1)
+    const firstB = events.findIndex((event) => event.startsWith('B:start:'))
+    expect(lastA).toBeGreaterThan(-1)
+    expect(firstB).toBeGreaterThan(lastA)
+    expect(events.filter((event) => event === 'A:start:config')).toHaveLength(1)
+    expect(events.filter((event) => event === 'B:start:config')).toHaveLength(1)
+  })
+})
+
+describe('toRunResult', () => {
+  it('maps a maxBuffer overflow to outputOverflow, not a missing CLI', () => {
+    const result = toRunResult({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, '', '')
+    expect(result.outputOverflow).toBe(true)
+    expect(result.failedToStart).toBe(false)
+    expect(result.code).toBeNull()
+  })
+
+  it('maps ENOENT to a missing CLI and ETIMEDOUT to a timeout', () => {
+    expect(toRunResult({ code: 'ENOENT' }, '', '').failedToStart).toBe(true)
+    const timeout = toRunResult({ code: 'ETIMEDOUT', killed: true }, '', '')
+    expect(timeout.timedOut).toBe(true)
+    expect(timeout.failedToStart).toBe(false)
   })
 })
 

@@ -124,7 +124,9 @@ export function parseSecretRef(value: unknown): ParsedSecretRef {
   return { raw, target }
 }
 
-/** The vault server URL, or null when it is missing or not http(s). */
+/** The vault server URL, or null when it is missing, not http(s), or carries
+ * credentials/query/fragment (a proxy token in the URL must never surface in
+ * the ADMIN status response). */
 export function normaliseVaultwardenUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim().replace(/\/+$/, '')
@@ -137,6 +139,7 @@ export function normaliseVaultwardenUrl(value: unknown): string | null {
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
   if (parsed.username || parsed.password) return null
+  if (parsed.search || parsed.hash) return null
   return trimmed
 }
 

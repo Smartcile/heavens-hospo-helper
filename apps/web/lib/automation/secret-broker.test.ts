@@ -101,6 +101,11 @@ describe('normaliseVaultwardenUrl', () => {
     expect(normaliseVaultwardenUrl('not a url')).toBeNull()
     expect(normaliseVaultwardenUrl('https://user:pass@vault.internal')).toBeNull()
   })
+
+  it('rejects a query string or fragment so a proxy token cannot surface', () => {
+    expect(normaliseVaultwardenUrl('https://vault.internal/?token=secret')).toBeNull()
+    expect(normaliseVaultwardenUrl('https://vault.internal/#frag')).toBeNull()
+  })
 })
 
 describe('redactSecrets', () => {

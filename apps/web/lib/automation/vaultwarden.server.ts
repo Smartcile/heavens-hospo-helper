@@ -5,8 +5,13 @@
 //   bw config server <url>                    (pin the self-hosted server)
 //   bw login --apikey                         (BW_CLIENTID / BW_CLIENTSECRET)
 //   bw unlock --passwordenv BW_PASSWORD       (API key alone cannot decrypt)
-//   bw get item <id> --session <key>          (or exact name search first)
-//   bw lock                                   (always, in finally)
+//   bw get item <id>                          (or exact name search first)
+//   bw lock                                   (only when unlock succeeded,
+//                                              always in finally)
+//
+// The child process gets a minimal env — never the app's env. The session key
+// is passed as BW_SESSION in that env, never on the command line, so it is not
+// visible in `ps`/`/proc` arguments.
 //
 // There is deliberately no cache: every lookup reads the current vault, so a
 // rotated credential takes effect on the next run. The session key exists only
@@ -15,8 +20,8 @@
 // account or session state survives a restart or leaks between runs.
 //
 // `bw` stderr can quote the master password back on some failures. All failure
-// text is ANSI-stripped, capped and redacted against every secret we know
-// before it can reach an error, log or API response.
+// text is ANSI-stripped, JSON-payload-stripped, capped and redacted against
+// every secret we know before it can reach an error, log or API response.
 
 import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
@@ -39,8 +44,14 @@ export const BW_TIMEOUT_MS = 20_000
 
 const MAX_DETAIL_LENGTH = 200
 
+/**
+ * The env we give the CLI: a plain string map, not `NodeJS.ProcessEnv` (which
+ * Next augments with a required `NODE_ENV`). Only `bw` needs these keys.
+ */
+export type BwEnv = Record<string, string | undefined>
+
 export interface BwRunOptions {
-  env: NodeJS.ProcessEnv
+  env: BwEnv
   timeoutMs: number
 }
 
@@ -51,25 +62,32 @@ export interface BwRunResult {
   timedOut: boolean
   /** True when the binary could not be started at all (ENOENT/EACCES…). */
   failedToStart: boolean
+  /** True when execFile hit maxBuffer (ERR_CHILD_PROCESS_STDIO_MAXBUFFER). */
+  outputOverflow: boolean
 }
 
 /** Injectable seam: tests replace the real child process with a fake CLI. */
 export type BwRunner = (args: string[], options: BwRunOptions) => Promise<BwRunResult>
 
-interface ExecFailure {
+export interface ExecFailure {
   code?: number | string | null
   killed?: boolean
 }
 
-function toRunResult(
+/**
+ * Map an execFile failure to the runner result. A string `code` is a spawn
+ * failure (ENOENT/EACCES…) except the maxBuffer overflow error, which is a
+ * bounded-output failure and must not be reported as "CLI not installed".
+ */
+export function toRunResult(
   error: ExecFailure | null,
   stdout: string | Buffer,
   stderr: string | Buffer,
 ): BwRunResult {
   const timedOut = Boolean(error && (error.killed === true || error.code === 'ETIMEDOUT'))
-  // A string `code` is a spawn failure (ENOENT/EACCES…); a non-zero exit is a
-  // number (or null when killed).
-  const failedToStart = Boolean(error && typeof error.code === 'string')
+  const errorCode = error && typeof error.code === 'string' ? error.code : null
+  const outputOverflow = errorCode === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+  const failedToStart = errorCode !== null && !outputOverflow && !timedOut
   const code = error ? (typeof error.code === 'number' ? error.code : null) : 0
   return {
     code,
@@ -77,6 +95,7 @@ function toRunResult(
     stderr: String(stderr ?? ''),
     timedOut,
     failedToStart,
+    outputOverflow,
   }
 }
 
@@ -87,7 +106,9 @@ export const defaultBwRunner: BwRunner = (args, options) =>
       BW_COMMAND,
       args,
       {
-        env: options.env,
+        // Cast at the one child-process boundary: `BwEnv` is a plain map while
+        // the project's `ProcessEnv` is augmented with a required NODE_ENV.
+        env: options.env as NodeJS.ProcessEnv,
         timeout: options.timeoutMs,
         killSignal: 'SIGKILL',
         maxBuffer: 8 * 1024 * 1024,
@@ -127,21 +148,57 @@ export function parseSessionKey(output: string): string {
 
 type BwStep = 'CONFIG' | 'LOGIN' | 'UNLOCK' | 'SEARCH' | 'READ'
 
+/**
+ * Drop a whole payload that parses as JSON (e.g. a vault item accidentally on
+ * stdout) so item fields can never be echoed in an error.
+ */
+export function redactJsonPayload(value: string): string {
+  const trimmed = stripAnsi(value).trim()
+  if (!trimmed) return value
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (parsed && typeof parsed === 'object') return '[PAYLOAD REDACTED]'
+  } catch {
+    // Not JSON — keep the text.
+  }
+  return value
+}
+
+function failureDetail(
+  result: BwRunResult,
+  secrets: readonly string[],
+  includeStdout: boolean,
+): string {
+  // Item reads may print item JSON (including a password) to stdout, so their
+  // failure text must come from stderr only.
+  const raw = includeStdout ? `${result.stderr}\n${result.stdout}` : result.stderr
+  const sanitised = redactJsonPayload(raw)
+  return redactSecrets(sanitised.replace(/\s+/g, ' ').trim(), secrets).slice(0, MAX_DETAIL_LENGTH)
+}
+
 function classifyFailure(
   step: BwStep,
   result: BwRunResult,
   secrets: readonly string[],
+  options: { includeStdout?: boolean } = {},
 ): SecretBrokerError {
+  if (result.timedOut) {
+    return new SecretBrokerError('VAULT_UNAVAILABLE', `${step} TIMED OUT — VAULTWARDEN DID NOT RESPOND`)
+  }
+  if (result.outputOverflow) {
+    return new SecretBrokerError(
+      'VAULT_UNAVAILABLE',
+      `${step} FAILED — BW CLI OUTPUT EXCEEDED THE BUFFER LIMIT`,
+    )
+  }
   if (result.failedToStart) {
     return new SecretBrokerError(
       'VAULT_UNAVAILABLE',
       'COULD NOT RUN THE BW CLI — IS IT INSTALLED IN THIS IMAGE?',
     )
   }
-  if (result.timedOut) {
-    return new SecretBrokerError('VAULT_UNAVAILABLE', `${step} TIMED OUT — VAULTWARDEN DID NOT RESPOND`)
-  }
-  const combined = `${result.stderr}\n${result.stdout}`
+  const includeStdout = options.includeStdout ?? true
+  const combined = includeStdout ? `${result.stderr}\n${result.stdout}` : result.stderr
   const lower = stripAnsi(combined).toLowerCase()
   if (/two.?step|two.?factor|verification code|authenticator/.test(lower)) {
     return new SecretBrokerError(
@@ -149,21 +206,21 @@ function classifyFailure(
       `${step} REQUIRES A TWO-STEP LOGIN THAT CANNOT BE COMPLETED UNATTENDED`,
     )
   }
-  const detail = redactSecrets(combined.replace(/\s+/g, ' ').trim(), secrets).slice(
-    0,
-    MAX_DETAIL_LENGTH,
-  )
+  const detail = failureDetail(result, secrets, includeStdout)
   const code = step === 'UNLOCK' ? 'VAULT_UNLOCK_FAILED' : 'VAULT_UNAVAILABLE'
   return new SecretBrokerError(code, detail ? `${step} FAILED — ${detail}` : `${step} FAILED`)
 }
 
 function itemReadFailure(result: BwRunResult, secrets: readonly string[]): SecretBrokerError {
-  if (result.timedOut) return classifyFailure('READ', result, secrets)
-  const text = `${result.stderr} ${result.stdout}`.toLowerCase()
+  if (result.timedOut || result.outputOverflow || result.failedToStart) {
+    return classifyFailure('READ', result, secrets, { includeStdout: false })
+  }
+  // stderr only: `bw get item` failure can leave the item JSON on stdout.
+  const text = result.stderr.toLowerCase()
   if (/not found|no item|does not exist|invalid id/.test(text)) {
     return new SecretBrokerError('SECRET_NOT_FOUND', 'VAULT ITEM WAS NOT FOUND')
   }
-  return classifyFailure('READ', result, secrets)
+  return classifyFailure('READ', result, secrets, { includeStdout: false })
 }
 
 function parseJson(text: string): unknown {
@@ -177,12 +234,16 @@ function parseJson(text: string): unknown {
 interface BwContext {
   run: BwRunner
   timeoutMs: number
-  env: NodeJS.ProcessEnv
+  env: BwEnv
 }
 
-async function execBw(context: BwContext, args: string[]): Promise<BwRunResult> {
+async function execBw(
+  context: BwContext,
+  args: string[],
+  env: BwEnv = context.env,
+): Promise<BwRunResult> {
   try {
-    return await context.run(args, { env: context.env, timeoutMs: context.timeoutMs })
+    return await context.run(args, { env, timeoutMs: context.timeoutMs })
   } catch {
     // The rejection message could contain anything — never pass it through.
     throw new SecretBrokerError(
@@ -195,17 +256,17 @@ async function execBw(context: BwContext, args: string[]): Promise<BwRunResult> 
 async function readItem(
   context: BwContext,
   ref: ParsedSecretRef,
-  session: string,
+  sessionEnv: BwEnv,
   secrets: readonly string[],
 ): Promise<unknown> {
   if (isVaultItemId(ref.target)) {
-    const result = await execBw(context, ['get', 'item', ref.target, '--session', session])
+    const result = await execBw(context, ['get', 'item', ref.target], sessionEnv)
     if (result.code !== 0) throw itemReadFailure(result, secrets)
     return parseJson(result.stdout)
   }
 
-  const list = await execBw(context, ['list', 'items', '--search', ref.target, '--session', session])
-  if (list.code !== 0) throw classifyFailure('SEARCH', list, secrets)
+  const list = await execBw(context, ['list', 'items', '--search', ref.target], sessionEnv)
+  if (list.code !== 0) throw classifyFailure('SEARCH', list, secrets, { includeStdout: false })
 
   const parsed = parseJson(list.stdout)
   if (!Array.isArray(parsed)) {
@@ -232,7 +293,7 @@ async function readItem(
   if (typeof id !== 'string' || !id) {
     throw new SecretBrokerError('VAULT_UNAVAILABLE', 'VAULT SEARCH RETURNED AN ITEM WITHOUT AN ID')
   }
-  const result = await execBw(context, ['get', 'item', id, '--session', session])
+  const result = await execBw(context, ['get', 'item', id], sessionEnv)
   if (result.code !== 0) throw itemReadFailure(result, secrets)
   return parseJson(result.stdout)
 }
@@ -259,6 +320,28 @@ export interface VaultwardenBrokerOptions {
   timeoutMs?: number
 }
 
+/**
+ * Only what `bw` needs. The app's env (DATABASE_URL, NEXTAUTH_SECRET, …) must
+ * never be visible to the child process.
+ */
+function minimalChildEnv(
+  dataDir: string,
+  options: VaultwardenBrokerOptions,
+): BwEnv {
+  const env: BwEnv = {
+    BITWARDENCLI_APPDATA_DIR: dataDir,
+    BW_CLIENTID: options.clientId,
+    BW_CLIENTSECRET: options.clientSecret,
+    BW_PASSWORD: options.password,
+  }
+  if (process.env.PATH) env.PATH = process.env.PATH
+  env.HOME = process.env.HOME ?? os.homedir()
+  if (process.platform === 'win32' && process.env.SYSTEMROOT) {
+    env.SYSTEMROOT = process.env.SYSTEMROOT
+  }
+  return env
+}
+
 async function resolveCredential(
   options: VaultwardenBrokerOptions,
   run: BwRunner,
@@ -269,16 +352,9 @@ async function resolveCredential(
   const ref = parseSecretRef(secretRef)
 
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hospo-bw-'))
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    BITWARDENCLI_APPDATA_DIR: dataDir,
-    BW_CLIENTID: options.clientId,
-    BW_CLIENTSECRET: options.clientSecret,
-    BW_PASSWORD: options.password,
-  }
-  // Never inherit an ambient session from the host process.
-  delete env.BW_SESSION
-
+  // No ambient BW_SESSION: the env is built from scratch, never spread from
+  // process.env.
+  const env = minimalChildEnv(dataDir, options)
   const context: BwContext = { run, timeoutMs, env }
   const secrets: string[] = [options.clientId, options.clientSecret, options.password]
   let session: string | null = null
@@ -295,12 +371,15 @@ async function resolveCredential(
     session = parseSessionKey(unlock.stdout)
     secrets.push(session)
 
-    const item = await readItem(context, ref, session, secrets)
+    // Session key travels in the child env only — never in argv.
+    const sessionEnv: BwEnv = { ...env, BW_SESSION: session }
+    const item = await readItem(context, ref, sessionEnv, secrets)
     return parseVaultItem(item)
   } finally {
+    // Only reachable after a successful unlock; always run, best effort.
     if (session) {
       try {
-        await execBw(context, ['lock'])
+        await execBw(context, ['lock'], { ...env, BW_SESSION: session })
       } catch {
         // Best effort: the temporary appdata directory is removed below anyway.
       }

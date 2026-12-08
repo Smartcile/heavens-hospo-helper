@@ -29,12 +29,16 @@ beforeEach(() => {
 describe('GET /api/admin/automation/secret-broker/status', () => {
   it('is 401 without a session', async () => {
     getServerSession.mockResolvedValue(null)
-    expect((await GET()).status).toBe(401)
+    const res = await GET()
+    expect(res.status).toBe(401)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
   })
 
   it('is ADMIN only', async () => {
     getServerSession.mockResolvedValue(MANAGER)
-    expect((await GET()).status).toBe(403)
+    const res = await GET()
+    expect(res.status).toBe(403)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
   })
 
   it('returns configuration and the redacted last error without caching', async () => {

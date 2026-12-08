@@ -5,7 +5,10 @@ import {
   clearSecretBrokerLastError,
   createConfiguredBroker,
   getCredential,
+  markSecretBrokerTest,
   missingVaultwardenEnv,
+  resetSecretBrokerTestCooldown,
+  secretBrokerTestCooldown,
   testSecretBroker,
   type SecretBrokerEnv,
 } from './secret-broker.server'
@@ -17,7 +20,11 @@ const ITEM = {
   id: ITEM_ID,
   name: 'BIDFOOD PORTAL',
   notes: 'account 12345',
-  login: { username: 'buyer@example.com', password: 'portal-password', totp: null },
+  login: {
+    username: 'buyer@example.com',
+    password: 'portal-password',
+    totp: 'otpauth://totp/bidfood?secret=ABC',
+  },
 }
 
 const ENV: SecretBrokerEnv = {
@@ -55,6 +62,7 @@ function fakeRunner(overrides: {
       stderr: '',
       timedOut: false,
       failedToStart: false,
+      outputOverflow: false,
       ...override,
     }
   }
@@ -73,6 +81,7 @@ async function failureOf(promise: Promise<unknown>): Promise<SecretBrokerError> 
 
 beforeEach(() => {
   clearSecretBrokerLastError()
+  resetSecretBrokerTestCooldown()
 })
 
 describe('createConfiguredBroker', () => {
@@ -128,6 +137,38 @@ describe('createConfiguredBroker', () => {
       expect((error as SecretBrokerError).message).toContain('http(s)')
     }
   })
+
+  it('rejects a vault URL that carries a query or fragment', () => {
+    for (const url of [
+      'https://vault.internal/?token=proxy-secret',
+      'https://vault.internal/#fragment',
+    ]) {
+      try {
+        createConfiguredBroker({ ...ENV, VAULTWARDEN_URL: url })
+        throw new Error('EXPECTED A REJECTION')
+      } catch (error) {
+        expect((error as SecretBrokerError).code).toBe('BROKER_DISABLED')
+        expect((error as SecretBrokerError).message).toContain('http(s)')
+      }
+    }
+    // And the status route never exposes the token either.
+    expect(
+      brokerStatus({ ...ENV, VAULTWARDEN_URL: 'https://vault.internal/?token=proxy-secret' })
+        .serverUrl,
+    ).toBeNull()
+  })
+})
+
+describe('test route cooldown', () => {
+  it('reports the remaining cooldown and resets', () => {
+    expect(secretBrokerTestCooldown(1_000)).toBe(0)
+    markSecretBrokerTest(1_000)
+    expect(secretBrokerTestCooldown(1_000)).toBe(5_000)
+    expect(secretBrokerTestCooldown(5_000)).toBe(1_000)
+    expect(secretBrokerTestCooldown(6_000)).toBe(0)
+    resetSecretBrokerTestCooldown()
+    expect(secretBrokerTestCooldown(1_000)).toBe(0)
+  })
 })
 
 describe('testSecretBroker', () => {
@@ -141,13 +182,14 @@ describe('testSecretBroker', () => {
     expect(result).toEqual({
       ok: true,
       broker: 'vaultwarden',
-      fields: { username: true, password: true, totp: false, notes: true },
+      fields: { username: true, password: true, totp: true, notes: true },
       durationMs: expect.any(Number),
     })
     const serialised = JSON.stringify(result)
     expect(serialised).not.toContain('portal-password')
     expect(serialised).not.toContain('buyer@example.com')
     expect(serialised).not.toContain('account 12345')
+    expect(serialised).not.toContain('otpauth://totp/bidfood')
     expect(serialised).not.toContain(SESSION)
   })
 
@@ -155,7 +197,14 @@ describe('testSecretBroker', () => {
     let called = false
     const run: BwRunner = async () => {
       called = true
-      return { code: 0, stdout: '', stderr: '', timedOut: false, failedToStart: false }
+      return {
+        code: 0,
+        stdout: '',
+        stderr: '',
+        timedOut: false,
+        failedToStart: false,
+        outputOverflow: false,
+      }
     }
 
     const result = await testSecretBroker(`vaultwarden://item/${ITEM_ID}`, {}, run)
@@ -242,7 +291,7 @@ describe('getCredential', () => {
     expect(credential).toEqual({
       username: 'buyer@example.com',
       password: 'portal-password',
-      totp: null,
+      totp: 'otpauth://totp/bidfood?secret=ABC',
       notes: 'account 12345',
     })
   })

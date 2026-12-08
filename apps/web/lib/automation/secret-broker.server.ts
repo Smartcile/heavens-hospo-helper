@@ -72,6 +72,28 @@ export type SecretBrokerTestResult = SecretBrokerTestSuccess | SecretBrokerTestF
 
 let lastError: BrokerErrorSummary | null = null
 
+// ADMIN test route throttle. A test is a full login + unlock, and the vault
+// rate-limits machine accounts; 5 s is enough to stop a double-click storm.
+const TEST_COOLDOWN_MS = 5_000
+let lastTestStartedAt = 0
+
+/** Remaining cooldown in ms (0 = allowed). Process-local, in memory. */
+export function secretBrokerTestCooldown(now: number = Date.now()): number {
+  if (lastTestStartedAt === 0) return 0
+  const remaining = lastTestStartedAt + TEST_COOLDOWN_MS - now
+  return remaining > 0 ? remaining : 0
+}
+
+/** Start the cooldown before a test runs so concurrent requests cannot both pass. */
+export function markSecretBrokerTest(now: number = Date.now()): void {
+  lastTestStartedAt = now
+}
+
+/** Test seam. */
+export function resetSecretBrokerTestCooldown(): void {
+  lastTestStartedAt = 0
+}
+
 /** Test seam — the status route reads the in-memory summary. */
 export function clearSecretBrokerLastError(): void {
   lastError = null
