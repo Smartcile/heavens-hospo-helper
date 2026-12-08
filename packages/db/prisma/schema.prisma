@@ -524,6 +524,7 @@ model Venue {
   ftpClaims           FtpClaim[]
   staffParkingPlates  StaffParkingPlate[]
   staffParkingPlateRequests StaffParkingPlateRequest[]
+  staffParkingAreas   StaffParkingArea[]
   customerGroups      CustomerGroup[]
   customerMemberships CustomerMembership[]
   breachNotices       BreachNotice[]
@@ -5344,12 +5345,37 @@ model FtpSettings {
   venue Venue @relation(fields: [venueId], references: [id])
 }
 
+// A named place staff are allowed to park (#240 PR 2). Staff carparks are
+// deliberately separate from FtpParkingType (customer 4-hour areas) and from
+// venue Area (rooms/floor plans). A plate row belongs to exactly one area.
+model StaffParkingArea {
+  id        String    @id @default(uuid())
+  venueId   String
+  name      String // ALL CAPS
+  notes     String?
+  isActive  Boolean   @default(true)
+  sortOrder Int       @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  venue    Venue                     @relation(fields: [venueId], references: [id])
+  plates   StaffParkingPlate[]
+  requests StaffParkingPlateRequest[]
+
+  // Spans soft-deleted rows too, so the boot backfill revives an area by name
+  // rather than duplicating it.
+  @@unique([venueId, name])
+  @@index([venueId, isActive])
+}
+
 // The approved plate(s) a staff member currently holds. Multiple rows per
 // person are allowed (e.g. two cars). Retiring keeps the history.
 model StaffParkingPlate {
   id              String    @id @default(uuid())
   venueId         String
   staffId         String
+  staffParkingAreaId String?
   plate           String
   status          String    @default("ACTIVE") // ACTIVE | RETIRED
   enteredInSystem Boolean   @default(false)
@@ -5363,19 +5389,23 @@ model StaffParkingPlate {
 
   venue Venue @relation(fields: [venueId], references: [id])
   staff Staff @relation(fields: [staffId], references: [id])
+  area  StaffParkingArea? @relation(fields: [staffParkingAreaId], references: [id])
 
   @@index([venueId, staffId])
   @@index([venueId, plate])
   @@index([venueId, enteredInSystem])
+  @@index([venueId, staffParkingAreaId])
 }
 
 // Append-only submission for a first plate, an extra plate or a change. A
 // manager approves/rejects; nothing changes on the staff member's record until
-// approved. `reason` is required once the person already has a plate.
+// approved. `reason` is required once the person already has a plate in the
+// target area.
 model StaffParkingPlateRequest {
   id              String    @id @default(uuid())
   venueId         String
   staffId         String
+  staffParkingAreaId String?
   plate           String
   previousPlate   String?
   reason          String?
@@ -5389,9 +5419,11 @@ model StaffParkingPlateRequest {
 
   venue Venue @relation(fields: [venueId], references: [id])
   staff Staff @relation(fields: [staffId], references: [id])
+  area  StaffParkingArea? @relation(fields: [staffParkingAreaId], references: [id])
 
   @@index([venueId, status])
   @@index([venueId, staffId])
+  @@index([venueId, staffParkingAreaId])
 }
 
 // A breach / infringement notice. Staff submit their own parking/vehicle
