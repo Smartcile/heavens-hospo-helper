@@ -217,6 +217,26 @@ describe('WorkerTipsClient', () => {
     render(<WorkerTipsClient canApprove canIssue />)
     await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
     expect(screen.queryByText(/APPROVE ALL/)).toBeNull()
+    // The stray PLANNED row also loses per-person approval while locked.
+    expect(screen.queryByText('APPROVE')).toBeNull()
+  })
+
+  it('hides APPROVE ALL when the manager cannot approve', async () => {
+    globalThis.fetch = vi.fn(() =>
+      json({ periods: [PLANNED_PERIOD] }),
+    ) as unknown as typeof fetch
+
+    render(<WorkerTipsClient canApprove={false} canIssue />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+    expect(screen.queryByText(/APPROVE ALL/)).toBeNull()
+  })
+
+  it('hides APPROVE ALL when no share is planned', async () => {
+    globalThis.fetch = vi.fn(() => json({ periods: [PERIOD] })) as unknown as typeof fetch
+
+    render(<WorkerTipsClient canApprove canIssue />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+    expect(screen.queryByText(/APPROVE ALL/)).toBeNull()
   })
 
   it('gates MARK ISSUED on canIssue independently of canApprove', async () => {

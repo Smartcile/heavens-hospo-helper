@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server'
 const { prisma, getServerSession, guardAccess, getManagerVenueId } = vi.hoisted(() => ({
   prisma: {
     tipsShare: { findFirst: vi.fn(), count: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
+    $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -39,6 +40,14 @@ const share = (over: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // The approval transition runs in an interactive transaction; hand the
+  // callback the same prisma mock.
+  prisma.$transaction.mockImplementation(async (arg: unknown) => {
+    if (typeof arg === 'function') {
+      return (arg as (tx: typeof prisma) => Promise<unknown>)(prisma)
+    }
+    return Promise.all(arg as unknown[])
+  })
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
   getManagerVenueId.mockReturnValue(null)

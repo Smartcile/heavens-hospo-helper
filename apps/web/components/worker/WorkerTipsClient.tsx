@@ -333,7 +333,7 @@ export function WorkerTipsClient({ canApprove, canIssue }: WorkerTipsClientProps
                           )
                         )}
 
-                        {share.status === 'PLANNED' && canApprove && (
+                        {share.status === 'PLANNED' && canApprove && !locked && (
                           <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
                             <Input
                               label="Approval note (optional)"

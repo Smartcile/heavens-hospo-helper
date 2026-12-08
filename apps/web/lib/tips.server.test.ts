@@ -28,7 +28,15 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  prisma.$transaction.mockImplementation(async (ops: unknown[]) => Promise.all(ops))
+  // Supports both transaction forms used in this file: the array form
+  // (`maybeFullyIssuePeriod`) and the interactive callback form (approval).
+  prisma.$transaction.mockImplementation(async (arg: unknown) => {
+    if (typeof arg === 'function') {
+      return (arg as (tx: typeof prisma) => Promise<unknown>)(prisma)
+    }
+    if (Array.isArray(arg)) return Promise.all(arg)
+    throw new Error('unexpected transaction argument')
+  })
   prisma.tipsShare.updateMany.mockResolvedValue({ count: 2 })
   prisma.tipsPeriod.updateMany.mockResolvedValue({ count: 1 })
 })
@@ -113,6 +121,7 @@ describe('approveTipsShareRow', () => {
         approvedAt: expect.any(Date),
       }),
     })
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
   })
 
   it('reports a lost race as NOT_PLANNED', async () => {
@@ -152,6 +161,7 @@ describe('approveAllTipsShares', () => {
         approvedAt: expect.any(Date),
       }),
     })
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
   })
 
   it('is idempotent on a double tap — 200 with everything skipped', async () => {
