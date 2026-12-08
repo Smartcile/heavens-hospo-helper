@@ -84,7 +84,7 @@ describe('PUT /api/admin/automation/jobs/[id]', () => {
     expect(res.status).toBe(200)
     expect(tx.automationJob.update).toHaveBeenCalledWith({
       where: { id: 'job1' },
-      data: { name: 'NEW NAME', status: 'ACTIVE', scope: { from: '2026-12-01' } },
+      data: { name: 'NEW NAME', status: 'ACTIVE', scope: { from: '2026-12-01', to: null } },
     })
     expect(tx.automationAuditEvent.create).toHaveBeenCalledWith({
       data: expect.objectContaining({

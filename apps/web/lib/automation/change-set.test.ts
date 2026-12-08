@@ -87,7 +87,8 @@ describe('automation change-set grouping and summary', () => {
     const { groups, orphans } = groupChangesForReview([childA, parent, childB, orphan])
     expect(groups).toHaveLength(1)
     expect(groups[0].change.id).toBe('p')
-    expect(groups[0].children.map((c) => c.id)).toEqual(['c1', 'c2'])
+    expect(groups[0].children.map((c) => c.change.id)).toEqual(['c1', 'c2'])
+    expect(groups[0].children.every((c) => c.depth === 1)).toBe(true)
     expect(orphans.map((c) => c.id)).toEqual(['o'])
   })
 
@@ -99,7 +100,37 @@ describe('automation change-set grouping and summary', () => {
       { ...change({ id: 'z' }), sortOrder: 1 },
     ])
     expect(groups.map((g) => g.change.id)).toEqual(['z', 'p'])
-    expect(groups[1].children.map((c) => c.id)).toEqual(['c1', 'c2'])
+    expect(groups[1].children.map((c) => c.change.id)).toEqual(['c1', 'c2'])
+  })
+
+  it('flattens depth-2+ descendants into the nearest root group with a depth marker', () => {
+    const deep = change({ id: 'deep', parentChangeId: 'c1' })
+    const deeper = change({ id: 'deeper', parentChangeId: 'deep' })
+    const { groups, orphans } = groupChangesForReview([parent, childA, deep, deeper])
+    expect(orphans).toEqual([])
+    expect(groups).toHaveLength(1)
+    expect(groups[0].children.map((c) => [c.change.id, c.depth])).toEqual([
+      ['c1', 1],
+      ['deep', 2],
+      ['deeper', 3],
+    ])
+  })
+
+  it('never hides a change: every input id appears exactly once in groups or orphans', () => {
+    const deep = change({ id: 'deep', parentChangeId: 'c1' })
+    const cyclicA = change({ id: 'ca', parentChangeId: 'cb' })
+    const cyclicB = change({ id: 'cb', parentChangeId: 'ca' })
+    const orphanDeep = change({ id: 'od', parentChangeId: 'orphan' })
+    const input = [parent, childA, childB, orphan, deep, cyclicA, cyclicB, orphanDeep]
+    const { groups, orphans } = groupChangesForReview(input)
+    const seen = [
+      ...groups.map((g) => g.change.id),
+      ...groups.flatMap((g) => g.children.map((c) => c.change.id)),
+      ...orphans.map((c) => c.id),
+    ]
+    expect(seen.sort()).toEqual(input.map((c) => c.id).sort())
+    expect(new Set(seen).size).toBe(seen.length)
+    expect(orphans.map((c) => c.id).sort()).toEqual(['ca', 'cb', 'o', 'od'])
   })
 
   it('counts statuses, roots/children, exceptions and approvable changes', () => {
@@ -136,6 +167,49 @@ describe('automation change-set approval planning', () => {
     expect(plan.ok).toBe(false)
     expect(plan.errors).toEqual(['CHANGE c NEEDS ITS PARENT APPROVED FIRST'])
     expect(plan.status).toBe('PENDING_APPROVAL')
+  })
+
+  it('refuses a child whose parent is present but blocked by an exception', () => {
+    const blockedParent = change({ id: 'p', exceptionCode: 'SUPPLIER_UNCONFIRMED' })
+    const plan = planChangeApproval([blockedParent, child], { approve: ['p', 'c'] })
+    expect(plan.ok).toBe(false)
+    expect(plan.errors).toContain('CHANGE p HAS AN EXCEPTION')
+    expect(plan.errors).toContain('CHANGE c NEEDS ITS PARENT APPROVED FIRST')
+    expect(plan.approved).toEqual([])
+  })
+
+  it('refuses a child whose parent is present but not PENDING', () => {
+    const settledParent = change({ id: 'p', status: 'REJECTED' })
+    const plan = planChangeApproval([settledParent, child], { approve: ['p', 'c'] })
+    expect(plan.ok).toBe(false)
+    expect(plan.errors).toContain('CHANGE p IS NOT PENDING')
+    expect(plan.errors).toContain('CHANGE c NEEDS ITS PARENT APPROVED FIRST')
+    expect(plan.approved).toEqual([])
+  })
+
+  it('refuses a grandchild when its parent chain is not effectively approvable', () => {
+    const deep = change({ id: 'deep', parentChangeId: 'c' })
+    const plan = planChangeApproval([parent, child, deep], { approve: ['c', 'deep'] })
+    expect(plan.ok).toBe(false)
+    expect(plan.errors).toContain('CHANGE c NEEDS ITS PARENT APPROVED FIRST')
+    expect(plan.errors).toContain('CHANGE deep NEEDS ITS PARENT APPROVED FIRST')
+    expect(plan.approved).toEqual([])
+  })
+
+  it('never puts an overlapping approve/reject id in both results', () => {
+    const plan = planChangeApproval([parent], { approve: ['p'], reject: ['p'] })
+    expect(plan.ok).toBe(false)
+    expect(plan.errors).toContain('CHANGE p CANNOT BE APPROVED AND REJECTED')
+    expect(plan.approved).toEqual([])
+    expect(plan.rejected).toEqual(['p'])
+  })
+
+  it('keeps an approved parent and rejected child disjoint', () => {
+    const plan = planChangeApproval([parent, child], { approve: ['p'], reject: ['c'] })
+    expect(plan.ok).toBe(true)
+    expect(plan.approved).toEqual(['p'])
+    expect(plan.rejected).toEqual(['c'])
+    expect(plan.status).toBe('PARTIALLY_APPROVED')
   })
 
   it('rejects a parent and auto-rejects its children', () => {

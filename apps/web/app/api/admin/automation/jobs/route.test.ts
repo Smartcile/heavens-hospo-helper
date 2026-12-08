@@ -115,4 +115,30 @@ describe('POST /api/admin/automation/jobs', () => {
     expect(res.status).toBe(400)
     expect(tx.automationJob.create).not.toHaveBeenCalled()
   })
+
+  it('rejects a scope that tries to carry a credential or arbitrary JSON', async () => {
+    const secret = await POST(
+      postReq({ name: 'JOB', scope: { from: '2026-11-01', credential: 'vaultwarden://item/x' } }),
+    )
+    expect(secret.status).toBe(400)
+    expect(tx.automationJob.create).not.toHaveBeenCalled()
+
+    const nested = await POST(
+      postReq({ name: 'JOB', scope: { from: '2026-11-01', session: { token: 'abc' } } }),
+    )
+    expect(nested.status).toBe(400)
+    expect(tx.automationJob.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid or reversed scope dates', async () => {
+    const invalid = await POST(postReq({ name: 'JOB', scope: { from: '2026-13-01' } }))
+    expect(invalid.status).toBe(400)
+    expect(tx.automationJob.create).not.toHaveBeenCalled()
+
+    const reversed = await POST(
+      postReq({ name: 'JOB', scope: { from: '2026-12-01', to: '2026-11-01' } }),
+    )
+    expect(reversed.status).toBe(400)
+    expect(tx.automationJob.create).not.toHaveBeenCalled()
+  })
 })

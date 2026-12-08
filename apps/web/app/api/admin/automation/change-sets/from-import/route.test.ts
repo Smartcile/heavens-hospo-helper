@@ -8,7 +8,7 @@ const { getServerSession, guardAccess, prisma, tx } = vi.hoisted(() => ({
     supplier: { findFirst: vi.fn() },
     inventoryItem: { findMany: vi.fn() },
     purchaseOrder: { findFirst: vi.fn() },
-    supplierInvoice: { create: vi.fn() },
+    supplierInvoice: { findFirst: vi.fn(), create: vi.fn() },
     supplierItemCode: { upsert: vi.fn() },
     supplierItemAlias: { upsert: vi.fn() },
     $transaction: vi.fn(),
@@ -66,6 +66,7 @@ beforeEach(() => {
   prisma.supplier.findFirst.mockResolvedValue({ id: 'sup1', name: 'ACME FOODS' })
   prisma.inventoryItem.findMany.mockResolvedValue([{ id: 'i1' }])
   prisma.purchaseOrder.findFirst.mockResolvedValue(null)
+  prisma.supplierInvoice.findFirst.mockResolvedValue(null)
   prisma.$transaction.mockImplementation(async (fn: (client: typeof tx) => unknown) => fn(tx))
   tx.automationChangeSet.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
     id: 'cs1',
@@ -167,5 +168,32 @@ describe('POST /api/admin/automation/change-sets/from-import', () => {
   it('rejects a missing invoice number', async () => {
     const res = await POST(req({ ...PREVIEW, header: { invoiceDate: '2026-11-30' } }))
     expect(res.status).toBe(400)
+  })
+
+  it('rejects an unparsable invoice or due date with a 400 instead of a 500', async () => {
+    const invoice = await POST(
+      req({ ...PREVIEW, header: { ...PREVIEW.header, invoiceDate: 'not-a-date' } }),
+    )
+    expect(invoice.status).toBe(400)
+    expect(await invoice.json()).toEqual({ error: 'INVALID INVOICE DATE' })
+
+    const due = await POST(req({ ...PREVIEW, header: { ...PREVIEW.header, dueDate: '2026-13-99' } }))
+    expect(due.status).toBe(400)
+    expect(await due.json()).toEqual({ error: 'INVALID DUE DATE' })
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('flags a likely duplicate invoice as a non-approvable exception without creating it', async () => {
+    prisma.supplierInvoice.findFirst.mockResolvedValue({ id: 'existing-invoice' })
+    const res = await POST(req(PREVIEW))
+    expect(res.status).toBe(201)
+
+    const data = tx.automationChangeSet.create.mock.calls[0][0].data
+    expect(data.summary).toMatchObject({ possibleDuplicate: true })
+    expect(data.changes.create[0]).toMatchObject({
+      exceptionCode: 'POSSIBLE_DUPLICATE',
+      exceptionMessage: 'INVOICE NUMBER ALREADY EXISTS',
+    })
+    expect(prisma.supplierInvoice.create).not.toHaveBeenCalled()
   })
 })

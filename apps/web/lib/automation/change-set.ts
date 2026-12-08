@@ -118,34 +118,60 @@ export function summariseChangeSet(
   return summary
 }
 
-export interface ChangeGroup<T> {
+export interface GroupedChild<T> {
   change: T
-  children: T[]
+  /** 1 = direct child of the group's root; 2+ = flattened depth-2+ descendant. */
+  depth: number
 }
 
-/** Groups depth-1 child changes under their parent; unknown parents surface as orphans. */
+export interface ChangeGroup<T> {
+  change: T
+  children: GroupedChild<T>[]
+}
+
+/**
+ * Groups changes under their nearest depth-0 root. A depth-2+ descendant is
+ * flattened into the root's group with its depth marker (never silently
+ * dropped), and an unknown/cyclic ancestry surfaces the change as an orphan.
+ */
 export function groupChangesForReview<T extends StatusLike & { sortOrder?: number | null }>(
   changes: readonly T[],
 ): { groups: ChangeGroup<T>[]; orphans: T[] } {
   const byId = new Map(changes.map((change) => [change.id, change]))
   const roots: T[] = []
-  const childrenByParent = new Map<string, T[]>()
+  const childrenByRoot = new Map<string, GroupedChild<T>[]>()
   const orphans: T[] = []
 
+  function rootOf(change: T): { root: T; depth: number } | null {
+    let cursor: T | undefined = change
+    let depth = 0
+    const seen = new Set<string>()
+    while (cursor) {
+      if (seen.has(cursor.id)) return null // cycle — surface it, never hide it
+      seen.add(cursor.id)
+      const parentId = cursor.parentChangeId
+      if (!parentId) return depth === 0 ? null : { root: cursor, depth }
+      const parent = byId.get(parentId)
+      if (!parent) return null
+      cursor = parent
+      depth += 1
+    }
+    return null
+  }
+
   for (const change of changes) {
-    const parentId = change.parentChangeId
-    if (!parentId) {
+    if (!change.parentChangeId) {
       roots.push(change)
       continue
     }
-    const parent = byId.get(parentId)
-    if (!parent || parent.id === change.id) {
+    const resolved = rootOf(change)
+    if (!resolved) {
       orphans.push(change)
       continue
     }
-    const bucket = childrenByParent.get(parentId) ?? []
-    bucket.push(change)
-    childrenByParent.set(parentId, bucket)
+    const bucket = childrenByRoot.get(resolved.root.id) ?? []
+    bucket.push({ change, depth: resolved.depth })
+    childrenByRoot.set(resolved.root.id, bucket)
   }
 
   const byOrder = (a: T, b: T) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.id.localeCompare(b.id)
@@ -155,7 +181,7 @@ export function groupChangesForReview<T extends StatusLike & { sortOrder?: numbe
   return {
     groups: roots.map((change) => ({
       change,
-      children: (childrenByParent.get(change.id) ?? []).sort(byOrder),
+      children: (childrenByRoot.get(change.id) ?? []).sort((a, b) => byOrder(a.change, b.change)),
     })),
     orphans,
   }
@@ -179,9 +205,11 @@ export interface ApprovalPlan {
  * Plans an approve/reject decision batch.
  *
  * Rules: a change with an exception can never be approved; a child cannot be
- * approved unless its parent is approved in the same batch (or already
- * approved/applied); rejecting a parent rejects its pending/approved children.
- * The caller decides what to do with `ok: false` (Phase D returns 422).
+ * approved unless its parent is effectively approvable in this batch (not just
+ * present in the request) or already APPROVED/APPLIED. Rejecting a parent
+ * rejects its not-yet-settled descendants. Rejection wins when an id appears in
+ * both inputs, so `approved` and `rejected` are always disjoint. The caller
+ * decides what to do with `ok: false` (Phase D returns 422).
  */
 export function planChangeApproval(
   changes: readonly StatusLike[],
@@ -191,43 +219,74 @@ export function planChangeApproval(
   const errors: string[] = []
   const approveSet = new Set(input.approve ?? [])
   const rejectSet = new Set(input.reject ?? [])
-  const blockedApprove = new Set<string>()
+  const overlap = new Set<string>()
 
   for (const id of approveSet) {
     if (!byId.has(id)) errors.push(`UNKNOWN CHANGE ${id}`)
-    if (rejectSet.has(id)) errors.push(`CHANGE ${id} CANNOT BE APPROVED AND REJECTED`)
+    if (rejectSet.has(id)) {
+      errors.push(`CHANGE ${id} CANNOT BE APPROVED AND REJECTED`)
+      overlap.add(id)
+    }
   }
   for (const id of rejectSet) {
     if (!byId.has(id)) errors.push(`UNKNOWN CHANGE ${id}`)
   }
 
-  for (const id of approveSet) {
+  // A rejected parent rejects not-yet-settled descendants (including depth-2+).
+  // Rejection wins over an approval of the same record.
+  const rejectDescendants = (parentId: string) => {
+    for (const candidate of changes) {
+      if (candidate.parentChangeId !== parentId) continue
+      if (candidate.status === 'APPLIED' || candidate.status === 'FAILED') continue
+      if (rejectSet.has(candidate.id)) continue
+      rejectSet.add(candidate.id)
+      approveSet.delete(candidate.id)
+      rejectDescendants(candidate.id)
+    }
+  }
+  for (const id of [...rejectSet]) rejectDescendants(id)
+  for (const id of overlap) approveSet.delete(id)
+
+  const cache = new Map<string, boolean>()
+  const visiting = new Set<string>()
+  const isApprovable = (id: string): boolean => {
+    if (cache.has(id)) return cache.get(id) as boolean
+    if (visiting.has(id)) return false
+    const change = byId.get(id)
+    if (!change || !approveSet.has(id) || rejectSet.has(id)) return false
+    if (change.status !== 'PENDING' || change.exceptionCode) return false
+    if (change.parentChangeId) {
+      const parent = byId.get(change.parentChangeId)
+      if (!parent) return false
+      const parentAlreadyApproved = parent.status === 'APPROVED' || parent.status === 'APPLIED'
+      if (!parentAlreadyApproved) {
+        visiting.add(id)
+        const parentApprovable = isApprovable(parent.id)
+        visiting.delete(id)
+        if (!parentApprovable) return false
+      }
+    }
+    cache.set(id, true)
+    return true
+  }
+
+  for (const id of [...approveSet]) {
     const change = byId.get(id)
     if (!change) continue
     if (change.status !== 'PENDING') {
       errors.push(`CHANGE ${id} IS NOT PENDING`)
-      blockedApprove.add(id)
       continue
     }
     if (change.exceptionCode) {
       errors.push(`CHANGE ${id} HAS AN EXCEPTION`)
-      blockedApprove.add(id)
       continue
     }
-    if (change.parentChangeId) {
-      const parent = byId.get(change.parentChangeId)
-      const parentApproved =
-        approveSet.has(change.parentChangeId) ||
-        parent?.status === 'APPROVED' ||
-        parent?.status === 'APPLIED'
-      if (!parent || !parentApproved) {
-        errors.push(`CHANGE ${id} NEEDS ITS PARENT APPROVED FIRST`)
-        blockedApprove.add(id)
-      }
+    if (!isApprovable(id)) {
+      errors.push(`CHANGE ${id} NEEDS ITS PARENT APPROVED FIRST`)
     }
   }
 
-  for (const id of rejectSet) {
+  for (const id of [...rejectSet]) {
     const change = byId.get(id)
     if (!change) continue
     if (change.status === 'APPLIED' || change.status === 'FAILED' || change.status === 'REJECTED') {
@@ -235,32 +294,19 @@ export function planChangeApproval(
     }
   }
 
-  // Rejecting a parent rejects its not-yet-settled children too.
-  for (const id of [...rejectSet]) {
-    for (const candidate of changes) {
-      if (candidate.parentChangeId !== id) continue
-      if (candidate.status === 'APPLIED' || candidate.status === 'FAILED') continue
-      rejectSet.add(candidate.id)
-      approveSet.delete(candidate.id)
-    }
-  }
+  const approved = [...approveSet].filter((id) => isApprovable(id))
+  const approvedSet = new Set(approved)
+  const rejected = [...rejectSet].filter((id) => {
+    const change = byId.get(id)
+    if (!change) return false
+    if (!(change.status === 'PENDING' || change.status === 'APPROVED')) return false
+    return !approvedSet.has(id)
+  })
+  const rejectedSet = new Set(rejected)
 
-  const approved: string[] = []
-  const rejected: string[] = []
   const projected: ChangeStatus[] = changes.map((change) => {
-    if (
-      approveSet.has(change.id) &&
-      change.status === 'PENDING' &&
-      !change.exceptionCode &&
-      !blockedApprove.has(change.id)
-    ) {
-      approved.push(change.id)
-      return 'APPROVED'
-    }
-    if (rejectSet.has(change.id) && (change.status === 'PENDING' || change.status === 'APPROVED')) {
-      rejected.push(change.id)
-      return 'REJECTED'
-    }
+    if (approvedSet.has(change.id)) return 'APPROVED'
+    if (rejectedSet.has(change.id)) return 'REJECTED'
     return change.status
   })
 

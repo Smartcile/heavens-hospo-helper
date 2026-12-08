@@ -18,6 +18,7 @@ import {
   targetKindLabel,
   type ChangeAction,
   type ChangeStatus,
+  type GroupedChild,
   type TargetKind,
 } from '@/lib/automation/change-set'
 import { describeAuditAction, sortAuditNewestFirst } from '@/lib/automation/audit'
@@ -867,15 +868,15 @@ function ChangeGroupRow({
   childChanges,
 }: {
   change: ChangeRow
-  childChanges: ChangeRow[]
+  childChanges: GroupedChild<ChangeRow>[]
 }) {
   return (
     <div className="border border-grey-mid">
       <ChangeCard change={change} />
       {childChanges.length > 0 && (
         <div className="border-l border-grey-mid ml-2 pl-2 space-y-2 py-2 pr-2">
-          {childChanges.map((child) => (
-            <ChangeCard key={child.id} change={child} child />
+          {childChanges.map(({ change: child, depth }) => (
+            <ChangeCard key={child.id} change={child} child depth={depth} />
           ))}
         </div>
       )}
@@ -886,10 +887,12 @@ function ChangeGroupRow({
 function ChangeCard({
   change,
   child = false,
+  depth = 1,
   orphan = false,
 }: {
   change: ChangeRow
   child?: boolean
+  depth?: number
   orphan?: boolean
 }) {
   const diffs = diffChange(change.beforeJson ?? {}, change.afterJson ?? {})
@@ -906,6 +909,11 @@ function ChangeCard({
           {orphan && (
             <div className="font-mono text-2xs uppercase text-danger">
               PARENT MISSING — SHOWN FOR REVIEW
+            </div>
+          )}
+          {child && depth > 1 && (
+            <div className="font-mono text-2xs uppercase text-warning">
+              DEPTH {depth} — FLATTENED INTO THIS GROUP
             </div>
           )}
           {change.exceptionCode && (

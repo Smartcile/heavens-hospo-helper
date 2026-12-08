@@ -38,6 +38,15 @@ interface ImportPreviewBody {
   lines?: RawLine[]
 }
 
+type OptionalDateResult = { ok: true; date: Date | null } | { ok: false }
+
+function parseOptionalDate(value: string | null | undefined): OptionalDateResult {
+  if (value === undefined || value === null || value === '') return { ok: true, date: null }
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return { ok: false }
+  return { ok: true, date }
+}
+
 /**
  * SAVE AS CHANGE SET (manual-import bridge, #231 Phase A).
  *
@@ -150,11 +159,27 @@ export async function POST(req: NextRequest) {
   }
 
   const totals = invoiceTotals(lineData)
-  const invoiceDate = body.header?.invoiceDate ? new Date(body.header.invoiceDate) : null
-  const dueDate = body.header?.dueDate ? new Date(body.header.dueDate) : null
+  const parsedInvoiceDate = parseOptionalDate(body.header?.invoiceDate)
+  if (!parsedInvoiceDate.ok) {
+    return NextResponse.json({ error: 'INVALID INVOICE DATE' }, { status: 400 })
+  }
+  const parsedDueDate = parseOptionalDate(body.header?.dueDate)
+  if (!parsedDueDate.ok) {
+    return NextResponse.json({ error: 'INVALID DUE DATE' }, { status: 400 })
+  }
+  const invoiceDate = parsedInvoiceDate.date
+  const dueDate = parsedDueDate.date
   const currency = body.header?.currency || 'NZD'
   const title =
     String(body.title ?? '').trim() || `MANUAL IMPORT — ${supplier.name} ${number}`
+
+  // Duplicate signal only — Phase A never blocks or writes an invoice. The
+  // change is marked as an exception so it can never be approved silently.
+  const existingInvoice = await prisma.supplierInvoice.findFirst({
+    where: { venueId, supplierId: supplier.id, number },
+    select: { id: true },
+  })
+  const possibleDuplicate = Boolean(existingInvoice)
 
   const afterJson = {
     supplierId: supplier.id,
@@ -183,6 +208,7 @@ export async function POST(req: NextRequest) {
     subtotal: round2(totals.subtotal),
     gst: round2(totals.gst),
     total: round2(totals.total),
+    possibleDuplicate,
   }
   const changeSummary = `INVOICE ${number} · ${supplier.name} · $${round2(totals.total).toFixed(2)}`
 
@@ -206,6 +232,8 @@ export async function POST(req: NextRequest) {
               summary: changeSummary,
               afterJson: afterJson as unknown as Prisma.InputJsonValue,
               status: 'PENDING',
+              exceptionCode: possibleDuplicate ? 'POSSIBLE_DUPLICATE' : null,
+              exceptionMessage: possibleDuplicate ? 'INVOICE NUMBER ALREADY EXISTS' : null,
               sortOrder: 0,
             },
           ],
@@ -227,6 +255,7 @@ export async function POST(req: NextRequest) {
           total: round2(totals.total),
           lineCount: lineData.length,
           source: 'MANUAL_IMPORT',
+          possibleDuplicate,
         },
         note: 'SAVED FROM MANUAL INVOICE IMPORT',
       }) as unknown as Prisma.AutomationAuditEventUncheckedCreateInput,

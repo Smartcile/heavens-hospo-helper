@@ -5,19 +5,13 @@ import { authOptions } from '@/lib/auth'
 import { guardAccess } from '@/lib/permissions'
 import { resolvePurchasingVenue } from '@/lib/purchasing-api'
 import { auditEventData } from '@/lib/automation/audit'
+import { parseJobScope } from '@/lib/automation/job'
 
 const JOB_STATUSES = ['DRAFT', 'ACTIVE', 'PAUSED'] as const
 type JobStatus = (typeof JOB_STATUSES)[number]
 
 function isJobStatus(value: unknown): value is JobStatus {
   return typeof value === 'string' && (JOB_STATUSES as readonly string[]).includes(value)
-}
-
-function scopeValue(value: unknown): Prisma.InputJsonValue | null | undefined {
-  if (value === null || value === '') return null
-  if (value === undefined) return undefined
-  if (typeof value !== 'object' || Array.isArray(value)) return undefined
-  return value as Prisma.InputJsonValue
 }
 
 type RouteContext = { params: { id: string } }
@@ -89,8 +83,12 @@ export async function PUT(req: NextRequest, { params }: RouteContext) {
     data.status = body.status
   }
   if (body?.scope !== undefined) {
-    const scope = scopeValue(body.scope)
-    if (scope !== undefined) data.scope = scope ?? Prisma.DbNull
+    const parsedScope = parseJobScope(body.scope)
+    if (!parsedScope.ok) return NextResponse.json({ error: parsedScope.error }, { status: 400 })
+    data.scope =
+      parsedScope.scope === null
+        ? Prisma.DbNull
+        : (parsedScope.scope as unknown as Prisma.InputJsonValue)
   }
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ error: 'NOTHING TO UPDATE' }, { status: 400 })

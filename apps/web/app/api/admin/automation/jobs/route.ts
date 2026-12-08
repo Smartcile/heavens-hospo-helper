@@ -5,18 +5,13 @@ import { authOptions } from '@/lib/auth'
 import { guardAccess } from '@/lib/permissions'
 import { resolvePurchasingVenue } from '@/lib/purchasing-api'
 import { auditEventData } from '@/lib/automation/audit'
+import { parseJobScope } from '@/lib/automation/job'
 
 const JOB_STATUSES = ['DRAFT', 'ACTIVE', 'PAUSED'] as const
 type JobStatus = (typeof JOB_STATUSES)[number]
 
 function isJobStatus(value: unknown): value is JobStatus {
   return typeof value === 'string' && (JOB_STATUSES as readonly string[]).includes(value)
-}
-
-function scopeValue(value: unknown): Prisma.InputJsonValue | undefined {
-  if (value === undefined || value === null || value === '') return undefined
-  if (typeof value !== 'object' || Array.isArray(value)) return undefined
-  return value as Prisma.InputJsonValue
 }
 
 export async function GET(req: NextRequest) {
@@ -70,10 +65,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'INVALID STATUS' }, { status: 400 })
   }
   const status = isJobStatus(body?.status) ? body.status : 'DRAFT'
-  const scope = scopeValue(body?.scope)
+  const parsedScope = parseJobScope(body?.scope)
+  if (!parsedScope.ok) return NextResponse.json({ error: parsedScope.error }, { status: 400 })
+  const scope = parsedScope.scope
 
   // Only the allow-listed fields are persisted. A credential or secret value
-  // posted by an old client is ignored — jobs never store a secret.
+  // posted by an old client is ignored — jobs never store a secret, and the
+  // scope itself only accepts a validated from/to date window.
   const job = await prisma.$transaction(async (tx) => {
     const created = await tx.automationJob.create({
       data: {
@@ -81,7 +79,7 @@ export async function POST(req: NextRequest) {
         name,
         description,
         status,
-        ...(scope !== undefined ? { scope } : {}),
+        ...(scope ? { scope: scope as unknown as Prisma.InputJsonValue } : {}),
         createdById: session.user.id,
       },
     })
