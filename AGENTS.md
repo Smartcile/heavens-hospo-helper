@@ -141,7 +141,8 @@ BudgetDayAllocation shape) → `prisma db push --accept-data-loss` (with a
 `--force-reset` fallback for ancient DBs) → `db:migrate-furniture` →
 `db:migrate-uom` → `db:migrate-step-links` + `db:backfill-guide-audiences` →
 `db:migrate-timeoff` → `db:migrate-areas` →
-`db:migrate-availability-comments` → `db:migrate-tips-shares` →
+`db:migrate-availability-comments` → `db:migrate-availability-series-start` →
+`db:migrate-tips-shares` →
 `db:migrate-guide-retrain` → `db:seed` (idempotent) →
 `db:seed-help` (Heavenly Help sync, writes only
 changed articles) → `next start -H 0.0.0.0 -p 3000`.
@@ -184,14 +185,18 @@ cd packages/db && npx prisma studio
 `docker-entrypoint.sh` unless noted): `db:migrate-budget`,
 `db:migrate-furniture`, `db:migrate-uom`, `db:migrate-step-links`,
 `db:backfill-guide-audiences`, `db:migrate-timeoff`,
-`db:migrate-areas`, `db:migrate-availability-comments`, `db:migrate-tips-shares`,
+`db:migrate-areas`, `db:migrate-availability-comments`,
+`db:migrate-availability-series-start` (backfills the stored series start per
+staff+series), `db:migrate-tips-shares`,
 `db:migrate-guide-retrain` (stamps `lastSignificantChangeAt = updatedAt` for
 guides with `version > 1`).
 Manual/dev-only:
 `db:migrate-to-guides` (not wired — the legacy Training models now only exist
 to keep old deployments migratable), `db:migrate-calendar-feeds` (no longer
 booted since #252; it now reuses `googleEmbedToIcal` and skips venues with
-`calendarImportEnabled: false`), `db:backfill-orders`,
+`calendarImportEnabled: false`), `db:migrate-timeoff-blocks` (deliberately
+never booted — it rewrites manager-approved evidence; run it once by hand to
+normalise legacy "time off but fully available" rows), `db:backfill-orders`,
 `db:mock-furniture`, `db:mock-menu`, `db:verify-furniture`.
 
 ## ENVIRONMENT VARIABLES
@@ -755,8 +760,9 @@ CLOCKS · PAYROLL** (`lib/hub-tabs.ts` `TEAM_TABS`). `/admin/staff`, `/admin/ros
 `@@unique([staffId,date])`) is the unified availability/time-off store:
 15-minute `segments` windows, `type AVAILABLE | UNAVAILABLE | PREFERRED`
 (PREFERRED = legacy casual opt-in), `timeOff` flag, `status PENDING | APPROVED |
-DECLINED`, optional `seriesId`/`seriesEndDate` for weekly repeats (materialised
-one row per occurrence, 104-week horizon when "no end"). Pure logic in
+DECLINED`, optional `seriesId`/`seriesStartDate`/`seriesEndDate` for weekly
+repeats (materialised one row per occurrence, 104-week horizon when "no end").
+Pure logic in
 `lib/availability.ts` (70 tests — window algebra, `autoComplement` = anything
 not AVAILABLE is UNAVAILABLE, free-window algebra (`freeWindows` /
 `freeWindowsFrom` / `describeFreeWindows`), series helpers, presets, the weekly
@@ -790,8 +796,8 @@ its stored plan. FILTER STAFF narrows the grid only (never the approvals queue)
 and groups with no matching staff are hidden. Notes show on worker month/week
 cells, the admin grid, edit-request previews and worker pending-request cards.
 Routes: `/api/admin/availability` (+ `/clear`, `/review` incl. `NOTE`, `/[id]`
-PATCH notes/reviewNote/lock, `/requests/[id]`, `/delete-series`,
-`/unlock-series`), `/api/worker/availability`
+PATCH notes/reviewNote/lock/leave-processed, `/requests/[id]`, `/delete-series`,
+`/series`, `/locks`, `/locks/unlock`, `/time-off`), `/api/worker/availability`
 (`/[id]` PATCH notes;
 the worker `/clear` and `/[id]` DELETE both return 403 — clearing is a manager
 action — plus `/requests/[id]`). Guards:
@@ -823,14 +829,18 @@ The shared `AvailabilityDayEditor` renders locked days read-only for admins
 (`LOCKED — UNLOCK TO EDIT`, `UNLOCK`, comments still writable) and lets workers
 submit a change request (`SEND CHANGE REQUEST`).
 
-**UNLOCK SERIES (#162).** A series day also offers **`UNLOCK SERIES`** (ADMIN or
-`team.availability.edit`). It opens a per-date review list (every occurrence,
-with `N OF M DAYS LOCKED`) and clears the lock on the selected dates — default
-all locked dates, with `SELECT ALL` / `CLEAR` to exclude a stray day. It only
-touches rows with that exact `seriesId`, so a day detached with a THIS edit
-(`seriesId: null`) keeps its own manual lock. `GET
-/api/admin/availability/unlock-series` returns the review list; `POST` unlocks
-the whole series (or the subset sent as `dates`).
+**Day-level locks only + lock history (#264, built 2026-12).** There is no
+series-lock concept: `UNLOCK SERIES` and `GET/POST
+/api/admin/availability/unlock-series` are removed. Every lock writer records an
+`AvailabilityLockEvent` (`LOCK | UNLOCK`, actor, reason, soft delete; indexes
+`(venueId, date)` / `(staffId, date)`) — the series/admin write lock, a
+single-day review APPROVE, the `/[id]` PATCH, `unlockAvailabilityDays` and the
+bulk unlock. The `🔒 LOCKS` pop-up beside HISTORY has LOCKED NOW (grouped by
+person) + HISTORY (every lock/unlock event), filters, `LOCKED BY/AT/REASON`,
+`LOCKED n× · LAST UNLOCKED …`, and multi-select bulk unlock (cap 200). A lock
+from before this change shows `LOCKED SINCE <lockedAt>`. `GET
+/api/admin/availability/locks` feeds it; the series read side moved to `GET
+/api/admin/availability/series`, so DELETE SERIES keeps its per-date review.
 
 **Legacy review notes (#61).** `StaffAvailability.reviewNote` and
 `AvailabilityEditRequest.reviewNote` are historical columns. The old separate
@@ -922,11 +932,13 @@ stay 403. Only the admin grid supports
 route one day at a time with `scope: 'THIS'` (no bulk API). Users with
 `team.availability.edit` also get **`LOCK SELECTED (n)`** and
 **`UNLOCK SELECTED (n)`** beside clear: a small confirmation modal takes an
-optional reason for locking, then loops
-`PATCH /api/admin/availability/[id]` with `{ locked: true, lockedReason }` (or
-`{ locked: false, lockedReason: null }` to unlock) for each populated selected
-day (blank and already in the target state are skipped and counted). There is
-no bulk-lock/bulk-unlock API and no worker-side lock action.
+optional reason for locking, then LOCK SELECTED loops
+`PATCH /api/admin/availability/[id]` with `{ locked: true, lockedReason }`
+while UNLOCK SELECTED uses the bulk
+`POST /api/admin/availability/locks/unlock` (`{ ids, reason? }`, cap 200) — for
+populated selected days only (blank and already in the target state are skipped
+and counted) — and every lock/unlock writes a lock event. There is no bulk-lock
+API and no worker-side lock action.
 Selection is one row/range and clears on navigation. `+ ADD WINDOW` uses
 `addWorkingWindow` so a day whose windows already cover all 24 hours (where a
 plain `addWindow` would silently no-op) gains an editable row. A non-normalised
@@ -936,22 +948,23 @@ gap that persists instead of merging straight back.
 **Popup has no CLEAR; series actions.** The day editor
 (`AvailabilityDayEditor`) no longer renders a CLEAR button (worker or admin) —
 clearing is main-screen only (`SELECT DAYS` → `CLEAR SELECTED (n)`). A series day
-gets **`UNLOCK SERIES`** and **`DELETE SERIES`** (ADMIN or
-`team.availability.edit`). DELETE uses the same per-date review modal and keeps
-`JUST THIS DAY` / `FROM THIS DAY ONWARDS` / `WHOLE SERIES`; the dates the
-manager selected are sent as `unlockDates`, so **UNLOCK & DELETE** actually
-removes them instead of silently skipping. It posts to
-`POST /api/admin/availability/delete-series` (reuses `clearAvailability` with
-`bypass`, soft-deletes), still reports any locked day the manager did **not**
-select in `skipped`, and dismisses pending `AvailabilityEditRequest` rows for
-the removed dates. Nothing is unlocked unless the client sends `unlockDates`.
+gets **`DELETE SERIES`** (ADMIN or `team.availability.edit`). DELETE uses the
+same per-date review modal and keeps `JUST THIS DAY` / `FROM THIS DAY ONWARDS` /
+`WHOLE SERIES`; the dates the manager selected are sent as `unlockDates`, so
+**UNLOCK & DELETE** actually removes them instead of silently skipping. It posts
+to `POST /api/admin/availability/delete-series` (reuses `clearAvailability` with
+`bypass`, soft-deletes) and unlocks only the selected in-scope dates through
+`unlockAvailabilityDays` (recording lock events); it still reports any locked day
+the manager did **not** select in `skipped`, and dismisses pending
+`AvailabilityEditRequest` rows for the removed dates. Nothing is unlocked unless
+the client sends `unlockDates`.
 Managers keep the grid clear; the old `/clear` route is unchanged. The
 admin review card labels a CLEAR request by its scope — `CLEAR THIS DAY` /
 `REMOVE SERIES FROM THIS DAY` / `REMOVE WHOLE SERIES`. A pending request whose
-target days are still locked shows **`UNLOCK & APPLY`**: it unlocks those dates
-(series via `/unlock-series`, a detached day via the `/[id]` lock PATCH) and then
-applies the request, so an accepted request really happens; if the apply still
-returns 409 the request stays pending.
+target days are still locked shows **`UNLOCK & APPLY`**: it unlocks the
+request's exact locked target rows by id through `unlockAvailabilityDays`
+(recording lock events) and then applies the request, so an accepted request
+really happens; if the apply still returns 409 the request stays pending.
 
 The worker view
 defaults to **WEEKLY** and remembers the toggle in
@@ -999,6 +1012,86 @@ weekly series, the modal also offers **JUST THESE DAYS** (standalone copies) or
 **WEEKLY SERIES** (weeks / no-end, starting from the first dragged day). The
 worker availability view has no drag-fill — workers tap a day to edit. Rectangle
 hit-testing is the shared `lib/cell-fill.ts`.
+
+**Declined declarations restore (#250, built 2026-12).** `StaffAvailability`
+gains `previousState Json?` (the APPROVED day a PENDING declaration replaces) and
+`declinedAt DateTime?` (the "was declined" stamp kept on a restored day).
+`availabilitySnapshot` captures only an existing APPROVED row; a
+PENDING-over-PENDING write keeps the earliest snapshot, a DECLINED/new row
+captures nothing, and an identical write returns `UNCHANGED` without clearing the
+marker. DECLINE restores `type`/`isAllDay`/`segments`/`timeOff` + `APPROVED`
+with a `status: 'PENDING'` guard, keeps the manager as the review audit, and
+**never** restores the lock, series membership, notes or review stamps. A day
+with no snapshot keeps the DECLINED proposal + `declinedAt`. One `SYSTEM`
+comment per restored day records `DECLINED <day> — REQUESTED …, REVERTED TO …`
+plus the manager note (not mirrored onto `notes`), and the review response gains
+`reverted: string[]`. The marker clears on a later approval or successful write;
+CANCEL still just soft-deletes (a manager who cancels rather than declines keeps
+the old behaviour — open follow-up).
+
+**Time off blocks availability (#266, built 2026-12).** The invariant is
+`timeOff ⇒ at least one blocked window`, enforced in `buildAvailabilityPayload`
+for **both** worker and admin saves (400
+`TIME OFF MUST BLOCK SOME OF THE DAY …`). Ticking TIME OFF on a fully free day
+flips it to all-day UNAVAILABLE on the toggle edge only; a half day keeps the
+available windows and blocks the leave part. A worker save that would make a
+live PENDING/APPROVED time-off day fully available is filed as an
+`AvailabilityEditRequest` instead of overwriting the leave; changing your own
+leave window still saves directly, and admin writes never file a request. The
+approval queue chip reads `TIME OFF — CHECK PAY / EXTERNAL ENTRY`, and the
+request card warns `REMOVES TIME OFF` (including CLEAR requests; declined rows
+are not treated as live leave). Legacy "time off + fully available" rows are
+normalised by the **manual** `db:migrate-timeoff-blocks` script (never wired into
+boot — it rewrites manager-approved evidence); until it runs, re-saving such a
+row is rejected with the invariant message.
+
+**Time off to process (#270, built 2026-12).** `StaffAvailability` gains
+`leaveProcessedAt` / `leaveProcessedById` / `leaveProcessedNote` — an
+operational checklist marker, **not payroll**. The admin availability toolbar has
+`TIME OFF TO PROCESS (n)` beside HISTORY, backed by
+`GET /api/admin/availability/time-off` (`team.availability.view`; venue-local
+last 90 → next 90 days, person/state filters, 500-row cap + `truncated`).
+`PATCH /api/admin/availability/[id]` accepts
+`{ leaveProcessed, leaveProcessedNote }`: PROCESS requires an APPROVED time-off
+day (400 otherwise) and stamps the actor; UNDO clears all three. Each action
+writes a `SYSTEM` comment in the same transaction and deliberately does **not**
+mirror onto `notes`. The marker survives an identical/no-op write (lock, re-tag,
+unchanged series day) and clears when the leave content changes, time off is
+removed or a soft-deleted row is revived; #250's snapshot excludes it. The
+toolbar badge is venue-wide and unwindowed, so existing approved leave shows as
+TO PROCESS until handled. The day editor shows
+`PAY / EXTERNAL ENTRY: TO PROCESS` / `PROCESSED <date> — <note>` with MARK
+PROCESSED / UNDO (admin only; workers never see it).
+
+**Overlapping series safety (#264 PR 1, built 2026-12).** A series is the rows
+tagged with its `seriesId`; `seriesStartDate DateTime? @db.Date` now stores the
+declared start (backfilled by the boot-wired
+`db:migrate-availability-series-start`, min date per staff+series, never moved
+forward). A FROM edit expands `[anchor, declared end]` (or the 104-week horizon);
+ALL expands `[seriesStartDate, end]`; `repeat` only changes the end. Before any
+write, `lib/availability-series.ts` detects overlapping series and standalone
+cadence days; an unconfirmed request returns **409**
+`{ error: 'OVERLAPPING SERIES', conflicts, takeoverDates, locked, needs:
+'OVERLAP' | 'LOCKED' | 'BOTH' }`. The confirmation offers **MERGE** (admin only;
+one series over the union and the edited availability applied to every day),
+**TAKE OVER** (keep both; this series owns the shared dates, the other is trimmed
+and re-pinned) or **ADJUST**; workers may only take over/cancel, and a locked
+target turns the whole worker plan into an edit request. `unlockOnly` +
+`confirmUnlock: true` clears exactly the planned locked dates in one transaction
+and never writes availability. A taken-over series is re-pinned (start/end
+recomputed; no rows = gone) inside the write transaction; stored edit requests
+carry `takeoverSeriesIds` so APPLY re-pins too. Notices list the exact
+skipped/taken-over dates (`describeSkippedDates`, 5 + `+N MORE`). Drag-fill
+SERIES now hard-fails on an overlap with an instruction to open the day and
+confirm; a deliberate one-off inside an expanded range is absorbed (the
+confirmation says so).
+
+**Sticky admin grid headers (#265, built 2026-12).** The roster and availability
+grids are both capped inner scrollers (`max-h-[70vh]`, `overscroll-contain`,
+`data-scroll-key`), so the day-of-week row pins while the grid scrolls. Stacking
+is corner 30 > day header 20 > pinned staff/shift content 10, and the pinned
+header background is opaque. Scroll restore, drag-fill and in-place refresh are
+unchanged; the worker phone month header is untouched.
 
 **Roster** — `/admin/team?tab=roster` (`RosterClient`, 14 tests): week/day grid,
 staff grouped by derived Position (drag headers; persisted `Position.sortOrder`),
@@ -3916,17 +4009,30 @@ largest-remainder method, so the payouts add up exactly to the pool (never a
 cent lost or invented). `suggestedAmount` stays advisory/unrounded.
 
 **Status flow.** `TipsShareStatus` = `PLANNED → APPROVED → ISSUED →
-FULLY_ISSUED`. A manager approves each person (`PATCH
-/api/admin/tips/[id]/shares/[shareId]` `{ action: 'APPROVE', note? }`; guard
-`performance.tips.approve`; conditional `updateMany`, so a double tap is a
-409). Issuance is the **admin in worker view** (`POST
-/api/worker/tips/[shareId]/issue` `{ note? }`, APPROVED only, 409 otherwise).
-`maybeFullyIssuePeriod` stamps `TipsPeriod.fullyIssuedAt` and flips every row to
-`FULLY_ISSUED` automatically once the last person is paid.
+FULLY_ISSUED`. Approval is per person from admin (`PATCH
+/api/admin/tips/[id]/shares/[shareId]` `{ action: 'APPROVE', note? }`;
+`performance.tips.approve`; conditional `updateMany`, so a double tap is a 409)
+or from the phone (`POST /api/worker/tips/[shareId]/approve`, optional note
+≤500), and `POST /api/worker/tips/periods/[periodId]/approve-all` approves the
+batch after a confirmation (`{ approved, skipped }`; an idempotent double tap
+returns 200 with `approved: 0`). Issuance is `POST
+/api/worker/tips/[shareId]/issue` `{ note? }` (APPROVED only, 409 otherwise)
+with `performance.tips.issue`. Once **any** live share is `ISSUED` /
+`FULLY_ISSUED` the period is locked: approval (single or bulk, admin or worker)
+returns **409 `PERIOD IS LOCKED`**. `maybeFullyIssuePeriod` still stamps
+`TipsPeriod.fullyIssuedAt` and flips every row to `FULLY_ISSUED` automatically
+once the last person is paid.
 
-**Access + UI.** Tips are **not** a floor-staff feature: `lib/worker-tips-access.ts`
-(`workerMayAccessTips`) allows only ADMIN/MANAGER in the worker view, and the
-dashboard requests the status-only summary only for them. The admin
+**Access + UI.** Tips are **not** a floor-staff feature:
+`lib/worker-tips-access.ts` `resolveWorkerTipsAccess({ role, restricted,
+grants })` returns `{ allowed, canApprove, canIssue }` — `allowed` is the
+`performance.tips.view` grant, approve/issue are independent grants, ADMIN and
+an unrestricted MANAGER bypass, and floor STAFF get nothing.
+`lib/worker-tips-access.server.ts` backs the routes, and `GET
+/api/worker/tips/access` returns the three flags; the dashboard tile renders
+only when the status route answers 200. A restricted manager now needs the
+grants (behaviour change). The new `performance.tips.issue` key is in the FOH
+preset and `OWNER` inherits it; no schema change. The admin
 `/admin/tips` page (`TipsClient`) creates periods, enters cash/pos totals and
 shares, approves with notes and renders the **admin-only** distribution PDF
 (`GET /api/admin/tips/[id]/pdf`, `lib/tips-pdf.ts`). Both dashboards show a
@@ -4261,6 +4367,9 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `lib/array.ts` — `moveItem` | ✅ |
 | `lib/cell-fill.ts` — `fillRect`, `fillTargets`, `inFillRect` (drag-fill rectangles), `dayRange`, `toggleSelection` (bulk-clear selection) | ✅ (11 tests) |
 | `lib/availability-comments.ts` / `availability-comments.server.ts` - source/limit + real calendar-date validation; mirror the newest live body onto notes | ✅ (2 + 2 tests) |
+| `lib/availability-series.test.ts` — declared series start/range expansion (FROM/ALL), overlap detection, takeover/merge planning, re-pinning | ✅ (17 tests) |
+| `lib/availability-leave.test.ts` — time-off invariant helpers, leave comment bodies, approval/request chips, processed-marker rules | ✅ (13 tests) |
+| `lib/availability-locks.test.ts` — lock counts, `LOCKED n× · LAST UNLOCKED`, history labels, caps + filters | ✅ (14 tests) |
 | `packages/db/prisma/availability-comment-backfill.ts` - legacy column conversion, deterministic refs, tombstone/legacyRef boot planner | ✅ (11 tests) |
 | `lib/use-scroll-restore.ts` — `captureScroll`, `restoreScroll`, `useScrollRestore` (in-place refresh) | ✅ (4 tests) |
 | `lib/use-live-refresh.ts` — `shouldPoll` + `useLiveRefresh` (visibility-gated interval, focus/visibility refresh, SSE `streamUrl` open/message debounce/error fallback, cleanup) | ✅ (13 tests) |
@@ -4355,6 +4464,7 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `lib/permissions/registry.ts` — `PERMISSION_TREE`, presets, `completeGrantSet` | ✅ (16 tests) |
 | `lib/image-annotations.ts` / `image-thumb.ts` | ✅ (24 + 4) |
 | `lib/tips.ts` / `swiftpos.ts` / `swiftpos-staff.ts` / `woo-pairing.ts` / `woo-oauth.ts` / `woo-categories.ts` | ✅ (tested) |
+| `lib/worker-tips-access.test.ts` — `resolveWorkerTipsAccess` grant matrix (`allowed` = view, independent approve/issue, ADMIN + unrestricted MANAGER bypass, floor STAFF denied) | ✅ (8 tests) |
 | `lib/swiftpos-products.ts` — product parsing, link/orphan/duplicate report, category grouping | ✅ (7 tests) |
 | `lib/swiftpos-dockets.ts` — docket parsing (unzoned timestamps), window + supported minutes | ✅ (8 tests) |
 | `lib/swiftpos.server.ts` — paged `fetchProducts` cap, `fetchKitchenDockets` window, problem-detail errors | ✅ (6 tests) |
@@ -4452,9 +4562,12 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | Target | Coverage |
 |---|---|
 | `app/api/admin/availability/route.test.ts` — GET includes the off-range edit request's current row; POST returns the locked-day 409 | ✅ (2 tests) |
-| `app/api/admin/availability/review/route.test.ts` — NOTE actions; APPROVE locks only a single day; only APPROVED rows supersede pending requests (a DECLINED occurrence never covers one) | ✅ (9 tests) |
+| `app/api/admin/availability/review/route.test.ts` — NOTE actions; APPROVE locks only a single day and writes a lock event only when a pending row was approved; only APPROVED rows supersede pending requests (a DECLINED occurrence never covers one); DECLINE restores a captured APPROVED state, writes the revert comment and keeps the proposal when there is no snapshot | ✅ (18 tests) |
 | `app/api/admin/availability/requests/[id]/route.test.ts` — APPLY 409 LOCKED/PAST/RESOLVED + partial apply; DISCARD/MARK_APPLIED | ✅ (6 tests) |
-| `app/api/admin/availability/unlock-series/route.test.ts` — series review list, whole/selected unlock, explicit empty `dates` 400, ADMIN venue access | ✅ (13 tests) |
+| `app/api/admin/availability/series/route.test.ts` — series read for DELETE SERIES, admin venue selection, malformed dates | ✅ (7 tests) |
+| `app/api/admin/availability/locks/route.test.ts` — locked rows + history, person/status filters, caps, admin venue selection | ✅ (14 tests) |
+| `app/api/admin/availability/locks/unlock/route.test.ts` — auth/grant, id/venue filtering, cap 200, reason, delegated unlock | ✅ (8 tests) |
+| `app/api/admin/availability/time-off/route.test.ts` — approved-leave window, person/state filters, 500-row cap + `truncated`, admin venue selection | ✅ (10 tests) |
 | `app/api/admin/availability/delete-series/route.test.ts` — scope filtering, `unlockDates` constrained to the requested scope, ADMIN venue access, all-locked 409 | ✅ (10 tests) |
 | `app/api/admin/availability/comments/route.test.ts` - auth, venue scope + explicit venueId, restricted-manager canAdd/canDelete, MANAGER stamping, delete, impossible date | ✅ (13 tests) |
 | `app/api/worker/availability/comments/route.test.ts` - auth, own-day scope, WORKER_APP stamping, toggle-gated own delete, impossible date | ✅ (9 tests) |
@@ -4509,6 +4622,8 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `app/api/admin/parking/staff-plates/[id]/review/route.test.ts` — 404/403, invalid action, double review 409, reject, approve replaces plate | ✅ (6 tests) |
 | `app/api/admin/parking/staff-plates/[id]/route.test.ts` — 404/403, mark entered, clear stamp | ✅ (4 tests) |
 | `app/api/worker/parking/staff-plate/route.test.ts` — auth, disabled, own plates, note required, add/change, other owner | ✅ (8 tests) |
+| `app/api/worker/tips/[shareId]/approve/route.test.ts` — grants + venue, note cap, PERIOD IS LOCKED 409, atomic per-row approval | ✅ (8 tests) |
+| `app/api/worker/tips/periods/[periodId]/approve-all/route.test.ts` — grants + venue, PERIOD IS LOCKED 409, idempotent double tap (`approved: 0`) | ✅ (7 tests) |
 
 ## PRE-COMMIT CHECKLIST
 
