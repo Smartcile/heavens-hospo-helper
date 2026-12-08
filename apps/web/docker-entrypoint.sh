@@ -88,6 +88,14 @@ echo "▸ Backfilling availability notes into comment threads (post-sync)..."
 npm run db:migrate-availability-comments || echo "⚠ Availability comment backfill failed (see error above) — continuing to start the app."
 
 echo ""
+echo "▸ Backfilling availability series start dates (post-sync)..."
+# Every live series row records the earliest date of its staff + series group
+# as the declared series start, so an ALL edit expands from the true start even
+# after an overlapping series has taken the early days. Only fills a missing /
+# later start; never moves a recorded start forward. Idempotent.
+npm run db:migrate-availability-series-start || echo "⚠ Availability series-start backfill failed (see error above) — continuing to start the app."
+
+echo ""
 echo "▸ Backfilling legacy tips JSON onto TipsShare rows (post-sync)..."
 # The old per-period JSON is kept as legacyShares; every period without any
 # TipsShare row gets its people rebuilt once. A period that already has rows
