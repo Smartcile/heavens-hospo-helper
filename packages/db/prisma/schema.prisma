@@ -531,6 +531,14 @@ model Venue {
   staffBreaches       StaffBreach[]
   ivvyBeos            IvvyBeo[]
   calendarNotifications CalendarNotification[]
+  // Supplier-document automation (#231 Phase A). Additive only: jobs, runs,
+  // persisted change sets, an append-only audit and per-record claims.
+  automationJobs          AutomationJob[]
+  automationJobRuns       AutomationJobRun[]
+  automationChangeSets    AutomationChangeSet[]
+  automationChanges       AutomationChange[]
+  automationAuditEvents   AutomationAuditEvent[]
+  automationRecordClaims  AutomationRecordClaim[]
 }
 
 // One read-only iVvy connection per HHH venue (#233). HHH only ever reads
@@ -5781,4 +5789,251 @@ model WeatherAlert {
 
   @@unique([ruleId, date])
   @@index([venueId, date])
+}
+
+// --- SUPPLIER-DOCUMENT AUTOMATION (#231 Phase A) ---
+//
+// Phase A is persistence + review only: jobs and runs are defined and listed,
+// a manual invoice-import preview can be stored as a change set, and every
+// action lands in an append-only audit. There is no browser, no secret broker,
+// no approval action and no apply/write to a domain record in this phase.
+//
+// A change set is immutable once submitted; later phases add approval and
+// apply. `AutomationChange.parentChangeId` groups an invoice with its future
+// cost/stock children. Claims are keyed by `venueId + lockKey` and are revived
+// on re-acquire (soft-deleted rows keep the unique key).
+
+enum AutomationJobStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+}
+
+enum AutomationRunStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum AutomationChangeSetStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  PARTIALLY_APPROVED
+  REJECTED
+  APPLIED
+  FAILED
+}
+
+enum AutomationChangeSetSource {
+  JOB
+  MANUAL_IMPORT
+}
+
+// Forward-compatible target kinds: Phase E writes invoices, delivery dates,
+// inventory cost/stock and links purchase orders. Phase A only persists the
+// SUPPLIER_INVOICE kind (the manual-import bridge).
+enum AutomationTargetKind {
+  SUPPLIER_INVOICE
+  DELIVERY
+  INVENTORY_PRICE
+  INVENTORY_STOCK
+  PURCHASE_ORDER
+}
+
+enum AutomationChangeAction {
+  CREATE
+  UPDATE
+  ADJUST
+}
+
+enum AutomationChangeStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  APPLIED
+  FAILED
+}
+
+model AutomationJob {
+  id          String              @id @default(uuid())
+  venueId     String
+  name        String
+  description String?
+  status      AutomationJobStatus @default(DRAFT)
+  // Free-form run scope, e.g. { from: "2026-11-01", to: "2026-11-30" }. Never
+  // holds a credential or secret — a job stores no secret value at all.
+  scope       Json?
+  lastRunAt   DateTime?
+  createdById String? // attribution only (a plain Staff id)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  deletedAt   DateTime?
+
+  venue       Venue                 @relation(fields: [venueId], references: [id])
+  runs        AutomationJobRun[]
+  changeSets  AutomationChangeSet[]
+  auditEvents AutomationAuditEvent[]
+
+  @@index([venueId, status])
+  @@index([venueId, createdAt])
+}
+
+model AutomationJobRun {
+  id             String              @id @default(uuid())
+  venueId        String
+  jobId          String
+  status         AutomationRunStatus @default(QUEUED)
+  mode           String              @default("PLAN") // PLAN | APPLY (apply arrives in a later phase)
+  triggeredById  String?
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  errorCode      String?
+  errorMessage   String?
+  // Redacted structured log only. Credentials, cookies and session tokens are
+  // never written here.
+  logJson        Json?
+  screenshotPath String?
+  changeSetId    String? // set when the run produced a change set
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  deletedAt      DateTime?
+
+  venue       Venue                 @relation(fields: [venueId], references: [id])
+  job         AutomationJob         @relation(fields: [jobId], references: [id])
+  changeSet   AutomationChangeSet?  @relation(fields: [changeSetId], references: [id])
+  auditEvents AutomationAuditEvent[]
+
+  @@index([venueId, jobId, createdAt])
+  @@index([venueId, status])
+}
+
+model AutomationChangeSet {
+  id           String                    @id @default(uuid())
+  venueId      String
+  jobId        String?
+  status       AutomationChangeSetStatus @default(DRAFT)
+  source       AutomationChangeSetSource @default(MANUAL_IMPORT)
+  title        String
+  note         String?
+  // Display snapshot (supplier, invoice number, totals) for the list without
+  // loading every change.
+  summary      Json?
+  supersedesId String?
+  submittedAt  DateTime?
+  approvedAt   DateTime?
+  approvedById String?
+  rejectedAt   DateTime?
+  rejectedById String?
+  appliedAt    DateTime?
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+  deletedAt    DateTime?
+
+  venue       Venue                 @relation(fields: [venueId], references: [id])
+  job         AutomationJob?        @relation(fields: [jobId], references: [id])
+  supersedes  AutomationChangeSet?  @relation("AutomationChangeSetSupersedes", fields: [supersedesId], references: [id])
+  superseded  AutomationChangeSet[] @relation("AutomationChangeSetSupersedes")
+  changes     AutomationChange[]
+  runs        AutomationJobRun[]
+  auditEvents AutomationAuditEvent[]
+
+  @@index([venueId, status])
+  @@index([venueId, createdAt])
+  @@index([jobId])
+}
+
+model AutomationChange {
+  id               String                  @id @default(uuid())
+  venueId          String
+  changeSetId      String
+  // An invoice change is the parent; future inventory cost/stock changes are
+  // its children. A child can never be approved ahead of its parent.
+  parentChangeId   String?
+  targetKind       AutomationTargetKind
+  targetRecordId   String? // existing record id for UPDATE; null for CREATE
+  externalKey      String? // stable idempotency key, e.g. invoice:<supplierId>:<number>
+  action           AutomationChangeAction
+  summary          String?
+  beforeJson       Json?
+  afterJson        Json?
+  status           AutomationChangeStatus @default(PENDING)
+  // Non-null = surfaced for a person, never approvable (e.g. AMBIGUOUS_ITEM).
+  exceptionCode    String?
+  exceptionMessage String?
+  approvedAt       DateTime?
+  approvedById     String?
+  appliedAt        DateTime?
+  sortOrder        Int                     @default(0)
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+  deletedAt        DateTime?
+
+  venue       Venue                   @relation(fields: [venueId], references: [id])
+  changeSet   AutomationChangeSet     @relation(fields: [changeSetId], references: [id])
+  parent      AutomationChange?       @relation("AutomationChangeChildren", fields: [parentChangeId], references: [id])
+  children    AutomationChange[]      @relation("AutomationChangeChildren")
+  auditEvents AutomationAuditEvent[]
+  claims      AutomationRecordClaim[]
+
+  @@index([changeSetId, sortOrder])
+  @@index([venueId, status])
+  @@index([targetKind, targetRecordId])
+  @@index([parentChangeId])
+}
+
+// Append-only: no updatedAt/deletedAt. Every row records who did what, to
+// which job/run/set/change, with the before/after value where applicable.
+model AutomationAuditEvent {
+  id          String   @id @default(uuid())
+  venueId     String
+  action      String // JOB_CREATED | JOB_UPDATED | CHANGE_SET_CREATED | ...
+  actorId     String? // attribution only (a plain Staff id)
+  jobId       String?
+  runId       String?
+  changeSetId String?
+  changeId    String?
+  field       String?
+  beforeJson  Json?
+  afterJson   Json?
+  note        String?
+  createdAt   DateTime @default(now())
+
+  venue     Venue                 @relation(fields: [venueId], references: [id])
+  job       AutomationJob?        @relation(fields: [jobId], references: [id])
+  run       AutomationJobRun?     @relation(fields: [runId], references: [id])
+  changeSet AutomationChangeSet?  @relation(fields: [changeSetId], references: [id])
+  change    AutomationChange?     @relation(fields: [changeId], references: [id])
+
+  @@index([venueId, createdAt])
+  @@index([changeSetId, createdAt])
+  @@index([jobId, createdAt])
+}
+
+// One concurrent holder per record. Phase E re-checks a claim before writing;
+// a released/expired/soft-deleted claim can be reclaimed (revived in place).
+model AutomationRecordClaim {
+  id             String                @id @default(uuid())
+  venueId        String
+  lockKey        String // invoice:<supplierId>:<number> | invoice:<id> | delivery:<id> | inventory:<id>
+  targetKind     AutomationTargetKind?
+  targetRecordId String?
+  changeId       String?
+  acquiredById   String?
+  acquiredAt     DateTime              @default(now())
+  expiresAt      DateTime?
+  releasedAt     DateTime?
+  note           String?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  deletedAt      DateTime?
+
+  venue  Venue             @relation(fields: [venueId], references: [id])
+  change AutomationChange? @relation(fields: [changeId], references: [id])
+
+  @@unique([venueId, lockKey])
+  @@index([venueId, expiresAt])
+  @@index([targetKind, targetRecordId])
 }

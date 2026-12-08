@@ -134,6 +134,20 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'approve', label: 'APPROVE / ACKNOWLEDGE' },
         ],
       },
+      {
+        // Supplier-document automation (#231). VIEW = jobs, runs, change sets
+        // and audit. CREATE = job definitions + saving an import preview as a
+        // change set. RUN and APPROVE exist for the later capture/apply
+        // phases and are deliberately not used by the Phase A routes.
+        key: 'automation',
+        label: 'AUTOMATION',
+        functions: [
+          { key: 'view', label: 'VIEW JOBS & CHANGE SETS' },
+          { key: 'create', label: 'CREATE / EDIT JOBS' },
+          { key: 'run', label: 'RUN PLANS & APPLY' },
+          { key: 'approve', label: 'APPROVE CHANGE SETS' },
+        ],
+      },
     ],
   },
   {

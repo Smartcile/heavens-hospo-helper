@@ -16,6 +16,7 @@ import { PantryBibleClient } from '@/components/admin/PantryBibleClient'
 import { StocktakeClient } from '@/app/admin/(protected)/stocktake/StocktakeClient'
 import { PurchaseOrdersClient } from '@/components/admin/PurchaseOrdersClient'
 import { SupplierInvoicesClient } from '@/components/admin/SupplierInvoicesClient'
+import { AutomationClient } from '@/components/admin/AutomationClient'
 
 interface OpsClientProps {
   role: string
@@ -29,6 +30,10 @@ interface OpsClientProps {
   linkedMenuIds?: string[]
   /** Customers → Parking Members uses the FTP routes (admin + unrestricted managers). */
   canManageFtp?: boolean
+  /** Ops → Inventory → Automation visibility (ops.automation.view). */
+  canViewAutomation?: boolean
+  /** Job definitions + saving an import preview as a change set. */
+  canCreateAutomation?: boolean
 }
 
 export function OpsClient({
@@ -39,6 +44,8 @@ export function OpsClient({
   canCreateGuides = true,
   linkedMenuIds = [],
   canManageFtp = true,
+  canViewAutomation = true,
+  canCreateAutomation = true,
 }: OpsClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -81,7 +88,16 @@ export function OpsClient({
         {area === 'inventory' && sub === 'pantry' && <PantryBibleClient {...venueProps} />}
         {area === 'inventory' && sub === 'stocktake' && <StocktakeClient {...venueProps} />}
         {area === 'inventory' && sub === 'purchasing' && <PurchaseOrdersClient {...venueProps} />}
-        {area === 'inventory' && sub === 'invoices' && <SupplierInvoicesClient {...venueProps} />}
+        {area === 'inventory' && sub === 'invoices' && (
+          <SupplierInvoicesClient {...venueProps} canSaveAsChangeSet={canCreateAutomation} />
+        )}
+        {area === 'inventory' && sub === 'automation' && (
+          <AutomationClient
+            {...venueProps}
+            canView={canViewAutomation}
+            canCreate={canCreateAutomation}
+          />
+        )}
       </div>
     </div>
   )

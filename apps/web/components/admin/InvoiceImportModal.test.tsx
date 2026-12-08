@@ -49,6 +49,7 @@ function json(data: unknown, status = 200) {
 
 let imports: Record<string, unknown>[] = []
 let commits: Record<string, unknown>[] = []
+let changeSets: Record<string, unknown>[] = []
 let duplicate = false
 
 function mockFetch() {
@@ -61,6 +62,10 @@ function mockFetch() {
       commits.push(JSON.parse(String(init?.body)))
       if (duplicate) return json({ error: 'INVOICE NUMBER ALREADY EXISTS' }, 409)
       return json({ invoice: { id: 'inv1' }, summary: {} }, 201)
+    }
+    if (href.startsWith('/api/admin/automation/change-sets/from-import')) {
+      changeSets.push(JSON.parse(String(init?.body)))
+      return json({ changeSet: { id: 'cs1', title: 'MANUAL IMPORT — ACME FOODS INV-1' } }, 201)
     }
     if (href.startsWith('/api/admin/supplier-invoices/import')) {
       imports.push(JSON.parse(String(init?.body)))
@@ -84,6 +89,7 @@ describe('InvoiceImportModal', () => {
   beforeEach(() => {
     imports = []
     commits = []
+    changeSets = []
     duplicate = false
     globalThis.fetch = mockFetch()
   })
@@ -152,5 +158,51 @@ describe('InvoiceImportModal', () => {
 
     await screen.findByText('INVOICE NUMBER ALREADY EXISTS')
     expect(commits).toHaveLength(1)
+  })
+
+  it('saves the reviewed preview as a change set without committing the invoice', async () => {
+    const onDone = vi.fn()
+
+    render(
+      <InvoiceImportModal
+        isOpen
+        onClose={() => {}}
+        suppliers={SUPPLIERS}
+        inventoryItems={ITEMS}
+        role="MANAGER"
+        venueId="v1"
+        onDone={onDone}
+        canSaveAsChangeSet
+      />,
+    )
+
+    await goToPreview()
+    fireEvent.click(screen.getByText('SAVE AS CHANGE SET'))
+
+    await screen.findByText(/SAVED AS CHANGE SET/)
+    expect(changeSets).toHaveLength(1)
+    expect(commits).toHaveLength(0)
+    expect(onDone).not.toHaveBeenCalled()
+    expect(changeSets[0]).toMatchObject({
+      supplierId: 's1',
+      header: { invoiceNumber: 'INV-1' },
+    })
+    expect((changeSets[0].lines as Record<string, unknown>[])).toHaveLength(2)
+  })
+
+  it('hides the change-set action without the create grant', async () => {
+    render(
+      <InvoiceImportModal
+        isOpen
+        onClose={() => {}}
+        suppliers={SUPPLIERS}
+        inventoryItems={ITEMS}
+        role="MANAGER"
+        venueId="v1"
+        onDone={() => {}}
+      />,
+    )
+    await goToPreview()
+    expect(screen.queryByText('SAVE AS CHANGE SET')).toBeNull()
   })
 })

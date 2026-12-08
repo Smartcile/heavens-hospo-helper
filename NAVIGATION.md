@@ -72,7 +72,7 @@ that area's fine tabs** (section 2). Old standalone pages redirect here.
 | **Bookings** | `/admin/ops?tab=bookings` | DIARY · TABLE · DELETED (see section 2) |
 | **Orders** | `/admin/ops?tab=orders` | ALL · SERVICE · KITCHEN · FOH · PRODUCTION · DOCKETS (see section 2) |
 | **Customers** | `/admin/ops?tab=customers` | BOOKING CUSTOMERS (phone/name search) · CUSTOMER DATABASES (imported member groups, HubSpot CSV import, SwiftPOS export, gift-card members, parking-type link) · PARKING MEMBERS (real 4-hour membership list) |
-| **Inventory & Stocktake** | `/admin/ops?tab=inventory` | INVENTORY · RECIPES · MENU ITEMS · PANTRY BIBLE · STOCKTAKE (see section 2) |
+| **Inventory & Stocktake** | `/admin/ops?tab=inventory` | INVENTORY · RECIPES · MENU ITEMS · PANTRY BIBLE · STOCKTAKE · PURCHASING · INVOICES · AUTOMATION (see section 2) |
 
 ### EVENTS group
 
@@ -132,7 +132,7 @@ area's **fine tabs** only. Sub-tab = URL
 │ MENU & SERVICES →  MENUS & CATEGORIES | SERVICES                       │
 │ BOOKINGS →        DIARY | TABLE | DELETED                             │
 │ ORDERS →          ALL | SERVICE | KITCHEN | FOH | PRODUCTION | DOCKETS  │
-│ INVENTORY & STOCKTAKE →  INVENTORY | RECIPES | MENU ITEMS | PANTRY BIBLE | STOCKTAKE | PURCHASING | INVOICES │
+│ INVENTORY & STOCKTAKE →  INVENTORY | RECIPES | MENU ITEMS | PANTRY BIBLE | STOCKTAKE | PURCHASING | INVOICES | AUTOMATION │
 │ CUSTOMERS →       BOOKING CUSTOMERS | PARKING MEMBERS                 │
 └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -145,7 +145,7 @@ Flow order: **Sell → Seat → Serve → Stock**.
 | **BOOKINGS** | `/admin/ops?tab=bookings` | Table reservations. DIARY (timeline), TABLE (tables × time grid with service windows, click-to-create, drag-resize), DELETED (recover with reseat + clash guard). Booking cards have a CUSTOMER button → slide-out customer drawer. Creates calendar events |
 | **ORDERS** | `/admin/ops?tab=orders` | Date-driven orders. Views: ALL / SERVICE / KITCHEN / FOH / PRODUCTION. Filters, saved views, + NEW ORDER. Detail popout: contact (VIEW CUSTOMER → drawer), booking controls, progress buttons, payment, items, Woo status push. DOCKETS: live SwiftPOS open-sale kitchen dockets at the pass (30 s refresh while visible, 30/60/120 min/ALL LINES windows, not-connected/error states) |
 | **CUSTOMERS** | `/admin/ops?tab=customers` | BOOKING CUSTOMERS: search by phone/name; detail opens the slide-out customer drawer (contact + booking history). CUSTOMER DATABASES: imported groups (RAYC, Yacht Club, Trust, Gift Cards) with area access, HubSpot CSV import + preview/clean/family editor, active/inactive, SwiftPOS export, the gift-card member sync, and linking a group to a parking type (SYNC TO PARKING copies members into the parking list). PARKING MEMBERS: the real membership-number database for the 4-hour kiosk (add/edit/delete, plates, type, ACTIVE/TEST badges) |
-| **INVENTORY & STOCKTAKE** | `/admin/ops?tab=inventory` | INVENTORY: master-detail stock system (FOOD/BEVERAGE/OTHER categories, AVAIL = total − placed, deep fields, equipment tracking, furniture form, SHOW DELETED; regular items tagged `CUSTOM`). RECIPES: prep/BOM editor only (ingredients, PANTRY BIBLE references, sub-recipes, yield, instructions); no price/POS/image. MENU ITEMS: the sold products — optional recipe attach, price, descriptions/image, allergens (AllergenPicker), SWIFT POS code, ITEM LINKS (serves/drawdown) and EQUIPMENT. PANTRY BIBLE: searchable known-ingredient density library with BUILT-IN / CUSTOM badges and delete for venue-owned rows. STOCKTAKE: create/count/variance/sign-off. PURCHASING: purchase orders (create → send → receive, partial receipts, receipts update costs and raise PRICE MOVEMENTS). INVOICES: deterministic template-driven PDF/text import → editable preview → commit, with 3-way match badges (MATCHED/UNMATCHED/VARIANCE) and unapproved price movements |
+| **INVENTORY & STOCKTAKE** | `/admin/ops?tab=inventory` | INVENTORY: master-detail stock system (FOOD/BEVERAGE/OTHER categories, AVAIL = total − placed, deep fields, equipment tracking, furniture form, SHOW DELETED; regular items tagged `CUSTOM`). RECIPES: prep/BOM editor only (ingredients, PANTRY BIBLE references, sub-recipes, yield, instructions); no price/POS/image. MENU ITEMS: the sold products — optional recipe attach, price, descriptions/image, allergens (AllergenPicker), SWIFT POS code, ITEM LINKS (serves/drawdown) and EQUIPMENT. PANTRY BIBLE: searchable known-ingredient density library with BUILT-IN / CUSTOM badges and delete for venue-owned rows. STOCKTAKE: create/count/variance/sign-off. PURCHASING: purchase orders (create → send → receive, partial receipts, receipts update costs and raise PRICE MOVEMENTS). INVOICES: deterministic template-driven PDF/text import → editable preview → commit, with 3-way match badges (MATCHED/UNMATCHED/VARIANCE) and unapproved price movements. AUTOMATION: supplier-document jobs, persisted change sets (INVOICES → SAVE AS CHANGE SET stores the reviewed manual-import preview without creating the invoice) with parent/child cost/stock rows and a read-only audit drawer. Phase A only — no browser capture, secrets, approval actions or apply.
 
 All areas follow the sidebar's active venue; old standalone URLs redirect here
 keeping other query params.
