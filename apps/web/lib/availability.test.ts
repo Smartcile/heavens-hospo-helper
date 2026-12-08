@@ -967,6 +967,30 @@ describe('venue presets', () => {
     expect(out[0].presets[0]).toMatchObject({ label: 'EARLY DOORS', key: 'early-doors' })
   })
 
+  it('dedupes colliding stored section ids without looping', () => {
+    const preset = (key: string) => ({ key, startTime: '07:00', endTime: '08:00' })
+
+    const pathological = resolveAvailabilityPresets({
+      sections: [
+        { id: 'x', name: 'A', sortOrder: 0, presets: [preset('a')] },
+        { id: 'x-3', name: 'B', sortOrder: 1, presets: [preset('b')] },
+        { id: 'x', name: 'C', sortOrder: 2, presets: [preset('c')] },
+      ],
+    })
+    expect(pathological.map((s) => s.id)).toEqual(['x', 'x-3', 'x-2'])
+
+    // Every generated candidate is already taken — the counter must keep going.
+    const saturated = resolveAvailabilityPresets({
+      sections: [
+        { id: 'x', name: 'A', sortOrder: 0, presets: [preset('a')] },
+        { id: 'x-2', name: 'B', sortOrder: 1, presets: [preset('b')] },
+        { id: 'x-3', name: 'C', sortOrder: 2, presets: [preset('c')] },
+        { id: 'x', name: 'D', sortOrder: 3, presets: [preset('d')] },
+      ],
+    })
+    expect(saturated.map((s) => s.id)).toEqual(['x', 'x-2', 'x-3', 'x-4'])
+  })
+
   it('filters sections by audience: workers see BOTH + WORKER, admins BOTH + ADMIN', () => {
     const raw = {
       sections: [

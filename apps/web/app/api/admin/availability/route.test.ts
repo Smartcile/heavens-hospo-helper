@@ -168,6 +168,33 @@ describe('GET /api/admin/availability (off-range edit requests)', () => {
   })
 })
 
+describe('GET /api/admin/availability (preset audiences)', () => {
+  it('returns only BOTH + ADMIN preset sections', async () => {
+    const preset = (key: string) => ({ key, startTime: '07:00', endTime: '08:00' })
+    db.venue.findUnique.mockResolvedValue({
+      availabilityPresets: {
+        sections: [
+          { id: 'both', name: 'BOTH', audience: 'BOTH', presets: [preset('a')] },
+          { id: 'admin', name: 'ADMIN', audience: 'ADMIN', presets: [preset('b')] },
+          { id: 'worker', name: 'WORKER', audience: 'WORKER', presets: [preset('c')] },
+        ],
+      },
+    })
+    db.staff.findMany.mockResolvedValue([])
+    db.position.findMany.mockResolvedValue([])
+    db.staffAvailability.findMany.mockResolvedValue([])
+    db.availabilityEditRequest.findMany.mockResolvedValue([])
+
+    const res = await GET(
+      new NextRequest('http://localhost/api/admin/availability?venueId=v1&start=2026-10-26&end=2026-11-01'),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.presets.map((section: { id: string }) => section.id)).toEqual(['both', 'admin'])
+  })
+})
+
 describe('POST /api/admin/availability (locked day)', () => {
   it('returns 409 with the locked dates instead of writing', async () => {
     saveAvailability.mockResolvedValueOnce({

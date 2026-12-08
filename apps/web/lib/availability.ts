@@ -1209,9 +1209,12 @@ function normalisePresetSections(raw: unknown): AvailabilityPresetSection[] {
     const baseId = typeof row.id === 'string' && row.id.trim()
       ? row.id.trim()
       : slugPresetKey(name, parsed.length)
-    // Ids key the editor's rows; a duplicated stored id would collide.
+    // Ids key the editor's rows; a duplicated stored id would collide. The
+    // counter is bounded, so a candidate that is itself taken (`x`, `x-3`, `x`)
+    // can never spin forever.
     let id = baseId
-    while (seenIds.has(id)) id = `${baseId}-${parsed.length + 1}`
+    let n = 2
+    while (seenIds.has(id)) id = `${baseId}-${n++}`
     seenIds.add(id)
     const audience = AVAILABILITY_PRESET_AUDIENCES.includes(row.audience as AvailabilityPresetAudience)
       ? row.audience as AvailabilityPresetAudience

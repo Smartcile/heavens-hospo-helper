@@ -119,6 +119,29 @@ describe('AvailabilityDayEditor', () => {
     ])
   })
 
+  it('keeps the preset selected state in sync with a manual window edit', () => {
+    renderEditor({
+      entry: entry({
+        type: 'AVAILABLE',
+        isAllDay: false,
+        windows: [
+          { type: 'UNAVAILABLE', startTime: '00:00', endTime: '07:00' },
+          { type: 'AVAILABLE', startTime: '07:00', endTime: '12:00' },
+          { type: 'UNAVAILABLE', startTime: '12:00', endTime: '24:00' },
+        ],
+      }),
+    })
+
+    const morning = screen.getByText('MORNING').closest('button') as HTMLButtonElement
+    expect(morning.getAttribute('aria-pressed')).toBe('true')
+
+    // The AVAILABLE row is the second window: its end select is combobox 3.
+    // Pulling it back to 10:00 means MORNING is no longer fully applied.
+    fireEvent.change(screen.getAllByRole('combobox')[3], { target: { value: '10:00' } })
+
+    expect(morning.getAttribute('aria-pressed')).toBe('false')
+  })
+
   it('renders grouped preset sections and collapses one', () => {
     const sections: AvailabilityPresetSection[] = [
       {

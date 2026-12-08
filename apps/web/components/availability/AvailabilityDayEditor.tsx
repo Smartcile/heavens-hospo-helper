@@ -193,7 +193,7 @@ export function AvailabilityDayEditor({
     setWindows(next)
   }
 
-  function addPreset(preset: AvailabilityPreset) {
+  function togglePreset(preset: AvailabilityPreset) {
     setWindows((prev) => togglePresetWindow(prev, preset))
   }
 
@@ -403,7 +403,6 @@ export function AvailabilityDayEditor({
       {/* Windows */}
       {!isAllDay && (
         <div className="border border-grey-mid p-3 space-y-3">
-          {presetSections.length === 0 && <div className="label">QUICK PICK</div>}
           {presetSections.map((section) => {
             const collapsed = !!collapsedSections[section.id]
             return (
@@ -428,7 +427,7 @@ export function AvailabilityDayEditor({
                           key={`${section.id}:${p.key}`}
                           type="button"
                           aria-pressed={applied}
-                          onClick={() => addPreset(p)}
+                          onClick={() => togglePreset(p)}
                           className={`h-10 border font-mono text-2xs uppercase transition-colors ${
                             applied
                               ? 'border-success bg-success text-black'
