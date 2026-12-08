@@ -50,7 +50,7 @@ import {
   type AvailabilityPayload,
   type AvailabilityPlan,
 } from '@/lib/availability.server'
-import { SERIES_HORIZON_WEEKS, WORKER_EDIT_SCOPES, type AvailabilitySnapshot } from '@/lib/availability'
+import { SERIES_HORIZON_WEEKS, TIME_OFF_BLOCKS_ERROR, WORKER_EDIT_SCOPES, type AvailabilitySnapshot } from '@/lib/availability'
 
 const day = (key: string) => new Date(`${key}T00:00:00Z`)
 
@@ -97,6 +97,29 @@ describe('buildAvailabilityPayload', () => {
       { type: 'UNAVAILABLE', startTime: '15:00', endTime: '24:00' },
     ])
     expect(out.payload.type).toBe('UNAVAILABLE')
+  })
+
+  it('rejects time off that blocks no time (#266)', () => {
+    expect(buildAvailabilityPayload({ isAllDay: true, type: 'AVAILABLE', timeOff: true }))
+      .toEqual({ ok: false, error: TIME_OFF_BLOCKS_ERROR })
+    expect(buildAvailabilityPayload({
+      isAllDay: false,
+      timeOff: true,
+      windows: [{ type: 'AVAILABLE', startTime: '00:00', endTime: '24:00' }],
+    })).toEqual({ ok: false, error: TIME_OFF_BLOCKS_ERROR })
+  })
+
+  it('accepts a time-off day that blocks some time — including a half day', () => {
+    expect(buildAvailabilityPayload({ isAllDay: true, type: 'UNAVAILABLE', timeOff: true }).ok).toBe(true)
+    const half = buildAvailabilityPayload({
+      isAllDay: false,
+      timeOff: true,
+      windows: [
+        { type: 'UNAVAILABLE', startTime: '00:00', endTime: '12:00' },
+        { type: 'AVAILABLE', startTime: '12:00', endTime: '24:00' },
+      ],
+    })
+    expect(half.ok).toBe(true)
   })
 })
 
@@ -665,6 +688,123 @@ describe('protection predicates', () => {
     expect(out).toMatchObject({ mode: 'SAVED' })
     expect(db.availabilityEditRequest.create).not.toHaveBeenCalled()
     expect(db.staffAvailability.updateMany).toHaveBeenCalled()
+  })
+})
+
+describe('live time off protection (#266)', () => {
+  const timeOffRow = (over: Record<string, unknown> = {}) => ({
+    date: day('2026-10-15'),
+    type: 'UNAVAILABLE',
+    isAllDay: true,
+    startTime: null,
+    endTime: null,
+    segments: null,
+    timeOff: true,
+    status: 'PENDING',
+    lockedAt: null,
+    ...over,
+  })
+  const fullyAvailable = { isAllDay: true, type: 'AVAILABLE' }
+
+  it('files a request instead of overwriting a PENDING time-off day with a fully available day', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([timeOffRow()])
+
+    const out = await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: fullyAvailable, repeat: null, scope: null, seriesId: null, reason: null },
+      gate,
+    )
+
+    expect(out).toMatchObject({ mode: 'REQUEST', requestId: 'req1' })
+    expect(db.availabilityEditRequest.create).toHaveBeenCalledTimes(1)
+    expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('keeps a PENDING time-off day protected even when the proposal removes only the leave', async () => {
+    const current = timeOffRow({
+      isAllDay: false,
+      segments: [{ type: 'UNAVAILABLE', startTime: '00:00', endTime: '12:00' }],
+    })
+
+    // Fully free, so the leave disappears — still a request.
+    db.staffAvailability.findMany.mockResolvedValueOnce([current])
+    const free = await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: fullyAvailable, repeat: null, scope: null, seriesId: null, reason: null },
+      gate,
+    )
+    expect(free).toMatchObject({ mode: 'REQUEST' })
+  })
+
+  it('saves a change that only moves the blocked window directly', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([
+      timeOffRow({
+        isAllDay: false,
+        segments: [{ type: 'UNAVAILABLE', startTime: '00:00', endTime: '12:00' }],
+      }),
+    ])
+
+    const out = await saveAvailability(
+      {
+        staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15',
+        raw: {
+          isAllDay: false,
+          timeOff: true,
+          windows: [{ type: 'UNAVAILABLE', startTime: '00:00', endTime: '10:00' }],
+        },
+        repeat: null, scope: null, seriesId: null, reason: null,
+      },
+      gate,
+    )
+
+    expect(out).toMatchObject({ mode: 'SAVED' })
+    expect(db.availabilityEditRequest.create).not.toHaveBeenCalled()
+    expect(db.staffAvailability.updateMany).toHaveBeenCalled()
+  })
+
+  it('treats an APPROVED time-off day as protected (request, as today)', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([timeOffRow({ status: 'APPROVED' })])
+
+    const out = await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: fullyAvailable, repeat: null, scope: null, seriesId: null, reason: null },
+      gate,
+    )
+
+    expect(out).toMatchObject({ mode: 'REQUEST' })
+    expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('turns a series plan that touches a time-off date into one request', async () => {
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([
+        { date: day('2026-10-15'), seriesEndDate: null },
+        { date: day('2026-10-22'), seriesEndDate: null },
+      ])
+      .mockResolvedValueOnce([timeOffRow({ date: day('2026-10-22') })])
+
+    const out = await saveAvailability(
+      {
+        staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15',
+        raw: fullyAvailable, repeat: null, scope: 'FROM', seriesId: 's1', reason: null,
+      },
+      workerGate,
+    )
+
+    expect(out).toMatchObject({ mode: 'REQUEST' })
+    expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('rejects an admin fully available time-off save without filing a request', async () => {
+    const out = await saveAvailability(
+      {
+        staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15',
+        raw: { isAllDay: true, type: 'AVAILABLE', timeOff: true },
+        repeat: null, scope: null, seriesId: null, reason: null,
+      },
+      adminGate,
+    )
+
+    expect(out).toEqual({ error: TIME_OFF_BLOCKS_ERROR })
+    expect(db.availabilityEditRequest.create).not.toHaveBeenCalled()
+    expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
   })
 })
 

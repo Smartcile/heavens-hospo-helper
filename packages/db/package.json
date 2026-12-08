@@ -13,6 +13,7 @@
     "db:migrate-guides": "tsx prisma/migrate-to-guides.ts",
     "db:migrate-step-links": "tsx prisma/migrate-step-links.ts",
     "db:migrate-timeoff": "tsx prisma/migrate-timeoff-to-availability.ts",
+    "db:migrate-timeoff-blocks": "tsx prisma/migrate-timeoff-blocks.ts",
     "db:migrate-calendar-feeds": "tsx prisma/migrate-calendar-feeds.ts",
     "db:migrate-areas": "tsx prisma/migrate-areas.ts",
     "db:migrate-area-sharing": "tsx prisma/migrate-area-sharing.ts",

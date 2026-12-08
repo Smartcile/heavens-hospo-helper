@@ -17,7 +17,9 @@ import {
   addWindow,
   addWorkingWindow,
   ALL_AVAILABILITY_SCOPES,
+  applyTimeOffToDraft,
   describeSeriesEnd,
+  freeTimeCoversDay,
   minutesOfTime,
   presetWindow,
   quarterHourEndOptions,
@@ -204,6 +206,21 @@ export function AvailabilityDayEditor({
     const w = windows[index]
     if (!w) return
     setWindowAt(index, { ...w, type: w.type === 'AVAILABLE' ? 'UNAVAILABLE' : 'AVAILABLE' })
+  }
+
+  /**
+   * The TIME OFF toggle. Ticking it on a fully free day flips the day to
+   * all-day UNAVAILABLE — the blocked windows are the leave, so leave cannot
+   * exist without blocking time (#266). A partially blocked day is untouched,
+   * and unticking never changes the windows. A loaded row is never rewritten:
+   * only this false→true transition may change the draft.
+   */
+  function toggleTimeOff(value: boolean) {
+    const draft = applyTimeOffToDraft({ isAllDay, type, windows, timeOff: value })
+    setIsAllDay(draft.isAllDay)
+    setType(draft.type)
+    setWindows(draft.windows)
+    setTimeOff(draft.timeOff)
   }
 
   function currentRepeat(): Repeat | null {
@@ -504,13 +521,18 @@ export function AvailabilityDayEditor({
       )}
 
       {/* Time off request */}
-      <div className="border border-grey-mid p-3">
+      <div className="border border-grey-mid p-3 space-y-2">
         <ToggleCheck
           checked={timeOff}
-          onChange={setTimeOff}
+          onChange={toggleTimeOff}
           label="TIME OFF REQUEST"
-          hint="LABELS THIS AS LEAVE — YOUR MANAGER CHECKS IT FOR LEAVE PAY"
+          hint="THE UNAVAILABLE WINDOWS ARE THE LEAVE — THE REST CAN STAY AVAILABLE FOR A HALF DAY"
         />
+        {timeOff && freeTimeCoversDay({ isAllDay, type, windows }) && (
+          <p className="font-mono text-2xs uppercase text-warning border border-warning/50 bg-warning/10 px-2 py-1.5">
+            TIME OFF MUST BLOCK SOME OF THE DAY — UNTICK TIME OFF OR MARK TIME UNAVAILABLE.
+          </p>
+        )}
       </div>
       </fieldset>
 

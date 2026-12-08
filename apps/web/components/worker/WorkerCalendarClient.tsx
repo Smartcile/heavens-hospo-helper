@@ -149,7 +149,7 @@ export function WorkerCalendarClient() {
         <Link href="/w/availability" className="block bg-grey-dark border border-grey-mid p-3 hover:border-white transition-colors">
           <div className="font-mono text-xs uppercase text-white">TIME OFF</div>
           <div className="font-mono text-2xs uppercase text-grey-light mt-1">
-            MARK DAYS UNAVAILABLE AND TICK “TIME OFF REQUEST” ON MY AVAILABILITY →
+            TICK “TIME OFF REQUEST” ON MY AVAILABILITY FOR THE WHOLE DAY, OR SET THE HOURS YOU CAN STILL WORK →
           </div>
         </Link>
         <Link href="/w/shifts" className="block bg-grey-dark border border-grey-mid p-3 hover:border-white transition-colors">

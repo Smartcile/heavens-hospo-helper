@@ -57,7 +57,7 @@ describe('AvailabilityAdminClient', () => {
     expect(screen.getByText('2 PENDING')).toBeDefined()
     fireEvent.click(screen.getByText('OPEN →'))
 
-    expect(screen.getByText(/TIME OFF — CHECK LEAVE PAY/)).toBeDefined()
+    expect(screen.getByText(/TIME OFF — CHECK PAY \/ EXTERNAL ENTRY/)).toBeDefined()
     expect(screen.getAllByText('COMMENTS').length).toBeGreaterThan(0)
     fireEvent.click(screen.getByText('CONFIRM'))
 
@@ -67,6 +67,27 @@ describe('AvailabilityAdminClient', () => {
       expect(body.ids).toEqual(['p1'])
       expect(body.action).toBe('APPROVE')
     })
+    // The approval notice repeats the pay / external-entry reminder (#266).
+    await waitFor(() => {
+      expect(screen.getAllByText('TIME OFF — CHECK PAY / EXTERNAL ENTRY').length).toBeGreaterThan(1)
+    })
+  })
+
+  it('warns that an edit request removes time off (#266)', async () => {
+    mockFetch({
+      ...data,
+      entries: [{
+        id: 'a1', staffId: 'st1', date: monday, type: 'UNAVAILABLE', isAllDay: true, startTime: null, endTime: null,
+        windows: [], status: 'APPROVED', timeOff: true, notes: null, reason: null, reviewNote: null,
+        seriesId: null, seriesEndDate: null, lockedAt: null, lockedById: null, lockedReason: null,
+      }],
+    })
+    render(<AvailabilityAdminClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findAllByText('TAYLOR REED')
+    fireEvent.click(screen.getByText('OPEN →'))
+
+    expect(await screen.findByText(/REMOVES TIME OFF/)).toBeDefined()
   })
 
   it('reports the reverted declarations after a decline', async () => {
@@ -343,7 +364,7 @@ describe('AvailabilityAdminClient', () => {
     fireEvent.click(screen.getByText('OPEN →'))
     fireEvent.click(screen.getByText('CONFIRM'))
 
-    expect((await screen.findAllByText('2 PENDING REQUESTS SUPERSEDED')).length).toBeGreaterThan(0)
+    expect((await screen.findAllByText(/2 PENDING REQUESTS SUPERSEDED/)).length).toBeGreaterThan(0)
   })
 
   it('applies an old CLEAR request from the queue', async () => {

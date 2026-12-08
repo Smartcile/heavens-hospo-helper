@@ -800,6 +800,71 @@ export function describeFreeWindows(
   return free.length === 1 ? `FREE ${first}` : `FREE ${first} +${free.length - 1}`
 }
 
+// ── Time off blocks time (#266) ───────────────────────────────────────────
+
+/**
+ * True when a day is fully free (its free time covers 00:00–24:00), so it
+ * blocks no time at all. A time-off day must not be in this state: the blocked
+ * windows are the leave.
+ */
+export function freeTimeCoversDay(entry: Parameters<typeof freeWindows>[0]): boolean {
+  const free = freeWindows(entry)
+  return free.length === 1
+    && minutesOfTime(free[0].startTime) === 0
+    && minutesOfTime(free[0].endTime) === MINUTES_PER_DAY
+}
+
+/** The invariant's message — one wording authority for the route and the editor. */
+export const TIME_OFF_BLOCKS_ERROR = 'TIME OFF MUST BLOCK SOME OF THE DAY — UNTICK TIME OFF OR MARK TIME UNAVAILABLE'
+
+/**
+ * The time-off invariant: a time-off day must block at least some time — the
+ * blocked windows are the leave. Days without the flag always pass (a fully
+ * available day is normal). A half day (morning AVAILABLE + afternoon
+ * UNAVAILABLE) passes because the blocked window is the leave.
+ */
+export function timeOffBlocksTime(entry: Parameters<typeof freeWindows>[0] & { timeOff?: boolean }): boolean {
+  if (!entry.timeOff) return true
+  return !freeTimeCoversDay(entry)
+}
+
+/** The editor state the time-off toggle reads and writes. */
+export interface TimeOffDraftLike {
+  isAllDay: boolean
+  type: AvailabilityType
+  windows: AvailabilityWindow[]
+  timeOff: boolean
+}
+
+/**
+ * Editor-only transform for the false→true time-off toggle edge: a fully free
+ * day becomes all-day UNAVAILABLE (leave must block time), while a partially
+ * blocked day is left untouched (its blocked windows already are the leave).
+ * Unticking — or a day that already blocks time — never changes the windows:
+ * only the toggle transition may rewrite a draft, never a loaded row.
+ */
+export function applyTimeOffToDraft(draft: TimeOffDraftLike): TimeOffDraftLike {
+  if (!draft.timeOff || !freeTimeCoversDay(draft)) return draft
+  return { ...draft, isAllDay: true, type: 'UNAVAILABLE', windows: [] }
+}
+
+/**
+ * True when a manager-facing edit-request proposal takes a day's leave away:
+ * the current day is live time off and the proposal either clears the day or
+ * leaves it fully free. A DECLINED current row is not live leave (the server
+ * treats it the same way), so it never warns. Used on the request card — it
+ * never blocks anything.
+ */
+export function requestRemovesTimeOff(
+  current: { timeOff?: boolean; status?: AvailabilityStatus | string | null } | null | undefined,
+  proposed: Parameters<typeof freeWindows>[0] | null | undefined,
+  action: 'SET' | 'CLEAR',
+): boolean {
+  if (!current?.timeOff || current.status === 'DECLINED') return false
+  if (action === 'CLEAR') return true
+  return !!proposed && freeTimeCoversDay(proposed)
+}
+
 // ── Conflicts + locks ─────────────────────────────────────────────────────
 
 /**
