@@ -143,7 +143,8 @@ BudgetDayAllocation shape) → `prisma db push --accept-data-loss` (with a
 `db:migrate-timeoff` → `db:migrate-areas` →
 `db:migrate-availability-comments` → `db:migrate-availability-series-start` →
 `db:migrate-tips-shares` →
-`db:migrate-guide-retrain` → `db:seed` (idempotent) →
+`db:migrate-guide-retrain` → `db:migrate-staff-parking-areas` → `db:seed`
+(idempotent) →
 `db:seed-help` (Heavenly Help sync, writes only
 changed articles) → `next start -H 0.0.0.0 -p 3000`.
 Every migration step is non-fatal (`|| echo …`) except the db push reset. No
@@ -189,7 +190,8 @@ cd packages/db && npx prisma studio
 `db:migrate-availability-series-start` (backfills the stored series start per
 staff+series), `db:migrate-tips-shares`,
 `db:migrate-guide-retrain` (stamps `lastSignificantChangeAt = updatedAt` for
-guides with `version > 1`).
+guides with `version > 1`), `db:migrate-staff-parking-areas` (assigns null-area
+staff plates/requests to a default area; never overwrites a non-null area).
 Manual/dev-only:
 `db:migrate-to-guides` (not wired — the legacy Training models now only exist
 to keep old deployments migratable), `db:migrate-calendar-feeds` (no longer
@@ -1093,6 +1095,18 @@ is corner 30 > day header 20 > pinned staff/shift content 10, and the pinned
 header background is opaque. Scroll restore, drag-fill and in-place refresh are
 unchanged; the worker phone month header is untouched.
 
+**Quick-pick presets (#249, built 2026-12).** `Venue.availabilityPresets` stores
+sectioned presets `{ sections: [{ id, name, sortOrder, audience: BOTH|ADMIN|WORKER,
+presets: [{ key, label, startTime, endTime }] }] }` (legacy flat arrays resolve as
+one BOTH section named QUICK PICKS; null/corrupt/empty falls back to
+MORNING/AFTERNOON/EVENING). Caps: 12 sections / 20 presets. The day editor renders
+collapsible sections of toggle picks (`aria-pressed`; tapping a fully applied
+preset removes it; the selected state derives from the windows so manual edits
+stay in sync). The worker GET returns BOTH+WORKER only; the admin grid returns
+BOTH+ADMIN only; Settings → GENERAL → ROSTER AVAILABILITY has the full editor
+(sections add/rename/reorder/delete + audience, presets label/start/end, RESET,
+live preview). No schema change.
+
 **Roster** — `/admin/team?tab=roster` (`RosterClient`, 14 tests): week/day grid,
 staff grouped by derived Position (drag headers; persisted `Position.sortOrder`),
 DRAFT/MIXED/PUBLISHED week status (`ShiftStatus`; only PUBLISHED shifts reach
@@ -1490,6 +1504,50 @@ Notices hub; MANAGER is venue-locked. Worker routes use the worker JWT and the
 invite row, not a manager grant. **Deploy note:** additive schema only — let
 `prisma db push` create the three tables and the unique `Notice.staffEventId`
 column; no data migration is needed.
+
+**Worker notice management + response visibility (#268 PR 1, built 2026-12).**
+`Venue.noticeResponseVisibility Json?` (null = defaults) controls who can read
+response lists **in the worker app**: `noticeAcks` and `staffEventRsvps`, each
+ADMIN/MANAGER/STAFF (ADMIN always forced on; MANAGER on; STAFF off). It is a
+venue-level JSON setting (admin Notices hub → NOTICE RESPONSES), not a permission
+key. Worker notices gain manage mode (create/edit/delete) for
+`notices.notices.post`/`.delete`, an all-notices `?manage=1` list, venue-validated
+audiences, and generated staff-event notices are read-only (409). Response reads
+(`/api/worker/notices/[id]/acks`, `/api/worker/staff-events/[id]/attendance`, the
+invitee GET summary) are gated by the role visibility; the access helper is
+`lib/worker-notice-access.ts` (+ `.server.ts`), and `lib/notice-responses.ts`
+shares the applicable-staff resolver. The admin acks route now includes audiences
+and uses the same resolver, so `READ n/m` and the modal agree for
+section/position notices. **PR 2 (full staff-event authoring on the phone) is not
+shipped.**
+
+### Calendar notifications (#269 Phase 0+1, built 2026-12)
+
+A **calendar notification** places a dated closure/activation/notice on the
+calendar **and** delivers it as a Notice. `CalendarNotification` wraps a `Notice`
+(`noticeId @unique`): the notice owns title/body/priority/pinned/requires-ack/
+audiences/recipients; the wrapper owns `kind`
+(`ACCESS_CLOSURE | ACTIVATION | NOTICE`), `startsAt`/`endsAt`, `allDay`,
+`location`, `visibility` (`EVERYONE | MANAGERS | ADMIN`) and an RRULE subset
+(`FREQ=DAILY|WEEKLY`, `INTERVAL`, `BYDAY`, `UNTIL`, `COUNT`). New guard key:
+`calendar.calendar.notify`. Create/update writes the notice + wrapper in one
+transaction. Targeting: **EVERYONE** keeps the notice's own audiences/recipients;
+**MANAGERS** resolves matching managers/admins into `NoticeRecipient` and writes
+**no NoticeAudience**; **ADMIN** resolves admins only; an empty manager/admin
+target is 422 (never whole-venue); explicit people win when no audience is set.
+`visibility: ADMIN` may only be authored by an ADMIN. Recurrence is expanded on
+read within the requested window (no materialised rows/cron); a date-only `UNTIL`
+is inclusive to end of day, and multi-day blocks repeat as blocks. The admin
+calendar shows a notification line + `+N`/REPEATS/legend; the worker calendar
+shows only applicable notifications (never ADMIN rows) with NEEDS GOT IT linking
+to Notices. A linked notice is managed from the calendar: the admin notices list
+shows a CALENDAR badge + OPEN IN CALENDAR, a generic notices PUT returns 409
+`MANAGE IN CALENDAR`, and deleting the notice cascades the wrapper.
+
+Phase 0 (no schema) extracted `lib/recurrence.ts` (iCal now delegates),
+`lib/swiftpos-sales.server.ts`, `lib/missed-tasks.ts` and
+`lib/roster-metrics.server.ts`. **Meetings (Phases 2–3) and Phase 4 are not
+shipped.** Deploy: additive `db push` only.
 
 ### Floor planner (Phase 1 + 2, built)
 To-scale venue layout editor using **PixiJS v7** canvas (migrated from Konva 2026-06 — Konva's
@@ -2037,6 +2095,53 @@ MANAGER venue-locked, ADMIN across accessible venues):
 reports and price-history reporting (Phase 2), and automatic stock deduction
 (not built anywhere).
 
+### Supplier-document automation — Phases A + B (built 2026-12)
+
+The foundation for the plan/approve/apply supplier-document automation in #231.
+**No browser, adapter, rules engine, approval UI or apply is shipped yet** (Phases
+C–F). Phase A adds the durable change-set/audit model and UI shell; Phase B adds
+the Vaultwarden secret broker.
+
+**Models (additive).** `AutomationJob` (venue, name, description, status
+`DRAFT|ACTIVE|PAUSED`, `scope` restricted to `{ from?, to? }`, soft delete),
+`AutomationJobRun`,
+`AutomationChangeSet` (status, summary, soft delete),
+`AutomationChange` (target kind `SUPPLIER_INVOICE | DELIVERY | INVENTORY_PRICE |
+INVENTORY_STOCK | PURCHASE_ORDER`, action `CREATE | UPDATE | ADJUST`, before/after
+JSON, exception/status, nullable `parentChangeId` for later children),
+`AutomationAuditEvent` (append-only, **no `deletedAt`** by design) and
+`AutomationRecordClaim` (unique `[venueId, lockKey]`, soft delete/reclaimable;
+keys like `invoice:<supplierId>:<number>`, `invoice:<id>`, `delivery:<id>`,
+`inventory:<id>`). Pure brains: `lib/automation/change-set.ts` (diff, transitions,
+parent/child grouping incl. depth>1, partial-approval plan), `audit.ts`
+(redaction, newest-first) and `lock.ts` (claim planning).
+
+**Permissions + UI.** `ops.automation.view | create | run | approve` (OWNER
+inherits; `run`/`approve` are reserved for later phases). Ops → Inventory gains an
+**AUTOMATION** sub-tab: jobs → runs → change sets (parent/child rows, before/after,
+exceptions) → audit drawer; read-only except job create/edit. The manual invoice
+import preview can be stored with **SAVE AS CHANGE SET** (`from-import`,
+`ops.automation.create`): it writes only the change set + one `SUPPLIER_INVOICE`
+CREATE change (plus a `POSSIBLE_DUPLICATE` exception when the same supplier+number
+already exists) and **never creates or modifies an invoice, item code, alias,
+stock or delivery**. The manual COMMIT path is unchanged.
+
+**Secret broker (Phase B).** `lib/automation/secret-broker.ts` is the pure
+`SecretBroker` contract (`vaultwarden://item/<id|name>` refs, typed errors,
+redaction); `vaultwarden.server.ts` drives the pinned `bw` CLI
+(`login --apikey` → `unlock --passwordenv` → `get item` → `lock` in `finally`,
+fresh appdata dir, in-memory session only, 20 s timeout, serialised, fail closed).
+`AUTOMATION_SECRET_BROKER=none|vaultwarden` (default none) plus
+`VAULTWARDEN_URL`/`BW_CLIENTID`/`BW_CLIENTSECRET`/`BW_PASSWORD`; an optional
+`docker-compose.vaultwarden.yml` stack (pinned, signups off, hashed admin token,
+internal network, no published port) is documented with TLS/backups/warnings.
+`POST /api/admin/automation/secret-broker/test` and `GET .../status` are
+ADMIN-only, metadata-only and `no-store`; `lastError` is per-process. Name lookups
+cover the personal vault only (organisation items need the item id). The image
+installs the pinned `bw` CLI; the dev image does not. **Deploy:** additive
+`db push`; the Alpine CLI install is proven by the image build (`bw --version`
+fails loudly), not by `check.ps1`.
+
 ### SwiftPOS integration (sales + staff sync + menu links + dockets, 2026-10)
 `Venue.swiftPosBaseUrl` + `MenuItem.swiftPosId` (SwiftPOS `Inventory_Code`).
 For a local Docker stack, point the venue at the host-published SwiftDOSnet
@@ -2217,8 +2322,19 @@ one free claim per plate/day; treat the URL as private.
 
 The public-facing layer on top of the guest-parking automation. Everything is
 configured in **Settings → FTP** (a new `SETTINGS_TABS` entry, between SWIFT POS
-and FILES). The tab is visible to ADMIN + MANAGER; the **kiosk code** section is
-ADMIN-only. `FtpSettings` is one row per venue (`@@unique([venueId])`).
+and FILES).
+**Access:** `canManageFtp(session)` — ADMIN, or a MANAGER with
+`Staff.restricted === false`; floor STAFF never. Restricted managers do not see
+the tab (a direct `?tab=ftp` redirects) and every `/api/admin/parking/ftp/**`,
+`/config`, `/staff-plates/**`, `/registrations` and `/health` route returns 403
+for them (Customers → Parking Members shows `ADMIN + UNRESTRICTED MANAGERS ONLY`).
+`metrics` and `live` keep `performance.parking.view`. The page is one column:
+**ACCESS SUMMARY** (read-only who-uses-what with SET/NOT SET, no secrets) → KIOSK
+→ 90 MINUTE CAR PARK → 4 HOUR PARKING TYPES → GUEST LINKS → STAFF PLATES → HEALTH.
+PIN rules: kiosk code, kiosk event PIN and guest-link PIN are ADMIN set + reveal;
+the per-type admin PIN is set by FTP editors via SAVE TYPE and revealed by ADMIN
+only (the `/types/[id]/admin-pin` route is deleted).
+`FtpSettings` is one row per venue (`@@unique([venueId])`).
 
 **Customer kiosk (`/park`, public).**
 - A small **car icon** on the landing page (`/`) opens `/park`. The kiosk code is
@@ -2254,30 +2370,32 @@ ADMIN-only. `FtpSettings` is one row per venue (`@@unique([venueId])`).
   page/API responses set `Cache-Control: no-store`.
 
 **Staff number plates (worker app only).**
-- `StaffParkingPlate` is the approved plate(s) per staff member (multiple rows
-  allowed; `ACTIVE`/`RETIRED`, plus `enteredInSystem`/`enteredAt`/`enteredById`).
-  `StaffParkingPlateRequest` is the append-only submission (`PENDING` /
-  `APPROVED` / `REJECTED`, optional `previousPlate`, required `reason` when the
-  person already has a plate, review stamp/note).
-- Worker `/w/parking` → `WorkerStaffPlateCard`: current plates + whether they
-  are in the parking system, pending requests, **ADD ANOTHER PLATE** and
-  **CHANGE**. A first plate needs no reason; an add/change **requires a note**.
-  Nothing changes until a manager approves.
-- Admin **Settings → FTP → STAFF CAR PARK → STAFF NUMBER PLATES**
-  (`StaffPlatesPanel`) is the single list: **TO APPROVE**, **TO ENTER**,
-  **ALL PLATES**. APPROVE retires the specific replaced plate (an add keeps the
-  others) and creates the new `ACTIVE` plate with `enteredInSystem: false`;
-  REJECT closes the request. The **ENTERED IN SYSTEM** tick is manual for now.
-- Staff plates are deliberately **worker-app only** — not exposed on the shared
-  customer kiosk.
+- `StaffParkingArea` (venueId, name ALL CAPS, notes, isActive, sortOrder, soft
+  delete) is a named staff carpark; `StaffParkingPlate` / `StaffParkingPlateRequest`
+  carry a nullable `staffParkingAreaId`. One plate belongs to exactly one area;
+  retired rows keep their historical area; a manager **MOVE**
+  (`PATCH /api/admin/parking/staff-plates/[id]`) is the only way to change it.
+- Duplicate/owner checks are **venue-wide** (a plate can be ACTIVE/PENDING for only
+  one staff member, in any area); the first ACTIVE plate in the target area needs
+  no reason, an add/change does. Area CRUD lives at Settings → FTP → STAFF PLATES
+  (`staff-areas` routes; delete 409 only while ACTIVE plates or PENDING requests
+  reference it), and the list is filterable/grouped by area with MOVE per plate.
+- The worker card renders one section per active area, an `UNASSIGNED` bucket for
+  live null-area rows (upgrade safety), and `ASK A MANAGER TO SET UP A PARKING
+  AREA` when none exist. `staffParkingEnabled` still gates the tile.
+- **Backfill:** `db:migrate-staff-parking-areas` runs after `db push` on every boot,
+  assigns only null-area rows to a default area named from `staffCarparkName`
+  (else STAFF CARPARK), never overwrites a non-null area (a MOVE survives), revives
+  a soft-deleted name, and skips venues with no staff data.
 
 **Custom email.** `FtpSettings.contactEmail` is passed to
 `registerParking({ customerEmail })` → `completePayment` as `CustomerEmail`, so
 a form that asks for an email gets the venue's address without the guest typing
 it. The flat 4-hour settings columns (`fourHourName`, `fourHourEnabled`,
-`fourHourEntryUrl`, `fourHourDurationMinutes`) are legacy; the live 4-hour
-configuration lives on `FtpParkingType`. `staffCarparkName` /
-`staffCarparkNotes` label the staff area.
+`fourHourEntryUrl`, `fourHourDurationMinutes`) are legacy and no longer read or
+written by the app; they remain in the schema for a later cleanup release. The
+live 4-hour configuration lives on `FtpParkingType`. `staffCarparkName` /
+`staffCarparkNotes` are retained only as the default-area seed/fallback.
 
 **Pure libs.** `lib/parking-kiosk.ts` (cookie name, code formatting, plate
 keypad, countdown; client-safe), `lib/parking-kiosk.server.ts` (sha256, random
@@ -2294,8 +2412,10 @@ routes).
 | `/api/admin/parking/ftp` | GET, PUT | Read/save the FTP settings |
 | `/api/admin/parking/ftp/kiosk-code` | POST | Mint/rotate the kiosk code (ADMIN only; raw shown once) |
 | `/api/admin/parking/staff-plates` | GET | Requests + plates + counts for the admin list |
+| `/api/admin/parking/staff-areas` | GET, POST | List/create staff parking areas |
+| `/api/admin/parking/staff-areas/[id]` | PUT, DELETE | Edit/soft-delete (delete 409 while ACTIVE plates or PENDING requests reference it) |
 | `/api/admin/parking/staff-plates/[id]/review` | POST | APPROVE / REJECT a request |
-| `/api/admin/parking/staff-plates/[id]` | PATCH | Toggle the ENTERED IN SYSTEM tick |
+| `/api/admin/parking/staff-plates/[id]` | PATCH | MOVE a plate to another area, or set the ENTERED IN SYSTEM tick (explicit boolean) |
 | `/api/worker/parking/staff-plate` | GET, POST | Own plates + requests; submit an add/change |
 
 **Help.** The `free-the-carpark` Heavenly Help article (ADMIN / EVERYONE,
@@ -2342,10 +2462,9 @@ selecting one asks for a membership number (or the type’s admin PIN).
   admin member list gains a **SAVE NUMBER PLATES** toggle and a **NOT SAVED**
   badge, and the 4-hour credential token is now **10 minutes**
   (`CREDENTIAL_TTL`). Additive columns only — `prisma db push`, no backfill.
-- **Admin PIN** — per type, optional, enabled with `adminPinEnabled`; bcrypt
-  hash + last-two hint. `POST /api/admin/parking/ftp/types/[id]/admin-pin`
-  rotates it and returns the raw value once. It is a staff/testing fallback, not
-  the primary credential.
+- **Admin PIN** — per type, optional, enabled with `adminPinEnabled`; bcrypt hash
+  + last-two hint. FTP editors set/rotate it via SAVE TYPE; ADMIN reveals it. It is
+  a staff/testing fallback, not the primary credential.
 - **Claim flow** — `POST /api/public/parking/kiosk/credential` resolves the
   number/PIN into a 10-minute signed token. `POST
   /api/public/parking/kiosk/claim` re-resolves the type/member, applies a
@@ -2386,7 +2505,6 @@ selecting one asks for a membership number (or the type’s admin PIN).
 | `/api/public/parking/kiosk/claim/manual` | POST | Record OPENED / CONFIRMED / NOT_CONFIRMED for the fallback |
 | `/api/admin/parking/ftp/types` | GET, POST | List/create parking types (with member/claim counts) |
 | `/api/admin/parking/ftp/types/[id]` | PUT, DELETE | Edit/soft-delete a type |
-| `/api/admin/parking/ftp/types/[id]/admin-pin` | POST | Set/rotate the per-type admin PIN (ADMIN only) |
 | `/api/admin/parking/ftp/test-members` | GET, POST | Test member list/types / create (revives a deleted number) |
 | `/api/admin/parking/ftp/test-members/[id]` | PUT, DELETE | Edit/soft-delete a test member |
 | `/api/admin/parking/ftp/test-members/[id]/plates/[plateId]` | DELETE | Remove a remembered plate (test cleanup) |
@@ -2402,6 +2520,23 @@ to `/` after five seconds with no visual feedback, no popup and no code.
 `lib/parking-kiosk-access.server.ts` is the shared kiosk-session/venue resolver
 for the public 4-hour routes. The kiosk page now opens when either the 90-minute
 integration or at least one active 4-hour type is configured.
+
+### Live parking board (#215, built 2026-12)
+
+Performance → Parking has a **LIVE** tab (same page as REPORT; no new nav item).
+`GET /api/admin/parking/live` (guard `performance.parking.view`, MANAGER
+venue-locked, `no-store`) uses exactly two queries — one `ftpParkingType.findMany`
+plus one `ftpClaim.findMany` since the earlier of `now - max(durationMinutes)` and
+venue-local midnight — and groups in memory. Per type it returns the parked cars
+(`CONFIRMED`/`MANUAL_CONFIRMED` with `createdAt + durationMinutes > now`; a fresh
+`PENDING` renders STARTING; the vendor `validUntil` is shown when present),
+used/remaining/full/nextFreeAt via the shared `parking-capacity` rule, and today's
+plus last-hour `SLOT_LIMIT`/`EXHAUSTED` counts (unmet demand; `CAPTCHA_BLOCKED`/
+`FAILED` are not capacity). The 90-minute Scan2Pay path is excluded (no
+`FtpClaim`); `logPlates=false` types never serialise a plate and never expose the
+vendor hard-limit text; deleted types are excluded; an inactive type stays visible
+while a car is still parked across midnight. The tab polls every 30 s while
+visible (no SSE) with a manual REFRESH. Deploy: no schema change.
 
 ### Event guest entry links + real parking members (built 2026-11)
 
@@ -4382,12 +4517,14 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `lib/guide-warnings.ts` — warning kinds, plain-English reasons, filter/sort/folder grouping, per-guide training state | ✅ (12 tests) |
 | `lib/guide-warnings.server.ts` — create filters (PUBLISHED/tracked/duplicate/inactive/cross-venue), assignment upsert, resolve transitions + 409 | ✅ (9 tests) |
 | `lib/notice-groups.ts` — `groupWorkerNotices` | ✅ (4 tests) |
+| `lib/notice-visibility.test.ts` / `worker-notice-access.test.ts` / `notice-responses.test.ts` / `notice-audiences.server.test.ts` — visibility defaults + role gates, worker notice access matrix, shared applicable-staff resolver | ✅ (40 tests) |
 | `lib/staff-events.ts` — event field builder, response window/validation, wall-clock now, attendee resolution, attendance counts, ICS escaping, UTF-8 octet folding, UTC DTSTAMP | ✅ (29 tests) |
 | `lib/staff-events.server.ts` — invite materialisation (audience ∪ explicit, retire pending, explicit-empty → whole venue), linked Notice sync | ✅ (11 tests) |
 | `lib/import/staff-event.ts` — email prompt, tolerant event parse, title+date match | ✅ (8 tests) |
 | `lib/recipe-import.ts` — `missingProductFields` | ✅ (3 tests) |
 | `lib/budget-lines-import.ts` — `parsePnlRows`, `findMonthRow`, `assignParentIndexes`, `monthYearForName`, `buildLineTree`, `treeTotal` | ✅ (18 tests) |
 | `lib/calendar.ts` — `monthDays`, `isValidTime`, `dateKeysBetween` | ✅ |
+| `lib/recurrence.test.ts` / `calendar-notifications.test.ts` — RRULE subset expansion (daily/weekly/interval/byday/until/count, date-only UNTIL, block repeats), notification targeting/visibility rules | ✅ (38 tests) |
 | `lib/checklist-pdf.ts` — `generateChecklistPdf` (A4 printable checkbox list), `checklistPdfToBuffer` | ✅ (4 tests) |
 | `lib/ical.ts` — `feedsForVenue`, `googleEmbedToIcal` | ✅ |
 | `lib/room-names.ts` — human vs calendar-identifier names, feed name suggestion | ✅ |
@@ -4426,7 +4563,7 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `lib/beo-links.ts` / `beo-pdf.ts` — link grouping / BEO PDF variants | ✅ (8 + 11) |
 | `lib/event-flow.ts` / `event-pricing.ts` / `event-share.ts` | ✅ (6 + 10 + 8) |
 | `lib/service-schedule.ts` / `service-windows.ts` / `service-seating.ts` | ✅ (19 + 20 + 11) |
-| `lib/availability.ts` / `availability.server.ts` — window algebra, free-window state (PARTIAL) + plan→execute + weekly cut-off gate + series-day detach + edit-proposal→entry mapping + add-window splitting | ✅ (78 + 45) |
+| `lib/availability.ts` / `availability.server.ts` — window algebra, free-window state (PARTIAL) + plan→execute + weekly cut-off gate + series-day detach + edit-proposal→entry mapping + add-window splitting + quick-pick preset sections/audience filtering/toggle | ✅ (129 + 127 tests) |
 | `lib/event-roster.ts` — area resolution + per-day event buckets | ✅ (11 tests) |
 | `lib/manual-event.ts` — validation, UTC date/time mapping, capacity check | ✅ (9 tests) |
 | `lib/calendar-feeds.ts` — feed URL expansion, room naming | ✅ (9 tests) |
@@ -4480,6 +4617,10 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `lib/staff-parking.ts` — submission errors (plate, duplicate, pending, owner, reason, length), review transitions, add-vs-replace planning, sorting | ✅ (14 tests) |
 | `lib/ftp-settings.ts` — email/URL/duration validation, FTP input normalisation, view defaults, kiosk URL | ✅ (10 tests) |
 | `lib/rate-limit.ts` — fixed-window allow/block/reset, independent keys, client key | ✅ (5 tests) |
+| `lib/parking-live.test.ts` / `parking-live.server.test.ts` — board projection, two-query loader, plate privacy, overnight/inactive handling | ✅ (23 tests) |
+| `lib/staff-parking-areas-migration.test.ts` — backfill idempotency, MOVE survives, rename, no-staff-data skip, soft-deleted revive | ✅ (10 tests) |
+| `lib/automation/change-set.ts` / `audit.ts` / `lock.ts` / `job.ts` — diff/transitions/parent-child grouping, redaction, claim planning, job scope | ✅ (43 tests) |
+| `lib/automation/secret-broker.ts` / `secret-broker.server.ts` / `vaultwarden.server.ts` — contract/typed errors/redaction, opaque refs, CLI flow/fail-closed/timeouts | ✅ (56 tests) |
 | `lib/auth.ts` — `authOptions` | ⬜ TODO |
 
 ### Component Regression Tests
@@ -4495,6 +4636,7 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `BudgetLinesPanel.tsx` — tree render, totals, add/import flows | ✅ (5 tests) |
 | `BudgetImportModal.tsx` — parse preview, include toggles, commit | ✅ (4 tests) |
 | `CalendarClient.tsx` — 22 useState | ✅ |
+| `CalendarNotificationFormModal.test.tsx` / `CalendarClient.test.tsx` / `WorkerCalendarClient.test.tsx` / `AudiencePicker.test.tsx` — create/edit + recurrence fields, admin notification line/`+N`/legend, worker applicable-only + NEEDS GOT IT, audience selection | ✅ (4 + 5 + 5 + 2 tests) |
 | `DateNav.tsx` — mode-aware quick nav (day/week/month), whole-period ranges, popover opens in the displayed mode | ✅ (21 tests) |
 | `WorkerTasksClient.tsx` — outcomes, PARTIAL/in-progress, finished collapse + SHOW FINISHED, coloured status boxes, finished-list sort, multi-day editor, settled UNTICK/REOPEN, grant-gated authoring, direct add-to-list, TaskGuide picker, ON/OFF, list activation, subtask grouping/ADD SUBTASK, dual early-return paths, live-refresh on focus + SSE stream message refresh + pause while an editor is open, task groups + bulk NOT_REQUIRED confirmation | ✅ (39 tests) |
 | `TasksClient.test.tsx` — #19 live available filter (existing + new list), usage reset, stale PARTIAL clear, multi-day list flag, subtask indent/add/parent picker, scroll restore after load, linked item + rich description | ✅ (15 tests) |
@@ -4510,6 +4652,7 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `FtpSettingsClient.tsx` — four areas, kiosk URL/code, save, 4 hour disabled | ✅ (4 tests) |
 | `StaffPlatesPanel.tsx` — pending request list, approve with note, entered tick | ✅ (3 tests) |
 | `WorkerStaffPlateCard.tsx` — hidden when off, current plate/system state, add/change request | ✅ (3 tests) |
+| `ParkingMetricsClient.test.tsx` — REPORT/LIVE tabs, type/status filters, 30 s poll, manual refresh | ✅ (6 tests) |
 | `ReportsClient.tsx` — OUTCOME badge distinguishes non-DONE rows | ✅ (1 test) |
 | `WorkerSessionGuard.tsx` — idle logout/redirect, activity refresh, refresh throttle, iframe activity relay | ✅ (6 tests) |
 | `lib/worker-task-access.ts` — grant matrix (ADMIN/MANAGER bypass, CREATE/EDIT/DELETE, list OR mapping) | ✅ (6 tests) |
@@ -4556,6 +4699,7 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `SwiftPosMenuLinks.tsx` / `KitchenDocketsClient.tsx` / `MenuItemDetailsModal.tsx` / `SwiftPosStaffSync.tsx` | ✅ (4 + 4 + 1 + 2) |
 | `EventShareClient.tsx` / `WorkerEventsClient.tsx` / `WorkerTimeclockClient.tsx` | ✅ (4 + tested) |
 | `ImageAnnotator` / `ImagePicker` / `AnnotatedImage` / `MediaLibraryModal` / `Panel` / `Combobox` | ✅ (co-located tests) |
+| `AutomationClient.test.tsx` / `InvoiceImportModal.test.tsx` — jobs/runs/change sets/audit drawer, SAVE AS CHANGE SET bridge | ✅ (6 + 4 tests) |
 
 ### Route Tests
 
@@ -4596,12 +4740,23 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `app/api/admin/orders/route.test.ts` — option snapshot persisted, upcharge folded into price/total, default applied, null-price product fallback, 422 on required/unknown, no-group line stores none | ✅ (6 tests) |
 | `app/api/admin/orders/[id]/route.test.ts` — PUT re-validates options, folds upcharge, clears snapshot, preserves a line when options are omitted, null-price fallback, 422 on unknown / cross-venue product | ✅ (6 tests) |
 | `app/api/admin/inventory/reconcile/route.test.ts` — choice drawdown × line qty + gram-aware merge; read-only (no stock writes) | ✅ (2 tests) |
+| `app/api/admin/automation/jobs/route.test.ts` — list/create with scope validation and venue lock | ✅ (10 tests) |
+| `app/api/admin/automation/jobs/[id]/route.test.ts` — edit/soft-delete, 404/403 | ✅ (7 tests) |
+| `app/api/admin/automation/change-sets/route.test.ts` / `change-sets/[id]/route.test.ts` — list/detail, parent/child grouping, transition guards | ✅ (5 + 6 tests) |
+| `app/api/admin/automation/change-sets/from-import/route.test.ts` — SAVE AS CHANGE SET writes only the set + one CREATE change, duplicate exception, no invoice/item writes | ✅ (8 tests) |
+| `app/api/admin/automation/secret-broker/status/route.test.ts` / `test/route.test.ts` — ADMIN-only, metadata-only, no-store, broker errors | ✅ (3 + 6 tests) |
 | `app/api/admin/guide-warnings/route.test.ts` — auth, view guard, manager venue lock, admin venue param, assign/sign-off flags, 404 | ✅ (6 tests) |
 | `app/api/admin/guide-retrain/route.test.ts` — assign guard, missing staff, venue access/derivation, manager lock, create payload, server error passthrough | ✅ (6 tests) |
 | `app/api/admin/guide-retrain/[id]/route.test.ts` — assign guard, invalid action, request-venue resolution, venue access, RESOLVE/DISMISS mapping, closed-request 409 | ✅ (6 tests) |
 | `app/api/worker/guide-retrain/route.test.ts` — auth, assign grant, session-venue lock, missing staff | ✅ (4 tests) |
 | `app/api/worker/guide-retrain/[id]/route.test.ts` — target self-resolve, non-target denied, target dismiss denied, assign-grant path, invalid action, venue 404, 409 | ✅ (7 tests) |
 | `app/api/worker/guide-warnings/route.test.ts` — auth, own-only warnings for staff, whole venue + picker for managers | ✅ (3 tests) |
+| `app/api/worker/notices/route.test.ts` — manage view grant, venue-scoped target validation, audience cleaning, access flags + effective visibility | ✅ (10 tests) |
+| `app/api/worker/notices/[id]/route.test.ts` — PUT/DELETE grant + venue scope, generated staff-event notice 409, audience validation, legacy department target retention | ✅ (13 tests) |
+| `app/api/worker/notices/[id]/acks/route.test.ts` — venue scope, role-gated ack visibility (ADMIN forced on), section-targeted applicable people | ✅ (6 tests) |
+| `app/api/worker/staff-events/[id]/attendance/route.test.ts` — PUBLISHED-only venue scope, role-gated RSVP visibility, per-person decline reasons | ✅ (5 tests) |
+| `app/api/admin/calendar-notifications/route.test.ts` — notify grant, notice+wrapper transaction, ADMIN-only authorship, MANAGERS/ADMIN recipient resolution, empty-target 422 | ✅ (8 tests) |
+| `app/api/admin/calendar-notifications/[id]/route.test.ts` — update both rows, 404, manager ADMIN visibility guards, recipient prefill retention, soft-delete both | ✅ (7 tests) |
 | `app/api/admin/staff-events/route.test.ts` — create publishes + materialises invites/notice, draft stays private, manager venue lock, explicit invitee validation, invalid times | ✅ (6 tests) |
 | `app/api/admin/staff-events/[id]/route.test.ts` — GET/PUT/DELETE, DRAFT resync, published notice sync, audience retention, explicit-empty whole-venue fallback, manager venue block | ✅ (7 tests) |
 | `app/api/admin/staff-events/[id]/publish/route.test.ts` — publish materialises + sends notice, audience-less/no-invite 409, whole-venue draft publish, manager block | ✅ (4 tests) |
@@ -4613,14 +4768,17 @@ locally with `scripts/agent/check.ps1`; that is the gate.
 | `app/api/admin/parking/config/route.test.ts` — auth, defaults, host/path validation, enable-requires-URL, create/update/revive, duration clamp, manager venue lock | ✅ (10 tests) |
 | `app/api/worker/parking/route.test.ts` — auth, disabled 403, plate/arrival validation, duplicate 409 + extend link, success persistence, upstream 502 | ✅ (9 tests) |
 | `app/api/cron/parking-health/route.test.ts` — CRON_SECRET auth, summary counts, `?force=1` | ✅ (3 tests) |
+| `app/api/admin/parking/live/route.test.ts` — auth, `performance.parking.view` guard, venue access, `no-store` | ✅ (4 tests) |
 | `app/api/public/parking/kiosk/unlock/route.test.ts` — short code, wrong code, parking disabled, success cookie | ✅ (4 tests) |
 | `app/api/public/parking/kiosk/lock/route.test.ts` — no session, wrong code, correct code clears | ✅ (3 tests) |
 | `app/api/public/parking/kiosk/register/route.test.ts` — open mode without a session, code-required/rotated, plate validation, success + QR, no DB write, ALREADY_ACTIVE, upstream failure | ✅ (8 tests) |
 | `app/api/admin/parking/ftp/route.test.ts` — auth, defaults, manager lock, email/4h validation, kiosk requires parking, require-code needs a code, save | ✅ (10 tests) |
 | `app/api/admin/parking/ftp/kiosk-code/route.test.ts` — admin-only, hashed code once, venue selection | ✅ (3 tests) |
 | `app/api/admin/parking/staff-plates/route.test.ts` — auth, lists + counts, manager venue lock | ✅ (2 tests) |
+| `app/api/admin/parking/staff-areas/route.test.ts` — restricted-manager 403, list counts, blank/duplicate 422/409, soft-deleted revive, uppercase | ✅ (7 tests) |
+| `app/api/admin/parking/staff-areas/[id]/route.test.ts` — PUT 404/403/422/409, DELETE 409 while ACTIVE plates or PENDING requests reference it | ✅ (10 tests) |
 | `app/api/admin/parking/staff-plates/[id]/review/route.test.ts` — 404/403, invalid action, double review 409, reject, approve replaces plate | ✅ (6 tests) |
-| `app/api/admin/parking/staff-plates/[id]/route.test.ts` — 404/403, mark entered, clear stamp | ✅ (4 tests) |
+| `app/api/admin/parking/staff-plates/[id]/route.test.ts` — 404/403, entered tick (explicit boolean), clear stamp, MOVE 422/409 + cross-venue/inactive area | ✅ (12 tests) |
 | `app/api/worker/parking/staff-plate/route.test.ts` — auth, disabled, own plates, note required, add/change, other owner | ✅ (8 tests) |
 | `app/api/worker/tips/[shareId]/approve/route.test.ts` — grants + venue, note cap, PERIOD IS LOCKED 409, atomic per-row approval | ✅ (8 tests) |
 | `app/api/worker/tips/periods/[periodId]/approve-all/route.test.ts` — grants + venue, PERIOD IS LOCKED 409, idempotent double tap (`approved: 0`) | ✅ (7 tests) |
