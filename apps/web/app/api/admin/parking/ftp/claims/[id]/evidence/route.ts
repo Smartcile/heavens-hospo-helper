@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
+import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { resolveWithinRoot, storageRoot } from '@/lib/storage'
 
@@ -14,6 +15,8 @@ type Format = 'pdf' | 'png' | 'html'
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardFtpManage(session)
+  if (denied) return denied
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 

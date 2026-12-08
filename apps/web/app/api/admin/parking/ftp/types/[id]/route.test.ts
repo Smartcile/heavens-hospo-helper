@@ -8,6 +8,7 @@ const {
   typeUpdate,
   hashAdminPin,
   encryptSecret,
+  staffFindUnique,
 } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   resolveScopedVenueId: vi.fn(),
@@ -15,6 +16,7 @@ const {
   typeUpdate: vi.fn(),
   hashAdminPin: vi.fn(),
   encryptSecret: vi.fn(() => 'v1:encrypted'),
+  staffFindUnique: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -25,6 +27,7 @@ vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret }))
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
     ftpParkingType: { findFirst: typeFindFirst, update: typeUpdate },
+    staff: { findUnique: staffFindUnique },
   },
 }))
 
@@ -101,6 +104,7 @@ beforeEach(() => {
   getServerSession.mockResolvedValue({ user: { role: 'ADMIN' } })
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   setLoaded()
+  staffFindUnique.mockResolvedValue({ restricted: false })
   hashAdminPin.mockResolvedValue('hashed-pin')
   typeUpdate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) =>
     row({ ...data, id: 't1' }),
@@ -228,5 +232,39 @@ describe('PUT /api/admin/parking/ftp/types/[id]', () => {
       availableUntil: null,
       slotLimit: null,
     })
+  })
+
+  it('lets an unrestricted manager set the admin PIN through SAVE TYPE', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    staffFindUnique.mockResolvedValue({ restricted: false })
+
+    const res = await PUT(
+      req({ ...VALID, adminPinEnabled: true, adminPin: '1234' }),
+      { params: { id: 't1' } },
+    )
+    expect(res?.status).toBe(200)
+    expect(hashAdminPin).toHaveBeenCalledWith('1234')
+    expect(typeUpdate.mock.calls[0][0].data).toMatchObject({
+      adminPinEnabled: true,
+      adminPinHash: 'hashed-pin',
+      adminPinEncrypted: 'v1:encrypted',
+    })
+  })
+
+  it('refuses an admin PIN write from a restricted manager', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    staffFindUnique.mockResolvedValue({ restricted: true })
+
+    const res = await PUT(
+      req({ ...VALID, adminPinEnabled: true, adminPin: '1234' }),
+      { params: { id: 't1' } },
+    )
+    expect(res?.status).toBe(403)
+    expect(hashAdminPin).not.toHaveBeenCalled()
+    expect(typeUpdate).not.toHaveBeenCalled()
   })
 })

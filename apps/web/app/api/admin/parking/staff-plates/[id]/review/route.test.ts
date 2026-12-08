@@ -9,6 +9,7 @@ const { getServerSession, prisma, tx } = vi.hoisted(() => {
   const prisma = {
     staffParkingPlateRequest: { findUnique: vi.fn(), update: vi.fn() },
     staffParkingPlate: { findMany: vi.fn() },
+    staff: { findUnique: vi.fn() },
     $transaction: vi.fn(),
   }
   return { getServerSession: vi.fn(), prisma, tx }
@@ -44,6 +45,7 @@ function call(body: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(MANAGER)
+  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
   prisma.staffParkingPlateRequest.findUnique.mockResolvedValue(REQUEST)
   prisma.staffParkingPlate.findMany.mockResolvedValue([
     { id: 'p1', plate: 'OLD1', status: 'ACTIVE' },

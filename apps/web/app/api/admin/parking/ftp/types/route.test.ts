@@ -10,6 +10,7 @@ const {
   hashAdminPin,
   healthFindFirst,
   encryptSecret,
+  prismaStaffFindUnique,
 } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   resolveScopedVenueId: vi.fn(),
@@ -19,6 +20,7 @@ const {
   hashAdminPin: vi.fn(),
   healthFindFirst: vi.fn(),
   encryptSecret: vi.fn(() => 'v1:encrypted'),
+  prismaStaffFindUnique: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -36,6 +38,7 @@ vi.mock('@hospo-ops/db', () => ({
     ftpClaim: { findMany: vi.fn().mockResolvedValue([]) },
     parkingHealthCheck: { findFirst: healthFindFirst },
     venue: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Pacific/Auckland' }) },
+    staff: { findUnique: prismaStaffFindUnique },
   },
 }))
 
@@ -100,6 +103,7 @@ beforeEach(() => {
   )
   hashAdminPin.mockResolvedValue('hashed-pin')
   healthFindFirst.mockResolvedValue(null)
+  prismaStaffFindUnique.mockResolvedValue({ restricted: false })
 })
 
 describe('/api/admin/parking/ftp/types', () => {
@@ -262,5 +266,26 @@ describe('/api/admin/parking/ftp/types', () => {
     expect(await res.json()).toEqual({
       error: 'THE END DATE MUST BE ON OR AFTER THE START DATE',
     })
+  })
+
+  it('forbids a restricted manager from listing or creating types', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    prismaStaffFindUnique.mockResolvedValue({ restricted: true })
+
+    expect((await GET(req())).status).toBe(403)
+    expect((await POST(req(VALID))).status).toBe(403)
+    expect(typeFindMany).not.toHaveBeenCalled()
+    expect(typeCreate).not.toHaveBeenCalled()
+  })
+
+  it('lets an unrestricted manager list types', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    prismaStaffFindUnique.mockResolvedValue({ restricted: false })
+
+    expect((await GET(req())).status).toBe(200)
   })
 })

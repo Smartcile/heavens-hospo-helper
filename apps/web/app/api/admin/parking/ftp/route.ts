@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
+import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import {
   ftpSettingsView,
@@ -27,6 +28,8 @@ function appUrl() {
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardFtpManage(session)
+  if (denied) return denied
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -63,6 +66,10 @@ export async function GET(req: NextRequest) {
     },
     fourHourReady: fourHourTypes > 0,
     guestEntryReady: guestEntryTypes > 0,
+    // The guest link lives on the separate FreeTheCarpark site. Without this
+    // env var the COPY link falls back to this app's /guest page, which this
+    // repo does not serve — the UI warns instead of hiding the problem.
+    guestEntryBaseSet: Boolean(process.env.PARKING_PUBLIC_URL),
     kioskUrl: kioskUrlFor(appUrl(), scoped.venueId),
     guestEntryUrl: guestEntryUrlFor(appUrl(), scoped.venueId),
   })
@@ -71,6 +78,8 @@ export async function GET(req: NextRequest) {
 export async function PUT(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardFtpManage(session)
+  if (denied) return denied
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const scoped = resolveScopedVenueId(

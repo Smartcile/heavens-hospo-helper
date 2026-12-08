@@ -69,22 +69,6 @@ interface FtpType {
   claimCount: number
 }
 
-interface FtpMember {
-  id: string
-  membershipNumber: string
-  firstName: string
-  lastName: string
-  email: string | null
-  phone: string | null
-  parkingTypeId: string | null
-  parkingTypeName: string | null
-  isActive: boolean
-  isTest: boolean
-  notes: string | null
-  createdAt: string
-  plates: { id: string; plate: string; isDefault: boolean; createdAt: string }[]
-}
-
 interface FtpClaim {
   id: string
   typeId: string | null
@@ -111,13 +95,7 @@ interface FtpClaim {
   createdAt: string
 }
 
-interface MemberTypeOption {
-  id: string
-  name: string
-  isActive: boolean
-}
-
-type PanelTab = 'types' | 'members' | 'log' | 'health'
+type PanelTab = 'types' | 'log'
 
 interface TypeForm {
   name: string
@@ -149,18 +127,6 @@ interface TypeForm {
   notes: string
 }
 
-interface MemberForm {
-  membershipNumber: string
-  firstName: string
-  lastName: string
-  email: string
-  phone: string
-  parkingTypeId: string
-  isActive: boolean
-  isTest: boolean
-  notes: string
-}
-
 const EMPTY_TYPE: TypeForm = {
   name: '',
   windowLabel: '',
@@ -188,18 +154,6 @@ const EMPTY_TYPE: TypeForm = {
   healthPlate: 'STELLA',
   sortOrder: '0',
   isActive: true,
-  notes: '',
-}
-
-const EMPTY_MEMBER: MemberForm = {
-  membershipNumber: '',
-  firstName: '',
-  lastName: '',
-  email: '',
-  phone: '',
-  parkingTypeId: '',
-  isActive: true,
-  isTest: false,
   notes: '',
 }
 
@@ -259,20 +213,6 @@ function typeFormFrom(type: FtpType): TypeForm {
   }
 }
 
-function memberFormFrom(member: FtpMember): MemberForm {
-  return {
-    membershipNumber: member.membershipNumber,
-    firstName: member.firstName,
-    lastName: member.lastName,
-    email: member.email ?? '',
-    phone: member.phone ?? '',
-    parkingTypeId: member.parkingTypeId ?? '',
-    isActive: member.isActive,
-    isTest: member.isTest,
-    notes: member.notes ?? '',
-  }
-}
-
 function toneClass(status: string): string {
   const tone = claimStatusTone(status)
   if (tone === 'success') return 'text-success border-success/40'
@@ -300,8 +240,6 @@ function PinValue({ label, value, set }: { label: string; value: string | null; 
 export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: string }) {
   const [tab, setTab] = useState<PanelTab>('types')
   const [types, setTypes] = useState<FtpType[]>([])
-  const [members, setMembers] = useState<FtpMember[]>([])
-  const [memberTypes, setMemberTypes] = useState<MemberTypeOption[]>([])
   const [claims, setClaims] = useState<FtpClaim[]>([])
   const [timezone, setTimezone] = useState('Pacific/Auckland')
   const [loading, setLoading] = useState(true)
@@ -326,10 +264,6 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
   const [newKioskPin, setNewKioskPin] = useState<{ typeId: string; pin: string } | null>(
     null,
   )
-
-  const [memberForm, setMemberForm] = useState<MemberForm>(EMPTY_MEMBER)
-  const [editingMember, setEditingMember] = useState<string | null>(null)
-  const [memberOpen, setMemberOpen] = useState(false)
 
   const [filters, setFilters] = useState({
     typeId: '',
@@ -360,25 +294,6 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
       setError('')
     } catch {
       setError('COULD NOT LOAD PARKING TYPES')
-    }
-  }, [venueId])
-
-  const loadMembers = useCallback(async () => {
-    try {
-      const res = await fetch(
-        `/api/admin/parking/ftp/test-members?venueId=${encodeURIComponent(venueId)}`,
-      )
-      if (!res.ok) {
-        setError('COULD NOT LOAD MEMBERS')
-        return
-      }
-      const body = await res.json()
-      setMembers(body.members ?? [])
-      setMemberTypes(body.types ?? [])
-      setTimezone(body.timezone || 'Pacific/Auckland')
-      setError('')
-    } catch {
-      setError('COULD NOT LOAD MEMBERS')
     }
   }, [venueId])
 
@@ -420,10 +335,6 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
       setLoading(false)
     })()
   }, [loadTypes])
-
-  useEffect(() => {
-    if (tab === 'members') void loadMembers()
-  }, [tab, loadMembers])
 
   // Revealed values must not linger when the admin moves to another tab.
   useEffect(() => {
@@ -648,99 +559,6 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     }
   }
 
-  // ----- members -----
-
-  function openNewMember() {
-    setEditingMember(null)
-    setMemberForm({
-      ...EMPTY_MEMBER,
-      parkingTypeId: memberTypes.find((type) => type.isActive)?.id ?? memberTypes[0]?.id ?? '',
-    })
-    setMemberOpen(true)
-    setError('')
-  }
-
-  function openEditMember(member: FtpMember) {
-    setEditingMember(member.id)
-    setMemberForm(memberFormFrom(member))
-    setMemberOpen(true)
-    setError('')
-  }
-
-  async function saveMember() {
-    setBusy('member-save')
-    setMessage('')
-    setError('')
-    try {
-      const res = await fetch(
-        editingMember
-          ? `/api/admin/parking/ftp/test-members/${editingMember}?venueId=${encodeURIComponent(venueId)}`
-          : '/api/admin/parking/ftp/test-members',
-        {
-          method: editingMember ? 'PUT' : 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ venueId, ...memberForm }),
-        },
-      )
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setError(payload.error || 'SAVE FAILED')
-        return
-      }
-      flash(editingMember ? 'MEMBER SAVED' : 'MEMBER CREATED')
-      setMemberOpen(false)
-      await loadMembers()
-    } catch {
-      setError('SAVE FAILED')
-    } finally {
-      setBusy('')
-    }
-  }
-
-  async function deleteMember(member: FtpMember) {
-    if (!window.confirm(`DELETE MEMBER ${member.membershipNumber}?`)) return
-    setBusy(member.id)
-    try {
-      const res = await fetch(
-        `/api/admin/parking/ftp/test-members/${member.id}?venueId=${encodeURIComponent(venueId)}`,
-        { method: 'DELETE' },
-      )
-      if (!res.ok) {
-        const payload = await res.json().catch(() => ({}))
-        setError(payload.error || 'DELETE FAILED')
-        return
-      }
-      flash('MEMBER DELETED')
-      await loadMembers()
-    } catch {
-      setError('DELETE FAILED')
-    } finally {
-      setBusy('')
-    }
-  }
-
-  async function removePlate(member: FtpMember, plateId: string, plate: string) {
-    if (!window.confirm(`REMOVE PLATE ${plate} FROM ${member.membershipNumber}?`)) return
-    setBusy(plateId)
-    try {
-      const res = await fetch(
-        `/api/admin/parking/ftp/test-members/${member.id}/plates/${plateId}?venueId=${encodeURIComponent(venueId)}`,
-        { method: 'DELETE' },
-      )
-      if (!res.ok) {
-        const payload = await res.json().catch(() => ({}))
-        setError(payload.error || 'COULD NOT REMOVE THE PLATE')
-        return
-      }
-      flash('PLATE REMOVED')
-      await loadMembers()
-    } catch {
-      setError('COULD NOT REMOVE THE PLATE')
-    } finally {
-      setBusy('')
-    }
-  }
-
   // ----- plate log -----
 
   async function saveNote(claim: FtpClaim) {
@@ -807,45 +625,6 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     )
   }
 
-  // ----- health -----
-
-  async function runHealth(typeId: string | null, mode: 'BROWSER' | 'FULL') {
-    if (mode === 'FULL' && !window.confirm('FULL CHECK USES ONE REAL PARKING SLOT. CONTINUE?')) {
-      return
-    }
-    setBusy(`health-${typeId ?? 'all'}-${mode}`)
-    setMessage('')
-    setError('')
-    try {
-      const res = await fetch('/api/admin/parking/ftp/health', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          venueId,
-          ...(typeId ? { typeId } : {}),
-          mode,
-          confirm: mode === 'FULL' ? true : undefined,
-        }),
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        setError(payload.error || 'CHECK FAILED')
-        return
-      }
-      const results = (payload.results ?? []) as { typeName: string; ok: boolean; message: string }[]
-      flash(
-        results.length
-          ? results.map((result) => `${result.typeName}: ${result.ok ? 'OK' : result.message}`).join(' · ')
-          : 'CHECK COMPLETE',
-      )
-      await loadTypes()
-    } catch {
-      setError('CHECK FAILED')
-    } finally {
-      setBusy('')
-    }
-  }
-
   return (
     <div className="space-y-3" id="ftp-four-hour-panel">
       <div className="flex flex-wrap gap-2">
@@ -853,7 +632,6 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
           [
             ['types', `PARKING TYPES (${types.length})`],
             ['log', `PLATE LOG (${claimTotal})`],
-            ['health', 'HEALTH'],
           ] as [PanelTab, string][]
         ).map(([id, label]) => (
           <button
@@ -984,6 +762,10 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                       {' · '}TYPE A NEW PIN OR PRESS GENERATE, THEN SAVE TYPE.
                     </p>
                   )}
+                  <p className="font-mono text-2xs uppercase text-grey-light">
+                    FTP EDITORS (ADMIN + UNRESTRICTED MANAGERS) SET THE ADMIN PIN WITH SAVE
+                    TYPE. ONLY AN ADMIN CAN REVEAL IT.
+                  </p>
                   {role === 'ADMIN' && editingType && editingTypeRow && (
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
@@ -1017,7 +799,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                   }
                   options={[
                     { value: 'MEMBER', label: 'MEMBER NUMBER' },
-                    { value: 'PIN', label: 'SHARED EVENT PIN' },
+                    { value: 'PIN', label: 'KIOSK EVENT PIN' },
                   ]}
                 />
               </div>
@@ -1106,7 +888,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                     <div className="flex flex-wrap items-end gap-2">
                       <div className="min-w-[10rem] flex-1">
                         <Input
-                          label="Event PIN (4–8 digits)"
+                          label="Kiosk event PIN (4–8 digits)"
                           value={eventPinDraft}
                           onChange={(e) => setEventPinDraft(e.target.value)}
                           placeholder="EVENT PIN"
@@ -1150,7 +932,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                         REVEAL
                       </Button>
                       <PinValue
-                        label="CURRENT EVENT PIN"
+                        label="CURRENT KIOSK EVENT PIN"
                         value={
                           revealedPins?.typeId === editingTypeRow.id
                             ? revealedPins.kioskPin
@@ -1292,7 +1074,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
               </div>
               <div className="space-y-3 border border-grey-mid/60 p-3">
                 <p className="font-mono text-xs font-bold uppercase tracking-wider text-white">
-                  CUSTOMER ENTRY LINK (EVENT GUESTS)
+                  GUEST LINK (EVENT GUESTS)
                 </p>
                 <p className="font-mono text-2xs uppercase text-grey-light">
                   GUESTS SCAN THE LINK&apos;S QR CODE, ENTER THE SHARED PIN, THEN ENTER PLATES
@@ -1308,7 +1090,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                     className="h-4 w-4 accent-white"
                   />
                   <span className="font-mono text-xs uppercase text-white">
-                    SHOW THIS LINK ON CUSTOMER ENTRY
+                    SHOW THIS LINK ON GUEST LINKS
                   </span>
                 </label>
                 <Input
@@ -1378,7 +1160,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                             <div className="flex flex-wrap items-end gap-2">
                               <div className="min-w-[10rem] flex-1">
                                 <Input
-                                  label="Customer entry PIN (4–8 digits)"
+                                  label="Guest link PIN (4–8 digits)"
                                   value={guestPinDraft}
                                   onChange={(e) => setGuestPinDraft(e.target.value)}
                                   placeholder="CUSTOMER PIN"
@@ -1422,7 +1204,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                                 REVEAL
                               </Button>
                               <PinValue
-                                label="CURRENT CUSTOMER PIN"
+                                label="CURRENT GUEST LINK PIN"
                                 value={
                                   revealedPins?.typeId === current.id
                                     ? revealedPins.guestEntryPin
@@ -1527,13 +1309,13 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
           {newGuestPin && (
             <div className="border border-success/50 bg-success/5 p-3 space-y-1">
               <p className="font-mono text-xs font-bold uppercase text-success">
-                NEW CUSTOMER ENTRY PIN — SHOWN ONCE
+                NEW GUEST LINK PIN — AN ADMIN CAN REVEAL IT LATER
               </p>
               <p className="font-mono text-2xl tracking-[0.3em] text-white">
                 {newGuestPin.pin}
               </p>
               <p className="font-mono text-2xs uppercase text-grey-light">
-                SHARE THIS PIN WITH THE EVENT GUESTS. WRITE IT DOWN.
+                SHARE THIS PIN WITH THE EVENT GUESTS. SET IT NOW; ONLY AN ADMIN CAN REVEAL IT.
               </p>
             </div>
           )}
@@ -1541,14 +1323,14 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
           {newKioskPin && (
             <div className="border border-success/50 bg-success/5 p-3 space-y-1">
               <p className="font-mono text-xs font-bold uppercase text-success">
-                NEW EVENT PIN — SHOWN ONCE
+                NEW KIOSK EVENT PIN — AN ADMIN CAN REVEAL IT LATER
               </p>
               <p className="font-mono text-2xl tracking-[0.3em] text-white">
                 {newKioskPin.pin}
               </p>
               <p className="font-mono text-2xs uppercase text-grey-light">
-                GIVE THIS PIN TO THE EVENT GUESTS. IT ONLY OPENS A SHARED-PIN TYPE AND
-                DOES NOT CHANGE THE CUSTOMER ENTRY LINK PIN.
+                GIVE THIS PIN TO THE EVENT GUESTS. IT ONLY OPENS A KIOSK-EVENT-PIN TYPE AND
+                DOES NOT CHANGE THE GUEST LINK PIN.
               </p>
             </div>
           )}
@@ -1670,14 +1452,6 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                         REVEAL PINS
                       </Button>
                     )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => void runHealth(type.id, 'BROWSER')}
-                      loading={busy === `health-${type.id}-BROWSER`}
-                    >
-                      CHECK NOW
-                    </Button>
                     <Button size="sm" variant="danger" onClick={() => void deleteType(type)}>
                       DELETE
                     </Button>
@@ -1698,171 +1472,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
             )}
           </div>
         </div>
-      ) : tab === 'members' ? (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="space-y-1">
-              <p className="font-mono text-xs text-grey-light">
-                REAL MEMBERS — OPS → CUSTOMERS → PARKING MEMBERS IS THE CANONICAL LIST. PLATES
-                ARE ADDED BY THE KIOSK ON THE FIRST CONFIRMED CLAIM.
-              </p>
-              <a
-                href="/admin/ops?tab=customers&sub=parking"
-                className="inline-block border border-grey-mid px-2 py-1 font-mono text-2xs uppercase tracking-wider text-white hover:border-white"
-              >
-                OPEN PARKING MEMBERS →
-              </a>
-            </div>
-            <Button size="sm" onClick={openNewMember} disabled={memberTypes.length === 0}>
-              + ADD MEMBER
-            </Button>
-          </div>
-
-          {memberOpen && (
-            <div className="border border-grey-mid p-4 space-y-3">
-              <h3 className="font-mono text-xs uppercase tracking-wider text-grey-light">
-                {editingMember ? 'EDIT MEMBER' : 'NEW MEMBER'}
-              </h3>
-              <div className="grid gap-3 md:grid-cols-2">
-                <Input
-                  label="Membership number (2–5 digits)"
-                  value={memberForm.membershipNumber}
-                  onChange={(e) => setMemberForm({ ...memberForm, membershipNumber: e.target.value })}
-                />
-                <Select
-                  label="Parking type"
-                  value={memberForm.parkingTypeId}
-                  onChange={(e) => setMemberForm({ ...memberForm, parkingTypeId: e.target.value })}
-                  options={memberTypes.map((type) => ({
-                    value: type.id,
-                    label: `${type.name}${type.isActive ? '' : ' (INACTIVE)'}`,
-                  }))}
-                />
-                <Input
-                  label="First name"
-                  value={memberForm.firstName}
-                  onChange={(e) => setMemberForm({ ...memberForm, firstName: e.target.value })}
-                />
-                <Input
-                  label="Last name"
-                  value={memberForm.lastName}
-                  onChange={(e) => setMemberForm({ ...memberForm, lastName: e.target.value })}
-                />
-                <Input
-                  label="Email"
-                  type="email"
-                  value={memberForm.email}
-                  onChange={(e) => setMemberForm({ ...memberForm, email: e.target.value })}
-                />
-                <Input
-                  label="Phone"
-                  value={memberForm.phone}
-                  onChange={(e) => setMemberForm({ ...memberForm, phone: e.target.value })}
-                />
-              </div>
-              <div className="flex flex-wrap gap-4">
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={memberForm.isActive}
-                    onChange={(e) => setMemberForm({ ...memberForm, isActive: e.target.checked })}
-                    className="h-4 w-4 accent-white"
-                  />
-                  <span className="font-mono text-xs uppercase text-white">ACTIVE</span>
-                </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={memberForm.isTest}
-                    onChange={(e) => setMemberForm({ ...memberForm, isTest: e.target.checked })}
-                    className="h-4 w-4 accent-white"
-                  />
-                  <span className="font-mono text-xs uppercase text-white">TEST MEMBER</span>
-                </label>
-              </div>
-              <div className="flex flex-wrap gap-2 border-t border-grey-mid pt-3">
-                <Button size="sm" onClick={() => void saveMember()} loading={busy === 'member-save'}>
-                  SAVE MEMBER
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => setMemberOpen(false)}>
-                  CANCEL
-                </Button>
-              </div>
-            </div>
-          )}
-
-          <div className="space-y-2">
-            {members.length === 0 ? (
-              <p className="font-mono text-xs text-grey-light">
-                NO MEMBERS YET. ADD ONE TO USE THE MEMBERSHIP-NUMBER KIOSK FLOW.
-              </p>
-            ) : (
-              members.map((member) => (
-                <div key={member.id} className="border border-grey-mid p-3 space-y-2">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="font-mono text-sm text-white">
-                        {member.membershipNumber} · {member.firstName} {member.lastName}
-                      </p>
-                      <p className="font-mono text-2xs uppercase text-grey-light">
-                        {member.parkingTypeName ?? 'NO TYPE'} · {member.email ?? 'NO EMAIL'} ·{' '}
-                        {member.phone ?? 'NO PHONE'}
-                      </p>
-                    </div>
-                    <span
-                      className={`shrink-0 border px-2 py-0.5 font-mono text-2xs uppercase ${
-                        member.isActive
-                          ? 'border-success/40 text-success'
-                          : 'border-grey-mid text-grey-light'
-                      }`}
-                    >
-                      {member.isActive ? 'ACTIVE' : 'INACTIVE'}
-                    </span>
-                    {member.isTest && (
-                      <span className="shrink-0 border border-warning/40 px-2 py-0.5 font-mono text-2xs uppercase text-warning">
-                        TEST
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {member.plates.length === 0 ? (
-                      <span className="font-mono text-2xs uppercase text-grey-light">
-                        NO PLATES YET — THE KIOSK WILL ADD ONE
-                      </span>
-                    ) : (
-                      member.plates.map((plate) => (
-                        <span
-                          key={plate.id}
-                          className="inline-flex items-center gap-2 border border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-white"
-                        >
-                          {plate.plate}
-                          {plate.isDefault ? ' · DEFAULT' : ''}
-                          <button
-                            type="button"
-                            onClick={() => void removePlate(member, plate.id, plate.plate)}
-                            className="text-danger"
-                            aria-label={`Remove plate ${plate.plate}`}
-                          >
-                            ×
-                          </button>
-                        </span>
-                      ))
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <Button size="sm" variant="ghost" onClick={() => openEditMember(member)}>
-                      EDIT
-                    </Button>
-                    <Button size="sm" variant="danger" onClick={() => void deleteMember(member)}>
-                      DELETE
-                    </Button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      ) : tab === 'log' ? (
+      ) : (
         <div className="space-y-3">
           <div className="grid gap-2 md:grid-cols-6">
             <Select
@@ -2068,87 +1678,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
             </div>
           )}
         </div>
-      ) : (
-        <div className="space-y-3">
-          <p className="font-mono text-xs text-grey-light">
-            BROWSER CHECKS LOAD THE CLAIM PAGE (NO SLOT). FULL CHECKS SUBMIT A REAL TEST CLAIM AND
-            USE ONE SLOT. THE CLAIM PIPELINE RUNS EVERY 5 MINUTES AND CHECKS THE APP&apos;S OWN CLAIM
-            SAVE PATH — IT NEVER CALLS VPERMIT OR USES A SLOT.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => void runHealth(null, 'BROWSER')}
-              loading={busy === 'health-all-BROWSER'}
-            >
-              CHECK ALL (BROWSER)
-            </Button>
-            <Button
-              size="sm"
-              variant="danger"
-              onClick={() => void runHealth(null, 'FULL')}
-              loading={busy === 'health-all-FULL'}
-            >
-              CHECK ALL (FULL — USES SLOTS)
-            </Button>
-          </div>
-          <div className="space-y-2">
-            {types.map((type) => (
-              <div key={type.id} className="border border-grey-mid p-3 space-y-1">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="font-mono text-sm text-white">{type.name}</p>
-                    <p className="font-mono text-2xs uppercase text-grey-light">
-                      {type.lastCheckAt
-                        ? `LAST CHECK ${formatDateTime(type.lastCheckAt, timezone)}`
-                        : 'NEVER CHECKED'}
-                      {type.lastCheckMessage ? ` · ${type.lastCheckMessage}` : ''}
-                    </p>
-                    <p className="font-mono text-2xs uppercase text-grey-light">
-                      CLAIM PIPELINE{' '}
-                      {type.pipelineCheckAt
-                        ? `${type.pipelineCheckOk === true ? 'OK' : 'FAILED'} · ${formatDateTime(
-                            type.pipelineCheckAt,
-                            timezone,
-                          )}${type.pipelineCheckMessage ? ` · ${type.pipelineCheckMessage}` : ''}`
-                        : 'NOT RUN YET'}
-                    </p>
-                  </div>
-                  <span
-                    className={`border px-2 py-0.5 font-mono text-2xs uppercase ${
-                      type.lastCheckOk === true
-                        ? 'border-success/40 text-success'
-                        : type.lastCheckOk === false
-                          ? 'border-danger/40 text-danger'
-                          : 'border-grey-mid text-grey-light'
-                    }`}
-                  >
-                    {type.lastCheckOk === true ? 'OK' : type.lastCheckOk === false ? 'FAILED' : 'UNKNOWN'}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void runHealth(type.id, 'BROWSER')}
-                    loading={busy === `health-${type.id}-BROWSER`}
-                  >
-                    BROWSER CHECK
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={() => void runHealth(type.id, 'FULL')}
-                    loading={busy === `health-${type.id}-FULL`}
-                  >
-                    FULL CHECK (USES A SLOT)
-                  </Button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+
       )}
 
       {(message || error) && (

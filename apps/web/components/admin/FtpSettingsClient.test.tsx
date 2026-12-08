@@ -19,19 +19,39 @@ const FTP = {
     kioskRequireCode: false,
     kioskCodeHint: '45',
     kioskAutoResetSeconds: 60,
-    fourHourName: '4 HOUR CAR PARK',
-    fourHourEnabled: false,
-    fourHourEntryUrl: null,
-    fourHourDurationMinutes: 240,
+    customerEntryEnabled: false,
+    customerEntryLabel: 'CUSTOMER ENTRY',
     staffParkingEnabled: true,
     staffCarparkName: 'STAFF CARPARK',
     staffCarparkNotes: null,
   },
   parking: { enabled: true, carparkName: 'THE LANDING', durationMinutes: 90 },
+  fourHourReady: true,
+  guestEntryReady: false,
+  guestEntryBaseSet: true,
   kioskUrl: 'https://venue.nz/park',
+  guestEntryUrl: 'https://parking.example.com/guest?venue=v1',
 }
 
-function install(venues: { id: string; name: string }[] = [{ id: 'v1', name: 'THE VENUE' }]) {
+const TYPE = {
+  id: 't1',
+  name: 'RAYC',
+  isActive: true,
+  showOnKiosk: true,
+  claimUrl: 'https://vpermit.com.au/tld/ClaimableEvents/Claim?code=12345',
+  credentialMode: 'MEMBER',
+  kioskPinSet: false,
+  guestEntryEnabled: true,
+  guestEntryPinSet: true,
+  adminPinEnabled: true,
+  adminPinSet: false,
+}
+
+function install(
+  venues: { id: string; name: string }[] = [{ id: 'v1', name: 'THE VENUE' }],
+  overrides: Record<string, unknown> = {},
+) {
+  const ftp = { ...FTP, ...overrides } as typeof FTP
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     const u = String(url)
     if (u === '/api/admin/venues') return jsonResponse(venues)
@@ -40,17 +60,17 @@ function install(venues: { id: string; name: string }[] = [{ id: 'v1', name: 'TH
       return jsonResponse({ code: 'RC2026' })
     }
     if (u.startsWith('/api/admin/parking/ftp/types')) {
-      return jsonResponse({ types: [], timezone: 'Pacific/Auckland' })
-    }
-    if (u.startsWith('/api/admin/parking/ftp/test-members')) {
-      return jsonResponse({ members: [], types: [], timezone: 'Pacific/Auckland' })
+      return jsonResponse({ types: [TYPE], timezone: 'Pacific/Auckland' })
     }
     if (u.startsWith('/api/admin/parking/ftp/claims')) {
       return jsonResponse({ claims: [], total: 0, timezone: 'Pacific/Auckland' })
     }
+    if (u.startsWith('/api/admin/parking/ftp/health')) {
+      return jsonResponse({ results: [], health: null })
+    }
     if (u.startsWith('/api/admin/parking/ftp')) {
-      if (init?.method === 'PUT') return jsonResponse({ settings: FTP.settings, kioskUrl: FTP.kioskUrl })
-      return jsonResponse(FTP)
+      if (init?.method === 'PUT') return jsonResponse({ settings: ftp.settings, kioskUrl: ftp.kioskUrl })
+      return jsonResponse(ftp)
     }
     if (u.startsWith('/api/admin/parking/staff-plates')) {
       return jsonResponse({
@@ -94,42 +114,59 @@ afterEach(() => {
 })
 
 describe('FtpSettingsClient', () => {
-  it('renders the four parking areas and the kiosk URL', async () => {
+  it('renders the access summary first, then kiosk, 90-minute, types, guest links, staff plates and health', async () => {
     install()
     render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
 
     expect(await screen.findByText('FREE THE PARKING (FTP)')).toBeInTheDocument()
-    expect(screen.getByText('CUSTOMER KIOSK')).toBeInTheDocument()
-    expect(screen.getByText('90 MINUTE CAR PARK')).toBeInTheDocument()
-    expect(screen.getByText('4 HOUR CAR PARK')).toBeInTheDocument()
-    expect(screen.getAllByText('STAFF CAR PARK').length).toBeGreaterThan(0)
+    const sections = screen.getByTestId('ftp-sections')
+    expect(
+      within(sections)
+        .getAllByRole('heading', { level: 2 })
+        .map((heading) => heading.textContent),
+    ).toEqual([
+      'ACCESS SUMMARY',
+      'CUSTOMER KIOSK',
+      '90 MINUTE CAR PARK',
+      'GUEST PARKING',
+      '4 HOUR PARKING TYPES',
+      'GUEST LINKS (CUSTOMER ENTRY)',
+      'STAFF PLATES',
+      'HEALTH',
+    ])
     expect(screen.getByText('https://venue.nz/park')).toBeInTheDocument()
+    expect(await screen.findByText('PARKING TYPES (1)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '+ ADD PARKING TYPE' })).toBeInTheDocument()
   })
 
-  it('groups the settings sections into two columns', async () => {
+  it('lists every parking option and credential state without secrets', async () => {
     install()
     render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
     await screen.findByText('FREE THE PARKING (FTP)')
 
-    const left = screen.getByTestId('ftp-column-left')
-    expect(within(left).getByText('CUSTOMER KIOSK')).toBeInTheDocument()
-    expect(within(left).getByText('CUSTOMER ENTRY (EVENT GUESTS)')).toBeInTheDocument()
-    expect(within(left).getByText('90 MINUTE CAR PARK')).toBeInTheDocument()
-    expect(within(left).queryByText('4 HOUR CAR PARK')).toBeNull()
-
-    const right = screen.getByTestId('ftp-column-right')
-    expect(within(right).getByText('4 HOUR CAR PARK')).toBeInTheDocument()
-    expect(within(right).getAllByText('STAFF CAR PARK').length).toBeGreaterThan(0)
-    expect(within(right).queryByText('CUSTOMER KIOSK')).toBeNull()
-
-    // The page header and the action bar stay full width, outside both columns.
-    expect(within(left).queryByText('FREE THE PARKING (FTP)')).toBeNull()
-    expect(within(right).queryByRole('button', { name: 'SAVE FTP SETTINGS' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'SAVE FTP SETTINGS' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '↻ RELOAD' })).toBeInTheDocument()
+    const summary = await screen.findByTestId('ftp-access-summary')
+    expect(within(summary).getByText('CUSTOMER KIOSK')).toBeInTheDocument()
+    expect(within(summary).getByText('90 MINUTE CAR PARK · THE LANDING')).toBeInTheDocument()
+    expect(within(summary).getByText('RAYC')).toBeInTheDocument()
+    expect(within(summary).getByText('STAFF CARPARK')).toBeInTheDocument()
+    expect(within(summary).getByText(/MEMBER NUMBER/)).toBeInTheDocument()
+    expect(within(summary).getByText(/GUEST LINK PIN SET/)).toBeInTheDocument()
+    expect(within(summary).getByText(/ADMIN PIN NOT SET/)).toBeInTheDocument()
+    expect(within(summary).getByText('KIOSK 4 HOUR · GUEST LINK')).toBeInTheDocument()
+    expect(within(summary).getByText(/KIOSK CODE · CODE SET · OPTIONAL/)).toBeInTheDocument()
+    // No secret material: only SET / NOT SET.
+    expect(within(summary).queryByText('45')).toBeNull()
   })
 
-  it('saves the FTP fields', async () => {
+  it('warns when PARKING_PUBLIC_URL is not set', async () => {
+    install([{ id: 'v1', name: 'THE VENUE' }], { guestEntryBaseSet: false })
+    render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('FREE THE PARKING (FTP)')
+
+    expect(await screen.findByText(/PARKING_PUBLIC_URL IS NOT SET/)).toBeInTheDocument()
+  })
+
+  it('saves the FTP fields without the legacy four-hour values', async () => {
     install()
     render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
     await screen.findByText('FREE THE PARKING (FTP)')
@@ -150,6 +187,10 @@ describe('FtpSettingsClient', () => {
     )
     const body = JSON.parse(String((putCall?.[1] as RequestInit).body))
     expect(body).toMatchObject({ venueId: 'v1', contactEmail: 'carpark@venue.nz' })
+    expect(body.fourHourName).toBeUndefined()
+    expect(body.fourHourEnabled).toBeUndefined()
+    expect(body.fourHourEntryUrl).toBeUndefined()
+    expect(body.fourHourDurationMinutes).toBeUndefined()
   })
 
   it('shows a new kiosk code once after a manual save', async () => {
@@ -163,7 +204,9 @@ describe('FtpSettingsClient', () => {
     fireEvent.click(screen.getByRole('button', { name: 'SAVE CODE' }))
 
     expect(await screen.findByText('ABCD2345')).toBeInTheDocument()
-    expect(screen.getByText(/KIOSK CODE SAVED — SHOWN ONCE/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/KIOSK CODE SAVED — AN ADMIN CAN REVEAL IT LATER/),
+    ).toBeInTheDocument()
     const post = fetchMock.mock.calls.find(
       ([url, init]) =>
         String(url).startsWith('/api/admin/parking/ftp/kiosk-code') &&
@@ -209,6 +252,16 @@ describe('FtpSettingsClient', () => {
     expect(String(get?.[0])).toContain('venueId=v1')
   })
 
+  it('hides the code and PIN controls from an unrestricted manager', async () => {
+    install()
+    render(<FtpSettingsClient role="MANAGER" sessionVenueId="v1" />)
+    await screen.findByText('FREE THE PARKING (FTP)')
+
+    expect(screen.getByText('ONLY AN ADMIN CAN CHANGE OR REVEAL THE KIOSK CODE.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'SAVE CODE' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'REVEAL' })).toBeNull()
+  })
+
   it('clears a revealed code when the admin switches venue', async () => {
     install([
       { id: 'v1', name: 'ONE' },
@@ -231,13 +284,5 @@ describe('FtpSettingsClient', () => {
     fireEvent.change(venueSelect as HTMLSelectElement, { target: { value: 'v2' } })
 
     await waitFor(() => expect(screen.queryByText('RC2026')).toBeNull())
-  })
-
-  it('renders the 4 hour parking types panel', async () => {
-    install()
-    render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
-    await screen.findByText('FREE THE PARKING (FTP)')
-    expect(await screen.findByText('PARKING TYPES (0)')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '+ ADD PARKING TYPE' })).toBeInTheDocument()
   })
 })

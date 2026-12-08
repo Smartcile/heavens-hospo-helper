@@ -7,6 +7,7 @@ const { getServerSession, prisma } = vi.hoisted(() => ({
     ftpSettings: { findUnique: vi.fn(), upsert: vi.fn() },
     parkingConfig: { findUnique: vi.fn() },
     ftpParkingType: { count: vi.fn() },
+    staff: { findUnique: vi.fn() },
   },
 }))
 
@@ -37,6 +38,7 @@ beforeEach(() => {
   prisma.ftpSettings.findUnique.mockResolvedValue(null)
   prisma.parkingConfig.findUnique.mockResolvedValue(null)
   prisma.ftpParkingType.count.mockResolvedValue(0)
+  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
   prisma.ftpSettings.upsert.mockImplementation(async ({ create }: { create: Record<string, unknown> }) => ({
     id: 'f1',
     ...create,
@@ -55,9 +57,12 @@ describe('GET /api/admin/parking/ftp', () => {
       kioskEnabled: false,
       kioskRequireCode: false,
       kioskAutoResetSeconds: 60,
-      fourHourName: '4 HOUR CAR PARK',
       staffParkingEnabled: false,
     })
+    // Legacy four-hour columns are no longer read back by the settings API.
+    expect(body.settings.fourHourName).toBeUndefined()
+    expect(body.settings.fourHourEntryUrl).toBeUndefined()
+    expect(body.guestEntryBaseSet).toBe(false)
     expect(body.kioskUrl).toContain('/park')
   })
 
@@ -90,6 +95,14 @@ describe('GET /api/admin/parking/ftp', () => {
     await GET(get('?venueId=v2'))
     expect(prisma.ftpSettings.findUnique).toHaveBeenCalledWith({ where: { venueId: 'v1' } })
   })
+
+  it('forbids a restricted manager', async () => {
+    getServerSession.mockResolvedValue(MANAGER)
+    prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+    const res = await GET(get())
+    expect(res.status).toBe(403)
+    expect(prisma.ftpSettings.findUnique).not.toHaveBeenCalled()
+  })
 })
 
 describe('PUT /api/admin/parking/ftp', () => {
@@ -98,10 +111,20 @@ describe('PUT /api/admin/parking/ftp', () => {
     expect(res.status).toBe(422)
   })
 
-  it('rejects enabling the 4 hour carpark without a URL', async () => {
-    const res = await PUT(put({ fourHourEnabled: true }))
-    expect(res.status).toBe(422)
-    expect((await res.json()).error).toContain('4 HOUR CARPARK URL')
+  it('ignores legacy four-hour fields from an older client', async () => {
+    prisma.parkingConfig.findUnique.mockResolvedValue({ enabled: true, carparkId: 19, deletedAt: null })
+    const res = await PUT(
+      put({
+        fourHourEnabled: true,
+        fourHourEntryUrl: 'not a url',
+        fourHourName: 'long stay',
+      }),
+    )
+    expect(res.status).toBe(200)
+    const args = prisma.ftpSettings.upsert.mock.calls[0][0]
+    expect(args.create.fourHourEnabled).toBeUndefined()
+    expect(args.create.fourHourName).toBeUndefined()
+    expect(args.create.fourHourEntryUrl).toBeUndefined()
   })
 
   it('refuses the kiosk until 90 minute parking is enabled', async () => {
@@ -123,9 +146,6 @@ describe('PUT /api/admin/parking/ftp', () => {
         kioskEnabled: true,
         kioskAutoResetSeconds: 45,
         contactEmail: 'carpark@venue.nz',
-        fourHourName: 'long stay',
-        fourHourEnabled: true,
-        fourHourEntryUrl: 'https://carpark.example.com/4h',
         staffParkingEnabled: true,
       }),
     )
@@ -136,7 +156,6 @@ describe('PUT /api/admin/parking/ftp', () => {
       venueId: 'v1',
       kioskEnabled: true,
       kioskAutoResetSeconds: 45,
-      fourHourName: 'LONG STAY',
       staffParkingEnabled: true,
     })
   })
@@ -146,5 +165,13 @@ describe('PUT /api/admin/parking/ftp', () => {
     await PUT(put({ venueId: 'v2' }))
     const args = prisma.ftpSettings.upsert.mock.calls[0][0]
     expect(args.where).toEqual({ venueId: 'v1' })
+  })
+
+  it('forbids a restricted manager on save', async () => {
+    getServerSession.mockResolvedValue(MANAGER)
+    prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+    const res = await PUT(put({ kioskEnabled: false }))
+    expect(res.status).toBe(403)
+    expect(prisma.ftpSettings.upsert).not.toHaveBeenCalled()
   })
 })

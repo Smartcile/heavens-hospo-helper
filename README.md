@@ -537,13 +537,25 @@ imports it.
 
 ### FREE THE PARKING (FTP)
 
-The customer-facing parking layer. Everything lives in **Settings → FTP**.
+The customer-facing parking layer. Everything lives in **Settings → FTP**. The
+page opens with a read-only **ACCESS SUMMARY** (parking option · kind · who can
+use it · credential · public surfaces · configured — **SET / NOT SET** only, never
+a secret), then **KIOSK · 90 MINUTE · 4 HOUR PARKING TYPES · GUEST LINKS · STAFF
+PLATES · HEALTH**. FTP settings are **ADMIN + unrestricted managers only**; a
+restricted manager does not see the tab (no new permission key) and the parking
+routes return 403.
 
 - **Customer kiosk** — run `/park` on an iPad. The small **car icon** on the
-  landing page opens it. Unlock the iPad once with the kiosk code (shown once),
-  and for the hardest lock turn on iPad **Guided Access**. A guest taps their
-  plate on the big keypad, sees the end time and a large QR code to view or
-  extend, and the screen clears itself on a visible timer.
+  landing page opens it. Unlock the iPad once with the kiosk code (an admin sets
+  it and can reveal it later), and for the hardest lock turn on iPad **Guided
+  Access**. A guest taps their plate on the big keypad, sees the end time and a
+  large QR code to view or extend, and the screen clears itself on a visible
+  timer.
+- **Five credentials** — the kiosk code, a member's membership number, the
+  per-type **kiosk event PIN**, the per-type **guest link PIN**, and the per-type
+  **admin PIN**. Admins set and reveal every PIN/code except the admin PIN;
+  FTP editors (admin + unrestricted managers) set that one through **SAVE TYPE**,
+  and only an admin reveals it. Nothing is “shown once and lost”.
 - **Privacy** — the **90-minute** kiosk does **not** store guest plates; the
   plate disappears when the timer ends. The **4-hour** flow deliberately logs
   the plate, type, time and vendor confirmation so you have evidence for
@@ -553,12 +565,17 @@ The customer-facing parking layer. Everything lives in **Settings → FTP**.
 - **Leaving the kiosk** — the bottom instruction box exits to the landing page
   after a silent 5-second hold. No popup, no prompt.
 - **4 hour carpark** — add one or more **PARKING TYPES** (e.g. RAYC, TRUST) in
-  Settings → FTP → 4 HOUR. Each has its own vPermit claim URL, contact
-  name/email/phone and optional admin PIN. Staff/guests enter a **2–5 digit
-  membership number** on the kiosk, pick a saved plate or add one, and the app
-  drives the vPermit form in a headless browser. The number is never shown on
+  Settings → FTP → **4 HOUR PARKING TYPES**. Each has its own vPermit claim URL,
+  contact name/email/phone and optional admin PIN. Staff/guests enter a **2–5
+  digit membership number** on the kiosk, pick a saved plate or add one, and the
+  app drives the vPermit form in a headless browser. The number is never shown on
   screen. If the browser or reCAPTCHA fails, the kiosk offers **OPEN PARKING
   PAGE** so the guest can finish it in Safari and come back.
+- **Guest links (customer entry)** — the separate FreeTheCarpark site. Turn on a
+  type’s guest link and set its **guest link PIN**; guests scan the type’s QR
+  code, enter the PIN once, then add plates. The address comes from the server’s
+  **`PARKING_PUBLIC_URL`**; when it is unset the page warns instead of producing
+  a dead `/guest` link. Section: **Settings → FTP → GUEST LINKS**.
 - **Admin PIN** — tap **SPEAK WITH STAFF IF YOU NEED HELP** five times. The
   screen turns red, the PIN stays hidden, and only the type’s admin PIN is
   accepted.
@@ -566,17 +583,20 @@ The customer-facing parking layer. Everything lives in **Settings → FTP**.
   with its validity window and a private evidence PDF/screenshot. Filter by
   type/status/date/plate, download CSV or a merged evidence pack, and add a
   follow-up note.
+- **Health** — **Settings → FTP → HEALTH** checks the 4-hour claim page (BROWSER
+  uses no slot; FULL submits a real test claim) and shows the 5-minute claim
+  pipeline. The 90-minute Scan2Pay health stays in its own section.
 - **Parking metrics** — **Performance → Parking** shows successful plate
   entries, already-registered and failed attempts, success rate, 90-minute
   kiosk vs worker counts, 4-hour counts by type, staff plates entered, member
   plates and health checks.
-- **Test members** — until the full Members area is built, add test members in
-  **Settings → FTP → 4 HOUR → TEST MEMBERS**. Plates are added by the kiosk on
-  the first confirmed claim, then shown as an easy select.
+- **Members** — the canonical list is **Ops → Customers → PARKING MEMBERS**.
+  Plates are added by the kiosk on the first confirmed claim, then shown as an
+  easy select. Members are no longer edited on the FTP settings page.
 - **Staff number plates** — staff add or change their plate in the worker app
   (**Parking → MY NUMBER PLATE**). A change needs a note and a manager approval.
-  Approve/reject and tick **ENTERED IN SYSTEM** in Settings → FTP → STAFF CAR
-  PARK.
+  Approve/reject and tick **ENTERED IN SYSTEM** in Settings → FTP → **STAFF
+  PLATES**.
 
 ---
 

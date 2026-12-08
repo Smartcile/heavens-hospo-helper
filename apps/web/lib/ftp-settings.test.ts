@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  DEFAULT_FOUR_HOUR_MINUTES,
-  DEFAULT_FOUR_HOUR_NAME,
   DEFAULT_KIOSK_RESET_SECONDS,
   DEFAULT_STAFF_CARPARK_NAME,
   clampKioskResetSeconds,
@@ -10,7 +8,6 @@ import {
   kioskUrlFor,
   normaliseEmail,
   normaliseFtpInput,
-  normaliseHttpUrl,
 } from './ftp-settings'
 
 describe('email', () => {
@@ -35,18 +32,6 @@ describe('clampKioskResetSeconds', () => {
   })
 })
 
-describe('normaliseHttpUrl', () => {
-  it('accepts http(s) and rejects the rest', () => {
-    expect(normaliseHttpUrl('https://example.com/park')).toEqual({
-      ok: true,
-      value: 'https://example.com/park',
-    })
-    expect(normaliseHttpUrl('')).toEqual({ ok: true, value: null })
-    expect(normaliseHttpUrl('ftp://example.com').ok).toBe(false)
-    expect(normaliseHttpUrl('not a url').ok).toBe(false)
-  })
-})
-
 describe('normaliseFtpInput', () => {
   it('fills defaults for an empty save', () => {
     const result = normaliseFtpInput({})
@@ -55,15 +40,22 @@ describe('normaliseFtpInput', () => {
     expect(result.value.contactEmail).toBeNull()
     expect(result.value.kioskRequireCode).toBe(false)
     expect(result.value.kioskAutoResetSeconds).toBe(DEFAULT_KIOSK_RESET_SECONDS)
-    expect(result.value.fourHourName).toBe(DEFAULT_FOUR_HOUR_NAME)
-    expect(result.value.fourHourDurationMinutes).toBe(DEFAULT_FOUR_HOUR_MINUTES)
     expect(result.value.staffCarparkName).toBe(DEFAULT_STAFF_CARPARK_NAME)
   })
 
-  it('refuses to enable the 4 hour carpark without a URL', () => {
-    const result = normaliseFtpInput({ fourHourEnabled: true })
-    expect(result.ok).toBe(false)
-    if (!result.ok) expect(result.error).toContain('4 HOUR CARPARK URL')
+  it('no longer accepts or returns the legacy four-hour settings', () => {
+    const result = normaliseFtpInput({
+      fourHourName: 'long stay',
+      fourHourEnabled: true,
+      fourHourEntryUrl: 'not a url',
+      fourHourDurationMinutes: 300,
+    })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect('fourHourName' in result.value).toBe(false)
+    expect('fourHourEnabled' in result.value).toBe(false)
+    expect('fourHourEntryUrl' in result.value).toBe(false)
+    expect('fourHourDurationMinutes' in result.value).toBe(false)
   })
 
   it('refuses an invalid email', () => {
@@ -77,10 +69,6 @@ describe('normaliseFtpInput', () => {
       kioskEnabled: true,
       kioskRequireCode: true,
       kioskAutoResetSeconds: 45,
-      fourHourName: ' long stay ',
-      fourHourEnabled: true,
-      fourHourEntryUrl: 'https://carpark.example.com/4h',
-      fourHourDurationMinutes: 300,
       staffParkingEnabled: true,
       staffCarparkName: ' staff ',
       staffCarparkNotes: '  rear gate  ',
@@ -92,9 +80,6 @@ describe('normaliseFtpInput', () => {
       kioskEnabled: true,
       kioskRequireCode: true,
       kioskAutoResetSeconds: 45,
-      fourHourName: 'LONG STAY',
-      fourHourEnabled: true,
-      fourHourDurationMinutes: 300,
       staffParkingEnabled: true,
       staffCarparkName: 'STAFF',
       staffCarparkNotes: 'rear gate',
@@ -108,9 +93,9 @@ describe('ftpSettingsView', () => {
       kioskEnabled: false,
       kioskRequireCode: false,
       kioskAutoResetSeconds: DEFAULT_KIOSK_RESET_SECONDS,
-      fourHourName: DEFAULT_FOUR_HOUR_NAME,
       staffParkingEnabled: false,
     })
+    expect('fourHourName' in ftpSettingsView(null)).toBe(false)
   })
 })
 

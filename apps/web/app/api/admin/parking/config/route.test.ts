@@ -7,6 +7,7 @@ const { getServerSession, fetchCarparkName, parkingHealthForVenue, prisma } = vi
   parkingHealthForVenue: vi.fn(),
   prisma: {
     parkingConfig: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+    staff: { findUnique: vi.fn() },
   },
 }))
 
@@ -44,6 +45,7 @@ beforeEach(() => {
   fetchCarparkName.mockResolvedValue('The Landing Carpark - Vehicle Parking')
   parkingHealthForVenue.mockResolvedValue(HEALTH)
   prisma.parkingConfig.findUnique.mockResolvedValue(null)
+  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
   prisma.parkingConfig.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
     id: 'c1',
     ...data,
@@ -92,6 +94,15 @@ describe('GET /api/admin/parking/config', () => {
   it('lets an admin read a requested venue', async () => {
     await GET(get('?venueId=v2'))
     expect(prisma.parkingConfig.findUnique).toHaveBeenCalledWith({ where: { venueId: 'v2' } })
+  })
+
+  it('forbids a restricted manager', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+    expect((await GET(get())).status).toBe(403)
+    expect(prisma.parkingConfig.findUnique).not.toHaveBeenCalled()
   })
 })
 
@@ -197,5 +208,16 @@ describe('PUT /api/admin/parking/config', () => {
       where: { venueId: 'v1' },
       select: { id: true },
     })
+  })
+
+  it('forbids a restricted manager on save', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+    const res = await PUT(put({ enabled: false, entryUrl: '' }))
+    expect(res.status).toBe(403)
+    expect(prisma.parkingConfig.create).not.toHaveBeenCalled()
+    expect(prisma.parkingConfig.update).not.toHaveBeenCalled()
   })
 })

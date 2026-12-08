@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
+import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseFtpTypeInput } from '@/lib/ftp-parking'
 import { hashAdminPin } from '@/lib/ftp-credentials.server'
@@ -13,6 +14,8 @@ import { pinHint } from '@/lib/vpermit'
 async function load(req: NextRequest, id: string) {
   const session = await getServerSession(authOptions)
   if (!session) return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
+  const denied = await guardFtpManage(session)
+  if (denied) return { error: denied }
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   const row = await prisma.ftpParkingType.findFirst({

@@ -115,7 +115,7 @@ describe('FtpFourHourPanel', () => {
       .getAllByRole('combobox')
       .find((element) =>
         Array.from((element as HTMLSelectElement).options).some(
-          (option) => option.textContent === 'SHARED EVENT PIN',
+          (option) => option.textContent === 'KIOSK EVENT PIN',
         ),
       )
     expect(entryMode).toBeTruthy()
@@ -150,7 +150,9 @@ describe('FtpFourHourPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'SAVE EVENT PIN' }))
 
-    expect(await screen.findByText('NEW EVENT PIN — SHOWN ONCE')).toBeInTheDocument()
+    expect(
+      await screen.findByText('NEW KIOSK EVENT PIN — AN ADMIN CAN REVEAL IT LATER'),
+    ).toBeInTheDocument()
     expect(screen.getByText('778899')).toBeInTheDocument()
     const [url, init] = fetchMock.mock.calls[1]
     expect(String(url)).toContain('/api/admin/parking/ftp/types/t1/kiosk-pin')
@@ -260,26 +262,13 @@ describe('FtpFourHourPanel', () => {
     expect(badge.className).toContain('text-danger')
   })
 
-  it('shows the automatic claim-pipeline result in the HEALTH tab', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse({
-        types: [
-          {
-            ...TYPE,
-            pipelineCheckAt: new Date().toISOString(),
-            pipelineCheckOk: false,
-            pipelineCheckMessage: 'CLAIM PIPELINE FAILED: database down',
-          },
-        ],
-        timezone: 'Pacific/Auckland',
-      }),
-    )
-
+  it('has no members editor or health tab — members live in Customers and health is its own section', async () => {
     render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
-    fireEvent.click(await screen.findByRole('button', { name: 'HEALTH' }))
+    expect(await screen.findByText('EVENT DAY · 6 HOURS')).toBeInTheDocument()
 
-    expect(await screen.findByText(/CLAIM PIPELINE FAILED ·/)).toBeInTheDocument()
-    expect(screen.getByText(/database down/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'HEALTH' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '+ ADD MEMBER' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'CHECK NOW' })).toBeNull()
   })
 
   it('shows the effective guest limit instead of a missing sub-limit denominator', async () => {
