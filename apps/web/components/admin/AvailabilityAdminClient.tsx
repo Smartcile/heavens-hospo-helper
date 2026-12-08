@@ -18,6 +18,11 @@ import { getActiveVenueId } from '@/lib/active-venue'
 import { AvailabilityBar } from '@/components/availability/AvailabilityBar'
 import { AvailabilityCommentThread } from '@/components/availability/AvailabilityCommentThread'
 import { AvailabilityDayEditor, type EditorDraft, type EditorSaveOptions } from '@/components/availability/AvailabilityDayEditor'
+import {
+  SeriesConflictModal,
+  type SeriesConflictAction,
+  type SeriesConflictState,
+} from '@/components/availability/SeriesConflictModal'
 import { AvailabilityHistoryModal } from '@/components/admin/AvailabilityHistoryModal'
 import { TimeOffToProcessModal } from '@/components/admin/TimeOffToProcessModal'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
@@ -32,6 +37,7 @@ import { buildStaffGroups, insertSubset, sortByPinnedAvailability } from '@/lib/
 import {
   availabilityState,
   describeSeriesEnd,
+  describeSkippedDates,
   describeWindows,
   isEntryLocked,
   isFreeAt,
@@ -165,6 +171,13 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
   const [notice, setNotice] = useState('')
   const { capture: captureScroll, restore: restoreScroll } = useScrollRestore()
   const [editor, setEditor] = useState<EditorTarget | null>(null)
+  // A 409 overlap / locked-days confirmation holds the pending plan so the
+  // manager can MERGE / TAKE OVER / UNLOCK & CONTINUE without retyping.
+  const [conflict, setConflict] = useState<{
+    state: SeriesConflictState
+    pending: { target: EditorTarget; draft: EditorDraft; options: EditorSaveOptions }
+    error: string
+  } | null>(null)
   const [openPersonId, setOpenPersonId] = useState<string | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyStaffId, setHistoryStaffId] = useState<string | null>(null)
@@ -724,7 +737,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
         return
       }
       if (Array.isArray(d.skipped) && d.skipped.length > 0) {
-        setNotice(`${d.skipped.length} DAY(S) SKIPPED — LOCKED/PAST`)
+        setNotice(`APPLIED — SKIPPED: ${describeSkippedDates(d.skipped)}`)
       }
     }
     load(true)
@@ -825,8 +838,19 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
           }),
         ))
     setBusy(false)
-    const failed = results.filter((r) => !r.ok).length
-    if (failed) setError(`${failed} DAY${failed === 1 ? '' : 'S'} FAILED TO COPY`)
+    if (results.some((r) => !r.ok)) {
+      let reason = ''
+      for (const r of results) {
+        if (r.ok) continue
+        const d = await r.json().catch(() => ({})) as { error?: string }
+        reason = (d.error ?? '').toUpperCase()
+        if (reason) break
+      }
+      const hint = reason === 'OVERLAPPING SERIES'
+        ? ' — OPEN THE DAY AND CONFIRM THE SERIES TAKE-OVER'
+        : ''
+      setError(`${results.filter((r) => !r.ok).length} DAY${results.filter((r) => !r.ok).length === 1 ? '' : 'S'} FAILED TO COPY${hint}`)
+    }
     load(true)
   }
 
@@ -834,8 +858,14 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     return selection.has(`${staffId}:${date}`)
   }
 
-  async function save(target: EditorTarget, draft: EditorDraft, options: EditorSaveOptions) {
+  async function save(
+    target: EditorTarget,
+    draft: EditorDraft,
+    options: EditorSaveOptions,
+    confirm?: { overlap?: 'KEEP_BOTH' | 'MERGE'; unlock?: boolean; unlockOnly?: boolean },
+  ) {
     const entry = target.entry ?? entryFor(target.staffId, target.date)
+    if (!confirm) setConflict(null)
     setBusy(true); setError('')
     const r = await fetch('/api/admin/availability', {
       method: 'POST',
@@ -857,23 +887,61 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
         // Approving/overriding a declaration or request re-locks the day; a
         // plain grid override leaves the lock as it was.
         lock: target.lockOnSave === true,
+        confirmOverlap: confirm?.overlap !== undefined,
+        // Only send an action the caller actually chose; a plain retry keeps
+        // the plan unmerged.
+        overlapAction: confirm?.overlap === 'MERGE' ? 'MERGE' : confirm?.overlap === 'KEEP_BOTH' ? 'KEEP_BOTH' : null,
+        confirmUnlock: confirm?.unlock === true || confirm?.unlockOnly === true,
+        unlockOnly: confirm?.unlockOnly === true,
       }),
     })
-    if (!r.ok) {
+    const d = await r.json().catch(() => ({})) as {
+      error?: string
+      skipped?: unknown
+      needs?: 'OVERLAP' | 'LOCKED' | 'BOTH'
+      conflicts?: unknown
+      takeoverDates?: unknown
+      locked?: unknown
+    }
+    if (r.status === 409 && d.error === 'OVERLAPPING SERIES') {
+      // Nothing was written. Show the conflicts and re-send the same plan once
+      // the manager explicitly confirms an action.
       setBusy(false)
-      const d = await r.json().catch(() => ({}))
-      setError((d.error ?? 'SAVE FAILED').toUpperCase())
+      setConflict({
+        state: {
+          needs: d.needs ?? 'OVERLAP',
+          conflicts: Array.isArray(d.conflicts) ? d.conflicts as SeriesConflictState['conflicts'] : [],
+          takeoverDates: Array.isArray(d.takeoverDates) ? d.takeoverDates as string[] : [],
+          locked: Array.isArray(d.locked) ? d.locked as string[] : [],
+        },
+        pending: { target, draft, options },
+        error: '',
+      })
       return
     }
-    const out = await r.json().catch(() => ({})) as { skipped?: unknown }
-    const skipped = Array.isArray(out.skipped) ? out.skipped : []
+    if (!r.ok) {
+      setBusy(false)
+      const message = (d.error ?? 'SAVE FAILED').toUpperCase()
+      setError(message)
+      setConflict((prev) => (prev ? { ...prev, error: message } : prev))
+      return
+    }
+    // Step 1 of UNLOCK & CONTINUE: the listed locks are cleared and nothing
+    // else was written. Retry the same plan; a remaining overlap gets its own
+    // confirmation before anything is saved.
+    if (confirm?.unlockOnly) {
+      setBusy(false)
+      await save(target, draft, options)
+      return
+    }
+    const skipped = Array.isArray(d.skipped) ? d.skipped as string[] : []
     if (skipped.length > 0) {
-      // The partial save already happened, but the locked days were not
-      // written. Do NOT retire the request — it must stay PENDING so those
-      // days are not silently treated as applied.
+      // A partial save already happened, but the locked days were not written.
+      // Do NOT retire the request — it must stay PENDING so those days are not
+      // silently treated as applied. The exact dates are always named.
       setBusy(false)
       setEditor(null)
-      setNotice(`${skipped.length} LOCKED DAY(S) SKIPPED — UNLOCK SERIES FIRST`)
+      setNotice(`SAVED — PROTECTED: ${describeSkippedDates(skipped)}`)
       load(true)
       return
     }
@@ -891,8 +959,26 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
       }
     }
     setBusy(false)
+    setConflict(null)
     setEditor(null)
     load(true)
+  }
+
+  // The manager confirmed the overlap / locked-days modal. Re-send the same
+  // plan with the matching flags; a fresh 409 (e.g. another unlocked conflict)
+  // replaces the modal content instead of writing anything.
+  async function resolveSaveConflict(action: SeriesConflictAction) {
+    if (!conflict) return
+    const { target, draft, options } = conflict.pending
+    if (action === 'MERGE') {
+      await save(target, draft, options, { overlap: 'MERGE', unlock: true })
+    } else if (action === 'TAKE_OVER') {
+      await save(target, draft, options, { overlap: 'KEEP_BOTH', unlock: true })
+    } else {
+      // Unlock exactly the listed days first, then retry. A remaining overlap
+      // re-opens this modal without having written the availability.
+      await save(target, draft, options, { unlockOnly: true })
+    }
   }
 
   // Open the series-actions modal and load every occurrence with its lock
@@ -998,13 +1084,13 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
       return
     }
     const out = await r.json().catch(() => ({})) as { skipped?: string[]; unlockedCount?: number }
-    const skipped = Array.isArray(out.skipped) ? out.skipped.length : 0
+    const skipped = Array.isArray(out.skipped) ? out.skipped : []
     const unlockedCount = typeof out.unlockedCount === 'number' ? out.unlockedCount : 0
     setBusy(false)
     setSeriesModalMode(null)
     setSeriesReview(null)
     setEditor(null)
-    if (skipped > 0) setNotice(`${skipped} LOCKED DAY${skipped === 1 ? '' : 'S'} SKIPPED — UNLOCK FIRST.`)
+    if (skipped.length > 0) setNotice(`SKIPPED (LOCKED): ${describeSkippedDates(skipped)} — UNLOCK FIRST.`)
     else if (unlockedCount > 0) setNotice(`${unlockedCount} LOCKED DAY${unlockedCount === 1 ? '' : 'S'} UNLOCKED AND DELETED`)
     load(true)
   }
@@ -1847,6 +1933,19 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
           />
         )}
       </Modal>
+
+      {/* Overlap / locked-days confirmation. Nothing was written when this
+          opens; the same plan is re-sent with the chosen action. */}
+      <SeriesConflictModal
+        isOpen={!!conflict}
+        state={conflict?.state ?? null}
+        canMerge
+        canUnlock={role === 'ADMIN' || canEdit}
+        busy={busy}
+        error={conflict?.error ?? null}
+        onAction={(action) => void resolveSaveConflict(action)}
+        onAdjust={() => setConflict(null)}
+      />
 
       {/* Series actions — per-date lock review, then UNLOCK or DELETE */}
       <Modal

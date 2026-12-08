@@ -18,6 +18,7 @@ import {
   describeAvailabilityCutoff,
   describeFreeWindows,
   describeSeriesEnd,
+  describeSkippedDates,
   describeWindows,
   entryWindows,
   formatWindow,
@@ -987,5 +988,29 @@ describe('clampAvailabilityScope', () => {
   it('allows every scope when no restriction is given', () => {
     expect(clampAvailabilityScope('ALL')).toBe('ALL')
     expect(clampAvailabilityScope('FROM')).toBe('FROM')
+  })
+})
+
+describe('describeSkippedDates', () => {
+  it('lists the exact dates day-first', () => {
+    expect(describeSkippedDates(['2026-12-05', '2026-12-04'])).toBe('FRI 04-12-2026, SAT 05-12-2026')
+  })
+
+  it('dedupes and handles empty input', () => {
+    expect(describeSkippedDates([])).toBe('')
+    expect(describeSkippedDates(['2026-12-04', '2026-12-04'])).toBe('FRI 04-12-2026')
+  })
+
+  it('caps at five dates and appends the remaining count', () => {
+    const dates = ['2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10']
+    const text = describeSkippedDates(dates)
+    expect(text).toContain('FRI 04-12-2026')
+    expect(text).toContain('MON 07-12-2026')
+    expect(text).not.toContain('WED 09-12-2026')
+    expect(text.endsWith('+2 MORE')).toBe(true)
+  })
+
+  it('honours a custom cap', () => {
+    expect(describeSkippedDates(['2026-12-04', '2026-12-05'], 1)).toBe('FRI 04-12-2026 +1 MORE')
   })
 })

@@ -1855,8 +1855,12 @@ model StaffAvailability {
   leaveProcessedById String?
   leaveProcessedNote String?
   // Weekly series membership (materialised occurrences share this id).
-  seriesId      String?
-  seriesEndDate DateTime?          @db.Date // last occurrence; null = no end
+  seriesId        String?
+  // The date the series was declared to start. Survives a takeover that
+  // removes the first rows, so an ALL edit still expands from the true start
+  // (#264). Backfilled once from the earliest row per series.
+  seriesStartDate DateTime?        @db.Date
+  seriesEndDate   DateTime?        @db.Date // last occurrence; null = no end
   notes         String?
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt

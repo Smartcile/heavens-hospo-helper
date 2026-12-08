@@ -491,8 +491,12 @@ describe('previous state capture (#250)', () => {
       removeDates: [],
       seriesId: null,
       syncSeriesId: null,
+      seriesStartDate: null,
       seriesEndDate: null,
       syncSeriesEnd: false,
+      takeoverSeriesIds: [],
+      mergeSeriesIds: [],
+      unlockDates: [],
     }
     const first: AvailabilitySnapshot = {
       status: 'APPROVED', type: 'AVAILABLE', isAllDay: true, windows: [], timeOff: false,
@@ -779,6 +783,9 @@ describe('live time off protection (#266)', () => {
         { date: day('2026-10-15'), seriesEndDate: null },
         { date: day('2026-10-22'), seriesEndDate: null },
       ])
+      // series-start / conflict detection reads (no other series, no locks)
+      .mockResolvedValueOnce([])
+      // the plan's current rows: the 10-22 time-off day is protected
       .mockResolvedValueOnce([timeOffRow({ date: day('2026-10-22') })])
 
     const out = await saveAvailability(
@@ -887,19 +894,48 @@ describe('day-level locking', () => {
     expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
   })
 
-  it('an admin FROM/ALL series save skips locked occurrences and writes the rest', async () => {
+  it('does not partially write a locked series: 409 first, then unlock-and-continue on confirmation', async () => {
     db.staffAvailability.findMany
       .mockResolvedValueOnce(fixture)
-      .mockResolvedValueOnce([{ date: day('2026-10-22') }])
-    const out = await saveAvailability(
+      // loadTargetDateRows: 10-22 is locked; the other target dates exist but are unlocked
+      .mockResolvedValueOnce([
+        { date: day('2026-10-15'), seriesId: 's1', seriesStartDate: null, seriesEndDate: day('2026-10-29'), lockedAt: null },
+        { date: day('2026-10-22'), seriesId: 's1', seriesStartDate: null, seriesEndDate: day('2026-10-29'), lockedAt: new Date() },
+        { date: day('2026-10-29'), seriesId: 's1', seriesStartDate: null, seriesEndDate: day('2026-10-29'), lockedAt: null },
+      ])
+      // second planSet: the same reads again for the confirmed retry
+      .mockResolvedValueOnce(fixture)
+      .mockResolvedValueOnce([
+        { date: day('2026-10-15'), seriesId: 's1', seriesStartDate: null, seriesEndDate: day('2026-10-29'), lockedAt: null },
+        { date: day('2026-10-22'), seriesId: 's1', seriesStartDate: null, seriesEndDate: day('2026-10-29'), lockedAt: new Date() },
+        { date: day('2026-10-29'), seriesId: 's1', seriesStartDate: null, seriesEndDate: day('2026-10-29'), lockedAt: null },
+      ])
+
+    const first = await saveAvailability(
       { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: payload, repeat: null, scope: 'ALL', seriesId: 's1', reason: null },
       adminGate,
     )
-    expect(out).toMatchObject({ mode: 'SAVED', skipped: ['2026-10-22'] })
-    expect(db.staffAvailability.updateMany.mock.calls[0][0].where.date.in).toEqual([
-      day('2026-10-15'),
-      day('2026-10-29'),
-    ])
+    expect(first).toMatchObject({ mode: 'CONFLICT', needs: 'LOCKED', locked: ['2026-10-22'] })
+    expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
+
+    const second = await saveAvailability(
+      {
+        staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: payload, repeat: null, scope: 'ALL', seriesId: 's1', reason: null,
+        confirmUnlock: true,
+      },
+      adminGate,
+    )
+    expect(second).toMatchObject({ mode: 'SAVED' })
+    const calls = db.staffAvailability.updateMany.mock.calls.map((c) => c[0] as {
+      data?: Record<string, unknown>
+      where?: { date?: { in?: unknown } }
+    })
+    // The unlock clears only the listed locked day, then the series writes all
+    // of its dates (no partial write, no skipped count).
+    expect(calls[0].data).toMatchObject({ lockedAt: null, lockedById: null, lockedReason: null })
+    expect(calls[0].where?.date?.in).toEqual([day('2026-10-22')])
+    const write = calls.find((c) => c.data?.seriesId === 's1')
+    expect(write?.where?.date?.in).toEqual([day('2026-10-15'), day('2026-10-22'), day('2026-10-29')])
   })
 
   it('stamps the lock fields when an admin saves with lockById', async () => {
@@ -1719,8 +1755,12 @@ describe('leave processed marker (#270)', () => {
     removeDates: [],
     seriesId: null,
     syncSeriesId: null,
+    seriesStartDate: null,
     seriesEndDate: null,
     syncSeriesEnd: false,
+    takeoverSeriesIds: [],
+    mergeSeriesIds: [],
+    unlockDates: [],
     ...over,
   })
   const markerClear = () => db.staffAvailability.updateMany.mock.calls
@@ -1861,5 +1901,509 @@ describe('leave processed marker (#270)', () => {
     expect(entry.leaveProcessedAt).toBe('2026-10-16T00:00:00.000Z')
     expect(entry.leaveProcessedById).toBe('u1')
     expect(entry.leaveProcessedNote).toBe('PAY RUN 44')
+  })
+})
+
+describe('overlapping series + take-over (#264)', () => {
+  // These fixtures live in Jan 2026, before the shared gate's "today".
+  const earlyGate = { todayKey: '2025-12-01', lockDays: 0, bypass: false }
+  const earlyAdminGate = { ...earlyGate, bypass: true, canMerge: true }
+
+  beforeEach(() => {
+    // Isolate the once-queues: a failing/early-returning test must not leak a
+    // queued findMany result into the next one.
+    db.staffAvailability.findMany.mockReset()
+    db.staffAvailability.findMany.mockResolvedValue([])
+    db.staffAvailability.updateMany.mockReset()
+    db.staffAvailability.updateMany.mockResolvedValue({ count: 0 })
+    db.availabilityEditRequest.create.mockReset()
+    db.availabilityEditRequest.create.mockResolvedValue({ id: 'req1' })
+  })
+
+  const planFixture = (over: Partial<AvailabilityPlan> = {}): AvailabilityPlan => ({
+    action: 'SET',
+    anchor: '2026-01-08',
+    scope: 'FROM',
+    availability: payload,
+    writeDates: ['2026-01-15'],
+    removeDates: [],
+    seriesId: 'a',
+    syncSeriesId: null,
+    seriesStartDate: '2026-01-01',
+    seriesEndDate: null,
+    syncSeriesEnd: false,
+    takeoverSeriesIds: [],
+    mergeSeriesIds: [],
+    unlockDates: [],
+    ...over,
+  })
+
+  const target = (
+    date: string,
+    seriesId: string | null,
+    over: Record<string, unknown> = {},
+  ) => ({
+    date: day(date),
+    seriesId,
+    seriesStartDate: null,
+    seriesEndDate: null,
+    lockedAt: null,
+    ...over,
+  })
+
+  it('a FROM/no-end edit writes every weekly date, not only the tagged rows', async () => {
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([{ date: day('2026-01-08'), seriesStartDate: null, seriesEndDate: null }])
+      .mockResolvedValueOnce([])
+
+    const out = await planSet(
+      { staffId: 'st1', dateKey: '2026-01-08', payload, repeat: null, scope: 'FROM', seriesId: 'a' },
+      earlyGate,
+    )
+
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(out.plan.writeDates).toHaveLength(SERIES_HORIZON_WEEKS)
+    expect(out.plan.writeDates.slice(0, 3)).toEqual(['2026-01-08', '2026-01-15', '2026-01-22'])
+    expect(out.plan.seriesStartDate).toBe('2026-01-08')
+    expect(out.plan.seriesEndDate).toBeNull()
+  })
+
+  it('ALL expands from the stored series start even when the early rows were taken', async () => {
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([
+        { date: day('2026-02-05'), seriesStartDate: day('2026-01-01'), seriesEndDate: null },
+        { date: day('2026-02-12'), seriesStartDate: day('2026-01-01'), seriesEndDate: null },
+      ])
+      .mockResolvedValueOnce([])
+
+    const out = await planSet(
+      { staffId: 'st1', dateKey: '2026-02-05', payload, repeat: null, scope: 'ALL', seriesId: 'a' },
+      earlyGate,
+    )
+
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(out.plan.writeDates[0]).toBe('2026-01-01')
+    expect(out.plan.writeDates).toHaveLength(SERIES_HORIZON_WEEKS)
+    expect(out.plan.seriesStartDate).toBe('2026-01-01')
+  })
+
+  it('reports another series inside the expanded range and takes it over only on confirmation', async () => {
+    const aRows = [
+      { date: day('2026-01-08'), seriesStartDate: day('2026-01-01'), seriesEndDate: null },
+    ]
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce(aRows)
+      .mockResolvedValueOnce([
+        target('2026-01-08', 'a'),
+        target('2026-01-22', 'b'),
+        target('2026-01-29', 'b'),
+      ])
+      .mockResolvedValueOnce([
+        target('2026-01-22', 'b', { seriesEndDate: day('2026-02-05') }),
+        target('2026-01-29', 'b', { seriesEndDate: day('2026-02-05') }),
+      ])
+
+    const first = await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-01-08', raw: payload, repeat: null, scope: 'FROM', seriesId: 'a', reason: null },
+      earlyAdminGate,
+    )
+    expect(first).toMatchObject({ mode: 'CONFLICT', needs: 'OVERLAP' })
+    if (!('mode' in first) || first.mode !== 'CONFLICT') throw new Error('expected a conflict')
+    expect(first.conflicts).toHaveLength(1)
+    expect(first.conflicts[0]).toMatchObject({ seriesId: 'b', dates: ['2026-01-22', '2026-01-29'] })
+    expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
+
+    // Confirmed: the same plan proceeds and re-tags / re-pins series b.
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce(aRows)
+      .mockResolvedValueOnce([
+        target('2026-01-08', 'a'),
+        target('2026-01-22', 'b'),
+        target('2026-01-29', 'b'),
+      ])
+      .mockResolvedValueOnce([
+        target('2026-01-22', 'b', { seriesEndDate: day('2026-02-05') }),
+        target('2026-01-29', 'b', { seriesEndDate: day('2026-02-05') }),
+      ])
+      .mockResolvedValueOnce([]) // executeSet: rows before the write
+      .mockResolvedValueOnce([
+        { date: day('2026-01-15') },
+        { date: day('2026-02-05') },
+      ]) // re-pin of the taken-over series
+
+    const second = await saveAvailability(
+      {
+        staffId: 'st1', venueId: 'v1', dateKey: '2026-01-08', raw: payload, repeat: null, scope: 'FROM', seriesId: 'a', reason: null,
+        confirmOverlap: true, overlapAction: 'KEEP_BOTH',
+      },
+      earlyAdminGate,
+    )
+    expect(second).toMatchObject({ mode: 'SAVED' })
+    if (!('mode' in second) || second.mode !== 'SAVED') throw new Error('expected saved')
+    expect(second.plan.takeoverSeriesIds).toEqual(['b'])
+    const repin = db.staffAvailability.updateMany.mock.calls
+      .map((c) => c[0] as { where?: Record<string, unknown>; data?: Record<string, unknown> })
+      .find((c) => c.where?.seriesId === 'b')
+    expect(repin?.data).toMatchObject({
+      seriesStartDate: day('2026-01-15'),
+      seriesEndDate: day('2026-02-05'),
+    })
+  })
+
+  it('takes over a detached standalone day after confirmation', async () => {
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([{ date: day('2026-01-08'), seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-01-22') }])
+      .mockResolvedValueOnce([target('2026-01-15', null)])
+
+    const out = await planSet(
+      { staffId: 'st1', dateKey: '2026-01-08', payload, repeat: null, scope: 'ALL', seriesId: 'a' },
+      earlyGate,
+    )
+
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(out.conflicts).toEqual([])
+    expect(out.takeoverDates).toEqual(['2026-01-15'])
+    expect(out.plan.writeDates).toEqual(['2026-01-08', '2026-01-15', '2026-01-22'])
+  })
+
+  it('a MERGE expands the write to the union of both ranges and closes the absorbed series', async () => {
+    const aRows = [{ date: day('2026-01-15'), seriesStartDate: day('2026-01-15'), seriesEndDate: day('2026-01-29') }]
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce(aRows)
+      .mockResolvedValueOnce([
+        target('2026-01-15', 'a', { seriesStartDate: day('2026-01-15'), seriesEndDate: day('2026-01-29') }),
+        target('2026-01-22', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-29', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+      ])
+      .mockResolvedValueOnce([
+        target('2026-01-08', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-22', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-29', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-02-05', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+      ])
+      .mockResolvedValueOnce([
+        target('2026-01-15', 'a', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-22', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-29', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-02-05', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+      ])
+      .mockResolvedValueOnce([
+        target('2026-01-08', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-22', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-29', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-02-05', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+      ])
+
+    const out = await saveAvailability(
+      {
+        staffId: 'st1', venueId: 'v1', dateKey: '2026-01-15', raw: payload, repeat: null, scope: 'ALL', seriesId: 'a', reason: null,
+        confirmOverlap: true, overlapAction: 'MERGE',
+      },
+      earlyAdminGate,
+    )
+
+    expect(out).toMatchObject({ mode: 'SAVED' })
+    if (!('mode' in out) || out.mode !== 'SAVED') throw new Error('expected saved')
+    expect(out.plan.writeDates).toEqual(['2026-01-08', '2026-01-15', '2026-01-22', '2026-01-29', '2026-02-05'])
+    expect(out.plan.seriesStartDate).toBe('2026-01-08')
+    expect(out.plan.seriesEndDate).toBe('2026-02-05')
+    expect(out.plan.mergeSeriesIds).toEqual(['b'])
+
+    const absorbed = db.staffAvailability.updateMany.mock.calls
+      .map((c) => c[0] as { where?: Record<string, unknown>; data?: Record<string, unknown> })
+      .find((c) => c.where?.seriesId === 'b')
+    expect(absorbed?.data).toMatchObject({ seriesId: 'a', seriesEndDate: day('2026-02-05') })
+  })
+
+  it('does not take over a standalone day on a different weekday (#264)', async () => {
+    // A Thursday series; the detached one-off is a Tuesday inside the range.
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([
+        { date: day('2026-01-01'), seriesStartDate: day('2026-01-01'), seriesEndDate: day('2026-01-22') },
+      ])
+      .mockResolvedValueOnce([target('2026-01-06', null)])
+
+    const out = await planSet(
+      { staffId: 'st1', dateKey: '2026-01-01', payload, repeat: null, scope: 'ALL', seriesId: 'a' },
+      earlyGate,
+    )
+
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(out.takeoverDates).toEqual([])
+    expect(out.plan.writeDates).toEqual(['2026-01-01', '2026-01-08', '2026-01-15', '2026-01-22'])
+    expect(out.plan.writeDates).not.toContain('2026-01-06')
+  })
+
+  it('a MERGE on a FROM edit applies the payload to the whole union, including before the anchor', async () => {
+    const aRows = [{ date: day('2026-01-15'), seriesStartDate: day('2026-01-15'), seriesEndDate: day('2026-01-29') }]
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce(aRows)
+      .mockResolvedValueOnce([
+        target('2026-01-15', 'a', { seriesStartDate: day('2026-01-15'), seriesEndDate: day('2026-01-29') }),
+        target('2026-01-22', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-29', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+      ])
+      .mockResolvedValueOnce([
+        target('2026-01-08', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-22', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-29', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-02-05', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+      ])
+      .mockResolvedValueOnce([
+        target('2026-01-08', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-15', 'a', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-22', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-29', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-02-05', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+      ])
+      .mockResolvedValueOnce([
+        target('2026-01-08', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-22', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-01-29', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+        target('2026-02-05', 'b', { seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-02-05') }),
+      ])
+
+    const out = await saveAvailability(
+      {
+        staffId: 'st1', venueId: 'v1', dateKey: '2026-01-15', raw: payload, repeat: null, scope: 'FROM', seriesId: 'a', reason: null,
+        confirmOverlap: true, overlapAction: 'MERGE',
+      },
+      earlyAdminGate,
+    )
+
+    expect(out).toMatchObject({ mode: 'SAVED' })
+    if (!('mode' in out) || out.mode !== 'SAVED') throw new Error('expected saved')
+    // The merged range starts at the absorbed series' earlier start, and the
+    // edited availability is written there too — a FROM anchor does not narrow
+    // a MERGE.
+    expect(out.plan.writeDates).toEqual(['2026-01-08', '2026-01-15', '2026-01-22', '2026-01-29', '2026-02-05'])
+    expect(out.plan.seriesStartDate).toBe('2026-01-08')
+    expect(out.plan.seriesEndDate).toBe('2026-02-05')
+    expect(out.plan.mergeSeriesIds).toEqual(['b'])
+  })
+
+  it('keeps the declared start after a shrink that follows a takeover, so ALL can still expand from it', async () => {
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([]) // executeSet: rows before the write
+      .mockResolvedValueOnce([
+        { date: day('2026-02-05'), seriesStartDate: day('2026-01-01') },
+        { date: day('2026-02-12'), seriesStartDate: day('2026-01-01') },
+      ]) // applyRemovals: remaining rows start later than the declaration
+
+    await executeSet(
+      'st1',
+      'v1',
+      planFixture({
+        seriesStartDate: '2026-01-01',
+        seriesEndDate: '2026-02-12',
+        writeDates: ['2026-02-12'],
+        removeDates: ['2026-01-15', '2026-01-22', '2026-01-29'],
+        syncSeriesEnd: true,
+      }),
+      'APPROVED',
+    )
+
+    const repin = db.staffAvailability.updateMany.mock.calls
+      .map((c) => c[0] as { data?: Record<string, unknown> })
+      .find((c) => c.data && 'seriesStartDate' in c.data)
+    // The first remaining row is 02-05, but the declared start must not drift
+    // forward.
+    expect(repin?.data).toMatchObject({
+      seriesStartDate: day('2026-01-01'),
+      seriesEndDate: day('2026-02-12'),
+    })
+
+    // A later ALL edit can still expand from the declared start.
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([
+        { date: day('2026-02-05'), seriesStartDate: day('2026-01-01'), seriesEndDate: day('2026-02-12') },
+        { date: day('2026-02-12'), seriesStartDate: day('2026-01-01'), seriesEndDate: day('2026-02-12') },
+      ])
+      .mockResolvedValueOnce([])
+
+    const out = await planSet(
+      { staffId: 'st1', dateKey: '2026-02-05', payload, repeat: null, scope: 'ALL', seriesId: 'a' },
+      earlyGate,
+    )
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(out.plan.writeDates[0]).toBe('2026-01-01')
+  })
+
+  it('closes a fully consumed taken-over series (no remaining rows, no update)', async () => {
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([]) // executeSet: rows before the write
+      .mockResolvedValueOnce([]) // re-pin of series b: fully consumed
+
+    await executeSet('st1', 'v1', planFixture({ takeoverSeriesIds: ['b'] }), 'APPROVED')
+
+    const updates = db.staffAvailability.updateMany.mock.calls
+      .map((c) => c[0] as { where?: Record<string, unknown> })
+    expect(updates.filter((c) => c.where?.seriesId === 'b')).toHaveLength(0)
+    // The edited series' write still landed.
+    expect(updates.some((c) => c.where?.date !== undefined)).toBe(true)
+  })
+
+  it('a THIS edit still detaches a single day', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([
+      { date: day('2026-01-01'), seriesStartDate: day('2026-01-01'), seriesEndDate: day('2026-01-15') },
+      { date: day('2026-01-08'), seriesStartDate: day('2026-01-01'), seriesEndDate: day('2026-01-15') },
+    ])
+    const out = await planSet(
+      { staffId: 'st1', dateKey: '2026-01-08', payload, repeat: null, scope: 'THIS', seriesId: 'a' },
+      earlyGate,
+    )
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(out.plan.writeDates).toEqual(['2026-01-08'])
+    expect(out.plan.seriesId).toBeNull()
+    expect(out.plan.syncSeriesId).toBe('a')
+  })
+
+  it('a worker request carries the takeover ids for apply-time re-pinning', async () => {
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([{ date: day('2026-01-08'), seriesStartDate: day('2026-01-01'), seriesEndDate: null }])
+      .mockResolvedValueOnce([
+        target('2026-01-08', 'a'),
+        target('2026-01-15', 'b'),
+      ])
+      .mockResolvedValueOnce([target('2026-01-15', 'b', { seriesEndDate: day('2026-01-29') })])
+      // current rows: the shared day is APPROVED + UNAVAILABLE → edit request
+      .mockResolvedValueOnce([{
+        date: day('2026-01-15'), type: 'UNAVAILABLE', isAllDay: true,
+        startTime: null, endTime: null, segments: null, timeOff: false, status: 'APPROVED', lockedAt: null,
+      }])
+
+    const out = await saveAvailability(
+      {
+        staffId: 'st1', venueId: 'v1', dateKey: '2026-01-08', raw: payload, repeat: null, scope: 'FROM', seriesId: 'a', reason: null,
+        confirmOverlap: true, overlapAction: 'KEEP_BOTH',
+      },
+      earlyGate,
+    )
+
+    expect(out).toMatchObject({ mode: 'REQUEST' })
+    const stored = db.availabilityEditRequest.create.mock.calls[0][0].data.payload
+    expect(stored.takeoverSeriesIds).toEqual(['b'])
+    expect(stored.seriesStartDate).toBe('2026-01-01')
+  })
+
+  it('applyEditRequest re-pins the series a stored plan took over', async () => {
+    db.availabilityEditRequest.findUnique.mockResolvedValue({
+      id: 'req1',
+      staffId: 'st1',
+      venueId: 'v1',
+      scope: 'FROM',
+      date: day('2026-01-08'),
+      seriesId: 'a',
+      action: 'SET',
+      payload: planFixture({ writeDates: ['2026-01-15'], takeoverSeriesIds: ['b'] }),
+      reason: null,
+      status: 'PENDING',
+      reviewNote: null,
+      createdAt: new Date(),
+      deletedAt: null,
+    })
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([]) // lockedDatesAmong
+      .mockResolvedValueOnce([]) // executeSet: rows before the write
+      .mockResolvedValueOnce([{ date: day('2026-01-22') }]) // re-pin series b
+
+    const result = await applyEditRequest('req1', 'admin1', null, { todayKey: '2026-01-01' })
+
+    expect(result).toMatchObject({ applied: true })
+    const repin = db.staffAvailability.updateMany.mock.calls
+      .map((c) => c[0] as { where?: Record<string, unknown>; data?: Record<string, unknown> })
+      .find((c) => c.where?.seriesId === 'b')
+    expect(repin?.data).toMatchObject({
+      seriesStartDate: day('2026-01-22'),
+      seriesEndDate: day('2026-01-22'),
+    })
+  })
+
+  it('clears only the listed day locks inside the write transaction', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([])
+    await executeSet('st1', 'v1', planFixture({ unlockDates: ['2026-01-15'] }), 'APPROVED')
+    const unlock = db.staffAvailability.updateMany.mock.calls
+      .map((c) => c[0] as {
+        where?: { date?: { in?: unknown } }
+        data?: Record<string, unknown>
+      })
+      .find((c) => c.data && 'lockedById' in c.data)
+    expect(unlock?.where?.date?.in).toEqual([day('2026-01-15')])
+    expect(unlock?.data).toMatchObject({ lockedAt: null, lockedById: null, lockedReason: null })
+  })
+
+  it('unlockOnly clears exactly the listed locks and writes no availability', async () => {
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([{ date: day('2026-01-08'), seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-01-22') }])
+      .mockResolvedValueOnce([
+        target('2026-01-08', 'a'),
+        target('2026-01-15', 'a', { lockedAt: new Date() }),
+        target('2026-01-22', 'a'),
+      ])
+
+    const out = await saveAvailability(
+      {
+        staffId: 'st1', venueId: 'v1', dateKey: '2026-01-08', raw: payload, repeat: null, scope: 'ALL', seriesId: 'a', reason: null,
+        unlockOnly: true, confirmUnlock: true,
+      },
+      earlyAdminGate,
+    )
+
+    expect(out).toMatchObject({ mode: 'UNLOCKED', unlocked: ['2026-01-15'] })
+    expect(db.staffAvailability.updateMany).toHaveBeenCalledTimes(1)
+    const unlock = db.staffAvailability.updateMany.mock.calls[0][0] as {
+      where?: { date?: { in?: unknown } }
+      data?: Record<string, unknown>
+    }
+    expect(unlock.where?.date?.in).toEqual([day('2026-01-15')])
+    expect(unlock.data).toMatchObject({ lockedAt: null })
+  })
+
+  it('unlockOnly without confirmUnlock returns the 409 conflict shape and clears nothing', async () => {
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([{ date: day('2026-01-08'), seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-01-22') }])
+      .mockResolvedValueOnce([
+        target('2026-01-08', 'a'),
+        target('2026-01-15', 'a', { lockedAt: new Date() }),
+        target('2026-01-22', 'a'),
+      ])
+
+    const out = await saveAvailability(
+      {
+        staffId: 'st1', venueId: 'v1', dateKey: '2026-01-08', raw: payload, repeat: null, scope: 'ALL', seriesId: 'a', reason: null,
+        unlockOnly: true,
+      },
+      earlyAdminGate,
+    )
+
+    expect(out).toMatchObject({ mode: 'CONFLICT', needs: 'LOCKED', locked: ['2026-01-15'] })
+    expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('unlockOnly with nothing locked is a no-op, never an UNLOCKED result', async () => {
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([{ date: day('2026-01-08'), seriesStartDate: day('2026-01-08'), seriesEndDate: day('2026-01-22') }])
+      .mockResolvedValueOnce([
+        target('2026-01-08', 'a'),
+        target('2026-01-15', 'a'),
+        target('2026-01-22', 'a'),
+      ])
+
+    const out = await saveAvailability(
+      {
+        staffId: 'st1', venueId: 'v1', dateKey: '2026-01-08', raw: payload, repeat: null, scope: 'ALL', seriesId: 'a', reason: null,
+        unlockOnly: true, confirmUnlock: true,
+      },
+      earlyAdminGate,
+    )
+
+    expect(out).toMatchObject({ mode: 'UNCHANGED' })
+    expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
   })
 })

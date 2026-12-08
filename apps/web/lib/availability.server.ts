@@ -21,8 +21,6 @@ import {
   initialStatus,
   isPastCutoff,
   normaliseWindows,
-  occurrencesForRepeat,
-  repeatWeekly,
   requestTargetDates,
   restoreSnapshot,
   sameAvailability,
@@ -42,6 +40,14 @@ import {
   type Repeat,
   type RequestPayloadWithDates,
 } from '@/lib/availability'
+import {
+  findSeriesOverlaps,
+  mergeSeriesRange,
+  standaloneDatesInRange,
+  weeklyDatesBetween,
+  type SeriesConflict,
+  type SeriesRowLike,
+} from '@/lib/availability-series'
 import { leaveContentChanged } from '@/lib/availability-leave'
 import { getTodayDate } from '@/lib/utils'
 
@@ -65,10 +71,23 @@ export interface AvailabilityPlan {
    *  Only differs from `seriesId` when a THIS edit detaches a day — the written
    *  rows leave the series, but the old series' end may still need shrinking. */
   syncSeriesId: string | null
+  /** The series' true declared start (survives a takeover). An ALL edit expands
+   *  from here, never from whichever rows are still tagged (#264). */
+  seriesStartDate: string | null
   seriesEndDate: string | null
   /** Update every row of the series to the plan's end date after writing. */
   syncSeriesEnd: boolean
+  /** Other series whose shared dates this edit re-tags to `seriesId`. Every one
+   *  is trimmed and re-pinned inside the same transaction. */
+  takeoverSeriesIds: string[]
+  /** Other series absorbed into `seriesId` by a confirmed MERGE (admin only). */
+  mergeSeriesIds: string[]
+  /** Day locks cleared inside the write transaction once the manager confirmed
+   *  an unlock. Empty on the worker path — a locked target becomes a request. */
+  unlockDates: string[]
 }
+
+export type SeriesOverlapAction = 'KEEP_BOTH' | 'MERGE'
 
 export interface AvailabilityGate {
   todayKey: string
@@ -77,6 +96,9 @@ export interface AvailabilityGate {
   bypass: boolean
   /** Scopes this caller may choose. Undefined = every scope is allowed. */
   allowedScopes?: AvailabilityScope[]
+  /** Admin only: a confirmed overlap may MERGE two series (a worker may only
+   *  take over or cancel). Defaults to false. */
+  canMerge?: boolean
   /** Weekly request cut-off — changes for a week past its deadline file a request. */
   cutoff?: AvailabilityCutoff | null
   /** Venue-local minutes since midnight, for the cut-off deadline. */
@@ -90,7 +112,17 @@ export interface AvailabilitySetLock {
 }
 
 export type PlanOutcome =
-  | { ok: true; plan: AvailabilityPlan; skipped: string[] }
+  | {
+      ok: true
+      plan: AvailabilityPlan
+      skipped: string[]
+      /** Other series whose dates this edit will take over (unconfirmed). */
+      conflicts: SeriesConflict[]
+      /** Detached / one-off days inside the write range (taken over too). */
+      takeoverDates: string[]
+      /** Manager-locked target dates (write or remove). */
+      locked: string[]
+    }
   | { ok: false; error: string; locked?: string[] }
 
 export type SaveOutcome =
@@ -98,6 +130,17 @@ export type SaveOutcome =
   | { mode: 'REQUEST'; requestId: string; skipped: string[] }
   /** The submitted values are already stored — nothing written, no request. */
   | { mode: 'UNCHANGED'; skipped: string[] }
+  /** Admin confirmed unlocking exactly these locked target days (no write made). */
+  | { mode: 'UNLOCKED'; unlocked: string[] }
+  /** The edit would overlap another series or change locked days and the
+   *  caller has not confirmed yet. Nothing has been written. */
+  | {
+      mode: 'CONFLICT'
+      needs: 'OVERLAP' | 'LOCKED' | 'BOTH'
+      conflicts: SeriesConflict[]
+      takeoverDates: string[]
+      locked: string[]
+    }
   | { error: string; locked?: string[] }
 
 interface AvailabilityRow {
@@ -228,15 +271,111 @@ export function parseScope(raw: unknown): AvailabilityScope | null {
 
 interface SeriesRow {
   date: Date
+  seriesStartDate: Date | null
   seriesEndDate: Date | null
 }
 
 async function seriesRows(staffId: string, seriesId: string): Promise<SeriesRow[]> {
   return prisma.staffAvailability.findMany({
     where: { staffId, seriesId, deletedAt: null },
-    select: { date: true, seriesEndDate: true },
+    select: { date: true, seriesStartDate: true, seriesEndDate: true },
     orderBy: { date: 'asc' },
   })
+}
+
+/** The stored fields a takeover / merge decision needs from a target row. */
+interface TargetDateRow {
+  date: string
+  seriesId: string | null
+  seriesStartDate: string | null
+  seriesEndDate: string | null
+  lockedAt: Date | null
+}
+
+async function loadTargetDateRows(staffId: string, dates: string[]): Promise<TargetDateRow[]> {
+  const unique = [...new Set(dates.filter(Boolean))]
+  if (unique.length === 0) return []
+  const rows = await prisma.staffAvailability.findMany({
+    where: { staffId, deletedAt: null, date: { in: unique.map(utcDay) } },
+    select: { date: true, seriesId: true, seriesStartDate: true, seriesEndDate: true, lockedAt: true },
+  })
+  return rows.map((row) => ({
+    date: formatDateKey(row.date),
+    seriesId: row.seriesId,
+    seriesStartDate: row.seriesStartDate ? formatDateKey(row.seriesStartDate) : null,
+    seriesEndDate: row.seriesEndDate ? formatDateKey(row.seriesEndDate) : null,
+    lockedAt: row.lockedAt,
+  }))
+}
+
+async function loadSeriesRangeRows(staffId: string, seriesIds: string[]): Promise<TargetDateRow[]> {
+  const ids = [...new Set(seriesIds.filter(Boolean))]
+  if (ids.length === 0) return []
+  const rows = await prisma.staffAvailability.findMany({
+    where: { staffId, seriesId: { in: ids }, deletedAt: null },
+    select: { date: true, seriesId: true, seriesStartDate: true, seriesEndDate: true, lockedAt: true },
+  })
+  return rows.map((row) => ({
+    date: formatDateKey(row.date),
+    seriesId: row.seriesId,
+    seriesStartDate: row.seriesStartDate ? formatDateKey(row.seriesStartDate) : null,
+    seriesEndDate: row.seriesEndDate ? formatDateKey(row.seriesEndDate) : null,
+    lockedAt: row.lockedAt,
+  }))
+}
+
+function toSeriesRows(rows: TargetDateRow[]): SeriesRowLike[] {
+  return rows.map((row) => ({
+    date: row.date,
+    seriesId: row.seriesId,
+    seriesStartDate: row.seriesStartDate,
+    seriesEndDate: row.seriesEndDate,
+  }))
+}
+
+interface DetectedSeriesState {
+  conflicts: SeriesConflict[]
+  takeoverDates: string[]
+  locked: string[]
+}
+
+/**
+ * Everything a series edit must warn about before writing: the other series
+ * sharing its dates, the detached / one-off days it would absorb, and the
+ * manager-locked days in the target set.
+ *
+ * Reads only. A 409 built from this leaves every row untouched.
+ */
+async function detectSeriesState(input: {
+  staffId: string
+  currentSeriesId: string | null
+  writeDates: string[]
+  removeDates: string[]
+}): Promise<DetectedSeriesState> {
+  const targetRows = await loadTargetDateRows(input.staffId, [...input.writeDates, ...input.removeDates])
+  const writeSet = new Set(input.writeDates)
+  const conflictIds = [...new Set(
+    targetRows
+      .filter((r) => r.seriesId && r.seriesId !== input.currentSeriesId && writeSet.has(r.date))
+      .map((r) => r.seriesId as string),
+  )]
+  const conflictRows = await loadSeriesRangeRows(input.staffId, conflictIds)
+  const conflicts = findSeriesOverlaps({
+    targetDates: input.writeDates,
+    currentSeriesId: input.currentSeriesId,
+    rows: toSeriesRows([...targetRows, ...conflictRows]),
+  })
+  return {
+    conflicts,
+    takeoverDates: standaloneDatesInRange(input.writeDates, toSeriesRows(targetRows)),
+    locked: [...new Set(targetRows.filter((r) => r.lockedAt).map((r) => r.date))].sort(),
+  }
+}
+
+function conflictNeeds(conflicts: SeriesConflict[], takeoverDates: string[], locked: string[]): 'OVERLAP' | 'LOCKED' | 'BOTH' {
+  const overlap = conflicts.length > 0 || takeoverDates.length > 0
+  if (overlap && locked.length > 0) return 'BOTH'
+  return overlap ? 'OVERLAP' : 'LOCKED'
 }
 
 /**
@@ -244,6 +383,12 @@ async function seriesRows(staffId: string, seriesId: string): Promise<SeriesRow[
  * actually touch (past/locked days are reported in `skipped`), a weekly repeat
  * materialises its occurrences, and a FROM/ALL edit can trim or extend the
  * series end.
+ *
+ * A FROM/ALL series edit is cadence-expanded from its anchor / declared start
+ * to its declared end (or the 104-week horizon), independent of which rows are
+ * still tagged — that is the #264 fix. Other series and detached days inside
+ * that range are reported as conflicts; nothing is written until the caller
+ * confirms them.
  */
 export async function planSet(
   input: {
@@ -253,11 +398,19 @@ export async function planSet(
     repeat: Repeat | null
     scope: AvailabilityScope | null
     seriesId: string | null
+    /** The caller confirmed taking over overlapping series / detached days. */
+    confirmOverlap?: boolean
+    /** KEEP_BOTH takes the shared days; MERGE also absorbs the other series.
+     *  MERGE is honoured only for a caller with `gate.canMerge`. */
+    overlapAction?: SeriesOverlapAction | null
+    /** The caller confirmed clearing the listed day locks (series edits). */
+    confirmUnlock?: boolean
   },
   gate: AvailabilityGate,
 ): Promise<PlanOutcome> {
   const { staffId, dateKey, payload } = input
   const skipped: string[] = []
+  const noConflicts: DetectedSeriesState = { conflicts: [], takeoverDates: [], locked: [] }
 
   // Editing an existing series occurrence.
   if (input.seriesId) {
@@ -267,8 +420,18 @@ export async function planSet(
     const rows = await seriesRows(staffId, input.seriesId)
     if (rows.length === 0) return { ok: false, error: 'SERIES NOT FOUND' }
     const dates = rows.map((r) => formatDateKey(r.date))
-    const storedEnd = rows.find((r) => r.seriesEndDate)?.seriesEndDate
-    const currentEnd = storedEnd ? formatDateKey(storedEnd) : null
+    // The latest stored end wins — a row written before the series was
+    // extended/re-pinned can still carry the old date.
+    const ends = rows
+      .map((r) => r.seriesEndDate)
+      .filter((d): d is Date => !!d)
+      .sort((a, b) => a.getTime() - b.getTime())
+    const currentEnd = ends.length > 0 ? formatDateKey(ends[ends.length - 1]) : null
+    const storedStart = rows
+      .map((r) => r.seriesStartDate)
+      .filter((d): d is Date => !!d)
+      .sort((a, b) => a.getTime() - b.getTime())[0]
+    const seriesStart = storedStart ? formatDateKey(storedStart) : dates[0]
     // Clamp the requested scope to what this caller may use. A worker gets
     // THIS/FROM; an unrecognised or disallowed scope (e.g. ALL) falls back to
     // the narrowest change rather than widening the edit.
@@ -277,33 +440,57 @@ export async function planSet(
     // standalone row so later FROM/ALL changes to the series no longer touch it.
     const detach = scope === 'THIS'
 
-    let writeDates = scope === 'THIS' ? [dateKey] : scope === 'FROM' ? dates.filter((d) => d >= dateKey) : dates
-    if (writeDates.length === 0) return { ok: false, error: 'NO DAYS IN RANGE' }
-
-    const seriesId = detach ? null : input.seriesId
-    let seriesEndDate = detach ? null : currentEnd
-    let syncSeriesEnd = false
-    let syncSeriesId: string | null = null
-    const removeSet = new Set<string>()
-
-    if (!detach && input.repeat) {
-      const start = scope === 'FROM' ? dateKey : dates[0]
-      const occurrenceDates = occurrencesForRepeat(start, input.repeat)
-      seriesEndDate = 'noEnd' in input.repeat ? null : seriesEndDateKey(start, input.repeat.weeks)
-      writeDates = occurrenceDates
-      const keep = new Set(occurrenceDates)
-      for (const d of dates) {
-        if (d < start) continue
-        if (!keep.has(d)) removeSet.add(d)
-      }
-      syncSeriesEnd = true
-    }
-
     if (detach) {
-      syncSeriesId = input.seriesId
+      const datesInScope = [dateKey]
       // Detaching the final occurrence of a fixed-end series shrinks the end.
-      syncSeriesEnd = dateKey === dates[dates.length - 1] && !!currentEnd
+      const syncSeriesEnd = dateKey === dates[dates.length - 1] && !!currentEnd
+      if (!gate.bypass && !canWorkerEditDate(dateKey, gate.lockDays, gate.todayKey)) {
+        return { ok: false, error: 'NO EDITABLE DAYS IN RANGE' }
+      }
+      if (gate.bypass) {
+        const locked = await lockedDatesAmong(staffId, datesInScope)
+        if (locked.length > 0) return { ok: false, error: LOCKED_ERROR, locked }
+      }
+      return {
+        ok: true,
+        skipped,
+        ...noConflicts,
+        plan: {
+          action: 'SET',
+          anchor: dateKey,
+          scope,
+          availability: payload,
+          writeDates: datesInScope,
+          removeDates: [],
+          seriesId: null,
+          syncSeriesId: input.seriesId,
+          seriesStartDate: null,
+          seriesEndDate: null,
+          syncSeriesEnd,
+          takeoverSeriesIds: [],
+          mergeSeriesIds: [],
+          unlockDates: [],
+        },
+      }
     }
+
+    // Expand by cadence from the anchor (FROM) or the declared start (ALL).
+    // `repeat` only changes the end date; it never narrows the range back to
+    // the tagged rows.
+    const scopeStart = scope === 'ALL' ? seriesStart : dateKey
+    let seriesEndDate = currentEnd
+    if (input.repeat) {
+      seriesEndDate = 'noEnd' in input.repeat
+        ? null
+        : seriesEndDateKey(scope === 'FROM' ? dateKey : seriesStart, input.repeat.weeks)
+    }
+    let seriesStartDate = seriesStart
+    let writeDates = weeklyDatesBetween(scopeStart, seriesEndDate)
+    if (writeDates.length === 0) return { ok: false, error: 'NO DAYS IN RANGE' }
+    const endForRemoval = seriesEndDate
+    const removeSet = new Set<string>(
+      endForRemoval ? dates.filter((d) => d >= scopeStart && d > endForRemoval) : [],
+    )
 
     if (!gate.bypass) {
       const editable = writeDates.filter((d) => canWorkerEditDate(d, gate.lockDays, gate.todayKey))
@@ -316,23 +503,68 @@ export async function planSet(
       if (writeDates.length === 0 && removeSet.size === 0) {
         return { ok: false, error: 'NO EDITABLE DAYS IN RANGE' }
       }
-    } else {
-      // Manager authority still stops at a locked day: skip it and report it.
-      const locked = await lockedDatesAmong(staffId, [...writeDates, ...removeSet])
-      if (locked.length > 0) {
-        const lockedSet = new Set(locked)
-        writeDates = writeDates.filter((d) => !lockedSet.has(d))
-        for (const d of [...removeSet]) if (lockedSet.has(d)) removeSet.delete(d)
-        skipped.push(...locked)
-        if (writeDates.length === 0 && removeSet.size === 0) {
-          return { ok: false, error: LOCKED_ERROR, locked }
-        }
-      }
     }
 
+    let detected = await detectSeriesState({
+      staffId,
+      currentSeriesId: input.seriesId,
+      writeDates,
+      removeDates: [...removeSet],
+    })
+    let takeoverSeriesIds: string[] = []
+    let mergeSeriesIds: string[] = []
+    const merge = gate.bypass && gate.canMerge === true
+      && input.confirmOverlap === true
+      && input.overlapAction === 'MERGE'
+      && detected.conflicts.length > 0
+    if (merge) {
+      mergeSeriesIds = detected.conflicts.map((c) => c.seriesId)
+      let unionStart = seriesStartDate
+      let unionEnd = seriesEndDate
+      for (const conflict of detected.conflicts) {
+        const union = mergeSeriesRange(
+          { startDate: unionStart, endDate: unionEnd },
+          { startDate: conflict.startDate, endDate: conflict.endDate },
+        )
+        unionStart = union.startDate
+        unionEnd = union.endDate
+      }
+      // The survivor keeps the union as its declared range, and MERGE applies
+      // this availability to every day in the combined range — including days
+      // before a FROM anchor, because they are absorbed into the survivor.
+      // TAKE OVER (KEEP_BOTH) is the path that leaves earlier days unchanged.
+      seriesStartDate = unionStart
+      seriesEndDate = unionEnd
+      const writeStart = unionStart
+      writeDates = weeklyDatesBetween(writeStart, unionEnd)
+      if (writeDates.length === 0) return { ok: false, error: 'NO DAYS IN RANGE' }
+      if (!gate.bypass) {
+        const editable = writeDates.filter((d) => canWorkerEditDate(d, gate.lockDays, gate.todayKey))
+        skipped.push(...writeDates.filter((d) => !editable.includes(d)))
+        writeDates = editable
+      }
+      removeSet.clear()
+      if (unionEnd) for (const d of dates) if (d >= writeStart && d > unionEnd) removeSet.add(d)
+      detected = await detectSeriesState({
+        staffId,
+        currentSeriesId: input.seriesId,
+        writeDates,
+        removeDates: [...removeSet],
+      })
+      takeoverSeriesIds = detected.conflicts
+        .filter((c) => !mergeSeriesIds.includes(c.seriesId))
+        .map((c) => c.seriesId)
+    } else {
+      takeoverSeriesIds = detected.conflicts.map((c) => c.seriesId)
+    }
+
+    const unlockDates = gate.bypass && input.confirmUnlock === true ? detected.locked : []
     return {
       ok: true,
       skipped,
+      conflicts: detected.conflicts,
+      takeoverDates: detected.takeoverDates,
+      locked: detected.locked,
       plan: {
         action: 'SET',
         anchor: dateKey,
@@ -340,10 +572,15 @@ export async function planSet(
         availability: payload,
         writeDates,
         removeDates: [...removeSet],
-        seriesId,
-        syncSeriesId,
+        seriesId: input.seriesId,
+        syncSeriesId: null,
+        seriesStartDate,
         seriesEndDate,
-        syncSeriesEnd,
+        // A shrink or an end change re-pins every remaining row of the series.
+        syncSeriesEnd: removeSet.size > 0 || seriesEndDate !== currentEnd,
+        takeoverSeriesIds,
+        mergeSeriesIds,
+        unlockDates,
       },
     }
   }
@@ -353,31 +590,73 @@ export async function planSet(
     if (!gate.bypass && !canWorkerEditDate(dateKey, gate.lockDays, gate.todayKey)) {
       return { ok: false, error: 'THIS DAY IS IN THE PAST OR LOCKED' }
     }
-    let occurrenceDates = occurrencesForRepeat(dateKey, input.repeat)
-    if (gate.bypass) {
-      const locked = await lockedDatesAmong(staffId, occurrenceDates)
-      if (locked.length > 0) {
-        const lockedSet = new Set(locked)
-        occurrenceDates = occurrenceDates.filter((d) => !lockedSet.has(d))
-        skipped.push(...locked)
-        if (occurrenceDates.length === 0) return { ok: false, error: LOCKED_ERROR, locked }
-      }
-    }
     const end = 'noEnd' in input.repeat ? null : seriesEndDateKey(dateKey, input.repeat.weeks)
+    let writeDates = weeklyDatesBetween(dateKey, end)
+    if (writeDates.length === 0) return { ok: false, error: 'NO DAYS IN RANGE' }
+    let detected = await detectSeriesState({
+      staffId,
+      currentSeriesId: null,
+      writeDates,
+      removeDates: [],
+    })
+    let seriesStartDate = dateKey
+    let seriesEndDate = end
+    let mergeSeriesIds: string[] = []
+    let takeoverSeriesIds: string[] = []
+    const merge = gate.bypass && gate.canMerge === true
+      && input.confirmOverlap === true
+      && input.overlapAction === 'MERGE'
+      && detected.conflicts.length > 0
+    if (merge) {
+      mergeSeriesIds = detected.conflicts.map((c) => c.seriesId)
+      let unionStart = seriesStartDate
+      let unionEnd = seriesEndDate
+      for (const conflict of detected.conflicts) {
+        const union = mergeSeriesRange(
+          { startDate: unionStart, endDate: unionEnd },
+          { startDate: conflict.startDate, endDate: conflict.endDate },
+        )
+        unionStart = union.startDate
+        unionEnd = union.endDate
+      }
+      seriesStartDate = unionStart
+      seriesEndDate = unionEnd
+      writeDates = weeklyDatesBetween(unionStart, unionEnd)
+      detected = await detectSeriesState({
+        staffId,
+        currentSeriesId: null,
+        writeDates,
+        removeDates: [],
+      })
+      takeoverSeriesIds = detected.conflicts
+        .filter((c) => !mergeSeriesIds.includes(c.seriesId))
+        .map((c) => c.seriesId)
+    } else {
+      takeoverSeriesIds = detected.conflicts.map((c) => c.seriesId)
+    }
+
+    const unlockDates = gate.bypass && input.confirmUnlock === true ? detected.locked : []
     return {
       ok: true,
       skipped,
+      conflicts: detected.conflicts,
+      takeoverDates: detected.takeoverDates,
+      locked: detected.locked,
       plan: {
         action: 'SET',
         anchor: dateKey,
         scope: 'ALL',
         availability: payload,
-        writeDates: occurrenceDates,
+        writeDates,
         removeDates: [],
         seriesId: randomUUID(),
         syncSeriesId: null,
-        seriesEndDate: end,
+        seriesStartDate,
+        seriesEndDate,
         syncSeriesEnd: false,
+        takeoverSeriesIds,
+        mergeSeriesIds,
+        unlockDates,
       },
     }
   }
@@ -393,6 +672,7 @@ export async function planSet(
   return {
     ok: true,
     skipped,
+    ...noConflicts,
     plan: {
       action: 'SET',
       anchor: dateKey,
@@ -402,8 +682,12 @@ export async function planSet(
       removeDates: [],
       seriesId: null,
       syncSeriesId: null,
+      seriesStartDate: null,
       seriesEndDate: null,
       syncSeriesEnd: false,
+      takeoverSeriesIds: [],
+      mergeSeriesIds: [],
+      unlockDates: [],
     },
   }
 }
@@ -427,6 +711,13 @@ export async function planClear(
     const rows = await seriesRows(input.staffId, input.seriesId)
     if (rows.length === 0) return { ok: false, error: 'SERIES NOT FOUND' }
     const dates = rows.map((r) => formatDateKey(r.date))
+    // Keep the declared start in the CLEAR plan too, so a FROM clear cannot
+    // move the start forward by re-pinning from the remaining rows (#264).
+    const storedStart = rows
+      .map((r) => r.seriesStartDate)
+      .filter((d): d is Date => !!d)
+      .sort((a, b) => a.getTime() - b.getTime())[0]
+    const seriesStartDate = storedStart ? formatDateKey(storedStart) : dates[0]
     const scope = clampAvailabilityScope(input.scope, gate.allowedScopes)
     let removeDates = scope === 'THIS' ? [input.dateKey] : scope === 'FROM' ? dates.filter((d) => d >= input.dateKey) : dates
     if (removeDates.length === 0) return { ok: false, error: 'NO DAYS IN RANGE' }
@@ -449,6 +740,9 @@ export async function planClear(
     return {
       ok: true,
       skipped,
+      conflicts: [],
+      takeoverDates: [],
+      locked: [],
       plan: {
         action: 'CLEAR',
         anchor: input.dateKey,
@@ -458,9 +752,13 @@ export async function planClear(
         removeDates,
         seriesId: input.seriesId,
         syncSeriesId: null,
+        seriesStartDate,
         seriesEndDate: null,
         // A FROM clear turns the remainder of an open series finite.
         syncSeriesEnd: scope !== 'THIS',
+        takeoverSeriesIds: [],
+        mergeSeriesIds: [],
+        unlockDates: [],
       },
     }
   }
@@ -475,6 +773,9 @@ export async function planClear(
   return {
     ok: true,
     skipped,
+    conflicts: [],
+    takeoverDates: [],
+    locked: [],
     plan: {
       action: 'CLEAR',
       anchor: input.dateKey,
@@ -484,8 +785,12 @@ export async function planClear(
       removeDates: [input.dateKey],
       seriesId: null,
       syncSeriesId: null,
+      seriesStartDate: null,
       seriesEndDate: null,
       syncSeriesEnd: false,
+      takeoverSeriesIds: [],
+      mergeSeriesIds: [],
+      unlockDates: [],
     },
   }
 }
@@ -619,6 +924,7 @@ export function planPastCutoff(plan: AvailabilityPlan, gate: AvailabilityGate): 
 function sharedRowData(
   payload: AvailabilityPayload,
   seriesId: string | null,
+  seriesStartDate: string | null,
   seriesEndDate: string | null,
   status: AvailabilityStatus,
   lock?: AvailabilitySetLock,
@@ -632,6 +938,7 @@ function sharedRowData(
     timeOff: payload.timeOff,
     notes: payload.notes,
     seriesId,
+    seriesStartDate: seriesId && seriesStartDate ? utcDay(seriesStartDate) : null,
     seriesEndDate: seriesEndDate ? utcDay(seriesEndDate) : null,
     status,
     lockedAt: lock ? (lock.at ?? new Date()) : null,
@@ -659,7 +966,7 @@ export async function executeSet(
   if (!payload) return
   const dates = plan.writeDates.map(utcDay)
   const data = {
-    ...sharedRowData(payload, plan.seriesId, plan.seriesEndDate, status, lock),
+    ...sharedRowData(payload, plan.seriesId, plan.seriesStartDate ?? null, plan.seriesEndDate, status, lock),
     // A fresh PENDING declaration must not inherit the previous review's note
     // or decision stamp — otherwise an old manager note looks current.
     ...(status === 'PENDING'
@@ -685,6 +992,12 @@ export async function executeSet(
     : [{ previous: null, dates: plan.writeDates }]
 
   await prisma.$transaction(async (tx) => {
+    // A confirmed series edit may clear the exact locked days it named —
+    // inside the same transaction as the write, so a failed write cannot leave
+    // the locks half-removed. (PR 2 replaces this with the lock-event writer.)
+    if (plan.unlockDates && plan.unlockDates.length > 0) {
+      await unlockDayLocks(tx, staffId, plan.unlockDates)
+    }
     if (dates.length > 0) {
       // Read the touched rows BEFORE the write: they decide which dates are
       // created and whether a leave-processed marker survives the write.
@@ -750,6 +1063,7 @@ export async function executeSet(
       }
     }
     await applyRemovals(tx, staffId, plan)
+    await applySeriesTakeovers(tx, staffId, plan)
   })
 }
 
@@ -781,6 +1095,60 @@ export async function executeClear(staffId: string, plan: AvailabilityPlan): Pro
   })
 }
 
+/** Clear the lock columns on exactly the named days. Used by a confirmed
+ *  series unlock. Notes and every other field stay untouched. */
+async function unlockDayLocks(tx: Prisma.TransactionClient, staffId: string, dates: string[]) {
+  const unique = [...new Set(dates.filter(Boolean))]
+  if (unique.length === 0) return
+  await tx.staffAvailability.updateMany({
+    where: { staffId, date: { in: unique.map(utcDay) }, lockedAt: { not: null } },
+    data: { lockedAt: null, lockedById: null, lockedReason: null },
+  })
+}
+
+/** Re-pin a series' remaining rows to its first / last live date. A series
+ *  with no rows left no longer exists (nothing to update). */
+async function repinSeriesRows(tx: Prisma.TransactionClient, staffId: string, seriesId: string) {
+  const remaining = await tx.staffAvailability.findMany({
+    where: { staffId, seriesId, deletedAt: null },
+    select: { date: true },
+    orderBy: { date: 'asc' },
+  })
+  if (remaining.length === 0) return
+  const start = formatDateKey(remaining[0].date)
+  const end = formatDateKey(remaining[remaining.length - 1].date)
+  await tx.staffAvailability.updateMany({
+    where: { staffId, seriesId, deletedAt: null },
+    data: { seriesStartDate: utcDay(start), seriesEndDate: utcDay(end) },
+  })
+}
+
+/** Apply a plan's take-over / merge decisions.
+ *
+ * - a taken-over series keeps the dates this edit did not write; its start and
+ *   end are recomputed from every remaining row (so `loadSeriesSummaries`
+ *   cannot read a stale end), and a fully consumed series simply has no rows.
+ * - a merged series is absorbed: every one of its rows is re-tagged to the
+ *   surviving series and carries the survivor's declared range. */
+async function applySeriesTakeovers(tx: Prisma.TransactionClient, staffId: string, plan: AvailabilityPlan) {
+  for (const seriesId of plan.takeoverSeriesIds ?? []) {
+    if (seriesId === plan.seriesId) continue
+    await repinSeriesRows(tx, staffId, seriesId)
+  }
+  if (!plan.mergeSeriesIds || plan.mergeSeriesIds.length === 0 || !plan.seriesId) return
+  for (const seriesId of plan.mergeSeriesIds) {
+    if (seriesId === plan.seriesId) continue
+    await tx.staffAvailability.updateMany({
+      where: { staffId, seriesId, deletedAt: null },
+      data: {
+        seriesId: plan.seriesId,
+        seriesStartDate: plan.seriesStartDate ? utcDay(plan.seriesStartDate) : null,
+        seriesEndDate: plan.seriesEndDate ? utcDay(plan.seriesEndDate) : null,
+      },
+    })
+  }
+}
+
 async function applyRemovals(tx: Prisma.TransactionClient, staffId: string, plan: AvailabilityPlan) {
   if (plan.removeDates.length > 0) {
     await tx.staffAvailability.updateMany({
@@ -792,14 +1160,29 @@ async function applyRemovals(tx: Prisma.TransactionClient, staffId: string, plan
   if (plan.syncSeriesEnd && seriesForSync) {
     const remaining = await tx.staffAvailability.findMany({
       where: { staffId, seriesId: seriesForSync, deletedAt: null },
-      select: { date: true },
+      select: { date: true, seriesStartDate: true },
       orderBy: { date: 'asc' },
     })
     if (remaining.length > 0) {
-      const end = formatDateKey(remaining[remaining.length - 1].date)
+      // #264 — an edit or removal must never move a declared series start
+      // forward. A shrink / detach can remove the first remaining rows, but the
+      // series still starts where it always did, so a later ALL edit can reach
+      // the days before it. Keep the earliest of: the plan's declared start,
+      // whatever start is already stored on a remaining row, and the first
+      // remaining date (this only ever moves the start backwards).
+      const candidates: string[] = []
+      if (plan.seriesStartDate) candidates.push(plan.seriesStartDate)
+      for (const row of remaining) {
+        if (row.seriesStartDate) candidates.push(formatDateKey(row.seriesStartDate))
+      }
+      candidates.push(formatDateKey(remaining[0].date))
+      const start = candidates.sort()[0]
       await tx.staffAvailability.updateMany({
         where: { staffId, seriesId: seriesForSync, deletedAt: null },
-        data: { seriesEndDate: utcDay(end) },
+        data: {
+          seriesStartDate: utcDay(start),
+          seriesEndDate: utcDay(formatDateKey(remaining[remaining.length - 1].date)),
+        },
       })
     }
   }
@@ -819,6 +1202,15 @@ export interface SaveInput {
   /** Admin only: stamp a day-level lock on every written day (approval). */
   lockById?: string | null
   lockReason?: string | null
+  /** The caller confirmed taking over the conflicting series / detached days. */
+  confirmOverlap?: boolean
+  /** Admin: KEEP_BOTH takes over; MERGE also absorbs (worker: KEEP_BOTH only). */
+  overlapAction?: SeriesOverlapAction | null
+  /** Admin: unlock exactly the listed locked target days, then retry. */
+  confirmUnlock?: boolean
+  /** Admin: perform only the confirmed unlock (no availability write). The
+   *  client then retries the save so any remaining overlap is confirmed. */
+  unlockOnly?: boolean
 }
 
 async function storeRequest(
@@ -916,10 +1308,40 @@ export async function saveAvailability(input: SaveInput, gate: AvailabilityGate)
       repeat: input.repeat,
       scope: input.scope,
       seriesId: input.seriesId,
+      confirmOverlap: input.confirmOverlap === true,
+      overlapAction: input.overlapAction ?? null,
+      confirmUnlock: input.confirmUnlock === true,
     },
     gate,
   )
   if (!planned.ok) return { error: planned.error, locked: planned.locked }
+
+  // An explicit "UNLOCK n DAYS & CONTINUE": clear exactly the locked target
+  // days and report them. The client then retries the same plan, so a remaining
+  // overlap still gets its own confirmation and the availability itself is
+  // never partially written.
+  if (input.unlockOnly === true) {
+    if (!gate.bypass) return { error: 'NOT ALLOWED' }
+    // The documented contract requires the explicit confirmation flag. Without
+    // it this is just an unconfirmed save: report the same 409 shape.
+    if (input.confirmUnlock !== true) {
+      return {
+        mode: 'CONFLICT',
+        needs: conflictNeeds(planned.conflicts, planned.takeoverDates, planned.locked),
+        conflicts: planned.conflicts,
+        takeoverDates: planned.takeoverDates,
+        locked: planned.locked,
+      }
+    }
+    const unlocked = planned.locked
+    // Nothing was locked: this is a no-op, not an unlock. The client may retry
+    // the plan (which still asks about any overlap).
+    if (unlocked.length === 0) return { mode: 'UNCHANGED', skipped: planned.skipped }
+    await prisma.$transaction(async (tx) => {
+      await unlockDayLocks(tx, input.staffId, unlocked)
+    })
+    return { mode: 'UNLOCKED', unlocked }
+  }
 
   let currentRows: PlanDateRow[] = []
   if (!gate.bypass) {
@@ -929,9 +1351,39 @@ export async function saveAvailability(input: SaveInput, gate: AvailabilityGate)
       // what is stored BEFORE filing a request or rewriting the row. Admins
       // bypass this — an identical admin re-save still confirms a declaration.
       currentRows = await loadPlanRows(input.staffId, planDates)
-      if (planIsNoChange(planned.plan, currentRows)) {
+      // A takeover is a structural change even when every day already has the
+      // same availability: the shared / detached days move to the edited
+      // series, so the no-op shortcut must not skip it.
+      const takesOverDates = planned.conflicts.length > 0 || planned.takeoverDates.length > 0
+      if (!takesOverDates && planIsNoChange(planned.plan, currentRows)) {
         return { mode: 'UNCHANGED', skipped: planned.skipped }
       }
+    }
+  }
+
+  // A series edit that would take dates from another series, absorb a detached
+  // day or change a manager-locked day needs an explicit confirmation first.
+  // Nothing has been written yet, so a 409 leaves every row untouched.
+  const overlapConfirmed = input.confirmOverlap === true
+  const unlockedConfirmed = gate.bypass
+    ? input.confirmUnlock === true
+    : input.confirmOverlap === true
+  const takesOver = planned.conflicts.length > 0 || planned.takeoverDates.length > 0
+  const needsConfirm = (takesOver && !overlapConfirmed)
+    || (planned.locked.length > 0 && !unlockedConfirmed)
+  if (needsConfirm) {
+    return {
+      mode: 'CONFLICT',
+      needs: conflictNeeds(planned.conflicts, planned.takeoverDates, planned.locked),
+      conflicts: planned.conflicts,
+      takeoverDates: planned.takeoverDates,
+      locked: planned.locked,
+    }
+  }
+
+  if (!gate.bypass) {
+    const planDates = [...planned.plan.writeDates, ...planned.plan.removeDates]
+    if (planDates.length > 0) {
       if (planPastCutoff(planned.plan, gate)) {
         const requestId = await storeRequest(input, planned.plan)
         return { mode: 'REQUEST', requestId, skipped: planned.skipped }
@@ -977,11 +1429,19 @@ export async function saveAvailability(input: SaveInput, gate: AvailabilityGate)
   return { mode: 'SAVED', plan: planned.plan, skipped: planned.skipped }
 }
 
+/** A clear can only save, file a request, or report no change — never a
+ *  conflict/unlock (there is no overlap or unlock path on a removal). */
+export type ClearOutcome =
+  | { mode: 'SAVED'; plan: AvailabilityPlan; skipped: string[] }
+  | { mode: 'REQUEST'; requestId: string; skipped: string[] }
+  | { mode: 'UNCHANGED'; skipped: string[] }
+  | { error: string; locked?: string[] }
+
 /** Worker clear. Approved rows are protected the same way. */
 export async function clearAvailability(
   input: { staffId: string; venueId: string; dateKey: string; scope: AvailabilityScope | null; seriesId: string | null; reason: string | null },
   gate: AvailabilityGate,
-): Promise<SaveOutcome> {
+): Promise<ClearOutcome> {
   const planned = await planClear(
     { staffId: input.staffId, dateKey: input.dateKey, scope: input.scope, seriesId: input.seriesId },
     gate,
@@ -1236,6 +1696,11 @@ export async function applyEditRequest(
 
   const plan: AvailabilityPlan = {
     ...storedPlan,
+    seriesStartDate: storedPlan.seriesStartDate ?? null,
+    takeoverSeriesIds: storedPlan.takeoverSeriesIds ?? [],
+    mergeSeriesIds: storedPlan.mergeSeriesIds ?? [],
+    // An applied request never unlocks anything: locked days are skipped above.
+    unlockDates: [],
     writeDates: writeDates.filter((d) => d >= todayKey && !lockedSet.has(d)),
     removeDates: removeDates.filter((d) => d >= todayKey && !lockedSet.has(d)),
   }
@@ -1363,27 +1828,33 @@ export async function discardEditRequest(id: string, actorId: string, reviewNote
 
 // ── Reads ─────────────────────────────────────────────────────────────────
 
-/** Series summaries (start / end / count) for a set of series ids. */
+/** Series summaries (start / end / count) for a set of series ids. The stored
+ *  `seriesStartDate` is authoritative — a takeover can remove the first rows,
+ *  and an ALL edit must still expand from the declared start. */
 export async function loadSeriesSummaries(staffIds: string[], seriesIds: string[]) {
   const ids = [...new Set(seriesIds.filter(Boolean))]
   if (ids.length === 0) return [] as { id: string; staffId: string; startDate: string; endDate: string | null; count: number }[]
   const rows = await prisma.staffAvailability.findMany({
     where: { staffId: { in: staffIds }, seriesId: { in: ids }, deletedAt: null },
-    select: { staffId: true, seriesId: true, date: true, seriesEndDate: true },
+    select: { staffId: true, seriesId: true, date: true, seriesStartDate: true, seriesEndDate: true },
     orderBy: { date: 'asc' },
   })
-  const bySeries = new Map<string, { staffId: string; dates: string[]; end: Date | null }>()
+  const bySeries = new Map<string, { staffId: string; dates: string[]; start: string | null; end: Date | null }>()
   for (const r of rows) {
     if (!r.seriesId) continue
-    const bucket = bySeries.get(r.seriesId) ?? { staffId: r.staffId, dates: [], end: null }
+    const bucket = bySeries.get(r.seriesId) ?? { staffId: r.staffId, dates: [], start: null, end: null }
     bucket.dates.push(formatDateKey(r.date))
+    if (r.seriesStartDate) {
+      const key = formatDateKey(r.seriesStartDate)
+      if (!bucket.start || key < bucket.start) bucket.start = key
+    }
     if (r.seriesEndDate) bucket.end = r.seriesEndDate
     bySeries.set(r.seriesId, bucket)
   }
   return [...bySeries.entries()].map(([id, b]) => ({
     id,
     staffId: b.staffId,
-    startDate: b.dates[0],
+    startDate: b.start ?? b.dates[0],
     endDate: b.end ? formatDateKey(b.end) : null,
     count: b.dates.length,
   }))

@@ -11,7 +11,7 @@
 // server (authoritative validation), so the worker calendar and the admin
 // overlay can never disagree about what a colour means.
 
-import { mondayOf, shiftDay } from '@/lib/date-nav'
+import { formatDateDayDMY, mondayOf, shiftDay } from '@/lib/date-nav'
 
 export type AvailabilityType = 'UNAVAILABLE' | 'PREFERRED' | 'AVAILABLE'
 export type AvailabilityState = 'UNAVAILABLE' | 'AVAILABLE' | 'PARTIAL' | 'DEFAULT'
@@ -1076,6 +1076,20 @@ export function describeSeriesEnd(endDate: string | null): string {
   const [y, m, d] = endDate.split('-').map(Number)
   const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
   return `ENDS ${String(d).padStart(2, '0')} ${months[(m || 1) - 1]} ${y}`
+}
+
+/**
+ * The exact days an operation skipped, day-first and capped so a 104-week
+ * series can never flood a phone flash — `THU 04-12-2026, FRI 05-12-2026`
+ * (+N MORE past the cap). Shared by the worker save/removal flashes, the admin
+ * save/apply notices and the overlap confirmation so the wording cannot drift.
+ */
+export function describeSkippedDates(dates: string[], cap = 5): string {
+  const sorted = [...new Set(dates.filter(Boolean))].sort()
+  if (sorted.length === 0) return ''
+  const shown = sorted.slice(0, Math.max(1, cap)).map((d) => formatDateDayDMY(d))
+  const extra = sorted.length - shown.length
+  return extra > 0 ? `${shown.join(', ')} +${extra} MORE` : shown.join(', ')
 }
 
 /** Summarise a series' dates into start/end/count for display + editing. */

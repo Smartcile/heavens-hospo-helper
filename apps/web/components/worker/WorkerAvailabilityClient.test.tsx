@@ -554,3 +554,80 @@ describe('WorkerAvailabilityClient', () => {
     expect(screen.getByText('REPLACE REQUEST')).toBeDefined()
   })
 })
+
+describe('WorkerAvailabilityClient overlap confirmation (#264)', () => {
+  beforeEach(() => { window.sessionStorage.clear() })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('shows the 409 conflict, then re-sends with TAKE OVER', async () => {
+    useMonthView()
+    let posts = 0
+    const spy = vi.spyOn(global, 'fetch').mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        posts += 1
+        if (posts === 1) {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              error: 'OVERLAPPING SERIES',
+              needs: 'OVERLAP',
+              conflicts: [{ seriesId: 'b', dates: [todayKey], startDate: todayKey, endDate: null, count: 1 }],
+              takeoverDates: [],
+              locked: [],
+            }),
+          } as Response
+        }
+        return { ok: true, status: 200, json: async () => ({ mode: 'SAVED', skipped: [] }) } as Response
+      }
+      return { ok: true, status: 200, json: async () => payload } as Response
+    })
+
+    render(<WorkerAvailabilityClient />)
+    await screen.findByText('MY AVAILABILITY')
+
+    fireEvent.click(screen.getByText(String(parseDay(todayKey).getUTCDate())))
+    fireEvent.click(await screen.findByText('UNAVAILABLE'))
+    fireEvent.click(screen.getByRole('button', { name: /^SAVE/ }))
+
+    expect(await screen.findByText('OVERLAPPING SERIES')).toBeDefined()
+    // A worker never gets MERGE or UNLOCK.
+    expect(screen.queryByText('MERGE')).toBeNull()
+    expect(screen.queryByText(/UNLOCK/)).toBeNull()
+
+    fireEvent.click(screen.getByText('TAKE OVER'))
+
+    await waitFor(() => {
+      const postCalls = spy.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === 'POST')
+      expect(postCalls).toHaveLength(2)
+      const body = JSON.parse((postCalls[1][1] as RequestInit).body as string)
+      expect(body.confirmOverlap).toBe(true)
+      expect(body.overlapAction).toBe('KEEP_BOTH')
+      expect(body.confirmUnlock).toBe(false)
+    })
+    expect(await screen.findByText(/SAVED/)).toBeDefined()
+  })
+
+  it('shows the exact protected days after a partial save', async () => {
+    useMonthView()
+    vi.spyOn(global, 'fetch').mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ mode: 'SAVED', skipped: [todayKey] }),
+        } as Response
+      }
+      return { ok: true, status: 200, json: async () => payload } as Response
+    })
+
+    render(<WorkerAvailabilityClient />)
+    await screen.findByText('MY AVAILABILITY')
+
+    fireEvent.click(screen.getByText(String(parseDay(todayKey).getUTCDate())))
+    fireEvent.click(await screen.findByText('UNAVAILABLE'))
+    fireEvent.click(screen.getByRole('button', { name: /^SAVE/ }))
+
+    expect(await screen.findByText(/PROTECTED:.*\d{2}-\d{2}-\d{4}/)).toBeDefined()
+  })
+})

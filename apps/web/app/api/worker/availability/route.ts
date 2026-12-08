@@ -82,6 +82,9 @@ export async function POST(req: NextRequest) {
     scope?: unknown
     seriesId?: string | null
     reason?: string | null
+    confirmOverlap?: boolean
+    overlapAction?: unknown
+    confirmUnlock?: boolean
   } | null
 
   const dateKey = body?.date
@@ -110,6 +113,11 @@ export async function POST(req: NextRequest) {
       scope: parseScope(body?.scope),
       seriesId: typeof body?.seriesId === 'string' && body.seriesId ? body.seriesId : null,
       reason: typeof body?.reason === 'string' ? body.reason : null,
+      confirmOverlap: body?.confirmOverlap === true,
+      // A worker may take over or cancel; MERGE stays with a manager.
+      overlapAction: body?.overlapAction === 'KEEP_BOTH' ? 'KEEP_BOTH' : null,
+      // Workers never unlock a manager's lock.
+      confirmUnlock: false,
     },
     {
       todayKey: now.key,
@@ -121,10 +129,27 @@ export async function POST(req: NextRequest) {
       // the clicked day onwards (FROM). ALL is excluded — a stale client that
       // sends it is clamped to THIS rather than widening the edit.
       allowedScopes: WORKER_EDIT_SCOPES,
+      canMerge: false,
     },
   )
 
   if ('error' in out) return NextResponse.json({ error: out.error }, { status: 400 })
+  if (out.mode === 'CONFLICT') {
+    return NextResponse.json(
+      {
+        error: 'OVERLAPPING SERIES',
+        conflicts: out.conflicts,
+        takeoverDates: out.takeoverDates,
+        locked: out.locked,
+        needs: out.needs,
+      },
+      { status: 409 },
+    )
+  }
+  if (out.mode === 'UNLOCKED') {
+    // Workers never unlock; keep the union exhaustive for the JSON shape.
+    return NextResponse.json({ mode: 'UNLOCKED', unlocked: out.unlocked })
+  }
   return NextResponse.json({
     mode: out.mode,
     requestId: out.mode === 'REQUEST' ? out.requestId : null,
