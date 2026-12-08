@@ -339,7 +339,7 @@ export function AutomationClient({
         name: jobName.trim(),
         description: jobDescription.trim() || null,
         status: jobStatus,
-        scope: scopeFrom || scopeTo ? { from: scopeFrom || null, to: scopeTo || null } : undefined,
+        scope: scopeFrom || scopeTo ? { from: scopeFrom || null, to: scopeTo || null } : null,
       }
       const res = await fetch(
         editingJobId

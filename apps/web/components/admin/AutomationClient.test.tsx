@@ -199,6 +199,8 @@ describe('AutomationClient', () => {
     fireEvent.click(screen.getByText('EDIT'))
     fireEvent.change(screen.getByLabelText('JOB NAME'), { target: { value: 'BIDFOOD MONTHLY' } })
     fireEvent.change(screen.getByLabelText('JOB STATUS'), { target: { value: 'ACTIVE' } })
+    fireEvent.change(screen.getByLabelText('SCOPE FROM'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('SCOPE TO'), { target: { value: '' } })
     fireEvent.click(screen.getByText('SAVE JOB'))
 
     await waitFor(() => expect(puts).toHaveLength(1))
@@ -206,7 +208,7 @@ describe('AutomationClient', () => {
       venueId: 'v1',
       name: 'BIDFOOD MONTHLY',
       status: 'ACTIVE',
-      scope: { from: '2026-11-01', to: '2026-11-30' },
+      scope: null,
     })
     await screen.findByText('JOB UPDATED')
   })
