@@ -373,6 +373,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     setEventPinDraft('')
     setGuestPinDraft('')
     setRevealedPins(null)
+    setNewGuestPin(null)
     setNewKioskPin(null)
     setError('')
   }

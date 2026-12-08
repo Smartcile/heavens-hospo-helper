@@ -128,12 +128,15 @@ describe('FtpSettingsClient', () => {
       'ACCESS SUMMARY',
       'CUSTOMER KIOSK',
       '90 MINUTE CAR PARK',
-      'GUEST PARKING',
       '4 HOUR PARKING TYPES',
       'GUEST LINKS (CUSTOMER ENTRY)',
       'STAFF PLATES',
       'HEALTH',
     ])
+    // The Scan2Pay block is a sub-heading, so the section keeps one h2.
+    expect(
+      within(sections).getByRole('heading', { level: 3, name: 'GUEST PARKING' }),
+    ).toBeInTheDocument()
     expect(screen.getByText('https://venue.nz/park')).toBeInTheDocument()
     expect(await screen.findByText('PARKING TYPES (1)')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '+ ADD PARKING TYPE' })).toBeInTheDocument()

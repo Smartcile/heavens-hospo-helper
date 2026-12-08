@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { getServerSession, resolveScopedVenueId, findMany, count } = vi.hoisted(() => ({
-  getServerSession: vi.fn(),
-  resolveScopedVenueId: vi.fn(),
-  findMany: vi.fn(),
-  count: vi.fn(),
-}))
+const { getServerSession, resolveScopedVenueId, findMany, count, staffFindUnique } =
+  vi.hoisted(() => ({
+    getServerSession: vi.fn(),
+    resolveScopedVenueId: vi.fn(),
+    findMany: vi.fn(),
+    count: vi.fn(),
+    staffFindUnique: vi.fn(),
+  }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
@@ -15,6 +17,7 @@ vi.mock('@hospo-ops/db', () => ({
   prisma: {
     ftpClaim: { findMany, count },
     venue: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Pacific/Auckland' }) },
+    staff: { findUnique: staffFindUnique },
   },
 }))
 
@@ -63,6 +66,7 @@ beforeEach(() => {
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   findMany.mockResolvedValue([claim()])
   count.mockResolvedValue(1)
+  staffFindUnique.mockResolvedValue({ restricted: false })
 })
 
 describe('GET /api/admin/parking/ftp/claims', () => {
@@ -93,5 +97,17 @@ describe('GET /api/admin/parking/ftp/claims', () => {
     getServerSession.mockResolvedValue({ user: { role: 'ADMIN' } })
     await GET(req('?limit=9999'))
     expect(findMany.mock.calls[0][0].take).toBe(500)
+  })
+
+  it('forbids a restricted manager before reading the plate log', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    staffFindUnique.mockResolvedValue({ restricted: true })
+
+    expect((await GET(req())).status).toBe(403)
+    expect(staffFindUnique).toHaveBeenCalled()
+    expect(findMany).not.toHaveBeenCalled()
+    expect(count).not.toHaveBeenCalled()
   })
 })

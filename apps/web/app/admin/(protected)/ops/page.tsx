@@ -36,6 +36,11 @@ export default async function OpsPage() {
   }
   const canViewGuides = resolveAccess(access, 'training.playbook.view')
   const canCreateGuides = resolveAccess(access, 'training.playbook.create')
+  // Match canManageFtp (lib/permissions): ADMIN + unrestricted managers only.
+  // Derived from the staff row already loaded above, so no extra query.
+  const canManageFtp =
+    session.user.role === 'ADMIN' ||
+    (session.user.role === 'MANAGER' && staff?.restricted === false)
 
   // Which saved menus already have a reference table? Only a view-only manager
   // needs the list (to hide a shortcut that could not create one); anyone with
@@ -59,6 +64,7 @@ export default async function OpsPage() {
       canViewGuides={canViewGuides}
       canCreateGuides={canCreateGuides}
       linkedMenuIds={linkedMenuIds}
+      canManageFtp={canManageFtp}
     />
   )
 }

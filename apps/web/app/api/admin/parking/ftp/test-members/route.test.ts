@@ -10,6 +10,7 @@ const {
   memberUpdate,
   typeFindFirst,
   typeFindMany,
+  staffFindUnique,
 } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   resolveScopedVenueId: vi.fn(),
@@ -19,6 +20,7 @@ const {
   memberUpdate: vi.fn(),
   typeFindFirst: vi.fn(),
   typeFindMany: vi.fn(),
+  staffFindUnique: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -34,6 +36,7 @@ vi.mock('@hospo-ops/db', () => ({
     },
     ftpParkingType: { findFirst: typeFindFirst, findMany: typeFindMany },
     venue: { findUnique: vi.fn().mockResolvedValue({ timezone: 'Pacific/Auckland' }) },
+    staff: { findUnique: staffFindUnique },
   },
 }))
 
@@ -86,6 +89,7 @@ beforeEach(() => {
   memberFindFirst.mockResolvedValue(null)
   typeFindFirst.mockResolvedValue({ id: 't1', name: 'RAYC' })
   typeFindMany.mockResolvedValue([{ id: 't1', name: 'RAYC', isActive: true }])
+  staffFindUnique.mockResolvedValue({ restricted: false })
   memberCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) =>
     member({ ...data, id: 'created' }),
   )
@@ -167,5 +171,32 @@ describe('/api/admin/parking/ftp/test-members', () => {
     const res = await GET(req())
     const body = await res.json()
     expect(body.members[0]).toMatchObject({ savePlates: true })
+  })
+
+  it('forbids a restricted manager from listing or creating members', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    staffFindUnique.mockResolvedValue({ restricted: true })
+
+    expect((await GET(req())).status).toBe(403)
+    const post = await POST(req(VALID))
+    expect(post.status).toBe(403)
+    // The guard runs before scope resolution and any member read/write.
+    expect(staffFindUnique).toHaveBeenCalledWith({
+      where: { id: 'm1' },
+      select: { restricted: true },
+    })
+    expect(memberFindMany).not.toHaveBeenCalled()
+    expect(memberCreate).not.toHaveBeenCalled()
+    expect(memberUpdate).not.toHaveBeenCalled()
+  })
+
+  it('lets an unrestricted manager create a member', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    staffFindUnique.mockResolvedValue({ restricted: false })
+    expect((await POST(req(VALID))).status).toBe(201)
   })
 })

@@ -1,0 +1,70 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const {
+  getServerSession,
+  staffFindUnique,
+  parkingConfigFindUnique,
+  runParkingHealthCheck,
+  parkingHealthForVenue,
+} = vi.hoisted(() => ({
+  getServerSession: vi.fn(),
+  staffFindUnique: vi.fn(),
+  parkingConfigFindUnique: vi.fn(),
+  runParkingHealthCheck: vi.fn(),
+  parkingHealthForVenue: vi.fn(),
+}))
+
+vi.mock('next-auth', () => ({ getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@hospo-ops/db', () => ({
+  prisma: {
+    staff: { findUnique: staffFindUnique },
+    parkingConfig: { findUnique: parkingConfigFindUnique },
+  },
+}))
+vi.mock('@/lib/parking-health.server', () => ({
+  runParkingHealthCheck,
+  parkingHealthForVenue,
+}))
+
+import { POST } from './route'
+
+const ADMIN = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] } }
+const MANAGER = {
+  user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+}
+
+function req(body: Record<string, unknown> = {}) {
+  return new NextRequest('http://localhost/api/admin/parking/health', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  getServerSession.mockResolvedValue(ADMIN)
+  staffFindUnique.mockResolvedValue({ restricted: false })
+  parkingConfigFindUnique.mockResolvedValue({ id: 'c1', enabled: true, deletedAt: null })
+  runParkingHealthCheck.mockResolvedValue({ message: 'FORM READY' })
+  parkingHealthForVenue.mockResolvedValue({ ok: true, stale: false, message: 'FORM READY' })
+})
+
+describe('POST /api/admin/parking/health', () => {
+  it('requires a session', async () => {
+    getServerSession.mockResolvedValue(null)
+    expect((await POST(req())).status).toBe(401)
+  })
+
+  it('forbids a restricted manager before running the check', async () => {
+    getServerSession.mockResolvedValue(MANAGER)
+    staffFindUnique.mockResolvedValue({ restricted: true })
+
+    expect((await POST(req())).status).toBe(403)
+    expect(staffFindUnique).toHaveBeenCalled()
+    expect(parkingConfigFindUnique).not.toHaveBeenCalled()
+    expect(runParkingHealthCheck).not.toHaveBeenCalled()
+  })
+})

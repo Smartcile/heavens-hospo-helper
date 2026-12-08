@@ -1,18 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { getServerSession, resolveScopedVenueId, claimFindFirst, readFile } = vi.hoisted(() => ({
-  getServerSession: vi.fn(),
-  resolveScopedVenueId: vi.fn(),
-  claimFindFirst: vi.fn(),
-  readFile: vi.fn(),
-}))
+const { getServerSession, resolveScopedVenueId, claimFindFirst, readFile, staffFindUnique } =
+  vi.hoisted(() => ({
+    getServerSession: vi.fn(),
+    resolveScopedVenueId: vi.fn(),
+    claimFindFirst: vi.fn(),
+    readFile: vi.fn(),
+    staffFindUnique: vi.fn(),
+  }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
 vi.mock('@hospo-ops/db', () => ({
-  prisma: { ftpClaim: { findFirst: claimFindFirst } },
+  prisma: {
+    ftpClaim: { findFirst: claimFindFirst },
+    staff: { findUnique: staffFindUnique },
+  },
 }))
 vi.mock('node:fs/promises', () => ({ readFile }))
 
@@ -35,6 +40,7 @@ beforeEach(() => {
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   claimFindFirst.mockResolvedValue(CLAIM)
   readFile.mockResolvedValue(Buffer.from('PDFDATA'))
+  staffFindUnique.mockResolvedValue({ restricted: false })
 })
 
 describe('GET /api/admin/parking/ftp/claims/[id]/evidence', () => {
@@ -67,5 +73,16 @@ describe('GET /api/admin/parking/ftp/claims/[id]/evidence', () => {
     expect(res.status).toBe(200)
     expect(res.headers.get('content-type')).toContain('text/plain')
     expect(res.headers.get('content-disposition')).toContain('attachment')
+  })
+
+  it('forbids a restricted manager before reading evidence', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    staffFindUnique.mockResolvedValue({ restricted: true })
+
+    expect((await GET(req(), { params: { id: 'c1' } })).status).toBe(403)
+    expect(claimFindFirst).not.toHaveBeenCalled()
+    expect(readFile).not.toHaveBeenCalled()
   })
 })

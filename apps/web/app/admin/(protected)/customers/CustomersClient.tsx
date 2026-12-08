@@ -17,11 +17,13 @@ export function CustomersClient({
   sessionVenueId,
   defaultVenueId,
   sub,
+  canManageFtp = true,
 }: {
   role: string
   sessionVenueId: string
   defaultVenueId?: string | null
   sub?: string
+  canManageFtp?: boolean
 }) {
   const [customers, setCustomers] = useState<CustomerData[]>([])
   const [loading, setLoading] = useState(true)
@@ -59,6 +61,7 @@ export function CustomersClient({
         role={role}
         sessionVenueId={sessionVenueId}
         defaultVenueId={defaultVenueId}
+        canManageFtp={canManageFtp}
       />
     )
   }

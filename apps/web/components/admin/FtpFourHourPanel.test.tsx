@@ -159,6 +159,25 @@ describe('FtpFourHourPanel', () => {
     expect(JSON.parse(String(init.body))).toEqual({ venueId: 'v1', pin: '778899' })
   })
 
+  it('clears a previous guest-link PIN banner when the editor is reopened', async () => {
+    render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'EDIT' }))
+    fireEvent.change(screen.getByPlaceholderText('CUSTOMER PIN'), {
+      target: { value: '556677' },
+    })
+    fetchMock.mockResolvedValueOnce(jsonResponse({ pin: '556677', hint: '77' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE PIN' }))
+
+    expect(
+      await screen.findByText('NEW GUEST LINK PIN — AN ADMIN CAN REVEAL IT LATER'),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'EDIT' }))
+    await waitFor(() => expect(screen.queryByText(/NEW GUEST LINK PIN/)).toBeNull())
+  })
+
   it('GENERATE fills the event PIN without saving', async () => {
     render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
 

@@ -46,10 +46,13 @@ export function ParkingMembersPanel({
   role,
   sessionVenueId,
   defaultVenueId,
+  canManageFtp = true,
 }: {
   role: string
   sessionVenueId: string
   defaultVenueId?: string | null
+  /** Members use the FTP routes, which are ADMIN + unrestricted MANAGER only. */
+  canManageFtp?: boolean
 }) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [members, setMembers] = useState<ParkingMember[]>([])
@@ -85,8 +88,8 @@ export function ParkingMembersPanel({
   }, [venueId])
 
   useEffect(() => {
-    void load()
-  }, [load])
+    if (canManageFtp) void load()
+  }, [load, canManageFtp])
 
   const filtered = useMemo(() => {
     const needle = search.trim().toUpperCase()
@@ -105,6 +108,23 @@ export function ParkingMembersPanel({
         .includes(needle),
     )
   }, [members, search])
+
+  if (!canManageFtp) {
+    return (
+      <div className="space-y-3" data-testid="parking-members-restricted">
+        <h2 className="font-mono text-lg font-bold uppercase tracking-widest text-white">
+          PARKING MEMBERS
+        </h2>
+        <p className="font-mono text-xs uppercase text-warning">
+          ADMIN + UNRESTRICTED MANAGERS ONLY
+        </p>
+        <p className="font-mono text-xs text-grey-light">
+          PARKING MEMBERS USE THE FTP SETTINGS AND ITS ROUTES. ASK AN ADMIN OR AN UNRESTRICTED
+          MANAGER TO ADD OR CHANGE A MEMBER.
+        </p>
+      </div>
+    )
+  }
 
   function openNew() {
     setEditing(null)
