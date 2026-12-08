@@ -6,6 +6,7 @@ import {
   autoComplement,
   availabilityMeta,
   availabilitySignature,
+  availabilitySnapshot,
   availabilityState,
   AVAILABILITY_WEEKDAYS,
   canWorkerEditDate,
@@ -45,9 +46,11 @@ import {
   requestCutoffState,
   requestTargetDates,
   resolveAvailabilityPresets,
+  restoreSnapshot,
   sameAvailability,
   seriesEndDateKey,
   SERIES_HORIZON_WEEKS,
+  shouldCapturePrevious,
   WORKER_EDIT_SCOPES,
   snapWindow,
   spliceWindow,
@@ -83,6 +86,7 @@ function entry(over: Partial<AvailabilityEntry> = {}): AvailabilityEntry {
     lockedAt: null,
     lockedById: null,
     lockedReason: null,
+    declinedAt: null,
     ...over,
   } as AvailabilityEntry
 }
@@ -104,6 +108,67 @@ describe('requestTargetDates', () => {
     expect(requestTargetDates({ writeDates: null, removeDates: ['2026-10-02'] })).toEqual(['2026-10-02'])
     expect(requestTargetDates(null)).toEqual([])
     expect(requestTargetDates(undefined)).toEqual([])
+  })
+})
+
+describe('previous-state snapshots (#250)', () => {
+  it('round-trips an APPROVED windowed day', () => {
+    const snapshot = availabilitySnapshot({
+      type: 'UNAVAILABLE',
+      isAllDay: false,
+      timeOff: true,
+      windows: [w('AVAILABLE', '09:00', '17:00'), w('UNAVAILABLE', '17:00', '24:00')],
+    })
+    expect(snapshot).toEqual({
+      status: 'APPROVED',
+      type: 'UNAVAILABLE',
+      isAllDay: false,
+      timeOff: true,
+      windows: [w('AVAILABLE', '09:00', '17:00'), w('UNAVAILABLE', '17:00', '24:00')],
+    })
+    // A JSON round-trip (what the DB actually stores) restores identically.
+    expect(restoreSnapshot(JSON.parse(JSON.stringify(snapshot)))).toEqual(snapshot)
+  })
+
+  it('snapshots a legacy single-window row through the normaliser', () => {
+    const snapshot = availabilitySnapshot({
+      type: 'UNAVAILABLE',
+      isAllDay: false,
+      startTime: '09:00',
+      endTime: '17:00',
+      timeOff: false,
+    })
+    expect(snapshot.windows).toEqual([w('UNAVAILABLE', '09:00', '17:00')])
+  })
+
+  it('restores an all-day APPROVED day', () => {
+    expect(restoreSnapshot({
+      status: 'APPROVED', type: 'AVAILABLE', isAllDay: true, windows: [], timeOff: false,
+    })).toEqual({ status: 'APPROVED', type: 'AVAILABLE', isAllDay: true, windows: [], timeOff: false })
+  })
+
+  it('never restores a PENDING / DECLINED proposal or malformed data', () => {
+    const good = { status: 'APPROVED', type: 'AVAILABLE', isAllDay: true, windows: [], timeOff: false }
+    expect(restoreSnapshot({ ...good, status: 'PENDING' })).toBeNull()
+    expect(restoreSnapshot({ ...good, status: 'DECLINED' })).toBeNull()
+    expect(restoreSnapshot({ ...good, status: 'NONSENSE' })).toBeNull()
+    expect(restoreSnapshot({ ...good, type: 'HOLIDAY' })).toBeNull()
+    expect(restoreSnapshot({ ...good, isAllDay: 'yes' })).toBeNull()
+    expect(restoreSnapshot({ ...good, timeOff: 1 })).toBeNull()
+    expect(restoreSnapshot({ status: 'APPROVED', type: 'AVAILABLE', isAllDay: false, windows: [], timeOff: false })).toBeNull()
+    expect(restoreSnapshot({ status: 'APPROVED', type: 'AVAILABLE', isAllDay: false, windows: [{ type: 'NOPE' }], timeOff: false })).toBeNull()
+    expect(restoreSnapshot(null)).toBeNull()
+    expect(restoreSnapshot(undefined)).toBeNull()
+    expect(restoreSnapshot('APPROVED')).toBeNull()
+    expect(restoreSnapshot([])).toBeNull()
+  })
+
+  it('captures only an existing APPROVED row', () => {
+    expect(shouldCapturePrevious({ status: 'APPROVED' })).toBe(true)
+    expect(shouldCapturePrevious({ status: 'PENDING' })).toBe(false)
+    expect(shouldCapturePrevious({ status: 'DECLINED' })).toBe(false)
+    expect(shouldCapturePrevious(null)).toBe(false)
+    expect(shouldCapturePrevious(undefined)).toBe(false)
   })
 })
 

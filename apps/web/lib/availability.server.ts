@@ -14,6 +14,7 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { formatDateKey } from '@/lib/scheduling'
 import {
   autoComplement,
+  availabilitySnapshot,
   canWorkerEditDate,
   clampAvailabilityScope,
   initialStatus,
@@ -22,13 +23,16 @@ import {
   occurrencesForRepeat,
   repeatWeekly,
   requestTargetDates,
+  restoreSnapshot,
   sameAvailability,
   seriesEndDateKey,
   SERIES_HORIZON_WEEKS,
+  shouldCapturePrevious,
   trimRequestTargets,
   type AvailabilityCutoff,
   type AvailabilityEntry,
   type AvailabilityScope,
+  type AvailabilitySnapshot,
   type AvailabilityStatus,
   type AvailabilityType,
   type AvailabilityWindow,
@@ -112,6 +116,7 @@ interface AvailabilityRow {
   lockedAt: Date | null
   lockedById: string | null
   lockedReason: string | null
+  declinedAt: Date | null
 }
 
 const utcDay = (key: string) => new Date(`${key}T00:00:00Z`)
@@ -143,6 +148,7 @@ export function mapAvailabilityEntry(row: AvailabilityRow): AvailabilityEntry {
     lockedAt: row.lockedAt ? row.lockedAt.toISOString() : null,
     lockedById: row.lockedById ?? null,
     lockedReason: row.lockedReason ?? null,
+    declinedAt: row.declinedAt ? row.declinedAt.toISOString() : null,
   }
 }
 
@@ -483,6 +489,8 @@ interface PlanDateRow {
   timeOff: boolean
   status: string
   lockedAt: Date | null
+  /** The earliest APPROVED state this pending declaration replaced, if any. */
+  previousState: unknown
 }
 
 async function loadPlanRows(staffId: string, dates: string[]): Promise<PlanDateRow[]> {
@@ -500,12 +508,49 @@ async function loadPlanRows(staffId: string, dates: string[]): Promise<PlanDateR
       timeOff: true,
       status: true,
       lockedAt: true,
+      previousState: true,
     },
   })
 }
 
 function isProtectedRow(row: PlanDateRow): boolean {
   return !!row.lockedAt || (row.status === 'APPROVED' && (row.timeOff || row.type === 'UNAVAILABLE'))
+}
+
+/**
+ * The per-date snapshot a PENDING declaration must carry so a DECLINE can
+ * restore the day. Only an existing APPROVED row is captured; a PENDING row
+ * keeps the earliest snapshot it already holds (a chain of pending edits must
+ * never replace the original), and a DECLINED/new day captures nothing.
+ */
+export function capturePreviousStates(
+  writeDates: string[],
+  rows: PlanDateRow[],
+): Map<string, AvailabilitySnapshot | null> {
+  const byDate = new Map(rows.map((row) => [formatDateKey(row.date), row]))
+  const out = new Map<string, AvailabilitySnapshot | null>()
+  for (const date of writeDates) {
+    const row = byDate.get(date)
+    if (!row) {
+      out.set(date, null)
+      continue
+    }
+    if (shouldCapturePrevious(row)) {
+      const snapshot = availabilitySnapshot({
+        type: row.type as AvailabilityType,
+        isAllDay: row.isAllDay,
+        startTime: row.startTime,
+        endTime: row.endTime,
+        windows: row.isAllDay ? [] : normaliseWindows(row.segments ?? []),
+        timeOff: row.timeOff,
+      })
+      // A row that cannot produce a readable snapshot captures nothing.
+      out.set(date, restoreSnapshot(snapshot) ? snapshot : null)
+      continue
+    }
+    out.set(date, row.status === 'PENDING' ? restoreSnapshot(row.previousState) : null)
+  }
+  return out
 }
 
 /**
@@ -574,12 +619,18 @@ function sharedRowData(
 
 /** Execute a SET plan. `status` decides approval: workers use the payload's
  *  initial status; admin edits/apply stamp APPROVED. Revives soft-deleted rows. */
+export interface ExecuteSetOptions {
+  /** Per-date snapshot captured by a PENDING write (see `capturePreviousStates`). */
+  previousStates?: Map<string, AvailabilitySnapshot | null> | null
+}
+
 export async function executeSet(
   staffId: string,
   venueId: string,
   plan: AvailabilityPlan,
   status: AvailabilityStatus,
   lock?: AvailabilitySetLock,
+  options?: ExecuteSetOptions,
 ): Promise<void> {
   const payload = plan.availability
   if (!payload) return
@@ -593,12 +644,32 @@ export async function executeSet(
       : {}),
   }
 
+  // A PENDING declaration captures the APPROVED day it overwrites so a DECLINE
+  // can restore it. ANY approved write (declaration, admin override, applied
+  // request) is the new truth and clears both markers; a later successful write
+  // also clears the "was declined" stamp (the permanent record stays in the
+  // comment thread / history).
+  const previousStates = status === 'PENDING' ? options?.previousStates ?? null : null
+  const rowDataFor = (previous: AvailabilitySnapshot | null) => ({
+    ...data,
+    declinedAt: null,
+    previousState: status === 'PENDING' && previous
+      ? (previous as unknown as Prisma.InputJsonValue)
+      : Prisma.DbNull,
+  })
+  const groups: PreviousStateGroup[] = status === 'PENDING'
+    ? previousStateGroups(plan.writeDates, previousStates)
+    : [{ previous: null, dates: plan.writeDates }]
+
   await prisma.$transaction(async (tx) => {
     if (dates.length > 0) {
-      await tx.staffAvailability.updateMany({
-        where: { staffId, date: { in: dates } },
-        data: { ...data, deletedAt: null },
-      })
+      for (const group of groups) {
+        if (group.dates.length === 0) continue
+        await tx.staffAvailability.updateMany({
+          where: { staffId, date: { in: group.dates.map(utcDay) } },
+          data: { ...rowDataFor(group.previous), deletedAt: null },
+        })
+      }
       const existing = await tx.staffAvailability.findMany({
         where: { staffId, date: { in: dates } },
         select: { date: true },
@@ -606,13 +677,36 @@ export async function executeSet(
       const have = new Set(existing.map((r) => formatDateKey(r.date)))
       const toCreate = plan.writeDates.filter((d) => !have.has(d))
       if (toCreate.length > 0) {
-        await tx.staffAvailability.createMany({
-          data: toCreate.map((d) => ({ staffId, venueId, date: utcDay(d), ...data })),
-        })
+        for (const group of previousStateGroups(toCreate, previousStates)) {
+          await tx.staffAvailability.createMany({
+            data: group.dates.map((d) => ({ staffId, venueId, date: utcDay(d), ...rowDataFor(group.previous) })),
+          })
+        }
       }
     }
     await applyRemovals(tx, staffId, plan)
   })
+}
+
+interface PreviousStateGroup {
+  previous: AvailabilitySnapshot | null
+  dates: string[]
+}
+
+/** Group write dates by their snapshot so the writes stay one per distinct state. */
+function previousStateGroups(
+  writeDates: string[],
+  previousStates: Map<string, AvailabilitySnapshot | null> | null,
+): PreviousStateGroup[] {
+  const byKey = new Map<string, PreviousStateGroup>()
+  for (const date of writeDates) {
+    const previous = previousStates?.get(date) ?? null
+    const key = previous ? JSON.stringify(previous) : ''
+    const group = byKey.get(key)
+    if (group) group.dates.push(date)
+    else byKey.set(key, { previous, dates: [date] })
+  }
+  return [...byKey.values()]
 }
 
 /** Execute a CLEAR plan. */
@@ -762,13 +856,14 @@ export async function saveAvailability(input: SaveInput, gate: AvailabilityGate)
   )
   if (!planned.ok) return { error: planned.error, locked: planned.locked }
 
+  let currentRows: PlanDateRow[] = []
   if (!gate.bypass) {
     const planDates = [...planned.plan.writeDates, ...planned.plan.removeDates]
     if (planDates.length > 0) {
       // Server-authoritative "no change, no request": compare the plan against
       // what is stored BEFORE filing a request or rewriting the row. Admins
       // bypass this — an identical admin re-save still confirms a declaration.
-      const currentRows = await loadPlanRows(input.staffId, planDates)
+      currentRows = await loadPlanRows(input.staffId, planDates)
       if (planIsNoChange(planned.plan, currentRows)) {
         return { mode: 'UNCHANGED', skipped: planned.skipped }
       }
@@ -791,12 +886,19 @@ export async function saveAvailability(input: SaveInput, gate: AvailabilityGate)
   const lock = gate.bypass && input.lockById && planned.plan.scope === 'THIS' && planned.plan.writeDates.length === 1
     ? { byId: input.lockById, reason: input.lockReason ?? null }
     : undefined
+  const status: AvailabilityStatus = gate.bypass ? 'APPROVED' : initialStatus(built.payload)
+  // Only a direct PENDING write captures what it replaces — a request path
+  // returns above without touching the row.
+  const previousStates = status === 'PENDING'
+    ? capturePreviousStates(planned.plan.writeDates, currentRows)
+    : null
   await executeSet(
     input.staffId,
     input.venueId,
     planned.plan,
-    gate.bypass ? 'APPROVED' : initialStatus(built.payload),
+    status,
     lock,
+    { previousStates },
   )
   return { mode: 'SAVED', plan: planned.plan, skipped: planned.skipped }
 }

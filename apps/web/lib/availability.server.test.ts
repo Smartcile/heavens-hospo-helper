@@ -36,6 +36,7 @@ import {
   buildAvailabilityPayload,
   cancelPendingAvailability,
   clearAvailability,
+  executeSet,
   loadPendingRequests,
   mapEditRequest,
   markEditRequestApplied,
@@ -47,8 +48,9 @@ import {
   unlockSeriesAvailability,
   withdrawEditRequest,
   type AvailabilityPayload,
+  type AvailabilityPlan,
 } from '@/lib/availability.server'
-import { SERIES_HORIZON_WEEKS, WORKER_EDIT_SCOPES } from '@/lib/availability'
+import { SERIES_HORIZON_WEEKS, WORKER_EDIT_SCOPES, type AvailabilitySnapshot } from '@/lib/availability'
 
 const day = (key: string) => new Date(`${key}T00:00:00Z`)
 
@@ -344,6 +346,157 @@ describe('saveAvailability approval rules', () => {
     const plan = db.availabilityEditRequest.create.mock.calls[0][0].data.payload
     expect(plan.action).toBe('CLEAR')
     expect(plan.removeDates).toEqual(['2026-10-15'])
+  })
+})
+
+describe('previous state capture (#250)', () => {
+  const approvedAvailable = (over: Record<string, unknown> = {}) => ({
+    date: day('2026-10-15'),
+    type: 'AVAILABLE',
+    isAllDay: true,
+    startTime: null,
+    endTime: null,
+    segments: null,
+    timeOff: false,
+    status: 'APPROVED',
+    lockedAt: null,
+    previousState: null,
+    ...over,
+  })
+  const windowedPayload: AvailabilityPayload = {
+    isAllDay: false,
+    type: 'AVAILABLE',
+    windows: [{
+      type: 'AVAILABLE', startTime: '09:00', endTime: '17:00',
+    }],
+    timeOff: false,
+    notes: null,
+  }
+
+
+  it('stores the replaced APPROVED day when a PENDING declaration overwrites it', async () => {
+    db.staffAvailability.findMany.mockResolvedValue([approvedAvailable()])
+
+    const out = await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: payload, repeat: null, scope: null, seriesId: null, reason: null },
+      gate,
+    )
+
+    expect(out).toMatchObject({ mode: 'SAVED' })
+    // The plan loader must ask for the stored snapshot so a chain of pending
+    // edits can keep the earliest one.
+    expect(db.staffAvailability.findMany.mock.calls[0][0].select.previousState).toBe(true)
+    const data = db.staffAvailability.updateMany.mock.calls[0][0].data
+    expect(data.status).toBe('PENDING')
+    expect(data.declinedAt).toBeNull()
+    expect(data.previousState).toEqual({
+      status: 'APPROVED',
+      type: 'AVAILABLE',
+      isAllDay: true,
+      windows: [],
+      timeOff: false,
+    })
+  })
+
+  it('preserves the earliest snapshot on a second PENDING write', async () => {
+    const firstSnapshot = {
+      status: 'APPROVED', type: 'AVAILABLE', isAllDay: true, windows: [], timeOff: false,
+    }
+    db.staffAvailability.findMany.mockResolvedValue([
+      approvedAvailable({ status: 'PENDING', previousState: firstSnapshot }),
+    ])
+
+    await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: windowedPayload, repeat: null, scope: null, seriesId: null, reason: null },
+      gate,
+    )
+
+    const data = db.staffAvailability.updateMany.mock.calls[0][0].data
+    expect(data.status).toBe('PENDING')
+    expect(data.previousState).toEqual(firstSnapshot)
+  })
+
+  it('captures nothing for a brand-new day or a declined day', async () => {
+    db.staffAvailability.findMany.mockResolvedValue([
+      approvedAvailable({ status: 'DECLINED', previousState: { status: 'DECLINED' } }),
+    ])
+
+    await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: windowedPayload, repeat: null, scope: null, seriesId: null, reason: null },
+      gate,
+    )
+
+    const data = db.staffAvailability.updateMany.mock.calls[0][0].data
+    expect(data.previousState).toBeNull()
+  })
+
+  it('clears both markers on an APPROVED (admin) write', async () => {
+    await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: payload, repeat: null, scope: null, seriesId: null, reason: null },
+      adminGate,
+    )
+
+    const data = db.staffAvailability.updateMany.mock.calls[0][0].data
+    expect(data.status).toBe('APPROVED')
+    expect(data.previousState).toBeNull()
+    expect(data.declinedAt).toBeNull()
+  })
+
+  it('does not snapshot a protected write that becomes an edit request', async () => {
+    db.staffAvailability.findMany.mockResolvedValue([
+      approvedAvailable({ type: 'UNAVAILABLE', timeOff: true }),
+    ])
+
+    const out = await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: payload, repeat: null, scope: null, seriesId: null, reason: 'SWAP' },
+      gate,
+    )
+
+    expect(out).toMatchObject({ mode: 'REQUEST' })
+    expect(db.availabilityEditRequest.create).toHaveBeenCalledTimes(1)
+    expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('executeSet groups write dates by their distinct snapshots', async () => {
+    const plan: AvailabilityPlan = {
+      action: 'SET',
+      anchor: '2026-10-15',
+      scope: 'THIS',
+      availability: { isAllDay: true, type: 'UNAVAILABLE', windows: [], timeOff: false, notes: null },
+      writeDates: ['2026-10-15', '2026-10-16'],
+      removeDates: [],
+      seriesId: null,
+      syncSeriesId: null,
+      seriesEndDate: null,
+      syncSeriesEnd: false,
+    }
+    const first: AvailabilitySnapshot = {
+      status: 'APPROVED', type: 'AVAILABLE', isAllDay: true, windows: [], timeOff: false,
+    }
+    const second: AvailabilitySnapshot = {
+      status: 'APPROVED', type: 'UNAVAILABLE', isAllDay: true, windows: [], timeOff: false,
+    }
+    const previousStates = new Map<string, AvailabilitySnapshot | null>([
+      ['2026-10-15', first],
+      ['2026-10-16', second],
+    ])
+    // Both dates already exist, so the transaction only updates (no creates).
+    db.staffAvailability.findMany.mockResolvedValue([
+      { date: day('2026-10-15') },
+      { date: day('2026-10-16') },
+    ])
+
+    await executeSet('st1', 'v1', plan, 'PENDING', undefined, { previousStates })
+
+    expect(db.staffAvailability.updateMany).toHaveBeenCalledTimes(2)
+    const writes = db.staffAvailability.updateMany.mock.calls.map((c) => c[0])
+    expect(writes[0].where.date.in).toEqual([day('2026-10-15')])
+    expect(writes[0].data.previousState).toEqual(first)
+    expect(writes[0].data.declinedAt).toBeNull()
+    expect(writes[1].where.date.in).toEqual([day('2026-10-16')])
+    expect(writes[1].data.previousState).toEqual(second)
+    // The grouping must not invent duplicate rows.
+    expect(db.staffAvailability.createMany).not.toHaveBeenCalled()
   })
 })
 

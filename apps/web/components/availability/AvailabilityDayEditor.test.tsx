@@ -24,6 +24,7 @@ function entry(over: Partial<AvailabilityEntry> = {}): AvailabilityEntry {
     lockedAt: null,
     lockedById: null,
     lockedReason: null,
+    declinedAt: null,
     ...over,
   } as AvailabilityEntry
 }
@@ -250,6 +251,26 @@ describe('AvailabilityDayEditor', () => {
   it('explains that JUST THIS DAY detaches from the series', () => {
     renderEditor({ entry: entry({ seriesId: 's1' }), series })
     expect(screen.getByText(/LEAVES THE SERIES/)).toBeDefined()
+  })
+
+  it('loads a restored (declined) day with its approved windows and saves them back', () => {
+    const windows = [
+      { type: 'UNAVAILABLE' as const, startTime: '00:00', endTime: '09:00' },
+      { type: 'AVAILABLE' as const, startTime: '09:00', endTime: '17:00' },
+      { type: 'UNAVAILABLE' as const, startTime: '17:00', endTime: '24:00' },
+    ]
+    const { onSave } = renderEditor({
+      entry: entry({
+        status: 'APPROVED',
+        isAllDay: false,
+        type: 'AVAILABLE',
+        windows,
+        declinedAt: '2026-10-07T03:00:00.000Z',
+      }),
+    })
+
+    fireEvent.click(screen.getByText('SAVE'))
+    expect(onSave.mock.calls[0][0]).toMatchObject({ isAllDay: false, windows })
   })
 
   it('locks availability controls but keeps the comment thread for an admin', async () => {

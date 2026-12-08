@@ -343,6 +343,11 @@ export function AvailabilityHistoryModal({
               <span className="font-mono text-xs uppercase text-white">{day.staffName}</span>
               <span className="font-mono text-2xs uppercase text-grey-light">{formatDateDayDMY(day.date)}</span>
               <span className={`font-mono text-2xs uppercase px-1.5 py-0.5 border ${meta.badge}`}>{meta.label}</span>
+              {day.declinedAt && day.status !== 'DECLINED' && (
+                <span className="font-mono text-2xs uppercase px-1.5 py-0.5 border border-danger text-danger">
+                  DECLINED {formatDateDMY(localDayKey(new Date(day.declinedAt)))}
+                </span>
+              )}
               {day.cancelled && (
                 <span className="font-mono text-2xs uppercase px-1.5 py-0.5 border border-grey-mid text-accent">CANCELLED</span>
               )}
@@ -517,8 +522,9 @@ export function AvailabilityHistoryModal({
         )}
 
         <p className="font-mono text-2xs uppercase text-grey-light">
-          HISTORY SHOWS EVERY DECLARATION AND EDIT REQUEST, INCLUDING WITHDRAWN, REMOVED AND CANCELLED ROWS. EARLIER
-          DAY VALUES OVERWRITTEN IN PLACE ARE NOT RECOVERABLE - THE CURRENT DAY AND THE REQUEST ARE THE RECORD.
+          HISTORY SHOWS EVERY DECLARATION AND EDIT REQUEST, INCLUDING WITHDRAWN, REMOVED AND CANCELLED ROWS. A DECLINED
+          DECLARATION IS REVERTED TO ITS PREVIOUS APPROVED DAY AND RECORDED AS A SYSTEM COMMENT; OTHER OVERWRITTEN VALUES
+          ARE NOT RECOVERABLE — THE CURRENT DAY AND THE REQUEST ARE THE RECORD.
         </p>
       </div>
     </Modal>
