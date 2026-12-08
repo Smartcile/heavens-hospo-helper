@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { AvailabilityHistoryModal } from '@/components/admin/AvailabilityHistoryModal'
+import { formatDateDMY, localDayKey } from '@/lib/date-nav'
 
 const request = (over: Record<string, unknown> = {}) => ({
   id: 'r1',
@@ -247,6 +248,17 @@ describe('AvailabilityHistoryModal', () => {
     expect(screen.getAllByText(/MORGAN LEE/).length).toBeGreaterThan(0)
     expect(screen.getByText('LOCK REASON: TRIP')).toBeDefined()
     expect(screen.getByText('REVIEW NOTE: OK')).toBeDefined()
+  })
+
+  it('shows the declined stamp on a restored day', async () => {
+    const declinedAt = '2026-11-20T03:00:00.000Z'
+    mockFetch(history({ days: [{ ...day, cancelled: false, declinedAt }] }))
+    renderModal()
+
+    fireEvent.click(await screen.findByRole('button', { name: /DAYS \(1\)/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /TAYLOR REED/ }))
+
+    expect(await screen.findByText(`DECLINED ${formatDateDMY(localDayKey(new Date(declinedAt)))}`)).toBeDefined()
   })
 
   it('offers OPEN IN QUEUE for a pending request and nothing else writable', async () => {

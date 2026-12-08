@@ -4,7 +4,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
 import { WorkerAvailabilityClient } from '@/components/worker/WorkerAvailabilityClient'
-import { localDayKey, parseDay, shiftDay } from '@/lib/date-nav'
+import { formatDateDMY, localDayKey, parseDay, shiftDay } from '@/lib/date-nav'
 import { DEFAULT_AVAILABILITY_PRESETS } from '@/lib/availability'
 
 const todayKey = localDayKey()
@@ -170,6 +170,33 @@ describe('WorkerAvailabilityClient', () => {
 
     render(<WorkerAvailabilityClient />)
     expect(await screen.findByText(/THURSDAY 17:00/)).toBeDefined()
+  })
+
+  it('shows a DECLINED date marker on a restored month cell', async () => {
+    useMonthView()
+    const declinedAt = `${todayKey}T12:00:00.000Z`
+    const restored = { ...payload, entries: [{ ...payload.entries[0], declinedAt }] }
+    vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, status: 200, json: async () => restored } as Response)
+
+    render(<WorkerAvailabilityClient />)
+    await screen.findByText('MY AVAILABILITY')
+
+    expect(screen.getByText(`DECLINED ${formatDateDMY(localDayKey(new Date(declinedAt)))}`)).toBeDefined()
+    // The restored day still reads as APPROVED availability, not DEFAULT.
+    expect(screen.getByText('Available')).toBeDefined()
+  })
+
+  it('shows a DECLINED date marker on a restored week card', async () => {
+    const declinedAt = `${todayKey}T12:00:00.000Z`
+    const restored = { ...payload, entries: [{ ...payload.entries[0], declinedAt }] }
+    vi.spyOn(global, 'fetch').mockResolvedValue({ ok: true, status: 200, json: async () => restored } as Response)
+
+    render(<WorkerAvailabilityClient />)
+    await screen.findByText('MY AVAILABILITY')
+    fireEvent.click(screen.getByText('week'))
+
+    expect(await screen.findByText(`DECLINED ${formatDateDMY(localDayKey(new Date(declinedAt)))}`)).toBeDefined()
+    expect(screen.getByText('ALL DAY')).toBeDefined()
   })
 
   it('defaults to the week view', async () => {

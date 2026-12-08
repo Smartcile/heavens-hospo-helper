@@ -5,7 +5,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
 import { AvailabilityAdminClient } from '@/components/admin/AvailabilityAdminClient'
 import { DEFAULT_AVAILABILITY_PRESETS } from '@/lib/availability'
-import { formatDateDayDMY, localDayKey, mondayOf, shiftDay } from '@/lib/date-nav'
+import { formatDateDMY, formatDateDayDMY, localDayKey, mondayOf, shiftDay } from '@/lib/date-nav'
 
 const monday = mondayOf(localDayKey())
 
@@ -67,6 +67,22 @@ describe('AvailabilityAdminClient', () => {
       expect(body.ids).toEqual(['p1'])
       expect(body.action).toBe('APPROVE')
     })
+  })
+
+  it('reports the reverted declarations after a decline', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return { ok: true, status: 200, json: async () => ({ updated: 1, superseded: 0, reverted: [monday] }) } as Response
+      }
+      return { ok: true, status: 200, json: async () => data } as Response
+    })
+    render(<AvailabilityAdminClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findAllByText('TAYLOR REED')
+    fireEvent.click(screen.getByText('OPEN →'))
+    fireEvent.click(await screen.findByText('DECLINE'))
+
+    expect((await screen.findAllByText('1 DAY DECLINED — REVERTED')).length).toBeGreaterThan(0)
   })
 
   it('shows the weekday in the declaration header', async () => {
@@ -1042,6 +1058,21 @@ describe('AvailabilityAdminClient', () => {
     fireEvent.click(cells[dayIndices[0]])
     fireEvent.click(cells[dayIndices[dayIndices.length - 1]], { shiftKey: true })
   }
+
+  it('marks a restored day with its DECLINED date on the grid cell', async () => {
+    const declinedAt = '2026-12-04T12:00:00.000Z'
+    mockFetch({
+      ...data,
+      entries: [{ ...avEntry('e1', monday), declinedAt }],
+      queue: { pending: [], requests: [] },
+    })
+    render(<AvailabilityAdminClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findAllByText('TAYLOR REED')
+    expect(screen.getByText(`DECLINED ${formatDateDMY(localDayKey(new Date(declinedAt)))}`)).toBeDefined()
+    // The restored row is APPROVED, so the plain APPROVED banner is absent.
+    expect(screen.queryByText('APPROVED')).toBeNull()
+  })
 
   it('shift-click selects a contiguous range of days on one row', async () => {
     mockFetch({

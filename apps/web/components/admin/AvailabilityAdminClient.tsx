@@ -678,10 +678,16 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     })
     setBusy(false)
     if (!r.ok) { const d = await r.json().catch(() => ({})); setError((d.error ?? 'REVIEW FAILED').toUpperCase()); return }
-    const d = await r.json().catch(() => ({})) as { superseded?: number }
+    const d = await r.json().catch(() => ({})) as { superseded?: number; reverted?: string[] }
+    let msg = ''
     if (typeof d.superseded === 'number' && d.superseded > 0) {
-      setNotice(`${d.superseded} PENDING REQUEST${d.superseded === 1 ? '' : 'S'} SUPERSEDED`)
+      msg = `${d.superseded} PENDING REQUEST${d.superseded === 1 ? '' : 'S'} SUPERSEDED`
     }
+    if (Array.isArray(d.reverted) && d.reverted.length > 0) {
+      const reverts = `${d.reverted.length} DAY${d.reverted.length === 1 ? '' : 'S'} DECLINED — REVERTED`
+      msg = msg ? `${msg} · ${reverts}` : reverts
+    }
+    if (msg) setNotice(msg)
     load(true)
   }
 
@@ -1323,6 +1329,11 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
                     )}
                     {entry.status !== 'APPROVED' && (
                       <span className={`font-mono text-2xs uppercase border px-1 ${statusMeta(entry.status).badge}`}>{entry.status}</span>
+                    )}
+                    {entry.declinedAt && (
+                      <span className="font-mono text-2xs uppercase border border-danger px-1 text-danger">
+                        DECLINED {formatDateDMY(localDayKey(new Date(entry.declinedAt)))}
+                      </span>
                     )}
                     {entry.timeOff && <span className="font-mono text-2xs uppercase text-warning">TO</span>}
                   </div>

@@ -20,6 +20,7 @@ import {
   WORKER_EDIT_SCOPES,
 } from '@/lib/availability'
 import {
+  formatDateDMY,
   formatDateLong,
   firstOfMonthKey,
   localDayKey,
@@ -354,7 +355,15 @@ export function WorkerAvailabilityClient() {
                       )}
                       <span className="flex flex-wrap gap-0.5">
                         {entry.status === 'PENDING' && <span className="font-mono text-2xs text-warning leading-none">PENDING</span>}
-                        {entry.status === 'DECLINED' && <span className="font-mono text-2xs text-danger leading-none">DECLINED</span>}
+                        {entry.status === 'DECLINED' ? (
+                          <span className="font-mono text-2xs text-danger leading-none">
+                            DECLINED{entry.declinedAt ? ` ${formatDateDMY(localDayKey(new Date(entry.declinedAt)))}` : ''}
+                          </span>
+                        ) : entry.declinedAt ? (
+                          <span className="font-mono text-2xs text-danger leading-none">
+                            DECLINED {formatDateDMY(localDayKey(new Date(entry.declinedAt)))}
+                          </span>
+                        ) : null}
                         {entry.timeOff && <span className="font-mono text-2xs text-warning leading-none">TO</span>}
                         {entry.lockedAt && <span title={entry.lockedReason ?? 'LOCKED BY A MANAGER'} className="font-mono text-2xs text-warning leading-none">🔒</span>}
                         {entry.seriesId && <span className="font-mono text-2xs text-accent leading-none">⟳</span>}
@@ -398,7 +407,15 @@ export function WorkerAvailabilityClient() {
                     {requested && <span className="font-mono text-2xs uppercase text-accent">REQ</span>}
                     {entry?.timeOff && <span className="font-mono text-2xs uppercase text-warning">TIME OFF</span>}
                     {entry?.status === 'PENDING' && <span className="font-mono text-2xs uppercase text-warning">PENDING</span>}
-                    {entry?.status === 'DECLINED' && <span className="font-mono text-2xs uppercase text-danger">DECLINED</span>}
+                    {entry?.status === 'DECLINED' ? (
+                      <span className="font-mono text-2xs uppercase text-danger">
+                        DECLINED{entry.declinedAt ? ` ${formatDateDMY(localDayKey(new Date(entry.declinedAt)))}` : ''}
+                      </span>
+                    ) : entry?.declinedAt ? (
+                      <span className="font-mono text-2xs uppercase text-danger">
+                        DECLINED {formatDateDMY(localDayKey(new Date(entry.declinedAt)))}
+                      </span>
+                    ) : null}
                     {entry?.lockedAt && <span title={entry.lockedReason ?? 'LOCKED BY A MANAGER'} className="font-mono text-2xs uppercase text-warning">🔒 LOCKED</span>}
                     <span className={`font-mono text-2xs uppercase ${meta.dot === 'bg-danger' ? 'text-danger' : meta.dot === 'bg-success' ? 'text-success' : 'text-grey-light'}`}>
                       {meta.label}

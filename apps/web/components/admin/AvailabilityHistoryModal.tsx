@@ -343,6 +343,11 @@ export function AvailabilityHistoryModal({
               <span className="font-mono text-xs uppercase text-white">{day.staffName}</span>
               <span className="font-mono text-2xs uppercase text-grey-light">{formatDateDayDMY(day.date)}</span>
               <span className={`font-mono text-2xs uppercase px-1.5 py-0.5 border ${meta.badge}`}>{meta.label}</span>
+              {day.declinedAt && (
+                <span className="font-mono text-2xs uppercase px-1.5 py-0.5 border border-danger text-danger">
+                  DECLINED {formatDateDMY(localDayKey(new Date(day.declinedAt)))}
+                </span>
+              )}
               {day.cancelled && (
                 <span className="font-mono text-2xs uppercase px-1.5 py-0.5 border border-grey-mid text-accent">CANCELLED</span>
               )}
