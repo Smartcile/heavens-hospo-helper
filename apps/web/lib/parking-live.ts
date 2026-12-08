@@ -179,13 +179,6 @@ function buildType(
   now: Date,
 ): ParkingLiveType | null {
   const duration = durationOf(type.durationMinutes)
-  const hasTodayActivity = rows.some((row) => {
-    const at = toDate(row.createdAt)
-    return !Number.isNaN(at.getTime()) && at >= midnight
-  })
-  // A retired type is only useful while its cars/claims are still around today.
-  if (!type.isActive && !hasTodayActivity) return null
-
   const state = claimSlotState({
     claims: rows,
     durationMinutes: duration,
@@ -193,6 +186,14 @@ function buildType(
     now,
   })
   const sessions = activeSlotSessions({ claims: rows, durationMinutes: duration, now })
+  const hasTodayActivity = rows.some((row) => {
+    const at = toDate(row.createdAt)
+    return !Number.isNaN(at.getTime()) && at >= midnight
+  })
+  // A retired type stays while its cars are still parked or anyone touched it
+  // today. A car claimed at 23:30 must not vanish from the board at 00:00.
+  if (!type.isActive && !hasTodayActivity && sessions.length === 0) return null
+
   const active = sessions
     .map((session) => ({
       claimId: session.claim.id,
@@ -250,7 +251,8 @@ function buildType(
     softHitsToday,
     hardHitsToday,
     lastClaimAt: lastAt?.toISOString() ?? null,
-    lastHardLimitMessage,
+    // A counts-only type never exposes vendor text: it can echo the plate.
+    lastHardLimitMessage: type.logPlates ? lastHardLimitMessage : null,
     active,
   }
 }

@@ -1,14 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { typeFindMany, claimFindMany } = vi.hoisted(() => ({
+const { typeFindMany, claimFindMany, venueFindUnique } = vi.hoisted(() => ({
   typeFindMany: vi.fn(),
   claimFindMany: vi.fn(),
+  venueFindUnique: vi.fn(),
 }))
 
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
     ftpParkingType: { findMany: typeFindMany },
     ftpClaim: { findMany: claimFindMany },
+    venue: { findUnique: venueFindUnique },
   },
 }))
 
@@ -54,6 +56,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   typeFindMany.mockResolvedValue([typeRow()])
   claimFindMany.mockResolvedValue([claimRow()])
+  venueFindUnique.mockResolvedValue({ timezone: 'America/New_York' })
 })
 
 describe('loadParkingLiveBoard', () => {
@@ -62,6 +65,8 @@ describe('loadParkingLiveBoard', () => {
 
     expect(typeFindMany).toHaveBeenCalledTimes(1)
     expect(claimFindMany).toHaveBeenCalledTimes(1)
+    // With types, the timezone comes from the type relation: no venue read.
+    expect(venueFindUnique).not.toHaveBeenCalled()
     expect(typeFindMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { venueId: 'v1', deletedAt: null },
@@ -96,12 +101,18 @@ describe('loadParkingLiveBoard', () => {
     expect(board.generatedAt).toBe(NOW.toISOString())
   })
 
-  it('does not query claims when the venue has no types', async () => {
+  it('does not query claims when the venue has no types, but still resolves the venue timezone', async () => {
     typeFindMany.mockResolvedValue([])
 
     const board = await loadParkingLiveBoard({ venueId: 'v1', now: NOW })
 
     expect(claimFindMany).not.toHaveBeenCalled()
+    // One small venue read on the empty path keeps a non-NZ footer correct.
+    expect(venueFindUnique).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      select: { timezone: true },
+    })
+    expect(board.timezone).toBe('America/New_York')
     expect(board.types).toEqual([])
     expect(board.totals.types).toBe(0)
   })

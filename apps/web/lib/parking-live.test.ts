@@ -180,6 +180,29 @@ describe('buildParkingLiveBoard', () => {
     expect(JSON.stringify(board)).not.toContain('SECRET')
   })
 
+  it('does not expose the vendor hard-limit message for a counts-only type', () => {
+    const board = buildParkingLiveBoard({
+      timezone: TZ,
+      now: NOW,
+      types: [type({ logPlates: false })],
+      claims: [
+        claim({
+          id: 'exhausted',
+          status: 'EXHAUSTED',
+          message: 'PLATE SECRET IS ALREADY PARKED',
+          licensePlate: null,
+          createdAt: '2026-11-29T09:00:00.000Z',
+        }),
+      ],
+    })
+
+    // Counts still register the hard limit, but the vendor text is omitted
+    // because it can echo the plate.
+    expect(board.types[0].hardHitsToday).toBe(1)
+    expect(board.types[0].lastHardLimitMessage).toBeNull()
+    expect(JSON.stringify(board)).not.toContain('SECRET')
+  })
+
   it('shows an inactive type only while it has activity today', () => {
     const board = buildParkingLiveBoard({
       timezone: TZ,
@@ -214,6 +237,29 @@ describe('buildParkingLiveBoard', () => {
       ],
     })
     expect(board.types).toHaveLength(0)
+  })
+
+  it('keeps a retired type while its car claimed before midnight is still parked', () => {
+    // 00:30 NZ on the 29th; the car was claimed at 23:30 on the 28th and its
+    // four-hour window has not expired, so the type and car must stay visible.
+    const justAfterMidnight = new Date('2026-11-28T11:30:00.000Z')
+    const board = buildParkingLiveBoard({
+      timezone: TZ,
+      now: justAfterMidnight,
+      types: [type({ id: 'retired', isActive: false })],
+      claims: [
+        claim({
+          id: 'parked',
+          typeId: 'retired',
+          createdAt: '2026-11-28T10:30:00.000Z',
+        }),
+      ],
+    })
+
+    expect(board.types).toHaveLength(1)
+    expect(board.types[0].isActive).toBe(false)
+    expect(board.types[0].active.map((car) => car.claimId)).toEqual(['parked'])
+    expect(board.totals.parked).toBe(1)
   })
 
   it('reports the window state and the latest successful claim', () => {

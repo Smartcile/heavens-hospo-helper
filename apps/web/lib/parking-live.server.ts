@@ -41,12 +41,23 @@ export async function loadParkingLiveBoard(
     },
   })
 
-  // The venue timezone rides on the type relation, so the loader stays at two
-  // queries. A venue with no types has no live board to draw.
-  const timezone = typeRows[0]?.venue?.timezone || DEFAULT_TIMEZONE
+  // The venue timezone rides on the type relation, so a venue with types stays
+  // at two queries. A venue with no types has no live board to draw, but still
+  // needs its real timezone for the footer — one small read on that path only.
   if (typeRows.length === 0) {
-    return buildParkingLiveBoard({ timezone, types: [], claims: [], now })
+    const venue = await prisma.venue.findUnique({
+      where: { id: args.venueId },
+      select: { timezone: true },
+    })
+    return buildParkingLiveBoard({
+      timezone: venue?.timezone || DEFAULT_TIMEZONE,
+      types: [],
+      claims: [],
+      now,
+    })
   }
+
+  const timezone = typeRows[0]?.venue?.timezone || DEFAULT_TIMEZONE
 
   const maxDuration = Math.max(
     ...typeRows.map((type) =>
