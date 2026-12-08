@@ -850,15 +850,17 @@ export function applyTimeOffToDraft(draft: TimeOffDraftLike): TimeOffDraftLike {
 
 /**
  * True when a manager-facing edit-request proposal takes a day's leave away:
- * the current day is time off and the proposal either clears the day or leaves
- * it fully free. Used to warn on the request card — it never blocks anything.
+ * the current day is live time off and the proposal either clears the day or
+ * leaves it fully free. A DECLINED current row is not live leave (the server
+ * treats it the same way), so it never warns. Used on the request card — it
+ * never blocks anything.
  */
 export function requestRemovesTimeOff(
-  current: { timeOff?: boolean } | null | undefined,
+  current: { timeOff?: boolean; status?: AvailabilityStatus | string | null } | null | undefined,
   proposed: Parameters<typeof freeWindows>[0] | null | undefined,
   action: 'SET' | 'CLEAR',
 ): boolean {
-  if (!current?.timeOff) return false
+  if (!current?.timeOff || current.status === 'DECLINED') return false
   if (action === 'CLEAR') return true
   return !!proposed && freeTimeCoversDay(proposed)
 }

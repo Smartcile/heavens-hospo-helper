@@ -440,6 +440,14 @@ describe('time off blocks time (#266)', () => {
     expect(requestRemovesTimeOff({ timeOff: false }, null, 'CLEAR')).toBe(false)
     expect(requestRemovesTimeOff(null, null, 'CLEAR')).toBe(false)
   })
+
+  it('never flags a DECLINED row — it is not live leave', () => {
+    const declined = { timeOff: true, status: 'DECLINED' as const }
+    expect(requestRemovesTimeOff(declined, { isAllDay: true, type: 'AVAILABLE', windows: [] }, 'SET')).toBe(false)
+    expect(requestRemovesTimeOff(declined, null, 'CLEAR')).toBe(false)
+    expect(requestRemovesTimeOff({ timeOff: true, status: 'APPROVED' }, { isAllDay: true, type: 'AVAILABLE', windows: [] }, 'SET')).toBe(true)
+    expect(requestRemovesTimeOff({ timeOff: true, status: 'PENDING' }, null, 'CLEAR')).toBe(true)
+  })
 })
 
 describe('entryWindows', () => {

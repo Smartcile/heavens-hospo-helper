@@ -11,22 +11,29 @@
  * rewrites manager-approved evidence, so an operator chooses to run it; a boot
  * pass would re-run on every deploy.
  *
- * Behaviour: plan → log, then for every live `timeOff = true` row with no
- * blocked time set all-day UNAVAILABLE (`segments = null`), KEEP the stored
- * status, skip DECLINED rows (the declined proposal is evidence of what was
- * refused), and append one SYSTEM AvailabilityComment per changed day. It never
- * touches `previousState` / `declinedAt` (#250). Idempotent: a normalised row
- * blocks time, so a re-run plans nothing.
+ * Behaviour: for every live `timeOff = true` row with no blocked time, set
+ * all-day UNAVAILABLE (`segments = null`), KEEP the stored status, skip DECLINED
+ * rows (the declined proposal is evidence of what was refused), and append one
+ * SYSTEM AvailabilityComment per changed day. Each row is re-checked at write
+ * time (`updateMany` on live + time off), so a row changed since the plan is
+ * skipped with no comment. It never touches `previousState` / `declinedAt`
+ * (#250). Idempotent: a normalised row blocks time, so a re-run plans nothing.
  *
  *   npm run db:migrate-timeoff-blocks
  */
 
 import { prisma, Prisma } from '../index'
-import { planTimeOffBlockNormalisation } from './timeoff-block-normalise'
+import {
+  runTimeOffBlockNormalisation,
+  type TimeOffBlockAction,
+  type TimeOffBlockRow,
+  type TimeOffBlockStore,
+} from './timeoff-block-normalise'
 
-async function main() {
-  const runDateKey = new Date().toISOString().slice(0, 10)
-  const rows = await prisma.staffAvailability.findMany({
+const dateKeyOf = (row: Pick<TimeOffBlockRow, 'date'>) => row.date.toISOString().slice(0, 10)
+
+const store: TimeOffBlockStore = {
+  listRows: () => prisma.staffAvailability.findMany({
     where: { deletedAt: null, timeOff: true },
     select: {
       id: true,
@@ -42,20 +49,13 @@ async function main() {
       timeOff: true,
       status: true,
     },
-  })
-
-  const actions = planTimeOffBlockNormalisation(rows, runDateKey)
-  console.log(
-    `[timeoff-blocks] ${rows.length} live time-off row(s) — ${actions.length} fully available day(s) to normalise (run date ${runDateKey})`,
-  )
-
-  let changed = 0
-  for (const action of actions) {
-    const dateKey = action.row.date.toISOString().slice(0, 10)
-    console.log(`  · ${action.row.staffId} ${dateKey} — marked all-day UNAVAILABLE (status kept: ${action.row.status})`)
-    await prisma.$transaction(async (tx) => {
-      await tx.staffAvailability.update({
-        where: { id: action.row.id },
+  }),
+  apply: async (action: TimeOffBlockAction) => {
+    const changed = await prisma.$transaction(async (tx) => {
+      // Re-check the planned conditions in the write itself: a manager may have
+      // fixed or soft-deleted the day since the plan was made.
+      const updated = await tx.staffAvailability.updateMany({
+        where: { id: action.row.id, deletedAt: null, timeOff: true },
         data: {
           isAllDay: true,
           type: 'UNAVAILABLE',
@@ -64,6 +64,8 @@ async function main() {
           endTime: null,
         },
       })
+      if (updated.count === 0) return false
+      // The audit comment is written only when the row actually changed.
       await tx.availabilityComment.create({
         data: {
           venueId: action.row.venueId,
@@ -74,11 +76,22 @@ async function main() {
           source: 'SYSTEM',
         },
       })
+      return true
     })
-    changed++
-  }
+    const dateKey = dateKeyOf(action.row)
+    console.log(changed
+      ? `  · ${action.row.staffId} ${dateKey} — marked all-day UNAVAILABLE (status kept: ${action.row.status})`
+      : `  · ${action.row.staffId} ${dateKey} — skipped (changed since planning)`)
+    return changed
+  },
+}
 
-  console.log(`[timeoff-blocks] done — ${changed} day(s) normalised`)
+async function main() {
+  const runDateKey = new Date().toISOString().slice(0, 10)
+  const result = await runTimeOffBlockNormalisation(store, runDateKey)
+  console.log(
+    `[timeoff-blocks] ${result.planned} fully available day(s) planned (run date ${runDateKey}) — ${result.normalised} normalised, ${result.skipped} skipped`,
+  )
 }
 
 main()

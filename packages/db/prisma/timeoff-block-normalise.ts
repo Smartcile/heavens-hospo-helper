@@ -170,3 +170,48 @@ export function planTimeOffBlockNormalisation(
   const comment = timeOffNormaliseComment(runDateKey)
   return rows.filter(timeOffNeedsBlocking).map((row) => ({ row, comment }))
 }
+
+/**
+ * The write side of the script, injectable so the runner is testable without a
+ * database.
+ */
+export interface TimeOffBlockStore {
+  listRows(): Promise<TimeOffBlockRow[]>
+  /**
+   * Apply one planned action. The caller must re-check that the row is still a
+   * live time-off row — `updateMany({ where: { id, deletedAt: null, timeOff:
+   * true } })` — and only append the SYSTEM audit comment (in the same
+   * transaction) when that update actually changed a row. Returns true only
+   * when the row changed.
+   */
+  apply(action: TimeOffBlockAction): Promise<boolean>
+}
+
+export interface TimeOffBlockResult {
+  /** Rows the planner selected. */
+  planned: number
+  /** Rows actually normalised. */
+  normalised: number
+  /** Rows left alone — already blocked, DECLINED, or stale at write time. */
+  skipped: number
+}
+
+/**
+ * Plan → execute. A row can change between the plan and its write (edited,
+ * soft-deleted, already normalised by an earlier run), so the store re-checks
+ * the conditions; a no-op is counted as skipped and gets no audit comment.
+ */
+export async function runTimeOffBlockNormalisation(
+  store: TimeOffBlockStore,
+  runDateKey: string,
+): Promise<TimeOffBlockResult> {
+  const rows = await store.listRows()
+  const actions = planTimeOffBlockNormalisation(rows, runDateKey)
+  let normalised = 0
+  let skipped = rows.length - actions.length
+  for (const action of actions) {
+    if (await store.apply(action)) normalised++
+    else skipped++
+  }
+  return { planned: actions.length, normalised, skipped }
+}
