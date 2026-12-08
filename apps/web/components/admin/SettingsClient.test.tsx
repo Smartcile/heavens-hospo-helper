@@ -126,6 +126,21 @@ describe('SettingsClient tabs', () => {
     expect(screen.getByRole('button', { name: 'ROOMS' })).toBeTruthy()
   })
 
+  it('shows FTP to an admin and to an unrestricted manager', () => {
+    render(<SettingsClient {...props} />)
+    expect(screen.getByRole('button', { name: 'FTP' })).toBeTruthy()
+
+    render(<SettingsClient {...props} role="MANAGER" canManageFtp />)
+    expect(screen.getAllByRole('button', { name: 'FTP' }).length).toBeGreaterThan(0)
+  })
+
+  it('hides FTP from a restricted manager and falls back to GENERAL', () => {
+    mocks.params = new URLSearchParams('tab=ftp')
+    render(<SettingsClient {...props} role="MANAGER" canManageFtp={false} />)
+    expect(screen.queryByRole('button', { name: 'FTP' })).toBeNull()
+    expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
+  })
+
 })
 
 describe('SettingsClient — worker session timeout', () => {

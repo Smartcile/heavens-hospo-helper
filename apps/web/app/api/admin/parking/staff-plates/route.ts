@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
+import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 
 // Single list for the admin: every staff plate submission (pending/reviewed)
@@ -12,6 +13,8 @@ const staffSelect = { select: { id: true, firstName: true, lastName: true } }
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardFtpManage(session)
+  if (denied) return denied
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

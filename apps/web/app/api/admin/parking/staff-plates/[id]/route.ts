@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
+import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 
 // Tick a plate off once it has been entered into the external parking system.
@@ -9,6 +10,8 @@ import { resolveScopedVenueId } from '@/lib/venue-scope'
 export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardFtpManage(session)
+  if (denied) return denied
 
   const plate = await prisma.staffParkingPlate.findUnique({ where: { id: params.id } })
   if (!plate || plate.deletedAt) {

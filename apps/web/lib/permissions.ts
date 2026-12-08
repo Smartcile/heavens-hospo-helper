@@ -69,6 +69,29 @@ export async function guardAccess(
 }
 
 /**
+ * FTP / Free the Parking settings are ADMIN + unrestricted MANAGER only. There
+ * is deliberately no permission key: a restricted manager never manages the
+ * car park (settings, kiosk, parking types, staff plates or the plate log).
+ */
+export async function canManageFtp(session: Session | null): Promise<boolean> {
+  if (!session) return false
+  if (session.user.role === 'ADMIN') return true
+  if (session.user.role !== 'MANAGER') return false
+
+  const staff = await prisma.staff.findUnique({
+    where: { id: session.user.id },
+    select: { restricted: true },
+  })
+  return Boolean(staff && !staff.restricted)
+}
+
+/** Route guard for FTP: returns a 403 NextResponse when denied, null when allowed. */
+export async function guardFtpManage(session: Session | null): Promise<NextResponse | null> {
+  if (await canManageFtp(session)) return null
+  return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+}
+
+/**
  * The AREAS this session can see at the given venue (for nav/page gating).
  * ADMIN and unrestricted MANAGER get everything; a restricted MANAGER gets
  * the distinct areas of their granted keys.

@@ -27,6 +27,8 @@ interface OpsClientProps {
   canCreateGuides?: boolean
   /** Saved menus that already have a product-reference table (openable read-only). */
   linkedMenuIds?: string[]
+  /** Customers → Parking Members uses the FTP routes (admin + unrestricted managers). */
+  canManageFtp?: boolean
 }
 
 export function OpsClient({
@@ -36,6 +38,7 @@ export function OpsClient({
   canViewGuides = true,
   canCreateGuides = true,
   linkedMenuIds = [],
+  canManageFtp = true,
 }: OpsClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -69,7 +72,9 @@ export function OpsClient({
         {area === 'bookings' && <BookingClient {...venueProps} sub={sub} />}
         {area === 'orders' && sub === 'dockets' && <KitchenDocketsClient {...venueProps} />}
         {area === 'orders' && sub !== 'dockets' && <OrdersClient {...venueProps} sub={sub} />}
-        {area === 'customers' && <CustomersClient {...venueProps} sub={sub} />}
+        {area === 'customers' && (
+          <CustomersClient {...venueProps} sub={sub} canManageFtp={canManageFtp} />
+        )}
         {area === 'inventory' && sub === 'inventory' && <InventoryClient {...venueProps} />}
         {area === 'inventory' && sub === 'recipes' && <RecipesClient {...venueProps} />}
         {area === 'inventory' && sub === 'menu-items' && <MenuItemsClient {...venueProps} />}

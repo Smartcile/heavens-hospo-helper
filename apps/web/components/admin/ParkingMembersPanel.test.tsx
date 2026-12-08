@@ -22,6 +22,23 @@ afterEach(() => {
 })
 
 describe('ParkingMembersPanel', () => {
+  it('shows the admin-only state instead of loading for a restricted manager', () => {
+    render(
+      <ParkingMembersPanel
+        role="MANAGER"
+        sessionVenueId="v1"
+        defaultVenueId="v1"
+        canManageFtp={false}
+      />,
+    )
+
+    expect(screen.getByTestId('parking-members-restricted')).toBeInTheDocument()
+    expect(screen.getByText('ADMIN + UNRESTRICTED MANAGERS ONLY')).toBeInTheDocument()
+    expect(screen.getByText(/ASK AN ADMIN OR AN UNRESTRICTED MANAGER/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '+ ADD MEMBER' })).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('lists real and test parking members', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({

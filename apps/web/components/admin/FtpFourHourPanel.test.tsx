@@ -115,7 +115,7 @@ describe('FtpFourHourPanel', () => {
       .getAllByRole('combobox')
       .find((element) =>
         Array.from((element as HTMLSelectElement).options).some(
-          (option) => option.textContent === 'SHARED EVENT PIN',
+          (option) => option.textContent === 'KIOSK EVENT PIN',
         ),
       )
     expect(entryMode).toBeTruthy()
@@ -150,11 +150,32 @@ describe('FtpFourHourPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'SAVE EVENT PIN' }))
 
-    expect(await screen.findByText('NEW EVENT PIN — SHOWN ONCE')).toBeInTheDocument()
+    expect(
+      await screen.findByText('NEW KIOSK EVENT PIN — AN ADMIN CAN REVEAL IT LATER'),
+    ).toBeInTheDocument()
     expect(screen.getByText('778899')).toBeInTheDocument()
     const [url, init] = fetchMock.mock.calls[1]
     expect(String(url)).toContain('/api/admin/parking/ftp/types/t1/kiosk-pin')
     expect(JSON.parse(String(init.body))).toEqual({ venueId: 'v1', pin: '778899' })
+  })
+
+  it('clears a previous guest-link PIN banner when the editor is reopened', async () => {
+    render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'EDIT' }))
+    fireEvent.change(screen.getByPlaceholderText('CUSTOMER PIN'), {
+      target: { value: '556677' },
+    })
+    fetchMock.mockResolvedValueOnce(jsonResponse({ pin: '556677', hint: '77' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE PIN' }))
+
+    expect(
+      await screen.findByText('NEW GUEST LINK PIN — AN ADMIN CAN REVEAL IT LATER'),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'EDIT' }))
+    await waitFor(() => expect(screen.queryByText(/NEW GUEST LINK PIN/)).toBeNull())
   })
 
   it('GENERATE fills the event PIN without saving', async () => {
@@ -260,26 +281,13 @@ describe('FtpFourHourPanel', () => {
     expect(badge.className).toContain('text-danger')
   })
 
-  it('shows the automatic claim-pipeline result in the HEALTH tab', async () => {
-    fetchMock.mockResolvedValue(
-      jsonResponse({
-        types: [
-          {
-            ...TYPE,
-            pipelineCheckAt: new Date().toISOString(),
-            pipelineCheckOk: false,
-            pipelineCheckMessage: 'CLAIM PIPELINE FAILED: database down',
-          },
-        ],
-        timezone: 'Pacific/Auckland',
-      }),
-    )
-
+  it('has no members editor or health tab — members live in Customers and health is its own section', async () => {
     render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
-    fireEvent.click(await screen.findByRole('button', { name: 'HEALTH' }))
+    expect(await screen.findByText('EVENT DAY · 6 HOURS')).toBeInTheDocument()
 
-    expect(await screen.findByText(/CLAIM PIPELINE FAILED ·/)).toBeInTheDocument()
-    expect(screen.getByText(/database down/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'HEALTH' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '+ ADD MEMBER' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'CHECK NOW' })).toBeNull()
   })
 
   it('shows the effective guest limit instead of a missing sub-limit denominator', async () => {

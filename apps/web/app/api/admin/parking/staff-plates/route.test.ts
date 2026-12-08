@@ -7,6 +7,7 @@ const { getServerSession, prisma } = vi.hoisted(() => ({
     staffParkingPlateRequest: { findMany: vi.fn() },
     staffParkingPlate: { findMany: vi.fn() },
     venue: { findUnique: vi.fn() },
+    staff: { findUnique: vi.fn() },
   },
 }))
 
@@ -35,6 +36,7 @@ beforeEach(() => {
     { id: 'p3', status: 'RETIRED', plate: 'GONE1', enteredInSystem: true },
   ])
   prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
+  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
 })
 
 describe('GET /api/admin/parking/staff-plates', () => {
@@ -50,5 +52,11 @@ describe('GET /api/admin/parking/staff-plates', () => {
     )
     expect(body.counts).toEqual({ pending: 1, toEnter: 1, active: 2 })
     expect(body.timezone).toBe('Pacific/Auckland')
+  })
+
+  it('forbids a restricted manager', async () => {
+    prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+    expect((await GET(get())).status).toBe(403)
+    expect(prisma.staffParkingPlateRequest.findMany).not.toHaveBeenCalled()
   })
 })

@@ -180,7 +180,7 @@ export function GuestParkingSettings({ venueId, role }: { venueId: string; role:
 
   return (
     <div className="max-w-2xl border-l-4 border-l-grey-mid pl-4 space-y-3">
-      <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">GUEST PARKING</h2>
+      <h3 className="font-mono text-sm uppercase tracking-widest text-white mb-1">GUEST PARKING</h3>
       <p className="font-mono text-xs text-grey-light">
         OPTIONAL SCAN2PAY AUTOMATION. DISABLED AND INVISIBLE BY DEFAULT — SAVE THE CARPARK URL
         AND ENABLE IT TO SHOW THE WORKER TILE. ONLY SCAN2PAY.NZ URLS ARE ACCEPTED. THIS REPLAYS

@@ -4,6 +4,7 @@ import { getServerSession } from 'next-auth'
 import { PDFDocument } from 'pdf-lib'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
+import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { resolveWithinRoot, storageRoot } from '@/lib/storage'
 
@@ -13,6 +14,8 @@ import { resolveWithinRoot, storageRoot } from '@/lib/storage'
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardFtpManage(session)
+  if (denied) return denied
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 

@@ -3,7 +3,10 @@ import { NextRequest } from 'next/server'
 
 const { getServerSession, prisma } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
-  prisma: { staffParkingPlate: { findUnique: vi.fn(), update: vi.fn() } },
+  prisma: {
+    staffParkingPlate: { findUnique: vi.fn(), update: vi.fn() },
+    staff: { findUnique: vi.fn() },
+  },
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -27,6 +30,7 @@ function call(body: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(MANAGER)
+  prisma.staff.findUnique.mockResolvedValue({ restricted: false })
   prisma.staffParkingPlate.findUnique.mockResolvedValue(PLATE)
   prisma.staffParkingPlate.update.mockImplementation(
     async ({ data }: { data: Record<string, unknown> }) => ({ ...PLATE, ...data }),

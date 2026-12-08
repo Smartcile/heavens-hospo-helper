@@ -65,6 +65,7 @@ export function SettingsClient({
   defaultVenueId,
   venueIsDemo,
   grantedAreas,
+  canManageFtp = role === 'ADMIN',
 }: {
   staffId: string
   role: string
@@ -72,6 +73,7 @@ export function SettingsClient({
   defaultVenueId: string | null | undefined
   venueIsDemo: boolean
   grantedAreas?: string[]
+  canManageFtp?: boolean
 }) {
   // Change password
   const [newPassword, setNewPassword] = useState('')
@@ -456,12 +458,14 @@ export function SettingsClient({
 
   const router = useRouter()
   const searchParams = useSearchParams()
-  // FILES is admin-only; ROOMS (Areas + their calendars) is gated on the same
-  // `team` area its APIs guard (`team.roster.view|edit`), so a restricted
-  // manager never sees a tab that would only 403. A hidden tab is never seen
-  // and a URL request falls back to the first visible tab.
+  // FILES is admin-only; FTP is ADMIN + unrestricted MANAGER only (no grant
+  // key); ROOMS (Areas + their calendars) is gated on the same `team` area its
+  // APIs guard (`team.roster.view|edit`), so a restricted manager never sees a
+  // tab that would only 403. A hidden tab is never seen and a URL request falls
+  // back to the first visible tab.
   const settingsTabs = SETTINGS_TABS.filter((t) => {
     if (t.id === 'files' || t.id === 'updates') return role === 'ADMIN'
+    if (t.id === 'ftp') return canManageFtp
     if (t.id === 'rooms') return !grantedAreas || grantedAreas.includes('team')
     // IVVY reads/writes the events area (bookings + BEOs).
     if (t.id === 'ivvy') return !grantedAreas || grantedAreas.includes('events')
@@ -904,7 +908,7 @@ export function SettingsClient({
         {tab === 'ivvy' && (!grantedAreas || grantedAreas.includes('events')) && (
           <IvvySettingsClient role={role} venueId={venueId} />
         )}
-        {tab === 'ftp' && (
+        {tab === 'ftp' && canManageFtp && (
           <FtpSettingsClient
             role={role}
             sessionVenueId={sessionVenueId}
