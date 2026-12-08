@@ -222,6 +222,44 @@ describe('WorkerNoticesClient — notice management', () => {
     })
   })
 
+  it('labels legacy department and recipient targeting, preserves them on edit', async () => {
+    const postOnly = { canView: true, canPost: true, canDelete: false }
+    const calls = mockApi({
+      '/api/worker/notices': () => ({ body: { ...inbox, access: postOnly } }),
+      '/api/worker/notices?manage=1': () => ({
+        body: {
+          access: postOnly,
+          responseVisibility: null,
+          canViewResponses: noResponses,
+          options: manageOptions,
+          notices: [
+            {
+              id: 'legacy', title: 'LEGACY NOTICE', body: 'OLD TARGETING', priority: 'INFO', pinned: false,
+              requiresAck: false, isActive: true, departmentId: 'bar', departmentName: 'BAR', recipientCount: 2,
+              audiences: [], ackCount: 0, applicableCount: 2, createdAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+        },
+      }),
+    })
+    render(<WorkerNoticesClient />)
+    await screen.findByText('NO NOTICES RIGHT NOW.')
+    fireEvent.click(screen.getByRole('button', { name: 'MANAGE' }))
+    await screen.findByText('LEGACY NOTICE')
+    expect(screen.getByText('DEPARTMENT: BAR · RECIPIENTS (2)')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'EDIT' }))
+    expect(screen.getByText('RECIPIENTS (2) — KEPT')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => {
+      const call = calls.find((c) => c.url === '/api/worker/notices/legacy' && c.init?.method === 'PUT')
+      expect(call).toBeTruthy()
+      expect(JSON.parse((call!.init?.body as string) ?? '{}')).toMatchObject({
+        departmentId: 'bar',
+        title: 'LEGACY NOTICE',
+      })
+    })
+  })
+
   it('keeps DELETE hidden without the delete grant', async () => {
     const postOnly = { canView: true, canPost: true, canDelete: false }
     mockApi({

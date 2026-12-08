@@ -122,10 +122,11 @@ describe('GET /api/worker/notices', () => {
         pinned: false,
         requiresAck: true,
         isActive: true,
-        departmentId: null,
+        departmentId: 'bar',
+        department: { name: 'BAR' },
         createdAt: new Date('2026-11-01T00:00:00Z'),
         audiences: [{ kind: 'SECTION', targetId: 'bar-top' }],
-        recipients: [],
+        recipients: [{ staffId: 's9' }],
         _count: { acks: 1 },
       },
     ])
@@ -155,7 +156,14 @@ describe('GET /api/worker/notices', () => {
     expect(prisma.notice.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ venueId: 'v1', staffEventId: null }) }),
     )
-    expect(data.notices[0]).toMatchObject({ id: 'n1', ackCount: 1, applicableCount: 1 })
+    expect(data.notices[0]).toMatchObject({
+      id: 'n1',
+      ackCount: 1,
+      applicableCount: 2,
+      departmentId: 'bar',
+      departmentName: 'BAR',
+      recipientCount: 1,
+    })
     expect(data.notices[0].audiences).toEqual([{ kind: 'SECTION', targetId: 'bar-top' }])
     expect(data.options).toEqual({
       departments: [{ id: 'bar', name: 'BAR' }],

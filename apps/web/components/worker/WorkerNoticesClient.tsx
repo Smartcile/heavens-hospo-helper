@@ -36,6 +36,9 @@ interface ManageNotice {
   pinned: boolean
   requiresAck: boolean
   isActive: boolean
+  departmentId: string | null
+  departmentName: string | null
+  recipientCount: number
   audiences: Audience[]
   ackCount: number
   applicableCount: number
@@ -82,6 +85,7 @@ const EMPTY_FORM = {
   pinned: false,
   requiresAck: false,
   isActive: true,
+  departmentId: null as string | null,
   audiences: [] as Audience[],
 }
 
@@ -246,6 +250,9 @@ export function WorkerNoticesClient() {
       pinned: n.pinned,
       requiresAck: n.requiresAck,
       isActive: n.isActive,
+      // Sending this back preserves a legacy department target exactly; the
+      // editor can clear it explicitly, nothing else widens/narrows it.
+      departmentId: n.departmentId,
       audiences: (n.audiences ?? []).map((a) => ({ kind: a.kind, targetId: a.targetId })),
     })
     setFormError('')
@@ -392,6 +399,13 @@ export function WorkerNoticesClient() {
   }
   const audienceLabel = (a: Audience) =>
     audienceOptions[a.kind].find((o) => o.id === a.targetId)?.name ?? 'REMOVED'
+  function manageTargetLabel(n: ManageNotice): string {
+    const parts: string[] = []
+    if (n.departmentId) parts.push(`DEPARTMENT: ${n.departmentName ?? 'REMOVED'}`)
+    if (n.audiences.length > 0) parts.push(n.audiences.map((a) => `${a.kind} ${audienceLabel(a)}`).join(', '))
+    if (n.recipientCount > 0) parts.push(`RECIPIENTS (${n.recipientCount})`)
+    return parts.length > 0 ? parts.join(' · ') : 'WHOLE VENUE'
+  }
   function addAudience(kind: AudienceKind, targetId: string) {
     if (!targetId) return
     setForm((f) =>
@@ -465,9 +479,7 @@ export function WorkerNoticesClient() {
                 </div>
                 <p className="font-sans text-xs text-grey-light mt-1 whitespace-pre-wrap">{n.body}</p>
                 <p className="font-mono text-2xs uppercase text-grey-light mt-1">
-                  {n.audiences.length === 0
-                    ? 'WHOLE VENUE'
-                    : n.audiences.map((a) => `${a.kind} ${audienceLabel(a)}`).join(' · ')}
+                  {manageTargetLabel(n)}
                 </p>
                 {n.requiresAck && (
                   <p className="font-mono text-2xs uppercase text-grey-light mt-0.5">
@@ -549,6 +561,29 @@ export function WorkerNoticesClient() {
 
           <div className="border border-grey-mid p-3 space-y-2">
             <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Applies to</label>
+            {(form.departmentId || (editing?.recipientCount ?? 0) > 0) && (
+              <div className="flex flex-wrap gap-1.5">
+                {form.departmentId && (
+                  <span className="inline-flex items-center gap-1.5 border border-grey-mid px-2 py-0.5 font-mono text-xs uppercase text-white">
+                    <span className="text-grey-light">DEPARTMENT:</span>
+                    {editing?.departmentName ?? 'REMOVED'}
+                    <button
+                      type="button"
+                      onClick={() => setForm((f) => ({ ...f, departmentId: null }))}
+                      className="text-grey-light hover:text-danger transition-colors"
+                      aria-label="CLEAR DEPARTMENT TARGET"
+                    >
+                      ✕
+                    </button>
+                  </span>
+                )}
+                {(editing?.recipientCount ?? 0) > 0 && (
+                  <span className="inline-flex items-center border border-grey-mid px-2 py-0.5 font-mono text-xs uppercase text-white">
+                    RECIPIENTS ({editing?.recipientCount}) — KEPT
+                  </span>
+                )}
+              </div>
+            )}
             {form.audiences.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
                 {form.audiences.map((a) => (

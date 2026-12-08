@@ -31,6 +31,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * True when a submitted body actually carries visibility settings. A sparse or
+ * unknown body (`{}`, `{ venueId }`, `{ foo: true }`) must be rejected by the
+ * settings PUT instead of silently resetting every role to the defaults.
+ */
+export function isNoticeResponseVisibilityInput(raw: unknown): boolean {
+  if (!isRecord(raw)) return false
+  return isRecord(raw.noticeAcks) || isRecord(raw.staffEventRsvps)
+}
+
+/**
  * Merge a stored / submitted value over the defaults. Booleans only; unknown
  * keys and roles are dropped, a partial object keeps the defaults, and ADMIN is
  * forced on so the owner can never lock themselves out.

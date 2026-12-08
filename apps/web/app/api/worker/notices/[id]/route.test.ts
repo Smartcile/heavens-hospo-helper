@@ -112,6 +112,24 @@ describe('PUT /api/worker/notices/[id]', () => {
     expect(res.status).toBe(422)
     expect(prisma.notice.update).not.toHaveBeenCalled()
   })
+
+  it('preserves a legacy department target when the client omits it', async () => {
+    prisma.notice.findFirst.mockResolvedValue({ ...existing, departmentId: 'legacy-dept' })
+    await PUT(putReq({ title: 'NEW TITLE' }), params)
+    const data = prisma.notice.update.mock.calls[0][0].data
+    expect(data).not.toHaveProperty('departmentId')
+    expect(validateNoticeTargets).not.toHaveBeenCalled()
+  })
+
+  it('only clears a legacy department target when explicitly sent null', async () => {
+    prisma.notice.findFirst.mockResolvedValue({ ...existing, departmentId: 'legacy-dept' })
+    await PUT(putReq({ departmentId: null }), params)
+    expect(validateNoticeTargets).toHaveBeenCalledWith('v1', null, [])
+    expect(prisma.notice.update).toHaveBeenCalledWith({
+      where: { id: 'n1' },
+      data: { departmentId: null },
+    })
+  })
 })
 
 describe('DELETE /api/worker/notices/[id]', () => {

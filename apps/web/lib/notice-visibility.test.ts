@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   canViewNoticeResponses,
+  isNoticeResponseVisibilityInput,
   parseNoticeResponseVisibility,
   type NoticeResponseVisibility,
 } from './notice-visibility'
@@ -48,6 +49,21 @@ describe('parseNoticeResponseVisibility', () => {
   it('ignores an array or a primitive', () => {
     expect(parseNoticeResponseVisibility([]).noticeAcks.STAFF).toBe(false)
     expect(parseNoticeResponseVisibility('nope').noticeAcks.MANAGER).toBe(true)
+  })
+})
+
+describe('isNoticeResponseVisibilityInput', () => {
+  it('accepts either response kind as a record', () => {
+    expect(isNoticeResponseVisibilityInput({ noticeAcks: {} })).toBe(true)
+    expect(isNoticeResponseVisibilityInput({ staffEventRsvps: { STAFF: true } })).toBe(true)
+  })
+
+  it('rejects a sparse or unknown body', () => {
+    expect(isNoticeResponseVisibilityInput({})).toBe(false)
+    expect(isNoticeResponseVisibilityInput({ venueId: 'v1' })).toBe(false)
+    expect(isNoticeResponseVisibilityInput({ somethingElse: true })).toBe(false)
+    expect(isNoticeResponseVisibilityInput({ noticeAcks: true })).toBe(false)
+    expect(isNoticeResponseVisibilityInput(null)).toBe(false)
   })
 })
 

@@ -65,6 +65,7 @@ export async function GET(req: NextRequest) {
     const notices = await prisma.notice.findMany({
       where: { deletedAt: null, staffEventId: null, venueId: session.venueId },
       include: {
+        department: { select: { name: true } },
         audiences: { select: { kind: true, targetId: true } },
         recipients: { select: { staffId: true } },
         _count: { select: { acks: true } },
@@ -130,6 +131,11 @@ export async function GET(req: NextRequest) {
         pinned: n.pinned,
         requiresAck: n.requiresAck,
         isActive: n.isActive,
+        // Legacy department targeting and per-person recipients still narrow
+        // who sees the notice; the manage list must not label them whole-venue.
+        departmentId: n.departmentId,
+        departmentName: n.department?.name ?? null,
+        recipientCount: n.recipients.length,
         audiences: n.audiences,
         ackCount: n._count.acks,
         applicableCount: summariseNoticeResponses(rows).applicable,

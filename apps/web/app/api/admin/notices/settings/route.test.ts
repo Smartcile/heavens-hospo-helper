@@ -1,17 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, canAccess } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn(), update: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
+  canAccess: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
 
 import { GET, PUT } from './route'
 
@@ -38,6 +39,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(adminSession)
   guardAccess.mockResolvedValue(null)
+  canAccess.mockResolvedValue(true)
   prisma.venue.findUnique.mockResolvedValue({
     id: 'v1',
     name: 'THE VENUE',
@@ -58,7 +60,7 @@ describe('GET /api/admin/notices/settings', () => {
     const res = await GET(getReq() as never)
     const data = await res.json()
     expect(res.status).toBe(200)
-    expect(data).toMatchObject({ venueId: 'v1', venueName: 'THE VENUE' })
+    expect(data).toMatchObject({ venueId: 'v1', venueName: 'THE VENUE', canEdit: true })
     expect(data.visibility).toEqual({
       noticeAcks: { ADMIN: true, MANAGER: true, STAFF: false },
       staffEventRsvps: { ADMIN: true, MANAGER: true, STAFF: false },
@@ -75,6 +77,17 @@ describe('GET /api/admin/notices/settings', () => {
     const data = await (await GET(getReq() as never)).json()
     expect(data.visibility.noticeAcks).toEqual({ ADMIN: true, MANAGER: true, STAFF: true })
     expect(data.visibility.staffEventRsvps).toEqual({ ADMIN: true, MANAGER: true, STAFF: false })
+  })
+
+  it('reports canEdit from the post grant', async () => {
+    canAccess.mockResolvedValue(false)
+    const data = await (await GET(getReq() as never)).json()
+    expect(data.canEdit).toBe(false)
+  })
+
+  it('404s when the venue does not exist', async () => {
+    prisma.venue.findUnique.mockResolvedValueOnce(null)
+    expect((await GET(getReq() as never)).status).toBe(404)
   })
 
   it('locks a manager to their own venue', async () => {
@@ -144,6 +157,26 @@ describe('PUT /api/admin/notices/settings', () => {
     guardAccess.mockResolvedValueOnce(new Response(null, { status: 403 }) as never)
     const res = await PUT(putReq({ venueId: 'v1' }) as never)
     expect(res.status).toBe(403)
+    expect(prisma.venue.update).not.toHaveBeenCalled()
+  })
+
+  it('rejects a sparse body instead of resetting the defaults', async () => {
+    const res = await PUT(putReq({ venueId: 'v1' }) as never)
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('VISIBILITY IS REQUIRED')
+    expect(prisma.venue.update).not.toHaveBeenCalled()
+  })
+
+  it('rejects an unknown body', async () => {
+    const res = await PUT(putReq({ venueId: 'v1', somethingElse: true }) as never)
+    expect(res.status).toBe(400)
+    expect(prisma.venue.update).not.toHaveBeenCalled()
+  })
+
+  it('404s when the venue does not exist', async () => {
+    prisma.venue.findUnique.mockResolvedValueOnce(null)
+    const res = await PUT(putReq({ venueId: 'v1', noticeAcks: { STAFF: true } }) as never)
+    expect(res.status).toBe(404)
     expect(prisma.venue.update).not.toHaveBeenCalled()
   })
 })

@@ -110,6 +110,7 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   const [ackRows, setAckRows] = useState<AckRow[]>([])
 
   const [visibility, setVisibility] = useState<NoticeResponseVisibility | null>(null)
+  const [canEditVisibility, setCanEditVisibility] = useState(false)
   const [savingVisibility, setSavingVisibility] = useState(false)
   const [visibilityError, setVisibilityError] = useState('')
   const [visibilitySaved, setVisibilitySaved] = useState(false)
@@ -133,7 +134,12 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     setDepartments(dData)
     setSections(Array.isArray(secData) ? secData : [])
     setPositions(Array.isArray(pData) ? pData : [])
-    if (settingsR.ok && settingsData?.visibility) setVisibility(settingsData.visibility)
+    if (settingsR.ok && settingsData?.visibility) {
+      setVisibility(settingsData.visibility)
+      setCanEditVisibility(!!settingsData.canEdit)
+    } else {
+      setVisibilityError(settingsData?.error ?? 'COULD NOT LOAD RESPONSE SETTINGS')
+    }
     setLoading(false)
   }
 
@@ -266,8 +272,15 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
         <p className="font-mono text-2xs uppercase text-grey-light">
           WHO CAN SEE ACKNOWLEDGEMENTS AND STAFF-EVENT RSVPS ON THEIR PHONE. ADMIN IS ALWAYS ON; THIS NEVER HIDES RESPONSES FROM THE ADMIN PANEL.
         </p>
+        <p className="font-mono text-2xs uppercase text-danger">
+          TURNING STAFF-EVENT RSVPS ON FOR STAFF EXPOSES EVERY STAFF MEMBER&apos;S DECLINE REASON.
+        </p>
         {!visibility ? (
-          <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
+          visibilityError ? (
+            <p className="font-mono text-xs uppercase text-danger">{visibilityError}</p>
+          ) : (
+            <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
+          )
         ) : (
           <div className="space-y-2">
             {([
@@ -278,15 +291,21 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                 <span className="font-mono text-xs uppercase text-white">{row.label}</span>
                 <div className="flex items-center gap-4">
                   {(['MANAGER', 'STAFF'] as const).map((target) => (
-                    <label key={target} className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={visibility[row.key][target]}
-                        onChange={() => toggleVisibility(row.key, target)}
-                        className="w-4 h-4 accent-white"
-                      />
-                      <span className="font-mono text-2xs uppercase text-grey-light">{target}</span>
-                    </label>
+                    canEditVisibility ? (
+                      <label key={target} className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={visibility[row.key][target]}
+                          onChange={() => toggleVisibility(row.key, target)}
+                          className="w-4 h-4 accent-white"
+                        />
+                        <span className="font-mono text-2xs uppercase text-grey-light">{target}</span>
+                      </label>
+                    ) : (
+                      <span key={target} className="font-mono text-2xs uppercase text-grey-light">
+                        {target} {visibility[row.key][target] ? 'ON' : 'OFF'}
+                      </span>
+                    )
                   ))}
                   <label className="flex items-center gap-1.5 opacity-60">
                     <input type="checkbox" checked disabled className="w-4 h-4 accent-white" />
@@ -296,7 +315,9 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
               </div>
             ))}
             <div className="flex items-center gap-3 flex-wrap">
-              <Button size="sm" onClick={saveVisibility} loading={savingVisibility}>SAVE RESPONSE SETTINGS</Button>
+              {canEditVisibility && (
+                <Button size="sm" onClick={saveVisibility} loading={savingVisibility}>SAVE RESPONSE SETTINGS</Button>
+              )}
               {visibilitySaved && <span className="font-mono text-xs uppercase text-success">SAVED</span>}
               {visibilityError && <span className="font-mono text-xs uppercase text-danger">{visibilityError}</span>}
             </div>
