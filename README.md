@@ -593,10 +593,19 @@ routes return 403.
 - **Members** — the canonical list is **Ops → Customers → PARKING MEMBERS**.
   Plates are added by the kiosk on the first confirmed claim, then shown as an
   easy select. Members are no longer edited on the FTP settings page.
-- **Staff number plates** — staff add or change their plate in the worker app
-  (**Parking → MY NUMBER PLATE**). A change needs a note and a manager approval.
-  Approve/reject and tick **ENTERED IN SYSTEM** in Settings → FTP → **STAFF
-  PLATES**.
+- **Staff number plates** — staff parking is split into named **PARKING AREAS**
+  (for example BACK LOT and BASEMENT), each managed under Settings → FTP →
+  **STAFF PLATES**. A plate belongs to exactly one area. Staff open the worker
+  app (**Parking → MY NUMBER PLATE**), see one section per area, add the first
+  plate in an area without a note, and need a note for an additional or changed
+  plate. Managers approve/reject, tick **ENTERED IN SYSTEM**, and use **MOVE** to
+  put a plate in another area (the status and entered tick are kept; retired
+  plates keep their historical area). Add, edit or delete areas in the same
+  section; an area with an **active plate or pending request** cannot be deleted.
+  On upgrade, the boot backfill (`db:migrate-staff-parking-areas`) puts every
+  existing plate and request into one default area named from the old staff
+  carpark name (fallback **STAFF CARPARK**). It only fills empty areas, so a
+  later MOVE survives every reboot and a renamed area is never duplicated.
 
 ---
 

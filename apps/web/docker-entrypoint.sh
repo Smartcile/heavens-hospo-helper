@@ -110,6 +110,13 @@ echo "▸ Backfilling declared guide retraining events (post-sync)..."
 npm run db:migrate-guide-retrain || echo "⚠ Guide retrain backfill failed (see error above) — continuing to start the app."
 
 echo ""
+echo "▸ Backfilling staff parking areas (post-sync)..."
+# Every existing venue-wide staff plate/request lands in one default
+# StaffParkingArea (named from the old staffCarparkName). Only NULL areas are
+# assigned, so a manager's later MOVE survives every reboot. Idempotent.
+npm run db:migrate-staff-parking-areas || echo "⚠ Staff parking area backfill failed (see error above) — continuing to start the app."
+
+echo ""
 echo "▸ Seeding database (safe to re-run)..."
 cd /app/packages/db
 npm run db:seed || echo "⚠ Seed step failed (see error above) — continuing to start the app."

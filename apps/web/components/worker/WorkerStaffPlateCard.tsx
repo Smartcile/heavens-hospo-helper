@@ -22,20 +22,36 @@ interface StaffPlateRequest {
   createdAt: string
 }
 
+interface StaffArea {
+  id: string
+  name: string
+  notes: string | null
+  isActive: boolean
+  /** False for a deactivated area or the synthetic UNASSIGNED bucket. */
+  assignable?: boolean
+  sortOrder: number
+  plates: StaffPlate[]
+  requests: StaffPlateRequest[]
+}
+
 interface StaffPlateData {
   enabled: boolean
+  areas?: StaffArea[]
   plates?: StaffPlate[]
   requests?: StaffPlateRequest[]
   settings?: { name: string; notes: string | null }
 }
 
 interface FormState {
+  areaId: string
   plate: string
   reason: string
   replacePlateId: string | null
 }
 
-const EMPTY_FORM: FormState = { plate: '', reason: '', replacePlateId: null }
+const EMPTY_FORM: Omit<FormState, 'areaId'> = { plate: '', reason: '', replacePlateId: null }
+
+const FALLBACK_AREA_ID = 'legacy'
 
 export function WorkerStaffPlateCard() {
   const [data, setData] = useState<StaffPlateData | null>(null)
@@ -65,10 +81,6 @@ export function WorkerStaffPlateCard() {
     void load()
   }, [load])
 
-  const plates = data?.plates ?? []
-  const activePlates = plates.filter((row) => row.status === 'ACTIVE')
-  const requests = data?.requests ?? []
-
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (!form) return
@@ -83,6 +95,8 @@ export function WorkerStaffPlateCard() {
           licensePlate: form.plate,
           reason: form.reason,
           replacePlateId: form.replacePlateId,
+          staffParkingAreaId:
+            form.areaId && form.areaId !== FALLBACK_AREA_ID ? form.areaId : undefined,
         }),
       })
       const body = await res.json().catch(() => ({}))
@@ -100,159 +114,218 @@ export function WorkerStaffPlateCard() {
     }
   }
 
-  if (loading || !data?.enabled || !Array.isArray(data.plates)) return null
+  if (loading || !data?.enabled) return null
 
-  function openAdd() {
+  // Fallback shape for a cached payload without `areas` (one release).
+  const areas: StaffArea[] =
+    data.areas ??
+    (data.plates || data.requests
+      ? [
+          {
+            id: FALLBACK_AREA_ID,
+            name: data.settings?.name || 'STAFF CARPARK',
+            notes: data.settings?.notes ?? null,
+            isActive: true,
+            sortOrder: 0,
+            plates: data.plates ?? [],
+            requests: data.requests ?? [],
+          },
+        ]
+      : [])
+
+  function openAdd(area: StaffArea) {
     setError('')
     setMessage('')
-    setForm({ ...EMPTY_FORM })
+    setForm({ ...EMPTY_FORM, areaId: area.id })
   }
 
-  function openChange(plate: StaffPlate) {
+  function openChange(area: StaffArea, plate: StaffPlate) {
     setError('')
     setMessage('')
-    setForm({ ...EMPTY_FORM, replacePlateId: plate.id })
+    setForm({ ...EMPTY_FORM, areaId: area.id, replacePlateId: plate.id })
   }
 
   return (
-    <div className="border border-grey-mid p-4 space-y-3" id="staff-plate-card">
+    <div className="border border-grey-mid p-4 space-y-4" id="staff-plate-card">
       <div>
         <h2 className="font-mono text-xs uppercase tracking-wider text-grey-light">
           MY NUMBER PLATE
         </h2>
-        <p className="font-mono text-2xs uppercase text-grey-light">
-          {data.settings?.name || 'STAFF CARPARK'}
-        </p>
       </div>
 
-      {data.settings?.notes && (
-        <p className="font-mono text-xs text-grey-light">{data.settings.notes}</p>
-      )}
-
-      {activePlates.length === 0 ? (
-        <p className="font-mono text-xs text-grey-light">
-          NO STAFF PLATE ON FILE YET.
+      {areas.length === 0 ? (
+        <p className="font-mono text-xs uppercase text-warning">
+          ASK A MANAGER TO SET UP A PARKING AREA.
         </p>
       ) : (
-        <div className="space-y-2">
-          {activePlates.map((row) => (
-            <div
-              key={row.id}
-              className="flex items-center justify-between gap-3 border border-grey-mid px-3 py-2"
+        areas.map((area) => {
+          const activeInArea = area.plates.filter((row) => row.status === 'ACTIVE')
+          const canAssign = area.assignable ?? area.isActive
+          const areaForm = form && form.areaId === area.id ? form : null
+          return (
+            <section
+              key={area.id}
+              className="space-y-2 border-t border-grey-mid pt-3 first:border-t-0 first:pt-0"
             >
-              <div className="min-w-0">
-                <p className="font-mono text-lg tracking-[0.2em] text-white">{row.plate}</p>
-                <p className="font-mono text-2xs uppercase text-grey-light">
-                  {describePlateStatus(row.status)} ·{' '}
-                  {row.enteredInSystem ? 'IN THE SYSTEM' : 'NOT IN THE SYSTEM YET'}
-                </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-mono text-xs uppercase tracking-wider text-white">
+                  {area.name}
+                </h3>
+                {!area.isActive && (
+                  <span className="border border-grey-mid px-1.5 py-0.5 font-mono text-2xs uppercase text-grey-light">
+                    INACTIVE
+                  </span>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => openChange(row)}
-                className="shrink-0 border border-grey-mid px-3 py-2 font-mono text-2xs uppercase text-white"
-              >
-                CHANGE
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {requests.length > 0 && (
-        <div className="space-y-1">
-          <p className="font-mono text-2xs uppercase tracking-wider text-grey-light">REQUESTS</p>
-          {requests.slice(0, 6).map((row) => (
-            <div key={row.id} className="border-l border-grey-mid pl-2">
-              <p className="font-mono text-xs text-white">
-                {row.plate}
-                {row.previousPlate ? (
-                  <span className="text-grey-light"> (WAS {row.previousPlate})</span>
-                ) : null}
-              </p>
-              <p className="font-mono text-2xs uppercase text-grey-light">
-                {describeRequestStatus(row.status)}
-                {row.reason ? ` · ${row.reason}` : ''}
-              </p>
-              {row.reviewNote && (
-                <p className="font-mono text-2xs text-grey-light">MANAGER: {row.reviewNote}</p>
+              {area.notes && (
+                <p className="font-mono text-xs text-grey-light">{area.notes}</p>
               )}
-            </div>
-          ))}
-        </div>
+
+              {activeInArea.length === 0 ? (
+                <p className="font-mono text-xs text-grey-light">
+                  NO STAFF PLATE ON FILE YET.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {activeInArea.map((row) => (
+                    <div
+                      key={row.id}
+                      className="flex items-center justify-between gap-3 border border-grey-mid px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-mono text-lg tracking-[0.2em] text-white">
+                          {row.plate}
+                        </p>
+                        <p className="font-mono text-2xs uppercase text-grey-light">
+                          {describePlateStatus(row.status)} ·{' '}
+                          {row.enteredInSystem
+                            ? 'IN THE SYSTEM'
+                            : 'NOT IN THE SYSTEM YET'}
+                        </p>
+                      </div>
+                      {canAssign && (
+                        <button
+                          type="button"
+                          onClick={() => openChange(area, row)}
+                          className="shrink-0 border border-grey-mid px-3 py-2 font-mono text-2xs uppercase text-white"
+                        >
+                          CHANGE
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {area.requests.length > 0 && (
+                <div className="space-y-1">
+                  <p className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+                    REQUESTS
+                  </p>
+                  {area.requests.slice(0, 6).map((row) => (
+                    <div key={row.id} className="border-l border-grey-mid pl-2">
+                      <p className="font-mono text-xs text-white">
+                        {row.plate}
+                        {row.previousPlate ? (
+                          <span className="text-grey-light"> (WAS {row.previousPlate})</span>
+                        ) : null}
+                      </p>
+                      <p className="font-mono text-2xs uppercase text-grey-light">
+                        {describeRequestStatus(row.status)}
+                        {row.reason ? ` · ${row.reason}` : ''}
+                      </p>
+                      {row.reviewNote && (
+                        <p className="font-mono text-2xs text-grey-light">
+                          MANAGER: {row.reviewNote}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {areaForm ? (
+                <form onSubmit={submit} className="space-y-3 border-t border-grey-mid pt-3">
+                  <p className="font-mono text-xs uppercase tracking-wider text-white">
+                    {areaForm.replacePlateId
+                      ? `CHANGE ${
+                          activeInArea.find((row) => row.id === areaForm.replacePlateId)?.plate ??
+                          'PLATE'
+                        } IN ${area.name}`
+                      : activeInArea.length > 0
+                        ? `ADD ANOTHER PLATE TO ${area.name}`
+                        : `ADD MY NUMBER PLATE TO ${area.name}`}
+                  </p>
+                  <input
+                    value={areaForm.plate}
+                    onChange={(e) =>
+                      setForm((current) =>
+                        current
+                          ? { ...current, plate: normalisePlate(e.target.value).slice(0, 6) }
+                          : current,
+                      )
+                    }
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    maxLength={6}
+                    placeholder="ABC123"
+                    className="w-full border border-grey-mid bg-black px-3 py-3 text-center font-mono text-2xl tracking-[0.3em] text-white outline-none focus:border-white"
+                  />
+                  <textarea
+                    value={areaForm.reason}
+                    onChange={(e) =>
+                      setForm((current) =>
+                        current ? { ...current, reason: e.target.value } : current,
+                      )
+                    }
+                    rows={2}
+                    placeholder={
+                      activeInArea.length > 0
+                        ? 'WHY IS THIS CHANGING? (REQUIRED)'
+                        : 'OPTIONAL NOTE'
+                    }
+                    className="w-full border border-grey-mid bg-black px-2 py-2 font-sans text-sm text-white outline-none focus:border-white"
+                  />
+                  {error && <p className="font-mono text-xs text-danger">{error}</p>}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForm(null)
+                        setError('')
+                      }}
+                      className="border border-grey-mid py-2 font-mono text-xs uppercase text-white"
+                    >
+                      CANCEL
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submitting || areaForm.plate.length === 0}
+                      className="border border-white bg-white py-2 font-mono text-xs font-bold uppercase text-black disabled:opacity-40"
+                    >
+                      {submitting ? 'SENDING…' : 'SEND FOR APPROVAL'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                canAssign && (
+                  <button
+                    type="button"
+                    onClick={() => openAdd(area)}
+                    className="w-full border border-grey-mid py-2 font-mono text-xs uppercase tracking-wider text-white"
+                  >
+                    + {activeInArea.length > 0 ? 'ADD ANOTHER PLATE' : 'ADD MY NUMBER PLATE'}
+                  </button>
+                )
+              )}
+            </section>
+          )
+        })
       )}
 
       {message && <p className="font-mono text-xs text-success">{message}</p>}
-
-      {form ? (
-        <form onSubmit={submit} className="space-y-3 border-t border-grey-mid pt-3">
-          <p className="font-mono text-xs uppercase tracking-wider text-white">
-            {form.replacePlateId
-              ? `CHANGE ${activePlates.find((row) => row.id === form.replacePlateId)?.plate ?? 'PLATE'}`
-              : activePlates.length > 0
-                ? 'ADD ANOTHER PLATE'
-                : 'ADD MY NUMBER PLATE'}
-          </p>
-          <input
-            value={form.plate}
-            onChange={(e) =>
-              setForm((current) =>
-                current
-                  ? { ...current, plate: normalisePlate(e.target.value).slice(0, 6) }
-                  : current,
-              )
-            }
-            autoComplete="off"
-            autoCapitalize="characters"
-            autoCorrect="off"
-            spellCheck={false}
-            maxLength={6}
-            placeholder="ABC123"
-            className="w-full border border-grey-mid bg-black px-3 py-3 text-center font-mono text-2xl tracking-[0.3em] text-white outline-none focus:border-white"
-          />
-          <textarea
-            value={form.reason}
-            onChange={(e) =>
-              setForm((current) => (current ? { ...current, reason: e.target.value } : current))
-            }
-            rows={2}
-            placeholder={
-              activePlates.length > 0
-                ? 'WHY IS THIS CHANGING? (REQUIRED)'
-                : 'OPTIONAL NOTE'
-            }
-            className="w-full border border-grey-mid bg-black px-2 py-2 font-sans text-sm text-white outline-none focus:border-white"
-          />
-          {error && <p className="font-mono text-xs text-danger">{error}</p>}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setForm(null)
-                setError('')
-              }}
-              className="border border-grey-mid py-2 font-mono text-xs uppercase text-white"
-            >
-              CANCEL
-            </button>
-            <button
-              type="submit"
-              disabled={submitting || form.plate.length === 0}
-              className="border border-white bg-white py-2 font-mono text-xs font-bold uppercase text-black disabled:opacity-40"
-            >
-              {submitting ? 'SENDING…' : 'SEND FOR APPROVAL'}
-            </button>
-          </div>
-        </form>
-      ) : (
-        <button
-          type="button"
-          onClick={openAdd}
-          className="w-full border border-grey-mid py-2 font-mono text-xs uppercase tracking-wider text-white"
-        >
-          + {activePlates.length > 0 ? 'ADD ANOTHER PLATE' : 'ADD MY NUMBER PLATE'}
-        </button>
-      )}
     </div>
   )
 }
