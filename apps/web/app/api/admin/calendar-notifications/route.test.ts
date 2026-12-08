@@ -170,6 +170,33 @@ describe('POST /api/admin/calendar-notifications', () => {
     })
   })
 
+  it('writes a recipient only for EVERYONE + specific people (no whole-venue audience)', async () => {
+    const res = await POST(request(body({ staffIds: ['floor'], audiences: [] })))
+    expect(res.status).toBe(201)
+    const noticeData = mocks.tx.notice.create.mock.calls[0][0].data
+    expect(noticeData.audiences).toBeUndefined()
+    expect(noticeData.recipients).toEqual({ create: [{ staffId: 'floor' }] })
+  })
+
+  it('rejects an empty MANAGERS or ADMIN target with 422', async () => {
+    mocks.prisma.staff.findMany.mockResolvedValue([
+      { id: 'floor', role: 'STAFF', departmentId: 'bar', sections: [], positions: [] },
+    ])
+    const managers = await POST(
+      request(body({ visibility: 'MANAGERS', audiences: [], staffIds: [] })),
+    )
+    expect(managers.status).toBe(422)
+
+    mocks.prisma.staff.findMany.mockResolvedValue([
+      { id: 'mgr', role: 'MANAGER', departmentId: 'bar', sections: [], positions: [] },
+    ])
+    const admins = await POST(
+      request(body({ visibility: 'ADMIN', audiences: [], staffIds: [] })),
+    )
+    expect(admins.status).toBe(422)
+    expect(mocks.tx.notice.create).not.toHaveBeenCalled()
+  })
+
   it('rejects an explicit person who is not active at the venue', async () => {
     const res = await POST(request(body({ staffIds: ['ghost'] })))
     expect(res.status).toBe(422)

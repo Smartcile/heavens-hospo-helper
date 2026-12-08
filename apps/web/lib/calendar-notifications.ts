@@ -14,7 +14,7 @@
 // An explicit person must be eligible for the chosen visibility, and a person
 // who is not active at the venue is rejected — never silently dropped.
 
-import { dateKeysBetween, isValidTime } from '@/lib/calendar'
+import { isValidTime } from '@/lib/calendar'
 import type { NoticeAudienceKind, NoticeAudienceRow } from '@/lib/notice-audience'
 import {
   describeRecurrence,
@@ -227,13 +227,17 @@ export function notificationNoticeEndsAt(input: {
   }
 
   if (parsed.count) {
-    // COUNT is consumed from the series start. Expand with a safe upper bound
-    // for the supported subset; 500 occurrences is the form's own cap.
+    // COUNT is consumed from the series start. This bound covers every emitted
+    // occurrence (weekly BYDAY can emit up to 7 per week), so the last expanded
+    // date is the real last occurrence — never a capped earlier date. If the
+    // expansion somehow falls short, treat the end as indefinite rather than
+    // claiming a wrong final date.
     const spanDays = parsed.freq === 'WEEKLY'
       ? parsed.count * parsed.interval * 7 + 1
       : parsed.count * parsed.interval + 1
-    const bound = new Date(startsAt.getTime() + Math.min(spanDays, 4000) * 86_400_000)
+    const bound = new Date(startsAt.getTime() + spanDays * 86_400_000)
     const occurrences = expandRrule(startsAt, recurrenceRule, startsAt, bound)
+    if (occurrences.length < parsed.count) return null
     const last = occurrences[occurrences.length - 1]
     if (!last) return endsAt
     return new Date(last.getTime() + duration)
@@ -346,6 +350,9 @@ export function normaliseRecurrenceRule(raw: unknown): RecurrenceRuleResult {
   if (parsed.freq !== 'DAILY' && parsed.freq !== 'WEEKLY') {
     return { ok: false, error: 'ONLY DAILY OR WEEKLY REPEATS ARE SUPPORTED' }
   }
+  if (parsed.interval > 52) {
+    return { ok: false, error: 'A REPEAT CANNOT BE MORE THAN 52 DAYS OR WEEKS APART' }
+  }
   if (parsed.byDay.length > 0 && parsed.freq !== 'WEEKLY') {
     return { ok: false, error: 'BYDAY ONLY APPLIES TO A WEEKLY REPEAT' }
   }
@@ -446,7 +453,12 @@ export function buildNotificationRecipients(
   }
 
   const pool = staff.filter((s) => roleEligible(visibility, s.role))
-  const audienceMatched = audiences.length === 0 ? pool : pool.filter((s) => audienceMatches(s, audiences))
+  // An explicit list with no audiences is the target. Falling back to the whole
+  // eligible pool here would widen a manager-only edit on every re-save, because
+  // MANAGERS/ADMIN never persist audiences.
+  const audienceMatched = audiences.length === 0
+    ? (explicit.length > 0 ? [] : pool)
+    : pool.filter((s) => audienceMatches(s, audiences))
   const recipientIds = [...new Set([...audienceMatched.map((s) => s.id), ...explicit])].sort()
   if (recipientIds.length === 0) {
     // No recipients + no audiences would make the Notice whole-venue, which
@@ -503,20 +515,6 @@ export function calendarNotificationOccurrences(
       startsAt: start,
       endsAt: notification.endsAt ? new Date(start.getTime() + duration) : null,
     }))
-}
-
-/** The distinct day keys an occurrence list covers, clipped to the window. */
-export function calendarNotificationDayKeys(
-  notification: CalendarNotificationLike,
-  windowStart: Date,
-  windowEnd: Date,
-): string[] {
-  const keys = new Set<string>()
-  for (const occurrence of calendarNotificationOccurrences(notification, windowStart, windowEnd)) {
-    const end = occurrence.endsAt ?? occurrence.startsAt
-    for (const key of dateKeysBetween(occurrence.startsAt, end)) keys.add(key)
-  }
-  return [...keys].sort()
 }
 
 /** Human label for the wrapper, e.g. "EVERY WEEK ON MON · UNTIL 12-11-2026". */

@@ -35,6 +35,20 @@ describe('expandRrule', () => {
     expect(out.map(stamp)).toEqual(['2026-11-01', '2026-11-02', '2026-11-03'])
   })
 
+  it('includes the UNTIL day for a timed series (date-only = end of day)', () => {
+    const out = expandRrule(
+      new Date('2026-11-01T09:00:00.000Z'),
+      'FREQ=DAILY;UNTIL=20261103',
+      day('2026-11-01'),
+      day('2026-11-10'),
+    )
+    expect(out.map((d) => d.toISOString())).toEqual([
+      '2026-11-01T09:00:00.000Z',
+      '2026-11-02T09:00:00.000Z',
+      '2026-11-03T09:00:00.000Z',
+    ])
+  })
+
   it('counts from the series start, not from the window', () => {
     const out = expandRrule(
       day('2026-11-01'),

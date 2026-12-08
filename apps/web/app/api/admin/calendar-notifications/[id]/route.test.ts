@@ -69,6 +69,8 @@ beforeEach(() => {
   mocks.guardAccess.mockResolvedValue(null)
   mocks.prisma.calendarNotification.findFirst.mockResolvedValue(existing())
   mocks.prisma.staff.findMany.mockResolvedValue([
+    { id: 'admin', role: 'ADMIN', departmentId: 'bar', sections: [], positions: [] },
+    { id: 'mgr', role: 'MANAGER', departmentId: 'bar', sections: [], positions: [] },
     { id: 'floor', role: 'STAFF', departmentId: 'bar', sections: [], positions: [] },
   ])
   mocks.prisma.department.count.mockResolvedValue(1)
@@ -122,6 +124,25 @@ describe('PUT /api/admin/calendar-notifications/[id]', () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'v1'))
     expect((await PUT(request(body({ visibility: 'ADMIN' })), params)).status).toBe(403)
     expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('preserves a MANAGERS prefill of explicit people without widening it', async () => {
+    mocks.prisma.calendarNotification.findFirst.mockResolvedValue(
+      existing({ visibility: 'MANAGERS' }),
+    )
+    // The form prefills resolved recipientIds as specific people and sends no
+    // audiences. Re-saving must not add every other manager.
+    const res = await PUT(
+      request(body({ visibility: 'MANAGERS', audiences: [], staffIds: ['mgr'] })),
+      params,
+    )
+    expect(res.status).toBe(200)
+    const data = mocks.tx.notice.update.mock.calls[0][0].data
+    expect(data.audiences).toEqual({ deleteMany: {}, create: [] })
+    expect(data.recipients).toEqual({
+      deleteMany: {},
+      create: [{ staffId: 'mgr' }],
+    })
   })
 })
 

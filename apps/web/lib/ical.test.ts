@@ -117,6 +117,28 @@ describe('parseIcs recurrence (delegated expander)', () => {
     expect(events[1].endsAt?.toISOString()).toBe('2026-10-12T09:30:00.000Z')
   })
 
+  it('keeps an all-day feed occurrence on its date-only UNTIL day', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-01T00:00:00.000Z'))
+
+    const events = parseIcs([
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:allday@example.com',
+      'DTSTART;VALUE=DATE:20261102',
+      'RRULE:FREQ=DAILY;UNTIL=20261104',
+      'SUMMARY:ALL DAY RUN',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n'))
+
+    expect(events.map((e) => e.uid)).toEqual([
+      'allday@example.com_20261102',
+      'allday@example.com_20261103',
+      'allday@example.com_20261104',
+    ])
+  })
+
   it('still skips EXDATE days and keeps the seed fallback', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-11-01T00:00:00.000Z'))

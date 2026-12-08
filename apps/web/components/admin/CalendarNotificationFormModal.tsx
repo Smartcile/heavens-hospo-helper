@@ -7,6 +7,7 @@ import { Select } from '@/components/ui/Select'
 import { Textarea } from '@/components/ui/Textarea'
 import { Modal } from '@/components/ui/Modal'
 import { AudiencePicker, type AudienceRow } from '@/components/admin/AudiencePicker'
+import { localDayKey } from '@/lib/date-nav'
 import {
   CALENDAR_NOTIFICATION_KINDS,
   buildRecurrenceRule,
@@ -57,7 +58,9 @@ const PRIORITIES = [
 const DOW = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
 
 function todayKey(): string {
-  return new Date().toISOString().slice(0, 10)
+  // Device/venue-local today, not the UTC date (a NZ evening is already
+  // "tomorrow" in UTC and would open the form on the wrong day).
+  return localDayKey()
 }
 
 function dateOf(iso: string | null | undefined): string {

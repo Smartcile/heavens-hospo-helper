@@ -134,6 +134,8 @@ export async function GET() {
       })),
     )
     .sort((a, b) => a.startsAt.localeCompare(b.startsAt))
+    // A daily notification can produce ~60 rows by itself; cap the phone list
+    // rather than let a single infinite rule dominate the schedule screen.
     .slice(0, 100)
 
   return NextResponse.json({

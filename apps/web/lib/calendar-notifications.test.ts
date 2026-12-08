@@ -4,7 +4,6 @@ import {
   buildCalendarNotificationFields,
   buildNotificationRecipients,
   buildRecurrenceRule,
-  calendarNotificationDayKeys,
   calendarNotificationKind,
   calendarNotificationOccurrences,
   describeNotificationRecurrence,
@@ -13,6 +12,7 @@ import {
   parseRecurrenceBuilder,
   type NotificationAudienceStaff,
 } from '@/lib/calendar-notifications'
+import { noticeAppliesTo } from '@/lib/notice-audience'
 
 const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`)
 
@@ -102,6 +102,18 @@ describe('buildCalendarNotificationFields', () => {
       expect(result.value.noticeEndsAt?.toISOString()).toBe('2026-11-14T17:00:00.000Z')
     }
   })
+
+  it('computes the true last COUNT occurrence beyond the old expansion cap', () => {
+    // 100 daily occurrences every 52 days spans ~5,148 days. A capped
+    // expansion would claim a wrong (earlier) end date.
+    const result = fields({ recurrenceRule: 'FREQ=DAILY;INTERVAL=52;COUNT=100' })
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      const startsAt = new Date('2026-11-12T09:00:00Z')
+      const expected = new Date(startsAt.getTime() + 99 * 52 * 86_400_000 + 8 * 3_600_000)
+      expect(result.value.noticeEndsAt?.toISOString()).toBe(expected.toISOString())
+    }
+  })
 })
 
 describe('recurrence builder', () => {
@@ -131,6 +143,8 @@ describe('recurrence builder', () => {
     expect(normaliseRecurrenceRule('FREQ=DAILY;BYDAY=MO')).toMatchObject({ ok: false })
     expect(normaliseRecurrenceRule('FREQ=DAILY;UNTIL=20261120;COUNT=2')).toMatchObject({ ok: false })
     expect(normaliseRecurrenceRule('FREQ=DAILY;COUNT=501')).toMatchObject({ ok: false })
+    expect(normaliseRecurrenceRule('FREQ=DAILY;INTERVAL=53')).toMatchObject({ ok: false })
+    expect(normaliseRecurrenceRule('FREQ=WEEKLY;INTERVAL=53;BYDAY=MO')).toMatchObject({ ok: false })
     expect(normaliseRecurrenceRule('NONSENSE')).toMatchObject({ ok: false })
   })
 })
@@ -162,6 +176,40 @@ describe('visibility and targets', () => {
       ok: true,
       value: { audiences: [{ kind: 'DEPARTMENT', targetId: 'bar' }], recipientIds: ['floor'] },
     })
+  })
+
+  it('EVERYONE with only specific people is recipient-targeted, not whole-venue', () => {
+    const result = buildNotificationRecipients('EVERYONE', [], ['floor'], staff)
+    expect(result).toEqual({ ok: true, value: { audiences: [], recipientIds: ['floor'] } })
+
+    // The notice predicate must agree: one recipient, not the whole venue.
+    const targeting = { departmentId: null, audiences: [], recipientIds: ['floor'] }
+    expect(
+      noticeAppliesTo(targeting, {
+        staffId: 'floor',
+        departmentId: 'bar',
+        sectionIds: new Set(),
+        positionIds: new Set(),
+      }),
+    ).toBe(true)
+    expect(
+      noticeAppliesTo(targeting, {
+        staffId: 'mgr',
+        departmentId: 'bar',
+        sectionIds: new Set(),
+        positionIds: new Set(),
+      }),
+    ).toBe(false)
+  })
+
+  it('MANAGERS with only specific people keeps exactly that list', () => {
+    const result = buildNotificationRecipients('MANAGERS', [], ['chef'], staff)
+    expect(result).toEqual({ ok: true, value: { audiences: [], recipientIds: ['chef'] } })
+  })
+
+  it('ADMIN with a specific admin keeps only that admin', () => {
+    const result = buildNotificationRecipients('ADMIN', [], ['admin'], staff)
+    expect(result).toEqual({ ok: true, value: { audiences: [], recipientIds: ['admin'] } })
   })
 
   it('MANAGERS resolves managers and admins matching the audience, with no audiences', () => {
@@ -219,8 +267,8 @@ describe('occurrences', () => {
     expect(out).toHaveLength(1)
   })
 
-  it('clips a multi-day block to every covered day', () => {
-    const keys = calendarNotificationDayKeys(
+  it('keeps a multi-day block duration on the occurrence', () => {
+    const out = calendarNotificationOccurrences(
       {
         startsAt: day('2026-11-12'),
         endsAt: new Date('2026-11-14T23:59:00Z'),
@@ -228,7 +276,25 @@ describe('occurrences', () => {
       day('2026-11-01'),
       new Date('2026-11-30T23:59:00Z'),
     )
-    expect(keys).toEqual(['2026-11-12', '2026-11-13', '2026-11-14'])
+    expect(out).toHaveLength(1)
+    expect(out[0].endsAt?.toISOString()).toBe('2026-11-14T23:59:00.000Z')
+  })
+
+  it('includes the final timed occurrence on a date-only UNTIL', () => {
+    const out = calendarNotificationOccurrences(
+      {
+        startsAt: new Date('2026-11-12T09:00:00Z'),
+        endsAt: new Date('2026-11-12T17:00:00Z'),
+        recurrenceRule: 'FREQ=DAILY;UNTIL=20261114',
+      },
+      day('2026-11-12'),
+      day('2026-11-30'),
+    )
+    expect(out.map((o) => o.startsAt.toISOString().slice(0, 10))).toEqual([
+      '2026-11-12',
+      '2026-11-13',
+      '2026-11-14',
+    ])
   })
 
   it('expands a recurring notification and keeps the first duration', () => {

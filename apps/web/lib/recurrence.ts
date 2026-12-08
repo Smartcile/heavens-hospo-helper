@@ -26,13 +26,20 @@ function parseRule(rule: string): Record<string, string> {
   return parsed
 }
 
-/** Parse an RRULE UNTIL value (YYYYMMDD or YYYYMMDDTHHMMSS, optional Z). */
+/**
+ * Parse an RRULE UNTIL value (YYYYMMDD or YYYYMMDDTHHMMSS, optional Z).
+ * A date-only UNTIL includes that whole day (RFC 5545 semantics): a 09:00 daily
+ * event ending 20 Nov must still occur on 20 Nov. Parsing it as midnight would
+ * drop the final occurrence. All-day feeds start at midnight, so they are
+ * unchanged.
+ */
 function parseUntil(value: string): Date | null {
   const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2}))?Z?$/.exec(value.trim().toUpperCase())
   if (!m) return null
-  return new Date(
-    Date.UTC(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : 0, m[5] ? +m[5] : 0, m[6] ? +m[6] : 0),
-  )
+  if (!m[4]) {
+    return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], 23, 59, 59, 999))
+  }
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]))
 }
 
 /**
