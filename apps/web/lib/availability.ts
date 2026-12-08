@@ -54,6 +54,9 @@ export interface AvailabilityEntry {
   lockedAt: string | null
   lockedById: string | null
   lockedReason: string | null
+  /** When this day was last declined (ISO). Kept after a restore so the day
+   *  shows a "was declined" marker; cleared by a later write/approval. */
+  declinedAt: string | null
 }
 
 export interface AvailabilitySeries {
@@ -196,6 +199,7 @@ export function proposalToEntry(input: {
     lockedAt: null,
     lockedById: null,
     lockedReason: null,
+    declinedAt: null,
   }
 }
 
@@ -271,6 +275,71 @@ export function sameAvailability(
 ): boolean {
   if (!current) return false
   return availabilitySignature(current) === availabilitySignature(next)
+}
+
+/**
+ * The part of an APPROVED day a DECLINE restores. Only the availability fields,
+ * the time-off flag and the approved status — never the lock, series membership,
+ * notes or review stamps (restoring those would resurrect a manager action).
+ */
+export interface AvailabilitySnapshot {
+  status: 'APPROVED'
+  type: AvailabilityType
+  isAllDay: boolean
+  windows: AvailabilityWindow[]
+  timeOff: boolean
+}
+
+/** A restored snapshot's typed row fields (same shape, validated on read). */
+export type RestoredAvailability = AvailabilitySnapshot
+
+/**
+ * True only for an existing APPROVED row: a PENDING declaration is the one that
+ * must capture what it replaces, a PENDING row keeps the earliest snapshot it
+ * already carries, and a DECLINED row's "original" is DEFAULT (nothing to
+ * restore).
+ */
+export function shouldCapturePrevious(row: { status?: string | null } | null | undefined): boolean {
+  return !!row && row.status === 'APPROVED'
+}
+
+/**
+ * Snapshot an APPROVED day before a PENDING declaration overwrites it. Windows
+ * go through the shared normaliser (legacy single-window rows are included), so
+ * a restored day renders and conflicts exactly like any other day.
+ */
+export function availabilitySnapshot(row: {
+  type: AvailabilityType
+  isAllDay: boolean
+  startTime?: string | null
+  endTime?: string | null
+  windows?: AvailabilityWindow[] | null
+  timeOff: boolean
+}): AvailabilitySnapshot {
+  return {
+    status: 'APPROVED',
+    type: row.type,
+    isAllDay: row.isAllDay,
+    windows: entryWindows(row),
+    timeOff: row.timeOff,
+  }
+}
+
+/**
+ * Read a stored `previousState` snapshot. Only an APPROVED snapshot is ever
+ * restored — a PENDING/DECLINED proposal is not a previous state — and a
+ * windowed day with no readable windows is treated as unreadable (null), so a
+ * malformed snapshot can never wipe a day.
+ */
+export function restoreSnapshot(value: unknown): RestoredAvailability | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const raw = value as Record<string, unknown>
+  if (raw.status !== 'APPROVED') return null
+  if (raw.type !== 'AVAILABLE' && raw.type !== 'UNAVAILABLE' && raw.type !== 'PREFERRED') return null
+  if (typeof raw.isAllDay !== 'boolean' || typeof raw.timeOff !== 'boolean') return null
+  const windows = raw.isAllDay ? [] : normaliseWindows(raw.windows)
+  if (!raw.isAllDay && windows.length === 0) return null
+  return { status: 'APPROVED', type: raw.type, isAllDay: raw.isAllDay, windows, timeOff: raw.timeOff }
 }
 
 export interface RequestPayloadWithDates {

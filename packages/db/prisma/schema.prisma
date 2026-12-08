@@ -1827,6 +1827,15 @@ model StaffAvailability {
   reviewNote    String? // manager's note on approve/decline
   reviewedById  String?
   reviewedAt    DateTime?
+  // A worker's PENDING declaration overwrites the row in place. `previousState`
+  // snapshots the APPROVED day it replaced (windows + timeOff only) so a
+  // DECLINE can restore the day to the state immediately before the
+  // declaration. Cleared by any APPROVED write (approval, admin override).
+  previousState Json?
+  // When this day was last declined. A restored day keeps this stamp so the
+  // UI can show a "was declined" marker; a later write/approval clears it and
+  // the permanent record stays in the SYSTEM revert comment / history.
+  declinedAt    DateTime?
   // Day-level lock. Stamped on a SINGLE-DAY approval / apply only; a series
   // (or any multi-day write) is never locked, so its days stay protected by
   // the weekly cut-off gate and the edit-request path instead. Can also be set

@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NextRequest } from 'next/server'
 
-const { db, getServerSession, guardAccess, getManagerVenueId, cancelPendingAvailability, supersedeRequestsCoveredBy } = vi.hoisted(() => ({
+const { db, getServerSession, guardAccess, getManagerVenueId, cancelPendingAvailability, supersedeRequestsCoveredBy, mirrorAvailabilityCommentNotes } = vi.hoisted(() => ({
   db: {
     staffAvailability: {
       updateMany: vi.fn(),
       findMany: vi.fn(),
+    },
+    availabilityComment: {
+      create: vi.fn(),
     },
   },
   getServerSession: vi.fn(),
@@ -13,14 +16,16 @@ const { db, getServerSession, guardAccess, getManagerVenueId, cancelPendingAvail
   getManagerVenueId: vi.fn(),
   cancelPendingAvailability: vi.fn(),
   supersedeRequestsCoveredBy: vi.fn(),
+  mirrorAvailabilityCommentNotes: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ getManagerVenueId }))
-vi.mock('@hospo-ops/db', () => ({ prisma: db }))
+vi.mock('@hospo-ops/db', () => ({ prisma: db, Prisma: { DbNull: null } }))
 vi.mock('@/lib/availability.server', () => ({ cancelPendingAvailability, supersedeRequestsCoveredBy }))
+vi.mock('@/lib/availability-comments.server', () => ({ mirrorAvailabilityCommentNotes }))
 
 import { POST } from './route'
 
@@ -35,6 +40,7 @@ beforeEach(() => {
   getManagerVenueId.mockReturnValue('v1')
   db.staffAvailability.updateMany.mockResolvedValue({ count: 2 })
   db.staffAvailability.findMany.mockResolvedValue([])
+  db.availabilityComment.create.mockResolvedValue({ id: 'c1' })
   supersedeRequestsCoveredBy.mockResolvedValue(0)
 })
 
@@ -91,6 +97,10 @@ describe('POST /api/admin/availability/review APPROVE lock rule', () => {
     const data = db.staffAvailability.updateMany.mock.calls[0][0].data
     expect(data.lockedAt).toBeInstanceOf(Date)
     expect(data.lockedById).toBe('u1')
+    // An approval is the new truth: the captured previous state and the
+    // "was declined" marker never survive it.
+    expect(data.previousState).toBeNull()
+    expect(data.declinedAt).toBeNull()
     expect(supersedeRequestsCoveredBy).toHaveBeenCalledWith({
       staffId: 'st1',
       venueId: 'v1',
@@ -125,9 +135,14 @@ describe('POST /api/admin/availability/review APPROVE lock rule', () => {
   })
 
   it('never locks on a decline and does not supersede', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([{
+      id: 'a1', staffId: 'st1', date: new Date('2026-12-04T00:00:00Z'), seriesId: null, previousState: null,
+    }])
+
     await POST(req({ action: 'DECLINE', ids: ['a1'] }))
 
     const data = db.staffAvailability.updateMany.mock.calls[0][0].data
+    expect(data.status).toBe('DECLINED')
     expect(data).not.toHaveProperty('lockedAt')
     expect(supersedeRequestsCoveredBy).not.toHaveBeenCalled()
   })
@@ -151,6 +166,139 @@ describe('POST /api/admin/availability/review APPROVE lock rule', () => {
       actorId: 'u1',
     })
     expect(await res.json()).toEqual({ updated: 2, superseded: 2 })
+  })
+})
+
+describe('POST /api/admin/availability/review DECLINE restore (#250)', () => {
+  const snapshot = (over: Record<string, unknown> = {}) => ({
+    status: 'APPROVED', type: 'AVAILABLE', isAllDay: true, windows: [], timeOff: false, ...over,
+  })
+  const pendingRow = (over: Record<string, unknown> = {}) => ({
+    id: 'a1',
+    staffId: 'st1',
+    date: new Date('2026-12-04T00:00:00Z'),
+    seriesId: null,
+    previousState: snapshot(),
+    ...over,
+  })
+
+  it('restores the captured APPROVED state, stamps declinedAt and writes a SYSTEM comment', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([pendingRow()])
+
+    const res = await POST(req({ action: 'DECLINE', ids: ['a1'], reviewNote: 'NO COVER' }))
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ updated: 1, superseded: 0, reverted: ['2026-12-04'] })
+    // Only PENDING rows are loaded, and each per-row write re-checks PENDING so
+    // two managers cannot double-restore the declaration.
+    expect(db.staffAvailability.findMany.mock.calls[0][0].where).toMatchObject({
+      id: { in: ['a1'] }, venueId: 'v1', deletedAt: null, status: 'PENDING',
+    })
+    const call = db.staffAvailability.updateMany.mock.calls[0][0]
+    expect(call.where).toEqual({ id: 'a1', status: 'PENDING' })
+    expect(call.data).toMatchObject({
+      type: 'AVAILABLE',
+      isAllDay: true,
+      timeOff: false,
+      status: 'APPROVED',
+      reviewedById: 'u1',
+      reviewNote: 'NO COVER',
+      previousState: null,
+    })
+    expect(call.data.declinedAt).toBeInstanceOf(Date)
+    expect(call.data.startTime).toBeNull()
+    expect(call.data.endTime).toBeNull()
+    expect(supersedeRequestsCoveredBy).not.toHaveBeenCalled()
+
+    expect(db.availabilityComment.create).toHaveBeenCalledTimes(1)
+    const comment = db.availabilityComment.create.mock.calls[0][0].data
+    expect(comment).toMatchObject({
+      venueId: 'v1',
+      staffId: 'st1',
+      date: new Date('2026-12-04T00:00:00Z'),
+      source: 'SYSTEM',
+    })
+    expect(comment.body).toContain('DECLINED 04-12-2026')
+    expect(comment.body).toContain('REVERTED TO ALL DAY AVAILABLE')
+    expect(comment.body).toContain('NO COVER')
+    expect(mirrorAvailabilityCommentNotes).toHaveBeenCalledWith('st1', '2026-12-04')
+  })
+
+  it('restores a windowed day to its captured windows', async () => {
+    const windows = [
+      { type: 'UNAVAILABLE', startTime: '00:00', endTime: '09:00' },
+      { type: 'AVAILABLE', startTime: '09:00', endTime: '17:00' },
+      { type: 'UNAVAILABLE', startTime: '17:00', endTime: '24:00' },
+    ]
+    db.staffAvailability.findMany.mockResolvedValueOnce([
+      pendingRow({ previousState: snapshot({ isAllDay: false, type: 'UNAVAILABLE', windows }) }),
+    ])
+
+    const res = await POST(req({ action: 'DECLINE', ids: ['a1'] }))
+
+    expect(await res.json()).toEqual({ updated: 1, superseded: 0, reverted: ['2026-12-04'] })
+    const data = db.staffAvailability.updateMany.mock.calls[0][0].data
+    expect(data.isAllDay).toBe(false)
+    expect(data.type).toBe('UNAVAILABLE')
+    expect(data.segments).toEqual(windows)
+    const comment = db.availabilityComment.create.mock.calls[0][0].data
+    expect(comment.body).toContain('REVERTED TO 00:00–09:00 +2')
+  })
+
+  it('keeps the declined proposal on a day with no previous state', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([pendingRow({ previousState: null })])
+
+    const res = await POST(req({ action: 'DECLINE', ids: ['a1'] }))
+
+    expect(await res.json()).toEqual({ updated: 1, superseded: 0, reverted: [] })
+    const data = db.staffAvailability.updateMany.mock.calls[0][0].data
+    expect(data.status).toBe('DECLINED')
+    expect(data.declinedAt).toBeInstanceOf(Date)
+    expect(data.previousState).toBeNull()
+    // The proposal stays visible; only a revert earns a SYSTEM comment.
+    expect(db.availabilityComment.create).not.toHaveBeenCalled()
+    expect(mirrorAvailabilityCommentNotes).not.toHaveBeenCalled()
+  })
+
+  it('handles a mixed snapshot / no-snapshot selection', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([
+      pendingRow(),
+      pendingRow({ id: 'a2', date: new Date('2026-12-05T00:00:00Z'), previousState: null }),
+    ])
+    db.staffAvailability.updateMany.mockResolvedValue({ count: 1 })
+
+    const res = await POST(req({ action: 'DECLINE', ids: ['a1', 'a2'] }))
+
+    expect(await res.json()).toEqual({ updated: 2, superseded: 0, reverted: ['2026-12-04'] })
+    expect(db.staffAvailability.updateMany.mock.calls.map((c) => c[0].data.status))
+      .toEqual(['APPROVED', 'DECLINED'])
+    expect(db.availabilityComment.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not act on a row a concurrent manager already resolved', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([pendingRow()])
+    db.staffAvailability.updateMany.mockResolvedValue({ count: 0 })
+
+    const res = await POST(req({ action: 'DECLINE', ids: ['a1'] }))
+
+    expect(await res.json()).toEqual({ updated: 0, superseded: 0, reverted: [] })
+    expect(db.availabilityComment.create).not.toHaveBeenCalled()
+  })
+
+  it('restores every pending occurrence of a series decline', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([
+      pendingRow(),
+      pendingRow({ id: 'a2', date: new Date('2026-12-11T00:00:00Z') }),
+    ])
+
+    const res = await POST(req({ action: 'DECLINE', seriesId: 's1', staffId: 'st1' }))
+
+    expect(db.staffAvailability.findMany.mock.calls[0][0].where).toEqual({
+      seriesId: 's1', staffId: 'st1', venueId: 'v1', deletedAt: null, status: 'PENDING',
+    })
+    expect(await res.json()).toEqual({ updated: 2, superseded: 0, reverted: ['2026-12-04', '2026-12-11'] })
+    expect(db.staffAvailability.updateMany).toHaveBeenCalledTimes(2)
+    expect(db.availabilityComment.create).toHaveBeenCalledTimes(2)
   })
 })
 

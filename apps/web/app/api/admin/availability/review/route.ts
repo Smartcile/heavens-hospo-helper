@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { prisma } from '@hospo-ops/db'
+import { prisma, Prisma } from '@hospo-ops/db'
 import { getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
-import { approvalLockFields } from '@/lib/availability'
+import { approvalLockFields, describeWindows, restoreSnapshot } from '@/lib/availability'
+import { mirrorAvailabilityCommentNotes } from '@/lib/availability-comments.server'
 import { formatDateKey } from '@/lib/scheduling'
+import { formatDateDMY } from '@/lib/date-nav'
 import { cancelPendingAvailability, supersedeRequestsCoveredBy } from '@/lib/availability.server'
 
 // Confirm, decline or cancel declared availability. `ids` reviews individual
@@ -13,6 +15,12 @@ import { cancelPendingAvailability, supersedeRequestsCoveredBy } from '@/lib/ava
 // weekly series in one action. DELETE cancels the declaration outright. NOTE
 // writes the manager's review note on the resolved days without changing their
 // status (a declaration card can correct its note after the fact).
+//
+// A DECLINE restores a day to the APPROVED state captured before the latest
+// declaration (`previousState`), so a manager rejecting a change does not leave
+// the day blank. Days with no captured state keep the declined proposal (they
+// read DEFAULT) and still get a `declinedAt` stamp. Every restored day gets a
+// SYSTEM comment recording what was declined and what it was reverted to.
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -66,18 +74,98 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ updated: result.count })
   }
 
+  const reviewNote = typeof body?.reviewNote === 'string' && body.reviewNote.trim()
+    ? body.reviewNote.trim()
+    : null
+  const approve = action === 'APPROVE'
+  const at = new Date()
+
+  if (!approve) {
+    // Per-row restore: the `status: 'PENDING'` condition on every write keeps a
+    // second manager from double-restoring the same declaration.
+    const pending = await prisma.staffAvailability.findMany({
+      where: { ...where, venueId, deletedAt: null, status: 'PENDING' },
+      select: { id: true, staffId: true, date: true, seriesId: true, previousState: true },
+      orderBy: { date: 'asc' },
+    })
+    const reverted: string[] = []
+    let updated = 0
+    for (const row of pending) {
+      const dateKey = formatDateKey(row.date)
+      const snapshot = restoreSnapshot(row.previousState)
+      const audit = { reviewedById: session.user.id, reviewedAt: at, reviewNote }
+      if (snapshot) {
+        const restored = await prisma.staffAvailability.updateMany({
+          where: { id: row.id, status: 'PENDING' },
+          data: {
+            type: snapshot.type,
+            isAllDay: snapshot.isAllDay,
+            startTime: null,
+            endTime: null,
+            segments: snapshot.isAllDay
+              ? Prisma.DbNull
+              : (snapshot.windows as unknown as Prisma.InputJsonValue),
+            timeOff: snapshot.timeOff,
+            status: 'APPROVED',
+            previousState: Prisma.DbNull,
+            declinedAt: at,
+            ...audit,
+          },
+        })
+        if (restored.count === 0) continue
+        updated += 1
+        reverted.push(dateKey)
+        // The human-readable record of what was declined and what came back.
+        // The comment thread keeps it after `declinedAt` is cleared later.
+        const restoredLabel = snapshot.isAllDay
+          ? `ALL DAY ${snapshot.type}`
+          : describeWindows(snapshot.windows, false, snapshot.type)
+        const commentBody = `DECLINED ${formatDateDMY(dateKey)} — REVERTED TO ${restoredLabel}${reviewNote ? ` — ${reviewNote}` : ''}`.slice(0, 500)
+        await prisma.availabilityComment.create({
+          data: {
+            venueId,
+            staffId: row.staffId,
+            date: row.date,
+            seriesId: row.seriesId,
+            body: commentBody,
+            source: 'SYSTEM',
+          },
+        })
+        await mirrorAvailabilityCommentNotes(row.staffId, dateKey)
+      } else {
+        // No previous state (a brand-new day, a cleared day, or an unreadable
+        // snapshot): keep the declined proposal visible, reads DEFAULT.
+        const declined = await prisma.staffAvailability.updateMany({
+          where: { id: row.id, status: 'PENDING' },
+          data: {
+            status: 'DECLINED',
+            previousState: Prisma.DbNull,
+            declinedAt: at,
+            ...audit,
+          },
+        })
+        if (declined.count === 0) continue
+        updated += 1
+      }
+    }
+    return NextResponse.json({ updated, superseded: 0, reverted })
+  }
+
   // Only a single-day declaration locks its row. A series (or a multi-day
   // selection) is protected by the cut-off gate and the edit-request path, so
   // approving one must not lock every occurrence. Declining never locks.
-  const approve = action === 'APPROVE'
-  const lockSingleDay = approve && ids.length === 1 && !body?.seriesId
+  const lockSingleDay = ids.length === 1 && !body?.seriesId
   const result = await prisma.staffAvailability.updateMany({
     where: { ...where, venueId, deletedAt: null, status: 'PENDING' },
     data: {
-      status: approve ? 'APPROVED' : 'DECLINED',
+      status: 'APPROVED',
       reviewedById: session.user.id,
-      reviewedAt: new Date(),
-      reviewNote: typeof body?.reviewNote === 'string' && body.reviewNote.trim() ? body.reviewNote.trim() : null,
+      reviewedAt: at,
+      reviewNote,
+      // The declaration is now the truth: neither a captured previous state nor
+      // a "was declined" marker survives an approval.
+      previousState: Prisma.DbNull,
+      declinedAt: null,
       ...approvalLockFields(lockSingleDay, session.user.id),
     },
   })
@@ -88,20 +176,18 @@ export async function POST(req: NextRequest) {
   // a DECLINED occurrence in the same series is not evidence that covers it.
   // Partial overlaps stay PENDING.
   let superseded = 0
-  if (approve) {
-    const confirmed = await prisma.staffAvailability.findMany({
-      where: { ...where, venueId, deletedAt: null, status: 'APPROVED' },
-      select: { staffId: true, date: true },
-    })
-    const byStaff = new Map<string, string[]>()
-    for (const row of confirmed) {
-      const dates = byStaff.get(row.staffId) ?? []
-      dates.push(formatDateKey(row.date))
-      byStaff.set(row.staffId, dates)
-    }
-    for (const [staffId, dates] of byStaff) {
-      superseded += await supersedeRequestsCoveredBy({ staffId, venueId, dates, actorId: session.user.id })
-    }
+  const confirmed = await prisma.staffAvailability.findMany({
+    where: { ...where, venueId, deletedAt: null, status: 'APPROVED' },
+    select: { staffId: true, date: true },
+  })
+  const byStaff = new Map<string, string[]>()
+  for (const row of confirmed) {
+    const dates = byStaff.get(row.staffId) ?? []
+    dates.push(formatDateKey(row.date))
+    byStaff.set(row.staffId, dates)
+  }
+  for (const [staffId, dates] of byStaff) {
+    superseded += await supersedeRequestsCoveredBy({ staffId, venueId, dates, actorId: session.user.id })
   }
 
   return NextResponse.json({ updated: result.count, superseded })

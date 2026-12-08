@@ -347,6 +347,115 @@ describe('saveAvailability approval rules', () => {
   })
 })
 
+describe('previous state capture (#250)', () => {
+  const approvedAvailable = (over: Record<string, unknown> = {}) => ({
+    date: day('2026-10-15'),
+    type: 'AVAILABLE',
+    isAllDay: true,
+    startTime: null,
+    endTime: null,
+    segments: null,
+    timeOff: false,
+    status: 'APPROVED',
+    lockedAt: null,
+    previousState: null,
+    ...over,
+  })
+  const windowedPayload: AvailabilityPayload = {
+    isAllDay: false,
+    type: 'AVAILABLE',
+    windows: [{
+      type: 'AVAILABLE', startTime: '09:00', endTime: '17:00',
+    }],
+    timeOff: false,
+    notes: null,
+  }
+
+
+  it('stores the replaced APPROVED day when a PENDING declaration overwrites it', async () => {
+    db.staffAvailability.findMany.mockResolvedValue([approvedAvailable()])
+
+    const out = await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: payload, repeat: null, scope: null, seriesId: null, reason: null },
+      gate,
+    )
+
+    expect(out).toMatchObject({ mode: 'SAVED' })
+    // The plan loader must ask for the stored snapshot so a chain of pending
+    // edits can keep the earliest one.
+    expect(db.staffAvailability.findMany.mock.calls[0][0].select.previousState).toBe(true)
+    const data = db.staffAvailability.updateMany.mock.calls[0][0].data
+    expect(data.status).toBe('PENDING')
+    expect(data.declinedAt).toBeNull()
+    expect(data.previousState).toEqual({
+      status: 'APPROVED',
+      type: 'AVAILABLE',
+      isAllDay: true,
+      windows: [],
+      timeOff: false,
+    })
+  })
+
+  it('preserves the earliest snapshot on a second PENDING write', async () => {
+    const firstSnapshot = {
+      status: 'APPROVED', type: 'AVAILABLE', isAllDay: true, windows: [], timeOff: false,
+    }
+    db.staffAvailability.findMany.mockResolvedValue([
+      approvedAvailable({ status: 'PENDING', previousState: firstSnapshot }),
+    ])
+
+    await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: windowedPayload, repeat: null, scope: null, seriesId: null, reason: null },
+      gate,
+    )
+
+    const data = db.staffAvailability.updateMany.mock.calls[0][0].data
+    expect(data.status).toBe('PENDING')
+    expect(data.previousState).toEqual(firstSnapshot)
+  })
+
+  it('captures nothing for a brand-new day or a declined day', async () => {
+    db.staffAvailability.findMany.mockResolvedValue([
+      approvedAvailable({ status: 'DECLINED', previousState: { status: 'DECLINED' } }),
+    ])
+
+    await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: windowedPayload, repeat: null, scope: null, seriesId: null, reason: null },
+      gate,
+    )
+
+    const data = db.staffAvailability.updateMany.mock.calls[0][0].data
+    expect(data.previousState).toBeNull()
+  })
+
+  it('clears both markers on an APPROVED (admin) write', async () => {
+    await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: payload, repeat: null, scope: null, seriesId: null, reason: null },
+      adminGate,
+    )
+
+    const data = db.staffAvailability.updateMany.mock.calls[0][0].data
+    expect(data.status).toBe('APPROVED')
+    expect(data.previousState).toBeNull()
+    expect(data.declinedAt).toBeNull()
+  })
+
+  it('does not snapshot a protected write that becomes an edit request', async () => {
+    db.staffAvailability.findMany.mockResolvedValue([
+      approvedAvailable({ type: 'UNAVAILABLE', timeOff: true }),
+    ])
+
+    const out = await saveAvailability(
+      { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: payload, repeat: null, scope: null, seriesId: null, reason: 'SWAP' },
+      gate,
+    )
+
+    expect(out).toMatchObject({ mode: 'REQUEST' })
+    expect(db.availabilityEditRequest.create).toHaveBeenCalledTimes(1)
+    expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
+  })
+})
+
 describe('no change, no request', () => {
   const current = (over: Record<string, unknown> = {}) => ({
     date: day('2026-10-15'),
