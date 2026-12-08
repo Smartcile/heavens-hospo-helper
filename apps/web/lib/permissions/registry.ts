@@ -58,6 +58,9 @@ export const PERMISSION_TREE: PermissionArea[] = [
         functions: [
           { key: 'view', label: 'VIEW' },
           { key: 'edit', label: 'EDIT SHIFTS & TIME OFF' },
+          // A separate function so a restricted manager can edit the roster
+          // without being able to post a venue-wide notification (#269).
+          { key: 'notify', label: 'POST CALENDAR NOTIFICATIONS' },
         ],
       },
     ],

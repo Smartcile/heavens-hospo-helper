@@ -113,6 +113,7 @@ export const HELP_REQUIRED_SLUGS = [
   'settings',
   'compliance',
   'staff-events',
+  'calendar-notifications',
   'breach-notices',
   'staff-breaches',
   'guide-warnings',

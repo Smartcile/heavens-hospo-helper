@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
@@ -8,10 +8,15 @@ import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
 import { CalendarEventFormModal } from '@/components/admin/CalendarEventFormModal'
+import {
+  CalendarNotificationFormModal,
+  type CalendarNotificationEntry,
+} from '@/components/admin/CalendarNotificationFormModal'
 import { IvvyBeoPanel } from '@/components/admin/IvvyBeoPanel'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
 import { formatBreaks } from '@/lib/breaks'
+import { calendarNotificationKind, describeNotificationRecurrence } from '@/lib/calendar-notifications'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { localDayKey } from '@/lib/date-nav'
 import { WeatherDayIcon, WeatherStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
@@ -54,7 +59,7 @@ interface StaffEventItem {
 }
 
 interface FloorPlanLite { slug: string; name: string }
-interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; staffEvents: StaffEventItem[]; dutiesRequired: boolean }
+interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; staffEvents: StaffEventItem[]; notifications: CalendarNotificationEntry[]; dutiesRequired: boolean }
 
 interface Venue {
   id: string
@@ -75,7 +80,19 @@ function keyOf(year: number, month: number, day: number) {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
 
-export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
+function notificationToneClass(kind: string): string {
+  const tone = calendarNotificationKind(kind).tone
+  return tone === 'danger' ? 'text-danger' : tone === 'success' ? 'text-success' : 'text-grey-light'
+}
+
+function describeRecurrenceLabel(n: { startsAt: string; recurrenceRule: string | null }): string {
+  return describeNotificationRecurrence({
+    startsAt: new Date(n.startsAt),
+    recurrenceRule: n.recurrenceRule,
+  }) ?? 'REPEATS'
+}
+
+export function CalendarClient({ role, sessionVenueId, defaultVenueId, canNotify = false }: { role: string; sessionVenueId: string; defaultVenueId?: string; canNotify?: boolean }) {
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
   const [month, setMonth] = useState(now.getMonth() + 1) // 1-12
@@ -102,6 +119,11 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
   const [error, setError] = useState('')
   const [editEventId, setEditEventId] = useState<string | null>(null)
   const [createEventOpen, setCreateEventOpen] = useState(false)
+  const [notificationOpen, setNotificationOpen] = useState(false)
+  const [editNotification, setEditNotification] = useState<CalendarNotificationEntry | null>(null)
+  const [showNotifications, setShowNotifications] = useState(true)
+  const pendingNotificationRef = useRef<string | null>(null)
+  const [queryReady, setQueryReady] = useState(false)
   const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
   const [beoBookingId, setBeoBookingId] = useState<number | null>(null)
   // Selected day for the compact weather strip. Empty = the venue-local today
@@ -252,6 +274,50 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
     load()
   }
 
+  async function deleteNotification(id: string) {
+    if (!confirm('DELETE THIS NOTIFICATION? THE LINKED NOTICE IS REMOVED TOO.')) return
+    setBusy(true); setError('')
+    const r = await fetch(`/api/admin/calendar-notifications/${id}`, { method: 'DELETE' })
+    setBusy(false)
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}))
+      setError((d.error ?? 'DELETE FAILED').toUpperCase())
+      return
+    }
+    setOpenDay(null)
+    load()
+  }
+
+  // OPEN IN CALENDAR from the Notices hub: `?notification=<id>&month=YYYY-MM`.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const monthParam = params.get('month')
+    if (monthParam && /^\d{4}-\d{2}$/.test(monthParam)) {
+      const [y, m] = monthParam.split('-').map(Number)
+      if (y && m >= 1 && m <= 12) {
+        setYear(y)
+        setMonth(m)
+      }
+    }
+    pendingNotificationRef.current = params.get('notification')
+    setQueryReady(true)
+  }, [])
+
+  useEffect(() => {
+    if (!queryReady || !pendingNotificationRef.current || loading) return
+    const id = pendingNotificationRef.current
+    for (const day of Object.values(days)) {
+      const hit = day.notifications.find((n) => n.id === id)
+      if (hit) {
+        pendingNotificationRef.current = null
+        setEditNotification(hit)
+        setNotificationOpen(true)
+        return
+      }
+    }
+  }, [days, loading, queryReady])
+
   const daysInMonth = new Date(year, month, 0).getDate()
   const firstDow = new Date(year, month - 1, 1).getDay()
   const cells: (number | null)[] = [...Array(firstDow).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)]
@@ -331,6 +397,14 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
           {lastSyncedAt ? `IMPORTED EVENTS LAST SYNCED ${new Date(lastSyncedAt).toLocaleString('en-NZ')}` : 'IMPORTED EVENTS — NOT YET SYNCED'}
         </span>
         <div className="flex items-center gap-2">
+          {canNotify && venueId && (
+            <button
+              onClick={() => { setEditNotification(null); setNotificationOpen(true) }}
+              className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-white hover:border-white transition-colors"
+            >
+              + NEW NOTIFICATION
+            </button>
+          )}
           {canCreateEvent && (
             <button
               onClick={() => setCreateEventOpen(true)}
@@ -450,6 +524,14 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
                   {data && data.staffEvents.length > 2 && (
                     <div className="font-mono text-xs text-warning">+{data.staffEvents.length - 2} STAFF EVENT{data.staffEvents.length - 2 > 1 ? 'S' : ''}</div>
                   )}
+                  {showNotifications && data?.notifications.slice(0, 1).map((n) => (
+                    <div key={`${n.id}-${k}`} className={`font-mono text-xs truncate leading-tight ${notificationToneClass(n.kind)}`}>
+                      ▬ {n.time ? `${n.time} ` : ''}{n.title}{n.repeats ? ' ↻' : ''}
+                    </div>
+                  ))}
+                  {showNotifications && data && data.notifications.length > 1 && (
+                    <div className="font-mono text-xs text-grey-light">+{data.notifications.length - 1} NOTIFICATION{data.notifications.length - 1 > 1 ? 'S' : ''}</div>
+                  )}
                 </button>
               )
             })}
@@ -464,6 +546,13 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
         <span><span className="text-accent">▮</span> DUTIES DUE</span>
         <span><span className="text-accent">◆</span> IMPORTED EVENT</span>
         <span><span className="text-warning">▲</span> STAFF EVENT</span>
+        <button
+          type="button"
+          onClick={() => setShowNotifications((v) => !v)}
+          className={`uppercase transition-colors ${showNotifications ? 'text-grey-light hover:text-white' : 'text-grey-light line-through hover:text-white'}`}
+        >
+          <span className={showNotifications ? 'text-danger' : 'text-grey-light'}>▬</span> NOTIFICATION
+        </button>
       </div>
       </>
       )}
@@ -485,6 +574,50 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
                         <div className="font-mono text-xs text-grey-light">BREAKS: {formatBreaks(s.startTime, s.endTime)}</div>
                       </div>
                       <button onClick={() => deleteShift(s.id)} className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors">DEL</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <div className="font-mono text-xs uppercase tracking-wider text-grey-light">NOTIFICATIONS</div>
+                {canNotify && (
+                  <button
+                    onClick={() => { setEditNotification(null); setNotificationOpen(true) }}
+                    className="font-mono text-2xs uppercase text-accent hover:text-white transition-colors"
+                  >
+                    + NEW NOTIFICATION
+                  </button>
+                )}
+              </div>
+              {!openDayData || openDayData.notifications.length === 0 ? (
+                <p className="font-mono text-xs text-grey-light">NO NOTIFICATIONS.</p>
+              ) : (
+                <div className="space-y-1">
+                  {openDayData.notifications.map((n) => (
+                    <div key={`${n.id}-${openDay}`} className="border border-grey-mid p-2 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className={`font-mono text-xs truncate ${notificationToneClass(n.kind)}`}>
+                          ▬ {n.allDay ? 'ALL DAY' : n.time} · {n.title}
+                          {n.repeats && <span className="text-grey-light"> ↻ REPEATS</span>}
+                        </div>
+                        {canNotify && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button onClick={() => { setEditNotification(n); setNotificationOpen(true); setOpenDay(null) }} className="font-mono text-2xs uppercase text-grey-light hover:text-white transition-colors">EDIT</button>
+                            <button onClick={() => deleteNotification(n.id)} className="font-mono text-2xs uppercase text-grey-light hover:text-danger transition-colors">DEL</button>
+                          </div>
+                        )}
+                      </div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        {calendarNotificationKind(n.kind).label}
+                        {n.location ? ` · ${n.location}` : ''}
+                        {` · ${n.visibility}`}
+                        {n.requiresAck ? ' · GOT IT REQUIRED' : ''}
+                        {n.recurrenceRule ? ` · ${describeRecurrenceLabel(n)}` : ''}
+                      </div>
+                      {n.body && <p className="font-mono text-2xs text-grey-light whitespace-pre-line">{n.body}</p>}
                     </div>
                   ))}
                 </div>
@@ -666,6 +799,17 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
           defaultDate={openDay ?? undefined}
           onClose={() => { setCreateEventOpen(false); setEditEventId(null) }}
           onSaved={() => { setCreateEventOpen(false); setEditEventId(null); load() }}
+        />
+      )}
+
+      {notificationOpen && venueId && (
+        <CalendarNotificationFormModal
+          venueId={venueId}
+          role={role}
+          notification={editNotification}
+          defaultDate={openDay ?? undefined}
+          onClose={() => { setNotificationOpen(false); setEditNotification(null) }}
+          onSaved={() => { setNotificationOpen(false); setEditNotification(null); load() }}
         />
       )}
 

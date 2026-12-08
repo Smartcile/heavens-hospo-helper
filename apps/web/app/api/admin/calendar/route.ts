@@ -6,6 +6,11 @@ import { monthDays, formatDateKey, dateKeysBetween } from '@/lib/calendar'
 import { isTaskDueOnDate } from '@/lib/scheduling'
 import { guardAccess } from '@/lib/permissions'
 import { bookingIdFromUid, IVVY_BLOCKOUT_UID_PREFIX, IVVY_SESSION_UID_PREFIX } from '@/lib/ivvy'
+import {
+  calendarNotificationOccurrences,
+  notificationVisibleToRole,
+  type CalendarVisibilityValue,
+} from '@/lib/calendar-notifications'
 
 interface DayData {
   shifts: { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }[]
@@ -41,6 +46,26 @@ interface DayData {
     startsAt: string
     endsAt: string | null
   }[]
+  notifications: {
+    id: string
+    noticeId: string
+    kind: string
+    title: string
+    body: string
+    time: string | null
+    allDay: boolean
+    location: string | null
+    visibility: CalendarVisibilityValue
+    priority: string
+    pinned: boolean
+    requiresAck: boolean
+    recurrenceRule: string | null
+    repeats: boolean
+    audiences: { kind: string; targetId: string }[]
+    recipientIds: string[]
+    startsAt: string
+    endsAt: string | null
+  }[]
   dutiesRequired: boolean
 }
 
@@ -64,7 +89,7 @@ export async function GET(req: NextRequest) {
 
   const { first, last, days } = monthDays(year, month)
 
-  const [shifts, timeOff, tasks, events, staffEvents] = await Promise.all([
+  const [shifts, timeOff, tasks, events, staffEvents, notifications] = await Promise.all([
     prisma.shift.findMany({
       where: { deletedAt: null, date: { gte: first, lte: last }, ...(venueScope ? { venueId: venueScope } : {}) },
       include: {
@@ -109,6 +134,34 @@ export async function GET(req: NextRequest) {
       },
       orderBy: { startsAt: 'asc' },
     }),
+    prisma.calendarNotification.findMany({
+      where: {
+        deletedAt: null,
+        startsAt: { lte: new Date(last.getTime() + 86400000) },
+        ...(venueScope ? { venueId: venueScope } : {}),
+        notice: { deletedAt: null, isActive: true },
+        OR: [
+          { recurrenceRule: { not: null } },
+          { endsAt: null },
+          { endsAt: { gte: first } },
+        ],
+      },
+      orderBy: { startsAt: 'asc' },
+      include: {
+        notice: {
+          select: {
+            id: true,
+            title: true,
+            body: true,
+            priority: true,
+            pinned: true,
+            requiresAck: true,
+            audiences: { select: { kind: true, targetId: true } },
+            recipients: { select: { staffId: true } },
+          },
+        },
+      },
+    }),
   ])
 
   // Build empty day map
@@ -119,6 +172,7 @@ export async function GET(req: NextRequest) {
       timeOff: [],
       events: [],
       staffEvents: [],
+      notifications: [],
       dutiesRequired: tasks.some((t) => isTaskDueOnDate(t, d)),
     }
   }
@@ -195,6 +249,50 @@ export async function GET(req: NextRequest) {
         attendanceRequired: ev.attendanceRequired,
         startsAt: ev.startsAt.toISOString(),
         endsAt: ev.endsAt ? ev.endsAt.toISOString() : null,
+      })
+    }
+  }
+
+  // Calendar notifications expand inside the visible month. A recurring block
+  // keeps its first occurrence's duration; the same wrapper can appear on
+  // several days. ADMIN-only rows never reach a non-ADMIN viewer.
+  const notificationWindowEnd = new Date(last.getTime() + 86400000)
+  for (const n of notifications) {
+    const visibility = n.visibility as CalendarVisibilityValue
+    if (!notificationVisibleToRole(visibility, session.user.role)) continue
+    const occurrences = calendarNotificationOccurrences(
+      { startsAt: n.startsAt, endsAt: n.endsAt, recurrenceRule: n.recurrenceRule },
+      first,
+      notificationWindowEnd,
+    )
+    const firstByDay = new Map<string, (typeof occurrences)[number]>()
+    for (const occurrence of occurrences) {
+      const end = occurrence.endsAt ?? occurrence.startsAt
+      for (const key of dateKeysBetween(occurrence.startsAt, end)) {
+        if (!dayMap[key]) continue
+        if (!firstByDay.has(key)) firstByDay.set(key, occurrence)
+      }
+    }
+    for (const [key, occurrence] of firstByDay) {
+      dayMap[key].notifications.push({
+        id: n.id,
+        noticeId: n.noticeId,
+        kind: n.kind,
+        title: n.notice.title,
+        body: n.notice.body,
+        time: n.allDay ? null : utcTime(occurrence.startsAt),
+        allDay: n.allDay,
+        location: n.location,
+        visibility,
+        priority: n.notice.priority,
+        pinned: n.notice.pinned,
+        requiresAck: n.notice.requiresAck,
+        recurrenceRule: n.recurrenceRule,
+        repeats: !!n.recurrenceRule,
+        audiences: n.notice.audiences,
+        recipientIds: n.notice.recipients.map((r) => r.staffId),
+        startsAt: occurrence.startsAt.toISOString(),
+        endsAt: occurrence.endsAt ? occurrence.endsAt.toISOString() : null,
       })
     }
   }

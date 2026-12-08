@@ -6,6 +6,7 @@
 // "what's on" board, not a tz-exact scheduler).
 
 import type { CalendarSource } from '@hospo-ops/db'
+import { expandRrule } from '@/lib/recurrence'
 
 export interface ParsedEvent {
   uid: string
@@ -218,7 +219,10 @@ function buildEvents(
 
   // Recurring: expand within the window. Per-occurrence UID keeps upsert stable.
   const exdates = collectExDates(props)
-  const occurrences = expandRecurrence(start.date, rrule, start.allDay)
+  const now = Date.now()
+  const windowStart = new Date(now - WINDOW_BACK_DAYS * 86400000)
+  const windowEnd = new Date(now + WINDOW_FWD_DAYS * 86400000)
+  const occurrences = expandRrule(start.date, rrule, windowStart, windowEnd)
   return occurrences
     .filter((d) => !exdates.has(dayStamp(d)))
     .slice(0, MAX_OCCURRENCES)
@@ -236,76 +240,6 @@ function collectExDates(
     if (d) set.add(dayStamp(d.date))
   }
   return set
-}
-
-const DAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']
-
-/** Expand FREQ=DAILY/WEEKLY/MONTHLY rules (INTERVAL, COUNT, UNTIL, weekly BYDAY). */
-function expandRecurrence(start: Date, rrule: string, allDay: boolean): Date[] {
-  const rule: Record<string, string> = {}
-  for (const part of rrule.split(';')) {
-    const eq = part.indexOf('=')
-    if (eq !== -1) rule[part.slice(0, eq).toUpperCase()] = part.slice(eq + 1).toUpperCase()
-  }
-  const freq = rule.FREQ
-  if (!freq) return [start]
-
-  const interval = Math.max(1, parseInt(rule.INTERVAL ?? '1', 10) || 1)
-  const count = rule.COUNT ? parseInt(rule.COUNT, 10) : null
-  const until = rule.UNTIL ? parseDate(rule.UNTIL.replace(/Z$/i, 'Z'), {})?.date ?? null : null
-
-  const now = Date.now()
-  const windowStart = now - WINDOW_BACK_DAYS * 86400000
-  const windowEnd = now + WINDOW_FWD_DAYS * 86400000
-
-  const byDays = (rule.BYDAY ?? '')
-    .split(',')
-    .map((d) => DAY_CODES.indexOf(d.replace(/^[+-]?\d+/, '')))
-    .filter((i) => i >= 0)
-
-  const out: Date[] = []
-  let emitted = 0
-  // Cursor advances by FREQ*INTERVAL; for weekly+BYDAY we emit each matching day in the week.
-  const cursor = new Date(start.getTime())
-  let guard = 0
-
-  while (guard++ < 5000) {
-    if (until && cursor.getTime() > until.getTime()) break
-    if (count && emitted >= count) break
-    if (cursor.getTime() > windowEnd) break
-
-    if (freq === 'WEEKLY' && byDays.length > 0) {
-      // Walk the 7 days of the cursor's week, emitting matching weekdays.
-      const weekStart = new Date(cursor.getTime())
-      for (let i = 0; i < 7; i++) {
-        const day = new Date(weekStart.getTime() + i * 86400000)
-        if (day.getTime() < start.getTime()) continue
-        if (!byDays.includes(day.getUTCDay())) continue
-        if (until && day.getTime() > until.getTime()) break
-        if (count && emitted >= count) break
-        if (day.getTime() >= windowStart && day.getTime() <= windowEnd) out.push(new Date(day.getTime()))
-        emitted++
-      }
-      cursor.setUTCDate(cursor.getUTCDate() + 7 * interval)
-      continue
-    }
-
-    if (cursor.getTime() >= windowStart) out.push(new Date(cursor.getTime()))
-    emitted++
-
-    if (freq === 'DAILY') cursor.setUTCDate(cursor.getUTCDate() + interval)
-    else if (freq === 'WEEKLY') cursor.setUTCDate(cursor.getUTCDate() + 7 * interval)
-    else if (freq === 'MONTHLY') cursor.setUTCMonth(cursor.getUTCMonth() + interval)
-    else if (freq === 'YEARLY') cursor.setUTCFullYear(cursor.getUTCFullYear() + interval)
-    else break
-  }
-
-  // Always include the seed if it lands in-window and nothing matched it.
-  if (out.length === 0 && start.getTime() >= windowStart && start.getTime() <= windowEnd) {
-    out.push(start)
-  }
-  void allDay
-  return out
 }
 
 function dayStamp(d: Date): string {

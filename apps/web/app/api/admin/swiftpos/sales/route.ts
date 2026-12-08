@@ -4,38 +4,13 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { fetchProductSales, isSwiftPosAuthFailure } from '@/lib/swiftpos.server'
-import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
-import {
-  matchSalesToItems,
-  salesDateRangeError,
-  salesRangeWarning,
-} from '@/lib/swiftpos'
-import {
-  SWIFTPOS_REPEATABLE_LOCATION,
-  SWIFTPOS_REPORT_CONCURRENCY,
-  buildSalesReportPlan,
-  mapWithConcurrency,
-  mergeSalesReport,
-  parseLocationValues,
-  parseTerminalValues,
-  type SwiftPosGroupOutcome,
-} from '@/lib/swiftpos-multi'
-import {
-  EMPTY_LOOKUP_OPTIONS,
-  parseLookupOptions,
-  type SwiftPosLookupOptions,
-} from '@/lib/swiftpos-connection'
+import { matchSalesToItems, salesDateRangeError, salesRangeWarning } from '@/lib/swiftpos'
+import { parseLocationValues, parseTerminalValues } from '@/lib/swiftpos-multi'
+import { runSwiftPosSalesReport } from '@/lib/swiftpos-sales.server'
 import { computeSwiftPosConsumption } from '@/lib/swiftpos-consumption.server'
 import { summariseServes } from '@/lib/menu-serves'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
-
-/** The labels cached by the connection check — no extra POS call per report. */
-function cachedLookupOptions(cached: unknown): SwiftPosLookupOptions {
-  if (!cached || typeof cached !== 'object' || Array.isArray(cached)) return EMPTY_LOOKUP_OPTIONS
-  return parseLookupOptions((cached as Record<string, unknown>).options)
-}
 
 // What the POS sold for a date range, matched to products — the input to stock
 // consumption. Reads SwiftDOSnet's /api/analytics/sales (groupBy=product) and
@@ -46,6 +21,9 @@ function cachedLookupOptions(cached: unknown): SwiftPosLookupOptions {
 // concurrency 4) merged by inventory code. A failed combination is reported per
 // group and never folded into a "complete" total; a truncated page or a wide
 // range marks the report incomplete. See MENUS.md §8 and SOP-SWIFTPOS.md.
+//
+// The plan/fan-out/merge lives in `lib/swiftpos-sales.server.ts` (Phase 0 of
+// #269) so meeting metrics can read the same report without copying it.
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -95,75 +73,19 @@ export async function GET(req: NextRequest) {
     )
   }
 
-  const plan = buildSalesReportPlan(locations.ids, terminals.ids, {
-    repeatableLocation: SWIFTPOS_REPEATABLE_LOCATION,
+  const report = await runSwiftPosSalesReport({
+    venueId,
+    from,
+    to,
+    locations: locations.ids,
+    terminals: terminals.ids,
+    venue,
   })
-  if (!plan.ok) return NextResponse.json({ error: plan.error }, { status: 422 })
-
-  // Prove the target is SwiftDOSnet before calling it. MISSING (older build)
-  // and UNREACHABLE proceed; a wrong service, a version mismatch or a vendor
-  // AUTH REQUIRED mode fails closed instead of firing doomed requests.
-  const identity = await resolveSwiftPosIdentity(venue.swiftPosBaseUrl)
-  if (!identity.canProceed) {
-    return NextResponse.json({ error: identity.message, identity }, { status: 409 })
+  if (!report.ok) {
+    return NextResponse.json(report.body, { status: report.status })
   }
 
-  const baseUrl = venue.swiftPosBaseUrl
-  const startedAt = Date.now()
-  let results: SwiftPosGroupOutcome[]
-  try {
-    results = await mapWithConcurrency(
-      plan.targets,
-      SWIFTPOS_REPORT_CONCURRENCY,
-      async (target): Promise<SwiftPosGroupOutcome> => {
-        try {
-          const fetched = await fetchProductSales(baseUrl, from, to, {
-            location: target.location,
-            terminal: target.terminal,
-            locations: target.locations,
-          })
-          return { target, sales: fetched.sales, truncated: fetched.truncated, error: null }
-        } catch (e) {
-          // Auth is global, not per location: abort the whole report.
-          if (isSwiftPosAuthFailure(e)) throw e
-          return { target, sales: null, error: (e as Error).message }
-        }
-      },
-    )
-  } catch (e) {
-    if (isSwiftPosAuthFailure(e)) {
-      return NextResponse.json(
-        { error: `AUTH FAILED — CHECK THE SWIFTPOS LINK: ${(e as Error).message}` },
-        { status: 502 },
-      )
-    }
-    return NextResponse.json(
-      { error: `COULD NOT REACH SWIFTDOSNET: ${(e as Error).message}` },
-      { status: 502 },
-    )
-  }
-  const durationMs = Date.now() - startedAt
-
-  // Every combination failed — there is no honest total to return.
-  if (!results.some((result) => result.sales !== null)) {
-    return NextResponse.json(
-      {
-        error: `COULD NOT REACH SWIFTDOSNET: ${results[0]?.error ?? 'UNKNOWN ERROR'}`,
-        failures: results.map((result) => ({
-          locationId: result.target.location,
-          terminalId: result.target.terminal,
-          error: result.error,
-        })),
-        calls: results.length,
-        durationMs,
-      },
-      { status: 502 },
-    )
-  }
-
-  const options = cachedLookupOptions(venue.swiftPosLastCheck)
-  const combined = mergeSalesReport(results, options)
-
+  const { combined, durationMs } = report
   const items = await prisma.menuItem.findMany({
     where: { venueId, deletedAt: null },
     select: {

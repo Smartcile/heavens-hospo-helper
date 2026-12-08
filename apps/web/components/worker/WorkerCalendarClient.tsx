@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { formatBreaks } from '@/lib/breaks'
 import { staffEventRangeLabel } from '@/lib/staff-events'
+import { calendarNotificationKind } from '@/lib/calendar-notifications'
 import { WeatherStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
 
 interface Shift {
@@ -29,6 +30,22 @@ interface StaffEvent {
   icsUrl: string
 }
 
+interface CalendarNotification {
+  id: string
+  noticeId: string
+  kind: string
+  title: string
+  location: string | null
+  allDay: boolean
+  visibility: string
+  recurrenceRule: string | null
+  repeats: boolean
+  requiresAck: boolean
+  needsAck: boolean
+  startsAt: string
+  endsAt: string | null
+}
+
 function fmt(date: string) {
   return new Date(date).toLocaleDateString('en-NZ', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' })
 }
@@ -47,6 +64,14 @@ function eventWhen(e: StaffEvent): string {
   return `${fmt(e.startsAt)} · ${eventTime(e)}`
 }
 
+/** A calendar notification occurrence: multi-day names both days, else date + time. */
+function notificationWhen(n: CalendarNotification): string {
+  const range = staffEventRangeLabel(n.startsAt, n.endsAt, n.allDay)
+  if (range) return n.allDay ? `${range} · ALL DAY` : range
+  if (n.allDay) return `${fmt(n.startsAt)} · ALL DAY`
+  return `${fmt(n.startsAt)} · ${n.startsAt.slice(11, 16)}${n.endsAt ? `–${n.endsAt.slice(11, 16)}` : ''}`
+}
+
 const RESPONSE_LABEL: Record<string, string> = {
   PENDING: 'NO REPLY YET',
   ACCEPTED: 'ACCEPTED',
@@ -58,6 +83,7 @@ export function WorkerCalendarClient() {
   const router = useRouter()
   const [shifts, setShifts] = useState<Shift[]>([])
   const [staffEvents, setStaffEvents] = useState<StaffEvent[]>([])
+  const [notifications, setNotifications] = useState<CalendarNotification[]>([])
   const [loading, setLoading] = useState(true)
   // Read-only weather strip — hidden entirely when the venue has no weather
   // location configured. A failed fetch renders nothing.
@@ -69,6 +95,7 @@ export function WorkerCalendarClient() {
     const data = await r.json()
     setShifts(data.shifts ?? [])
     setStaffEvents(data.staffEvents ?? [])
+    setNotifications(data.notifications ?? [])
     setLoading(false)
   }
 
@@ -142,6 +169,43 @@ export function WorkerCalendarClient() {
               </div>
             </div>
           ))
+        )}
+      </div>
+
+      <div className="px-4 py-4 border-t border-grey-mid space-y-2">
+        <div className="font-mono text-xs uppercase tracking-wider text-grey-light">ON THE CALENDAR</div>
+        {notifications.length === 0 ? (
+          <p className="font-mono text-xs text-grey-light">NOTHING ON THE CALENDAR.</p>
+        ) : (
+          notifications.map((n) => {
+            const kind = calendarNotificationKind(n.kind)
+            return (
+              <div key={`${n.id}-${n.startsAt}`} className="bg-grey-dark border border-grey-mid p-3 space-y-1 status-bar-warning">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-mono text-sm text-white uppercase">{n.title}</div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {n.repeats && (
+                      <span className="font-mono text-2xs uppercase border border-grey-mid px-1.5 py-0.5 text-grey-light">↻ REPEATS</span>
+                    )}
+                    <span className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${
+                      kind.tone === 'danger' ? 'text-danger border-danger/50' : kind.tone === 'success' ? 'text-success border-success/50' : 'text-grey-light border-grey-mid'
+                    }`}>
+                      {kind.label}
+                    </span>
+                  </div>
+                </div>
+                <div className="font-mono text-xs text-grey-light uppercase">{notificationWhen(n)}</div>
+                {n.location?.trim() && (
+                  <div className="font-mono text-xs text-grey-light uppercase">{n.location}</div>
+                )}
+                {n.needsAck && (
+                  <Link href="/w/notices" className="inline-block font-mono text-2xs uppercase text-warning border border-warning/50 px-1.5 py-0.5 hover:text-white transition-colors">
+                    NEEDS GOT IT →
+                  </Link>
+                )}
+              </div>
+            )
+          })
         )}
       </div>
 

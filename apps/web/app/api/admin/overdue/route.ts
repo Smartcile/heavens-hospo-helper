@@ -3,13 +3,14 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getTodayDate, clamp } from '@/lib/utils'
-import { isTaskDueOnDate, formatDateKey } from '@/lib/scheduling'
+import { computeMissedTasks } from '@/lib/missed-tasks'
 import { guardAccess } from '@/lib/permissions'
 
 // Missed tasks: for each active task and each day in the window (yesterday back
 // N days, in the task's venue timezone), if the task was due that day but has no
 // completion for that date, it counts as missed. Today is excluded — the day
-// isn't over yet.
+// isn't over yet. The computation itself lives in `lib/missed-tasks.ts`
+// (Phase 0 of #269) so meeting metrics agree with this list.
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -66,54 +67,30 @@ export async function GET(req: NextRequest) {
     },
     select: { taskId: true, fromDate: true },
   })
-  const pushedSet = new Set(
-    pushes.map((p) => `${p.taskId}|${formatDateKey(p.fromDate)}`),
-  )
-  const doneSet = new Set(
-    completions
-      .filter((c) => c.outcome === 'DONE' || c.outcome === 'NOT_REQUIRED')
-      .map((c) => `${c.taskId}|${formatDateKey(c.scheduledDate)}`),
-  )
 
-  const items: {
-    taskId: string
-    taskTitle: string
-    departmentName: string | null
-    departmentColour: string | null
-    venueName: string
-    date: string
-  }[] = []
-
-  for (const t of tasks) {
-    const today = venueToday.get(t.venueId)!
-    const createdKey = formatDateKey(new Date(t.createdAt))
-
-    for (let i = 1; i <= days; i++) {
-      const d = new Date(today)
-      d.setUTCDate(d.getUTCDate() - i)
-      const key = formatDateKey(d)
-
-      if (key < createdKey) continue
-      if (!isTaskDueOnDate(t, d)) continue
-      if (doneSet.has(`${t.id}|${key}`)) continue
-      if (pushedSet.has(`${t.id}|${key}`)) continue
-
-      items.push({
-        taskId: t.id,
-        taskTitle: t.title,
-        departmentName: t.department?.name ?? null,
-        departmentColour: t.department?.colour ?? null,
-        venueName: t.venue.name,
-        date: d.toISOString(),
-      })
-    }
-  }
-
-  items.sort((a, b) => (a.date < b.date ? 1 : -1))
+  const result = computeMissedTasks({
+    tasks: tasks.map((t) => ({
+      ...t,
+      departmentName: t.department?.name ?? null,
+      departmentColour: t.department?.colour ?? null,
+      venueName: t.venue.name,
+    })),
+    completions,
+    pushes,
+    days,
+    todayByVenue: venueToday,
+  })
 
   return NextResponse.json({
     days,
-    totalMissed: items.length,
-    items: items.slice(0, 100),
+    totalMissed: result.totalMissed,
+    items: result.items.slice(0, 100).map((item) => ({
+      taskId: item.taskId,
+      taskTitle: item.taskTitle,
+      departmentName: item.departmentName,
+      departmentColour: item.departmentColour,
+      venueName: item.venueName,
+      date: item.date.toISOString(),
+    })),
   })
 }
