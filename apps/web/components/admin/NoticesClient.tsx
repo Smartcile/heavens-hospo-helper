@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/Badge'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { formatDate } from '@/lib/utils'
 import { StaffEventsPanel } from '@/components/admin/StaffEventsPanel'
+import type { NoticeResponseVisibility } from '@/lib/notice-visibility'
 
 interface Notice {
   id: string
@@ -108,22 +109,37 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   const [acksFor, setAcksFor] = useState<Notice | null>(null)
   const [ackRows, setAckRows] = useState<AckRow[]>([])
 
+  const [visibility, setVisibility] = useState<NoticeResponseVisibility | null>(null)
+  const [canEditVisibility, setCanEditVisibility] = useState(false)
+  const [savingVisibility, setSavingVisibility] = useState(false)
+  const [visibilityError, setVisibilityError] = useState('')
+  const [visibilitySaved, setVisibilitySaved] = useState(false)
+
   async function load() {
     const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
     const venueParam = activeVenueId ? `?venueId=${encodeURIComponent(activeVenueId)}` : ''
-    const [nR, vR, dR, secR, pR] = await Promise.all([
+    const [nR, vR, dR, secR, pR, settingsR] = await Promise.all([
       fetch(`/api/admin/notices${venueParam}`),
       fetch('/api/admin/venues'),
       fetch('/api/admin/departments'),
       fetch('/api/admin/sections'),
       fetch(`/api/admin/positions${venueParam}`),
+      fetch(`/api/admin/notices/settings${venueParam}`),
     ])
-    const [nData, vData, dData, secData, pData] = await Promise.all([nR.json(), vR.json(), dR.json(), secR.json(), pR.json()])
+    const [nData, vData, dData, secData, pData, settingsData] = await Promise.all([
+      nR.json(), vR.json(), dR.json(), secR.json(), pR.json(), settingsR.json(),
+    ])
     setNotices(Array.isArray(nData) ? nData : [])
     setVenues(vData)
     setDepartments(dData)
     setSections(Array.isArray(secData) ? secData : [])
     setPositions(Array.isArray(pData) ? pData : [])
+    if (settingsR.ok && settingsData?.visibility) {
+      setVisibility(settingsData.visibility)
+      setCanEditVisibility(!!settingsData.canEdit)
+    } else {
+      setVisibilityError(settingsData?.error ?? 'COULD NOT LOAD RESPONSE SETTINGS')
+    }
     setLoading(false)
   }
 
@@ -182,6 +198,30 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     setAckRows(d.staff ?? [])
   }
 
+  function toggleVisibility(kind: 'noticeAcks' | 'staffEventRsvps', target: 'MANAGER' | 'STAFF') {
+    setVisibility((v) => v ? { ...v, [kind]: { ...v[kind], [target]: !v[kind][target] } } : v)
+    setVisibilitySaved(false)
+    setVisibilityError('')
+  }
+
+  async function saveVisibility() {
+    if (!visibility) return
+    setSavingVisibility(true)
+    setVisibilityError('')
+    setVisibilitySaved(false)
+    const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+    const r = await fetch('/api/admin/notices/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ venueId: activeVenueId, ...visibility }),
+    })
+    const d = await r.json().catch(() => ({}))
+    setSavingVisibility(false)
+    if (!r.ok) { setVisibilityError(d.error ?? 'SAVE FAILED'); return }
+    if (d.visibility) setVisibility(d.visibility)
+    setVisibilitySaved(true)
+  }
+
   const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
   const audienceOptions: Record<Audience['kind'], { value: string; label: string }[]> = {
     DEPARTMENT: departments.filter((d) => d.venueId === form.venueId).map((d) => ({ value: d.id, label: d.name })),
@@ -222,6 +262,67 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
         >
           STAFF EVENTS
         </button>
+      </div>
+
+      <div className="border border-grey-mid p-3 space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">NOTICE RESPONSES</h3>
+          <span className="font-mono text-2xs uppercase text-grey-light border border-grey-mid px-1.5 py-0.5">WORKER APP ONLY</span>
+        </div>
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          WHO CAN SEE ACKNOWLEDGEMENTS AND STAFF-EVENT RSVPS ON THEIR PHONE. ADMIN IS ALWAYS ON; THIS NEVER HIDES RESPONSES FROM THE ADMIN PANEL.
+        </p>
+        <p className="font-mono text-2xs uppercase text-danger">
+          TURNING STAFF-EVENT RSVPS ON FOR STAFF EXPOSES EVERY STAFF MEMBER&apos;S DECLINE REASON.
+        </p>
+        {!visibility ? (
+          visibilityError ? (
+            <p className="font-mono text-xs uppercase text-danger">{visibilityError}</p>
+          ) : (
+            <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
+          )
+        ) : (
+          <div className="space-y-2">
+            {([
+              { key: 'noticeAcks' as const, label: 'NOTICE ACKNOWLEDGEMENTS' },
+              { key: 'staffEventRsvps' as const, label: 'STAFF-EVENT RSVPS' },
+            ]).map((row) => (
+              <div key={row.key} className="flex items-center justify-between gap-2 flex-wrap border border-grey-mid p-2">
+                <span className="font-mono text-xs uppercase text-white">{row.label}</span>
+                <div className="flex items-center gap-4">
+                  {(['MANAGER', 'STAFF'] as const).map((target) => (
+                    canEditVisibility ? (
+                      <label key={target} className="flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={visibility[row.key][target]}
+                          onChange={() => toggleVisibility(row.key, target)}
+                          className="w-4 h-4 accent-white"
+                        />
+                        <span className="font-mono text-2xs uppercase text-grey-light">{target}</span>
+                      </label>
+                    ) : (
+                      <span key={target} className="font-mono text-2xs uppercase text-grey-light">
+                        {target} {visibility[row.key][target] ? 'ON' : 'OFF'}
+                      </span>
+                    )
+                  ))}
+                  <label className="flex items-center gap-1.5 opacity-60">
+                    <input type="checkbox" checked disabled className="w-4 h-4 accent-white" />
+                    <span className="font-mono text-2xs uppercase text-grey-light">ADMIN ON</span>
+                  </label>
+                </div>
+              </div>
+            ))}
+            <div className="flex items-center gap-3 flex-wrap">
+              {canEditVisibility && (
+                <Button size="sm" onClick={saveVisibility} loading={savingVisibility}>SAVE RESPONSE SETTINGS</Button>
+              )}
+              {visibilitySaved && <span className="font-mono text-xs uppercase text-success">SAVED</span>}
+              {visibilityError && <span className="font-mono text-xs uppercase text-danger">{visibilityError}</span>}
+            </div>
+          </div>
+        )}
       </div>
 
       {view === 'staff' ? (

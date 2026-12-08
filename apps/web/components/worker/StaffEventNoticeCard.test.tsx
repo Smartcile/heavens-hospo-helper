@@ -129,4 +129,37 @@ describe('StaffEventNoticeCard', () => {
     render(<StaffEventNoticeCard event={{ ...base, reminderSentAt: '2026-11-09T00:00:00.000Z' }} busy={false} onRespond={() => {}} />)
     expect(screen.getByText(/THE ORGANISER IS WAITING/)).toBeInTheDocument()
   })
+
+  it('hides the RESPONSES action unless the role may see RSVPs', () => {
+    render(<StaffEventNoticeCard event={base} busy={false} onRespond={() => {}} onViewResponses={() => {}} />)
+    expect(screen.queryByRole('button', { name: 'RESPONSES' })).not.toBeInTheDocument()
+  })
+
+  it('opens the attendance responses when the role may see them', () => {
+    const onViewResponses = vi.fn()
+    render(
+      <StaffEventNoticeCard
+        event={base}
+        busy={false}
+        onRespond={() => {}}
+        canViewResponses
+        onViewResponses={onViewResponses}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'RESPONSES' }))
+    expect(onViewResponses).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders the RSVP summary when the detail GET supplied one', () => {
+    render(
+      <StaffEventNoticeCard
+        event={{ ...base, attendance: { pending: 2, accepted: 3, declined: 1, maybe: 0, total: 6, responded: 4 } }}
+        busy={false}
+        onRespond={() => {}}
+      />,
+    )
+    expect(screen.getByText(/3 YES/)).toBeInTheDocument()
+    expect(screen.getByText(/1 NO/)).toBeInTheDocument()
+    expect(screen.getByText(/2 NO REPLY/)).toBeInTheDocument()
+  })
 })

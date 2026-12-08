@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { staffEventRangeLabel } from '@/lib/staff-events'
+import { staffEventRangeLabel, type AttendanceCounts } from '@/lib/staff-events'
 
 export interface StaffEventNoticeData {
   id: string
@@ -25,6 +25,10 @@ export interface StaffEventNoticeData {
   canRespond: boolean
   allowedResponses: string[]
   icsUrl: string
+  /** Only present when the viewer's role may see responses. */
+  canViewResponses?: boolean
+  /** RSVP summary on the standalone detail GET, when visible. */
+  attendance?: AttendanceCounts
 }
 
 function dayLabel(iso: string): string {
@@ -56,10 +60,15 @@ export function StaffEventNoticeCard({
   event,
   busy,
   onRespond,
+  canViewResponses,
+  onViewResponses,
 }: {
   event: StaffEventNoticeData
   busy: boolean
   onRespond: (id: string, response: 'ACCEPTED' | 'DECLINED' | 'MAYBE', reason?: string) => void | Promise<void>
+  /** Worker role visibility (`STAFF_EVENT_RSVPS`), from the notices payload. */
+  canViewResponses?: boolean
+  onViewResponses?: () => void
 }) {
   const [declining, setDeclining] = useState(false)
   const [reason, setReason] = useState('')
@@ -122,6 +131,14 @@ export function StaffEventNoticeCard({
       )}
       {responded && event.reason && event.response === 'DECLINED' && (
         <p className="font-mono text-xs text-grey-light mt-2 uppercase">REASON: {event.reason}</p>
+      )}
+      {event.attendance && (
+        <p className="font-mono text-2xs uppercase text-grey-light mt-2">
+          <span className="text-success">{event.attendance.accepted} YES</span> ·{' '}
+          <span className="text-danger">{event.attendance.declined} NO</span> ·{' '}
+          <span className="text-warning">{event.attendance.maybe} MAYBE</span> ·{' '}
+          <span>{event.attendance.pending} NO REPLY</span>
+        </p>
       )}
 
       {event.canRespond ? (
@@ -205,6 +222,14 @@ export function StaffEventNoticeCard({
           >
             ADD TO CALENDAR
           </a>
+        )}
+        {canViewResponses && onViewResponses && (
+          <button
+            onClick={onViewResponses}
+            className="h-11 px-3 border border-grey-mid font-mono text-xs uppercase text-grey-light hover:border-white hover:text-white transition-colors"
+          >
+            RESPONSES
+          </button>
         )}
         <a href={`/w/staff-events/${event.id}`} className="font-mono text-xs uppercase text-accent hover:text-white transition-colors">
           FULL DETAILS →

@@ -1,0 +1,73 @@
+import { NextResponse } from 'next/server'
+import { prisma } from '@hospo-ops/db'
+import { getWorkerSession } from '@/lib/worker-session'
+import { attendanceFor } from '@/lib/staff-events'
+import { canViewNoticeResponses } from '@/lib/notice-visibility'
+
+interface Params {
+  params: { id: string }
+}
+
+// RSVP responses for a published staff event. The per-role venue setting
+// (`noticeResponseVisibility.staffEventRsvps`) is the read gate; a manager's
+// role is read from the worker session and the venue is always forced.
+export async function GET(_req: Request, { params }: Params) {
+  const session = await getWorkerSession()
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const event = await prisma.staffEvent.findFirst({
+    where: { id: params.id, deletedAt: null, venueId: session.venueId, status: 'PUBLISHED' },
+    include: {
+      venue: { select: { noticeResponseVisibility: true } },
+      invites: {
+        where: { deletedAt: null },
+        include: {
+          staff: {
+            select: {
+              id: true,
+              firstName: true,
+              lastName: true,
+              department: { select: { name: true } },
+              // StaffPosition has no deletedAt; a purged Position does.
+              positions: {
+                where: { position: { deletedAt: null } },
+                select: { position: { select: { name: true } } },
+              },
+            },
+          },
+        },
+        orderBy: [{ response: 'asc' }, { staff: { lastName: 'asc' } }],
+      },
+    },
+  })
+  if (!event) return NextResponse.json({ error: 'EVENT NOT FOUND' }, { status: 404 })
+
+  const canView = canViewNoticeResponses(
+    session.role,
+    'STAFF_EVENT_RSVPS',
+    event.venue.noticeResponseVisibility,
+  )
+  if (!canView) {
+    return NextResponse.json(
+      { error: 'RESPONSE VIEWING IS OFF FOR YOUR ROLE' },
+      { status: 403 },
+    )
+  }
+
+  return NextResponse.json({
+    id: event.id,
+    title: event.title,
+    attendance: attendanceFor(event.invites),
+    invites: event.invites.map((i) => ({
+      id: i.id,
+      staffId: i.staffId,
+      staffName: `${i.staff.firstName} ${i.staff.lastName}`,
+      departmentName: i.staff.department?.name ?? null,
+      positionNames: i.staff.positions.map((p) => p.position.name),
+      response: i.response,
+      reason: i.reason,
+      respondedAt: i.respondedAt,
+      reminderSentAt: i.reminderSentAt,
+    })),
+  })
+}

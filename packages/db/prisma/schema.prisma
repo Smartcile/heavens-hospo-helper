@@ -406,6 +406,11 @@ model Venue {
   // Custom morning/afternoon/evening quick-pick windows for the worker
   // availability editor: [{ key, label, startTime, endTime }]. Null = defaults.
   availabilityPresets    Json?
+  // Per-role visibility of notice acknowledgements and staff-event RSVPs in the
+  // worker app: { noticeAcks: { ADMIN, MANAGER, STAFF }, staffEventRsvps: {...} }.
+  // Null = defaults (ADMIN/MANAGER true, STAFF false; ADMIN always forced on).
+  // Controls the worker view only - the admin Notices hub stays permission-gated.
+  noticeResponseVisibility Json?
   // Worker phone-session inactivity timeout in minutes. Null / 0 = fall back
   // to the WORKER_SESSION_EXPIRY_MINUTES env. Clamped to 5–480 on read/write.
   workerSessionTimeoutMinutes Int?  @default(15)
