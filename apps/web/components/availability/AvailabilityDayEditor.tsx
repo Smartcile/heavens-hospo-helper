@@ -12,7 +12,7 @@ import {
   AvailabilityCommentThread,
   type AvailabilityCommentItem,
 } from '@/components/availability/AvailabilityCommentThread'
-import { formatDateLong } from '@/lib/date-nav'
+import { formatDateDMY, formatDateLong, localDayKey } from '@/lib/date-nav'
 import {
   addWindow,
   addWorkingWindow,
@@ -106,6 +106,7 @@ export function AvailabilityDayEditor({
   error,
   onSave,
   onToggleLock,
+  onSetLeaveProcessed,
   onClose,
   canDeleteSeries = false,
   onRequestDeleteSeries,
@@ -139,6 +140,8 @@ export function AvailabilityDayEditor({
   onCommentsMutated?: () => void
   /** Admin only: set/clear the day-level lock (optional reason). */
   onToggleLock?: (locked: boolean, reason: string | null) => void
+  /** Admin only: mark / undo the approved leave's paid-or-external marker (#270). */
+  onSetLeaveProcessed?: (processed: boolean, note: string | null) => void
   /** Admin / availability editor: open the delete-series warning (scope is chosen there). */
   canDeleteSeries?: boolean
   onRequestDeleteSeries?: () => void
@@ -173,6 +176,7 @@ export function AvailabilityDayEditor({
     return allowed.includes('FROM') ? 'FROM' : (allowed[0] ?? 'THIS')
   })
   const [lockReason, setLockReason] = useState('')
+  const [leaveNote, setLeaveNote] = useState('')
 
   // A split created by + ADD WINDOW is intentionally not normalised; editing it
   // must use addWindow so the edit can open a real gap instead of merging back.
@@ -299,6 +303,61 @@ export function AvailabilityDayEditor({
         <p className="font-mono text-2xs uppercase text-accent border border-accent/50 bg-accent/10 px-2 py-1.5">
           YOU HAVE A PENDING REQUEST FOR THIS DAY — SAVING REPLACES IT.
         </p>
+      )}
+
+      {/* Approved leave: paid / external-entry marker (#270). Admin only — a
+          worker never sees the office's pay checklist. */}
+      {canOverride && entry && entry.status === 'APPROVED' && entry.timeOff && (
+        <div className="border border-grey-mid p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-2xs uppercase tracking-wider text-grey-light">PAY / EXTERNAL ENTRY</span>
+            <span className={`font-mono text-2xs uppercase px-1.5 py-0.5 border ${
+              entry.leaveProcessedAt ? 'border-success text-success' : 'border-warning text-warning'
+            }`}>
+              {entry.leaveProcessedAt ? 'PROCESSED' : 'TO PROCESS'}
+            </span>
+          </div>
+          {entry.leaveProcessedAt ? (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              PROCESSED {formatDateDMY(localDayKey(new Date(entry.leaveProcessedAt)))}
+              {entry.leaveProcessedNote ? ` — ${entry.leaveProcessedNote}` : ''}
+            </p>
+          ) : (
+            <p className="font-mono text-2xs uppercase text-warning border border-warning/50 bg-warning/10 px-2 py-1.5">
+              THIS APPROVED TIME OFF HAS NOT BEEN PAID OR LOGGED IN AN EXTERNAL SYSTEM YET.
+            </p>
+          )}
+          {onSetLeaveProcessed && (
+            entry.leaveProcessedAt ? (
+              <button
+                type="button"
+                onClick={() => onSetLeaveProcessed(false, null)}
+                disabled={busy}
+                className="h-9 px-3 border border-grey-mid text-grey-light font-mono text-xs uppercase hover:border-white hover:text-white transition-colors disabled:opacity-40"
+              >
+                UNDO
+              </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={leaveNote}
+                  onChange={(e) => setLeaveNote(e.target.value)}
+                  placeholder="PAY / EXTERNAL NOTE (OPTIONAL)"
+                  aria-label="Pay or external entry note"
+                  className="field flex-1"
+                />
+                <button
+                  type="button"
+                  onClick={() => onSetLeaveProcessed(true, leaveNote.trim() || null)}
+                  disabled={busy}
+                  className="h-9 px-3 border border-success text-success font-mono text-xs uppercase hover:bg-success hover:text-black transition-colors disabled:opacity-40"
+                >
+                  MARK PROCESSED
+                </button>
+              </div>
+            )
+          )}
+        </div>
       )}
 
       <fieldset disabled={adminReadOnly} className="m-0 min-w-0 space-y-4 border-0 p-0">

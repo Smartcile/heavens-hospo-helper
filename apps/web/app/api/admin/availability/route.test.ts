@@ -6,7 +6,7 @@ const { db, getServerSession, guardAccess, getManagerVenueId, saveAvailability }
     staff: { findFirst: vi.fn(), findMany: vi.fn() },
     venue: { findUnique: vi.fn() },
     position: { findMany: vi.fn() },
-    staffAvailability: { findMany: vi.fn() },
+    staffAvailability: { findMany: vi.fn(), count: vi.fn() },
     availabilityEditRequest: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
@@ -41,6 +41,7 @@ beforeEach(() => {
   guardAccess.mockResolvedValue(null)
   getManagerVenueId.mockReturnValue('v1')
   db.staff.findFirst.mockResolvedValue({ id: 'st1' })
+  db.staffAvailability.count.mockResolvedValue(0)
 })
 
 describe('GET /api/admin/availability (off-range edit requests)', () => {
@@ -80,6 +81,26 @@ describe('GET /api/admin/availability (off-range edit requests)', () => {
     expect(res.status).toBe(200)
     expect(body.entries).toEqual([{ id: 'off1' }])
     expect(db.staffAvailability.findMany).toHaveBeenCalledTimes(3)
+  })
+
+  it('badges the approved time off still to process (#270)', async () => {
+    db.venue.findUnique.mockResolvedValue({ availabilityPresets: null })
+    db.staff.findMany.mockResolvedValue([])
+    db.position.findMany.mockResolvedValue([])
+    db.staffAvailability.findMany.mockResolvedValue([])
+    db.availabilityEditRequest.findMany.mockResolvedValue([])
+    db.staffAvailability.count.mockResolvedValue(3)
+
+    const res = await GET(
+      new NextRequest('http://localhost/api/admin/availability?venueId=v1&start=2026-10-26&end=2026-11-01'),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.leaveToProcessCount).toBe(3)
+    expect(db.staffAvailability.count).toHaveBeenCalledWith({
+      where: { venueId: 'v1', deletedAt: null, timeOff: true, status: 'APPROVED', leaveProcessedAt: null },
+    })
   })
 
   it('returns the venue-local today, not the UTC day', async () => {

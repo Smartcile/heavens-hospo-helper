@@ -57,6 +57,12 @@ export interface AvailabilityEntry {
   /** When this day was last declined (ISO). Kept after a restore so the day
    *  shows a "was declined" marker; cleared by a later write/approval. */
   declinedAt: string | null
+  /** Approved time off only (#270): stamped when a manager marks the day paid or
+   *  logged externally. Operational checklist, not payroll. Cleared when the
+   *  day's leave content changes. */
+  leaveProcessedAt: string | null
+  leaveProcessedById: string | null
+  leaveProcessedNote: string | null
 }
 
 export interface AvailabilitySeries {
@@ -200,6 +206,9 @@ export function proposalToEntry(input: {
     lockedById: null,
     lockedReason: null,
     declinedAt: null,
+    leaveProcessedAt: null,
+    leaveProcessedById: null,
+    leaveProcessedNote: null,
   }
 }
 

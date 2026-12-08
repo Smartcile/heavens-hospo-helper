@@ -1624,4 +1624,39 @@ describe('AvailabilityAdminClient', () => {
       expect((screen.getByLabelText('Filter history by staff') as HTMLSelectElement).value).toBe('st1')
     })
   })
+
+  it('badges and opens the approved time off to process list (#270)', async () => {
+    const leave = {
+      venueId: 'v1',
+      today: monday,
+      timezone: 'Pacific/Auckland',
+      from: monday,
+      to: monday,
+      staff: [{ id: 'st1', name: 'TAYLOR REED' }],
+      rows: [{
+        id: 'a1', staffId: 'st1', date: monday, type: 'UNAVAILABLE', isAllDay: true,
+        startTime: null, endTime: null, windows: [], status: 'APPROVED', timeOff: true,
+        notes: null, reason: null, reviewNote: null, seriesId: null, seriesEndDate: null,
+        lockedAt: null, lockedById: null, lockedReason: null, declinedAt: null,
+        leaveProcessedAt: null, leaveProcessedById: null, leaveProcessedNote: null,
+        staffName: 'TAYLOR REED', processedByName: null,
+      }],
+      counts: { total: 1, toProcess: 1, processed: 0 },
+      truncated: false,
+    }
+    const spy = vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown) => {
+      if (String(url).includes('/availability/time-off')) {
+        return { ok: true, status: 200, json: async () => leave } as Response
+      }
+      return { ok: true, status: 200, json: async () => ({ ...data, leaveToProcessCount: 1 }) } as Response
+    })
+    render(<AvailabilityAdminClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('TIME OFF TO PROCESS (1)')).toBeDefined()
+    fireEvent.click(screen.getByText('TIME OFF TO PROCESS (1)'))
+
+    expect(await screen.findByText('TIME OFF TO PROCESS')).toBeDefined()
+    expect(spy.mock.calls.some((c) => String(c[0]).includes('/api/admin/availability/time-off?venueId=v1'))).toBe(true)
+    expect(await screen.findByText('MARK PROCESSED')).toBeDefined()
+  })
 })

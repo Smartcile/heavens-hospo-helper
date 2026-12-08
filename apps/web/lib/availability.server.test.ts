@@ -38,6 +38,7 @@ import {
   clearAvailability,
   executeSet,
   loadPendingRequests,
+  mapAvailabilityEntry,
   mapEditRequest,
   markEditRequestApplied,
   planClear,
@@ -1691,5 +1692,174 @@ describe('unlockSeriesAvailability', () => {
     const find = db.staffAvailability.findMany.mock.calls[0][0]
     expect(find.where.seriesId).toBe('s1')
     expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('leave processed marker (#270)', () => {
+  const stamped = new Date('2026-10-16T00:00:00Z')
+  const marked = (over: Record<string, unknown> = {}) => ({
+    date: day('2026-10-15'),
+    deletedAt: null,
+    type: 'UNAVAILABLE',
+    isAllDay: true,
+    startTime: null,
+    endTime: null,
+    segments: null,
+    timeOff: true,
+    status: 'APPROVED',
+    leaveProcessedAt: stamped,
+    ...over,
+  })
+  const leavePlan = (over: Partial<AvailabilityPlan> = {}): AvailabilityPlan => ({
+    action: 'SET',
+    anchor: '2026-10-15',
+    scope: 'THIS',
+    availability: { isAllDay: true, type: 'UNAVAILABLE', windows: [], timeOff: true, notes: null },
+    writeDates: ['2026-10-15'],
+    removeDates: [],
+    seriesId: null,
+    syncSeriesId: null,
+    seriesEndDate: null,
+    syncSeriesEnd: false,
+    ...over,
+  })
+  const markerClear = () => db.staffAvailability.updateMany.mock.calls
+    .map((c) => c[0] as { data?: Record<string, unknown>; where?: Record<string, unknown> })
+    .find((c) => c.data && 'leaveProcessedById' in c.data)
+
+  it('keeps the marker when a write leaves the leave unchanged', async () => {
+    db.staffAvailability.findMany.mockResolvedValue([marked()])
+
+    await executeSet('st1', 'v1', leavePlan(), 'APPROVED')
+
+    // The normal write still lands, but nothing clears the processed marker.
+    expect(db.staffAvailability.updateMany).toHaveBeenCalled()
+    expect(markerClear()).toBeUndefined()
+  })
+
+  it('clears the marker when the leave content changes', async () => {
+    db.staffAvailability.findMany.mockResolvedValue([marked()])
+    const changed = leavePlan({
+      availability: { isAllDay: false, type: 'UNAVAILABLE', windows: [{ type: 'UNAVAILABLE', startTime: '00:00', endTime: '12:00' }], timeOff: true, notes: null },
+    })
+
+    await executeSet('st1', 'v1', changed, 'APPROVED')
+
+    const clear = markerClear()
+    expect(clear).toBeDefined()
+    expect(clear!.data).toEqual({ leaveProcessedAt: null, leaveProcessedById: null, leaveProcessedNote: null })
+    expect(clear!.where).toMatchObject({ staffId: 'st1', leaveProcessedAt: { not: null } })
+    expect((clear!.where as { date: { in: Date[] } }).date.in).toEqual([day('2026-10-15')])
+  })
+
+  it('clears the marker when time off is removed', async () => {
+    db.staffAvailability.findMany.mockResolvedValue([marked()])
+
+    await executeSet('st1', 'v1', leavePlan({
+      availability: { isAllDay: true, type: 'UNAVAILABLE', windows: [], timeOff: false, notes: null },
+    }), 'APPROVED')
+
+    expect(markerClear()).toBeDefined()
+  })
+
+  it('clears the marker when a soft-deleted day is revived', async () => {
+    db.staffAvailability.findMany.mockResolvedValue([
+      marked({ deletedAt: new Date('2026-10-20T00:00:00Z') }),
+    ])
+
+    await executeSet('st1', 'v1', leavePlan(), 'APPROVED')
+
+    expect(markerClear()).toBeDefined()
+  })
+
+  it('a brand-new day is created without a marker and never stamped by the write', async () => {
+    db.staffAvailability.findMany.mockResolvedValue([])
+
+    await executeSet('st1', 'v1', leavePlan(), 'APPROVED')
+
+    expect(markerClear()).toBeUndefined()
+    const write = db.staffAvailability.updateMany.mock.calls[0][0] as { data: Record<string, unknown> }
+    expect('leaveProcessedAt' in write.data).toBe(false)
+    const created = db.staffAvailability.createMany.mock.calls[0][0] as { data: Record<string, unknown>[] }
+    expect('leaveProcessedAt' in created.data[0]).toBe(false)
+  })
+
+  it('a mixed series write clears only the dates whose leave changed', async () => {
+    // Same payload for both days; 16-10 already matches it, 15-10 does not.
+    db.staffAvailability.findMany.mockResolvedValue([
+      marked({ date: day('2026-10-15'), timeOff: false }),
+      marked({ date: day('2026-10-16') }),
+    ])
+    const seriesPlan = leavePlan({
+      scope: 'ALL',
+      seriesId: 's1',
+      writeDates: ['2026-10-15', '2026-10-16'],
+    })
+
+    await executeSet('st1', 'v1', seriesPlan, 'APPROVED')
+
+    const clear = markerClear()
+    expect(clear).toBeDefined()
+    expect((clear!.where as { date: { in: Date[] } }).date.in).toEqual([day('2026-10-15')])
+  })
+
+  it('a lock-on-save write keeps the marker — only the lock changes', async () => {
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([]) // lockedDatesAmong: the day is not locked
+      .mockResolvedValueOnce([marked()]) // executeSet reads the current day
+
+    const out = await saveAvailability(
+      {
+        staffId: 'st1',
+        venueId: 'v1',
+        dateKey: '2026-10-15',
+        raw: { isAllDay: true, type: 'UNAVAILABLE', timeOff: true },
+        repeat: null,
+        scope: null,
+        seriesId: null,
+        reason: null,
+        lockById: 'admin1',
+        lockReason: 'ANNUAL LEAVE APPROVED',
+      },
+      adminGate,
+    )
+
+    expect(out).toMatchObject({ mode: 'SAVED' })
+    const write = db.staffAvailability.updateMany.mock.calls[0][0] as { data: Record<string, unknown> }
+    expect(write.data.lockedAt).toBeInstanceOf(Date)
+    expect(write.data.lockedById).toBe('admin1')
+    expect(markerClear()).toBeUndefined()
+  })
+
+  it('mapAvailabilityEntry carries the marker fields', () => {
+    const entry = mapAvailabilityEntry({
+      id: 'r1',
+      staffId: 'st1',
+      venueId: 'v1',
+      date: day('2026-10-15'),
+      type: 'UNAVAILABLE',
+      isAllDay: true,
+      startTime: null,
+      endTime: null,
+      segments: null,
+      status: 'APPROVED',
+      timeOff: true,
+      notes: null,
+      reason: null,
+      reviewNote: null,
+      seriesId: null,
+      seriesEndDate: null,
+      lockedAt: null,
+      lockedById: null,
+      lockedReason: null,
+      declinedAt: null,
+      leaveProcessedAt: stamped,
+      leaveProcessedById: 'u1',
+      leaveProcessedNote: 'PAY RUN 44',
+    })
+
+    expect(entry.leaveProcessedAt).toBe('2026-10-16T00:00:00.000Z')
+    expect(entry.leaveProcessedById).toBe('u1')
+    expect(entry.leaveProcessedNote).toBe('PAY RUN 44')
   })
 })

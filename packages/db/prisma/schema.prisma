@@ -1845,6 +1845,15 @@ model StaffAvailability {
   lockedAt      DateTime?
   lockedById    String?
   lockedReason  String?
+  // Operational marker that this APPROVED time-off day has been paid or logged
+  // in an external system (e.g. a contract-staff platform). NOT payroll — no
+  // amounts or pay codes; it is only the "still to process" reminder a manager
+  // clears. Stamped/cleared by the admin day PATCH and cleared automatically
+  // when the day's leave content changes. `leaveProcessedById` is a plain staff
+  // id (attribution only, like `lockedById`).
+  leaveProcessedAt   DateTime?
+  leaveProcessedById String?
+  leaveProcessedNote String?
   // Weekly series membership (materialised occurrences share this id).
   seriesId      String?
   seriesEndDate DateTime?          @db.Date // last occurrence; null = no end
