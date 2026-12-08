@@ -445,4 +445,29 @@ describe('WorkerDashboardClient tips tile', () => {
     expect(screen.queryByText('TIPS')).toBeNull()
     expect(fetchMock.mock.calls.some(([u]) => String(u) === '/api/worker/tips?status=1')).toBe(false)
   })
+
+  it('hides the TIPS tile when the status route is forbidden to a restricted manager', async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      if (u === '/api/worker/notices') return json({ unackedRequired: 0, items: [] })
+      if (u === '/api/worker/calendar') return json({ shifts: [], openShiftCount: 0 })
+      if (u === '/api/worker/guides') return json({ items: [] })
+      if (u === '/api/worker/pathway') return json({ pathway: null })
+      if (u === '/api/worker/stocktake') return json([])
+      if (u === '/api/worker/timeclock/status') return json({ isClockedIn: false })
+      if (u === '/api/worker/events/access') return json({ allowed: false })
+      if (u === '/api/worker/giftcards/access') return json({ allowed: false })
+      if (u === '/api/worker/parking/access') return json({ enabled: false, staffParkingEnabled: false, health: null })
+      if (u === '/api/worker/tips?status=1') {
+        return { ok: false, status: 403, json: async () => ({ error: 'ACCESS DENIED' }) } as unknown as Response
+      }
+      return json({})
+    })
+    vi.spyOn(global, 'fetch').mockImplementation(fetchMock as unknown as typeof fetch)
+
+    render(<WorkerDashboardClient role="MANAGER" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+    expect(screen.queryByText('TIPS')).toBeNull()
+  })
 })

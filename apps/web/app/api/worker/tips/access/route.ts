@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
-import { workerMayAccessTips } from '@/lib/worker-tips-access'
+import { workerTipsAccess } from '@/lib/worker-tips-access.server'
 
-/** GET /api/worker/tips/access — managers/admins only. */
+/**
+ * GET /api/worker/tips/access — managers/admins only. Returns the three
+ * additive capabilities: view (`allowed`), approve and issue.
+ */
 export async function GET() {
-  const session = await getWorkerSession()
-  return NextResponse.json({ allowed: workerMayAccessTips(session?.role) })
+  const access = await workerTipsAccess(await getWorkerSession())
+  return NextResponse.json(access)
 }

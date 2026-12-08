@@ -27,6 +27,13 @@ interface TipsPeriodView {
   shares: TipsShareWithNotes[]
 }
 
+interface WorkerTipsClientProps {
+  /** `performance.tips.approve` (PLANNED → APPROVED). */
+  canApprove: boolean
+  /** `performance.tips.issue` (APPROVED → ISSUED). */
+  canIssue: boolean
+}
+
 function money(n: number): string {
   const value = Number.isFinite(n) ? n : 0
   return `$${value.toLocaleString('en-NZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -41,7 +48,7 @@ const STATUS_TONE: Record<string, string> = {
   FULLY_ISSUED: 'border-success text-success',
 }
 
-export function WorkerTipsClient() {
+export function WorkerTipsClient({ canApprove, canIssue }: WorkerTipsClientProps) {
   const [periods, setPeriods] = useState<TipsPeriodView[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [notes, setNotes] = useState<Record<string, string>>({})
@@ -49,6 +56,11 @@ export function WorkerTipsClient() {
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState('')
+  const [flash, setFlash] = useState('')
+  const [bulkOpen, setBulkOpen] = useState(false)
+  const [bulkNote, setBulkNote] = useState('')
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const [bulkError, setBulkError] = useState('')
 
   const load = useCallback(async (withNotes: boolean) => {
     const r = await fetch(`/api/worker/tips${withNotes ? '?notes=1' : ''}`).catch(() => null)
@@ -82,9 +94,38 @@ export function WorkerTipsClient() {
     void load(showNotes)
   }, [load, showNotes])
 
+  function clearNote(shareId: string | undefined) {
+    if (!shareId) return
+    setNotes((prev) => {
+      const next = { ...prev }
+      delete next[shareId]
+      return next
+    })
+  }
+
+  async function approve(share: TipsShareValue) {
+    setBusyId(share.id ?? null)
+    setError('')
+    setFlash('')
+    const r = await fetch(`/api/worker/tips/${share.id}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note: notes[share.id ?? ''] ?? '' }),
+    }).catch(() => null)
+    setBusyId(null)
+    if (!r || !r.ok) {
+      const body = r ? await r.json().catch(() => ({})) : {}
+      setError(body.error || 'COULD NOT APPROVE')
+      return
+    }
+    clearNote(share.id)
+    await load(showNotes)
+  }
+
   async function issue(share: TipsShareValue) {
     setBusyId(share.id ?? null)
     setError('')
+    setFlash('')
     const r = await fetch(`/api/worker/tips/${share.id}/issue`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -96,31 +137,53 @@ export function WorkerTipsClient() {
       setError(body.error || 'COULD NOT MARK ISSUED')
       return
     }
-    setNotes((prev) => {
-      const next = { ...prev }
-      delete next[share.id ?? '']
-      return next
-    })
+    clearNote(share.id)
+    await load(showNotes)
+  }
+
+  async function approveAll() {
+    const period = periods.find((p) => p.id === selectedId) ?? periods[0] ?? null
+    if (!period) return
+    setBulkBusy(true)
+    setBulkError('')
+    const r = await fetch(`/api/worker/tips/periods/${period.id}/approve-all`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note: bulkNote }),
+    }).catch(() => null)
+    setBulkBusy(false)
+    if (!r || !r.ok) {
+      const body = r ? await r.json().catch(() => ({})) : {}
+      setBulkError(body.error || 'COULD NOT APPROVE ALL')
+      return
+    }
+    const data = await r.json().catch(() => ({}))
+    setFlash(`${data.approved ?? 0} APPROVED · ${data.skipped ?? 0} SKIPPED`)
+    setBulkOpen(false)
+    setBulkNote('')
     await load(showNotes)
   }
 
   const selected = periods.find((p) => p.id === selectedId) ?? periods[0] ?? null
+  // Mirrors `isTipsPeriodLocked`: any payout locks the whole period, so approval
+  // (per person or APPROVE ALL) is refused until the period is reopened.
+  const locked = !!selected && selected.progress.issuedCount > 0
 
   return (
-    <div className="min-h-screen bg-black p-4 pb-24">
+    <div className="min-h-screen bg-black p-4 pb-28">
       <div className="mx-auto max-w-3xl space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">TIPS</h1>
             <p className="font-mono text-xs uppercase tracking-wider text-grey-light">
-              MANAGER ISSUANCE DESK — MARK EACH PERSON AS PAID
+              MANAGER ISSUANCE DESK — APPROVE, THEN MARK EACH PERSON AS PAID
             </p>
           </div>
           <button
             type="button"
             onClick={() => setShowNotes((prev) => !prev)}
             aria-pressed={showNotes}
-            className="h-9 border border-grey-mid px-3 font-mono text-xs uppercase text-grey-light transition-colors hover:border-white hover:text-white"
+            className="h-11 border border-grey-mid px-3 font-mono text-xs uppercase text-grey-light transition-colors hover:border-white hover:text-white"
           >
             {showNotes ? 'HIDE NOTES' : 'SHOW NOTES'}
           </button>
@@ -144,8 +207,12 @@ export function WorkerTipsClient() {
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => setSelectedId(p.id)}
-                    className={`border px-2 py-1 font-mono text-xs uppercase transition-colors ${
+                    onClick={() => {
+                      setSelectedId(p.id)
+                      setFlash('')
+                      setBulkOpen(false)
+                    }}
+                    className={`h-11 border px-2 font-mono text-xs uppercase transition-colors ${
                       p.id === selected?.id
                         ? 'border-white bg-grey-dark text-white'
                         : 'border-grey-mid text-grey-light hover:border-white'
@@ -167,14 +234,34 @@ export function WorkerTipsClient() {
                     <p className="font-mono text-xs text-grey-light">
                       {day(selected.fromDate)} → {day(selected.toDate)} · POOL {money(selected.poolTotal)}
                     </p>
+                    <p className="mt-1 font-mono text-xs uppercase text-grey-light">
+                      {selected.progress.planned} PLANNED · {selected.progress.approved} APPROVED ·{' '}
+                      {selected.progress.issuedCount} ISSUED
+                    </p>
                   </div>
-                  <span
-                    className={`border px-2 py-1 font-mono text-xs uppercase ${
-                      STATUS_TONE[selected.progress.stage] ?? STATUS_TONE.PLANNED
-                    }`}
-                  >
-                    {selected.progress.stage.replace('_', ' ')}
-                  </span>
+                  <div className="flex flex-col items-end gap-2">
+                    <span
+                      className={`border px-2 py-1 font-mono text-xs uppercase ${
+                        STATUS_TONE[selected.progress.stage] ?? STATUS_TONE.PLANNED
+                      }`}
+                    >
+                      {selected.progress.stage.replace('_', ' ')}
+                    </span>
+                    {canApprove && !locked && selected.progress.planned > 0 && (
+                      <Button
+                        size="lg"
+                        variant="ghost"
+                        className="h-11"
+                        onClick={() => {
+                          setBulkError('')
+                          setBulkNote('')
+                          setBulkOpen(true)
+                        }}
+                      >
+                        APPROVE ALL ({selected.progress.planned})
+                      </Button>
+                    )}
+                  </div>
                 </div>
 
                 <div>
@@ -186,6 +273,12 @@ export function WorkerTipsClient() {
                   </div>
                   <ProgressBar value={selected.progress.issuedCount} max={Math.max(1, selected.progress.total)} />
                 </div>
+
+                {flash && (
+                  <p className="border border-success px-3 py-2 font-mono text-xs uppercase text-success">
+                    {flash}
+                  </p>
+                )}
 
                 {selected.progress.stage === 'FULLY_ISSUED' && (
                   <p className="border border-success px-3 py-2 font-mono text-xs uppercase text-success">
@@ -240,7 +333,31 @@ export function WorkerTipsClient() {
                           )
                         )}
 
-                        {share.status === 'APPROVED' && (
+                        {share.status === 'PLANNED' && canApprove && (
+                          <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
+                            <Input
+                              label="Approval note (optional)"
+                              value={notes[share.id ?? ''] ?? ''}
+                              onChange={(e) =>
+                                setNotes((prev) => ({ ...prev, [share.id ?? '']: e.target.value }))
+                              }
+                              placeholder="APPROVED BY PHONE"
+                              aria-label={`Approval note for ${share.name}`}
+                            />
+                            <Button
+                              size="lg"
+                              variant="ghost"
+                              className="h-11"
+                              onClick={() => approve(share)}
+                              loading={busyId === share.id}
+                              disabled={!!busyId}
+                            >
+                              APPROVE
+                            </Button>
+                          </div>
+                        )}
+
+                        {share.status === 'APPROVED' && canIssue && (
                           <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
                             <Input
                               label="Note (optional)"
@@ -252,6 +369,8 @@ export function WorkerTipsClient() {
                               aria-label={`Issue note for ${share.name}`}
                             />
                             <Button
+                              size="lg"
+                              className="h-11"
                               onClick={() => issue(share)}
                               loading={busyId === share.id}
                               disabled={!!busyId}
@@ -271,6 +390,42 @@ export function WorkerTipsClient() {
           </>
         )}
       </div>
+
+      {bulkOpen && selected && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-md space-y-3 border border-grey-mid bg-grey-dark p-4">
+            <div className="font-mono text-xs font-bold uppercase tracking-widest text-white">
+              APPROVE ALL ({selected.progress.planned})?
+            </div>
+            <p className="font-sans text-xs text-grey-light">
+              This approves every PLANNED share on this period. Approval is the first stage only —
+              each person still has to be marked paid.
+            </p>
+            <Input
+              label="Bulk note (optional)"
+              value={bulkNote}
+              onChange={(e) => setBulkNote(e.target.value)}
+              placeholder="APPROVED BY PHONE"
+              aria-label="Bulk approval note"
+            />
+            {bulkError && <p className="font-mono text-xs text-danger">{bulkError}</p>}
+            <div className="flex gap-2 pt-1">
+              <Button
+                size="lg"
+                variant="ghost"
+                className="h-11 flex-1"
+                onClick={() => setBulkOpen(false)}
+                disabled={bulkBusy}
+              >
+                CANCEL
+              </Button>
+              <Button size="lg" className="h-11 flex-1" onClick={approveAll} loading={bulkBusy}>
+                CONFIRM
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

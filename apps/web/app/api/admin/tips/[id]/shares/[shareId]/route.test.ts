@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 
 const { prisma, getServerSession, guardAccess, getManagerVenueId } = vi.hoisted(() => ({
   prisma: {
-    tipsShare: { findFirst: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
+    tipsShare: { findFirst: vi.fn(), count: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -12,7 +12,15 @@ const { prisma, getServerSession, guardAccess, getManagerVenueId } = vi.hoisted(
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@hospo-ops/db', () => ({ prisma, TipsShareStatus: { PLANNED: 'PLANNED', APPROVED: 'APPROVED' } }))
+vi.mock('@hospo-ops/db', () => ({
+  prisma,
+  TipsShareStatus: {
+    PLANNED: 'PLANNED',
+    APPROVED: 'APPROVED',
+    ISSUED: 'ISSUED',
+    FULLY_ISSUED: 'FULLY_ISSUED',
+  },
+}))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ getManagerVenueId }))
 
@@ -35,6 +43,7 @@ beforeEach(() => {
   guardAccess.mockResolvedValue(null)
   getManagerVenueId.mockReturnValue(null)
   prisma.tipsShare.findFirst.mockResolvedValue(share())
+  prisma.tipsShare.count.mockResolvedValue(0)
   prisma.tipsShare.updateMany.mockResolvedValue({ count: 1 })
   prisma.tipsShare.findUnique.mockResolvedValue({ id: 'r1', status: 'APPROVED' })
 })
@@ -74,6 +83,14 @@ describe('PATCH /api/admin/tips/[id]/shares/[shareId]', () => {
     prisma.tipsShare.updateMany.mockResolvedValue({ count: 0 })
     const res = await PATCH(req({ action: 'APPROVE' }), params)
     expect(res.status).toBe(409)
+  })
+
+  it('409s PERIOD IS LOCKED once any payout exists', async () => {
+    prisma.tipsShare.count.mockResolvedValue(1)
+    const res = await PATCH(req({ action: 'APPROVE' }), params)
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toBe('PERIOD IS LOCKED')
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
   })
 
   it('rejects an unsupported action', async () => {

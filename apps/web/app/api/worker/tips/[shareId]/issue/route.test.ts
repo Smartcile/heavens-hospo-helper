@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getWorkerSession, maybeFullyIssuePeriod } = vi.hoisted(() => ({
+const { prisma, getWorkerSession, workerTipsAccess, maybeFullyIssuePeriod } = vi.hoisted(() => ({
   prisma: {
     tipsShare: { findFirst: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
   },
   getWorkerSession: vi.fn(),
+  workerTipsAccess: vi.fn(),
   maybeFullyIssuePeriod: vi.fn(),
 }))
 
@@ -14,6 +15,7 @@ vi.mock('@hospo-ops/db', () => ({
   TipsShareStatus: { APPROVED: 'APPROVED', ISSUED: 'ISSUED' },
 }))
 vi.mock('@/lib/worker-session', () => ({ getWorkerSession }))
+vi.mock('@/lib/worker-tips-access.server', () => ({ workerTipsAccess }))
 vi.mock('@/lib/tips.server', () => ({ maybeFullyIssuePeriod }))
 
 import { POST } from './route'
@@ -31,6 +33,7 @@ const share = (over: Record<string, unknown> = {}) => ({
 beforeEach(() => {
   vi.clearAllMocks()
   getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'MANAGER' })
+  workerTipsAccess.mockResolvedValue({ allowed: true, canApprove: true, canIssue: true })
   prisma.tipsShare.findFirst.mockResolvedValue(share())
   prisma.tipsShare.updateMany.mockResolvedValue({ count: 1 })
   prisma.tipsShare.findUnique.mockResolvedValue({ id: 'r1', status: 'ISSUED', issueNote: 'CASH' })
@@ -39,7 +42,14 @@ beforeEach(() => {
 
 describe('POST /api/worker/tips/[shareId]/issue', () => {
   it('refuses floor staff', async () => {
-    getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF' })
+    workerTipsAccess.mockResolvedValue({ allowed: false, canApprove: false, canIssue: false })
+    const res = await POST(req(), params)
+    expect(res.status).toBe(403)
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses a restricted manager without performance.tips.issue, even with approve', async () => {
+    workerTipsAccess.mockResolvedValue({ allowed: true, canApprove: true, canIssue: false })
     const res = await POST(req(), params)
     expect(res.status).toBe(403)
     expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()

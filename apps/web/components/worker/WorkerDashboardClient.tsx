@@ -42,6 +42,8 @@ interface DashData {
   tipsIssued: number
   tipsPercent: number
   tipsLabel: string | null
+  /** The status route answered 200 — a restricted manager without view gets no tile. */
+  tipsAllowed: boolean
 }
 
 export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
@@ -120,7 +122,8 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
   }
 
   async function load() {
-    const tipsAllowed = role === 'ADMIN' || role === 'MANAGER'
+    // Floor staff never request the tips payload at all.
+    const mayRequestTips = role === 'ADMIN' || role === 'MANAGER'
     const [tasksR, noticesR, calR, guidesR, pathwayR, stocktakeR, clockR, eventsR, giftCardsR, parkingR, breachAccessR, staffBreachAccessR, tipsR] = await Promise.all([
       fetch('/api/worker/tasks'),
       fetch('/api/worker/notices'),
@@ -137,7 +140,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
       fetch('/api/worker/breaches/access').catch(() => ({ ok: false } as Response)),
       // Tips are never requested for floor staff. The payload is status-only
       // here; no monetary value ever reaches this screen.
-      tipsAllowed
+      mayRequestTips
         ? fetch('/api/worker/tips?status=1').catch(() => ({ ok: false } as Response))
         : Promise.resolve(null),
     ])
@@ -212,6 +215,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
       tipsIssued: latestTips?.progress?.issuedCount ?? 0,
       tipsPercent: latestTips?.progress?.percent ?? 0,
       tipsLabel: latestTips?.label ?? null,
+      tipsAllowed: !!(tipsR && tipsR.ok),
     })
     setLoading(false)
   }
@@ -445,7 +449,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('training-status')
         )}
 
-        {(role === 'ADMIN' || role === 'MANAGER') && card(
+        {data?.tipsAllowed && card(
           'TIPS',
           data && data.tipsTotal > 0
             ? `${data.tipsIssued}/${data.tipsTotal} ISSUED · ${data.tipsPercent}%`

@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma, TipsShareStatus } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId } from '@/lib/venue-scope'
+import { approveTipsShareRow } from '@/lib/tips.server'
 
 interface Params {
   params: { id: string; shareId: string }
@@ -14,7 +15,8 @@ interface Params {
  * { action: 'APPROVE', note? }
  *
  * Approval is per person. Issuance happens from the worker view (admin-as-
- * worker), and FULLY_ISSUED is automatic once every share is issued.
+ * worker), and FULLY_ISSUED is automatic once every share is issued. The same
+ * lock as the phone applies: once any share is paid out, approval is a 409.
  */
 export async function PATCH(req: NextRequest, { params }: Params) {
   const session = await getServerSession(authOptions)
@@ -45,20 +47,17 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
   const note =
     typeof body.note === 'string' && body.note.trim() ? body.note.trim().slice(0, 500) : null
-  const now = new Date()
 
-  // Conditional update makes a double tap (or a second admin tab) a clean 409
-  // instead of approving twice.
-  const updated = await prisma.tipsShare.updateMany({
-    where: { id: share.id, tipsPeriodId: params.id, status: TipsShareStatus.PLANNED, deletedAt: null },
-    data: {
-      status: TipsShareStatus.APPROVED,
-      approvedAt: now,
-      approvedById: session.user.id,
-      approvalNote: note,
-    },
+  const outcome = await approveTipsShareRow({
+    tipsPeriodId: params.id,
+    shareId: share.id,
+    approvedById: session.user.id,
+    note,
   })
-  if (updated.count === 0) {
+  if (outcome === 'LOCKED') {
+    return NextResponse.json({ error: 'PERIOD IS LOCKED' }, { status: 409 })
+  }
+  if (outcome === 'NOT_PLANNED') {
     return NextResponse.json({ error: 'SHARE IS NOT AWAITING APPROVAL' }, { status: 409 })
   }
 

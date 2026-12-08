@@ -1,15 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { prisma, getWorkerSession } = vi.hoisted(() => ({
+const { prisma, getWorkerSession, workerTipsAccess } = vi.hoisted(() => ({
   prisma: {
     tipsPeriod: { findMany: vi.fn() },
     tipsShareNote: { findMany: vi.fn() },
   },
   getWorkerSession: vi.fn(),
+  workerTipsAccess: vi.fn(),
 }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/worker-session', () => ({ getWorkerSession }))
+vi.mock('@/lib/worker-tips-access.server', () => ({ workerTipsAccess }))
 
 import { NextRequest } from 'next/server'
 import { GET } from './route'
@@ -50,13 +52,21 @@ const period = () => ({
 beforeEach(() => {
   vi.clearAllMocks()
   getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'MANAGER' })
+  workerTipsAccess.mockResolvedValue({ allowed: true, canApprove: true, canIssue: true })
   prisma.tipsPeriod.findMany.mockResolvedValue([period()])
 })
 
 describe('GET /api/worker/tips', () => {
   it('refuses floor staff', async () => {
-    getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF' })
+    workerTipsAccess.mockResolvedValue({ allowed: false, canApprove: false, canIssue: false })
     const res = await GET(req())
+    expect(res.status).toBe(403)
+    expect(prisma.tipsPeriod.findMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses a restricted manager without performance.tips.view', async () => {
+    workerTipsAccess.mockResolvedValue({ allowed: false, canApprove: true, canIssue: true })
+    const res = await GET(req('http://localhost/api/worker/tips?status=1'))
     expect(res.status).toBe(403)
     expect(prisma.tipsPeriod.findMany).not.toHaveBeenCalled()
   })
