@@ -59,6 +59,12 @@ const availData = {
   summary: { totalCost: 0, budgetedSales: 0, staffingRatio: 0, totalPaidHours: 0 },
 }
 
+function zIndexOf(el: Element | null): number {
+  if (!el) return -1
+  const match = (el as HTMLElement).className.match(/(?:^|\s)z-(\d+)(?=\s|$)/)
+  return match ? Number(match[1]) : 0
+}
+
 function mockFetch(responses: unknown[]) {
   const spy = vi.spyOn(global, 'fetch')
   let i = 0
@@ -102,6 +108,42 @@ describe('RosterClient', () => {
       expect(screen.getByText(/21\.25%/)).toBeDefined()
       expect(screen.getByText(/TOTAL PAID HOURS/)).toBeDefined()
     })
+  })
+
+  it('pins the day header inside a capped scroll container above the staff column', async () => {
+    mockFetch([[], [], data])
+    const { container } = render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findByText(/LIAM HEAVEN/)
+
+    // The sticky day row only works when its nearest scrollport is the capped
+    // grid box (not <main>), so the class contract is the regression guard.
+    const scroller = container.querySelector('[data-scroll-key="roster-grid"]') as HTMLElement
+    expect(scroller).not.toBeNull()
+    expect(scroller.className).toContain('overflow-auto')
+    expect(scroller.className).toContain('overscroll-contain')
+    expect(scroller.className).toContain('max-h-[70vh]')
+
+    const grid = scroller.firstElementChild as HTMLElement
+    const headerCells = Array.from(grid.children).filter((el) =>
+      (el as HTMLElement).className.includes('sticky top-0')) as HTMLElement[]
+    // TEAM corner + seven day headers.
+    expect(headerCells).toHaveLength(8)
+
+    const corner = headerCells.find((el) => el.textContent === 'TEAM')!
+    const dayHeader = screen.getAllByTitle('PIN THIS DAY — FLOAT WHO IS FREE TO THE TOP')[0].closest('.sticky') as HTMLElement
+    const staffCell = screen.getByText(/LIAM HEAVEN/).parentElement as HTMLElement
+
+    expect(zIndexOf(corner)).toBe(30)
+    expect(zIndexOf(dayHeader)).toBe(20)
+    expect(zIndexOf(staffCell)).toBe(10)
+    // The day row must paint over the horizontally pinned staff column.
+    expect(zIndexOf(dayHeader)).toBeGreaterThan(zIndexOf(staffCell))
+
+    // The header background stays opaque so scrolled rows cannot show through.
+    fireEvent.click(screen.getAllByTitle('PIN THIS DAY — FLOAT WHO IS FREE TO THE TOP')[0])
+    await waitFor(() => expect(screen.getByText('PINNED')).toBeDefined())
+    expect(dayHeader.className).toContain('bg-black')
   })
 
   it('shows toolbar controls: DAY/WEEK, TODAY, PRINT, PUBLISH, ANALYZE, VISUALIZE', async () => {

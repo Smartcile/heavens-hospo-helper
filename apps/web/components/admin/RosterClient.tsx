@@ -944,12 +944,12 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
       {loading ? (
         <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
       ) : data && filteredStaff.length > 0 ? (
-        <div className={`border ${GRID_LINE} overflow-auto max-h-[70vh]`} data-scroll-key="roster-grid">
+        <div className={`border ${GRID_LINE} overflow-auto overscroll-contain max-h-[70vh]`} data-scroll-key="roster-grid">
           <div className="grid" style={{ gridTemplateColumns: `220px repeat(${weekDays.length}, minmax(140px, 1fr))`, minWidth: 220 + weekDays.length * 140 }}>
             {/* Header row */}
-            <div className={`sticky top-0 left-0 z-20 bg-black border-b-2 border-r ${GRID_LINE} font-mono text-2xs uppercase text-white ${compact ? 'px-2 py-1' : 'px-3 py-2'}`}>TEAM</div>
+            <div className={`sticky top-0 left-0 z-30 bg-black border-b-2 border-r ${GRID_LINE} font-mono text-2xs uppercase text-white ${compact ? 'px-2 py-1' : 'px-3 py-2'}`}>TEAM</div>
             {weekDays.map((d, di) => (
-              <div key={d} className={`sticky top-0 z-10 bg-black border-b-2 border-r ${GRID_LINE} ${compact ? 'px-2 py-1' : 'px-3 py-2'} ${d === todayKey ? 'border-l-2 border-l-accent' : ''} ${pinnedDay === d ? 'ring-1 ring-inset ring-accent' : ''}`}>
+              <div key={d} className={`sticky top-0 z-20 bg-black border-b-2 border-r ${GRID_LINE} ${compact ? 'px-2 py-1' : 'px-3 py-2'} ${d === todayKey ? 'border-l-2 border-l-accent' : ''} ${pinnedDay === d ? 'ring-1 ring-inset ring-accent' : ''}`}>
                 <button
                   type="button"
                   onClick={() => setPinnedDay((prev) => (prev === d ? null : d))}

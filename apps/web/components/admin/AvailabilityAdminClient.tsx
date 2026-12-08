@@ -1457,7 +1457,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
                   onPointerUp={onFillPointerUp}
                   onPointerCancel={onFillPointerCancel}
                   onClick={(e) => e.stopPropagation()}
-                  className="absolute top-0.5 right-0.5 z-20 flex h-3.5 w-3.5 items-center justify-center border border-white/80 bg-black/70 font-mono text-2xs leading-none text-white cursor-copy opacity-0 transition-opacity group-hover/day:opacity-100"
+                  className="absolute top-0.5 right-0.5 z-10 flex h-3.5 w-3.5 items-center justify-center border border-white/80 bg-black/70 font-mono text-2xs leading-none text-white cursor-copy opacity-0 transition-opacity group-hover/day:opacity-100"
                   style={{ touchAction: 'none' }}
                 >
                   ⤡
@@ -1826,7 +1826,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
 
       {/* Grid — a soft save refresh keeps it mounted (REFRESHING…) so scroll
           position and expanded state survive. */}
-      <div className="border border-grey-mid overflow-auto" data-scroll-key="availability-grid">
+      <div className="border border-grey-mid overflow-auto overscroll-contain max-h-[70vh]" data-scroll-key="availability-grid">
         {refreshing && !loading && (
           <p className="px-4 py-1.5 font-mono text-2xs uppercase text-grey-light loading-cursor">REFRESHING…</p>
         )}
@@ -1851,7 +1851,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
                   onClick={() => setPinnedDay(pinned ? null : d)}
                   title={pinned ? 'CLEAR THE AVAILABLE-FIRST PIN' : 'PIN AVAILABLE STAFF FOR THIS DAY'}
                   className={`sticky top-0 z-20 border-b border-r border-grey-mid px-2 py-2 text-left transition-colors ${
-                    pinned ? 'bg-success/20' : d === today ? 'bg-black border-t-2 border-t-accent' : 'bg-black hover:bg-grey-dark'
+                    pinned ? 'bg-black border-t-2 border-t-success' : d === today ? 'bg-black border-t-2 border-t-accent' : 'bg-black hover:bg-grey-dark'
                   }`}
                 >
                   <div className={`font-mono text-2xs uppercase ${pinned ? 'text-success font-bold' : 'text-white'}`}>
