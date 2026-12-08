@@ -574,7 +574,7 @@ export function AvailabilityDayEditor({
           )}
           {scope === 'FROM' && (
             <p className="font-mono text-2xs uppercase text-grey-mid">
-              FROM {formatDateLong(dateKey)} ONWARDS — EVERY WEEKLY DATE IN THE RANGE IS WRITTEN, PAST DAYS UNCHANGED.
+              FROM {formatDateLong(dateKey)} ONWARDS — EVERY WEEKLY DATE IN THE RANGE IS WRITTEN. TAKE OVER KEEPS EARLIER DAYS UNCHANGED; MERGE APPLIES THIS AVAILABILITY ACROSS THE WHOLE COMBINED RANGE.
             </p>
           )}
           {scope === 'ALL' && (

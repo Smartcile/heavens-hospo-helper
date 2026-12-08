@@ -529,12 +529,13 @@ export async function planSet(
         unionStart = union.startDate
         unionEnd = union.endDate
       }
-      // The survivor keeps the union as its declared range, so a later ALL edit
-      // still reaches every absorbed day. A FROM edit does not rewrite days
-      // before its anchor, even when the absorbed series started earlier.
+      // The survivor keeps the union as its declared range, and MERGE applies
+      // this availability to every day in the combined range — including days
+      // before a FROM anchor, because they are absorbed into the survivor.
+      // TAKE OVER (KEEP_BOTH) is the path that leaves earlier days unchanged.
       seriesStartDate = unionStart
       seriesEndDate = unionEnd
-      const writeStart = scope === 'FROM' && unionStart < dateKey ? dateKey : unionStart
+      const writeStart = unionStart
       writeDates = weeklyDatesBetween(writeStart, unionEnd)
       if (writeDates.length === 0) return { ok: false, error: 'NO DAYS IN RANGE' }
       if (!gate.bypass) {
@@ -710,6 +711,13 @@ export async function planClear(
     const rows = await seriesRows(input.staffId, input.seriesId)
     if (rows.length === 0) return { ok: false, error: 'SERIES NOT FOUND' }
     const dates = rows.map((r) => formatDateKey(r.date))
+    // Keep the declared start in the CLEAR plan too, so a FROM clear cannot
+    // move the start forward by re-pinning from the remaining rows (#264).
+    const storedStart = rows
+      .map((r) => r.seriesStartDate)
+      .filter((d): d is Date => !!d)
+      .sort((a, b) => a.getTime() - b.getTime())[0]
+    const seriesStartDate = storedStart ? formatDateKey(storedStart) : dates[0]
     const scope = clampAvailabilityScope(input.scope, gate.allowedScopes)
     let removeDates = scope === 'THIS' ? [input.dateKey] : scope === 'FROM' ? dates.filter((d) => d >= input.dateKey) : dates
     if (removeDates.length === 0) return { ok: false, error: 'NO DAYS IN RANGE' }
@@ -744,7 +752,7 @@ export async function planClear(
         removeDates,
         seriesId: input.seriesId,
         syncSeriesId: null,
-        seriesStartDate: null,
+        seriesStartDate,
         seriesEndDate: null,
         // A FROM clear turns the remainder of an open series finite.
         syncSeriesEnd: scope !== 'THIS',
@@ -1152,14 +1160,27 @@ async function applyRemovals(tx: Prisma.TransactionClient, staffId: string, plan
   if (plan.syncSeriesEnd && seriesForSync) {
     const remaining = await tx.staffAvailability.findMany({
       where: { staffId, seriesId: seriesForSync, deletedAt: null },
-      select: { date: true },
+      select: { date: true, seriesStartDate: true },
       orderBy: { date: 'asc' },
     })
     if (remaining.length > 0) {
+      // #264 — an edit or removal must never move a declared series start
+      // forward. A shrink / detach can remove the first remaining rows, but the
+      // series still starts where it always did, so a later ALL edit can reach
+      // the days before it. Keep the earliest of: the plan's declared start,
+      // whatever start is already stored on a remaining row, and the first
+      // remaining date (this only ever moves the start backwards).
+      const candidates: string[] = []
+      if (plan.seriesStartDate) candidates.push(plan.seriesStartDate)
+      for (const row of remaining) {
+        if (row.seriesStartDate) candidates.push(formatDateKey(row.seriesStartDate))
+      }
+      candidates.push(formatDateKey(remaining[0].date))
+      const start = candidates.sort()[0]
       await tx.staffAvailability.updateMany({
         where: { staffId, seriesId: seriesForSync, deletedAt: null },
         data: {
-          seriesStartDate: utcDay(formatDateKey(remaining[0].date)),
+          seriesStartDate: utcDay(start),
           seriesEndDate: utcDay(formatDateKey(remaining[remaining.length - 1].date)),
         },
       })
@@ -1301,12 +1322,24 @@ export async function saveAvailability(input: SaveInput, gate: AvailabilityGate)
   // never partially written.
   if (input.unlockOnly === true) {
     if (!gate.bypass) return { error: 'NOT ALLOWED' }
-    const unlocked = planned.locked
-    if (unlocked.length > 0) {
-      await prisma.$transaction(async (tx) => {
-        await unlockDayLocks(tx, input.staffId, unlocked)
-      })
+    // The documented contract requires the explicit confirmation flag. Without
+    // it this is just an unconfirmed save: report the same 409 shape.
+    if (input.confirmUnlock !== true) {
+      return {
+        mode: 'CONFLICT',
+        needs: conflictNeeds(planned.conflicts, planned.takeoverDates, planned.locked),
+        conflicts: planned.conflicts,
+        takeoverDates: planned.takeoverDates,
+        locked: planned.locked,
+      }
     }
+    const unlocked = planned.locked
+    // Nothing was locked: this is a no-op, not an unlock. The client may retry
+    // the plan (which still asks about any overlap).
+    if (unlocked.length === 0) return { mode: 'UNCHANGED', skipped: planned.skipped }
+    await prisma.$transaction(async (tx) => {
+      await unlockDayLocks(tx, input.staffId, unlocked)
+    })
     return { mode: 'UNLOCKED', unlocked }
   }
 
@@ -1396,11 +1429,19 @@ export async function saveAvailability(input: SaveInput, gate: AvailabilityGate)
   return { mode: 'SAVED', plan: planned.plan, skipped: planned.skipped }
 }
 
+/** A clear can only save, file a request, or report no change — never a
+ *  conflict/unlock (there is no overlap or unlock path on a removal). */
+export type ClearOutcome =
+  | { mode: 'SAVED'; plan: AvailabilityPlan; skipped: string[] }
+  | { mode: 'REQUEST'; requestId: string; skipped: string[] }
+  | { mode: 'UNCHANGED'; skipped: string[] }
+  | { error: string; locked?: string[] }
+
 /** Worker clear. Approved rows are protected the same way. */
 export async function clearAvailability(
   input: { staffId: string; venueId: string; dateKey: string; scope: AvailabilityScope | null; seriesId: string | null; reason: string | null },
   gate: AvailabilityGate,
-): Promise<SaveOutcome> {
+): Promise<ClearOutcome> {
   const planned = await planClear(
     { staffId: input.staffId, dateKey: input.dateKey, scope: input.scope, seriesId: input.seriesId },
     gate,

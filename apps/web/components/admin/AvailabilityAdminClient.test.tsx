@@ -1707,4 +1707,75 @@ describe('AvailabilityAdminClient overlap confirmation (#264)', () => {
       expect(body.overlapAction).toBe('MERGE')
     })
   })
+
+  it('unlocks the listed days, retries, and asks about the remaining overlap again', async () => {
+    let posts = 0
+    const spy = vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown, init?: RequestInit) => {
+      if (String(url).endsWith('/api/admin/availability') && init?.method === 'POST') {
+        posts += 1
+        if (posts === 1) {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              error: 'OVERLAPPING SERIES',
+              needs: 'BOTH',
+              conflicts: [{ seriesId: 'b', dates: [monday], startDate: monday, endDate: null, count: 1 }],
+              takeoverDates: [],
+              locked: [monday],
+            }),
+          } as Response
+        }
+        if (posts === 2) {
+          // unlockOnly: exactly the listed lock is cleared, no availability write.
+          return { ok: true, status: 200, json: async () => ({ mode: 'UNLOCKED', unlocked: [monday] }) } as Response
+        }
+        if (posts === 3) {
+          // Retry still overlaps; the unlocked list is now empty.
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              error: 'OVERLAPPING SERIES',
+              needs: 'OVERLAP',
+              conflicts: [{ seriesId: 'b', dates: [monday], startDate: monday, endDate: null, count: 1 }],
+              takeoverDates: [],
+              locked: [],
+            }),
+          } as Response
+        }
+        return { ok: true, status: 200, json: async () => ({ mode: 'SAVED', skipped: [] }) } as Response
+      }
+      return { ok: true, status: 200, json: async () => ({ ...data, queue: { ...data.queue, requests: [] } }) } as Response
+    })
+
+    render(<AvailabilityAdminClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findAllByText('TAYLOR REED')
+    fireEvent.click(screen.getByText('OPEN →'))
+    fireEvent.click(screen.getByText('OPEN / EDIT'))
+    fireEvent.click(await screen.findByText('SAVE'))
+
+    expect(await screen.findByText('OVERLAPPING SERIES + LOCKED DAYS')).toBeDefined()
+    fireEvent.click(screen.getByText('UNLOCK 1 DAY & CONTINUE'))
+
+    // Retry still 409s on the overlap: the modal re-opens without the lock.
+    expect(await screen.findByText('OVERLAPPING SERIES')).toBeDefined()
+    expect(screen.queryByRole('button', { name: /UNLOCK/ })).toBeNull()
+
+    fireEvent.click(screen.getByText('TAKE OVER'))
+
+    await waitFor(() => {
+      const postCalls = spy.mock.calls.filter((c) =>
+        String(c[0]).endsWith('/api/admin/availability') && (c[1] as RequestInit | undefined)?.method === 'POST')
+      expect(postCalls).toHaveLength(4)
+      const unlock = JSON.parse((postCalls[1][1] as RequestInit).body as string)
+      expect(unlock).toMatchObject({ unlockOnly: true, confirmUnlock: true })
+      const retry = JSON.parse((postCalls[2][1] as RequestInit).body as string)
+      expect(retry.unlockOnly ?? false).toBe(false)
+      expect(retry.confirmOverlap ?? false).toBe(false)
+      const takeOver = JSON.parse((postCalls[3][1] as RequestInit).body as string)
+      expect(takeOver).toMatchObject({ confirmOverlap: true, overlapAction: 'KEEP_BOTH' })
+    })
+  })
 })

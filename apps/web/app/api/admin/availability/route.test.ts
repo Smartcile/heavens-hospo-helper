@@ -200,8 +200,28 @@ describe('POST /api/admin/availability (overlapping series)', () => {
         confirmOverlap: true,
         overlapAction: 'MERGE',
         confirmUnlock: true,
+        unlockOnly: false,
       }),
       expect.objectContaining({ bypass: true, canMerge: true }),
+    )
+  })
+
+  it('passes unlockOnly through and returns the UNLOCKED result', async () => {
+    saveAvailability.mockResolvedValueOnce({ mode: 'UNLOCKED', unlocked: ['2026-10-29'] })
+
+    const res = await POST(req({
+      staffId: 'st1',
+      date: '2026-10-08',
+      availability: { isAllDay: true, type: 'UNAVAILABLE' },
+      unlockOnly: true,
+      confirmUnlock: true,
+    }))
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ mode: 'UNLOCKED', unlocked: ['2026-10-29'] })
+    expect(saveAvailability).toHaveBeenCalledWith(
+      expect.objectContaining({ unlockOnly: true, confirmUnlock: true }),
+      expect.anything(),
     )
   })
 })
