@@ -76,6 +76,14 @@ describe('content pack', () => {
     expect(article?.bodyHtml).not.toContain('UNLOCK SERIES')
   })
 
+  it('documents sectioned quick-pick presets and audiences (#249)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'team-roster-availability')
+    expect(article?.bodyHtml).toContain('QUICK PICK PRESETS')
+    expect(article?.bodyHtml).toContain('RESET TO DEFAULTS')
+    expect(article?.bodyHtml).toContain('WORKER')
+    expect(article?.bodyHtml).toContain('ADMIN')
+  })
+
   it('uses lists, not tables, in every body (the sanitiser drops table tags)', () => {
     for (const article of HELP_ARTICLES) {
       expect(article.bodyHtml).not.toMatch(/<table|<thead|<td/i)

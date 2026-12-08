@@ -267,6 +267,35 @@ describe('SettingsClient — worker session timeout', () => {
       )
     )
   })
+
+  it('saves the quick pick preset sections from the roster availability block', async () => {
+    await renderSettings()
+
+    const heading = screen.getByRole('heading', { name: 'ROSTER AVAILABILITY' })
+    const section = heading.closest('div') as HTMLElement
+    fireEvent.change(within(section).getByLabelText('Section name'), {
+      target: { value: 'STANDARD DAY' },
+    })
+    fireEvent.click(within(section).getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() =>
+      expect(putBodies()).toContainEqual(
+        expect.objectContaining({
+          availabilityPresets: {
+            sections: [
+              expect.objectContaining({
+                name: 'STANDARD DAY',
+                audience: 'BOTH',
+                presets: expect.arrayContaining([
+                  expect.objectContaining({ key: 'MORNING', label: 'MORNING' }),
+                ]),
+              }),
+            ],
+          },
+        })
+      )
+    )
+  })
 })
 
 describe('SettingsClient — calendar import', () => {

@@ -1,7 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { AvailabilityDayEditor } from '@/components/availability/AvailabilityDayEditor'
-import { DEFAULT_AVAILABILITY_PRESETS, type AvailabilityEntry, type AvailabilitySeries } from '@/lib/availability'
+import {
+  DEFAULT_AVAILABILITY_PRESET_SECTIONS,
+  type AvailabilityEntry,
+  type AvailabilityPresetSection,
+  type AvailabilitySeries,
+} from '@/lib/availability'
 
 const series: AvailabilitySeries = { id: 's1', startDate: '2026-10-06', endDate: '2026-10-20', count: 3 }
 
@@ -37,7 +42,7 @@ function renderEditor(props: Partial<Parameters<typeof AvailabilityDayEditor>[0]
       dateKey="2026-10-08"
       entry={null}
       series={null}
-      presets={DEFAULT_AVAILABILITY_PRESETS}
+      presetSections={DEFAULT_AVAILABILITY_PRESET_SECTIONS}
       onSave={onSave}
       onClose={onClose}
       {...props}
@@ -72,6 +77,94 @@ describe('AvailabilityDayEditor', () => {
       { type: 'AVAILABLE', startTime: '07:00', endTime: '12:00' },
       { type: 'UNAVAILABLE', startTime: '12:00', endTime: '24:00' },
     ])
+  })
+
+  it('stacks MORNING then AFTERNOON into one available window', () => {
+    const { onSave } = renderEditor()
+
+    fireEvent.click(screen.getByText('ALL DAY'))
+    fireEvent.click(screen.getByText('MORNING'))
+    fireEvent.click(screen.getByText('AFTERNOON'))
+    fireEvent.click(screen.getByText('SAVE'))
+
+    expect(onSave.mock.calls[0][0].windows).toEqual([
+      { type: 'UNAVAILABLE', startTime: '00:00', endTime: '07:00' },
+      { type: 'AVAILABLE', startTime: '07:00', endTime: '17:00' },
+      { type: 'UNAVAILABLE', startTime: '17:00', endTime: '24:00' },
+    ])
+  })
+
+  it('marks an applied preset selected and toggles it off', () => {
+    const { onSave } = renderEditor({
+      entry: entry({
+        type: 'AVAILABLE',
+        isAllDay: false,
+        windows: [
+          { type: 'UNAVAILABLE', startTime: '00:00', endTime: '07:00' },
+          { type: 'AVAILABLE', startTime: '07:00', endTime: '12:00' },
+          { type: 'UNAVAILABLE', startTime: '12:00', endTime: '24:00' },
+        ],
+      }),
+    })
+
+    const morning = screen.getByText('MORNING').closest('button') as HTMLButtonElement
+    expect(morning.getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.click(morning)
+    expect(morning.getAttribute('aria-pressed')).toBe('false')
+
+    fireEvent.click(screen.getByText('SAVE'))
+    expect(onSave.mock.calls[0][0].windows).toEqual([
+      { type: 'UNAVAILABLE', startTime: '00:00', endTime: '24:00' },
+    ])
+  })
+
+  it('keeps the preset selected state in sync with a manual window edit', () => {
+    renderEditor({
+      entry: entry({
+        type: 'AVAILABLE',
+        isAllDay: false,
+        windows: [
+          { type: 'UNAVAILABLE', startTime: '00:00', endTime: '07:00' },
+          { type: 'AVAILABLE', startTime: '07:00', endTime: '12:00' },
+          { type: 'UNAVAILABLE', startTime: '12:00', endTime: '24:00' },
+        ],
+      }),
+    })
+
+    const morning = screen.getByText('MORNING').closest('button') as HTMLButtonElement
+    expect(morning.getAttribute('aria-pressed')).toBe('true')
+
+    // The AVAILABLE row is the second window: its end select is combobox 3.
+    // Pulling it back to 10:00 means MORNING is no longer fully applied.
+    fireEvent.change(screen.getAllByRole('combobox')[3], { target: { value: '10:00' } })
+
+    expect(morning.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('renders grouped preset sections and collapses one', () => {
+    const sections: AvailabilityPresetSection[] = [
+      {
+        id: 'standard',
+        name: 'STANDARD DAY',
+        sortOrder: 0,
+        audience: 'BOTH',
+        presets: [
+          { key: 'early', label: 'EARLY', startTime: '06:00', endTime: '10:00' },
+          { key: 'late', label: 'LATE', startTime: '18:00', endTime: '23:00' },
+        ],
+      },
+    ]
+    renderEditor({ presetSections: sections })
+
+    fireEvent.click(screen.getByText('ALL DAY'))
+    expect(screen.getByText('STANDARD DAY')).toBeDefined()
+    expect(screen.getByText('EARLY')).toBeDefined()
+    expect(screen.getByText('LATE')).toBeDefined()
+
+    fireEvent.click(screen.getByText('STANDARD DAY'))
+    expect(screen.queryByText('EARLY')).toBeNull()
+    expect(screen.queryByText('LATE')).toBeNull()
   })
 
   it('ticks time off and flips a fully available day to all-day UNAVAILABLE', () => {
@@ -659,7 +752,7 @@ describe('AvailabilityDayEditor', () => {
           dateKey="2026-10-08"
           entry={leave()}
           series={null}
-          presets={DEFAULT_AVAILABILITY_PRESETS}
+          presetSections={DEFAULT_AVAILABILITY_PRESET_SECTIONS}
           onSave={vi.fn()}
           onClose={vi.fn()}
         />,

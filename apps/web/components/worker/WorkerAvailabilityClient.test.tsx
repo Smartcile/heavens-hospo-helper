@@ -5,14 +5,14 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
 import { WorkerAvailabilityClient } from '@/components/worker/WorkerAvailabilityClient'
 import { formatDateDMY, localDayKey, parseDay, shiftDay } from '@/lib/date-nav'
-import { DEFAULT_AVAILABILITY_PRESETS } from '@/lib/availability'
+import { DEFAULT_AVAILABILITY_PRESET_SECTIONS } from '@/lib/availability'
 
 const todayKey = localDayKey()
 const payload = {
   employmentType: 'CASUAL',
   lockDays: 0,
   today: todayKey,
-  presets: DEFAULT_AVAILABILITY_PRESETS,
+  presets: DEFAULT_AVAILABILITY_PRESET_SECTIONS,
   entries: [
     {
       id: 'a1', date: todayKey, type: 'AVAILABLE', isAllDay: true, startTime: null, endTime: null,

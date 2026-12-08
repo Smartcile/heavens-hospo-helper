@@ -1105,7 +1105,23 @@ export function summariseSeries(id: string, dates: string[]): AvailabilitySeries
 
 // ── Venue presets ─────────────────────────────────────────────────────────
 
-export const AVAILABILITY_PRESET_KEYS = ['MORNING', 'AFTERNOON', 'EVENING'] as const
+/** Which availability editor a preset section belongs to. */
+export type AvailabilityPresetAudience = 'BOTH' | 'ADMIN' | 'WORKER'
+
+export const AVAILABILITY_PRESET_AUDIENCES: AvailabilityPresetAudience[] = ['BOTH', 'ADMIN', 'WORKER']
+
+/** One named group of quick-pick presets shown in the day editor. */
+export interface AvailabilityPresetSection {
+  id: string
+  name: string
+  sortOrder: number
+  audience: AvailabilityPresetAudience
+  presets: AvailabilityPreset[]
+}
+
+/** Keep the Settings editor (and a phone) usable — see #249. */
+export const MAX_AVAILABILITY_PRESET_SECTIONS = 12
+export const MAX_AVAILABILITY_PRESETS_TOTAL = 20
 
 export const DEFAULT_AVAILABILITY_PRESETS: AvailabilityPreset[] = [
   { key: 'MORNING', label: 'MORNING', startTime: '07:00', endTime: '12:00' },
@@ -1113,27 +1129,196 @@ export const DEFAULT_AVAILABILITY_PRESETS: AvailabilityPreset[] = [
   { key: 'EVENING', label: 'EVENING', startTime: '17:00', endTime: '23:00' },
 ]
 
+/** The built-in one-section config, used when a venue has none saved. */
+export const DEFAULT_AVAILABILITY_PRESET_SECTIONS: AvailabilityPresetSection[] = [
+  {
+    id: 'quick-picks',
+    name: 'QUICK PICKS',
+    sortOrder: 0,
+    audience: 'BOTH',
+    presets: DEFAULT_AVAILABILITY_PRESETS.map((p) => ({ ...p })),
+  },
+]
+
+function defaultPresetSections(): AvailabilityPresetSection[] {
+  return DEFAULT_AVAILABILITY_PRESET_SECTIONS.map((section) => ({
+    ...section,
+    presets: section.presets.map((p) => ({ ...p })),
+  }))
+}
+
+function slugPresetKey(label: string, index: number): string {
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  return slug || `preset-${index + 1}`
+}
+
+/** One stored preset → a valid preset, or null when the row is unusable. */
+function normalisePresetRow(raw: unknown, index: number): AvailabilityPreset | null {
+  if (!raw || typeof raw !== 'object') return null
+  const row = raw as Partial<AvailabilityPreset>
+  const start = typeof row.startTime === 'string' ? row.startTime : ''
+  const end = typeof row.endTime === 'string' ? row.endTime : ''
+  if (!isQuarterTime(start) || !isValidWindowEnd(end)) return null
+  if (minutesOfTime(end) <= minutesOfTime(start)) return null
+  const label = typeof row.label === 'string' && row.label.trim()
+    ? row.label.trim().toUpperCase()
+    : (typeof row.key === 'string' && row.key.trim() ? row.key.trim().toUpperCase() : `PRESET ${index + 1}`)
+  const key = typeof row.key === 'string' && row.key.trim()
+    ? row.key.trim()
+    : slugPresetKey(label, index)
+  return { key, label, startTime: start, endTime: end }
+}
+
+interface RawPresetSection {
+  id?: unknown
+  name?: unknown
+  sortOrder?: unknown
+  audience?: unknown
+  presets?: unknown
+}
+
 /**
- * The venue's morning/afternoon/evening quick-picks: editable in Settings →
- * GENERAL, validated against the 15-minute grid, falling back to the defaults
- * for anything missing or invalid.
+ * The stored `Venue.availabilityPresets` JSON in its sectioned shape. A legacy
+ * flat array (the old morning/afternoon/evening list) is read as one `BOTH`
+ * section named `QUICK PICKS`, so old venues keep their presets.
+ *
+ * Invalid times are dropped, labels/keys fall back sensibly, and the total is
+ * capped so the Settings editor and the phone stay usable.
  */
-export function resolveAvailabilityPresets(raw: unknown): AvailabilityPreset[] {
-  const rows = Array.isArray(raw) ? raw : []
-  return DEFAULT_AVAILABILITY_PRESETS.map((def) => {
-    const found = rows.find((r) => r && typeof r === 'object' && (r as AvailabilityPreset).key === def.key)
-    if (!found) return def
-    const row = found as Partial<AvailabilityPreset>
-    const start = row.startTime
-    const end = row.endTime
-    if (typeof start !== 'string' || typeof end !== 'string') return def
-    if (!isQuarterTime(start) || !isValidWindowEnd(end)) return def
-    if (minutesOfTime(end) <= minutesOfTime(start)) return def
-    return { ...def, startTime: start, endTime: end, label: def.label }
-  })
+function normalisePresetSections(raw: unknown): AvailabilityPresetSection[] {
+  const legacy = Array.isArray(raw)
+  let rows: unknown[]
+  if (legacy) {
+    rows = [{ id: 'quick-picks', name: 'QUICK PICKS', sortOrder: 0, audience: 'BOTH', presets: raw }]
+  } else if (raw && typeof raw === 'object' && Array.isArray((raw as { sections?: unknown }).sections)) {
+    rows = (raw as { sections: unknown[] }).sections
+  } else {
+    return defaultPresetSections()
+  }
+
+  const parsed: AvailabilityPresetSection[] = []
+  const seenIds = new Set<string>()
+  let totalPresets = 0
+  for (let i = 0; i < rows.length && parsed.length < MAX_AVAILABILITY_PRESET_SECTIONS; i++) {
+    const source = rows[i]
+    if (!source || typeof source !== 'object') continue
+    const row = source as RawPresetSection
+    const name = typeof row.name === 'string' && row.name.trim()
+      ? row.name.trim().toUpperCase()
+      : `SECTION ${parsed.length + 1}`
+    const baseId = typeof row.id === 'string' && row.id.trim()
+      ? row.id.trim()
+      : slugPresetKey(name, parsed.length)
+    // Ids key the editor's rows; a duplicated stored id would collide. The
+    // counter is bounded, so a candidate that is itself taken (`x`, `x-3`, `x`)
+    // can never spin forever.
+    let id = baseId
+    let n = 2
+    while (seenIds.has(id)) id = `${baseId}-${n++}`
+    seenIds.add(id)
+    const audience = AVAILABILITY_PRESET_AUDIENCES.includes(row.audience as AvailabilityPresetAudience)
+      ? row.audience as AvailabilityPresetAudience
+      : 'BOTH'
+    const sortOrder = typeof row.sortOrder === 'number' && Number.isFinite(row.sortOrder)
+      ? row.sortOrder
+      : i
+
+    const presets: AvailabilityPreset[] = []
+    const seenKeys = new Set<string>()
+    const presetRows = Array.isArray(row.presets) ? row.presets : []
+    for (const presetRow of presetRows) {
+      if (totalPresets >= MAX_AVAILABILITY_PRESETS_TOTAL) break
+      const preset = normalisePresetRow(presetRow, presets.length)
+      if (!preset || seenKeys.has(preset.key)) continue
+      seenKeys.add(preset.key)
+      presets.push(preset)
+      totalPresets++
+    }
+
+    parsed.push({ id, name, sortOrder, audience, presets })
+  }
+
+  if (parsed.length === 0) return defaultPresetSections()
+  // A legacy flat array whose every row was invalid is corrupt rather than a
+  // deliberate empty config — keep the built-in picks working.
+  if (legacy && totalPresets === 0) return defaultPresetSections()
+
+  // Honour the stored ordering (Settings writes both the array order and the
+  // sortOrder) and renumber so the next save is deterministic.
+  return parsed
+    .map((section, index) => ({ section, index }))
+    .sort((a, b) => a.section.sortOrder - b.section.sortOrder || a.index - b.index)
+    .map(({ section }, index) => ({ ...section, sortOrder: index }))
+}
+
+/**
+ * The venue's quick-pick preset sections, validated against the 15-minute
+ * grid. With an `audience`, only sections shown to that editor are returned
+ * (`BOTH` + that audience) and empty groups are dropped; without one every
+ * section is returned for the Settings editor.
+ */
+export function resolveAvailabilityPresets(
+  raw: unknown,
+  audience?: AvailabilityPresetAudience,
+): AvailabilityPresetSection[] {
+  const sections = normalisePresetSections(raw)
+  if (!audience) return sections
+  return sections.filter((section) =>
+    (section.audience === 'BOTH' || section.audience === audience) && section.presets.length > 0)
 }
 
 /** A preset as an AVAILABLE window ready to add to a day. */
 export function presetWindow(preset: AvailabilityPreset): AvailabilityWindow {
   return { type: 'AVAILABLE', startTime: preset.startTime, endTime: preset.endTime }
+}
+
+/** Is the preset's whole window already AVAILABLE? Drives the toggle state. */
+export function presetIsApplied(windows: AvailabilityWindow[], preset: AvailabilityPreset): boolean {
+  const start = minutesOfTime(preset.startTime)
+  const end = minutesOfTime(preset.endTime)
+  if (end <= start) return false
+  const available = normaliseWindows(windows)
+    .filter((w) => w.type === 'AVAILABLE')
+    .map((w) => [minutesOfTime(w.startTime), minutesOfTime(w.endTime)] as const)
+    .sort((a, b) => a[0] - b[0])
+  let cursor = start
+  for (const [s, e] of available) {
+    if (e <= cursor) continue
+    if (s > cursor) return false
+    cursor = Math.max(cursor, e)
+    if (cursor >= end) return true
+  }
+  return cursor >= end
+}
+
+/**
+ * Stackable quick-pick toggle. Not applied → add the preset as an AVAILABLE
+ * window (the 15-minute normalisation merges it with adjacent AVAILABLE
+ * blocks). Fully applied → remove that AVAILABLE coverage again, so tapping a
+ * selected pick clears it.
+ */
+export function togglePresetWindow(windows: AvailabilityWindow[], preset: AvailabilityPreset): AvailabilityWindow[] {
+  const start = minutesOfTime(preset.startTime)
+  const end = minutesOfTime(preset.endTime)
+  if (end <= start) return normaliseWindows(windows)
+  if (!presetIsApplied(windows, preset)) return addWindow(windows, presetWindow(preset))
+
+  const remaining: AvailabilityWindow[] = []
+  for (const w of normaliseWindows(windows)) {
+    const s = minutesOfTime(w.startTime)
+    const e = minutesOfTime(w.endTime)
+    if (w.type !== 'AVAILABLE' || e <= start || s >= end) {
+      remaining.push(w)
+      continue
+    }
+    if (s < start) remaining.push({ ...w, endTime: preset.startTime })
+    if (e > end) remaining.push({ ...w, startTime: preset.endTime })
+  }
+  // A list with no AVAILABLE window is a partial block-out (the rest of the
+  // day reads as free), so the removed interval needs an explicit UNAVAILABLE
+  // window when it was the last available coverage.
+  if (!remaining.some((w) => w.type === 'AVAILABLE')) {
+    remaining.push({ type: 'UNAVAILABLE', startTime: preset.startTime, endTime: preset.endTime })
+  }
+  return autoComplement(remaining)
 }

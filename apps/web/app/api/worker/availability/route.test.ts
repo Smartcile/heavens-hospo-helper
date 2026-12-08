@@ -104,6 +104,34 @@ describe('POST /api/worker/availability', () => {
   })
 })
 
+describe('GET /api/worker/availability (preset audiences)', () => {
+  it('returns only BOTH + WORKER preset sections', async () => {
+    const preset = (key: string) => ({ key, startTime: '07:00', endTime: '08:00' })
+    db.venue.findUnique.mockResolvedValue({
+      availabilityLockDays: 0,
+      availabilityCutoff: null,
+      timezone: 'Pacific/Auckland',
+      availabilityPresets: {
+        sections: [
+          { id: 'both', name: 'BOTH', audience: 'BOTH', presets: [preset('a')] },
+          { id: 'admin', name: 'ADMIN', audience: 'ADMIN', presets: [preset('b')] },
+          { id: 'worker', name: 'WORKER', audience: 'WORKER', presets: [preset('c')] },
+        ],
+      },
+    })
+    db.staff.findUnique.mockResolvedValue({ employmentType: 'CASUAL' })
+    db.staffAvailability.findMany.mockResolvedValue([])
+    vi.mocked(loadSeriesSummaries).mockResolvedValue([])
+    vi.mocked(loadPendingRequests).mockResolvedValue([])
+
+    const res = await GET(req({}))
+    const json = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(json.presets.map((section: { id: string }) => section.id)).toEqual(['both', 'worker'])
+  })
+})
+
 describe('POST /api/worker/availability (overlapping series)', () => {
   const conflict = {
     mode: 'CONFLICT',

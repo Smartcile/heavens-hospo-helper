@@ -60,7 +60,7 @@ export async function GET(req: NextRequest) {
     lockDays: venue?.availabilityLockDays ?? 0,
     cutoff: parseAvailabilityCutoff(venue?.availabilityCutoff),
     today: venueTodayKey(venue?.timezone),
-    presets: resolveAvailabilityPresets(venue?.availabilityPresets),
+    presets: resolveAvailabilityPresets(venue?.availabilityPresets, 'WORKER'),
     entries,
     series,
     requests,
