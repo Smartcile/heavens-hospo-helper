@@ -72,6 +72,7 @@ export function InvoiceImportModal({
   role: _role,
   venueId,
   onDone,
+  canSaveAsChangeSet = false,
 }: {
   isOpen: boolean
   onClose: () => void
@@ -80,6 +81,7 @@ export function InvoiceImportModal({
   role: string
   venueId: string
   onDone: () => void
+  canSaveAsChangeSet?: boolean
 }) {
   const [supplierId, setSupplierId] = useState('')
   const [templates, setTemplates] = useState<TemplateOption[]>([])
@@ -105,6 +107,8 @@ export function InvoiceImportModal({
 
   const [committing, setCommitting] = useState(false)
   const [commitError, setCommitError] = useState('')
+  const [savingChangeSet, setSavingChangeSet] = useState(false)
+  const [changeSetMessage, setChangeSetMessage] = useState('')
 
   useEffect(() => {
     if (!isOpen) return
@@ -157,6 +161,8 @@ export function InvoiceImportModal({
     setConfirmAliases(true)
     setCommitting(false)
     setCommitError('')
+    setSavingChangeSet(false)
+    setChangeSetMessage('')
   }
 
   function handleClose() {
@@ -245,6 +251,36 @@ export function InvoiceImportModal({
     setLines((prev) => prev.map((line) => (line.key === key ? { ...line, ...patch } : line)))
   }
 
+  function buildInvoiceBody() {
+    return {
+      venueId,
+      supplierId,
+      purchaseOrderId: preview?.purchaseOrderId ?? null,
+      fileUrl: preview?.fileUrl ?? null,
+      header: {
+        invoiceNumber: number.trim(),
+        invoiceDate: invoiceDate || null,
+        dueDate: dueDate || null,
+        currency: 'NZD',
+      },
+      lines: lines.map((line) => {
+        const qty = Number(line.qty) || 0
+        const unitPrice = Number(line.unitPrice) || 0
+        return {
+          description: line.description,
+          supplierSku: line.supplierSku,
+          qty,
+          unitPrice,
+          lineTotal: round2(qty * unitPrice),
+          inventoryItemId: line.inventoryItemId || null,
+          purchaseOrderLineId: line.purchaseOrderLineId,
+        }
+      }),
+      confirmItemCodes,
+      confirmAliases,
+    }
+  }
+
   async function commit() {
     if (!supplierId || !preview) return
     if (!number.trim()) {
@@ -257,33 +293,7 @@ export function InvoiceImportModal({
       const res = await fetch('/api/admin/supplier-invoices/import/commit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          venueId,
-          supplierId,
-          purchaseOrderId: preview.purchaseOrderId,
-          fileUrl: preview.fileUrl,
-          header: {
-            invoiceNumber: number.trim(),
-            invoiceDate: invoiceDate || null,
-            dueDate: dueDate || null,
-            currency: 'NZD',
-          },
-          lines: lines.map((line) => {
-            const qty = Number(line.qty) || 0
-            const unitPrice = Number(line.unitPrice) || 0
-            return {
-              description: line.description,
-              supplierSku: line.supplierSku,
-              qty,
-              unitPrice,
-              lineTotal: round2(qty * unitPrice),
-              inventoryItemId: line.inventoryItemId || null,
-              purchaseOrderLineId: line.purchaseOrderLineId,
-            }
-          }),
-          confirmItemCodes,
-          confirmAliases,
-        }),
+        body: JSON.stringify(buildInvoiceBody()),
       })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) {
@@ -297,6 +307,42 @@ export function InvoiceImportModal({
       setCommitError('COULD NOT REACH THE SERVER')
     } finally {
       setCommitting(false)
+    }
+  }
+
+  /**
+   * SAVE AS CHANGE SET (#231 Phase A bridge). Sends the same reviewed preview
+   * to the automation route, which persists it for review. It deliberately
+   * does NOT create the invoice — the manual COMMIT INVOICE path is unchanged.
+   */
+  async function saveAsChangeSet() {
+    if (!supplierId || !preview) return
+    if (!number.trim()) {
+      setCommitError('INVOICE NUMBER IS REQUIRED')
+      return
+    }
+    setSavingChangeSet(true)
+    setCommitError('')
+    setChangeSetMessage('')
+    try {
+      const res = await fetch('/api/admin/automation/change-sets/from-import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildInvoiceBody()),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setCommitError(String((body as { error?: string }).error ?? 'COULD NOT SAVE THE CHANGE SET'))
+        return
+      }
+      const created = (body as { changeSet?: { title?: string } }).changeSet
+      setChangeSetMessage(
+        `SAVED AS CHANGE SET — ${created?.title ?? 'MANUAL IMPORT'}. NO INVOICE WAS CREATED.`,
+      )
+    } catch {
+      setCommitError('COULD NOT REACH THE SERVER')
+    } finally {
+      setSavingChangeSet(false)
     }
   }
 
@@ -518,19 +564,33 @@ export function InvoiceImportModal({
               </label>
             </div>
 
+            {changeSetMessage && (
+              <p className="font-mono text-xs text-success border border-success p-2">{changeSetMessage}</p>
+            )}
+
             {commitError && (
               <p className="font-mono text-xs text-danger border border-danger p-2">{commitError}</p>
             )}
 
-            <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
+            <div className="border-t border-grey-mid pt-3 flex flex-wrap items-center gap-2">
               <Button onClick={() => void commit()} loading={committing}>
                 COMMIT INVOICE
               </Button>
+              {canSaveAsChangeSet && (
+                <Button
+                  variant="ghost"
+                  onClick={() => void saveAsChangeSet()}
+                  loading={savingChangeSet}
+                >
+                  SAVE AS CHANGE SET
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 onClick={() => {
                   setPreview(null)
                   setCommitError('')
+                  setChangeSetMessage('')
                 }}
               >
                 BACK

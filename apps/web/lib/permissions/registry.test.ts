@@ -127,6 +127,32 @@ describe('tips approvals', () => {
   })
 })
 
+describe('automation grants', () => {
+  it('adds the ops.automation sub-area with view/create/run/approve', () => {
+    for (const key of [
+      'ops.automation.view',
+      'ops.automation.create',
+      'ops.automation.run',
+      'ops.automation.approve',
+    ]) {
+      expect(allPermissionKeys()).toContain(key)
+    }
+    // OWNER inherits every leaf key; no other preset silently gains automation.
+    const owner = PERMISSION_PRESETS.find((p) => p.key === 'owner')
+    expect(owner?.keys).toContain('ops.automation.approve')
+    for (const preset of PERMISSION_PRESETS.filter((p) => p.key !== 'owner')) {
+      expect(preset.keys.some((key) => key.startsWith('ops.automation.'))).toBe(false)
+    }
+  })
+
+  it('implies view when create/run/approve is granted', () => {
+    expect(completeGrantSet(['ops.automation.create'])).toContain('ops.automation.view')
+    expect(completeGrantSet(['ops.automation.run'])).toContain('ops.automation.view')
+    expect(completeGrantSet(['ops.automation.approve'])).toContain('ops.automation.view')
+    expect(registryErrors()).toEqual([])
+  })
+})
+
 describe('staff breaches', () => {
   it('is separate from the breach-notice queue and granted to the FOH/BAR/KITCHEN presets', () => {
     // Choosing a breach-notice reviewer must never silently grant the conduct

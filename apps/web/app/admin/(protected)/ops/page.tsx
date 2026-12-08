@@ -36,6 +36,10 @@ export default async function OpsPage() {
   }
   const canViewGuides = resolveAccess(access, 'training.playbook.view')
   const canCreateGuides = resolveAccess(access, 'training.playbook.create')
+  // Supplier-document automation (#231 Phase A) — the tab shows a locked state
+  // without VIEW; creating jobs or bridge change sets needs CREATE.
+  const canViewAutomation = resolveAccess(access, 'ops.automation.view')
+  const canCreateAutomation = resolveAccess(access, 'ops.automation.create')
   // Match canManageFtp (lib/permissions): ADMIN + unrestricted managers only.
   // Derived from the staff row already loaded above, so no extra query.
   const canManageFtp =
@@ -65,6 +69,8 @@ export default async function OpsPage() {
       canCreateGuides={canCreateGuides}
       linkedMenuIds={linkedMenuIds}
       canManageFtp={canManageFtp}
+      canViewAutomation={canViewAutomation}
+      canCreateAutomation={canCreateAutomation}
     />
   )
 }

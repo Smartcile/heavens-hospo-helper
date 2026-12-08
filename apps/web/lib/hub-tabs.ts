@@ -51,6 +51,7 @@ export const OPS_SUB_TABS: Record<string, TabDef[]> = {
     { id: 'stocktake', label: 'STOCKTAKE' },
     { id: 'purchasing', label: 'PURCHASING' },
     { id: 'invoices', label: 'INVOICES' },
+    { id: 'automation', label: 'AUTOMATION', title: 'SUPPLIER-DOCUMENT JOBS, CHANGE SETS & AUDIT' },
   ],
 }
 

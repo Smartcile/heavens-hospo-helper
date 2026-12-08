@@ -18,7 +18,7 @@ describe('hub-tabs', () => {
     expect(OPS_SUB_TABS.bookings.map((s) => s.id)).toEqual(['diary', 'table', 'deleted'])
     expect(OPS_SUB_TABS.orders.map((s) => s.id)).toEqual(['all', 'service', 'kitchen', 'foh', 'production', 'dockets'])
     expect(OPS_SUB_TABS.orders.find((s) => s.id === 'all')?.title).toContain('EVERY SYNCED ORDER')
-    expect(OPS_SUB_TABS.inventory.map((s) => s.id)).toEqual(['inventory', 'recipes', 'menu-items', 'pantry', 'stocktake', 'purchasing', 'invoices'])
+    expect(OPS_SUB_TABS.inventory.map((s) => s.id)).toEqual(['inventory', 'recipes', 'menu-items', 'pantry', 'stocktake', 'purchasing', 'invoices', 'automation'])
     expect(OPS_SUB_TABS.customers.map((s) => s.id)).toEqual(['bookings', 'members', 'parking'])
   })
 
@@ -58,6 +58,7 @@ describe('hub-tabs', () => {
     expect(resolveOps('inventory', 'recipes')).toEqual({ area: 'inventory', sub: 'recipes' })
     expect(resolveOps('inventory', 'menu-items')).toEqual({ area: 'inventory', sub: 'menu-items' })
     expect(resolveOps('inventory', 'pantry')).toEqual({ area: 'inventory', sub: 'pantry' })
+    expect(resolveOps('inventory', 'automation')).toEqual({ area: 'inventory', sub: 'automation' })
     expect(resolveOps('inventory', 'bogus')).toEqual({ area: 'inventory', sub: 'inventory' })
     // Legacy bookmark from when recipes lived in MENU & SERVICES.
     expect(resolveOps('menu', 'recipes')).toEqual({ area: 'inventory', sub: 'recipes' })

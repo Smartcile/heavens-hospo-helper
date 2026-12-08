@@ -86,6 +86,12 @@ describe('OpsClient', () => {
     expect(await screen.findByText('STOCKTAKES')).toBeTruthy()
   })
 
+  it('AUTOMATION mounts as an INVENTORY fine tab', async () => {
+    mocks.params = new URLSearchParams('tab=inventory&sub=automation')
+    render(<OpsClient {...props} defaultVenueId="v1" />)
+    expect(await screen.findByRole('heading', { name: 'AUTOMATION' })).toBeTruthy()
+  })
+
   it('an invalid area param falls back to the MENU area', async () => {
     mocks.params = new URLSearchParams('tab=bogus')
     render(<OpsClient {...props} />)

@@ -82,10 +82,12 @@ export function SupplierInvoicesClient({
   role,
   sessionVenueId,
   defaultVenueId,
+  canSaveAsChangeSet = false,
 }: {
   role: string
   sessionVenueId: string
   defaultVenueId?: string | null
+  canSaveAsChangeSet?: boolean
 }) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [invoices, setInvoices] = useState<InvoiceRow[]>([])
@@ -300,6 +302,7 @@ export function SupplierInvoicesClient({
         inventoryItems={items}
         role={role}
         venueId={venueId}
+        canSaveAsChangeSet={canSaveAsChangeSet}
         onDone={() => {
           void loadInvoices()
           if (selectedId) void loadDetail(selectedId)
