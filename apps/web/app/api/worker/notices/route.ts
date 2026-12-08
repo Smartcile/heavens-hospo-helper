@@ -1,13 +1,34 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
-import { noticeWhereOr } from '@/lib/notice-audience'
+import { cleanNoticeAudiences, noticeWhereOr } from '@/lib/notice-audience'
+import { canViewNoticeResponses, parseNoticeResponseVisibility } from '@/lib/notice-visibility'
+import {
+  buildNoticeResponseRows,
+  noticeAudienceRows,
+  summariseNoticeResponses,
+} from '@/lib/notice-responses'
+import { validateNoticeTargets } from '@/lib/notice-audiences.server'
+import { workerNoticeAccess } from '@/lib/worker-notice-access.server'
 import { allowedResponses, isResponseOpen, isStaffEventOver, responseDeadlineAt, wallClockNow } from '@/lib/staff-events'
 
+const PRIORITIES = ['INFO', 'IMPORTANT', 'URGENT'] as const
+type Priority = (typeof PRIORITIES)[number]
+
+function cleanPriority(value: unknown): Priority {
+  return typeof value === 'string' && (PRIORITIES as readonly string[]).includes(value)
+    ? (value as Priority)
+    : 'INFO'
+}
+
 // Active notices for this worker's venue/department, with their ack status.
-export async function GET() {
+// `?manage=1` returns every non-event notice in the venue (authoring view) and
+// is gated by the notice write grants; delivery is unchanged for the plain GET.
+export async function GET(req: NextRequest) {
   const session = await getWorkerSession()
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const access = await workerNoticeAccess(session)
 
   // The worker JWT carries departmentId but not sections/roles, so load them.
   const [staff, venue] = await Promise.all([
@@ -19,13 +40,110 @@ export async function GET() {
         positions: { select: { positionId: true } },
       },
     }),
-    prisma.venue.findUnique({ where: { id: session.venueId }, select: { timezone: true } }),
+    prisma.venue.findUnique({
+      where: { id: session.venueId },
+      select: { timezone: true, noticeResponseVisibility: true },
+    }),
   ])
   const ctx = {
     staffId: session.staffId,
     departmentId: staff?.departmentId ?? session.departmentId ?? null,
     sectionIds: new Set((staff?.sections ?? []).map((s) => s.sectionId)),
     positionIds: new Set((staff?.positions ?? []).map((p) => p.positionId)),
+  }
+  const responseVisibility = parseNoticeResponseVisibility(venue?.noticeResponseVisibility)
+  const canViewResponses = {
+    noticeAcks: canViewNoticeResponses(session.role, 'NOTICE_ACKS', responseVisibility),
+    staffEventRsvps: canViewNoticeResponses(session.role, 'STAFF_EVENT_RSVPS', responseVisibility),
+  }
+
+  if (new URL(req.url).searchParams.get('manage') === '1') {
+    if (!access.canPost && !access.canDelete) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+
+    const notices = await prisma.notice.findMany({
+      where: { deletedAt: null, staffEventId: null, venueId: session.venueId },
+      include: {
+        audiences: { select: { kind: true, targetId: true } },
+        recipients: { select: { staffId: true } },
+        _count: { select: { acks: true } },
+      },
+      orderBy: [{ isActive: 'desc' }, { pinned: 'desc' }, { createdAt: 'desc' }],
+    })
+
+    const [venueStaff, departments, sections, positions] = await Promise.all([
+      prisma.staff.findMany({
+        where: { venueId: session.venueId, deletedAt: null, isActive: true },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          departmentId: true,
+          sections: { select: { sectionId: true } },
+          positions: { select: { positionId: true } },
+        },
+      }),
+      prisma.department.findMany({
+        where: { venueId: session.venueId, deletedAt: null },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.section.findMany({
+        where: { venueId: session.venueId, deletedAt: null },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.position.findMany({
+        where: { venueId: session.venueId, deletedAt: null },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+    ])
+
+    const people = venueStaff.map((s) => ({
+      id: s.id,
+      firstName: s.firstName,
+      lastName: s.lastName,
+      departmentId: s.departmentId,
+      sectionIds: new Set(s.sections.map((x) => x.sectionId)),
+      positionIds: new Set(s.positions.map((x) => x.positionId)),
+    }))
+
+    const items = notices.map((n) => {
+      // `_count.acks` counts every ack row; the applicable summary is the
+      // shared resolver so the manage list agrees with the response modal.
+      const rows = buildNoticeResponseRows(
+        {
+          departmentId: n.departmentId,
+          audiences: noticeAudienceRows(n.audiences),
+          recipientIds: n.recipients.map((r) => r.staffId),
+        },
+        people,
+        [],
+      )
+      return {
+        id: n.id,
+        title: n.title,
+        body: n.body,
+        priority: n.priority,
+        pinned: n.pinned,
+        requiresAck: n.requiresAck,
+        isActive: n.isActive,
+        audiences: n.audiences,
+        ackCount: n._count.acks,
+        applicableCount: summariseNoticeResponses(rows).applicable,
+        createdAt: n.createdAt,
+      }
+    })
+
+    return NextResponse.json({
+      access,
+      responseVisibility,
+      canViewResponses,
+      notices: items,
+      options: { departments, sections, positions },
+    })
   }
 
   const now = new Date()
@@ -127,5 +245,55 @@ export async function GET() {
 
   const unackedRequired = items.filter((n) => n.requiresAck && !n.acked).length
 
-  return NextResponse.json({ firstName: session.firstName, items, unackedRequired })
+  return NextResponse.json({
+    firstName: session.firstName,
+    items,
+    unackedRequired,
+    access,
+    responseVisibility,
+    canViewResponses,
+  })
+}
+
+export async function POST(req: NextRequest) {
+  const session = await getWorkerSession()
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const access = await workerNoticeAccess(session)
+  if (!access.canPost) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
+  if (!body) return NextResponse.json({ error: 'INVALID REQUEST' }, { status: 400 })
+
+  const title = typeof body.title === 'string' ? body.title.trim() : ''
+  const text = typeof body.body === 'string' ? body.body.trim() : ''
+  if (!title || !text) {
+    return NextResponse.json({ error: 'TITLE AND BODY ARE REQUIRED' }, { status: 400 })
+  }
+
+  const departmentId =
+    typeof body.departmentId === 'string' && body.departmentId.trim()
+      ? body.departmentId.trim()
+      : null
+  const audiences = cleanNoticeAudiences(body.audiences)
+
+  const invalidTarget = await validateNoticeTargets(session.venueId, departmentId, audiences)
+  if (invalidTarget) return NextResponse.json({ error: invalidTarget }, { status: 422 })
+
+  const notice = await prisma.notice.create({
+    data: {
+      venueId: session.venueId,
+      departmentId,
+      title,
+      body: text,
+      priority: cleanPriority(body.priority),
+      pinned: !!body.pinned,
+      requiresAck: !!body.requiresAck,
+      isActive: body.isActive === undefined ? true : !!body.isActive,
+      audiences: audiences.length ? { create: audiences } : undefined,
+      createdById: session.staffId,
+    },
+  })
+
+  return NextResponse.json(notice, { status: 201 })
 }
