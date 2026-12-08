@@ -125,4 +125,13 @@ describe('leaveProcessedCommentBody', () => {
     expect(leaveProcessedCommentBody('UNDO')).toContain('NOT PROCESSED')
     expect(leaveProcessedCommentBody('PROCESS', '   ')).toBe(leaveProcessedCommentBody('PROCESS'))
   })
+
+  it('keeps the whole audit body within the comment cap', () => {
+    const long = 'X'.repeat(LEAVE_NOTE_MAX_LENGTH + 100)
+    const process = leaveProcessedCommentBody('PROCESS', long)
+    const undo = leaveProcessedCommentBody('UNDO', long)
+    expect(process.length).toBe(LEAVE_NOTE_MAX_LENGTH)
+    expect(undo.length).toBe(LEAVE_NOTE_MAX_LENGTH)
+    expect(process.endsWith('X')).toBe(true)
+  })
 })

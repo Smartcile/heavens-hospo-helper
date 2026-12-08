@@ -1784,6 +1784,53 @@ describe('leave processed marker (#270)', () => {
     expect('leaveProcessedAt' in created.data[0]).toBe(false)
   })
 
+  it('a mixed series write clears only the dates whose leave changed', async () => {
+    // Same payload for both days; 16-10 already matches it, 15-10 does not.
+    db.staffAvailability.findMany.mockResolvedValue([
+      marked({ date: day('2026-10-15'), timeOff: false }),
+      marked({ date: day('2026-10-16') }),
+    ])
+    const seriesPlan = leavePlan({
+      scope: 'ALL',
+      seriesId: 's1',
+      writeDates: ['2026-10-15', '2026-10-16'],
+    })
+
+    await executeSet('st1', 'v1', seriesPlan, 'APPROVED')
+
+    const clear = markerClear()
+    expect(clear).toBeDefined()
+    expect((clear!.where as { date: { in: Date[] } }).date.in).toEqual([day('2026-10-15')])
+  })
+
+  it('a lock-on-save write keeps the marker — only the lock changes', async () => {
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([]) // lockedDatesAmong: the day is not locked
+      .mockResolvedValueOnce([marked()]) // executeSet reads the current day
+
+    const out = await saveAvailability(
+      {
+        staffId: 'st1',
+        venueId: 'v1',
+        dateKey: '2026-10-15',
+        raw: { isAllDay: true, type: 'UNAVAILABLE', timeOff: true },
+        repeat: null,
+        scope: null,
+        seriesId: null,
+        reason: null,
+        lockById: 'admin1',
+        lockReason: 'ANNUAL LEAVE APPROVED',
+      },
+      adminGate,
+    )
+
+    expect(out).toMatchObject({ mode: 'SAVED' })
+    const write = db.staffAvailability.updateMany.mock.calls[0][0] as { data: Record<string, unknown> }
+    expect(write.data.lockedAt).toBeInstanceOf(Date)
+    expect(write.data.lockedById).toBe('admin1')
+    expect(markerClear()).toBeUndefined()
+  })
+
   it('mapAvailabilityEntry carries the marker fields', () => {
     const entry = mapAvailabilityEntry({
       id: 'r1',

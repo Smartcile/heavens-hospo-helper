@@ -111,12 +111,17 @@ export function normaliseLeaveNote(raw: unknown): string | null {
 /**
  * The SYSTEM comment body recorded for each PROCESS / UNDO action. UNDO only
  * clears the current marker — the comment stays, so "was processed then undone"
- * survives in the day's thread.
+ * survives in the day's thread. The whole body is capped at the 500-character
+ * comment limit, so a long note is truncated rather than rejected.
  */
 export function leaveProcessedCommentBody(action: 'PROCESS' | 'UNDO', note?: string | null): string {
-  const clean = normaliseLeaveNote(note)
   const base = action === 'PROCESS'
     ? 'TIME OFF PROCESSED — PAID OR ENTERED EXTERNALLY'
     : 'TIME OFF MARKED NOT PROCESSED — BACK ON THE LIST'
-  return clean ? `${base} — ${clean}` : base
+  const clean = normaliseLeaveNote(note)
+  if (!clean) return base
+  const separator = ' — '
+  const room = LEAVE_NOTE_MAX_LENGTH - base.length - separator.length
+  if (room <= 0) return base
+  return `${base}${separator}${clean.slice(0, room)}`
 }

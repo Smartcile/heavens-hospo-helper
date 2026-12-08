@@ -175,4 +175,23 @@ describe('TimeOffToProcessModal', () => {
     // The processed-row view only shows the processed badge, no MARK PROCESSED.
     await waitFor(() => expect(screen.queryByText('MARK PROCESSED')).toBeNull())
   })
+
+  it('resets the state filter and range when reopened', async () => {
+    mockFetch()
+    const onClose = vi.fn()
+    const { rerender } = render(<TimeOffToProcessModal isOpen onClose={onClose} venueId="v1" />)
+
+    await screen.findAllByText('ANN LEE')
+    fireEvent.change(screen.getByLabelText('Filter time off by processed state'), { target: { value: 'ALL' } })
+    fireEvent.change(screen.getByLabelText('Filter time off by date range'), { target: { value: 'PAST_30' } })
+    expect((screen.getByLabelText('Filter time off by processed state') as HTMLSelectElement).value).toBe('ALL')
+
+    rerender(<TimeOffToProcessModal isOpen={false} onClose={onClose} venueId="v1" />)
+    rerender(<TimeOffToProcessModal isOpen onClose={onClose} venueId="v1" />)
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('Filter time off by processed state') as HTMLSelectElement).value).toBe('TO_PROCESS')
+      expect((screen.getByLabelText('Filter time off by date range') as HTMLSelectElement).value).toBe('SPAN_180')
+    })
+  })
 })

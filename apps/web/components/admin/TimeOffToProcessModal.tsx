@@ -88,6 +88,7 @@ export function TimeOffToProcessModal({
     if (isOpen) {
       setStaffFilter('ALL')
       setProcessedFilter('TO_PROCESS')
+      setRangeKey(DEFAULT_RANGE)
       setMarkingId(null)
       setNote('')
       setUndoId(null)

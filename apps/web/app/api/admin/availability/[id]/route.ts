@@ -92,24 +92,29 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     return NextResponse.json({ error: 'NOTHING TO UPDATE' }, { status: 400 })
   }
 
-  const updated = await prisma.staffAvailability.update({ where: { id: params.id }, data })
-
-  if (leaveAction) {
-    // Audit only: deliberately NOT mirrored onto `StaffAvailability.notes`, so
-    // a pay-processing event can never overwrite a worker/manager note in the
-    // grid and month cells. The thread keeps the full history.
-    await prisma.availabilityComment.create({
-      data: {
-        venueId: row.venueId,
-        staffId: row.staffId,
-        date: row.date,
-        seriesId: row.seriesId,
-        body: leaveProcessedCommentBody(leaveAction, body?.leaveProcessedNote),
-        source: 'SYSTEM',
-        authorId: session.user.id,
-      },
-    })
-  }
+  // The marker write and its audit comment commit together: a failed comment
+  // must never leave an unaudited paid/external marker behind (and an UNDO's
+  // comment is only meaningful once the marker is really cleared).
+  const updated = await prisma.$transaction(async (tx) => {
+    const rowUpdate = await tx.staffAvailability.update({ where: { id: params.id }, data })
+    if (leaveAction) {
+      // Audit only: deliberately NOT mirrored onto `StaffAvailability.notes`, so
+      // a pay-processing event can never overwrite a worker/manager note in the
+      // grid and month cells. The thread keeps the full history.
+      await tx.availabilityComment.create({
+        data: {
+          venueId: row.venueId,
+          staffId: row.staffId,
+          date: row.date,
+          seriesId: row.seriesId,
+          body: leaveProcessedCommentBody(leaveAction, body?.leaveProcessedNote),
+          source: 'SYSTEM',
+          authorId: session.user.id,
+        },
+      })
+    }
+    return rowUpdate
+  })
 
   return NextResponse.json({
     success: true,

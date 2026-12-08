@@ -10,6 +10,7 @@ const { db, getServerSession, guardAccess, getManagerVenueId } = vi.hoisted(() =
     availabilityComment: {
       create: vi.fn(),
     },
+    $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -47,6 +48,7 @@ beforeEach(() => {
     ...data,
   }))
   db.availabilityComment.create.mockResolvedValue({ id: 'c1' })
+  db.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(db))
 })
 
 describe('PATCH /api/admin/availability/[id]', () => {
@@ -228,6 +230,52 @@ describe('PATCH leave processed marker (#270)', () => {
     })
     expect(db.availabilityComment.create.mock.calls[0][0].data.body).toContain('NOT PROCESSED')
     expect(await res.json()).toMatchObject({ leaveProcessedAt: null })
+  })
+
+  it('undoing an unprocessed day still records the SYSTEM comment', async () => {
+    db.staffAvailability.findUnique.mockResolvedValueOnce(approvedLeave)
+    db.staffAvailability.update.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...approvedLeave,
+      ...data,
+    }))
+
+    const res = await PATCH(req({ leaveProcessed: false }), { params: { id: 'row1' } })
+
+    expect(res.status).toBe(200)
+    expect(db.staffAvailability.update.mock.calls[0][0].data).toEqual({
+      leaveProcessedAt: null,
+      leaveProcessedById: null,
+      leaveProcessedNote: null,
+    })
+    expect(db.availabilityComment.create).toHaveBeenCalledTimes(1)
+    expect(db.availabilityComment.create.mock.calls[0][0].data.body).toContain('NOT PROCESSED')
+  })
+
+  it('writes the marker and its audit comment in one transaction', async () => {
+    db.staffAvailability.findUnique.mockResolvedValueOnce(approvedLeave)
+    db.staffAvailability.update.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...approvedLeave,
+      ...data,
+    }))
+
+    const res = await PATCH(req({ leaveProcessed: true }), { params: { id: 'row1' } })
+
+    expect(res.status).toBe(200)
+    expect(db.$transaction).toHaveBeenCalledTimes(1)
+    // The comment is written inside the same transaction client.
+    expect(db.availabilityComment.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('surfaces a failed audit comment instead of returning a successful response', async () => {
+    db.staffAvailability.findUnique.mockResolvedValueOnce(approvedLeave)
+    db.staffAvailability.update.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...approvedLeave,
+      ...data,
+    }))
+    db.availabilityComment.create.mockRejectedValueOnce(new Error('comment write failed'))
+
+    await expect(PATCH(req({ leaveProcessed: true }), { params: { id: 'row1' } }))
+      .rejects.toThrow('comment write failed')
   })
 
   it('caps the note at the comment limit', async () => {
