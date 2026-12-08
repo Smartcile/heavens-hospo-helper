@@ -17,6 +17,7 @@ import {
   availabilitySnapshot,
   canWorkerEditDate,
   clampAvailabilityScope,
+  freeTimeCoversDay,
   initialStatus,
   isPastCutoff,
   normaliseWindows,
@@ -28,6 +29,8 @@ import {
   seriesEndDateKey,
   SERIES_HORIZON_WEEKS,
   shouldCapturePrevious,
+  TIME_OFF_BLOCKS_ERROR,
+  timeOffBlocksTime,
   trimRequestTargets,
   type AvailabilityCutoff,
   type AvailabilityEntry,
@@ -185,13 +188,20 @@ export function buildAvailabilityPayload(raw: unknown):
     if (body.type !== 'AVAILABLE' && body.type !== 'UNAVAILABLE') {
       return { ok: false, error: 'CHOOSE AVAILABLE OR UNAVAILABLE' }
     }
-    return { ok: true, payload: { isAllDay: true, type: body.type, windows: [], timeOff, notes } }
+    const payload: AvailabilityPayload = { isAllDay: true, type: body.type, windows: [], timeOff, notes }
+    // #266 — time off must block at least some of the day. Admins get the same
+    // rule (they can untick the flag); a fully available time-off day is not
+    // representable.
+    if (!timeOffBlocksTime(payload)) return { ok: false, error: TIME_OFF_BLOCKS_ERROR }
+    return { ok: true, payload }
   }
 
   const windows = autoComplement(normaliseWindows(body.windows))
   if (windows.length === 0) return { ok: false, error: 'ADD AT LEAST ONE TIME WINDOW' }
   const type: AvailabilityType = windows.some((w) => w.type === 'UNAVAILABLE') ? 'UNAVAILABLE' : 'AVAILABLE'
-  return { ok: true, payload: { isAllDay: false, type, windows, timeOff, notes } }
+  const payload: AvailabilityPayload = { isAllDay: false, type, windows, timeOff, notes }
+  if (!timeOffBlocksTime(payload)) return { ok: false, error: TIME_OFF_BLOCKS_ERROR }
+  return { ok: true, payload }
 }
 
 export function parseRepeat(raw: unknown): Repeat | null {
@@ -515,6 +525,12 @@ async function loadPlanRows(staffId: string, dates: string[]): Promise<PlanDateR
 
 function isProtectedRow(row: PlanDateRow): boolean {
   return !!row.lockedAt || (row.status === 'APPROVED' && (row.timeOff || row.type === 'UNAVAILABLE'))
+}
+
+/** Leave that is actually in force: a PENDING or APPROVED time-off day. A
+ *  DECLINED proposal is not leave — the worker may re-declare it freely. */
+function isLiveTimeOffRow(row: PlanDateRow): boolean {
+  return row.timeOff && row.status !== 'DECLINED'
 }
 
 /**
@@ -872,6 +888,15 @@ export async function saveAvailability(input: SaveInput, gate: AvailabilityGate)
         return { mode: 'REQUEST', requestId, skipped: planned.skipped }
       }
       if (currentRows.some(isProtectedRow)) {
+        const requestId = await storeRequest(input, planned.plan)
+        return { mode: 'REQUEST', requestId, skipped: planned.skipped }
+      }
+      // #266 — live leave must not be silently removed by making the day fully
+      // available again. Deliberately narrower than `isProtectedRow`: changing
+      // your own PENDING leave window still saves directly, only "remove all
+      // leave" asks a manager. A series plan touching any time-off date becomes
+      // one request (conservative: no silent loss).
+      if (freeTimeCoversDay(built.payload) && currentRows.some(isLiveTimeOffRow)) {
         const requestId = await storeRequest(input, planned.plan)
         return { mode: 'REQUEST', requestId, skipped: planned.skipped }
       }

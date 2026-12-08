@@ -76,6 +76,18 @@ describe('POST /api/worker/availability', () => {
     expect(await res.json()).toEqual({ mode: 'UNCHANGED', requestId: null, skipped: [] })
   })
 
+  it('returns the time-off invariant message as a 400 (#266)', async () => {
+    saveAvailability.mockResolvedValueOnce({ error: 'TIME OFF MUST BLOCK SOME OF THE DAY — UNTICK TIME OFF OR MARK TIME UNAVAILABLE' })
+
+    const res = await POST(req({
+      date: tomorrow,
+      availability: { isAllDay: true, type: 'AVAILABLE', timeOff: true },
+    }))
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'TIME OFF MUST BLOCK SOME OF THE DAY — UNTICK TIME OFF OR MARK TIME UNAVAILABLE' })
+  })
+
   it('returns target dates on each pending request', async () => {
     db.staff.findUnique.mockResolvedValue({ employmentType: 'CASUAL' })
     db.staffAvailability.findMany.mockResolvedValue([])

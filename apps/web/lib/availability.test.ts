@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   addWindow,
   addWorkingWindow,
+  applyTimeOffToDraft,
   approvalLockFields,
   autoComplement,
   availabilityMeta,
@@ -20,6 +21,7 @@ import {
   describeWindows,
   entryWindows,
   formatWindow,
+  freeTimeCoversDay,
   freeWindows,
   freeWindowsFrom,
   fromMinutes,
@@ -44,6 +46,7 @@ import {
   removeWindow,
   repeatWeekly,
   requestCutoffState,
+  requestRemovesTimeOff,
   requestTargetDates,
   resolveAvailabilityPresets,
   restoreSnapshot,
@@ -51,6 +54,8 @@ import {
   seriesEndDateKey,
   SERIES_HORIZON_WEEKS,
   shouldCapturePrevious,
+  TIME_OFF_BLOCKS_ERROR,
+  timeOffBlocksTime,
   WORKER_EDIT_SCOPES,
   snapWindow,
   spliceWindow,
@@ -376,6 +381,64 @@ describe('freeWindows / freeWindowsFrom / describeFreeWindows', () => {
     expect(describeFreeWindows({ type: 'AVAILABLE', isAllDay: true })).toBe('FREE ALL DAY')
     expect(describeFreeWindows({ isAllDay: false, windows: [w('AVAILABLE', '07:00', '12:00'), w('UNAVAILABLE', '12:00', '24:00')] })).toBe('FREE 07:00–12:00')
     expect(describeFreeWindows({ isAllDay: false, windows: [w('UNAVAILABLE', '12:00', '14:00')] })).toBe('FREE 00:00–12:00 +1')
+  })
+})
+
+describe('time off blocks time (#266)', () => {
+  it('detects a fully free day (all-day free, all-AVAILABLE windows, no windows)', () => {
+    expect(freeTimeCoversDay({ type: 'AVAILABLE', isAllDay: true })).toBe(true)
+    expect(freeTimeCoversDay({ isAllDay: false, windows: [w('AVAILABLE', '00:00', '24:00')] })).toBe(true)
+    expect(freeTimeCoversDay({ isAllDay: false, windows: [] })).toBe(true)
+    expect(freeTimeCoversDay({ isAllDay: false, windows: [w('AVAILABLE', '09:00', '17:00')] })).toBe(false)
+    expect(freeTimeCoversDay({ type: 'UNAVAILABLE', isAllDay: true })).toBe(false)
+  })
+
+  it('requires a time-off day to block at least some time', () => {
+    expect(timeOffBlocksTime({ type: 'AVAILABLE', isAllDay: true })).toBe(true)
+    expect(timeOffBlocksTime({ type: 'AVAILABLE', isAllDay: true, timeOff: true })).toBe(false)
+    expect(timeOffBlocksTime({ isAllDay: false, timeOff: true, windows: [w('AVAILABLE', '00:00', '24:00')] })).toBe(false)
+    expect(timeOffBlocksTime({ type: 'UNAVAILABLE', isAllDay: true, timeOff: true })).toBe(true)
+    expect(timeOffBlocksTime({
+      isAllDay: false,
+      timeOff: true,
+      windows: [w('UNAVAILABLE', '00:00', '12:00'), w('AVAILABLE', '12:00', '24:00')],
+    })).toBe(true)
+  })
+
+  it('covers the invariant message', () => {
+    expect(TIME_OFF_BLOCKS_ERROR).toBe('TIME OFF MUST BLOCK SOME OF THE DAY — UNTICK TIME OFF OR MARK TIME UNAVAILABLE')
+  })
+
+  it('flips a fully free draft to all-day UNAVAILABLE on the toggle edge', () => {
+    expect(applyTimeOffToDraft({ isAllDay: true, type: 'AVAILABLE', windows: [], timeOff: true }))
+      .toEqual({ isAllDay: true, type: 'UNAVAILABLE', windows: [], timeOff: true })
+    expect(applyTimeOffToDraft({
+      isAllDay: false,
+      type: 'AVAILABLE',
+      windows: [w('AVAILABLE', '00:00', '24:00')],
+      timeOff: true,
+    })).toEqual({ isAllDay: true, type: 'UNAVAILABLE', windows: [], timeOff: true })
+  })
+
+  it('leaves a partially blocked day and the untick alone', () => {
+    const halfDay = {
+      isAllDay: false,
+      type: 'UNAVAILABLE' as const,
+      windows: [w('UNAVAILABLE', '00:00', '12:00'), w('AVAILABLE', '12:00', '24:00')],
+      timeOff: true,
+    }
+    expect(applyTimeOffToDraft(halfDay)).toEqual(halfDay)
+    const unticked = { isAllDay: true, type: 'AVAILABLE' as const, windows: [], timeOff: false }
+    expect(applyTimeOffToDraft(unticked)).toEqual(unticked)
+  })
+
+  it('flags an edit-request proposal that removes leave', () => {
+    const current = { timeOff: true }
+    expect(requestRemovesTimeOff(current, { isAllDay: true, type: 'AVAILABLE', windows: [] }, 'SET')).toBe(true)
+    expect(requestRemovesTimeOff(current, { isAllDay: true, type: 'UNAVAILABLE', windows: [] }, 'SET')).toBe(false)
+    expect(requestRemovesTimeOff(current, null, 'CLEAR')).toBe(true)
+    expect(requestRemovesTimeOff({ timeOff: false }, null, 'CLEAR')).toBe(false)
+    expect(requestRemovesTimeOff(null, null, 'CLEAR')).toBe(false)
   })
 })
 
