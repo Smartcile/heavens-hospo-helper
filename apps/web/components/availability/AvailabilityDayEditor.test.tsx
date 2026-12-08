@@ -591,4 +591,69 @@ describe('AvailabilityDayEditor', () => {
     expect(screen.queryByText('REPLACE REQUEST')).toBeNull()
     expect(screen.getByText('SAVE')).toBeDefined()
   })
+
+  describe('approved leave processed marker (#270)', () => {
+    const leave = (over: Partial<AvailabilityEntry> = {}) =>
+      entry({ status: 'APPROVED', timeOff: true, type: 'UNAVAILABLE', ...over })
+
+    it('shows TO PROCESS and marks the day with the optional note', () => {
+      const onSetLeaveProcessed = vi.fn()
+      renderEditor({ entry: leave(), canOverride: true, onSetLeaveProcessed })
+
+      expect(screen.getByText('PAY / EXTERNAL ENTRY')).toBeDefined()
+      expect(screen.getByText('TO PROCESS')).toBeDefined()
+      expect(screen.getByText(/HAS NOT BEEN PAID OR LOGGED IN AN EXTERNAL SYSTEM/)).toBeDefined()
+
+      fireEvent.change(screen.getByLabelText('Pay or external entry note'), { target: { value: ' PAY RUN 44 ' } })
+      fireEvent.click(screen.getByText('MARK PROCESSED'))
+
+      expect(onSetLeaveProcessed).toHaveBeenCalledWith(true, 'PAY RUN 44')
+    })
+
+    it('shows the processed date + note and can undo', () => {
+      const onSetLeaveProcessed = vi.fn()
+      renderEditor({
+        entry: leave({
+          leaveProcessedAt: '2026-10-23T01:00:00.000Z',
+          leaveProcessedById: 'u1',
+          leaveProcessedNote: 'PAY RUN 44',
+        }),
+        canOverride: true,
+        onSetLeaveProcessed,
+      })
+
+      expect(screen.getByText('PROCESSED')).toBeDefined()
+      expect(screen.getByText(/PROCESSED .*PAY RUN 44/)).toBeDefined()
+      expect(screen.queryByText('MARK PROCESSED')).toBeNull()
+
+      fireEvent.click(screen.getByText('UNDO'))
+      expect(onSetLeaveProcessed).toHaveBeenCalledWith(false, null)
+    })
+
+    it('never shows the pay marker to a worker or on a non-approved day', () => {
+      const { unmount } = render(
+        <AvailabilityDayEditor
+          dateKey="2026-10-08"
+          entry={leave()}
+          series={null}
+          presets={DEFAULT_AVAILABILITY_PRESETS}
+          onSave={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      )
+      // No `canOverride` → worker view.
+      expect(screen.queryByText('PAY / EXTERNAL ENTRY')).toBeNull()
+      unmount()
+
+      renderEditor({ entry: leave({ status: 'PENDING' }), canOverride: true, onSetLeaveProcessed: vi.fn() })
+      expect(screen.queryByText('PAY / EXTERNAL ENTRY')).toBeNull()
+    })
+
+    it('renders the marker read-only without the action callback', () => {
+      renderEditor({ entry: leave(), canOverride: true })
+
+      expect(screen.getByText('TO PROCESS')).toBeDefined()
+      expect(screen.queryByText('MARK PROCESSED')).toBeNull()
+    })
+  })
 })

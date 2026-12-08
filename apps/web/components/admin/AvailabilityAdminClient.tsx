@@ -19,6 +19,7 @@ import { AvailabilityBar } from '@/components/availability/AvailabilityBar'
 import { AvailabilityCommentThread } from '@/components/availability/AvailabilityCommentThread'
 import { AvailabilityDayEditor, type EditorDraft, type EditorSaveOptions } from '@/components/availability/AvailabilityDayEditor'
 import { AvailabilityHistoryModal } from '@/components/admin/AvailabilityHistoryModal'
+import { TimeOffToProcessModal } from '@/components/admin/TimeOffToProcessModal'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
 import { moveItem } from '@/lib/array'
 import { describeHistoryRequest } from '@/lib/availability-history'
@@ -98,6 +99,8 @@ interface AdminData {
     pending: AvailabilityEntry[]
     requests: AdminEditRequest[]
   }
+  /** Approved time off still missing the paid / external-entry marker (#270). */
+  leaveToProcessCount?: number
 }
 
 /** One person's still-pending work — declarations already grouped by series. */
@@ -165,6 +168,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
   const [openPersonId, setOpenPersonId] = useState<string | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyStaffId, setHistoryStaffId] = useState<string | null>(null)
+  const [timeOffOpen, setTimeOffOpen] = useState(false)
   const [filterOpen, setFilterOpen] = useState(false)
   const [visibleStaffIds, setVisibleStaffIds] = useState<Set<string> | null>(null)
   const [editStaffId, setEditStaffId] = useState<string | null>(null)
@@ -1076,6 +1080,46 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     await load(true)
   }
 
+  // Mark / undo the approved leave's paid-or-external marker (#270). Only the
+  // marker fields are sent — availability, status and lock are untouched.
+  async function setLeaveProcessed(target: EditorTarget, processed: boolean, note: string | null) {
+    const entry = target.entry ?? entryFor(target.staffId, target.date)
+    if (!entry?.id) { setError('SAVE THE DAY BEFORE MARKING IT PROCESSED'); return }
+    setBusy(true); setError('')
+    const r = await fetch(`/api/admin/availability/${entry.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ leaveProcessed: processed, leaveProcessedNote: processed ? note : null }),
+    })
+    setBusy(false)
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}))
+      setError((d.error ?? (processed ? 'COULD NOT MARK THE LEAVE PROCESSED' : 'COULD NOT UNDO THE LEAVE MARKER')).toUpperCase())
+      return
+    }
+    const out = await r.json().catch(() => ({})) as {
+      leaveProcessedAt?: string | null
+      leaveProcessedById?: string | null
+      leaveProcessedNote?: string | null
+    }
+    // A queue-opened editor holds its own snapshot entry — flip the marker
+    // fields so the chip and MARK PROCESSED / UNDO actions update immediately.
+    setEditor((prev) => (
+      prev && prev.staffId === target.staffId && prev.date === target.date && prev.entry
+        ? {
+            ...prev,
+            entry: {
+              ...prev.entry,
+              leaveProcessedAt: out.leaveProcessedAt ?? null,
+              leaveProcessedById: out.leaveProcessedById ?? null,
+              leaveProcessedNote: out.leaveProcessedNote ?? null,
+            },
+          }
+        : prev
+    ))
+    await load(true)
+  }
+
   const editorEntry = editor ? (editor.entry ?? entryFor(editor.staffId, editor.date)) : null
   const editorSeries = editorEntry?.seriesId
     ? data?.series.find((s) => s.id === editorEntry.seriesId) ?? null
@@ -1512,6 +1556,27 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
         }}
       />
 
+      {/* Approved time off still to pay / log externally (#270) */}
+      <TimeOffToProcessModal
+        isOpen={timeOffOpen}
+        onClose={() => setTimeOffOpen(false)}
+        venueId={venueId}
+        canEdit={canEdit}
+        onChanged={() => void load(true)}
+        onOpenDay={(row) => {
+          setTimeOffOpen(false)
+          setOpenPersonId(null)
+          setEditor({
+            staffId: row.staffId ?? '',
+            date: row.date,
+            entry: row,
+            // The series summary is not loaded for a day outside the grid
+            // range; keep the queue-snapshot rule (narrowest change) explicit.
+            scope: row.seriesId ? 'THIS' : null,
+          })
+        }}
+      />
+
       {/* Grid controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -1530,6 +1595,13 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
             className="font-mono text-xs uppercase px-3 py-1.5 border border-grey-mid text-grey-light hover:border-white hover:text-white transition-colors"
           >
             HISTORY
+          </button>
+          <button
+            type="button"
+            onClick={() => { setHistoryOpen(false); setHistoryStaffId(null); setTimeOffOpen(true) }}
+            className="font-mono text-xs uppercase px-3 py-1.5 border border-grey-mid text-grey-light hover:border-white hover:text-white transition-colors"
+          >
+            TIME OFF TO PROCESS ({data?.leaveToProcessCount ?? 0})
           </button>
           <button
             type="button"
@@ -1764,6 +1836,9 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
             onSave={(draft, options) => save(editor, draft, options)}
             onCommentsMutated={() => load(true)}
             onToggleLock={(locked, reason) => toggleLock(editor, locked, reason)}
+            onSetLeaveProcessed={canEdit
+              ? (processed, note) => void setLeaveProcessed(editor, processed, note)
+              : undefined}
             canUnlockSeries={role === 'ADMIN' || canEdit}
             onRequestUnlockSeries={() => void openSeriesModal('UNLOCK')}
             canDeleteSeries={role === 'ADMIN' || canEdit}
