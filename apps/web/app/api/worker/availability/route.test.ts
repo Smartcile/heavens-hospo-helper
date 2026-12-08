@@ -103,3 +103,46 @@ describe('POST /api/worker/availability', () => {
     expect(json.requests[0].targetDates).toEqual([tomorrow, shiftDay(tomorrow, 7)])
   })
 })
+
+describe('POST /api/worker/availability (overlapping series)', () => {
+  const conflict = {
+    mode: 'CONFLICT',
+    needs: 'OVERLAP',
+    conflicts: [{ seriesId: 'b', dates: [shiftDay(tomorrow, 7)], startDate: tomorrow, endDate: null, count: 1 }],
+    takeoverDates: [],
+    locked: [],
+  }
+
+  it('returns 409 OVERLAPPING SERIES so the worker can take over or cancel', async () => {
+    saveAvailability.mockResolvedValueOnce(conflict)
+
+    const res = await POST(req(payload))
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({
+      error: 'OVERLAPPING SERIES',
+      conflicts: conflict.conflicts,
+      takeoverDates: [],
+      locked: [],
+      needs: 'OVERLAP',
+    })
+  })
+
+  it('passes confirmOverlap but never a MERGE action', async () => {
+    const res = await POST(req({
+      ...payload,
+      confirmOverlap: true,
+      overlapAction: 'MERGE',
+    }))
+
+    expect(res.status).toBe(200)
+    expect(saveAvailability).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confirmOverlap: true,
+        overlapAction: null,
+        confirmUnlock: false,
+      }),
+      expect.objectContaining({ canMerge: false }),
+    )
+  })
+})

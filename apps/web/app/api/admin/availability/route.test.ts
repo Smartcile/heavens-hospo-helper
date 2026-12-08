@@ -151,3 +151,57 @@ describe('POST /api/admin/availability (locked day)', () => {
     expect(await res.json()).toEqual({ error: 'LOCKED — UNLOCK FIRST', locked: ['2026-10-08'] })
   })
 })
+
+describe('POST /api/admin/availability (overlapping series)', () => {
+  beforeEach(() => {
+    saveAvailability.mockResolvedValue({ mode: 'SAVED', plan: {}, skipped: [] })
+  })
+
+  const conflict = {
+    mode: 'CONFLICT',
+    needs: 'BOTH',
+    conflicts: [{ seriesId: 'b', dates: ['2026-10-15'], startDate: '2026-10-01', endDate: '2026-12-31', count: 1 }],
+    takeoverDates: ['2026-10-22'],
+    locked: ['2026-10-29'],
+  }
+
+  it('returns 409 OVERLAPPING SERIES with the conflicts and locked days', async () => {
+    saveAvailability.mockResolvedValueOnce(conflict)
+
+    const res = await POST(req({
+      staffId: 'st1',
+      date: '2026-10-08',
+      availability: { isAllDay: true, type: 'UNAVAILABLE' },
+    }))
+
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({
+      error: 'OVERLAPPING SERIES',
+      conflicts: conflict.conflicts,
+      takeoverDates: ['2026-10-22'],
+      locked: ['2026-10-29'],
+      needs: 'BOTH',
+    })
+  })
+
+  it('passes confirmOverlap / overlapAction / confirmUnlock and allows MERGE', async () => {
+    const res = await POST(req({
+      staffId: 'st1',
+      date: '2026-10-08',
+      availability: { isAllDay: true, type: 'UNAVAILABLE' },
+      confirmOverlap: true,
+      overlapAction: 'MERGE',
+      confirmUnlock: true,
+    }))
+
+    expect(res.status).toBe(200)
+    expect(saveAvailability).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confirmOverlap: true,
+        overlapAction: 'MERGE',
+        confirmUnlock: true,
+      }),
+      expect.objectContaining({ bypass: true, canMerge: true }),
+    )
+  })
+})

@@ -12,7 +12,8 @@ import {
   AvailabilityCommentThread,
   type AvailabilityCommentItem,
 } from '@/components/availability/AvailabilityCommentThread'
-import { formatDateDMY, formatDateLong, localDayKey } from '@/lib/date-nav'
+import { formatDateDMY, formatDateLong, localDayKey, shiftDay } from '@/lib/date-nav'
+import { expectedSeriesDayCount } from '@/lib/availability-series'
 import {
   addWindow,
   addWorkingWindow,
@@ -573,9 +574,49 @@ export function AvailabilityDayEditor({
           )}
           {scope === 'FROM' && (
             <p className="font-mono text-2xs uppercase text-grey-mid">
-              FROM {formatDateLong(dateKey)} ONWARDS — PAST DAYS UNCHANGED.
+              FROM {formatDateLong(dateKey)} ONWARDS — EVERY WEEKLY DATE IN THE RANGE IS WRITTEN, PAST DAYS UNCHANGED.
             </p>
           )}
+          {scope === 'ALL' && (
+            <p className="font-mono text-2xs uppercase text-grey-mid">
+              THE WHOLE SERIES FROM {formatDateLong(series.startDate)} — EVERY WEEKLY DATE IN THE RANGE IS WRITTEN.
+            </p>
+          )}
+          {(scope === 'FROM' || scope === 'ALL') && (() => {
+            const declaredEnd = changeSeriesEnd
+              ? (noEnd ? null : seriesEndDateKey(scope === 'FROM' ? dateKey : series.startDate, weeks))
+              : series.endDate
+            const expected = expectedSeriesDayCount({
+              scope,
+              anchor: dateKey,
+              seriesStartDate: series.startDate,
+              seriesEndDate: declaredEnd,
+            })
+            // The days the series currently owns in this scope: its whole live
+            // row count minus the occurrences before the FROM anchor. The
+            // difference is what the edit recreates / takes over.
+            const before = scope === 'ALL' || dateKey <= series.startDate
+              ? 0
+              : weeksForSeries(series.startDate, shiftDay(dateKey, -7))
+            const owned = Math.max(0, series.count - before)
+            const missing = Math.max(0, expected - owned)
+            return (
+              <div className="border border-grey-mid bg-grey-dark/30 px-2 py-1.5 space-y-1">
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  THIS WILL WRITE <span className="text-white">{expected} DAY{expected === 1 ? '' : 'S'}</span>
+                  {' — '}THE SERIES OWNS <span className="text-white">{owned}</span> IN THIS RANGE
+                </p>
+                {missing > 0 && (
+                  <p className="font-mono text-2xs uppercase text-warning">
+                    {missing} MISSING DAY{missing === 1 ? '' : 'S'} WILL BE RE-CREATED AND ANY OVERLAPPING SERIES OR DETACHED DAYS TAKEN OVER AFTER YOU CONFIRM.
+                  </p>
+                )}
+                <p className="font-mono text-2xs uppercase text-grey-mid">
+                  A NO-END SERIES IS MATERIALISED 104 WEEKS (2 YEARS) AHEAD.
+                </p>
+              </div>
+            )
+          })()}
         </div>
       )}
 

@@ -168,7 +168,7 @@ describe('AvailabilityAdminClient', () => {
     fireEvent.click(screen.getByText('OPEN →'))
     fireEvent.click(await screen.findByText('APPLY'))
 
-    expect((await screen.findAllByText(/1 DAY\(S\) SKIPPED/)).length).toBeGreaterThan(0)
+    expect((await screen.findAllByText(/APPLIED — SKIPPED/)).length).toBeGreaterThan(0)
   })
 
   it('lists every target day and flags a locked one before applying', async () => {
@@ -347,7 +347,7 @@ describe('AvailabilityAdminClient', () => {
     fireEvent.click(screen.getByText('OPEN / EDIT PROPOSED'))
     fireEvent.click(await screen.findByText('SAVE'))
 
-    expect(await screen.findByText('1 LOCKED DAY(S) SKIPPED — UNLOCK SERIES FIRST')).toBeDefined()
+    expect(await screen.findByText(/SAVED — PROTECTED/)).toBeDefined()
     expect(spy.mock.calls.some((c) => String(c[0]).includes('/requests/req1'))).toBe(false)
   })
 
@@ -1658,5 +1658,53 @@ describe('AvailabilityAdminClient', () => {
     expect(await screen.findByText('TIME OFF TO PROCESS')).toBeDefined()
     expect(spy.mock.calls.some((c) => String(c[0]).includes('/api/admin/availability/time-off?venueId=v1'))).toBe(true)
     expect(await screen.findByText('MARK PROCESSED')).toBeDefined()
+  })
+})
+
+describe('AvailabilityAdminClient overlap confirmation (#264)', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('shows the 409 conflict and re-sends the plan with MERGE', async () => {
+    let posts = 0
+    const spy = vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown, init?: RequestInit) => {
+      if (String(url).endsWith('/api/admin/availability') && init?.method === 'POST') {
+        posts += 1
+        if (posts === 1) {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              error: 'OVERLAPPING SERIES',
+              needs: 'OVERLAP',
+              conflicts: [{ seriesId: 'b', dates: [monday], startDate: monday, endDate: null, count: 1 }],
+              takeoverDates: [],
+              locked: [],
+            }),
+          } as Response
+        }
+        return { ok: true, status: 200, json: async () => ({ mode: 'SAVED', skipped: [] }) } as Response
+      }
+      return { ok: true, status: 200, json: async () => ({ ...data, queue: { ...data.queue, requests: [] } }) } as Response
+    })
+
+    render(<AvailabilityAdminClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findAllByText('TAYLOR REED')
+    fireEvent.click(screen.getByText('OPEN →'))
+    fireEvent.click(screen.getByText('OPEN / EDIT'))
+    fireEvent.click(await screen.findByText('SAVE'))
+
+    expect(await screen.findByText('OVERLAPPING SERIES')).toBeDefined()
+    // A manager gets both merge and take-over.
+    fireEvent.click(screen.getByText('MERGE'))
+
+    await waitFor(() => {
+      const postCalls = spy.mock.calls.filter((c) =>
+        String(c[0]).endsWith('/api/admin/availability') && (c[1] as RequestInit | undefined)?.method === 'POST')
+      expect(postCalls).toHaveLength(2)
+      const body = JSON.parse((postCalls[1][1] as RequestInit).body as string)
+      expect(body.confirmOverlap).toBe(true)
+      expect(body.overlapAction).toBe('MERGE')
+    })
   })
 })

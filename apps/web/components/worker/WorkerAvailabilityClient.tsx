@@ -7,11 +7,16 @@ import { AvailabilityBar } from '@/components/availability/AvailabilityBar'
 import { useWorkerImmersive } from '@/components/worker/useWorkerImmersive'
 import { AvailabilityDayEditor, type EditorDraft, type EditorSaveOptions } from '@/components/availability/AvailabilityDayEditor'
 import {
+  SeriesConflictModal,
+  type SeriesConflictState,
+} from '@/components/availability/SeriesConflictModal'
+import {
   availabilityMeta,
   availabilityState,
   canWorkerEditDate,
   describeAvailabilityCutoff,
   describeSeriesEnd,
+  describeSkippedDates,
   describeWindows,
   type AvailabilityEntry,
   type AvailabilityPreset,
@@ -81,6 +86,11 @@ export function WorkerAvailabilityClient() {
   const [data, setData] = useState<AvailabilityData | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [removalOpen, setRemovalOpen] = useState(false)
+  const [conflict, setConflict] = useState<{
+    state: SeriesConflictState
+    pending: { draft: EditorDraft; options: EditorSaveOptions }
+    error: string
+  } | null>(null)
 
   useWorkerImmersive(!!selected)
 
@@ -152,10 +162,10 @@ export function WorkerAvailabilityClient() {
     setFlash('')
   }
 
-  function resultMessage(mode: string, skipped: number) {
+  function resultMessage(mode: string, skipped: string[]) {
     if (mode === 'UNCHANGED') return 'NOTHING CHANGED — YOUR AVAILABILITY STAYS AS IT IS'
     if (mode === 'REQUEST') return 'EDIT REQUEST SENT — YOUR MANAGER WILL CONFIRM'
-    if (skipped > 0) return `SAVED · ${skipped} PROTECTED DAY${skipped === 1 ? '' : 'S'} LEFT UNCHANGED`
+    if (skipped.length > 0) return `SAVED · PROTECTED: ${describeSkippedDates(skipped)}`
     return 'SAVED'
   }
 
@@ -168,9 +178,14 @@ export function WorkerAvailabilityClient() {
     load()
   }
 
-  async function save(draft: EditorDraft, options: EditorSaveOptions) {
+  async function save(
+    draft: EditorDraft,
+    options: EditorSaveOptions,
+    confirm?: { overlap?: 'KEEP_BOTH'; unlock?: boolean },
+  ) {
     if (!selected) return
     const entry = entryByDate.get(selected)
+    if (!confirm) setConflict(null)
     setSaving(true); setError('')
     const r = await fetch('/api/worker/availability', {
       method: 'POST',
@@ -188,14 +203,58 @@ export function WorkerAvailabilityClient() {
         scope: options.scope,
         seriesId: entry?.seriesId ?? null,
         reason: options.reason,
+        confirmOverlap: confirm?.overlap === 'KEEP_BOTH',
+        overlapAction: confirm?.overlap === 'KEEP_BOTH' ? 'KEEP_BOTH' : null,
+        // Workers never unlock a manager's lock.
+        confirmUnlock: false,
       }),
     })
+    const d = await r.json().catch(() => ({})) as {
+      error?: string
+      mode?: string
+      skipped?: unknown
+      needs?: 'OVERLAP' | 'LOCKED' | 'BOTH'
+      conflicts?: unknown
+      takeoverDates?: unknown
+      locked?: unknown
+    }
+    if (r.status === 409 && d.error === 'OVERLAPPING SERIES') {
+      // Nothing was written. The worker confirms taking over / sending the
+      // request (no MERGE, no unlock).
+      setSaving(false)
+      setConflict({
+        state: {
+          needs: d.needs ?? 'OVERLAP',
+          conflicts: Array.isArray(d.conflicts) ? d.conflicts as SeriesConflictState['conflicts'] : [],
+          takeoverDates: Array.isArray(d.takeoverDates) ? d.takeoverDates as string[] : [],
+          locked: Array.isArray(d.locked) ? d.locked as string[] : [],
+        },
+        pending: { draft, options },
+        error: '',
+      })
+      return
+    }
     setSaving(false)
-    if (!r.ok) { const d = await r.json().catch(() => ({})); setError((d.error ?? 'SAVE FAILED').toUpperCase()); return }
-    const out = await r.json()
+    if (!r.ok) {
+      const message = (d.error ?? 'SAVE FAILED').toUpperCase()
+      setError(message)
+      setConflict((prev) => (prev ? { ...prev, error: message } : prev))
+      return
+    }
+    const skipped = Array.isArray(d.skipped) ? d.skipped as string[] : []
+    setConflict(null)
     setSelected(null)
-    setFlash(resultMessage(out.mode, (out.skipped ?? []).length))
+    setFlash(resultMessage(d.mode ?? 'SAVED', skipped))
     load()
+  }
+
+  // The worker confirmed the overlap / locked-days modal: re-send the same
+  // plan. A locked target becomes an edit request (the server decides); a
+  // take-over re-tags the shared days to this series.
+  async function resolveSaveConflict(action: 'TAKE_OVER' | 'UNLOCK') {
+    if (!conflict) return
+    const { draft, options } = conflict.pending
+    await save(draft, options, { overlap: action === 'TAKE_OVER' ? 'KEEP_BOTH' : undefined })
   }
 
   // Ask a manager to remove the weekly series from the selected day onwards.
@@ -215,9 +274,15 @@ export function WorkerAvailabilityClient() {
       setError((d.error ?? 'COULD NOT SEND THE REMOVAL REQUEST').toUpperCase())
       return
     }
+    const out = await r.json().catch(() => ({})) as { skipped?: unknown }
+    const skipped = Array.isArray(out.skipped) ? out.skipped as string[] : []
     setRemovalOpen(false)
     setSelected(null)
-    setFlash('SERIES REMOVAL REQUEST SENT — YOUR MANAGER WILL CONFIRM')
+    setFlash(
+      skipped.length > 0
+        ? `REMOVAL REQUEST SENT · PROTECTED: ${describeSkippedDates(skipped)} — ASK A MANAGER TO UNLOCK THESE DAYS`
+        : 'SERIES REMOVAL REQUEST SENT — YOUR MANAGER WILL CONFIRM',
+    )
     load()
   }
 
@@ -487,6 +552,18 @@ export function WorkerAvailabilityClient() {
           />
         )}
       </Modal>
+
+      {/* Overlap / locked-days confirmation. Nothing has been written yet. */}
+      <SeriesConflictModal
+        isOpen={!!conflict}
+        state={conflict?.state ?? null}
+        canMerge={false}
+        canUnlock={false}
+        busy={saving}
+        error={conflict?.error ?? null}
+        onAction={(action) => void resolveSaveConflict(action === 'MERGE' ? 'TAKE_OVER' : action)}
+        onAdjust={() => setConflict(null)}
+      />
 
       {/* Series-removal request confirmation */}
       <Modal

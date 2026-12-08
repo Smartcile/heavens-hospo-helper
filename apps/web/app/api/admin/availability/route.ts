@@ -165,6 +165,10 @@ export async function POST(req: NextRequest) {
     seriesId?: string | null
     lock?: boolean
     lockReason?: string | null
+    confirmOverlap?: boolean
+    overlapAction?: unknown
+    confirmUnlock?: boolean
+    unlockOnly?: boolean
   } | null
 
   const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
@@ -190,8 +194,12 @@ export async function POST(req: NextRequest) {
       reason: null,
       lockById: body.lock === true ? session.user.id : null,
       lockReason: typeof body.lockReason === 'string' ? body.lockReason.trim() || null : null,
+      confirmOverlap: body.confirmOverlap === true,
+      overlapAction: body.overlapAction === 'MERGE' || body.overlapAction === 'KEEP_BOTH' ? body.overlapAction : null,
+      confirmUnlock: body.confirmUnlock === true,
+      unlockOnly: body.unlockOnly === true,
     },
-    { todayKey: formatDateKey(new Date()), lockDays: 0, bypass: true },
+    { todayKey: formatDateKey(new Date()), lockDays: 0, bypass: true, canMerge: true },
   )
 
   if ('error' in out) {
@@ -199,6 +207,21 @@ export async function POST(req: NextRequest) {
       { error: out.error, ...(out.locked ? { locked: out.locked } : {}) },
       { status: out.locked ? 409 : 400 },
     )
+  }
+  if (out.mode === 'CONFLICT') {
+    return NextResponse.json(
+      {
+        error: 'OVERLAPPING SERIES',
+        conflicts: out.conflicts,
+        takeoverDates: out.takeoverDates,
+        locked: out.locked,
+        needs: out.needs,
+      },
+      { status: 409 },
+    )
+  }
+  if (out.mode === 'UNLOCKED') {
+    return NextResponse.json({ mode: 'UNLOCKED', unlocked: out.unlocked })
   }
   return NextResponse.json({ mode: out.mode, skipped: out.skipped })
 }

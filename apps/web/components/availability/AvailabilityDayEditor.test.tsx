@@ -226,10 +226,25 @@ describe('AvailabilityDayEditor', () => {
       initialScope: 'FROM',
     })
 
-    expect(screen.getByText(/ONWARDS — PAST DAYS UNCHANGED/)).toBeDefined()
+    expect(screen.getByText(/EVERY WEEKLY DATE IN THE RANGE IS WRITTEN/)).toBeDefined()
     expect(screen.queryByText('CHANGE SERIES END')).toBeNull()
     fireEvent.click(screen.getByText('SAVE'))
     expect(onSave.mock.calls[0][1].scope).toBe('FROM')
+  })
+
+  it('warns how many days a FROM edit writes versus what the series owns', () => {
+    renderEditor({
+      entry: entry({ seriesId: 's1' }),
+      series: { ...series, count: 1 },
+      allowedScopes: ['THIS', 'FROM'],
+      allowSeriesEnd: false,
+      initialScope: 'FROM',
+    })
+
+    expect(screen.getByText(/THIS WILL WRITE/)).toBeDefined()
+    expect(screen.getByText(/2 DAYS/)).toBeDefined()
+    expect(screen.getByText(/2 MISSING DAYS WILL BE RE-CREATED/)).toBeDefined()
+    expect(screen.getByText(/104 WEEKS \(2 YEARS\) AHEAD/)).toBeDefined()
   })
 
   it('offers REQUEST REMOVAL only on a series day when allowed', () => {

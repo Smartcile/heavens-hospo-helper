@@ -127,6 +127,15 @@ export async function POST(req: NextRequest) {
     })
   }
 
+  // A clear plan never has overlaps or locked targets (it only removes this
+  // series' own rows); keep the branch for exhaustiveness.
+  if (out.mode === 'CONFLICT') {
+    return NextResponse.json({ error: 'OVERLAPPING SERIES', ...out }, { status: 409 })
+  }
+  if (out.mode === 'UNLOCKED') {
+    return NextResponse.json({ mode: 'UNLOCKED', unlocked: out.unlocked })
+  }
+
   return NextResponse.json({
     mode: out.mode,
     skipped: out.skipped,
