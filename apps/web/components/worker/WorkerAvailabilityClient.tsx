@@ -19,7 +19,7 @@ import {
   describeSkippedDates,
   describeWindows,
   type AvailabilityEntry,
-  type AvailabilityPreset,
+  type AvailabilityPresetSection,
   type AvailabilityScope,
   type AvailabilitySeries,
   WORKER_EDIT_SCOPES,
@@ -70,7 +70,7 @@ interface AvailabilityData {
   lockDays: number
   cutoff?: { day: number; time: string } | null
   today: string
-  presets: AvailabilityPreset[]
+  presets: AvailabilityPresetSection[]
   entries: AvailabilityEntry[]
   series: AvailabilitySeries[]
   requests: WorkerRequest[]
@@ -537,7 +537,7 @@ export function WorkerAvailabilityClient() {
             dateKey={selected}
             entry={selectedEntry}
             series={selectedSeries}
-            presets={data.presets}
+            presetSections={data.presets}
             allowedScopes={WORKER_EDIT_SCOPES}
             allowSeriesEnd={false}
             initialScope="THIS"

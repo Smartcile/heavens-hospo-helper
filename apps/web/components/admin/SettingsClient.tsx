@@ -21,15 +21,15 @@ import { SwiftPosSalesClient } from '@/components/admin/SwiftPosSalesClient'
 import { IvvySettingsClient } from '@/components/admin/IvvySettingsClient'
 import { FtpSettingsClient } from '@/components/admin/FtpSettingsClient'
 import { WeatherSettingsClient } from '@/components/admin/WeatherSettingsClient'
+import { AvailabilityPresetEditor } from '@/components/admin/AvailabilityPresetEditor'
 import { generateStaffPin } from '@/lib/secret-codes'
 import {
   AVAILABILITY_WEEKDAYS,
-  quarterHourEndOptions,
   quarterHourOptions,
   resolveAvailabilityPresets,
   parseAvailabilityCutoff,
   describeAvailabilityCutoff,
-  type AvailabilityPreset,
+  type AvailabilityPresetSection,
 } from '@/lib/availability'
 
 interface Venue {
@@ -49,7 +49,6 @@ interface Venue {
 }
 
 const PRESET_START_OPTIONS = quarterHourOptions().map((t) => ({ value: t, label: t }))
-const PRESET_END_OPTIONS = quarterHourEndOptions().map((t) => ({ value: t, label: t }))
 
 const REFRESH_OPTIONS = [
   { value: '0', label: 'MANUAL ONLY' },
@@ -110,7 +109,7 @@ export function SettingsClient({
   const [cutoffOn, setCutoffOn] = useState(false)
   const [cutoffDay, setCutoffDay] = useState('4')
   const [cutoffTime, setCutoffTime] = useState('17:00')
-  const [presets, setPresets] = useState<AvailabilityPreset[]>(() => resolveAvailabilityPresets(null))
+  const [presets, setPresets] = useState<AvailabilityPresetSection[]>(() => resolveAvailabilityPresets(null))
   const [staffCanDeleteComments, setStaffCanDeleteComments] = useState(false)
   const [lockSaving, setLockSaving] = useState(false)
   const [lockMessage, setLockMessage] = useState('')
@@ -343,7 +342,7 @@ export function SettingsClient({
       body: JSON.stringify({
         availabilityLockDays: Math.max(0, Math.floor(Number(lockDays) || 0)),
         availabilityCutoff: cutoffOn ? { day: Number(cutoffDay), time: cutoffTime } : null,
-        availabilityPresets: presets,
+        availabilityPresets: { sections: presets },
         staffCanDeleteAvailabilityComments: staffCanDeleteComments,
       }),
     })
@@ -351,6 +350,9 @@ export function SettingsClient({
     if (r.ok) {
       const v = await r.json()
       setVenues((prev) => prev.map((x) => (x.id === v.id ? { ...x, ...v } : x)))
+      // The server normalises the saved sections (labels, keys, times) — show
+      // exactly what was stored rather than the pre-normalised draft.
+      setPresets(resolveAvailabilityPresets(v.availabilityPresets))
       setLockMessage('SAVED')
     } else setLockMessage('SAVE FAILED')
   }
@@ -595,29 +597,7 @@ export function SettingsClient({
             </p>
           </div>
 
-          <div className="space-y-2">
-            <div className="font-mono text-2xs uppercase text-grey-light tracking-wider">QUICK PICK PRESETS — MORNING / AFTERNOON / EVENING</div>
-            {presets.map((p, i) => (
-              <div key={p.key} className="flex items-center gap-2">
-                <span className="font-mono text-2xs uppercase text-white w-20">{p.label}</span>
-                <div className="flex-1">
-                  <Select
-                    value={p.startTime}
-                    onChange={(e) => setPresets(presets.map((x, j) => (j === i ? { ...x, startTime: e.target.value } : x)))}
-                    options={PRESET_START_OPTIONS}
-                  />
-                </div>
-                <span className="font-mono text-xs text-grey-light">–</span>
-                <div className="flex-1">
-                  <Select
-                    value={p.endTime}
-                    onChange={(e) => setPresets(presets.map((x, j) => (j === i ? { ...x, endTime: e.target.value } : x)))}
-                    options={PRESET_END_OPTIONS}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
+          <AvailabilityPresetEditor value={presets} onChange={setPresets} />
 
           {lockMessage && <p className={`font-mono text-xs ${lockMessage === 'SAVED' ? 'text-success' : 'text-danger'}`}>{lockMessage}</p>}
           <Button onClick={saveAvailabilityLock} loading={lockSaving} size="sm">SAVE</Button>

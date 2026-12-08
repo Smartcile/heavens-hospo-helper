@@ -119,10 +119,13 @@ export async function PUT(req: NextRequest, { params }: Params) {
     const parsed = parseAvailabilityCutoff(availabilityCutoff)
     data.availabilityCutoff = parsed ? (parsed as unknown as Prisma.InputJsonValue) : Prisma.DbNull
   }
-  // Morning/afternoon/evening quick-pick windows — validated against the
-  // 15-minute grid so a bad payload can never poison the worker editor.
+  // Quick-pick preset sections (labels, windows, audiences) — validated against
+  // the 15-minute grid so a bad payload can never poison the day editors. A
+  // legacy flat array is accepted and stored as one `BOTH` section.
   if (availabilityPresets !== undefined) {
-    data.availabilityPresets = resolveAvailabilityPresets(availabilityPresets) as unknown as Prisma.InputJsonValue
+    data.availabilityPresets = {
+      sections: resolveAvailabilityPresets(availabilityPresets),
+    } as unknown as Prisma.InputJsonValue
   }
   // Staff comment-delete permission — default off (managers only).
   if (staffCanDeleteAvailabilityComments !== undefined) {

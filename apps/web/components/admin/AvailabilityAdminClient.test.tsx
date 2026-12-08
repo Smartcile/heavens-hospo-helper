@@ -4,7 +4,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
 import { AvailabilityAdminClient } from '@/components/admin/AvailabilityAdminClient'
-import { DEFAULT_AVAILABILITY_PRESETS } from '@/lib/availability'
+import { DEFAULT_AVAILABILITY_PRESET_SECTIONS } from '@/lib/availability'
 import { formatDateDMY, formatDateDayDMY, localDayKey, mondayOf, shiftDay } from '@/lib/date-nav'
 
 const monday = mondayOf(localDayKey())
@@ -16,7 +16,7 @@ const data = {
   ],
   entries: [],
   series: [],
-  presets: DEFAULT_AVAILABILITY_PRESETS,
+  presets: DEFAULT_AVAILABILITY_PRESET_SECTIONS,
   queue: {
     pending: [
       {

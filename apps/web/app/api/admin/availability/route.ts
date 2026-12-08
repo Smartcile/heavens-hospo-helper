@@ -145,7 +145,7 @@ export async function GET(req: NextRequest) {
     positions,
     entries: entries.map(mapAvailabilityEntry),
     series,
-    presets: resolveAvailabilityPresets(venue?.availabilityPresets),
+    presets: resolveAvailabilityPresets(venue?.availabilityPresets, 'ADMIN'),
     queue: {
       pending: pendingRows.map(mapAvailabilityEntry),
       requests: requests.map(mapEditRequest),

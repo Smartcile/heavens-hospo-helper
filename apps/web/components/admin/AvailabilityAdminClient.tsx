@@ -50,7 +50,7 @@ import {
   statusMeta,
   type AvailabilityEntry,
   type AvailabilityPayloadLike,
-  type AvailabilityPreset,
+  type AvailabilityPresetSection,
   type AvailabilityScope,
   type AvailabilitySeries,
   type Repeat,
@@ -101,7 +101,7 @@ interface AdminData {
   positions?: AdminPosition[]
   entries: AvailabilityEntry[]
   series: (AvailabilitySeries & { staffId: string })[]
-  presets: AvailabilityPreset[]
+  presets: AvailabilityPresetSection[]
   queue: {
     pending: AvailabilityEntry[]
     requests: AdminEditRequest[]
@@ -1915,7 +1915,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
             dateKey={editor.date}
             entry={editorEntry}
             series={editorSeries}
-            presets={data?.presets ?? []}
+            presetSections={data?.presets ?? []}
             canOverride
             initialScope={editor.scope ?? 'THIS'}
             busy={busy}

@@ -15,6 +15,7 @@ import {
   conflictsWithShift,
   cutoffDeadlineKey,
   DEFAULT_AVAILABILITY_PRESETS,
+  DEFAULT_AVAILABILITY_PRESET_SECTIONS,
   describeAvailabilityCutoff,
   describeFreeWindows,
   describeSeriesEnd,
@@ -36,11 +37,14 @@ import {
   isQuarterTime,
   isValidAvailabilityTime,
   isValidWindowEnd,
+  MAX_AVAILABILITY_PRESETS_TOTAL,
+  MAX_AVAILABILITY_PRESET_SECTIONS,
   minutesOfTime,
   needsApproval,
   normaliseWindows,
   occurrencesForRepeat,
   parseAvailabilityCutoff,
+  presetIsApplied,
   presetWindow,
   quarterHourEndOptions,
   quarterHourOptions,
@@ -57,6 +61,7 @@ import {
   shouldCapturePrevious,
   TIME_OFF_BLOCKS_ERROR,
   timeOffBlocksTime,
+  togglePresetWindow,
   WORKER_EDIT_SCOPES,
   snapWindow,
   spliceWindow,
@@ -890,25 +895,221 @@ describe('weekly series', () => {
 })
 
 describe('venue presets', () => {
-  it('returns the defaults for missing or invalid input', () => {
-    expect(resolveAvailabilityPresets(null)).toEqual(DEFAULT_AVAILABILITY_PRESETS)
+  it('returns the default BOTH quick-picks section for missing or corrupt input', () => {
+    expect(resolveAvailabilityPresets(null)).toEqual(DEFAULT_AVAILABILITY_PRESET_SECTIONS)
     expect(resolveAvailabilityPresets([{ key: 'MORNING', startTime: 'nope', endTime: '12:00' }]))
-      .toEqual(DEFAULT_AVAILABILITY_PRESETS)
+      .toEqual(DEFAULT_AVAILABILITY_PRESET_SECTIONS)
+    expect(resolveAvailabilityPresets({ sections: [] })).toEqual(DEFAULT_AVAILABILITY_PRESET_SECTIONS)
   })
 
-  it('applies valid overrides and keeps the labels', () => {
+  it('reads a legacy flat array as one BOTH section named QUICK PICKS', () => {
     const out = resolveAvailabilityPresets([
       { key: 'MORNING', startTime: '06:15', endTime: '11:45' },
       { key: 'EVENING', startTime: '18:00', endTime: '24:00' },
     ])
-    expect(out.find((p) => p.key === 'MORNING')).toEqual({ key: 'MORNING', label: 'MORNING', startTime: '06:15', endTime: '11:45' })
-    expect(out.find((p) => p.key === 'EVENING')).toEqual({ key: 'EVENING', label: 'EVENING', startTime: '18:00', endTime: '24:00' })
-    expect(out.find((p) => p.key === 'AFTERNOON')).toEqual(DEFAULT_AVAILABILITY_PRESETS[1])
+
+    expect(out).toHaveLength(1)
+    expect(out[0]).toMatchObject({ id: 'quick-picks', name: 'QUICK PICKS', audience: 'BOTH', sortOrder: 0 })
+    expect(out[0].presets).toEqual([
+      { key: 'MORNING', label: 'MORNING', startTime: '06:15', endTime: '11:45' },
+      { key: 'EVENING', label: 'EVENING', startTime: '18:00', endTime: '24:00' },
+    ])
+  })
+
+  it('reads the old default array as the QUICK PICKS section', () => {
+    const out = resolveAvailabilityPresets(DEFAULT_AVAILABILITY_PRESETS)
+    expect(out).toHaveLength(1)
+    expect(out[0].name).toBe('QUICK PICKS')
+    expect(out[0].presets).toEqual(DEFAULT_AVAILABILITY_PRESETS)
+  })
+
+  it('normalises a sectioned config: order, audience, labels and invalid rows', () => {
+    const out = resolveAvailabilityPresets({
+      sections: [
+        {
+          id: 'standard',
+          name: 'standard day',
+          sortOrder: 1,
+          audience: 'ADMIN',
+          presets: [
+            { key: 'early', label: 'early', startTime: '06:00', endTime: '10:00' },
+            { key: 'bad', label: 'BAD', startTime: '10:00', endTime: '10:00' },
+            { key: 'early', label: 'DUPLICATE', startTime: '11:00', endTime: '12:00' },
+          ],
+        },
+        {
+          id: 'evening',
+          name: 'evening',
+          sortOrder: 0,
+          audience: 'WORKER',
+          presets: [{ key: 'late', label: 'late', startTime: '18:00', endTime: '23:00' }],
+        },
+      ],
+    })
+
+    expect(out.map((s) => s.name)).toEqual(['EVENING', 'STANDARD DAY'])
+    expect(out.map((s) => s.sortOrder)).toEqual([0, 1])
+    expect(out[0]).toMatchObject({ id: 'evening', audience: 'WORKER' })
+    expect(out[0].presets).toEqual([{ key: 'late', label: 'LATE', startTime: '18:00', endTime: '23:00' }])
+    expect(out[1].audience).toBe('ADMIN')
+    expect(out[1].presets).toEqual([{ key: 'early', label: 'EARLY', startTime: '06:00', endTime: '10:00' }])
+  })
+
+  it('falls back to BOTH, a generated id and a generated key when fields are missing', () => {
+    const out = resolveAvailabilityPresets({
+      sections: [{ presets: [{ label: 'early doors', startTime: '06:00', endTime: '09:00' }] }],
+    })
+
+    expect(out).toHaveLength(1)
+    expect(out[0].audience).toBe('BOTH')
+    expect(out[0].name).toBe('SECTION 1')
+    expect(out[0].id).toBe('section-1')
+    expect(out[0].presets[0]).toMatchObject({ label: 'EARLY DOORS', key: 'early-doors' })
+  })
+
+  it('filters sections by audience: workers see BOTH + WORKER, admins BOTH + ADMIN', () => {
+    const raw = {
+      sections: [
+        { id: 'both', name: 'BOTH', audience: 'BOTH', presets: [{ key: 'a', startTime: '07:00', endTime: '08:00' }] },
+        { id: 'admin', name: 'ADMIN', audience: 'ADMIN', presets: [{ key: 'b', startTime: '07:00', endTime: '08:00' }] },
+        { id: 'worker', name: 'WORKER', audience: 'WORKER', presets: [{ key: 'c', startTime: '07:00', endTime: '08:00' }] },
+      ],
+    }
+
+    expect(resolveAvailabilityPresets(raw, 'WORKER').map((s) => s.id)).toEqual(['both', 'worker'])
+    expect(resolveAvailabilityPresets(raw, 'ADMIN').map((s) => s.id)).toEqual(['both', 'admin'])
+    expect(resolveAvailabilityPresets(raw).map((s) => s.id)).toEqual(['both', 'admin', 'worker'])
+  })
+
+  it('drops empty groups for a day editor but keeps them for Settings', () => {
+    const raw = {
+      sections: [
+        { id: 'empty', name: 'EMPTY', audience: 'BOTH', presets: [] },
+        { id: 'full', name: 'FULL', audience: 'BOTH', presets: [{ key: 'a', startTime: '07:00', endTime: '08:00' }] },
+      ],
+    }
+
+    expect(resolveAvailabilityPresets(raw, 'WORKER').map((s) => s.id)).toEqual(['full'])
+    expect(resolveAvailabilityPresets(raw).map((s) => s.id)).toEqual(['empty', 'full'])
+  })
+
+  it('caps sections and the total number of presets', () => {
+    const sections = Array.from({ length: 15 }, (_, i) => ({
+      id: `s${i}`,
+      name: `S${i}`,
+      sortOrder: i,
+      audience: 'BOTH',
+      presets: [
+        { key: `a${i}`, label: `A${i}`, startTime: '07:00', endTime: '08:00' },
+        { key: `b${i}`, label: `B${i}`, startTime: '09:00', endTime: '10:00' },
+      ],
+    }))
+
+    const out = resolveAvailabilityPresets({ sections })
+    expect(out).toHaveLength(MAX_AVAILABILITY_PRESET_SECTIONS)
+    expect(out.reduce((n, s) => n + s.presets.length, 0)).toBe(MAX_AVAILABILITY_PRESETS_TOTAL)
   })
 
   it('turns a preset into an available window', () => {
     expect(presetWindow({ key: 'MORNING', label: 'MORNING', startTime: '07:00', endTime: '12:00' }))
       .toEqual({ type: 'AVAILABLE', startTime: '07:00', endTime: '12:00' })
+  })
+})
+
+describe('presetIsApplied', () => {
+  const preset = (startTime: string, endTime: string) =>
+    ({ key: 'p', label: 'P', startTime, endTime })
+
+  it('is true only when the whole preset window is available', () => {
+    const windows = [
+      w('UNAVAILABLE', '00:00', '07:00'),
+      w('AVAILABLE', '07:00', '17:00'),
+      w('UNAVAILABLE', '17:00', '24:00'),
+    ]
+    expect(presetIsApplied(windows, preset('07:00', '12:00'))).toBe(true)
+    expect(presetIsApplied(windows, preset('12:00', '17:00'))).toBe(true)
+    expect(presetIsApplied(windows, preset('17:00', '23:00'))).toBe(false)
+    expect(presetIsApplied(windows, preset('07:00', '18:00'))).toBe(false)
+    expect(presetIsApplied(windows, preset('06:00', '08:00'))).toBe(false)
+  })
+
+  it('counts adjacent available windows as continuous coverage', () => {
+    const windows = [w('AVAILABLE', '07:00', '12:00'), w('AVAILABLE', '12:00', '17:00')]
+    expect(presetIsApplied(windows, preset('07:00', '17:00'))).toBe(true)
+  })
+})
+
+describe('togglePresetWindow', () => {
+  const preset = (startTime: string, endTime: string) =>
+    ({ key: 'p', label: 'P', startTime, endTime })
+
+  it('adds a preset with the auto-complement', () => {
+    expect(togglePresetWindow([], preset('07:00', '12:00'))).toEqual([
+      w('UNAVAILABLE', '00:00', '07:00'),
+      w('AVAILABLE', '07:00', '12:00'),
+      w('UNAVAILABLE', '12:00', '24:00'),
+    ])
+  })
+
+  it('stacks MORNING → AFTERNOON → EVENING into one available window', () => {
+    const morning = togglePresetWindow([], preset('07:00', '12:00'))
+    const both = togglePresetWindow(morning, preset('12:00', '17:00'))
+    const evening = togglePresetWindow(both, preset('17:00', '23:00'))
+
+    expect(both).toEqual([
+      w('UNAVAILABLE', '00:00', '07:00'),
+      w('AVAILABLE', '07:00', '17:00'),
+      w('UNAVAILABLE', '17:00', '24:00'),
+    ])
+    expect(evening).toEqual([
+      w('UNAVAILABLE', '00:00', '07:00'),
+      w('AVAILABLE', '07:00', '23:00'),
+      w('UNAVAILABLE', '23:00', '24:00'),
+    ])
+  })
+
+  it('toggles a fully applied preset off, keeping the rest of the stack', () => {
+    const full = [
+      w('UNAVAILABLE', '00:00', '07:00'),
+      w('AVAILABLE', '07:00', '23:00'),
+      w('UNAVAILABLE', '23:00', '24:00'),
+    ]
+
+    expect(togglePresetWindow(full, preset('12:00', '17:00'))).toEqual([
+      w('UNAVAILABLE', '00:00', '07:00'),
+      w('AVAILABLE', '07:00', '12:00'),
+      w('UNAVAILABLE', '12:00', '17:00'),
+      w('AVAILABLE', '17:00', '23:00'),
+      w('UNAVAILABLE', '23:00', '24:00'),
+    ])
+  })
+
+  it('toggling off the only available window blocks that interval', () => {
+    const morning = togglePresetWindow([], preset('07:00', '12:00'))
+    expect(togglePresetWindow(morning, preset('07:00', '12:00'))).toEqual([
+      w('UNAVAILABLE', '00:00', '24:00'),
+    ])
+  })
+
+  it('adds on a partial overlap, extending the available window', () => {
+    const windows = [
+      w('AVAILABLE', '07:00', '15:00'),
+      w('UNAVAILABLE', '15:00', '24:00'),
+    ]
+
+    expect(togglePresetWindow(windows, preset('12:00', '17:00'))).toEqual([
+      w('UNAVAILABLE', '00:00', '07:00'),
+      w('AVAILABLE', '07:00', '17:00'),
+      w('UNAVAILABLE', '17:00', '24:00'),
+    ])
+  })
+
+  it('handles a full-day preset both ways', () => {
+    const fullDay = togglePresetWindow([], preset('00:00', '24:00'))
+    expect(fullDay).toEqual([w('AVAILABLE', '00:00', '24:00')])
+    expect(togglePresetWindow(fullDay, preset('00:00', '24:00'))).toEqual([
+      w('UNAVAILABLE', '00:00', '24:00'),
+    ])
   })
 })
 

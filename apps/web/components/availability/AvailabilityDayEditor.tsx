@@ -22,18 +22,20 @@ import {
   describeSeriesEnd,
   freeTimeCoversDay,
   minutesOfTime,
-  presetWindow,
+  presetIsApplied,
   quarterHourEndOptions,
   quarterHourOptions,
   removeWindow,
   seriesEndDateKey,
   spliceWindow,
   statusMeta,
+  togglePresetWindow,
   weeksForSeries,
   windowsAreNormalised,
   windowsArePartition,
   type AvailabilityEntry,
   type AvailabilityPreset,
+  type AvailabilityPresetSection,
   type AvailabilityScope,
   type AvailabilitySeries,
   type AvailabilityType,
@@ -98,7 +100,7 @@ export function AvailabilityDayEditor({
   dateKey,
   entry,
   series,
-  presets,
+  presetSections,
   canOverride = false,
   initialScope = 'THIS',
   allowedScopes = ALL_AVAILABILITY_SCOPES,
@@ -121,7 +123,8 @@ export function AvailabilityDayEditor({
   dateKey: string
   entry: AvailabilityEntry | null
   series: AvailabilitySeries | null
-  presets: AvailabilityPreset[]
+  /** Presets grouped by section, already filtered to this caller's audience. */
+  presetSections: AvailabilityPresetSection[]
   canOverride?: boolean
   initialScope?: AvailabilityScope
   /** Which scope buttons this caller may use (workers: THIS/FROM only). */
@@ -173,6 +176,9 @@ export function AvailabilityDayEditor({
   })
   const [lockReason, setLockReason] = useState('')
   const [leaveNote, setLeaveNote] = useState('')
+  // Sections stay open by default; a long list can be collapsed per section so
+  // the phone stays compact.
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({})
 
   // A split created by + ADD WINDOW is intentionally not normalised; editing it
   // must use addWindow so the edit can open a real gap instead of merging back.
@@ -188,7 +194,11 @@ export function AvailabilityDayEditor({
   }
 
   function addPreset(preset: AvailabilityPreset) {
-    setWindows((prev) => addWindow(prev, presetWindow(preset)))
+    setWindows((prev) => togglePresetWindow(prev, preset))
+  }
+
+  function toggleSection(id: string) {
+    setCollapsedSections((prev) => ({ ...prev, [id]: !prev[id] }))
   }
 
   function setWindowAt(index: number, next: AvailabilityWindow) {
@@ -393,20 +403,55 @@ export function AvailabilityDayEditor({
       {/* Windows */}
       {!isAllDay && (
         <div className="border border-grey-mid p-3 space-y-3">
-          <div className="label">QUICK PICK</div>
-          <div className="grid grid-cols-3 gap-2">
-            {presets.map((p) => (
-              <button
-                key={p.key}
-                type="button"
-                onClick={() => addPreset(p)}
-                className="h-10 border border-grey-mid font-mono text-2xs uppercase text-grey-light hover:border-success hover:text-success transition-colors"
-              >
-                {p.label}
-                <span className="block font-mono text-2xs text-grey-mid">{p.startTime}–{p.endTime}</span>
-              </button>
-            ))}
-          </div>
+          {presetSections.length === 0 && <div className="label">QUICK PICK</div>}
+          {presetSections.map((section) => {
+            const collapsed = !!collapsedSections[section.id]
+            return (
+              <div key={section.id} className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => toggleSection(section.id)}
+                  aria-expanded={!collapsed}
+                  className="flex w-full items-center justify-between gap-2 text-left"
+                >
+                  <span className="label">{section.name}</span>
+                  <span className="font-mono text-2xs uppercase text-grey-mid">
+                    {collapsed ? `${section.presets.length} PICKS ▸` : '▾'}
+                  </span>
+                </button>
+                {!collapsed && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {section.presets.map((p) => {
+                      const applied = presetIsApplied(windows, p)
+                      return (
+                        <button
+                          key={`${section.id}:${p.key}`}
+                          type="button"
+                          aria-pressed={applied}
+                          onClick={() => addPreset(p)}
+                          className={`h-10 border font-mono text-2xs uppercase transition-colors ${
+                            applied
+                              ? 'border-success bg-success text-black'
+                              : 'border-grey-mid text-grey-light hover:border-success hover:text-success'
+                          }`}
+                        >
+                          {p.label}
+                          <span className={`block font-mono text-2xs ${applied ? 'text-black/70' : 'text-grey-mid'}`}>
+                            {p.startTime}–{p.endTime}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+          {presetSections.length > 0 && (
+            <p className="font-mono text-2xs uppercase text-grey-mid">
+              TAP A SELECTED PICK AGAIN TO REMOVE IT. PICKS STACK INTO ONE AVAILABLE WINDOW.
+            </p>
+          )}
 
           <AvailabilityBar windows={windows} isAllDay={false} type="AVAILABLE" labelled showType />
 
