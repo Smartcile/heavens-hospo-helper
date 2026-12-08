@@ -173,4 +173,24 @@ describe('activeSlotSessions', () => {
     )
     expect(sessions[1].pending).toBe(true)
   })
+
+  it('keeps the original claim row for the live board', () => {
+    const sessions = activeSlotSessions({
+      claims: [{ id: 'c1', createdAt: minutesAgo(30), status: 'CONFIRMED', licensePlate: 'ABC123' }],
+      durationMinutes: 240,
+      now: NOW,
+    })
+    expect(sessions[0].claim.id).toBe('c1')
+    expect(sessions[0].claim.licensePlate).toBe('ABC123')
+  })
+
+  it('ignores a future-dated row, matching claimSlotState', () => {
+    const future = new Date(NOW.getTime() + 5 * 60_000)
+    const sessions = activeSlotSessions({
+      claims: [{ createdAt: future, status: 'CONFIRMED' }],
+      durationMinutes: 240,
+      now: NOW,
+    })
+    expect(sessions).toEqual([])
+  })
 })
