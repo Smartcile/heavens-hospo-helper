@@ -88,8 +88,34 @@ describe('WorkerAvailabilityClient', () => {
       const post = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'POST')
       const body = JSON.parse((post![1] as RequestInit).body as string)
       expect(body.availability.timeOff).toBe(true)
+      // A fully available day flips to UNAVAILABLE when leave is ticked (#266).
+      expect(body.availability.type).toBe('UNAVAILABLE')
+      expect(body.availability.isAllDay).toBe(true)
     })
     expect(await screen.findByText(/EDIT REQUEST SENT/)).toBeDefined()
+  })
+
+  it('shows the server message when time off blocks no time (#266)', async () => {
+    useMonthView()
+    vi.spyOn(global, 'fetch').mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({ error: 'TIME OFF MUST BLOCK SOME OF THE DAY — UNTICK TIME OFF OR MARK TIME UNAVAILABLE' }),
+        } as Response
+      }
+      return { ok: true, status: 200, json: async () => payload } as Response
+    })
+
+    render(<WorkerAvailabilityClient />)
+    await screen.findByText('MY AVAILABILITY')
+
+    fireEvent.click(screen.getByText(String(parseDay(todayKey).getUTCDate())))
+    fireEvent.click(await screen.findByText('TIME OFF REQUEST'))
+    fireEvent.click(screen.getByRole('button', { name: /^SAVE/ }))
+
+    expect(await screen.findByText(/TIME OFF MUST BLOCK SOME OF THE DAY/)).toBeDefined()
   })
 
   it('lists pending requests, shows the note and cancels one', async () => {

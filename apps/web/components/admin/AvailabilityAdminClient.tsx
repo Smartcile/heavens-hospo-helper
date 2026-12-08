@@ -36,6 +36,7 @@ import {
   isFreeAt,
   proposalToEntry,
   requestCutoffState,
+  requestRemovesTimeOff,
   requestTargetDates,
   seriesEndDateKey,
   statusMeta,
@@ -664,7 +665,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     return s ? `${s.firstName} ${s.lastName}` : 'STAFF'
   }
 
-  async function review(kind: 'ids' | 'series', ids: string[], staffId: string, seriesId: string | null, action: 'APPROVE' | 'DECLINE' | 'DELETE') {
+  async function review(kind: 'ids' | 'series', ids: string[], staffId: string, seriesId: string | null, action: 'APPROVE' | 'DECLINE' | 'DELETE', timeOff = false) {
     setBusy(true)
     setError('')
     setNotice('')
@@ -686,6 +687,13 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     if (Array.isArray(d.reverted) && d.reverted.length > 0) {
       const reverts = `${d.reverted.length} DAY${d.reverted.length === 1 ? '' : 'S'} DECLINED — REVERTED`
       msg = msg ? `${msg} · ${reverts}` : reverts
+    }
+    // Approved leave still needs holiday pay or an external entry (e.g. contract
+    // staff on another platform). The chip is the standing reminder; this puts
+    // the same line in front of the manager at the moment they confirm it.
+    if (action === 'APPROVE' && timeOff) {
+      const reminder = 'TIME OFF — CHECK PAY / EXTERNAL ENTRY'
+      msg = msg ? `${msg} · ${reminder}` : reminder
     }
     if (msg) setNotice(msg)
     load(true)
@@ -1099,7 +1107,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {cutoffBadge(dates)}
-            {first.timeOff && <span className="font-mono text-2xs uppercase px-1.5 py-0.5 border border-warning text-warning">TIME OFF — CHECK LEAVE PAY</span>}
+            {first.timeOff && <span className="font-mono text-2xs uppercase px-1.5 py-0.5 border border-warning text-warning">TIME OFF — CHECK PAY / EXTERNAL ENTRY</span>}
             {first.seriesId && <span className="font-mono text-2xs uppercase px-1.5 py-0.5 border border-accent text-accent">{describeSeriesEnd(first.seriesEndDate)}</span>}
           </div>
         </div>
@@ -1131,7 +1139,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
           >
             OPEN / EDIT
           </button>
-          <button disabled={busy} onClick={() => review(first.seriesId ? 'series' : 'ids', rows.map((r) => r.id!).filter(Boolean), first.staffId ?? '', first.seriesId, 'APPROVE')}
+          <button disabled={busy} onClick={() => review(first.seriesId ? 'series' : 'ids', rows.map((r) => r.id!).filter(Boolean), first.staffId ?? '', first.seriesId, 'APPROVE', first.timeOff)}
             className="h-9 px-3 bg-success text-black font-mono text-xs uppercase font-bold hover:opacity-80 disabled:opacity-40">CONFIRM</button>
           <button disabled={busy} onClick={() => review(first.seriesId ? 'series' : 'ids', rows.map((r) => r.id!).filter(Boolean), first.staffId ?? '', first.seriesId, 'DECLINE')}
             className="h-9 px-3 border border-danger text-danger font-mono text-xs uppercase hover:bg-danger hover:text-black disabled:opacity-40">DECLINE</button>
@@ -1158,6 +1166,9 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
       return targets.length > 0 ? targets : [req.date]
     })()
     const lockedTargets = targetDates.filter((d) => isEntryLocked(entryFor(req.staffId, d)))
+    // #266 — the proposal would take approved leave away. Warning only: the
+    // manager can still apply it (a worker asking to come back early is valid).
+    const removesTimeOff = requestRemovesTimeOff(current, proposed, req.action)
     return (
       <div key={req.id} className="border border-accent/50 bg-accent/5 p-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1224,6 +1235,12 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
             )}
           </div>
         </div>
+
+        {removesTimeOff && (
+          <p className="font-mono text-2xs uppercase text-danger border border-danger/50 bg-danger/10 px-2 py-1.5">
+            REMOVES TIME OFF — THE CURRENT DAY IS LEAVE.
+          </p>
+        )}
 
         <p className="font-mono text-2xs uppercase text-warning border border-warning/50 bg-warning/10 px-2 py-1.5">
           APPLYING OR OVERRIDING REPLACES THE CURRENT APPROVED DAY.

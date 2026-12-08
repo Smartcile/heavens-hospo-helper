@@ -74,7 +74,7 @@ describe('AvailabilityDayEditor', () => {
     ])
   })
 
-  it('ticks time off and saves without a separate note input', () => {
+  it('ticks time off and flips a fully available day to all-day UNAVAILABLE', () => {
     const { onSave } = renderEditor()
 
     fireEvent.click(screen.getByText('TIME OFF REQUEST'))
@@ -84,7 +84,40 @@ describe('AvailabilityDayEditor', () => {
 
     const draft = onSave.mock.calls[0][0]
     expect(draft.timeOff).toBe(true)
+    expect(draft.isAllDay).toBe(true)
+    expect(draft.type).toBe('UNAVAILABLE')
+    expect(draft.windows).toEqual([])
     expect(draft.notes).toBeNull()
+  })
+
+  it('keeps a half-day leave on its AVAILABLE + UNAVAILABLE windows', () => {
+    const windows = [
+      { type: 'UNAVAILABLE' as const, startTime: '00:00', endTime: '12:00' },
+      { type: 'AVAILABLE' as const, startTime: '12:00', endTime: '24:00' },
+    ]
+    const { onSave } = renderEditor({
+      entry: entry({ type: 'UNAVAILABLE', isAllDay: false, windows }),
+    })
+
+    fireEvent.click(screen.getByText('TIME OFF REQUEST'))
+    fireEvent.click(screen.getByText('SAVE'))
+
+    const draft = onSave.mock.calls[0][0]
+    expect(draft.timeOff).toBe(true)
+    expect(draft.isAllDay).toBe(false)
+    expect(draft.windows).toEqual(windows)
+  })
+
+  it('warns when a loaded time-off day blocks no time — never rewrites it on load', () => {
+    const { onSave } = renderEditor({
+      entry: entry({ type: 'AVAILABLE', isAllDay: true, timeOff: true }),
+    })
+
+    expect(screen.getByText(/TIME OFF MUST BLOCK SOME OF THE DAY/)).toBeDefined()
+    // Saving untouched keeps the stored state; the server rejects it, and the
+    // editor does not silently change a row the manager already approved.
+    fireEvent.click(screen.getByText('SAVE'))
+    expect(onSave.mock.calls[0][0]).toMatchObject({ isAllDay: true, type: 'AVAILABLE', timeOff: true })
   })
 
   it('preserves an existing stored note when saving', () => {

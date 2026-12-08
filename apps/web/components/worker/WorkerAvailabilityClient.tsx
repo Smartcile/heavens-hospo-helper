@@ -456,7 +456,7 @@ export function WorkerAvailabilityClient() {
       </div>
 
       <p className="px-4 font-mono text-2xs uppercase text-grey-light">
-        TIME OFF LIVES HERE: MARK THE DAYS UNAVAILABLE AND TICK “TIME OFF REQUEST”.
+        TIME OFF LIVES HERE: TICK “TIME OFF REQUEST” — A FULLY AVAILABLE DAY BECOMES UNAVAILABLE. FOR A HALF DAY, SET THE HOURS YOU CAN WORK.
       </p>
 
       {/* Editor */}
