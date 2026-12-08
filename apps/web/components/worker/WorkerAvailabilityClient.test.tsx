@@ -381,7 +381,8 @@ describe('WorkerAvailabilityClient', () => {
     }
     const spy = vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown, init?: RequestInit) => {
       if (String(url).includes('/series-request')) {
-        return { ok: true, status: 200, json: async () => ({ mode: 'REQUEST', requestId: 'r2', skipped: [] }) } as Response
+        const skipped = [todayKey, shiftDay(todayKey, 7)]
+        return { ok: true, status: 200, json: async () => ({ mode: 'REQUEST', requestId: 'r2', skipped }) } as Response
       }
       return { ok: true, status: 200, json: async () => seriesDay } as Response
     })
@@ -402,7 +403,9 @@ describe('WorkerAvailabilityClient', () => {
       expect(body.seriesId).toBe('s1')
       expect(body.date).toBe(todayKey)
     })
-    expect(await screen.findByText(/SERIES REMOVAL REQUEST SENT/)).toBeDefined()
+    // The exact locked days are named, day-first, and the worker is told to ask a manager.
+    expect(await screen.findByText(/REMOVAL REQUEST SENT · PROTECTED: .*\d{2}-\d{2}-\d{4}/)).toBeDefined()
+    expect(screen.getByText(/ASK A MANAGER TO UNLOCK THESE DAYS/)).toBeDefined()
     expect(spy.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'DELETE')).toBe(false)
   })
 

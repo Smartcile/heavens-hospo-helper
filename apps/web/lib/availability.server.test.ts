@@ -21,6 +21,9 @@ const { db } = vi.hoisted(() => {
     availabilityComment: {
       findFirst: vi.fn(),
     },
+    availabilityLockEvent: {
+      createMany: vi.fn(),
+    },
     venue: {
       findUnique: vi.fn(),
     },
@@ -46,7 +49,7 @@ import {
   requestSeriesRemoval,
   saveAvailability,
   supersedeRequestsCoveredBy,
-  unlockSeriesAvailability,
+  unlockAvailabilityDays,
   withdrawEditRequest,
   type AvailabilityPayload,
   type AvailabilityPlan,
@@ -78,6 +81,7 @@ beforeEach(() => {
   db.availabilityEditRequest.findMany.mockResolvedValue([])
   db.availabilityEditRequest.updateMany.mockResolvedValue({ count: 0 })
   db.availabilityComment.findFirst.mockResolvedValue(null)
+  db.availabilityLockEvent.createMany.mockResolvedValue({ count: 0 })
   db.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
   db.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(db))
 })
@@ -910,6 +914,8 @@ describe('day-level locking', () => {
         { date: day('2026-10-22'), seriesId: 's1', seriesStartDate: null, seriesEndDate: day('2026-10-29'), lockedAt: new Date() },
         { date: day('2026-10-29'), seriesId: 's1', seriesStartDate: null, seriesEndDate: day('2026-10-29'), lockedAt: null },
       ])
+      // executeSet's internal unlock re-reads the rows that are still locked.
+      .mockResolvedValueOnce([{ date: day('2026-10-22') }])
 
     const first = await saveAvailability(
       { staffId: 'st1', venueId: 'v1', dateKey: '2026-10-15', raw: payload, repeat: null, scope: 'ALL', seriesId: 's1', reason: null },
@@ -1667,19 +1673,19 @@ describe('saveAvailability lock rule', () => {
   })
 })
 
-describe('unlockSeriesAvailability', () => {
-  it('unlocks only the selected series dates and returns sorted date keys', async () => {
+describe('unlockAvailabilityDays', () => {
+  it('unlocks only the selected row ids and returns sorted date keys', async () => {
     db.staffAvailability.findMany.mockResolvedValueOnce([
-      { date: day('2026-10-22') },
-      { date: day('2026-10-15') },
+      { id: 'r1', date: day('2026-10-22') },
+      { id: 'r2', date: day('2026-10-15') },
     ])
 
-    const out = await unlockSeriesAvailability({
+    const out = await unlockAvailabilityDays({
       staffId: 'st1',
       venueId: 'v1',
-      seriesId: 's1',
-      dates: ['2026-10-22', '2026-10-15'],
+      ids: ['r1', 'r2'],
       actorId: 'admin1',
+      reason: 'CHECKED',
     })
 
     expect(out).toEqual({ unlocked: ['2026-10-15', '2026-10-22'], count: 2 })
@@ -1687,47 +1693,135 @@ describe('unlockSeriesAvailability', () => {
     expect(find.where).toMatchObject({
       staffId: 'st1',
       venueId: 'v1',
-      seriesId: 's1',
       deletedAt: null,
       lockedAt: { not: null },
     })
-    expect(find.where.date.in).toEqual([day('2026-10-22'), day('2026-10-15')])
+    expect(find.where.id.in).toEqual(['r1', 'r2'])
 
     const update = db.staffAvailability.updateMany.mock.calls[0][0]
     expect(update.data).toEqual({ lockedAt: null, lockedById: null, lockedReason: null })
-    expect(update.where.date.in).toEqual([day('2026-10-15'), day('2026-10-22')])
+    expect(update.where.id.in).toEqual(['r1', 'r2'])
+
+    // One UNLOCK event per unlocked day, in the same transaction.
+    const events = db.availabilityLockEvent.createMany.mock.calls[0][0].data
+    expect(events).toHaveLength(2)
+    expect(events[0]).toMatchObject({
+      venueId: 'v1',
+      staffId: 'st1',
+      action: 'UNLOCK',
+      actorId: 'admin1',
+      reason: 'CHECKED',
+    })
   })
 
-  it('unlocks the whole series when dates are omitted', async () => {
-    db.staffAvailability.findMany.mockResolvedValueOnce([{ date: day('2026-10-15') }])
+  it('unlocks by date keys when ids are omitted', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([{ id: 'r1', date: day('2026-10-15') }])
 
-    const out = await unlockSeriesAvailability({
+    const out = await unlockAvailabilityDays({
       staffId: 'st1',
       venueId: 'v1',
-      seriesId: 's1',
+      dates: ['2026-10-15'],
       actorId: 'admin1',
     })
 
     expect(out).toEqual({ unlocked: ['2026-10-15'], count: 1 })
     const find = db.staffAvailability.findMany.mock.calls[0][0]
-    expect(find.where.seriesId).toBe('s1')
+    expect(find.where.date.in).toEqual([day('2026-10-15')])
+    expect(find.where.id).toBeUndefined()
+  })
+
+  it('ids take precedence when both ids and dates are supplied', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([{ id: 'r1', date: day('2026-10-15') }])
+
+    await unlockAvailabilityDays({
+      staffId: 'st1',
+      venueId: 'v1',
+      ids: ['r1'],
+      dates: ['2026-10-22'],
+      actorId: 'admin1',
+    })
+
+    const find = db.staffAvailability.findMany.mock.calls[0][0]
+    expect(find.where.id.in).toEqual(['r1'])
     expect(find.where.date).toBeUndefined()
   })
 
-  it('only matches rows carrying the series id, so a detached day is untouched', async () => {
+  it('is a no-op when no row is still locked — and writes no event', async () => {
     db.staffAvailability.findMany.mockResolvedValueOnce([])
 
-    const out = await unlockSeriesAvailability({
+    const out = await unlockAvailabilityDays({
       staffId: 'st1',
       venueId: 'v1',
-      seriesId: 's1',
+      ids: ['r1'],
       actorId: 'admin1',
     })
 
     expect(out).toEqual({ unlocked: [], count: 0 })
-    const find = db.staffAvailability.findMany.mock.calls[0][0]
-    expect(find.where.seriesId).toBe('s1')
     expect(db.staffAvailability.updateMany).not.toHaveBeenCalled()
+    expect(db.availabilityLockEvent.createMany).not.toHaveBeenCalled()
+  })
+
+  it('only matches the venue and staff scope, so another venue cannot be unlocked', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([])
+
+    await unlockAvailabilityDays({
+      staffId: 'st1',
+      venueId: 'v1',
+      ids: ['other-venue-row'],
+      actorId: 'admin1',
+    })
+
+    const find = db.staffAvailability.findMany.mock.calls[0][0]
+    expect(find.where).toMatchObject({ staffId: 'st1', venueId: 'v1', lockedAt: { not: null } })
+  })
+})
+
+describe('lock audit events (#264 PR 2)', () => {
+  const lockPlan = (over: Partial<AvailabilityPlan> = {}): AvailabilityPlan => ({
+    action: 'SET',
+    anchor: '2026-10-15',
+    scope: 'THIS',
+    availability: payload,
+    writeDates: ['2026-10-15'],
+    removeDates: [],
+    seriesId: null,
+    syncSeriesId: null,
+    seriesStartDate: null,
+    seriesEndDate: null,
+    syncSeriesEnd: false,
+    takeoverSeriesIds: [],
+    mergeSeriesIds: [],
+    unlockDates: [],
+    ...over,
+  })
+
+  it('executeSet records a LOCK event when it stamps a day lock', async () => {
+    await executeSet('st1', 'v1', lockPlan(), 'APPROVED', { byId: 'admin1', reason: 'PHONE' })
+
+    const events = db.availabilityLockEvent.createMany.mock.calls[0][0].data
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      venueId: 'v1',
+      staffId: 'st1',
+      action: 'LOCK',
+      actorId: 'admin1',
+      reason: 'PHONE',
+    })
+  })
+
+  it('executeSet records an UNLOCK event for each confirmed unlock date', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([{ date: day('2026-10-15') }])
+
+    await executeSet('st1', 'v1', lockPlan({ unlockDates: ['2026-10-15'] }), 'APPROVED', undefined, { actorId: 'admin1' })
+
+    const events = db.availabilityLockEvent.createMany.mock.calls[0][0].data
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ action: 'UNLOCK', staffId: 'st1', venueId: 'v1', actorId: 'admin1' })
+  })
+
+  it('executeSet does not write a lock event when no lock is passed', async () => {
+    await executeSet('st1', 'v1', lockPlan(), 'APPROVED')
+    expect(db.availabilityLockEvent.createMany).not.toHaveBeenCalled()
   })
 })
 
@@ -2326,7 +2420,9 @@ describe('overlapping series + take-over (#264)', () => {
   })
 
   it('clears only the listed day locks inside the write transaction', async () => {
-    db.staffAvailability.findMany.mockResolvedValueOnce([])
+    db.staffAvailability.findMany
+      .mockResolvedValueOnce([{ date: day('2026-01-15') }]) // the locked row
+      .mockResolvedValueOnce([]) // executeSet: rows before the write
     await executeSet('st1', 'v1', planFixture({ unlockDates: ['2026-01-15'] }), 'APPROVED')
     const unlock = db.staffAvailability.updateMany.mock.calls
       .map((c) => c[0] as {
@@ -2346,11 +2442,12 @@ describe('overlapping series + take-over (#264)', () => {
         target('2026-01-15', 'a', { lockedAt: new Date() }),
         target('2026-01-22', 'a'),
       ])
+      .mockResolvedValueOnce([{ id: 'r15', date: day('2026-01-15') }]) // unlock helper
 
     const out = await saveAvailability(
       {
         staffId: 'st1', venueId: 'v1', dateKey: '2026-01-08', raw: payload, repeat: null, scope: 'ALL', seriesId: 'a', reason: null,
-        unlockOnly: true, confirmUnlock: true,
+        unlockOnly: true, confirmUnlock: true, actorId: 'admin1',
       },
       earlyAdminGate,
     )
@@ -2358,11 +2455,15 @@ describe('overlapping series + take-over (#264)', () => {
     expect(out).toMatchObject({ mode: 'UNLOCKED', unlocked: ['2026-01-15'] })
     expect(db.staffAvailability.updateMany).toHaveBeenCalledTimes(1)
     const unlock = db.staffAvailability.updateMany.mock.calls[0][0] as {
-      where?: { date?: { in?: unknown } }
+      where?: { id?: { in?: unknown } }
       data?: Record<string, unknown>
     }
-    expect(unlock.where?.date?.in).toEqual([day('2026-01-15')])
+    expect(unlock.where?.id?.in).toEqual(['r15'])
     expect(unlock.data).toMatchObject({ lockedAt: null })
+    // The unlock is a recorded action, not a silent column clear.
+    const events = db.availabilityLockEvent.createMany.mock.calls[0][0].data
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({ action: 'UNLOCK', actorId: 'admin1' })
   })
 
   it('unlockOnly without confirmUnlock returns the 409 conflict shape and clears nothing', async () => {

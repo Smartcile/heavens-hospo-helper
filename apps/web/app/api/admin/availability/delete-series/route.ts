@@ -5,7 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
-import { clearAvailability, parseScope, unlockSeriesAvailability } from '@/lib/availability.server'
+import { clearAvailability, parseScope, unlockAvailabilityDays } from '@/lib/availability.server'
 import { SERIES_DELETED_NOTE } from '@/lib/availability-history'
 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/
@@ -76,12 +76,12 @@ export async function POST(req: NextRequest) {
   // Unlock first, only for the days the manager explicitly selected. This is a
   // no-op (and never unlocks anything) when the client sends no dates.
   const unlock = unlockDates.length > 0
-    ? await unlockSeriesAvailability({
+    ? await unlockAvailabilityDays({
         staffId: body.staffId,
         venueId,
-        seriesId: body.seriesId,
         dates: unlockDates,
         actorId: session.user.id,
+        reason: 'SERIES DELETED',
       })
     : { unlocked: [] as string[], count: 0 }
 

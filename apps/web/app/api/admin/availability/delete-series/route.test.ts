@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { db, getServerSession, clearAvailability, parseScope, unlockSeriesAvailability } = vi.hoisted(() => ({
+const { db, getServerSession, clearAvailability, parseScope, unlockAvailabilityDays } = vi.hoisted(() => ({
   db: {
     staff: { findFirst: vi.fn(), findUnique: vi.fn() },
     staffPermission: { findUnique: vi.fn() },
@@ -11,13 +11,13 @@ const { db, getServerSession, clearAvailability, parseScope, unlockSeriesAvailab
   getServerSession: vi.fn(),
   clearAvailability: vi.fn(),
   parseScope: vi.fn((raw: unknown) => raw ?? null),
-  unlockSeriesAvailability: vi.fn(),
+  unlockAvailabilityDays: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: db }))
-vi.mock('@/lib/availability.server', () => ({ clearAvailability, parseScope, unlockSeriesAvailability }))
+vi.mock('@/lib/availability.server', () => ({ clearAvailability, parseScope, unlockAvailabilityDays }))
 
 import { SERIES_DELETED_NOTE } from '@/lib/availability-history'
 import { POST } from './route'
@@ -46,7 +46,7 @@ beforeEach(() => {
   ])
   db.availabilityEditRequest.updateMany.mockResolvedValue({ count: 0 })
   clearAvailability.mockResolvedValue({ mode: 'SAVED', skipped: [], plan: { removeDates: [] } })
-  unlockSeriesAvailability.mockResolvedValue({ unlocked: [], count: 0 })
+  unlockAvailabilityDays.mockResolvedValue({ unlocked: [], count: 0 })
 })
 
 describe('POST /api/admin/availability/delete-series', () => {
@@ -89,24 +89,24 @@ describe('POST /api/admin/availability/delete-series', () => {
 
   it('does not unlock anything without unlockDates', async () => {
     await POST(req(body))
-    expect(unlockSeriesAvailability).not.toHaveBeenCalled()
+    expect(unlockAvailabilityDays).not.toHaveBeenCalled()
   })
 
   it('unlocks the selected dates before clearing', async () => {
-    unlockSeriesAvailability.mockResolvedValueOnce({ unlocked: ['2026-10-08'], count: 1 })
+    unlockAvailabilityDays.mockResolvedValueOnce({ unlocked: ['2026-10-08'], count: 1 })
 
     const res = await POST(req({ ...body, unlockDates: ['2026-10-08'] }))
     const json = await res.json()
 
     expect(res.status).toBe(200)
-    expect(unlockSeriesAvailability).toHaveBeenCalledWith({
+    expect(unlockAvailabilityDays).toHaveBeenCalledWith({
       staffId: 'st1',
       venueId: 'v1',
-      seriesId: 's1',
       dates: ['2026-10-08'],
       actorId: 'u1',
+      reason: 'SERIES DELETED',
     })
-    expect(unlockSeriesAvailability.mock.invocationCallOrder[0])
+    expect(unlockAvailabilityDays.mock.invocationCallOrder[0])
       .toBeLessThan(clearAvailability.mock.invocationCallOrder[0])
     expect(json).toMatchObject({ unlocked: ['2026-10-08'], unlockedCount: 1 })
   })
@@ -114,7 +114,7 @@ describe('POST /api/admin/availability/delete-series', () => {
   it('ignores an unlock date outside the requested scope', async () => {
     await POST(req({ ...body, scope: 'THIS', unlockDates: ['2026-10-08', '2026-10-15'] }))
 
-    expect(unlockSeriesAvailability).toHaveBeenCalledWith(
+    expect(unlockAvailabilityDays).toHaveBeenCalledWith(
       expect.objectContaining({ dates: ['2026-10-08'] }),
     )
   })
@@ -124,7 +124,7 @@ describe('POST /api/admin/availability/delete-series', () => {
 
     expect(res.status).toBe(403)
     expect(clearAvailability).not.toHaveBeenCalled()
-    expect(unlockSeriesAvailability).not.toHaveBeenCalled()
+    expect(unlockAvailabilityDays).not.toHaveBeenCalled()
   })
 
   it('forwards the scope and discards pending requests for the removed days', async () => {

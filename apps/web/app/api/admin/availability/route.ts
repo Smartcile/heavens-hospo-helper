@@ -6,7 +6,7 @@ import { getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
-import { parseAvailabilityCutoff, resolveAvailabilityPresets, venueNow } from '@/lib/availability'
+import { parseAvailabilityCutoff, requestTargetDates, resolveAvailabilityPresets, venueNow } from '@/lib/availability'
 import {
   loadSeriesSummaries,
   mapAvailabilityEntry,
@@ -87,16 +87,24 @@ export async function GET(req: NextRequest) {
     }),
   ])
 
-  // Edit requests can target a date outside the visible range. Load the current
-  // row for those days too, so the review panel can show what is being replaced
-  // instead of "not in range". Deduped by id against the in-range rows.
+  // Edit requests can target dates outside the visible range. Load the current
+  // row for every target day too, so the review panel can show what is being
+  // replaced (and UNLOCK & APPLY can unlock exactly those rows) instead of
+  // "not in range". Deduped by staff + date against the in-range rows.
   const inRangeKeys = new Set(rows.map((r) => `${r.staffId}:${formatDateKey(r.date)}`))
-  const requestTargets = requests
-    .filter((r) => !inRangeKeys.has(`${r.staffId}:${formatDateKey(r.date)}`))
-    .map((r) => ({ staffId: r.staffId, date: r.date }))
-  const requestRows = requestTargets.length
+  const requestedRows = new Map<string, { staffId: string; date: Date }>()
+  for (const request of requests) {
+    const targets = requestTargetDates(request.payload as { writeDates?: string[] | null; removeDates?: string[] | null } | null)
+    const dates = targets.length > 0 ? targets : [formatDateKey(request.date)]
+    for (const date of dates) {
+      const key = `${request.staffId}:${date}`
+      if (inRangeKeys.has(key) || requestedRows.has(key)) continue
+      requestedRows.set(key, { staffId: request.staffId, date: new Date(`${date}T00:00:00Z`) })
+    }
+  }
+  const requestRows = requestedRows.size
     ? await prisma.staffAvailability.findMany({
-        where: { venueId, deletedAt: null, OR: requestTargets },
+        where: { venueId, deletedAt: null, OR: [...requestedRows.values()] },
       })
     : []
   const entries = [...rows]
@@ -198,6 +206,7 @@ export async function POST(req: NextRequest) {
       overlapAction: body.overlapAction === 'MERGE' || body.overlapAction === 'KEEP_BOTH' ? body.overlapAction : null,
       confirmUnlock: body.confirmUnlock === true,
       unlockOnly: body.unlockOnly === true,
+      actorId: session.user.id,
     },
     { todayKey: formatDateKey(new Date()), lockDays: 0, bypass: true, canMerge: true },
   )

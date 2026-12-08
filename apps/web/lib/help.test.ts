@@ -69,6 +69,13 @@ describe('content pack', () => {
     }
   })
 
+  it('documents the locked-days pop-up instead of UNLOCK SERIES (#264)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'team-roster-availability')
+    expect(article?.bodyHtml).toContain('LOCKED NOW')
+    expect(article?.bodyHtml).toContain('UNLOCK SELECTED')
+    expect(article?.bodyHtml).not.toContain('UNLOCK SERIES')
+  })
+
   it('uses lists, not tables, in every body (the sanitiser drops table tags)', () => {
     for (const article of HELP_ARTICLES) {
       expect(article.bodyHtml).not.toMatch(/<table|<thead|<td/i)

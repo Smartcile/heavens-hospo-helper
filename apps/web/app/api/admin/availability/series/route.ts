@@ -5,9 +5,6 @@ import { prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
-import { unlockSeriesAvailability } from '@/lib/availability.server'
-
-const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/
 
 type SessionLike = {
   user: { role: string; venueId: string; availableVenueIds: string[] }
@@ -23,7 +20,14 @@ function forbiddenVenue(session: SessionLike, venueId: string): boolean {
   return session.user.role === 'ADMIN' && !getAccessibleVenueIds(session).includes(venueId)
 }
 
-/** Every occurrence of a series, with its current lock state, for review. */
+/**
+ * Every occurrence of a series with its current lock state, for the DELETE
+ * SERIES per-date review (#264 PR 2).
+ *
+ * This is the read half formerly served by `GET /unlock-series`. There is no
+ * series-wide unlock any more — locking is day-level only. The route stays so
+ * DELETE SERIES can still name exactly which days it will remove/unlock.
+ */
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -66,63 +70,4 @@ export async function GET(req: NextRequest) {
     lockedCount: dates.filter((d) => d.locked).length,
     dates,
   })
-}
-
-/** Unlock the whole series, or only the selected occurrences. */
-export async function POST(req: NextRequest) {
-  const session = await getServerSession(authOptions)
-  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const denied = await guardAccess(session, req, 'team.availability.edit')
-  if (denied) return denied
-
-  const body = await req.json().catch(() => null) as {
-    staffId?: string
-    venueId?: string
-    seriesId?: string
-    dates?: unknown
-  } | null
-
-  const venueId = resolveVenueId(session, req, body?.venueId)
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
-  if (forbiddenVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  if (!body?.staffId) return NextResponse.json({ error: 'staffId is required' }, { status: 400 })
-  if (!body.seriesId) return NextResponse.json({ error: 'seriesId is required' }, { status: 400 })
-
-  let dates: string[] | undefined
-  if (Array.isArray(body.dates)) {
-    // An explicit empty array means "I picked no days", not "the whole
-    // series" — only an omitted `dates` unlocks everything.
-    if (body.dates.length === 0) {
-      return NextResponse.json(
-        { error: 'PICK AT LEAST ONE DAY OR OMIT DATES TO UNLOCK THE WHOLE SERIES' },
-        { status: 400 },
-      )
-    }
-    if (!body.dates.every((d): d is string => typeof d === 'string' && DATE_KEY.test(d))) {
-      return NextResponse.json({ error: 'PICK A DAY' }, { status: 400 })
-    }
-    dates = body.dates
-  }
-
-  const staff = await prisma.staff.findFirst({
-    where: { id: body.staffId, venueId, deletedAt: null },
-    select: { id: true },
-  })
-  if (!staff) return NextResponse.json({ error: 'STAFF NOT FOUND' }, { status: 404 })
-
-  const series = await prisma.staffAvailability.findFirst({
-    where: { staffId: body.staffId, venueId, seriesId: body.seriesId, deletedAt: null },
-    select: { id: true },
-  })
-  if (!series) return NextResponse.json({ error: 'SERIES NOT FOUND' }, { status: 404 })
-
-  const result = await unlockSeriesAvailability({
-    staffId: body.staffId,
-    venueId,
-    seriesId: body.seriesId,
-    dates,
-    actorId: session.user.id,
-  })
-
-  return NextResponse.json({ success: true, unlocked: result.unlocked, count: result.count })
 }

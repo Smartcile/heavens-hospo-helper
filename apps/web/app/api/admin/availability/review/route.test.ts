@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NextRequest } from 'next/server'
 
-const { db, getServerSession, guardAccess, getManagerVenueId, cancelPendingAvailability, supersedeRequestsCoveredBy, mirrorAvailabilityCommentNotes } = vi.hoisted(() => ({
+const { db, getServerSession, guardAccess, getManagerVenueId, cancelPendingAvailability, recordAvailabilityLockEvents, supersedeRequestsCoveredBy, mirrorAvailabilityCommentNotes } = vi.hoisted(() => ({
   db: {
     staffAvailability: {
       updateMany: vi.fn(),
@@ -10,11 +10,13 @@ const { db, getServerSession, guardAccess, getManagerVenueId, cancelPendingAvail
     availabilityComment: {
       create: vi.fn(),
     },
+    $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   getManagerVenueId: vi.fn(),
   cancelPendingAvailability: vi.fn(),
+  recordAvailabilityLockEvents: vi.fn(),
   supersedeRequestsCoveredBy: vi.fn(),
   mirrorAvailabilityCommentNotes: vi.fn(),
 }))
@@ -24,7 +26,7 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ getManagerVenueId }))
 vi.mock('@hospo-ops/db', () => ({ prisma: db, Prisma: { DbNull: null } }))
-vi.mock('@/lib/availability.server', () => ({ cancelPendingAvailability, supersedeRequestsCoveredBy }))
+vi.mock('@/lib/availability.server', () => ({ cancelPendingAvailability, recordAvailabilityLockEvents, supersedeRequestsCoveredBy }))
 vi.mock('@/lib/availability-comments.server', () => ({ mirrorAvailabilityCommentNotes }))
 
 import { POST } from './route'
@@ -41,7 +43,9 @@ beforeEach(() => {
   db.staffAvailability.updateMany.mockResolvedValue({ count: 2 })
   db.staffAvailability.findMany.mockResolvedValue([])
   db.availabilityComment.create.mockResolvedValue({ id: 'c1' })
+  db.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(db))
   supersedeRequestsCoveredBy.mockResolvedValue(0)
+  recordAvailabilityLockEvents.mockResolvedValue(undefined)
 })
 
 describe('POST /api/admin/availability/review NOTE', () => {
@@ -107,6 +111,11 @@ describe('POST /api/admin/availability/review APPROVE lock rule', () => {
       dates: ['2026-10-20'],
       actorId: 'u1',
     })
+    // The auto-lock is a real lock action: one LOCK event for the confirmed day.
+    expect(recordAvailabilityLockEvents).toHaveBeenCalledWith(
+      [expect.objectContaining({ venueId: 'v1', staffId: 'st1', date: '2026-10-20', action: 'LOCK', actorId: 'u1' })],
+      expect.anything(),
+    )
   })
 
   it('does not lock a multi-day selection', async () => {
@@ -117,6 +126,25 @@ describe('POST /api/admin/availability/review APPROVE lock rule', () => {
     const data = db.staffAvailability.updateMany.mock.calls[0][0].data
     expect(data).not.toHaveProperty('lockedAt')
     expect(data).not.toHaveProperty('lockedById')
+    expect(recordAvailabilityLockEvents).not.toHaveBeenCalled()
+  })
+
+  it('does not write a lock event when no pending row was approved', async () => {
+    db.staffAvailability.updateMany.mockResolvedValueOnce({ count: 0 })
+    db.staffAvailability.findMany.mockResolvedValueOnce([])
+
+    const res = await POST(req({ action: 'APPROVE', ids: ['a1'] }))
+
+    expect(res.status).toBe(200)
+    expect(recordAvailabilityLockEvents).not.toHaveBeenCalled()
+  })
+
+  it('rolls the approval back (rejects) when the LOCK event cannot be written', async () => {
+    db.staffAvailability.findMany.mockResolvedValueOnce([{ staffId: 'st1', date: new Date('2026-10-20T00:00:00Z') }])
+    recordAvailabilityLockEvents.mockRejectedValueOnce(new Error('event write failed'))
+
+    await expect(POST(req({ action: 'APPROVE', ids: ['a1'] }))).rejects.toThrow('event write failed')
+    expect(db.$transaction).toHaveBeenCalledTimes(1)
   })
 
   it('does not lock a series approval', async () => {
