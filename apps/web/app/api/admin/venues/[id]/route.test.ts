@@ -19,6 +19,7 @@ vi.mock('@hospo-ops/db', () => ({
 }))
 
 import { PUT } from './route'
+import { encryptSecret } from '@/lib/secret-encryption.server'
 
 function request(body: Record<string, unknown>) {
   return new NextRequest('http://localhost/api/admin/venues/venue-1', {
@@ -40,6 +41,90 @@ beforeEach(() => {
   // "saves a normalised URL" case, so saving it is not a target change.
   mocks.venueFindUnique.mockResolvedValue({ swiftPosBaseUrl: 'http://10.88.0.2:5080' })
   mocks.weatherCacheUpdateMany.mockResolvedValue({ count: 1 })
+})
+
+describe('PUT /api/admin/venues/[id] — SwiftDOSnet auth', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('encrypts a new token, invalidates the cached check and never returns it', async () => {
+    const token = 'sdos_NewTokenForVenue1234'
+    mocks.venueUpdate.mockResolvedValue({
+      id: 'venue-1',
+      swiftPosAuthMode: 'TOKEN',
+      swiftPosAuthToken: encryptSecret(token),
+    })
+
+    const res = await PUT(
+      request({ swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: `  ${token}  ` }),
+      params,
+    )
+    const body = await res.json()
+    const data = lastData()
+
+    expect(res.status).toBe(200)
+    expect(data.swiftPosAuthMode).toBe('TOKEN')
+    expect(String(data.swiftPosAuthToken)).toMatch(/^v1:/)
+    expect(String(data.swiftPosAuthToken)).not.toContain(token)
+    expect(data.swiftPosLastCheckAt).toBeNull()
+    expect(data.swiftPosLastCheckOk).toBeNull()
+    expect(data.swiftPosLastCheck).toBe('DbNull')
+    expect(body.swiftPosAuthToken).toBeUndefined()
+    expect(body.authConfigured).toBe(true)
+    expect(body.authHint).toBe('****1234')
+    expect(JSON.stringify(body)).not.toContain(token)
+  })
+
+  it('keeps the stored token when the field is blank', async () => {
+    await PUT(request({ swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: '   ' }), params)
+    const data = lastData()
+    expect(data.swiftPosAuthMode).toBe('TOKEN')
+    expect(data).not.toHaveProperty('swiftPosAuthToken')
+  })
+
+  it('clears the token with the explicit flag and resets the mode to NONE', async () => {
+    await PUT(request({ clearSwiftPosAuthToken: true }), params)
+    const data = lastData()
+    expect(data.swiftPosAuthToken).toBeNull()
+    expect(data.swiftPosAuthMode).toBe('NONE')
+    expect(data.swiftPosLastCheckAt).toBeNull()
+  })
+
+  it('keeps an explicitly requested TOKEN mode when clearing the token', async () => {
+    await PUT(
+      request({ clearSwiftPosAuthToken: true, swiftPosAuthMode: 'TOKEN' }),
+      params,
+    )
+    const data = lastData()
+    expect(data.swiftPosAuthToken).toBeNull()
+    expect(data.swiftPosAuthMode).toBe('TOKEN')
+  })
+
+  it('rejects an unknown auth mode (422)', async () => {
+    const res = await PUT(request({ swiftPosAuthMode: 'BEARER' }), params)
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toBe('AUTH MODE MUST BE NONE OR TOKEN')
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('rejects a token with spaces or line breaks (422)', async () => {
+    const res = await PUT(request({ swiftPosAuthToken: 'sdos_bad token' }), params)
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toMatch(/SPACES OR LINE BREAKS/)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+
+    const newline = await PUT(request({ swiftPosAuthToken: 'sdos_bad\ntoken' }), params)
+    expect(newline.status).toBe(422)
+  })
+
+  it('rejects an over-long token (422)', async () => {
+    const res = await PUT(request({ swiftPosAuthToken: 'x'.repeat(513) }), params)
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toMatch(/512 CHARACTERS OR FEWER/)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
 })
 
 describe('PUT /api/admin/venues/[id] — worker session timeout', () => {

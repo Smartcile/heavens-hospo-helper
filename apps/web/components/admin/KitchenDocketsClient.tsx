@@ -40,6 +40,10 @@ export function KitchenDocketsClient({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [updatedAt, setUpdatedAt] = useState('')
+  // A vendor auth failure (401/403) is not transient: the 30 s poll stops until
+  // the operator fixes the token and presses REFRESH. Any successful load
+  // resumes it.
+  const [autoRefresh, setAutoRefresh] = useState(true)
 
   const load = useCallback(async (showLoading = true) => {
     if (!venueId) {
@@ -50,15 +54,17 @@ export function KitchenDocketsClient({
     try {
       const params = new URLSearchParams({ venueId, minutes: String(minutes) })
       const res = await fetch(`/api/admin/swiftpos/dockets?${params.toString()}`)
-      const body = await res.json().catch(() => ({}))
+      const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
       if (!res.ok) {
         setData(null)
         setError(String(body.error ?? 'COULD NOT LOAD KITCHEN DOCKETS'))
+        if (body.authFailed === true) setAutoRefresh(false)
         return
       }
-      setData(body as Payload)
+      setData(body as unknown as Payload)
       setError('')
-      setUpdatedAt(clock(body.generatedAt))
+      setAutoRefresh(true)
+      setUpdatedAt(clock(String(body.generatedAt ?? '')))
     } catch {
       setError('COULD NOT REACH THE SERVER')
     } finally {
@@ -69,13 +75,14 @@ export function KitchenDocketsClient({
   useEffect(() => { load() }, [load])
 
   useEffect(() => {
+    if (!autoRefresh) return
     const id = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         load(false)
       }
     }, 30_000)
     return () => clearInterval(id)
-  }, [load])
+  }, [load, autoRefresh])
 
   const dockets = data?.dockets ?? []
   const lineCount = dockets.reduce((sum, d) => sum + d.lines.length, 0)
@@ -114,6 +121,11 @@ export function KitchenDocketsClient({
       </div>
 
       {error && <p className="font-mono text-xs text-danger border border-danger p-2">{error}</p>}
+      {!autoRefresh && (
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          AUTO-REFRESH PAUSED — AUTH FAILED. FIX THE TOKEN IN SETTINGS → SWIFT POS, THEN REFRESH.
+        </p>
+      )}
 
       {loading && !data && <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>}
 

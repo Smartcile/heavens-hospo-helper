@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { publicSwiftPosVenue } from '@/lib/swiftpos-auth.server'
 
 export async function GET() {
   const session = await getServerSession(authOptions)
@@ -22,7 +23,8 @@ export async function GET() {
     orderBy: { createdAt: 'asc' },
   })
 
-  return NextResponse.json(venues)
+  // Never serialise the write-only SwiftDOSnet token — only its derived state.
+  return NextResponse.json(venues.map((venue) => publicSwiftPosVenue(venue)))
 }
 
 export async function POST(req: NextRequest) {
@@ -46,5 +48,5 @@ export async function POST(req: NextRequest) {
     },
   })
 
-  return NextResponse.json(venue, { status: 201 })
+  return NextResponse.json(publicSwiftPosVenue(venue), { status: 201 })
 }

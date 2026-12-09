@@ -6,6 +6,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { checkSwiftPosVenue } from '@/lib/swiftpos-health.server'
+import { swiftPosAuthStatus } from '@/lib/swiftpos-auth.server'
 
 // The SwiftDOSnet connection check (PR 1 of #221 + PR 2 observability).
 // POST runs the check: the `/api/version` identity handshake, `/api/lookups`
@@ -19,6 +20,8 @@ const VENUE_SELECT = {
   id: true,
   name: true,
   swiftPosBaseUrl: true,
+  swiftPosAuthMode: true,
+  swiftPosAuthToken: true,
   swiftPosLastCheckAt: true,
   swiftPosLastCheckOk: true,
   swiftPosLastCheck: true,
@@ -28,6 +31,8 @@ type LoadedVenue = {
   id: string
   name: string
   swiftPosBaseUrl: string
+  swiftPosAuthMode: string | null
+  swiftPosAuthToken: string | null
   swiftPosLastCheckAt: Date | null
   swiftPosLastCheckOk: boolean | null
   swiftPosLastCheck: unknown
@@ -78,6 +83,8 @@ export async function GET(req: NextRequest) {
     venueId: venue.id,
     venueName: venue.name,
     baseUrl: venue.swiftPosBaseUrl,
+    // Write-only token: only the derived state ever leaves the server.
+    ...swiftPosAuthStatus(venue),
     lastCheckAt: venue.swiftPosLastCheckAt,
     lastCheckOk: venue.swiftPosLastCheckOk,
     snapshot: venue.swiftPosLastCheck ?? null,
@@ -96,13 +103,29 @@ export async function POST(req: NextRequest) {
   // a fresh MISMATCH/AUTH_REQUIRED must replace a cached OK so the data routes
   // see the same verdict within this request.
   const result = await checkSwiftPosVenue(
-    { id: venue.id, swiftPosBaseUrl: venue.swiftPosBaseUrl },
+    {
+      id: venue.id,
+      swiftPosBaseUrl: venue.swiftPosBaseUrl,
+      swiftPosAuthMode: venue.swiftPosAuthMode,
+      swiftPosAuthToken: venue.swiftPosAuthToken,
+    },
     { now: new Date(), force: true },
   )
 
   const body = result.ok
-    ? { ok: true, identity: result.snapshot.identity, snapshot: result.snapshot }
-    : { error: result.error, identity: result.snapshot.identity, snapshot: result.snapshot }
+    ? {
+        ok: true,
+        identity: result.snapshot.identity,
+        ...swiftPosAuthStatus(venue),
+        snapshot: result.snapshot,
+      }
+    : {
+        error: result.error,
+        identity: result.snapshot.identity,
+        authFailed: result.authFailed,
+        ...swiftPosAuthStatus(venue),
+        snapshot: result.snapshot,
+      }
 
   return NextResponse.json(body, { status: result.httpStatus })
 }

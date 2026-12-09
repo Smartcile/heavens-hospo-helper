@@ -16,6 +16,7 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
+import { Select } from '@/components/ui/Select'
 import { DateInput } from '@/components/ui/DateInput'
 import { pushToast } from '@/components/ui/Toast'
 import { getActiveVenueId } from '@/lib/active-venue'
@@ -37,16 +38,28 @@ import { SwiftPosStaffSync } from '@/components/admin/SwiftPosStaffSync'
 import { SwiftPosMenuLinks } from '@/components/admin/SwiftPosMenuLinks'
 import { SwiftPosMembersPanel } from '@/components/admin/SwiftPosMembersPanel'
 
-interface VenueRow { id: string; name: string; swiftPosBaseUrl: string | null }
+interface VenueRow {
+  id: string
+  name: string
+  swiftPosBaseUrl: string | null
+  swiftPosAuthMode?: string | null
+  /** Derived, never the token: `{ authConfigured, authHint }` only. */
+  authConfigured?: boolean
+  authHint?: string | null
+}
 
 interface HealthResponse {
   venueId?: string
   venueName?: string
   baseUrl?: string
+  /** A token resolves — only the masked hint is ever returned. */
+  authConfigured?: boolean
+  authHint?: string | null
   lastCheckAt?: string | null
   lastCheckOk?: boolean | null
   snapshot?: SwiftPosHealthSnapshot | null
   error?: string
+  authFailed?: boolean
 }
 
 /**
@@ -172,6 +185,13 @@ export function SwiftPosSalesClient({
   const [baseUrl, setBaseUrl] = useState('')
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
+  // SwiftDOSnet auth (#221 PR 5) — the token is write-only; only the masked hint
+  // returned by the API is ever held here.
+  const [authMode, setAuthMode] = useState<'NONE' | 'TOKEN'>('NONE')
+  const [authToken, setAuthToken] = useState('')
+  const [authConfigured, setAuthConfigured] = useState(false)
+  const [authHint, setAuthHint] = useState<string | null>(null)
+  const [savingAuth, setSavingAuth] = useState(false)
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [running, setRunning] = useState(false)
@@ -193,11 +213,32 @@ export function SwiftPosSalesClient({
     fetch('/api/admin/venues')
       .then((r) => (r.ok ? r.json() : []))
       .then((venues: VenueRow[]) => {
-        setBaseUrl(venues.find((v) => v.id === venueId)?.swiftPosBaseUrl ?? '')
+        const row = venues.find((v) => v.id === venueId)
+        setBaseUrl(row?.swiftPosBaseUrl ?? '')
+        setAuthMode(row?.swiftPosAuthMode === 'TOKEN' ? 'TOKEN' : 'NONE')
+        setAuthConfigured(row?.authConfigured === true)
+        setAuthHint(row?.authHint ?? null)
         setLoaded(true)
       })
       .catch(() => setLoaded(true))
   }, [venueId])
+
+  /** Re-read the cached strip (never calls the POS). */
+  async function refreshCachedHealth() {
+    try {
+      const res = await fetch(healthUrl)
+      const body = (await res.json().catch(() => null)) as HealthResponse | null
+      const next = healthFromResponse(res.status, body)
+      setHealthAccess(next.access)
+      setHealth(next.health)
+      if (next.health && typeof next.health.authConfigured === 'boolean') {
+        setAuthConfigured(next.health.authConfigured)
+        setAuthHint(next.health.authHint ?? null)
+      }
+    } catch {
+      /* the strip is best-effort */
+    }
+  }
 
   // Cached health only — the GET never calls the POS. 401/403 (no grant) and
   // 400 (no URL) are neutral states, never a red "not connected" strip.
@@ -210,6 +251,10 @@ export function SwiftPosSalesClient({
         if (!alive) return
         setHealthAccess(next.access)
         setHealth(next.health)
+        if (next.health && typeof next.health.authConfigured === 'boolean') {
+          setAuthConfigured(next.health.authConfigured)
+          setAuthHint(next.health.authHint ?? null)
+        }
       })
       .catch(() => {
         if (!alive) return
@@ -231,14 +276,7 @@ export function SwiftPosSalesClient({
     pushToast(r.ok ? 'SWIFT POS URL SAVED' : 'SAVE FAILED', r.ok ? 'success' : 'error')
     if (!r.ok) return
     // The cached snapshot belongs to the old URL — refresh the strip.
-    fetch(healthUrl)
-      .then(async (res) => {
-        const body = (await res.json().catch(() => null)) as HealthResponse | null
-        const next = healthFromResponse(res.status, body)
-        setHealthAccess(next.access)
-        setHealth(next.health)
-      })
-      .catch(() => { /* the strip is best-effort */ })
+    await refreshCachedHealth()
   }
 
   async function testConnection() {
@@ -255,6 +293,10 @@ export function SwiftPosSalesClient({
         return
       }
       if (body) setHealth(body)
+      if (body && typeof body.authConfigured === 'boolean') {
+        setAuthConfigured(body.authConfigured)
+        setAuthHint(body.authHint ?? null)
+      }
       if (!r.ok) {
         setHealthNote(String(body?.error ?? `CHECK FAILED (${r.status})`))
       }
@@ -262,6 +304,77 @@ export function SwiftPosSalesClient({
       setHealthNote('COULD NOT REACH THE SERVER')
     } finally {
       setChecking(false)
+    }
+  }
+
+  /**
+   * Save the auth mode and (optionally) a new token. A blank token field keeps
+   * the stored one — the API never receives a value it would then have to guess
+   * about. Saving re-runs TEST CONNECTION so a bad token is visible immediately.
+   */
+  async function saveAuth() {
+    if (!venueId) return
+    const token = authToken.trim()
+    if (authMode === 'TOKEN' && !token && !authConfigured) {
+      pushToast('SAVE A SWIFTPOS TOKEN OR SET AUTH TO NONE', 'error')
+      return
+    }
+    setSavingAuth(true)
+    try {
+      const payload: Record<string, unknown> = { swiftPosAuthMode: authMode }
+      if (token) payload.swiftPosAuthToken = token
+      const r = await fetch(`/api/admin/venues/${venueId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const body = (await r.json().catch(() => null)) as
+        | (VenueRow & { error?: string })
+        | null
+      if (!r.ok) {
+        pushToast(String(body?.error ?? 'SAVE FAILED'), 'error')
+        return
+      }
+      setAuthToken('')
+      if (body && typeof body.authConfigured === 'boolean') {
+        setAuthConfigured(body.authConfigured)
+        setAuthHint(body.authHint ?? null)
+      }
+      pushToast('SWIFT POS AUTH SAVED', 'success')
+      await testConnection()
+    } catch {
+      pushToast('COULD NOT REACH THE SERVER', 'error')
+    } finally {
+      setSavingAuth(false)
+    }
+  }
+
+  /** Remove the stored token (the explicit clear action; blank saves keep it). */
+  async function clearAuthToken() {
+    if (!venueId) return
+    setSavingAuth(true)
+    try {
+      const r = await fetch(`/api/admin/venues/${venueId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clearSwiftPosAuthToken: true }),
+      })
+      const body = (await r.json().catch(() => null)) as
+        | (VenueRow & { error?: string })
+        | null
+      if (!r.ok) {
+        pushToast(String(body?.error ?? 'CLEAR FAILED'), 'error')
+        return
+      }
+      setAuthToken('')
+      setAuthConfigured(false)
+      setAuthHint(null)
+      pushToast('SWIFT POS TOKEN CLEARED', 'success')
+      await testConnection()
+    } catch {
+      pushToast('COULD NOT REACH THE SERVER', 'error')
+    } finally {
+      setSavingAuth(false)
     }
   }
 
@@ -445,6 +558,51 @@ export function SwiftPosSalesClient({
           THE SWIFTDOSNET WEB SERVICE (NO TRAILING SLASH). SALES COME FROM ITS
           <span className="text-white"> /API/ANALYTICS/SALES </span> ENDPOINT. A POS SALE LINE MATCHES A PRODUCT VIA ITS
           <span className="text-white"> SWIFTPOS ID </span> (SET ON EACH PRODUCT&apos;S MENU-ITEM).
+        </p>
+      </div>
+
+      {/* Auth — the token is write-only; only the masked hint comes back. */}
+      <div className="border border-grey-mid p-3 space-y-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <label className="font-mono text-xs uppercase text-grey-light tracking-wider">SwiftDOSnet auth</label>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {authConfigured
+              ? <>TOKEN SAVED — <span className="text-white">{authHint ?? '****'}</span></>
+              : 'NO TOKEN SAVED'}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-end gap-2">
+          <Select
+            label="AUTH MODE"
+            value={authMode}
+            onChange={(e) => setAuthMode(e.target.value === 'TOKEN' ? 'TOKEN' : 'NONE')}
+            options={[
+              { value: 'NONE', label: 'NONE' },
+              { value: 'TOKEN', label: 'TOKEN (BEARER)' },
+            ]}
+            className="w-44"
+          />
+          <Input
+            label="TOKEN (WRITE-ONLY)"
+            type="password"
+            autoComplete="new-password"
+            value={authToken}
+            onChange={(e) => setAuthToken(e.target.value)}
+            placeholder={authConfigured ? 'LEAVE BLANK TO KEEP THE SAVED TOKEN' : 'sdos_…'}
+            className="flex-1 min-w-[16rem]"
+          />
+          <Button size="sm" onClick={saveAuth} loading={savingAuth}>SAVE AUTH</Button>
+          {authConfigured && (
+            <Button size="sm" variant="danger" onClick={clearAuthToken} loading={savingAuth}>
+              CLEAR TOKEN
+            </Button>
+          )}
+        </div>
+        <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+          THE TOKEN IS WRITE-ONLY — IT IS NEVER SHOWN AGAIN. LEAVING IT BLANK KEEPS THE SAVED TOKEN;
+          <span className="text-white"> CLEAR TOKEN </span> REMOVES IT AND SETS AUTH MODE TO
+          <span className="text-white"> NONE </span>. USE
+          <span className="text-white"> TOKEN (BEARER) </span> WHEN SWIFTDOSNET REQUIRES AUTH.
         </p>
       </div>
 

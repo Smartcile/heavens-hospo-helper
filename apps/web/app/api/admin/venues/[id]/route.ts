@@ -4,7 +4,9 @@ import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { resolveAvailabilityPresets, parseAvailabilityCutoff } from '@/lib/availability'
 import { parseVenueWorkerSessionMinutes } from '@/lib/worker-session-timeout'
-import { normaliseSwiftPosBaseUrl } from '@/lib/swiftpos-connection'
+import { normaliseSwiftPosBaseUrl, normaliseSwiftPosAuthMode, normaliseSwiftPosToken } from '@/lib/swiftpos-connection'
+import { encryptSecret } from '@/lib/secret-encryption.server'
+import { publicSwiftPosVenue } from '@/lib/swiftpos-auth.server'
 
 interface Params {
   params: { id: string }
@@ -24,7 +26,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   const body = await req.json()
-  const { name, address, timezone, isActive, loadedRosterUrl, googleCalendarUrl, icalFeedUrl, calendarImportEnabled, swiftPosBaseUrl, externalRefreshMinutes, availabilityLockDays, availabilityCutoff, availabilityPresets, staffCanDeleteAvailabilityComments, workerSessionTimeoutMinutes, sharingEnabled, sharedWooVenueId, latitude, longitude, locationLabel, weatherEnabled } = body
+  const { name, address, timezone, isActive, loadedRosterUrl, googleCalendarUrl, icalFeedUrl, calendarImportEnabled, swiftPosBaseUrl, swiftPosAuthMode, swiftPosAuthToken, clearSwiftPosAuthToken, externalRefreshMinutes, availabilityLockDays, availabilityCutoff, availabilityPresets, staffCanDeleteAvailabilityComments, workerSessionTimeoutMinutes, sharingEnabled, sharedWooVenueId, latitude, longitude, locationLabel, weatherEnabled } = body
 
   const data: Record<string, unknown> = {}
   // Integration settings — editable by an admin or the venue's own manager.
@@ -62,6 +64,42 @@ export async function PUT(req: NextRequest, { params }: Params) {
       data.swiftPosLastCheck = Prisma.DbNull
     }
     data.swiftPosBaseUrl = nextUrl
+  }
+  // SwiftDOSnet auth (#221 PR 5). The token is write-only: a blank value keeps
+  // the stored token, an explicit `clearSwiftPosAuthToken` removes it, and a new
+  // value overwrites it (AES-256-GCM encrypted at rest). A saved mode/token
+  // invalidates the cached check so the strip/data routes cannot judge a new
+  // credential by the old verdict.
+  let swiftPosAuthChanged = false
+  if (swiftPosAuthMode !== undefined) {
+    const mode = normaliseSwiftPosAuthMode(swiftPosAuthMode)
+    if (!mode) {
+      return NextResponse.json({ error: 'AUTH MODE MUST BE NONE OR TOKEN' }, { status: 422 })
+    }
+    data.swiftPosAuthMode = mode
+    swiftPosAuthChanged = true
+  }
+  if (clearSwiftPosAuthToken === true) {
+    data.swiftPosAuthToken = null
+    // Clearing the token also resets the mode: a venue left in TOKEN mode
+    // would otherwise read `AUTH REQUIRED — TOKEN NOT CONFIGURED` until the
+    // operator remembered to switch it. An explicit mode in the same request
+    // still wins.
+    if (swiftPosAuthMode === undefined) data.swiftPosAuthMode = 'NONE'
+    swiftPosAuthChanged = true
+  }
+  if (swiftPosAuthToken !== undefined) {
+    const parsed = normaliseSwiftPosToken(swiftPosAuthToken)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
+    if (parsed.token !== null) {
+      data.swiftPosAuthToken = encryptSecret(parsed.token)
+      swiftPosAuthChanged = true
+    }
+  }
+  if (swiftPosAuthChanged) {
+    data.swiftPosLastCheckAt = null
+    data.swiftPosLastCheckOk = null
+    data.swiftPosLastCheck = Prisma.DbNull
   }
   if (externalRefreshMinutes !== undefined) data.externalRefreshMinutes = Number(externalRefreshMinutes) || 0
 
@@ -170,7 +208,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   const venue = await prisma.venue.update({ where: { id: params.id }, data })
-  return NextResponse.json(venue)
+  // Never serialise the write-only token — only its derived configured/hint state.
+  return NextResponse.json(publicSwiftPosVenue(venue))
 }
 
 /** null/blank = clear; a finite number in range = use it; anything else = INVALID. */

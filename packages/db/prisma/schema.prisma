@@ -116,6 +116,14 @@ enum HsAlertStatus {
   RESOLVED
 }
 
+// SwiftDOSnet authentication for the HHH consumer (#221 PR 5). NONE = the
+// vendor is unauthenticated; TOKEN = HHH sends `Authorization: Bearer <token>`
+// on every call. Unsupported vendor modes fail closed in the identity check.
+enum SwiftPosAuthMode {
+  NONE
+  TOKEN
+}
+
 // How received goods are stored — drives the delivery temperature rule
 // (CHILLED ≤ 5°C, FROZEN ≤ -18°C per NZ GFMP).
 enum StorageType {
@@ -388,6 +396,12 @@ model Venue {
   // that drives stock consumption. Null = not connected. See MENUS.md §8.
   // Validated as http/https only — HHH never talks to SQL Server (#221 PR 1).
   swiftPosBaseUrl        String?
+  // Auth for the SwiftDOSnet link (#221 PR 5). The token is write-only and
+  // stored AES-256-GCM encrypted (`lib/secret-encryption.server.ts`); a value
+  // that cannot be decrypted is treated as "not configured", never thrown or
+  // logged. No raw token ever leaves the server.
+  swiftPosAuthMode       SwiftPosAuthMode @default(NONE)
+  swiftPosAuthToken      String?
   // Cached result of the last SwiftDOSnet connection check (identity handshake
   // + /api/lookups reachability). `swiftPosLastCheck` is the JSON snapshot;
   // null = never checked. See SOP-SWIFTPOS.md.

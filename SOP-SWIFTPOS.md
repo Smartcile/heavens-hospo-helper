@@ -2,10 +2,11 @@
 
 > **Status:** PR 1 (contract + identity + URL hardening), PR 2 (observability:
 > health strip, `/api/health` → `/api/status` fallback, daily 04:00 check,
-> dashboard ATTENTION) and PR 3 (multi-location / multi-terminal sales reports)
-> are built. The networking runbook (PR 4) and the auth client (PR 5) are still
-> to come. This file is the HHH half of the integration contract — see
-> **Ownership** below.
+> dashboard ATTENTION), PR 3 (multi-location / multi-terminal sales reports) and
+> PR 5 (Bearer auth client — token storage, header injection, 401/403 mapping,
+> rotation) are built. The networking runbook (PR 4) is parked pending the
+> owner's connectivity design. This file is the HHH half of the integration
+> contract — see **Ownership** below.
 
 ---
 
@@ -25,8 +26,8 @@ The integration has two halves, and neither repository commits to the other.
   SwiftDOSnet contract PR is open.
 - HHH codes against fixtures. A PR never depends on a live SwiftDOSnet; live
   checks happen in the joint smoke test only.
-- No shared files, env, credentials or database. The only shared secret (once
-  auth ships) is the HHH token: created/validated in SwiftDOSnet, stored in HHH.
+- No shared files, env, credentials or database. The only shared secret is the
+  HHH token: created/validated in SwiftDOSnet, stored **encrypted** in HHH.
 - HHH agents never edit the SwiftDOSnet checkout, and vice versa.
 - **TODO:** record the contract URL here once the SwiftDOSnet
   `docs/hhh-integration.md` PR opens.
@@ -64,7 +65,7 @@ an unreachable target until it is re-saved.
 | Identity | `GET /api/version` → `{ service: "SwiftDOSNet", apiVersion: "1", authMode: "none" \| "token" }` |
 | Identity auth | Unauthenticated metadata, never touches the DB |
 | Versioning | No `/v1` URL prefix — `apiVersion` is a contract label |
-| Auth staging | HHH ships `AUTH NONE` until PR 5. The SwiftDOSNet v1 contract supports `authMode: "none" \| "token"` (Bearer `sdos_…`); token storage/header injection is the blocked PR 5, after SwiftDOSnet lands auth |
+| Auth staging | `AUTH NONE` or `AUTH TOKEN` (Bearer `sdos_…`). The token is write-only, stored AES-256-GCM encrypted, and sent as `Authorization: Bearer <token>` on every call (#221 PR 5) |
 | Auth errors | `401 { error: "AUTH_REQUIRED" \| "AUTH_INVALID" }`, `403 { error: "SCOPE_DENIED" }` |
 
 Endpoints HHH consumes: `/api/version`, `/api/lookups`, `/api/products`,
@@ -85,7 +86,8 @@ freshness verdict) with **`/api/status`** (`lastSyncAt`) as the fallback.
 | `OK` | Service matches `SwiftDOSNet` (case-insensitive) and `apiVersion` is `1` | proceed |
 | `MISSING` | Endpoint absent (404 / non-JSON) — an older build | **proceed** (amber warning) |
 | `MISMATCH` | Wrong service, wrong version, or an unsupported `authMode` | **blocked (409)** |
-| `AUTH_REQUIRED` | Vendor says `authMode: "token"` while HHH is AUTH NONE | **blocked (409)** — `AUTH REQUIRED — TOKEN NOT CONFIGURED`, no doomed 401 |
+| `AUTH_REQUIRED` | Vendor says `authMode: "token"` and HHH has **no token that resolves** | **blocked (409)** — `AUTH REQUIRED — TOKEN NOT CONFIGURED`, no doomed 401 |
+| `OK` (token mode) | Vendor `authMode: "token"` and HHH has a token configured | proceed — every call carries the Bearer header |
 | `UNREACHABLE` | Host/network failure | proceed; the data call fails with its normal 502 |
 
 `MISSING` is only acceptable in the local **AUTH NONE** stages. The production
@@ -168,7 +170,9 @@ refreshes it.
   ADMIN may name an accessible venue (with none, `resolveScopedVenueId` falls
   back to the session's home venue).
 - Identity cache in the app process: 5 minutes (`resolveSwiftPosIdentity`), so
-  the four data routes do not re-fetch per request. The check always forces.
+  the four data routes do not re-fetch per request. The entry carries an auth
+  fingerprint (mode + a hash of the token), so saving a new token/mode misses
+  the cache; the check always forces.
 
 ### Settings strip
 
@@ -219,7 +223,77 @@ HEALTH: NOT AVAILABLE
 
 ---
 
-## 5 · Sales reports: dates, locations and completeness
+## 5 · Auth (Bearer token)
+
+The v1 contract supports `authMode: "none"` (default) and `"token"`. HHH stores
+one credential per venue and sends it on every call; `/api/version` stays
+unauthenticated.
+
+### Creating the token on SwiftDOSnet
+
+1. In SwiftDOSnet, create a token labelled `hhh-a` (its auth admin/CLI — see its
+   `docs/hhh-integration.md`; HHH never edits that repo).
+2. Copy the raw `sdos_…` value **once** — SwiftDOSnet stores only its SHA-256.
+3. Settings → SWIFT POS → **SwiftDOSnet auth**: set `AUTH MODE` to
+   `TOKEN (BEARER)`, paste the token and press **SAVE AUTH**.
+
+The token is write-only in HHH:
+
+- it is stored AES-256-GCM encrypted (`Venue.swiftPosAuthToken`) using
+  `PARKING_SECRET_KEY`, falling back to `NEXTAUTH_SECRET`;
+- the API returns only `{ authConfigured, authHint: "****1234" }` — never the
+  token, never the ciphertext;
+- leaving the field blank on a later save keeps the stored token; **CLEAR
+  TOKEN** removes it explicitly;
+- a token that cannot be decrypted (rotated key, legacy row, tampered value) is
+  treated as **not configured**, never thrown or logged. The health strip then
+  reads `AUTH REQUIRED — TOKEN NOT CONFIGURED` if the vendor demands a token;
+- the admin backup (`GET /api/admin/backup`) contains the **encrypted**
+  `swiftPosAuthToken`; restoring it on another instance needs the same
+  `PARKING_SECRET_KEY`/`NEXTAUTH_SECRET`. Rotating either key makes stored
+  tokens undecryptable — they are treated as "not configured", so set a new
+  token.
+
+### Rotation (`hhh-a` / `hhh-b`, no outage)
+
+SwiftDOSnet keeps **two concurrent labelled tokens**. HHH stores **one** at a
+time:
+
+1. Create the second token, `hhh-b`, vendor-side.
+2. In HHH, paste `hhh-b` and **SAVE AUTH** (overwrites `hhh-a`; a blank field
+   keeps the old token). A saved mode/token invalidates the cached check; the
+   save re-runs TEST CONNECTION, and the identity cache misses on the new token.
+3. Confirm the strip is green / `AUTH TOKEN`.
+4. Remove `hhh-a` on the vendor side.
+
+Never remove the old token first — that is an outage. Reversing the labels next
+time works the same way.
+
+### Auth errors
+
+Every call surfaces a vendor `401 { error: "AUTH_REQUIRED" | "AUTH_INVALID" }`
+or `403 { error: "SCOPE_DENIED" }` as a typed failure. The five admin surfaces
+(health, sales, staff, menu-links, dockets) return **502**
+`AUTH FAILED — CHECK THE SWIFTPOS TOKEN` with `authFailed: true` (and
+`vendorCode`), never a generic reachability error and never the vendor body.
+DOCKETS stops its 30 s auto-refresh on an auth failure until **REFRESH**
+succeeds, so a dead token cannot hammer the POS.
+
+### Boundary: never the GUI, never a Cloudflare sidecar
+
+HHH is an **API-only** consumer:
+
+- never point the base URL at the SwiftDOSnet GUI (`/`) — it exposes Docker
+  controls;
+- never put a Cloudflare Tunnel / Cloudflare sidecar in front of this link. The
+  approved private paths are a WireGuard peer, the SSH reverse tunnel + HHH-side
+  API-only proxy, or the relay-VPS fallback (packets only). A third-party edge
+  would terminate plain HTTP and see the bearer token;
+- the token never goes in a query string, a URL, a log line or an error body.
+
+---
+
+## 6 · Sales reports: dates, locations and completeness
 
 `GET /api/admin/swiftpos/sales?from=&to=&location=&terminal=&drawdown=1`
 (guard `ops.inventory.view`, venue via `resolveScopedVenueId`, identity guard).
@@ -258,8 +332,9 @@ combined report is the cartesian product:
   excluded from the totals; the report sets `partial: true` and `complete: false`.
 - Every combination failing is a **502** with the first problem — there is no
   honest total.
-- An **auth** failure (401/403, once PR 5 ships) aborts the whole report: auth is
-  global, not per location.
+- An **auth** failure (401/403) aborts the whole report: auth is global, not per
+  location. The response is `authFailed: true` with
+  `AUTH FAILED — CHECK THE SWIFTPOS TOKEN`.
 
 ### Truncation and wide ranges
 
@@ -281,17 +356,19 @@ stays mounted above the section tabs.
 
 ---
 
-## 6 · HHH setup
+## 7 · HHH setup
 
 1. **Settings → SWIFT POS** (ADMIN or the venue's own manager).
 2. Enter the SwiftDOSnet **API-only** base URL, e.g.
    `http://host.docker.internal:5080` (local Docker) or `http://10.88.0.2:5080`
    (private WireGuard peer). Save.
-3. Press **TEST CONNECTION** in the status strip and confirm the target
+3. If SwiftDOSnet requires auth (`authMode: token`), set **AUTH MODE** to
+   `TOKEN (BEARER)`, paste the `sdos_…` token and press **SAVE AUTH**. See §5.
+4. Press **TEST CONNECTION** in the status strip and confirm the target
    identity, the lookups counts and the health line. `LAST CHECKED` should say
    `JUST NOW`; the daily 04:00 check keeps it fresh afterwards. This also loads
    the location/terminal filter list.
-4. SALES / STAFF SYNC / MENU LINKS / DOCKETS work as before.
+5. SALES / STAFF SYNC / MENU LINKS / DOCKETS work as before.
 
 **Never point HHH at the SwiftDOSnet GUI (`/`).** The GUI exposes
 Docker-socket controls; the base URL must be the API-only endpoint (a
@@ -300,17 +377,22 @@ container is the container itself — use `host.docker.internal` or the LAN/WG I
 
 ---
 
-## 7 · Networking (fills in with PR 4)
+## 8 · Networking (PR 4 — parked)
+
+> PR 4 is parked pending the owner's connectivity research (the SwiftDOSnet host
+> is a Windows Docker Desktop NUC on the work network). Do **not** change
+> networking or SwiftDOSnet ports as part of the auth work. Existing constraints:
 
 - Production must be private: WireGuard hub on the HHH host, spoke on the
   SwiftDOSnet host (outbound only). No public/LAN exposure of SwiftDOSnet.
-- SwiftDOSnet's compose binds `${HOST_BIND:-127.0.0.1}:5080:8080`. Set
-  `HOST_BIND=10.88.0.2` (the WG IP) — never `0.0.0.0` without a firewall rule.
+- Do not add or remap a SwiftDOSnet port. If its compose keeps publishing
+  `0.0.0.0:5080`, the API-only guarantee lives on the HHH side (a path-filtered
+  reverse proxy) or in the SSH/tunnel design chosen by PR 4.
 - The hub needs the Docker-subnet `MASQUERADE` so the peer can reply to the
   container's private source.
 - Relay fallback: a small VPS may be the WG hub; it forwards **packets only**
   (never HTTP termination) and can see plain HTTP inside the tunnel — the
-  token (once shipped) mitigates.
+  Bearer token mitigates, but direct is preferred.
 - Reachability gate before a live smoke test: `wg show` (handshake < 2 min),
   ping the peer, then from the app container:
   `wget -qO- --timeout=5 http://10.88.0.2:5080/api/version`.
@@ -318,7 +400,7 @@ container is the container itself — use `host.docker.internal` or the LAN/WG I
 
 ---
 
-## 8 · Smoke-test checklist
+## 9 · Smoke-test checklist
 
 **Stage 0 — direct, AUTH NONE (contract only).**
 - SwiftDOSnet web/postgres/worker + a sample SQL Server (`SalesSource__Provider=sqlserver`),
@@ -348,23 +430,31 @@ container is the container itself — use `host.docker.internal` or the LAN/WG I
 - URL `http://10.88.0.2:5080`; repeat Stage 0; capture `wg show` and the
   in-container `wget`.
 
-**Stage 2 — production, AUTH ON (not yet possible).**
-- Requires PR 5 + SwiftDOSnet auth. Identity `OK`, `authMode: token`, valid
-  Bearer token, rotation with two vendor tokens. This is the stage that closes
-  #221 — never a merge.
+**Stage 2 — production, AUTH ON (PR 5 client built; blocked on vendor auth + the private path).**
+- Requires the SwiftDOSnet auth build, `authMode: token`, a valid Bearer token
+  and the chosen private path. The issue closes only after this stage passes.
+- Identity `OK`, the strip shows `AUTH TOKEN`, every surface answers; lookups,
+  sales, staff, menu-links and dockets use the token.
+- Prove the failure path with a wrong token: every surface returns
+  `AUTH FAILED — CHECK THE SWIFTPOS TOKEN` (dockets pauses auto-refresh), not a
+  generic 502 and not the vendor body.
+- Prove rotation: create `hhh-b`, save it in HHH (no outage), then remove
+  `hhh-a`; the strip stays green and the data routes keep answering.
+- Confirm the base URL is the API-only endpoint (never the GUI) and that no
+  Cloudflare sidecar fronts this link.
 
 Evidence: health JSON, request status codes, and screenshots. Test data only;
 no live venue data leaves the site.
 
 ---
 
-## 9 · Read-only and safety notes
+## 10 · Read-only and safety notes
 
 - Every POS call is **read-only**. Nothing writes to SwiftPOS or SwiftDOSnet;
   stock drawdown is a report, never a deduction (#116).
-- HHH ships `AUTH NONE` until PR 5; the SwiftDOSNet v1 contract supports
-  `authMode: none | token`, and its token auth is the vendor-side prerequisite.
-  Keep the link private and never expose port 5080 publicly.
+- HHH supports `AUTH NONE` and `AUTH TOKEN`; production requires `AUTH TOKEN`
+  and the vendor's auth build. Keep the link private and never expose port 5080
+  publicly.
 - Sales/docket dates follow SwiftDOSnet's wall clock; the app assumes it matches
   the venue timezone.
 - A multi-location report is capped (16 calls, 4 at a time) and partial-aware.

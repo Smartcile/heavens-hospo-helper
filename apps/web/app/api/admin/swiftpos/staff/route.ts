@@ -5,8 +5,9 @@ import { prisma } from '@hospo-ops/db'
 import bcrypt from 'bcryptjs'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { fetchLookups } from '@/lib/swiftpos.server'
+import { fetchLookups, swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import { swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import { encryptSecret } from '@/lib/secret-encryption.server'
 import {
   buildClerkRows,
@@ -39,29 +40,34 @@ export async function GET(req: NextRequest) {
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: { id: true, name: true, swiftPosBaseUrl: true },
+    select: {
+      id: true,
+      name: true,
+      swiftPosBaseUrl: true,
+      swiftPosAuthMode: true,
+      swiftPosAuthToken: true,
+    },
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
-  if (!venue.swiftPosBaseUrl) {
+  const linked = swiftPosConnectionFromVenue(venue)
+  if (!linked) {
     return NextResponse.json(
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
     )
   }
 
-  const identity = await resolveSwiftPosIdentity(venue.swiftPosBaseUrl)
+  const identity = await resolveSwiftPosIdentity(linked.connection)
   if (!identity.canProceed) {
     return NextResponse.json({ error: identity.message, identity }, { status: 409 })
   }
 
   let raw: unknown
   try {
-    raw = await fetchLookups(venue.swiftPosBaseUrl)
+    raw = await fetchLookups(linked.connection)
   } catch (e) {
-    return NextResponse.json(
-      { error: `COULD NOT REACH SWIFTDOSNET: ${(e as Error).message}` },
-      { status: 502 },
-    )
+    const failure = swiftPosFailureResponse(e)
+    return NextResponse.json(failure.body, { status: failure.status })
   }
 
   const staff = await prisma.staff.findMany({
@@ -73,7 +79,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     venueId,
     venueName: venue.name,
-    baseUrl: venue.swiftPosBaseUrl,
+    baseUrl: linked.baseUrl,
     rows: buildClerkRows(parseClerks(raw), staff),
     staff,
   })

@@ -4,8 +4,9 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { fetchProducts } from '@/lib/swiftpos.server'
+import { fetchProducts, swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import { swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import { buildProductLinks } from '@/lib/swiftpos-products'
 
 // The SwiftPOS ↔ product mapping view. Reads the SwiftDOSnet product master and
@@ -30,29 +31,34 @@ export async function GET(req: NextRequest) {
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: { id: true, name: true, swiftPosBaseUrl: true },
+    select: {
+      id: true,
+      name: true,
+      swiftPosBaseUrl: true,
+      swiftPosAuthMode: true,
+      swiftPosAuthToken: true,
+    },
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
-  if (!venue.swiftPosBaseUrl) {
+  const linked = swiftPosConnectionFromVenue(venue)
+  if (!linked) {
     return NextResponse.json(
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
     )
   }
 
-  const identity = await resolveSwiftPosIdentity(venue.swiftPosBaseUrl)
+  const identity = await resolveSwiftPosIdentity(linked.connection)
   if (!identity.canProceed) {
     return NextResponse.json({ error: identity.message, identity }, { status: 409 })
   }
 
   let products
   try {
-    products = await fetchProducts(venue.swiftPosBaseUrl)
+    products = await fetchProducts(linked.connection)
   } catch (e) {
-    return NextResponse.json(
-      { error: `COULD NOT REACH SWIFTDOSNET: ${(e as Error).message}` },
-      { status: 502 },
-    )
+    const failure = swiftPosFailureResponse(e)
+    return NextResponse.json(failure.body, { status: failure.status })
   }
 
   const menuItems = await prisma.menuItem.findMany({
@@ -64,7 +70,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     venueId,
     venueName: venue.name,
-    baseUrl: venue.swiftPosBaseUrl,
+    baseUrl: linked.baseUrl,
     total: products.total,
     truncated: products.truncated,
     menuItems,

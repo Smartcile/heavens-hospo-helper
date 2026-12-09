@@ -8,8 +8,9 @@
 // Prisma/network — never import from a client component.
 
 import { prisma } from '@hospo-ops/db'
-import { fetchProductSales, isSwiftPosAuthFailure } from '@/lib/swiftpos.server'
+import { fetchProductSales, isSwiftPosAuthFailure, swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import { swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import {
   SWIFTPOS_REPEATABLE_LOCATION,
   SWIFTPOS_REPORT_CONCURRENCY,
@@ -36,6 +37,8 @@ export interface SwiftPosSalesVenue {
   swiftPosBaseUrl: string | null
   timezone: string
   swiftPosLastCheck: unknown
+  swiftPosAuthMode?: string | null
+  swiftPosAuthToken?: string | null
 }
 
 export interface SwiftPosSalesReportSuccess {
@@ -76,7 +79,14 @@ export async function runSwiftPosSalesReport(options: {
 }): Promise<SwiftPosSalesReportResult> {
   const venue = options.venue ?? await prisma.venue.findUnique({
     where: { id: options.venueId },
-    select: { id: true, swiftPosBaseUrl: true, timezone: true, swiftPosLastCheck: true },
+    select: {
+      id: true,
+      swiftPosBaseUrl: true,
+      timezone: true,
+      swiftPosLastCheck: true,
+      swiftPosAuthMode: true,
+      swiftPosAuthToken: true,
+    },
   })
   if (!venue) return { ok: false, status: 404, body: { error: 'Venue not found' } }
   if (!venue.swiftPosBaseUrl) {
@@ -94,13 +104,23 @@ export async function runSwiftPosSalesReport(options: {
 
   // Prove the target is SwiftDOSnet before calling it. MISSING (older build)
   // and UNREACHABLE proceed; a wrong service, a version mismatch or a vendor
-  // AUTH REQUIRED mode fails closed instead of firing doomed requests.
-  const identity = await resolveSwiftPosIdentity(venue.swiftPosBaseUrl)
+  // AUTH REQUIRED mode (with no HHH token) fails closed instead of firing
+  // doomed requests. The connection carries the token for every call.
+  const linked = swiftPosConnectionFromVenue(venue)
+  if (!linked) {
+    return {
+      ok: false,
+      status: 400,
+      body: { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
+    }
+  }
+  const connection = linked.connection
+  const identity = await resolveSwiftPosIdentity(connection)
   if (!identity.canProceed) {
     return { ok: false, status: 409, body: { error: identity.message, identity } }
   }
 
-  const baseUrl = venue.swiftPosBaseUrl
+  const baseUrl = linked.baseUrl
   const startedAt = Date.now()
   let results: SwiftPosGroupOutcome[]
   try {
@@ -109,7 +129,7 @@ export async function runSwiftPosSalesReport(options: {
       SWIFTPOS_REPORT_CONCURRENCY,
       async (target): Promise<SwiftPosGroupOutcome> => {
         try {
-          const fetched = await fetchProductSales(baseUrl, options.from, options.to, {
+          const fetched = await fetchProductSales(connection, options.from, options.to, {
             location: target.location,
             terminal: target.terminal,
             locations: target.locations,
@@ -124,11 +144,8 @@ export async function runSwiftPosSalesReport(options: {
     )
   } catch (e) {
     if (isSwiftPosAuthFailure(e)) {
-      return {
-        ok: false,
-        status: 502,
-        body: { error: `AUTH FAILED — CHECK THE SWIFTPOS LINK: ${(e as Error).message}` },
-      }
+      const failure = swiftPosFailureResponse(e)
+      return { ok: false, status: failure.status, body: failure.body }
     }
     return {
       ok: false,

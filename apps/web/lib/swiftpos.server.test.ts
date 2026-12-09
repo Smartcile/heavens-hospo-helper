@@ -2,11 +2,15 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   PRODUCT_MAX_PAGES,
   fetchKitchenDockets,
+  fetchLookups,
   fetchProductSales,
   fetchProducts,
   fetchSwiftPosProbe,
   isSwiftPosAuthFailure,
+  swiftPosFailureResponse,
+  SwiftPosHttpError,
 } from '@/lib/swiftpos.server'
+import { SWIFTPOS_AUTH_FAILED_MESSAGE } from '@/lib/swiftpos-connection'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -225,5 +229,104 @@ describe('fetchSwiftPosProbe', () => {
 
     const probe = await fetchSwiftPosProbe('http://swift:5080', '/api/health')
     expect(probe).toEqual({ httpStatus: null, body: null })
+  })
+})
+
+describe('SwiftPosConnection auth', () => {
+  const TOKEN = 'sdos_SecretBearerToken1234'
+  const CONNECTION = {
+    baseUrl: 'http://swift:5080',
+    authMode: 'TOKEN' as const,
+    authToken: TOKEN,
+  }
+
+  it('injects the Bearer header on every call and never puts the token in a URL', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      if (String(url).includes('/api/products')) {
+        return Promise.resolve(jsonResponse({ rows: [], hasMore: false }))
+      }
+      return Promise.resolve(jsonResponse([]))
+    }) as unknown as typeof fetch
+
+    await fetchLookups(CONNECTION)
+    await fetchProducts(CONNECTION)
+    await fetchProductSales(CONNECTION, '2026-11-01', '2026-11-02')
+    await fetchKitchenDockets(CONNECTION, null, '2026-11-02 18:00')
+    await fetchSwiftPosProbe(CONNECTION, '/api/health')
+
+    expect(calls).toHaveLength(5)
+    for (const call of calls) {
+      const headers = (call.init?.headers ?? {}) as Record<string, string>
+      expect(headers.Authorization).toBe(`Bearer ${TOKEN}`)
+      expect(call.url).not.toContain(TOKEN)
+    }
+  })
+
+  it('sends no Authorization header for AUTH NONE (or a TOKEN mode with no token)', async () => {
+    const calls: Array<{ init?: RequestInit }> = []
+    globalThis.fetch = vi.fn((_url: string, init?: RequestInit) => {
+      calls.push({ init })
+      return Promise.resolve(jsonResponse({}))
+    }) as unknown as typeof fetch
+
+    await fetchLookups('http://swift:5080')
+    await fetchLookups({ baseUrl: 'http://swift:5080', authMode: 'TOKEN', authToken: null })
+
+    expect((calls[0].init?.headers ?? {}) as Record<string, string>).not.toHaveProperty('Authorization')
+    expect((calls[1].init?.headers ?? {}) as Record<string, string>).not.toHaveProperty('Authorization')
+  })
+
+  it('maps a 401 to a typed auth error without echoing the vendor body', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ error: 'AUTH_INVALID', detail: 'token leaked in detail' }, 401)),
+    ) as unknown as typeof fetch
+
+    const failure = await fetchLookups(CONNECTION).catch((e: unknown) => e)
+
+    expect(failure).toBeInstanceOf(SwiftPosHttpError)
+    const error = failure as SwiftPosHttpError
+    expect(error.authCode).toBe('AUTH_INVALID')
+    expect(isSwiftPosAuthFailure(error)).toBe(true)
+    expect(error.message).not.toContain('AUTH_INVALID')
+    expect(error.message).not.toContain('leaked')
+    expect(swiftPosFailureResponse(error)).toEqual({
+      status: 502,
+      body: {
+        error: SWIFTPOS_AUTH_FAILED_MESSAGE,
+        authFailed: true,
+        vendorCode: 'AUTH_INVALID',
+      },
+    })
+  })
+
+  it('maps a 403 to SCOPE_DENIED', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ error: 'SCOPE_DENIED' }, 403)),
+    ) as unknown as typeof fetch
+
+    const failure = await fetchProductSales(CONNECTION, '2026-11-01', '2026-11-02').catch(
+      (e: unknown) => e,
+    )
+    expect(failure).toBeInstanceOf(SwiftPosHttpError)
+    expect((failure as SwiftPosHttpError).authCode).toBe('SCOPE_DENIED')
+    expect((failure as SwiftPosHttpError).status).toBe(403)
+  })
+
+  it('keeps the vendor detail for a non-auth failure', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ title: 'Sales unavailable', detail: 'SQL is down' }, 503)),
+    ) as unknown as typeof fetch
+
+    const failure = await fetchProductSales(CONNECTION, '2026-11-01', '2026-11-02').catch(
+      (e: unknown) => e,
+    )
+    expect(isSwiftPosAuthFailure(failure)).toBe(false)
+    expect((failure as Error).message).toContain('SQL is down')
+    expect(swiftPosFailureResponse(failure)).toEqual({
+      status: 502,
+      body: { error: `COULD NOT REACH SWIFTDOSNET: ${(failure as Error).message}` },
+    })
   })
 })

@@ -18,6 +18,7 @@ vi.mock('@/lib/swiftpos-identity.server', () => ({
 }))
 
 import { runSwiftPosSalesReport } from '@/lib/swiftpos-sales.server'
+import { SwiftPosHttpError } from '@/lib/swiftpos.server'
 
 const venue = (overrides: Record<string, unknown> = {}) => ({
   id: 'v1',
@@ -122,6 +123,27 @@ describe('runSwiftPosSalesReport', () => {
       expect(result.status).toBe(502)
       expect(result.body.error).toContain('COULD NOT REACH SWIFTDOSNET')
       expect(result.body.failures).toHaveLength(2)
+    }
+  })
+
+  it('aborts the whole report on an auth failure instead of a per-location failure', async () => {
+    mocks.fetchProductSales.mockRejectedValue(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_INVALID'),
+    )
+    const result = await runSwiftPosSalesReport({
+      venueId: 'v1',
+      from: '2026-11-01',
+      to: '2026-11-02',
+      locations: [1, 2],
+    })
+
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.status).toBe(502)
+      expect(result.body.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+      expect(result.body.authFailed).toBe(true)
+      expect(result.body.vendorCode).toBe('AUTH_INVALID')
+      expect(result.body.failures).toBeUndefined()
     }
   })
 })

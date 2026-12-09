@@ -31,6 +31,7 @@ vi.mock('@/lib/swiftpos-consumption.server', () => ({
 
 import { SwiftPosHttpError } from '@/lib/swiftpos.server'
 import { GET } from './route'
+import { encryptSecret } from '@/lib/secret-encryption.server'
 
 function session(role: 'ADMIN' | 'MANAGER', homeVenueId: string, availableVenueIds: string[]) {
   return {
@@ -50,6 +51,8 @@ function request(path: string, cookies?: Record<string, string>): NextRequest {
 const venue = (id: string, overrides: Record<string, unknown> = {}) => ({
   id,
   swiftPosBaseUrl: `http://swift-${id.toLowerCase()}:5080`,
+  swiftPosAuthMode: 'NONE',
+  swiftPosAuthToken: null,
   timezone: 'Pacific/Auckland',
   swiftPosLastCheck: null,
   ...overrides,
@@ -130,7 +133,7 @@ describe('GET /api/admin/swiftpos/sales hardening', () => {
       expect.objectContaining({ where: { id: 'B' } }),
     )
     expect(mocks.fetchProductSales).toHaveBeenCalledWith(
-      'http://swift-b:5080',
+      expect.objectContaining({ baseUrl: 'http://swift-b:5080' }),
       '2026-11-01',
       '2026-11-02',
       expect.objectContaining({ location: null, terminal: null }),
@@ -245,14 +248,14 @@ describe('GET /api/admin/swiftpos/sales multi-location', () => {
     expect(mocks.fetchProductSales).toHaveBeenCalledTimes(2)
     expect(mocks.fetchProductSales).toHaveBeenNthCalledWith(
       1,
-      'http://swift-a:5080',
+      expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
       '2026-11-01',
       '2026-11-02',
       expect.objectContaining({ location: 1, terminal: 5 }),
     )
     expect(mocks.fetchProductSales).toHaveBeenNthCalledWith(
       2,
-      'http://swift-a:5080',
+      expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
       '2026-11-01',
       '2026-11-02',
       expect.objectContaining({ location: 2, terminal: 5 }),
@@ -340,30 +343,55 @@ describe('GET /api/admin/swiftpos/sales multi-location', () => {
 
   it('aborts the whole report on an auth failure (auth is global, not per location)', async () => {
     mocks.fetchProductSales.mockRejectedValue(
-      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized'),
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_INVALID'),
     )
 
     const res = await GET(
       request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02&location=1&location=2'),
     )
+    const body = await res.json()
 
     expect(res.status).toBe(502)
-    expect((await res.json()).error).toContain('AUTH FAILED')
+    expect(body.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(body.authFailed).toBe(true)
+    expect(body.vendorCode).toBe('AUTH_INVALID')
     expect(mocks.prisma.menuItem.findMany).not.toHaveBeenCalled()
   })
 
   it('aborts on a 403 (scope denied) the same way', async () => {
     mocks.fetchProductSales.mockRejectedValue(
-      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden'),
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden', 'SCOPE_DENIED'),
     )
 
     const res = await GET(
       request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02&location=1&location=2'),
     )
+    const body = await res.json()
 
     expect(res.status).toBe(502)
-    expect((await res.json()).error).toContain('AUTH FAILED')
+    expect(body.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(body.authFailed).toBe(true)
+    expect(body.vendorCode).toBe('SCOPE_DENIED')
     expect(mocks.prisma.menuItem.findMany).not.toHaveBeenCalled()
+  })
+
+  it('passes the stored Bearer token to the sales call on a TOKEN-mode venue', async () => {
+    const token = 'sdos_SalesToken1234'
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(token) }),
+    )
+
+    const res = await GET(
+      request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02'),
+    )
+
+    expect(res.status).toBe(200)
+    expect(mocks.fetchProductSales).toHaveBeenCalledWith(
+      expect.objectContaining({ authMode: 'TOKEN', authToken: token }),
+      '2026-11-01',
+      '2026-11-02',
+      expect.any(Object),
+    )
   })
 
   it('returns a 502 with every failure when no combination succeeded', async () => {
