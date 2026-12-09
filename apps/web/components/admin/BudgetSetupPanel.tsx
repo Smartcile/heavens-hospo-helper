@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { BudgetLinesPanel } from '@/components/admin/BudgetLinesPanel'
+import { formatBudgetMoney as money } from '@/lib/budget-math'
 import type { DayWeight } from '@/lib/budget-math'
 
 interface Department { id: string; name: string; venueId: string }
@@ -44,10 +45,6 @@ interface Props {
   message: string
   year: number
   month: number
-}
-
-function money(n: number) {
-  return n.toLocaleString('en-NZ', { style: 'currency', currency: 'NZD', maximumFractionDigits: 0 })
 }
 
 const DAY_LABELS: { key: keyof DayWeight; label: string }[] = [
@@ -290,7 +287,7 @@ export function BudgetSetupPanel({
                 <Button size="sm" variant="ghost" onClick={onSave} loading={saving}>SAVE</Button>
                 <Button size="sm" variant="danger" onClick={onDelete}>DELETE</Button>
                 {message && (
-                  <span className={`font-mono text-xs ${message === 'SAVED' || message === 'GENERATED' || message.startsWith('SYNCED') ? 'text-success' : 'text-danger'}`}>{message}</span>
+                  <span className={`font-mono text-xs ${message.startsWith('SAVED') || message.startsWith('GENERATED') || message.startsWith('REGENERATED') || message.startsWith('SYNCED') ? 'text-success' : 'text-danger'}`}>{message}</span>
                 )}
               </div>
             </div>

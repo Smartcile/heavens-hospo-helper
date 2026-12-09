@@ -7,13 +7,15 @@ import { BudgetDailyGrid } from '@/components/admin/BudgetDailyGrid'
 import type { BudgetDayState } from '@/components/admin/BudgetDailyGrid'
 import { BudgetSyncModal } from '@/components/admin/BudgetSyncModal'
 import { getActiveVenueId } from '@/lib/active-venue'
-import { generateDailyBudgetsNormalized, computeBreakdowns } from '@/lib/budget-math'
+import { generateDailyBudgetsNormalized, computeBreakdowns, formatBudgetMoney } from '@/lib/budget-math'
 import type {
   DayWeight,
   BudgetMathResultWithBreakdowns,
   BreakdownInput,
 } from '@/lib/budget-math'
 import type { BudgetEventsSummary } from '@/lib/budget-events'
+import { findLegacyAmountDifferences } from '@/lib/budget-legacy'
+import type { LegacyAmountDifference } from '@/lib/budget-legacy'
 
 interface Venue { id: string; name: string }
 interface Department { id: string; name: string; venueId: string }
@@ -81,6 +83,9 @@ export function BudgetPageClient({
   // the GET and never derived from a mutation response (#295).
   const [dayState, setDayState] = useState<BudgetDayState[]>([])
   const [events, setEvents] = useState<BudgetEventsSummary | null>(null)
+  // Legacy saved REVENUE amounts that differ from the weights (#295). Shows a
+  // KEEP AS PINS / REGENERATE prompt so regenerating never silently rewrites them.
+  const [legacyDiffs, setLegacyDiffs] = useState<LegacyAmountDifference[]>([])
 
   const buildGenerated = useCallback((
     nextDays: BudgetDayState[],
@@ -136,7 +141,7 @@ export function BudgetPageClient({
       setPeriod(null); setTotalBudget(0); setBreakdownCategories([])
       setDailyWeights(DEFAULT_WEIGHTS); setAllocations([])
       setGeneratedResult(null); setRevenueCategoryId(crypto.randomUUID())
-      setDayState([]); setEvents(null)
+      setDayState([]); setEvents(null); setLegacyDiffs([])
       setLoading(false); return
     }
 
@@ -178,8 +183,18 @@ export function BudgetPageClient({
         const built = buildGenerated(nextDays, revId, p.totalBudget, weights, cats, loadedAllocations)
         setAllocations(built.allocations)
         setGeneratedResult(built.result)
+        const storedRevenue = new Map(
+          p.allocations
+            .filter((a: ApiAllocation) => a.budgetCategoryId === revId)
+            .map((a: ApiAllocation) => [a.budgetDayId, a.amount])
+        )
+        const generatedRevenue = new Map(
+          built.result.allocations.map((day) => [day.dayId, day.revenue])
+        )
+        setLegacyDiffs(findLegacyAmountDifferences(nextDays, storedRevenue, generatedRevenue))
       } else {
         setGeneratedResult(null)
+        setLegacyDiffs([])
       }
     } else {
       setTotalBudget(0)
@@ -189,7 +204,7 @@ export function BudgetPageClient({
         })))
       } else { setBreakdownCategories([]) }
       setDailyWeights(DEFAULT_WEIGHTS); setAllocations([]); setGeneratedResult(null)
-      setDayState([])
+      setDayState([]); setLegacyDiffs([])
     }
     setLoading(false)
   }, [year, month, role, sessionVenueId, selectedVenueId, buildGenerated])
@@ -209,7 +224,7 @@ export function BudgetPageClient({
     setSelectedVenueId(vid); setPeriod(null); setTotalBudget(0); setBreakdownCategories([])
     setDailyWeights(DEFAULT_WEIGHTS); setAllocations([]); setGeneratedResult(null)
     setRevenueCategoryId(crypto.randomUUID()); setDepartments([])
-    setDayState([]); setEvents(null)
+    setDayState([]); setEvents(null); setLegacyDiffs([])
   }
 
   function handleDepartmentsLoad(deps: Department[]) { setDepartments(deps) }
@@ -224,8 +239,8 @@ export function BudgetPageClient({
     ]
   }
 
-  function buildDayPayload() {
-    return dayState.map((d) => ({
+  function buildDayPayload(days: BudgetDayState[]) {
+    return days.map((d) => ({
       id: d.id,
       isWorkingDay: d.isWorkingDay,
       label: d.label,
@@ -244,6 +259,7 @@ export function BudgetPageClient({
     const built = buildGenerated(nextDays, revId, budget, weights, cats, noteSource)
     setAllocations(built.allocations)
     setGeneratedResult(built.result)
+    return built
   }
 
   async function handleGenerate() {
@@ -255,7 +271,7 @@ export function BudgetPageClient({
     const saveR = await fetch(`/api/admin/budget/${period.id}`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        totalBudget, dailyWeights, categories: buildCatPayload(), days: buildDayPayload(),
+        totalBudget, dailyWeights, categories: buildCatPayload(), days: buildDayPayload(dayState),
       }),
     })
     if (!saveR.ok) { setGenerating(false); setMessage('SAVE FAILED'); return }
@@ -285,19 +301,59 @@ export function BudgetPageClient({
     setGenerating(false); setMessage('GENERATED')
   }
 
-  async function handleSave() {
-    if (!period) return
+  /**
+   * The one PUT used by SAVE and the legacy-amount choices (KEEP AS PINS /
+   * REGENERATE). Takes explicit day/allocation payloads because those choices
+   * compute the new state before it reaches `useState`.
+   */
+  async function persistMonth(
+    nextDays: BudgetDayState[],
+    nextAllocations: AllocationEntry[],
+  ): Promise<boolean> {
+    if (!period) return false
     setSaving(true); setMessage('')
-    const dayPayload = buildDayPayload()
-    const allocPayload = allocations.map((a) => ({
+    const allocPayload = nextAllocations.map((a) => ({
       budgetDayId: a.budgetDayId, budgetCategoryId: a.categoryId, amount: a.amount, note: a.note || null,
     }))
     const r = await fetch(`/api/admin/budget/${period.id}`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ totalBudget, dailyWeights, categories: buildCatPayload(), days: dayPayload, allocations: allocPayload }),
+      body: JSON.stringify({
+        totalBudget, dailyWeights, categories: buildCatPayload(),
+        days: buildDayPayload(nextDays), allocations: allocPayload,
+      }),
     })
     setSaving(false)
-    if (r.ok) { await load(); setMessage('SAVED') } else { setMessage('SAVE FAILED') }
+    return r.ok
+  }
+
+  async function handleSave() {
+    if (!period) return
+    const ok = await persistMonth(dayState, allocations)
+    if (ok) { await load(); setMessage('SAVED') } else { setMessage('SAVE FAILED') }
+  }
+
+  /** Keep the stored legacy REVENUE amounts by turning each differing day into an exact pin, then persist. */
+  async function handleLegacyKeepAsPins() {
+    if (!period || legacyDiffs.length === 0) return
+    const pinByDay = new Map(legacyDiffs.map((diff) => [diff.dayId, diff.storedAmount]))
+    const nextDays = dayState.map((d) =>
+      pinByDay.has(d.id) ? { ...d, pinnedAmount: pinByDay.get(d.id)! } : d
+    )
+    const built = applyGenerated(nextDays, revenueCategoryId, totalBudget, dailyWeights, breakdownCategories, allocations)
+    setDayState(nextDays)
+    const ok = await persistMonth(nextDays, built.allocations)
+    if (ok) { await load(); setMessage('SAVED LEGACY AMOUNTS AS PINS') } else { setMessage('SAVE FAILED') }
+  }
+
+  /** Overwrite the stored legacy amounts with the weight/pin-derived grid, then persist. */
+  async function handleLegacyRegenerate() {
+    if (!period || legacyDiffs.length === 0) return
+    const diffIds = new Set(legacyDiffs.map((diff) => diff.dayId))
+    const nextDays = dayState.map((d) => (diffIds.has(d.id) ? { ...d, pinnedAmount: null } : d))
+    const built = applyGenerated(nextDays, revenueCategoryId, totalBudget, dailyWeights, breakdownCategories, allocations)
+    setDayState(nextDays)
+    const ok = await persistMonth(nextDays, built.allocations)
+    if (ok) { await load(); setMessage('REGENERATED FROM WEIGHTS') } else { setMessage('SAVE FAILED') }
   }
 
   function handleOpenSyncModal() {
@@ -319,7 +375,7 @@ export function BudgetPageClient({
       setPeriod(null); setTotalBudget(0); setBreakdownCategories([])
       setDailyWeights(DEFAULT_WEIGHTS); setAllocations([]); setGeneratedResult(null)
       setRevenueCategoryId(crypto.randomUUID()); setMessage('DELETED')
-      setDayState([]); setEvents(null)
+      setDayState([]); setEvents(null); setLegacyDiffs([])
     } else { setMessage('DELETE FAILED') }
   }
 
@@ -368,6 +424,35 @@ export function BudgetPageClient({
             generating={generating}
             saving={saving}
             message={message} year={year} month={month} />
+          {generatedResult && legacyDiffs.length > 0 && (
+            <div className="border border-warning bg-warning/10 px-3 py-2 space-y-2">
+              <p className="font-mono text-xs text-warning">
+                SAVED REVENUE DIFFERS FROM THE DAILY WEIGHTS ON {legacyDiffs.length} DAY{legacyDiffs.length === 1 ? '' : 'S'}
+                {' '}(EG {formatBudgetMoney(legacyDiffs[0].storedAmount)} SAVED, {formatBudgetMoney(legacyDiffs[0].generatedAmount)} FROM THE WEIGHTS).
+              </p>
+              <p className="font-mono text-xs text-grey-light">
+                KEEP THE SAVED AMOUNTS AS PINS, OR REGENERATE FROM THE WEIGHTS.
+              </p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleLegacyKeepAsPins}
+                  disabled={saving}
+                  className="font-mono text-xs uppercase border border-warning text-warning px-3 py-1.5 hover:bg-warning hover:text-black transition-colors disabled:opacity-40"
+                >
+                  KEEP AS PINS
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLegacyRegenerate}
+                  disabled={saving}
+                  className="font-mono text-xs uppercase border border-grey-mid text-white px-3 py-1.5 hover:border-white transition-colors disabled:opacity-40"
+                >
+                  REGENERATE
+                </button>
+              </div>
+            </div>
+          )}
           {generatedResult && (
             <BudgetDailyGrid
               result={generatedResult}

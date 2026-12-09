@@ -135,14 +135,64 @@ describe('PUT /api/admin/budget/[id] — day label/pin (#295)', () => {
     expect(tx.budgetDayAllocation.updateMany).not.toHaveBeenCalled()
   })
 
-  it('returns the saved period with the new day columns and 401s without a session', async () => {
+  it('leaves label and pinnedAmount untouched when an old client omits them', async () => {
+    await PUT(
+      putReq({ days: [{ id: 'd1', isWorkingDay: true }] }),
+      { params: { id: 'p1' } },
+    )
+    expect(tx.budgetDay.updateMany).toHaveBeenCalledWith({
+      where: { id: 'd1', budgetPeriodId: 'p1' },
+      data: { isWorkingDay: true },
+    })
+  })
+
+  it('clears a label and pin when the payload explicitly sends null', async () => {
+    await PUT(
+      putReq({ days: [{ id: 'd1', isWorkingDay: true, label: null, pinnedAmount: null }] }),
+      { params: { id: 'p1' } },
+    )
+    expect(tx.budgetDay.updateMany).toHaveBeenCalledWith({
+      where: { id: 'd1', budgetPeriodId: 'p1' },
+      data: { isWorkingDay: true, label: null, pinnedAmount: null },
+    })
+  })
+
+  it('forces pinnedAmount null on a closed day even when the pin is omitted', async () => {
+    await PUT(
+      putReq({ days: [{ id: 'd1', isWorkingDay: false }] }),
+      { params: { id: 'p1' } },
+    )
+    expect(tx.budgetDay.updateMany).toHaveBeenCalledWith({
+      where: { id: 'd1', budgetPeriodId: 'p1' },
+      data: { isWorkingDay: false, pinnedAmount: null },
+    })
+  })
+
+  it('persists the submitted values and re-reads the saved period', async () => {
     const res = await PUT(
       putReq({ days: [{ id: 'd1', isWorkingDay: false, label: 'CHRISTMAS DAY — CLOSED', pinnedAmount: 0 }] }),
       { params: { id: 'p1' } },
     )
+    expect(res.status).toBe(200)
+    expect(tx.budgetDay.updateMany).toHaveBeenCalledWith({
+      where: { id: 'd1', budgetPeriodId: 'p1' },
+      data: { isWorkingDay: false, label: 'CHRISTMAS DAY — CLOSED', pinnedAmount: null },
+    })
     const body = await res.json()
-    expect(body.period.days[0]).toMatchObject({ label: 'CHRISTMAS DAY — CLOSED', pinnedAmount: null })
+    expect(body.period).toBeTruthy()
+  })
 
+  it('403s a MANAGER whose venue does not own the period', async () => {
+    getServerSession.mockResolvedValue({ user: { id: 'm1', role: 'MANAGER', venueId: 'v2' } })
+    const res = await PUT(
+      putReq({ days: [{ id: 'd1', isWorkingDay: true }] }),
+      { params: { id: 'p1' } },
+    )
+    expect(res.status).toBe(403)
+    expect(tx.budgetDay.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('401s without a session', async () => {
     getServerSession.mockResolvedValue(null)
     expect((await PUT(putReq({}), { params: { id: 'p1' } })).status).toBe(401)
   })

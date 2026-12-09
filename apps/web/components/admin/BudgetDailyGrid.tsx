@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { formatBudgetMoney } from '@/lib/budget-math'
 import type { BudgetMathResultWithBreakdowns, DailyBudgetWithBreakdowns } from '@/lib/budget-math'
 import { describeBudgetEventCounts, type BudgetEventsSummary } from '@/lib/budget-events'
 
@@ -40,14 +41,6 @@ interface Props {
   onToggleClosed: (dayId: string) => void
   onLabelChange: (dayId: string, label: string) => void
   onPinChange: (dayId: string, value: string) => void
-}
-
-function money(n: number) {
-  return n.toLocaleString('en-NZ', { style: 'currency', currency: 'NZD', maximumFractionDigits: 0 })
-}
-
-function moneyExact(n: number) {
-  return n.toLocaleString('en-NZ', { style: 'currency', currency: 'NZD', minimumFractionDigits: 0, maximumFractionDigits: 0 })
 }
 
 function getISOWeek(d: Date): number {
@@ -138,12 +131,12 @@ export function BudgetDailyGrid({
     for (const cat of breakdownCategories) {
       if (cat.percentage <= 0) continue
       const amt = Math.round(revenue * (cat.percentage / 100))
-      parts.push(`${cat.name}: ${moneyExact(amt)}`)
+      parts.push(`${cat.name}: ${formatBudgetMoney(amt)}`)
       total += amt
     }
     const rem = revenue - total
     if (rem > 0 || breakdownCategories.some((c) => c.percentage <= 0)) {
-      parts.push(`REMAINDER: ${moneyExact(Math.max(0, rem))}`)
+      parts.push(`REMAINDER: ${formatBudgetMoney(Math.max(0, rem))}`)
     }
     return parts.join(' | ')
   }
@@ -153,14 +146,14 @@ export function BudgetDailyGrid({
       {overspend > 0 && (
         <div className="border border-danger bg-danger/10 px-3 py-2">
           <p className="font-mono text-xs text-danger">
-            PINS EXCEED THE TOTAL BUDGET BY {money(overspend)} — OPEN UNPINNED DAYS WILL BE $0.
+            PINS EXCEED THE TOTAL BUDGET BY {formatBudgetMoney(overspend)} — OPEN UNPINNED DAYS WILL BE $0.
           </p>
         </div>
       )}
       {overspend <= 0 && openUnpinned.length === 0 && unallocated > 0 && (
         <div className="border border-warning bg-warning/10 px-3 py-2">
           <p className="font-mono text-xs text-warning">
-            NO OPEN UNPINNED DAY LEFT — {money(unallocated)} OF BUDGET IS UNALLOCATED.
+            NO OPEN UNPINNED DAY LEFT — {formatBudgetMoney(unallocated)} OF BUDGET IS UNALLOCATED.
           </p>
         </div>
       )}
@@ -191,7 +184,7 @@ export function BudgetDailyGrid({
             <div className="px-3 py-1.5 bg-grey-dark/30 border-b border-grey-mid flex items-center justify-between">
               <span className="font-mono text-xs uppercase text-grey-light tracking-wider">{week.label}</span>
               <span className="font-mono text-xs text-white">
-                {money(week.days.reduce((sum, day) => sum + (day.isWorkingDay ? (hasAnyAllocations ? getAllocAmount(day.dayId, revenueCategoryId) : day.revenue) : 0), 0))}
+                {formatBudgetMoney(week.days.reduce((sum, day) => sum + (day.isWorkingDay ? (hasAnyAllocations ? getAllocAmount(day.dayId, revenueCategoryId) : day.revenue) : 0), 0))}
               </span>
             </div>
             <div className="divide-y divide-grey-mid">
@@ -208,7 +201,7 @@ export function BudgetDailyGrid({
                 const expanded = expandedDays.has(day.dayId)
 
                 return (
-                  <div key={day.dayId} className={`${closed ? 'opacity-40' : ''} ${weekend ? 'bg-black/20' : ''}`}>
+                  <div key={day.dayId} className={`${closed ? 'bg-grey-dark/20' : ''} ${weekend ? 'bg-black/20' : ''}`}>
                     <div className="px-3 py-2 space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-mono text-xs text-white w-6 text-right">{dayNum}</span>
@@ -247,7 +240,7 @@ export function BudgetDailyGrid({
                               placeholder="AUTO"
                               className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1 w-28 outline-none focus:border-white placeholder:text-grey-light"
                             />
-                            <span className="font-mono text-xs text-white">{money(revenue)}</span>
+                            <span className="font-mono text-xs text-white">{formatBudgetMoney(revenue)}</span>
                           </>
                         )}
                       </div>

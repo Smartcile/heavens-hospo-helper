@@ -327,6 +327,11 @@ with an expandable list of titles, times and pax, plus month totals by room, so 
 days can be weighted. Multi-day and all-day events are handled; soft-deleted events are
 ignored.
 
+If a month was saved by the old editor (custom per-day amounts before pins existed), a
+banner offers **KEEP AS PINS** (turn each saved amount into an exact day pin) or
+**REGENERATE** (replace them with the weight/pin-derived grid). Either choice is saved
+immediately, so reopening the month never silently changes it.
+
 **Sync breakdowns** across months: set up categories once, click **↻ SYNC BREAKDOWNS**
 to copy them to all months in the venue. Percentages sync too. When browsing to a month
 without a budget, the API auto-copies breakdowns from the most recent period that has them.

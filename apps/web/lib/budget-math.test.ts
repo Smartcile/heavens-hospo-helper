@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { generateDailyBudgetsNormalized, computeBreakdowns } from '@/lib/budget-math'
+import { generateDailyBudgetsNormalized, computeBreakdowns, formatBudgetMoney } from '@/lib/budget-math'
 import type { CategoryInput, DayInput, BreakdownInput } from '@/lib/budget-math'
 
 const revenueCat: CategoryInput = { id: 'rev', name: 'REVENUE', percentage: 100 }
@@ -154,6 +154,37 @@ describe('generateDailyBudgetsNormalized — pinned and closed days (#295)', () 
     expect(result.metadata.allocatedTotal).toBe(50500)
     expect(pinnedStyle.metadata.allocatedTotal).toBe(50321)
     expect(result.metadata.allocatedTotal % 500).toBe(0)
+  })
+
+  it('takes back rounding overshoot instead of overspending (negative residual)', () => {
+    // 22 Mondays at weight 15: each rounds $2,272.73 up to $2,500 → $55,000.
+    const days: DayInput[] = Array.from({ length: 22 }, (_, i) => ({
+      id: `m${i + 1}`,
+      date: new Date(Date.UTC(2026, 6, i + 1)),
+      dayOfWeek: 1,
+      isWorkingDay: true,
+    }))
+    const weights = { mon: 15, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0, sun: 0 }
+    const result = generateDailyBudgetsNormalized(50000, [revenueCat], weights, days, undefined, new Map())
+
+    expect(result.metadata.allocatedTotal).toBe(50000)
+    expect(result.metadata.variance).toBe(0)
+    // The $5,000 overshoot is removed from the highest-weight (earliest) days,
+    // never leaving a negative day.
+    const totals = result.allocations.map((a) => a.dayTotal)
+    expect(totals.every((t) => t >= 0)).toBe(true)
+    expect(totals.reduce((sum, t) => sum + t, 0)).toBe(50000)
+    expect(totals.slice(0, 2)).toEqual([0, 0])
+    expect(totals[2]).toBe(2500)
+  })
+})
+
+describe('formatBudgetMoney', () => {
+  it('keeps whole dollars compact and shows cents when the amount has them', () => {
+    expect(formatBudgetMoney(2500)).toBe('$2,500')
+    expect(formatBudgetMoney(0)).toBe('$0')
+    expect(formatBudgetMoney(12.5)).toBe('$12.50')
+    expect(formatBudgetMoney(1234.56)).toBe('$1,234.56')
   })
 })
 

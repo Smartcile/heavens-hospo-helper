@@ -1,5 +1,20 @@
 const DAY_NAMES = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const
 
+/**
+ * Budget money formatter. Whole-dollar amounts stay compact ($2,500); a pinned
+ * amount (or a total that carries one) can have cents, so those are shown with
+ * two decimals ($12.50) instead of being silently rounded away.
+ */
+export function formatBudgetMoney(value: number): string {
+  const hasCents = Math.abs(value - Math.round(value)) >= 0.005
+  return value.toLocaleString('en-NZ', {
+    style: 'currency',
+    currency: 'NZD',
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: hasCents ? 2 : 0,
+  })
+}
+
 export interface DayWeight {
   mon: number
   tue: number

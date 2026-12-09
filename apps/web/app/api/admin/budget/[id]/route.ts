@@ -83,19 +83,33 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }))
 
   // Day label: trim, uppercase, 80-char cap, blank → null. Pin: finite ≥ 0,
-  // else null; a closed day always forces null so a pin cannot survive a close.
-  const normalizedDays = days?.map((d) => ({
-    id: d.id,
-    isWorkingDay: !!d.isWorkingDay,
-    label: typeof d.label === 'string' && d.label.trim()
-      ? d.label.trim().toUpperCase().slice(0, 80)
-      : null,
-    pinnedAmount:
-      d.isWorkingDay && typeof d.pinnedAmount === 'number' &&
-      Number.isFinite(d.pinnedAmount) && d.pinnedAmount >= 0
-        ? d.pinnedAmount
-        : null,
-  }))
+  // else null. Only touch a field the payload actually carries, so an old
+  // client sending `{ id, isWorkingDay }` cannot wipe a label/pin; closing a
+  // day always forces `pinnedAmount: null`.
+  const normalizedDays = days?.map((d) => {
+    const normalized: {
+      id: string
+      isWorkingDay: boolean
+      label?: string | null
+      pinnedAmount?: number | null
+    } = { id: d.id, isWorkingDay: !!d.isWorkingDay }
+    if ('label' in d) {
+      normalized.label = typeof d.label === 'string' && d.label.trim()
+        ? d.label.trim().toUpperCase().slice(0, 80)
+        : null
+    }
+    if (!d.isWorkingDay) {
+      normalized.pinnedAmount = null
+    } else if ('pinnedAmount' in d) {
+      normalized.pinnedAmount =
+        typeof d.pinnedAmount === 'number' &&
+        Number.isFinite(d.pinnedAmount) &&
+        d.pinnedAmount >= 0
+          ? d.pinnedAmount
+          : null
+    }
+    return normalized
+  })
 
   await prisma.$transaction(async (tx) => {
     await tx.budgetPeriod.update({
@@ -149,8 +163,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
           where: { id: d.id, budgetPeriodId: params.id },
           data: {
             isWorkingDay: d.isWorkingDay,
-            label: d.label,
-            pinnedAmount: d.pinnedAmount,
+            ...(d.label !== undefined ? { label: d.label } : {}),
+            ...(d.pinnedAmount !== undefined ? { pinnedAmount: d.pinnedAmount } : {}),
           },
         })
         if (updated.count > 0 && !d.isWorkingDay) closedDayIds.push(d.id)
