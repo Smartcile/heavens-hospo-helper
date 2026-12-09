@@ -13,6 +13,7 @@ import { CustomerDrawer } from '@/components/admin/CustomerDrawer'
 import { planAutoSeat } from '@/lib/auto-seat'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { serviceWindowsForDate, bookableSlotsForService, type ServiceWindow } from '@/lib/service-windows'
+import { areaOptionLabel } from '@/lib/area-combinations'
 
 interface BookingTable { id: string; setupItem: { id: string; assignedNumber: string | null; label: string | null } }
 interface BookingOrderItem { id: string; menuItemId: string; productName: string | null; qty: number; unitPrice: number | null; allergenNote: string | null; customerNote: string | null }
@@ -28,7 +29,11 @@ interface Booking {
   orders: BookingOrder[]
 }
 
-interface AreaLite { id: string; name: string }
+interface AreaLite {
+  id: string
+  name: string
+  components?: Array<{ id: string; name: string }>
+}
 
 /** "HOUSE BURGER ×2" lines for the linked pre-order(s), null when none. */
 function preOrderLines(b: Booking): string[] | null {
@@ -1164,7 +1169,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
               options={[{ value: '', label: '— SELECT A SERVICE —' }, ...services.map((s) => ({ value: s.id, label: s.name }))]} />
           )}
           <Select label="ROOM (OPTIONAL)" aria-label="Room" value={formAreaId} onChange={(e) => setFormAreaId(e.target.value)}
-            options={[{ value: '', label: '— NO ROOM —' }, ...areas.map((a) => ({ value: a.id, label: a.name }))]} />
+            options={[{ value: '', label: '— NO ROOM —' }, ...areas.map((a) => ({ value: a.id, label: areaOptionLabel(a) }))]} />
           {!editing && formServiceId && (
             <Panel variant="outline" padding="xs" className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">

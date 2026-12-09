@@ -130,6 +130,11 @@ export function SpaceAvailabilityModal({
                     </div>
                     <Button size="sm" variant="ghost" onClick={() => startHold(room)}>+ CREATE BOOKING</Button>
                   </div>
+                  {(room.components?.length ?? 0) > 0 && (
+                    <p className="px-2 py-0.5 font-mono text-2xs uppercase text-grey-light" data-testid={`space-room-components-${room.areaId}`}>
+                      COMPONENTS: {room.components!.join(' + ')}
+                    </p>
+                  )}
                   {room.items.length === 0 ? (
                     <p className="font-mono text-2xs uppercase text-grey-light px-2 py-1.5">NOTHING BOOKED</p>
                   ) : room.items.map(row)}

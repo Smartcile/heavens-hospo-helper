@@ -13,6 +13,8 @@ export interface SpaceAreaLike {
   /** The venue that owns the room (activities may be from another shared venue). */
   ownerVenueId?: string | null
   sortOrder?: number | null
+  /** Live component rooms when this room is a combination (#304). */
+  components?: Array<{ name: string }>
 }
 
 export interface SpaceEventLike {
@@ -59,6 +61,8 @@ export interface SpaceRoom {
   name: string
   colour: string | null
   ownerVenueId: string | null
+  /** Component room names when this is a combined room (#304). */
+  components: string[]
   items: SpaceItem[]
 }
 
@@ -168,6 +172,7 @@ export function spaceAvailabilityForDay(input: {
       name: area.name,
       colour: area.colour ?? null,
       ownerVenueId: area.ownerVenueId ?? null,
+      components: (area.components ?? []).map((c) => c.name),
       items: (byArea.get(area.id) ?? []).sort(
         (a, b) => itemSortKey(a).localeCompare(itemSortKey(b)) || a.title.localeCompare(b.title),
       ),
