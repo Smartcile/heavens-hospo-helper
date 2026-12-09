@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
+import { InUseBlockersModal } from '@/components/ui/InUseBlockersModal'
+import { FLOORPLAN_IN_USE_ERROR, summariseFloorPlanBlockers, type FloorPlanBlocker } from '@/lib/floorplan-usage'
 
 const FloorPlanEditor = dynamic(
   () => import('@/components/admin/FloorPlanEditor').then((m) => m.FloorPlanEditor),
@@ -32,6 +34,7 @@ export function FloorPlansClient({ role, venueId: sessionVenueId }: { role: stri
   const [plans, setPlans] = useState<PlanSummary[]>([])
   const [sections, setSections] = useState<Section[]>([])
   const [editingPlan, setEditingPlan] = useState<FullPlan | null>(null)
+  const [deleteBlocked, setDeleteBlocked] = useState<{ name: string; blockers: FloorPlanBlocker[] } | null>(null)
 
   const [createOpen, setCreateOpen] = useState(false)
   const [createForm, setCreateForm] = useState({ name: '', slug: '', roomWidth: '2000', roomDepth: '1500', gridUnit: '50' })
@@ -78,9 +81,17 @@ export function FloorPlansClient({ role, venueId: sessionVenueId }: { role: stri
     }
   }
 
-  async function handleDeletePlan(id: string) {
+  async function handleDeletePlan(id: string, name: string) {
     if (!confirm('DELETE THIS FLOOR PLAN AND ALL ELEMENTS?')) return
-    await fetch(`/api/admin/floorplan/${id}`, { method: 'DELETE' })
+    const r = await fetch(`/api/admin/floorplan/${id}`, { method: 'DELETE' })
+    if (r.status === 409) {
+      const body = await r.json().catch(() => null)
+      if (body?.error === FLOORPLAN_IN_USE_ERROR && Array.isArray(body.blockers)) {
+        // Still referenced: show what uses it instead of pretending it deleted.
+        setDeleteBlocked({ name, blockers: body.blockers })
+        return
+      }
+    }
     loadPlans()
   }
 
@@ -124,7 +135,7 @@ export function FloorPlansClient({ role, venueId: sessionVenueId }: { role: stri
               </div>
               <div className="flex flex-wrap gap-3 pt-1">
                 <button onClick={() => setEditingPlan({ id: p.id, name: p.name, slug: p.slug, isDefault: p.isDefault, roomWidth: p.roomWidth, roomDepth: p.roomDepth, gridUnit: p.gridUnit })} className="font-mono text-xs uppercase text-grey-light hover:text-white">EDIT</button>
-                <button onClick={() => handleDeletePlan(p.id)} className="font-mono text-xs uppercase text-grey-light hover:text-danger">DELETE</button>
+                <button onClick={() => handleDeletePlan(p.id, p.name)} className="font-mono text-xs uppercase text-grey-light hover:text-danger">DELETE</button>
               </div>
             </div>
           ))}
@@ -147,6 +158,15 @@ export function FloorPlansClient({ role, venueId: sessionVenueId }: { role: stri
           </div>
         </div>
       </Modal>
+
+      <InUseBlockersModal
+        open={!!deleteBlocked}
+        title="FLOOR PLAN IS STILL IN USE"
+        name={deleteBlocked?.name ?? ''}
+        summary={deleteBlocked ? summariseFloorPlanBlockers(deleteBlocked.blockers, 'plan') : ''}
+        blockers={deleteBlocked?.blockers ?? []}
+        onClose={() => setDeleteBlocked(null)}
+      />
     </div>
   )
 }

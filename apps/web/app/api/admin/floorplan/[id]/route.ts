@@ -5,6 +5,8 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { UNDERLAY_MAX_SCALE, UNDERLAY_MIN_SCALE } from '@/lib/floorplan-underlay'
+import { FLOORPLAN_IN_USE_ERROR } from '@/lib/floorplan-usage'
+import { findFloorPlanBlockers } from '@/lib/floorplan-usage.server'
 
 interface Params { params: { id: string } }
 
@@ -112,18 +114,60 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, _req, 'floorplans.plans.edit')
   if (denied) return denied
 
-  await prisma.floorPlan.update({
-    where: { id: params.id },
-    data: {
-      deletedAt: new Date(),
-      isActive: false,
-    },
+  const existing = await prisma.floorPlan.findFirst({
+    where: { id: params.id, deletedAt: null },
+    select: { id: true, venueId: true },
   })
+  if (!existing) return NextResponse.json({ error: 'Floor plan not found' }, { status: 404 })
 
-  // Soft-delete all elements
-  await prisma.floorPlanElement.updateMany({
-    where: { floorPlanId: params.id, deletedAt: null },
-    data: { deletedAt: new Date(), isActive: false },
+  // Same venue check as PUT: a plan from an inaccessible venue is refused.
+  if (!getAccessibleVenueIds(session).includes(existing.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  // A plan that rooms, events, services, bookings or templates still resolve
+  // through cannot be deleted — it would silently strand them (#122).
+  const blockers = await findFloorPlanBlockers(params.id)
+  if (blockers.length > 0) {
+    return NextResponse.json({ error: FLOORPLAN_IN_USE_ERROR, blockers }, { status: 409 })
+  }
+
+  // One transaction so a plan never disappears while its layouts/items linger.
+  const now = new Date()
+  await prisma.$transaction(async (tx) => {
+    await tx.floorPlanElement.updateMany({
+      where: { floorPlanId: params.id, deletedAt: null },
+      data: { deletedAt: now, isActive: false },
+    })
+    await tx.sectionBoundary.updateMany({
+      where: { floorPlanId: params.id, deletedAt: null },
+      data: { deletedAt: now },
+    })
+
+    const setups = await tx.floorPlanSetup.findMany({
+      where: { floorPlanId: params.id, deletedAt: null },
+      select: { id: true },
+    })
+    const setupIds = setups.map((s) => s.id)
+    if (setupIds.length > 0) {
+      await tx.setupItem.updateMany({
+        where: { setupId: { in: setupIds }, deletedAt: null },
+        data: { deletedAt: now, isActive: false },
+      })
+      await tx.tableGroup.updateMany({
+        where: { setupId: { in: setupIds }, deletedAt: null },
+        data: { deletedAt: now },
+      })
+      await tx.floorPlanSetup.updateMany({
+        where: { id: { in: setupIds } },
+        data: { deletedAt: now, isActive: false },
+      })
+    }
+
+    await tx.floorPlan.update({
+      where: { id: params.id },
+      data: { deletedAt: now, isActive: false },
+    })
   })
 
   return NextResponse.json({ success: true })

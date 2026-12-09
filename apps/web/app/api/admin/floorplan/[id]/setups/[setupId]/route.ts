@@ -4,6 +4,8 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { normaliseRoomSetupInput } from '@/lib/room-setup'
+import { FLOORPLAN_IN_USE_ERROR } from '@/lib/floorplan-usage'
+import { findFloorPlanSetupBlockers } from '@/lib/floorplan-usage.server'
 
 interface Params { params: { id: string; setupId: string } }
 
@@ -140,14 +142,26 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     )
   }
 
+  // A layout that events, services, bookings or templates still resolve through
+  // cannot be deleted — it would silently strand them (#122).
+  const blockers = await findFloorPlanSetupBlockers(params.setupId)
+  if (blockers.length > 0) {
+    return NextResponse.json({ error: FLOORPLAN_IN_USE_ERROR, blockers }, { status: 409 })
+  }
+
+  const now = new Date()
   await prisma.$transaction(async (tx) => {
     await tx.setupItem.updateMany({
       where: { setupId: params.setupId, deletedAt: null },
-      data: { deletedAt: new Date(), isActive: false },
+      data: { deletedAt: now, isActive: false },
+    })
+    await tx.tableGroup.updateMany({
+      where: { setupId: params.setupId, deletedAt: null },
+      data: { deletedAt: now },
     })
     await tx.floorPlanSetup.update({
       where: { id: params.setupId },
-      data: { deletedAt: new Date(), isActive: false },
+      data: { deletedAt: now, isActive: false },
     })
   })
 

@@ -1,0 +1,138 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const { prisma, getServerSession, guardAccess, findFloorPlanSetupBlockers } = vi.hoisted(() => ({
+  prisma: {
+    floorPlanSetup: { findFirst: vi.fn(), update: vi.fn() },
+    setupItem: { updateMany: vi.fn() },
+    tableGroup: { updateMany: vi.fn() },
+    $transaction: vi.fn(),
+  },
+  getServerSession: vi.fn(),
+  guardAccess: vi.fn(),
+  findFloorPlanSetupBlockers: vi.fn(),
+}))
+
+vi.mock('next-auth', () => ({ getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@hospo-ops/db', () => ({ prisma }))
+vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/floorplan-usage.server', () => ({ findFloorPlanSetupBlockers }))
+
+import { DELETE } from './route'
+
+const adminSession = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } }
+const managerSession = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1' } }
+
+const params = { params: { id: 'plan-1', setupId: 's-event' } }
+const deleteReq = () =>
+  new NextRequest('http://localhost/api/admin/floorplan/plan-1/setups/s-event', { method: 'DELETE' })
+
+describe('DELETE /api/admin/floorplan/[id]/setups/[setupId]', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue(adminSession)
+    guardAccess.mockResolvedValue(null)
+    findFloorPlanSetupBlockers.mockResolvedValue([])
+    prisma.floorPlanSetup.findFirst.mockResolvedValue({
+      id: 's-event',
+      isDefault: false,
+      floorPlan: { venueId: 'v1' },
+    })
+    prisma.floorPlanSetup.update.mockResolvedValue({ id: 's-event', deletedAt: new Date() })
+    prisma.setupItem.updateMany.mockResolvedValue({ count: 2 })
+    prisma.tableGroup.updateMany.mockResolvedValue({ count: 1 })
+    prisma.$transaction.mockImplementation(async (cb: (tx: typeof prisma) => unknown) => cb(prisma))
+  })
+
+  it('rejects an unauthenticated request', async () => {
+    getServerSession.mockResolvedValue(null)
+    expect((await DELETE(deleteReq(), params)).status).toBe(401)
+    expect(prisma.floorPlanSetup.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('honours the permission guard', async () => {
+    guardAccess.mockResolvedValue(new Response('Forbidden', { status: 403 }) as never)
+    expect((await DELETE(deleteReq(), params)).status).toBe(403)
+    expect(prisma.floorPlanSetup.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('404s a missing or deleted layout', async () => {
+    prisma.floorPlanSetup.findFirst.mockResolvedValue(null)
+
+    expect((await DELETE(deleteReq(), params)).status).toBe(404)
+    expect(findFloorPlanSetupBlockers).not.toHaveBeenCalled()
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('blocks a manager deleting another venue’s layout', async () => {
+    getServerSession.mockResolvedValue(managerSession)
+    prisma.floorPlanSetup.findFirst.mockResolvedValue({
+      id: 's-event',
+      isDefault: false,
+      floorPlan: { venueId: 'v2' },
+    })
+
+    expect((await DELETE(deleteReq(), params)).status).toBe(403)
+    expect(findFloorPlanSetupBlockers).not.toHaveBeenCalled()
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('keeps the default-layout 409 ahead of the usage check', async () => {
+    prisma.floorPlanSetup.findFirst.mockResolvedValue({
+      id: 's-event',
+      isDefault: true,
+      floorPlan: { venueId: 'v1' },
+    })
+
+    const res = await DELETE(deleteReq(), params)
+    const body = await res.json()
+
+    expect(res.status).toBe(409)
+    expect(body.error).toContain('DEFAULT LAYOUT CANNOT BE DELETED')
+    expect(findFloorPlanSetupBlockers).not.toHaveBeenCalled()
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('returns 409 with the blockers and writes nothing when the layout is in use', async () => {
+    findFloorPlanSetupBlockers.mockResolvedValue([
+      { kind: 'BOOKING', count: 2, label: 'Used by 2 bookings', href: '/admin/ops?tab=bookings' },
+      { kind: 'EVENT', count: 1, label: 'Used by an event', href: '/admin/events?tab=events' },
+    ])
+
+    const res = await DELETE(deleteReq(), params)
+    const body = await res.json()
+
+    expect(res.status).toBe(409)
+    expect(body).toEqual({
+      error: 'IN USE',
+      blockers: [
+        { kind: 'BOOKING', count: 2, label: 'Used by 2 bookings', href: '/admin/ops?tab=bookings' },
+        { kind: 'EVENT', count: 1, label: 'Used by an event', href: '/admin/events?tab=events' },
+      ],
+    })
+    expect(findFloorPlanSetupBlockers).toHaveBeenCalledWith('s-event')
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+    expect(prisma.setupItem.updateMany).not.toHaveBeenCalled()
+    expect(prisma.floorPlanSetup.update).not.toHaveBeenCalled()
+  })
+
+  it('soft-deletes the layout, its items and its table groups in one transaction', async () => {
+    const res = await DELETE(deleteReq(), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
+    expect(prisma.setupItem.updateMany).toHaveBeenCalledWith({
+      where: { setupId: 's-event', deletedAt: null },
+      data: { deletedAt: expect.any(Date), isActive: false },
+    })
+    expect(prisma.tableGroup.updateMany).toHaveBeenCalledWith({
+      where: { setupId: 's-event', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    })
+    expect(prisma.floorPlanSetup.update).toHaveBeenCalledWith({
+      where: { id: 's-event' },
+      data: { deletedAt: expect.any(Date), isActive: false },
+    })
+  })
+})
