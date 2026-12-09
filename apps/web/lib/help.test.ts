@@ -84,6 +84,30 @@ describe('content pack', () => {
     expect(article?.bodyHtml).toContain('ADMIN')
   })
 
+  it('documents the current Team & pay tab set', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'team-roster-availability')
+    expect(article?.bodyHtml).toContain('eight tabs')
+    for (const label of [
+      'STAFF',
+      'ROSTER',
+      'MEETINGS',
+      'AVAILABILITY',
+      'CLOCKS',
+      'BREACHES',
+      'STAFF BREACHES',
+      'PAYROLL',
+    ]) {
+      expect(article?.bodyHtml).toContain(label)
+    }
+    expect(article?.bodyHtml).not.toContain('five tabs')
+  })
+
+  it('names the meetings hub by its real nav label', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'meetings')
+    expect(article?.bodyHtml).toContain('ROSTER &amp; PAY')
+    expect(article?.bodyHtml).not.toContain('Team &amp; pay')
+  })
+
   it('uses lists, not tables, in every body (the sanitiser drops table tags)', () => {
     for (const article of HELP_ARTICLES) {
       expect(article.bodyHtml).not.toMatch(/<table|<thead|<td/i)

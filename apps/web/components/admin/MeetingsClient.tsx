@@ -70,7 +70,13 @@ function defaultPeriod(dateKey: string): { from: string; to: string } {
   return { from: from.toISOString().slice(0, 10), to: dateKey }
 }
 
-function MetricsGroups({ groups }: { groups: MeetingMetricsSnapshot['groups'] }) {
+function MetricsGroups({
+  groups,
+  timezone,
+}: {
+  groups: MeetingMetricsSnapshot['groups']
+  timezone?: string
+}) {
   if (groups.length === 0) {
     return <p className="font-mono text-xs text-grey-light">NO METRIC GROUPS CAPTURED.</p>
   }
@@ -91,8 +97,8 @@ function MetricsGroups({ groups }: { groups: MeetingMetricsSnapshot['groups'] })
               {group.complete === false && (
                 <span className="font-mono text-2xs uppercase border border-warning/50 px-1.5 py-0.5 text-warning">PARTIAL</span>
               )}
-              {capturedLabel(group.capturedAt) && (
-                <span className="font-mono text-2xs uppercase text-grey-light">{capturedLabel(group.capturedAt)}</span>
+              {capturedLabel(group.capturedAt, timezone) && (
+                <span className="font-mono text-2xs uppercase text-grey-light">{capturedLabel(group.capturedAt, timezone)}</span>
               )}
             </div>
           </div>
@@ -609,7 +615,7 @@ export function MeetingsClient({ role, sessionVenueId, defaultVenueId, canManage
                 {busy === 'preview' ? 'READING_' : 'PREVIEW DATA'}
               </button>
             </div>
-            {preview && <MetricsGroups groups={preview.groups} />}
+            {preview && <MetricsGroups groups={preview.groups} timezone={preview.timezone} />}
           </div>
           <div className="border-t border-grey-mid pt-3">
             <button
@@ -840,7 +846,10 @@ export function MeetingsClient({ role, sessionVenueId, defaultVenueId, canManage
                         {busy === block.id ? 'REFRESHING_' : 'REFRESH DATA'}
                       </button>
                     )}
-                    <MetricsGroups groups={((block.config as unknown as MeetingMetricsSnapshot)?.groups ?? [])} />
+                    <MetricsGroups
+                      groups={((block.config as unknown as MeetingMetricsSnapshot)?.groups ?? [])}
+                      timezone={(block.config as unknown as MeetingMetricsSnapshot)?.timezone}
+                    />
                   </div>
                 )}
 

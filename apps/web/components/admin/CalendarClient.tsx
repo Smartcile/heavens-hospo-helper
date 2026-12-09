@@ -103,7 +103,19 @@ function describeRecurrenceLabel(n: { startsAt: string; recurrenceRule: string |
   }) ?? 'REPEATS'
 }
 
-export function CalendarClient({ role, sessionVenueId, defaultVenueId, canNotify = false }: { role: string; sessionVenueId: string; defaultVenueId?: string; canNotify?: boolean }) {
+export function CalendarClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  canNotify = false,
+  canViewMeetings = false,
+}: {
+  role: string
+  sessionVenueId: string
+  defaultVenueId?: string
+  canNotify?: boolean
+  canViewMeetings?: boolean
+}) {
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
   const [month, setMonth] = useState(now.getMonth() + 1) // 1-12
@@ -543,12 +555,12 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId, canNotify
                   {showNotifications && data && data.notifications.length > 1 && (
                     <div className="font-mono text-xs text-grey-light">+{data.notifications.length - 1} NOTIFICATION{data.notifications.length - 1 > 1 ? 'S' : ''}</div>
                   )}
-                  {data?.meetings?.slice(0, 1).map((m) => (
+                  {canViewMeetings && data?.meetings?.slice(0, 1).map((m) => (
                     <div key={m.id} className="font-mono text-xs text-accent truncate leading-tight">
                       ◊ {m.time ? `${m.time} ` : ''}{m.title}
                     </div>
                   ))}
-                  {data && (data.meetings?.length ?? 0) > 1 && (
+                  {canViewMeetings && data && (data.meetings?.length ?? 0) > 1 && (
                     <div className="font-mono text-xs text-grey-light">+{(data.meetings?.length ?? 0) - 1} MEETING{(data.meetings?.length ?? 0) - 1 > 1 ? 'S' : ''}</div>
                   )}
                 </button>
@@ -565,7 +577,7 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId, canNotify
         <span><span className="text-accent">▮</span> DUTIES DUE</span>
         <span><span className="text-accent">◆</span> IMPORTED EVENT</span>
         <span><span className="text-warning">▲</span> STAFF EVENT</span>
-        <span><span className="text-accent">◊</span> MEETING</span>
+        {canViewMeetings && <span><span className="text-accent">◊</span> MEETING</span>}
         <button
           type="button"
           onClick={() => setShowNotifications((v) => !v)}

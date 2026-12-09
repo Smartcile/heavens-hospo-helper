@@ -126,7 +126,7 @@ describe('CalendarClient', () => {
 
   it('shows a meeting line, the legend and a day-modal link to the Team tab', async () => {
     mockCalendar([], [MEETING])
-    render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewMeetings />)
 
     expect(await screen.findByText(/◊ 09:00 WEEKLY MANAGERS/)).toBeInTheDocument()
     expect(screen.getByText('MEETING')).toBeInTheDocument()
@@ -140,9 +140,18 @@ describe('CalendarClient', () => {
 
   it('caps meetings at one grid line and shows +N', async () => {
     mockCalendar([], [MEETING, { ...MEETING, id: 'meeting-2', title: 'FOH WRAP', time: '16:00' }])
-    render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewMeetings />)
     expect(await screen.findByText(/◊ 09:00 WEEKLY MANAGERS/)).toBeInTheDocument()
     expect(screen.queryByText(/16:00 FOH WRAP/)).not.toBeInTheDocument()
     expect(screen.getByText('+1 MEETING')).toBeInTheDocument()
+  })
+
+  it('never renders the meeting lane or legend without team.meetings.view', async () => {
+    mockCalendar([], [MEETING])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+    // Wait for the grid, then assert no meeting content leaked into it.
+    await screen.findByText('SUN')
+    expect(screen.queryByText(/WEEKLY MANAGERS/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/◊ MEETING/)).not.toBeInTheDocument()
   })
 })

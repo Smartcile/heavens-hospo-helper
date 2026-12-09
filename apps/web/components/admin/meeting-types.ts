@@ -98,6 +98,7 @@ export interface MeetingMetricsPreviewDTO {
   capturedAt: string
   period: { from: string; to: string }
   groups: MeetingMetricsSnapshot['groups']
+  timezone?: string
 }
 
 export type { MeetingMetricsSnapshot }

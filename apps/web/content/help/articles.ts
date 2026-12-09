@@ -497,7 +497,7 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
     sortOrder: 300,
     bodyHtml: [
       '<h2>Roster &amp; availability</h2>',
-      '<p><strong>Team</strong> has five tabs: STAFF, ROSTER, AVAILABILITY, CLOCKS and PAYROLL. This article covers the roster and availability; the other tabs have their own screens.</p>',
+      '<p><strong>Team &amp; pay</strong> has eight tabs: STAFF, ROSTER, MEETINGS, AVAILABILITY, CLOCKS, BREACHES, STAFF BREACHES and PAYROLL. This article covers the roster and availability; the other tabs have their own screens.</p>',
       '<h3>Build and publish a roster</h3>',
       '<ol>',
       '<li>Open <strong>Team → ROSTER</strong>. People are grouped by their position.</li>',
@@ -1063,10 +1063,10 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
     sortOrder: 613,
     bodyHtml: [
       '<h2>Manager meetings</h2>',
-      '<p>Manager meetings live in <strong>Team &amp; pay → MEETINGS</strong>. A meeting is not a staff event and not a customer event: it holds an agenda, a snapshot of app data, an attendee list, minutes, and action items with owners and due dates.</p>',
+      '<p>Manager meetings live in <strong>ROSTER &amp; PAY → MEETINGS</strong>. A meeting is not a staff event and not a customer event: it holds an agenda, a snapshot of app data, an attendee list, minutes, and action items with owners and due dates.</p>',
       '<h3>Create one</h3>',
       '<ol>',
-      '<li>Open <strong>Team &amp; pay → MEETINGS</strong>. Upcoming and past meetings are listed side by side.</li>',
+      '<li>Open <strong>ROSTER &amp; PAY → MEETINGS</strong>. Upcoming and past meetings are listed side by side.</li>',
       '<li>Click <strong>+ NEW MEETING</strong>. Enter a title, date and times (or tick ALL DAY), optionally a location and description.</li>',
       '<li>Choose a template, or leave it on the default blocks. A template copies its blocks and its default attendee list — editing the template later never changes this meeting.</li>',
       '<li>Optionally set the <strong>DATA WINDOW</strong> and click <strong>PREVIEW DATA</strong> to read the figures before saving. The window defaults to the seven days ending on the meeting date.</li>',
