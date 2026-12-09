@@ -416,7 +416,7 @@ export function SettingsClient({
       a.href = url
       const disposition = r.headers.get('Content-Disposition') ?? ''
       const match = disposition.match(/filename="(.+)"/)
-      a.download = match?.[1] ?? 'hospo-ops-backup.sql'
+      a.download = match?.[1] ?? 'hospo-ops-backup.json'
       a.click()
       URL.revokeObjectURL(url)
       setBackupMessage('DOWNLOADED')
@@ -434,7 +434,12 @@ export function SettingsClient({
     const r = await fetch('/api/admin/backup/restore', { method: 'POST', body: form })
     if (!r.ok) { const d = await r.json(); setRestoreError(d.error ?? 'RESTORE FAILED'); setRestoreLoading(false); return }
     const d = await r.json()
-    setRestoreMessage(`RESTORED · ${d.models ?? 'DATABASE'} · RE-SEEDING RECOMMENDED`)
+    const failed = Array.isArray(d.failed) ? d.failed : []
+    setRestoreMessage(
+      failed.length > 0
+        ? `RESTORED ${d.models ?? 0} TABLES · FAILED: ${failed.map((f: { model: string }) => f.model).join(', ')}`
+        : `RESTORED · ${d.models ?? 'DATABASE'} · RE-SEEDING RECOMMENDED`,
+    )
     setConfirmRestore(false); setRestoreFile(null)
     setRestoreLoading(false)
   }
@@ -704,7 +709,7 @@ export function SettingsClient({
         <div className="max-w-2xl border-l-4 border-l-grey-mid pl-4">
           <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">BACKUP & RESTORE</h2>
           <p className="font-mono text-xs text-grey-light mb-3">
-            DOWNLOAD A FULL DATABASE BACKUP. RESTORE THIS FILE ON A FRESH INSTALL TO MIGRATE ALL DATA. RESTORE DROPS AND RECREATES THE ENTIRE DATABASE — USE WITH CAUTION.
+            DOWNLOAD A JSON EXPORT OF THE WHOLE DATABASE (OPTIONALLY INCLUDING UPLOADED FILES) — THIS IS THE ONLY FORMAT RESTORE ACCEPTS. RESTORE UPSERTS BY ID AND KEEPS EXISTING ROWS; IT DOES NOT DROP THE DATABASE. FOR A SQL DUMP/RESTORE, RUN pg_dump/psql ON THE HOST.
           </p>
           <div className="space-y-4">
             {/* Backup */}
@@ -725,7 +730,7 @@ export function SettingsClient({
                 <div className="flex items-center gap-2">
                   <label className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-grey-light hover:border-white hover:text-white transition-colors cursor-pointer">
                     {restoreFile ? restoreFile.name : 'CHOOSE FILE'}
-                    <input type="file" accept=".sql,.json" className="hidden"
+                    <input type="file" accept=".json" className="hidden"
                       onChange={(e) => { const f = e.target.files?.[0]; if (f) { setRestoreFile(f); setConfirmRestore(false); setRestoreError(''); setRestoreMessage('') } }} />
                   </label>
                   {restoreFile && (
@@ -734,12 +739,12 @@ export function SettingsClient({
                 </div>
                 {restoreFile && !confirmRestore && (
                   <div className="flex items-center gap-2">
-                    <Button size="sm" variant="danger" onClick={() => setConfirmRestore(true)}>CONFIRM RESTORE — DESTROYS CURRENT DATA</Button>
+                    <Button size="sm" variant="danger" onClick={() => setConfirmRestore(true)}>CONFIRM RESTORE — UPSERTS BY ID</Button>
                   </div>
                 )}
                 {restoreFile && confirmRestore && (
                   <div className="space-y-2">
-                    <p className="font-mono text-xs text-danger font-bold uppercase">THIS WILL DELETE ALL CURRENT DATA AND REPLACE IT WITH THE BACKUP. CANNOT BE UNDONE.</p>
+                    <p className="font-mono text-xs text-danger font-bold uppercase">THIS UPSERTS EVERY ROW IN THE BACKUP BY ID. EXISTING ROWS ARE NOT DELETED. TAKE A BACKUP FIRST.</p>
                     <div className="flex items-center gap-2">
                       <Button onClick={handleRestore} loading={restoreLoading} variant="danger">RESTORE DATABASE</Button>
                       <Button size="sm" variant="ghost" onClick={() => { setConfirmRestore(false); setRestoreFile(null) }}>CANCEL</Button>
