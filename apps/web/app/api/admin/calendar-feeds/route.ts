@@ -6,6 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { areaWhereForVenues } from '@/lib/area-scope'
 import { expandRoomFeed } from '@/lib/calendar-feeds'
+import { areaCombinationInclude, mapAreaCombinationLinks } from '@/lib/area-combinations.server'
 
 type SessionLike = {
   user: { role: string; venueId: string; availableVenueIds: string[] }
@@ -43,6 +44,7 @@ export async function GET(req: NextRequest) {
         where: { deletedAt: null },
         select: { venueId: true, isOwner: true, venue: { select: { id: true, name: true } } },
       },
+      ...areaCombinationInclude,
       _count: { select: { events: { where: { deletedAt: null } } } },
     },
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
@@ -90,7 +92,7 @@ export async function GET(req: NextRequest) {
     })),
     floorPlans,
     venues,
-    areas: areas.map((a) => ({
+    areas: areas.map(({ components, partOfCombinations, ...a }) => ({
       id: a.id,
       name: a.name,
       colour: a.colour,
@@ -98,6 +100,7 @@ export async function GET(req: NextRequest) {
       floorPlanId: a.floorPlanId,
       sortOrder: a.sortOrder,
       notes: a.notes,
+      ...mapAreaCombinationLinks({ components, partOfCombinations }),
       ownerVenueId: a.venueId,
       isOwner: a.venueId === venueId,
       sharedWith: a.venueLinks

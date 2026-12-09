@@ -6,6 +6,12 @@ import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { areaWhereForVenues } from '@/lib/area-scope'
 import { expandRoomFeed } from '@/lib/calendar-feeds'
+import {
+  applyAreaCombinationSet,
+  areaCombinationInclude,
+  mapAreaCombinationLinks,
+  resolveCombinationComponents,
+} from '@/lib/area-combinations.server'
 
 type SessionLike = {
   user: { role: string; venueId: string; availableVenueIds: string[] }
@@ -29,6 +35,7 @@ async function payloadFor(venueId: string, shareableVenueIds: string[]) {
           where: { deletedAt: null },
           select: { venueId: true, isOwner: true, venue: { select: { id: true, name: true } } },
         },
+        ...areaCombinationInclude,
         feeds: {
           where: { deletedAt: null },
           orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
@@ -61,8 +68,9 @@ async function payloadFor(venueId: string, shareableVenueIds: string[]) {
   ])
   return {
     venueId,
-    areas: areas.map((a) => ({
+    areas: areas.map(({ components, partOfCombinations, ...a }) => ({
       ...a,
+      ...mapAreaCombinationLinks({ components, partOfCombinations }),
       ownerVenueId: a.venueId,
       isOwner: a.venueId === venueId,
       sharedWith: a.venueLinks
@@ -109,6 +117,7 @@ export async function POST(req: NextRequest) {
     notes?: string | null
     url?: string | null
     ivvySpaceId?: number | string | null
+    componentAreaIds?: unknown
   } | null
 
   const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
@@ -165,6 +174,19 @@ export async function POST(req: NextRequest) {
     })
   }
 
+  // A combined room (#304): the component set is validated against the venue
+  // and written with the area in the same transaction. Omitting the field
+  // creates a plain room; an empty array is the same thing.
+  let componentAreaIds: string[] = []
+  if (body?.componentAreaIds !== undefined && body.componentAreaIds !== null) {
+    const resolved = await resolveCombinationComponents({
+      venueId,
+      value: body.componentAreaIds,
+    })
+    if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: 422 })
+    componentAreaIds = resolved.ids
+  }
+
   const url = (body?.url ?? '').trim()
   const drafts = url ? expandRoomFeed(name, url) : []
   if (url && drafts.length === 0) {
@@ -207,6 +229,9 @@ export async function POST(req: NextRequest) {
     })
     // The owner link makes the shared-room union read uniform.
     await tx.areaVenue.create({ data: { areaId: created.id, venueId, isOwner: true } })
+    if (componentAreaIds.length > 0) {
+      await applyAreaCombinationSet(tx, created.id, componentAreaIds)
+    }
     for (const draft of drafts) {
       await tx.calendarFeed.create({
         data: {

@@ -5,6 +5,12 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
     area: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     areaVenue: { create: vi.fn() },
+    areaCombinationItem: {
+      findMany: vi.fn(),
+      updateMany: vi.fn(),
+      upsert: vi.fn(),
+      count: vi.fn(),
+    },
     floorPlan: { findMany: vi.fn(), findFirst: vi.fn() },
     calendarFeed: { findMany: vi.fn(), create: vi.fn() },
     venue: { findMany: vi.fn() },
@@ -37,6 +43,10 @@ beforeEach(() => {
   prisma.floorPlan.findMany.mockResolvedValue([])
   prisma.calendarFeed.findMany.mockResolvedValue([])
   prisma.venue.findMany.mockResolvedValue([{ id: 'v1', name: 'VENUE' }])
+  prisma.areaCombinationItem.findMany.mockResolvedValue([])
+  prisma.areaCombinationItem.updateMany.mockResolvedValue({ count: 0 })
+  prisma.areaCombinationItem.upsert.mockResolvedValue({})
+  prisma.areaCombinationItem.count.mockResolvedValue(0)
   prisma.$transaction.mockImplementation(async (fn: (tx: typeof prisma) => unknown) => fn(prisma))
 })
 
@@ -202,5 +212,104 @@ describe('POST /api/admin/areas', () => {
     const res = await POST(req)
     expect(res.status).toBe(403)
     expect(prisma.area.create).not.toHaveBeenCalled()
+  })
+
+  it('writes combination rows in the submitted order', async () => {
+    prisma.area.findFirst.mockResolvedValue({ sortOrder: -1 })
+    prisma.area.findMany.mockResolvedValue([
+      { id: 'c1', name: 'MAIN DINING', isActive: true, components: [] },
+      { id: 'c2', name: 'BAR', isActive: true, components: [] },
+    ])
+    prisma.area.create.mockResolvedValue({ id: 'a1' })
+    const req = new NextRequest('http://localhost/api/admin/areas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Restaurant', componentAreaIds: ['c2', 'c1'] }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(201)
+    expect(prisma.areaCombinationItem.upsert).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        create: { combinationAreaId: 'a1', componentAreaId: 'c2', sortOrder: 0 },
+      }),
+    )
+    expect(prisma.areaCombinationItem.upsert).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        create: { combinationAreaId: 'a1', componentAreaId: 'c1', sortOrder: 1 },
+      }),
+    )
+  })
+
+  it('creates a plain room when componentAreaIds is omitted', async () => {
+    prisma.area.findFirst.mockResolvedValue({ sortOrder: -1 })
+    prisma.area.create.mockResolvedValue({ id: 'a1' })
+    const req = new NextRequest('http://localhost/api/admin/areas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'PLAIN ROOM' }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(201)
+    expect(prisma.areaCombinationItem.upsert).not.toHaveBeenCalled()
+  })
+
+  it('rejects a one-room combination', async () => {
+    prisma.area.findFirst.mockResolvedValue({ sortOrder: -1 })
+    const req = new NextRequest('http://localhost/api/admin/areas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'RESTAURANT', componentAreaIds: ['c1'] }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toBe('A COMBINATION NEEDS AT LEAST TWO ROOMS')
+    expect(prisma.area.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects a component that is not a live room in this venue', async () => {
+    prisma.area.findFirst.mockResolvedValue({ sortOrder: -1 })
+    prisma.area.findMany.mockResolvedValue([])
+    const req = new NextRequest('http://localhost/api/admin/areas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'RESTAURANT', componentAreaIds: ['c1', 'c2'] }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toBe('ROOM NOT FOUND IN THIS VENUE')
+  })
+
+  it('rejects an inactive component', async () => {
+    prisma.area.findFirst.mockResolvedValue({ sortOrder: -1 })
+    prisma.area.findMany.mockResolvedValue([
+      { id: 'c1', name: 'MAIN DINING', isActive: true, components: [] },
+      { id: 'c2', name: 'BAR', isActive: false, components: [] },
+    ])
+    const req = new NextRequest('http://localhost/api/admin/areas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'RESTAURANT', componentAreaIds: ['c1', 'c2'] }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toBe('ROOM INACTIVE — ACTIVATE IT FIRST')
+  })
+
+  it('rejects a component that is already a combination', async () => {
+    prisma.area.findFirst.mockResolvedValue({ sortOrder: -1 })
+    prisma.area.findMany.mockResolvedValue([
+      { id: 'c1', name: 'MAIN DINING', isActive: true, components: [] },
+      { id: 'c2', name: 'RESTAURANT', isActive: true, components: [{ id: 'x' }] },
+    ])
+    const req = new NextRequest('http://localhost/api/admin/areas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'BIG RESTAURANT', componentAreaIds: ['c1', 'c2'] }),
+    })
+    const res = await POST(req)
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toBe('ROOM IS ALREADY A COMBINATION — ONE LEVEL ONLY')
   })
 })

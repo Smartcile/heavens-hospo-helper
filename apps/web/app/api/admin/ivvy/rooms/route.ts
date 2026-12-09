@@ -20,6 +20,8 @@ interface RoomRow {
   ivvySpaceId: number | null
   shared: boolean
   colour: string | null
+  /** Component rooms when this room is a combination (#304). */
+  components: Array<{ id: string; name: string }>
 }
 
 export async function GET(req: NextRequest) {
@@ -38,7 +40,18 @@ export async function GET(req: NextRequest) {
       ...areaWhereForVenues([scoped.venueId]),
     },
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-    select: { id: true, name: true, venueId: true, ivvySpaceId: true, colour: true },
+    select: {
+      id: true,
+      name: true,
+      venueId: true,
+      ivvySpaceId: true,
+      colour: true,
+      components: {
+        where: { deletedAt: null, componentArea: { deletedAt: null } },
+        orderBy: { sortOrder: 'asc' },
+        select: { componentArea: { select: { id: true, name: true } } },
+      },
+    },
   })
   const rooms: RoomRow[] = areas.map((a) => ({
     id: a.id,
@@ -46,6 +59,7 @@ export async function GET(req: NextRequest) {
     ivvySpaceId: a.ivvySpaceId,
     shared: a.venueId !== scoped.venueId,
     colour: a.colour,
+    components: (a.components ?? []).map((link) => link.componentArea),
   }))
 
   let spaces: Array<{ id: number; name: string }> | null = null

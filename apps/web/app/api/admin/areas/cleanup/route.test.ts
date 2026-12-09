@@ -5,6 +5,12 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
     area: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
     areaVenue: { updateMany: vi.fn() },
+    areaCombinationItem: {
+      findMany: vi.fn(),
+      updateMany: vi.fn(),
+      upsert: vi.fn(),
+      count: vi.fn(),
+    },
     calendarFeed: { updateMany: vi.fn() },
     calendarEvent: { updateMany: vi.fn() },
     $transaction: vi.fn(),
@@ -32,6 +38,12 @@ function postRequest(body: unknown): NextRequest {
   })
 }
 
+function transactionImpl(arg: unknown): unknown {
+  return typeof arg === 'function'
+    ? (arg as (tx: typeof prisma) => unknown)(prisma)
+    : Promise.all(arg as unknown[])
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   guardAccess.mockResolvedValue(null)
@@ -42,7 +54,11 @@ beforeEach(() => {
   prisma.calendarEvent.updateMany.mockResolvedValue({ count: 2 })
   prisma.areaVenue.updateMany.mockResolvedValue({ count: 1 })
   prisma.area.update.mockResolvedValue({ id: 'j1' })
-  prisma.$transaction.mockImplementation(async (ops: unknown[]) => Promise.all(ops))
+  prisma.areaCombinationItem.findMany.mockResolvedValue([])
+  prisma.areaCombinationItem.updateMany.mockResolvedValue({ count: 0 })
+  prisma.areaCombinationItem.upsert.mockResolvedValue({})
+  prisma.areaCombinationItem.count.mockResolvedValue(0)
+  prisma.$transaction.mockImplementation(transactionImpl)
 })
 
 describe('GET /api/admin/areas/cleanup', () => {
@@ -154,5 +170,50 @@ describe('POST /api/admin/areas/cleanup', () => {
     prisma.area.findFirst.mockResolvedValueOnce({ id: 'j1', venueId: 'v1', name: 'JUNK' })
     const res = await POST(postRequest({ venueId: 'v1', areaId: 'j1', action: 'DELETE' }))
     expect(res.status).toBe(400)
+  })
+
+  it('detaches combination links on REHOME and never moves them to the target', async () => {
+    prisma.area.findFirst
+      .mockResolvedValueOnce({ id: 'j1', venueId: 'v1', name: '3f9a2b7c8d1e4f5a6b7c8d9e0f1a2b3c' })
+      .mockResolvedValueOnce({ id: 'a1' })
+    prisma.areaCombinationItem.findMany.mockResolvedValue([
+      {
+        combinationAreaId: 'c1',
+        componentAreaId: 'j1',
+        combinationArea: { id: 'c1', name: 'RESTAURANT' },
+      },
+    ])
+    prisma.areaCombinationItem.count.mockResolvedValue(1)
+
+    const res = await POST(postRequest({ venueId: 'v1', areaId: 'j1', action: 'REHOME', targetAreaId: 'a1' }))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body).toMatchObject({ action: 'REHOME', combinationsAffected: 1, incomplete: ['RESTAURANT'] })
+    expect(prisma.areaCombinationItem.updateMany).toHaveBeenCalledWith({
+      where: {
+        deletedAt: null,
+        OR: [{ combinationAreaId: 'j1' }, { componentAreaId: 'j1' }],
+      },
+      data: { deletedAt: expect.any(Date) },
+    })
+    // Component links are detached, not re-pointed at the target room.
+    expect(prisma.areaCombinationItem.upsert).not.toHaveBeenCalled()
+  })
+
+  it('detaches combination links on REMOVE and reports an incomplete combination', async () => {
+    prisma.area.findFirst.mockResolvedValueOnce({ id: 'j1', venueId: 'v1', name: 'JUNK' })
+    prisma.areaCombinationItem.findMany.mockResolvedValue([
+      {
+        combinationAreaId: 'c1',
+        componentAreaId: 'j1',
+        combinationArea: { id: 'c1', name: 'RESTAURANT' },
+      },
+    ])
+    prisma.areaCombinationItem.count.mockResolvedValue(1)
+
+    const res = await POST(postRequest({ venueId: 'v1', areaId: 'j1', action: 'REMOVE' }))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body).toMatchObject({ action: 'REMOVE', combinationsAffected: 1, incomplete: ['RESTAURANT'] })
   })
 })

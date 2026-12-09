@@ -72,6 +72,8 @@ describe('GET /api/admin/calendar-feeds', () => {
         sortOrder: 0,
         notes: null,
         venueLinks: [],
+        components: [],
+        partOfCombinations: [],
         _count: { events: 0 },
       },
     ])
@@ -88,6 +90,39 @@ describe('GET /api/admin/calendar-feeds', () => {
         }),
       }),
     )
+  })
+
+  it('exposes component rooms and the combinations a room belongs to', async () => {
+    prisma.calendarFeed.findMany.mockResolvedValue([])
+    prisma.floorPlan.findMany.mockResolvedValue([])
+    prisma.area.findMany.mockResolvedValue([
+      {
+        id: 'a1',
+        venueId: 'v1',
+        name: 'RESTAURANT',
+        colour: null,
+        capacity: 120,
+        floorPlanId: null,
+        sortOrder: 0,
+        notes: null,
+        venueLinks: [],
+        components: [
+          { componentArea: { id: 'c1', name: 'MAIN DINING', colour: null, isActive: true } },
+          { componentArea: { id: 'c2', name: 'BAR', colour: null, isActive: true } },
+        ],
+        partOfCombinations: [{ combinationArea: { id: 'x1', name: 'WHOLE VENUE' } }],
+        _count: { events: 0 },
+      },
+    ])
+
+    const body = await (
+      await GET(new NextRequest('http://localhost/api/admin/calendar-feeds?venueId=v1'))
+    ).json()
+    expect(body.areas[0].components).toEqual([
+      { id: 'c1', name: 'MAIN DINING', colour: null, isActive: true },
+      { id: 'c2', name: 'BAR', colour: null, isActive: true },
+    ])
+    expect(body.areas[0].usedIn).toEqual([{ id: 'x1', name: 'WHOLE VENUE' }])
   })
 })
 
