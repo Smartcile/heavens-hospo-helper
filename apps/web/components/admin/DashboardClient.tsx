@@ -60,6 +60,14 @@ interface WidgetExtra {
   training: { summary: { green: number; yellow: number; red: number }; onShiftActionNeeded: number } | null
   parkingHealth: { ok: boolean; stale: boolean; message: string } | null
   swiftPosHealth: { ok: boolean; stale: boolean; message: string } | null
+  backupHealth: {
+    enabled: boolean
+    lastRunAt: string | null
+    lastStatus: string | null
+    lastError: string | null
+    stale: boolean
+    daysSince: number | null
+  } | null
   weather: {
     stale: boolean
     today: WeatherVerdictDay | null
@@ -183,6 +191,16 @@ export function DashboardClient({ role }: { role: string }) {
         // into `ok: false`, so this never warns on a never-configured venue.
         const swiftPosWarning =
           extra?.swiftPosHealth && !extra.swiftPosHealth.ok ? extra.swiftPosHealth : null
+        // Scheduled backups (#296 Phase 2): only present for ADMIN sessions.
+        // A failure is red; an enabled schedule with no run in >36h is amber.
+        const backupFailure =
+          extra?.backupHealth && extra.backupHealth.lastStatus === 'FAILED'
+            ? extra.backupHealth
+            : null
+        const backupWarning =
+          extra?.backupHealth && extra.backupHealth.enabled && extra.backupHealth.stale && !backupFailure
+            ? extra.backupHealth
+            : null
         // Deck verdicts (#234): a BAD day is attention-worthy; a GOOD day is
         // shown quietly in the all-clear panel. No verdict = nothing to say.
         const weatherDays: Array<{ label: string; day: WeatherVerdictDay }> = []
@@ -195,6 +213,8 @@ export function DashboardClient({ role }: { role: string }) {
           pending === 0 &&
           !parkingWarning &&
           !swiftPosWarning &&
+          !backupFailure &&
+          !backupWarning &&
           weatherBad.length === 0
         ) {
           return (
@@ -212,7 +232,7 @@ export function DashboardClient({ role }: { role: string }) {
             </Panel>
           )
         }
-        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || weatherBad.length > 0
+        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || Boolean(backupFailure) || weatherBad.length > 0
         return (
           <Panel padding="lg" className={`${danger ? 'status-bar-danger' : 'status-bar-warning'} h-full`}>
             <p className={`font-mono text-sm uppercase tracking-wider ${danger ? 'text-danger' : 'text-warning'}`}>
@@ -241,6 +261,18 @@ export function DashboardClient({ role }: { role: string }) {
             {swiftPosWarning && (
               <p className="font-mono text-xs text-danger mt-1">
                 SWIFT POS LINK — {swiftPosWarning.message}
+              </p>
+            )}
+            {backupFailure && (
+              <p className="font-mono text-xs text-danger mt-1">
+                BACKUP FAILED — {backupFailure.lastError ?? 'CHECK SETTINGS'}
+              </p>
+            )}
+            {backupWarning && (
+              <p className="font-mono text-xs text-warning mt-1">
+                {backupWarning.daysSince === null
+                  ? 'NO BACKUP HAS RUN YET'
+                  : `LAST BACKUP ${backupWarning.daysSince} DAY${backupWarning.daysSince === 1 ? '' : 'S'} AGO`}
               </p>
             )}
           </Panel>

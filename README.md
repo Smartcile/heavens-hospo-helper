@@ -882,3 +882,33 @@ docker compose exec -T db psql -U $DB_USER hospo_ops < backup-20240101.sql
 ```
 
 Set up a cron job to run the dump command daily and copy it off-server.
+
+### In-app scheduled backups
+
+**Settings → GENERAL → BACKUP & RESTORE → SCHEDULED BACKUPS** (admin only) can
+also write a backup inside the app every day. Choose the time (`DEFAULT_TIMEZONE`,
+02:00 by default), whether uploaded files are included, and how many archives to
+keep. Archives are JSON exports written to the `backups/` folder on the
+`UPLOADS_DATA` volume as `backup-YYYY-MM-DD-HHmm.json`, visible under
+**Settings → FILES → BACKUPS** and accepted by the normal restore flow. Old
+archives are pruned after a successful run; the newest is never deleted. A failed
+run is shown on the Settings panel and in the dashboard **ATTENTION** widget.
+
+If you run with `INTERNAL_CRON=false`, call `GET /api/cron/backup` with
+`Authorization: Bearer $CRON_SECRET` from your own scheduler — it runs the same
+once-per-day due check.
+
+Copy the volume off the host with your usual tool. The app never executes
+arbitrary commands and does not ship an S3 client:
+
+```bash
+# rsync the uploads volume (media + kept backups) to another machine
+rsync -a user@host:/path/to/uploads/ /backups/hospo/uploads/
+
+# or snapshot the archives with restic / borg
+restic backup /path/to/uploads/backups
+borg create /backups::hospo-{now} /path/to/uploads
+```
+
+Set `UPLOADS_DATA` to a host path (bind mount) if the host should see the
+archives directly rather than through `docker compose cp`.

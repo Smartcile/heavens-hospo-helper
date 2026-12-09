@@ -936,6 +936,8 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<h2>Settings</h2>',
       '<p><strong>Setup &amp; config → Settings</strong> holds the venue-wide configuration.</p>',
       '<ul><li><strong>GENERAL</strong> — venue details, WooCommerce, demo venue, backups, sharing, availability cut-off, worker session timeout and your password/PIN.</li><li><strong>VENUE SETUP</strong> — venues, positions (roles) and departments.</li><li><strong>STRUCTURE</strong> — the organisation tree and workflow map.</li><li><strong>UNITS, SUPPLIERS, QR CODES</strong> — inventory units, suppliers and worker login codes.</li><li><strong>SYNC</strong> — pull/products and orders, push products, and the sync log.</li><li><strong>SWIFT POS</strong> — sales, staff sync and menu links.</li><li><strong>FTP</strong> - Free the Parking (admin + unrestricted managers): access summary, customer kiosk, 90 minute carpark, 4 hour types, guest links and staff number plates.</li><li><strong>FILES</strong> — the media browser (admin only).</li></ul>',
+      '<h3>Backups</h3>',
+      '<p><strong>BACKUP &amp; RESTORE</strong> downloads a JSON export of the whole database (optionally including uploaded files) and restores that same format. <strong>SCHEDULED BACKUPS</strong> (admin only) writes the same export every day at the chosen time, keeps the newest N archives, and shows the last run, status and error. Kept archives are under <strong>FILES → BACKUPS</strong>. A failed run is also shown in the dashboard <strong>ATTENTION</strong> panel; a schedule that has not run for more than a day and a half shows there too.</p>',
     ].join(''),
   },
   {

@@ -67,8 +67,15 @@ function chipSummary(usages: FileUsage[]): { text: string; count: number }[] {
   }))
 }
 
-export function FileBrowser() {
-  const [expanded, setExpanded] = useState<Set<string>>(new Set([dirKey('media', '')]))
+export function FileBrowser({ initialRoot }: { initialRoot?: 'media' | 'backups' } = {}) {
+  const [expanded, setExpanded] = useState<Set<string>>(
+    () =>
+      new Set([
+        dirKey('media', ''),
+        // Deep link from the scheduled-backup panel opens the archives too.
+        ...(initialRoot === 'backups' ? [dirKey('backups', '')] : []),
+      ]),
+  )
   const [cache, setCache] = useState<Record<string, FileEntry[]>>({})
   const [usage, setUsage] = useState<Record<string, Record<string, FileUsage[]>>>({})
   const [loading, setLoading] = useState<Set<string>>(new Set())

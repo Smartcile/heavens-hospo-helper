@@ -99,4 +99,59 @@ describe('DashboardClient — ATTENTION widget', () => {
     await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
     expect(screen.queryByText(/SWIFT POS LINK/)).toBeNull()
   })
+
+  it('shows BACKUP FAILED with the sanitised error', async () => {
+    globalThis.fetch = mockFetch({
+      backupHealth: {
+        enabled: true,
+        lastRunAt: '2026-12-09T02:00:00.000Z',
+        lastStatus: 'FAILED',
+        lastError: 'ENOSPC: no space left on device',
+        stale: false,
+        daysSince: 0,
+      },
+    })
+
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ATTENTION NEEDED')).toBeTruthy())
+    expect(screen.getByText('BACKUP FAILED — ENOSPC: no space left on device')).toBeTruthy()
+  })
+
+  it('warns when the last backup is stale', async () => {
+    globalThis.fetch = mockFetch({
+      backupHealth: {
+        enabled: true,
+        lastRunAt: '2026-12-07T02:00:00.000Z',
+        lastStatus: 'OK',
+        lastError: null,
+        stale: true,
+        daysSince: 2,
+      },
+    })
+
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ATTENTION NEEDED')).toBeTruthy())
+    expect(screen.getByText('LAST BACKUP 2 DAYS AGO')).toBeTruthy()
+  })
+
+  it('does not warn when backups are healthy or the field is absent (manager)', async () => {
+    globalThis.fetch = mockFetch({
+      backupHealth: {
+        enabled: true,
+        lastRunAt: '2026-12-09T02:00:00.000Z',
+        lastStatus: 'OK',
+        lastError: null,
+        stale: false,
+        daysSince: 0,
+      },
+    })
+
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
+    expect(screen.queryByText(/BACKUP FAILED/)).toBeNull()
+    expect(screen.queryByText(/LAST BACKUP/)).toBeNull()
+  })
 })
