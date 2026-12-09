@@ -3244,14 +3244,14 @@ bordered (`border border-grey-mid`) so they read as buttons.
 ### Budget (Phase 4, built)
 Weighted multi-category monthly budget tool with department-linked breakdowns.
 
-**Models (4):** `BudgetPeriod` (venueId, year, month, totalBudget, dailyWeights Json), `BudgetCategory` (name, percentage, optional departmentId), `BudgetDay` (date @db.Date, isWorkingDay), `BudgetDayAllocation` (amount, note). Categories link to departments via `departmentId String?` with `'__venue__'` sentinel for venue-wide items. REVENUE is a special-cased category at 100% — always present, never removable. Soft-delete on BudgetPeriod and BudgetCategory.
+**Models (4):** `BudgetPeriod` (venueId, year, month, totalBudget, dailyWeights Json), `BudgetCategory` (name, percentage, optional departmentId), `BudgetDay` (date @db.Date, isWorkingDay, label, pinnedAmount), `BudgetDayAllocation` (amount, note). Categories link to departments via `departmentId String?` with `'__venue__'` sentinel for venue-wide items. REVENUE is a special-cased category at 100% — always present, never removable. Soft-delete on BudgetPeriod and BudgetCategory.
 
-**Math engine (`lib/budget-math.ts`):** `generateDailyBudgetsNormalized(totalBudget, categories, dailyWeights, days, existingAllocations?)` — normalizes weekday weight profile against actual working days in the month, rounds per-day REVENUE to nearest $500, and applies post-rounding correction (never under budget). `computeBreakdowns(result, breakdownCategories)` takes the REVENUE-only result and computes sub-amounts per category as `revenue × cat%` rounded $500. `BreakdownInput`, `DailyBudgetWithBreakdowns`, `BudgetMathResultWithBreakdowns` types are exported.
+**Math engine (`lib/budget-math.ts`):** `generateDailyBudgetsNormalized(totalBudget, categories, dailyWeights, days, existingAllocations?, pinnedAmounts?)` — normalizes the weekday weight profile against the open days, rounds per-day REVENUE to nearest $500, and applies post-rounding correction. With a pinned-amounts map, pinned open days keep their exact amount (no rounding), are excluded from the pool, and the remainder is distributed over open/unpinned days; the exact residual makes the month reconcile to the total when pins ≤ total. Closed days are always 0.
 
 **API routes:**
-- `GET /api/admin/budget?year=&month=&venueId=` — returns `{ period }` with allocations flattened, or `{ period: null, defaults: { categories } }` when empty — defaults auto-copied from most recent period WITH categories (`categories.some` filter skips empty periods)
+- `GET /api/admin/budget?year=&month=&venueId=` — returns `{ period }` with allocations flattened, or `{ period: null, defaults: { categories } }` when empty — defaults auto-copied from most recent period WITH categories (`categories.some` filter skips empty periods). Also returns a derived, read-only `events` summary (per-day and month totals by `Area`) for the grid overlay.
 - `POST /api/admin/budget` — create/upsert period + generate BudgetDay rows for all calendar days via `monthDays()`
-- `PUT /api/admin/budget/[id]` — bulk save via `$transaction`: upserts categories (by id with `deletedAt` restore), updates day working flags, upserts BudgetDayAllocation (by `budgetDayId_budgetCategoryId` composite key). Sanitises `departmentId`: `'__venue__'` and `''` → `null` before DB to avoid FK constraint violations
+- `PUT /api/admin/budget/[id]` — bulk save via `$transaction`: upserts categories (by id with `deletedAt` restore), updates day flags plus `label`/`pinnedAmount` (only fields present in the payload; `null` clears; a closed day forces `pinnedAmount: null`), upserts BudgetDayAllocation (by `budgetDayId_budgetCategoryId` composite key), and zeroes REVENUE allocations for closed days. Day updates are period-scoped. Sanitises `departmentId`: `'__venue__'` and `''` → `null` before DB to avoid FK constraint violations
 - `DELETE /api/admin/budget/[id]` — soft-delete via `deletedAt`
 - `POST /api/admin/budget/sync-breakdowns` — receives `{ venueId, sourceCategories }`, iterates all periods for venue, upserts categories by name match, soft-deletes unmatched
 
@@ -3259,8 +3259,8 @@ Weighted multi-category monthly budget tool with department-linked breakdowns.
 - `BudgetMonthSelector` — DateNav-styled month bar (`<< YEAR · < MONTH · THIS MONTH · MONTH > · YEAR >>`) for `/admin/budget/[year]/[month]`. The old 12-month grid landing is gone; `/admin/budget` redirects to the current month. Venue selector inline, auto-defaults to first venue for admins.
 - `BudgetSetupPanel` — 2-column dashboard: left = ALLOCATION (total budget, REVENUE locked at 100%, indented breakdown rows with department Select + `VENUE` option, auto-REMAINDER read-only row, progress bar); right = DAILY WEIGHTING (MON-SUN with 100% validation bar) + SUMMARY (TARGET/ALLOCATED/VARIANCE stats + GENERATE/SAVE/DELETE buttons). `↻ SYNC BREAKDOWNS` pushes categories to all venue months. Has a top tab bar — **ALLOCATION** (this panel) / **P&L LINES** (see below).
 - `BudgetLinesPanel` + `BudgetImportModal` — see "P&L budget lines" below.
-- `BudgetDailyGrid` — ISO week grouping into `lg:grid-cols-2` card grid. Week headers show date range + summed total. Single editable REVENUE input per day (no NOTE). Inline read-only breakdown text `BEV: $945 | REM: $2,205`. State lifted to parent — edits update `allocations` → stats recompute in SUMMARY panel.
-- `BudgetPageClient` — state coordinator. Computes `budgetStats` from `allocations` state. Manages venue selection, API load/save/delete/generate/sync flows.
+- `BudgetDailyGrid` — ISO week grouping into `lg:grid-cols-2` card grid. Week headers show date range + summed total. Each day has a CLOSED toggle, a free-text label, a REVENUE/pin input (`AUTO` when unpinned), and event chips by area with expandable title/time/pax; a month area-totals strip sits above the grid. Inline read-only breakdown text `BEV: $945 | REM: $2,205`. The legacy saved-amount banner offers KEEP AS PINS / REGENERATE. State lifted to parent — edits update `allocations` → stats recompute in SUMMARY panel.
+- `BudgetPageClient` — state coordinator. `dayState` is the single source for closed/label/pin meta; computes `budgetStats` from `allocations`; blocks SAVE/GENERATE while legacy differences are unresolved; manages venue selection, API load/save/delete/generate/sync flows.
 
 ### P&L budget lines (built 2026-08)
 
@@ -3302,6 +3302,20 @@ workbook layout; verified against the actual `mock_data/Eatery.xlsx`.
 | `/api/admin/budget-lines/[id]` | PUT, DELETE | Edit name/kind/section/parent/amount; soft-delete the whole subtree |
 | `/api/admin/budget-lines/import` | POST | base64 xlsx + venueId + year → parse preview (no writes) |
 | `/api/admin/budget-lines/import/commit` | POST | Preview selections → create periods + lines (transaction) |
+
+### Budget closed days, pins, labels + event overlay (#295, built 2026-12)
+
+`BudgetDay.isWorkingDay` is now editable from the grid: a per-day **CLOSED** toggle (persisted; reopening returns the day to automatic). Closed days hold $0 and their weight leaves the pool, so the month's share is re-spread across the open days by weekday weight. `BudgetDay.label String?` stores a free-text day label (trimmed, uppercased, 80 chars; e.g. `CHRISTMAS DAY — CLOSED`), kept when a day is closed.
+
+`BudgetDay.pinnedAmount Float?` is a custom day amount: null = automatic, a number = pinned. Pinned open days keep their exact amount (including cents, no $500 rounding) and are excluded from the pool; `remaining = max(0, totalBudget − Σpins)` is distributed over open, unpinned days. Pins survive GENERATE GRID and SAVE; clearing the field unpins. The generator places the exact residual so `allocatedTotal === totalBudget` when pins ≤ total; pins > total give unpinned days 0 and a positive (overspend) variance, never a silent scale-down. Closed days clear their pin. The legacy no-pin path keeps its $500-step top-up.
+
+`GET /api/admin/budget` adds the derived, read-only `events` summary (per-day and month totals by `Area`, via `lib/budget-events.ts` + `CalendarEvent`). It reuses the roster's `resolveAreaForEvent`/`eventDayKeysInRange`, scopes shared rooms with `areaWhereForVenues`, treats an all-day end as exclusive, clips multi-day events to the month, and puts unresolved areas in `OTHER`. The grid shows per-day chips (`2× BAR · 1× RESTAURANT`) with expandable title/time/pax and month totals. No writes to events/areas.
+
+`PUT /api/admin/budget/[id]` accepts `days[].label` and `days[].pinnedAmount`; omitted fields are left untouched (an older client sending only `{ id, isWorkingDay }` cannot wipe them), `null` clears, a closed day forces `pinnedAmount: null`, day updates are period-scoped, and closed-day REVENUE allocations are zeroed after the allocation pass. Guards stay `performance.budget.view|edit`.
+
+**Legacy amounts (`lib/budget-legacy.ts`).** A month saved under the old grid may hold hand-edited REVENUE amounts. On load, open/unpinned days whose stored amount differs from the regenerated amount (> $0.005) raise a banner with **KEEP AS PINS** (persists those exact amounts as pins) or **REGENERATE** (overwrites with the weight result). SAVE and GENERATE are blocked until a choice; the chosen result is persisted immediately. Months saved by the new grid never prompt.
+
+**Deploy:** additive `db push` only (`BudgetDay.label`, `BudgetDay.pinnedAmount`), no backfill. Tests: `budget-math`, `budget-events`, `budget-legacy`, both budget route tests, `BudgetDailyGrid`, `BudgetPageClient`.
 
 
 _The old `TaskTemplate` copy-based templates section is retired from the UI —
