@@ -74,9 +74,10 @@ export async function GET(req: NextRequest) {
     // the rest of the dashboard hostage; failure simply omits the entry.
     getVenueWeather(venueId, { days: 3, timeoutMs: 2000 }).catch(() => null),
     // Install-wide backup health is ADMIN-only (#296 Phase 2). Managers must
-    // never receive the field, so it is not fetched for them at all.
+    // never receive the field, so it is not fetched for them at all. A missing
+    // table during a rolling deploy must not take the dashboard down.
     session.user.role === 'ADMIN'
-      ? prisma.backupSettings.findUnique({ where: { id: 'global' } })
+      ? prisma.backupSettings.findUnique({ where: { id: 'global' } }).catch(() => null)
       : Promise.resolve(null),
   ])
 

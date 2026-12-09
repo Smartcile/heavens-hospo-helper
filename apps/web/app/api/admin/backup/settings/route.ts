@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { loadBackupSettings, type BackupPrismaClient, type BackupSettingsRow } from '@/lib/backup.server'
+import { loadBackupSettings, defaultBackupTimezone, type BackupPrismaClient, type BackupSettingsRow } from '@/lib/backup.server'
 import { parseBackupTime } from '@/lib/backup-schedule'
 
 // Scheduled backups are install-wide (the database is shared by every venue),
@@ -40,7 +40,7 @@ export async function GET() {
   const settings = await loadBackupSettings(prisma as unknown as BackupPrismaClient)
   return NextResponse.json({
     settings: serialise(settings),
-    timezone: process.env.DEFAULT_TIMEZONE || 'Pacific/Auckland',
+    timezone: defaultBackupTimezone(),
   })
 }
 
