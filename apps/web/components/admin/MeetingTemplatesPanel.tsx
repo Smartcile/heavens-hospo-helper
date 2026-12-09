@@ -1,8 +1,20 @@
 'use client'
 
 import { useState } from 'react'
-import { defaultMeetingBlocks, summariseMeetingBlock } from '@/lib/meeting-blocks'
+import {
+  MEETING_BLOCK_TYPES,
+  defaultMeetingBlocks,
+  defaultMeetingConfig,
+  meetingBlockLabel,
+  summariseMeetingBlock,
+} from '@/lib/meeting-blocks'
 import type { MeetingTemplateDTO } from '@/components/admin/meeting-types'
+
+interface TemplateBlockDraft {
+  type: string
+  title: string | null
+  config: Record<string, unknown>
+}
 
 interface MeetingTemplatesPanelProps {
   venueId: string
@@ -34,6 +46,7 @@ export function MeetingTemplatesPanel({
   const [editName, setEditName] = useState('')
   const [editDescription, setEditDescription] = useState('')
   const [editDuration, setEditDuration] = useState('')
+  const [editBlocks, setEditBlocks] = useState<TemplateBlockDraft[]>([])
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
 
@@ -67,6 +80,7 @@ export function MeetingTemplatesPanel({
     setEditName(template.name)
     setEditDescription(template.description ?? '')
     setEditDuration(template.defaultDurationMinutes ? String(template.defaultDurationMinutes) : '')
+    setEditBlocks(template.blocks.map((block) => ({ ...block })))
     setError('')
   }
 
@@ -79,6 +93,7 @@ export function MeetingTemplatesPanel({
         name: editName,
         description: editDescription,
         defaultDurationMinutes: editDuration || null,
+        blocks: editBlocks,
       })
       setEditingId(null)
       onChanged()
@@ -161,6 +176,68 @@ export function MeetingTemplatesPanel({
                     placeholder="DESCRIPTION"
                     className="w-full bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white placeholder:text-grey-light"
                   />
+                  <div className="space-y-1">
+                    <div className="font-mono text-2xs uppercase text-grey-light">BLOCKS</div>
+                    {editBlocks.length === 0 ? (
+                      <p className="font-mono text-2xs uppercase text-grey-light">NO BLOCKS — A MEETING FROM THIS TEMPLATE STARTS EMPTY.</p>
+                    ) : (
+                      editBlocks.map((block, index) => (
+                        <div key={`${block.type}-${index}`} className="flex items-center justify-between gap-2 border border-grey-mid/60 px-2 py-1">
+                          <span className="font-mono text-2xs uppercase text-white">{meetingBlockLabel(block.type)}</span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() => setEditBlocks((current) => {
+                                if (index <= 0) return current
+                                const next = [...current]
+                                ;[next[index - 1], next[index]] = [next[index], next[index - 1]]
+                                return next
+                              })}
+                              className="font-mono text-2xs uppercase text-grey-light hover:text-white"
+                            >
+                              ↑
+                            </button>
+                            <button
+                              onClick={() => setEditBlocks((current) => {
+                                if (index >= current.length - 1) return current
+                                const next = [...current]
+                                ;[next[index], next[index + 1]] = [next[index + 1], next[index]]
+                                return next
+                              })}
+                              className="font-mono text-2xs uppercase text-grey-light hover:text-white"
+                            >
+                              ↓
+                            </button>
+                            <button
+                              onClick={() => setEditBlocks((current) => current.filter((_, i) => i !== index))}
+                              className="font-mono text-2xs uppercase text-grey-light hover:text-danger"
+                            >
+                              REMOVE
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                    <select
+                      defaultValue=""
+                      onChange={(e) => {
+                        const type = e.target.value
+                        if (!type) return
+                        setEditBlocks((current) => [
+                          ...current,
+                          { type, title: null, config: defaultMeetingConfig(type) },
+                        ])
+                        e.currentTarget.value = ''
+                      }}
+                      className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
+                    >
+                      <option value="">+ ADD BLOCK</option>
+                      {MEETING_BLOCK_TYPES.filter(
+                        (type) => !editBlocks.some((block) => block.type === type),
+                      ).map((type) => (
+                        <option key={type} value={type}>{meetingBlockLabel(type)}</option>
+                      ))}
+                    </select>
+                  </div>
                   <div className="flex items-center gap-2">
                     <input
                       type="number"

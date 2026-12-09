@@ -110,9 +110,30 @@ describe('MeetingTemplatesPanel', () => {
     expect(calls[0]).toMatchObject({
       url: '/api/admin/meeting-templates/tpl-1',
       method: 'PUT',
-      body: { venueId: 'v1', name: 'WEEKLY WRAP' },
+      body: {
+        venueId: 'v1',
+        name: 'WEEKLY WRAP',
+        description: 'STANDARD WEEK',
+        defaultDurationMinutes: '60',
+        blocks: [
+          { type: 'AGENDA', title: null, config: { rows: [] } },
+          { type: 'NOTES', title: null, config: { text: '' } },
+        ],
+      },
     })
-    expect((calls[0].body as Record<string, unknown>).blocks).toBeUndefined()
+  })
+
+  it('adds and removes template blocks in the editor', async () => {
+    const calls = mockFetch()
+    render(<MeetingTemplatesPanel {...baseProps} templates={[template()]} />)
+    fireEvent.click(screen.getByText('EDIT'))
+    fireEvent.click(screen.getAllByText('REMOVE')[0])
+    const addSelect = screen.getByText('+ ADD BLOCK').closest('select') as HTMLSelectElement
+    fireEvent.change(addSelect, { target: { value: 'ACTIONS' } })
+    fireEvent.click(screen.getByText('SAVE'))
+    await waitFor(() => expect(calls.length).toBe(1))
+    const blocks = (calls[0].body as { blocks: { type: string }[] }).blocks
+    expect(blocks.map((block) => block.type)).toEqual(['NOTES', 'ACTIONS'])
   })
 
   it('moves venue templates and posts their order', async () => {
