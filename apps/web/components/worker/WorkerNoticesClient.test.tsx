@@ -147,6 +147,29 @@ describe('WorkerNoticesClient — staff event branch', () => {
   })
 })
 
+describe('WorkerNoticesClient — staff events tab', () => {
+  it('hides the STAFF EVENTS tab without notices.notices.view', async () => {
+    mockApi({ '/api/worker/notices': () => ({ body: inbox }) })
+    render(<WorkerNoticesClient />)
+    await screen.findByText('NO NOTICES RIGHT NOW.')
+    expect(screen.queryByRole('button', { name: 'STAFF EVENTS' })).not.toBeInTheDocument()
+  })
+
+  it('shows the STAFF EVENTS tab with view access and opens the panel', async () => {
+    const viewOnly = { canView: true, canPost: false, canDelete: false }
+    const calls = mockApi({
+      '/api/worker/notices': () => ({ body: { ...inbox, access: viewOnly } }),
+      '/api/worker/staff-events': () => ({ body: { access: viewOnly, canViewResponses: false, events: [] } }),
+      '/api/worker/staff-events/refs': () => ({ body: { departments: [], sections: [], positions: [], staff: [] } }),
+    })
+    render(<WorkerNoticesClient />)
+    await screen.findByText('NO NOTICES RIGHT NOW.')
+    fireEvent.click(screen.getByRole('button', { name: 'STAFF EVENTS' }))
+    await screen.findByText('NO STAFF EVENTS YET.')
+    expect(calls.some((c) => c.url === '/api/worker/staff-events')).toBe(true)
+  })
+})
+
 describe('WorkerNoticesClient — notice management', () => {
   it('hides MANAGE from a worker without a notice grant', async () => {
     mockApi({ '/api/worker/notices': () => ({ body: inbox }) })
