@@ -113,6 +113,39 @@ describe('updateMeetingAction', () => {
     expect(reopened.completedAt).toBeNull()
   })
 
+  it('keeps a departed owner and their name when the owner is unchanged', async () => {
+    db.meetingAction.findFirst.mockResolvedValue(
+      actionRow({ ownerStaffId: 'gone', ownerName: 'FORMER MANAGER' }),
+    )
+    db.staff.findFirst.mockResolvedValue(null)
+    const result = await updateMeetingAction('action-1', {
+      text: 'ORDER GLASSES',
+      ownerStaffId: 'gone',
+      status: 'DONE',
+    })
+    expect(result.ok).toBe(true)
+    // No revalidation for an unchanged owner.
+    expect(db.staff.findFirst).not.toHaveBeenCalled()
+    const data = db.meetingAction.update.mock.calls[0][0].data
+    expect(data.ownerStaffId).toBe('gone')
+    expect(data.ownerName).toBe('FORMER MANAGER')
+    expect(data.status).toBe('DONE')
+  })
+
+  it('validates a CHANGED owner', async () => {
+    db.meetingAction.findFirst.mockResolvedValue(
+      actionRow({ ownerStaffId: 'gone', ownerName: 'FORMER MANAGER' }),
+    )
+    db.staff.findFirst.mockResolvedValue(null)
+    const result = await updateMeetingAction('action-1', {
+      text: 'ORDER GLASSES',
+      ownerStaffId: 'someone-else',
+      status: 'OPEN',
+    })
+    expect(result).toMatchObject({ ok: false, status: 422 })
+    expect(db.meetingAction.update).not.toHaveBeenCalled()
+  })
+
   it('404s a missing action', async () => {
     db.meetingAction.findFirst.mockResolvedValue(null)
     expect(await updateMeetingAction('none', { text: 'A' })).toMatchObject({ ok: false, status: 404 })

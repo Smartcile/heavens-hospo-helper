@@ -6,7 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { getTodayDate } from '@/lib/utils'
 import { meetingAccessFor } from '@/lib/meetings-access.server'
-import { filterMeetingMetrics } from '@/lib/meeting-metrics'
+import { filterMeetingMetrics, meetingMetricsPeriodError } from '@/lib/meeting-metrics'
 import {
   captureMeetingMetrics,
   defaultMeetingMetricsPeriod,
@@ -43,6 +43,8 @@ export async function GET(req: NextRequest) {
   if (fromKey > toKey) {
     return NextResponse.json({ error: 'THE START DATE IS AFTER THE END DATE' }, { status: 400 })
   }
+  const tooLong = meetingMetricsPeriodError({ from: fromKey, to: toKey })
+  if (tooLong) return NextResponse.json({ error: tooLong }, { status: 422 })
 
   const access = await meetingAccessFor(session, scoped.venueId)
   const snapshot = await captureMeetingMetrics({

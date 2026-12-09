@@ -409,7 +409,7 @@ export async function captureMeetingMetrics(
   }
 
   const groups = await Promise.all(jobs)
-  return buildMeetingMetrics({ capturedAt, period, groups })
+  return buildMeetingMetrics({ capturedAt, period, groups, timezone })
 }
 
 /** The period a new meeting reviews by default: the seven days ending its date. */

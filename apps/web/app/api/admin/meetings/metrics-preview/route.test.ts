@@ -108,6 +108,15 @@ describe('GET /api/admin/meetings/metrics-preview', () => {
     expect(period.to instanceof Date).toBe(true)
   })
 
+  it('rejects a data window longer than 366 days', async () => {
+    const res = await GET(
+      request('/api/admin/meetings/metrics-preview?venueId=v1&from=2024-01-01&to=2026-12-09'),
+    )
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual({ error: 'THE DATA WINDOW IS TOO LONG' })
+    expect(mocks.capture).not.toHaveBeenCalled()
+  })
+
   it('locks a manager to their active venue', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'v1', ['v1', 'v2']))
     await GET(

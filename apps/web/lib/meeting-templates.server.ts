@@ -126,6 +126,7 @@ export async function buildMeetingTemplateFields(
   input: MeetingTemplateInput,
   existing?: {
     name: string
+    description?: string | null
     blocks?: unknown
     defaultAttendees?: unknown
     defaultDurationMinutes?: number | null
@@ -135,31 +136,38 @@ export async function buildMeetingTemplateFields(
   const name = (trim(input.name) || existing?.name || '').toUpperCase()
   if (!name) return { ok: false, error: 'A TEMPLATE NAME IS REQUIRED' }
 
-  // An omitted blocks/defaultAttendees field on an edit preserves the stored
-  // value; an explicit empty array clears it.
+  // Omitted fields on an edit preserve the stored value; an explicit empty
+  // array clears it. Only a SUPPLIED attendee set is validated, so a stored
+  // default person who has since left cannot block a rename.
   const parsedBlocks = normaliseTemplateBlocks(
     input.blocks === undefined && existing ? existing.blocks : (input.blocks ?? []),
   )
   if (!parsedBlocks.ok) return { ok: false, error: parsedBlocks.error }
 
+  const defaultsSupplied = input.defaultAttendees !== undefined
   const defaults = normaliseDefaultAttendees(
-    input.defaultAttendees === undefined && existing
-      ? existing.defaultAttendees
-      : input.defaultAttendees,
+    !defaultsSupplied && existing ? existing.defaultAttendees : input.defaultAttendees,
   )
   const audiences = cleanNoticeAudiences(defaults.audiences)
-  const invalidTarget = await validateNoticeTargets(venueId, null, audiences)
-  if (invalidTarget) return { ok: false, error: invalidTarget }
+  if (defaultsSupplied) {
+    const invalidTarget = await validateNoticeTargets(venueId, null, audiences)
+    if (invalidTarget) return { ok: false, error: invalidTarget }
 
-  if (defaults.staffIds.length > 0) {
-    const staff = await prisma.staff.findMany({
-      where: { venueId, deletedAt: null, isActive: true },
-      select: { id: true },
-    })
-    if (invalidExplicitAttendees(staff, defaults.staffIds).length > 0) {
-      return { ok: false, error: 'ONE OR MORE DEFAULT ATTENDEES ARE NOT ACTIVE STAFF AT THIS VENUE' }
+    if (defaults.staffIds.length > 0) {
+      const staff = await prisma.staff.findMany({
+        where: { venueId, deletedAt: null, isActive: true },
+        select: { id: true },
+      })
+      if (invalidExplicitAttendees(staff, defaults.staffIds).length > 0) {
+        return { ok: false, error: 'ONE OR MORE DEFAULT ATTENDEES ARE NOT ACTIVE STAFF AT THIS VENUE' }
+      }
     }
   }
+
+  const description =
+    input.description === undefined && existing
+      ? (existing.description ?? null)
+      : trim(input.description) || null
 
   const duration = parseDuration(
     input.defaultDurationMinutes === undefined && existing
@@ -172,7 +180,7 @@ export async function buildMeetingTemplateFields(
     ok: true,
     value: {
       name,
-      description: trim(input.description) || null,
+      description,
       blocks: parsedBlocks.blocks,
       defaultAttendees: { audiences, staffIds: defaults.staffIds },
       defaultDurationMinutes: duration.value,
@@ -222,6 +230,7 @@ export async function updateMeetingTemplate(
 
   const fields = await buildMeetingTemplateFields(venueId, input, {
     name: template.name,
+    description: template.description,
     blocks: template.blocks,
     defaultAttendees: template.defaultAttendees,
     defaultDurationMinutes: template.defaultDurationMinutes,

@@ -11,6 +11,9 @@ import {
   formatMeetingMetric,
   capturedLabel,
   summariseMeetingMetricGroup,
+  meetingMetricsPeriodDays,
+  meetingMetricsPeriodError,
+  MAX_MEETING_METRICS_PERIOD_DAYS,
   type MeetingMetricGroup,
   type MeetingMetricsSnapshot,
 } from '@/lib/meeting-metrics'
@@ -159,10 +162,44 @@ describe('placeholders and formatting', () => {
     expect(formatMeetingMetric('PARTIAL', 'text')).toBe('PARTIAL')
   })
 
-  it('labels the capture date day-first', () => {
+  it('labels the capture date day-first in the venue timezone', () => {
     expect(capturedLabel('2026-12-09T01:00:00.000Z')).toBe('CAPTURED 09-12-2026')
+    // 23:30 UTC is already the next day in Auckland.
+    expect(capturedLabel('2026-12-09T23:30:00.000Z', 'Pacific/Auckland')).toBe('CAPTURED 10-12-2026')
+    expect(capturedLabel('2026-12-09T23:30:00.000Z', 'Not/AZone')).toBe('CAPTURED 09-12-2026')
     expect(capturedLabel(null)).toBeNull()
     expect(capturedLabel('not-a-date')).toBeNull()
+  })
+
+  it('measures and caps the data window at 366 days', () => {
+    expect(meetingMetricsPeriodDays({ from: '2026-12-02', to: '2026-12-09' })).toBe(8)
+    expect(MAX_MEETING_METRICS_PERIOD_DAYS).toBe(366)
+    expect(meetingMetricsPeriodError({ from: '2026-01-01', to: '2027-01-01' })).toBeNull()
+    expect(meetingMetricsPeriodError({ from: '2025-01-01', to: '2026-12-31' })).toBe(
+      'THE DATA WINDOW IS TOO LONG',
+    )
+  })
+
+  it('carries the venue timezone through a snapshot and its merges', () => {
+    const built = buildMeetingMetrics({
+      capturedAt: AT,
+      period: { from: '2026-12-02', to: '2026-12-09' },
+      groups: [group('ROSTER')],
+      timezone: 'Pacific/Auckland',
+    })
+    expect(built.timezone).toBe('Pacific/Auckland')
+    const filtered = filterMeetingMetrics(built, allowAll)!
+    expect(filtered.timezone).toBe('Pacific/Auckland')
+    const merged = mergeRefreshedGroups(
+      built,
+      buildMeetingMetrics({
+        capturedAt: AT,
+        period: { from: '2026-12-02', to: '2026-12-09' },
+        groups: [group('ROSTER')],
+      }),
+      allowAll,
+    )
+    expect(merged.timezone).toBe('Pacific/Auckland')
   })
 
   it('summarises a group in a few values', () => {

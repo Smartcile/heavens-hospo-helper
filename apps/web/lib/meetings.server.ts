@@ -18,7 +18,9 @@ import {
 } from '@/lib/meeting-blocks'
 import {
   filterMeetingMetrics,
+  meetingMetricsPeriodError,
   mergeRefreshedGroups,
+  type MeetingMetricsPeriod,
   type MeetingMetricsSnapshot,
 } from '@/lib/meeting-metrics'
 import {
@@ -135,24 +137,38 @@ export function normaliseDefaultAttendees(raw: unknown): MeetingDefaultAttendees
   return { audiences, staffIds }
 }
 
-export interface MeetingMetricsPeriodInput {
-  from: string
-  to: string
-}
+export type MeetingMetricsPeriodInput = MeetingMetricsPeriod
 
+export type MeetingMetricsPeriodResult =
+  | { ok: true; value: MeetingMetricsPeriodInput }
+  | { ok: false; error: string }
+
+/**
+ * Parse a submitted data window. An invalid/blank window falls back to the
+ * seven days ending on the meeting date; a VALID but over-long window is a
+ * 422 (`THE DATA WINDOW IS TOO LONG`) rather than a silent clamp.
+ */
 export function parseMeetingMetricsPeriod(
   raw: unknown,
   fallbackStartsAt: Date,
-): MeetingMetricsPeriodInput {
+): MeetingMetricsPeriodResult {
   const object =
     raw && typeof raw === 'object' && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)
       : null
   const from = trim(object?.from)
   const to = trim(object?.to)
-  if (validDateKey(from) && validDateKey(to) && from <= to) return { from, to }
+  if (validDateKey(from) && validDateKey(to) && from <= to) {
+    const period = { from, to }
+    const tooLong = meetingMetricsPeriodError(period)
+    if (tooLong) return { ok: false, error: tooLong }
+    return { ok: true, value: period }
+  }
   const fallback = defaultMeetingMetricsPeriod(fallbackStartsAt)
-  return { from: formatDateKey(fallback.from), to: formatDateKey(fallback.to) }
+  return {
+    ok: true,
+    value: { from: formatDateKey(fallback.from), to: formatDateKey(fallback.to) },
+  }
 }
 
 function periodDates(period: MeetingMetricsPeriodInput): { from: Date; to: Date } {
@@ -360,8 +376,10 @@ export async function createMeeting(
     if (!parsed.ok) return { ok: false, status: 422, error: parsed.error }
     blocks = parsed.blocks
   } else if (templateId) {
-    blocks = (await templateBlocks(prisma, templateId, venueId)) ?? []
-    if (blocks.length === 0) blocks = defaultMeetingBlocks().map((b, i) => ({ ...b, id: null, sortOrder: i }))
+    // An empty template is a deliberate "start empty" choice; only a missing
+    // template (null) falls back to the default library set.
+    const copied = await templateBlocks(prisma, templateId, venueId)
+    blocks = copied ?? defaultMeetingBlocks().map((b, i) => ({ ...b, id: null, sortOrder: i }))
   } else {
     blocks = defaultMeetingBlocks().map((b, i) => ({ ...b, id: null, sortOrder: i }))
   }
@@ -395,8 +413,9 @@ export async function createMeeting(
       .map((person) => person.id)
   }
 
-  const period = parseMeetingMetricsPeriod(input.metricsPeriod, fields.startsAt)
-  const { from, to } = periodDates(period)
+  const parsedPeriod = parseMeetingMetricsPeriod(input.metricsPeriod, fields.startsAt)
+  if (!parsedPeriod.ok) return { ok: false, status: 422, error: parsedPeriod.error }
+  const { from, to } = periodDates(parsedPeriod.value)
   const hasMetrics = blocks.some((block) => block.type === 'METRICS')
   const snapshot = hasMetrics
     ? await captureMeetingMetrics({
@@ -471,6 +490,7 @@ export async function updateMeeting(
       venueId: true,
       startsAt: true,
       blocks: { where: { deletedAt: null }, select: { id: true, type: true, config: true } },
+      attendees: { where: { deletedAt: null }, select: { staffId: true } },
     },
   })
   if (!meeting) return { ok: false, status: 404, error: 'MEETING NOT FOUND' }
@@ -478,6 +498,20 @@ export async function updateMeeting(
   const fieldsResult = buildMeetingFields(input)
   if (!fieldsResult.ok) return { ok: false, status: 400, error: fieldsResult.error }
   const fields = fieldsResult.value
+
+  // A template link must belong to this venue (or be a global built-in), the
+  // same rule createMeeting applies. Never trust a client-supplied id.
+  const templateId = typeof input.templateId === 'string' ? input.templateId.trim() || null : null
+  if (templateId) {
+    const exists = await prisma.meetingTemplate.count({
+      where: {
+        id: templateId,
+        deletedAt: null,
+        OR: [{ venueId: meeting.venueId }, { venueId: null, isBuiltIn: true }],
+      },
+    })
+    if (exists !== 1) return { ok: false, status: 422, error: 'THE TEMPLATE IS NOT AVAILABLE' }
+  }
 
   let submittedBlocks: BlockWrite[] | null = null
   if (input.blocks !== undefined) {
@@ -495,12 +529,14 @@ export async function updateMeeting(
   const existingMetricsSnapshot = meeting.blocks.find((b) => b.type === 'METRICS')?.config as
     | MeetingMetricsSnapshot
     | undefined
-  const period = parseMeetingMetricsPeriod(
+  const parsedPeriod = parseMeetingMetricsPeriod(
     input.metricsPeriod,
     existingMetricsSnapshot?.period
       ? new Date(`${existingMetricsSnapshot.period.from}T00:00:00Z`)
       : meeting.startsAt,
   )
+  if (!parsedPeriod.ok) return { ok: false, status: 422, error: parsedPeriod.error }
+  const period = parsedPeriod.value
   const snapshot = needsCapture
     ? await captureMeetingMetrics({
         venueId: meeting.venueId,
@@ -511,16 +547,32 @@ export async function updateMeeting(
       })
     : null
 
-  // Attendees: a full list replaces the set; otherwise leave it alone.
+  // Attendees: a full list replaces the set; otherwise leave it alone. Only
+  // NEWLY added people are validated, so a departed attendee on an old meeting
+  // never blocks editing the minutes or marking who was present.
   const attendeeInput = input.attendees !== undefined
     ? normaliseMeetingAttendeeInput(input.attendees)
     : null
   let staff: Awaited<ReturnType<typeof loadActiveStaff>> | null = null
   if (attendeeInput) {
     staff = await loadActiveStaff(prisma, meeting.venueId)
-    const invalid = invalidExplicitAttendees(staff, attendeeInput.map((a) => a.staffId))
+    const existingIds = new Set((meeting.attendees ?? []).map((attendee) => attendee.staffId))
+    const newlyAdded = attendeeInput
+      .map((attendee) => attendee.staffId)
+      .filter((staffId) => !existingIds.has(staffId))
+    const invalid = invalidExplicitAttendees(staff, newlyAdded)
     if (invalid.length > 0) {
-      return { ok: false, status: 422, error: 'ONE OR MORE ATTENDEES ARE NOT ACTIVE STAFF AT THIS VENUE' }
+      const known = await prisma.staff.findMany({
+        where: { id: { in: invalid }, venueId: meeting.venueId },
+        select: { firstName: true, lastName: true },
+      })
+      const names = known.map((person) => `${person.firstName} ${person.lastName}`.trim())
+      const label = names.length > 0 ? names.join(', ') : invalid.join(', ')
+      return {
+        ok: false,
+        status: 422,
+        error: `NOT ACTIVE AT THIS VENUE: ${label}`,
+      }
     }
   }
 
@@ -536,7 +588,7 @@ export async function updateMeeting(
           endsAt: fields.endsAt,
           allDay: fields.allDay,
           minutes: typeof input.minutes === 'string' ? input.minutes.trim() || null : undefined,
-          ...(typeof input.templateId === 'string' ? { templateId: input.templateId.trim() || null } : {}),
+          ...(typeof input.templateId === 'string' ? { templateId } : {}),
         },
       })
 
@@ -684,13 +736,17 @@ export async function refreshMeetingMetrics(
   const existing = block.config as unknown as MeetingMetricsSnapshot | null
   const from = trim(options.from)
   const to = trim(options.to)
-  const period =
-    validDateKey(from) && validDateKey(to) && from <= to
-      ? { from, to }
-      : parseMeetingMetricsPeriod(
-          existing?.period ?? undefined,
-          existing?.period ? new Date(`${existing.period.from}T00:00:00Z`) : meeting.startsAt,
-        )
+  const requested = validDateKey(from) && validDateKey(to) && from <= to
+    ? { from, to }
+    : existing?.period
+  const parsedPeriod = parseMeetingMetricsPeriod(
+    requested,
+    existing?.period ? new Date(`${existing.period.from}T00:00:00Z`) : meeting.startsAt,
+  )
+  if (!parsedPeriod.ok) {
+    return { ok: false, status: 422, error: parsedPeriod.error }
+  }
+  const period = parsedPeriod.value
 
   const captured = await captureMeetingMetrics({
     venueId: meeting.venueId,

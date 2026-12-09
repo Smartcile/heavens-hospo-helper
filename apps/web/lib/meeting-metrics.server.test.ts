@@ -227,6 +227,29 @@ describe('captureMeetingMetrics', () => {
     expect(snapshot.groups.find((g) => g.key === 'BUDGET')?.status).toBe('OK')
   })
 
+  it('bounds a hanging SwiftPOS read and reports DID NOT ANSWER', async () => {
+    vi.useFakeTimers()
+    try {
+      salesReader.mockImplementation(() => new Promise(() => {}))
+      const pending = captureMeetingMetrics({
+        venueId: 'venue-1',
+        from: FROM,
+        to: TO,
+        can: grader(['ops.inventory.view']),
+        swiftPosTimeoutMs: 1000,
+        now: NOW,
+      })
+      await vi.advanceTimersByTimeAsync(1000)
+      const snapshot = await pending
+      const swift = snapshot.groups.find((g) => g.key === 'SWIFTPOS')!
+      expect(swift.status).toBe('UNAVAILABLE')
+      expect(swift.note).toBe('SWIFTDOSNET DID NOT ANSWER WITHIN 1S')
+      expect(swift.values).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('marks a training lookup that returns nothing as unavailable', async () => {
     trainingReader.mockResolvedValue(null)
     const snapshot = await captureMeetingMetrics({

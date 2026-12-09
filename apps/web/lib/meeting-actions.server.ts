@@ -114,7 +114,14 @@ export async function updateMeetingAction(
 ): Promise<MeetingActionResult<MeetingActionRow>> {
   const action = await prisma.meetingAction.findFirst({
     where: { id: actionId, deletedAt: null },
-    select: { id: true, venueId: true, status: true, completedAt: true },
+    select: {
+      id: true,
+      venueId: true,
+      status: true,
+      completedAt: true,
+      ownerStaffId: true,
+      ownerName: true,
+    },
   })
   if (!action) return { ok: false, status: 404, error: 'ACTION NOT FOUND' }
 
@@ -122,7 +129,13 @@ export async function updateMeetingAction(
   if (!fieldsResult.ok) return { ok: false, status: 422, error: fieldsResult.error }
   const fields: MeetingActionFields = fieldsResult.value
 
-  const owner = await ownerSnapshot(action.venueId, fields.ownerStaffId)
+  // An unchanged owner is not revalidated: a person who has since left must
+  // not stop the meeting closing its DONE / note for that action. Only a
+  // CHANGED owner must be active at the venue.
+  const ownerUnchanged = fields.ownerStaffId === action.ownerStaffId
+  const owner = ownerUnchanged
+    ? { ok: true as const, name: action.ownerName, departmentId: null }
+    : await ownerSnapshot(action.venueId, fields.ownerStaffId)
   if (!owner.ok) return { ok: false, status: 422, error: owner.error }
 
   const statusRaw = trim(input.status).toUpperCase()

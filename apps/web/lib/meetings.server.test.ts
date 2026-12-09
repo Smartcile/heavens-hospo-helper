@@ -203,13 +203,24 @@ describe('attendee helpers', () => {
 describe('parseMeetingMetricsPeriod', () => {
   it('keeps a valid submitted period and falls back to the seven-day window', () => {
     expect(parseMeetingMetricsPeriod({ from: '2026-12-01', to: '2026-12-07' }, new Date('2026-12-09T09:00Z'))).toEqual({
-      from: '2026-12-01',
-      to: '2026-12-07',
+      ok: true,
+      value: { from: '2026-12-01', to: '2026-12-07' },
     })
     expect(parseMeetingMetricsPeriod({ from: '2026-12-07', to: '2026-12-01' }, new Date('2026-12-09T09:00Z'))).toEqual({
-      from: '2026-12-03',
-      to: '2026-12-09',
+      ok: true,
+      value: { from: '2026-12-03', to: '2026-12-09' },
     })
+  })
+
+  it('rejects a window longer than 366 days instead of clamping it', () => {
+    expect(parseMeetingMetricsPeriod({ from: '2025-01-01', to: '2026-12-31' }, new Date('2026-12-09T09:00Z'))).toEqual({
+      ok: false,
+      error: 'THE DATA WINDOW IS TOO LONG',
+    })
+    // Exactly 366 days is allowed.
+    expect(parseMeetingMetricsPeriod({ from: '2026-01-01', to: '2027-01-01' }, new Date('2026-12-09T09:00Z')).ok).toBe(
+      true,
+    )
   })
 })
 
@@ -272,6 +283,47 @@ describe('createMeeting', () => {
       (c: unknown[]) => (c[0] as { data: { staffId: string } }).data.staffId,
     )
     expect(attendees).toEqual(['admin', 'manager'])
+  })
+
+  it('honours an empty template instead of falling back to default blocks', async () => {
+    db.staff.findMany.mockResolvedValue([
+      { id: 'admin', role: 'ADMIN', departmentId: null, sections: [], positions: [] },
+      { id: 'manager', role: 'MANAGER', departmentId: null, sections: [], positions: [] },
+    ])
+    db.meetingTemplate.findFirst.mockResolvedValue({
+      blocks: [],
+      defaultAttendees: { audiences: [], staffIds: [] },
+    })
+    const result = await createMeeting({
+      venueId: 'venue-1',
+      createdById: 'admin',
+      input: { title: 'EMPTY TEMPLATE', date: '2026-12-09', startTime: '09:00', templateId: 'tpl-empty' },
+      can: () => true,
+    })
+    expect(result.ok).toBe(true)
+    expect(db.meetingBlock.create).not.toHaveBeenCalled()
+    // The template's empty default set still falls back to managers/admins.
+    expect(
+      db.meetingAttendee.create.mock.calls.map(
+        (c: unknown[]) => (c[0] as { data: { staffId: string } }).data.staffId,
+      ),
+    ).toEqual(['admin', 'manager'])
+  })
+
+  it('rejects an over-long metrics window on create', async () => {
+    const result = await createMeeting({
+      venueId: 'venue-1',
+      createdById: 'admin',
+      input: {
+        title: 'WEEKLY',
+        date: '2026-12-09',
+        startTime: '09:00',
+        metricsPeriod: { from: '2024-01-01', to: '2026-12-09' },
+      },
+      can: () => true,
+    })
+    expect(result).toEqual({ ok: false, status: 422, error: 'THE DATA WINDOW IS TOO LONG' })
+    expect(db.managerMeeting.create).not.toHaveBeenCalled()
   })
 
   it('rejects an inactive explicit attendee and an unavailable template', async () => {
@@ -402,6 +454,112 @@ describe('updateMeeting', () => {
     expect(invalid).toMatchObject({ ok: false, status: 422 })
   })
 
+  it('rejects a foreign template id and writes nothing', async () => {
+    db.managerMeeting.findFirst.mockResolvedValue({
+      id: 'meeting-1',
+      venueId: 'venue-1',
+      startsAt: new Date('2026-12-09T09:00:00Z'),
+      blocks: [],
+      attendees: [],
+    })
+    db.meetingTemplate.count.mockResolvedValue(0)
+    const result = await updateMeeting({
+      meetingId: 'meeting-1',
+      input: { title: 'UPDATED', date: '2026-12-09', startTime: '09:00', templateId: 'foreign-template' },
+      can: () => true,
+    })
+    expect(result).toEqual({ ok: false, status: 422, error: 'THE TEMPLATE IS NOT AVAILABLE' })
+    expect(db.managerMeeting.update).not.toHaveBeenCalled()
+    expect(db.meetingTemplate.count).toHaveBeenCalledWith({
+      where: {
+        id: 'foreign-template',
+        deletedAt: null,
+        OR: [{ venueId: 'venue-1' }, { venueId: null, isBuiltIn: true }],
+      },
+    })
+  })
+
+  it('rejects an over-long metrics window on update', async () => {
+    db.managerMeeting.findFirst.mockResolvedValue({
+      id: 'meeting-1',
+      venueId: 'venue-1',
+      startsAt: new Date('2026-12-09T09:00:00Z'),
+      blocks: [],
+      attendees: [],
+    })
+    const result = await updateMeeting({
+      meetingId: 'meeting-1',
+      input: {
+        title: 'UPDATED',
+        date: '2026-12-09',
+        startTime: '09:00',
+        metricsPeriod: { from: '2024-01-01', to: '2026-12-09' },
+      },
+      can: () => true,
+    })
+    expect(result).toEqual({ ok: false, status: 422, error: 'THE DATA WINDOW IS TOO LONG' })
+    expect(db.managerMeeting.update).not.toHaveBeenCalled()
+  })
+
+  it('preserves an existing inactive attendee and only validates newly added people', async () => {
+    db.managerMeeting.findFirst.mockResolvedValue({
+      id: 'meeting-1',
+      venueId: 'venue-1',
+      startsAt: new Date('2026-12-09T09:00:00Z'),
+      blocks: [],
+      attendees: [{ staffId: 'gone' }, { staffId: 'manager' }],
+    })
+    const result = await updateMeeting({
+      meetingId: 'meeting-1',
+      input: {
+        title: 'MINUTES SAVED',
+        date: '2026-12-09',
+        startTime: '09:00',
+        attendees: [
+          { staffId: 'gone', present: true, note: 'WAS THERE' },
+          { staffId: 'manager', present: false, note: null },
+        ],
+      },
+      can: () => true,
+    })
+    expect(result.ok).toBe(true)
+    expect(db.meetingAttendee.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { meetingId_staffId: { meetingId: 'meeting-1', staffId: 'gone' } },
+      }),
+    )
+  })
+
+  it('names a newly added person who is not active when rejecting the save', async () => {
+    db.managerMeeting.findFirst.mockResolvedValue({
+      id: 'meeting-1',
+      venueId: 'venue-1',
+      startsAt: new Date('2026-12-09T09:00:00Z'),
+      blocks: [],
+      attendees: [{ staffId: 'manager' }],
+    })
+    const active = [
+      { id: 'admin', role: 'ADMIN', departmentId: null, sections: [], positions: [] },
+      { id: 'manager', role: 'MANAGER', departmentId: null, sections: [], positions: [] },
+    ]
+    db.staff.findMany.mockImplementation(async (args: { where?: { id?: unknown } }) => {
+      if (args?.where?.id) return [{ firstName: 'GONE', lastName: 'PERSON' }]
+      return active
+    })
+    const result = await updateMeeting({
+      meetingId: 'meeting-1',
+      input: {
+        title: 'X',
+        date: '2026-12-09',
+        startTime: '09:00',
+        attendees: [{ staffId: 'manager' }, { staffId: 'ghost' }],
+      },
+      can: () => true,
+    })
+    expect(result).toEqual({ ok: false, status: 422, error: 'NOT ACTIVE AT THIS VENUE: GONE PERSON' })
+    expect(db.managerMeeting.update).not.toHaveBeenCalled()
+  })
+
   it('404s a missing meeting', async () => {
     db.managerMeeting.findFirst.mockResolvedValue(null)
     const result = await updateMeeting({ meetingId: 'none', input: {}, can: () => true })
@@ -478,6 +636,31 @@ describe('refreshMeetingMetrics', () => {
       can: () => false,
     })
     expect(result).toMatchObject({ ok: false, status: 422 })
+  })
+
+  it('422s an over-long refresh window without capturing', async () => {
+    db.managerMeeting.findFirst.mockResolvedValue({
+      id: 'meeting-1',
+      venueId: 'venue-1',
+      startsAt: new Date('2026-12-09T09:00:00Z'),
+    })
+    db.meetingBlock.findFirst.mockResolvedValue({
+      id: 'b-metrics',
+      type: 'METRICS',
+      title: null,
+      config: SNAPSHOT,
+      sortOrder: 0,
+    })
+    const result = await refreshMeetingMetrics({
+      meetingId: 'meeting-1',
+      blockId: 'b-metrics',
+      can: () => true,
+      from: '2024-01-01',
+      to: '2026-12-09',
+    })
+    expect(result).toEqual({ ok: false, status: 422, error: 'THE DATA WINDOW IS TOO LONG' })
+    expect(capture).not.toHaveBeenCalled()
+    expect(db.meetingBlock.update).not.toHaveBeenCalled()
   })
 
   it('422s a non-METRICS block', async () => {

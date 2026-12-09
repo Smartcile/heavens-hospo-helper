@@ -53,6 +53,26 @@ export interface MeetingMetricsSnapshot {
   capturedAt: string
   period: MeetingMetricsPeriod
   groups: MeetingMetricGroup[]
+  /** Venue timezone the capture belongs to; legacy snapshots omit it (UTC). */
+  timezone?: string
+}
+
+/** A data window longer than a year is almost certainly a mistake. */
+export const MAX_MEETING_METRICS_PERIOD_DAYS = 366
+
+/** Inclusive day count for a period (`from`/`to` are `YYYY-MM-DD`). */
+export function meetingMetricsPeriodDays(period: MeetingMetricsPeriod): number {
+  const from = Date.parse(`${period.from}T00:00:00Z`)
+  const to = Date.parse(`${period.to}T00:00:00Z`)
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return 0
+  return Math.floor((to - from) / 86_400_000) + 1
+}
+
+/** The user-facing error for an over-long window, or null when it is fine. */
+export function meetingMetricsPeriodError(period: MeetingMetricsPeriod): string | null {
+  return meetingMetricsPeriodDays(period) > MAX_MEETING_METRICS_PERIOD_DAYS
+    ? 'THE DATA WINDOW IS TOO LONG'
+    : null
 }
 
 export interface MeetingMetricGroupDef {
@@ -93,6 +113,7 @@ export function buildMeetingMetrics(input: {
   capturedAt: Date | string
   period: MeetingMetricsPeriod
   groups: readonly MeetingMetricGroup[]
+  timezone?: string
 }): MeetingMetricsSnapshot {
   const capturedAt =
     typeof input.capturedAt === 'string' ? input.capturedAt : input.capturedAt.toISOString()
@@ -114,7 +135,12 @@ export function buildMeetingMetrics(input: {
     })
   }
   groups.sort((a, b) => (order.get(a.key) ?? 99) - (order.get(b.key) ?? 99))
-  return { capturedAt, period: { ...input.period }, groups }
+  return {
+    capturedAt,
+    period: { ...input.period },
+    groups,
+    ...(input.timezone ? { timezone: input.timezone } : {}),
+  }
 }
 
 /**
@@ -169,6 +195,7 @@ export function mergeRefreshedGroups(
     capturedAt,
     period: refreshed.period,
     groups,
+    timezone: refreshed.timezone ?? existing?.timezone,
   })
 }
 
@@ -249,9 +276,34 @@ export function formatMeetingMetric(
   }
 }
 
-/** `CAPTURED <date>` label for a group (deterministic, no locale drift). */
-export function capturedLabel(capturedAt: string | null | undefined): string | null {
+/**
+ * `CAPTURED <date>` label for a group, day-first, in the venue timezone when it
+ * is known (a 23:30 UTC capture belongs to the next day in Auckland). Falls
+ * back to the stored UTC date for a legacy snapshot with no timezone.
+ */
+export function capturedLabel(
+  capturedAt: string | null | undefined,
+  timezone?: string | null,
+): string | null {
   if (!capturedAt) return null
+  if (timezone) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: timezone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(new Date(capturedAt))
+      const get = (type: Intl.DateTimeFormatPartTypes) =>
+        parts.find((part) => part.type === type)?.value
+      const year = get('year')
+      const month = get('month')
+      const day = get('day')
+      if (year && month && day) return `CAPTURED ${day}-${month}-${year}`
+    } catch {
+      // An unknown timezone falls through to the stored UTC date.
+    }
+  }
   const key = capturedAt.slice(0, 10)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return null
   const [year, month, day] = key.split('-')

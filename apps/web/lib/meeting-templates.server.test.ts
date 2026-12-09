@@ -172,6 +172,23 @@ describe('updateMeetingTemplate', () => {
     })
   })
 
+  it('preserves description and stored default attendees when omitted', async () => {
+    db.meetingTemplate.findFirst.mockResolvedValue(
+      row({
+        description: 'KEEP ME',
+        defaultAttendees: { audiences: [], staffIds: ['gone'] },
+      }),
+    )
+    db.staff.findMany.mockResolvedValue([])
+    const result = await updateMeetingTemplate('venue-1', 'tpl-1', { name: 'RENAMED' })
+    expect(result.ok).toBe(true)
+    const data = db.meetingTemplate.update.mock.calls[0][0].data
+    expect(data.description).toBe('KEEP ME')
+    expect(data.defaultAttendees).toEqual({ audiences: [], staffIds: ['gone'] })
+    // A stored departed default person must not block a rename.
+    expect(db.staff.findMany).not.toHaveBeenCalled()
+  })
+
   it('404s a missing template', async () => {
     db.meetingTemplate.findFirst.mockResolvedValue(null)
     expect(await updateMeetingTemplate('venue-1', 'nope', { name: 'X' })).toMatchObject({
