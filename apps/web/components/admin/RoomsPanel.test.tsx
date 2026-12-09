@@ -400,6 +400,38 @@ describe('RoomsPanel (Settings rooms)', () => {
     })
   })
 
+  it('lets an admin drop an existing component that is no longer available', async () => {
+    const withUnavailable = COMBINED_AREAS.map((area) =>
+      area.id === 'a1'
+        ? {
+            ...area,
+            components: [
+              ...area.components,
+              { id: 'gone', name: 'OLD TERRACE', colour: null, isActive: true },
+            ],
+          }
+        : area,
+    )
+    const { posts } = installFetchMock(withUnavailable)
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (4)')
+    const combinedRow = roomsTable().getByText('RESTAURANT').closest('tr') as HTMLElement
+    fireEvent.click(within(combinedRow).getByText('EDIT COMPONENTS'))
+
+    expect(screen.getByLabelText('Remove OLD TERRACE')).toBeTruthy()
+    expect(screen.getByText('UNAVAILABLE')).toBeTruthy()
+    fireEvent.click(screen.getByLabelText('Remove OLD TERRACE'))
+    fireEvent.click(screen.getByText('SAVE ROOM'))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({
+      url: '/api/admin/areas/a1',
+      method: 'PUT',
+      body: expect.objectContaining({ componentAreaIds: ['c1', 'c2'] }),
+    })
+  })
+
   it('names the combinations a removed room belongs to', async () => {
     installFetchMock(COMBINED_AREAS)
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)

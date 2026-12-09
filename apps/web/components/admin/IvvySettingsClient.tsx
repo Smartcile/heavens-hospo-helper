@@ -114,6 +114,7 @@ export function IvvySettingsClient({
   const [combineName, setCombineName] = useState('')
   const [combineComponentIds, setCombineComponentIds] = useState<string[]>([])
   const [combineBusy, setCombineBusy] = useState(false)
+  const [combineError, setCombineError] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -329,15 +330,16 @@ export function IvvySettingsClient({
     setCombiningSpace(space)
     setCombineName(space.name.toUpperCase())
     setCombineComponentIds([])
+    setCombineError('')
     setRoomsMessage('')
   }
 
   async function createCombination() {
     if (!combiningSpace) return
-    if (!combineName.trim()) { setRoomsMessage('A ROOM NAME IS REQUIRED'); return }
-    if (combineComponentIds.length < 2) { setRoomsMessage('A COMBINATION NEEDS AT LEAST TWO ROOMS'); return }
+    if (!combineName.trim()) { setCombineError('A ROOM NAME IS REQUIRED'); return }
+    if (combineComponentIds.length < 2) { setCombineError('A COMBINATION NEEDS AT LEAST TWO ROOMS'); return }
     setCombineBusy(true)
-    setRoomsMessage('')
+    setCombineError('')
     const res = await fetch('/api/admin/areas', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -351,7 +353,7 @@ export function IvvySettingsClient({
     const body = (await res.json().catch(() => ({}))) as { error?: string }
     setCombineBusy(false)
     if (!res.ok) {
-      setRoomsMessage(body.error ?? 'COULD NOT CREATE THE COMBINATION')
+      setCombineError((body.error ?? 'COULD NOT CREATE THE COMBINATION').toUpperCase())
       return
     }
     setRoomsMessage(`CREATED ${combineName.trim().toUpperCase()}`)
@@ -711,6 +713,7 @@ export function IvvySettingsClient({
               onChange={setCombineComponentIds}
               notes="TICK THE ROOMS THIS IVVY SPACE COVERS. THEY STAY INDIVIDUALLY BOOKABLE AND RECEIVE NO IMPORTED EVENTS OF THEIR OWN."
             />
+            {combineError && <p className="font-mono text-xs text-danger">{combineError}</p>}
             <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
               <Button size="sm" onClick={() => void createCombination()} loading={combineBusy}>
                 SAVE COMBINATION

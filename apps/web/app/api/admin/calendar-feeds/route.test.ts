@@ -71,6 +71,7 @@ describe('GET /api/admin/calendar-feeds', () => {
         floorPlanId: null,
         sortOrder: 0,
         notes: null,
+        isActive: true,
         venueLinks: [],
         components: [],
         partOfCombinations: [],
@@ -81,11 +82,12 @@ describe('GET /api/admin/calendar-feeds', () => {
     const res = await GET(new NextRequest('http://localhost/api/admin/calendar-feeds?venueId=v1'))
     expect(res.status).toBe(200)
     const body = await res.json()
-    expect(body.areas[0]).toMatchObject({ id: 'a1', eventCount: 0 })
+    expect(body.areas[0]).toMatchObject({ id: 'a1', eventCount: 0, isActive: true })
     expect(body.feeds[0]).toMatchObject({ id: 'f1', roomDismissed: false })
     expect(prisma.area.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         select: expect.objectContaining({
+          isActive: true,
           _count: { select: { events: { where: { deletedAt: null } } } },
         }),
       }),
@@ -105,6 +107,7 @@ describe('GET /api/admin/calendar-feeds', () => {
         floorPlanId: null,
         sortOrder: 0,
         notes: null,
+        isActive: true,
         venueLinks: [],
         components: [
           { componentArea: { id: 'c1', name: 'MAIN DINING', colour: null, isActive: true } },

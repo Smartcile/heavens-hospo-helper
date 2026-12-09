@@ -72,7 +72,7 @@ describe('GET /api/admin/areas', () => {
       {
         id: 'a1',
         venueId: 'v1',
-        name: 'OWN ROOM',
+        name: 'RESTAURANT',
         colour: null,
         capacity: 10,
         floorPlanId: null,
@@ -84,6 +84,11 @@ describe('GET /api/admin/areas', () => {
           { venueId: 'v1', isOwner: true, venue: { id: 'v1', name: 'VENUE' } },
           { venueId: 'v2', isOwner: false, venue: { id: 'v2', name: 'OTHER' } },
         ],
+        components: [
+          { componentArea: { id: 'c1', name: 'MAIN DINING', colour: '#111', isActive: true } },
+          { componentArea: { id: 'c2', name: 'BAR', colour: null, isActive: true } },
+        ],
+        partOfCombinations: [{ combinationArea: { id: 'p1', name: 'WHOLE VENUE' } }],
         feeds: [],
       },
     ])
@@ -91,6 +96,11 @@ describe('GET /api/admin/areas', () => {
     const body = await res.json()
     expect(body.areas[0]).toMatchObject({ id: 'a1', isOwner: true })
     expect(body.areas[0].sharedWith).toEqual([{ venueId: 'v2', name: 'OTHER' }])
+    expect(body.areas[0].components).toEqual([
+      { id: 'c1', name: 'MAIN DINING', colour: '#111', isActive: true },
+      { id: 'c2', name: 'BAR', colour: null, isActive: true },
+    ])
+    expect(body.areas[0].usedIn).toEqual([{ id: 'p1', name: 'WHOLE VENUE' }])
   })
 })
 

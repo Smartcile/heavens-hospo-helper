@@ -24,6 +24,7 @@ export function AreaComponentPicker({
   selfId,
   title = 'COMBINE WITH ROOMS',
   notes,
+  selectedLabels,
 }: {
   rooms: ComponentPickerRoom[]
   selected: string[]
@@ -31,8 +32,15 @@ export function AreaComponentPicker({
   selfId?: string | null
   title?: string
   notes?: string
+  /** Names for selected ids that are no longer offered as candidates. */
+  selectedLabels?: Record<string, string>
 }) {
   const candidates = componentPickerRooms(rooms, selfId)
+  // A selected id the picker cannot offer (e.g. a shared room that stopped
+  // being visible) would otherwise be impossible to remove, making every save
+  // 422 in the API. Show it as an explicitly removable row instead.
+  const offered = new Set(candidates.map((room) => room.id))
+  const unavailable = selected.filter((id) => !offered.has(id))
 
   function toggle(id: string, on: boolean) {
     onChange(on ? [...new Set([...selected, id])] : selected.filter((x) => x !== id))
@@ -48,7 +56,7 @@ export function AreaComponentPicker({
         {notes ??
           'A COMBINATION MAPS ONE IVVY SPACE TO SEVERAL ROOMS. ITS COMPONENTS STAY INDIVIDUALLY BOOKABLE, AND A ROOM CAN BE PART OF MORE THAN ONE COMBINATION.'}
       </p>
-      {candidates.length === 0 ? (
+      {candidates.length === 0 && unavailable.length === 0 ? (
         <p className="font-mono text-2xs uppercase text-grey-light">
           NO OTHER ROOMS AVAILABLE — ADD PLAIN ROOMS FIRST.
         </p>
@@ -74,6 +82,22 @@ export function AreaComponentPicker({
           </label>
         ))
       )}
+      {unavailable.map((id) => (
+        <label
+          key={id}
+          className="flex items-center gap-2 font-mono text-xs uppercase text-warning"
+        >
+          <input
+            type="checkbox"
+            aria-label={`Remove ${selectedLabels?.[id] ?? 'unavailable room'}`}
+            checked
+            onChange={() => onChange(selected.filter((x) => x !== id))}
+            className="accent-white"
+          />
+          {selectedLabels?.[id] ?? 'UNAVAILABLE ROOM'}
+          <span className="font-mono text-2xs uppercase text-warning">UNAVAILABLE</span>
+        </label>
+      ))}
       {selected.length > 0 && selected.length < 2 && (
         <p className="font-mono text-2xs uppercase text-warning">NEEDS 2+ ROOMS</p>
       )}

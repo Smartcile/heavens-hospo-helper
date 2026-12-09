@@ -118,10 +118,10 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   }
 
   // Combined rooms (#304). `componentAreaIds` is replace-set semantics:
-  // omitted = untouched, `[]` = clear, an array = replace. A room that is
-  // already a component cannot gain components (one level only).
+  // omitted (or null) = untouched, `[]` = clear, an array = replace. A room
+  // that is already a component cannot gain components (one level only).
   let componentAreaIds: string[] | null = null
-  if (body.componentAreaIds !== undefined) {
+  if (body.componentAreaIds !== undefined && body.componentAreaIds !== null) {
     const resolved = await resolveCombinationComponents({
       venueId: area.venueId,
       value: body.componentAreaIds,

@@ -39,6 +39,7 @@ export async function GET(req: NextRequest) {
       capacity: true,
       floorPlanId: true,
       sortOrder: true,
+      isActive: true,
       notes: true,
       venueLinks: {
         where: { deletedAt: null },
@@ -99,6 +100,7 @@ export async function GET(req: NextRequest) {
       capacity: a.capacity,
       floorPlanId: a.floorPlanId,
       sortOrder: a.sortOrder,
+      isActive: a.isActive,
       notes: a.notes,
       ...mapAreaCombinationLinks({ components, partOfCombinations }),
       ownerVenueId: a.venueId,

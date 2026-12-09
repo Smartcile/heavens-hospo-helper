@@ -54,15 +54,26 @@ export async function loadCombinationParents(
   return links.map((link) => link.combinationArea)
 }
 
+/** Live component ids of a combination (used to spare a now-invisible link). */
+export async function loadLiveComponentAreaIds(combinationAreaId: string): Promise<string[]> {
+  const links = await prisma.areaCombinationItem.findMany({
+    where: { combinationAreaId, deletedAt: null },
+    select: { componentAreaId: true },
+  })
+  return links.map((link) => link.componentAreaId)
+}
+
 export type CombinationComponentsResult =
   | { ok: true; ids: string[] }
   | { ok: false; error: string }
 
 /**
  * Normalise and validate a `componentAreaIds` payload for one venue. `[]` and
- * an omitted field both resolve to `[]` (the caller decides whether that
- * clears or is untouched); a non-empty set is validated against live,
- * active, venue-visible rooms.
+ * an omitted/null field both resolve to `[]` (the caller decides whether that
+ * clears or is untouched); a non-empty set is validated against live, active,
+ * venue-visible rooms. An existing live link that is resubmitted unchanged is
+ * kept even when its room is no longer visible to this venue — otherwise a
+ * stale component would make the combination permanently unsaveable.
  */
 export async function resolveCombinationComponents(input: {
   venueId: string
@@ -72,15 +83,17 @@ export async function resolveCombinationComponents(input: {
   const ids = normaliseComponentAreaIds(input.value)
   if (ids.length === 0) return { ok: true, ids }
 
-  const [rooms, selfUsedIn] = await Promise.all([
+  const [rooms, selfUsedIn, existingComponentIds] = await Promise.all([
     loadComponentRooms(input.venueId, ids),
     input.selfId ? loadCombinationParents(input.selfId) : Promise.resolve([]),
+    input.selfId ? loadLiveComponentAreaIds(input.selfId) : Promise.resolve([]),
   ])
   const error = validateCombinationComponents({
     selfId: input.selfId,
     componentIds: ids,
     rooms,
     selfUsedIn,
+    existingComponentIds,
   })
   return error ? { ok: false, error } : { ok: true, ids }
 }

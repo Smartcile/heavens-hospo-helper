@@ -175,8 +175,8 @@ export async function POST(req: NextRequest) {
   }
 
   // A combined room (#304): the component set is validated against the venue
-  // and written with the area in the same transaction. Omitting the field
-  // creates a plain room; an empty array is the same thing.
+  // and written with the area in the same transaction. Omitting the field (or
+  // passing null) creates a plain room; an empty array is the same thing.
   let componentAreaIds: string[] = []
   if (body?.componentAreaIds !== undefined && body.componentAreaIds !== null) {
     const resolved = await resolveCombinationComponents({

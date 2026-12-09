@@ -636,6 +636,9 @@ function RoomEditorModal({
             selected={componentAreaIds}
             onChange={setComponentAreaIds}
             selfId={room?.id ?? null}
+            selectedLabels={Object.fromEntries(
+              (room?.components ?? []).map((component) => [component.id, component.name]),
+            )}
             title="COMBINE WITH ROOMS"
             notes="TICK TWO OR MORE ROOMS TO MAKE THIS A COMBINED ROOM. COMPONENTS STAY INDIVIDUALLY BOOKABLE, AND A ROOM CAN BELONG TO SEVERAL COMBINATIONS."
           />

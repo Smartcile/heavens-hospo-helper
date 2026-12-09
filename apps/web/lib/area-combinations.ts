@@ -69,15 +69,21 @@ export interface CombinationValidationInput {
   rooms: Array<{ id: string; name: string; isActive: boolean; components?: Array<{ id: string }> }>
   /** Live combinations already containing the edited room (PUT only). */
   selfUsedIn?: Array<{ id: string; name: string }>
+  /** Live component ids already linked to the edited room (PUT only). */
+  existingComponentIds?: string[]
 }
 
 /**
  * Validate a non-empty component set. Returns an uppercase, user-facing error
  * or null when the set is acceptable. An empty set is always acceptable (it
  * clears the combination) and is handled by the caller.
+ *
+ * An existing live link resubmitted unchanged is kept even when its room is no
+ * longer venue-visible: validation applies to new additions only, so a stale
+ * component can never make a combination permanently unsaveable.
  */
 export function validateCombinationComponents(input: CombinationValidationInput): string | null {
-  const { selfId, componentIds, rooms, selfUsedIn } = input
+  const { selfId, componentIds, rooms, selfUsedIn, existingComponentIds } = input
   if (componentIds.length === 0) return null
 
   if (selfId && componentIds.includes(selfId)) {
@@ -87,10 +93,14 @@ export function validateCombinationComponents(input: CombinationValidationInput)
     return 'A COMBINATION NEEDS AT LEAST TWO ROOMS'
   }
 
+  const existing = new Set(existingComponentIds ?? [])
   const byId = new Map(rooms.map((room) => [room.id, room]))
   for (const id of componentIds) {
     const room = byId.get(id)
-    if (!room) return 'ROOM NOT FOUND IN THIS VENUE'
+    if (!room) {
+      if (selfId && existing.has(id)) continue
+      return 'ROOM NOT FOUND IN THIS VENUE'
+    }
     if (!room.isActive) return 'ROOM INACTIVE — ACTIVATE IT FIRST'
     if ((room.components?.length ?? 0) > 0) {
       return 'ROOM IS ALREADY A COMBINATION — ONE LEVEL ONLY'

@@ -90,6 +90,45 @@ describe('validateCombinationComponents', () => {
       }),
     ).toBe('THIS ROOM IS PART OF RESTAURANT — A COMBINATION CANNOT BE A COMPONENT')
   })
+
+  it('keeps an existing live link whose room is no longer visible to the venue', () => {
+    expect(
+      validateCombinationComponents({
+        selfId: 'restaurant',
+        componentIds: ['bar', 'gone'],
+        rooms: [rooms.bar],
+        existingComponentIds: ['gone'],
+      }),
+    ).toBeNull()
+  })
+
+  it('still rejects a new component that is not visible to the venue', () => {
+    expect(
+      validateCombinationComponents({
+        selfId: 'restaurant',
+        componentIds: ['bar', 'gone'],
+        rooms: [rooms.bar],
+        existingComponentIds: ['bar'],
+      }),
+    ).toBe('ROOM NOT FOUND IN THIS VENUE')
+  })
+
+  it('allows a component that already belongs to another combination', () => {
+    const elsewhere = {
+      id: 'bar',
+      name: 'BAR',
+      isActive: true,
+      components: [],
+      usedIn: [{ id: 'r1', name: 'RESTAURANT' }],
+    }
+    expect(
+      validateCombinationComponents({
+        componentIds: ['bar', 'main'],
+        rooms: [elsewhere, rooms.plain],
+      }),
+    ).toBeNull()
+    expect(componentPickerRooms([elsewhere, rooms.combined]).map((r) => r.id)).toEqual(['bar'])
+  })
 })
 
 describe('combination state', () => {

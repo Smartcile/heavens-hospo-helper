@@ -1769,7 +1769,6 @@ model AreaCombinationItem {
   componentArea   Area @relation("AreaCombinationParent", fields: [componentAreaId], references: [id], onDelete: Cascade)
 
   @@unique([combinationAreaId, componentAreaId])
-  @@index([combinationAreaId])
   @@index([componentAreaId])
 }
 
