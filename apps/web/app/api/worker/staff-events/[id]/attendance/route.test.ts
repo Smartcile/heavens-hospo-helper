@@ -19,7 +19,7 @@ function event(overrides: Record<string, unknown> = {}) {
     venueId: 'v1',
     title: 'TEAM BRIEFING',
     status: 'PUBLISHED',
-    venue: { noticeResponseVisibility: null },
+    venue: { noticeResponseVisibility: null, timezone: 'Pacific/Auckland' },
     invites: [
       {
         id: 'i1',
@@ -100,6 +100,13 @@ describe('GET /api/worker/staff-events/[id]/attendance', () => {
       response: 'DECLINED',
       reason: 'SICK',
     })
+  })
+
+  it('returns the venue timezone so respondedAt can render in venue time', async () => {
+    const data = await (await GET(req, params)).json()
+    expect(data.venueTimezone).toBe('Pacific/Auckland')
+    const select = prisma.staffEvent.findFirst.mock.calls[0][0].include.venue.select
+    expect(select).toMatchObject({ timezone: true })
   })
 
   it('lets STAFF read RSVPs when the venue switches that role on', async () => {

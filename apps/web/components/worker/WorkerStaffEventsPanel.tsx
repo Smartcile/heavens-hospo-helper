@@ -150,6 +150,11 @@ export function WorkerStaffEventsPanel({
   const [form, setForm] = useState({ ...EMPTY_FORM })
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
+  // A create has no existing invitees to protect. An edit only knows the real
+  // specific-people list once the manage detail lands; until then SAVE omits
+  // `staffIds` so the server derives them from the existing rows instead of
+  // treating an empty list as "whole venue".
+  const [staffIdsLoaded, setStaffIdsLoaded] = useState(true)
 
   const [busy, setBusy] = useState<string | null>(null)
   const [attendance, setAttendance] = useState<{
@@ -158,6 +163,7 @@ export function WorkerStaffEventsPanel({
     error: string
     attendance?: AttendanceCounts
     invites?: StaffEventResponseRow[]
+    venueTimezone?: string | null
   } | null>(null)
 
   useWorkerImmersive(editorOpen || !!attendance)
@@ -194,11 +200,13 @@ export function WorkerStaffEventsPanel({
     setForm({ ...EMPTY_FORM })
     setFormError('')
     setError('')
+    setStaffIdsLoaded(true)
     setEditorOpen(true)
   }
 
   async function openEdit(e: StaffEventRow) {
     setEditing(e)
+    setStaffIdsLoaded(false)
     setForm({
       title: e.title,
       description: e.description ?? '',
@@ -227,7 +235,7 @@ export function WorkerStaffEventsPanel({
     const r = await fetch(`/api/worker/staff-events/${e.id}?manage=1`)
     if (!r.ok) return
     const detail = (await r.json().catch(() => null)) as ManageDetail | null
-    if (!detail) return
+    if (!detail || !Array.isArray(detail.audiences) || !Array.isArray(detail.invites)) return
     const byId = new Map(refs.staff.map((s) => [s.id, s]))
     const covered = (s: StaffLite | undefined) => !s || detail.audiences.some((a) =>
       a.kind === 'DEPARTMENT' ? s.departmentId === a.targetId
@@ -241,6 +249,7 @@ export function WorkerStaffEventsPanel({
         ? detail.invites.map((i) => i.staffId)
         : detail.invites.filter((i) => !covered(byId.get(i.staffId))).map((i) => i.staffId),
     }))
+    setStaffIdsLoaded(true)
   }
 
   const audienceOptions: Record<Audience['kind'], { value: string; label: string }[]> = {
@@ -263,10 +272,14 @@ export function WorkerStaffEventsPanel({
     if (!form.title.trim()) { setFormError('TITLE IS REQUIRED'); return }
     setSaving(true)
     setFormError('')
-    const payload = {
+    const payload: Record<string, unknown> = {
       ...form,
       publish: editing ? undefined : form.publish,
     }
+    // The manage detail has not landed: omit the list entirely so the server
+    // keeps the existing invitees. Sending `[]` on an audience-less event would
+    // widen it to the whole venue.
+    if (editing && !staffIdsLoaded) delete payload.staffIds
     const url = editing ? `/api/worker/staff-events/${editing.id}` : '/api/worker/staff-events'
     const r = await fetch(url, {
       method: editing ? 'PUT' : 'POST',
@@ -336,6 +349,9 @@ export function WorkerStaffEventsPanel({
       error: '',
       attendance: data.attendance,
       invites: Array.isArray(data.invites) ? data.invites : [],
+      // `respondedAt` is a real instant; the shared list renders it in the
+      // venue's wall clock, not the phone's or the server's.
+      venueTimezone: data.venueTimezone ?? null,
     })
   }
 
@@ -397,7 +413,9 @@ export function WorkerStaffEventsPanel({
                   <p className="font-mono text-xs uppercase text-grey-light">{e.inviteCount} INVITED</p>
                 )}
                 <div className="flex flex-wrap gap-3 pt-2 border-t border-grey-mid">
-                  {canViewResponses && (
+                  {/* The attendance route only serves PUBLISHED events, so a
+                      DRAFT/CANCELLED row must not offer a dead action. */}
+                  {canViewResponses && e.status === 'PUBLISHED' && (
                     <button onClick={() => showAttendance(e)} className="h-11 font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
                       ATTENDANCE
                     </button>
@@ -523,6 +541,11 @@ export function WorkerStaffEventsPanel({
 
           <div className="border border-grey-mid p-3 space-y-2">
             <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Specific people</label>
+            {editing && !staffIdsLoaded && (
+              <p className="font-mono text-2xs uppercase text-warning">
+                INVITEES ARE NOT LOADED YET — SAVING KEEPS THE EXISTING ONES.
+              </p>
+            )}
             {form.staffIds.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {form.staffIds.map((id) => (
@@ -535,6 +558,7 @@ export function WorkerStaffEventsPanel({
             )}
             <select
               value=""
+              disabled={editing !== null && !staffIdsLoaded}
               onChange={(e) => { addStaff(e.target.value); e.currentTarget.value = '' }}
               className={FIELD}
             >
@@ -571,7 +595,11 @@ export function WorkerStaffEventsPanel({
           ) : attendance?.error ? (
             <p className="font-mono text-xs uppercase text-danger">{attendance.error}</p>
           ) : attendance?.attendance ? (
-            <StaffEventResponses attendance={attendance.attendance} invites={attendance.invites ?? []} />
+            <StaffEventResponses
+              attendance={attendance.attendance}
+              invites={attendance.invites ?? []}
+              venueTimezone={attendance.venueTimezone}
+            />
           ) : (
             <p className="font-mono text-xs text-grey-light">NO RESPONSES.</p>
           )}

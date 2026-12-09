@@ -253,6 +253,26 @@ describe('PUT /api/worker/staff-events/[id]', () => {
     }))
   })
 
+  it('derives the specific people from existing rows when staffIds is omitted', async () => {
+    // The editor omits `staffIds` until the manage detail lands, so the route
+    // must keep the existing invitees instead of widening to the whole venue.
+    prisma.staffEvent.findFirst.mockResolvedValueOnce({
+      id: 'e1', venueId: 'v1', status: 'DRAFT', audiences: [],
+    })
+    prisma.staffEventInvite.findMany.mockResolvedValue([{ staffId: 'b', response: 'PENDING' }])
+    const { staffIds, audiences, ...rest } = body()
+    void staffIds
+    void audiences
+
+    await PUT(putReq(rest) as never, params)
+
+    // Derived explicit ['b'] => only b is upserted (a is not added).
+    expect(prisma.staffEventInvite.upsert).toHaveBeenCalledTimes(1)
+    expect(prisma.staffEventInvite.upsert).toHaveBeenCalledWith(expect.objectContaining({
+      where: { staffEventId_staffId: { staffEventId: 'e1', staffId: 'b' } },
+    }))
+  })
+
   it('rejects an audience target from another venue', async () => {
     prisma.staffEvent.findFirst.mockResolvedValueOnce({
       id: 'e1', venueId: 'v1', status: 'DRAFT', audiences: [],

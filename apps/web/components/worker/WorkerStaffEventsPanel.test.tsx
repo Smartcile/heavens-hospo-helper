@@ -76,7 +76,7 @@ afterEach(() => {
 })
 
 describe('WorkerStaffEventsPanel — list and actions', () => {
-  it('shows the event with counts and the management actions', async () => {
+  it('shows a DRAFT event with its management actions but no dead ATTENDANCE action', async () => {
     mockApi({
       '/api/worker/staff-events': listHandler(),
       '/api/worker/staff-events/refs': () => ({ body: refs }),
@@ -87,13 +87,25 @@ describe('WorkerStaffEventsPanel — list and actions', () => {
     expect(screen.getByRole('button', { name: 'PUBLISH' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'EDIT' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'DELETE' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'ATTENDANCE' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '+ NEW STAFF EVENT' })).toBeInTheDocument()
+    // The attendance route only serves PUBLISHED events.
+    expect(screen.queryByRole('button', { name: 'ATTENDANCE' })).not.toBeInTheDocument()
+  })
+
+  it('offers ATTENDANCE on a PUBLISHED event', async () => {
+    mockApi({
+      '/api/worker/staff-events': listHandler({ status: 'PUBLISHED' }),
+      '/api/worker/staff-events/refs': () => ({ body: refs }),
+    })
+    render(<WorkerStaffEventsPanel access={fullAccess} canViewResponses />)
+    await screen.findByText('TEAM BRIEFING')
+    expect(screen.getByRole('button', { name: 'ATTENDANCE' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'PUBLISH' })).not.toBeInTheDocument()
   })
 
   it('hides the write actions without the post/delete grants', async () => {
     mockApi({
-      '/api/worker/staff-events': () => ({ body: { access: viewOnly, canViewResponses: true, events: [event] } }),
+      '/api/worker/staff-events': () => ({ body: { access: viewOnly, canViewResponses: true, events: [{ ...event, status: 'PUBLISHED' }] } }),
       '/api/worker/staff-events/refs': () => ({ body: refs }),
     })
     render(<WorkerStaffEventsPanel access={viewOnly} canViewResponses />)
@@ -108,7 +120,7 @@ describe('WorkerStaffEventsPanel — list and actions', () => {
 
   it('hides the attendance action when the role may not see RSVPs', async () => {
     mockApi({
-      '/api/worker/staff-events': () => ({ body: { access: viewOnly, canViewResponses: false, events: [event] } }),
+      '/api/worker/staff-events': () => ({ body: { access: viewOnly, canViewResponses: false, events: [{ ...event, status: 'PUBLISHED' }] } }),
       '/api/worker/staff-events/refs': () => ({ body: refs }),
     })
     render(<WorkerStaffEventsPanel access={viewOnly} canViewResponses={false} />)
@@ -225,6 +237,31 @@ describe('WorkerStaffEventsPanel — editor', () => {
     })
   })
 
+  it('omits staffIds when the manage detail has not landed, so the server keeps existing invitees', async () => {
+    const calls = mockApi({
+      '/api/worker/staff-events': () => ({ body: { access: fullAccess, canViewResponses: true, events: [{ ...event, status: 'PUBLISHED' }] } }),
+      '/api/worker/staff-events/refs': () => ({ body: refs }),
+      '/api/worker/staff-events/e1?manage=1': () => ({ status: 500, body: { error: 'NOPE' } }),
+      '/api/worker/staff-events/e1': () => ({ body: { success: true } }),
+    })
+    render(<WorkerStaffEventsPanel access={fullAccess} canViewResponses />)
+    await screen.findByText('TEAM BRIEFING')
+    fireEvent.click(screen.getByRole('button', { name: 'EDIT' }))
+    await screen.findByText('EDIT STAFF EVENT')
+    await screen.findByText(/INVITEES ARE NOT LOADED YET/)
+
+    fireEvent.change(screen.getByPlaceholderText('TEAM BRIEFING'), { target: { value: 'TEAM BRIEFING UPDATED' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() => {
+      const call = calls.find((c) => c.url === '/api/worker/staff-events/e1' && c.init?.method === 'PUT')
+      expect(call).toBeTruthy()
+      const sent = JSON.parse((call!.init?.body as string) ?? '{}')
+      expect(sent).not.toHaveProperty('staffIds')
+      expect(sent).toMatchObject({ title: 'TEAM BRIEFING UPDATED' })
+    })
+  })
+
   it('shows a save error from the server inline', async () => {
     mockApi({
       '/api/worker/staff-events': (init) => {
@@ -251,6 +288,7 @@ describe('WorkerStaffEventsPanel — attendance', () => {
         body: {
           id: 'e1',
           title: 'TEAM BRIEFING',
+          venueTimezone: 'Pacific/Auckland',
           attendance: { pending: 0, accepted: 1, declined: 1, maybe: 0, total: 2, responded: 2 },
           invites: [
             { id: 'i1', staffName: 'ALEX SMITH', departmentName: 'BAR', positionNames: ['BARTENDER'], response: 'DECLINED', reason: 'SICK', respondedAt: '2026-11-01T00:00:00.000Z' },
@@ -265,6 +303,8 @@ describe('WorkerStaffEventsPanel — attendance', () => {
     await screen.findByText('ALEX SMITH')
     expect(screen.getByText(/REASON: SICK/)).toBeInTheDocument()
     expect(screen.getByText('BEA JONES')).toBeInTheDocument()
+    // 00:00 UTC is 13:00 the same day in Pacific/Auckland (NZDT).
+    expect(screen.getByText(/RESPONDED 01-11-2026 13:00/)).toBeInTheDocument()
     expect(calls.some((c) => c.url === '/api/worker/staff-events/e1/attendance')).toBe(true)
     expect(immersive).toHaveBeenCalledWith(true)
   })

@@ -18,7 +18,9 @@ export async function GET(_req: Request, { params }: Params) {
   const event = await prisma.staffEvent.findFirst({
     where: { id: params.id, deletedAt: null, venueId: session.venueId, status: 'PUBLISHED' },
     include: {
-      venue: { select: { noticeResponseVisibility: true } },
+      // `respondedAt` is a real instant; the client renders it in the venue's
+      // wall clock, so the timezone travels with the response.
+      venue: { select: { noticeResponseVisibility: true, timezone: true } },
       invites: {
         where: { deletedAt: null },
         include: {
@@ -57,6 +59,7 @@ export async function GET(_req: Request, { params }: Params) {
   return NextResponse.json({
     id: event.id,
     title: event.title,
+    venueTimezone: event.venue.timezone,
     attendance: attendanceFor(event.invites),
     invites: event.invites.map((i) => ({
       id: i.id,
