@@ -31,6 +31,7 @@ export async function POST() {
     status: result.status,
     path: result.path ?? null,
     bytes: result.bytes ?? null,
+    warning: result.warning ?? null,
     pruned: result.pruned ?? [],
     failedTables: result.failedTables ?? [],
   })

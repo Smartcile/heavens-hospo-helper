@@ -4,18 +4,21 @@ import path from 'path'
 import { resolveWithinRoot, storageDir, storageRoot } from '@/lib/storage'
 import {
   assertBackupNotEmpty,
+  clampBackupBytes,
   isDumpableTable,
   safeUploadRelativePath,
   sanitiseBackupError,
   type BackupStats,
 } from '@/lib/backup'
 import {
+  BACKUP_STALE_RUN_MS,
   backupFilename,
   backupLocalParts,
   DEFAULT_BACKUP_TIME,
   DEFAULT_RETAIN_COUNT,
   isBackupDue,
   retentionPlan,
+  startOfLocalDay,
 } from '@/lib/backup-schedule'
 
 /** The bare raw-query surface the export needs, so tests can inject a fake. */
@@ -52,8 +55,11 @@ export interface BackupSettingsRow {
   lastRunAt: Date | null
   lastStatus: string | null
   lastError: string | null
+  lastWarning: string | null
   lastPath: string | null
   lastBytes: number | null
+  /** Present on the Prisma row; a soft-deleted singleton reads as defaults. */
+  deletedAt?: Date | null
 }
 
 export const BACKUP_SETTINGS_DEFAULTS = {
@@ -61,6 +67,7 @@ export const BACKUP_SETTINGS_DEFAULTS = {
   timeOfDay: DEFAULT_BACKUP_TIME,
   includeUploads: false,
   retainCount: DEFAULT_RETAIN_COUNT,
+  lastWarning: null,
 } as const
 
 /** The narrow Prisma surface the scheduled-backup runner needs. */
@@ -102,6 +109,8 @@ export interface BackupRunResult {
   path?: string | null
   bytes?: number | null
   error?: string | null
+  /** Sanitised warning from a successful but partial archive. */
+  warning?: string | null
   pruned?: string[]
   failedTables?: string[]
 }
@@ -242,6 +251,9 @@ export async function buildBackupPayload(
     options.client ??
     ((await import('@hospo-ops/db')).prisma as unknown as RawQueryClient)
   const { data, stats, failedTables } = await exportDatabase(client)
+  // Guard the empty export BEFORE reading uploads: an empty DB with
+  // `includeUploads` must not base64 every file only to throw afterwards.
+  assertBackupNotEmpty(stats)
   const uploads = options.includeUploads ? await collectUploads() : null
 
   return {
@@ -265,14 +277,17 @@ export async function loadBackupSettings(
 ): Promise<BackupSettingsRow> {
   const db = await resolveBackupClient(client)
   const row = await db.backupSettings.findUnique({ where: { id: 'global' } })
+  // A soft-deleted singleton behaves as if it does not exist.
+  const live = row && !row.deletedAt ? row : null
   return {
     ...BACKUP_SETTINGS_DEFAULTS,
     lastRunAt: null,
     lastStatus: null,
     lastError: null,
+    lastWarning: null,
     lastPath: null,
     lastBytes: null,
-    ...(row ?? {}),
+    ...(live ?? {}),
   }
 }
 
@@ -291,7 +306,7 @@ export async function runScheduledBackup(
   if (!settings.enabled) return { status: 'SKIPPED', reason: 'DISABLED' }
   if (!isBackupDue(settings, now, timezone)) return { status: 'SKIPPED', reason: 'NOT_DUE' }
 
-  return runBackup(db, settings, now, timezone)
+  return runBackup(db, settings, now, timezone, 'scheduled')
 }
 
 /**
@@ -305,7 +320,7 @@ export async function runBackupNow(
   const timezone = options.timezone ?? defaultBackupTimezone()
   const db = await resolveBackupClient(options.client)
   const settings = await loadBackupSettings(db)
-  return runBackup(db, settings, now, timezone)
+  return runBackup(db, settings, now, timezone, 'manual')
 }
 
 /**
@@ -320,7 +335,9 @@ export async function writeBackupArchive(
 ): Promise<{ path: string; bytes: number }> {
   await mkdir(directory, { recursive: true })
   const finalPath = path.join(directory, name)
-  const tmpPath = `${finalPath}.tmp`
+  // Unique temp so two writers (e.g. a slow loser of a claim race) can never
+  // interleave into one temp file.
+  const tmpPath = `${finalPath}.${process.pid}-${Date.now()}.tmp`
   try {
     await writeFile(tmpPath, content)
     await rename(tmpPath, finalPath)
@@ -346,9 +363,6 @@ export async function pruneBackupArchives(directory: string, keep: number): Prom
   }
 }
 
-/** A crashed run leaves the row RUNNING; allow a later day to reclaim it. */
-const STALE_RUN_MS = 2 * 60 * 60 * 1000
-
 async function resolveBackupClient(client?: BackupPrismaClient): Promise<BackupPrismaClient> {
   if (client) return client
   const { prisma } = await import('@hospo-ops/db')
@@ -362,34 +376,57 @@ async function recordBackupSettings(
   await db.backupSettings.upsert({
     where: { id: 'global' },
     create: { id: 'global', ...BACKUP_SETTINGS_DEFAULTS, ...data },
-    update: data,
+    update: { ...data, deletedAt: null },
   })
 }
 
 /**
  * Claim the run with a conditional update. `lastRunAt` is stamped here (at the
  * start), so a restart or another instance can never rerun the same local day;
- * a second claim inside one day sees RUNNING and returns BUSY.
+ * a second claim sees RUNNING and returns BUSY.
+ *
+ * A manual run is serialised by RUNNING only. A SCHEDULED run additionally
+ * requires the persisted `lastRunAt` to be from a previous local day, closing
+ * the race where two instances both pass the due check before either claims.
  */
-async function claimBackupRun(db: BackupPrismaClient, now: Date): Promise<boolean> {
+async function claimBackupRun(
+  db: BackupPrismaClient,
+  now: Date,
+  timezone: string,
+  mode: 'scheduled' | 'manual',
+): Promise<boolean> {
   // Ensure the singleton exists before the conditional claim. The model's
-  // contract is that every write goes through upsert.
+  // contract is that every write goes through upsert; a soft-deleted singleton
+  // is revived rather than treated as a permanent blocker.
   await db.backupSettings.upsert({
     where: { id: 'global' },
     create: { id: 'global', ...BACKUP_SETTINGS_DEFAULTS },
-    update: {},
+    update: { deletedAt: null },
   })
 
+  const claimableStatus = {
+    OR: [
+      { lastStatus: null },
+      { lastStatus: { not: 'RUNNING' } },
+      {
+        lastStatus: 'RUNNING',
+        lastRunAt: { lt: new Date(now.getTime() - BACKUP_STALE_RUN_MS) },
+      },
+    ],
+  }
+  const where: Record<string, unknown> = { id: 'global', deletedAt: null }
+  if (mode === 'scheduled') {
+    where.AND = [
+      claimableStatus,
+      { OR: [{ lastRunAt: null }, { lastRunAt: { lt: startOfLocalDay(now, timezone) } }] },
+    ]
+  } else {
+    Object.assign(where, claimableStatus)
+  }
+
   const claimed = await db.backupSettings.updateMany({
-    where: {
-      id: 'global',
-      OR: [
-        { lastStatus: null },
-        { lastStatus: { not: 'RUNNING' } },
-        { lastStatus: 'RUNNING', lastRunAt: { lt: new Date(now.getTime() - STALE_RUN_MS) } },
-      ],
-    },
-    data: { lastStatus: 'RUNNING', lastRunAt: now, lastError: null },
+    where,
+    data: { lastStatus: 'RUNNING', lastRunAt: now, lastError: null, lastWarning: null },
   })
   return claimed.count > 0
 }
@@ -399,16 +436,17 @@ async function runBackup(
   settings: BackupSettingsRow,
   now: Date,
   timezone: string,
+  mode: 'scheduled' | 'manual',
 ): Promise<BackupRunResult> {
-  if (!(await claimBackupRun(db, now))) return { status: 'BUSY' }
+  if (!(await claimBackupRun(db, now, timezone, mode))) return { status: 'BUSY' }
 
   try {
     const { payload, stats, failedTables } = await buildBackupPayload({
       includeUploads: settings.includeUploads,
       client: db,
     })
-    // A download refuses an empty export, and so must a scheduled archive: it
-    // is not a backup if it holds no rows.
+    // `buildBackupPayload` already refuses an empty export before reading any
+    // uploads; this keeps the guarantee explicit here too.
     assertBackupNotEmpty(stats)
 
     const local = backupLocalParts(now, timezone)
@@ -420,13 +458,21 @@ async function runBackup(
     const directory = storageDir('backups')
     const written = await writeBackupArchive(directory, name, json)
     const relativePath = path.posix.join('backups', name)
+    const bytes = clampBackupBytes(written.bytes)
+    // A partial export is still a usable archive, but it must never look like a
+    // clean one: record a short warning alongside the OK status.
+    const warning =
+      failedTables.length > 0
+        ? `${failedTables.length} TABLE${failedTables.length === 1 ? '' : 'S'} SKIPPED`
+        : null
 
     await recordBackupSettings(db, {
       lastRunAt: now,
       lastStatus: 'OK',
       lastError: null,
+      lastWarning: warning,
       lastPath: relativePath,
-      lastBytes: written.bytes,
+      lastBytes: bytes,
     })
     // Retention only runs after a successful write, so a failed run never
     // prunes the last good archive.
@@ -435,7 +481,8 @@ async function runBackup(
     return {
       status: 'OK',
       path: relativePath,
-      bytes: written.bytes,
+      bytes,
+      warning,
       pruned,
       failedTables,
     }
@@ -447,6 +494,7 @@ async function runBackup(
       lastRunAt: now,
       lastStatus: 'FAILED',
       lastError: error,
+      lastWarning: null,
     }).catch(() => {
       /* the run already failed; never mask the original error */
     })

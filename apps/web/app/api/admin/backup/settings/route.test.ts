@@ -38,6 +38,7 @@ const SAVED = {
   lastRunAt: new Date('2026-12-09T02:00:00.000Z'),
   lastStatus: 'OK',
   lastError: null,
+  lastWarning: '2 TABLES SKIPPED',
   lastPath: 'backups/backup-2026-12-09-0200.json',
   lastBytes: 1234,
 }
@@ -77,6 +78,7 @@ describe('GET /api/admin/backup/settings', () => {
       lastRunAt: null,
       lastStatus: null,
       lastError: null,
+      lastWarning: null,
       lastPath: null,
       lastBytes: null,
     })
@@ -92,6 +94,7 @@ describe('GET /api/admin/backup/settings', () => {
       includeUploads: true,
       retainCount: 14,
       lastStatus: 'OK',
+      lastWarning: '2 TABLES SKIPPED',
     })
   })
 })

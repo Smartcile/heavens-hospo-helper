@@ -6199,7 +6199,8 @@ model BackupSettings {
   retainCount    Int       @default(7)
   lastRunAt      DateTime?
   lastStatus     String? // RUNNING | OK | FAILED
-  lastError      String? // truncated + sanitised — never a secret
+  lastError      String? // truncated + sanitised — never a secret; failures only
+  lastWarning    String? // sanitised warning from the last OK run (e.g. "2 TABLES SKIPPED")
   lastPath       String? // storage-root-relative, e.g. backups/backup-....json
   lastBytes      Int?
   createdAt      DateTime  @default(now())

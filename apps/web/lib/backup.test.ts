@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   EMPTY_EXPORT_ERROR,
+  MAX_BACKUP_BYTES,
   MAX_BACKUP_ERROR_LENGTH,
   assertBackupNotEmpty,
+  clampBackupBytes,
   isDumpableTable,
   isSafeSqlIdentifier,
   looksLikeSqlDump,
@@ -110,6 +112,21 @@ describe('isSafeSqlIdentifier', () => {
     expect(isSafeSqlIdentifier('has space')).toBe(false)
     expect(isSafeSqlIdentifier('9lives')).toBe(false)
     expect(isSafeSqlIdentifier('')).toBe(false)
+  })
+})
+
+describe('clampBackupBytes', () => {
+  it('keeps normal archive sizes', () => {
+    expect(clampBackupBytes(0)).toBe(0)
+    expect(clampBackupBytes(2048)).toBe(2048)
+    expect(clampBackupBytes(1234.9)).toBe(1234)
+  })
+
+  it('clamps a >2 GB archive so the OK update cannot overflow INTEGER', () => {
+    expect(clampBackupBytes(MAX_BACKUP_BYTES + 1)).toBe(MAX_BACKUP_BYTES)
+    expect(clampBackupBytes(5_000_000_000)).toBe(2_147_483_647)
+    expect(clampBackupBytes(Number.POSITIVE_INFINITY)).toBe(0)
+    expect(clampBackupBytes(-5)).toBe(0)
   })
 })
 

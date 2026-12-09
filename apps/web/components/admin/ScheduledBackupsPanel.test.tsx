@@ -20,6 +20,7 @@ const SETTINGS = {
   lastRunAt: '2026-12-08T02:00:00.000Z',
   lastStatus: 'OK',
   lastError: null as string | null,
+  lastWarning: null as string | null,
   lastPath: 'backups/backup-2026-12-08-0200.json',
   lastBytes: 2048,
 }
@@ -129,6 +130,65 @@ describe('ScheduledBackupsPanel', () => {
 
     expect(await screen.findByText('FAILED')).toBeInTheDocument()
     expect(screen.getByText(/LAST ERROR: ENOSPC: no space left on device/)).toBeInTheDocument()
+  })
+
+  it('surfaces a partial-archive warning from the last successful run', async () => {
+    install({ settings: { lastWarning: '2 TABLES SKIPPED' } })
+    render(<ScheduledBackupsPanel />)
+
+    expect(await screen.findByText(/LAST WARNING: 2 TABLES SKIPPED/)).toBeInTheDocument()
+    expect(screen.queryByText(/LAST ERROR:/)).toBeNull()
+  })
+
+  it('renders the warning returned by BACK UP NOW', async () => {
+    install({
+      run: {
+        body: {
+          status: 'OK',
+          path: 'backups/backup-2026-12-09-0200.json',
+          bytes: 4096,
+          warning: '1 TABLE SKIPPED',
+        },
+      },
+    })
+    render(<ScheduledBackupsPanel />)
+
+    await screen.findByText(/LAST RUN:/)
+    fireEvent.click(screen.getByRole('button', { name: 'BACK UP NOW' }))
+
+    expect(await screen.findByText('WARNING: 1 TABLE SKIPPED')).toBeInTheDocument()
+  })
+
+  it('resets BACK UP NOW and shows an error when the request rejects', async () => {
+    install()
+    render(<ScheduledBackupsPanel />)
+    await screen.findByText(/LAST RUN:/)
+
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url) === '/api/admin/backup/run') return Promise.reject(new Error('network down'))
+      return jsonResponse({ settings: SETTINGS, timezone: 'Pacific/Auckland' })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'BACK UP NOW' }))
+
+    expect(await screen.findByText('network down')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'BACK UP NOW' })).toBeEnabled()
+  })
+
+  it('resets SAVE and shows an error when the request rejects', async () => {
+    install()
+    render(<ScheduledBackupsPanel />)
+    await screen.findByText(/LAST RUN:/)
+
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url) === '/api/admin/backup/settings') return Promise.reject(new Error('offline'))
+      return jsonResponse({ settings: SETTINGS, timezone: 'Pacific/Auckland' })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE SCHEDULE' }))
+
+    expect(await screen.findByText('offline')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'SAVE SCHEDULE' })).toBeEnabled()
   })
 
   it('shows an inline error when BACK UP NOW fails', async () => {

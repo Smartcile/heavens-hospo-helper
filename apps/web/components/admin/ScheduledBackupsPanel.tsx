@@ -17,6 +17,7 @@ interface BackupSettings {
   lastRunAt: string | null
   lastStatus: string | null
   lastError: string | null
+  lastWarning: string | null
   lastPath: string | null
   lastBytes: number | null
 }
@@ -57,6 +58,7 @@ export function ScheduledBackupsPanel({ filesHref = '/admin/settings?tab=files&r
   const [saving, setSaving] = useState(false)
   const [running, setRunning] = useState(false)
   const [message, setMessage] = useState('')
+  const [warning, setWarning] = useState('')
   const [error, setError] = useState('')
 
   function applySettings(next: BackupSettings) {
@@ -97,42 +99,55 @@ export function ScheduledBackupsPanel({ filesHref = '/admin/settings?tab=files&r
     if (!settings) return
     setSaving(true)
     setMessage('')
+    setWarning('')
     setError('')
-    const res = await fetch('/api/admin/backup/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        enabled: settings.enabled,
-        timeOfDay: time,
-        includeUploads: settings.includeUploads,
-        retainCount: Number(keep),
-      }),
-    })
-    const body = await res.json().catch(() => ({}))
-    if (!res.ok) {
-      setError(body.error ?? 'SAVE FAILED')
-    } else {
+    try {
+      const res = await fetch('/api/admin/backup/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: settings.enabled,
+          timeOfDay: time,
+          includeUploads: settings.includeUploads,
+          retainCount: Number(keep),
+        }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(body.error ?? 'SAVE FAILED')
+        return
+      }
       applySettings(body.settings)
       setMessage('SAVED')
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'SAVE FAILED')
+    } finally {
+      setSaving(false)
     }
-    setSaving(false)
   }
 
   async function runNow() {
     setRunning(true)
     setMessage('')
+    setWarning('')
     setError('')
-    const res = await fetch('/api/admin/backup/run', { method: 'POST' })
-    const body = await res.json().catch(() => ({}))
-    if (!res.ok) {
-      setError(body.error ?? 'BACK UP NOW FAILED')
-    } else {
+    try {
+      const res = await fetch('/api/admin/backup/run', { method: 'POST' })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(body.error ?? 'BACK UP NOW FAILED')
+        return
+      }
       const size = formatBytes(body.bytes ?? null)
       setMessage(`BACKED UP — ${body.path ?? 'ARCHIVE'}${size ? ` (${size})` : ''}`)
+      if (typeof body.warning === 'string' && body.warning) setWarning(body.warning)
       // Refresh the last-run strip from the row the run just wrote.
       await load().catch(() => {})
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'BACK UP NOW FAILED')
+    } finally {
+      setRunning(false)
     }
-    setRunning(false)
   }
 
   const statusTone =
@@ -193,11 +208,15 @@ export function ScheduledBackupsPanel({ filesHref = '/admin/settings?tab=files&r
             />
             <span className="font-mono text-xs uppercase text-grey-light">INCLUDE UPLOADED FILES</span>
           </label>
+          <p className="font-mono text-2xs uppercase text-grey-light/70">
+            AN UPLOADS-INCLUSIVE ARCHIVE IS BUILT IN MEMORY — EXPECT A LARGE JSON FILE AND A SHORT PAUSE.
+          </p>
 
           <div className="flex items-center gap-2 flex-wrap">
             <Button onClick={save} loading={saving} size="sm" variant="ghost">SAVE SCHEDULE</Button>
             <Button onClick={runNow} loading={running} size="sm">BACK UP NOW</Button>
             {message && <span className="font-mono text-xs text-success">{message}</span>}
+            {warning && <span className="font-mono text-xs text-warning">WARNING: {warning}</span>}
             {error && <span className="font-mono text-xs text-danger">{error}</span>}
           </div>
 
@@ -212,6 +231,9 @@ export function ScheduledBackupsPanel({ filesHref = '/admin/settings?tab=files&r
                 LAST ARCHIVE: <span className="text-white">{settings.lastPath}</span>
                 {settings.lastBytes != null ? ` (${formatBytes(settings.lastBytes)})` : ''}
               </p>
+            )}
+            {settings.lastWarning && (
+              <p className="font-mono text-xs text-warning break-words">LAST WARNING: {settings.lastWarning}</p>
             )}
             {settings.lastError && (
               <p className="font-mono text-xs text-danger break-words">LAST ERROR: {settings.lastError}</p>

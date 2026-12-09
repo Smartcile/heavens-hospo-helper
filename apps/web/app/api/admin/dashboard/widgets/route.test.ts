@@ -217,4 +217,23 @@ describe('GET /api/admin/dashboard/widgets backup health (#296)', () => {
       daysSince: null,
     })
   })
+
+  it('flags a RUNNING row older than the reclaim window as stale', async () => {
+    getServerSession.mockResolvedValue({ user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } })
+    prisma.backupSettings.findUnique.mockResolvedValue({
+      enabled: true,
+      lastRunAt: new Date(Date.now() - 3 * 3_600_000),
+      lastStatus: 'RUNNING',
+      lastError: null,
+    })
+
+    const body = await (await GET(req())).json()
+
+    expect(body.backupHealth).toMatchObject({
+      enabled: true,
+      lastStatus: 'RUNNING',
+      stale: true,
+      daysSince: 0,
+    })
+  })
 })

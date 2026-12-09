@@ -9,6 +9,7 @@ import {
   restoreUploads,
   type RawQueryClient,
 } from './backup.server'
+import { EMPTY_EXPORT_ERROR } from './backup'
 
 function fakeClient(handler: (sql: string) => unknown) {
   const query = vi.fn(async (sql: string) => handler(sql))
@@ -107,6 +108,18 @@ describe('buildBackupPayload', () => {
       'evidence/ftp/claim1/shot.png': Buffer.from('shot').toString('base64'),
     })
     expect(result.stats).toEqual({ tables: 1, rows: 1, files: 2, bytes: 7 })
+  })
+
+  it('refuses an empty database before reading uploads', async () => {
+    // A file large enough that reading it would be obvious in stats if the
+    // uploads pass ran; the rejection proves the guard runs first.
+    mkdirSync(join(root, 'evidence'), { recursive: true })
+    writeFileSync(join(root, 'evidence', 'big.bin'), Buffer.alloc(1024, 1))
+    const { client } = fakeClient((sql) => (sql.includes('pg_catalog.pg_tables') ? [] : []))
+
+    await expect(buildBackupPayload({ client, includeUploads: true })).rejects.toThrow(
+      EMPTY_EXPORT_ERROR,
+    )
   })
 })
 

@@ -154,4 +154,58 @@ describe('DashboardClient — ATTENTION widget', () => {
     expect(screen.queryByText(/BACKUP FAILED/)).toBeNull()
     expect(screen.queryByText(/LAST BACKUP/)).toBeNull()
   })
+
+  it('hides a stale failure on a disabled schedule', async () => {
+    globalThis.fetch = mockFetch({
+      backupHealth: {
+        enabled: false,
+        lastRunAt: new Date(Date.now() - 40 * 3_600_000).toISOString(),
+        lastStatus: 'FAILED',
+        lastError: 'ENOSPC: no space left on device',
+        stale: false,
+        daysSince: 1,
+      },
+    })
+
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
+    expect(screen.queryByText(/BACKUP FAILED/)).toBeNull()
+  })
+
+  it('still shows a recent failure on a disabled schedule', async () => {
+    globalThis.fetch = mockFetch({
+      backupHealth: {
+        enabled: false,
+        lastRunAt: new Date(Date.now() - 60 * 60_000).toISOString(),
+        lastStatus: 'FAILED',
+        lastError: 'ENOSPC: no space left on device',
+        stale: false,
+        daysSince: 0,
+      },
+    })
+
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ATTENTION NEEDED')).toBeTruthy())
+    expect(screen.getByText('BACKUP FAILED — ENOSPC: no space left on device')).toBeTruthy()
+  })
+
+  it('surfaces a RUNNING row stuck past the reclaim window', async () => {
+    globalThis.fetch = mockFetch({
+      backupHealth: {
+        enabled: true,
+        lastRunAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+        lastStatus: 'RUNNING',
+        lastError: null,
+        stale: true,
+        daysSince: 0,
+      },
+    })
+
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ATTENTION NEEDED')).toBeTruthy())
+    expect(screen.getByText('BACKUP DID NOT FINISH — CHECK SETTINGS')).toBeTruthy()
+  })
 })

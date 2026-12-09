@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   BACKUP_STALE_MS,
+  BACKUP_STALE_RUN_MS,
   backupFilename,
   backupLocalParts,
   backupStaleness,
@@ -8,6 +9,7 @@ import {
   parseBackupFilename,
   parseBackupTime,
   retentionPlan,
+  startOfLocalDay,
 } from './backup-schedule'
 
 describe('parseBackupTime', () => {
@@ -42,6 +44,32 @@ describe('backupLocalParts', () => {
       hour: 2,
       minute: 45,
     })
+  })
+})
+
+describe('startOfLocalDay', () => {
+  it('returns the UTC instant of local midnight', () => {
+    expect(startOfLocalDay(new Date('2026-12-09T13:45:00Z'), 'UTC')).toEqual(
+      new Date('2026-12-09T00:00:00.000Z'),
+    )
+    // Pacific/Auckland is UTC+13 in December: local midnight is 11:00Z.
+    expect(startOfLocalDay(new Date('2026-12-09T13:45:00Z'), 'Pacific/Auckland')).toEqual(
+      new Date('2026-12-09T11:00:00.000Z'),
+    )
+  })
+
+  it('uses the local date, not the UTC date', () => {
+    // 23:30Z is already the next day in Auckland.
+    expect(startOfLocalDay(new Date('2026-12-09T23:30:00Z'), 'Pacific/Auckland')).toEqual(
+      new Date('2026-12-09T11:00:00.000Z'),
+    )
+  })
+
+  it('handles a DST spring-forward day', () => {
+    // America/New_York springs forward at 02:00 on 2026-03-08; midnight is EST.
+    expect(startOfLocalDay(new Date('2026-03-08T07:30:00Z'), 'America/New_York')).toEqual(
+      new Date('2026-03-08T05:00:00.000Z'),
+    )
   })
 })
 
@@ -240,5 +268,26 @@ describe('backupStaleness', () => {
       stale: false,
       daysSince: 0,
     })
+  })
+
+  it('flags a RUNNING row older than the reclaim window', () => {
+    // Crashed run: warning long before the 36h "no backup" threshold.
+    expect(
+      backupStaleness(
+        true,
+        new Date(now.getTime() - BACKUP_STALE_RUN_MS - 60_000),
+        now,
+        'RUNNING',
+      ),
+    ).toEqual({ stale: true, daysSince: 0 })
+    expect(
+      backupStaleness(true, new Date(now.getTime() - 12 * 3_600_000), now, 'OK'),
+    ).toEqual({ stale: false, daysSince: 0 })
+  })
+
+  it('does not flag a RUNNING row still inside the reclaim window', () => {
+    expect(
+      backupStaleness(true, new Date(now.getTime() - 60_000), now, 'RUNNING'),
+    ).toEqual({ stale: false, daysSince: 0 })
   })
 })

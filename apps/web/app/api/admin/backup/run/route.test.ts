@@ -20,6 +20,7 @@ beforeEach(() => {
     status: 'OK',
     path: 'backups/backup-2026-12-09-0200.json',
     bytes: 1234,
+    warning: null,
     pruned: [],
     failedTables: [],
   })
@@ -59,8 +60,28 @@ describe('POST /api/admin/backup/run', () => {
       status: 'OK',
       path: 'backups/backup-2026-12-09-0200.json',
       bytes: 1234,
+      warning: null,
       pruned: [],
       failedTables: [],
+    })
+  })
+
+  it('returns the partial-export warning from a successful run', async () => {
+    runBackupNow.mockResolvedValue({
+      status: 'OK',
+      path: 'backups/backup-2026-12-09-0200.json',
+      bytes: 1234,
+      warning: '2 TABLES SKIPPED',
+      failedTables: ['TaskComment', 'WeatherRule'],
+      pruned: [],
+    })
+
+    const res = await POST()
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({
+      status: 'OK',
+      warning: '2 TABLES SKIPPED',
+      failedTables: ['TaskComment', 'WeatherRule'],
     })
   })
 })

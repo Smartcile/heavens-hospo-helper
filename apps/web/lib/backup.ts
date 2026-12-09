@@ -68,6 +68,14 @@ export function isSafeSqlIdentifier(value: string): boolean {
 }
 
 export const MAX_BACKUP_ERROR_LENGTH = 300
+/** `BackupSettings.lastBytes` is a Postgres INTEGER (32-bit signed). */
+export const MAX_BACKUP_BYTES = 2_147_483_647
+
+/** Clamp an archive size so a >2 GB file cannot fail the OK settings update. */
+export function clampBackupBytes(bytes: number): number {
+  if (!Number.isFinite(bytes) || bytes <= 0) return 0
+  return Math.min(Math.floor(bytes), MAX_BACKUP_BYTES)
+}
 
 /**
  * Turn any thrown value into the short, single-line message stored on

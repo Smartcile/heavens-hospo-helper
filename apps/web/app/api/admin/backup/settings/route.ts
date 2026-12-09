@@ -20,6 +20,7 @@ function serialise(settings: BackupSettingsRow) {
     lastRunAt: settings.lastRunAt,
     lastStatus: settings.lastStatus,
     lastError: settings.lastError,
+    lastWarning: settings.lastWarning,
     lastPath: settings.lastPath,
     lastBytes: settings.lastBytes,
   }
@@ -103,6 +104,7 @@ export async function PUT(req: NextRequest) {
       lastRunAt: true,
       lastStatus: true,
       lastError: true,
+      lastWarning: true,
       lastPath: true,
       lastBytes: true,
     },

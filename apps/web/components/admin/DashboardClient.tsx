@@ -17,6 +17,7 @@ import {
   visibleWidgets,
   type DashboardLayout,
 } from '@/lib/dashboard-widgets'
+import { BACKUP_STALE_MS } from '@/lib/backup-schedule'
 import type { DashboardStats } from '@hospo-ops/types'
 
 interface MissedItem {
@@ -192,9 +193,19 @@ export function DashboardClient({ role }: { role: string }) {
         const swiftPosWarning =
           extra?.swiftPosHealth && !extra.swiftPosHealth.ok ? extra.swiftPosHealth : null
         // Scheduled backups (#296 Phase 2): only present for ADMIN sessions.
-        // A failure is red; an enabled schedule with no run in >36h is amber.
+        // A failure is red only while the schedule is enabled or the last run
+        // is recent — a stale failure on a disabled schedule must not stick
+        // red forever. An enabled schedule with no run in >36h (or a RUNNING
+        // row older than the reclaim window) is amber.
+        const lastRunMs = extra?.backupHealth?.lastRunAt
+          ? new Date(extra.backupHealth.lastRunAt).getTime()
+          : null
+        const failureRecent =
+          lastRunMs !== null && Number.isFinite(lastRunMs) && Date.now() - lastRunMs < BACKUP_STALE_MS
         const backupFailure =
-          extra?.backupHealth && extra.backupHealth.lastStatus === 'FAILED'
+          extra?.backupHealth &&
+          extra.backupHealth.lastStatus === 'FAILED' &&
+          (extra.backupHealth.enabled || failureRecent)
             ? extra.backupHealth
             : null
         const backupWarning =
@@ -270,9 +281,11 @@ export function DashboardClient({ role }: { role: string }) {
             )}
             {backupWarning && (
               <p className="font-mono text-xs text-warning mt-1">
-                {backupWarning.daysSince === null
-                  ? 'NO BACKUP HAS RUN YET'
-                  : `LAST BACKUP ${backupWarning.daysSince} DAY${backupWarning.daysSince === 1 ? '' : 'S'} AGO`}
+                {backupWarning.lastStatus === 'RUNNING'
+                  ? 'BACKUP DID NOT FINISH — CHECK SETTINGS'
+                  : backupWarning.daysSince === null
+                    ? 'NO BACKUP HAS RUN YET'
+                    : `LAST BACKUP ${backupWarning.daysSince} DAY${backupWarning.daysSince === 1 ? '' : 'S'} AGO`}
               </p>
             )}
           </Panel>

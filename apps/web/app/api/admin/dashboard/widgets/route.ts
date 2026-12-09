@@ -173,7 +173,12 @@ export async function GET(req: NextRequest) {
   } | null = null
   if (session.user.role === 'ADMIN') {
     const enabled = backupSettings?.enabled ?? false
-    const staleness = backupStaleness(enabled, backupSettings?.lastRunAt ?? null)
+    const staleness = backupStaleness(
+      enabled,
+      backupSettings?.lastRunAt ?? null,
+      new Date(),
+      backupSettings?.lastStatus ?? null,
+    )
     backupHealth = {
       enabled,
       lastRunAt: backupSettings?.lastRunAt ? backupSettings.lastRunAt.toISOString() : null,
