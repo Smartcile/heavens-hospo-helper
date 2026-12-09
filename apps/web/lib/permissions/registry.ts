@@ -265,6 +265,17 @@ export const PERMISSION_TREE: PermissionArea[] = [
         ],
       },
       {
+        // Manager meetings (#269 Phase 2/3). The page is gated by view; every
+        // write (meeting, minutes, attendance, action, template) is manage. The
+        // metric groups inside a meeting stay gated by their own area grants.
+        key: 'meetings',
+        label: 'MEETINGS',
+        functions: [
+          { key: 'view', label: 'VIEW MEETINGS & METRICS' },
+          { key: 'manage', label: 'CREATE / EDIT / COMPLETE' },
+        ],
+      },
+      {
         key: 'clocks',
         label: 'CLOCKS',
         functions: [

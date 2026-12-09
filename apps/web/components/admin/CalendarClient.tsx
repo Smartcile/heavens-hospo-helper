@@ -58,8 +58,19 @@ interface StaffEventItem {
   endsAt: string | null
 }
 
+interface MeetingItem {
+  id: string
+  title: string
+  time: string | null
+  allDay: boolean
+  location: string | null
+  status: string
+  startsAt: string
+  endsAt: string | null
+}
+
 interface FloorPlanLite { slug: string; name: string }
-interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; staffEvents: StaffEventItem[]; notifications: CalendarNotificationEntry[]; dutiesRequired: boolean }
+interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; staffEvents: StaffEventItem[]; notifications: CalendarNotificationEntry[]; meetings?: MeetingItem[]; dutiesRequired: boolean }
 
 interface Venue {
   id: string
@@ -92,7 +103,19 @@ function describeRecurrenceLabel(n: { startsAt: string; recurrenceRule: string |
   }) ?? 'REPEATS'
 }
 
-export function CalendarClient({ role, sessionVenueId, defaultVenueId, canNotify = false }: { role: string; sessionVenueId: string; defaultVenueId?: string; canNotify?: boolean }) {
+export function CalendarClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  canNotify = false,
+  canViewMeetings = false,
+}: {
+  role: string
+  sessionVenueId: string
+  defaultVenueId?: string
+  canNotify?: boolean
+  canViewMeetings?: boolean
+}) {
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
   const [month, setMonth] = useState(now.getMonth() + 1) // 1-12
@@ -532,6 +555,14 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId, canNotify
                   {showNotifications && data && data.notifications.length > 1 && (
                     <div className="font-mono text-xs text-grey-light">+{data.notifications.length - 1} NOTIFICATION{data.notifications.length - 1 > 1 ? 'S' : ''}</div>
                   )}
+                  {canViewMeetings && data?.meetings?.slice(0, 1).map((m) => (
+                    <div key={m.id} className="font-mono text-xs text-accent truncate leading-tight">
+                      ◊ {m.time ? `${m.time} ` : ''}{m.title}
+                    </div>
+                  ))}
+                  {canViewMeetings && data && (data.meetings?.length ?? 0) > 1 && (
+                    <div className="font-mono text-xs text-grey-light">+{(data.meetings?.length ?? 0) - 1} MEETING{(data.meetings?.length ?? 0) - 1 > 1 ? 'S' : ''}</div>
+                  )}
                 </button>
               )
             })}
@@ -546,6 +577,7 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId, canNotify
         <span><span className="text-accent">▮</span> DUTIES DUE</span>
         <span><span className="text-accent">◆</span> IMPORTED EVENT</span>
         <span><span className="text-warning">▲</span> STAFF EVENT</span>
+        {canViewMeetings && <span><span className="text-accent">◊</span> MEETING</span>}
         <button
           type="button"
           onClick={() => setShowNotifications((v) => !v)}
@@ -623,6 +655,30 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId, canNotify
                 </div>
               )}
             </div>
+
+            {openDayData?.meetings?.length ? (
+              <div>
+                <div className="font-mono text-xs uppercase tracking-wider text-grey-light mb-2">MEETINGS</div>
+                <div className="space-y-1">
+                  {openDayData.meetings.map((m) => (
+                    <Link
+                      key={`${m.id}-${openDay}`}
+                      href={`/admin/team?tab=meetings&meeting=${m.id}`}
+                      className="block border border-grey-mid p-2 hover:border-white transition-colors"
+                    >
+                      <div className="font-mono text-xs text-accent truncate">
+                        ◊ {m.allDay ? 'ALL DAY' : m.time} · {m.title}
+                      </div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        {m.status}
+                        {m.location ? ` · ${m.location}` : ''}
+                        {' · OPEN IN TEAM → MEETINGS'}
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             <div>
               <div className="flex items-center justify-between mb-2">

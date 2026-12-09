@@ -46,6 +46,8 @@ export default async function TeamPage() {
       canViewStaffBreaches={resolveAccess(access, 'team.staffbreaches.view')}
       canCreateStaffBreaches={resolveAccess(access, 'team.staffbreaches.create')}
       canResolveStaffBreaches={resolveAccess(access, 'team.staffbreaches.resolve')}
+      canViewMeetings={resolveAccess(access, 'team.meetings.view')}
+      canManageMeetings={resolveAccess(access, 'team.meetings.manage')}
     />
   )
 }

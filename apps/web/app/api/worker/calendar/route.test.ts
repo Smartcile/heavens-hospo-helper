@@ -9,6 +9,7 @@ const { prisma, getWorkerSession } = vi.hoisted(() => ({
     openShift: { count: vi.fn() },
     staffEvent: { findMany: vi.fn() },
     calendarNotification: { findMany: vi.fn() },
+    managerMeeting: { findMany: vi.fn() },
   },
   getWorkerSession: vi.fn(),
 }))
@@ -64,6 +65,7 @@ beforeEach(() => {
   prisma.openShift.count.mockResolvedValue(0)
   prisma.staffEvent.findMany.mockResolvedValue([])
   prisma.calendarNotification.findMany.mockResolvedValue([notificationRow()])
+  prisma.managerMeeting.findMany.mockResolvedValue([])
 })
 
 describe('GET /api/worker/calendar — notifications', () => {
@@ -128,5 +130,39 @@ describe('GET /api/worker/calendar — notifications', () => {
     ])
     const body = await (await GET()).json()
     expect(body.notifications[0].needsAck).toBe(false)
+  })
+
+  it('lists meetings the person attends, read-only', async () => {
+    prisma.managerMeeting.findMany.mockResolvedValue([
+      {
+        id: 'meeting-1',
+        title: 'WEEKLY MANAGERS',
+        location: 'OFFICE',
+        startsAt: new Date('2026-11-12T09:00:00Z'),
+        endsAt: new Date('2026-11-12T10:00:00Z'),
+        allDay: false,
+        status: 'SCHEDULED',
+      },
+    ])
+    const body = await (await GET()).json()
+    expect(body.meetings).toEqual([
+      {
+        id: 'meeting-1',
+        title: 'WEEKLY MANAGERS',
+        location: 'OFFICE',
+        startsAt: '2026-11-12T09:00:00.000Z',
+        endsAt: '2026-11-12T10:00:00.000Z',
+        allDay: false,
+        status: 'SCHEDULED',
+      },
+    ])
+    const where = prisma.managerMeeting.findMany.mock.calls[0][0].where
+    expect(where).toMatchObject({
+      venueId: 'v1',
+      deletedAt: null,
+      attendees: { some: { staffId: 's1', deletedAt: null } },
+    })
+    // The calendar projection never carries minutes/metrics.
+    expect(prisma.managerMeeting.findMany.mock.calls[0][0].select.minutes).toBeUndefined()
   })
 })

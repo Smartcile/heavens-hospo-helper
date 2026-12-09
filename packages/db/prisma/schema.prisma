@@ -545,6 +545,9 @@ model Venue {
   staffBreaches       StaffBreach[]
   ivvyBeos            IvvyBeo[]
   calendarNotifications CalendarNotification[]
+  managerMeetings     ManagerMeeting[]
+  meetingTemplates    MeetingTemplate[]
+  meetingActions      MeetingAction[]
   // Supplier-document automation (#231 Phase A). Additive only: jobs, runs,
   // persisted change sets, an append-only audit and per-record claims.
   automationJobs          AutomationJob[]
@@ -749,6 +752,9 @@ model Staff {
   staffBreachesReported  StaffBreach[]  @relation("StaffBreachReportedBy")
   staffBreachesAcknowledged StaffBreach[] @relation("StaffBreachAcknowledgedBy")
   staffBreachesResolved  StaffBreach[]  @relation("StaffBreachResolvedBy")
+  meetingsCreated         ManagerMeeting[] @relation("MeetingCreatedBy")
+  meetingAttendees        MeetingAttendee[]
+  meetingActionsOwned     MeetingAction[] @relation("MeetingActionOwner")
 }
 
 // A single granted function within the permission tree (area → sub-area →
@@ -886,6 +892,7 @@ model Task {
   moduleTasks      ModuleTask[]
   sections         TaskSection[]
   comments         TaskComment[]
+  meetingAction    MeetingAction?
 
   @@index([parentTaskId])
 }
@@ -1472,6 +1479,130 @@ model CalendarNotification {
   notice Notice @relation(fields: [noticeId], references: [id])
 
   @@index([venueId, startsAt])
+}
+
+// --- MANAGER MEETINGS (#269 Phase 2) ---
+//
+// A manager meeting is separate from StaffEvent (an invitation with RSVP and a
+// linked notice) and from Event/BEO (a customer event with a pipeline). It owns
+// agenda blocks, an attendee list with present/absent, minutes and action items.
+// Metrics are snapshotted into a METRICS block, never live-bound, so a historic
+// meeting stays reproducible.
+enum MeetingStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+}
+
+enum MeetingActionStatus {
+  OPEN
+  DONE
+}
+
+model ManagerMeeting {
+  id          String        @id @default(uuid())
+  venueId     String
+  title       String
+  description String?
+  location    String?
+  startsAt    DateTime
+  endsAt      DateTime?
+  allDay      Boolean       @default(false)
+  status      MeetingStatus @default(SCHEDULED)
+  templateId  String?
+  minutes     String? // sanitised rich text
+  createdById String?
+  completedAt DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  deletedAt   DateTime?
+
+  venue     Venue            @relation(fields: [venueId], references: [id])
+  template  MeetingTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  createdBy Staff?           @relation("MeetingCreatedBy", fields: [createdById], references: [id])
+  blocks    MeetingBlock[]
+  attendees MeetingAttendee[]
+  actions   MeetingAction[]
+
+  @@index([venueId, startsAt])
+}
+
+model MeetingAttendee {
+  id        String    @id @default(uuid())
+  meetingId String
+  staffId   String
+  present   Boolean? // null = not yet recorded
+  note      String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  meeting ManagerMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  staff   Staff          @relation(fields: [staffId], references: [id])
+
+  @@unique([meetingId, staffId])
+}
+
+// One agenda block. `type` is a library key in lib/meeting-blocks.ts, so a new
+// block type is a code change, not a migration (the BeoBlock pattern).
+model MeetingBlock {
+  id        String    @id @default(uuid())
+  meetingId String
+  type      String
+  title     String?
+  config    Json      @default("{}")
+  sortOrder Int       @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  meeting ManagerMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+
+  @@index([meetingId])
+}
+
+model MeetingTemplate {
+  id                     String    @id @default(uuid())
+  venueId                String? // null = built-in
+  isBuiltIn              Boolean   @default(false)
+  name                   String
+  description            String?
+  blocks                 Json      @default("[]") // [{ type, title, config }]
+  defaultAttendees       Json? // { audiences: [{ kind, targetId }], staffIds: [] }
+  defaultDurationMinutes Int?
+  isActive               Boolean   @default(true)
+  sortOrder              Int       @default(0)
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+  deletedAt              DateTime?
+
+  venue    Venue?           @relation(fields: [venueId], references: [id])
+  meetings ManagerMeeting[]
+
+  @@index([venueId])
+}
+
+model MeetingAction {
+  id           String              @id @default(uuid())
+  meetingId    String
+  venueId      String
+  text         String
+  ownerStaffId String?
+  ownerName    String? // snapshot so minutes survive a purged person
+  dueDate      DateTime?           @db.Date
+  status       MeetingActionStatus @default(OPEN)
+  completedAt  DateTime?
+  taskId       String?             @unique
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  deletedAt    DateTime?
+
+  meeting ManagerMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  venue   Venue          @relation(fields: [venueId], references: [id])
+  owner   Staff?         @relation("MeetingActionOwner", fields: [ownerStaffId], references: [id])
+  task    Task?          @relation(fields: [taskId], references: [id])
+
+  @@index([meetingId])
 }
 
 // --- CALENDAR: roster + time off ---

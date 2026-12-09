@@ -25,10 +25,13 @@ export default async function CalendarPage() {
         select: { permissionKey: true },
       })
     : []
-  const canNotify = resolveAccess(
-    { role: session.user.role, restricted: staff?.restricted ?? false, grants: grants.map((g) => g.permissionKey) },
-    'calendar.calendar.notify',
-  )
+  const access = {
+    role: session.user.role,
+    restricted: staff?.restricted ?? false,
+    grants: grants.map((g) => g.permissionKey),
+  }
+  const canNotify = resolveAccess(access, 'calendar.calendar.notify')
+  const canViewMeetings = resolveAccess(access, 'team.meetings.view')
 
   return (
     <CalendarClient
@@ -36,6 +39,7 @@ export default async function CalendarPage() {
       sessionVenueId={session.user.venueId}
       defaultVenueId={activeVenueId}
       canNotify={canNotify}
+      canViewMeetings={canViewMeetings}
     />
   )
 }

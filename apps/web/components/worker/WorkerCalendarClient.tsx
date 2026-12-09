@@ -46,6 +46,16 @@ interface CalendarNotification {
   endsAt: string | null
 }
 
+interface WorkerMeeting {
+  id: string
+  title: string
+  location: string | null
+  startsAt: string
+  endsAt: string | null
+  allDay: boolean
+  status: string
+}
+
 function fmt(date: string) {
   return new Date(date).toLocaleDateString('en-NZ', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'UTC' })
 }
@@ -84,6 +94,7 @@ export function WorkerCalendarClient() {
   const [shifts, setShifts] = useState<Shift[]>([])
   const [staffEvents, setStaffEvents] = useState<StaffEvent[]>([])
   const [notifications, setNotifications] = useState<CalendarNotification[]>([])
+  const [meetings, setMeetings] = useState<WorkerMeeting[]>([])
   const [loading, setLoading] = useState(true)
   // Read-only weather strip — hidden entirely when the venue has no weather
   // location configured. A failed fetch renders nothing.
@@ -96,6 +107,7 @@ export function WorkerCalendarClient() {
     setShifts(data.shifts ?? [])
     setStaffEvents(data.staffEvents ?? [])
     setNotifications(data.notifications ?? [])
+    setMeetings(data.meetings ?? [])
     setLoading(false)
   }
 
@@ -167,6 +179,31 @@ export function WorkerCalendarClient() {
                   <a href={e.icsUrl} className="font-mono text-xs uppercase text-success hover:text-white transition-colors">ADD TO CALENDAR</a>
                 )}
               </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="px-4 py-4 border-t border-grey-mid space-y-2">
+        <div className="font-mono text-xs uppercase tracking-wider text-grey-light">MEETINGS</div>
+        {meetings.length === 0 ? (
+          <p className="font-mono text-xs text-grey-light">NO MEETINGS TO ATTEND.</p>
+        ) : (
+          meetings.map((meeting) => (
+            <div key={meeting.id} className="bg-grey-dark border border-grey-mid p-3 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-mono text-sm text-white uppercase">{meeting.title}</div>
+                <span className="font-mono text-2xs uppercase border border-grey-mid px-1.5 py-0.5 text-grey-light">
+                  {meeting.status}
+                </span>
+              </div>
+              <div className="font-mono text-xs text-grey-light uppercase">
+                {staffEventRangeLabel(meeting.startsAt, meeting.endsAt, meeting.allDay) ??
+                  `${fmt(meeting.startsAt)} · ${meeting.allDay ? 'ALL DAY' : meeting.startsAt.slice(11, 16)}`}
+              </div>
+              {meeting.location?.trim() && (
+                <div className="font-mono text-xs text-grey-light uppercase">{meeting.location}</div>
+              )}
             </div>
           ))
         )}

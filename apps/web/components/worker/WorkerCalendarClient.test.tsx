@@ -34,9 +34,9 @@ function staffEvent(overrides: Partial<StaffEventRow> = {}): StaffEventRow {
   }
 }
 
-function mockCalendar(staffEvents: StaffEventRow[], notifications: unknown[] = []) {
+function mockCalendar(staffEvents: StaffEventRow[], notifications: unknown[] = [], meetings: unknown[] = []) {
   vi.spyOn(global, 'fetch').mockImplementation(async () => (
-    { ok: true, status: 200, json: async () => ({ shifts: [], staffEvents, notifications }) } as Response
+    { ok: true, status: 200, json: async () => ({ shifts: [], staffEvents, notifications, meetings }) } as Response
   ))
 }
 
@@ -110,5 +110,32 @@ describe('WorkerCalendarClient', () => {
     render(<WorkerCalendarClient />)
     expect(await screen.findByText('↻ REPEATS')).toBeInTheDocument()
     expect(screen.queryByText('NEEDS GOT IT →')).not.toBeInTheDocument()
+  })
+
+  it('lists an attended manager meeting read-only', async () => {
+    mockCalendar([], [], [
+      {
+        id: 'meeting-1',
+        title: 'WEEKLY MANAGERS',
+        location: 'OFFICE',
+        startsAt: '2026-11-12T09:00:00.000Z',
+        endsAt: '2026-11-12T10:00:00.000Z',
+        allDay: false,
+        status: 'SCHEDULED',
+      },
+    ])
+    render(<WorkerCalendarClient />)
+    expect(await screen.findByText('MEETINGS')).toBeInTheDocument()
+    expect(screen.getByText('WEEKLY MANAGERS')).toBeInTheDocument()
+    expect(screen.getByText('OFFICE')).toBeInTheDocument()
+    expect(screen.getByText('SCHEDULED')).toBeInTheDocument()
+    // Read-only: no actions offered from the phone.
+    expect(screen.queryByText(/OPEN|EDIT|NOTES/)).not.toBeInTheDocument()
+  })
+
+  it('shows an empty meetings message when none apply', async () => {
+    mockCalendar([])
+    render(<WorkerCalendarClient />)
+    expect(await screen.findByText('NO MEETINGS TO ATTEND.')).toBeInTheDocument()
   })
 })

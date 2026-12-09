@@ -11,6 +11,7 @@ import {
   notificationVisibleToRole,
   type CalendarVisibilityValue,
 } from '@/lib/calendar-notifications'
+import { meetingAccessFor } from '@/lib/meetings-access.server'
 
 interface DayData {
   shifts: { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }[]
@@ -66,6 +67,17 @@ interface DayData {
     startsAt: string
     endsAt: string | null
   }[]
+  /** Present only when the viewer has team.meetings.view. */
+  meetings?: {
+    id: string
+    title: string
+    time: string | null
+    allDay: boolean
+    location: string | null
+    status: string
+    startsAt: string
+    endsAt: string | null
+  }[]
   dutiesRequired: boolean
 }
 
@@ -89,7 +101,24 @@ export async function GET(req: NextRequest) {
 
   const { first, last, days } = monthDays(year, month)
 
-  const [shifts, timeOff, tasks, events, staffEvents, notifications] = await Promise.all([
+  // Meetings get their own lane, only for viewers with team.meetings.view.
+  // ADMIN sees every accessible venue's meetings; a manager their active venue.
+  const meetingAccess = await meetingAccessFor(session, venueScope ?? session.user.venueId)
+  const canViewMeetings = meetingAccess.canView
+  const meetingsPromise = canViewMeetings
+    ? prisma.managerMeeting.findMany({
+        where: {
+          deletedAt: null,
+          status: { not: 'CANCELLED' },
+          startsAt: { lte: new Date(last.getTime() + 86400000) },
+          ...(venueScope ? { venueId: venueScope } : {}),
+          OR: [{ endsAt: null, startsAt: { gte: first } }, { endsAt: { gte: first } }],
+        },
+        orderBy: { startsAt: 'asc' },
+      })
+    : Promise.resolve([])
+
+  const [shifts, timeOff, tasks, events, staffEvents, notifications, meetings] = await Promise.all([
     prisma.shift.findMany({
       where: { deletedAt: null, date: { gte: first, lte: last }, ...(venueScope ? { venueId: venueScope } : {}) },
       include: {
@@ -162,6 +191,7 @@ export async function GET(req: NextRequest) {
         },
       },
     }),
+    meetingsPromise,
   ])
 
   // Build empty day map
@@ -173,6 +203,7 @@ export async function GET(req: NextRequest) {
       events: [],
       staffEvents: [],
       notifications: [],
+      ...(canViewMeetings ? { meetings: [] } : {}),
       dutiesRequired: tasks.some((t) => isTaskDueOnDate(t, d)),
     }
   }
@@ -293,6 +324,26 @@ export async function GET(req: NextRequest) {
         recipientIds: n.notice.recipients.map((r) => r.staffId),
         startsAt: occurrence.startsAt.toISOString(),
         endsAt: occurrence.endsAt ? occurrence.endsAt.toISOString() : null,
+      })
+    }
+  }
+
+  // Meetings: one entry per covered day. Minutes stay on the Team page — the
+  // calendar only ever carries the title/time/location/status projection.
+  for (const meeting of meetings) {
+    const rangeEnd = meeting.endsAt ?? meeting.startsAt
+    for (const key of dateKeysBetween(meeting.startsAt, rangeEnd)) {
+      const day = dayMap[key]
+      if (!day?.meetings) continue
+      day.meetings.push({
+        id: meeting.id,
+        title: meeting.title,
+        time: meeting.allDay ? null : utcTime(meeting.startsAt),
+        allDay: meeting.allDay,
+        location: meeting.location,
+        status: meeting.status,
+        startsAt: meeting.startsAt.toISOString(),
+        endsAt: meeting.endsAt ? meeting.endsAt.toISOString() : null,
       })
     }
   }

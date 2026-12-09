@@ -23,7 +23,18 @@ const NOTIFICATION = {
   endsAt: '2026-11-12T17:00:00.000Z',
 }
 
-function mockCalendar(notifications: unknown[]) {
+const MEETING = {
+  id: 'meeting-1',
+  title: 'WEEKLY MANAGERS',
+  time: '09:00',
+  allDay: false,
+  location: 'OFFICE',
+  status: 'SCHEDULED',
+  startsAt: '2026-11-12T09:00:00.000Z',
+  endsAt: '2026-11-12T10:00:00.000Z',
+}
+
+function mockCalendar(notifications: unknown[], meetings: unknown[] = []) {
   return vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
     const url = String(input)
     if (url.includes('/api/admin/calendar') && !url.includes('sync')) {
@@ -38,6 +49,7 @@ function mockCalendar(notifications: unknown[]) {
               events: [],
               staffEvents: [],
               notifications,
+              meetings,
               dutiesRequired: false,
             },
           },
@@ -110,5 +122,36 @@ describe('CalendarClient', () => {
     expect(await screen.findByText(/09:00 ROAD CLOSURE/)).toBeInTheDocument()
     expect(screen.queryByText(/10:00 DELIVERY WINDOW/)).not.toBeInTheDocument()
     expect(screen.getByText('+1 NOTIFICATION')).toBeInTheDocument()
+  })
+
+  it('shows a meeting line, the legend and a day-modal link to the Team tab', async () => {
+    mockCalendar([], [MEETING])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewMeetings />)
+
+    expect(await screen.findByText(/◊ 09:00 WEEKLY MANAGERS/)).toBeInTheDocument()
+    expect(screen.getByText('MEETING')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText(/◊ 09:00 WEEKLY MANAGERS/))
+    const section = await screen.findByText('MEETINGS')
+    expect(section).toBeInTheDocument()
+    const link = screen.getByText(/OPEN IN TEAM → MEETINGS/).closest('a')
+    expect(link).toHaveAttribute('href', '/admin/team?tab=meetings&meeting=meeting-1')
+  })
+
+  it('caps meetings at one grid line and shows +N', async () => {
+    mockCalendar([], [MEETING, { ...MEETING, id: 'meeting-2', title: 'FOH WRAP', time: '16:00' }])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewMeetings />)
+    expect(await screen.findByText(/◊ 09:00 WEEKLY MANAGERS/)).toBeInTheDocument()
+    expect(screen.queryByText(/16:00 FOH WRAP/)).not.toBeInTheDocument()
+    expect(screen.getByText('+1 MEETING')).toBeInTheDocument()
+  })
+
+  it('never renders the meeting lane or legend without team.meetings.view', async () => {
+    mockCalendar([], [MEETING])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+    // Wait for the grid, then assert no meeting content leaked into it.
+    await screen.findByText('SUN')
+    expect(screen.queryByText(/WEEKLY MANAGERS/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/◊ MEETING/)).not.toBeInTheDocument()
   })
 })
