@@ -1,8 +1,22 @@
-import { mkdir, readdir, readFile, writeFile } from 'fs/promises'
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import type { Dirent } from 'fs'
 import path from 'path'
-import { resolveWithinRoot, storageRoot } from '@/lib/storage'
-import { isDumpableTable, safeUploadRelativePath, type BackupStats } from '@/lib/backup'
+import { resolveWithinRoot, storageDir, storageRoot } from '@/lib/storage'
+import {
+  assertBackupNotEmpty,
+  isDumpableTable,
+  safeUploadRelativePath,
+  sanitiseBackupError,
+  type BackupStats,
+} from '@/lib/backup'
+import {
+  backupFilename,
+  backupLocalParts,
+  DEFAULT_BACKUP_TIME,
+  DEFAULT_RETAIN_COUNT,
+  isBackupDue,
+  retentionPlan,
+} from '@/lib/backup-schedule'
 
 /** The bare raw-query surface the export needs, so tests can inject a fake. */
 export interface RawQueryClient {
@@ -27,6 +41,80 @@ export interface RestoreUploadsResult {
   skipped: string[]
   /** Paths that passed validation but could not be written (EISDIR/ENOTDIR/ENOSPC…). */
   failed: string[]
+}
+
+/** The singleton `BackupSettings` row (global — the database is install-wide). */
+export interface BackupSettingsRow {
+  enabled: boolean
+  timeOfDay: string
+  includeUploads: boolean
+  retainCount: number
+  lastRunAt: Date | null
+  lastStatus: string | null
+  lastError: string | null
+  lastPath: string | null
+  lastBytes: number | null
+}
+
+export const BACKUP_SETTINGS_DEFAULTS = {
+  enabled: false,
+  timeOfDay: DEFAULT_BACKUP_TIME,
+  includeUploads: false,
+  retainCount: DEFAULT_RETAIN_COUNT,
+} as const
+
+/** The narrow Prisma surface the scheduled-backup runner needs. */
+export interface BackupPrismaClient {
+  backupSettings: {
+    findUnique(args: { where: { id: string } }): Promise<BackupSettingsRow | null>
+    upsert(args: {
+      where: { id: string }
+      create: Record<string, unknown>
+      update: Record<string, unknown>
+    }): Promise<unknown>
+    updateMany(args: {
+      where: Record<string, unknown>
+      data: Record<string, unknown>
+    }): Promise<{ count: number }>
+  }
+  $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>
+}
+
+export interface BackupPayload {
+  version: number
+  exportedAt: string
+  data: Record<string, unknown[]>
+  uploads?: Record<string, string>
+}
+
+export interface BackupPayloadResult {
+  payload: BackupPayload
+  stats: BackupStats & { files: number; bytes: number }
+  failedTables: string[]
+}
+
+export type BackupRunStatus = 'OK' | 'FAILED' | 'BUSY' | 'SKIPPED'
+export type BackupSkipReason = 'DISABLED' | 'NOT_DUE'
+
+export interface BackupRunResult {
+  status: BackupRunStatus
+  reason?: BackupSkipReason
+  path?: string | null
+  bytes?: number | null
+  error?: string | null
+  pruned?: string[]
+  failedTables?: string[]
+}
+
+export interface BackupRunOptions {
+  now?: Date
+  timezone?: string
+  /** Test seam. Production resolves the global Prisma client. */
+  client?: BackupPrismaClient
+}
+
+export function defaultBackupTimezone(): string {
+  return process.env.DEFAULT_TIMEZONE || 'Pacific/Auckland'
 }
 
 /**
@@ -141,4 +229,227 @@ export async function restoreUploads(raw: unknown): Promise<RestoreUploadsResult
     }
   }
   return result
+}
+
+/**
+ * The one backup payload shape. The download route and the scheduled archive
+ * both use it so a kept archive is byte-compatible with a manual download.
+ */
+export async function buildBackupPayload(
+  options: { includeUploads?: boolean; client?: RawQueryClient } = {},
+): Promise<BackupPayloadResult> {
+  const client =
+    options.client ??
+    ((await import('@hospo-ops/db')).prisma as unknown as RawQueryClient)
+  const { data, stats, failedTables } = await exportDatabase(client)
+  const uploads = options.includeUploads ? await collectUploads() : null
+
+  return {
+    payload: {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      data,
+      ...(uploads ? { uploads: uploads.files } : {}),
+    },
+    stats: { ...stats, files: uploads?.count ?? 0, bytes: uploads?.bytes ?? 0 },
+    failedTables,
+  }
+}
+
+/**
+ * Load the global settings row, filling the model defaults when it does not
+ * exist yet. Never writes — the GET route must be safe to call at any time.
+ */
+export async function loadBackupSettings(
+  client?: BackupPrismaClient,
+): Promise<BackupSettingsRow> {
+  const db = await resolveBackupClient(client)
+  const row = await db.backupSettings.findUnique({ where: { id: 'global' } })
+  return {
+    ...BACKUP_SETTINGS_DEFAULTS,
+    lastRunAt: null,
+    lastStatus: null,
+    lastError: null,
+    lastPath: null,
+    lastBytes: null,
+    ...(row ?? {}),
+  }
+}
+
+/**
+ * The internal-cron / external-cron entry point: run only when the schedule is
+ * enabled and today's time has arrived and no run has started today.
+ */
+export async function runScheduledBackup(
+  options: BackupRunOptions = {},
+): Promise<BackupRunResult> {
+  const now = options.now ?? new Date()
+  const timezone = options.timezone ?? defaultBackupTimezone()
+  const db = await resolveBackupClient(options.client)
+  const settings = await loadBackupSettings(db)
+
+  if (!settings.enabled) return { status: 'SKIPPED', reason: 'DISABLED' }
+  if (!isBackupDue(settings, now, timezone)) return { status: 'SKIPPED', reason: 'NOT_DUE' }
+
+  return runBackup(db, settings, now, timezone)
+}
+
+/**
+ * BACK UP NOW: ignores `enabled` and the time of day. A run already in progress
+ * (another instance or a manual click) returns BUSY without writing anything.
+ */
+export async function runBackupNow(
+  options: BackupRunOptions = {},
+): Promise<BackupRunResult> {
+  const now = options.now ?? new Date()
+  const timezone = options.timezone ?? defaultBackupTimezone()
+  const db = await resolveBackupClient(options.client)
+  const settings = await loadBackupSettings(db)
+  return runBackup(db, settings, now, timezone)
+}
+
+/**
+ * Write an archive via a `.tmp` file + atomic rename, so a reader/retention
+ * never sees half an archive. On failure the temp file is removed and the error
+ * is re-thrown for the caller to record.
+ */
+export async function writeBackupArchive(
+  directory: string,
+  name: string,
+  content: string,
+): Promise<{ path: string; bytes: number }> {
+  await mkdir(directory, { recursive: true })
+  const finalPath = path.join(directory, name)
+  const tmpPath = `${finalPath}.tmp`
+  try {
+    await writeFile(tmpPath, content)
+    await rename(tmpPath, finalPath)
+  } catch (err) {
+    await rm(tmpPath, { force: true }).catch(() => {})
+    throw err
+  }
+  return { path: finalPath, bytes: Buffer.byteLength(content) }
+}
+
+/** Delete older valid archives per `retentionPlan`; never the newest. */
+export async function pruneBackupArchives(directory: string, keep: number): Promise<string[]> {
+  try {
+    const entries = await readdir(directory, { withFileTypes: true })
+    const names = entries.filter((entry) => entry.isFile()).map((entry) => entry.name)
+    const { remove } = retentionPlan(names, keep)
+    for (const name of remove) {
+      await rm(path.join(directory, name), { force: true }).catch(() => {})
+    }
+    return remove
+  } catch {
+    return [] // retention is best-effort; the archive itself is already safe
+  }
+}
+
+/** A crashed run leaves the row RUNNING; allow a later day to reclaim it. */
+const STALE_RUN_MS = 2 * 60 * 60 * 1000
+
+async function resolveBackupClient(client?: BackupPrismaClient): Promise<BackupPrismaClient> {
+  if (client) return client
+  const { prisma } = await import('@hospo-ops/db')
+  return prisma as unknown as BackupPrismaClient
+}
+
+async function recordBackupSettings(
+  db: BackupPrismaClient,
+  data: Record<string, unknown>,
+): Promise<void> {
+  await db.backupSettings.upsert({
+    where: { id: 'global' },
+    create: { id: 'global', ...BACKUP_SETTINGS_DEFAULTS, ...data },
+    update: data,
+  })
+}
+
+/**
+ * Claim the run with a conditional update. `lastRunAt` is stamped here (at the
+ * start), so a restart or another instance can never rerun the same local day;
+ * a second claim inside one day sees RUNNING and returns BUSY.
+ */
+async function claimBackupRun(db: BackupPrismaClient, now: Date): Promise<boolean> {
+  // Ensure the singleton exists before the conditional claim. The model's
+  // contract is that every write goes through upsert.
+  await db.backupSettings.upsert({
+    where: { id: 'global' },
+    create: { id: 'global', ...BACKUP_SETTINGS_DEFAULTS },
+    update: {},
+  })
+
+  const claimed = await db.backupSettings.updateMany({
+    where: {
+      id: 'global',
+      OR: [
+        { lastStatus: null },
+        { lastStatus: { not: 'RUNNING' } },
+        { lastStatus: 'RUNNING', lastRunAt: { lt: new Date(now.getTime() - STALE_RUN_MS) } },
+      ],
+    },
+    data: { lastStatus: 'RUNNING', lastRunAt: now, lastError: null },
+  })
+  return claimed.count > 0
+}
+
+async function runBackup(
+  db: BackupPrismaClient,
+  settings: BackupSettingsRow,
+  now: Date,
+  timezone: string,
+): Promise<BackupRunResult> {
+  if (!(await claimBackupRun(db, now))) return { status: 'BUSY' }
+
+  try {
+    const { payload, stats, failedTables } = await buildBackupPayload({
+      includeUploads: settings.includeUploads,
+      client: db,
+    })
+    // A download refuses an empty export, and so must a scheduled archive: it
+    // is not a backup if it holds no rows.
+    assertBackupNotEmpty(stats)
+
+    const local = backupLocalParts(now, timezone)
+    const name = backupFilename(
+      local.dateKey,
+      `${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')}`,
+    )
+    const json = JSON.stringify(payload, null, 2)
+    const directory = storageDir('backups')
+    const written = await writeBackupArchive(directory, name, json)
+    const relativePath = path.posix.join('backups', name)
+
+    await recordBackupSettings(db, {
+      lastRunAt: now,
+      lastStatus: 'OK',
+      lastError: null,
+      lastPath: relativePath,
+      lastBytes: written.bytes,
+    })
+    // Retention only runs after a successful write, so a failed run never
+    // prunes the last good archive.
+    const pruned = await pruneBackupArchives(directory, settings.retainCount)
+
+    return {
+      status: 'OK',
+      path: relativePath,
+      bytes: written.bytes,
+      pruned,
+      failedTables,
+    }
+  } catch (err) {
+    // ENOSPC/IO and empty-export errors are recorded as FAILED — the cron must
+    // never throw and a partial archive must never be left behind.
+    const error = sanitiseBackupError(err)
+    await recordBackupSettings(db, {
+      lastRunAt: now,
+      lastStatus: 'FAILED',
+      lastError: error,
+    }).catch(() => {
+      /* the run already failed; never mask the original error */
+    })
+    return { status: 'FAILED', error }
+  }
 }

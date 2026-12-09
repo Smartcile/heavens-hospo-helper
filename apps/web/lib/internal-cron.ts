@@ -11,6 +11,8 @@
 //   WEATHER SYNC    — hourly (venue-local), enabled venues only (#234)
 //   IVVY SYNC       — daily at 06:00, once per venue-local day (#233; iVvy bills
 //                     per call, so it must never run more often than daily)
+//   BACKUP          — daily at the admin-set time (02:00 default), global
+//                     schedule persisted in BackupSettings (#296 Phase 2)
 //
 // WooCommerce background pulls were removed in Phase 0 of the integration
 // retirement. Disable with INTERNAL_CRON=false to use an external scheduler
@@ -214,6 +216,26 @@ async function tick(state: CronState) {
       console.error('[internal-cron] ivvy sync failed:', e)
     }
   }
+
+  // Scheduled backups (#296 Phase 2). The due check reads the persisted
+  // `BackupSettings.lastRunAt`, so every minute is safe and a restart never
+  // repeats the day. A run already in progress is reported as BUSY, not thrown.
+  try {
+    const { runScheduledBackup } = await import('@/lib/backup.server')
+    const result = await runScheduledBackup({ now })
+    if (result.status === 'OK') {
+      const failed = result.failedTables?.length ?? 0
+      console.log(
+        `[internal-cron] backup: wrote ${result.path} (${result.bytes} bytes${failed > 0 ? `, ${failed} tables failed` : ''})`,
+      )
+    } else if (result.status === 'FAILED') {
+      console.error(`[internal-cron] backup failed: ${result.error}`)
+    } else if (result.status === 'BUSY') {
+      console.warn('[internal-cron] backup skipped: a run is already in progress')
+    }
+  } catch (e) {
+    console.error('[internal-cron] backup check failed:', e)
+  }
 }
 
 export function startInternalCron() {
@@ -234,7 +256,7 @@ export function startInternalCron() {
   globalThis.__hospoInternalCron = { started: true, state }
 
   console.log(
-    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, weather hourly, FTP claim pipeline every 5 minutes',
+    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, weather hourly, FTP claim pipeline every 5 minutes, scheduled backup per BackupSettings',
   )
   setInterval(() => {
     tick(state).catch((e) => console.error('[internal-cron] tick failed:', e))

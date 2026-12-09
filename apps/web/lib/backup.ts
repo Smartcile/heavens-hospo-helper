@@ -66,3 +66,25 @@ export function looksLikeSqlDump(fileName: string, content: string): boolean {
 export function isSafeSqlIdentifier(value: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value)
 }
+
+export const MAX_BACKUP_ERROR_LENGTH = 300
+
+/**
+ * Turn any thrown value into the short, single-line message stored on
+ * `BackupSettings.lastError`. Connection strings and `key=value` secrets are
+ * redacted first — an error must never persist a credential — then the message
+ * is collapsed and truncated.
+ */
+export function sanitiseBackupError(error: unknown): string {
+  const raw =
+    error instanceof Error ? error.message : typeof error === 'string' ? error : 'UNKNOWN ERROR'
+  const redacted = raw
+    .replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, '[REDACTED DATABASE URL]')
+    .replace(/\b(password|secret|token|api[_-]?key)\s*=\s*[^\s,;]+/gi, '$1=[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!redacted) return 'UNKNOWN ERROR'
+  return redacted.length > MAX_BACKUP_ERROR_LENGTH
+    ? `${redacted.slice(0, MAX_BACKUP_ERROR_LENGTH - 1)}…`
+    : redacted
+}

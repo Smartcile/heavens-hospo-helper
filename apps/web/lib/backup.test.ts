@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   EMPTY_EXPORT_ERROR,
+  MAX_BACKUP_ERROR_LENGTH,
   assertBackupNotEmpty,
   isDumpableTable,
   isSafeSqlIdentifier,
   looksLikeSqlDump,
   safeUploadRelativePath,
+  sanitiseBackupError,
 } from './backup'
 
 describe('assertBackupNotEmpty', () => {
@@ -108,5 +110,34 @@ describe('isSafeSqlIdentifier', () => {
     expect(isSafeSqlIdentifier('has space')).toBe(false)
     expect(isSafeSqlIdentifier('9lives')).toBe(false)
     expect(isSafeSqlIdentifier('')).toBe(false)
+  })
+})
+
+describe('sanitiseBackupError', () => {
+  it('keeps a short readable error on one line', () => {
+    expect(sanitiseBackupError(new Error('ENOSPC: no space left on device'))).toBe(
+      'ENOSPC: no space left on device',
+    )
+    expect(sanitiseBackupError(new Error('line one\nline two'))).toBe('line one line two')
+    expect(sanitiseBackupError('plain string')).toBe('plain string')
+  })
+
+  it('redacts database URLs and key=value secrets', () => {
+    expect(
+      sanitiseBackupError(
+        new Error('connect failed postgresql://admin:supersecret@db:5432/hospo?sslmode=disable refused'),
+      ),
+    ).toBe('connect failed [REDACTED DATABASE URL] refused')
+    expect(sanitiseBackupError('password=hunter2 token=abc123 api_key=zzz')).toBe(
+      'password=[REDACTED] token=[REDACTED] api_key=[REDACTED]',
+    )
+  })
+
+  it('truncates a long message and never returns an empty string', () => {
+    const long = sanitiseBackupError(new Error('x'.repeat(MAX_BACKUP_ERROR_LENGTH * 2)))
+    expect(long).toHaveLength(MAX_BACKUP_ERROR_LENGTH)
+    expect(long.endsWith('…')).toBe(true)
+    expect(sanitiseBackupError(new Error('   '))).toBe('UNKNOWN ERROR')
+    expect(sanitiseBackupError({ weird: true })).toBe('UNKNOWN ERROR')
   })
 })
