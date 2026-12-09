@@ -1518,8 +1518,25 @@ invitee GET summary) are gated by the role visibility; the access helper is
 `lib/worker-notice-access.ts` (+ `.server.ts`), and `lib/notice-responses.ts`
 shares the applicable-staff resolver. The admin acks route now includes audiences
 and uses the same resolver, so `READ n/m` and the modal agree for
-section/position notices. **PR 2 (full staff-event authoring on the phone) is not
-shipped.**
+section/position notices. **PR 2 (full staff-event management on the phone) is
+merged (#294, 2026-12-09) — see below.**
+
+**Worker staff-event management (#268 PR 2, built 2026-12).** The worker app can
+now create/edit/publish/remind/delete staff events from `/w/notices` → **STAFF
+EVENTS** (tab visible with `notices.notices.view`), with the phone-first editor
+(title, description, location, dates/times, all-day, required/Maybe/decline
+reason, response deadline, notes, audiences + specific people, PUBLISH & NOTIFY),
+an attendance list and per-person responses. Routes: `GET/POST
+/api/worker/staff-events`, `GET .../refs`, `GET .../[id]?manage=1`,
+`PUT`/`DELETE .../[id]`, `POST .../[id]/publish`, `POST .../[id]/remind` and
+`GET .../[id]/attendance`; every route forces the session venue and validates
+audiences/specific staff. Writes use the existing `notices.notices.*` grants
+(ADMIN always, unrestricted MANAGER, restricted MANAGER / STAFF only with the
+grant — deliberately stricter than older worker helpers); response visibility
+stays role-gated by `Venue.noticeResponseVisibility`. Deleting an event cascades
+its linked notice + invites; a generated staff-event notice still 409s `DELETE
+THE EVENT INSTEAD`; import-from-email and the attendance PDF stay admin-only. No
+schema change.
 
 ### Calendar notifications (#269 Phase 0+1, built 2026-12)
 
@@ -1546,8 +1563,48 @@ shows a CALENDAR badge + OPEN IN CALENDAR, a generic notices PUT returns 409
 
 Phase 0 (no schema) extracted `lib/recurrence.ts` (iCal now delegates),
 `lib/swiftpos-sales.server.ts`, `lib/missed-tasks.ts` and
-`lib/roster-metrics.server.ts`. **Meetings (Phases 2–3) and Phase 4 are not
-shipped.** Deploy: additive `db push` only.
+`lib/roster-metrics.server.ts`. **Meetings (Phases 2–3) are built (see below);
+Phase 4 (`MeetingBlockDef`) is not shipped.** Deploy: additive `db push` only.
+
+### Manager meetings (#269 Phases 2–3, built 2026-12)
+
+Five additive models: `ManagerMeeting` (venue, title/description/location,
+startsAt/endsAt, allDay, `MeetingStatus SCHEDULED|COMPLETED|CANCELLED`,
+templateId?, minutes, createdBy, completedAt), `MeetingAttendee` (unique
+meeting+staff, `present`, note), `MeetingBlock` (`type String` library key, title,
+`config Json`, sortOrder — the `BeoBlock` pattern), `MeetingTemplate` (venueId null
+= built-in, `blocks Json`, `defaultAttendees Json`, duration, sortOrder) and
+`MeetingAction` (text, owner snapshot, dueDate, `MeetingActionStatus OPEN|DONE`,
+`taskId @unique`). `Task` gains only the back-relation; `CalendarNotification` is
+unchanged (meetings have their own calendar lane).
+
+Pure libs `lib/meeting-blocks.ts` (seven blocks `ATTENDEES/METRICS/AGENDA/
+DISCUSSION/NOTES/ACTIONS/CUSTOM_FIELDS`, normalisation, server-side permission
+stripping), `lib/meeting-metrics.ts` (snapshot shape, seven group defs, filter,
+per-group refresh merge, `CAPTURED` in the venue timezone) and
+`lib/meeting-actions.ts` (validation, overdue, task-field mapping); server halves
+`meeting-metrics.server.ts` (ROSTER, BUDGETED REVENUE, SWIFTPOS SALES, LOCAL
+ORDERS, BOOKINGS/COVERS, TASKS, TRAINING; SwiftPOS best-effort `UNAVAILABLE`,
+366-day window cap), `meetings.server.ts` and `meeting-templates.server.ts`.
+Metrics are **snapshotted at create** and on explicit REFRESH; every group is
+permission-stripped server-side (never CSS-hidden), and a refresh only updates
+groups the caller can access. `MAKE TASK` creates a one-off `Task` (due date
+required) in one transaction with a conditional `taskId` stamp (409 on a double
+click) and needs both `team.meetings.manage` and `execution.tasks.create`.
+
+UI: **Team & execution → Roster & Pay → MEETINGS** (`TEAM_TABS`; the tab is
+filtered before `resolveTab`, and a hidden URL falls back to STAFF);
+`MeetingsClient` (list/editor, blocks, templates, attendees, minutes, METRICS +
+REFRESH, actions, SAVE AS TEMPLATE), `MeetingTemplatesPanel` (CRUD/duplicate/
+reorder, built-ins read-only) and `MeetingActionsPanel`. The admin calendar gains
+a `meetings` lane only with `team.meetings.view`; the worker calendar shows
+attendee-only meetings read-only. Help: new `meetings` article +
+`team-roster-availability` legend.
+
+Guards `team.meetings.view|manage`; MANAGER venue-locked, ADMIN venue-access
+checked. Deploy: additive `db push` creates the five tables + two enums; the
+global `WEEKLY MANAGERS` built-in template is an idempotent seed row. **Phase 4
+(`MeetingBlockDef` / venue-authored field definitions) is not shipped.**
 
 ### Floor planner (Phase 1 + 2, built)
 To-scale venue layout editor using **PixiJS v7** canvas (migrated from Konva 2026-06 — Konva's
