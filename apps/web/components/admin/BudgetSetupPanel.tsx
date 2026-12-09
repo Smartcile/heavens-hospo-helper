@@ -42,6 +42,7 @@ interface Props {
   onDelete: () => void
   generating: boolean
   saving: boolean
+  legacyBlocked?: boolean
   message: string
   year: number
   month: number
@@ -77,6 +78,7 @@ export function BudgetSetupPanel({
   onDelete,
   generating,
   saving,
+  legacyBlocked = false,
   message,
   year,
   month,
@@ -143,7 +145,7 @@ export function BudgetSetupPanel({
   }
 
   function handleGenerateClick() { commitBreakdowns(); onGenerate() }
-  const canGenerate = weightOk && periodId
+  const canGenerate = weightOk && periodId && !legacyBlocked
 
   return (
     <div className="space-y-4">
@@ -284,8 +286,13 @@ export function BudgetSetupPanel({
 
               <div className="flex items-center gap-2 flex-wrap">
                 <Button onClick={handleGenerateClick} disabled={!canGenerate} loading={generating}>GENERATE GRID</Button>
-                <Button size="sm" variant="ghost" onClick={onSave} loading={saving}>SAVE</Button>
+                <Button size="sm" variant="ghost" onClick={onSave} loading={saving} disabled={legacyBlocked}>SAVE</Button>
                 <Button size="sm" variant="danger" onClick={onDelete}>DELETE</Button>
+                {legacyBlocked && (
+                  <span className="font-mono text-xs text-warning">
+                    CHOOSE KEEP AS PINS OR REGENERATE BEFORE SAVING.
+                  </span>
+                )}
                 {message && (
                   <span className={`font-mono text-xs ${message.startsWith('SAVED') || message.startsWith('GENERATED') || message.startsWith('REGENERATED') || message.startsWith('SYNCED') ? 'text-success' : 'text-danger'}`}>{message}</span>
                 )}

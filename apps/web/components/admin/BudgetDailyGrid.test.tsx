@@ -102,10 +102,36 @@ describe('BudgetDailyGrid (#295)', () => {
   it('shows a pinned amount and clears it through the pin input', () => {
     const props = renderGrid()
     const pin = screen.getByLabelText('PIN DAY 2')
-    expect(pin).toHaveValue(1234)
-    expect(screen.getByLabelText('PIN DAY 1')).toHaveValue(null)
+    expect(pin).toHaveValue('1234')
+    expect(screen.getByLabelText('PIN DAY 1')).toHaveValue('')
     fireEvent.change(pin, { target: { value: '' } })
     expect(props.onPinChange).toHaveBeenCalledWith('d2', '')
+  })
+
+  it('types a decimal pin keystroke by keystroke without normalising it to 125', () => {
+    const props = renderGrid()
+    const pin = screen.getByLabelText('PIN DAY 1')
+
+    for (const value of ['1', '12', '12.', '12.5']) {
+      fireEvent.change(pin, { target: { value } })
+      expect(pin).toHaveValue(value)
+    }
+    expect(props.onPinChange).toHaveBeenLastCalledWith('d1', '12.5')
+
+    fireEvent.blur(pin)
+    expect(props.onPinChange).toHaveBeenLastCalledWith('d1', '12.5')
+  })
+
+  it('still types a whole-dollar pin keystroke by keystroke', () => {
+    const props = renderGrid()
+    const pin = screen.getByLabelText('PIN DAY 1')
+
+    for (const value of ['5', '50', '500']) {
+      fireEvent.change(pin, { target: { value } })
+      expect(pin).toHaveValue(value)
+    }
+    fireEvent.blur(pin)
+    expect(props.onPinChange).toHaveBeenLastCalledWith('d1', '500')
   })
 
   it('renders per-area event chips and expands the detail', () => {

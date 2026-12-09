@@ -70,6 +70,25 @@ export function BudgetDailyGrid({
   onPinChange,
 }: Props) {
   const [expandedDays, setExpandedDays] = useState<Set<string>>(new Set())
+  // A per-day draft string lets a decimal pin be typed keystroke by keystroke
+  // without the controlled number input swallowing the "." (#295 review).
+  const [pinDrafts, setPinDrafts] = useState<Record<string, string>>({})
+
+  function handlePinInput(dayId: string, raw: string) {
+    setPinDrafts((prev) => ({ ...prev, [dayId]: raw }))
+    onPinChange(dayId, raw)
+  }
+
+  function commitPinDraft(dayId: string) {
+    const raw = pinDrafts[dayId]
+    if (raw === undefined) return
+    onPinChange(dayId, raw)
+    setPinDrafts((prev) => {
+      const next = { ...prev }
+      delete next[dayId]
+      return next
+    })
+  }
 
   function toggleExpanded(dayId: string) {
     setExpandedDays((prev) => {
@@ -232,10 +251,14 @@ export function BudgetDailyGrid({
                         ) : (
                           <>
                             <input
-                              type="number"
-                              min={0}
-                              value={meta?.pinnedAmount ?? ''}
-                              onChange={(e) => onPinChange(day.dayId, e.target.value)}
+                              type="text"
+                              inputMode="decimal"
+                              value={
+                                pinDrafts[day.dayId] ??
+                                (meta?.pinnedAmount != null ? String(meta.pinnedAmount) : '')
+                              }
+                              onChange={(e) => handlePinInput(day.dayId, e.target.value)}
+                              onBlur={() => commitPinDraft(day.dayId)}
                               aria-label={`PIN DAY ${dayNum}`}
                               placeholder="AUTO"
                               className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1 w-28 outline-none focus:border-white placeholder:text-grey-light"

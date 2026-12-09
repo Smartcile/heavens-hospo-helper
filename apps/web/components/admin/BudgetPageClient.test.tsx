@@ -44,12 +44,12 @@ const PERIOD: PeriodFixture = {
 const LEGACY_PERIOD: PeriodFixture = {
   ...PERIOD,
   days: [
-    { id: 'd1', date: '2026-12-01T00:00:00.000Z', isWorkingDay: true, label: null, pinnedAmount: null },
+    { id: 'd1', date: '2026-12-01T00:00:00.000Z', isWorkingDay: true, label: 'LEGACY DAY', pinnedAmount: null },
     { id: 'd2', date: '2026-12-02T00:00:00.000Z', isWorkingDay: true, label: null, pinnedAmount: null },
     { id: 'd3', date: '2026-12-03T00:00:00.000Z', isWorkingDay: false, label: null, pinnedAmount: null },
   ],
   allocations: [
-    { budgetDayId: 'd1', budgetCategoryId: 'rev', amount: 12000, note: null },
+    { budgetDayId: 'd1', budgetCategoryId: 'rev', amount: 12000, note: 'legacy note' },
     { budgetDayId: 'd2', budgetCategoryId: 'rev', amount: 15000, note: null },
     { budgetDayId: 'd3', budgetCategoryId: 'rev', amount: 0, note: null },
   ],
@@ -67,6 +67,7 @@ type FetchCall = [RequestInfo | URL, RequestInit | undefined]
 
 let fetchCalls: FetchCall[]
 let activePeriod: PeriodFixture
+let putFails = false
 
 function applyPut(period: PeriodFixture, init?: RequestInit) {
   const body = JSON.parse(String(init?.body ?? '{}')) as {
@@ -96,6 +97,7 @@ function applyPut(period: PeriodFixture, init?: RequestInit) {
 
 function installFetch() {
   fetchCalls = []
+  putFails = false
   activePeriod = clonePeriod(PERIOD)
   vi.spyOn(global, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     fetchCalls.push([input, init])
@@ -103,6 +105,7 @@ function installFetch() {
     if (url.startsWith('/api/admin/budget?')) return ok({ period: activePeriod, events: null })
     if (url.startsWith('/api/admin/departments')) return ok([])
     if (url.startsWith('/api/admin/budget/p1') && init?.method === 'PUT') {
+      if (putFails) return Promise.resolve({ ok: false, json: async () => ({}) } as Response)
       applyPut(activePeriod, init)
       return ok({ period: activePeriod })
     }
@@ -111,9 +114,10 @@ function installFetch() {
 }
 
 function lastPut() {
-  return fetchCalls.find(
+  const puts = fetchCalls.filter(
     ([url, init]) => String(url).startsWith('/api/admin/budget/p1') && init?.method === 'PUT',
   )
+  return puts[puts.length - 1]
 }
 
 describe('BudgetPageClient', () => {
@@ -151,7 +155,7 @@ describe('BudgetPageClient', () => {
   it('loads the saved label, pin and closed day without a legacy prompt', async () => {
     render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
     expect(await screen.findByLabelText('LABEL DAY 2')).toHaveValue('CHRISTMAS DAY — CLOSED')
-    expect(screen.getByLabelText('PIN DAY 2')).toHaveValue(4321)
+    expect(screen.getByLabelText('PIN DAY 2')).toHaveValue('4321')
     expect(screen.getByLabelText('CLOSED DAY 3').getAttribute('aria-pressed')).toBe('true')
     expect(screen.queryByLabelText('PIN DAY 3')).toBeNull()
     expect(screen.queryByText(/SAVED REVENUE DIFFERS/)).toBeNull()
@@ -197,7 +201,7 @@ describe('BudgetPageClient', () => {
 
     fireEvent.change(screen.getByLabelText('LABEL DAY 1'), { target: { value: 'PRIVATE FUNCTION' } })
     fireEvent.change(screen.getByLabelText('PIN DAY 2'), { target: { value: '' } })
-    expect(screen.getByLabelText('PIN DAY 2')).toHaveValue(null)
+    expect(screen.getByLabelText('PIN DAY 2')).toHaveValue('')
 
     fireEvent.click(screen.getByText('SAVE'))
     await waitFor(() => {
@@ -209,11 +213,16 @@ describe('BudgetPageClient', () => {
     })
   })
 
-  it('typing a decimal pin keeps the cents (12.5 is not normalised to 125)', async () => {
+  it('typing a decimal pin keystroke by keystroke keeps the cents (not 125)', async () => {
     render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
     const pin = await screen.findByLabelText('PIN DAY 1')
-    fireEvent.change(pin, { target: { value: '12.5' } })
-    expect(pin).toHaveValue(12.5)
+
+    for (const value of ['1', '12', '12.', '12.5']) {
+      fireEvent.change(pin, { target: { value } })
+      expect(pin).toHaveValue(value)
+    }
+    fireEvent.blur(pin)
+    expect(pin).toHaveValue('12.5')
     expect(screen.getByText('$12.50')).toBeTruthy()
 
     fireEvent.click(screen.getByText('SAVE'))
@@ -230,7 +239,7 @@ describe('BudgetPageClient', () => {
     render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
     const pin = await screen.findByLabelText('PIN DAY 1')
     fireEvent.change(pin, { target: { value: '5000' } })
-    expect(pin).toHaveValue(5000)
+    expect(pin).toHaveValue('5000')
 
     fireEvent.click(screen.getByText('GENERATE GRID'))
     await waitFor(() => {
@@ -248,23 +257,31 @@ describe('BudgetPageClient', () => {
     render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
 
     expect(await screen.findByText(/SAVED REVENUE DIFFERS FROM THE DAILY WEIGHTS ON 1 DAY/)).toBeTruthy()
+    // SAVE and GENERATE are blocked until the manager chooses.
+    expect(screen.getByRole('button', { name: 'SAVE' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'GENERATE GRID' })).toBeDisabled()
+    expect(screen.getByText('CHOOSE KEEP AS PINS OR REGENERATE BEFORE SAVING.')).toBeTruthy()
+
     fireEvent.click(screen.getByText('KEEP AS PINS'))
 
     await waitFor(() => {
       const put = lastPut()
       expect(put).toBeTruthy()
       const body = JSON.parse(String(put![1]!.body))
-      expect(body.days.find((d: { id: string }) => d.id === 'd1')).toMatchObject({ pinnedAmount: 12000 })
-      expect(body.allocations.find((a: { budgetDayId: string }) => a.budgetDayId === 'd1').amount).toBe(12000)
+      expect(body.days.find((d: { id: string }) => d.id === 'd1')).toMatchObject({
+        pinnedAmount: 12000, label: 'LEGACY DAY',
+      })
+      const d1Alloc = body.allocations.find((a: { budgetDayId: string }) => a.budgetDayId === 'd1')
+      expect(d1Alloc).toMatchObject({ amount: 12000, note: 'legacy note' })
     })
 
     // Persisted immediately, so the reloaded month does not prompt again.
     expect(activePeriod.days.find((d) => d.id === 'd1')?.pinnedAmount).toBe(12000)
     await waitFor(() => expect(screen.queryByText(/SAVED REVENUE DIFFERS/)).toBeNull())
-    expect(screen.getByLabelText('PIN DAY 1')).toHaveValue(12000)
+    expect(screen.getByLabelText('PIN DAY 1')).toHaveValue('12000')
   })
 
-  it('REGENERATE overwrites legacy amounts with the weight grid and persists immediately', async () => {
+  it('prompts on legacy saved amounts and REGENERATE persists the grid, labels and notes', async () => {
     activePeriod = clonePeriod(LEGACY_PERIOD)
     render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
 
@@ -275,12 +292,77 @@ describe('BudgetPageClient', () => {
       const put = lastPut()
       expect(put).toBeTruthy()
       const body = JSON.parse(String(put![1]!.body))
-      expect(body.days.find((d: { id: string }) => d.id === 'd1')).toMatchObject({ pinnedAmount: null })
-      expect(body.allocations.find((a: { budgetDayId: string }) => a.budgetDayId === 'd1').amount).toBe(15000)
+      expect(body.days.find((d: { id: string }) => d.id === 'd1')).toMatchObject({
+        pinnedAmount: null, label: 'LEGACY DAY',
+      })
+      const d1Alloc = body.allocations.find((a: { budgetDayId: string }) => a.budgetDayId === 'd1')
+      expect(d1Alloc).toMatchObject({ amount: 15000, note: 'legacy note' })
     })
 
     expect(activePeriod.allocations.find((a) => a.budgetDayId === 'd1')?.amount).toBe(15000)
     await waitFor(() => expect(screen.queryByText(/SAVED REVENUE DIFFERS/)).toBeNull())
+  })
+
+  it('a failed legacy save keeps the error and the prompt so nothing is overwritten', async () => {
+    activePeriod = clonePeriod(LEGACY_PERIOD)
+    putFails = true
+    render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
+
+    expect(await screen.findByText(/SAVED REVENUE DIFFERS/)).toBeTruthy()
+    fireEvent.click(screen.getByText('KEEP AS PINS'))
+
+    await waitFor(() => expect(screen.getByText('SAVE FAILED')).toBeTruthy())
+    expect(screen.getByText(/SAVED REVENUE DIFFERS/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'SAVE' })).toBeDisabled()
+    expect(activePeriod.days.find((d) => d.id === 'd1')?.pinnedAmount).toBeNull()
+  })
+
+  it('manually pinning every differing day clears the prompt', async () => {
+    activePeriod = clonePeriod(LEGACY_PERIOD)
+    render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
+
+    expect(await screen.findByText(/SAVED REVENUE DIFFERS/)).toBeTruthy()
+    // Pin the flagged day to its stored amount; the changed remainder then makes
+    // d2 differ, so pin it too. Both are stored amounts.
+    fireEvent.change(screen.getByLabelText('PIN DAY 1'), { target: { value: '12000' } })
+    fireEvent.blur(screen.getByLabelText('PIN DAY 1'))
+    fireEvent.change(screen.getByLabelText('PIN DAY 2'), { target: { value: '15000' } })
+    fireEvent.blur(screen.getByLabelText('PIN DAY 2'))
+
+    await waitFor(() => expect(screen.queryByText(/SAVED REVENUE DIFFERS/)).toBeNull())
+    expect(screen.getByRole('button', { name: 'SAVE' })).not.toBeDisabled()
+  })
+
+  it('GENERATE persists the regenerated allocations so a reload does not re-prompt', async () => {
+    activePeriod = clonePeriod(LEGACY_PERIOD)
+    const view = render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
+
+    expect(await screen.findByText(/SAVED REVENUE DIFFERS/)).toBeTruthy()
+    fireEvent.click(screen.getByText('REGENERATE'))
+    await waitFor(() => expect(screen.queryByText(/SAVED REVENUE DIFFERS/)).toBeNull())
+
+    // Unsaved pin edit, then GENERATE.
+    const pin = screen.getByLabelText('PIN DAY 1')
+    for (const value of ['1', '10', '100', '1000']) fireEvent.change(pin, { target: { value } })
+    fireEvent.blur(pin)
+    expect(screen.queryByText(/SAVED REVENUE DIFFERS/)).toBeNull()
+
+    fireEvent.click(screen.getByText('GENERATE GRID'))
+    await waitFor(() => {
+      const put = lastPut()
+      expect(put).toBeTruthy()
+      const body = JSON.parse(String(put![1]!.body))
+      expect(body.allocations).toBeTruthy()
+      expect(body.allocations.find((a: { budgetDayId: string }) => a.budgetDayId === 'd1').amount).toBe(1000)
+      expect(body.allocations.find((a: { budgetDayId: string }) => a.budgetDayId === 'd2').amount).toBe(29000)
+    })
+    await waitFor(() => expect(screen.getByText('GENERATED')).toBeTruthy())
+
+    // Simulate a full reload: the persisted allocations must match the grid.
+    view.unmount()
+    render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
+    expect(await screen.findByLabelText('PIN DAY 1')).toHaveValue('1000')
+    expect(screen.queryByText(/SAVED REVENUE DIFFERS/)).toBeNull()
   })
 
   it('does not prompt when the month has no stored allocations', async () => {
