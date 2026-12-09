@@ -156,6 +156,7 @@ export function SettingsClient({
   // Backup & restore (admin only)
   const [backupLoading, setBackupLoading] = useState(false)
   const [backupMessage, setBackupMessage] = useState('')
+  const [backupWarning, setBackupWarning] = useState('')
   const [backupError, setBackupError] = useState('')
   const [includeUploads, setIncludeUploads] = useState(false)
   const [restoreFile, setRestoreFile] = useState<File | null>(null)
@@ -406,7 +407,7 @@ export function SettingsClient({
   }
 
   async function handleBackup() {
-    setBackupLoading(true); setBackupError(''); setBackupMessage('')
+    setBackupLoading(true); setBackupError(''); setBackupMessage(''); setBackupWarning('')
     try {
       const r = await fetch(`/api/admin/backup${includeUploads ? '?uploads=1' : ''}`)
       if (!r.ok) { const d = await r.json(); setBackupError(d.error ?? 'BACKUP FAILED'); setBackupLoading(false); return }
@@ -420,11 +421,13 @@ export function SettingsClient({
       a.click()
       URL.revokeObjectURL(url)
       const failedTables = Number(r.headers.get('X-Backup-Failed-Tables') ?? '0')
-      setBackupMessage(
-        failedTables > 0
-          ? `DOWNLOADED — WARNING: ${failedTables} TABLE${failedTables === 1 ? '' : 'S'} FAILED`
-          : 'DOWNLOADED',
-      )
+      if (failedTables > 0) {
+        setBackupWarning(
+          `DOWNLOADED — WARNING: ${failedTables} TABLE${failedTables === 1 ? '' : 'S'} FAILED`,
+        )
+      } else {
+        setBackupMessage('DOWNLOADED')
+      }
     } catch (err: any) {
       setBackupError(err.message ?? 'BACKUP FAILED')
     }
@@ -440,11 +443,11 @@ export function SettingsClient({
     if (!r.ok) { const d = await r.json(); setRestoreError(d.error ?? 'RESTORE FAILED'); setRestoreLoading(false); return }
     const d = await r.json()
     const failed = Array.isArray(d.failed) ? d.failed : []
-    setRestoreMessage(
-      failed.length > 0
-        ? `RESTORED ${d.models ?? 0} TABLES · FAILED: ${failed.map((f: { model: string }) => f.model).join(', ')}`
-        : `RESTORED · ${d.models ?? 'DATABASE'} · RE-SEEDING RECOMMENDED`,
-    )
+    const uploadFailures = Array.isArray(d.uploads?.failed) ? d.uploads.failed.length : 0
+    const message = failed.length > 0
+      ? `RESTORED ${d.models ?? 0} TABLES · FAILED: ${failed.map((f: { model: string }) => f.model).join(', ')}`
+      : `RESTORED · ${d.models ?? 'DATABASE'} · RE-SEEDING RECOMMENDED`
+    setRestoreMessage(uploadFailures > 0 ? `${message} · ${uploadFailures} UPLOADS FAILED` : message)
     setConfirmRestore(false); setRestoreFile(null)
     setRestoreLoading(false)
   }
@@ -714,7 +717,7 @@ export function SettingsClient({
         <div className="max-w-2xl border-l-4 border-l-grey-mid pl-4">
           <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">BACKUP & RESTORE</h2>
           <p className="font-mono text-xs text-grey-light mb-3">
-            DOWNLOAD A JSON EXPORT OF THE WHOLE DATABASE (OPTIONALLY INCLUDING UPLOADED FILES) — THIS IS THE ONLY FORMAT RESTORE ACCEPTS. RESTORE UPSERTS BY ID AND KEEPS EXISTING ROWS; IT DOES NOT DROP THE DATABASE. FOR A SQL DUMP/RESTORE, RUN pg_dump/psql ON THE HOST.
+            DOWNLOAD A JSON EXPORT OF THE WHOLE DATABASE (OPTIONALLY INCLUDING UPLOADED FILES) — THIS IS THE ONLY FORMAT RESTORE ACCEPTS. RESTORE ADDS MISSING ROWS BY ID (THE VENUE ROW IS UPDATED); IT DOES NOT DROP THE DATABASE. FOR A SQL DUMP/RESTORE, RUN pg_dump/psql ON THE HOST.
           </p>
           <div className="space-y-4">
             {/* Backup */}
@@ -725,6 +728,7 @@ export function SettingsClient({
                 <span className="font-mono text-xs uppercase text-grey-light">INCLUDE UPLOADED FILES</span>
               </label>
               {backupMessage && <span className="font-mono text-xs text-success">{backupMessage}</span>}
+              {backupWarning && <span className="font-mono text-xs text-warning">{backupWarning}</span>}
               {backupError && <span className="font-mono text-xs text-danger">{backupError}</span>}
             </div>
 

@@ -139,9 +139,45 @@ describe('POST /api/admin/backup/restore', () => {
 
     expect(res.status).toBe(200)
     expect(body.restored).toEqual(['GuideStep'])
+    expect(queryRaw).toHaveBeenCalledWith(
+      expect.stringContaining('table_name = $1'),
+      'GuideStep',
+    )
     expect(executeRaw).toHaveBeenCalledWith(
       expect.stringContaining(`ARRAY['/api/upload/a.png', '/api/upload/b''c.png']`),
     )
+  })
+
+  it('emits an empty array column as {} and keeps JSON arrays as JSON', async () => {
+    queryRaw.mockResolvedValueOnce([{ column_name: 'imageUrls' }])
+
+    const res = await POST(
+      upload(
+        JSON.stringify({
+          version: 1,
+          data: { GuideStep: [{ id: 'g2', imageUrls: [] }] },
+        }),
+      ),
+    )
+
+    expect(res.status).toBe(200)
+    expect(String(executeRaw.mock.calls[0][0])).toContain(`VALUES ('g2', '{}')`)
+  })
+
+  it('still writes JSON array columns as JSON strings', async () => {
+    queryRaw.mockResolvedValue([])
+
+    const res = await POST(
+      upload(
+        JSON.stringify({
+          version: 1,
+          data: { Guide: [{ id: 'g1', tableColumns: [{ kind: 'TEXT', label: 'X' }] }] },
+        }),
+      ),
+    )
+
+    expect(res.status).toBe(200)
+    expect(String(executeRaw.mock.calls[0][0])).toContain(`'[{"kind":"TEXT","label":"X"}]'`)
   })
 
   it('keeps the restore successful when an upload cannot be written', async () => {

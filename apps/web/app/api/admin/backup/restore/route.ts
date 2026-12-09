@@ -54,7 +54,8 @@ interface RawQueryRunner {
 async function arrayColumnsFor(client: RawQueryRunner, model: string): Promise<Set<string>> {
   try {
     const rows = await client.$queryRawUnsafe<{ column_name: string }[]>(
-      `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '${model}' AND data_type = 'ARRAY'`,
+      `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND data_type = 'ARRAY'`,
+      model,
     )
     return new Set(Array.isArray(rows) ? rows.map((row) => row.column_name) : [])
   } catch {

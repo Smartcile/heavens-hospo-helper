@@ -64,9 +64,13 @@ describe('safeUploadRelativePath', () => {
   it('rejects Windows reserved device names', () => {
     expect(safeUploadRelativePath('CON')).toBeNull()
     expect(safeUploadRelativePath('nul.txt')).toBeNull()
+    expect(safeUploadRelativePath('CON.')).toBeNull()
     expect(safeUploadRelativePath('media/NUL')).toBeNull()
+    expect(safeUploadRelativePath('media/nul. ')).toBeNull()
     expect(safeUploadRelativePath('media/COM1.png')).toBeNull()
     expect(safeUploadRelativePath('lpt9.log')).toBeNull()
+    expect(safeUploadRelativePath('conin$/x.bin')).toBeNull()
+    expect(safeUploadRelativePath('CONOUT$.log')).toBeNull()
     expect(safeUploadRelativePath('console.png')).toBe('console.png')
     expect(safeUploadRelativePath('auxiliary/notes.txt')).toBe('auxiliary/notes.txt')
     expect(safeUploadRelativePath('com10.png')).toBe('com10.png')

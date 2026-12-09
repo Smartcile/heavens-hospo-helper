@@ -353,16 +353,22 @@ describe('SettingsClient — backup download & restore', () => {
     render(<SettingsClient {...props} />)
     fireEvent.click(await screen.findByRole('button', { name: 'DOWNLOAD BACKUP' }))
 
-    await waitFor(() =>
-      expect(screen.getByText('DOWNLOADED — WARNING: 3 TABLES FAILED')).toBeTruthy()
-    )
+    const warning = await screen.findByText('DOWNLOADED — WARNING: 3 TABLES FAILED')
+    expect(warning.className).toContain('text-warning')
+    expect(warning.className).not.toContain('text-success')
   })
 
-  it('reports the tables a restore could not write', async () => {
+  it('reports the tables and uploads a restore could not write', async () => {
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url === '/api/admin/backup/restore') {
-        return response({ success: true, models: 1, restored: ['Venue'], failed: [{ model: 'Task', error: 'x' }] })
+        return response({
+          success: true,
+          models: 1,
+          restored: ['Venue'],
+          failed: [{ model: 'Task', error: 'x' }],
+          uploads: { written: 1, skipped: [], failed: ['blocked'] },
+        })
       }
       if (url.includes('/api/admin/venues')) return response([{ id: 'v1', name: 'TEST VENUE' }])
       return response([])
@@ -375,7 +381,7 @@ describe('SettingsClient — backup download & restore', () => {
     fireEvent.click(screen.getByRole('button', { name: 'RESTORE DATABASE' }))
 
     await waitFor(() =>
-      expect(screen.getByText('RESTORED 1 TABLES · FAILED: Task')).toBeTruthy()
+      expect(screen.getByText('RESTORED 1 TABLES · FAILED: Task · 1 UPLOADS FAILED')).toBeTruthy()
     )
   })
 })
