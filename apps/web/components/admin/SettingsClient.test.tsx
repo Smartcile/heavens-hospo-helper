@@ -313,6 +313,79 @@ describe('SettingsClient — worker session timeout', () => {
   })
 })
 
+describe('SettingsClient — backup download & restore', () => {
+  function response(body: unknown, status = 200, headers: Record<string, string> = {}) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: (name: string) => headers[name] ?? null },
+      json: async () => body,
+      blob: async () => new Blob(['{}']),
+    } as unknown as Response
+  }
+
+  beforeEach(() => {
+    mocks.push.mockClear()
+    mocks.params = new URLSearchParams()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    Object.defineProperty(URL, 'createObjectURL', { value: vi.fn(() => 'blob:backup'), configurable: true, writable: true })
+    Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true, writable: true })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('warns when some tables failed to export', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/backup')) {
+        return response({}, 200, {
+          'Content-Disposition': 'attachment; filename="hospo-ops-backup-2026-12-09.json"',
+          'X-Backup-Failed-Tables': '3',
+        })
+      }
+      if (url.includes('/api/admin/venues')) return response([{ id: 'v1', name: 'TEST VENUE' }])
+      return response([])
+    })
+
+    render(<SettingsClient {...props} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'DOWNLOAD BACKUP' }))
+
+    const warning = await screen.findByText('DOWNLOADED — WARNING: 3 TABLES FAILED')
+    expect(warning.className).toContain('text-warning')
+    expect(warning.className).not.toContain('text-success')
+  })
+
+  it('reports the tables and uploads a restore could not write', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/admin/backup/restore') {
+        return response({
+          success: true,
+          models: 1,
+          restored: ['Venue'],
+          failed: [{ model: 'Task', error: 'x' }],
+          uploads: { written: 1, skipped: [], failed: ['blocked'] },
+        })
+      }
+      if (url.includes('/api/admin/venues')) return response([{ id: 'v1', name: 'TEST VENUE' }])
+      return response([])
+    })
+
+    const { container } = render(<SettingsClient {...props} />)
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['{}'], 'backup.json')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'CONFIRM RESTORE — ADDS MISSING ROWS' }))
+    fireEvent.click(screen.getByRole('button', { name: 'RESTORE DATABASE' }))
+
+    await waitFor(() =>
+      expect(screen.getByText('RESTORED 1 TABLES · FAILED: Task · 1 UPLOADS FAILED')).toBeTruthy()
+    )
+  })
+})
+
 describe('SettingsClient — calendar import', () => {
   const LINK = 'https://calendar.google.com/calendar/embed?src=abc%40group.calendar.google.com'
   const ICAL = 'https://example.com/legacy.ics'
