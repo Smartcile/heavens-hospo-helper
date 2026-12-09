@@ -4,21 +4,23 @@ import { useEffect, useState, useCallback } from 'react'
 import { BudgetMonthSelector } from '@/components/admin/BudgetMonthSelector'
 import { BudgetSetupPanel } from '@/components/admin/BudgetSetupPanel'
 import { BudgetDailyGrid } from '@/components/admin/BudgetDailyGrid'
+import type { BudgetDayState } from '@/components/admin/BudgetDailyGrid'
 import { BudgetSyncModal } from '@/components/admin/BudgetSyncModal'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { generateDailyBudgetsNormalized, computeBreakdowns } from '@/lib/budget-math'
 import type {
   DayWeight,
-  BudgetMathResult,
   BudgetMathResultWithBreakdowns,
   BreakdownInput,
 } from '@/lib/budget-math'
+import type { BudgetEventsSummary } from '@/lib/budget-events'
 
 interface Venue { id: string; name: string }
 interface Department { id: string; name: string; venueId: string }
 
 interface ApiDay {
   id: string; date: string; isWorkingDay: boolean
+  label: string | null; pinnedAmount: number | null
 }
 
 interface ApiCategory {
@@ -45,6 +47,11 @@ interface CategoryRow {
 
 const DEFAULT_WEIGHTS: DayWeight = { mon: 5, tue: 5, wed: 10, thu: 15, fri: 25, sat: 25, sun: 15 }
 
+interface Generated {
+  result: BudgetMathResultWithBreakdowns
+  allocations: AllocationEntry[]
+}
+
 export function BudgetPageClient({
   role,
   sessionVenueId,
@@ -70,6 +77,54 @@ export function BudgetPageClient({
   const [breakdownCategories, setBreakdownCategories] = useState<CategoryRow[]>([])
   const [allocations, setAllocations] = useState<AllocationEntry[]>([])
   const [generatedResult, setGeneratedResult] = useState<BudgetMathResultWithBreakdowns | null>(null)
+  // Single source of truth for day meta (working flag, label, pin). Loaded from
+  // the GET and never derived from a mutation response (#295).
+  const [dayState, setDayState] = useState<BudgetDayState[]>([])
+  const [events, setEvents] = useState<BudgetEventsSummary | null>(null)
+
+  const buildGenerated = useCallback((
+    nextDays: BudgetDayState[],
+    revId: string,
+    budget: number,
+    weights: DayWeight,
+    breakdowns: CategoryRow[],
+    noteSource: AllocationEntry[],
+  ): Generated => {
+    const pins = new Map<string, number>()
+    for (const d of nextDays) {
+      if (d.isWorkingDay && d.pinnedAmount != null && Number.isFinite(d.pinnedAmount)) {
+        pins.set(d.id, d.pinnedAmount)
+      }
+    }
+    const revenueResult = generateDailyBudgetsNormalized(
+      budget,
+      [{ id: revId, name: 'REVENUE', percentage: 100 }],
+      weights,
+      nextDays.map((d) => ({
+        id: d.id,
+        date: new Date(d.date),
+        dayOfWeek: new Date(d.date).getUTCDay(),
+        isWorkingDay: d.isWorkingDay,
+      })),
+      undefined,
+      pins,
+    )
+    const breakdownInputs: BreakdownInput[] = breakdowns.map((c) => ({
+      id: c.id, name: c.name, departmentId: c.departmentId || null, percentage: c.percentage,
+    }))
+    const result = computeBreakdowns(revenueResult, breakdownInputs)
+    const notes = new Map(
+      noteSource.filter((a) => a.categoryId === revId).map((a) => [a.budgetDayId, a.note])
+    )
+    // Rebuild REVENUE for every day: closed days are 0, never stale money.
+    const nextAllocations: AllocationEntry[] = result.allocations.map((day) => ({
+      budgetDayId: day.dayId,
+      categoryId: revId,
+      amount: day.isWorkingDay ? day.revenue : 0,
+      note: notes.get(day.dayId) ?? '',
+    }))
+    return { result, allocations: nextAllocations }
+  }, [])
 
   const load = useCallback(async () => {
     setLoading(true); setMessage('')
@@ -81,12 +136,14 @@ export function BudgetPageClient({
       setPeriod(null); setTotalBudget(0); setBreakdownCategories([])
       setDailyWeights(DEFAULT_WEIGHTS); setAllocations([])
       setGeneratedResult(null); setRevenueCategoryId(crypto.randomUUID())
+      setDayState([]); setEvents(null)
       setLoading(false); return
     }
 
     const r = await fetch(`/api/admin/budget?${params}`)
     const data = await r.json()
     setPeriod(data.period)
+    setEvents((data.events as BudgetEventsSummary | undefined) ?? null)
 
     if (data.period) {
       const p = data.period as ApiPeriod
@@ -95,31 +152,34 @@ export function BudgetPageClient({
         id: c.id, name: c.name, departmentId: c.departmentId || '', percentage: c.percentage,
       }))
       const revenueCat = savedCategories.find((c) => c.name === 'REVENUE')
-      if (revenueCat) setRevenueCategoryId(revenueCat.id)
-      setBreakdownCategories(savedCategories.filter((c) => c.name !== 'REVENUE'))
-      setDailyWeights(
-        p.dailyWeights && Object.values(p.dailyWeights).some((v: number) => v > 0)
-          ? (p.dailyWeights as unknown as DayWeight) : DEFAULT_WEIGHTS
-      )
-      setAllocations(p.allocations.map((a: ApiAllocation) => ({
+      // Read the id directly (not via the async state) so first-load pins and
+      // notes are keyed to the right REVENUE category.
+      const revId = revenueCat?.id ?? crypto.randomUUID()
+      setRevenueCategoryId(revId)
+      const cats = savedCategories.filter((c) => c.name !== 'REVENUE')
+      setBreakdownCategories(cats)
+      const weights = p.dailyWeights && Object.values(p.dailyWeights).some((v: number) => v > 0)
+        ? (p.dailyWeights as unknown as DayWeight) : DEFAULT_WEIGHTS
+      setDailyWeights(weights)
+      const loadedAllocations = p.allocations.map((a: ApiAllocation) => ({
         categoryId: a.budgetCategoryId, budgetDayId: a.budgetDayId, amount: a.amount, note: a.note || '',
-      })))
+      }))
+      setAllocations(loadedAllocations)
+      const nextDays: BudgetDayState[] = p.days.map((d: ApiDay) => ({
+        id: d.id,
+        date: d.date,
+        isWorkingDay: d.isWorkingDay,
+        label: d.label ?? null,
+        pinnedAmount: d.pinnedAmount ?? null,
+      }))
+      setDayState(nextDays)
 
-      if (p.allocations.length > 0 && p.days.length > 0) {
-        const weight = p.dailyWeights && Object.values(p.dailyWeights).some((v: number) => v > 0)
-          ? (p.dailyWeights as unknown as DayWeight) : DEFAULT_WEIGHTS
-        const existingMap = new Map(p.allocations
-          .filter((a) => a.budgetCategoryId === revenueCategoryId)
-          .map((a) => [a.budgetDayId, a.amount]))
-        const revenueResult = generateDailyBudgetsNormalized(
-          p.totalBudget, [{ id: revenueCategoryId, name: 'REVENUE', percentage: 100 }], weight,
-          p.days.map((d: ApiDay) => ({ id: d.id, date: new Date(d.date), dayOfWeek: new Date(d.date).getUTCDay(), isWorkingDay: d.isWorkingDay })),
-          existingMap
-        )
-        const breakdownInputs: BreakdownInput[] = savedCategories.filter((c) => c.name !== 'REVENUE').map((c) => ({
-          id: c.id, name: c.name, departmentId: c.departmentId || null, percentage: c.percentage,
-        }))
-        setGeneratedResult(computeBreakdowns(revenueResult, breakdownInputs))
+      if (nextDays.length > 0) {
+        const built = buildGenerated(nextDays, revId, p.totalBudget, weights, cats, loadedAllocations)
+        setAllocations(built.allocations)
+        setGeneratedResult(built.result)
+      } else {
+        setGeneratedResult(null)
       }
     } else {
       setTotalBudget(0)
@@ -129,9 +189,10 @@ export function BudgetPageClient({
         })))
       } else { setBreakdownCategories([]) }
       setDailyWeights(DEFAULT_WEIGHTS); setAllocations([]); setGeneratedResult(null)
+      setDayState([])
     }
     setLoading(false)
-  }, [year, month, role, sessionVenueId, selectedVenueId])
+  }, [year, month, role, sessionVenueId, selectedVenueId, buildGenerated])
 
   useEffect(() => { load() }, [load])
 
@@ -148,6 +209,7 @@ export function BudgetPageClient({
     setSelectedVenueId(vid); setPeriod(null); setTotalBudget(0); setBreakdownCategories([])
     setDailyWeights(DEFAULT_WEIGHTS); setAllocations([]); setGeneratedResult(null)
     setRevenueCategoryId(crypto.randomUUID()); setDepartments([])
+    setDayState([]); setEvents(null)
   }
 
   function handleDepartmentsLoad(deps: Department[]) { setDepartments(deps) }
@@ -162,13 +224,39 @@ export function BudgetPageClient({
     ]
   }
 
+  function buildDayPayload() {
+    return dayState.map((d) => ({
+      id: d.id,
+      isWorkingDay: d.isWorkingDay,
+      label: d.label,
+      pinnedAmount: d.isWorkingDay ? d.pinnedAmount : null,
+    }))
+  }
+
+  function applyGenerated(
+    nextDays: BudgetDayState[],
+    revId: string,
+    budget: number,
+    weights: DayWeight,
+    cats: CategoryRow[],
+    noteSource: AllocationEntry[],
+  ) {
+    const built = buildGenerated(nextDays, revId, budget, weights, cats, noteSource)
+    setAllocations(built.allocations)
+    setGeneratedResult(built.result)
+  }
+
   async function handleGenerate() {
     if (!period) return
     setGenerating(true); setMessage('')
 
+    // Persist unsaved day meta first (closed/label/pin) so the server and the
+    // client cannot disagree after a reload.
     const saveR = await fetch(`/api/admin/budget/${period.id}`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ totalBudget, dailyWeights, categories: buildCatPayload() }),
+      body: JSON.stringify({
+        totalBudget, dailyWeights, categories: buildCatPayload(), days: buildDayPayload(),
+      }),
     })
     if (!saveR.ok) { setGenerating(false); setMessage('SAVE FAILED'); return }
 
@@ -179,35 +267,28 @@ export function BudgetPageClient({
       id: c.id, name: c.name, departmentId: c.departmentId || '', percentage: c.percentage,
     }))
     const rev = savedCategories.find((c) => c.name === 'REVENUE')
+    const revId = rev?.id ?? revenueCategoryId
     if (rev) setRevenueCategoryId(rev.id)
-    setBreakdownCategories(savedCategories.filter((c) => c.name !== 'REVENUE'))
+    const cats = savedCategories.filter((c) => c.name !== 'REVENUE')
+    setBreakdownCategories(cats)
 
-    const revenueResult = generateDailyBudgetsNormalized(
-      totalBudget, [{ id: revenueCategoryId, name: 'REVENUE', percentage: 100 }], dailyWeights,
-      savedPeriod.days.map((d: ApiDay) => ({ id: d.id, date: new Date(d.date), dayOfWeek: new Date(d.date).getUTCDay(), isWorkingDay: d.isWorkingDay }))
-    )
-    const breakdownInputs: BreakdownInput[] = savedCategories.filter((c) => c.name !== 'REVENUE').map((c) => ({
-      id: c.id, name: c.name, departmentId: c.departmentId || null, percentage: c.percentage,
-    }))
-    const resultWithBreakdowns = computeBreakdowns(revenueResult, breakdownInputs)
-
-    const newAllocations: AllocationEntry[] = []
-    for (const day of resultWithBreakdowns.allocations) {
-      if (!day.isWorkingDay) continue
-      newAllocations.push({
-        budgetDayId: day.dayId, categoryId: revenueCategoryId,
-        amount: day.revenue, note: '',
-      })
-    }
-    setAllocations(newAllocations)
-    setGeneratedResult(resultWithBreakdowns)
+    // Regenerate from LOCAL dayState — a mutation response must never clobber
+    // unsaved closed/label/pin edits.
+    const nextDays = dayState.length > 0
+      ? dayState
+      : savedPeriod.days.map((d: ApiDay) => ({
+          id: d.id, date: d.date, isWorkingDay: d.isWorkingDay,
+          label: d.label ?? null, pinnedAmount: d.pinnedAmount ?? null,
+        }))
+    if (dayState.length === 0) setDayState(nextDays)
+    applyGenerated(nextDays, revId, totalBudget, dailyWeights, cats, allocations)
     setGenerating(false); setMessage('GENERATED')
   }
 
   async function handleSave() {
     if (!period) return
     setSaving(true); setMessage('')
-    const dayPayload = period.days.map((d) => ({ id: d.id, isWorkingDay: d.isWorkingDay }))
+    const dayPayload = buildDayPayload()
     const allocPayload = allocations.map((a) => ({
       budgetDayId: a.budgetDayId, budgetCategoryId: a.categoryId, amount: a.amount, note: a.note || null,
     }))
@@ -238,15 +319,33 @@ export function BudgetPageClient({
       setPeriod(null); setTotalBudget(0); setBreakdownCategories([])
       setDailyWeights(DEFAULT_WEIGHTS); setAllocations([]); setGeneratedResult(null)
       setRevenueCategoryId(crypto.randomUUID()); setMessage('DELETED')
+      setDayState([]); setEvents(null)
     } else { setMessage('DELETE FAILED') }
   }
 
-  function handleAllocationChange(dayId: string, categoryId: string, amount: number, note: string) {
-    setAllocations((prev) => {
-      const idx = prev.findIndex((a) => a.budgetDayId === dayId && a.categoryId === categoryId)
-      if (idx >= 0) { const next = [...prev]; next[idx] = { budgetDayId: dayId, categoryId, amount, note }; return next }
-      return [...prev, { budgetDayId: dayId, categoryId, amount, note }]
-    })
+  function handleToggleClosed(dayId: string) {
+    const nextDays = dayState.map((d) =>
+      d.id === dayId ? { ...d, isWorkingDay: !d.isWorkingDay, pinnedAmount: null } : d
+    )
+    setDayState(nextDays)
+    applyGenerated(nextDays, revenueCategoryId, totalBudget, dailyWeights, breakdownCategories, allocations)
+  }
+
+  function handleLabelChange(dayId: string, label: string) {
+    setDayState((prev) => prev.map((d) => (d.id === dayId ? { ...d, label } : d)))
+  }
+
+  function handlePinChange(dayId: string, value: string) {
+    const trimmed = value.trim()
+    let pinnedAmount: number | null = null
+    if (trimmed !== '') {
+      const amount = Number(trimmed)
+      if (!Number.isFinite(amount) || amount < 0) return
+      pinnedAmount = amount
+    }
+    const nextDays = dayState.map((d) => (d.id === dayId ? { ...d, pinnedAmount } : d))
+    setDayState(nextDays)
+    applyGenerated(nextDays, revenueCategoryId, totalBudget, dailyWeights, breakdownCategories, allocations)
   }
 
   const revenueAllocations = allocations.filter((a) => a.categoryId === revenueCategoryId)
@@ -270,7 +369,18 @@ export function BudgetPageClient({
             saving={saving}
             message={message} year={year} month={month} />
           {generatedResult && (
-            <BudgetDailyGrid result={generatedResult} allocations={allocations} revenueCategoryId={revenueCategoryId} breakdownCategories={breakdownCategories} onAllocationChange={handleAllocationChange} />
+            <BudgetDailyGrid
+              result={generatedResult}
+              allocations={allocations}
+              revenueCategoryId={revenueCategoryId}
+              breakdownCategories={breakdownCategories}
+              days={dayState}
+              totalBudget={totalBudget}
+              events={events}
+              onToggleClosed={handleToggleClosed}
+              onLabelChange={handleLabelChange}
+              onPinChange={handlePinChange}
+            />
           )}
 
           <BudgetSyncModal

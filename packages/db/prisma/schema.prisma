@@ -2416,6 +2416,11 @@ model BudgetDay {
   budgetPeriodId String
   date           DateTime @db.Date
   isWorkingDay   Boolean  @default(true)
+  // Day context ("CHRISTMAS DAY — CLOSED", "PRIVATE FUNCTION") shown in the grid.
+  label          String?
+  // Durable per-day override (#295). null = automatic (weekday weight),
+  // a number (including 0) = pinned. Closed days always pin to null.
+  pinnedAmount   Float?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 

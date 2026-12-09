@@ -1,6 +1,8 @@
 'use client'
 
+import { useState } from 'react'
 import type { BudgetMathResultWithBreakdowns, DailyBudgetWithBreakdowns } from '@/lib/budget-math'
+import { describeBudgetEventCounts, type BudgetEventsSummary } from '@/lib/budget-events'
 
 const DOW = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
 
@@ -18,12 +20,26 @@ interface BreakdownCategory {
   percentage: number
 }
 
+/** Day meta — the single source of truth owned by BudgetPageClient (#295). */
+export interface BudgetDayState {
+  id: string
+  date: string
+  isWorkingDay: boolean
+  label: string | null
+  pinnedAmount: number | null
+}
+
 interface Props {
   result: BudgetMathResultWithBreakdowns
   allocations: AllocationEntry[]
   revenueCategoryId: string
   breakdownCategories: BreakdownCategory[]
-  onAllocationChange: (dayId: string, categoryId: string, amount: number, note: string) => void
+  days: BudgetDayState[]
+  totalBudget: number
+  events: BudgetEventsSummary | null
+  onToggleClosed: (dayId: string) => void
+  onLabelChange: (dayId: string, label: string) => void
+  onPinChange: (dayId: string, value: string) => void
 }
 
 function money(n: number) {
@@ -53,12 +69,29 @@ export function BudgetDailyGrid({
   allocations,
   revenueCategoryId,
   breakdownCategories,
-  onAllocationChange,
+  days,
+  totalBudget,
+  events,
+  onToggleClosed,
+  onLabelChange,
+  onPinChange,
 }: Props) {
+  const [expandedDays, setExpandedDays] = useState<Set<string>>(new Set())
+
+  function toggleExpanded(dayId: string) {
+    setExpandedDays((prev) => {
+      const next = new Set(prev)
+      if (next.has(dayId)) next.delete(dayId)
+      else next.add(dayId)
+      return next
+    })
+  }
+
   function getAllocAmount(dayId: string, categoryId: string): number {
     return allocations.find((a) => a.budgetDayId === dayId && a.categoryId === categoryId)?.amount ?? 0
   }
 
+  const dayMetaById = new Map(days.map((d) => [d.id, d]))
   const hasAnyAllocations = allocations.length > 0
   const hasGeneratedResult = result.allocations.length > 0
 
@@ -69,6 +102,14 @@ export function BudgetDailyGrid({
       </p>
     )
   }
+
+  // Visible warnings: never silently overspend or leave money unplaced.
+  const pinsTotal = days
+    .filter((d) => d.isWorkingDay && d.pinnedAmount != null)
+    .reduce((sum, d) => sum + (d.pinnedAmount ?? 0), 0)
+  const overspend = Math.round((pinsTotal - totalBudget) * 100) / 100
+  const unallocated = Math.round((totalBudget - pinsTotal) * 100) / 100
+  const openUnpinned = days.filter((d) => d.isWorkingDay && d.pinnedAmount == null)
 
   const weeks: WeekGroup[] = []
   for (const day of result.allocations) {
@@ -108,52 +149,143 @@ export function BudgetDailyGrid({
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-      {weeks.map((week) => (
-        <div key={week.weekNumber} className="border border-grey-mid">
-          <div className="px-3 py-1.5 bg-grey-dark/30 border-b border-grey-mid flex items-center justify-between">
-            <span className="font-mono text-xs uppercase text-grey-light tracking-wider">{week.label}</span>
-            <span className="font-mono text-xs text-white">
-              {money(week.days.reduce((sum, day) => sum + (day.isWorkingDay ? (hasAnyAllocations ? getAllocAmount(day.dayId, revenueCategoryId) : day.revenue) : 0), 0))}
-            </span>
-          </div>
-          <div className="divide-y divide-grey-mid">
-            {week.days.map((day) => {
-              const weekend = day.dayOfWeek === 0 || day.dayOfWeek === 6
-              const dateObj = new Date(day.date)
-              const dayNum = dateObj.getUTCDate()
-              const revenue = hasAnyAllocations ? getAllocAmount(day.dayId, revenueCategoryId) : day.revenue
-              const breakdownText = buildBreakdownText(revenue)
+    <div className="space-y-3">
+      {overspend > 0 && (
+        <div className="border border-danger bg-danger/10 px-3 py-2">
+          <p className="font-mono text-xs text-danger">
+            PINS EXCEED THE TOTAL BUDGET BY {money(overspend)} — OPEN UNPINNED DAYS WILL BE $0.
+          </p>
+        </div>
+      )}
+      {overspend <= 0 && openUnpinned.length === 0 && unallocated > 0 && (
+        <div className="border border-warning bg-warning/10 px-3 py-2">
+          <p className="font-mono text-xs text-warning">
+            NO OPEN UNPINNED DAY LEFT — {money(unallocated)} OF BUDGET IS UNALLOCATED.
+          </p>
+        </div>
+      )}
 
-              return (
-                <div key={day.dayId} className={`${!day.isWorkingDay ? 'opacity-40' : ''} ${weekend ? 'bg-black/20' : ''}`}>
-                  <div className="px-3 py-2 space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs text-white w-6 text-right">{dayNum}</span>
-                      <span className="font-mono text-xs text-grey-light w-8">{DOW[day.dayOfWeek]}</span>
-                      {!day.isWorkingDay ? (
-                        <span className="font-mono text-xs text-grey-light">NON-WORKING</span>
-                      ) : (
+      <div className="border border-grey-mid px-3 py-2 flex items-center gap-3 flex-wrap">
+        <span className="font-mono text-xs uppercase text-grey-light tracking-wider">MONTH EVENTS</span>
+        {!events || events.total === 0 ? (
+          <span className="font-mono text-xs text-grey-light">NO EVENTS THIS MONTH</span>
+        ) : (
+          <>
+            <span className="font-mono text-xs text-white">{events.total}</span>
+            {events.monthByArea.map((area) => (
+              <span
+                key={area.areaId ?? 'other'}
+                className="font-mono text-xs px-1.5 py-0.5 border border-grey-mid"
+                style={area.colour ? { color: area.colour, borderColor: area.colour } : undefined}
+              >
+                {area.count}× {area.areaName}
+              </span>
+            ))}
+          </>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        {weeks.map((week) => (
+          <div key={week.weekNumber} className="border border-grey-mid">
+            <div className="px-3 py-1.5 bg-grey-dark/30 border-b border-grey-mid flex items-center justify-between">
+              <span className="font-mono text-xs uppercase text-grey-light tracking-wider">{week.label}</span>
+              <span className="font-mono text-xs text-white">
+                {money(week.days.reduce((sum, day) => sum + (day.isWorkingDay ? (hasAnyAllocations ? getAllocAmount(day.dayId, revenueCategoryId) : day.revenue) : 0), 0))}
+              </span>
+            </div>
+            <div className="divide-y divide-grey-mid">
+              {week.days.map((day) => {
+                const meta = dayMetaById.get(day.dayId)
+                const closed = meta ? !meta.isWorkingDay : !day.isWorkingDay
+                const weekend = day.dayOfWeek === 0 || day.dayOfWeek === 6
+                const dateObj = new Date(day.date)
+                const dayNum = dateObj.getUTCDate()
+                const generatedRevenue = hasAnyAllocations ? getAllocAmount(day.dayId, revenueCategoryId) : day.revenue
+                const revenue = closed ? 0 : generatedRevenue
+                const breakdownText = buildBreakdownText(revenue)
+                const eventDay = events?.byDay[dateObj.toISOString().slice(0, 10)]
+                const expanded = expandedDays.has(day.dayId)
+
+                return (
+                  <div key={day.dayId} className={`${closed ? 'opacity-40' : ''} ${weekend ? 'bg-black/20' : ''}`}>
+                    <div className="px-3 py-2 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono text-xs text-white w-6 text-right">{dayNum}</span>
+                        <span className="font-mono text-xs text-grey-light w-8">{DOW[day.dayOfWeek]}</span>
+                        <button
+                          type="button"
+                          aria-label={`CLOSED DAY ${dayNum}`}
+                          aria-pressed={closed}
+                          onClick={() => onToggleClosed(day.dayId)}
+                          className={`font-mono text-xs px-2 py-1 border transition-colors ${
+                            closed
+                              ? 'border-danger text-danger bg-danger/10'
+                              : 'border-grey-mid text-grey-light hover:border-white hover:text-white'
+                          }`}
+                        >
+                          CLOSED
+                        </button>
                         <input
-                          type="number"
-                          value={revenue || ''}
-                          onChange={(e) => onAllocationChange(day.dayId, revenueCategoryId, Number(e.target.value), '')}
-                          className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1 w-32 outline-none focus:border-white"
+                          value={meta?.label ?? ''}
+                          onChange={(e) => onLabelChange(day.dayId, e.target.value)}
+                          aria-label={`LABEL DAY ${dayNum}`}
+                          placeholder="LABEL"
+                          maxLength={80}
+                          className="bg-black border border-grey-mid text-white font-mono text-xs uppercase px-2 py-1 w-40 outline-none focus:border-white placeholder:text-grey-light"
                         />
+                        {closed ? (
+                          <span className="font-mono text-xs text-grey-light">$0</span>
+                        ) : (
+                          <>
+                            <input
+                              type="number"
+                              min={0}
+                              value={meta?.pinnedAmount ?? ''}
+                              onChange={(e) => onPinChange(day.dayId, e.target.value)}
+                              aria-label={`PIN DAY ${dayNum}`}
+                              placeholder="AUTO"
+                              className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1 w-28 outline-none focus:border-white placeholder:text-grey-light"
+                            />
+                            <span className="font-mono text-xs text-white">{money(revenue)}</span>
+                          </>
+                        )}
+                      </div>
+                      {!closed && breakdownText && (
+                        <div className="pl-14">
+                          <span className="font-mono text-xs text-grey-light break-all">{breakdownText}</span>
+                        </div>
+                      )}
+                      {eventDay && eventDay.total > 0 && (
+                        <div className="pl-14">
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            onClick={() => toggleExpanded(day.dayId)}
+                            className="font-mono text-xs text-grey-light underline decoration-dotted hover:text-white text-left"
+                          >
+                            {describeBudgetEventCounts(eventDay.byArea)} ▸
+                          </button>
+                          {expanded && (
+                            <ul className="mt-1 space-y-0.5">
+                              {eventDay.events.map((ev) => (
+                                <li key={ev.id} className="font-mono text-xs text-grey-light">
+                                  {ev.title} · {ev.allDay ? 'ALL DAY' : ev.endTime ? `${ev.startTime}–${ev.endTime}` : ev.startTime}
+                                  {ev.pax != null ? ` · ${ev.pax} PAX` : ''}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
                       )}
                     </div>
-                    {day.isWorkingDay && breakdownText && (
-                      <div className="pl-14">
-                        <span className="font-mono text-xs text-grey-light break-all">{breakdownText}</span>
-                      </div>
-                    )}
                   </div>
-                </div>
-              )
-            })}
+                )
+              })}
+            </div>
           </div>
-        </div>
-      ))}
+        ))}
+      </div>
     </div>
   )
 }

@@ -2,8 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { monthDays } from '@/lib/calendar'
+import { monthDays, formatDateKey } from '@/lib/calendar'
 import { guardAccess } from '@/lib/permissions'
+import { areaWhereForVenues } from '@/lib/area-scope'
+import { summariseBudgetEvents } from '@/lib/budget-events'
 
 function flattenAllocations(period: {
   categories: { id: string; name: string; allocations: { budgetDayId: string; amount: number; note: string | null; day: { date: Date } }[] }[]
@@ -56,21 +58,59 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ months: months.map((m) => m.month) })
   }
 
-  const period = await prisma.budgetPeriod.findFirst({
-    where: { venueId: venueScope, year, month, deletedAt: null },
-    include: {
-      categories: {
-        where: { deletedAt: null },
-        orderBy: { createdAt: 'asc' },
-        include: {
-          allocations: {
-            include: { day: { select: { date: true } } },
+  // Derived, read-only event view (#295): per-day counts by room and month
+  // totals so budget planning can see how busy each day is. No writes.
+  const monthStart = new Date(Date.UTC(year, month - 1, 1))
+  const nextMonthStart = new Date(Date.UTC(year, month, 1))
+  const startKey = formatDateKey(monthStart)
+  const endKey = formatDateKey(new Date(nextMonthStart.getTime() - 86_400_000))
+  const [period, eventRows, areaRows] = await Promise.all([
+    prisma.budgetPeriod.findFirst({
+      where: { venueId: venueScope, year, month, deletedAt: null },
+      include: {
+        categories: {
+          where: { deletedAt: null },
+          orderBy: { createdAt: 'asc' },
+          include: {
+            allocations: {
+              include: { day: { select: { date: true } } },
+            },
           },
         },
+        days: { orderBy: { date: 'asc' } },
       },
-      days: { orderBy: { date: 'asc' } },
-    },
-  })
+    }),
+    prisma.calendarEvent.findMany({
+      where: {
+        venueId: venueScope,
+        deletedAt: null,
+        startsAt: { lt: nextMonthStart },
+        OR: [
+          { endsAt: null, startsAt: { gte: monthStart } },
+          { endsAt: { gte: monthStart } },
+        ],
+      },
+      select: {
+        id: true, title: true, areaId: true, location: true, floorPlanSlug: true,
+        startsAt: true, endsAt: true, allDay: true, pax: true,
+      },
+    }),
+    prisma.area.findMany({
+      where: { deletedAt: null, ...areaWhereForVenues([venueScope]) },
+      select: { id: true, name: true, colour: true, floorPlan: { select: { slug: true } } },
+    }),
+  ])
+  const events = summariseBudgetEvents(
+    eventRows,
+    areaRows.map((a) => ({
+      id: a.id,
+      name: a.name,
+      colour: a.colour,
+      floorPlanSlug: a.floorPlan?.slug ?? null,
+    })),
+    startKey,
+    endKey,
+  )
 
   if (!period) {
     const prev = await prisma.budgetPeriod.findFirst({
@@ -84,6 +124,7 @@ export async function GET(req: NextRequest) {
     })
     return NextResponse.json({
       period: null,
+      events,
       defaults: prev ? {
         categories: prev.categories.map((c) => ({
           id: c.id, name: c.name, departmentId: c.departmentId, percentage: c.percentage,
@@ -92,7 +133,7 @@ export async function GET(req: NextRequest) {
     })
   }
 
-  return NextResponse.json({ period: flattenAllocations(period) })
+  return NextResponse.json({ period: flattenAllocations(period), events })
 }
 
 export async function POST(req: NextRequest) {

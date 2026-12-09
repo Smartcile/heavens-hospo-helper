@@ -18,6 +18,8 @@ interface IncomingCategory {
 interface IncomingDay {
   id: string
   isWorkingDay: boolean
+  label?: string | null
+  pinnedAmount?: number | null
 }
 
 interface IncomingAllocation {
@@ -80,6 +82,21 @@ export async function PUT(req: NextRequest, { params }: Params) {
     departmentId: !c.departmentId || c.departmentId === '__venue__' ? null : c.departmentId,
   }))
 
+  // Day label: trim, uppercase, 80-char cap, blank → null. Pin: finite ≥ 0,
+  // else null; a closed day always forces null so a pin cannot survive a close.
+  const normalizedDays = days?.map((d) => ({
+    id: d.id,
+    isWorkingDay: !!d.isWorkingDay,
+    label: typeof d.label === 'string' && d.label.trim()
+      ? d.label.trim().toUpperCase().slice(0, 80)
+      : null,
+    pinnedAmount:
+      d.isWorkingDay && typeof d.pinnedAmount === 'number' &&
+      Number.isFinite(d.pinnedAmount) && d.pinnedAmount >= 0
+        ? d.pinnedAmount
+        : null,
+  }))
+
   await prisma.$transaction(async (tx) => {
     await tx.budgetPeriod.update({
       where: { id: params.id },
@@ -124,12 +141,19 @@ export async function PUT(req: NextRequest, { params }: Params) {
       }
     }
 
-    if (days) {
-      for (const d of days) {
-        await tx.budgetDay.update({
-          where: { id: d.id },
-          data: { isWorkingDay: !!d.isWorkingDay },
+    const closedDayIds: string[] = []
+    if (normalizedDays) {
+      for (const d of normalizedDays) {
+        // Scoped to this period: an id from another period updates nothing.
+        const updated = await tx.budgetDay.updateMany({
+          where: { id: d.id, budgetPeriodId: params.id },
+          data: {
+            isWorkingDay: d.isWorkingDay,
+            label: d.label,
+            pinnedAmount: d.pinnedAmount,
+          },
         })
+        if (updated.count > 0 && !d.isWorkingDay) closedDayIds.push(d.id)
       }
     }
 
@@ -144,6 +168,22 @@ export async function PUT(req: NextRequest, { params }: Params) {
             amount: Number(a.amount) || 0,
             note: a.note?.trim() || null,
           },
+        })
+      }
+    }
+
+    // A closed day must never keep money, even if a stale client (or a direct
+    // call) sent a REVENUE allocation for it. Zero after the allocation pass so
+    // it cannot be re-added in the same request.
+    if (closedDayIds.length > 0) {
+      const revenue = await tx.budgetCategory.findFirst({
+        where: { budgetPeriodId: params.id, name: 'REVENUE', deletedAt: null },
+        select: { id: true },
+      })
+      if (revenue) {
+        await tx.budgetDayAllocation.updateMany({
+          where: { budgetDayId: { in: closedDayIds }, budgetCategoryId: revenue.id },
+          data: { amount: 0 },
         })
       }
     }

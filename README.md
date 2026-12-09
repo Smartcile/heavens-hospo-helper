@@ -314,17 +314,27 @@ department-level splits of the daily revenue, not peers of the total.
 SAT=25%, MON=5%. This drives how the monthly REVENUE distributes across working days.
 
 Click **GENERATE GRID** to compute the daily allocations. The grid shows weeks as card
-boxes with each day's REVENUE amount (editable) and an inline breakdown of department
-splits (read-only). The **SUMMARY** panel in the setup area shows live TARGET / ALLOCATED
-/ VARAINCE stats that update as you edit days.
+boxes with each day's REVENUE amount, a free-text day label (e.g. `CHRISTMAS DAY —
+CLOSED`) and an inline breakdown of department splits (read-only). **CLOSED** marks a
+day non-working — its share is re-spread across the open days by weekday weight and the
+day carries $0. Type a custom amount in a day's **pin** field (blank = **AUTO**) to
+override just that day; pinned amounts are kept exactly (no $500 rounding). The
+**SUMMARY** panel in the setup area shows live TARGET / ALLOCATED / VARIANCE stats that
+update as you edit days.
+
+The grid also shows **event counts by room** for each day (from the venue calendar),
+with an expandable list of titles, times and pax, plus month totals by room, so busy
+days can be weighted. Multi-day and all-day events are handled; soft-deleted events are
+ignored.
 
 **Sync breakdowns** across months: set up categories once, click **↻ SYNC BREAKDOWNS**
 to copy them to all months in the venue. Percentages sync too. When browsing to a month
 without a budget, the API auto-copies breakdowns from the most recent period that has them.
 
-All amounts are rounded to the nearest $500. The math engine normalises weekday weights
-against actual working days and applies post-rounding correction so the total never falls
-below budget.
+Automatic amounts are rounded to the nearest $500. The math engine normalises weekday
+weights against the open, unpinned days and applies an exact post-rounding correction,
+so the month reconciles to the total budget unless the pinned days alone exceed it (the
+overspend is shown as a warning, never silently scaled down).
 
 
 The app includes a full inventory management system. Go to **Admin → OPS HUB → INVENTORY & STOCKTAKE** to create
