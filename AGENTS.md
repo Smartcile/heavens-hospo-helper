@@ -1749,6 +1749,27 @@ managers, saving through `PUT /api/worker/floorplan/setups/[id]` (venue-checked,
 presentation fields only; floor staff get 403). The worker session GET returns
 `role` so the UI can hide the write affordance.
 
+**Floor plan / room setup delete protection (#122, built 2026-12).** Deleting a
+`FloorPlan` or `FloorPlanSetup` that anything still resolves through is refused
+with **409 `{ error: 'IN USE', blockers: [{ kind, count, label, href }] }`** (the
+same contract as the inventory delete protection). `lib/floorplan-usage.ts`
+(pure) + `lib/floorplan-usage.server.ts` `findFloorPlanBlockers` /
+`findFloorPlanSetupBlockers` count live ROOM (`Area.floorPlanId`), CALENDAR_FEED,
+SAVED_LAYOUT (non-default live layouts), EVENT (`Event.setupId`), SERVICE
+(`Service.tablePlanSetupId`), BOOKING (`Booking.seatingSetupId` or a
+`BookingTable.setupItem` in the layout, excluding CANCELLED/NO_SHOW),
+EVENT_TEMPLATE (`BeoTemplate.defaultSetupId`) and MANUAL CALENDAR_EVENT
+(`floorPlanSlug`) references; soft-deleted parents never block. The plan's
+**default layout is excluded from the SAVED_LAYOUT blocker** (every opened plan
+owns one and it can never be deleted) but its references still block, and plan
+DELETE soft-deletes the plan, elements, section boundaries, live setups and their
+items/groups in one transaction. Plan DELETE now also enforces the venue check
+and 404s a missing plan; setup DELETE is plan-scoped and gets the same venue
+check. The shared `InUseBlockersModal` (OPEN links) is wired into
+`FloorPlansClient` and `FloorPlanEditor`; the `rooms-plans` help article covers
+it. No schema change. Follow-ups filed as #290–#292 (setup calendar-event refs,
+booking-generated calendar events, restore `isActive`).
+
 **Magnetic Edge Snapping + auto-join:** When a `SetupItem` is dragged close to another
 same-furniture item, the canvas detects edge proximity (parallelism, distance, facing, overlap)
 and snaps the item flush against the target edge (`snapThreshold`, default 15cm; fires on
@@ -2231,8 +2252,29 @@ identity cache. The sales route uses `resolveScopedVenueId`, validates
 `YYYY-MM-DD` and from/to, and reports duplicate `swiftPosId` codes as
 `duplicates`/`ambiguous` — it never silently picks a product, and drawdown
 reports the ambiguity. Setup is documented in `SOP-SWIFTPOS.md` (README/MENUS
-updated). PRs 2-5 of #221 remain; the Bearer auth client is blocked on
-SwiftDOSnet #17.
+updated). PR 5 (the Bearer auth client) is merged (#289, 2026-12-09); PR 4 (the
+private tunnel) remains parked, and #221 stays open until the joint Stage 2 live
+smoke test.
+
+**Bearer auth client (PR 5 of #221, built 2026-12).** SwiftDOSnet v1 token mode
+is now consumed end-to-end. Additive schema: `enum SwiftPosAuthMode { NONE TOKEN }`,
+`Venue.swiftPosAuthMode @default(NONE)` and `Venue.swiftPosAuthToken String?`,
+stored AES-256-GCM-encrypted via `lib/secret-encryption.server.ts` (an
+undecryptable/rotated-key token reads as "not configured"). One
+`SwiftPosConnection { baseUrl, authMode, authToken }` injects
+`Authorization: Bearer` on every call (version/health/status, lookups, products,
+sales, dockets); the token never appears in URLs, logs, errors or API responses.
+`/api/version` stays unauthenticated; the identity handshake reconciles the
+vendor's `authMode` with HHH's saved token (token + token = OK, token + no token
+= AUTH_REQUIRED, none = OK) and the 5-minute cache is fingerprinted by mode + a
+SHA-256 token prefix so a save misses it. 401 `AUTH_REQUIRED`/`AUTH_INVALID` and
+403 `SCOPE_DENIED` surface as **`AUTH FAILED — CHECK THE SWIFTPOS TOKEN`** on
+health/sales/staff/menu-links/dockets; dockets pause their 30 s poll until a
+successful refresh. Settings → SWIFT POS adds AUTH MODE + a write-only token
+field (`****1234` hint; blank keeps; CLEAR TOKEN also sets NONE); rotation is
+documented in `SOP-SWIFTPOS.md` §5 (`hhh-a`/`hhh-b`; HHH stores one). Deploy:
+additive `db push`; existing venues stay `NONE`; rotating
+`PARKING_SECRET_KEY`/`NEXTAUTH_SECRET` invalidates stored tokens (set a new one).
 
 
 **SwiftPOS health + docket hardening (#255, #256, built 2026-12).**
