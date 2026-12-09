@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, meetingAccess } = vi.hoisted(() => ({
   prisma: {
     shift: { findMany: vi.fn() },
     staffAvailability: { findMany: vi.fn() },
@@ -9,16 +9,19 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
     calendarEvent: { findMany: vi.fn() },
     staffEvent: { findMany: vi.fn() },
     calendarNotification: { findMany: vi.fn() },
+    managerMeeting: { findMany: vi.fn() },
     venue: { findUnique: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
+  meetingAccess: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/meetings-access.server', () => ({ meetingAccessFor: meetingAccess }))
 
 import { GET } from './route'
 
@@ -65,7 +68,14 @@ beforeEach(() => {
   prisma.calendarEvent.findMany.mockResolvedValue([])
   prisma.staffEvent.findMany.mockResolvedValue([])
   prisma.calendarNotification.findMany.mockResolvedValue([notificationRow()])
+  prisma.managerMeeting.findMany.mockResolvedValue([])
   prisma.venue.findUnique.mockResolvedValue({ lastExternalSyncAt: null })
+  meetingAccess.mockResolvedValue({
+    can: () => true,
+    canView: false,
+    canManage: false,
+    canCreateTask: false,
+  })
 })
 
 describe('GET /api/admin/calendar — notifications', () => {
@@ -136,5 +146,52 @@ describe('GET /api/admin/calendar — notifications', () => {
     expect(body.days['2026-11-12'].notifications).toHaveLength(1)
     expect(body.days['2026-11-13'].notifications).toHaveLength(1)
     expect(body.days['2026-11-14'].notifications).toHaveLength(1)
+  })
+})
+
+describe('GET /api/admin/calendar — meetings', () => {
+  function meetingRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'meeting-1',
+      venueId: 'v1',
+      title: 'WEEKLY MANAGERS',
+      location: 'OFFICE',
+      status: 'SCHEDULED',
+      allDay: false,
+      startsAt: new Date('2026-11-12T09:00:00Z'),
+      endsAt: new Date('2026-11-12T10:00:00Z'),
+      ...overrides,
+    }
+  }
+
+  it('omits the lane entirely without team.meetings.view', async () => {
+    const body = await (await GET(req())).json()
+    expect(prisma.managerMeeting.findMany).not.toHaveBeenCalled()
+    expect(body.days['2026-11-12'].meetings).toBeUndefined()
+  })
+
+  it('adds meetings to the matched days for a viewer with the grant', async () => {
+    meetingAccess.mockResolvedValue({
+      can: () => true,
+      canView: true,
+      canManage: false,
+      canCreateTask: false,
+    })
+    prisma.managerMeeting.findMany.mockResolvedValue([
+      meetingRow(),
+      meetingRow({ id: 'meeting-2', startsAt: new Date('2026-11-12T00:00:00Z'), endsAt: new Date('2026-11-13T23:59:00Z'), allDay: true }),
+    ])
+    const body = await (await GET(req())).json()
+    expect(body.days['2026-11-12'].meetings).toHaveLength(2)
+    expect(body.days['2026-11-12'].meetings[0]).toMatchObject({
+      id: 'meeting-1',
+      title: 'WEEKLY MANAGERS',
+      time: '09:00',
+      location: 'OFFICE',
+      status: 'SCHEDULED',
+    })
+    expect(body.days['2026-11-13'].meetings).toHaveLength(1)
+    const where = prisma.managerMeeting.findMany.mock.calls[0][0].where
+    expect(where).toMatchObject({ venueId: 'v1', deletedAt: null, status: { not: 'CANCELLED' } })
   })
 })

@@ -35,11 +35,26 @@ describe('TeamClient', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders the 4 tab labels', () => {
+  it('renders the base tab labels', () => {
     render(<TeamClient {...props} />)
     for (const label of ['STAFF', 'ROSTER', 'CLOCKS', 'PAYROLL']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy()
     }
+  })
+
+  it('hides MEETINGS without the view grant and falls back to STAFF from a hidden URL', async () => {
+    mocks.params = new URLSearchParams('tab=meetings')
+    render(<TeamClient {...props} />)
+    expect(screen.queryByRole('button', { name: 'MEETINGS' })).toBeNull()
+    expect(screen.queryByText('MANAGER MEETINGS')).toBeNull()
+    expect((await screen.findAllByText('STAFF')).length).toBeGreaterThan(0)
+  })
+
+  it('shows and mounts MEETINGS when granted', async () => {
+    mocks.params = new URLSearchParams('tab=meetings')
+    render(<TeamClient {...props} canViewMeetings canManageMeetings />)
+    expect(screen.getByRole('button', { name: 'MEETINGS' })).toBeTruthy()
+    expect(await screen.findByText('MANAGER MEETINGS')).toBeTruthy()
   })
 
   it('defaults to the STAFF tab', async () => {

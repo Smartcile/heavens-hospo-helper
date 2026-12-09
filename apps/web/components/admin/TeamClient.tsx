@@ -10,6 +10,7 @@ import { ClocksClient } from '@/components/admin/ClocksClient'
 import { BreachNoticesPanel } from '@/components/admin/BreachNoticesPanel'
 import { StaffBreachesPanel } from '@/components/admin/StaffBreachesPanel'
 import { PayrollClient } from '@/components/admin/PayrollClient'
+import { MeetingsClient } from '@/components/admin/MeetingsClient'
 
 interface TeamClientProps {
   role: string
@@ -19,6 +20,8 @@ interface TeamClientProps {
   canViewStaffBreaches?: boolean
   canCreateStaffBreaches?: boolean
   canResolveStaffBreaches?: boolean
+  canViewMeetings?: boolean
+  canManageMeetings?: boolean
 }
 
 export function TeamClient({
@@ -29,10 +32,15 @@ export function TeamClient({
   canViewStaffBreaches = false,
   canCreateStaffBreaches = false,
   canResolveStaffBreaches = false,
+  canViewMeetings = false,
+  canManageMeetings = false,
 }: TeamClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { tab } = resolveTab(TEAM_TABS, searchParams.get('tab'), null)
+  // Filter BEFORE resolveTab: a restricted manager opening a hidden
+  // ?tab=meetings URL falls back to STAFF rather than rendering an ungranted tab.
+  const tabs = canViewMeetings ? TEAM_TABS : TEAM_TABS.filter((t) => t.id !== 'meetings')
+  const { tab } = resolveTab(tabs, searchParams.get('tab'), null)
 
   function go(nextTab: string) {
     router.push(hubUrl('/admin/team', nextTab), { scroll: false })
@@ -42,11 +50,14 @@ export function TeamClient({
 
   return (
     <div className="min-h-screen bg-black flex flex-col">
-      <LineTabs tabs={TEAM_TABS} tab={tab} onNavigate={go} />
+      <LineTabs tabs={tabs} tab={tab} onNavigate={go} />
 
       <div className="flex-1 p-4 md:p-6">
         {tab === 'staff' && <StaffClient {...venueProps} />}
         {tab === 'roster' && <RosterClient {...venueProps} />}
+        {tab === 'meetings' && (
+          <MeetingsClient {...venueProps} canManage={canManageMeetings} />
+        )}
         {tab === 'availability' && <AvailabilityAdminClient {...venueProps} canEdit={canEditAvailability} />}
         {tab === 'clocks' && <ClocksClient {...venueProps} />}
         {tab === 'breaches' && <BreachNoticesPanel {...venueProps} />}

@@ -59,6 +59,28 @@ export async function GET() {
     take: 60,
   })
 
+  // Manager meetings the person is an attendee of — read-only, no minutes.
+  const meetings = await prisma.managerMeeting.findMany({
+    where: {
+      venueId: session.venueId,
+      deletedAt: null,
+      status: { not: 'CANCELLED' },
+      attendees: { some: { staffId: session.staffId, deletedAt: null } },
+      OR: [{ endsAt: null, startsAt: { gte: today } }, { endsAt: { gte: today } }],
+    },
+    select: {
+      id: true,
+      title: true,
+      location: true,
+      startsAt: true,
+      endsAt: true,
+      allDay: true,
+      status: true,
+    },
+    orderBy: { startsAt: 'asc' },
+    take: 60,
+  })
+
   const now = new Date()
   const wallNow = wallClockNow(now, venue?.timezone)
 
@@ -142,6 +164,7 @@ export async function GET() {
     firstName: session.firstName,
     openShiftCount,
     notifications,
+    meetings,
     shifts: shifts.map((s) => ({
       id: s.id,
       date: s.date,
