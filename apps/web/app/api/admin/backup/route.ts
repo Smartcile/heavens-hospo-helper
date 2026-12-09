@@ -20,7 +20,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const { prisma } = await import('@hospo-ops/db')
-    const { data, stats } = await exportDatabase(prisma)
+    const { data, stats, failedTables } = await exportDatabase(prisma)
     assertBackupNotEmpty(stats)
 
     const uploads = includeUploads ? await collectUploads() : null
@@ -40,7 +40,8 @@ export async function GET(req: NextRequest) {
       headers: {
         'Content-Type': 'application/json',
         'Content-Disposition': `attachment; filename="hospo-ops-backup-${stamp}${uploads ? '-with-files' : ''}.json"`,
-        'Cache-Control': 'no-cache',
+        'Cache-Control': 'no-store',
+        ...(failedTables.length > 0 ? { 'X-Backup-Failed-Tables': String(failedTables.length) } : {}),
       },
     })
   } catch (err) {

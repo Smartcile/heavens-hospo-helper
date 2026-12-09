@@ -60,6 +60,17 @@ describe('safeUploadRelativePath', () => {
     expect(safeUploadRelativePath('a\0b.png')).toBeNull()
     expect(safeUploadRelativePath(42)).toBeNull()
   })
+
+  it('rejects Windows reserved device names', () => {
+    expect(safeUploadRelativePath('CON')).toBeNull()
+    expect(safeUploadRelativePath('nul.txt')).toBeNull()
+    expect(safeUploadRelativePath('media/NUL')).toBeNull()
+    expect(safeUploadRelativePath('media/COM1.png')).toBeNull()
+    expect(safeUploadRelativePath('lpt9.log')).toBeNull()
+    expect(safeUploadRelativePath('console.png')).toBe('console.png')
+    expect(safeUploadRelativePath('auxiliary/notes.txt')).toBe('auxiliary/notes.txt')
+    expect(safeUploadRelativePath('com10.png')).toBe('com10.png')
+  })
 })
 
 describe('looksLikeSqlDump', () => {

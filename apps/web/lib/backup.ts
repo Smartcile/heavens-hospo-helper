@@ -12,6 +12,10 @@ export interface BackupStats {
 
 export const EMPTY_EXPORT_ERROR = 'EMPTY DATABASE EXPORT — NO ROWS WERE READ FROM THE DATABASE'
 
+// Windows refuses these as file names (even with an extension), so a payload
+// that asks for them can never be written reliably.
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+
 /**
  * A backup that contains no public tables or no rows is not a backup and must
  * never be downloaded as one (that is the bug this guards against).
@@ -39,6 +43,7 @@ export function safeUploadRelativePath(raw: unknown): string | null {
   const segments = value.split('/').filter(Boolean)
   if (segments.length === 0) return null
   if (segments.some((segment) => segment === '.' || segment === '..')) return null
+  if (segments.some((segment) => WINDOWS_RESERVED_NAME.test(segment.split('.')[0]))) return null
   const rel = segments.join('/')
   if (rel === 'backups' || rel.startsWith('backups/')) return null
   return rel

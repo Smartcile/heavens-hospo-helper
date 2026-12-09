@@ -36,6 +36,7 @@ describe('exportDatabase', () => {
 
     expect(result.stats).toEqual({ tables: 3, rows: 3 })
     expect(result.data).toEqual({ Venue: [{ id: 'v1' }], Task: [{ id: 't1' }, { id: 't2' }] })
+    expect(result.failedTables).toEqual([])
     expect(query).toHaveBeenCalledWith('SELECT * FROM "Empty"')
   })
 
@@ -53,7 +54,7 @@ describe('exportDatabase', () => {
     expect(Object.keys(result.data)).toEqual(['Venue'])
   })
 
-  it('keeps going when one table cannot be read', async () => {
+  it('keeps going when one table cannot be read, and reports it', async () => {
     const { client } = fakeClient((sql) => {
       if (sql.includes('pg_catalog.pg_tables')) return [{ tablename: 'Venue' }, { tablename: 'Broken' }]
       if (sql.includes('"Broken"')) throw new Error('relation does not exist')
@@ -64,6 +65,7 @@ describe('exportDatabase', () => {
 
     expect(result.stats).toEqual({ tables: 2, rows: 1 })
     expect(result.data).toEqual({ Venue: [{ id: 'v1' }] })
+    expect(result.failedTables).toEqual(['Broken'])
   })
 })
 
@@ -125,7 +127,7 @@ describe('restoreUploads', () => {
       'gift-cards/templates/card.pdf': Buffer.from('pdf').toString('base64'),
     })
 
-    expect(result).toEqual({ written: 2, skipped: [] })
+    expect(result).toEqual({ written: 2, skipped: [], failed: [] })
     expect(readFileSync(join(root, 'nested', 'dir', 'file.txt'), 'utf-8')).toBe('hello')
     expect(readFileSync(join(root, 'gift-cards', 'templates', 'card.pdf'), 'utf-8')).toBe('pdf')
   })
@@ -141,13 +143,32 @@ describe('restoreUploads', () => {
 
     expect(result.written).toBe(1)
     expect(result.skipped.sort()).toEqual(['../escaped.txt', '/absolute.txt', 'backups/backup-2026.json'])
+    expect(result.failed).toEqual([])
     expect(existsSync(outside)).toBe(false)
     expect(readFileSync(join(root, 'safe.txt'), 'utf-8')).toBe('ok')
   })
 
+  it('reports a write failure instead of aborting the whole restore', async () => {
+    // A directory where a file must go (EISDIR), and a file where a directory
+    // must go (ENOTDIR/EEXIST) — neither may throw out of the route.
+    mkdirSync(join(root, 'blocked'))
+    writeFileSync(join(root, 'plain'), 'x')
+
+    const result = await restoreUploads({
+      blocked: Buffer.from('x').toString('base64'),
+      'plain/child.txt': Buffer.from('y').toString('base64'),
+      'deep/fine.txt': Buffer.from('ok').toString('base64'),
+    })
+
+    expect(result.written).toBe(1)
+    expect(result.skipped).toEqual([])
+    expect(result.failed.sort()).toEqual(['blocked', 'plain/child.txt'])
+    expect(readFileSync(join(root, 'deep', 'fine.txt'), 'utf-8')).toBe('ok')
+  })
+
   it('skips non-object payloads and non-string values', async () => {
-    expect(await restoreUploads(null)).toEqual({ written: 0, skipped: [] })
-    expect(await restoreUploads(['x'])).toEqual({ written: 0, skipped: [] })
-    expect(await restoreUploads({ 'a.txt': 123 })).toEqual({ written: 0, skipped: ['a.txt'] })
+    expect(await restoreUploads(null)).toEqual({ written: 0, skipped: [], failed: [] })
+    expect(await restoreUploads(['x'])).toEqual({ written: 0, skipped: [], failed: [] })
+    expect(await restoreUploads({ 'a.txt': 123 })).toEqual({ written: 0, skipped: ['a.txt'], failed: [] })
   })
 })

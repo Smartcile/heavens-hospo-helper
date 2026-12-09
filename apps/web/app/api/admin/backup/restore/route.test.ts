@@ -1,18 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 import type { NextRequest } from 'next/server'
 
-const { getServerSession, transaction, executeRaw } = vi.hoisted(() => ({
+const { getServerSession, transaction, executeRaw, queryRaw } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   transaction: vi.fn(),
   executeRaw: vi.fn(),
+  queryRaw: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@hospo-ops/db', () => ({ prisma: { $transaction: transaction } }))
+vi.mock('@hospo-ops/db', () => ({ prisma: { $transaction: transaction, $queryRawUnsafe: queryRaw } }))
 
 import { POST } from './route'
 
@@ -31,6 +32,7 @@ beforeEach(() => {
   uploadRoot = mkdtempSync(join(tmpdir(), 'hospo-restore-test-'))
   process.env.UPLOAD_PATH = uploadRoot
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN' } })
+  queryRaw.mockResolvedValue([])
   transaction.mockImplementation(
     async (fn: (tx: { $executeRawUnsafe: typeof executeRaw }) => Promise<void>) =>
       fn({ $executeRawUnsafe: executeRaw }),
@@ -78,7 +80,7 @@ describe('POST /api/admin/backup/restore', () => {
 
     expect(res.status).toBe(200)
     expect(body).toMatchObject({ success: true, type: 'json', models: 1, restored: ['Task'], failed: [] })
-    expect(body.uploads).toEqual({ written: 1, skipped: [] })
+    expect(body.uploads).toEqual({ written: 1, skipped: [], failed: [] })
     expect(executeRaw).toHaveBeenCalledWith(
       expect.stringContaining('INSERT INTO "Task" ("id", "title")'),
     )
@@ -89,6 +91,78 @@ describe('POST /api/admin/backup/restore', () => {
     expect(readFileSync(written, 'utf-8')).toBe('hello')
     expect(written.startsWith(uploadRoot)).toBe(true)
     expect(written.replace(/\\/g, '/')).not.toContain('/public/uploads/')
+  })
+
+  it('updates the Venue row but never overwrites existing rows in other tables', async () => {
+    const res = await POST(
+      upload(
+        JSON.stringify({
+          version: 1,
+          data: {
+            Venue: [{ id: 'v1', name: 'TEST' }],
+            Task: [{ id: 't1', title: 'CLEAN' }],
+          },
+        }),
+      ),
+    )
+
+    expect(res.status).toBe(200)
+    const sqls = executeRaw.mock.calls.map(([sql]) => String(sql))
+    expect(sqls.find((sql) => sql.includes('INSERT INTO "Venue"'))).toContain(
+      'ON CONFLICT (id) DO UPDATE SET "name" = \'TEST\'',
+    )
+    expect(sqls.find((sql) => sql.includes('INSERT INTO "Task"'))).toContain('ON CONFLICT (id) DO NOTHING')
+  })
+
+  it('inserts a row that only has an id without an empty SET clause', async () => {
+    const res = await POST(upload(JSON.stringify({ version: 1, data: { Venue: [{ id: 'v1' }] } })))
+
+    expect(res.status).toBe(200)
+    expect((await res.json()).restored).toEqual(['Venue'])
+    expect(executeRaw).toHaveBeenCalledWith(
+      `INSERT INTO "Venue" ("id") VALUES ('v1') ON CONFLICT (id) DO NOTHING`,
+    )
+  })
+
+  it('restores String[] columns as PostgreSQL array literals', async () => {
+    queryRaw.mockResolvedValueOnce([{ column_name: 'imageUrls' }])
+
+    const res = await POST(
+      upload(
+        JSON.stringify({
+          version: 1,
+          data: { GuideStep: [{ id: 'g1', imageUrls: ['/api/upload/a.png', "/api/upload/b'c.png"] }] },
+        }),
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.restored).toEqual(['GuideStep'])
+    expect(executeRaw).toHaveBeenCalledWith(
+      expect.stringContaining(`ARRAY['/api/upload/a.png', '/api/upload/b''c.png']`),
+    )
+  })
+
+  it('keeps the restore successful when an upload cannot be written', async () => {
+    // A directory where the file should go (EISDIR) must not throw out of the route.
+    mkdirSync(join(uploadRoot, 'blocked'))
+
+    const res = await POST(
+      upload(
+        JSON.stringify({
+          version: 1,
+          data: { Venue: [{ id: 'v1' }] },
+          uploads: { blocked: b64('x'), 'ok/after.txt': b64('fine') },
+        }),
+      ),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.restored).toEqual(['Venue'])
+    expect(body.uploads).toEqual({ written: 1, skipped: [], failed: ['blocked'] })
+    expect(readFileSync(join(uploadRoot, 'ok', 'after.txt'), 'utf-8')).toBe('fine')
   })
 
   it('rejects traversal paths in uploads without writing them', async () => {
@@ -104,7 +178,7 @@ describe('POST /api/admin/backup/restore', () => {
     const body = await res.json()
 
     expect(res.status).toBe(200)
-    expect(body.uploads).toEqual({ written: 1, skipped: ['../escaped.txt'] })
+    expect(body.uploads).toEqual({ written: 1, skipped: ['../escaped.txt'], failed: [] })
     expect(existsSync(resolve(uploadRoot, '..', 'escaped.txt'))).toBe(false)
     expect(readFileSync(join(uploadRoot, 'ok.txt'), 'utf-8')).toBe('ok')
   })

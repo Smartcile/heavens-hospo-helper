@@ -419,7 +419,12 @@ export function SettingsClient({
       a.download = match?.[1] ?? 'hospo-ops-backup.json'
       a.click()
       URL.revokeObjectURL(url)
-      setBackupMessage('DOWNLOADED')
+      const failedTables = Number(r.headers.get('X-Backup-Failed-Tables') ?? '0')
+      setBackupMessage(
+        failedTables > 0
+          ? `DOWNLOADED — WARNING: ${failedTables} TABLE${failedTables === 1 ? '' : 'S'} FAILED`
+          : 'DOWNLOADED',
+      )
     } catch (err: any) {
       setBackupError(err.message ?? 'BACKUP FAILED')
     }
@@ -739,12 +744,12 @@ export function SettingsClient({
                 </div>
                 {restoreFile && !confirmRestore && (
                   <div className="flex items-center gap-2">
-                    <Button size="sm" variant="danger" onClick={() => setConfirmRestore(true)}>CONFIRM RESTORE — UPSERTS BY ID</Button>
+                    <Button size="sm" variant="danger" onClick={() => setConfirmRestore(true)}>CONFIRM RESTORE — ADDS MISSING ROWS</Button>
                   </div>
                 )}
                 {restoreFile && confirmRestore && (
                   <div className="space-y-2">
-                    <p className="font-mono text-xs text-danger font-bold uppercase">THIS UPSERTS EVERY ROW IN THE BACKUP BY ID. EXISTING ROWS ARE NOT DELETED. TAKE A BACKUP FIRST.</p>
+                    <p className="font-mono text-xs text-danger font-bold uppercase">THIS ADDS MISSING ROWS BY ID (VENUE SETTINGS ARE UPDATED). EXISTING ROWS ARE NOT DELETED. TAKE A BACKUP FIRST.</p>
                     <div className="flex items-center gap-2">
                       <Button onClick={handleRestore} loading={restoreLoading} variant="danger">RESTORE DATABASE</Button>
                       <Button size="sm" variant="ghost" onClick={() => { setConfirmRestore(false); setRestoreFile(null) }}>CANCEL</Button>

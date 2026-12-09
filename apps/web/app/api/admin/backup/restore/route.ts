@@ -41,8 +41,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
+/** The raw-query surface needed to look up a table's array-typed columns. */
+interface RawQueryRunner {
+  $queryRawUnsafe<T = unknown>(query: string, ...values: unknown[]): Promise<T>
+}
+
+/**
+ * Columns whose Postgres type is an array (`String[]`, `Int[]`…). Raw JSON
+ * arrays must be emitted as `ARRAY[...]`, not a quoted JSON blob, or the
+ * INSERT is rejected. JSON columns (arrays of objects) stay JSON strings.
+ */
+async function arrayColumnsFor(client: RawQueryRunner, model: string): Promise<Set<string>> {
+  try {
+    const rows = await client.$queryRawUnsafe<{ column_name: string }[]>(
+      `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '${model}' AND data_type = 'ARRAY'`,
+    )
+    return new Set(Array.isArray(rows) ? rows.map((row) => row.column_name) : [])
+  } catch {
+    return new Set()
+  }
+}
+
 /** Render a JSON value as a SQL literal (single quotes escaped). */
-function sqlLiteral(value: unknown): string {
+function sqlLiteral(value: unknown, arrayColumn = false): string {
+  if (Array.isArray(value)) {
+    if (!arrayColumn) return `'${JSON.stringify(value).replace(/'/g, "''")}'`
+    if (value.length === 0) return `'{}'`
+    return `ARRAY[${value.map((item) => sqlLiteral(item)).join(', ')}]`
+  }
   if (value === null || value === undefined) return 'NULL'
   if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'NULL'
@@ -107,6 +133,7 @@ export async function POST(req: NextRequest) {
 
     const rows = data[model] as unknown[]
     try {
+      const arrayColumns = await arrayColumnsFor(prisma, model)
       await prisma.$transaction(async (tx) => {
         for (const row of rows) {
           if (!isRecord(row)) throw new Error('INVALID ROW IN BACKUP')
@@ -118,7 +145,7 @@ export async function POST(req: NextRequest) {
             if (!isSafeSqlIdentifier(column)) throw new Error(`INVALID COLUMN IN BACKUP: ${column}`)
           }
 
-          const values = columns.map((column) => sqlLiteral(row[column]))
+          const values = columns.map((column) => sqlLiteral(row[column], arrayColumns.has(column)))
 
           if (columns.length === 0) {
             await tx.$executeRawUnsafe(

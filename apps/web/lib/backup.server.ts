@@ -12,6 +12,8 @@ export interface RawQueryClient {
 export interface DatabaseExport {
   data: Record<string, unknown[]>
   stats: BackupStats
+  /** Tables that could not be read — surfaced to the admin, never silently dropped. */
+  failedTables: string[]
 }
 
 export interface UploadCollection {
@@ -23,6 +25,8 @@ export interface UploadCollection {
 export interface RestoreUploadsResult {
   written: number
   skipped: string[]
+  /** Paths that passed validation but could not be written (EISDIR/ENOTDIR/ENOSPC…). */
+  failed: string[]
 }
 
 /**
@@ -36,6 +40,7 @@ export async function exportDatabase(client: RawQueryClient): Promise<DatabaseEx
   )) as { tablename: string }[]
 
   const data: Record<string, unknown[]> = {}
+  const failedTables: string[] = []
   let tables = 0
   let rows = 0
 
@@ -49,11 +54,13 @@ export async function exportDatabase(client: RawQueryClient): Promise<DatabaseEx
         rows += result.length
       }
     } catch {
-      // A table the raw client cannot read is left out rather than failing the whole export.
+      // A table the raw client cannot read is left out — but reported, so the
+      // admin knows the backup is incomplete instead of trusting it blindly.
+      failedTables.push(tablename)
     }
   }
 
-  return { data, stats: { tables, rows } }
+  return { data, stats: { tables, rows }, failedTables }
 }
 
 /**
@@ -112,7 +119,7 @@ async function walkUploads(
  * reported in `skipped` and never written.
  */
 export async function restoreUploads(raw: unknown): Promise<RestoreUploadsResult> {
-  const result: RestoreUploadsResult = { written: 0, skipped: [] }
+  const result: RestoreUploadsResult = { written: 0, skipped: [], failed: [] }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result
 
   const root = storageRoot()
@@ -123,9 +130,15 @@ export async function restoreUploads(raw: unknown): Promise<RestoreUploadsResult
       result.skipped.push(key)
       continue
     }
-    await mkdir(path.dirname(target), { recursive: true })
-    await writeFile(target, Buffer.from(value, 'base64'))
-    result.written += 1
+    try {
+      await mkdir(path.dirname(target), { recursive: true })
+      await writeFile(target, Buffer.from(value, 'base64'))
+      result.written += 1
+    } catch {
+      // A directory in the way / no space left must not abort the restore after
+      // the database is partly written — report it and keep going.
+      result.failed.push(key)
+    }
   }
   return result
 }

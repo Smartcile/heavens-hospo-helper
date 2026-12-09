@@ -26,7 +26,11 @@ function get(query = '') {
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(SESSION)
-  exportDatabase.mockResolvedValue({ data: { Venue: [{ id: 'v1' }], Task: [{ id: 't1' }] }, stats: { tables: 2, rows: 2 } })
+  exportDatabase.mockResolvedValue({
+    data: { Venue: [{ id: 'v1' }], Task: [{ id: 't1' }] },
+    stats: { tables: 2, rows: 2 },
+    failedTables: [],
+  })
   collectUploads.mockResolvedValue({
     files: { 'photo.png': 'cG5n', 'evidence/ftp/claim1/shot.png': 'c2hvdA==' },
     count: 2,
@@ -52,7 +56,8 @@ describe('GET /api/admin/backup', () => {
     expect(res.status).toBe(200)
     expect(res.headers.get('content-type')).toBe('application/json')
     expect(res.headers.get('content-disposition')).toMatch(/hospo-ops-backup-\d{4}-\d{2}-\d{2}\.json/)
-    expect(res.headers.get('cache-control')).toBe('no-cache')
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(res.headers.get('x-backup-failed-tables')).toBeNull()
     expect(body.version).toBe(1)
     expect(typeof body.exportedAt).toBe('string')
     expect(body.data).toEqual({ Venue: [{ id: 'v1' }], Task: [{ id: 't1' }] })
@@ -76,8 +81,22 @@ describe('GET /api/admin/backup', () => {
     expect(exec).not.toHaveBeenCalled()
   })
 
+  it('reports tables that failed to export without failing the download', async () => {
+    exportDatabase.mockResolvedValue({
+      data: { Venue: [{ id: 'v1' }] },
+      stats: { tables: 2, rows: 1 },
+      failedTables: ['TaskComment', 'WeatherRule'],
+    })
+
+    const res = await GET(get())
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('x-backup-failed-tables')).toBe('2')
+    expect((await res.json()).data).toEqual({ Venue: [{ id: 'v1' }] })
+  })
+
   it('refuses to return an empty export', async () => {
-    exportDatabase.mockResolvedValue({ data: {}, stats: { tables: 0, rows: 0 } })
+    exportDatabase.mockResolvedValue({ data: {}, stats: { tables: 0, rows: 0 }, failedTables: [] })
 
     const res = await GET(get())
     const body = await res.json()
@@ -88,7 +107,7 @@ describe('GET /api/admin/backup', () => {
   })
 
   it('refuses an export with tables but zero rows', async () => {
-    exportDatabase.mockResolvedValue({ data: {}, stats: { tables: 9, rows: 0 } })
+    exportDatabase.mockResolvedValue({ data: {}, stats: { tables: 9, rows: 0 }, failedTables: [] })
     const res = await GET(get())
     expect(res.status).toBe(500)
     expect((await res.json()).error).toMatch(/EMPTY DATABASE EXPORT/)
