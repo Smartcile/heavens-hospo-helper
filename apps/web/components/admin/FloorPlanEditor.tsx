@@ -59,6 +59,8 @@ import {
   type RoomSetupDraft,
 } from '@/components/RoomSetupModal'
 import { roomSetupLabel } from '@/lib/room-setup'
+import { InUseBlockersModal } from '@/components/ui/InUseBlockersModal'
+import { FLOORPLAN_IN_USE_ERROR, summariseFloorPlanBlockers, type FloorPlanBlocker } from '@/lib/floorplan-usage'
 
 interface SectionZone {
   id: string
@@ -386,6 +388,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
   const [setupDraft, setSetupDraft] = useState<RoomSetupDraft>(emptyRoomSetupDraft())
   const [setupSaving, setSetupSaving] = useState(false)
   const [setupError, setSetupError] = useState('')
+  const [deleteBlocked, setDeleteBlocked] = useState<{ name: string; blockers: FloorPlanBlocker[] } | null>(null)
 
   function openNewSetup() {
     setEditingSetupId(null)
@@ -446,6 +449,11 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     const r = await fetch(`/api/admin/floorplan/${plan.id}/setups/${activeSetupId}`, { method: 'DELETE' })
     if (!r.ok) {
       const err = await r.json().catch(() => ({}))
+      if (r.status === 409 && err.error === FLOORPLAN_IN_USE_ERROR && Array.isArray(err.blockers)) {
+        // Still referenced: list what uses it instead of a generic toast.
+        setDeleteBlocked({ name: target?.name ?? '', blockers: err.blockers })
+        return
+      }
       pushToast(err.error ?? 'COULD NOT DELETE THE LAYOUT.', 'error')
       return
     }
@@ -1127,6 +1135,14 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
         onSave={saveSetupModal}
         saving={setupSaving}
         error={setupError}
+      />
+      <InUseBlockersModal
+        open={!!deleteBlocked}
+        title="LAYOUT IS STILL IN USE"
+        name={deleteBlocked?.name ?? ''}
+        summary={deleteBlocked ? summariseFloorPlanBlockers(deleteBlocked.blockers, 'layout') : ''}
+        blockers={deleteBlocked?.blockers ?? []}
+        onClose={() => setDeleteBlocked(null)}
       />
       <FloorplanCalibrationPanel
         isOpen={calibrationOpen}

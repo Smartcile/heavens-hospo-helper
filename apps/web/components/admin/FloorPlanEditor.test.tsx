@@ -117,6 +117,36 @@ function canvasRoot(container: HTMLElement): HTMLElement {
   return container.querySelector('[tabindex="0"]') as HTMLElement
 }
 
+/** Load a plan with a default and a non-default layout; DELETE returns the given response. */
+function mockSetupsWithDeleteResponse(deleteResponse: { ok: boolean; status: number; body: unknown }) {
+  const setups = [
+    { id: 's-default', name: 'DEFAULT LAYOUT', isDefault: true, imageUrls: [] },
+    { id: 's-event', name: 'WEDDING', isDefault: false, imageUrls: [] },
+  ]
+  vi.spyOn(global, 'fetch').mockImplementation(((url: string, init?: RequestInit) => {
+    if (init?.method === 'DELETE') {
+      return Promise.resolve({
+        ok: deleteResponse.ok,
+        status: deleteResponse.status,
+        json: async () => deleteResponse.body,
+      } as Response)
+    }
+    if (init?.method && init.method !== 'GET') {
+      return Promise.resolve({ ok: true, json: async () => ({}) } as Response)
+    }
+    if (url === '/api/admin/floorplan/plan-1') {
+      return Promise.resolve({ ok: true, json: async () => ({ elements: [], zones: [] }) } as Response)
+    }
+    if (url === '/api/admin/floorplan/plan-1/setups') {
+      return Promise.resolve({ ok: true, json: async () => setups } as Response)
+    }
+    if (url.startsWith('/api/admin/floorplan/plan-1/setups/')) {
+      return Promise.resolve({ ok: true, json: async () => ({ items: [] }) } as Response)
+    }
+    return Promise.resolve({ ok: true, json: async () => [] } as Response)
+  }) as typeof fetch)
+}
+
 describe('FloorPlanEditor', () => {
   beforeEach(() => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -446,5 +476,63 @@ describe('FloorPlanEditor', () => {
 
     fireEvent.change(scaleInput, { target: { value: '0.05' } })
     await waitFor(() => expect(canvas.props.background.scale).toBe(0.05))
+  })
+
+  it('opens the in-use blockers modal when deleting a layout that is still referenced', async () => {
+    canvas.props = null
+    mockSetupsWithDeleteResponse({
+      ok: false,
+      status: 409,
+      body: {
+        error: 'IN USE',
+        blockers: [
+          { kind: 'EVENT', count: 2, label: 'Used by 2 events', href: '/admin/events?tab=events' },
+        ],
+      },
+    })
+    vi.stubGlobal('confirm', vi.fn(() => true))
+
+    const { container, findByText, getByText, getAllByText } = render(
+      <FloorPlanEditor plan={mockPlan} sections={mockSections} onBack={vi.fn()} />
+    )
+
+    // Select the non-default layout — the default cannot be deleted at all.
+    fireEvent.click(await findByText('TABLE LAYOUT'))
+    const select = await waitFor(() => {
+      const el = container.querySelector('select')
+      if (!el) throw new Error('setup select not rendered')
+      return el as HTMLSelectElement
+    })
+    fireEvent.change(select, { target: { value: 's-event' } })
+
+    fireEvent.click(await findByText('DELETE'))
+
+    expect(await findByText('LAYOUT IS STILL IN USE')).toBeTruthy()
+    expect(getAllByText('WEDDING').length).toBeGreaterThanOrEqual(2) // dropdown + modal
+    expect(getByText('Used by 2 events')).toBeTruthy()
+    expect(getByText(/still in use \(2 links\)/)).toBeTruthy()
+  })
+
+  it('keeps the old toast behaviour for a non-409 delete failure', async () => {
+    canvas.props = null
+    mockSetupsWithDeleteResponse({ ok: false, status: 403, body: { error: 'FORBIDDEN' } })
+    vi.stubGlobal('confirm', vi.fn(() => true))
+
+    const { container, findByText, queryByText } = render(
+      <FloorPlanEditor plan={mockPlan} sections={mockSections} onBack={vi.fn()} />
+    )
+
+    fireEvent.click(await findByText('TABLE LAYOUT'))
+    const select = await waitFor(() => {
+      const el = container.querySelector('select')
+      if (!el) throw new Error('setup select not rendered')
+      return el as HTMLSelectElement
+    })
+    fireEvent.change(select, { target: { value: 's-event' } })
+
+    fireEvent.click(await findByText('DELETE'))
+
+    expect(await findByText('FORBIDDEN')).toBeTruthy()
+    expect(queryByText('LAYOUT IS STILL IN USE')).toBeNull()
   })
 })

@@ -1,13 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, getAccessibleVenueIds } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, getAccessibleVenueIds, findFloorPlanBlockers } = vi.hoisted(() => ({
   prisma: {
     floorPlan: { findFirst: vi.fn(), update: vi.fn() },
+    floorPlanElement: { updateMany: vi.fn() },
+    floorPlanSetup: { findMany: vi.fn(), updateMany: vi.fn() },
+    sectionBoundary: { updateMany: vi.fn() },
+    setupItem: { updateMany: vi.fn() },
+    tableGroup: { updateMany: vi.fn() },
+    $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   getAccessibleVenueIds: vi.fn(),
+  findFloorPlanBlockers: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -15,8 +22,9 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ getAccessibleVenueIds }))
+vi.mock('@/lib/floorplan-usage.server', () => ({ findFloorPlanBlockers }))
 
-import { PUT } from './route'
+import { DELETE, PUT } from './route'
 import { UNDERLAY_MAX_SCALE, UNDERLAY_MIN_SCALE } from '@/lib/floorplan-underlay'
 
 const managerSession = {
@@ -45,6 +53,14 @@ describe('PUT /api/admin/floorplan/[id]', () => {
       id: 'plan-1',
       ...data,
     }))
+    findFloorPlanBlockers.mockResolvedValue([])
+    prisma.floorPlanSetup.findMany.mockResolvedValue([{ id: 's1' }, { id: 's2' }])
+    prisma.floorPlanElement.updateMany.mockResolvedValue({ count: 0 })
+    prisma.sectionBoundary.updateMany.mockResolvedValue({ count: 0 })
+    prisma.setupItem.updateMany.mockResolvedValue({ count: 0 })
+    prisma.tableGroup.updateMany.mockResolvedValue({ count: 0 })
+    prisma.floorPlanSetup.updateMany.mockResolvedValue({ count: 0 })
+    prisma.$transaction.mockImplementation(async (cb: (tx: typeof prisma) => unknown) => cb(prisma))
   })
 
   it('rejects an unauthenticated request', async () => {
@@ -151,5 +167,130 @@ describe('PUT /api/admin/floorplan/[id]', () => {
     const res = await PUT(req({ backgroundOffsetX: 'left' }), params)
     expect(res.status).toBe(400)
     expect(prisma.floorPlan.update).not.toHaveBeenCalled()
+  })
+})
+
+describe('DELETE /api/admin/floorplan/[id]', () => {
+  const deleteReq = () => new NextRequest('http://localhost/api/admin/floorplan/plan-1', { method: 'DELETE' })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue(adminSession)
+    guardAccess.mockResolvedValue(null)
+    getAccessibleVenueIds.mockReturnValue(['v1', 'v2'])
+    findFloorPlanBlockers.mockResolvedValue([])
+    prisma.floorPlan.findFirst.mockResolvedValue({ id: 'plan-1', venueId: 'v1' })
+    prisma.floorPlan.update.mockResolvedValue({ id: 'plan-1', deletedAt: new Date() })
+    prisma.floorPlanSetup.findMany.mockResolvedValue([{ id: 's1' }, { id: 's2' }])
+    prisma.floorPlanElement.updateMany.mockResolvedValue({ count: 0 })
+    prisma.sectionBoundary.updateMany.mockResolvedValue({ count: 0 })
+    prisma.setupItem.updateMany.mockResolvedValue({ count: 0 })
+    prisma.tableGroup.updateMany.mockResolvedValue({ count: 0 })
+    prisma.floorPlanSetup.updateMany.mockResolvedValue({ count: 0 })
+    prisma.$transaction.mockImplementation(async (cb: (tx: typeof prisma) => unknown) => cb(prisma))
+  })
+
+  it('rejects an unauthenticated request', async () => {
+    getServerSession.mockResolvedValue(null)
+    expect((await DELETE(deleteReq(), params)).status).toBe(401)
+    expect(prisma.floorPlan.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('honours the permission guard', async () => {
+    guardAccess.mockResolvedValue(new Response('Forbidden', { status: 403 }) as never)
+    expect((await DELETE(deleteReq(), params)).status).toBe(403)
+    expect(prisma.floorPlan.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('404s a missing or deleted plan instead of throwing P2025', async () => {
+    prisma.floorPlan.findFirst.mockResolvedValue(null)
+
+    const res = await DELETE(deleteReq(), params)
+
+    expect(res.status).toBe(404)
+    expect(findFloorPlanBlockers).not.toHaveBeenCalled()
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('blocks deleting another venue’s plan', async () => {
+    getAccessibleVenueIds.mockReturnValue(['v1'])
+    prisma.floorPlan.findFirst.mockResolvedValue({ id: 'plan-1', venueId: 'v2' })
+
+    const res = await DELETE(deleteReq(), params)
+
+    expect(res.status).toBe(403)
+    expect(findFloorPlanBlockers).not.toHaveBeenCalled()
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('returns 409 with the blockers and writes nothing when the plan is in use', async () => {
+    findFloorPlanBlockers.mockResolvedValue([
+      { kind: 'EVENT', count: 3, label: 'Used by 3 events', href: '/admin/events?tab=events' },
+      { kind: 'ROOM', count: 1, label: 'Used by a room', href: '/admin/settings?tab=rooms' },
+    ])
+
+    const res = await DELETE(deleteReq(), params)
+    const body = await res.json()
+
+    expect(res.status).toBe(409)
+    expect(body).toEqual({
+      error: 'IN USE',
+      blockers: [
+        { kind: 'EVENT', count: 3, label: 'Used by 3 events', href: '/admin/events?tab=events' },
+        { kind: 'ROOM', count: 1, label: 'Used by a room', href: '/admin/settings?tab=rooms' },
+      ],
+    })
+    expect(findFloorPlanBlockers).toHaveBeenCalledWith('plan-1')
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+    expect(prisma.floorPlan.update).not.toHaveBeenCalled()
+    expect(prisma.floorPlanElement.updateMany).not.toHaveBeenCalled()
+    expect(prisma.setupItem.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('soft-deletes the plan, its elements, boundaries, layouts, items and groups in one transaction', async () => {
+    const res = await DELETE(deleteReq(), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
+    expect(prisma.floorPlanElement.updateMany).toHaveBeenCalledWith({
+      where: { floorPlanId: 'plan-1', deletedAt: null },
+      data: { deletedAt: expect.any(Date), isActive: false },
+    })
+    expect(prisma.sectionBoundary.updateMany).toHaveBeenCalledWith({
+      where: { floorPlanId: 'plan-1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    })
+    expect(prisma.floorPlanSetup.findMany).toHaveBeenCalledWith({
+      where: { floorPlanId: 'plan-1', deletedAt: null },
+      select: { id: true },
+    })
+    expect(prisma.setupItem.updateMany).toHaveBeenCalledWith({
+      where: { setupId: { in: ['s1', 's2'] }, deletedAt: null },
+      data: { deletedAt: expect.any(Date), isActive: false },
+    })
+    expect(prisma.tableGroup.updateMany).toHaveBeenCalledWith({
+      where: { setupId: { in: ['s1', 's2'] }, deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    })
+    expect(prisma.floorPlanSetup.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['s1', 's2'] } },
+      data: { deletedAt: expect.any(Date), isActive: false },
+    })
+    expect(prisma.floorPlan.update).toHaveBeenCalledWith({
+      where: { id: 'plan-1' },
+      data: { deletedAt: expect.any(Date), isActive: false },
+    })
+  })
+
+  it('skips the layout cascade when the plan has no live layouts', async () => {
+    prisma.floorPlanSetup.findMany.mockResolvedValue([])
+
+    const res = await DELETE(deleteReq(), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.setupItem.updateMany).not.toHaveBeenCalled()
+    expect(prisma.tableGroup.updateMany).not.toHaveBeenCalled()
+    expect(prisma.floorPlanSetup.updateMany).not.toHaveBeenCalled()
+    expect(prisma.floorPlan.update).toHaveBeenCalled()
   })
 })
