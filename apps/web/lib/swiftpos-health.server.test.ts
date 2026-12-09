@@ -258,6 +258,23 @@ describe('checkSwiftPosVenue', () => {
     expect(result.snapshot.message).toBe('NOT CONNECTED — AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
   })
 
+  it('fails cleanly for a whitespace-only URL without building a connection', async () => {
+    const result = await checkSwiftPosVenue(venueRow({ swiftPosBaseUrl: '   ' }), { now: NOW })
+
+    expect(result.httpStatus).toBe(502)
+    expect(result.ok).toBe(false)
+    expect(result.authFailed).toBe(false)
+    expect(result.error).toBe('COULD NOT REACH SWIFTDOSNET — URL NOT CONFIGURED')
+    expect(result.snapshot.message).toBe(
+      'NOT CONNECTED — COULD NOT REACH SWIFTDOSNET — URL NOT CONFIGURED',
+    )
+    expect(identityMock).not.toHaveBeenCalled()
+    expect(lookupsMock).not.toHaveBeenCalled()
+    expect(venueMock.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ swiftPosLastCheckOk: false }) }),
+    )
+  })
+
   it('probes /api/health then /api/status?limit=1 — never /api/diagnostics', async () => {
     await checkSwiftPosVenue(venueRow(), { now: NOW })
 

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { GET } from '@/app/api/admin/swiftpos/dockets/route'
 import { SwiftPosHttpError } from '@/lib/swiftpos.server'
+import { encryptSecret } from '@/lib/secret-encryption.server'
 
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
@@ -46,13 +47,14 @@ function request(path: string, cookies?: Record<string, string>): NextRequest {
   } as unknown as NextRequest
 }
 
-const venue = (id: string) => ({
+const venue = (id: string, overrides: Record<string, unknown> = {}) => ({
   id,
   name: `VENUE ${id}`,
   swiftPosBaseUrl: `http://swift-${id.toLowerCase()}:5080`,
   swiftPosAuthMode: 'NONE',
   swiftPosAuthToken: null,
   timezone: 'Pacific/Auckland',
+  ...overrides,
 })
 
 beforeEach(() => {
@@ -178,5 +180,22 @@ describe('GET /api/admin/swiftpos/dockets venue scoping', () => {
     expect(body.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
     expect(body.authFailed).toBe(true)
     expect(body.vendorCode).toBe('SCOPE_DENIED')
+  })
+
+  it('passes the stored Bearer token to the vendor call on a TOKEN-mode venue', async () => {
+    const token = 'sdos_DocketsToken1234'
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(token) }),
+    )
+
+    const res = await GET(request('/api/admin/swiftpos/dockets'))
+
+    expect(res.status).toBe(200)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledWith(
+      expect.objectContaining({ authMode: 'TOKEN', authToken: token }),
+      expect.any(String),
+      expect.any(String),
+    )
   })
 })

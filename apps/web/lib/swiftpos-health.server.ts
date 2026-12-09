@@ -20,13 +20,13 @@ import { swiftPosConnectionFromVenue } from './swiftpos-auth.server'
 import {
   SWIFTPOS_HEALTH_PATH,
   SWIFTPOS_STATUS_PATH,
-  asSwiftPosConnection,
   buildSwiftPosHealthSnapshot,
   parseLookupOptions,
   probeAvailable,
   summariseHealthProbe,
   summariseLookupCounts,
   swiftPosHealthState,
+  unreachableSwiftPosIdentity,
   type SwiftPosConnection,
   type SwiftPosHealthDetail,
   type SwiftPosHealthSnapshot,
@@ -122,9 +122,34 @@ export async function checkSwiftPosVenue(
 ): Promise<SwiftPosCheckResult> {
   const now = options.now ?? new Date()
   const baseUrl = venue.swiftPosBaseUrl
-  const connection = swiftPosConnectionFromVenue(venue)?.connection ?? asSwiftPosConnection(baseUrl)
   const startedAt = Date.now()
   const checkedAt = now.toISOString()
+
+  // A blank/whitespace-only URL must fail cleanly instead of building a
+  // connection with an empty base URL (which would surface as a generic fetch
+  // failure). This is a configuration problem, not an auth failure.
+  const linked = swiftPosConnectionFromVenue(venue)
+  if (!linked) {
+    const identity = unreachableSwiftPosIdentity('URL NOT CONFIGURED')
+    const snapshot = buildSwiftPosHealthSnapshot({
+      checkedAt,
+      baseUrl,
+      identity,
+      counts: EMPTY_COUNTS,
+      latencyMs: 0,
+      error: identity.message,
+    })
+    await cacheSnapshot(venue.id, snapshot)
+    return {
+      venueId: venue.id,
+      httpStatus: 502,
+      ok: false,
+      error: identity.message,
+      authFailed: false,
+      snapshot,
+    }
+  }
+  const connection = linked.connection
 
   const identity = await resolveSwiftPosIdentity(connection, { force: options.force ?? true })
 

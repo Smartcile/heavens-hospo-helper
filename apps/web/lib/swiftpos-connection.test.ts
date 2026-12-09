@@ -208,15 +208,26 @@ describe('SwiftDOSnet auth helpers', () => {
     expect(normaliseSwiftPosToken('  sdos_abc123  ')).toEqual({ ok: true, token: 'sdos_abc123' })
   })
 
-  it('rejects whitespace, line breaks and over-long tokens', () => {
+  it('rejects whitespace, line breaks, non-ASCII and over-long tokens', () => {
     expect(normaliseSwiftPosToken('sdos_abc 123')).toMatchObject({ ok: false, error: /SPACES/ })
     expect(normaliseSwiftPosToken('sdos_abc\n123')).toMatchObject({ ok: false, error: /SPACES/ })
+    expect(normaliseSwiftPosToken('sdos_abc😀123')).toMatchObject({
+      ok: false,
+      error: /PRINTABLE ASCII/,
+    })
     expect(normaliseSwiftPosToken('x'.repeat(SWIFTPOS_TOKEN_MAX_LENGTH + 1))).toMatchObject({
       ok: false,
       error: /512 CHARACTERS OR FEWER/,
     })
     expect(normaliseSwiftPosToken('x'.repeat(SWIFTPOS_TOKEN_MAX_LENGTH))).toMatchObject({ ok: true })
     expect(normaliseSwiftPosToken(123)).toMatchObject({ ok: false, error: /MUST BE TEXT/ })
+  })
+
+  it('accepts the printable-ASCII range SwiftDOSnet tokens use', () => {
+    expect(normaliseSwiftPosToken('sdos_AbC123-_=!~')).toEqual({
+      ok: true,
+      token: 'sdos_AbC123-_=!~',
+    })
   })
 
   it('masks a token to its last four characters and never returns it whole', () => {

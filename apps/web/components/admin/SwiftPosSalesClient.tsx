@@ -600,7 +600,8 @@ export function SwiftPosSalesClient({
         </div>
         <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
           THE TOKEN IS WRITE-ONLY — IT IS NEVER SHOWN AGAIN. LEAVING IT BLANK KEEPS THE SAVED TOKEN;
-          <span className="text-white"> CLEAR TOKEN </span> REMOVES IT. USE
+          <span className="text-white"> CLEAR TOKEN </span> REMOVES IT AND SETS AUTH MODE TO
+          <span className="text-white"> NONE </span>. USE
           <span className="text-white"> TOKEN (BEARER) </span> WHEN SWIFTDOSNET REQUIRES AUTH.
         </p>
       </div>

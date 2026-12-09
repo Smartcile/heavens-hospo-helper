@@ -247,7 +247,12 @@ The token is write-only in HHH:
   TOKEN** removes it explicitly;
 - a token that cannot be decrypted (rotated key, legacy row, tampered value) is
   treated as **not configured**, never thrown or logged. The health strip then
-  reads `AUTH REQUIRED — TOKEN NOT CONFIGURED` if the vendor demands a token.
+  reads `AUTH REQUIRED — TOKEN NOT CONFIGURED` if the vendor demands a token;
+- the admin backup (`GET /api/admin/backup`) contains the **encrypted**
+  `swiftPosAuthToken`; restoring it on another instance needs the same
+  `PARKING_SECRET_KEY`/`NEXTAUTH_SECRET`. Rotating either key makes stored
+  tokens undecryptable — they are treated as "not configured", so set a new
+  token.
 
 ### Rotation (`hhh-a` / `hhh-b`, no outage)
 

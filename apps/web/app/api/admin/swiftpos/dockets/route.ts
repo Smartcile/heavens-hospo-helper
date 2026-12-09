@@ -10,9 +10,10 @@ import { swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import { docketWindow, normaliseDocketMinutes } from '@/lib/swiftpos-dockets'
 
 // Live kitchen dockets — the open sales SwiftDOSnet reads straight from the POS.
-// Proxied server-side (SwiftDOSnet has no auth and must never be called from the
-// browser). Default window is the last 60 minutes; `?minutes=0` returns every
-// line on the open sales. See MENUS.md §8.
+// Proxied server-side with the venue's stored Bearer token when auth is
+// configured (the browser never calls SwiftDOSnet directly). Default window is
+// the last 60 minutes; `?minutes=0` returns every line on the open sales. See
+// MENUS.md §8.
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)

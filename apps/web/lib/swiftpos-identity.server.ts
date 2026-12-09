@@ -33,14 +33,16 @@ function tokenConfigured(connection: SwiftPosConnection): boolean {
 }
 
 /**
- * Cache fingerprint: the mode plus a truncated SHA-256 of the token. A saved
- * token/mode change produces a different fingerprint (cache miss) without the
- * raw token ever living in a cache key or a log line.
+ * Cache fingerprint: the mode plus a truncated SHA-256 of the token **whenever
+ * a token exists** — including a token saved while the mode is still `NONE`.
+ * That way a token-only save always misses the cache; a cached `AUTH_REQUIRED`
+ * cannot survive it. Without a token the mode alone is the fingerprint. The raw
+ * token never lives in a cache key or a log line.
  */
 function authFingerprint(connection: SwiftPosConnection): string {
-  if (!tokenConfigured(connection)) return connection.authMode
-  const digest = createHash('sha256').update(connection.authToken ?? '').digest('hex')
-  return `TOKEN:${digest.slice(0, 16)}`
+  if (!connection.authToken) return connection.authMode
+  const digest = createHash('sha256').update(connection.authToken).digest('hex')
+  return `${connection.authMode}:${digest.slice(0, 16)}`
 }
 
 interface CacheEntry {

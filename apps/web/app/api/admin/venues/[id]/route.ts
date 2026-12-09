@@ -81,6 +81,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
   if (clearSwiftPosAuthToken === true) {
     data.swiftPosAuthToken = null
+    // Clearing the token also resets the mode: a venue left in TOKEN mode
+    // would otherwise read `AUTH REQUIRED — TOKEN NOT CONFIGURED` until the
+    // operator remembered to switch it. An explicit mode in the same request
+    // still wins.
+    if (swiftPosAuthMode === undefined) data.swiftPosAuthMode = 'NONE'
     swiftPosAuthChanged = true
   }
   if (swiftPosAuthToken !== undefined) {

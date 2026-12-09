@@ -124,6 +124,11 @@ export function normaliseSwiftPosToken(raw: unknown): SwiftPosTokenResult {
   if (/\s/.test(token)) {
     return { ok: false, error: 'SWIFTPOS TOKEN MUST NOT CONTAIN SPACES OR LINE BREAKS' }
   }
+  // A token is a header value: non-ASCII (an emoji, a smart quote) would make
+  // `fetch` throw and surface as a misleading reachability error.
+  if (!/^[\x21-\x7E]+$/.test(token)) {
+    return { ok: false, error: 'SWIFTPOS TOKEN MUST USE PRINTABLE ASCII CHARACTERS ONLY' }
+  }
   if (token.length > SWIFTPOS_TOKEN_MAX_LENGTH) {
     return {
       ok: false,

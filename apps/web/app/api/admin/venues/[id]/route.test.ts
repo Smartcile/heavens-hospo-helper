@@ -84,11 +84,22 @@ describe('PUT /api/admin/venues/[id] — SwiftDOSnet auth', () => {
     expect(data).not.toHaveProperty('swiftPosAuthToken')
   })
 
-  it('clears the token with the explicit flag', async () => {
+  it('clears the token with the explicit flag and resets the mode to NONE', async () => {
     await PUT(request({ clearSwiftPosAuthToken: true }), params)
     const data = lastData()
     expect(data.swiftPosAuthToken).toBeNull()
+    expect(data.swiftPosAuthMode).toBe('NONE')
     expect(data.swiftPosLastCheckAt).toBeNull()
+  })
+
+  it('keeps an explicitly requested TOKEN mode when clearing the token', async () => {
+    await PUT(
+      request({ clearSwiftPosAuthToken: true, swiftPosAuthMode: 'TOKEN' }),
+      params,
+    )
+    const data = lastData()
+    expect(data.swiftPosAuthToken).toBeNull()
+    expect(data.swiftPosAuthMode).toBe('TOKEN')
   })
 
   it('rejects an unknown auth mode (422)', async () => {

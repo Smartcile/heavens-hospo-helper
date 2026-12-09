@@ -211,4 +211,33 @@ describe('resolveSwiftPosIdentity cache', () => {
     expect(second.status).toBe('OK')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
+
+  it('bypasses the cache when a token is saved while the mode is still NONE', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      return Promise.resolve(
+        jsonResponse({ service: 'SwiftDOSNet', apiVersion: '1', authMode: 'token' }),
+      )
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    const first = await resolveSwiftPosIdentity(
+      { baseUrl: 'http://swift:5080', authMode: 'NONE', authToken: null },
+      { now: 1_000 },
+    )
+    const second = await resolveSwiftPosIdentity(
+      { baseUrl: 'http://swift:5080', authMode: 'NONE', authToken: 'sdos_saved_token' },
+      { now: 1_000 + SWIFTPOS_IDENTITY_TTL_MS - 1 },
+    )
+
+    // The stale verdict cannot survive the token-only save: it re-fetches even
+    // though the TTL has not expired (the mode is still NONE, so no header).
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(first.status).toBe('AUTH_REQUIRED')
+    expect(second.status).toBe('AUTH_REQUIRED')
+    expect((calls[1].init?.headers ?? {}) as Record<string, string>).not.toHaveProperty(
+      'Authorization',
+    )
+  })
 })
