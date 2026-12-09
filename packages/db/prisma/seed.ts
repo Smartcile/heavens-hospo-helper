@@ -1707,6 +1707,49 @@ async function main() {
     },
   })
 
+  // Built-in manager meeting template (#269 Phase 2/3). Global (venueId null),
+  // read-only in the UI and duplicable into a venue's own template library.
+  const weeklyManagersBlocks = [
+    { type: 'ATTENDEES', title: null, config: {} },
+    { type: 'METRICS', title: null, config: {} },
+    {
+      type: 'AGENDA',
+      title: null,
+      config: {
+        rows: [
+          { topic: 'REVENUE VS BUDGET', presenter: 'DUTY MANAGER', minutes: '10' },
+          { topic: 'ROSTER + LABOUR', presenter: 'DUTY MANAGER', minutes: '10' },
+          { topic: 'TRAINING + COMPLIANCE', presenter: 'H&S', minutes: '10' },
+          { topic: 'ACTIONS FROM LAST WEEK', presenter: 'ALL', minutes: '10' },
+        ],
+      },
+    },
+    { type: 'DISCUSSION', title: null, config: { text: '' } },
+    { type: 'NOTES', title: null, config: { text: '' } },
+    { type: 'ACTIONS', title: null, config: {} },
+  ]
+  await prisma.meetingTemplate.upsert({
+    where: { id: '00000000-0000-0000-00e0-000000000001' },
+    update: {
+      name: 'WEEKLY MANAGERS',
+      description: 'STANDARD WEEKLY MANAGER MEETING — METRICS, AGENDA, NOTES AND ACTIONS.',
+      isBuiltIn: true,
+      isActive: true,
+      blocks: weeklyManagersBlocks as Prisma.InputJsonValue,
+    },
+    create: {
+      id: '00000000-0000-0000-00e0-000000000001',
+      venueId: null,
+      isBuiltIn: true,
+      name: 'WEEKLY MANAGERS',
+      description: 'STANDARD WEEKLY MANAGER MEETING — METRICS, AGENDA, NOTES AND ACTIONS.',
+      defaultDurationMinutes: 60,
+      sortOrder: 0,
+      isActive: true,
+      blocks: weeklyManagersBlocks as Prisma.InputJsonValue,
+    },
+  })
+
   const demoEventId = d('00d400000001')
   await prisma.event.upsert({
     where: { id: demoEventId },
