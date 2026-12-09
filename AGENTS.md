@@ -1314,10 +1314,37 @@ bin-packer keyed by `furnitureKey`). Admin editor at
 `GET /api/public/config` + `GET /api/public/availability` expose them to the
 Woo plugin; `POST /api/public/bookings` is the booking-only widget path.
 
-**Backup/export:** `GET /api/admin/backup` streams a tar.gz containing `data.json` (all
-venue-scoped models, active and soft-deleted) plus `uploads/` files. `GET /api/admin/seed-export`
-returns a SQL-like dump of active venue data for seeding new instances. Both exclude demo venue
-data and are admin-only.
+**Backup/restore (#296, built 2026-12).** `GET /api/admin/backup` returns a
+**JSON-only** export (`hospo-ops-backup-YYYY-MM-DD.json`; `?uploads=1` adds every
+file under `UPLOAD_PATH` recursively, base64, root-relative paths). There is no
+`pg_dump`/`tar`/`psql` dependency in the image — the Prisma JSON export is
+canonical, and an empty export returns a clear 500. `POST
+/api/admin/backup/restore` accepts JSON only: SQL is refused 422 (`SQL RESTORE
+NEEDS psql`); rows are added by id (the venue row updates), existing rows are not
+deleted, `String[]`/array columns restore as PostgreSQL arrays, uploads are
+written under `UPLOAD_PATH` with traversal/reserved-name guards, and
+table/upload failures are reported (`failed`/`skipped`) instead of silently
+dropped. The download sets `X-Backup-Failed-Tables` when a table could not be
+read and `Cache-Control: no-store`. `GET /api/admin/seed-export` is unchanged.
+
+**Scheduled backups (#296 Phase 2, built 2026-12).** A global, ADMIN-only
+`BackupSettings` singleton (`id "global"`; disabled by default, `02:00`
+`DEFAULT_TIMEZONE`, keep 7, uploads off) drives a once-a-day internal-cron job
+that writes `backup-YYYY-MM-DD-HHmm.json` to `UPLOAD_PATH/backups` via a unique
+`.tmp` + atomic rename, records `lastRunAt/Status/Error/Path/Bytes/Warning`, and
+prunes older valid archives (never the newest) only after a successful write. The
+claim is a conditional `updateMany` (a scheduled run also requires a new local
+day; a `RUNNING` row older than 2 h is reclaimed), so restarts and second
+instances do not duplicate a day; a partial export stores a warning and still
+records OK. Routes: `GET/PUT /api/admin/backup/settings`, `POST
+/api/admin/backup/run` (409 BUSY, 500 FAILED), `GET /api/cron/backup`
+(`CRON_SECRET`). Settings → GENERAL → BACKUP & RESTORE has SCHEDULED BACKUPS
+(enable/time/uploads/keep, SAVE, BACK UP NOW, last status + partial-archive
+warning, VIEW IN FILES → BACKUPS). Dashboard ATTENTION shows a red `BACKUP
+FAILED` when enabled or the failure is <36 h, amber for stale (>36 h),
+never-run, or a stale `RUNNING`. `lastBytes` is clamped to the Int range. Phase 3
+(external/S3 destination) is deferred; README documents a host-level
+`rsync`/`restic`/`borg` hook on the uploads volume.
 
 **Customer database:** `/admin/ops?tab=customers` — searchable table by phone or name, detail
 popup with contact info and booking history per customer. This view still groups bookings by
