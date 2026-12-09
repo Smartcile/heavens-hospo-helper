@@ -82,7 +82,7 @@ export function FloorPlansClient({ role, venueId: sessionVenueId }: { role: stri
   }
 
   async function handleDeletePlan(id: string, name: string) {
-    if (!confirm('DELETE THIS FLOOR PLAN AND ALL ELEMENTS?')) return
+    if (!confirm('DELETE THIS FLOOR PLAN, ITS SAVED LAYOUTS, ELEMENTS, BOUNDARIES AND GROUPS?')) return
     const r = await fetch(`/api/admin/floorplan/${id}`, { method: 'DELETE' })
     if (r.status === 409) {
       const body = await r.json().catch(() => null)

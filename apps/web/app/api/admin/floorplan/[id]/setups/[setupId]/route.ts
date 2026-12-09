@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { normaliseRoomSetupInput } from '@/lib/room-setup'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { FLOORPLAN_IN_USE_ERROR } from '@/lib/floorplan-usage'
 import { findFloorPlanSetupBlockers } from '@/lib/floorplan-usage.server'
 
@@ -125,11 +126,13 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   if (denied) return denied
 
   const setup = await prisma.floorPlanSetup.findFirst({
-    where: { id: params.setupId, deletedAt: null },
+    // Plan-scoped: a setup id from another plan 404s instead of being deleted.
+    where: { id: params.setupId, floorPlanId: params.id, deletedAt: null },
     include: { floorPlan: { select: { venueId: true } } },
   })
   if (!setup) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && setup.floorPlan.venueId !== session.user.venueId) {
+  // Same accessible-venue check as the plan DELETE/PUT.
+  if (!getAccessibleVenueIds(session).includes(setup.floorPlan.venueId)) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

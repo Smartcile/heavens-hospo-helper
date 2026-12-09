@@ -92,4 +92,37 @@ describe('FloorPlansClient', () => {
     )
     expect(calls).toContain('DELETE /api/admin/floorplan/p1')
   })
+
+  it('falls through to reloading the list when a 409 is not an IN USE blocker response', async () => {
+    const calls: string[] = []
+    vi.spyOn(global, 'fetch').mockImplementation(((url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`)
+      if (init?.method === 'DELETE') {
+        return Promise.resolve({
+          ok: false,
+          status: 409,
+          json: async () => ({ error: 'SOMETHING ELSE' }), // no blockers array
+        } as Response)
+      }
+      if (url === '/api/admin/venues') return Promise.resolve({ ok: true, json: async () => [] } as Response)
+      if (url.startsWith('/api/admin/floorplan?')) {
+        return Promise.resolve({ ok: true, json: async () => [planSummary] } as Response)
+      }
+      return Promise.resolve({ ok: true, json: async () => [] } as Response)
+    }) as typeof fetch)
+    vi.stubGlobal('confirm', vi.fn(() => true))
+
+    const { getByText, findByText, queryByText } = render(
+      <FloorPlansClient role="ADMIN" venueId="venue-1" />
+    )
+
+    await findByText('MAIN DINING')
+    fireEvent.click(getByText('DELETE'))
+
+    // The list reloads (the old behaviour) and the blocker modal never opens.
+    await waitFor(() =>
+      expect(calls.filter((c) => c === 'GET /api/admin/floorplan?venueId=venue-1')).toHaveLength(2),
+    )
+    expect(queryByText('FLOOR PLAN IS STILL IN USE')).toBeNull()
+  })
 })
