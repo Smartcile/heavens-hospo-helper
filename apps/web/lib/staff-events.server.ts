@@ -26,6 +26,33 @@ export type StaffEventWithAudiences = {
   audiences: { kind: string; targetId: string }[]
 }
 
+/** The event columns the invite/notice helpers need, shared by the worker routes. */
+export const STAFF_EVENT_SELECT = {
+  id: true,
+  venueId: true,
+  title: true,
+  description: true,
+  location: true,
+  startsAt: true,
+  endsAt: true,
+  allDay: true,
+  attendanceRequired: true,
+  status: true,
+} as const
+
+/**
+ * Validate a submitted "specific people" list against the venue. Returns the
+ * de-duped ids, `[]` when nothing was submitted, or `null` when any id is not a
+ * live, active staff member at that venue (the route answers 400).
+ */
+export async function cleanStaffEventStaffIds(venueId: string, raw: unknown): Promise<string[] | null> {
+  if (!Array.isArray(raw)) return []
+  const ids = [...new Set(raw.filter((v): v is string => typeof v === 'string' && v.trim() !== '').map((v) => v.trim()))]
+  if (ids.length === 0) return []
+  const count = await prisma.staff.count({ where: { id: { in: ids }, venueId, deletedAt: null, isActive: true } })
+  return count === ids.length ? ids : null
+}
+
 function audienceRefs(event: StaffEventWithAudiences): StaffEventAudienceRef[] {
   return event.audiences.map((a) => ({ kind: a.kind as StaffEventAudienceRef['kind'], targetId: a.targetId }))
 }

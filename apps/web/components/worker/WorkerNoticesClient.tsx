@@ -7,6 +7,7 @@ import { formatDate } from '@/lib/utils'
 import { Modal } from '@/components/ui/Modal'
 import { useWorkerImmersive } from '@/components/worker/useWorkerImmersive'
 import { StaffEventNoticeCard, type StaffEventNoticeData } from '@/components/worker/StaffEventNoticeCard'
+import { WorkerStaffEventsPanel } from '@/components/worker/WorkerStaffEventsPanel'
 
 interface Notice {
   id: string
@@ -152,6 +153,7 @@ export function WorkerNoticesClient() {
   const [access, setAccess] = useState<NoticeAccess>(NONE_ACCESS)
   const [canViewResponses, setCanViewResponses] = useState<CanViewResponses>(NONE_CAN_VIEW)
 
+  const [tab, setTab] = useState<'notices' | 'staff-events'>('notices')
   const [mode, setMode] = useState<'inbox' | 'manage'>('inbox')
   const [manageNotices, setManageNotices] = useState<ManageNotice[]>([])
   const [manageOptions, setManageOptions] = useState<NoticeOptions>(EMPTY_OPTIONS)
@@ -422,14 +424,14 @@ export function WorkerNoticesClient() {
       <div className="px-4 pt-6 pb-4 border-b border-grey-mid flex items-start justify-between gap-2 flex-wrap">
         <div>
           <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">
-            {mode === 'manage' ? 'MANAGE NOTICES' : 'NOTICES'}
+            {tab === 'staff-events' ? 'STAFF EVENTS' : mode === 'manage' ? 'MANAGE NOTICES' : 'NOTICES'}
           </h1>
-          {firstName && mode === 'inbox' && (
+          {firstName && tab === 'notices' && mode === 'inbox' && (
             <p className="font-mono text-xs uppercase text-grey-light mt-1">HI {firstName}</p>
           )}
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {canManage && mode === 'inbox' && (
+          {tab === 'notices' && canManage && mode === 'inbox' && (
             <button
               onClick={openManage}
               className="h-11 px-3 border border-grey-mid font-mono text-xs uppercase text-grey-light hover:border-white hover:text-white transition-colors"
@@ -437,7 +439,7 @@ export function WorkerNoticesClient() {
               MANAGE
             </button>
           )}
-          {mode === 'manage' && (
+          {tab === 'notices' && mode === 'manage' && (
             <>
               <button
                 onClick={openInbox}
@@ -458,7 +460,31 @@ export function WorkerNoticesClient() {
         </div>
       </div>
 
-      {mode === 'manage' ? (
+      {access.canView && (
+        <div className="px-4 flex gap-4 border-b border-grey-mid">
+          {([
+            { value: 'notices', label: 'NOTICES' },
+            { value: 'staff-events', label: 'STAFF EVENTS' },
+          ] as const).map((t) => (
+            <button
+              key={t.value}
+              onClick={() => { setTab(t.value); setMode('inbox') }}
+              aria-pressed={tab === t.value}
+              className={`h-11 font-mono text-xs uppercase tracking-wider border-b-2 transition-colors ${
+                tab === t.value ? 'border-white text-white' : 'border-transparent text-grey-light hover:text-white'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tab === 'staff-events' ? (
+        <div className="px-4 py-4">
+          <WorkerStaffEventsPanel access={access} canViewResponses={canViewResponses.staffEventRsvps} />
+        </div>
+      ) : mode === 'manage' ? (
         <div className="px-4 py-4 space-y-2">
           {manageError && <p className="font-mono text-xs uppercase text-danger">{manageError}</p>}
           {manageLoading ? (

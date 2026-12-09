@@ -12,7 +12,8 @@ import { ImportModal } from '@/components/import/ImportModal'
 import { AudiencePicker, type AudienceRow } from '@/components/admin/AudiencePicker'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
-import { formatVenueStamp, type AttendanceCounts } from '@/lib/staff-events'
+import { type AttendanceCounts } from '@/lib/staff-events'
+import { StaffEventResponses } from '@/components/StaffEventResponses'
 import {
   buildStaffEventImportPrompt,
   matchStaffEventRows,
@@ -480,44 +481,11 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
                 <Button size="sm" variant="ghost" onClick={() => openAttendancePdf(attendanceForEvent)}>⬇ ATTENDANCE PDF</Button>
               </div>
             </div>
-            <div className="grid grid-cols-4 gap-2">
-              {[
-                { label: 'YES', value: attendanceForEvent.attendance.accepted, colour: 'text-success' },
-                { label: 'NO', value: attendanceForEvent.attendance.declined, colour: 'text-danger' },
-                { label: 'MAYBE', value: attendanceForEvent.attendance.maybe, colour: 'text-warning' },
-                { label: 'NO REPLY', value: attendanceForEvent.attendance.pending, colour: 'text-white' },
-              ].map((s) => (
-                <div key={s.label} className="border border-grey-mid p-2">
-                  <div className="font-mono text-xs uppercase text-grey-light">{s.label}</div>
-                  <div className={`font-mono text-lg ${s.colour}`}>{s.value}</div>
-                </div>
-              ))}
-            </div>
-            <div className="border border-grey-mid divide-y divide-grey-mid max-h-[45vh] overflow-y-auto">
-              {attendanceForEvent.invites.length === 0 ? (
-                <p className="p-2 font-mono text-xs text-grey-light">NOBODY INVITED.</p>
-              ) : attendanceForEvent.invites.map((i) => (
-                <div key={i.id} className="p-2 flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-mono text-xs text-white">{i.staffName}</div>
-                    {(i.departmentName || (i.positionNames?.length ?? 0) > 0) && (
-                      <div className="font-mono text-2xs uppercase text-grey-light">
-                        {[i.departmentName, ...(i.positionNames ?? [])].filter(Boolean).join(' / ')}
-                      </div>
-                    )}
-                    {i.respondedAt && (
-                      <div className="font-mono text-2xs uppercase text-grey-light">
-                        RESPONDED {formatVenueStamp(new Date(i.respondedAt), attendanceForEvent.venueTimezone)}
-                      </div>
-                    )}
-                    {i.reason && <div className="font-mono text-2xs text-grey-light mt-0.5">REASON: {i.reason}</div>}
-                  </div>
-                  <span className={`font-mono text-2xs uppercase border px-1.5 py-0.5 shrink-0 ${
-                    i.response === 'ACCEPTED' ? 'text-success border-success/50' : i.response === 'DECLINED' ? 'text-danger border-danger/50' : i.response === 'MAYBE' ? 'text-warning border-warning/50' : 'text-grey-light border-grey-mid'
-                  }`}>{i.response}</span>
-                </div>
-              ))}
-            </div>
+            <StaffEventResponses
+              attendance={attendanceForEvent.attendance}
+              invites={attendanceForEvent.invites}
+              venueTimezone={attendanceForEvent.venueTimezone}
+            />
           </div>
         )}
       </Modal>
