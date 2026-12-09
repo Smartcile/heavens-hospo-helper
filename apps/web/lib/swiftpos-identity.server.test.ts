@@ -88,6 +88,44 @@ describe('fetchSwiftPosIdentity', () => {
 
     expect((await fetchSwiftPosIdentity('http://swift:5080')).status).toBe('MISMATCH')
   })
+
+  it('treats vendor token mode as OK when a HHH token resolves, sending the Bearer header', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      return Promise.resolve(
+        jsonResponse({ service: 'SwiftDOSNet', apiVersion: '1', authMode: 'token' }),
+      )
+    }) as unknown as typeof fetch
+
+    const identity = await fetchSwiftPosIdentity({
+      baseUrl: 'http://swift:5080',
+      authMode: 'TOKEN',
+      authToken: 'sdos_TokenForIdentity1234',
+    })
+
+    expect(identity.status).toBe('OK')
+    expect(identity.message).toBe('SWIFTDOSNET — API 1 — AUTH TOKEN')
+    expect((calls[0].init?.headers ?? {}) as Record<string, string>).toMatchObject({
+      Accept: 'application/json',
+      Authorization: 'Bearer sdos_TokenForIdentity1234',
+    })
+    expect(calls[0].url).not.toContain('sdos_TokenForIdentity1234')
+  })
+
+  it('keeps AUTH_REQUIRED for vendor token mode with no token', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ service: 'SwiftDOSNet', apiVersion: '1', authMode: 'token' })),
+    ) as unknown as typeof fetch
+
+    const identity = await fetchSwiftPosIdentity({
+      baseUrl: 'http://swift:5080',
+      authMode: 'TOKEN',
+      authToken: null,
+    })
+    expect(identity.status).toBe('AUTH_REQUIRED')
+    expect(identity.canProceed).toBe(false)
+  })
 })
 
 describe('resolveSwiftPosIdentity cache', () => {
@@ -131,6 +169,46 @@ describe('resolveSwiftPosIdentity cache', () => {
 
     expect(a.status).toBe('OK')
     expect(b.status).toBe('AUTH_REQUIRED')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('bypasses the cache when the configured token changes (rotation)', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(jsonResponse({ service: 'SwiftDOSNet', apiVersion: '1', authMode: 'token' })),
+    )
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    const first = await resolveSwiftPosIdentity(
+      { baseUrl: 'http://swift:5080', authMode: 'TOKEN', authToken: 'sdos_first' },
+      { now: 1_000 },
+    )
+    const second = await resolveSwiftPosIdentity(
+      { baseUrl: 'http://swift:5080', authMode: 'TOKEN', authToken: 'sdos_second' },
+      { now: 1_000 + SWIFTPOS_IDENTITY_TTL_MS - 1 },
+    )
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(first.status).toBe('OK')
+    expect(second.status).toBe('OK')
+  })
+
+  it('bypasses the cache when the auth mode changes', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(jsonResponse({ service: 'SwiftDOSNet', apiVersion: '1', authMode: 'token' })),
+    )
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    const first = await resolveSwiftPosIdentity(
+      { baseUrl: 'http://swift:5080', authMode: 'NONE', authToken: null },
+      { now: 1_000 },
+    )
+    const second = await resolveSwiftPosIdentity(
+      { baseUrl: 'http://swift:5080', authMode: 'TOKEN', authToken: 'sdos_second' },
+      { now: 1_000 + SWIFTPOS_IDENTITY_TTL_MS - 1 },
+    )
+
+    expect(first.status).toBe('AUTH_REQUIRED')
+    expect(second.status).toBe('OK')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })

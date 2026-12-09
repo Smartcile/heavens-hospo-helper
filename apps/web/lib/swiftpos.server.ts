@@ -5,7 +5,15 @@
 import { parseSalesReportEnvelope, type SwiftPosSale } from '@/lib/swiftpos'
 import { parseProducts, type SwiftPosProduct } from '@/lib/swiftpos-products'
 import { parseKitchenDockets, type KitchenDocket } from '@/lib/swiftpos-dockets'
-import type { SwiftPosProbeResponse } from '@/lib/swiftpos-connection'
+import {
+  SWIFTPOS_AUTH_FAILED_MESSAGE,
+  asSwiftPosConnection,
+  parseSwiftPosAuthError,
+  swiftPosAuthHeaders,
+  type SwiftPosConnection,
+  type SwiftPosProbeResponse,
+  type SwiftPosVendorAuthCode,
+} from '@/lib/swiftpos-connection'
 
 const TIMEOUT_MS = 15000
 /** Optional health/status probes must not stall the check. */
@@ -16,21 +24,55 @@ export const PRODUCT_MAX_PAGES = 20
 /**
  * A non-2xx SwiftDOSnet response. The status is kept so a 401/403 (auth) can be
  * told apart from a per-location failure: auth is global, so it aborts the whole
- * multi-location report instead of becoming another failed group.
+ * multi-location report instead of becoming another failed group. On an auth
+ * failure `authCode` carries the vendor's v1 code (`AUTH_REQUIRED` /
+ * `AUTH_INVALID` / `SCOPE_DENIED`) when the body provided one; the body itself
+ * is never echoed — it could contain a secret.
  */
 export class SwiftPosHttpError extends Error {
   readonly status: number
+  readonly authCode: SwiftPosVendorAuthCode | null
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, authCode: SwiftPosVendorAuthCode | null = null) {
     super(message)
     this.name = 'SwiftPosHttpError'
     this.status = status
+    this.authCode = authCode
   }
 }
 
 /** 401 / 403 from SwiftDOSnet — never specific to one location or terminal. */
 export function isSwiftPosAuthFailure(error: unknown): boolean {
   return error instanceof SwiftPosHttpError && (error.status === 401 || error.status === 403)
+}
+
+/**
+ * The body every admin route returns for a failed vendor call. An auth failure
+ * is named plainly (`AUTH FAILED — CHECK THE SWIFTPOS TOKEN`) and flagged so a
+ * polling client (dockets) can stop until the operator retries; any other
+ * failure keeps the reachability detail. The vendor body is never included.
+ */
+export function swiftPosFailureResponse(error: unknown): {
+  status: number
+  body: Record<string, unknown>
+} {
+  if (isSwiftPosAuthFailure(error)) {
+    const authCode = error instanceof SwiftPosHttpError ? error.authCode : null
+    return {
+      status: 502,
+      body: {
+        error: SWIFTPOS_AUTH_FAILED_MESSAGE,
+        authFailed: true,
+        ...(authCode ? { vendorCode: authCode } : {}),
+      },
+    }
+  }
+  return {
+    status: 502,
+    body: {
+      error: `COULD NOT REACH SWIFTDOSNET: ${error instanceof Error ? error.message : String(error)}`,
+    },
+  }
 }
 
 /** SwiftDOSnet problem responses (RFC 7807) carry `title` / `detail`. */
@@ -47,26 +89,36 @@ async function problemDetail(res: Response): Promise<string> {
   }
 }
 
-async function getJson(baseUrl: string, path: string): Promise<unknown> {
-  const base = baseUrl.replace(/\/+$/, '')
+/**
+ * Throw the typed HTTP error. A 401/403 is read only for its v1 auth code — the
+ * body is never echoed; any other status keeps the vendor's problem detail.
+ */
+async function throwHttpError(res: Response): Promise<never> {
+  const statusText = `SwiftDOSnet returned ${res.status} ${res.statusText}`.trim()
+  if (res.status === 401 || res.status === 403) {
+    const body = await res.json().catch(() => null)
+    throw new SwiftPosHttpError(res.status, statusText, parseSwiftPosAuthError(res.status, body))
+  }
+  const detail = await problemDetail(res)
+  throw new SwiftPosHttpError(res.status, `${statusText}${detail ? ` — ${detail}` : ''}`)
+}
+
+/** One GET with the connection's Bearer header. The token is never in the URL. */
+async function getJson(value: SwiftPosConnection | string, path: string): Promise<unknown> {
+  const connection = asSwiftPosConnection(value)
+  const base = connection.baseUrl.replace(/\/+$/, '')
   const res = await fetch(`${base}${path}`, {
-    headers: { Accept: 'application/json' },
+    headers: { Accept: 'application/json', ...swiftPosAuthHeaders(connection) },
     signal: AbortSignal.timeout(TIMEOUT_MS),
     cache: 'no-store',
   })
-  if (!res.ok) {
-    const detail = await problemDetail(res)
-    throw new SwiftPosHttpError(
-      res.status,
-      `SwiftDOSnet returned ${res.status} ${res.statusText}${detail ? ` — ${detail}` : ''}`,
-    )
-  }
+  if (!res.ok) await throwHttpError(res)
   return res.json()
 }
 
 /** SwiftDOSnet's lookup lists (locations/terminals/clerks/medias/print groups). */
-export async function fetchLookups(baseUrl: string): Promise<unknown> {
-  return getJson(baseUrl, '/api/lookups')
+export async function fetchLookups(value: SwiftPosConnection | string): Promise<unknown> {
+  return getJson(value, '/api/lookups')
 }
 
 /**
@@ -74,16 +126,18 @@ export async function fetchLookups(baseUrl: string): Promise<unknown> {
  * check. Never throws: a 404, a non-JSON body or a dead socket means "this
  * endpoint is not available on this build", not "the connection failed" —
  * `/api/lookups` already proved reachability. Short timeout so a hanging
- * endpoint cannot stall the check.
+ * endpoint cannot stall the check. A 401 is reported as such (the auth failure
+ * still surfaces from `/api/lookups`).
  */
 export async function fetchSwiftPosProbe(
-  baseUrl: string,
+  value: SwiftPosConnection | string,
   path: string,
 ): Promise<SwiftPosProbeResponse> {
-  const base = baseUrl.replace(/\/+$/, '')
+  const connection = asSwiftPosConnection(value)
+  const base = connection.baseUrl.replace(/\/+$/, '')
   try {
     const res = await fetch(`${base}${path}`, {
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...swiftPosAuthHeaders(connection) },
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       cache: 'no-store',
     })
@@ -126,12 +180,13 @@ export interface ProductSalesFetch {
  * caller can tell a per-location failure from an auth failure.
  */
 export async function fetchProductSales(
-  baseUrl: string,
+  value: SwiftPosConnection | string,
   from: string,
   to: string,
   filter: SwiftPosSalesFilter = {},
 ): Promise<ProductSalesFetch> {
-  const base = baseUrl.replace(/\/+$/, '')
+  const connection = asSwiftPosConnection(value)
+  const base = connection.baseUrl.replace(/\/+$/, '')
   const url = new URL(`${base}/api/analytics/sales`)
   url.searchParams.set('groupBy', 'product')
   url.searchParams.set('from', from)
@@ -144,17 +199,11 @@ export async function fetchProductSales(
   if (filter.terminal != null) url.searchParams.set('terminal', String(filter.terminal))
 
   const res = await fetch(url.toString(), {
-    headers: { Accept: 'application/json' },
+    headers: { Accept: 'application/json', ...swiftPosAuthHeaders(connection) },
     signal: AbortSignal.timeout(TIMEOUT_MS),
     cache: 'no-store',
   })
-  if (!res.ok) {
-    const detail = await problemDetail(res)
-    throw new SwiftPosHttpError(
-      res.status,
-      `SwiftDOSnet returned ${res.status} ${res.statusText}${detail ? ` — ${detail}` : ''}`,
-    )
-  }
+  if (!res.ok) await throwHttpError(res)
   const parsed = parseSalesReportEnvelope(await res.json())
   return { sales: parsed.rows, truncated: parsed.truncated }
 }
@@ -171,14 +220,14 @@ export interface ProductFetch {
  * loop while `hasMore` up to a hard cap (20 pages / 2,000 rows) and report
  * truncation rather than shipping an unbounded payload to the browser.
  */
-export async function fetchProducts(baseUrl: string): Promise<ProductFetch> {
+export async function fetchProducts(value: SwiftPosConnection | string): Promise<ProductFetch> {
   const rows: SwiftPosProduct[] = []
   let total = 0
   let truncated = false
 
   for (let page = 1; page <= PRODUCT_MAX_PAGES; page++) {
     const parsed = parseProducts(
-      await getJson(baseUrl, `/api/products?page=${page}&top=${PRODUCT_PAGE_SIZE}`),
+      await getJson(value, `/api/products?page=${page}&top=${PRODUCT_PAGE_SIZE}`),
     )
     rows.push(...parsed.rows)
     // Accumulate rather than take the last page's fallback (parseProducts falls
@@ -197,7 +246,7 @@ export async function fetchProducts(baseUrl: string): Promise<ProductFetch> {
  * unzoned venue-local `yyyy-MM-dd HH:mm` strings; omit `from` for every line.
  */
 export async function fetchKitchenDockets(
-  baseUrl: string,
+  value: SwiftPosConnection | string,
   from: string | null,
   to: string,
 ): Promise<KitchenDocket[]> {
@@ -206,7 +255,7 @@ export async function fetchKitchenDockets(
   if (to) params.set('to', to)
   const query = params.toString()
   const raw = await getJson(
-    baseUrl,
+    value,
     `/api/table-tracking/kitchen-dockets${query ? `?${query}` : ''}`,
   )
   return parseKitchenDockets(raw)

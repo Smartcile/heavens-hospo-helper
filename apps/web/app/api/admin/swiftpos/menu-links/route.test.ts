@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { GET, PUT } from '@/app/api/admin/swiftpos/menu-links/route'
+import { SwiftPosHttpError } from '@/lib/swiftpos.server'
 
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
@@ -17,7 +18,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
-vi.mock('@/lib/swiftpos.server', () => ({ fetchProducts: mocks.fetchProducts }))
+vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/swiftpos.server')>()
+  return { ...actual, fetchProducts: mocks.fetchProducts }
+})
 vi.mock('@/lib/swiftpos-identity.server', () => ({
   resolveSwiftPosIdentity: mocks.resolveSwiftPosIdentity,
 }))
@@ -51,6 +55,8 @@ const venue = (id: string) => ({
   id,
   name: `VENUE ${id}`,
   swiftPosBaseUrl: `http://swift-${id.toLowerCase()}:5080`,
+  swiftPosAuthMode: 'NONE',
+  swiftPosAuthToken: null,
 })
 
 beforeEach(() => {
@@ -94,7 +100,9 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
     expect(mocks.prisma.menuItem.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { venueId: 'B', deletedAt: null } }),
     )
-    expect(mocks.fetchProducts).toHaveBeenCalledWith('http://swift-b:5080')
+    expect(mocks.fetchProducts).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-b:5080' }),
+    )
   })
 
   it('lets an admin read an accessible venue from the query string', async () => {
@@ -131,6 +139,36 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
     expect(res.status).toBe(409)
     expect((await res.json()).error).toBe('NOT A SWIFTDOSNET ENDPOINT')
     expect(mocks.fetchProducts).not.toHaveBeenCalled()
+  })
+
+  it('returns a clear AUTH FAILED body on a 401 product fetch', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.fetchProducts.mockRejectedValue(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_REQUIRED'),
+    )
+
+    const res = await GET(request('/api/admin/swiftpos/menu-links'))
+    const body = await res.json()
+
+    expect(res.status).toBe(502)
+    expect(body.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(body.authFailed).toBe(true)
+    expect(body.vendorCode).toBe('AUTH_REQUIRED')
+  })
+
+  it('returns the same clear message on a 403 scope denial', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.fetchProducts.mockRejectedValue(
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden', 'SCOPE_DENIED'),
+    )
+
+    const res = await GET(request('/api/admin/swiftpos/menu-links'))
+    const body = await res.json()
+
+    expect(res.status).toBe(502)
+    expect(body.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(body.authFailed).toBe(true)
+    expect(body.vendorCode).toBe('SCOPE_DENIED')
   })
 })
 

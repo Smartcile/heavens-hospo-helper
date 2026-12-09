@@ -6,10 +6,14 @@ vi.mock('@hospo-ops/db', () => ({
   },
 }))
 
-vi.mock('./swiftpos.server', () => ({
-  fetchLookups: vi.fn(),
-  fetchSwiftPosProbe: vi.fn(),
-}))
+vi.mock('./swiftpos.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./swiftpos.server')>()
+  return {
+    ...actual,
+    fetchLookups: vi.fn(),
+    fetchSwiftPosProbe: vi.fn(),
+  }
+})
 
 vi.mock('./swiftpos-identity.server', () => ({
   resolveSwiftPosIdentity: vi.fn(),
@@ -17,6 +21,7 @@ vi.mock('./swiftpos-identity.server', () => ({
 
 import { prisma } from '@hospo-ops/db'
 import { fetchLookups, fetchSwiftPosProbe } from './swiftpos.server'
+import { SwiftPosHttpError } from './swiftpos.server'
 import { resolveSwiftPosIdentity } from './swiftpos-identity.server'
 import { parseSwiftPosVersion } from './swiftpos-connection'
 import {
@@ -234,10 +239,23 @@ describe('checkSwiftPosVenue', () => {
     expect(result.httpStatus).toBe(502)
     expect(result.ok).toBe(false)
     expect(result.error).toMatch(/COULD NOT REACH SWIFTDOSNET.*SQL is down/)
+    expect(result.authFailed).toBe(false)
     expect(result.snapshot.health.message).toBe('HEALTH: NOT AVAILABLE')
     expect(venueMock.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ swiftPosLastCheckOk: false }) }),
     )
+  })
+
+  it('names an auth failure instead of a reachability failure', async () => {
+    lookupsMock.mockRejectedValue(new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_INVALID'))
+
+    const result = await checkSwiftPosVenue(venueRow(), { now: NOW })
+
+    expect(result.httpStatus).toBe(502)
+    expect(result.authFailed).toBe(true)
+    expect(result.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(result.snapshot.ok).toBe(false)
+    expect(result.snapshot.message).toBe('NOT CONNECTED — AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
   })
 
   it('probes /api/health then /api/status?limit=1 — never /api/diagnostics', async () => {

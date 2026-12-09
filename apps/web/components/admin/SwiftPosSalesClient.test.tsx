@@ -67,6 +67,9 @@ function mockFetch(options: {
   report?: unknown
   reportOk?: boolean
   reportStatus?: number
+  venues?: unknown
+  venueSave?: unknown
+  venueSaveOk?: boolean
 } = {}) {
   return vi.fn((url: string, init?: RequestInit) => {
     const u = String(url)
@@ -80,7 +83,20 @@ function mockFetch(options: {
       return healthResponse(options.report ?? REPORT, options.reportOk ?? true, options.reportStatus ?? 200)
     }
     if (u.startsWith('/api/admin/venues')) {
-      return healthResponse([{ id: 'v1', name: 'DEMO', swiftPosBaseUrl: 'http://swift:5080' }])
+      if (init?.method === 'PUT') {
+        return healthResponse(
+          options.venueSave ?? {
+            id: 'v1',
+            authConfigured: false,
+            authHint: null,
+          },
+          options.venueSaveOk ?? true,
+          options.venueSaveOk === false ? 422 : 200,
+        )
+      }
+      return healthResponse(
+        options.venues ?? [{ id: 'v1', name: 'DEMO', swiftPosBaseUrl: 'http://swift:5080' }],
+      )
     }
     return healthResponse(null)
   })
@@ -596,5 +612,137 @@ describe('SwiftPosSalesClient', () => {
     const url = new URL(String(call?.[0]), 'http://localhost')
     expect(url.searchParams.getAll('location')).toEqual(['1', '2', '3', '4', '5'])
     expect(url.searchParams.getAll('terminal')).toEqual(['1', '2', '3', '4'])
+  })
+
+  it('shows the saved token hint and never renders the token', async () => {
+    useFetch({
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosAuthMode: 'TOKEN',
+          authConfigured: true,
+          authHint: '****1234',
+        },
+      ],
+      health: { authConfigured: true, authHint: '****1234', snapshot: snapshot('OK') },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('****1234')).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'CLEAR TOKEN' })).toBeTruthy()
+    // The write-only input is empty — the token never comes back from the API.
+    expect((screen.getByPlaceholderText('LEAVE BLANK TO KEEP THE SAVED TOKEN') as HTMLInputElement).value).toBe('')
+  })
+
+  it('sends a new token and clears the write-only field after saving', async () => {
+    const fetchMock = useFetch()
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+
+    fireEvent.change(screen.getByDisplayValue('NONE'), { target: { value: 'TOKEN' } })
+    fireEvent.change(screen.getByPlaceholderText('sdos_…'), {
+      target: { value: 'sdos_BrandNewToken' },
+    })
+    fireEvent.click(screen.getByText('SAVE AUTH'))
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) =>
+            String(url).startsWith('/api/admin/venues') &&
+            (init as RequestInit | undefined)?.method === 'PUT',
+        ),
+      ).toBe(true),
+    )
+    const put = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).startsWith('/api/admin/venues') &&
+        (init as RequestInit | undefined)?.method === 'PUT',
+    )
+    expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+      swiftPosAuthMode: 'TOKEN',
+      swiftPosAuthToken: 'sdos_BrandNewToken',
+    })
+    // TEST CONNECTION runs after the save so a bad token is visible immediately.
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).startsWith('/api/admin/swiftpos/health') &&
+          (init as RequestInit | undefined)?.method === 'POST',
+      ),
+    ).toBe(true)
+    await waitFor(() =>
+      expect((screen.getByPlaceholderText('sdos_…') as HTMLInputElement).value).toBe(''),
+    )
+  })
+
+  it('keeps the stored token when the field is left blank (no token in the PUT body)', async () => {
+    const fetchMock = useFetch()
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('SAVE AUTH'))
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) =>
+            String(url).startsWith('/api/admin/venues') &&
+            (init as RequestInit | undefined)?.method === 'PUT',
+        ),
+      ).toBe(true),
+    )
+    const put = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).startsWith('/api/admin/venues') &&
+        (init as RequestInit | undefined)?.method === 'PUT',
+    )
+    expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+      swiftPosAuthMode: 'NONE',
+    })
+  })
+
+  it('clears the stored token only with the explicit clear action', async () => {
+    const fetchMock = useFetch({
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosAuthMode: 'TOKEN',
+          authConfigured: true,
+          authHint: '****1234',
+        },
+      ],
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'CLEAR TOKEN' })).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'CLEAR TOKEN' }))
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) =>
+            String(url).startsWith('/api/admin/venues') &&
+            (init as RequestInit | undefined)?.method === 'PUT',
+        ),
+      ).toBe(true),
+    )
+    const put = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).startsWith('/api/admin/venues') &&
+        (init as RequestInit | undefined)?.method === 'PUT',
+    )
+    expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+      clearSwiftPosAuthToken: true,
+    })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'CLEAR TOKEN' })).toBeNull())
   })
 })

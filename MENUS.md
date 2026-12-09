@@ -334,7 +334,8 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   `validClerkPin`).
   Routes: `GET /api/admin/swiftpos/staff` (`team.staff.view`),
   `POST /api/admin/swiftpos/staff` (`team.staff.edit` for LINK/UNLINK,
-  `team.staff.create` for CREATE). Server-side only — SwiftDOSnet has no auth.
+  `team.staff.create` for CREATE). Server-side only — SwiftDOSnet is never
+  called from the browser.
 
 ### Built (menu-item linking, 2026-10-27)
 
@@ -387,15 +388,16 @@ remains read-only; no stock was mutated.
   rejected, `sqlserver:`/`mssql:`/`tcp:`/`file:` rejected (422). HHH only ever
   talks HTTP to SwiftDOSnet, never SQL Server.
 - **Identity handshake.** `GET /api/version` is expected to return
-  `{ service: "SwiftDOSNet", apiVersion: "1", authMode: "none" }`
+  `{ service: "SwiftDOSNet", apiVersion: "1", authMode }`
   (`SWIFTPOS_API_VERSION = '1'`). `parseSwiftPosVersion` classifies it:
-  `OK`; `MISSING` (older build — amber, data proceeds); `MISMATCH` (wrong
+  `OK` (including vendor `authMode: token` when HHH has a configured token);
+  `MISSING` (older build — amber, data proceeds); `MISMATCH` (wrong
   service/version or unsupported `authMode` — data routes 409); `AUTH_REQUIRED`
-  (vendor `authMode: token` while HHH is AUTH NONE — 409
+  (vendor `authMode: token` and no HHH token — 409
   `AUTH REQUIRED — TOKEN NOT CONFIGURED`, no doomed 401). `UNREACHABLE` lets the
   data call fail with its normal 502. `lib/swiftpos-identity.server.ts` caches
-  the result for 5 minutes and guards the **sales, staff, menu-links and
-  dockets** routes.
+  the result for 5 minutes (keyed by base URL + an auth fingerprint) and guards
+  the **sales, staff, menu-links and dockets** routes.
 - **Health check.** `GET/POST /api/admin/swiftpos/health` (guard
   `ops.inventory.view`): POST runs identity + `/api/lookups` reachability and
   caches the snapshot on `Venue.swiftPosLastCheckAt` / `swiftPosLastCheckOk` /
@@ -422,7 +424,8 @@ remains read-only; no stock was mutated.
   status, lookups counts, health line, `LAST CHECKED`, effective URL) with
   **TEST CONNECTION** forcing the `POST` (against the saved URL). Amber for a
   `MISSING` identity while lookups answer; red for `MISMATCH` /
-  `AUTH_REQUIRED` / `UNREACHABLE` or a failed check; green only for `OK`.
+  `AUTH_REQUIRED` (no token configured) / `UNREACHABLE` or a failed check; green
+  only for `OK` (with `AUTH TOKEN` in token mode).
   `NOT CONFIGURED` and `NO ACCESS TO SWIFT POS HEALTH` are neutral grey.
 - **Daily check.** The internal cron runs `runSwiftPosHealthChecks` at 04:00 in
   `DEFAULT_TIMEZONE`; one check per configured non-demo venue per **venue-local**
@@ -452,8 +455,8 @@ remains read-only; no stock was mutated.
   1,000-row page is treated as truncated while the flag is absent.
 - **Partial failure.** A failed combination is excluded from the totals and
   reported (`partial: true`, `complete: false`, `failures[]`); all failing is a
-  502; an auth failure (401/403 — PR 5) aborts the whole report. A range wider
-  than **31 days** adds a `warnings[]` entry.
+  502; an auth failure (401/403) aborts the whole report. A range wider than
+  **31 days** adds a `warnings[]` entry.
 - **UI.** Settings → SWIFT POS → SALES: location/terminal chips (ALL by default,
   `CLEAR FILTERS`), a live `N CALLS · MAX 16` count, a `PULLING N CALLS…` state,
   `SCOPE / CALLS / DURATION / COMPLETE` on the summary, a **BY LOCATION /
@@ -462,20 +465,48 @@ remains read-only; no stock was mutated.
 - **Docs.** `SOP-SWIFTPOS.md` §5 covers the filters, the cap, partial-failure
   semantics and the truncation rule.
 
+### Built (Bearer auth, 2026-12 — PR 5 of #221)
+
+- **Schema.** `Venue.swiftPosAuthMode` (`SwiftPosAuthMode`: `NONE` | `TOKEN`,
+  default `NONE`) and `Venue.swiftPosAuthToken` (nullable, write-only). The
+  token is AES-256-GCM encrypted with `lib/secret-encryption.server.ts`; an
+  undecryptable value is treated as "not configured", never thrown or logged.
+- **One HTTP path.** `SwiftPosConnection { baseUrl, authMode, authToken }`
+  (`lib/swiftpos-connection.ts`); every call — lookups, products, product sales,
+  kitchen dockets, health/status probes and `/api/version` — injects
+  `Authorization: Bearer <token>` when mode is `TOKEN` and a token resolved. The
+  token never appears in a URL, a log or an error body.
+- **Identity.** `parseSwiftPosVersion` / `resolveSwiftPosIdentity` treat vendor
+  `authMode: token` + a configured HHH token as `OK` (`AUTH TOKEN`); without a
+  token it is `AUTH_REQUIRED` (`AUTH REQUIRED — TOKEN NOT CONFIGURED`). Vendor
+  `authMode: none` stays `OK` even with a token saved. The 5-minute cache stays
+  keyed by base URL but carries an auth fingerprint, so a saved token/mode
+  change bypasses it.
+- **Error mapping.** A typed `SwiftPosHttpError` distinguishes
+  `AUTH_REQUIRED` / `AUTH_INVALID` / `SCOPE_DENIED`; health, sales, staff,
+  menu-links and dockets return **502**
+  `AUTH FAILED — CHECK THE SWIFTPOS TOKEN` (`authFailed: true`, `vendorCode`),
+  never a generic 502 and never the vendor body. Dockets stop their 30 s
+  auto-refresh on an auth failure until REFRESH succeeds.
+- **Settings.** `AUTH MODE` selector + write-only token field; GET responses
+  return only `{ authConfigured, authHint: "****1234" }`. Blank save keeps the
+  stored token; **CLEAR TOKEN** removes it; saving re-runs TEST CONNECTION.
+- **Tests.** Pure connection/header/mask/identity/auth-error tests, route 401/403
+  tests for all five surfaces, venue read/write redaction tests, and component
+  tests for the write-only field and the dockets pause.
+
 ### Still to do
 
 1. **WireGuard + relay runbook** — the private link and reachability gate
-   (PR 4 of #221).
-2. **Auth client** — Bearer token storage/rotation once SwiftDOSnet ships auth
-   (PR 5 of #221, blocked).
-3. **Auto-deduct** (write the drawdown back to stock) vs. review-then-post — a
+   (PR 4 of #221, **parked** pending the connectivity design).
+2. **Auto-deduct** (write the drawdown back to stock) vs. review-then-post — a
    decision. Currently the tab only *reports*; nothing mutates `totalQty`
    (#116).
-4. **Trading-day window** — SwiftPOS uses a 06:00 start-of-day; the pull
+3. **Trading-day window** — SwiftPOS uses a 06:00 start-of-day; the pull
    currently uses calendar dates from/to (#123).
-5. **Schedule the pull** (internal cron) so drawdown is ready each morning
+4. **Schedule the pull** (internal cron) so drawdown is ready each morning
    (#123). The 04:00 job is a connection check only, not a sales pull.
-6. **Repeatable `location`** — flip `REPEATABLE_LOCATION` in the sales route once
+5. **Repeatable `location`** — flip `REPEATABLE_LOCATION` in the sales route once
    the vendor ships `?location=1&location=2`, so a multi-location report is one
    call per terminal instead of one per combination.
 

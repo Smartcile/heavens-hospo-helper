@@ -494,6 +494,14 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   wrong service or version blocks the data routes. A daily 04:00 check (app
   `DEFAULT_TIMEZONE`) refreshes it, and the dashboard ATTENTION widget warns
   when the last check failed or is older than 36 hours.
+- **Authentication** — Settings → SWIFT POS stores the SwiftDOSnet bearer token
+  (write-only, AES-256-GCM encrypted, masked `****1234`). `AUTH MODE` is `NONE`
+  or `TOKEN`; saving a new token overwrites the old one, leaving the field blank
+  keeps it, and **CLEAR TOKEN** removes it. Every call carries
+  `Authorization: Bearer <token>`; a rejected token shows
+  `AUTH FAILED — CHECK THE SWIFTPOS TOKEN` on health, sales, staff, menu links
+  and dockets (dockets pause their 30 s refresh). Rotation uses two vendor
+  tokens (`hhh-a` / `hhh-b`) — see [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md) §5.
 - **SALES** — pull a date range and see matched/unmatched products plus the
   stock drawdown. Read-only; nothing is deducted. **Locations & terminals** can
   be multi-selected: each location/terminal combination is one POS call (max 16,

@@ -15,10 +15,14 @@ vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
-vi.mock('@/lib/swiftpos.server', () => ({
-  fetchLookups: mocks.fetchLookups,
-  fetchSwiftPosProbe: mocks.fetchSwiftPosProbe,
-}))
+vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/swiftpos.server')>()
+  return {
+    ...actual,
+    fetchLookups: mocks.fetchLookups,
+    fetchSwiftPosProbe: mocks.fetchSwiftPosProbe,
+  }
+})
 
 // The identity helper is deliberately NOT mocked: the health POST must refresh
 // the same cache the data routes read (reviewer finding on PR 1).
@@ -27,6 +31,8 @@ import {
   resetSwiftPosIdentityCache,
   resolveSwiftPosIdentity,
 } from '@/lib/swiftpos-identity.server'
+import { SwiftPosHttpError } from '@/lib/swiftpos.server'
+import { encryptSecret } from '@/lib/secret-encryption.server'
 
 function session(role: 'ADMIN' | 'MANAGER', homeVenueId: string, availableVenueIds: string[]) {
   return {
@@ -49,6 +55,8 @@ function venueRow(id: string, overrides: Record<string, unknown> = {}) {
     id,
     name: `VENUE ${id}`,
     swiftPosBaseUrl: `http://swift-${id.toLowerCase()}:5080`,
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
     swiftPosLastCheckAt: null,
     swiftPosLastCheckOk: null,
     swiftPosLastCheck: null,
@@ -153,6 +161,35 @@ describe('GET /api/admin/swiftpos/health', () => {
     expect(body).toMatchObject({ lastCheckOk: true, snapshot })
     expect(mocks.fetchLookups).not.toHaveBeenCalled()
   })
+
+  it('returns only the masked auth state — never the token', async () => {
+    const token = 'sdos_SuperSecretToken1234'
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venueRow('A', {
+        swiftPosAuthMode: 'TOKEN',
+        swiftPosAuthToken: encryptSecret(token),
+      }),
+    )
+
+    const res = await GET(request('/api/admin/swiftpos/health'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body).toMatchObject({ authConfigured: true, authHint: '****1234' })
+    expect(body.swiftPosAuthToken).toBeUndefined()
+    expect(JSON.stringify(body)).not.toContain(token)
+  })
+
+  it('reports no token configured when the stored ciphertext cannot be decrypted', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venueRow('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: 'not-an-envelope' }),
+    )
+
+    const res = await GET(request('/api/admin/swiftpos/health'))
+    const body = await res.json()
+
+    expect(body).toMatchObject({ authConfigured: false, authHint: null })
+  })
 })
 
 describe('POST /api/admin/swiftpos/health', () => {
@@ -246,6 +283,60 @@ describe('POST /api/admin/swiftpos/health', () => {
     expect(mocks.fetchLookups).not.toHaveBeenCalled()
   })
 
+  it('accepts vendor token mode when a HHH token resolves, sending the Bearer header', async () => {
+    const token = 'sdos_TokenForHealth1234'
+    mockVersion({ service: 'SwiftDOSNet', apiVersion: '1', authMode: 'token' })
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venueRow('A', {
+        swiftPosAuthMode: 'TOKEN',
+        swiftPosAuthToken: encryptSecret(token),
+      }),
+    )
+
+    const res = await POST(request('/api/admin/swiftpos/health'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.snapshot.identity).toMatchObject({ status: 'OK', authMode: 'token' })
+    expect(body.snapshot.message).toContain('AUTH TOKEN')
+    expect(mocks.fetchLookups).toHaveBeenCalledWith(
+      expect.objectContaining({ authMode: 'TOKEN', authToken: token }),
+    )
+    expect(body.authConfigured).toBe(true)
+    expect(body.authHint).toBe('****1234')
+  })
+
+  it('names a 401 auth failure instead of a generic 502', async () => {
+    mocks.fetchLookups.mockRejectedValue(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_INVALID'),
+    )
+
+    const res = await POST(request('/api/admin/swiftpos/health'))
+    const body = await res.json()
+
+    expect(res.status).toBe(502)
+    expect(body.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(body.authFailed).toBe(true)
+    expect(body.snapshot.ok).toBe(false)
+    expect(body.snapshot.message).toBe('NOT CONNECTED — AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(mocks.prisma.venue.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ swiftPosLastCheckOk: false }) }),
+    )
+  })
+
+  it('names a 403 scope denial the same way', async () => {
+    mocks.fetchLookups.mockRejectedValue(
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden', 'SCOPE_DENIED'),
+    )
+
+    const res = await POST(request('/api/admin/swiftpos/health'))
+    const body = await res.json()
+
+    expect(res.status).toBe(502)
+    expect(body.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(body.authFailed).toBe(true)
+  })
+
   it('records HEALTH: NOT AVAILABLE when neither optional endpoint exists', async () => {
     const res = await POST(request('/api/admin/swiftpos/health'))
     const body = await res.json()
@@ -253,9 +344,12 @@ describe('POST /api/admin/swiftpos/health', () => {
     expect(res.status).toBe(200)
     expect(body.snapshot.health).toMatchObject({ source: 'NONE', available: false })
     expect(body.snapshot.health.message).toBe('HEALTH: NOT AVAILABLE')
-    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledWith('http://swift-a:5080', '/api/health')
     expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledWith(
-      'http://swift-a:5080',
+      expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
+      '/api/health',
+    )
+    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
       '/api/status?limit=1',
     )
   })

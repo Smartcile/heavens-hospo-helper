@@ -4,8 +4,9 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { fetchKitchenDockets } from '@/lib/swiftpos.server'
+import { fetchKitchenDockets, swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import { swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import { docketWindow, normaliseDocketMinutes } from '@/lib/swiftpos-dockets'
 
 // Live kitchen dockets — the open sales SwiftDOSnet reads straight from the POS.
@@ -25,17 +26,25 @@ export async function GET(req: NextRequest) {
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: { id: true, name: true, swiftPosBaseUrl: true, timezone: true },
+    select: {
+      id: true,
+      name: true,
+      swiftPosBaseUrl: true,
+      swiftPosAuthMode: true,
+      swiftPosAuthToken: true,
+      timezone: true,
+    },
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
-  if (!venue.swiftPosBaseUrl) {
+  const linked = swiftPosConnectionFromVenue(venue)
+  if (!linked) {
     return NextResponse.json(
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
     )
   }
 
-  const identity = await resolveSwiftPosIdentity(venue.swiftPosBaseUrl)
+  const identity = await resolveSwiftPosIdentity(linked.connection)
   if (!identity.canProceed) {
     return NextResponse.json({ error: identity.message, identity }, { status: 409 })
   }
@@ -45,12 +54,10 @@ export async function GET(req: NextRequest) {
 
   let dockets
   try {
-    dockets = await fetchKitchenDockets(venue.swiftPosBaseUrl, from, to)
+    dockets = await fetchKitchenDockets(linked.connection, from, to)
   } catch (e) {
-    return NextResponse.json(
-      { error: `COULD NOT REACH SWIFTDOSNET: ${(e as Error).message}` },
-      { status: 502 },
-    )
+    const failure = swiftPosFailureResponse(e)
+    return NextResponse.json(failure.body, { status: failure.status })
   }
 
   return NextResponse.json({

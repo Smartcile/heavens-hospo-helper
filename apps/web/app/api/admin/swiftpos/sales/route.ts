@@ -38,7 +38,14 @@ export async function GET(req: NextRequest) {
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: { id: true, swiftPosBaseUrl: true, timezone: true, swiftPosLastCheck: true },
+    select: {
+      id: true,
+      swiftPosBaseUrl: true,
+      timezone: true,
+      swiftPosLastCheck: true,
+      swiftPosAuthMode: true,
+      swiftPosAuthToken: true,
+    },
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
   if (!venue.swiftPosBaseUrl) {

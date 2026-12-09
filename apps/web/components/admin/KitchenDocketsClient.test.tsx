@@ -115,4 +115,43 @@ describe('KitchenDocketsClient', () => {
     render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
     await waitFor(() => expect(screen.getByText(/Kitchen dockets are unavailable/i)).toBeTruthy())
   })
+
+  it('pauses auto-refresh on an auth failure and resumes after a successful REFRESH', async () => {
+    let attempt = 0
+    const clearSpy = vi.spyOn(globalThis, 'clearInterval')
+    const setSpy = vi.spyOn(globalThis, 'setInterval')
+    globalThis.fetch = vi.fn(() => {
+      attempt++
+      if (attempt === 1) {
+        return Promise.resolve({
+          ok: false,
+          status: 502,
+          json: () =>
+            Promise.resolve({
+              error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+              authFailed: true,
+            }),
+        })
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(PAYLOAD) })
+    }) as unknown as typeof fetch
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() =>
+      expect(screen.getByText('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')).toBeTruthy(),
+    )
+    expect(screen.getByText(/AUTO-REFRESH PAUSED/)).toBeTruthy()
+    expect(attempt).toBe(1)
+    // The 30 s interval is torn down instead of retrying a rotating token.
+    await waitFor(() => expect(clearSpy).toHaveBeenCalled())
+
+    const intervalsBefore = setSpy.mock.calls.length
+    fireEvent.click(screen.getByText('↻ REFRESH'))
+    await waitFor(() => expect(screen.getByText('SMITH')).toBeTruthy())
+    expect(attempt).toBe(2)
+    expect(screen.queryByText(/AUTO-REFRESH PAUSED/)).toBeNull()
+    // A successful manual refresh re-arms the interval.
+    await waitFor(() => expect(setSpy.mock.calls.length).toBeGreaterThan(intervalsBefore))
+  })
 })

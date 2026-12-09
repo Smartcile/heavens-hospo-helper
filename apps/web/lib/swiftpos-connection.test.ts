@@ -1,17 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import {
+  SWIFTPOS_AUTH_FAILED_MESSAGE,
   SWIFTPOS_HEALTH_UNAVAILABLE,
   SWIFTPOS_IDENTITY_MISSING,
+  SWIFTPOS_TOKEN_MAX_LENGTH,
   buildSwiftPosHealthSnapshot,
   describeLookupCounts,
   describeSwiftPosAge,
   extractLastSyncAt,
+  maskSwiftPosToken,
+  normaliseSwiftPosAuthMode,
   normaliseSwiftPosBaseUrl,
+  normaliseSwiftPosToken,
   parseLookupOptions,
+  parseSwiftPosAuthError,
   parseSwiftPosVersion,
   probeAvailable,
   summariseHealthProbe,
   summariseLookupCounts,
+  swiftPosAuthHeaders,
   swiftPosHealthState,
   swiftPosHealthTone,
   unreachableSwiftPosIdentity,
@@ -155,11 +162,92 @@ describe('parseSwiftPosVersion', () => {
     expect(identity.message).toBe('AUTH REQUIRED — TOKEN NOT CONFIGURED')
   })
 
+  it('accepts vendor token mode when HHH has a configured token', () => {
+    const identity = parseSwiftPosVersion(
+      { service: 'SwiftDOSNet', apiVersion: '1', authMode: 'token' },
+      { tokenConfigured: true },
+    )
+    expect(identity.status).toBe('OK')
+    expect(identity.canProceed).toBe(true)
+    expect(identity.message).toBe('SWIFTDOSNET — API 1 — AUTH TOKEN')
+    expect(identity.authMode).toBe('token')
+  })
+
+  it('stays OK in vendor AUTH NONE mode even when HHH has a token saved', () => {
+    const identity = parseSwiftPosVersion(
+      { service: 'SwiftDOSNet', apiVersion: '1', authMode: 'none' },
+      { tokenConfigured: true },
+    )
+    expect(identity.status).toBe('OK')
+    expect(identity.canProceed).toBe(true)
+    expect(identity.message).toBe('SWIFTDOSNET — API 1 — AUTH NONE')
+  })
+
   it('reports unreachable hosts without blocking the data call', () => {
     const identity = unreachableSwiftPosIdentity('fetch failed')
     expect(identity.status).toBe('UNREACHABLE')
     expect(identity.canProceed).toBe(true)
     expect(identity.message).toBe('COULD NOT REACH SWIFTDOSNET — fetch failed')
+  })
+})
+
+describe('SwiftDOSnet auth helpers', () => {
+  it('normalises the auth mode (NONE / TOKEN only)', () => {
+    expect(normaliseSwiftPosAuthMode('NONE')).toBe('NONE')
+    expect(normaliseSwiftPosAuthMode('token')).toBe('TOKEN')
+    expect(normaliseSwiftPosAuthMode('  Token  ')).toBe('TOKEN')
+    expect(normaliseSwiftPosAuthMode('bearer')).toBeNull()
+    expect(normaliseSwiftPosAuthMode(null)).toBeNull()
+    expect(normaliseSwiftPosAuthMode(42)).toBeNull()
+  })
+
+  it('treats a blank token as "keep the stored one"', () => {
+    expect(normaliseSwiftPosToken(undefined)).toEqual({ ok: true, token: null })
+    expect(normaliseSwiftPosToken(null)).toEqual({ ok: true, token: null })
+    expect(normaliseSwiftPosToken('   ')).toEqual({ ok: true, token: null })
+    expect(normaliseSwiftPosToken('  sdos_abc123  ')).toEqual({ ok: true, token: 'sdos_abc123' })
+  })
+
+  it('rejects whitespace, line breaks and over-long tokens', () => {
+    expect(normaliseSwiftPosToken('sdos_abc 123')).toMatchObject({ ok: false, error: /SPACES/ })
+    expect(normaliseSwiftPosToken('sdos_abc\n123')).toMatchObject({ ok: false, error: /SPACES/ })
+    expect(normaliseSwiftPosToken('x'.repeat(SWIFTPOS_TOKEN_MAX_LENGTH + 1))).toMatchObject({
+      ok: false,
+      error: /512 CHARACTERS OR FEWER/,
+    })
+    expect(normaliseSwiftPosToken('x'.repeat(SWIFTPOS_TOKEN_MAX_LENGTH))).toMatchObject({ ok: true })
+    expect(normaliseSwiftPosToken(123)).toMatchObject({ ok: false, error: /MUST BE TEXT/ })
+  })
+
+  it('masks a token to its last four characters and never returns it whole', () => {
+    expect(maskSwiftPosToken('sdos_SecretToken1234')).toBe('****1234')
+    expect(maskSwiftPosToken('abcd')).toBe('****')
+    expect(maskSwiftPosToken('abc')).toBe('****')
+    expect(maskSwiftPosToken(null)).toBeNull()
+    expect(maskSwiftPosToken(undefined)).toBeNull()
+  })
+
+  it('builds the Bearer header only for TOKEN mode with a token', () => {
+    expect(swiftPosAuthHeaders({ authMode: 'TOKEN', authToken: 'sdos_x' })).toEqual({
+      Authorization: 'Bearer sdos_x',
+    })
+    expect(swiftPosAuthHeaders({ authMode: 'NONE', authToken: 'sdos_x' })).toEqual({})
+    expect(swiftPosAuthHeaders({ authMode: 'TOKEN', authToken: null })).toEqual({})
+  })
+
+  it('maps the v1 auth error envelope (401 AUTH_REQUIRED / AUTH_INVALID, 403 SCOPE_DENIED)', () => {
+    expect(parseSwiftPosAuthError(401, { error: 'AUTH_REQUIRED' })).toBe('AUTH_REQUIRED')
+    expect(parseSwiftPosAuthError(401, { error: 'AUTH_INVALID' })).toBe('AUTH_INVALID')
+    expect(parseSwiftPosAuthError(403, { error: 'SCOPE_DENIED' })).toBe('SCOPE_DENIED')
+    expect(parseSwiftPosAuthError(401, { error: 'SOMETHING_ELSE' })).toBeNull()
+    expect(parseSwiftPosAuthError(403, { error: 'AUTH_INVALID' })).toBeNull()
+    expect(parseSwiftPosAuthError(500, { error: 'AUTH_INVALID' })).toBeNull()
+    expect(parseSwiftPosAuthError(401, null)).toBeNull()
+    expect(parseSwiftPosAuthError(401, 'AUTH_INVALID')).toBeNull()
+  })
+
+  it('uses one exact all-caps message for an auth failure', () => {
+    expect(SWIFTPOS_AUTH_FAILED_MESSAGE).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
   })
 })
 

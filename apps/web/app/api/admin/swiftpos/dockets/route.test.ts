@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { GET } from '@/app/api/admin/swiftpos/dockets/route'
+import { SwiftPosHttpError } from '@/lib/swiftpos.server'
 
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
@@ -16,9 +17,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
-vi.mock('@/lib/swiftpos.server', () => ({
-  fetchKitchenDockets: mocks.fetchKitchenDockets,
-}))
+vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/swiftpos.server')>()
+  return { ...actual, fetchKitchenDockets: mocks.fetchKitchenDockets }
+})
 vi.mock('@/lib/swiftpos-identity.server', () => ({
   resolveSwiftPosIdentity: mocks.resolveSwiftPosIdentity,
 }))
@@ -48,6 +50,8 @@ const venue = (id: string) => ({
   id,
   name: `VENUE ${id}`,
   swiftPosBaseUrl: `http://swift-${id.toLowerCase()}:5080`,
+  swiftPosAuthMode: 'NONE',
+  swiftPosAuthToken: null,
   timezone: 'Pacific/Auckland',
 })
 
@@ -86,7 +90,7 @@ describe('GET /api/admin/swiftpos/dockets venue scoping', () => {
       expect.objectContaining({ where: { id: 'B' } }),
     )
     expect(mocks.fetchKitchenDockets).toHaveBeenCalledWith(
-      'http://swift-b:5080',
+      expect.objectContaining({ baseUrl: 'http://swift-b:5080' }),
       expect.any(String),
       expect.any(String),
     )
@@ -144,5 +148,35 @@ describe('GET /api/admin/swiftpos/dockets venue scoping', () => {
 
     expect(res.status).toBe(200)
     expect(mocks.fetchKitchenDockets).toHaveBeenCalled()
+  })
+
+  it('returns a clear AUTH FAILED body (and flag) on a 401 — no generic 502', async () => {
+    mocks.fetchKitchenDockets.mockRejectedValue(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_INVALID'),
+    )
+
+    const res = await GET(request('/api/admin/swiftpos/dockets'))
+    const body = await res.json()
+
+    expect(res.status).toBe(502)
+    expect(body.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(body.authFailed).toBe(true)
+    expect(body.vendorCode).toBe('AUTH_INVALID')
+    // The vendor body is never echoed.
+    expect(JSON.stringify(body)).not.toContain('Unauthorized')
+  })
+
+  it('returns the same clear message on a 403 scope denial', async () => {
+    mocks.fetchKitchenDockets.mockRejectedValue(
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden', 'SCOPE_DENIED'),
+    )
+
+    const res = await GET(request('/api/admin/swiftpos/dockets'))
+    const body = await res.json()
+
+    expect(res.status).toBe(502)
+    expect(body.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(body.authFailed).toBe(true)
+    expect(body.vendorCode).toBe('SCOPE_DENIED')
   })
 })

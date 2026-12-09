@@ -72,6 +72,110 @@ export function normaliseSwiftPosBaseUrl(raw: unknown): SwiftPosBaseUrlResult {
 
 export type SwiftPosAuthMode = 'none' | 'token'
 
+/** HHH's configured auth mode — mirrors the `SwiftPosAuthMode` Prisma enum. */
+export type SwiftPosAuthConfig = 'NONE' | 'TOKEN'
+
+/**
+ * One SwiftDOSnet connection: the base URL plus the auth HHH presents. Every
+ * HTTP call to the vendor goes through this shape so a token can never be
+ * attached to one surface and forgotten on another. `authToken` is a decrypted
+ * secret held in server memory only — it must never be serialised to a client,
+ * a log line or a URL.
+ */
+export interface SwiftPosConnection {
+  baseUrl: string
+  authMode: SwiftPosAuthConfig
+  authToken: string | null
+}
+
+/** Accept a bare base URL (AUTH NONE) or a full connection. */
+export function asSwiftPosConnection(value: SwiftPosConnection | string): SwiftPosConnection {
+  if (typeof value === 'string') {
+    return { baseUrl: value, authMode: 'NONE', authToken: null }
+  }
+  return value
+}
+
+/** Parse a saved auth mode. `NONE`/`TOKEN` are the only supported values. */
+export function normaliseSwiftPosAuthMode(raw: unknown): SwiftPosAuthConfig | null {
+  const text = typeof raw === 'string' ? raw.trim().toUpperCase() : ''
+  if (text === 'NONE') return 'NONE'
+  if (text === 'TOKEN') return 'TOKEN'
+  return null
+}
+
+/** A token above this is almost certainly a paste mistake, not a POS token. */
+export const SWIFTPOS_TOKEN_MAX_LENGTH = 512
+
+export type SwiftPosTokenResult =
+  | { ok: true; token: string | null }
+  | { ok: false; error: string }
+
+/**
+ * Validate a token typed into Settings. Blank means "leave the stored token
+ * alone" (`token: null`); a token may not contain spaces or line breaks (a
+ * wrapped paste would otherwise be sent as an invalid header) and is capped.
+ */
+export function normaliseSwiftPosToken(raw: unknown): SwiftPosTokenResult {
+  if (raw === null || raw === undefined) return { ok: true, token: null }
+  if (typeof raw !== 'string') return { ok: false, error: 'SWIFTPOS TOKEN MUST BE TEXT' }
+  const token = raw.trim()
+  if (!token) return { ok: true, token: null }
+  if (/\s/.test(token)) {
+    return { ok: false, error: 'SWIFTPOS TOKEN MUST NOT CONTAIN SPACES OR LINE BREAKS' }
+  }
+  if (token.length > SWIFTPOS_TOKEN_MAX_LENGTH) {
+    return {
+      ok: false,
+      error: `SWIFTPOS TOKEN MUST BE ${SWIFTPOS_TOKEN_MAX_LENGTH} CHARACTERS OR FEWER`,
+    }
+  }
+  return { ok: true, token }
+}
+
+/**
+ * The masked hint shown in Settings: `****1234`. Never the full token — a token
+ * too short to mask safely is shown as `****`.
+ */
+export function maskSwiftPosToken(token: string | null | undefined): string | null {
+  if (!token) return null
+  return token.length > 4 ? `****${token.slice(-4)}` : '****'
+}
+
+/** The auth header for one call. `NONE`, or a TOKEN mode with no token, sends none. */
+export function swiftPosAuthHeaders(
+  connection: Pick<SwiftPosConnection, 'authMode' | 'authToken'>,
+): Record<string, string> {
+  if (connection.authMode !== 'TOKEN' || !connection.authToken) return {}
+  return { Authorization: `Bearer ${connection.authToken}` }
+}
+
+/** The all-caps message every admin surface shows on a vendor auth failure. */
+export const SWIFTPOS_AUTH_FAILED_MESSAGE = 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN'
+
+export type SwiftPosVendorAuthCode = 'AUTH_REQUIRED' | 'AUTH_INVALID' | 'SCOPE_DENIED'
+
+/**
+ * Map the v1 auth error envelope to its vendor code. `401` carries
+ * `AUTH_REQUIRED` / `AUTH_INVALID`; `403` carries `SCOPE_DENIED`. The body is
+ * read for the code only — it is never echoed to a client or a log.
+ */
+export function parseSwiftPosAuthError(
+  status: number,
+  body: unknown,
+): SwiftPosVendorAuthCode | null {
+  if (status !== 401 && status !== 403) return null
+  const code =
+    body && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>).error
+      : null
+  const text = typeof code === 'string' ? code.trim().toUpperCase() : ''
+  if (status === 403) return text === 'SCOPE_DENIED' ? 'SCOPE_DENIED' : null
+  if (text === 'AUTH_REQUIRED') return 'AUTH_REQUIRED'
+  if (text === 'AUTH_INVALID') return 'AUTH_INVALID'
+  return null
+}
+
 export type SwiftPosIdentityStatus = 'OK' | 'MISSING' | 'MISMATCH' | 'AUTH_REQUIRED' | 'UNREACHABLE'
 
 export interface SwiftPosIdentity {
@@ -137,10 +241,17 @@ function identity(
  * - `MISSING` — not an object (older build / non-JSON), data routes proceed.
  * - `MISMATCH` — wrong service, wrong `apiVersion`, or an unsupported
  *   `authMode`; data routes fail closed.
- * - `AUTH_REQUIRED` — the vendor reports `authMode: "token"` while HHH is
- *   AUTH NONE; fail closed rather than firing a doomed 401.
+ * - `AUTH_REQUIRED` — the vendor reports `authMode: "token"` while no HHH token
+ *   resolves; fail closed rather than firing a doomed 401.
+ *
+ * A vendor `authMode: "none"` stays OK even when HHH has a token saved — the
+ * header is simply sent and ignored. A vendor `authMode: "token"` with a
+ * configured HHH token is OK (rotations never change the vendor's mode).
  */
-export function parseSwiftPosVersion(raw: unknown): SwiftPosIdentity {
+export function parseSwiftPosVersion(
+  raw: unknown,
+  options: { tokenConfigured?: boolean } = {},
+): SwiftPosIdentity {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return SWIFTPOS_IDENTITY_MISSING
 
   const o = raw as Record<string, unknown>
@@ -167,7 +278,15 @@ export function parseSwiftPosVersion(raw: unknown): SwiftPosIdentity {
 
   const authMode = authModeRaw.toLowerCase()
   if (authMode === 'token') {
-    return identity('AUTH_REQUIRED', 'AUTH REQUIRED — TOKEN NOT CONFIGURED', false, fields)
+    if (!options.tokenConfigured) {
+      return identity('AUTH_REQUIRED', 'AUTH REQUIRED — TOKEN NOT CONFIGURED', false, fields)
+    }
+    return identity(
+      'OK',
+      `SWIFTDOSNET — API ${apiVersion} — AUTH TOKEN`,
+      true,
+      fields,
+    )
   }
   if (authMode !== 'none') {
     return identity(

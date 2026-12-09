@@ -14,17 +14,20 @@
 
 import { prisma } from '@hospo-ops/db'
 import type { Prisma } from '@hospo-ops/db'
-import { fetchLookups, fetchSwiftPosProbe } from './swiftpos.server'
+import { fetchLookups, fetchSwiftPosProbe, swiftPosFailureResponse } from './swiftpos.server'
 import { resolveSwiftPosIdentity } from './swiftpos-identity.server'
+import { swiftPosConnectionFromVenue } from './swiftpos-auth.server'
 import {
   SWIFTPOS_HEALTH_PATH,
   SWIFTPOS_STATUS_PATH,
+  asSwiftPosConnection,
   buildSwiftPosHealthSnapshot,
   parseLookupOptions,
   probeAvailable,
   summariseHealthProbe,
   summariseLookupCounts,
   swiftPosHealthState,
+  type SwiftPosConnection,
   type SwiftPosHealthDetail,
   type SwiftPosHealthSnapshot,
   type SwiftPosHealthState,
@@ -40,14 +43,18 @@ export interface SwiftPosHealthVenue {
   swiftPosBaseUrl: string
   timezone?: string | null
   swiftPosLastCheckAt?: Date | null
+  swiftPosAuthMode?: string | null
+  swiftPosAuthToken?: string | null
 }
 
 export interface SwiftPosCheckResult {
   venueId: string
-  /** HTTP status the admin route reports: 200 ok / 409 contract / 502 unreachable. */
+  /** HTTP status the admin route reports: 200 ok / 409 contract / 502 unreachable or auth. */
   httpStatus: number
   ok: boolean
   error: string | null
+  /** The vendor rejected HHH's token (401/403) — retrying needs a new token. */
+  authFailed: boolean
   snapshot: SwiftPosHealthSnapshot
 }
 
@@ -87,9 +94,14 @@ async function cacheSnapshot(venueId: string, snapshot: SwiftPosHealthSnapshot):
  * Probe `/api/health`, then `/api/status` only when health is absent. Both are
  * optional on older vendor builds, so this can be empty — never a failure.
  */
-async function probeHealthDetail(baseUrl: string, now: Date): Promise<SwiftPosHealthDetail> {
-  const health = await fetchSwiftPosProbe(baseUrl, SWIFTPOS_HEALTH_PATH)
-  const status = probeAvailable(health) ? null : await fetchSwiftPosProbe(baseUrl, SWIFTPOS_STATUS_PATH)
+async function probeHealthDetail(
+  connection: SwiftPosConnection,
+  now: Date,
+): Promise<SwiftPosHealthDetail> {
+  const health = await fetchSwiftPosProbe(connection, SWIFTPOS_HEALTH_PATH)
+  const status = probeAvailable(health)
+    ? null
+    : await fetchSwiftPosProbe(connection, SWIFTPOS_STATUS_PATH)
   return summariseHealthProbe({ health, status, now })
 }
 
@@ -97,7 +109,8 @@ async function probeHealthDetail(baseUrl: string, now: Date): Promise<SwiftPosHe
  * Run the full check for ONE venue and cache the snapshot — success or failure.
  *
  * - identity `MISMATCH` / `AUTH_REQUIRED` → 409, lookups never called;
- * - `/api/lookups` failure → 502 (`COULD NOT REACH SWIFTDOSNET: …`);
+ * - `/api/lookups` failure → 502 (auth: `AUTH FAILED — CHECK THE SWIFTPOS TOKEN`,
+ *   otherwise `COULD NOT REACH SWIFTDOSNET: …`);
  * - otherwise 200 with the lookups counts + the health detail.
  *
  * `force` defaults to `true`: TEST CONNECTION and the daily check must never
@@ -109,10 +122,11 @@ export async function checkSwiftPosVenue(
 ): Promise<SwiftPosCheckResult> {
   const now = options.now ?? new Date()
   const baseUrl = venue.swiftPosBaseUrl
+  const connection = swiftPosConnectionFromVenue(venue)?.connection ?? asSwiftPosConnection(baseUrl)
   const startedAt = Date.now()
   const checkedAt = now.toISOString()
 
-  const identity = await resolveSwiftPosIdentity(baseUrl, { force: options.force ?? true })
+  const identity = await resolveSwiftPosIdentity(connection, { force: options.force ?? true })
 
   // A wrong service / apiVersion drift / vendor AUTH REQUIRED is a contract
   // failure — fail closed and cache the failure so the UI can show it.
@@ -131,6 +145,7 @@ export async function checkSwiftPosVenue(
       httpStatus: 409,
       ok: false,
       error: identity.message,
+      authFailed: identity.status === 'AUTH_REQUIRED',
       snapshot,
     }
   }
@@ -138,11 +153,12 @@ export async function checkSwiftPosVenue(
   let counts: SwiftPosLookupCounts
   let lookupOptions: SwiftPosLookupOptions
   try {
-    const lookups = await fetchLookups(baseUrl)
+    const lookups = await fetchLookups(connection)
     counts = summariseLookupCounts(lookups)
     lookupOptions = parseLookupOptions(lookups)
   } catch (e) {
-    const detail = errorText(e)
+    const failure = swiftPosFailureResponse(e)
+    const detail = String(failure.body.error ?? 'UNKNOWN ERROR')
     const snapshot = buildSwiftPosHealthSnapshot({
       checkedAt,
       baseUrl,
@@ -154,14 +170,15 @@ export async function checkSwiftPosVenue(
     await cacheSnapshot(venue.id, snapshot)
     return {
       venueId: venue.id,
-      httpStatus: 502,
+      httpStatus: failure.status,
       ok: false,
-      error: `COULD NOT REACH SWIFTDOSNET: ${detail}`,
+      error: detail,
+      authFailed: failure.body.authFailed === true,
       snapshot,
     }
   }
 
-  const health = await probeHealthDetail(baseUrl, now)
+  const health = await probeHealthDetail(connection, now)
   const snapshot = buildSwiftPosHealthSnapshot({
     checkedAt,
     baseUrl,
@@ -173,7 +190,7 @@ export async function checkSwiftPosVenue(
   })
   await cacheSnapshot(venue.id, snapshot)
 
-  return { venueId: venue.id, httpStatus: 200, ok: true, error: null, snapshot }
+  return { venueId: venue.id, httpStatus: 200, ok: true, error: null, authFailed: false, snapshot }
 }
 
 /**
@@ -195,7 +212,14 @@ export async function runSwiftPosHealthChecks(args: {
       isDemo: false,
       deletedAt: null,
     },
-    select: { id: true, swiftPosBaseUrl: true, timezone: true, swiftPosLastCheckAt: true },
+    select: {
+      id: true,
+      swiftPosBaseUrl: true,
+      timezone: true,
+      swiftPosLastCheckAt: true,
+      swiftPosAuthMode: true,
+      swiftPosAuthToken: true,
+    },
   })
 
   const configured = venues.filter(
