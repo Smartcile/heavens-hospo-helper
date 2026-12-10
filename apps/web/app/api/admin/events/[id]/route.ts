@@ -5,6 +5,8 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { buildEventData, eventInclude, logEventEvent } from '@/lib/events.server'
 import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import { isEventOccupying } from '@/lib/room-occupancy'
+import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 
 type Params = { params: { id: string } }
 
@@ -42,7 +44,18 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   const existing = await prisma.event.findFirst({
     where: { id: params.id, deletedAt: null, ...scope(session) },
-    select: { id: true, status: true, venueId: true },
+    select: {
+      id: true,
+      status: true,
+      venueId: true,
+      areaId: true,
+      setupId: true,
+      eventDate: true,
+      startTime: true,
+      endTime: true,
+      bookingId: true,
+      setup: { select: { areaId: true } },
+    },
   })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
@@ -56,6 +69,73 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
+  // Occupancy (#305). Re-check only when the effective room/time/setup
+  // actually changes, or a non-occupying status becomes occupying. A builder
+  // save always sends every field, so presence alone must never re-check —
+  // otherwise a clash introduced by a later sync would block unrelated notes
+  // and block edits. Excludes this event and its linked Booking, so a pushed
+  // BEO never blocks its own event (or vice versa).
+  const nextStatus = typeof data.status === 'string' ? data.status : existing.status
+  const nextDateKey =
+    data.eventDate instanceof Date
+      ? data.eventDate.toISOString().slice(0, 10)
+      : existing.eventDate.toISOString().slice(0, 10)
+  const nextStart =
+    body.startTime !== undefined
+      ? data.startTime == null ? null : String(data.startTime)
+      : existing.startTime
+  const nextEnd =
+    body.endTime !== undefined
+      ? data.endTime == null ? null : String(data.endTime)
+      : existing.endTime
+  const nextAreaId =
+    data.areaId !== undefined ? (data.areaId as string | null) : existing.areaId
+  let nextSetupAreaId: string | null = existing.setup?.areaId ?? null
+  if (data.setupId !== undefined && data.setupId !== existing.setupId) {
+    nextSetupAreaId = null
+    if (typeof data.setupId === 'string' && data.setupId) {
+      const setup = await prisma.floorPlanSetup.findFirst({
+        where: { id: data.setupId, deletedAt: null, floorPlan: { venueId: existing.venueId, deletedAt: null } },
+        select: { areaId: true },
+      })
+      nextSetupAreaId = setup?.areaId ?? null
+    }
+  }
+  const existingEffectiveAreaId = existing.areaId ?? existing.setup?.areaId ?? null
+  const nextEffectiveAreaId = nextAreaId ?? nextSetupAreaId
+  const roomOrTimeChanged =
+    nextDateKey !== existing.eventDate.toISOString().slice(0, 10) ||
+    nextStart !== existing.startTime ||
+    nextEnd !== existing.endTime ||
+    nextEffectiveAreaId !== existingEffectiveAreaId
+  const becameOccupying = !isEventOccupying(existing.status) && isEventOccupying(nextStatus)
+  let occupancyStamps: OccupancyStamps | null = null
+  let occupancyAreaName: string | null = null
+  if (
+    (roomOrTimeChanged || becameOccupying) &&
+    isEventOccupying(nextStatus) &&
+    nextEffectiveAreaId
+  ) {
+    const guard = await guardRoomOccupancy({
+      areaId: nextEffectiveAreaId,
+      dateKey: nextDateKey,
+      startTime: nextStart,
+      endTime: nextEnd,
+      exclude: {
+        eventIds: [existing.id],
+        bookingIds: existing.bookingId ? [existing.bookingId] : [],
+      },
+      role: session.user.role,
+      actorId: session.user.id,
+      actorName: session.user.name ?? null,
+      reason: body.occupancyOverrideReason,
+    })
+    if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+    occupancyStamps = guard.stamps
+    occupancyAreaName = guard.areaName
+  }
+  if (occupancyStamps) Object.assign(data, occupancyStamps)
+
   const event = await prisma.event.update({
     where: { id: params.id },
     data: data as Prisma.EventUncheckedUpdateInput,
@@ -64,6 +144,13 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   if (typeof data.status === 'string' && data.status !== existing.status) {
     await logEventEvent(params.id, 'STATUS', `STATUS ${existing.status} → ${data.status}`)
+  }
+  if (occupancyStamps) {
+    await logEventEvent(
+      params.id,
+      'OCCUPANCY_OVERRIDE',
+      `ROOM OVERRIDE — ${occupancyAreaName ?? 'ROOM'} · ${occupancyStamps.occupancyOverrideReason}`,
+    )
   }
 
   return NextResponse.json(event)

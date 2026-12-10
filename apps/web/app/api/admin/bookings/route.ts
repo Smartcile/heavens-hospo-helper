@@ -11,6 +11,7 @@ import { seatPartyOnServicePlan, seatFailureMessage } from '@/lib/service-seatin
 import { bookableSlotsForService } from '@/lib/service-windows'
 import { guardAccess } from '@/lib/permissions'
 import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 
 function timeToMins(t: string) { const [h, m] = t.split(':').map(Number); return h * 60 + m }
 
@@ -107,6 +108,7 @@ export async function POST(req: NextRequest) {
           exceptions: { select: { date: true, closed: true, startTime: true, endTime: true } },
           bookingIntervalMinutes: true,
           bookableTimes: true,
+          tablePlanSetup: { select: { areaId: true } },
         },
       })
     : null
@@ -131,7 +133,9 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Fall back to the chosen layout's room when no explicit room was picked.
+  // Fall back to the chosen layout's room when no explicit room was picked,
+  // then to the service's table-plan room. Resolving it BEFORE the seating
+  // branches means a blocked save never creates an orphan MANUAL calendar event.
   let resolvedAreaId = requestedAreaId
   if (!resolvedAreaId && setupId) {
     const setup = await prisma.floorPlanSetup.findFirst({
@@ -139,6 +143,28 @@ export async function POST(req: NextRequest) {
       select: { areaId: true },
     })
     resolvedAreaId = setup?.areaId ?? null
+  }
+  if (!resolvedAreaId && service?.tablePlanSetup?.areaId) {
+    resolvedAreaId = service.tablePlanSetup.areaId
+  }
+
+  // Room occupancy (#305) — every save re-checks; a stored stamp is audit, not
+  // a licence. The check runs before the table-clash/seating branches and
+  // before any calendar event / booking row is written.
+  let occupancyStamps: OccupancyStamps | null = null
+  if (resolvedAreaId) {
+    const guard = await guardRoomOccupancy({
+      areaId: resolvedAreaId,
+      dateKey: String(date),
+      startTime,
+      endTime,
+      role: session.user.role,
+      actorId: session.user.id,
+      actorName: session.user.name ?? null,
+      reason: body.occupancyOverrideReason,
+    })
+    if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+    occupancyStamps = guard.stamps
   }
 
   const bookingDate = new Date(date)
@@ -156,6 +182,7 @@ export async function POST(req: NextRequest) {
     floorPlanSlug: floorPlanSlug || null,
     areaId: resolvedAreaId,
     serviceId: serviceId || null,
+    ...(occupancyStamps ?? {}),
   }
 
   // Manual table selection — use directly, skip auto-seat. Still guard against

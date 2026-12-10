@@ -7,6 +7,7 @@ import {
   isCompleteCombination,
   isIncompleteCombination,
   normaliseComponentAreaIds,
+  occupancyFamily,
   validateCombinationComponents,
 } from './area-combinations'
 
@@ -181,5 +182,42 @@ describe('componentPickerRooms', () => {
   it('excludes the edited room and rooms already combined', () => {
     expect(componentPickerRooms(all, 'main').map((r) => r.id)).toEqual(['bar', 'deck'])
     expect(componentPickerRooms(all).map((r) => r.id)).toEqual(['main', 'bar', 'deck'])
+  })
+})
+
+describe('occupancyFamily', () => {
+  const self = { id: 'restaurant', name: 'RESTAURANT' }
+
+  it('returns just the room for a plain room', () => {
+    expect(occupancyFamily(self, [], [])).toEqual([self])
+  })
+
+  it('adds the components of a combined room', () => {
+    const family = occupancyFamily(
+      self,
+      [{ id: 'main', name: 'MAIN DINING' }, { id: 'bar', name: 'BAR' }],
+      [],
+    )
+    expect(family.map((r) => r.id)).toEqual(['restaurant', 'main', 'bar'])
+  })
+
+  it('adds every combination a component belongs to and never siblings', () => {
+    const bar = { id: 'bar', name: 'BAR' }
+    const family = occupancyFamily(
+      bar,
+      [],
+      [{ id: 'restaurant', name: 'RESTAURANT' }, { id: 'terrace', name: 'TERRACE' }],
+    )
+    expect(family.map((r) => r.id)).toEqual(['bar', 'restaurant', 'terrace'])
+    expect(family.map((r) => r.id)).not.toContain('main')
+  })
+
+  it('dedupes and keeps self first', () => {
+    const family = occupancyFamily(
+      self,
+      [{ id: 'bar', name: 'BAR' }, { id: 'bar', name: 'BAR' }],
+      [{ id: 'restaurant', name: 'RESTAURANT' }],
+    )
+    expect(family.map((r) => r.id)).toEqual(['restaurant', 'bar'])
   })
 })

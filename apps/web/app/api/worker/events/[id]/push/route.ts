@@ -3,6 +3,7 @@ import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
 import { workerMayManageEvents } from '@/lib/worker-event-access'
 import { PUSH_FAILURE_MESSAGES, pushEventToBookings } from '@/lib/event-booking'
+import { roomBlockedBody } from '@/lib/room-occupancy.server'
 
 type Params = { params: { id: string } }
 
@@ -21,6 +22,11 @@ export async function POST(_req: NextRequest, { params }: Params) {
 
   const result = await pushEventToBookings(params.id, session!.venueId)
   if (!result.ok) {
+    if ('areaName' in result) {
+      return NextResponse.json(roomBlockedBody(result.areaName, result.blockers, false), {
+        status: 409,
+      })
+    }
     return NextResponse.json(
       { error: PUSH_FAILURE_MESSAGES[result.reason] ?? 'Could not push this event', reason: result.reason },
       { status: result.reason === 'NOT_FOUND' ? 404 : 400 },

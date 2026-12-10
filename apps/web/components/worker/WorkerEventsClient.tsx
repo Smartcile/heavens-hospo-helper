@@ -18,6 +18,10 @@ import { BeoBlockReferences } from '@/components/admin/BeoBlockReferences'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
 import {
+  RoomBlockersPanel,
+  type RoomBlockedPayload,
+} from '@/components/admin/RoomBlockersPanel'
+import {
   BEO_BLOCKS,
   blockLabel,
   defaultConfigFor,
@@ -133,6 +137,7 @@ export function WorkerEventsClient() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [blockers, setBlockers] = useState<RoomBlockedPayload | null>(null)
   const [showLibrary, setShowLibrary] = useState(false)
   const [pushing, setPushing] = useState(false)
   const [pushMsg, setPushMsg] = useState('')
@@ -246,6 +251,7 @@ export function WorkerEventsClient() {
     if (!draft) return false
     setSaving(true)
     setError('')
+    setBlockers(null)
     const eventRes = await fetch(`/api/worker/events/${draft.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -272,6 +278,7 @@ export function WorkerEventsClient() {
     if (!eventRes.ok) {
       const d = await eventRes.json().catch(() => ({}))
       setSaving(false)
+      if (d.code === 'ROOM_BLOCKED') { setBlockers(d as RoomBlockedPayload); return false }
       setError(d.error ?? 'COULD NOT SAVE')
       return false
     }
@@ -317,6 +324,7 @@ export function WorkerEventsClient() {
     setConverting(false)
     if (!r.ok) {
       const d = await r.json().catch(() => ({}))
+      if (d.code === 'ROOM_BLOCKED') { setBlockers(d as RoomBlockedPayload); return }
       setError(d.error ?? 'COULD NOT CONVERT')
       return
     }
@@ -353,7 +361,9 @@ export function WorkerEventsClient() {
       }),
     })
     if (!eventRes.ok) {
+      const d = await eventRes.json().catch(() => ({}))
       setPushing(false)
+      if (d.code === 'ROOM_BLOCKED') { setBlockers(d as RoomBlockedPayload); return }
       setPushMsg('FIX THE SAVE ERROR FIRST')
       return
     }
@@ -361,6 +371,7 @@ export function WorkerEventsClient() {
     setPushing(false)
     const d = await r.json().catch(() => ({}))
     if (!r.ok) {
+      if (d.code === 'ROOM_BLOCKED') { setBlockers(d as RoomBlockedPayload); return }
       setPushMsg(d.error ?? 'COULD NOT PUSH')
       return
     }
@@ -427,6 +438,12 @@ export function WorkerEventsClient() {
         </div>
 
         <div className="p-3 space-y-3">
+          {blockers && (
+            <RoomBlockersPanel
+              payload={blockers}
+              onCancel={() => setBlockers(null)}
+            />
+          )}
           {error && <p className="font-mono text-xs text-danger uppercase">{error}</p>}
           {pushMsg && <p className="font-mono text-xs text-accent uppercase">{pushMsg}</p>}
 

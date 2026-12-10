@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { formatDateDMY } from '@/lib/date-nav'
+import { RoomBlockersPanel, type RoomBlockedPayload } from '@/components/admin/RoomBlockersPanel'
 import type { SpaceDay, SpaceItem, SpaceRoom } from '@/lib/space-availability'
 
 function shiftDay(key: string, delta: number): string {
@@ -34,6 +35,7 @@ export function SpaceAvailabilityModal({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [hold, setHold] = useState<typeof EMPTY_HOLD | null>(null)
+  const [holdBlockers, setHoldBlockers] = useState<RoomBlockedPayload | null>(null)
   const [saving, setSaving] = useState(false)
 
   const load = useCallback(async () => {
@@ -49,6 +51,7 @@ export function SpaceAvailabilityModal({
 
   function startHold(room: SpaceRoom) {
     setError('')
+    setHoldBlockers(null)
     setHold({ ...EMPTY_HOLD, areaId: room.areaId })
   }
 
@@ -74,8 +77,12 @@ export function SpaceAvailabilityModal({
     })
     const d = await r.json().catch(() => ({}))
     setSaving(false)
-    if (!r.ok) { setError((d.error ?? 'COULD NOT CREATE THE BOOKING').toUpperCase()); return }
+    if (!r.ok) {
+      if (d.code === 'ROOM_BLOCKED') { setHoldBlockers(d as RoomBlockedPayload); return }
+      setError((d.error ?? 'COULD NOT CREATE THE BOOKING').toUpperCase()); return
+    }
     setHold(null)
+    setHoldBlockers(null)
     void load()
   }
 
@@ -162,6 +169,9 @@ export function SpaceAvailabilityModal({
               <Input aria-label="Start" label="Start" type="time" value={hold.start} onChange={(e) => setHold({ ...hold, start: e.target.value })} />
               <Input aria-label="End" label="End" type="time" value={hold.end} onChange={(e) => setHold({ ...hold, end: e.target.value })} />
             </div>
+            {holdBlockers && (
+              <RoomBlockersPanel payload={holdBlockers} onCancel={() => setHoldBlockers(null)} />
+            )}
             <div className="flex gap-2">
               <Button size="sm" onClick={() => void createHold()} loading={saving}>SAVE BOOKING</Button>
               <Button size="sm" variant="ghost" onClick={() => setHold(null)} disabled={saving}>CANCEL</Button>

@@ -1,0 +1,115 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const { prisma, getServerSession, guardAccess, guardRoomOccupancy } = vi.hoisted(() => ({
+  prisma: {
+    booking: { findFirst: vi.fn(), update: vi.fn() },
+    bookingTable: { findMany: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
+    $transaction: vi.fn(),
+  },
+  getServerSession: vi.fn(),
+  guardAccess: vi.fn(),
+  guardRoomOccupancy: vi.fn(),
+}))
+
+vi.mock('next-auth', () => ({ getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@hospo-ops/db', () => ({ prisma }))
+vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
+
+import { POST } from '@/app/api/admin/bookings/[id]/restore/route'
+
+const params = { params: { id: 'b1' } }
+
+function request(body: unknown = {}): NextRequest {
+  return new NextRequest('http://localhost/api/admin/bookings/b1/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+const BLOCK = {
+  error: 'ROOM BLOCKED — ROOM A',
+  code: 'ROOM_BLOCKED' as const,
+  canOverride: true,
+  blockers: [],
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  getServerSession.mockResolvedValue({
+    user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'], name: 'ADMIN ONE' },
+  })
+  guardAccess.mockResolvedValue(null)
+  prisma.booking.findFirst.mockResolvedValue({
+    id: 'b1',
+    venueId: 'v1',
+    date: new Date('2026-11-26T00:00:00Z'),
+    startTime: '18:00',
+    endTime: '20:00',
+    areaId: 'a1',
+    status: 'CONFIRMED',
+    deletedAt: new Date('2026-11-20T00:00:00Z'),
+    events: [{ id: 'e1' }],
+  })
+  prisma.bookingTable.findMany.mockResolvedValue([])
+  prisma.booking.update.mockResolvedValue({ id: 'b1' })
+  prisma.$transaction.mockResolvedValue([])
+  guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
+})
+
+describe('POST /api/admin/bookings/[id]/restore — room occupancy (#305)', () => {
+  it('refuses a restore into an occupied room and writes nothing', async () => {
+    guardRoomOccupancy.mockResolvedValue({ ok: false, status: 409, body: BLOCK })
+    const res = await POST(request(), params)
+    expect(res.status).toBe(409)
+    expect(guardRoomOccupancy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        areaId: 'a1',
+        exclude: { bookingIds: ['b1'], eventIds: ['e1'] },
+      }),
+    )
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('restores a clean booking', async () => {
+    const res = await POST(request(), params)
+    expect(res.status).toBe(200)
+    expect(prisma.$transaction).toHaveBeenCalled()
+  })
+
+  it('stamps a valid ADMIN override on the restored booking', async () => {
+    const stamps = {
+      occupancyOverrideAt: new Date('2026-12-01T09:00:00Z'),
+      occupancyOverrideById: 'u1',
+      occupancyOverrideByName: 'ADMIN ONE',
+      occupancyOverrideReason: 'APPROVED BY THE OWNER',
+      occupancyOverrideBlockers: [],
+    }
+    guardRoomOccupancy.mockResolvedValue({ ok: true, stamps, areaName: 'ROOM A' })
+    const res = await POST(request({ occupancyOverrideReason: 'APPROVED BY THE OWNER' }), params)
+    expect(res.status).toBe(200)
+    expect(prisma.booking.update).toHaveBeenCalledWith({
+      where: { id: 'b1' },
+      data: { deletedAt: null, ...stamps },
+    })
+  })
+
+  it('does not check a non-occupying booking', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      id: 'b1',
+      venueId: 'v1',
+      date: new Date('2026-11-26T00:00:00Z'),
+      startTime: '18:00',
+      endTime: '20:00',
+      areaId: 'a1',
+      status: 'CANCELLED',
+      deletedAt: new Date('2026-11-20T00:00:00Z'),
+      events: [],
+    })
+    await POST(request(), params)
+    expect(guardRoomOccupancy).not.toHaveBeenCalled()
+  })
+})

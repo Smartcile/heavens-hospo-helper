@@ -267,6 +267,9 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<li>Drag a booking block by its edge to change how long it runs, or click it to change its status.</li>',
       '</ol>',
       '<p>The booking also appears on the calendar and the worker floor plan, so the room switches to the right layout.</p>',
+      '<h3>Room occupancy</h3>',
+      '<p>A booking or BEO cannot be saved into a room that is already occupied. HHH checks the room family before writing: a combined room checks its components, and a component room checks the combinations it belongs to. Siblings never block. Blockers are imported iVvy sessions and blockouts (<strong>IVVY</strong>), live local bookings and live BEO events; cancelled, no-show and soft-deleted records never block. The 18:00–20:00 window does not block a 20:00 start.</p>',
+      '<p>When a save is refused the <strong>ROOM BLOCKED</strong> panel names every blocker with its room, title and time, and links to the record. An <strong>ADMIN</strong> can override with a reason of at least 10 characters; the reason and the blockers are stamped on the record as <strong>ROOM OVERRIDE — date BY name · reason</strong>. Managers cannot override. Every later save checks again — the stamp is audit, not a licence. Overriding a BEO lets a later <strong>PUSH NOW</strong> through while those blockers are unchanged; a new clash needs a fresh override, and the booking inherits the same stamp.</p>',
     ].join(''),
   },
   {
@@ -471,6 +474,8 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<li>Use <strong>REVOKE</strong> to kill the link.</li>',
       '</ol>',
       '<p>Staffing notes, internal notes and history are never shown on the share link. You can download the event as a full, client or kitchen PDF from the builder.</p>',
+      '<h3>Room occupancy</h3>',
+      '<p>Confirming an event in a room that is already occupied is refused. The check covers the room family — a combined room and its components, or a component and the combinations it belongs to — and treats imported iVvy sessions/blockouts, live bookings and live BEOs as occupants. The <strong>ROOM BLOCKED</strong> panel names each blocker; an <strong>ADMIN</strong> may override with a reason, which is stamped on the event and shown in HISTORY as <strong>OCCUPANCY_OVERRIDE</strong>. A later sync can still introduce a clash: pushing the event re-checks, and if the room is now blocked only an event that already carries an override for those blockers is pushed through (the booking inherits the stamp). From the worker app the same list appears with no override control.</p>',
     ].join(''),
   },
   {

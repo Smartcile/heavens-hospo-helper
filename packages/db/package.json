@@ -21,6 +21,7 @@
     "db:migrate-availability-series-start": "tsx prisma/migrate-availability-series-start.ts",
     "db:migrate-tips-shares": "tsx prisma/migrate-tips-shares.ts",
     "db:migrate-staff-parking-areas": "tsx prisma/migrate-staff-parking-areas.ts",
+    "db:migrate-booking-areas": "tsx prisma/migrate-booking-areas.ts",
     "db:migrate-guide-retrain": "tsx prisma/migrate-guide-retrain.ts",
     "db:backfill-guide-audiences": "tsx prisma/backfill-guide-audiences.ts",
     "db:backfill-orders": "tsx prisma/backfill-orders-phase1.ts",

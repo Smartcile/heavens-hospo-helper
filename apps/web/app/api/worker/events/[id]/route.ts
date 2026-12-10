@@ -4,6 +4,8 @@ import { getWorkerSession } from '@/lib/worker-session'
 import { workerMayManageEvents } from '@/lib/worker-event-access'
 import { buildEventData, eventInclude, logEventEvent } from '@/lib/events.server'
 import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import { isEventOccupying } from '@/lib/room-occupancy'
+import { guardRoomOccupancy } from '@/lib/room-occupancy.server'
 
 type Params = { params: { id: string } }
 
@@ -31,7 +33,18 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   const existing = await prisma.event.findFirst({
     where: { id: params.id, venueId: session!.venueId, deletedAt: null },
-    select: { id: true, status: true, venueId: true },
+    select: {
+      id: true,
+      status: true,
+      venueId: true,
+      areaId: true,
+      setupId: true,
+      eventDate: true,
+      startTime: true,
+      endTime: true,
+      bookingId: true,
+      setup: { select: { areaId: true } },
+    },
   })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
@@ -43,6 +56,63 @@ export async function PUT(req: NextRequest, { params }: Params) {
     if (!(await areaVisibleToVenue(data.areaId, existing.venueId))) {
       return NextResponse.json({ error: 'UNKNOWN ROOM' }, { status: 400 })
     }
+  }
+
+  // Occupancy (#305) — same effective-change trigger as the admin PUT (a
+  // builder save always sends every field, so presence alone must not
+  // re-check), but workers never override (allowOverride false).
+  const nextStatus = typeof data.status === 'string' ? data.status : existing.status
+  const nextDateKey =
+    data.eventDate instanceof Date
+      ? data.eventDate.toISOString().slice(0, 10)
+      : existing.eventDate.toISOString().slice(0, 10)
+  const nextStart =
+    body.startTime !== undefined
+      ? data.startTime == null ? null : String(data.startTime)
+      : existing.startTime
+  const nextEnd =
+    body.endTime !== undefined
+      ? data.endTime == null ? null : String(data.endTime)
+      : existing.endTime
+  const nextAreaId =
+    data.areaId !== undefined ? (data.areaId as string | null) : existing.areaId
+  let nextSetupAreaId: string | null = existing.setup?.areaId ?? null
+  if (data.setupId !== undefined && data.setupId !== existing.setupId) {
+    nextSetupAreaId = null
+    if (typeof data.setupId === 'string' && data.setupId) {
+      const setup = await prisma.floorPlanSetup.findFirst({
+        where: { id: data.setupId, deletedAt: null, floorPlan: { venueId: existing.venueId, deletedAt: null } },
+        select: { areaId: true },
+      })
+      nextSetupAreaId = setup?.areaId ?? null
+    }
+  }
+  const existingEffectiveAreaId = existing.areaId ?? existing.setup?.areaId ?? null
+  const nextEffectiveAreaId = nextAreaId ?? nextSetupAreaId
+  const roomOrTimeChanged =
+    nextDateKey !== existing.eventDate.toISOString().slice(0, 10) ||
+    nextStart !== existing.startTime ||
+    nextEnd !== existing.endTime ||
+    nextEffectiveAreaId !== existingEffectiveAreaId
+  const becameOccupying = !isEventOccupying(existing.status) && isEventOccupying(nextStatus)
+  if (
+    (roomOrTimeChanged || becameOccupying) &&
+    isEventOccupying(nextStatus) &&
+    nextEffectiveAreaId
+  ) {
+    const guard = await guardRoomOccupancy({
+      areaId: nextEffectiveAreaId,
+      dateKey: nextDateKey,
+      startTime: nextStart,
+      endTime: nextEnd,
+      exclude: {
+        eventIds: [existing.id],
+        bookingIds: existing.bookingId ? [existing.bookingId] : [],
+      },
+      role: session!.role,
+      allowOverride: false,
+    })
+    if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
   }
 
   const event = await prisma.event.update({

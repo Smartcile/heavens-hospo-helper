@@ -69,12 +69,14 @@ export const BEO_STATUS_VALUES = ['DRAFT', 'TENTATIVE', 'CONFIRMED'] as const
 /**
  * Convert an enquiry into a BEO by advancing its status. Only an ENQUIRY can be
  * converted, and only into a BEO status. Returns the updated event, or null when
- * it is missing / not an enquiry in this venue.
+ * it is missing / not an enquiry in this venue. `extraData` lets the route stamp
+ * an occupancy override in the same write.
  */
 export async function convertEnquiry(
   eventId: string,
   venueId: string | null,
   status: (typeof BEO_STATUS_VALUES)[number],
+  extraData?: Prisma.EventUncheckedUpdateInput,
 ): Promise<EventWithBlocks | null> {
   const event = await prisma.event.findFirst({
     where: {
@@ -89,7 +91,7 @@ export async function convertEnquiry(
 
   const updated = await prisma.event.update({
     where: { id: eventId },
-    data: { status },
+    data: { ...(extraData ?? {}), status } as Prisma.EventUncheckedUpdateInput,
     include: eventInclude,
   })
   await logEventEvent(eventId, 'STATUS', `CONVERTED FROM ENQUIRY TO BEO — ${status}`)

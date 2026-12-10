@@ -5,6 +5,8 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { EVENT_STATUS_VALUES, buildEventData, eventInclude } from '@/lib/events.server'
 import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import { isEventOccupying } from '@/lib/room-occupancy'
+import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 
 /** GET /api/admin/events — list events for a venue, optionally date/status filtered. */
 export async function GET(req: NextRequest) {
@@ -78,13 +80,57 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // Occupancy (#305): a room resolves from the explicit area or the chosen
+  // setup. DRAFT/no-room creation stays free; a CONFIRMED create checks. The
+  // check runs before any write.
+  let resolvedAreaId = typeof data.areaId === 'string' ? data.areaId : null
+  if (!resolvedAreaId && typeof data.setupId === 'string' && data.setupId) {
+    const setup = await prisma.floorPlanSetup.findFirst({
+      where: { id: data.setupId, deletedAt: null },
+      select: { areaId: true },
+    })
+    resolvedAreaId = setup?.areaId ?? null
+  }
+
+  let occupancyStamps: OccupancyStamps | null = null
+  let occupancyAreaName: string | null = null
+  if (
+    resolvedAreaId &&
+    typeof data.status === 'string' &&
+    isEventOccupying(data.status)
+  ) {
+    const guard = await guardRoomOccupancy({
+      areaId: resolvedAreaId,
+      dateKey: (data.eventDate as Date).toISOString().slice(0, 10),
+      startTime: data.startTime == null ? null : String(data.startTime),
+      endTime: data.endTime == null ? null : String(data.endTime),
+      role: session.user.role,
+      actorId: session.user.id,
+      actorName: session.user.name ?? null,
+      reason: body.occupancyOverrideReason,
+    })
+    if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+    occupancyStamps = guard.stamps
+    occupancyAreaName = guard.areaName
+  }
+
+  const history: Array<{ at: string; type: string; note: string }> = [
+    { at: new Date().toISOString(), type: 'CREATED', note: 'EVENT CREATED' },
+  ]
+  if (occupancyStamps) {
+    history.push({
+      at: occupancyStamps.occupancyOverrideAt.toISOString(),
+      type: 'OCCUPANCY_OVERRIDE',
+      note: `ROOM OVERRIDE — ${occupancyAreaName ?? resolvedAreaId ?? ''} · ${occupancyStamps.occupancyOverrideReason}`,
+    })
+  }
+
   const event = await prisma.event.create({
     data: {
       ...(data as Prisma.EventUncheckedCreateInput),
+      ...(occupancyStamps ?? {}),
       venueId: scopedVenueId,
-      history: [
-        { at: new Date().toISOString(), type: 'CREATED', note: 'EVENT CREATED' },
-      ] as Prisma.InputJsonValue,
+      history: history as Prisma.InputJsonValue,
     },
     include: eventInclude,
   })
