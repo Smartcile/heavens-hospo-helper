@@ -48,6 +48,7 @@ interface SyncResult {
   beosSkipped: number
   roomsMapped: boolean
   unmappedSpaces: Array<{ id: number; name: string }>
+  roomClashes?: { open: number; created: number; resolved: number }
   warning?: string
   errors: string[]
 }
@@ -534,6 +535,12 @@ export function IvvySettingsClient({
               ['BEO UNCHANGED', syncResult.beosSkipped],
               ['BOOKINGS', syncResult.bookings],
               ['STATUS', syncResult.ok ? 'OK' : 'FAILED'],
+              [
+                'ROOM CLASHES',
+                syncResult.roomClashes
+                  ? `${syncResult.roomClashes.open} OPEN · +${syncResult.roomClashes.created} / -${syncResult.roomClashes.resolved}`
+                  : '—',
+              ],
             ].map(([label, value]) => (
               <div key={String(label)}>
                 <div className="font-mono text-2xs uppercase text-grey-light">{label}</div>

@@ -142,6 +142,7 @@ describe('IvvySettingsClient', () => {
             beosSkipped: 0,
             roomsMapped: true,
             unmappedSpaces: [{ id: 9, name: 'Terrace' }],
+            roomClashes: { open: 2, created: 1, resolved: 1 },
             errors: [],
           },
         }
@@ -156,6 +157,8 @@ describe('IvvySettingsClient', () => {
     expect(screen.getAllByText('2').length).toBeGreaterThan(0)
     expect(screen.getByText('1 SPACE NOT MAPPED')).toBeTruthy()
     expect(screen.getByText('Terrace (#9)')).toBeTruthy()
+    expect(screen.getByText('ROOM CLASHES')).toBeTruthy()
+    expect(screen.getByText('2 OPEN · +1 / -1')).toBeTruthy()
   })
 
   it('loads iVvy spaces and saves the room map with APPLY ALL', async () => {
