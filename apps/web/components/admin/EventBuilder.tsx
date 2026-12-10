@@ -32,6 +32,11 @@ import { venueNow } from '@/lib/availability'
 import { localDayKey } from '@/lib/date-nav'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl, sanitisePdfFilename } from '@/lib/pdf-actions'
+import {
+  RoomBlockersPanel,
+  type RoomBlockedPayload,
+} from '@/components/admin/RoomBlockersPanel'
+import { occupancyOverrideLabel } from '@/lib/room-occupancy'
 
 export interface BeoBlockRow {
   id: string
@@ -80,6 +85,10 @@ export interface EventDetail {
   changeRequests?: { id: string; kind: string; status: string; message: string }[]
   /** Append-only activity log (CREATED / STATUS / BLOCKS / LLM_PASTE …). */
   history?: EventHistoryEntry[]
+  /** Room occupancy override audit (#305) — every save still re-checks. */
+  occupancyOverrideAt?: string | null
+  occupancyOverrideByName?: string | null
+  occupancyOverrideReason?: string | null
   /** Venue name for the prompt / header; present on the API payload. */
   venue?: { name: string } | null
 }
@@ -181,6 +190,7 @@ export function EventBuilder({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [blockers, setBlockers] = useState<RoomBlockedPayload | null>(null)
   const [dragOver, setDragOver] = useState(false)
 
   const [tplOpen, setTplOpen] = useState(false)
@@ -277,10 +287,15 @@ export function EventBuilder({
     })
   }
 
-  async function save(opts?: { historyNote?: string; draftOverride?: Draft }): Promise<boolean> {
+  async function save(opts?: {
+    historyNote?: string
+    draftOverride?: Draft
+    overrideReason?: string
+  }): Promise<boolean> {
     const d = opts?.draftOverride ?? draft
     setSaving(true)
     setError('')
+    setBlockers(null)
 
     const eventRes = await fetch(`/api/admin/events/${event.id}`, {
       method: 'PUT',
@@ -306,11 +321,18 @@ export function EventBuilder({
         paymentStatus: d.paymentStatus,
         notes: d.notes,
         internalNotes: d.internalNotes,
+        ...(opts?.overrideReason !== undefined
+          ? { occupancyOverrideReason: opts.overrideReason }
+          : {}),
       }),
     })
     if (!eventRes.ok) {
       const body = await eventRes.json().catch(() => ({}))
       setSaving(false)
+      if (body.code === 'ROOM_BLOCKED') {
+        setBlockers(body as RoomBlockedPayload)
+        return false
+      }
       setError(body.error ?? 'COULD NOT SAVE EVENT')
       return false
     }
@@ -390,6 +412,11 @@ export function EventBuilder({
     setPushing(false)
     const d = await r.json().catch(() => ({}))
     if (!r.ok) {
+      if (d.code === 'ROOM_BLOCKED') {
+        setBlockers(d as RoomBlockedPayload)
+        setPushMsg(d.error ?? 'ROOM BLOCKED')
+        return
+      }
       setPushMsg(d.error ?? 'COULD NOT PUSH')
       return
     }
@@ -533,9 +560,27 @@ export function EventBuilder({
         <Button size="sm" onClick={() => save()} loading={saving}>SAVE</Button>
       </div>
 
+      {blockers && (
+        <RoomBlockersPanel
+          payload={blockers}
+          busy={saving}
+          onSubmit={(reason) => void save({ overrideReason: reason })}
+          onCancel={() => setBlockers(null)}
+        />
+      )}
+
       {/* Event header */}
       <div className="border border-grey-mid p-4 space-y-3">
         <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">EVENT DETAILS</h3>
+        {draft.occupancyOverrideAt && (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            {occupancyOverrideLabel(
+              draft.occupancyOverrideAt,
+              draft.occupancyOverrideByName ?? null,
+              draft.occupancyOverrideReason ?? null,
+            )}
+          </p>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <Input label="Name" value={draft.name} onChange={(e) => patch({ name: e.target.value })} />
           <Input label="Type" value={draft.eventType ?? ''} placeholder="WEDDING" onChange={(e) => patch({ eventType: e.target.value })} />

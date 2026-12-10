@@ -152,6 +152,66 @@ describe('EventBuilder', () => {
     })
   })
 
+  it('stops before the blocks save on 409 and retries with the override reason', async () => {
+    let puts = 0
+    globalThis.fetch = vi.fn(async (url: string) => {
+      if (url.endsWith('/blocks')) {
+        return { ok: true, json: async () => ({ saved: [], deleted: 0 }) }
+      }
+      puts += 1
+      if (puts === 1) {
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({
+            error: 'ROOM BLOCKED — FUNCTION ROOM',
+            code: 'ROOM_BLOCKED',
+            canOverride: true,
+            blockers: [
+              {
+                source: 'IVVY',
+                id: 'ce1',
+                roomId: 'a1',
+                roomName: 'FUNCTION ROOM',
+                title: 'SMITH WEDDING',
+                startsAt: '2026-11-14 18:00',
+                endsAt: '2026-11-14 23:00',
+                allDay: false,
+                href: '/admin/calendar',
+              },
+            ],
+          }),
+        }
+      }
+      return { ok: true, json: async () => EVENT }
+    }) as unknown as typeof fetch
+
+    renderBuilder()
+    fireEvent.click(screen.getByText('SAVE'))
+
+    expect(await screen.findByText('ROOM BLOCKED — FUNCTION ROOM')).toBeTruthy()
+    const calls = (globalThis.fetch as unknown as { mock: { calls: [string, { method?: string; body?: string }][] } }).mock.calls
+    expect(calls.filter(([url]) => url.endsWith('/blocks'))).toHaveLength(0)
+    // The builder stays usable behind the panel.
+    expect(screen.getByText('SAVE')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(/REASON \(REQUIRED, MIN 10 CHARACTERS\)/), {
+      target: { value: 'APPROVED BY THE OWNER' },
+    })
+    fireEvent.click(screen.getByText('OVERRIDE AND SAVE'))
+
+    await waitFor(() => {
+      const eventPuts = (globalThis.fetch as unknown as { mock: { calls: [string, { method?: string; body?: string }][] } }).mock.calls
+        .filter(([url, init]) => url === '/api/admin/events/e1' && init?.method === 'PUT')
+      expect(eventPuts).toHaveLength(2)
+      expect(eventPuts[1][1].body).toContain('"occupancyOverrideReason":"APPROVED BY THE OWNER"')
+      expect(
+        (globalThis.fetch as unknown as { mock: { calls: [string][] } }).mock.calls
+          .filter(([url]) => url.endsWith('/blocks')),
+      ).toHaveLength(1)
+    })
+  })
+
   it('opens a BEO PDF variant in the in-app viewer', () => {
     renderBuilder()
     fireEvent.click(screen.getByText('FULL BEO'))
