@@ -486,6 +486,12 @@ Plan a banquet event end to end under **EVENTS → BEO Planner**
   stamped on the record. Pushing a BEO re-checks; if the room is now blocked,
   the push only proceeds when the event already carries an override covering
   those blockers, and the booking inherits the stamp.
+- **Room clash alerts.** An iVvy sync can still import a session or blockout
+  that overlaps a live local booking or BEO. Nothing is cancelled or moved: the
+  dashboard raises a **ROOM CLASHES** alert listing both records with links, and
+  the calendar marks the imported row. Move/cancel the local booking (or let a
+  later sync replace the iVvy event) and the alert clears; a clash whose time
+  has passed stays until an admin **ACK**s it.
 - **Share with the customer.** **SHARE** mints a private link (`/e/<token>`).
   The customer sees the room setup, menu and drinks, dining style, guest count,
   dietary needs, run sheet and pricing — but never your internal notes or
