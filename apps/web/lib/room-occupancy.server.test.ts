@@ -208,7 +208,16 @@ describe('guardRoomOccupancy', () => {
     expect(result).toMatchObject({
       ok: false,
       status: 400,
-      body: { error: 'OVERRIDE REASON MUST BE AT LEAST 10 CHARACTERS' },
+      body: { error: 'OVERRIDE REASON MUST BE 10–500 CHARACTERS' },
+    })
+  })
+
+  it('answers 400 for a too-long admin reason', async () => {
+    const result = await guardRoomOccupancy({ ...QUERY, role: 'ADMIN', reason: 'x'.repeat(501) })
+    expect(result).toMatchObject({
+      ok: false,
+      status: 400,
+      body: { error: 'OVERRIDE REASON MUST BE 10–500 CHARACTERS' },
     })
   })
 

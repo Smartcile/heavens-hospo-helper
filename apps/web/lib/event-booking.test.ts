@@ -171,4 +171,31 @@ describe('pushEventToBookings — room occupancy (#305)', () => {
       }),
     })
   })
+
+  it('refuses a new clash outside the stamped override snapshot', async () => {
+    // The override was granted for a booking that is no longer the blocker
+    // (e.g. a different one arrived after the sync). A stale stamp must not
+    // authorise it; the event needs a fresh override.
+    prisma.event.findFirst.mockResolvedValue(
+      baseEvent({
+        occupancyOverrideAt: new Date('2026-12-01T09:00:00Z'),
+        occupancyOverrideById: 'u1',
+        occupancyOverrideByName: 'ADMIN ONE',
+        occupancyOverrideReason: 'APPROVED BY THE OWNER',
+        occupancyOverrideBlockers: [{ ...BLOCKER, id: 'b-old' }],
+      }),
+    )
+    findRoomBlockers.mockResolvedValue({ area: { id: 'a1', name: 'ROOM A' }, blockers: [BLOCKER] })
+
+    const result = await pushEventToBookings('e1', 'v1')
+
+    expect(result).toEqual({
+      ok: false,
+      reason: 'ROOM_BLOCKED',
+      areaName: 'ROOM A',
+      blockers: [BLOCKER],
+    })
+    expect(prisma.booking.create).not.toHaveBeenCalled()
+    expect(prisma.calendarEvent.upsert).not.toHaveBeenCalled()
+  })
 })

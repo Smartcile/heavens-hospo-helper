@@ -144,7 +144,7 @@ describe('PUT /api/admin/bookings/[id] — room occupancy (#305)', () => {
     guardRoomOccupancy.mockResolvedValue({
       ok: false,
       status: 400,
-      body: { error: 'OVERRIDE REASON MUST BE AT LEAST 10 CHARACTERS' },
+      body: { error: 'OVERRIDE REASON MUST BE 10–500 CHARACTERS' },
     })
     const res = await PUT(
       request({ startTime: '19:00', occupancyOverrideReason: 'TOO SHORT' }),

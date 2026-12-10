@@ -116,4 +116,38 @@ describe('PUT /api/worker/events/[id] — room scope (#189)', () => {
     expect(res.status).toBe(200)
     expect(guardRoomOccupancy).not.toHaveBeenCalled()
   })
+
+  it('passes an unchanged full-field save under an existing clash', async () => {
+    prisma.event.findFirst.mockResolvedValue({
+      id: 'e1',
+      status: 'CONFIRMED',
+      venueId: 'v1',
+      areaId: 'a1',
+      setupId: null,
+      eventDate: new Date('2026-12-12T00:00:00Z'),
+      startTime: '18:00',
+      endTime: '22:00',
+      bookingId: null,
+      setup: null,
+    })
+    areaVisible.mockResolvedValue(true)
+    guardRoomOccupancy.mockResolvedValue({
+      ok: false,
+      status: 409,
+      body: { error: 'ROOM BLOCKED — ROOM A', code: 'ROOM_BLOCKED', canOverride: false, blockers: [] },
+    })
+    const res = await PUT(
+      request({
+        eventDate: '2026-12-12',
+        startTime: '18:00',
+        endTime: '22:00',
+        areaId: 'a1',
+        notes: 'NO NUTS',
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(guardRoomOccupancy).not.toHaveBeenCalled()
+    expect(prisma.event.update).toHaveBeenCalled()
+  })
 })

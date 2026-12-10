@@ -93,6 +93,35 @@ describe('PUT /api/admin/events/[id] — room occupancy (#305)', () => {
     expect(guardRoomOccupancy).not.toHaveBeenCalled()
   })
 
+  it('passes an unchanged full-field save under an existing clash', async () => {
+    // The builder always sends every field. An unchanged room/time must not be
+    // treated as a change, or a sync clash would block notes/block edits.
+    guardRoomOccupancy.mockResolvedValue({ ok: false, status: 409, body: BLOCK })
+    const res = await PUT(
+      request({
+        eventDate: '2026-12-12',
+        startTime: '18:00',
+        endTime: '22:00',
+        areaId: 'a1',
+        notes: 'NO NUTS',
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(guardRoomOccupancy).not.toHaveBeenCalled()
+    expect(prisma.event.update).toHaveBeenCalled()
+  })
+
+  it('blocks a room change even when the time is unchanged', async () => {
+    guardRoomOccupancy.mockResolvedValue({ ok: false, status: 409, body: BLOCK })
+    const res = await PUT(request({ areaId: 'a2' }), params)
+    expect(res.status).toBe(409)
+    expect(guardRoomOccupancy).toHaveBeenCalledWith(
+      expect.objectContaining({ areaId: 'a2', startTime: '18:00', endTime: '22:00' }),
+    )
+    expect(prisma.event.update).not.toHaveBeenCalled()
+  })
+
   it('checks a TENTATIVE → CONFIRMED transition', async () => {
     prisma.event.findFirst.mockResolvedValue({ ...EXISTING, status: 'TENTATIVE' })
     guardRoomOccupancy.mockResolvedValue({ ok: false, status: 409, body: BLOCK })

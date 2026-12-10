@@ -483,8 +483,9 @@ Plan a banquet event end to end under **EVENTS → BEO Planner**
   components, or a component and its combinations), and treats imported iVvy
   sessions/blockouts, live bookings and live BEOs as occupants. The ROOM BLOCKED
   panel names each blocker; an ADMIN may override with a reason, which is
-  stamped on the record. Pushing a BEO re-checks and only proceeds when the
-  event already carries an override.
+  stamped on the record. Pushing a BEO re-checks; if the room is now blocked,
+  the push only proceeds when the event already carries an override covering
+  those blockers, and the booking inherits the stamp.
 - **Share with the customer.** **SHARE** mints a private link (`/e/<token>`).
   The customer sees the room setup, menu and drinks, dining style, guest count,
   dietary needs, run sheet and pricing — but never your internal notes or

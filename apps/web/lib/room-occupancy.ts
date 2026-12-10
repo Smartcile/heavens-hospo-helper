@@ -9,6 +9,8 @@
 // start. A missing start is the day's 00:00; a missing end is the end of that
 // day; an end at/before the start rolls to the next day.
 
+import { formatDateDMY } from '@/lib/date-nav'
+
 export const OCCUPYING_BOOKING_STATUSES = [
   'PENDING',
   'CONFIRMED',
@@ -34,7 +36,7 @@ export interface WallClockRange {
 
 export type OccupancyOverrideValidation =
   | { ok: true; reason: string }
-  | { ok: false; code: 'ADMIN_ONLY' | 'REASON_REQUIRED' }
+  | { ok: false; code: 'ADMIN_ONLY' | 'REASON_REQUIRED' | 'REASON_TOO_LONG' }
 
 export const OCCUPANCY_OVERRIDE_MIN_REASON = 10
 export const OCCUPANCY_OVERRIDE_MAX_REASON = 500
@@ -63,15 +65,16 @@ export function formatWallClock(ms: number): string {
   return `${wallClockDateKey(ms)} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`
 }
 
-/** "HH:mm" (or "H:mm" / "24:00") → minutes from midnight; null when absent/invalid. */
+/** "HH:mm" (optionally "HH:mm:ss", or "H:mm" / "24:00") → minutes from midnight; null when absent/invalid. */
 export function timeToMinutes(value: string | null | undefined): number | null {
   if (typeof value !== 'string') return null
-  const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim())
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(value.trim())
   if (!match) return null
   const h = Number(match[1])
   const m = Number(match[2])
-  if (!Number.isInteger(h) || h < 0 || h > 24 || m < 0 || m > 59) return null
-  if (h === 24 && m !== 0) return null
+  const s = match[3] === undefined ? 0 : Number(match[3])
+  if (!Number.isInteger(h) || h < 0 || h > 24 || m < 0 || m > 59 || s < 0 || s > 59) return null
+  if (h === 24 && (m !== 0 || s !== 0)) return null
   return h * 60 + m
 }
 
@@ -155,6 +158,11 @@ export function isEventOccupying(status: string): boolean {
   return (OCCUPYING_EVENT_STATUSES as readonly string[]).includes(status)
 }
 
+/** Local calendar day of a real instant as "YYYY-MM-DD" (viewer's timezone). */
+function localDateKeyOf(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+
 /** "ROOM OVERRIDE — 12-12-2026 BY NAME · reason" for record headers. */
 export function occupancyOverrideLabel(
   at: Date | string | null,
@@ -162,10 +170,40 @@ export function occupancyOverrideLabel(
   reason: string | null,
 ): string | null {
   if (!at) return null
-  const ms = typeof at === 'string' ? new Date(at).getTime() : at.getTime()
-  if (!Number.isFinite(ms)) return null
-  const date = wallClockDateKey(ms)
-  return `ROOM OVERRIDE — ${date}${byName ? ` BY ${byName}` : ''}${reason ? ` · ${reason}` : ''}`
+  const date = typeof at === 'string' ? new Date(at) : at
+  if (!Number.isFinite(date.getTime())) return null
+  // The stamp is a real instant; render its local day day-first so a NZ
+  // morning override never shows yesterday (formatDateDMY is UTC-key based).
+  const dayFirst = formatDateDMY(localDateKeyOf(date))
+  return `ROOM OVERRIDE — ${dayFirst}${byName ? ` BY ${byName}` : ''}${reason ? ` · ${reason}` : ''}`
+}
+
+export interface OccupancyBlockerKey {
+  source: string
+  id: string
+}
+
+/**
+ * True when every current blocker (matched by source + id) appears in the
+ * stored `occupancyOverrideBlockers` snapshot. Used at push time so an override
+ * granted for an old clash never authorises a different, new clash.
+ */
+export function blockersCoveredBySnapshot(
+  blockers: ReadonlyArray<OccupancyBlockerKey>,
+  snapshot: unknown,
+): boolean {
+  if (blockers.length === 0) return true
+  if (!Array.isArray(snapshot)) return false
+  const stamped = new Set<string>()
+  for (const entry of snapshot) {
+    if (!entry || typeof entry !== 'object') continue
+    const source = (entry as { source?: unknown }).source
+    const id = (entry as { id?: unknown }).id
+    if (typeof source === 'string' && typeof id === 'string') {
+      stamped.add(`${source}:${id}`)
+    }
+  }
+  return blockers.every((blocker) => stamped.has(`${blocker.source}:${blocker.id}`))
 }
 
 /**
@@ -179,11 +217,11 @@ export function validateOccupancyOverride(
 ): OccupancyOverrideValidation {
   if (role !== 'ADMIN') return { ok: false, code: 'ADMIN_ONLY' }
   const trimmed = typeof reason === 'string' ? reason.trim() : ''
-  if (
-    trimmed.length < OCCUPANCY_OVERRIDE_MIN_REASON ||
-    trimmed.length > OCCUPANCY_OVERRIDE_MAX_REASON
-  ) {
+  if (trimmed.length < OCCUPANCY_OVERRIDE_MIN_REASON) {
     return { ok: false, code: 'REASON_REQUIRED' }
+  }
+  if (trimmed.length > OCCUPANCY_OVERRIDE_MAX_REASON) {
+    return { ok: false, code: 'REASON_TOO_LONG' }
   }
   return { ok: true, reason: trimmed }
 }

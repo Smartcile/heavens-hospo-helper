@@ -3,6 +3,7 @@ import { prisma } from '@hospo-ops/db'
 import { venueFromApiKey } from '@/lib/public-api'
 import { availabilityForDate } from '@/lib/service-availability'
 import { seatPartyOnServicePlan, seatFailureMessage } from '@/lib/service-seating.server'
+import { guardRoomOccupancy } from '@/lib/room-occupancy.server'
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -95,6 +96,27 @@ export async function POST(req: NextRequest) {
   })
 
   if (seat.ok) {
+    // The seated layout names the room this booking occupies. Resolve it and
+    // run the save-time occupancy guard BEFORE any write, so the public widget
+    // (API key) can never double-book an occupied room. Public callers cannot
+    // override; a busy room is a plain 409 they can show as "fully booked".
+    const seatSetup = await prisma.floorPlanSetup.findFirst({
+      where: { id: seat.setupId, deletedAt: null },
+      select: { areaId: true },
+    })
+    const areaId = seatSetup?.areaId ?? null
+    if (areaId) {
+      const guard = await guardRoomOccupancy({
+        areaId,
+        dateKey: date,
+        startTime: time,
+        endTime: slot.endTime,
+        role: 'PUBLIC',
+        allowOverride: false,
+      })
+      if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+    }
+
     const calEvent = await prisma.calendarEvent.create({
       data: {
         venueId: venue.id,
@@ -103,12 +125,14 @@ export async function POST(req: NextRequest) {
         title: `${name.trim().toUpperCase()} — ${party} PAX`,
         startsAt: new Date(`${date}T${time}:00`),
         endsAt: new Date(`${date}T${slot.endTime}:00`),
+        areaId,
         floorPlanSlug: seat.floorPlanSlug || undefined,
         floorPlanName: seat.setupName,
       },
     })
     bookingData.calendarEventId = calEvent.id
     bookingData.seatingSetupId = seat.setupId
+    bookingData.areaId = areaId
     bookingData.tables = { create: seat.itemIds.map((id) => ({ setupItemId: id })) }
   } else if (seat.reason !== 'NO_PLAN') {
     return NextResponse.json({ error: seatFailureMessage(seat.reason, party) }, { status: 422 })

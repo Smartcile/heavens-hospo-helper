@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  createBookingAreaStore,
   runBookingAreaMigration,
   type BookingAreaCandidate,
   type BookingAreaMigrationStore,
@@ -87,5 +88,78 @@ describe('booking area backfill (#305)', () => {
     ])
     await runBookingAreaMigration(store)
     expect(assigned).toEqual([{ bookingId: 'legacy', areaId: 'a1' }])
+  })
+})
+
+describe('createBookingAreaStore (Prisma-backed)', () => {
+  type StorePrisma = Parameters<typeof createBookingAreaStore>[0]
+
+  function fakePrisma(updateCount = 1) {
+    const bookingFindMany = vi.fn().mockResolvedValue([
+      { id: 'b1', seatingSetupId: 's1' },
+      { id: 'b2', seatingSetupId: 's2' },
+      { id: 'b3', seatingSetupId: null },
+      { id: 'b4', seatingSetupId: 's4' },
+      { id: 'b5', seatingSetupId: 's5' },
+    ])
+    const setupFindMany = vi.fn().mockResolvedValue([
+      { id: 's1', areaId: 'a1', deletedAt: null },
+      { id: 's2', areaId: 'a2', deletedAt: new Date('2026-01-01T00:00:00Z') },
+      { id: 's5', areaId: null, deletedAt: null },
+    ])
+    const updateMany = vi.fn().mockResolvedValue({ count: updateCount })
+    const $transaction = vi.fn(async (ops: Array<Promise<unknown>>) => Promise.all(ops))
+    const prisma = {
+      booking: { findMany: bookingFindMany, updateMany },
+      floorPlanSetup: { findMany: setupFindMany },
+      $transaction,
+    } as unknown as StorePrisma
+    return { prisma, bookingFindMany, setupFindMany, updateMany, $transaction }
+  }
+
+  it('reads only NULL-area bookings, batches the setups, and updates only stampable rows', async () => {
+    const { prisma, bookingFindMany, setupFindMany, updateMany, $transaction } = fakePrisma()
+
+    const result = await runBookingAreaMigration(createBookingAreaStore(prisma))
+
+    // Only legacy rows can be candidates; a non-null area is never read.
+    expect(bookingFindMany).toHaveBeenCalledWith({
+      where: { areaId: null },
+      select: { id: true, seatingSetupId: true },
+    })
+    // One batched setup query with deduped ids.
+    expect(setupFindMany).toHaveBeenCalledTimes(1)
+    expect(setupFindMany).toHaveBeenCalledWith({
+      where: { id: { in: ['s1', 's2', 's4', 's5'] } },
+      select: { id: true, areaId: true, deletedAt: true },
+    })
+
+    expect(result).toEqual({
+      scanned: 5,
+      assigned: 1,
+      skippedNoSetup: 1,
+      skippedDeletedSetup: 2,
+      skippedNoArea: 1,
+    })
+    expect($transaction).toHaveBeenCalledTimes(1)
+    expect(updateMany).toHaveBeenCalledTimes(1)
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'b1', areaId: null },
+      data: { areaId: 'a1' },
+    })
+  })
+
+  it('reports zero assigned when the conditional write loses a race to a staff save', async () => {
+    const { prisma, updateMany } = fakePrisma(0)
+    const store = createBookingAreaStore(prisma)
+
+    const assigned = await store.assign([{ bookingId: 'b1', areaId: 'a1' }])
+
+    expect(assigned).toBe(0)
+    // The NULL guard is what protects a concurrent staff re-save.
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: 'b1', areaId: null },
+      data: { areaId: 'a1' },
+    })
   })
 })

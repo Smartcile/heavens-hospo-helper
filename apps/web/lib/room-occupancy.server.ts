@@ -327,7 +327,7 @@ export async function guardRoomOccupancy(input: GuardRoomOccupancyInput): Promis
     return {
       ok: false,
       status: 400,
-      body: { error: 'OVERRIDE REASON MUST BE AT LEAST 10 CHARACTERS' },
+      body: { error: 'OVERRIDE REASON MUST BE 10–500 CHARACTERS' },
     }
   }
 

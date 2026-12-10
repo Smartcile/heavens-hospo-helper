@@ -198,7 +198,7 @@ describe('POST /api/admin/bookings — room occupancy (#305)', () => {
     guardRoomOccupancy.mockResolvedValue({
       ok: false,
       status: 400,
-      body: { error: 'OVERRIDE REASON MUST BE AT LEAST 10 CHARACTERS' },
+      body: { error: 'OVERRIDE REASON MUST BE 10–500 CHARACTERS' },
     })
     const res = await POST(holdRequest('a1', 'TOO SHORT', { venueId: 'v1' }))
     expect(res.status).toBe(400)

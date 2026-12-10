@@ -69,25 +69,30 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
-  // Occupancy (#305). Re-check when the room/time/setup changes or a
-  // non-occupying status becomes occupying. Notes/history/blocks-only saves do
-  // not re-check. Excludes this event and its linked Booking, so a pushed BEO
-  // never blocks its own event (or vice versa).
-  const touchesRoomOrTime =
-    body.eventDate !== undefined ||
-    body.startTime !== undefined ||
-    body.endTime !== undefined ||
-    body.areaId !== undefined ||
-    body.setupId !== undefined
+  // Occupancy (#305). Re-check only when the effective room/time/setup
+  // actually changes, or a non-occupying status becomes occupying. A builder
+  // save always sends every field, so presence alone must never re-check —
+  // otherwise a clash introduced by a later sync would block unrelated notes
+  // and block edits. Excludes this event and its linked Booking, so a pushed
+  // BEO never blocks its own event (or vice versa).
   const nextStatus = typeof data.status === 'string' ? data.status : existing.status
-  const becameOccupying = !isEventOccupying(existing.status) && isEventOccupying(nextStatus)
-  let occupancyStamps: OccupancyStamps | null = null
-  let occupancyAreaName: string | null = null
-  if ((touchesRoomOrTime || becameOccupying) && isEventOccupying(nextStatus)) {
-    const nextAreaId =
-      data.areaId !== undefined ? (data.areaId as string | null) : existing.areaId
-    let nextSetupAreaId: string | null =
-      data.setupId !== undefined ? null : existing.setup?.areaId ?? null
+  const nextDateKey =
+    data.eventDate instanceof Date
+      ? data.eventDate.toISOString().slice(0, 10)
+      : existing.eventDate.toISOString().slice(0, 10)
+  const nextStart =
+    body.startTime !== undefined
+      ? data.startTime == null ? null : String(data.startTime)
+      : existing.startTime
+  const nextEnd =
+    body.endTime !== undefined
+      ? data.endTime == null ? null : String(data.endTime)
+      : existing.endTime
+  const nextAreaId =
+    data.areaId !== undefined ? (data.areaId as string | null) : existing.areaId
+  let nextSetupAreaId: string | null = existing.setup?.areaId ?? null
+  if (data.setupId !== undefined && data.setupId !== existing.setupId) {
+    nextSetupAreaId = null
     if (typeof data.setupId === 'string' && data.setupId) {
       const setup = await prisma.floorPlanSetup.findFirst({
         where: { id: data.setupId, deletedAt: null, floorPlan: { venueId: existing.venueId, deletedAt: null } },
@@ -95,35 +100,39 @@ export async function PUT(req: NextRequest, { params }: Params) {
       })
       nextSetupAreaId = setup?.areaId ?? null
     }
-    const effectiveAreaId = nextAreaId ?? nextSetupAreaId
-    if (effectiveAreaId) {
-      const guard = await guardRoomOccupancy({
-        areaId: effectiveAreaId,
-        dateKey:
-          data.eventDate instanceof Date
-            ? data.eventDate.toISOString().slice(0, 10)
-            : existing.eventDate.toISOString().slice(0, 10),
-        startTime:
-          body.startTime !== undefined
-            ? data.startTime == null ? null : String(data.startTime)
-            : existing.startTime,
-        endTime:
-          body.endTime !== undefined
-            ? data.endTime == null ? null : String(data.endTime)
-            : existing.endTime,
-        exclude: {
-          eventIds: [existing.id],
-          bookingIds: existing.bookingId ? [existing.bookingId] : [],
-        },
-        role: session.user.role,
-        actorId: session.user.id,
-        actorName: session.user.name ?? null,
-        reason: body.occupancyOverrideReason,
-      })
-      if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
-      occupancyStamps = guard.stamps
-      occupancyAreaName = guard.areaName
-    }
+  }
+  const existingEffectiveAreaId = existing.areaId ?? existing.setup?.areaId ?? null
+  const nextEffectiveAreaId = nextAreaId ?? nextSetupAreaId
+  const roomOrTimeChanged =
+    nextDateKey !== existing.eventDate.toISOString().slice(0, 10) ||
+    nextStart !== existing.startTime ||
+    nextEnd !== existing.endTime ||
+    nextEffectiveAreaId !== existingEffectiveAreaId
+  const becameOccupying = !isEventOccupying(existing.status) && isEventOccupying(nextStatus)
+  let occupancyStamps: OccupancyStamps | null = null
+  let occupancyAreaName: string | null = null
+  if (
+    (roomOrTimeChanged || becameOccupying) &&
+    isEventOccupying(nextStatus) &&
+    nextEffectiveAreaId
+  ) {
+    const guard = await guardRoomOccupancy({
+      areaId: nextEffectiveAreaId,
+      dateKey: nextDateKey,
+      startTime: nextStart,
+      endTime: nextEnd,
+      exclude: {
+        eventIds: [existing.id],
+        bookingIds: existing.bookingId ? [existing.bookingId] : [],
+      },
+      role: session.user.role,
+      actorId: session.user.id,
+      actorName: session.user.name ?? null,
+      reason: body.occupancyOverrideReason,
+    })
+    if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+    occupancyStamps = guard.stamps
+    occupancyAreaName = guard.areaName
   }
   if (occupancyStamps) Object.assign(data, occupancyStamps)
 

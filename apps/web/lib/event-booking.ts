@@ -16,6 +16,7 @@ import {
 } from '@/lib/service-seating.server'
 import { computeEventTotals, type EventBlockLike } from '@/lib/event-pricing'
 import { logEventEvent } from '@/lib/events.server'
+import { blockersCoveredBySnapshot } from '@/lib/room-occupancy'
 import {
   findRoomBlockers,
   occupancyStampsFromEvent,
@@ -143,8 +144,10 @@ export async function pushEventToBookings(
     null
 
   // Occupancy (#305): a sync can introduce a clash after the event was saved,
-  // so push re-checks. The event's own override stamps are the only way
-  // through; they are copied onto the booking it creates/updates.
+  // so push re-checks. An existing override only authorises the exact blockers
+  // it was granted for: every current blocker must appear in the stamped
+  // snapshot (source + id). A new clash needs the event re-saved with a fresh
+  // override. The stamps are copied onto the booking it creates/updates.
   const eventStamps = occupancyStampsFromEvent(event)
   if (roomId) {
     const blocked = await findRoomBlockers({
@@ -157,12 +160,17 @@ export async function pushEventToBookings(
         bookingIds: event.bookingId ? [event.bookingId] : [],
       },
     })
-    if (blocked.blockers.length > 0 && !eventStamps) {
-      return {
-        ok: false,
-        reason: 'ROOM_BLOCKED',
-        areaName: blocked.area?.name ?? 'ROOM',
-        blockers: blocked.blockers,
+    if (blocked.blockers.length > 0) {
+      const stillCovered =
+        !!eventStamps &&
+        blockersCoveredBySnapshot(blocked.blockers, event.occupancyOverrideBlockers)
+      if (!stillCovered) {
+        return {
+          ok: false,
+          reason: 'ROOM_BLOCKED',
+          areaName: blocked.area?.name ?? 'ROOM',
+          blockers: blocked.blockers,
+        }
       }
     }
   }
