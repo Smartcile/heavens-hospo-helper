@@ -10,6 +10,8 @@ import { ProgressBar } from '@/components/ui/ProgressBar'
 import { Badge } from '@/components/ui/Badge'
 import { Panel } from '@/components/ui/Panel'
 import { formatDateTime, formatDate } from '@/lib/utils'
+import { RoomClashesWidget } from '@/components/admin/RoomClashesWidget'
+import type { RoomClashWidget } from '@/lib/room-clashes'
 import {
   DASHBOARD_WIDGETS,
   moveWidget,
@@ -75,6 +77,7 @@ interface WidgetExtra {
     percent: number
     stage: string
   } | null
+  roomClashes: RoomClashWidget | null
 }
 
 export function DashboardClient({ role }: { role: string }) {
@@ -190,11 +193,13 @@ export function DashboardClient({ role }: { role: string }) {
         if (extra?.weather?.tomorrow?.verdict) weatherDays.push({ label: 'TOMORROW', day: extra.weather.tomorrow })
         const weatherBad = weatherDays.filter((w) => w.day.verdict === 'BAD')
         const weatherGood = weatherDays.filter((w) => w.day.verdict === 'GOOD')
+        const roomClashCount = extra?.roomClashes?.count ?? 0
         if (
           missed === 0 &&
           pending === 0 &&
           !parkingWarning &&
           !swiftPosWarning &&
+          roomClashCount === 0 &&
           weatherBad.length === 0
         ) {
           return (
@@ -212,7 +217,7 @@ export function DashboardClient({ role }: { role: string }) {
             </Panel>
           )
         }
-        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || weatherBad.length > 0
+        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || roomClashCount > 0 || weatherBad.length > 0
         return (
           <Panel padding="lg" className={`${danger ? 'status-bar-danger' : 'status-bar-warning'} h-full`}>
             <p className={`font-mono text-sm uppercase tracking-wider ${danger ? 'text-danger' : 'text-warning'}`}>
@@ -243,9 +248,17 @@ export function DashboardClient({ role }: { role: string }) {
                 SWIFT POS LINK — {swiftPosWarning.message}
               </p>
             )}
+            {roomClashCount > 0 && (
+              <p className="font-mono text-xs text-danger mt-1">
+                {roomClashCount} ROOM CLASH{roomClashCount === 1 ? '' : 'ES'} — IVVY VS LOCAL
+              </p>
+            )}
           </Panel>
         )
       }
+
+      case 'ROOM_CLASHES':
+        return <RoomClashesWidget data={extra?.roomClashes ?? null} />
 
       case 'PROGRESS':
         return (
