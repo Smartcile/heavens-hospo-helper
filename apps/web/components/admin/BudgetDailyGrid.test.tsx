@@ -151,6 +151,23 @@ describe('BudgetDailyGrid (#295)', () => {
     expect(screen.getByText('1× RESTAURANT')).toBeTruthy()
   })
 
+  it('keeps the visible breakdown lines whole-dollar and summing to the day (never $100)', () => {
+    const days = DAY_INPUTS.map((d) => (d.id === 'd1' ? { ...d, pinnedAmount: 3150 } : d))
+    renderGrid({
+      days,
+      result: makeResult(days),
+      allocations: days.map((d) => ({
+        categoryId: 'rev',
+        budgetDayId: d.id,
+        amount: d.isWorkingDay ? (d.pinnedAmount ?? 2000) : 0,
+        note: '',
+      })),
+      breakdownCategories: [{ id: 'bev', name: 'BEV', departmentId: '', percentage: 30 }],
+    })
+    // 30% of $3,150 = $945, remainder $2,205 — the two lines add up to the day.
+    expect(screen.getByText('BEV: $945 | REMAINDER: $2,205')).toBeTruthy()
+  })
+
   it('warns visibly when pins exceed the budget', () => {
     const pinned = DAY_INPUTS.map((d) => (d.isWorkingDay ? { ...d, pinnedAmount: 60000 } : d))
     renderGrid({ days: pinned, result: makeResult(pinned), totalBudget: 50000 })

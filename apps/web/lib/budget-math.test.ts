@@ -69,14 +69,16 @@ describe('generateDailyBudgetsNormalized — pinned and closed days (#295)', () 
     const result = generateDailyBudgetsNormalized(50000, [revenueCat], defaultWeights, days, undefined, pins)
 
     expect(dayTotal(result, firstWorking.id)).toBe(5000.5)
-    // The month still reconciles exactly — pins are never $500-rounded.
-    expect(result.metadata.allocatedTotal).toBe(50000)
-    expect(result.metadata.variance).toBe(0)
+    // Pins are exact; the residual is a $100 step, so the month lands on the
+    // nearest $100 to the target after pins and the variance carries the 50c.
+    expect(result.metadata.allocatedTotal).toBe(50000.5)
+    expect(result.metadata.variance).toBe(0.5)
 
-    const unpinnedTotal = result.allocations
-      .filter((a) => a.isWorkingDay && a.dayId !== firstWorking.id)
-      .reduce((sum, a) => sum + a.dayTotal, 0)
-    expect(Math.round(unpinnedTotal * 100) / 100).toBe(44999.5)
+    const unpinned = result.allocations.filter((a) => a.isWorkingDay && a.dayId !== firstWorking.id)
+    const unpinnedTotal = unpinned.reduce((sum, a) => sum + a.dayTotal, 0)
+    expect(Math.round(unpinnedTotal * 100) / 100).toBe(45000)
+    // Every generated (non-pinned) day is a $100 multiple.
+    expect(unpinned.every((a) => a.dayTotal % 100 === 0)).toBe(true)
   })
 
   it('pins beat legacy existingAllocations', () => {
@@ -133,31 +135,50 @@ describe('generateDailyBudgetsNormalized — pinned and closed days (#295)', () 
     expect(result.metadata.variance).toBe(-47000)
   })
 
-  it('exact total with a non-round pin and an empty pin map', () => {
+  it('lands a non-round pin on the nearest $100 with a sub-$50 variance', () => {
     const days = makeDays(2026, 7, 31)
     const firstWorking = days.find((d) => d.isWorkingDay)!
     const pinned = generateDailyBudgetsNormalized(
       50000, [revenueCat], defaultWeights, days, undefined, new Map([[firstWorking.id, 1234.56]])
     )
-    expect(pinned.metadata.allocatedTotal).toBe(50000)
+    // Nearest $100 to (50,000 − 1,234.56) plus the exact pin.
+    expect(pinned.metadata.allocatedTotal).toBe(50034.56)
+    expect(Math.abs(pinned.metadata.variance)).toBeLessThanOrEqual(50)
+    expect(
+      pinned.allocations
+        .filter((a) => a.isWorkingDay && a.dayId !== firstWorking.id)
+        .every((a) => a.dayTotal % 100 === 0)
+    ).toBe(true)
 
     const auto = generateDailyBudgetsNormalized(50000, [revenueCat], defaultWeights, days, undefined, new Map())
     expect(auto.metadata.allocatedTotal).toBe(50000)
     expect(auto.metadata.variance).toBe(0)
   })
 
-  it('legacy no-pin calls keep the $500-step behaviour', () => {
+  it('legacy no-pin calls keep the $100-step behaviour', () => {
     const days = makeDays(2026, 7, 31)
     const result = generateDailyBudgetsNormalized(50321, [revenueCat], defaultWeights, days)
     const pinnedStyle = generateDailyBudgetsNormalized(50321, [revenueCat], defaultWeights, days, undefined, new Map())
-    // The exact-residual path only applies when a pin map is supplied.
-    expect(result.metadata.allocatedTotal).toBe(50500)
-    expect(pinnedStyle.metadata.allocatedTotal).toBe(50321)
-    expect(result.metadata.allocatedTotal % 500).toBe(0)
+    // The $100-rounded residual path only applies when a pin map is supplied.
+    expect(result.metadata.allocatedTotal % 100).toBe(0)
+    expect(result.metadata.allocatedTotal).toBeGreaterThanOrEqual(50321)
+    expect(pinnedStyle.metadata.allocatedTotal).toBe(50300)
+    expect(pinnedStyle.metadata.variance).toBe(-21)
+  })
+
+  it('legacy no-pin top-up steps in whole $100 until the target is met', () => {
+    // 23 July weekdays at 48,990 / 23 = $2,130 → rounds down to $2,100 each
+    // ($48,300), so the legacy path tops up in $100 steps to $49,000.
+    const days = makeDays(2026, 7, 31)
+    const result = generateDailyBudgetsNormalized(48990, [revenueCat], defaultWeights, days)
+    expect(result.metadata.allocatedTotal).toBe(49000)
+    expect(result.metadata.allocatedTotal).toBeGreaterThanOrEqual(48990)
+    expect(result.metadata.allocatedTotal).toBeLessThan(48990 + 100)
+    expect(result.allocations.every((a) => !a.isWorkingDay || a.dayTotal % 100 === 0)).toBe(true)
   })
 
   it('takes back rounding overshoot instead of overspending (negative residual)', () => {
-    // 22 Mondays at weight 15: each rounds $2,272.73 up to $2,500 → $55,000.
+    // 22 Mondays at weight 15: each rounds $2,272.73 up to $2,300 → $50,600.
     const days: DayInput[] = Array.from({ length: 22 }, (_, i) => ({
       id: `m${i + 1}`,
       date: new Date(Date.UTC(2026, 6, i + 1)),
@@ -169,13 +190,43 @@ describe('generateDailyBudgetsNormalized — pinned and closed days (#295)', () 
 
     expect(result.metadata.allocatedTotal).toBe(50000)
     expect(result.metadata.variance).toBe(0)
-    // The $5,000 overshoot is removed from the highest-weight (earliest) days,
+    // The $600 overshoot is removed from the highest-weight (earliest) day,
     // never leaving a negative day.
     const totals = result.allocations.map((a) => a.dayTotal)
     expect(totals.every((t) => t >= 0)).toBe(true)
     expect(totals.reduce((sum, t) => sum + t, 0)).toBe(50000)
-    expect(totals.slice(0, 2)).toEqual([0, 0])
-    expect(totals[2]).toBe(2500)
+    expect(totals[0]).toBe(1700)
+    expect(totals.slice(1).every((t) => t === 2300)).toBe(true)
+  })
+
+  it('lands a target that is not a multiple of $100 on the nearest $100 with a sub-$50 variance', () => {
+    const days = makeDays(2026, 7, 31)
+    const result = generateDailyBudgetsNormalized(50321, [revenueCat], defaultWeights, days, undefined, new Map())
+    expect(result.metadata.allocatedTotal).toBe(50300)
+    expect(result.metadata.variance).toBe(-21)
+    expect(result.allocations.every((a) => !a.isWorkingDay || a.dayTotal % 100 === 0)).toBe(true)
+  })
+
+  it('pin + non-round target: unpinned days stay on-grid and the variance carries the difference', () => {
+    const days = makeDays(2026, 7, 31)
+    const firstWorking = days.find((d) => d.isWorkingDay)!
+    const pins = new Map([[firstWorking.id, 5000]])
+    const result = generateDailyBudgetsNormalized(50321, [revenueCat], defaultWeights, days, undefined, pins)
+
+    expect(dayTotal(result, firstWorking.id)).toBe(5000)
+    expect(result.metadata.allocatedTotal).toBe(50300)
+    expect(result.metadata.variance).toBe(-21)
+    const unpinned = result.allocations.filter((a) => a.isWorkingDay && a.dayId !== firstWorking.id)
+    expect(Math.round(unpinned.reduce((sum, a) => sum + a.dayTotal, 0) * 100) / 100).toBe(45300)
+    expect(unpinned.every((a) => a.dayTotal % 100 === 0)).toBe(true)
+  })
+
+  it('keeps floating-point cents in check: target 50,050.55 lands on $50,100 with +$49.45', () => {
+    const days = makeDays(2026, 7, 31)
+    const result = generateDailyBudgetsNormalized(50050.55, [revenueCat], defaultWeights, days, undefined, new Map())
+    expect(result.metadata.allocatedTotal).toBe(50100)
+    expect(result.metadata.variance).toBe(49.45)
+    expect(result.allocations.every((a) => !a.isWorkingDay || a.dayTotal % 100 === 0)).toBe(true)
   })
 })
 
@@ -223,5 +274,19 @@ describe('computeBreakdowns', () => {
     if (working) {
       expect(working.breakdowns).toEqual([])
     }
+  })
+
+  it('keeps breakdown lines at whole dollars (not the $100 day step) and preserves the day total', () => {
+    const days = makeDays(2026, 7, 31)
+    const firstWorking = days.find((d) => d.isWorkingDay)!
+    const result = generateDailyBudgetsNormalized(
+      50000, [revenueCat], defaultWeights, days, undefined, new Map([[firstWorking.id, 2500]])
+    )
+    const withBreakdowns = computeBreakdowns(result, [{ id: 'bev', name: 'BEVERAGE', percentage: 30 }])
+    const day = withBreakdowns.allocations.find((a) => a.dayId === firstWorking.id)!
+    expect(day.revenue).toBe(2500)
+    // 30% of $2,500 is $750 — whole-dollar, not rounded to a $500/$1,000 step.
+    expect(day.breakdowns[0].amount).toBe(750)
+    expect(withBreakdowns.metadata).toEqual(result.metadata)
   })
 })

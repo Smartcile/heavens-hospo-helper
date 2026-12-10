@@ -108,7 +108,11 @@ export function computeBreakdowns(
       for (const cat of breakdownCategories) {
         if (cat.percentage <= 0) continue
         const raw = revenue * (cat.percentage / 100)
-        const amount = Math.round(raw / ROUND_TO) * ROUND_TO
+        // Breakdown lines are whole-dollar splits, NOT the day-total step — the
+        // visible grid text (`BudgetDailyGrid.buildBreakdownText`) rounds each
+        // percentage to whole dollars and adds a REMAINDER so the lines sum to
+        // the day. This helper matches that renderer.
+        const amount = roundNearest(raw, BREAKDOWN_ROUND_TO)
         breakdowns.push({
           categoryId: cat.id,
           categoryName: cat.name,
@@ -133,7 +137,10 @@ export function computeBreakdowns(
   return { allocations, metadata: result.metadata }
 }
 
-const ROUND_TO = 500
+/** Every generated day total is a multiple of this (nearest $100). */
+const DAY_ROUND_TO = 100
+/** Breakdown lines are whole-dollar; see `computeBreakdowns`. */
+const BREAKDOWN_ROUND_TO = 1
 
 function roundNearest(value: number, nearest: number): number {
   return Math.round(value / nearest) * nearest
@@ -174,7 +181,7 @@ export function generateDailyBudgets(
       if (cat.percentage <= 0) continue
       const catMonthly = totalBudget * (cat.percentage / 100)
       const raw = catMonthly * (dayWeight / 100)
-      const rounded = roundNearest(raw, ROUND_TO)
+      const rounded = roundNearest(raw, DAY_ROUND_TO)
 
       dayResult.allocations.push({
         categoryId: cat.id,
@@ -228,7 +235,8 @@ export function generateDailyBudgetsNormalized(
 
   // A pin is a durable day total: it wins over `existingAllocations`, is paid
   // out on `categories[0]` (the caller always passes one REVENUE category) and
-  // is never $500-rounded. A closed day is never pinned, even if one is sent.
+  // is never rounded (pins keep their exact amount, cents included). A closed
+  // day is never pinned, even if one is sent.
   function pinFor(day: DayInput): number | null {
     if (!day.isWorkingDay || !pinnedAmounts) return null
     const raw = pinnedAmounts.get(day.id)
@@ -312,7 +320,7 @@ export function generateDailyBudgetsNormalized(
       if (cat.percentage <= 0) continue
       const catMonthly = remaining * (cat.percentage / 100)
       const raw = catMonthly * normalizedWeight
-      let rounded = roundNearest(raw, ROUND_TO)
+      let rounded = roundNearest(raw, DAY_ROUND_TO)
 
       if (existingAmount !== undefined && existingAmount !== rounded && categories.length === 1) {
         rounded = existingAmount
@@ -341,11 +349,15 @@ export function generateDailyBudgetsNormalized(
     )
 
   if (pinnedAmounts !== undefined) {
-    // Exact residual correction (pins present, so the month must reconcile).
+    // $100-rounded residual correction (the UI always supplies a pin map).
     // Positive remainder lands on the highest-weight open/unpinned day
-    // (earliest date on ties). Rounding can overshoot, so a negative remainder
-    // is taken back from the same priority order and never below zero.
-    let residual = roundMoney(totalBudget - totalAllocated)
+    // (earliest date on ties). Every generated day is a $100 multiple, so the
+    // month lands on the nearest $100 to the target (after pins); the real
+    // difference is carried by the metadata VARIANCE (≤ $50, plus any pin
+    // cents), never forced into an odd day. Rounding can still overshoot, so a
+    // negative remainder is taken back from the same priority order and never
+    // below zero.
+    let residual = roundNearest(roundMoney(totalBudget - totalAllocated), DAY_ROUND_TO)
     if (residual > 0) {
       const target = byPriority()[0]
       if (target && target.allocations.length > 0) {
@@ -367,7 +379,7 @@ export function generateDailyBudgetsNormalized(
       }
     }
   } else if (totalAllocated < totalBudget) {
-    // Legacy $500-step top-up for callers that do not pass a pin map. Guard
+    // Legacy $100-step top-up for callers that do not pass a pin map. Guard
     // the empty pool: today's `priorityDays[idx % 0]` would crash.
     const priorityDays = byPriority()
     if (priorityDays.length > 0) {
@@ -375,9 +387,9 @@ export function generateDailyBudgetsNormalized(
       while (totalAllocated < totalBudget) {
         const day = priorityDays[idx % priorityDays.length]
         if (!day.allocations[0]) break
-        day.allocations[0].amount += ROUND_TO
-        day.dayTotal += ROUND_TO
-        totalAllocated += ROUND_TO
+        day.allocations[0].amount += DAY_ROUND_TO
+        day.dayTotal += DAY_ROUND_TO
+        totalAllocated += DAY_ROUND_TO
         idx++
         // Defensive: never spin forever on a pathological input.
         if (idx > priorityDays.length * 1000) break
