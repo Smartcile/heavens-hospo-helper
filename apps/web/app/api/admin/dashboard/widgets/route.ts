@@ -11,6 +11,8 @@ import { ftpHealthForVenue, worstFtpHealth } from '@/lib/ftp-health-state.server
 import { swiftPosHealthForVenue } from '@/lib/swiftpos-health.server'
 import { getVenueWeather } from '@/lib/weather.server'
 import { localDateKey } from '@/lib/weather'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { listRoomClashes } from '@/lib/room-clashes.server'
 
 // Data for the draggable dashboard modules that the core /api/admin/dashboard
 // payload doesn't carry: today's bookings/orders, upcoming events, open
@@ -31,7 +33,7 @@ export async function GET(req: NextRequest) {
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
   const today = getTodayDate(venue.timezone ?? 'Pacific/Auckland')
 
-  const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth, swiftPosHealth, weatherResult] = await Promise.all([
+  const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth, swiftPosHealth, weatherResult, roomClashes] = await Promise.all([
     prisma.booking.findMany({
       where: { venueId, deletedAt: null, date: today, status: { notIn: ['CANCELLED', 'NO_SHOW'] } },
       orderBy: { startTime: 'asc' },
@@ -72,6 +74,9 @@ export async function GET(req: NextRequest) {
     // Weather runs in the same fan-out with a short cap so it can never hold
     // the rest of the dashboard hostage; failure simply omits the entry.
     getVenueWeather(venueId, { days: 3, timeoutMs: 2000 }).catch(() => null),
+    // Room clashes (#306): dashboard reads revalidate only OPEN rows and never
+    // run a full scan or call iVvy. A failure omits the widget, never the page.
+    listRoomClashes(venueId, { accessibleVenueIds: getAccessibleVenueIds(session) }).catch(() => null),
   ])
 
   const scan2PayHealth =
@@ -166,5 +171,6 @@ export async function GET(req: NextRequest) {
     swiftPosHealth,
     weather,
     tips,
+    roomClashes,
   })
 }

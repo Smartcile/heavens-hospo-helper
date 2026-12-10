@@ -56,6 +56,7 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<li><strong>TRAINING STATUS</strong> — people with missing or out-of-date guides.</li>',
       '<li><strong>PAR / STOCK ALERTS</strong> and <strong>FOOD SAFETY ALERTS</strong> — items below par and any open safety alert.</li>',
       '<li><strong>LIVE FLOOR</strong> — who is clocked in right now.</li>',
+      '<li><strong>ROOM CLASHES</strong> — imported iVvy sessions or blockouts that overlap a live local booking or BEO.</li>',
       '<li><strong>MISSED TASKS — 7 DAYS</strong> — jobs that were due but never completed.</li>',
       '<li><strong>RECENT ACTIVITY</strong> and <strong>BY DEPARTMENT</strong> — the latest changes and a department-by-department progress split.</li>',
       '</ul>',
@@ -70,6 +71,9 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '</ol>',
       '<h3>What to do with attention items</h3>',
       '<p>Anything overdue, below par or out of range is surfaced here first. Click through to the page that owns it and fix it at the source; the dashboard updates the next time it loads.</p>',
+      '<h3>Room clashes (iVvy and local)</h3>',
+      '<p>After every clean iVvy sync (and whenever you press <strong>RESCAN</strong>) HHH checks each imported session and blockout against live local bookings and BEOs in the same room family. The <strong>ROOM CLASHES</strong> block names the room, both records and their times, and links straight to the iVvy day and the local booking or BEO. The imported iVvy row also shows a ⚠ on the calendar chip and a <strong>CLASH</strong> badge in the day view.</p>',
+      '<p>Detection never changes either record — fix it by moving or cancelling the local booking/BEO, or by updating the event in iVvy and letting the next sync replace it. The clash then clears itself. A clash whose time has passed stays visible until an admin <strong>ACK</strong>s it; acknowledging a past clash closes it (kept in history), while acknowledging a live or future clash only marks it as seen — it stays until the conflict is actually fixed. <strong>UNACK</strong> clears that mark.</p>',
     ].join(''),
   },
   {
@@ -270,6 +274,7 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<h3>Room occupancy</h3>',
       '<p>A booking or BEO cannot be saved into a room that is already occupied. HHH checks the room family before writing: a combined room checks its components, and a component room checks the combinations it belongs to. Siblings never block. Blockers are imported iVvy sessions and blockouts (<strong>IVVY</strong>), live local bookings and live BEO events; cancelled, no-show and soft-deleted records never block. The 18:00–20:00 window does not block a 20:00 start.</p>',
       '<p>When a save is refused the <strong>ROOM BLOCKED</strong> panel names every blocker with its room, title and time, and links to the record. An <strong>ADMIN</strong> can override with a reason of at least 10 characters; the reason and the blockers are stamped on the record as <strong>ROOM OVERRIDE — date BY name · reason</strong>. Managers cannot override. Every later save checks again — the stamp is audit, not a licence. Overriding a BEO lets a later <strong>PUSH NOW</strong> through while those blockers are unchanged; a new clash needs a fresh override, and the booking inherits the same stamp.</p>',
+      '<p>The reverse can still happen: an iVvy sync can import a session or blockout after your booking already exists. Nothing is cancelled or moved — the dashboard raises a <strong>ROOM CLASHES</strong> alert instead (see <strong>DASHBOARD</strong>). Move or cancel the booking to clear it.</p>',
     ].join(''),
   },
   {
@@ -476,6 +481,8 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<p>Staffing notes, internal notes and history are never shown on the share link. You can download the event as a full, client or kitchen PDF from the builder.</p>',
       '<h3>Room occupancy</h3>',
       '<p>Confirming an event in a room that is already occupied is refused. The check covers the room family — a combined room and its components, or a component and the combinations it belongs to — and treats imported iVvy sessions/blockouts, live bookings and live BEOs as occupants. The <strong>ROOM BLOCKED</strong> panel names each blocker; an <strong>ADMIN</strong> may override with a reason, which is stamped on the event and shown in HISTORY as <strong>OCCUPANCY_OVERRIDE</strong>. A later sync can still introduce a clash: pushing the event re-checks, and if the room is now blocked only an event that already carries an override for those blockers is pushed through (the booking inherits the stamp). From the worker app the same list appears with no override control.</p>',
+      '<h3>Room clashes after a sync</h3>',
+      '<p>An iVvy sync can import a session or blockout that overlaps a BEO you already confirmed. The imported row stays on the calendar (with a ⚠ and a <strong>CLASH</strong> badge) and the dashboard <strong>ROOM CLASHES</strong> block lists the pair with links to both records. Nothing is cancelled or moved automatically; fix it by moving or cancelling the local side, or by changing the event in iVvy and re-syncing. Past clashes remain until an admin acknowledges them.</p>',
     ].join(''),
   },
   {

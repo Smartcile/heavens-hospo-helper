@@ -179,6 +179,23 @@ enum CalendarSource {
   IVVY // read-only iVvy sessions + room blockouts (#233)
 }
 
+// Room clash detection (#306) — one imported iVvy row overlapping one live
+// local booking/BEO. Detection never changes either side; rows are history.
+enum RoomClashKind {
+  SESSION
+  BLOCKOUT
+}
+
+enum RoomClashLocalKind {
+  BOOKING
+  EVENT
+}
+
+enum RoomClashStatus {
+  OPEN
+  RESOLVED
+}
+
 enum BookingStatus {
   CONFIRMED
   PENDING
@@ -470,6 +487,7 @@ model Venue {
   staffEvents         StaffEvent[]
   calendarEvents      CalendarEvent[]
   calendarFeeds       CalendarFeed[]
+  roomClashes         RoomClash[]
   areas               Area[]
   areaVenues          AreaVenue[]
   eventStaffing       EventStaffing[]
@@ -1829,11 +1847,53 @@ model CalendarEvent {
   openShifts OpenShift[]
   shifts    Shift[]
   checklistEvents ChecklistEvent[]
+  roomClashes   RoomClash[]
 
   @@unique([venueId, source, uid])
   @@index([venueId, startsAt])
   @@index([feedId])
   @@index([areaId])
+}
+
+// One imported iVvy calendar row overlapping one live local booking/BEO (#306).
+// Detection never changes either side. `signature` fingerprints the compared
+// facts: an unchanged pair keeps its acknowledgement, a changed pair reopens,
+// a gone pair flips to RESOLVED (rows are never deleted). `venueId` is the HHH
+// venue whose calendar holds the IVVY row (the sync TARGET, not the credentials
+// source); the local record may belong to a venue it shares a room with.
+model RoomClash {
+  id                 String              @id @default(uuid())
+  venueId            String
+  ivvyEventId        String
+  ivvyKind           RoomClashKind
+  ivvyBookingId      Int? // parsed from the session uid; null = blockout
+  localKind          RoomClashLocalKind
+  localId            String
+  localVenueId       String? // owning venue (shared rooms can differ)
+  ivvyAreaId         String?
+  localAreaId        String?
+  startsAt           DateTime // iVvy window snapshot (venue wall clock, UTC parts)
+  endsAt             DateTime?
+  signature          String
+  status             RoomClashStatus     @default(OPEN)
+  detectedAt         DateTime            @default(now()) // start of this occurrence
+  lastSeenAt         DateTime            @default(now())
+  acknowledgedAt     DateTime?
+  acknowledgedById   String? // plain Staff id (attribution only)
+  acknowledgedByName String?
+  resolvedAt         DateTime?
+  resolution         String?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  deletedAt          DateTime?
+
+  venue     Venue         @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  ivvyEvent CalendarEvent @relation(fields: [ivvyEventId], references: [id], onDelete: Cascade)
+
+  @@unique([venueId, ivvyEventId, localKind, localId]) // spans soft-deleted rows; upsert revives
+  @@index([venueId, status])
+  @@index([ivvyEventId])
+  @@index([localKind, localId])
 }
 
 // A room's calendar feed — each event space has its own Google/iCal feed, so

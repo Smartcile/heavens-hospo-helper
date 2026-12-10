@@ -34,7 +34,7 @@ const MEETING = {
   endsAt: '2026-11-12T10:00:00.000Z',
 }
 
-function mockCalendar(notifications: unknown[], meetings: unknown[] = []) {
+function mockCalendar(notifications: unknown[], meetings: unknown[] = [], events: unknown[] = []) {
   return vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
     const url = String(input)
     if (url.includes('/api/admin/calendar') && !url.includes('sync')) {
@@ -46,7 +46,7 @@ function mockCalendar(notifications: unknown[], meetings: unknown[] = []) {
             '2026-11-12': {
               shifts: [],
               timeOff: [],
-              events: [],
+              events,
               staffEvents: [],
               notifications,
               meetings,
@@ -60,6 +60,27 @@ function mockCalendar(notifications: unknown[], meetings: unknown[] = []) {
     }
     return { ok: true, status: 200, json: async () => [] } as Response
   })
+}
+
+const CLASHING_EVENT = {
+  id: 'ce1',
+  title: 'SMITH WEDDING',
+  description: null,
+  time: '18:00',
+  allDay: false,
+  location: null,
+  source: 'IVVY',
+  areaId: 'a1',
+  areaName: 'RESTAURANT',
+  areaColour: null,
+  pax: 80,
+  pdfPath: null,
+  pdfUrl: null,
+  startsAt: '2026-11-12T18:00:00.000Z',
+  endsAt: '2026-11-12T23:00:00.000Z',
+  ivvyBookingId: 55,
+  blockout: false,
+  clash: true,
 }
 
 describe('CalendarClient', () => {
@@ -110,6 +131,27 @@ describe('CalendarClient', () => {
     expect(screen.getByText('EDIT')).toBeInTheDocument()
     expect(screen.getByText('DEL')).toBeInTheDocument()
     expect(screen.getByText(/ACCESS ROAD/)).toBeInTheDocument()
+  })
+
+  it('marks a clashing imported event on the month chip and in the day modal (#306)', async () => {
+    mockCalendar([], [], [CLASHING_EVENT])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+
+    const chip = await screen.findByText(/SMITH WEDDING/)
+    expect(chip.textContent).toContain('⚠')
+    fireEvent.click(chip)
+    expect(await screen.findByText('CLASH')).toBeInTheDocument()
+  })
+
+  it('opens the day modal from the ?day= deep link (#306)', async () => {
+    window.history.pushState({}, '', '/admin/calendar?month=2026-11&day=2026-11-12')
+    mockCalendar([])
+    try {
+      render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+      expect(await screen.findByText('NO SHIFTS.')).toBeInTheDocument()
+    } finally {
+      window.history.pushState({}, '', '/')
+    }
   })
 
   it('caps the month cell line at one and shows +N', async () => {

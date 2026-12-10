@@ -11,6 +11,7 @@ export interface WidgetDef {
 export const DASHBOARD_WIDGETS: WidgetDef[] = [
   { id: 'SUMMARY', label: 'TASKS SUMMARY', span: 'full' },
   { id: 'ATTENTION', label: 'ATTENTION NEEDED', span: 'half' },
+  { id: 'ROOM_CLASHES', label: 'ROOM CLASHES', span: 'full' },
   { id: 'PROGRESS', label: 'OVERALL PROGRESS', span: 'half' },
   { id: 'BOOKINGS', label: "TODAY'S BOOKINGS", span: 'half' },
   { id: 'ORDERS', label: "TODAY'S ORDERS", span: 'half' },

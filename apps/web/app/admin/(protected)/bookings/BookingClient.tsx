@@ -107,7 +107,7 @@ function todayStr() {
 export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { role: string; sessionVenueId: string; defaultVenueId?: string | null; sub?: string }) {
   const [bookings, setBookings] = useState<Booking[]>([])
   const [loading, setLoading] = useState(true)
-  const [date, setDate] = useState(todayStr())
+  const [date, setDate] = useState(todayStr)
   const [venues, setVenues] = useState<VenueLite[]>([])
   const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
   const [setups, setSetups] = useState<SetupLite[]>([])
@@ -274,6 +274,15 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
       // or every endpoint is fetched twice on mount.
       setVenueId((prev) => (vs.some((v) => v.id === prev) ? prev : effective))
     })
+  }, [])
+
+  // `?date=YYYY-MM-DD` from the room-clash alert. Read after mount so the
+  // server render and first client render both start on today (no hydration
+  // mismatch); the load effect picks up the new date immediately.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const param = new URLSearchParams(window.location.search).get('date')
+    if (param && /^\d{4}-\d{2}-\d{2}$/.test(param)) setDate(param)
   }, [])
 
   // Services with their table plans, for the SERVICE picker in the modal.

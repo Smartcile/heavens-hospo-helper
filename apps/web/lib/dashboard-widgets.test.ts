@@ -58,4 +58,11 @@ describe('widget registry', () => {
     expect(tips?.label).toContain('TIPS')
     expect(DEFAULT_WIDGET_ORDER).toContain('TIPS')
   })
+
+  it('places the full-width ROOM_CLASHES widget after ATTENTION (#306)', () => {
+    const ids = DASHBOARD_WIDGETS.map((w) => w.id)
+    expect(ids.indexOf('ROOM_CLASHES')).toBe(ids.indexOf('ATTENTION') + 1)
+    expect(DASHBOARD_WIDGETS.find((w) => w.id === 'ROOM_CLASHES')?.span).toBe('full')
+    expect(DEFAULT_WIDGET_ORDER).toContain('ROOM_CLASHES')
+  })
 })

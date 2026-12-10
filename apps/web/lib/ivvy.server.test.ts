@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
-const { prisma } = vi.hoisted(() => ({
+const { prisma, scanRoomClashes } = vi.hoisted(() => ({
   prisma: {
     venue: { findFirst: vi.fn(), findMany: vi.fn() },
     ivvyIntegration: { findUnique: vi.fn(), update: vi.fn(), findMany: vi.fn() },
@@ -24,9 +24,11 @@ const { prisma } = vi.hoisted(() => ({
     },
     event: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   },
+  scanRoomClashes: vi.fn(),
 }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma, Prisma: {} }))
+vi.mock('@/lib/room-clashes.server', () => ({ scanRoomClashes }))
 
 import {
   createIvvyClient,
@@ -158,6 +160,7 @@ beforeEach(() => {
   prisma.event.findFirst.mockResolvedValue(null)
   prisma.event.create.mockResolvedValue({ id: 'e-new' })
   prisma.event.update.mockResolvedValue({ id: 'e-old' })
+  scanRoomClashes.mockResolvedValue({ open: 0, created: 0, resolved: 0 })
 })
 
 afterEach(() => {
@@ -546,6 +549,82 @@ describe('ivvy server — sync engine', () => {
     expect(allDay.allDay).toBe(true)
     expect(allDay.startsAt.toISOString()).toBe('2026-12-21T00:00:00.000Z')
     expect(allDay.endsAt.toISOString()).toBe('2026-12-21T23:59:00.000Z')
+  })
+})
+
+describe('ivvy server — room clash detection (#306)', () => {
+  const BLOCKOUT = {
+    id: 3,
+    venueId: 10,
+    spaceId: 7,
+    name: 'Maintenance',
+    startDate: '2026-12-20',
+    startTime: '12:00:00',
+    endDate: '2026-12-20',
+    endTime: '13:00:00',
+    bookedById: 1,
+  }
+
+  it('reconciles after the sweeps for the target venue with reliable kinds', async () => {
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
+    vi.mocked(client.getBookingSessionList).mockResolvedValue(page([SESSION]))
+    scanRoomClashes.mockResolvedValue({ open: 2, created: 1, resolved: 1 })
+
+    const result = await syncIvvyVenue('v1', { client, now: NOW })
+
+    expect(scanRoomClashes).toHaveBeenCalledWith('v1', {
+      reliableKinds: ['SESSION', 'BLOCKOUT'],
+      now: NOW,
+    })
+    expect(result.roomClashes).toEqual({ open: 2, created: 1, resolved: 1 })
+    expect(result.ok).toBe(true)
+  })
+
+  it('passes BLOCKOUT only when the session read failed', async () => {
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
+    vi.mocked(client.getBookingSessionList).mockRejectedValue(new Error('502 SESSIONS'))
+    vi.mocked(client.getSpaceBlockoutList).mockResolvedValue(page([BLOCKOUT]))
+
+    await syncIvvyVenue('v1', { client, now: NOW })
+
+    expect(scanRoomClashes).toHaveBeenCalledWith('v1', {
+      reliableKinds: ['BLOCKOUT'],
+      now: NOW,
+    })
+  })
+
+  it('skips the scan when both iVvy lists are empty', async () => {
+    const result = await syncIvvyVenue('v1', { client: emptyClient(), now: NOW })
+    expect(scanRoomClashes).not.toHaveBeenCalled()
+    expect(result.roomClashes).toEqual({ open: 0, created: 0, resolved: 0 })
+  })
+
+  it('never fails or delays a sync when clash detection throws', async () => {
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
+    vi.mocked(client.getBookingSessionList).mockResolvedValue(page([SESSION]))
+    scanRoomClashes.mockRejectedValue(new Error('db down'))
+
+    const result = await syncIvvyVenue('v1', { client, now: NOW })
+
+    expect(result.ok).toBe(true)
+    expect(result.errors.some((error) => error.includes('ROOM CLASHES'))).toBe(true)
+    expect(result.roomClashes).toEqual({ open: 0, created: 0, resolved: 0 })
+  })
+
+  it('reports zeros for a failed sync', async () => {
+    const result = await syncIvvyVenue('v1', {
+      client: {
+        ...emptyClient(),
+        getBookingList: vi.fn(async () => {
+          throw new Error('502 BOOKINGS')
+        }),
+      },
+      now: NOW,
+    })
+    expect(result.roomClashes).toEqual({ open: 0, created: 0, resolved: 0 })
   })
 })
 
