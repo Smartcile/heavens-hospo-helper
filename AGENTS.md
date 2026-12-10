@@ -702,6 +702,8 @@ is cleared in the create transaction. Settings → IVVY → ROOMS lists **IVVY S
 NOT MAPPED** after LOAD IVVY SPACES, with a confirm-gated **CREATE ROOM** that
 posts `{ venueId, name, ivvySpaceId }`.
 
+Combined rooms (#304): additive `AreaCombinationItem` join on `Area` (`combinationAreaId`, `componentAreaId`, sortOrder, soft delete, unique pair spanning deleted rows); no `isCombination` flag — combined = 2+ live components, 1 renders `INCOMPLETE`. A component may belong to several combinations; one level only. `componentAreaIds` is replace-set on area POST/PUT (omitted/null untouched, `[]` clears, array replaces; re-adding revives the soft-deleted row). Read payloads add `components`/`usedIn` (areas, areas/[id], calendar-feeds), `components` on IVVY rooms and `components` on space-availability lanes. Both room delete paths (`DELETE /areas/[id]`, `POST /areas/cleanup` REHOME/REMOVE) detach links and report `combinationsAffected`/`incomplete`; REHOME never moves links. The iVvy sync needs no change — a mapped combined Area imports sessions/blockouts like a plain room; components receive nothing. Deploy: additive `prisma db push` only, no backfill.
+
 **Routes:** `/api/admin/ivvy` (GET/PUT config), `/api/admin/ivvy/test` (POST),
 `/api/admin/ivvy/sync` (POST, one venue), `/api/admin/ivvy/rooms` (GET/PUT),
 `/api/admin/ivvy/beos` (+ `/[id]/pdf`, `/import`), `/api/cron/ivvy`
