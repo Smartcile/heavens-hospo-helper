@@ -252,11 +252,15 @@ export async function scanRoomClashes(
     const maxDay = new Date(
       `${wallClockDateKey(Math.max(...ranges.map((r) => r.endMs)) - 1)}T00:00:00.000Z`,
     )
+    // A local row dated the PREVIOUS day can still roll overnight into the
+    // first iVvy day (Sat 22:00→01:00 vs a Sunday 00:00 session). Mirror #305's
+    // candidate window: start one day early. @db.Date arithmetic is date-only.
+    const candidateStartDay = new Date(minDay.getTime() - 86_400_000)
     const [bookingRows, eventRows] = await Promise.all([
       prisma.booking.findMany({
         where: {
           deletedAt: null,
-          date: { gte: minDay, lte: maxDay },
+          date: { gte: candidateStartDay, lte: maxDay },
           OR: [
             { areaId: { in: familyAreaIds } },
             { seatingSetupId: { not: null } },
@@ -279,7 +283,7 @@ export async function scanRoomClashes(
       prisma.event.findMany({
         where: {
           deletedAt: null,
-          eventDate: { gte: minDay, lte: maxDay },
+          eventDate: { gte: candidateStartDay, lte: maxDay },
           OR: [
             { areaId: { in: familyAreaIds } },
             { areaId: null, setup: { deletedAt: null, areaId: { in: familyAreaIds } } },
@@ -324,6 +328,7 @@ export async function scanRoomClashes(
 
   let created = 0
   let resolved = 0
+  let suppressedPast = 0
 
   await prisma.$transaction(async (tx) => {
     for (const pair of pairs) {
@@ -367,6 +372,22 @@ export async function scanRoomClashes(
             data: { lastSeenAt: now, deletedAt: null },
           })
         }
+        continue
+      }
+      if (
+        current.status === RESOLVED &&
+        current.resolution === 'ACKNOWLEDGED_PAST' &&
+        current.signature === pair.signature &&
+        !current.deletedAt
+      ) {
+        // A past clash acknowledged by an admin is closed for good while the
+        // compared facts are unchanged. Time passing alone never reopened it;
+        // a re-sync/scan must not resurrect it. Keep the audit row.
+        suppressedPast++
+        await tx.roomClash.update({
+          where: { id: current.id },
+          data: { lastSeenAt: now },
+        })
         continue
       }
       if (current.status !== OPEN || current.deletedAt || current.signature !== pair.signature) {
@@ -415,7 +436,7 @@ export async function scanRoomClashes(
     }
   })
 
-  return { open: pairs.length + unreliableOpen, created, resolved }
+  return { open: pairs.length - suppressedPast + unreliableOpen, created, resolved }
 }
 
 interface LiveClashContext {

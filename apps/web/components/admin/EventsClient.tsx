@@ -23,20 +23,24 @@ interface EventsClientProps {
   venueTimezone?: string | null
 }
 
+const EVENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export function EventsClient({ role, sessionVenueId, defaultVenueId, grantedAreas, venueTimezone }: EventsClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const canSeeRooms = !grantedAreas || grantedAreas.includes('floorplans')
   const tabs = canSeeRooms ? EVENTS_TABS : EVENTS_TABS.filter((t) => t.id !== 'rooms')
-  // `?event=<id>` deep-links from the room-clash alert straight into the planner.
+  // `?event=<uuid>` deep-links from the room-clash alert straight into the
+  // planner. Reject arbitrary values so a bad link cannot become a fetch path.
   const eventParam = searchParams.get('event')
+  const initialEventId = eventParam && EVENT_ID_RE.test(eventParam) ? eventParam : null
   const { tab, sub } = resolveTab(
     tabs,
-    searchParams.get('tab') ?? (eventParam ? 'events' : null),
+    searchParams.get('tab') ?? (initialEventId ? 'events' : null),
     searchParams.get('sub'),
   )
   // Lets the templates/requests tabs hand an event to the planner.
-  const [openEventId, setOpenEventId] = useState<string | null>(eventParam)
+  const [openEventId, setOpenEventId] = useState<string | null>(initialEventId)
 
   function go(nextTab: string, nextSub?: string) {
     router.push(hubUrl('/admin/events', nextTab, nextSub), { scroll: false })

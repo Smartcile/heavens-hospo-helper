@@ -13,25 +13,37 @@ import {
   type RoomClashWidgetItem,
 } from '@/lib/room-clashes'
 
-function withItems(previous: RoomClashWidget, items: RoomClashWidgetItem[]): RoomClashWidget {
-  const ordered = [...items].sort(
-    (a, b) => Number(a.acknowledgedAt !== null) - Number(b.acknowledgedAt !== null),
+function sortClashItems(items: RoomClashWidgetItem[]): RoomClashWidgetItem[] {
+  return [...items].sort(
+    (a, b) =>
+      Number(a.acknowledgedAt !== null) - Number(b.acknowledgedAt !== null) ||
+      a.ivvy.startsAt.localeCompare(b.ivvy.startsAt) ||
+      a.id.localeCompare(b.id),
   )
+}
+
+function withItems(
+  previous: RoomClashWidget,
+  items: RoomClashWidgetItem[],
+  delta: { count?: number; unacknowledged?: number } = {},
+): RoomClashWidget {
   return {
     ...previous,
-    items: ordered,
-    count: ordered.length,
-    unacknowledged: ordered.filter((item) => item.acknowledgedAt === null).length,
+    items: sortClashItems(items),
+    count: Math.max(0, previous.count + (delta.count ?? 0)),
+    unacknowledged: Math.max(0, previous.unacknowledged + (delta.unacknowledged ?? 0)),
   }
 }
 
 export function RoomClashesWidget({ data }: { data: RoomClashWidget | null }) {
-  const [widget, setWidget] = useState<RoomClashWidget | null>(data)
+  const [widget, setWidget] = useState<RoomClashWidget | null>(() =>
+    data ? { ...data, items: sortClashItems(data.items) } : null,
+  )
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
 
   useEffect(() => {
-    setWidget(data)
+    setWidget(data ? { ...data, items: sortClashItems(data.items) } : null)
   }, [data])
 
   async function act(id: string, action: 'ACK' | 'UNACK') {
@@ -54,6 +66,7 @@ export function RoomClashesWidget({ data }: { data: RoomClashWidget | null }) {
         return withItems(
           previous,
           previous.items.filter((item) => item.id !== id),
+          { count: -1, unacknowledged: -1 },
         )
       }
       const acknowledgedAt = action === 'ACK' ? new Date().toISOString() : null
@@ -62,6 +75,7 @@ export function RoomClashesWidget({ data }: { data: RoomClashWidget | null }) {
         previous.items.map((item) =>
           item.id === id ? { ...item, acknowledgedAt } : item,
         ),
+        { unacknowledged: action === 'ACK' ? -1 : 1 },
       )
     })
   }
@@ -76,9 +90,9 @@ export function RoomClashesWidget({ data }: { data: RoomClashWidget | null }) {
       setError((body.error ?? 'RESCAN FAILED').toUpperCase())
       return
     }
-    setWidget(body as RoomClashWidget)
+    const next = body as RoomClashWidget
+    setWidget({ ...next, items: sortClashItems(next.items) })
   }
-
   if (!widget) {
     return (
       <Panel padding="lg" className="h-full space-y-2">

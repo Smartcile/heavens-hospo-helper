@@ -258,6 +258,94 @@ describe('scanRoomClashes', () => {
     expect(result.created).toBe(1)
   })
 
+  it('does not resurrect an acknowledged past clash while the signature is unchanged', async () => {
+    prisma.roomClash.findMany.mockResolvedValue([
+      clashRow({
+        status: 'RESOLVED',
+        resolution: 'ACKNOWLEDGED_PAST',
+        acknowledgedAt: new Date('2026-11-30T00:00:00Z'),
+        acknowledgedById: 'u1',
+        acknowledgedByName: 'ADMIN ONE',
+        resolvedAt: new Date('2026-11-30T00:00:00Z'),
+      }),
+    ])
+    const result = await scanRoomClashes('v1', { reliableKinds: ['SESSION'], now: NOW })
+
+    expect(prisma.roomClash.update).toHaveBeenCalledWith({
+      where: { id: 'c1' },
+      data: { lastSeenAt: NOW },
+    })
+    expect(prisma.roomClash.update.mock.calls[0][0].data).not.toHaveProperty('status')
+    expect(result).toEqual({ open: 0, created: 0, resolved: 0 })
+  })
+
+  it('revives an acknowledged past clash when the signature changes', async () => {
+    prisma.roomClash.findMany.mockResolvedValue([
+      clashRow({
+        status: 'RESOLVED',
+        resolution: 'ACKNOWLEDGED_PAST',
+        signature: 'old',
+        acknowledgedAt: new Date('2026-11-30T00:00:00Z'),
+        resolvedAt: new Date('2026-11-30T00:00:00Z'),
+      }),
+    ])
+    const result = await scanRoomClashes('v1', { reliableKinds: ['SESSION'], now: NOW })
+    expect(prisma.roomClash.update).toHaveBeenCalledWith({
+      where: { id: 'c1' },
+      data: expect.objectContaining({
+        status: 'OPEN',
+        signature: SIGNATURE,
+        detectedAt: NOW,
+        acknowledgedAt: null,
+        resolution: null,
+      }),
+    })
+    expect(result.created).toBe(1)
+  })
+
+  it('loads a previous-day overnight booking for a next-day iVvy row', async () => {
+    prisma.calendarEvent.findMany.mockResolvedValue([
+      {
+        ...IVVY,
+        startsAt: new Date('2026-12-13T00:00:00Z'),
+        endsAt: new Date('2026-12-13T02:00:00Z'),
+      },
+    ])
+    prisma.booking.findMany.mockResolvedValue([
+      {
+        ...BOOKING,
+        date: new Date('2026-12-12T00:00:00Z'),
+        startTime: '22:00',
+        endTime: '01:00',
+      },
+    ])
+
+    const result = await scanRoomClashes('v1', { reliableKinds: ['SESSION'], now: NOW })
+
+    // The SQL prefilter mirrors #305: one day before the first iVvy day.
+    expect(prisma.booking.findMany.mock.calls[0][0].where.date.gte).toEqual(
+      new Date('2026-12-12T00:00:00Z'),
+    )
+    expect(prisma.event.findMany.mock.calls[0][0].where.eventDate.gte).toEqual(
+      new Date('2026-12-12T00:00:00Z'),
+    )
+    expect(prisma.roomClash.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ ivvyEventId: 'ce1', localId: 'b1' }),
+    })
+    expect(result.created).toBe(1)
+    expect(result.open).toBe(1)
+  })
+
+  it('mutates only room-clash rows — never a booking, event or calendar row', async () => {
+    await scanRoomClashes('v1', { reliableKinds: ['SESSION'], now: NOW })
+    for (const model of [prisma.booking, prisma.event, prisma.calendarEvent]) {
+      expect(model.create).not.toHaveBeenCalled()
+      expect(model.update).not.toHaveBeenCalled()
+      expect(model.updateMany).not.toHaveBeenCalled()
+    }
+    expect(prisma.roomClash.create).toHaveBeenCalled()
+  })
+
   it('resolves a gone local booking (LOCAL_GONE)', async () => {
     prisma.booking.findMany.mockResolvedValue([])
     prisma.roomClash.findMany.mockResolvedValue([clashRow()])

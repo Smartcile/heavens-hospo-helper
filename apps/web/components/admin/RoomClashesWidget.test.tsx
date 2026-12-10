@@ -87,6 +87,39 @@ describe('RoomClashesWidget', () => {
     expect(screen.getAllByRole('link')).toHaveLength(1)
   })
 
+  it('sorts unacknowledged rows by start and acknowledged rows below regardless of input order', () => {
+    const acked = {
+      ...ITEM,
+      id: 'c-acked',
+      ivvy: { ...ITEM.ivvy, title: 'ACKED EVENT', startsAt: '2026-12-12 08:00' },
+      acknowledgedAt: '2026-12-01T00:00:00.000Z',
+    }
+    const fresh = {
+      ...ITEM,
+      id: 'c-fresh',
+      ivvy: { ...ITEM.ivvy, title: 'FRESH EVENT', startsAt: '2026-12-12 18:00' },
+    }
+    render(
+      <RoomClashesWidget
+        data={widget({ count: 2, unacknowledged: 1, items: [acked, fresh] })}
+      />,
+    )
+    const rows = screen.getAllByText(/IVVY (FRESH|ACKED) EVENT/)
+    expect(rows[0].textContent).toContain('FRESH EVENT')
+    expect(rows[1].textContent).toContain('ACKED EVENT')
+  })
+
+  it('keeps the server count when a truncated list is ACKed locally', async () => {
+    render(
+      <RoomClashesWidget
+        data={widget({ count: 51, unacknowledged: 51, truncated: true })}
+      />,
+    )
+    fireEvent.click(screen.getByText('ACK'))
+    await waitFor(() => expect(screen.getByText('51 CLASHES · 50 NEW')).toBeTruthy())
+    expect(screen.getByText(/SHOWING THE FIRST 1/)).toBeTruthy()
+  })
+
   it('ACKs a live clash and marks the row acknowledged', async () => {
     render(<RoomClashesWidget data={widget()} />)
     fireEvent.click(screen.getByText('ACK'))
