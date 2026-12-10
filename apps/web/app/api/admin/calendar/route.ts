@@ -36,6 +36,8 @@ interface DayData {
     ivvyBookingId: number | null
     /** True for an iVvy room blockout — rendered `BLOCKED — <name>`. */
     blockout: boolean
+    /** A live clash row references this imported iVvy event (#306). */
+    clash: boolean
   }[]
   staffEvents: {
     id: string
@@ -232,6 +234,17 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // One extra query: live clash rows for this month's imported iVvy events.
+  // Resolved rows drop the marker; acknowledged-but-open rows keep it.
+  const ivvyEventIds = events.filter((ev) => ev.source === 'IVVY').map((ev) => ev.id)
+  const clashRows = ivvyEventIds.length
+    ? await prisma.roomClash.findMany({
+        where: { status: 'OPEN', deletedAt: null, ivvyEventId: { in: ivvyEventIds } },
+        select: { ivvyEventId: true },
+      })
+    : []
+  const clashEventIds = new Set(clashRows.map((row) => row.ivvyEventId))
+
   for (const ev of events) {
     // DTEND is exclusive for all-day events — pull the last day back by one.
     let rangeEnd = ev.endsAt ?? ev.startsAt
@@ -259,6 +272,7 @@ export async function GET(req: NextRequest) {
           ? bookingIdFromUid(ev.uid)
           : null,
       blockout: ev.source === 'IVVY' && ev.uid.startsWith(IVVY_BLOCKOUT_UID_PREFIX),
+      clash: clashEventIds.has(ev.id),
     }
     for (const key of dateKeysBetween(ev.startsAt, rangeEnd)) {
       if (dayMap[key]) dayMap[key].events.push(entry)

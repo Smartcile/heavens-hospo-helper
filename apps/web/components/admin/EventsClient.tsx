@@ -28,9 +28,15 @@ export function EventsClient({ role, sessionVenueId, defaultVenueId, grantedArea
   const searchParams = useSearchParams()
   const canSeeRooms = !grantedAreas || grantedAreas.includes('floorplans')
   const tabs = canSeeRooms ? EVENTS_TABS : EVENTS_TABS.filter((t) => t.id !== 'rooms')
-  const { tab, sub } = resolveTab(tabs, searchParams.get('tab'), searchParams.get('sub'))
+  // `?event=<id>` deep-links from the room-clash alert straight into the planner.
+  const eventParam = searchParams.get('event')
+  const { tab, sub } = resolveTab(
+    tabs,
+    searchParams.get('tab') ?? (eventParam ? 'events' : null),
+    searchParams.get('sub'),
+  )
   // Lets the templates/requests tabs hand an event to the planner.
-  const [openEventId, setOpenEventId] = useState<string | null>(null)
+  const [openEventId, setOpenEventId] = useState<string | null>(eventParam)
 
   function go(nextTab: string, nextSub?: string) {
     router.push(hubUrl('/admin/events', nextTab, nextSub), { scroll: false })

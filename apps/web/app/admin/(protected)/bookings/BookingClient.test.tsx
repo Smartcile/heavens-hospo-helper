@@ -48,6 +48,22 @@ describe('BookingClient room picker', () => {
     vi.restoreAllMocks()
   })
 
+  it('seeds the selected date from the ?date= deep link (#306)', async () => {
+    window.history.pushState({}, '', '/admin/ops?tab=bookings&date=2026-12-12')
+    try {
+      render(<BookingClient role="ADMIN" sessionVenueId="v1" sub="diary" />)
+      await waitFor(() =>
+        expect(
+          vi
+            .mocked(global.fetch)
+            .mock.calls.some(([input]) => String(input).includes('date=2026-12-12')),
+        ).toBe(true),
+      )
+    } finally {
+      window.history.pushState({}, '', '/')
+    }
+  })
+
   it('lists shared rooms and sends the selected room when saving an edit', async () => {
     render(<BookingClient role="ADMIN" sessionVenueId="v1" sub="diary" />)
 

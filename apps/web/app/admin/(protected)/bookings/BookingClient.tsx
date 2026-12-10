@@ -104,10 +104,19 @@ function todayStr() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+/** `?date=YYYY-MM-DD` from the room-clash alert; otherwise the device today. */
+function initialDateFromUrl(): string {
+  if (typeof window !== 'undefined') {
+    const param = new URLSearchParams(window.location.search).get('date')
+    if (param && /^\d{4}-\d{2}-\d{2}$/.test(param)) return param
+  }
+  return todayStr()
+}
+
 export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { role: string; sessionVenueId: string; defaultVenueId?: string | null; sub?: string }) {
   const [bookings, setBookings] = useState<Booking[]>([])
   const [loading, setLoading] = useState(true)
-  const [date, setDate] = useState(todayStr())
+  const [date, setDate] = useState(initialDateFromUrl)
   const [venues, setVenues] = useState<VenueLite[]>([])
   const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
   const [setups, setSetups] = useState<SetupLite[]>([])
