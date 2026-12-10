@@ -318,7 +318,7 @@ boxes with each day's REVENUE amount, a free-text day label (e.g. `CHRISTMAS DAY
 CLOSED`) and an inline breakdown of department splits (read-only). **CLOSED** marks a
 day non-working — its share is re-spread across the open days by weekday weight and the
 day carries $0. Type a custom amount in a day's **pin** field (blank = **AUTO**) to
-override just that day; pinned amounts are kept exactly (no $500 rounding). The
+override just that day; pinned amounts are kept exactly (no $100 rounding). The
 **SUMMARY** panel in the setup area shows live TARGET / ALLOCATED / VARIANCE stats that
 update as you edit days.
 
@@ -330,16 +330,23 @@ ignored.
 If a month was saved by the old editor (custom per-day amounts before pins existed), a
 banner offers **KEEP AS PINS** (turn each saved amount into an exact day pin) or
 **REGENERATE** (replace them with the weight/pin-derived grid). Either choice is saved
-immediately, so reopening the month never silently changes it.
+immediately, so reopening the month never silently changes it. A month saved under the
+old $500 grid shows the same banner on first open — REGENERATE applies the new $100
+result, while KEEP AS PINS preserves the old amounts exactly.
 
 **Sync breakdowns** across months: set up categories once, click **↻ SYNC BREAKDOWNS**
 to copy them to all months in the venue. Percentages sync too. When browsing to a month
 without a budget, the API auto-copies breakdowns from the most recent period that has them.
 
-Automatic amounts are rounded to the nearest $500. The math engine normalises weekday
-weights against the open, unpinned days and applies an exact post-rounding correction,
-so the month reconciles to the total budget unless the pinned days alone exceed it (the
-overspend is shown as a warning, never silently scaled down).
+Automatic amounts are rounded to the nearest $100, including the post-rounding
+residual, so every generated day is on the $100 grid. The math engine normalises
+weekday weights against the open, unpinned days, then puts the $100-rounded remainder
+on the highest-weight open day; the month therefore lands on the nearest $100 to the
+target. Pins stay exact (cents included): when the target is not a multiple of $100, or
+a pin carries cents, the real difference is shown as the SUMMARY **VARIANCE** (within
+±$50 plus any pin cents) instead of being forced into an odd day. If the pinned days
+alone exceed the budget, the overspend is shown as a warning, never silently scaled
+down.
 
 
 The app includes a full inventory management system. Go to **Admin → OPS HUB → INVENTORY & STOCKTAKE** to create

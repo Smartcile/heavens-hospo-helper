@@ -29,12 +29,12 @@ const PERIOD: PeriodFixture = {
   categories: [{ id: 'rev', name: 'REVENUE', departmentId: null, percentage: 100 }],
   days: [
     { id: 'd1', date: '2026-12-01T00:00:00.000Z', isWorkingDay: true, label: null, pinnedAmount: null },
-    { id: 'd2', date: '2026-12-02T00:00:00.000Z', isWorkingDay: true, label: 'CHRISTMAS DAY — CLOSED', pinnedAmount: 4321 },
+    { id: 'd2', date: '2026-12-02T00:00:00.000Z', isWorkingDay: true, label: 'CHRISTMAS DAY — CLOSED', pinnedAmount: 4300 },
     { id: 'd3', date: '2026-12-03T00:00:00.000Z', isWorkingDay: false, label: 'PUBLIC HOLIDAY', pinnedAmount: null },
   ],
   allocations: [
-    { budgetDayId: 'd1', budgetCategoryId: 'rev', amount: 25679, note: null },
-    { budgetDayId: 'd2', budgetCategoryId: 'rev', amount: 4321, note: null },
+    { budgetDayId: 'd1', budgetCategoryId: 'rev', amount: 25700, note: null },
+    { budgetDayId: 'd2', budgetCategoryId: 'rev', amount: 4300, note: null },
     { budgetDayId: 'd3', budgetCategoryId: 'rev', amount: 0, note: null },
   ],
 }
@@ -155,10 +155,27 @@ describe('BudgetPageClient', () => {
   it('loads the saved label, pin and closed day without a legacy prompt', async () => {
     render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
     expect(await screen.findByLabelText('LABEL DAY 2')).toHaveValue('CHRISTMAS DAY — CLOSED')
-    expect(screen.getByLabelText('PIN DAY 2')).toHaveValue('4321')
+    expect(screen.getByLabelText('PIN DAY 2')).toHaveValue('4300')
     expect(screen.getByLabelText('CLOSED DAY 3').getAttribute('aria-pressed')).toBe('true')
     expect(screen.queryByLabelText('PIN DAY 3')).toBeNull()
     expect(screen.queryByText(/SAVED REVENUE DIFFERS/)).toBeNull()
+  })
+
+  it('keeps every generated day on the $100 grid and shows a non-round target as variance', async () => {
+    activePeriod = { ...clonePeriod(PERIOD), totalBudget: 30021 }
+    render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
+    await screen.findByLabelText('LABEL DAY 1')
+
+    // Stored amounts equal the regenerated grid, so the legacy prompt never shows.
+    expect(screen.queryByText(/SAVED REVENUE DIFFERS/)).toBeNull()
+    expect(screen.getByLabelText('PIN DAY 2')).toHaveValue('4300')
+    // Every generated day is a $100 multiple; the $21 target difference is the
+    // SUMMARY variance, never forced into an odd day.
+    expect(screen.getByText('$25,700')).toBeTruthy()
+    expect(screen.getByText('$4,300')).toBeTruthy()
+    // TARGET and the REVENUE allocation row both show the target budget.
+    expect(screen.getAllByText('$30,021').length).toBeGreaterThan(0)
+    expect(screen.getByText('-$21')).toBeTruthy()
   })
 
   it('toggling CLOSED regenerates and SAVE sends isWorkingDay false, pinnedAmount null and zero revenue', async () => {
