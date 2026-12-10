@@ -248,7 +248,100 @@ describe('IvvySettingsClient', () => {
     expect(roomReloads).toHaveLength(2)
   })
 
-  it('hides CREATE ROOM without edit access', async () => {
+  it('shows COMBINED rooms and creates a combination from an unmapped space', async () => {
+    const COMBINED = [
+      ...ROOMS,
+      {
+        id: 'a4',
+        name: 'RESTAURANT',
+        ivvySpaceId: null,
+        shared: false,
+        colour: null,
+        components: [
+          { id: 'a1', name: 'BALLROOM' },
+          { id: 'a5', name: 'DECK' },
+        ],
+      },
+      { id: 'a5', name: 'DECK', ivvySpaceId: null, shared: false, colour: null, components: [] },
+    ]
+    const calls = setup((call) => {
+      if (call.url.startsWith('/api/admin/ivvy/rooms')) {
+        return {
+          body: {
+            rooms: COMBINED,
+            spaces: call.url.includes('spaces=1') ? [{ id: 7, name: 'Ballroom' }, { id: 9, name: 'Terrace' }] : null,
+            spaceError: null,
+          },
+        }
+      }
+      if (call.url === '/api/admin/areas' && call.method === 'POST') {
+        return { status: 201, body: { area: { id: 'a6', name: 'TERRACE' } } }
+      }
+      return defaults(call)
+    })
+    render(<IvvySettingsClient role="ADMIN" venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('RESTAURANT')).toBeTruthy())
+    expect(screen.getByText('COMBINED · BALLROOM + DECK')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('LOAD IVVY SPACES'))
+    await waitFor(() => expect(screen.getByTestId('create-combination-9')).toBeTruthy())
+    fireEvent.click(screen.getByTestId('create-combination-9'))
+
+    // Name prefilled from the space; the picker offers plain rooms only.
+    const nameInput = screen.getByDisplayValue('TERRACE')
+    fireEvent.change(nameInput, { target: { value: 'terrace combined' } })
+    expect(screen.queryByLabelText('Combine with RESTAURANT')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Combine with BALLROOM'))
+    fireEvent.click(screen.getByLabelText('Combine with DECK'))
+    fireEvent.click(screen.getByText('SAVE COMBINATION'))
+
+    await waitFor(() => expect(screen.getByText('CREATED TERRACE COMBINED')).toBeTruthy())
+    const post = calls.find((c) => c.url === '/api/admin/areas' && c.method === 'POST')
+    expect(post?.body).toEqual({
+      venueId: 'v1',
+      name: 'TERRACE COMBINED',
+      ivvySpaceId: 9,
+      componentAreaIds: ['a1', 'a5'],
+    })
+  })
+
+  it('shows a create-combination failure inside the modal', async () => {
+    const PLAIN = [
+      { id: 'a1', name: 'BALLROOM', ivvySpaceId: null, shared: false, colour: null, components: [] },
+      { id: 'a5', name: 'DECK', ivvySpaceId: null, shared: false, colour: null, components: [] },
+    ]
+    setup((call) => {
+      if (call.url.startsWith('/api/admin/ivvy/rooms')) {
+        return {
+          body: {
+            rooms: PLAIN,
+            spaces: call.url.includes('spaces=1') ? [{ id: 9, name: 'Terrace' }] : null,
+            spaceError: null,
+          },
+        }
+      }
+      if (call.url === '/api/admin/areas' && call.method === 'POST') {
+        return { status: 422, body: { error: 'ROOM INACTIVE — ACTIVATE IT FIRST' } }
+      }
+      return defaults(call)
+    })
+    render(<IvvySettingsClient role="ADMIN" venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('BALLROOM')).toBeTruthy())
+    fireEvent.click(screen.getByText('LOAD IVVY SPACES'))
+    await waitFor(() => expect(screen.getByTestId('create-combination-9')).toBeTruthy())
+    fireEvent.click(screen.getByTestId('create-combination-9'))
+    fireEvent.click(screen.getByLabelText('Combine with BALLROOM'))
+    fireEvent.click(screen.getByLabelText('Combine with DECK'))
+    fireEvent.click(screen.getByText('SAVE COMBINATION'))
+
+    await waitFor(() =>
+      expect(screen.getByText('ROOM INACTIVE — ACTIVATE IT FIRST')).toBeTruthy(),
+    )
+    // The modal stays open so the cause is actionable.
+    expect(screen.getByText('SAVE COMBINATION')).toBeTruthy()
+  })
+
+  it('hides CREATE ROOM and CREATE COMBINATION without edit access', async () => {
     setup((call) => {
       if (call.url.startsWith('/api/admin/ivvy/rooms')) {
         return {
@@ -277,6 +370,7 @@ describe('IvvySettingsClient', () => {
     fireEvent.click(screen.getByText('LOAD IVVY SPACES'))
     await waitFor(() => expect(screen.getAllByTestId('ivvy-unmapped-space')).toHaveLength(1))
     expect(screen.queryByText('CREATE ROOM')).toBeNull()
+    expect(screen.queryByText('CREATE COMBINATION')).toBeNull()
   })
 
   it('warns loudly when no booking status is selected', async () => {

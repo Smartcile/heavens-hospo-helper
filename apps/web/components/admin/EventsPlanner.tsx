@@ -10,6 +10,7 @@ import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { EventBuilder, type BeoRefs, type EventDetail } from '@/components/admin/EventBuilder'
 import { summariseBlock } from '@/lib/beo-blocks'
+import { areaOptionLabel } from '@/lib/area-combinations'
 import { useBlockLibrary } from '@/lib/use-block-library'
 
 interface EventListItem {
@@ -116,8 +117,8 @@ export function EventsPlanner({
         safeArray<TemplateOption>(`/api/admin/event-templates?venueId=${venueId}`),
         fetch(`/api/admin/areas?venueId=${venueId}`)
           .then((r) => (r.ok ? r.json() : {}))
-          .then((d: { areas?: Array<{ id: string; name: string }> }) =>
-            (d.areas ?? []).map((a) => ({ id: a.id, name: a.name })))
+          .then((d: { areas?: Array<{ id: string; name: string; components?: Array<{ id: string; name: string }> }> }) =>
+            (d.areas ?? []).map((a) => ({ id: a.id, name: areaOptionLabel(a) })))
           .catch(() => [] as Array<{ id: string; name: string }>),
       ])
       if (!alive) return

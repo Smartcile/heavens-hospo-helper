@@ -1742,10 +1742,34 @@ model Area {
     beoEvents  Event[]
     // Deck/weather rules scoped to this room (#234).
     weatherRules WeatherRule[]
+    // Combined rooms (#304). A component may belong to several combinations;
+    // one level only, so a combination can never itself be a component.
+    components         AreaCombinationItem[] @relation("AreaCombinationComponents")
+    partOfCombinations AreaCombinationItem[] @relation("AreaCombinationParent")
 
   @@index([venueId])
   @@index([venueId, sortOrder])
   @@unique([venueId, ivvySpaceId])
+}
+
+// A combined room (#304): a normal Area composed of two or more component
+// rooms. One level only — a combined area can never itself be a component.
+// A component may belong to several combinations. Links are soft-deleted, so
+// the unique key spans deleted rows and a re-add must revive the row.
+model AreaCombinationItem {
+  id                String    @id @default(uuid())
+  combinationAreaId String
+  componentAreaId   String
+  sortOrder         Int       @default(0)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  deletedAt         DateTime?
+
+  combinationArea Area @relation("AreaCombinationComponents", fields: [combinationAreaId], references: [id], onDelete: Cascade)
+  componentArea   Area @relation("AreaCombinationParent", fields: [componentAreaId], references: [id], onDelete: Cascade)
+
+  @@unique([combinationAreaId, componentAreaId])
+  @@index([componentAreaId])
 }
 
 // A venue a room (Area) is shared with. The Area's own `venueId` stays the

@@ -52,7 +52,18 @@ export async function GET(req: NextRequest) {
   const areaWhere = areaWhereForVenues([venueId])
   const areas = await prisma.area.findMany({
     where: { deletedAt: null, ...areaWhere },
-    select: { id: true, name: true, colour: true, venueId: true, sortOrder: true },
+    select: {
+      id: true,
+      name: true,
+      colour: true,
+      venueId: true,
+      sortOrder: true,
+      components: {
+        where: { deletedAt: null, componentArea: { deletedAt: null } },
+        orderBy: { sortOrder: 'asc' },
+        select: { componentArea: { select: { name: true } } },
+      },
+    },
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
   })
 
@@ -111,6 +122,7 @@ export async function GET(req: NextRequest) {
       colour: a.colour,
       ownerVenueId: a.venueId,
       sortOrder: a.sortOrder,
+      components: (a.components ?? []).map((link) => link.componentArea),
     })),
     events,
     bookings: canViewBookings

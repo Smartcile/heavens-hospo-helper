@@ -408,6 +408,38 @@ describe('ivvy server — sync engine', () => {
     expect(prisma.calendarEvent.upsert.mock.calls[0][0].create.areaId).toBeNull()
   })
 
+  it('imports a combined room’s sessions onto the combination only', async () => {
+    // The sync reads mapped areas only. A combination is an ordinary mapped
+    // Area, and its components are unmapped, so the space's events land on the
+    // combined room and never on a component.
+    prisma.area.findMany.mockResolvedValue([
+      { id: 'combined', name: 'RESTAURANT', ivvySpaceId: 7 },
+    ])
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
+    vi.mocked(client.getBookingSessionList).mockResolvedValue(page([SESSION]))
+
+    const result = await syncIvvyVenue('v1', { client, now: NOW })
+
+    expect(result.ok).toBe(true)
+    expect(result.imported).toBe(1)
+    const create = prisma.calendarEvent.upsert.mock.calls[0][0].create
+    expect(create.areaId).toBe('combined')
+    expect(create.uid).toBe('ivvy-session-55-900')
+    // No component receives an imported row.
+    expect(
+      prisma.calendarEvent.upsert.mock.calls.every(
+        (call) => call[0].create.areaId === 'combined',
+      ),
+    ).toBe(true)
+    // The room query still only asks for mapped areas.
+    expect(prisma.area.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ ivvySpaceId: { not: null } }),
+      }),
+    )
+  })
+
   it('never sweeps a dataset that failed to fetch', async () => {
     const client = emptyClient()
     vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))

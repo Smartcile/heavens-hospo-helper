@@ -13,6 +13,7 @@ import {
   roomSetupPayload,
   type RoomSetupDraft,
 } from '@/components/RoomSetupModal'
+import { areaOptionLabel } from '@/lib/area-combinations'
 
 interface SetupRow {
   id: string
@@ -25,7 +26,11 @@ interface SetupRow {
   floorPlan: { id: string; name: string }
 }
 
-interface Area { id: string; name: string }
+interface Area {
+  id: string
+  name: string
+  components?: Array<{ id: string; name: string }>
+}
 
 export function RoomSetupsPanel({ venueId }: { venueId: string }) {
   const [setups, setSetups] = useState<SetupRow[]>([])
@@ -79,7 +84,7 @@ export function RoomSetupsPanel({ venueId }: { venueId: string }) {
     void load()
   }
 
-  const areaOptions = [{ value: '', label: 'UNASSIGNED' }, ...areas.map((a) => ({ value: a.id, label: a.name }))]
+  const areaOptions = [{ value: '', label: 'UNASSIGNED' }, ...areas.map((a) => ({ value: a.id, label: areaOptionLabel(a) }))]
 
   return (
     <div className="space-y-4">

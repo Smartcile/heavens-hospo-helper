@@ -8,8 +8,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
+import { Modal } from '@/components/ui/Modal'
 import { Select } from '@/components/ui/Select'
 import { Panel } from '@/components/ui/Panel'
+import { AreaComponentPicker } from '@/components/admin/AreaComponentPicker'
+import { componentNamesLabel } from '@/lib/area-combinations'
 
 interface ConfigView {
   host: string
@@ -30,6 +33,8 @@ interface RoomRow {
   ivvySpaceId: number | null
   shared: boolean
   colour: string | null
+  /** Component rooms when this room is a combination (#304). */
+  components?: Array<{ id: string; name: string }>
 }
 
 interface SyncResult {
@@ -103,6 +108,13 @@ export function IvvySettingsClient({
   const [roomsBusy, setRoomsBusy] = useState(false)
   const [roomsMessage, setRoomsMessage] = useState('')
   const [creatingSpaceId, setCreatingSpaceId] = useState<number | null>(null)
+  // CREATE COMBINATION (#304): an unmapped iVvy space that covers several HHH
+  // rooms. The modal composes the room and maps the space in one POST.
+  const [combiningSpace, setCombiningSpace] = useState<{ id: number; name: string } | null>(null)
+  const [combineName, setCombineName] = useState('')
+  const [combineComponentIds, setCombineComponentIds] = useState<string[]>([])
+  const [combineBusy, setCombineBusy] = useState(false)
+  const [combineError, setCombineError] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -311,6 +323,42 @@ export function IvvySettingsClient({
     setRoomsMessage(`CREATED ${space.name.toUpperCase()}`)
     // Reload the rooms only — the loaded iVvy space list is kept, so the new
     // room appears mapped and the space leaves the unmapped list.
+    void loadRooms(false)
+  }
+
+  function openCombination(space: { id: number; name: string }) {
+    setCombiningSpace(space)
+    setCombineName(space.name.toUpperCase())
+    setCombineComponentIds([])
+    setCombineError('')
+    setRoomsMessage('')
+  }
+
+  async function createCombination() {
+    if (!combiningSpace) return
+    if (!combineName.trim()) { setCombineError('A ROOM NAME IS REQUIRED'); return }
+    if (combineComponentIds.length < 2) { setCombineError('A COMBINATION NEEDS AT LEAST TWO ROOMS'); return }
+    setCombineBusy(true)
+    setCombineError('')
+    const res = await fetch('/api/admin/areas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        venueId,
+        name: combineName.trim(),
+        ivvySpaceId: combiningSpace.id,
+        componentAreaIds: combineComponentIds,
+      }),
+    })
+    const body = (await res.json().catch(() => ({}))) as { error?: string }
+    setCombineBusy(false)
+    if (!res.ok) {
+      setCombineError((body.error ?? 'COULD NOT CREATE THE COMBINATION').toUpperCase())
+      return
+    }
+    setRoomsMessage(`CREATED ${combineName.trim().toUpperCase()}`)
+    setCombiningSpace(null)
+    setCombineComponentIds([])
     void loadRooms(false)
   }
 
@@ -549,6 +597,13 @@ export function IvvySettingsClient({
               <div key={room.id} className="flex flex-wrap items-center gap-2 p-2">
                 <span className="min-w-0 flex-1 truncate font-mono text-xs text-white">
                   {room.name}
+                  {(room.components?.length ?? 0) > 0 && (
+                    <span className="ml-2 font-mono text-2xs uppercase text-accent">
+                      {room.components!.length >= 2 ? 'COMBINED' : 'INCOMPLETE'}
+                      {' · '}
+                      {componentNamesLabel(room.components)}
+                    </span>
+                  )}
                   {room.shared && <span className="ml-2 text-2xs uppercase text-info">SHARED</span>}
                 </span>
                 {spaces ? (
@@ -598,14 +653,24 @@ export function IvvySettingsClient({
                       {space.name} (#{space.id})
                     </span>
                     {canEdit && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => createRoom(space)}
-                        loading={creatingSpaceId === space.id}
-                      >
-                        CREATE ROOM
-                      </Button>
+                      <div className="flex gap-2">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => createRoom(space)}
+                          loading={creatingSpaceId === space.id}
+                        >
+                          CREATE ROOM
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => openCombination(space)}
+                          data-testid={`create-combination-${space.id}`}
+                        >
+                          CREATE COMBINATION
+                        </Button>
+                      </div>
                     )}
                   </div>
                 ))}
@@ -618,6 +683,48 @@ export function IvvySettingsClient({
           </p>
         )}
       </Panel>
+
+      {combiningSpace && (
+        <Modal
+          isOpen
+          onClose={() => setCombiningSpace(null)}
+          title={`NEW COMBINATION — SPACE #${combiningSpace.id}`}
+          size="md"
+        >
+          <div className="space-y-3">
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              THIS IVVY SPACE COVERS SEVERAL ROOMS. NAME THE COMBINED ROOM, TICK ITS COMPONENTS AND
+              SAVE — THE SPACE IS MAPPED IN THE SAME STEP. IMPORTED SESSIONS LAND ON THE COMBINED ROOM ONLY.
+            </p>
+            <Input
+              label="Combined room name"
+              value={combineName}
+              onChange={(e) => setCombineName(e.target.value.toUpperCase())}
+              placeholder="RESTAURANT"
+            />
+            <AreaComponentPicker
+              rooms={rooms.map((room) => ({
+                id: room.id,
+                name: room.name,
+                shared: room.shared,
+                components: room.components,
+              }))}
+              selected={combineComponentIds}
+              onChange={setCombineComponentIds}
+              notes="TICK THE ROOMS THIS IVVY SPACE COVERS. THEY STAY INDIVIDUALLY BOOKABLE AND RECEIVE NO IMPORTED EVENTS OF THEIR OWN."
+            />
+            {combineError && <p className="font-mono text-xs text-danger">{combineError}</p>}
+            <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
+              <Button size="sm" onClick={() => void createCombination()} loading={combineBusy}>
+                SAVE COMBINATION
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setCombiningSpace(null)} disabled={combineBusy}>
+                CANCEL
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
   )
 }

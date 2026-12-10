@@ -552,6 +552,10 @@ imports it.
   `BLOCKED — <name>` on the planner and the roster EVENTS tab.
 - **Rooms** — map each HHH room to an iVvy function space. A shared room appears
   in both venues' calendars; an unmapped iVvy space is reported after a sync.
+  A **combined room** (e.g. RESTAURANT = MAIN DINING + BAR + DECK) is an ordinary
+  room made of components and maps to one space too — **CREATE COMBINATION** on
+  an unmapped space builds it and maps it in one step. Components stay
+  individually bookable, and imported sessions land on the combined room only.
   With no mapping at all the first sync imports everything and warns you.
 - **BEOs** — open a booking on the calendar and click **BEO**. The cached PDF
   opens in the in-app viewer. **IMPORT TO BEO PLANNER** creates one `Event` per

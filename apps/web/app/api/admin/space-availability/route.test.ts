@@ -95,4 +95,23 @@ describe('GET /api/admin/space-availability', () => {
     const body = await res.json()
     expect(body.rooms[0].items[0].title).toBe('RESERVED')
   })
+
+  it('exposes a combined room’s component names on its lane', async () => {
+    prisma.area.findMany.mockResolvedValue([
+      {
+        id: 'a1',
+        name: 'RESTAURANT',
+        colour: null,
+        venueId: 'v1',
+        sortOrder: 0,
+        components: [
+          { componentArea: { name: 'MAIN DINING' } },
+          { componentArea: { name: 'BAR' } },
+        ],
+      },
+    ])
+    const res = await GET(request())
+    const body = await res.json()
+    expect(body.rooms[0].components).toEqual(['MAIN DINING', 'BAR'])
+  })
 })
