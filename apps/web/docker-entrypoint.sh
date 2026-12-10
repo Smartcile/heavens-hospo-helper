@@ -117,6 +117,13 @@ echo "▸ Backfilling staff parking areas (post-sync)..."
 npm run db:migrate-staff-parking-areas || echo "⚠ Staff parking area backfill failed (see error above) — continuing to start the app."
 
 echo ""
+echo "▸ Backfilling booking rooms (occupancy guard #305)..."
+# Legacy bookings with a seating setup but no room could never block a room.
+# Only NULL area ids are stamped (a staff re-save wins), deleted setups are
+# skipped. Idempotent.
+npm run db:migrate-booking-areas || echo "⚠ Booking area backfill failed (see error above) — continuing to start the app."
+
+echo ""
 echo "▸ Seeding database (safe to re-run)..."
 cd /app/packages/db
 npm run db:seed || echo "⚠ Seed step failed (see error above) — continuing to start the app."

@@ -151,3 +151,28 @@ export function componentPickerRooms<T extends CombinationRoomLike>(
 ): T[] {
   return rooms.filter((room) => room.id !== selfId && !isCombination(room))
 }
+
+export interface AreaLinkRow {
+  id: string
+  name: string
+}
+
+/**
+ * The rooms a save in `area` occupies (#305): the room itself; its components
+ * when it is a combined room; and the combinations it belongs to when it is a
+ * component. Siblings never block. Deduped, self first.
+ */
+export function occupancyFamily(
+  area: AreaLinkRow,
+  components: AreaLinkRow[],
+  parents: AreaLinkRow[],
+): AreaLinkRow[] {
+  const out: AreaLinkRow[] = [area]
+  const seen = new Set([area.id])
+  for (const row of [...components, ...parents]) {
+    if (!row || seen.has(row.id)) continue
+    seen.add(row.id)
+    out.push(row)
+  }
+  return out
+}

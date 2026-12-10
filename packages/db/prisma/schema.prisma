@@ -1977,6 +1977,15 @@ model Booking {
   seatingSetupId  String? // FK to FloorPlanSetup for the generated table layout
   areaId          String? // the room this booking occupies (#189)
   serviceId       String? // which dated Service this booking was made for
+  // Room occupancy override (#305). Every save re-runs the occupancy check;
+  // these stamps are a historical audit of an ADMIN override, never a licence
+  // for future saves. `occupancyOverrideById` is a plain Staff id (attribution
+  // only); the name is snapshotted so the record renders without a join.
+  occupancyOverrideAt       DateTime?
+  occupancyOverrideById     String?
+  occupancyOverrideByName   String?
+  occupancyOverrideReason   String?
+  occupancyOverrideBlockers Json?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
   deletedAt       DateTime?
@@ -4931,6 +4940,13 @@ model Event {
   // created, status changes, block edits, customer link shared, requests
   // raised/resolved, template applied. Rendered by the HISTORY block.
   history         Json        @default("[]")
+  // Room occupancy override (#305) — audit stamps on the event and on the
+  // booking it pushes. Same shape as Booking.occupancyOverride*.
+  occupancyOverrideAt       DateTime?
+  occupancyOverrideById     String?
+  occupancyOverrideByName   String?
+  occupancyOverrideReason   String?
+  occupancyOverrideBlockers Json?
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
   deletedAt       DateTime?
