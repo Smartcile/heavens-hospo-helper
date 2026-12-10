@@ -1,22 +1,32 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getWorkerSession, workerMayManageEvents, areaVisible } = vi.hoisted(() => ({
-  prisma: {
-    event: { findFirst: vi.fn(), update: vi.fn() },
-  },
-  getWorkerSession: vi.fn(),
-  workerMayManageEvents: vi.fn(),
-  areaVisible: vi.fn(),
-}))
+const { prisma, getWorkerSession, workerMayManageEvents, areaVisible, guardRoomOccupancy } =
+  vi.hoisted(() => ({
+    prisma: {
+      event: { findFirst: vi.fn(), update: vi.fn() },
+      floorPlanSetup: { findFirst: vi.fn() },
+    },
+    getWorkerSession: vi.fn(),
+    workerMayManageEvents: vi.fn(),
+    areaVisible: vi.fn(),
+    guardRoomOccupancy: vi.fn(),
+  }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma, Prisma: {} }))
 vi.mock('@/lib/worker-session', () => ({ getWorkerSession }))
 vi.mock('@/lib/worker-event-access', () => ({ workerMayManageEvents }))
 vi.mock('@/lib/area-scope.server', () => ({ areaVisibleToVenue: areaVisible }))
+vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
 vi.mock('@/lib/events.server', () => ({
   buildEventData: (body: Record<string, unknown>) => ({
-    data: body.areaId !== undefined ? { areaId: body.areaId } : {},
+    data: {
+      ...(body.areaId !== undefined ? { areaId: body.areaId } : {}),
+      ...(body.status !== undefined ? { status: body.status } : {}),
+      ...(body.startTime !== undefined ? { startTime: body.startTime } : {}),
+      ...(body.endTime !== undefined ? { endTime: body.endTime } : {}),
+      ...(body.eventDate !== undefined ? { eventDate: new Date(`${body.eventDate}T00:00:00Z`) } : {}),
+    },
   }),
   eventInclude: {},
   logEventEvent: vi.fn(),
@@ -36,11 +46,23 @@ function request(body: unknown): NextRequest {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1' })
+  getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'MANAGER' })
   workerMayManageEvents.mockResolvedValue(true)
   areaVisible.mockResolvedValue(false)
-  prisma.event.findFirst.mockResolvedValue({ id: 'e1', status: 'DRAFT', venueId: 'v1' })
+  prisma.event.findFirst.mockResolvedValue({
+    id: 'e1',
+    status: 'DRAFT',
+    venueId: 'v1',
+    areaId: null,
+    setupId: null,
+    eventDate: new Date('2026-12-12T00:00:00Z'),
+    startTime: null,
+    endTime: null,
+    bookingId: null,
+    setup: null,
+  })
   prisma.event.update.mockResolvedValue({ id: 'e1' })
+  guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
 })
 
 describe('PUT /api/worker/events/[id] — room scope (#189)', () => {
@@ -60,5 +82,38 @@ describe('PUT /api/worker/events/[id] — room scope (#189)', () => {
       data: expect.objectContaining({ areaId: 'shared-room' }),
       include: {},
     })
+  })
+
+  it('blocks TENTATIVE → CONFIRMED in an occupied room, with no override for workers', async () => {
+    areaVisible.mockResolvedValue(true)
+    prisma.event.findFirst.mockResolvedValue({
+      id: 'e1',
+      status: 'TENTATIVE',
+      venueId: 'v1',
+      areaId: 'a1',
+      setupId: null,
+      eventDate: new Date('2026-12-12T00:00:00Z'),
+      startTime: '18:00',
+      endTime: '22:00',
+      bookingId: null,
+      setup: null,
+    })
+    guardRoomOccupancy.mockResolvedValue({
+      ok: false,
+      status: 409,
+      body: { error: 'ROOM BLOCKED — ROOM A', code: 'ROOM_BLOCKED', canOverride: false, blockers: [] },
+    })
+    const res = await PUT(request({ status: 'CONFIRMED' }), params)
+    expect(res.status).toBe(409)
+    expect(guardRoomOccupancy).toHaveBeenCalledWith(
+      expect.objectContaining({ areaId: 'a1', role: 'MANAGER', allowOverride: false }),
+    )
+    expect(prisma.event.update).not.toHaveBeenCalled()
+  })
+
+  it('does not re-check a notes-only edit', async () => {
+    const res = await PUT(request({ notes: 'NO NUTS' }), params)
+    expect(res.status).toBe(200)
+    expect(guardRoomOccupancy).not.toHaveBeenCalled()
   })
 })

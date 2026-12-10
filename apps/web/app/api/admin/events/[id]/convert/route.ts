@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
+import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { BEO_STATUS_VALUES, convertEnquiry } from '@/lib/enquiries.server'
+import { logEventEvent } from '@/lib/events.server'
+import { isEventOccupying } from '@/lib/room-occupancy'
+import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 
 type Params = { params: { id: string } }
 
@@ -23,9 +27,59 @@ export async function POST(req: NextRequest, { params }: Params) {
     : 'TENTATIVE'
 
   const venueId = session.user.role === 'MANAGER' ? session.user.venueId : null
-  const event = await convertEnquiry(params.id, venueId, status)
+  const enquiry = await prisma.event.findFirst({
+    where: {
+      id: params.id,
+      status: 'ENQUIRY',
+      deletedAt: null,
+      ...(venueId ? { venueId } : {}),
+    },
+    select: {
+      id: true,
+      venueId: true,
+      areaId: true,
+      setupId: true,
+      eventDate: true,
+      startTime: true,
+      endTime: true,
+      setup: { select: { areaId: true } },
+    },
+  })
+  if (!enquiry) return NextResponse.json({ error: 'Not an enquiry in this venue' }, { status: 404 })
+
+  // ENQUIRY → CONFIRMED changes the status into an occupying one (#305).
+  let occupancyStamps: OccupancyStamps | null = null
+  let occupancyAreaName: string | null = null
+  if (isEventOccupying(status)) {
+    const areaId = enquiry.areaId ?? enquiry.setup?.areaId ?? null
+    if (areaId) {
+      const guard = await guardRoomOccupancy({
+        areaId,
+        dateKey: enquiry.eventDate.toISOString().slice(0, 10),
+        startTime: enquiry.startTime,
+        endTime: enquiry.endTime,
+        exclude: { eventIds: [enquiry.id] },
+        role: session.user.role,
+        actorId: session.user.id,
+        actorName: session.user.name ?? null,
+        reason: body.occupancyOverrideReason,
+      })
+      if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+      occupancyStamps = guard.stamps
+      occupancyAreaName = guard.areaName
+    }
+  }
+
+  const event = await convertEnquiry(params.id, venueId, status, occupancyStamps ?? undefined)
   if (!event) {
     return NextResponse.json({ error: 'Not an enquiry in this venue' }, { status: 404 })
+  }
+  if (occupancyStamps) {
+    await logEventEvent(
+      params.id,
+      'OCCUPANCY_OVERRIDE',
+      `ROOM OVERRIDE — ${occupancyAreaName ?? 'ROOM'} · ${occupancyStamps.occupancyOverrideReason}`,
+    )
   }
   return NextResponse.json(event)
 }
