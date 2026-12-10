@@ -9,6 +9,7 @@ import {
   formatDateLong,
   formatDateRange,
   formatDateShort,
+  localDayKey,
   mondayOf,
   monthGrid,
   parseDay,
@@ -28,6 +29,8 @@ interface DateNavProps {
   date: string
   /** The last applied range (parent-owned so the selection survives re-renders). */
   range?: DateRange
+  /** Venue-local "today" key ("YYYY-MM-DD"); defaults to the device-local day. */
+  today?: string
   onChange: (date: string, range: DateRange) => void
 }
 
@@ -39,7 +42,8 @@ function activeModeOf(range: DateRange | undefined): DateMode {
   return 'CUSTOM'
 }
 
-export function DateNav({ date, range, onChange }: DateNavProps) {
+export function DateNav({ date, range, today, onChange }: DateNavProps) {
+  const todayKey = today ?? localDayKey()
   const [open, setOpen] = useState(false)
   const [anchor, setAnchor] = useState<{ year: number; month: number }>(monthOf(date))
   const [mode, setMode] = useState<DateMode>('DAY')
@@ -193,8 +197,10 @@ export function DateNav({ date, range, onChange }: DateNavProps) {
   function cellClass(key: string, inMonth: boolean): string {
     const base = 'w-7 h-7 flex items-center justify-center font-mono text-2xs'
     if (!inMonth) return `${base} text-transparent`
-    if (key === start || key === end) return `${base} bg-info text-black font-bold`
-    if (start && end && key > start && key < end) return `${base} bg-info/25 text-white`
+    const todayMark = key === todayKey ? ' border border-dotted border-current' : ''
+    if (key === start || key === end) return `${base} bg-info text-black font-bold${todayMark}`
+    if (start && end && key > start && key < end) return `${base} bg-info/25 text-white${todayMark}`
+    if (key === todayKey) return `${base} text-white font-bold${todayMark}`
     return `${base} text-grey-light hover:text-white`
   }
 
