@@ -7,6 +7,8 @@ import { normaliseWindows } from '@/lib/availability'
 import { loadRosterWeekMetrics } from '@/lib/roster-metrics.server'
 import { resolveStaffRate } from '@/lib/staff-rate'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 // The week grid payload for the Roster Editor: staff (with rates, positions,
 // departments), their shifts (with position colours), approved time-off that
@@ -20,7 +22,11 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const url = req.nextUrl
-  const venueId = url.searchParams.get('venueId') || session.user.venueId
+  // ?venueId= is a request, not a grant: a manager only reads their active
+  // venue and an admin only reads a venue they can access (#326/B3).
+  const scoped = requireScopedVenueId(session, req, url.searchParams.get('venueId'))
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const venueId = scoped.venueId
   const startKey = url.searchParams.get('start') || formatDateKey(new Date())
   const endKey = url.searchParams.get('end') || startKey
   const start = new Date(`${startKey}T00:00:00Z`)

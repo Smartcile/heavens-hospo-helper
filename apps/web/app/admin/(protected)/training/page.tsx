@@ -3,15 +3,14 @@ import { authOptions } from '@/lib/auth'
 import { cookies } from 'next/headers'
 import { prisma } from '@hospo-ops/db'
 import { resolveAccess } from '@/lib/permissions'
-import { resolveEffectiveVenueId } from '@/lib/venue-scope'
+import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId } from '@/lib/active-venue'
 import { TrainingClient } from '@/components/admin/TrainingClient'
 
 export default async function TrainingPage() {
   const session = await getServerSession(authOptions)
   if (!session) return null
 
-  const cookieVenueId = cookies().get('admin-active-venue')?.value ?? null
-  const activeVenueId = cookieVenueId ?? session.user.defaultVenueId ?? undefined
+  const activeVenueId = resolveActiveVenueId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
 
   // The menu builder's ?menu= shortcut may only prefill a NEW table when the
   // session can create a guide (its SAVE needs training.playbook.create).
@@ -19,7 +18,7 @@ export default async function TrainingPage() {
     session.user.role === 'MANAGER'
       ? await prisma.staff.findUnique({ where: { id: session.user.id }, select: { restricted: true } })
       : null
-  const effectiveVenueId = resolveEffectiveVenueId(session, cookieVenueId) ?? session.user.venueId
+  const effectiveVenueId = activeVenueId
   const grants = staff?.restricted
     ? await prisma.staffPermission.findMany({
         where: { staffId: session.user.id, venueId: effectiveVenueId, deletedAt: null },

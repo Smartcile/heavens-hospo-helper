@@ -5,6 +5,8 @@ import { prisma } from '@hospo-ops/db'
 import { isValidTime } from '@/lib/calendar'
 import { releaseSeatForShift, syncShiftSeatLinks } from '@/lib/open-shifts.server'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 interface Params {
   params: { id: string }
@@ -20,9 +22,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   const existing = await prisma.shift.findUnique({ where: { id: params.id } })
   if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && existing.venueId !== session.user.venueId) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  }
+  // The shift's venue must be the manager's active venue / an admin's
+  // accessible venue (#326/B3).
+  const scoped = requireScopedVenueId(session, req, existing.venueId)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   const body = await req.json()
   const updates: Record<string, unknown> = {}
@@ -34,9 +37,6 @@ export async function PUT(req: NextRequest, { params }: Params) {
     if (!target) return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
     if (target.venueId !== existing.venueId) {
       return NextResponse.json({ error: 'That staff member is at another venue' }, { status: 400 })
-    }
-    if (session.user.role === 'MANAGER' && target.venueId !== session.user.venueId) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     updates.staffId = target.id
     if (body.departmentId === undefined) updates.departmentId = target.departmentId ?? null
@@ -83,6 +83,8 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
 
   const existing = await prisma.shift.findUnique({ where: { id: params.id } })
   if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  const scoped = requireScopedVenueId(session, _req, existing.venueId)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   await prisma.$transaction(async (tx) => {
     await tx.shift.update({ where: { id: params.id }, data: { deletedAt: new Date() } })

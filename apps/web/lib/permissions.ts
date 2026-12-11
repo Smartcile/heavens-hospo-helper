@@ -108,7 +108,11 @@ export async function sessionGrantedAreas(
     where: { id: session.user.id },
     select: { restricted: true },
   })
-  if (!staff || !staff.restricted || !venueId) return PERMISSION_TREE.map((a) => a.key)
+  if (!staff || !staff.restricted) return PERMISSION_TREE.map((a) => a.key)
+  // A restricted manager's grants are per venue. With no resolved venue we
+  // cannot know what they were granted, so fail closed rather than showing
+  // every area (#323).
+  if (!venueId) return []
 
   const grants = await prisma.staffPermission.findMany({
     where: { staffId: session.user.id, venueId, deletedAt: null },

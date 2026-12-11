@@ -24,6 +24,7 @@ import { FtpSettingsClient } from '@/components/admin/FtpSettingsClient'
 import { WeatherSettingsClient } from '@/components/admin/WeatherSettingsClient'
 import { AvailabilityPresetEditor } from '@/components/admin/AvailabilityPresetEditor'
 import { generateStaffPin } from '@/lib/secret-codes'
+import { getActiveVenueId } from '@/lib/active-venue'
 import {
   AVAILABILITY_WEEKDAYS,
   quarterHourOptions,
@@ -123,19 +124,9 @@ export function SettingsClient({
   const [workerSessionMessage, setWorkerSessionMessage] = useState('')
 
   // External API
-  const [apiVenueId, setApiVenueId] = useState<string>(() => {
-    if (role !== 'ADMIN') return sessionVenueId
-    if (typeof document !== 'undefined') {
-      for (const entry of document.cookie.split('; ')) {
-        if (entry.startsWith('admin-active-venue=')) {
-          const v = entry.substring('admin-active-venue='.length)
-          if (v) return v
-          break
-        }
-      }
-    }
-    return defaultVenueId || sessionVenueId
-  })
+  const [apiVenueId, setApiVenueId] = useState<string>(() =>
+    getActiveVenueId(role, sessionVenueId, defaultVenueId),
+  )
   // External API keys (public API)
   const [extKeys, setExtKeys] = useState<{ id: string; name: string; masked: string; lastUsedAt: string | null }[]>([])
   const [extKeyName, setExtKeyName] = useState('')

@@ -4,6 +4,8 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { sumBreakSplit } from '@/lib/nz-payroll'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -15,6 +17,9 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
 
   const period = await prisma.payPeriod.findUnique({ where: { id: params.id } })
   if (!period || period.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  // Only the manager's active venue / an admin's accessible venue (#326).
+  const scoped = requireScopedVenueId(session, req, period.venueId)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   const entries = await prisma.payrollEntry.findMany({
     where: { payPeriodId: params.id, deletedAt: null },

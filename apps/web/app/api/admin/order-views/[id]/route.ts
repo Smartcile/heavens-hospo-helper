@@ -3,11 +3,13 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { sessionCanAccessVenue } from '@/lib/venue-scope'
 
-async function loadScoped(id: string, session: { user: { role: string; venueId: string } }) {
+async function loadScoped(id: string, session: { user: { id: string; role: string; venueId: string; availableVenueIds: string[] } }) {
   const view = await prisma.orderView.findFirst({ where: { id, deletedAt: null } })
   if (!view) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }
-  if (session.user.role === 'MANAGER' && view.venueId !== session.user.venueId) {
+  // A manager can only touch a view in a venue they can access (#326).
+  if (!sessionCanAccessVenue(session, view.venueId)) {
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { view }

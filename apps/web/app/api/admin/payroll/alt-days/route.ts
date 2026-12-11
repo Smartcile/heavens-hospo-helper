@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 // The day-in-lieu ledger: days earned from public holidays worked, and
 // whether they've been taken. GET lists (optional ?taken=1 filter for owed),
@@ -13,7 +15,10 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'team.payroll.view')
   if (denied) return denied
 
-  const venueId = req.nextUrl.searchParams.get('venueId') || session.user.venueId
+  // A manager lists only their active venue; an admin only an accessible one (#326).
+  const scopedVenue = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scopedVenue) return venueScopeErrorResponse(scopedVenue.error)
+  const venueId = scopedVenue.venueId
   const taken = req.nextUrl.searchParams.get('taken')
 
   const days = await prisma.alternativeDay.findMany({
@@ -49,6 +54,10 @@ export async function PATCH(req: NextRequest) {
 
   const day = await prisma.alternativeDay.findUnique({ where: { id } })
   if (!day || day.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  // The ledger row must belong to the manager's active venue / an admin's
+  // accessible venue (#326).
+  const scopedVenue = requireScopedVenueId(session, req, day.venueId)
+  if ('error' in scopedVenue) return venueScopeErrorResponse(scopedVenue.error)
 
   const updated = await prisma.alternativeDay.update({
     where: { id },
