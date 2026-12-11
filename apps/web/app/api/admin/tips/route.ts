@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { getAccessibleVenueIds, getManagerVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId, requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { guardAccess } from '@/lib/permissions'
 import { cleanCashCounts } from '@/lib/tips'
 import { buildTipsPeriodPayload } from '@/lib/tips.server'
@@ -64,8 +65,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'fromDate and toDate are required' }, { status: 400 })
   }
 
-  const scoped = resolveScopedVenueId(session, req, body.venueId)
-  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const scoped = requireScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const venueId = scoped.venueId
 
   // Every active staff member starts on the period with zero hours and a full

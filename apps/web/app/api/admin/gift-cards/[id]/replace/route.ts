@@ -4,6 +4,8 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { replaceGiftCard } from '@/lib/gift-cards'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 /**
  * POST /api/admin/gift-cards/:id/replace
@@ -20,8 +22,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const denied = await guardAccess(session, req, 'performance.giftcards.issue')
   if (denied) return denied
 
+  const scoped = requireScopedVenueId(session, req)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
   const card = await prisma.giftCard.findFirst({
-    where: { id: params.id, venueId: session.user.venueId, deletedAt: null },
+    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
     select: { id: true },
   })
   if (!card) return NextResponse.json({ error: 'Not found' }, { status: 404 })

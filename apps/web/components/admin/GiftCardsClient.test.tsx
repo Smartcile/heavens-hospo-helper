@@ -59,7 +59,7 @@ describe('GiftCardsClient', () => {
   it('renders the cards list and issue box', async () => {
     mockFetch({ '/api/admin/gift-cards?': [card], '/api/admin/gift-card-templates': [] })
 
-    render(<GiftCardsClient />)
+    render(<GiftCardsClient venueId="v1" />)
 
     expect(await screen.findByText('GIFT CARDS')).toBeDefined()
     expect(screen.getAllByText(/20260001/).length).toBeGreaterThan(0)
@@ -69,7 +69,7 @@ describe('GiftCardsClient', () => {
   it('shows the active template badge on the issue box', async () => {
     mockFetch({ '/api/admin/gift-cards?': [card], '/api/admin/gift-card-templates': [template] })
 
-    render(<GiftCardsClient />)
+    render(<GiftCardsClient venueId="v1" />)
 
     await waitFor(() => {
       expect(screen.getByText(/TEMPLATE: AKARANA CARD/)).toBeDefined()
@@ -88,7 +88,7 @@ describe('GiftCardsClient', () => {
       return mockResponse([])
     })
 
-    render(<GiftCardsClient />)
+    render(<GiftCardsClient venueId="v1" />)
     await screen.findByText('GIFT CARDS')
 
     const file = new File(['%PDF-1.4 test'], 'card.pdf', { type: 'application/pdf' })
@@ -118,7 +118,7 @@ describe('GiftCardsClient', () => {
       return mockResponse([template])
     })
 
-    render(<GiftCardsClient />)
+    render(<GiftCardsClient venueId="v1" />)
     await screen.findByText('GIFT CARDS')
 
     fireEvent.click(screen.getByText('MAPPING'))
@@ -150,7 +150,7 @@ describe('GiftCardsClient', () => {
       return mockResponse([])
     })
 
-    render(<GiftCardsClient />)
+    render(<GiftCardsClient venueId="v1" />)
     await screen.findByText('GIFT CARDS')
 
     const label = screen.getByText('REPLACE FILE') as HTMLLabelElement
@@ -184,7 +184,7 @@ describe('GiftCardsClient', () => {
       return mockResponse([])
     })
 
-    render(<GiftCardsClient />)
+    render(<GiftCardsClient venueId="v1" />)
     await screen.findByText('GIFT CARDS')
 
     fireEvent.click(screen.getByText('REMOVE FILE'))
@@ -233,7 +233,7 @@ describe('GiftCardsClient', () => {
       return mockResponse([])
     })
 
-    render(<GiftCardsClient />)
+    render(<GiftCardsClient venueId="v1" />)
 
     // Click the card row once the list has loaded (the ISSUE box shows the
     // same number — pick the element whose ancestor is the row button).
@@ -266,7 +266,7 @@ describe('GiftCardsClient', () => {
       '/api/admin/gift-card-templates': [],
     })
 
-    render(<GiftCardsClient />)
+    render(<GiftCardsClient venueId="v1" />)
 
     expect(await screen.findByText('WOO #1234')).toBeDefined()
   })
@@ -285,7 +285,7 @@ describe('GiftCardsClient', () => {
       return mockResponse([])
     })
 
-    render(<GiftCardsClient />)
+    render(<GiftCardsClient venueId="v1" />)
     await screen.findByText('GIFT CARDS')
 
     const row = screen.getAllByText(/20260001/).map((el) => el.closest('button')).find(Boolean) as HTMLElement
@@ -313,7 +313,7 @@ describe('GiftCardsClient', () => {
       return mockResponse([])
     })
 
-    render(<GiftCardsClient />)
+    render(<GiftCardsClient venueId="v1" />)
     await screen.findByText('GIFT CARDS')
 
     // Main button creates a single blank card.
@@ -343,7 +343,7 @@ describe('GiftCardsClient', () => {
       return mockResponse([])
     })
 
-    render(<GiftCardsClient />)
+    render(<GiftCardsClient venueId="v1" />)
     const issueButtons = await screen.findAllByRole('button', { name: 'ISSUE GIFT CARD' })
     fireEvent.click(issueButtons[0])
 
@@ -379,7 +379,7 @@ describe('GiftCardsClient', () => {
       return mockResponse([])
     })
 
-    render(<GiftCardsClient />)
+    render(<GiftCardsClient venueId="v1" />)
     const issueButtons = await screen.findAllByRole('button', { name: 'ISSUE GIFT CARD' })
     fireEvent.click(issueButtons[0])
 
@@ -402,3 +402,4 @@ describe('GiftCardsClient', () => {
   })
 
 })
+

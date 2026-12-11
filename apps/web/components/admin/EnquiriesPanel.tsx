@@ -13,6 +13,7 @@ import { BeoBlockLibrary } from '@/components/admin/BeoBlockLibrary'
 import { BeoBlockReferences } from '@/components/admin/BeoBlockReferences'
 import { blockLabel, defaultConfigFor, moveBlock, summariseBlock } from '@/lib/beo-blocks'
 import { useBlockLibrary } from '@/lib/use-block-library'
+import { getActiveVenueId } from '@/lib/active-venue'
 
 interface BlockRow {
   id: string
@@ -64,7 +65,7 @@ export function EnquiriesPanel({
   defaultVenueId?: string | null
   onConverted: (eventId: string) => void
 }) {
-  const venueId = defaultVenueId || sessionVenueId
+  const venueId = getActiveVenueId('', sessionVenueId, defaultVenueId)
   const library = useBlockLibrary(`/api/admin/beo-block-defs?venueId=${venueId}`)
 
   const [enquiries, setEnquiries] = useState<Enquiry[]>([])
@@ -307,7 +308,7 @@ export function EnquiriesPanel({
       <div className="flex items-center gap-2 flex-wrap">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">ENQUIRIES</h1>
         <div className="flex-1" />
-        <Button size="sm" onClick={() => setCreateOpen(true)}>+ NEW ENQUIRY</Button>
+        <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW ENQUIRY</Button>
       </div>
 
       <p className="font-mono text-xs uppercase text-grey-light">
@@ -361,7 +362,7 @@ export function EnquiriesPanel({
           {error && <p className="font-mono text-xs text-danger uppercase">{error}</p>}
           <div className="flex justify-end gap-2">
             <Button size="sm" variant="ghost" onClick={() => setCreateOpen(false)}>CANCEL</Button>
-            <Button size="sm" onClick={createEnquiry} loading={creating} disabled={!newName.trim()}>CREATE ENQUIRY</Button>
+            <Button size="sm" onClick={createEnquiry} loading={creating} disabled={!newName.trim() || !venueId}>CREATE ENQUIRY</Button>
           </div>
         </div>
       </Modal>

@@ -4,13 +4,14 @@ import { cookies } from 'next/headers'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { resolveAccess } from '@/lib/permissions'
-import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId } from '@/lib/active-venue'
+import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
 
 export default async function CalendarPage() {
   const session = await getServerSession(authOptions)
   if (!session) return null
   const cookieStore = cookies()
   const activeVenueId = resolveActiveVenueId(session, cookieStore.get(ACTIVE_VENUE_COOKIE)?.value ?? null)
+  const pageVenueId = resolveActiveVenuePageId(session, cookieStore.get(ACTIVE_VENUE_COOKIE)?.value ?? null)
 
   const staff = session.user.role === 'MANAGER'
     ? await prisma.staff.findUnique({ where: { id: session.user.id }, select: { restricted: true } })
@@ -33,7 +34,7 @@ export default async function CalendarPage() {
     <CalendarClient
       role={session.user.role}
       sessionVenueId={session.user.venueId}
-      defaultVenueId={activeVenueId}
+      defaultVenueId={pageVenueId}
       canNotify={canNotify}
       canViewMeetings={canViewMeetings}
     />

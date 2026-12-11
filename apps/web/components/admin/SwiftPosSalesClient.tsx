@@ -182,6 +182,10 @@ export function SwiftPosSalesClient({
   repeatableLocation?: boolean
 }) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+  // ALL VENUES (empty resolved venue) is a read-only aggregate scope. The
+  // SwiftPOS config is venue-scoped, so every write control must be disabled
+  // with a visible instruction instead of silently no-op'ing (#307).
+  const noVenue = !venueId
   const [baseUrl, setBaseUrl] = useState('')
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -210,6 +214,14 @@ export function SwiftPosSalesClient({
   const healthUrl = `/api/admin/swiftpos/health${venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''}`
 
   useEffect(() => {
+    if (noVenue) {
+      setBaseUrl('')
+      setAuthMode('NONE')
+      setAuthConfigured(false)
+      setAuthHint(null)
+      setLoaded(true)
+      return
+    }
     fetch('/api/admin/venues')
       .then((r) => (r.ok ? r.json() : []))
       .then((venues: VenueRow[]) => {
@@ -221,7 +233,7 @@ export function SwiftPosSalesClient({
         setLoaded(true)
       })
       .catch(() => setLoaded(true))
-  }, [venueId])
+  }, [venueId, noVenue])
 
   /** Re-read the cached strip (never calls the POS). */
   async function refreshCachedHealth() {
@@ -243,6 +255,11 @@ export function SwiftPosSalesClient({
   // Cached health only — the GET never calls the POS. 401/403 (no grant) and
   // 400 (no URL) are neutral states, never a red "not connected" strip.
   useEffect(() => {
+    if (noVenue) {
+      setHealthAccess('OK')
+      setHealth(null)
+      return
+    }
     let alive = true
     fetch(healthUrl)
       .then(async (r) => {
@@ -262,10 +279,13 @@ export function SwiftPosSalesClient({
         setHealth(null)
       })
     return () => { alive = false }
-  }, [healthUrl])
+  }, [healthUrl, noVenue])
 
   async function saveUrl() {
-    if (!venueId) return
+    if (!venueId) {
+      pushToast('SELECT A VENUE IN THE LEFT PANEL', 'error')
+      return
+    }
     setSaving(true)
     const r = await fetch(`/api/admin/venues/${venueId}`, {
       method: 'PUT',
@@ -280,7 +300,10 @@ export function SwiftPosSalesClient({
   }
 
   async function testConnection() {
-    if (!venueId) return
+    if (!venueId) {
+      pushToast('SELECT A VENUE IN THE LEFT PANEL', 'error')
+      return
+    }
     setChecking(true)
     setHealthNote('')
     try {
@@ -313,7 +336,10 @@ export function SwiftPosSalesClient({
    * about. Saving re-runs TEST CONNECTION so a bad token is visible immediately.
    */
   async function saveAuth() {
-    if (!venueId) return
+    if (!venueId) {
+      pushToast('SELECT A VENUE IN THE LEFT PANEL', 'error')
+      return
+    }
     const token = authToken.trim()
     if (authMode === 'TOKEN' && !token && !authConfigured) {
       pushToast('SAVE A SWIFTPOS TOKEN OR SET AUTH TO NONE', 'error')
@@ -351,7 +377,10 @@ export function SwiftPosSalesClient({
 
   /** Remove the stored token (the explicit clear action; blank saves keep it). */
   async function clearAuthToken() {
-    if (!venueId) return
+    if (!venueId) {
+      pushToast('SELECT A VENUE IN THE LEFT PANEL', 'error')
+      return
+    }
     setSavingAuth(true)
     try {
       const r = await fetch(`/api/admin/venues/${venueId}`, {
@@ -488,8 +517,21 @@ export function SwiftPosSalesClient({
         </p>
       </div>
 
+      {/* ALL VENUES — every SwiftPOS write is venue-scoped (#307). */}
+      {noVenue && (
+        <div className="border border-warning p-3 space-y-1">
+          <p className="font-mono text-xs uppercase tracking-wider text-warning">
+            SELECT A VENUE IN THE LEFT PANEL
+          </p>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            SWIFT POS IS VENUE-SCOPED. ALL VENUES IS A READ-ONLY AGGREGATE — PICK
+            A VENUE TO SAVE THE URL OR AUTH, OR TO TEST THE CONNECTION.
+          </p>
+        </div>
+      )}
+
       {/* Connection status strip — cached health (GET) + TEST CONNECTION (POST) */}
-      {healthAccess === 'DENIED' ? (
+      {noVenue ? null : healthAccess === 'DENIED' ? (
         <div className="border border-grey-mid p-3 space-y-1">
           <p className="font-mono text-xs uppercase tracking-wider text-grey-light">
             ● NO ACCESS TO SWIFT POS HEALTH
@@ -552,7 +594,7 @@ export function SwiftPosSalesClient({
             placeholder="http://localhost:5080"
             className="flex-1 min-w-[16rem]"
           />
-          <Button size="sm" onClick={saveUrl} loading={saving}>SAVE URL</Button>
+          <Button size="sm" onClick={saveUrl} loading={saving} disabled={noVenue}>SAVE URL</Button>
         </div>
         <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
           THE SWIFTDOSNET WEB SERVICE (NO TRAILING SLASH). SALES COME FROM ITS
@@ -591,9 +633,9 @@ export function SwiftPosSalesClient({
             placeholder={authConfigured ? 'LEAVE BLANK TO KEEP THE SAVED TOKEN' : 'sdos_…'}
             className="flex-1 min-w-[16rem]"
           />
-          <Button size="sm" onClick={saveAuth} loading={savingAuth}>SAVE AUTH</Button>
+          <Button size="sm" onClick={saveAuth} loading={savingAuth} disabled={noVenue}>SAVE AUTH</Button>
           {authConfigured && (
-            <Button size="sm" variant="danger" onClick={clearAuthToken} loading={savingAuth}>
+            <Button size="sm" variant="danger" onClick={clearAuthToken} loading={savingAuth} disabled={noVenue}>
               CLEAR TOKEN
             </Button>
           )}
@@ -626,7 +668,7 @@ export function SwiftPosSalesClient({
             <label className="font-mono text-xs uppercase text-grey-light block mb-1">To</label>
             <DateInput value={to} onChange={(e) => setTo(e.target.value)} />
           </div>
-          <Button size="sm" onClick={run} loading={running} disabled={!plan.ok}>
+          <Button size="sm" onClick={run} loading={running} disabled={noVenue || !plan.ok}>
             ↻ RUN — PULL + DRAWDOWN
           </Button>
           <span className="font-mono text-2xs uppercase text-grey-light">BLANK DATES = TODAY (VENUE TIME)</span>
@@ -816,9 +858,9 @@ export function SwiftPosSalesClient({
         </>
       )}
 
-      {section === 'staff' && <SwiftPosStaffSync venueId={venueId} />}
-      {section === 'menu' && <SwiftPosMenuLinks venueId={venueId} />}
-      {section === 'members' && <SwiftPosMembersPanel venueId={venueId} />}
+      {!noVenue && section === 'staff' && <SwiftPosStaffSync venueId={venueId} />}
+      {!noVenue && section === 'menu' && <SwiftPosMenuLinks venueId={venueId} />}
+      {!noVenue && section === 'members' && <SwiftPosMembersPanel venueId={venueId} />}
     </div>
   )
 }

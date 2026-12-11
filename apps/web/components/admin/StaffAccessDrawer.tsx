@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
@@ -27,6 +27,8 @@ interface StaffAccessDrawerProps {
   staffName: string
   staffRole: string
   venues: VenueRef[]
+  /** The left panel's active venue; '' means ALL VENUES (read-only). */
+  activeVenueId: string
   onClose: () => void
 }
 
@@ -35,10 +37,11 @@ export function StaffAccessDrawer({
   staffName,
   staffRole,
   venues,
+  activeVenueId,
   onClose,
 }: StaffAccessDrawerProps) {
   const [data, setData] = useState<AccessData | null>(null)
-  const [selectedVenueId, setSelectedVenueId] = useState('')
+  const [selectedVenueId, setSelectedVenueId] = useState(activeVenueId)
   const [keysByVenue, setKeysByVenue] = useState<Record<string, string[]>>({})
   const [roleDefaultsByVenue, setRoleDefaultsByVenue] = useState<Record<string, string[]>>({})
   const [restricted, setRestricted] = useState(false)
@@ -53,7 +56,7 @@ export function StaffAccessDrawer({
         if (cancelled) return
         setData(d)
         setRestricted(d.restricted)
-        setSelectedVenueId(d.venueId)
+        setSelectedVenueId(activeVenueId)
         const byVenue: Record<string, string[]> = {}
         for (const v of [d.venueId, ...d.staffVenues.map((s) => s.venueId)]) {
           byVenue[v] = d.permissions.filter((p) => p.venueId === v).map((p) => p.permissionKey)
@@ -71,19 +74,10 @@ export function StaffAccessDrawer({
     return () => {
       cancelled = true
     }
-  }, [staffId])
+  }, [staffId, activeVenueId])
 
-  const venueOptions = useMemo(() => {
-    if (!data) return []
-    const ids = new Set([data.venueId, ...data.staffVenues.map((s) => s.venueId)])
-    const named = venues.filter((v) => ids.has(v.id))
-    return named.length === ids.size
-      ? named
-      : [
-          ...named,
-          ...[...ids].filter((id) => !named.some((v) => v.id === id)).map((id) => ({ id, name: 'UNKNOWN VENUE' })),
-        ]
-  }, [data, venues])
+  const staffVenueIds = data ? new Set([data.venueId, ...data.staffVenues.map((s) => s.venueId)]) : new Set<string>()
+  const canEditScope = !!data && !!activeVenueId && staffVenueIds.has(activeVenueId)
 
   const activeKeys = keysByVenue[selectedVenueId] ?? []
   const activeSet = new Set(activeKeys)
@@ -155,6 +149,17 @@ export function StaffAccessDrawer({
         <p className="font-mono text-xs text-grey-light loading-cursor">
           {error || 'LOADING'}
         </p>
+      ) : !canEditScope ? (
+        <div className="border border-warning px-3 py-2 space-y-1">
+          <p className="font-mono text-xs uppercase text-warning">
+            {!activeVenueId
+              ? 'SELECT A VENUE IN THE LEFT PANEL'
+              : 'THIS PERSON IS NOT ASSIGNED TO THE ACTIVE VENUE'}
+          </p>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            STAFF ACCESS IS EDITED PER VENUE. PICK THE VENUE IN THE LEFT PANEL (THE ONLY VENUE SELECTOR).
+          </p>
+        </div>
       ) : (
         <div className="space-y-4">
           <div className="flex items-center gap-3">
@@ -199,19 +204,10 @@ export function StaffAccessDrawer({
             </p>
           </div>
 
-          {venueOptions.length > 1 && (
-            <div className="flex items-center gap-3">
-              <label className="font-mono text-xs uppercase text-grey-light tracking-wider">VENUE</label>
-              <select
-                value={selectedVenueId}
-                onChange={(e) => setSelectedVenueId(e.target.value)}
-                className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white flex-1"
-              >
-                {venueOptions.map((v) => (
-                  <option key={v.id} value={v.id}>{v.name.toUpperCase()}</option>
-                ))}
-              </select>
-            </div>
+          {venues.find((v) => v.id === selectedVenueId) && (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              WORKING IN: <span className="text-white">{venues.find((v) => v.id === selectedVenueId)?.name}</span>
+            </p>
           )}
 
           <div className="flex flex-wrap gap-2">

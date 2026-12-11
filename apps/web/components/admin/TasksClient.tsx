@@ -223,7 +223,8 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
   const [items, setItems] = useState<LinkedItemView[]>([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [filterVenue, setFilterVenue] = useState(getActiveVenueId(role, sessionVenueId, defaultVenueId))
+  const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+  const filterVenue = activeVenueId
   const [filterDept, setFilterDept] = useState('')
   const [filterSection, setFilterSection] = useState('')
   const [search, setSearch] = useState('')
@@ -246,7 +247,7 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
   const [clEditing, setClEditing] = useState<Checklist | 'new' | null>(null)
   const [clName, setClName] = useState('')
   const [clDesc, setClDesc] = useState('')
-  const [clVenueId, setClVenueId] = useState(getActiveVenueId(role, sessionVenueId, defaultVenueId))
+  const [clVenueId, setClVenueId] = useState(activeVenueId)
   const [clDeptId, setClDeptId] = useState('')
   const [clSectionId, setClSectionId] = useState('')
   const [clSelected, setClSelected] = useState<string[]>([])
@@ -325,7 +326,8 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
     setAssignees(Array.isArray(data) ? data : [])
   }
   function openCreate() {
-    const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+    const venueId = activeVenueId
+    if (!venueId) return
     setEditing(null)
     setForm({ ...EMPTY_FORM, venueId })
     void loadAssignees(venueId)
@@ -334,7 +336,8 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
     setError(''); setModalOpen(true)
   }
   function openCustom() {
-    const venueId = filterVenue || getActiveVenueId(role, sessionVenueId, defaultVenueId) || venues[0]?.id || ''
+    const venueId = activeVenueId
+    if (!venueId) return
     setCustomForm({
       title: '', description: '', venueId,
       departmentId: filterDept || '', sectionId: '',
@@ -533,7 +536,8 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
     })
   }
   function openChecklistCreate() {
-    const venueId = role === 'MANAGER' ? sessionVenueId : (filterVenue || venues[0]?.id || '')
+    const venueId = activeVenueId
+    if (!venueId) { setClError('SELECT A VENUE IN THE LEFT PANEL'); setClEditing('new'); return }
     setClEditing('new')
     setClName(''); setClDesc('')
     setClVenueId(venueId)
@@ -564,7 +568,7 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
     setClAllowPush(!!c.allowPushToTomorrow)
     setClPushAlertAfter(String(c.pushAlertAfter ?? 3))
     // Auto-scope left panel filters to match this checklist
-    if (c.venueId) setFilterVenue(c.venueId)
+    if (c.venueId) setFilterDept('')
     if (c.departmentId) setFilterDept(c.departmentId)
     if (c.sectionId) setFilterSection(c.sectionId)
     setFilterUsage('notinthis')
@@ -640,7 +644,6 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
   }
 
   // --- Derived ---
-  const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
   const selClass = (v: string) => v ? 'border-info' : ''
   const filterDeptOptions = [{ value: '', label: 'ALL DEPARTMENTS' }, ...departments.filter((d) => !filterVenue || d.venueId === filterVenue).map((d) => ({ value: d.id, label: d.name }))]
   const formDeptOptions = [{ value: '', label: 'NO DEPARTMENT' }, ...departments.filter((d) => d.venueId === form.venueId).map((d) => ({ value: d.id, label: d.name }))]
@@ -832,7 +835,7 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest">TASKS &amp; CHECKLISTS</h1>
         <div className="flex items-center gap-2">
           <Button variant="ghost" size="sm" onClick={() => setPdfOpen(true)}>⬇ PDF</Button>
-          <Button variant="ghost" size="sm" onClick={() => setImportOpen(true)}>⬆ IMPORT</Button>
+          <Button variant="ghost" size="sm" onClick={() => setImportOpen(true)} disabled={!activeVenueId} title={!activeVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>⬆ IMPORT</Button>
         </div>
       </div>
 
@@ -842,19 +845,14 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="font-mono text-sm uppercase tracking-widest text-grey-light">TASKS</h2>
             <div className="flex items-center gap-2">
-              <Button variant="ghost" size="sm" onClick={openCustom}>+ CUSTOM TASK</Button>
-              <Button onClick={openCreate} size="sm">+ NEW TASK</Button>
+              <Button variant="ghost" size="sm" onClick={openCustom} disabled={!activeVenueId} title={!activeVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ CUSTOM TASK</Button>
+              <Button onClick={openCreate} size="sm" disabled={!activeVenueId} title={!activeVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW TASK</Button>
             </div>
           </div>
 
           <div className="space-y-2">
             <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="SEARCH TASKS…" />
             <div className="flex gap-2 flex-wrap">
-              {role === 'ADMIN' && (
-                <div className="w-36">
-                  <Select value={filterVenue} onChange={(e) => { setFilterVenue(e.target.value); setFilterDept(''); setFilterSection('') }} options={[{ value: '', label: 'ALL VENUES' }, ...venueOptions]} className={selClass(filterVenue)} />
-                </div>
-              )}
               <div className="w-36">
                 <Select value={filterDept} onChange={(e) => { setFilterDept(e.target.value); setFilterSection('') }} options={filterDeptOptions} className={selClass(filterDept)} />
               </div>
@@ -911,9 +909,12 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
 
               <div className="grid grid-cols-2 gap-3">
                 <Input label="Name" value={clName} onChange={(e) => setClName(e.target.value)} placeholder="BAR OPEN" />
-                {role === 'ADMIN' && (
-                  <Select label="Venue" value={clVenueId} onChange={(e) => { const v = e.target.value; setClVenueId(v); setClDeptId(''); setClSectionId(''); setClSelected([]); setClAudiences([]); void loadAudienceOptions(v) }} options={venueOptions} placeholder="SELECT VENUE" />
-                )}
+                <div>
+                  <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
+                  <div className="font-mono text-xs text-white uppercase">
+                    {venues.find((v) => v.id === clVenueId)?.name ?? 'SELECT A VENUE IN THE LEFT PANEL'}
+                  </div>
+                </div>
               </div>
               <Textarea label="Description (optional)" value={clDesc} onChange={(e) => setClDesc(e.target.value)} />
               <div className="grid grid-cols-2 gap-3">
@@ -1182,7 +1183,7 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-mono text-sm uppercase tracking-widest text-grey-light">CHECKLISTS</h2>
-                <Button onClick={openChecklistCreate} size="sm">+ NEW CHECKLIST</Button>
+                <Button onClick={openChecklistCreate} size="sm" disabled={!activeVenueId} title={!activeVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW CHECKLIST</Button>
               </div>
               <p className="font-mono text-xs uppercase text-grey-light">CHECKLISTS REFERENCE LIVE TASKS — EDIT A TASK ONCE AND EVERY LIST UPDATES.</p>
               {checklists.length === 0 ? (
@@ -1278,9 +1279,12 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
             )}
           </div>
           <div className="grid grid-cols-2 gap-3">
-            {(role === 'ADMIN' || !editing) && (
-              <Select label="Venue" value={form.venueId} onChange={(e) => { const v = e.target.value; setForm({ ...form, venueId: v, departmentId: '', sectionId: '', assignedToStaffId: '', checklistIds: [], linkedItemId: '' }); void loadAssignees(v); void loadItems(v) }} options={venueOptions} placeholder="SELECT VENUE" />
-            )}
+            <div>
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
+              <div className="font-mono text-xs text-white uppercase">
+                {venues.find((v) => v.id === form.venueId)?.name ?? 'SELECT A VENUE IN THE LEFT PANEL'}
+              </div>
+            </div>
             <Select label="Department" value={form.departmentId} onChange={(e) => setForm({ ...form, departmentId: e.target.value, sectionId: '' })} options={formDeptOptions} />
           </div>
           <Select label="Section (optional)" value={form.sectionId} onChange={(e) => setForm({ ...form, sectionId: e.target.value })} options={formSectionOptions} />
@@ -1476,19 +1480,12 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
             onChange={(e) => setCustomForm({ ...customForm, description: e.target.value })}
             placeholder="WHAT NEEDS DOING?"
           />
-          {role === 'ADMIN' && (
-            <Select
-              label="Venue"
-              value={customForm.venueId}
-              onChange={(e) => {
-                const venueId = e.target.value
-                setCustomForm({ ...customForm, venueId, departmentId: '', sectionId: '', assignedToStaffId: '' })
-                void loadAssignees(venueId)
-              }}
-              options={venueOptions}
-              placeholder="SELECT VENUE"
-            />
-          )}
+          <div>
+            <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
+            <div className="font-mono text-xs text-white uppercase">
+              {venues.find((v) => v.id === customForm.venueId)?.name ?? 'SELECT A VENUE IN THE LEFT PANEL'}
+            </div>
+          </div>
           <Select
             label="Assign to (optional)"
             value={customForm.assignedToStaffId}

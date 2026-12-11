@@ -7,6 +7,8 @@ import { discoverPdfFields, proposeFieldMapping } from '@/lib/gift-card-template
 import { writeFile, mkdir } from 'fs/promises'
 import { existsSync, readFileSync } from 'fs'
 import { storageDir } from '@/lib/storage'
+import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import path from 'path'
 
 // Templates live on the UPLOAD_PATH storage root (persistent volume in
@@ -20,8 +22,11 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'performance.giftcards.view')
   if (denied) return denied
 
+  const scoped = resolveScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+
   const templates = await prisma.giftCardTemplate.findMany({
-    where: { venueId: session.user.venueId, deletedAt: null },
+    where: { venueId: scoped.venueId, deletedAt: null },
     orderBy: { createdAt: 'desc' },
   })
 
@@ -51,6 +56,8 @@ export async function POST(req: NextRequest) {
   const form = await req.formData()
   const file = form.get('file') as File | null
   const name = String(form.get('name') || '').trim()
+  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   if (!file || file.size === 0) return NextResponse.json({ error: 'No file provided' }, { status: 400 })
   if (file.size > MAX_UPLOAD_BYTES) return NextResponse.json({ error: 'PDF must be under 25MB' }, { status: 400 })
@@ -77,12 +84,12 @@ export async function POST(req: NextRequest) {
   // otherwise issuing silently falls back to the built-in design until
   // someone presses SET ACTIVE.
   const activeCount = await prisma.giftCardTemplate.count({
-    where: { venueId: session.user.venueId, isActive: true, deletedAt: null },
+    where: { venueId: scoped.venueId, isActive: true, deletedAt: null },
   })
 
   const template = await prisma.giftCardTemplate.create({
     data: {
-      venueId: session.user.venueId,
+      venueId: scoped.venueId,
       name: name || file.name,
       filePath: path.join(TEMPLATE_DIR, filename),
       fieldMapping: JSON.parse(JSON.stringify(proposeFieldMapping(fields))),

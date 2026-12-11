@@ -198,7 +198,10 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
             <Select label="Software Role" value={staff.role} onChange={(e) => patch({ role: e.target.value })} options={ROLE_OPTIONS} />
           )}
           {isAdmin && (
-            <Select label="Venue" value={staff.venueId} onChange={(e) => patch({ venueId: e.target.value, departmentId: '' })} options={venues.map((v) => ({ value: v.id, label: v.name }))} placeholder="SELECT VENUE" />
+            <div>
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
+              <div className="font-mono text-xs text-white uppercase">{venues.find((v) => v.id === staff.venueId)?.name ?? '—'}</div>
+            </div>
           )}
           <Select label="Department" value={staff.departmentId ?? ''} onChange={(e) => patch({ departmentId: e.target.value })} options={deptOptions} />
           <div className="grid grid-cols-2 gap-3">

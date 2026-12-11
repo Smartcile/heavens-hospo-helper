@@ -3,7 +3,7 @@ import { authOptions } from '@/lib/auth'
 import { cookies } from 'next/headers'
 import { prisma } from '@hospo-ops/db'
 import { resolveAccess } from '@/lib/permissions'
-import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId } from '@/lib/active-venue'
+import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { TeamClient } from '@/components/admin/TeamClient'
 
 export default async function TeamPage() {
@@ -11,6 +11,7 @@ export default async function TeamPage() {
   if (!session) return null
 
   const activeVenueId = resolveActiveVenueId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
+  const pageVenueId = resolveActiveVenuePageId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
   const effectiveVenueId = activeVenueId
 
   const staff = session.user.role === 'MANAGER'
@@ -36,7 +37,7 @@ export default async function TeamPage() {
     <TeamClient
       role={session.user.role}
       sessionVenueId={session.user.venueId}
-      defaultVenueId={activeVenueId}
+      defaultVenueId={pageVenueId}
       canEditAvailability={canEditAvailability}
       canViewStaffBreaches={resolveAccess(access, 'team.staffbreaches.view')}
       canCreateStaffBreaches={resolveAccess(access, 'team.staffbreaches.create')}

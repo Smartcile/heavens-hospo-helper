@@ -8,7 +8,7 @@ import { MembersPanel } from '@/components/admin/MembersPanel'
 import { getActiveVenueId } from '@/lib/active-venue'
 
 interface CustomerData {
-  phone: string; name: string; email: string | null
+  phone: string; name: string; email: string | null; venueId: string
   lastBooking: string; totalBookings: number; totalPax: number
 }
 
@@ -26,6 +26,7 @@ export function CustomersClient({
   canManageFtp?: boolean
 }) {
   const [customers, setCustomers] = useState<CustomerData[]>([])
+  const [venueNames, setVenueNames] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<CustomerData | null>(null)
@@ -44,6 +45,18 @@ export function CustomersClient({
   }, [search, venueId])
 
   useEffect(() => { load() }, [load])
+
+  // Every ALL VENUES row names its venue (#327). This is a label, not a scope
+  // control — the left panel remains the only selector.
+  useEffect(() => {
+    if (venueId) return
+    fetch('/api/admin/venues')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: { id: string; name: string }[]) =>
+        setVenueNames(Object.fromEntries((rows ?? []).map((v) => [v.id, v.name]))),
+      )
+      .catch(() => {})
+  }, [venueId])
 
   if (sub === 'members') {
     return (
@@ -91,6 +104,11 @@ export function CustomersClient({
                   {c.phone && c.email && <span> · </span>}
                   {c.email && <span>{c.email}</span>}
                 </div>
+                {!venueId && c.venueId && (
+                  <div className="font-mono text-2xs uppercase text-grey-light mt-0.5">
+                    {venueNames[c.venueId] ?? c.venueId}
+                  </div>
+                )}
               </div>
               <span className="font-mono text-xs uppercase text-grey-light flex-shrink-0 ml-2">VIEW →</span>
             </button>
@@ -104,7 +122,7 @@ export function CustomersClient({
         name={selected?.name ?? ''}
         phone={selected?.phone}
         email={selected?.email}
-        venueId={venueId}
+        venueId={selected?.venueId ?? venueId}
       />
     </div>
   )

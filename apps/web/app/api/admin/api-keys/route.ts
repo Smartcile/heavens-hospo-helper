@@ -4,6 +4,8 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { generateApiKey, hashApiKey } from '@/lib/public-api'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -41,10 +43,9 @@ export async function POST(req: NextRequest) {
   const body = await req.json()
   const { name, venueId } = body as { name?: string; venueId?: string }
 
-  const scopedVenueId = session.user.role === 'MANAGER' ? session.user.venueId : venueId || session.user.venueId
-  if (!scopedVenueId) {
-    return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
-  }
+  const scoped = requireScopedVenueId(session, req, venueId ?? null)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const scopedVenueId = scoped.venueId
 
   const key = generateApiKey()
   const apiKey = await prisma.apiKey.create({

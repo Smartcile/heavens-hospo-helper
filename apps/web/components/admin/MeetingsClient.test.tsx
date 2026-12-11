@@ -265,4 +265,12 @@ describe('MeetingsClient', () => {
     fireEvent.click(screen.getByText('TEMPLATES'))
     expect(await screen.findByText('+ NEW TEMPLATE')).toBeInTheDocument()
   })
+
+  it('shows SELECT A VENUE instead of home meetings under ALL VENUES', async () => {
+    mockFetch()
+    const spy = vi.mocked(global.fetch)
+    render(<MeetingsClient {...props} defaultVenueId="" />)
+    expect(screen.getByText(/SELECT A VENUE IN THE LEFT PANEL TO VIEW MEETINGS/)).toBeInTheDocument()
+    expect(spy).not.toHaveBeenCalled()
+  })
 })

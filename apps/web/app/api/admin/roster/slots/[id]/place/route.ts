@@ -4,7 +4,8 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { isDateKey } from '@/lib/roster-template'
 import { planSlotPlacement } from '@/lib/roster-slot'
-import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { guardAccess } from '@/lib/permissions'
 
 interface Params {
@@ -22,8 +23,9 @@ export async function POST(req: NextRequest, { params }: Params) {
   const slot = await prisma.rosterSlot.findUnique({ where: { id: params.id } })
   if (!slot || slot.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  const scoped = resolveScopedVenueId(session, req, slot.venueId)
-  if ('error' in scoped || scoped.venueId !== slot.venueId) {
+  const scoped = requireScopedVenueId(session, req)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (scoped.venueId !== slot.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

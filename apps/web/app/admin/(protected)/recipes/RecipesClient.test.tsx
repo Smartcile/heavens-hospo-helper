@@ -124,3 +124,65 @@ describe('RecipesClient — volume/weight display mode', () => {
     expect(values).not.toContain('u-cup') // CUP — a COUNT item can't be measured by volume here
   })
 })
+
+describe('RecipesClient — ALL VENUES', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockFetch()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('disables IMPORT and + ADD when the page passes an empty active venue', async () => {
+    render(<RecipesClient role="ADMIN" sessionVenueId="home" defaultVenueId="" />)
+    await waitFor(() => expect(screen.getByText('PIZZA DOUGH')).toBeTruthy())
+
+    expect((screen.getByRole('button', { name: /IMPORT/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '+ ADD' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+})
+
+describe('RecipesClient — add ingredient failures', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('surfaces an inventory failure in the ADD INGREDIENT modal', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/admin/inventory' && init?.method === 'POST') {
+        return { ok: false, status: 400, json: async () => ({ error: 'NAME ALREADY EXISTS' }) } as Response
+      }
+      if (url.startsWith('/api/admin/recipes')) return { ok: true, status: 200, json: async () => [RECIPE] } as Response
+      if (url.startsWith('/api/admin/uoms')) return { ok: true, status: 200, json: async () => UOMS } as Response
+      if (url.startsWith('/api/admin/inventory/categories')) {
+        return { ok: true, status: 200, json: async () => [{ id: 'cat1', name: 'FOOD', tab: 'FOOD' }] } as Response
+      }
+      if (url.startsWith('/api/admin/inventory')) return { ok: true, status: 200, json: async () => INVENTORY } as Response
+      return { ok: true, status: 200, json: async () => [] } as Response
+    })
+
+    render(<RecipesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('PIZZA DOUGH')).toBeTruthy())
+    fireEvent.click(screen.getByText('PIZZA DOUGH'))
+    await waitFor(() => expect(screen.getByText('INGREDIENTS & SUB-RECIPES')).toBeTruthy())
+
+    fireEvent.focus(screen.getByPlaceholderText('SEARCH INGREDIENT OR RECIPE...'))
+    fireEvent.click(await screen.findByRole('button', { name: '+ ADD INGREDIENT' }))
+    fireEvent.change(await screen.findByPlaceholderText('INGREDIENT NAME'), { target: { value: 'SUGAR' } })
+
+    // The ADD modal renders the last two selects: CATEGORY then UNIT.
+    const selects = Array.from(document.querySelectorAll('select')) as HTMLSelectElement[]
+    fireEvent.change(selects[selects.length - 2], { target: { value: 'cat1' } })
+    fireEvent.change(selects[selects.length - 1], { target: { value: 'u-ea' } })
+    fireEvent.click(screen.getByRole('button', { name: 'CREATE' }))
+
+    expect(await screen.findByText('NAME ALREADY EXISTS')).toBeInTheDocument()
+  })
+})

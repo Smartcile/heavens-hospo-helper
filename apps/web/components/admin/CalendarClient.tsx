@@ -121,7 +121,7 @@ export function CalendarClient({
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
   const [month, setMonth] = useState(now.getMonth() + 1) // 1-12
-  const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
+  const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [days, setDays] = useState<Record<string, DayData>>({})
   const [pendingCount, setPendingCount] = useState(0)
   const [venues, setVenues] = useState<Venue[]>([])
@@ -174,6 +174,10 @@ export function CalendarClient({
 
   // Pull external feeds (Google / iCal) into the planner, then reload the grid.
   async function syncNow(silent = false) {
+    if (!venueId) {
+      if (!silent) setError('SELECT A VENUE IN THE LEFT PANEL')
+      return
+    }
     if (!silent) setSyncing(true)
     try {
       await fetch('/api/admin/calendar/sync', {
@@ -251,7 +255,7 @@ export function CalendarClient({
   // On the planner: import external feeds on open / venue change, then re-sync
   // on the venue's chosen interval so changed events stay current.
   useEffect(() => {
-    if (view !== 'planner' || venues.length === 0) return
+    if (view !== 'planner' || venues.length === 0 || !venueId) return
     syncNow(true)
     const v = venues.find((x) => x.id === venueId) ?? (venues.length === 1 ? venues[0] : undefined)
     const mins = v?.externalRefreshMinutes ?? 0
@@ -369,7 +373,6 @@ export function CalendarClient({
   const cells: (number | null)[] = [...Array(firstDow).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)]
   while (cells.length % 7 !== 0) cells.push(null)
 
-  const venueOptions = [{ value: '', label: 'ALL VENUES' }, ...venues.map((v) => ({ value: v.id, label: v.name }))]
   const staffOptions = staff
     .filter((s) => !venueId || s.venueId === venueId)
     .map((s) => ({ value: s.id, label: `${s.firstName} ${s.lastName}` }))
@@ -387,10 +390,10 @@ export function CalendarClient({
       <div className="flex items-center justify-between flex-wrap gap-2">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest">CALENDAR</h1>
         <div className="flex items-center gap-2 flex-wrap">
-          {role === 'ADMIN' && (
-            <div className="w-44">
-              <Select value={venueId} onChange={(e) => setVenueId(e.target.value)} options={venueOptions} />
-            </div>
+          {!venueId && (
+            <span className="font-mono text-2xs uppercase border border-warning px-2 py-1 text-warning">
+              ALL VENUES — READ ONLY
+            </span>
           )}
           <button onClick={prevMonth} className="font-mono text-xs uppercase border border-grey-mid px-3 py-2 text-white hover:border-white transition-colors">← PREV</button>
           <span className="font-mono text-sm uppercase text-white w-28 text-center">{MONTHS[month - 1]} {year}</span>
@@ -461,7 +464,8 @@ export function CalendarClient({
           )}
           <button
             onClick={() => syncNow(false)}
-            disabled={syncing}
+            disabled={!venueId || syncing}
+            title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}
             className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-white hover:border-white transition-colors disabled:opacity-40"
           >
             {syncing ? 'SYNCING_' : 'SYNC NOW'}
@@ -638,7 +642,7 @@ export function CalendarClient({
             <div>
               <div className="flex items-center justify-between mb-2">
                 <div className="font-mono text-xs uppercase tracking-wider text-grey-light">NOTIFICATIONS</div>
-                {canNotify && (
+                {canNotify && venueId && (
                   <button
                     onClick={() => { setEditNotification(null); setNotificationOpen(true) }}
                     className="font-mono text-2xs uppercase text-accent hover:text-white transition-colors"

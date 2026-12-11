@@ -1,36 +1,21 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { Select } from '@/components/ui/Select'
 
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
 
 // Same look as the global DateNav strip (roster/orders/clocks) — but months
-// only, since a budget lives on exactly one calendar month.
+// only, since a budget lives on exactly one calendar month. The venue comes
+// from the left panel (#325); this component must never render a second scope
+// selector.
 const NAV_LINK = 'font-mono text-2xs uppercase tracking-wider text-grey-light hover:text-white'
-
-interface Venue {
-  id: string
-  name: string
-}
 
 interface Props {
   year: number
   month: number
-  role: string
-  venues: Venue[]
-  selectedVenueId: string
-  onVenueChange: (vid: string) => void
 }
 
-export function BudgetMonthSelector({
-  year,
-  month,
-  role,
-  venues,
-  selectedVenueId,
-  onVenueChange,
-}: Props) {
+export function BudgetMonthSelector({ year, month }: Props) {
   const router = useRouter()
 
   function goTo(y: number, m: number) {
@@ -42,26 +27,10 @@ export function BudgetMonthSelector({
     goTo(Math.floor(total / 12), (total % 12) + 1)
   }
 
-  const venueOptions = [
-    { value: '', label: 'SELECT VENUE' },
-    ...venues.map((v) => ({ value: v.id, label: v.name })),
-  ]
-
   return (
     <div>
       <div className="flex items-center gap-3 flex-wrap">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest">BUDGET</h1>
-        {role === 'ADMIN' && (
-          <div className="w-48">
-            <Select
-              value={selectedVenueId}
-              onChange={(e) => onVenueChange(e.target.value)}
-              options={venueOptions}
-              placeholder="VENUE"
-              className="text-xs"
-            />
-          </div>
-        )}
       </div>
 
       <div className="mt-2 flex items-end justify-between gap-4 flex-wrap">

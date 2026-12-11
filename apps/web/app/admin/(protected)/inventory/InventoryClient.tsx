@@ -20,7 +20,7 @@ import type { FurnitureView } from '@hospo-ops/types'
 
 interface Category { id: string; name: string; isBuiltIn: boolean; venueId: string | null; tab: string | null; showDeepFields: boolean; showEquipmentFields: boolean }
 interface Item {
-  id: string; name: string; categoryId: string; unit: string; defaultParLevel: number; totalQty: number; placedCount: number; category: Category
+  id: string; name: string; venueId: string; categoryId: string; unit: string; defaultParLevel: number; totalQty: number; placedCount: number; category: Category
   furnitureType?: string | null; elementWidth?: number | null; elementDepth?: number | null
   elementShape?: string | null; defaultColour?: string | null; defaultChairCount?: number
   countingUnitId?: string | null; orderingUnitId?: string | null; yieldPercentage?: number | null; costPrice?: number | null; expiryDate?: string | null; fallbackCategoryId?: string | null; allergyInfo?: string | null
@@ -53,6 +53,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [categories, setCategories] = useState<Category[]>([])
   const [items, setItems] = useState<Item[]>([])
+  const [venueNames, setVenueNames] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [stock, setStock] = useState<StockSection[]>([])
   const [stockLoading, setStockLoading] = useState(false)
@@ -204,7 +205,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
   async function load() {
     setLoading(true)
     const venueParam = venueId ? `?venueId=${venueId}` : ''
-    const [catRes, itemRes, prRes, uomRes, secRes, supRes, refRes, menuRes] = await Promise.all([
+    const [catRes, itemRes, prRes, uomRes, secRes, supRes, refRes, menuRes, venueRes] = await Promise.all([
       fetch(`/api/admin/inventory/categories${venueParam}`),
       fetch(`/api/admin/inventory${venueParam}`),
       fetch(`/api/admin/furniture${venueParam}`),
@@ -213,8 +214,12 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
       fetch(`/api/admin/suppliers${venueParam}`),
       fetch(`/api/admin/ingredient-references${venueParam}`),
       fetch(`/api/admin/menu-items${venueParam}`),
+      venueId ? Promise.resolve(null) : fetch('/api/admin/venues'),
     ])
-    if (catRes.ok) setCategories(await catRes.json())
+    if (venueRes?.ok) {
+      const rows: { id: string; name: string }[] = await venueRes.json()
+      setVenueNames(Object.fromEntries((rows ?? []).map((v) => [v.id, v.name])))
+    }    if (catRes.ok) setCategories(await catRes.json())
     if (itemRes.ok) setItems(await itemRes.json())
     if (prRes.ok) {
       const prs = await prRes.json()
@@ -481,7 +486,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
           {/* Category selector dropdown for + ADD */}
           <div className="flex items-center gap-2 mb-2">
             <div className="relative" onClick={(e) => e.stopPropagation()}>
-              <Button size="sm" variant="ghost" onClick={() => setShowCatDropdown(!showCatDropdown)}>+ ADD ITEM</Button>
+              <Button size="sm" variant="ghost" onClick={() => setShowCatDropdown(!showCatDropdown)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ ADD ITEM</Button>
               {showCatDropdown && (
                 <Panel variant="outline" padding="none" className="absolute top-full left-0 mt-1 z-50 bg-black p-1 min-w-[200px] shadow-lg">
                   {tabCategories.map((c) => (
@@ -515,7 +520,9 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
                     </div>
                   </button>
                   <button onClick={(e) => { e.stopPropagation(); startCreate(cat.id) }}
-                    className="font-mono text-xs uppercase text-grey-light hover:text-white px-3 py-2 border-l border-grey-mid">
+                    disabled={!venueId}
+                    title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}
+                    className="font-mono text-xs uppercase text-grey-light hover:text-white px-3 py-2 border-l border-grey-mid disabled:opacity-40">
                     {isFurniture ? '+ ADD TABLE' : '+ ADD'}
                   </button>
                   <button onClick={(e) => { e.stopPropagation(); setEditingCat(cat); setNewCatName(cat.name); setNewCatTab(cat.tab ?? 'OTHER'); setShowCatModal(true) }}
@@ -563,6 +570,11 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
                                   <span key={allergen} className="inline-block ml-1 font-mono text-xs text-gold border border-gold px-1 align-middle">{allergen}</span>
                                 ))}
                               </span>
+                              {!venueId && (
+                                <span className="font-mono text-2xs uppercase text-grey-light block truncate">
+                                  {venueNames[item.venueId] ?? item.venueId}
+                                </span>
+                              )}
                               {isFurnitureItem && (
                                 <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
                                   <span className="font-mono text-xs text-grey-light border border-grey-mid px-1.5 py-px">{item.elementWidth}×{item.elementDepth}</span>

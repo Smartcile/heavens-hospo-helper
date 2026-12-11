@@ -66,6 +66,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [isCreating, setIsCreating] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
   const [recipeSearch, setRecipeSearch] = useState('')
   const [importOpen, setImportOpen] = useState(false)
 
@@ -98,6 +99,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   const [newIngredientUomId, setNewIngredientUomId] = useState('')
   const [newIngredientCatId, setNewIngredientCatId] = useState('')
   const [addingIngredient, setAddingIngredient] = useState(false)
+  const [ingredientError, setIngredientError] = useState('')
 
   // Variable product variations
   const [formIsVariable, setFormIsVariable] = useState(false)
@@ -127,6 +129,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   async function handleAddIngredient() {
     if (!newIngredientName.trim() || !newIngredientUomId || !newIngredientCatId) return
     setAddingIngredient(true)
+    setIngredientError('')
     const r = await fetch('/api/admin/inventory', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -151,6 +154,9 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
         const u = uoms.find((um) => um.id === newIngredientUomId)
         if (u) setNewItemUomId(u.id)
       }
+    } else {
+      const d = await r.json().catch(() => ({}))
+      setIngredientError(String(d.error ?? 'COULD NOT CREATE INGREDIENT').toUpperCase())
     }
     setAddingIngredient(false)
   }
@@ -305,6 +311,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
 
   async function handleSave() {
     if (!formName.trim()) return
+    setSaveError('')
     setSaving(true)
     const body: any = {
       name: formName.trim().toUpperCase(),
@@ -323,9 +330,17 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     if (isCreating) {
       const r = await fetch('/api/admin/recipes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       if (r.ok) { const created = await r.json(); setSelectedId(created.id); setIsCreating(false); await load() }
+      else {
+        const d = await r.json().catch(() => ({}))
+        setSaveError(String(d.error ?? 'SAVE FAILED').toUpperCase())
+      }
     } else if (selectedId) {
       const r = await fetch(`/api/admin/recipes/${selectedId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       if (r.ok) await load()
+      else {
+        const d = await r.json().catch(() => ({}))
+        setSaveError(String(d.error ?? 'SAVE FAILED').toUpperCase())
+      }
     }
     setSaving(false)
   }
@@ -369,15 +384,16 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">RECIPES</h1>
-        <Button size="sm" variant="ghost" onClick={() => setImportOpen(true)}>⬆ IMPORT</Button>
+        <Button size="sm" variant="ghost" onClick={() => setImportOpen(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>⬆ IMPORT</Button>
       </div>
+      {saveError && <p className="font-mono text-xs uppercase text-danger">{saveError}</p>}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-3">
           <ListBox
             title="ITEMS"
             count={recipes.length}
-            action={<Button size="sm" onClick={() => { setSelectedId(null); setIsCreating(true); resetForm() }}>+ ADD</Button>}
+            action={<Button size="sm" onClick={() => { setSelectedId(null); setIsCreating(true); resetForm() }} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ ADD</Button>}
           >
             <div className="p-2">
               <Input value={recipeSearch} onChange={(e) => setRecipeSearch(e.target.value.toUpperCase())} placeholder="SEARCH..." />
@@ -509,7 +525,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                       }
                     }}
                       groups={searchGroups} placeholder="SEARCH INGREDIENT OR RECIPE..." className="flex-1"
-          footerAction={{ label: 'ADD INGREDIENT', onClick: () => setShowAddIngredient(true) }} />
+          footerAction={{ label: 'ADD INGREDIENT', onClick: () => { setIngredientError(''); setShowAddIngredient(true) } }} />
                     <Input type="number" step="0.01" value={newItemQty} onChange={(e) => setNewItemQty(e.target.value)} className="w-20" />
                     <Select value={newItemUomId} onChange={(e) => setNewItemUomId(e.target.value)}
                       options={uomOptionsFor(uoms, newItemType === 'inventory' ? inventoryItems.find((i) => i.id === newItemId) : undefined)} placeholder="UOM" className="w-28" />
@@ -530,7 +546,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                 </div>
 
                 <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
-                  <Button onClick={handleSave} disabled={saving || !formName.trim()}>
+                  <Button onClick={handleSave} disabled={saving || !formName.trim() || !venueId}>
                     {saving ? 'SAVING...' : 'SAVE'}
                   </Button>
                   {!isCreating && <Button variant="danger" size="sm" onClick={handleDelete}>DELETE</Button>}
@@ -586,7 +602,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
         })()}
       </Modal>
 
-      <Modal isOpen={showAddIngredient} onClose={() => { setShowAddIngredient(false); setNewIngredientName(''); setNewIngredientUomId(''); setNewIngredientCatId('') }} title="ADD INGREDIENT" size="sm">
+      <Modal isOpen={showAddIngredient} onClose={() => { setShowAddIngredient(false); setIngredientError(''); setNewIngredientName(''); setNewIngredientUomId(''); setNewIngredientCatId('') }} title="ADD INGREDIENT" size="sm">
         <div className="space-y-4">
           <div>
             <label className="font-mono text-xs uppercase text-grey-light block mb-1">NAME</label>
@@ -603,10 +619,11 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
               options={uoms.map(u => ({ value: u.id, label: u.name }))} placeholder="SELECT UNIT" />
           </div>
           <div className="flex gap-2 pt-2">
+            {ingredientError && <p className="font-mono text-xs uppercase text-danger self-center">{ingredientError}</p>}
             <Button onClick={handleAddIngredient} disabled={addingIngredient || !newIngredientName.trim() || !newIngredientUomId || !newIngredientCatId}>
               {addingIngredient ? 'CREATING...' : 'CREATE'}
             </Button>
-            <Button variant="ghost" onClick={() => { setShowAddIngredient(false); setNewIngredientName(''); setNewIngredientUomId(''); setNewIngredientCatId('') }}>CANCEL</Button>
+            <Button variant="ghost" onClick={() => { setShowAddIngredient(false); setIngredientError(''); setNewIngredientName(''); setNewIngredientUomId(''); setNewIngredientCatId('') }}>CANCEL</Button>
           </div>
         </div>
       </Modal>

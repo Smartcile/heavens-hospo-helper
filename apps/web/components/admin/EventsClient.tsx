@@ -12,6 +12,8 @@ import { EnquiriesPanel } from '@/components/admin/EnquiriesPanel'
 import { PipelinePanel } from '@/components/admin/PipelinePanel'
 import { FloorPlansClient } from '@/components/admin/FloorPlansClient'
 import { RoomSetupsPanel } from '@/components/admin/RoomSetupsPanel'
+import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
+import { getActiveVenueId } from '@/lib/active-venue'
 
 interface EventsClientProps {
   role: string
@@ -47,13 +49,22 @@ export function EventsClient({ role, sessionVenueId, defaultVenueId, grantedArea
   }
 
   const venueProps = { role, sessionVenueId, defaultVenueId: defaultVenueId ?? undefined }
-  const venueId = defaultVenueId ?? sessionVenueId
+  const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
 
   return (
     <div className="min-h-screen bg-black flex flex-col">
       <LineTabs tabs={tabs} tab={tab} sub={sub} onNavigate={go} />
+      <div className="px-4 md:px-6 pt-3">
+        <VenueScopeNotice />
+      </div>
 
       <div className="flex-1 p-4 md:p-6">
+        {!venueId ? (
+          <p className="font-mono text-xs uppercase border border-warning px-3 py-2 text-warning">
+            SELECT A VENUE IN THE LEFT PANEL TO VIEW THE EVENTS HUB
+          </p>
+        ) : (
+          <>
         {tab === 'enquiries' && (
           <EnquiriesPanel
             {...venueProps}
@@ -114,7 +125,9 @@ export function EventsClient({ role, sessionVenueId, defaultVenueId, grantedArea
         )}
         {tab === 'rooms' && sub === 'room-setups' && <RoomSetupsPanel venueId={venueId} />}
         {tab === 'rooms' && sub === 'table-plans' && (
-          <FloorPlansClient role={role} venueId={sessionVenueId} />
+          <FloorPlansClient role={role} venueId={venueId} />
+        )}
+          </>
         )}
       </div>
     </div>

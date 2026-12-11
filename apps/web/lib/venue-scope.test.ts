@@ -115,9 +115,20 @@ describe('requireScopedVenueId', () => {
     expect(requireScopedVenueId(s, request(), 'other')).toEqual({ venueId: 'other' })
   })
 
-  it('uses the admin active-venue cookie when no venue is requested, ignoring all', () => {
+  it('uses the admin active-venue cookie when no venue is requested', () => {
     const s = session('ADMIN', 'home', ['home', 'other'])
     expect(requireScopedVenueId(s, request('other'))).toEqual({ venueId: 'other' })
-    expect(requireScopedVenueId(s, request(ALL_VENUES))).toEqual({ venueId: 'home' })
+  })
+
+  it('refuses a write under ALL VENUES unless an explicit accessible venue is named', () => {
+    const s = session('ADMIN', 'home', ['home', 'other'])
+    expect(requireScopedVenueId(s, request(ALL_VENUES))).toEqual({ error: 'VENUE_REQUIRED' })
+    expect(requireScopedVenueId(s, request(''))).toEqual({ error: 'VENUE_REQUIRED' })
+    expect(requireScopedVenueId(s, request(ALL_VENUES), 'other')).toEqual({ venueId: 'other' })
+  })
+
+  it('keeps the home-venue fallback when no cookie is present', () => {
+    const s = session('ADMIN', 'home', ['home', 'other'])
+    expect(requireScopedVenueId(s, request())).toEqual({ venueId: 'home' })
   })
 })

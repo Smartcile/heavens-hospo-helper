@@ -5,6 +5,8 @@ import { prisma } from '@hospo-ops/db'
 import fs from 'fs'
 import { logGiftCardEvent } from '@/lib/gift-card-history'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -12,8 +14,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const denied = await guardAccess(session, req, 'performance.giftcards.issue')
   if (denied) return denied
 
+  const scoped = requireScopedVenueId(session, req)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
   const card = await prisma.giftCard.findFirst({
-    where: { id: params.id, venueId: session.user.venueId, deletedAt: null },
+    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
   })
   if (!card) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!card.pdfPath) return NextResponse.json({ error: 'PDF not yet generated. Issue the gift card first.' }, { status: 400 })

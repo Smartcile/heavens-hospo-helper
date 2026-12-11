@@ -3,7 +3,7 @@ import { authOptions } from '@/lib/auth'
 import { cookies } from 'next/headers'
 import { prisma } from '@hospo-ops/db'
 import { sessionGrantedAreas } from '@/lib/permissions'
-import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId } from '@/lib/active-venue'
+import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { EventsClient } from '@/components/admin/EventsClient'
 
 export default async function EventsPage() {
@@ -11,6 +11,7 @@ export default async function EventsPage() {
   if (!session) return null
 
   const activeVenueId = resolveActiveVenueId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
+  const pageVenueId = resolveActiveVenuePageId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
   const venueId = activeVenueId || session.user.venueId
   const [grantedAreas, venue] = await Promise.all([
     sessionGrantedAreas(session, activeVenueId),
@@ -21,7 +22,7 @@ export default async function EventsPage() {
     <EventsClient
       role={session.user.role}
       sessionVenueId={session.user.venueId}
-      defaultVenueId={activeVenueId}
+      defaultVenueId={pageVenueId}
       grantedAreas={grantedAreas}
       venueTimezone={venue?.timezone ?? null}
     />

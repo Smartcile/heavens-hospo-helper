@@ -3,7 +3,6 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { SwiftPosSalesClient } from '@/components/admin/SwiftPosSalesClient'
 
 vi.mock('@/components/ui/Toast', () => ({ pushToast: vi.fn() }))
-vi.mock('@/lib/active-venue', () => ({ getActiveVenueId: () => 'v1' }))
 
 const REPORT = {
   from: '2026-10-06',
@@ -707,8 +706,7 @@ describe('SwiftPosSalesClient', () => {
     })
   })
 
-  it('clears the stored token only with the explicit clear action', async () => {
-    const fetchMock = useFetch({
+  it('clears the stored token only with the explicit clear action', async () => {    const fetchMock = useFetch({
       venues: [
         {
           id: 'v1',
@@ -744,5 +742,21 @@ describe('SwiftPosSalesClient', () => {
       clearSwiftPosAuthToken: true,
     })
     await waitFor(() => expect(screen.queryByRole('button', { name: 'CLEAR TOKEN' })).toBeNull())
+  })
+
+  it('under ALL VENUES shows SELECT A VENUE and disables the write actions', async () => {
+    const fetchMock = useFetch({ health: { snapshot: snapshot('OK') } })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)
+
+    await waitFor(() => expect(screen.getByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy())
+
+    expect((screen.getByText('SAVE URL') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByText('SAVE AUTH') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByText('↻ RUN — PULL + DRAWDOWN') as HTMLButtonElement).disabled).toBe(true)
+    // No health request and no strip: health can never describe a different
+    // venue from the disabled controls.
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/admin/swiftpos/health'))).toBe(false)
+    expect(screen.queryByText('TEST CONNECTION')).toBeNull()
   })
 })

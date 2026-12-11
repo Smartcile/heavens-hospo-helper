@@ -6,6 +6,7 @@ import { LineTabs } from '@/components/admin/LineTabs'
 import { TasksClient } from '@/components/admin/TasksClient'
 import { ReviewClient } from '@/components/admin/ReviewClient'
 import { FollowUpsClient } from '@/components/admin/FollowUpsClient'
+import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
 
 interface ExecutionClientProps {
   role: string
@@ -27,6 +28,9 @@ export function ExecutionClient({ role, sessionVenueId, defaultVenueId }: Execut
   return (
     <div className="min-h-screen bg-black flex flex-col">
       <LineTabs tabs={EXECUTION_TABS} tab={tab} onNavigate={go} />
+      <div className="px-4 md:px-6 pt-3">
+        <VenueScopeNotice />
+      </div>
 
       <div className="flex-1 p-4 md:p-6">
         {tab === 'tasks' && <TasksClient {...venueProps} />}

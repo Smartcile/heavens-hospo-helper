@@ -116,8 +116,11 @@ describe('CalendarClient', () => {
     render(<CalendarClient role="ADMIN" sessionVenueId="v1" canNotify />)
 
     expect(await screen.findByText(/09:00 ROAD CLOSURE/)).toBeInTheDocument()
-    const toggle = screen.getByRole('button', { name: /NOTIFICATION/ })
-    fireEvent.click(toggle)
+    const toggle = screen
+      .getAllByRole('button', { name: /NOTIFICATION/ })
+      .find((button) => button.textContent?.includes('▬'))
+    expect(toggle).toBeTruthy()
+    fireEvent.click(toggle!)
     await waitFor(() => expect(screen.queryByText(/09:00 ROAD CLOSURE/)).not.toBeInTheDocument())
   })
 

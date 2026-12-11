@@ -764,4 +764,14 @@ describe('TasksClient', () => {
       downloadUrl: '/api/admin/checklists/c1/pdf',
     })
   })
+
+  it('disables IMPORT and create actions under ALL VENUES', async () => {
+    mockApi()
+    render(<TasksClient role="ADMIN" sessionVenueId="home" defaultVenueId="" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: /IMPORT/ })).toBeDefined())
+
+    expect((screen.getByRole('button', { name: /IMPORT/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '+ NEW TASK' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '+ CUSTOM TASK' }) as HTMLButtonElement).disabled).toBe(true)
+  })
 })

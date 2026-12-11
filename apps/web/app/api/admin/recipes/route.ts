@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { checkRecipeLineUnits } from '@/lib/recipe-line-kinds.server'
 
 export async function GET(req: NextRequest) {
@@ -57,7 +59,9 @@ export async function POST(req: NextRequest) {
   const lineError = await checkRecipeLineUnits(lineItems)
   if (lineError) return NextResponse.json({ error: lineError }, { status: 400 })
 
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : (bodyVenueId || session.user.venueId)
+  const scoped = requireScopedVenueId(session, req, typeof bodyVenueId === 'string' ? bodyVenueId : null)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const venueId = scoped.venueId
 
   const recipe = await prisma.$transaction(async (tx) => {
     const r = await tx.recipe.create({

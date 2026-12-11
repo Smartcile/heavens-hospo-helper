@@ -187,7 +187,7 @@ describe('BookingClient deleted bookings', () => {
   })
 
   it('lists deleted bookings when the DELETED fine tab is active and recovers one via the modal', async () => {
-    render(<BookingClient role="ADMIN" sessionVenueId="" sub="deleted" />)
+    render(<BookingClient role="ADMIN" sessionVenueId="" defaultVenueId="v1" sub="deleted" />)
 
     expect(await screen.findByText('SUE LANE')).toBeTruthy()
     expect(await screen.findByText('19:30–21:00')).toBeTruthy()
@@ -225,7 +225,8 @@ describe('BookingClient deleted bookings', () => {
       return res({})
     })
 
-    render(<BookingClient role="ADMIN" sessionVenueId="" sub="deleted" />)
+    render(<BookingClient role="ADMIN" sessionVenueId="" defaultVenueId="v1" sub="deleted" />)
     expect(await screen.findByText('NO DELETED BOOKINGS')).toBeTruthy()
   })
 })
+

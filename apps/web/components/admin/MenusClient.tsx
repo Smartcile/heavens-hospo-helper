@@ -81,8 +81,8 @@ export function MenusClient({
           <span className="font-mono text-xs text-grey-light">{menus.length} MENUS</span>
           {selectedId == null && (
             <>
-              <Button size="sm" variant="ghost" onClick={() => setImportOpen(true)}>⬆ IMPORT MENU</Button>
-              <Button size="sm" variant="ghost" onClick={() => setSelectedId('new')}>+ NEW MENU</Button>
+              <Button size="sm" variant="ghost" onClick={() => setImportOpen(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>⬆ IMPORT MENU</Button>
+              <Button size="sm" variant="ghost" onClick={() => setSelectedId('new')} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW MENU</Button>
             </>
           )}
         </div>

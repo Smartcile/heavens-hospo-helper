@@ -7,6 +7,8 @@ import { EVENT_STATUS_VALUES, buildEventData, eventInclude } from '@/lib/events.
 import { areaVisibleToVenue } from '@/lib/area-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 /** GET /api/admin/events — list events for a venue, optionally date/status filtered. */
 export async function GET(req: NextRequest) {
@@ -65,9 +67,13 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
-  const venueId = typeof body.venueId === 'string' ? body.venueId : undefined
-  const scopedVenueId = session.user.role === 'MANAGER' ? session.user.venueId : venueId
-  if (!scopedVenueId) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
+  const scoped = requireScopedVenueId(
+    session,
+    req,
+    typeof body.venueId === 'string' ? body.venueId : null,
+  )
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const scopedVenueId = scoped.venueId
 
   const { data, error } = buildEventData(body)
   if (error) return NextResponse.json({ error }, { status: 400 })

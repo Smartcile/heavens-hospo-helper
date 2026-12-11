@@ -3,7 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, type Prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess } from '@/lib/permissions'
-import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { isNoticeResponseVisibilityInput, parseNoticeResponseVisibility } from '@/lib/notice-visibility'
 
 // Venue-level per-role visibility for notice acknowledgements and staff-event
@@ -53,12 +54,12 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: 'VISIBILITY IS REQUIRED' }, { status: 400 })
   }
 
-  const scoped = resolveScopedVenueId(
+  const scoped = requireScopedVenueId(
     session,
     req,
     typeof body.venueId === 'string' ? body.venueId : undefined,
   )
-  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   const venue = await prisma.venue.findUnique({
     where: { id: scoped.venueId },

@@ -32,6 +32,7 @@ interface Notice {
   requiresAck: boolean
   isActive: boolean
   venueId: string
+  venueName?: string
   departmentId: string | null
   departmentName: string | null
   audiences: { kind: string; targetId: string }[]
@@ -59,6 +60,7 @@ const EMPTY = { title: '', body: '', priority: 'INFO', pinned: false, requiresAc
 
 
 export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
+  const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [view, setView] = useState<'notices' | 'staff'>('notices')
   const [notices, setNotices] = useState<Notice[]>([])
   const [venues, setVenues] = useState<Venue[]>([])
@@ -83,29 +85,37 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   const [visibilitySaved, setVisibilitySaved] = useState(false)
 
   async function load() {
-    const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
     const venueParam = activeVenueId ? `?venueId=${encodeURIComponent(activeVenueId)}` : ''
-    const [nR, vR, dR, secR, pR, settingsR] = await Promise.all([
+    const [nR, vR, dR, secR, pR] = await Promise.all([
       fetch(`/api/admin/notices${venueParam}`),
       fetch('/api/admin/venues'),
       fetch('/api/admin/departments'),
       fetch('/api/admin/sections'),
       fetch(`/api/admin/positions${venueParam}`),
-      fetch(`/api/admin/notices/settings${venueParam}`),
     ])
-    const [nData, vData, dData, secData, pData, settingsData] = await Promise.all([
-      nR.json(), vR.json(), dR.json(), secR.json(), pR.json(), settingsR.json(),
+    const [nData, vData, dData, secData, pData] = await Promise.all([
+      nR.json(), vR.json(), dR.json(), secR.json(), pR.json(),
     ])
     setNotices(Array.isArray(nData) ? nData : [])
     setVenues(vData)
     setDepartments(dData)
     setSections(Array.isArray(secData) ? secData : [])
     setPositions(Array.isArray(pData) ? pData : [])
-    if (settingsR.ok && settingsData?.visibility) {
-      setVisibility(settingsData.visibility)
-      setCanEditVisibility(!!settingsData.canEdit)
+    // Response visibility is a VENUE setting. Under ALL VENUES there is no
+    // single venue to read, so never show (or silently read) home data.
+    if (!activeVenueId) {
+      setVisibility(null)
+      setCanEditVisibility(false)
+      setVisibilityError('')
     } else {
-      setVisibilityError(settingsData?.error ?? 'COULD NOT LOAD RESPONSE SETTINGS')
+      const settingsR = await fetch(`/api/admin/notices/settings${venueParam}`)
+      const settingsData = await settingsR.json().catch(() => ({}))
+      if (settingsR.ok && settingsData?.visibility) {
+        setVisibility(settingsData.visibility)
+        setCanEditVisibility(!!settingsData.canEdit)
+      } else {
+        setVisibilityError(settingsData?.error ?? 'COULD NOT LOAD RESPONSE SETTINGS')
+      }
     }
     setLoading(false)
   }
@@ -117,8 +127,9 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   }, [])
 
   function openCreate() {
+    if (!activeVenueId) return
     setEditing(null)
-    setForm({ ...EMPTY, venueId: getActiveVenueId(role, sessionVenueId, defaultVenueId) })
+    setForm({ ...EMPTY, venueId: activeVenueId })
     setError(''); setOpen(true)
   }
   function openEdit(n: Notice) {
@@ -150,10 +161,12 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   }
 
   async function toggleActive(n: Notice) {
+    if (!activeVenueId) return
     await fetch(`/api/admin/notices/${n.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ isActive: !n.isActive }) })
     load()
   }
   async function remove(n: Notice) {
+    if (!activeVenueId) return
     if (!confirm(`DELETE NOTICE "${n.title}"?`)) return
     await fetch(`/api/admin/notices/${n.id}`, { method: 'DELETE' })
     load()
@@ -173,10 +186,10 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
 
   async function saveVisibility() {
     if (!visibility) return
+    if (!activeVenueId) { setVisibilityError('SELECT A VENUE IN THE LEFT PANEL'); return }
     setSavingVisibility(true)
     setVisibilityError('')
     setVisibilitySaved(false)
-    const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
     const r = await fetch('/api/admin/notices/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -189,7 +202,6 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     setVisibilitySaved(true)
   }
 
-  const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
   const audienceOptions: Record<AudienceRow['kind'], { value: string; label: string }[]> = {
     DEPARTMENT: departments.filter((d) => d.venueId === form.venueId).map((d) => ({ value: d.id, label: d.name })),
     SECTION: sections.filter((s) => s.venueId === form.venueId).map((s) => ({ value: s.id, label: s.name })),
@@ -203,7 +215,7 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
           <h1 className="font-mono text-xl font-bold uppercase tracking-widest">NOTICES</h1>
           <p className="font-mono text-xs text-grey-light mt-1 uppercase">POST WHAT&apos;S GOING ON — STAFF SEE IT ON THEIR PHONE</p>
         </div>
-        {view === 'notices' && <Button size="sm" onClick={openCreate}>+ NEW NOTICE</Button>}
+        {view === 'notices' && <Button size="sm" onClick={openCreate} disabled={!activeVenueId} title={!activeVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW NOTICE</Button>}
       </div>
 
       <div className="flex gap-2 border-b border-grey-mid pb-2">
@@ -232,7 +244,11 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
         <p className="font-mono text-2xs uppercase text-danger">
           TURNING STAFF-EVENT RSVPS ON FOR STAFF EXPOSES EVERY STAFF MEMBER&apos;S DECLINE REASON.
         </p>
-        {!visibility ? (
+        {!activeVenueId ? (
+          <p className="font-mono text-xs uppercase text-warning">
+            SELECT A VENUE IN THE LEFT PANEL TO MANAGE NOTICE RESPONSES
+          </p>
+        ) : !visibility ? (
           visibilityError ? (
             <p className="font-mono text-xs uppercase text-danger">{visibilityError}</p>
           ) : (
@@ -273,7 +289,7 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
             ))}
             <div className="flex items-center gap-3 flex-wrap">
               {canEditVisibility && (
-                <Button size="sm" onClick={saveVisibility} loading={savingVisibility}>SAVE RESPONSE SETTINGS</Button>
+                <Button size="sm" onClick={saveVisibility} loading={savingVisibility} disabled={!activeVenueId}>SAVE RESPONSE SETTINGS</Button>
               )}
               {visibilitySaved && <span className="font-mono text-xs uppercase text-success">SAVED</span>}
               {visibilityError && <span className="font-mono text-xs uppercase text-danger">{visibilityError}</span>}
@@ -312,6 +328,11 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                   </div>
                   <p className="font-sans text-xs text-grey-light mt-1 whitespace-pre-wrap">{n.body}</p>
                   <p className="font-mono text-xs text-grey-light mt-1">{formatDate(n.createdAt)}</p>
+                  {!activeVenueId && (
+                    <p className="font-mono text-2xs uppercase text-grey-light mt-0.5">
+                      VENUE: {n.venueName ?? n.venueId}
+                    </p>
+                  )}
                 </div>
               </div>
               <div className="flex flex-wrap gap-3 pt-2 mt-2 border-t border-grey-mid">
@@ -332,13 +353,19 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                       EDIT THIS IN THE CALENDAR
                     </span>
                   </>
-                ) : (
+                ) : activeVenueId ? (
                   <>
                     <button onClick={() => toggleActive(n)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">{n.isActive ? 'DEACTIVATE' : 'ACTIVATE'}</button>
                     <button onClick={() => openEdit(n)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">EDIT</button>
                   </>
+                ) : null}
+                {activeVenueId ? (
+                  <button onClick={() => remove(n)} className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors">DELETE</button>
+                ) : (
+                  <span className="font-mono text-2xs uppercase text-grey-light self-center">
+                    SELECT A VENUE IN THE LEFT PANEL TO EDIT
+                  </span>
                 )}
-                <button onClick={() => remove(n)} className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors">DELETE</button>
               </div>
             </div>
           ))}
@@ -353,9 +380,12 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
           <Input label="Title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="STAFF MEETING FRIDAY 3PM" />
           <Textarea label="Body" value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} placeholder="Details staff need to know..." />
           <div className="grid grid-cols-2 gap-3">
-            {role === 'ADMIN' && (
-              <Select label="Venue" value={form.venueId} onChange={(e) => setForm({ ...form, venueId: e.target.value, audiences: [] })} options={[{ value: '', label: 'SELECT VENUE' }, ...venueOptions]} />
-            )}
+            <div>
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
+              <div className="font-mono text-xs text-white uppercase">
+                {venues.find((v) => v.id === form.venueId)?.name ?? 'SELECT A VENUE IN THE LEFT PANEL'}
+              </div>
+            </div>
             <Select label="Priority" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} options={PRIORITY_OPTIONS} />
           </div>
 

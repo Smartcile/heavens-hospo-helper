@@ -489,4 +489,15 @@ describe('RosterClient', () => {
     await waitFor(() => expect(screen.queryByText('8.5H · 1.5H UNDER MIN')).toBeNull())
     expect(screen.queryByText('MIN 10H · WANTED 20H · TARGET 30H')).toBeNull()
   })
+
+  it('disables TEMPLATES, COPY WEEK and SLOTS under ALL VENUES', async () => {
+    mockFetch([[], []])
+    render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)
+
+    await screen.findByText('ROSTER EDITOR')
+    expect((screen.getByRole('button', { name: 'TEMPLATES' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'COPY WEEK' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'SLOTS' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'PUBLISH' }) as HTMLButtonElement).disabled).toBe(true)
+  })
 })

@@ -5,6 +5,8 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { appendHistoryEvent, type GiftCardHistoryEvent } from '@/lib/gift-card-history'
 import { syncGiftCardMembership } from '@/lib/customer-memberships.server'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 const STATUSES = ['DRAFT', 'ISSUED', 'SENT', 'REDEEMED', 'VOIDED', 'EXPIRED']
 
@@ -21,8 +23,11 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   const denied = await guardAccess(session, _req, 'performance.giftcards.view')
   if (denied) return denied
 
+  const scoped = requireScopedVenueId(session, _req)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
   const card = await prisma.giftCard.findFirst({
-    where: { id: params.id, venueId: session.user.venueId, deletedAt: null },
+    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
     include: { wooOrder: { select: { wooOrderId: true, customerName: true } } },
   })
 
@@ -37,8 +42,11 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const denied = await guardAccess(session, req, 'performance.giftcards.redeem')
   if (denied) return denied
 
+  const scoped = requireScopedVenueId(session, req)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
   const card = await prisma.giftCard.findFirst({
-    where: { id: params.id, venueId: session.user.venueId, deletedAt: null },
+    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
     select: {
       id: true, customerName: true, customerEmail: true, amount: true, message: true,
       notes: true, status: true, history: true,
@@ -101,8 +109,11 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
   const denied = await guardAccess(session, _req, 'performance.giftcards.redeem')
   if (denied) return denied
 
+  const scoped = requireScopedVenueId(session, _req)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
   const card = await prisma.giftCard.findFirst({
-    where: { id: params.id, venueId: session.user.venueId, deletedAt: null },
+    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
     select: { id: true, status: true, number: true },
   })
   if (!card) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -118,7 +129,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
 
   await prisma.giftCard.update({ where: { id: params.id }, data: { deletedAt: new Date() } })
   await prisma.customerMembership.updateMany({
-    where: { venueId: session.user.venueId, giftCardId: params.id },
+    where: { venueId: scoped.venueId, giftCardId: params.id },
     data: { isActive: false },
   })
 

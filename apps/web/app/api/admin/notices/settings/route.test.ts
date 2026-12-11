@@ -1,18 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { prisma, getServerSession, guardAccess, canAccess } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, canAccess, resolveScopedVenueId, requireScopedVenueId } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn(), update: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   canAccess: vi.fn(),
+  resolveScopedVenueId: vi.fn(),
+  requireScopedVenueId: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
+vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId, requireScopedVenueId }))
+vi.mock('@/lib/venue-guard.server', () => ({
+  venueScopeErrorResponse: (error: string) =>
+    ({ status: error === 'VENUE_REQUIRED' ? 400 : 403, json: async () => ({ error }) }) as unknown as Response,
+}))
 
 import { GET, PUT } from './route'
 
@@ -40,6 +47,8 @@ beforeEach(() => {
   getServerSession.mockResolvedValue(adminSession)
   guardAccess.mockResolvedValue(null)
   canAccess.mockResolvedValue(true)
+  resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
+  requireScopedVenueId.mockReturnValue({ venueId: 'v1' })
   prisma.venue.findUnique.mockResolvedValue({
     id: 'v1',
     name: 'THE VENUE',
@@ -94,6 +103,7 @@ describe('GET /api/admin/notices/settings', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'vm', availableVenueIds: ['vm', 'v2'] },
     })
+    resolveScopedVenueId.mockReturnValueOnce({ venueId: 'vm' })
     await GET(getReq('http://localhost/api/admin/notices/settings?venueId=v2') as never)
     expect(prisma.venue.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'vm' } }),
@@ -147,6 +157,7 @@ describe('PUT /api/admin/notices/settings', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'm1', role: 'MANAGER', venueId: 'vm', availableVenueIds: ['vm', 'v2'] },
     })
+    requireScopedVenueId.mockReturnValueOnce({ venueId: 'vm' })
     await PUT(putReq({ venueId: 'v2', noticeAcks: { STAFF: true } }) as never)
     expect(prisma.venue.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'vm' } }),

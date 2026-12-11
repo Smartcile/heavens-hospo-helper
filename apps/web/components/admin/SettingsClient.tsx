@@ -25,6 +25,7 @@ import { WeatherSettingsClient } from '@/components/admin/WeatherSettingsClient'
 import { AvailabilityPresetEditor } from '@/components/admin/AvailabilityPresetEditor'
 import { generateStaffPin } from '@/lib/secret-codes'
 import { getActiveVenueId } from '@/lib/active-venue'
+import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
 import {
   AVAILABILITY_WEEKDAYS,
   quarterHourOptions,
@@ -99,7 +100,9 @@ export function SettingsClient({
 
   // Integrations
   const [venues, setVenues] = useState<Venue[]>([])
-  const [venueId, setVenueId] = useState(sessionVenueId)
+  // The left panel is the only venue selector (#325). `defaultVenueId` is the
+  // server-resolved active venue; '' means ALL VENUES (read-only aggregate).
+  const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [loadedUrl, setLoadedUrl] = useState('')
   const [googleCalendarUrl, setGoogleCalendarUrl] = useState('')
   const [icalFeedUrl, setIcalFeedUrl] = useState('')
@@ -123,10 +126,6 @@ export function SettingsClient({
   const [workerSessionSaving, setWorkerSessionSaving] = useState(false)
   const [workerSessionMessage, setWorkerSessionMessage] = useState('')
 
-  // External API
-  const [apiVenueId, setApiVenueId] = useState<string>(() =>
-    getActiveVenueId(role, sessionVenueId, defaultVenueId),
-  )
   // External API keys (public API)
   const [extKeys, setExtKeys] = useState<{ id: string; name: string; masked: string; lastUsedAt: string | null }[]>([])
   const [extKeyName, setExtKeyName] = useState('')
@@ -160,18 +159,24 @@ export function SettingsClient({
   useEffect(() => {
     fetch('/api/admin/venues').then((r) => r.json()).then((data: Venue[]) => {
       setVenues(data)
-      const v = data.find((x) => x.id === (role === 'ADMIN' ? data[0]?.id : sessionVenueId)) ?? data[0]
+      const v = data.find((x) => x.id === venueId)
       if (v) applyVenue(v)
     })
-  }, [])
+    // The active venue itself comes from the left panel (page prop); this only
+    // loads its integration settings.
+  }, [venueId])
 
   useEffect(() => {
-    const params = role === 'ADMIN' && apiVenueId ? `?venueId=${encodeURIComponent(apiVenueId)}` : ''
+    if (!venueId) {
+      setExtKeys([])
+      return
+    }
+    const params = `?venueId=${encodeURIComponent(venueId)}`
     fetch(`/api/admin/api-keys${params}`)
       .then((r) => (r.ok ? r.json() : []))
       .then(setExtKeys)
       .catch(() => {})
-  }, [apiVenueId, role])
+  }, [venueId])
 
   useEffect(() => {
     if (role !== 'ADMIN') return
@@ -186,7 +191,6 @@ export function SettingsClient({
   }, [role])
 
   function applyVenue(v: Venue) {
-    setVenueId(v.id)
     setLoadedUrl(v.loadedRosterUrl ?? '')
     setGoogleCalendarUrl(v.googleCalendarUrl ?? '')
     setIcalFeedUrl(v.icalFeedUrl ?? '')
@@ -203,24 +207,29 @@ export function SettingsClient({
     setSharingEnabled(v.sharingEnabled ?? false)
   }
 
-  function onPickVenue(id: string) {
-    const v = venues.find((x) => x.id === id)
-    if (v) applyVenue(v)
+  function requireVenue(): boolean {
+    if (venueId) return true
+    setIntMessage('SELECT A VENUE IN THE LEFT PANEL')
+    return false
   }
 
   async function generateExtKey() {
+    if (!venueId) {
+      setExtMessage('SELECT A VENUE IN THE LEFT PANEL')
+      return
+    }
     setExtKeyBusy(true)
     const res = await fetch('/api/admin/api-keys', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: extKeyName || 'WEBSITE', venueId: role === 'ADMIN' ? apiVenueId : sessionVenueId }),
+      body: JSON.stringify({ name: extKeyName || 'WEBSITE', venueId }),
     })
     setExtKeyBusy(false)
     if (res.ok) {
       const data = await res.json()
       setExtNewKey(data.key)
       setExtKeyName('')
-      const params = role === 'ADMIN' && apiVenueId ? `?venueId=${encodeURIComponent(apiVenueId)}` : ''
+      const params = venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''
       fetch(`/api/admin/api-keys${params}`).then((r) => (r.ok ? r.json() : [])).then(setExtKeys).catch(() => {})
     } else {
       const err = await res.json().catch(() => ({}))
@@ -276,7 +285,7 @@ export function SettingsClient({
   }
 
   async function saveIntegrations() {
-    if (!venueId) return
+    if (!requireVenue()) return
     setIntSaving(true); setIntMessage('')
     const r = await fetch(`/api/admin/venues/${venueId}`, {
       method: 'PUT',
@@ -298,7 +307,7 @@ export function SettingsClient({
   }
 
   async function removeGoogleCalendarLink() {
-    if (!venueId) return
+    if (!requireVenue()) return
     if (
       !confirm(
         'REMOVE THE GOOGLE CALENDAR LINK AND THE LEGACY .ICS SUBSCRIPTION? THIS ALSO REMOVES THE CALENDAR → EVENTS IFRAME. EXISTING IMPORTED EVENTS AND FEEDS ARE NOT DELETED.',
@@ -329,7 +338,7 @@ export function SettingsClient({
   }
 
   async function saveAvailabilityLock() {
-    if (!venueId) return
+    if (!requireVenue()) return
     setLockSaving(true); setLockMessage('')
     const r = await fetch(`/api/admin/venues/${venueId}`, {
       method: 'PUT',
@@ -353,7 +362,7 @@ export function SettingsClient({
   }
 
   async function saveWorkerSession() {
-    if (!venueId) return
+    if (!requireVenue()) return
     const raw = workerSessionMinutes.trim()
     if (raw !== '' && raw !== '0') {
       const n = Number(raw)
@@ -445,7 +454,7 @@ export function SettingsClient({
   }
 
   async function saveSharing() {
-    if (!venueId) return
+    if (!requireVenue()) return
     setShareSaving(true); setShareMessage('')
     const r = await fetch(`/api/admin/venues/${venueId}`, {
       method: 'PUT',
@@ -500,8 +509,15 @@ export function SettingsClient({
           ROOMS AND THEIR CALENDARS NOW LIVE IN SETTINGS → ROOMS. THIS PAGE KEEPS THE LOADED ROSTER EMBED LINK, THE GOOGLE CALENDAR LINK + IMPORT SWITCH, AND THE AUTO-REFRESH INTERVAL.
         </p>
         <div className="space-y-3">
-          {role === 'ADMIN' && venues.length > 1 && (
-            <Select label="Venue" value={venueId} onChange={(e) => onPickVenue(e.target.value)} options={venues.map((v) => ({ value: v.id, label: v.name }))} />
+          {!venueId && (
+            <div className="border border-warning px-3 py-2">
+              <span className="font-mono text-2xs uppercase tracking-wider text-warning">
+                SELECT A VENUE IN THE LEFT PANEL
+              </span>
+              <span className="font-mono text-2xs uppercase text-grey-light">
+                {' '}· INTEGRATIONS ARE VENUE-SCOPED; ALL VENUES IS READ-ONLY
+              </span>
+            </div>
           )}
 
           <Textarea label="Loaded roster — public link (live embed tab only)" value={loadedUrl} onChange={(e) => setLoadedUrl(e.target.value)} placeholder="https://loadedhub.com/App/PublicRoster#/roster/..." />
@@ -538,8 +554,8 @@ export function SettingsClient({
 
           {intMessage && <p className={`font-mono text-xs ${intMessage.includes('FAILED') ? 'text-danger' : 'text-success'}`}>{intMessage}</p>}
           <div className="flex items-center gap-2 flex-wrap">
-            <Button onClick={saveIntegrations} loading={intSaving} size="sm">SAVE INTEGRATIONS</Button>
-            <Button onClick={removeGoogleCalendarLink} loading={intSaving} size="sm" variant="danger">REMOVE GOOGLE CALENDAR LINK</Button>
+            <Button onClick={saveIntegrations} loading={intSaving} size="sm" disabled={!venueId}>SAVE INTEGRATIONS</Button>
+            <Button onClick={removeGoogleCalendarLink} loading={intSaving} size="sm" variant="danger" disabled={!venueId}>REMOVE GOOGLE CALENDAR LINK</Button>
           </div>
         </div>
       </div>
@@ -609,7 +625,7 @@ export function SettingsClient({
           <AvailabilityPresetEditor value={presets} onChange={setPresets} />
 
           {lockMessage && <p className={`font-mono text-xs ${lockMessage === 'SAVED' ? 'text-success' : 'text-danger'}`}>{lockMessage}</p>}
-          <Button onClick={saveAvailabilityLock} loading={lockSaving} size="sm">SAVE</Button>
+          <Button onClick={saveAvailabilityLock} loading={lockSaving} size="sm" disabled={!venueId}>SAVE</Button>
         </div>
       </div>
 
@@ -633,7 +649,7 @@ export function SettingsClient({
               {workerSessionMessage}
             </p>
           )}
-          <Button onClick={saveWorkerSession} loading={workerSessionSaving} size="sm">SAVE</Button>
+          <Button onClick={saveWorkerSession} loading={workerSessionSaving} size="sm" disabled={!venueId}>SAVE</Button>
         </div>
       </div>
 
@@ -644,8 +660,12 @@ export function SettingsClient({
           KEYS FOR EXTERNAL SYSTEMS TO READ THIS VENUE&apos;S SERVICES + AVAILABILITY AND CREATE BOOKINGS. THE KEY IS SHOWN ONCE — COPY IT NOW.
         </p>
         <div className="space-y-3">
-          {role === 'ADMIN' && venues.length > 1 && (
-            <Select label="Venue" value={apiVenueId} onChange={(e) => setApiVenueId(e.target.value)} options={venues.map((v) => ({ value: v.id, label: v.name }))} />
+          {!venueId && (
+            <div className="border border-warning px-3 py-2">
+              <span className="font-mono text-2xs uppercase tracking-wider text-warning">
+                SELECT A VENUE IN THE LEFT PANEL
+              </span>
+            </div>
           )}
           {extNewKey && (
             <div className="border border-info p-3 space-y-2">
@@ -673,7 +693,7 @@ export function SettingsClient({
             <div className="flex-1">
               <Input label="KEY NAME" value={extKeyName} onChange={(e) => setExtKeyName(e.target.value)} placeholder="WEBSITE PLUGIN" />
             </div>
-            <Button size="sm" variant="ghost" onClick={generateExtKey} loading={extKeyBusy}>+ GENERATE</Button>
+            <Button size="sm" variant="ghost" onClick={generateExtKey} loading={extKeyBusy} disabled={!venueId}>+ GENERATE</Button>
           </div>
           {extMessage && <p className="font-mono text-xs text-grey-light">{extMessage}</p>}
         </div>
@@ -789,7 +809,7 @@ export function SettingsClient({
           </p>
 
           {shareMessage && <p className={`font-mono text-xs ${shareMessage === 'SAVED' ? 'text-success' : 'text-danger'}`}>{shareMessage}</p>}
-          <Button onClick={saveSharing} loading={shareSaving} size="sm">SAVE SHARING</Button>
+          <Button onClick={saveSharing} loading={shareSaving} size="sm" disabled={!venueId}>SAVE SHARING</Button>
         </div>
       </div>
 
@@ -900,24 +920,30 @@ export function SettingsClient({
         </div>
         )}
         {tab === 'venue' && (
-          <VenueSetupClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId} />
+          venueId ? (
+            <VenueSetupClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId} />
+          ) : (
+            <VenueScopeNotice />
+          )
         )}
-        {tab === 'structure' && <StructureClient role={role} />}
+        {tab === 'structure' && <StructureClient role={role} venueId={venueId} />}
         {tab === 'rooms' && (!grantedAreas || grantedAreas.includes('team')) && (
-          <RoomsPanel venueId={venueId} />
+          venueId ? <RoomsPanel venueId={venueId} /> : <VenueScopeNotice />
         )}
         {tab === 'floorplans' && (!grantedAreas || grantedAreas.includes('floorplans')) && (
-          <FloorPlansClient role={role} venueId={sessionVenueId} />
+          venueId ? <FloorPlansClient role={role} venueId={venueId} /> : <VenueScopeNotice />
         )}
         {tab === 'weather' && (!grantedAreas || grantedAreas.includes('dashboard')) && (
-          <WeatherSettingsClient venueId={venueId} />
+          venueId ? <WeatherSettingsClient venueId={venueId} /> : <VenueScopeNotice />
         )}
-        {tab === 'uoms' && <UomsClient />}
-        {tab === 'suppliers' && <SuppliersClient />}
-        {tab === 'qrcodes' && <QRCodesClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId ?? undefined} />}
+        {tab === 'uoms' && (venueId ? <UomsClient /> : <VenueScopeNotice />)}
+        {tab === 'suppliers' && (venueId ? <SuppliersClient /> : <VenueScopeNotice />)}
+        {tab === 'qrcodes' && (venueId
+          ? <QRCodesClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId ?? undefined} />
+          : <VenueScopeNotice />)}
         {tab === 'swiftpos' && <SwiftPosSalesClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId ?? undefined} />}
         {tab === 'ivvy' && (!grantedAreas || grantedAreas.includes('events')) && (
-          <IvvySettingsClient role={role} venueId={venueId} />
+          venueId ? <IvvySettingsClient role={role} venueId={venueId} /> : <VenueScopeNotice />
         )}
         {tab === 'ftp' && canManageFtp && (
           <FtpSettingsClient

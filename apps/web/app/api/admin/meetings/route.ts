@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { guardAccess } from '@/lib/permissions'
-import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { meetingAccessFor } from '@/lib/meetings-access.server'
 import {
   createMeeting,
@@ -51,12 +52,12 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
   if (!body) return NextResponse.json({ error: 'INVALID REQUEST' }, { status: 400 })
 
-  const scoped = resolveScopedVenueId(
+  const scoped = requireScopedVenueId(
     session,
     req,
     typeof body.venueId === 'string' ? body.venueId : null,
   )
-  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   const access = await meetingAccessFor(session, scoped.venueId)
   const result = await createMeeting({

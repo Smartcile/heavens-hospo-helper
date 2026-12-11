@@ -27,7 +27,6 @@ interface StaffRow {
   notes: Note[]
 }
 
-interface Venue { id: string; name: string }
 interface ModuleLite { id: string; title: string }
 
 const CATEGORY_OPTIONS = [
@@ -47,9 +46,8 @@ function localToday() {
 
 export function ReviewClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
   const [date, setDate] = useState(localToday())
-  const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
+  const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [staff, setStaff] = useState<StaffRow[]>([])
-  const [venues, setVenues] = useState<Venue[]>([])
   const [modules, setModules] = useState<ModuleLite[]>([])
   const [loading, setLoading] = useState(true)
 
@@ -68,9 +66,8 @@ export function ReviewClient({ role, sessionVenueId, defaultVenueId }: { role: s
   }
 
   async function loadMeta() {
-    const [vR, mR] = await Promise.all([fetch('/api/admin/venues'), fetch('/api/admin/guides')])
-    const [vData, mData] = await Promise.all([vR.json(), mR.json()])
-    setVenues(vData)
+    const mR = await fetch('/api/admin/guides')
+    const mData = await mR.json()
     setModules((mData ?? []).map((m: ModuleLite) => ({ id: m.id, title: m.title })))
   }
 
@@ -123,7 +120,6 @@ export function ReviewClient({ role, sessionVenueId, defaultVenueId }: { role: s
     { value: '', label: 'NO GUIDE ASSIGNED' },
     ...modules.map((m) => ({ value: m.id, label: m.title })),
   ]
-  const venueOptions = [{ value: '', label: 'ALL VENUES' }, ...venues.map((v) => ({ value: v.id, label: v.name }))]
 
   return (
     <div className="p-6 space-y-4">
@@ -135,10 +131,10 @@ export function ReviewClient({ role, sessionVenueId, defaultVenueId }: { role: s
           </p>
         </div>
         <div className="flex gap-2 flex-wrap">
-          {role === 'ADMIN' && (
-            <div className="w-44">
-              <Select value={venueId} onChange={(e) => setVenueId(e.target.value)} options={venueOptions} />
-            </div>
+          {!venueId && (
+            <span className="font-mono text-2xs uppercase border border-warning px-2 py-1.5 text-warning">
+              ALL VENUES — READ ONLY
+            </span>
           )}
           <DateInput value={date} onChange={(e) => setDate(e.target.value)} className="w-44" />
         </div>

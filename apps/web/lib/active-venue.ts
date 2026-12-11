@@ -89,45 +89,32 @@ export function resolveActiveVenueId(
   return session ? fallbackVenueId(session) : ''
 }
 
-function readActiveVenueCookie(): string | null {
-  if (typeof document === 'undefined') return null
-  // Browsers order same-name cookies longest path first, so a legacy
-  // `admin-active-venue` written with `Path=/admin` precedes the new
-  // `Path=/` cookie. Prefer the LAST match (the root-path cookie the API
-  // actually receives) — a dual cookie must never shadow the current value.
-  const values = document.cookie
-    .split('; ')
-    .filter((row) => row.startsWith(`${ACTIVE_VENUE_COOKIE}=`))
-    .map((row) => {
-      const raw = row.substring(ACTIVE_VENUE_COOKIE.length + 1)
-      try {
-        return decodeURIComponent(raw)
-      } catch {
-        return raw
-      }
-    })
-  return values.length > 0 ? values[values.length - 1] : null
-}
-
 /**
- * Client-side convenience. Matches the server's active venue (the page passes
- * the resolved venue as `defaultVenueId`) and never returns the `all` sentinel.
+ * The venue a client page acts on. The admin layout is the single resolver
+ * (#327): pages pass the server-resolved active venue as `defaultVenueId`, or
+ * `''` when the left panel is on ALL VENUES. This helper deliberately does
+ * NOT read the cookie — a client-side read was how many components drifted
+ * from the server-rendered page. With no prop at all the home venue remains
+ * the legacy fallback.
  */
 export function getActiveVenueId(
-  role: string,
+  _role: string,
   sessionVenueId: string,
   defaultVenueId?: string | null,
 ): string {
-  const cookie = readActiveVenueCookie()
-  const fallback = defaultVenueId || ''
+  if (defaultVenueId === undefined || defaultVenueId === null) return sessionVenueId
+  return defaultVenueId
+}
 
-  // A MANAGER's cookie is validated server-side when written; the page-rendered
-  // `defaultVenueId` is already the resolved active venue.
-  if (role !== 'ADMIN') return defaultVenueId || cookie || sessionVenueId || ''
+/** Page prop value for the active scope: the venue id, or '' under ALL VENUES. */
+export function activeVenuePageId(scope: ActiveVenueScope): string {
+  return scope.mode === 'VENUE' ? scope.venueId : ''
+}
 
-  // ADMIN: an explicit venue wins; ALL (or the legacy empty value) resolves to
-  // the page's default. With no cookie this keeps the historical "unspecified"
-  // behaviour (the server falls back to the home venue).
-  if (cookie === ALL_VENUES || cookie === '') return fallback
-  return cookie || fallback
+/** Server-page shortcut: the resolved active venue, or '' under ALL VENUES. */
+export function resolveActiveVenuePageId(
+  session: ActiveVenueSession | null | undefined,
+  cookieValue: string | null | undefined,
+): string {
+  return activeVenuePageId(resolveActiveVenueScope(session, cookieValue))
 }

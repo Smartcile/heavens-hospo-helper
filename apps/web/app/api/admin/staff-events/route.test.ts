@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, requireScopedVenueId } = vi.hoisted(() => ({
   prisma: {
     staff: { count: vi.fn(), findMany: vi.fn() },
     staffEvent: { create: vi.fn(), findMany: vi.fn() },
@@ -11,12 +11,18 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
+  requireScopedVenueId: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/venue-scope', () => ({ requireScopedVenueId }))
+vi.mock('@/lib/venue-guard.server', () => ({
+  venueScopeErrorResponse: (error: string) =>
+    ({ status: error === 'VENUE_REQUIRED' ? 400 : 403, json: async () => ({ error }) }) as unknown as Response,
+}))
 
 import { GET, POST } from './route'
 
@@ -48,6 +54,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
+  requireScopedVenueId.mockReturnValue({ venueId: 'v1' })
   prisma.staff.count.mockResolvedValue(1)
   prisma.staff.findMany.mockResolvedValue([
     { id: 'a', departmentId: 'kitchen', sections: [], positions: [] },
@@ -112,6 +119,7 @@ describe('POST /api/admin/staff-events', () => {
 
   it('locks a manager to their own venue', async () => {
     getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER', venueId: 'vm' } })
+    requireScopedVenueId.mockReturnValue({ venueId: 'vm' })
     prisma.staffEvent.create.mockResolvedValue({ ...created, venueId: 'vm' })
     await POST(postReq(body({ venueId: 'other' })))
     expect(prisma.staffEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ venueId: 'vm' }) }))

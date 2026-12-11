@@ -3,7 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess } from '@/lib/permissions'
-import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { createBreachNotice } from '@/lib/breach-notices.server'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
@@ -67,8 +68,8 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
   if (!body) return NextResponse.json({ error: 'INVALID REQUEST' }, { status: 400 })
 
-  const scoped = resolveScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
-  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const scoped = requireScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   const venue = await prisma.venue.findUnique({
     where: { id: scoped.venueId },

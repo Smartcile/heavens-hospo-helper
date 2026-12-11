@@ -13,6 +13,7 @@ import { buildEventFlow, type EventFlowBlock } from '@/lib/event-flow'
 import { useBlockLibrary } from '@/lib/use-block-library'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
+import { getActiveVenueId } from '@/lib/active-venue'
 
 interface EventItem {
   id: string
@@ -62,7 +63,7 @@ export function PipelinePanel({
   defaultVenueId?: string | null
   onOpenEvent: (eventId: string) => void
 }) {
-  const venueId = defaultVenueId || sessionVenueId
+  const venueId = getActiveVenueId('', sessionVenueId, defaultVenueId)
   const library = useBlockLibrary(`/api/admin/beo-block-defs?venueId=${venueId}`)
 
   const [events, setEvents] = useState<EventItem[]>([])
