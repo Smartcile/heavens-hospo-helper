@@ -21,6 +21,7 @@ const {
     hsAlert: { count: vi.fn() },
     timeClock: { count: vi.fn() },
     tipsPeriod: { findFirst: vi.fn() },
+    backupSettings: { findUnique: vi.fn() },
   },
   getServerSession: vi.fn(),
   canAccess: vi.fn(),
@@ -44,7 +45,11 @@ vi.mock('@/lib/room-clashes.server', () => ({ listRoomClashes }))
 
 import { GET } from './route'
 
-const req = () => ({ nextUrl: new URL('http://localhost/api/admin/dashboard/widgets') } as NextRequest)
+const req = () =>
+  ({
+    url: 'http://localhost/api/admin/dashboard/widgets',
+    nextUrl: new URL('http://localhost/api/admin/dashboard/widgets'),
+  }) as NextRequest
 
 const FORBIDDEN = [
   'amount',
@@ -109,6 +114,7 @@ beforeEach(() => {
     toDate: new Date('2026-02-28T00:00:00.000Z'),
     shares: [{ status: 'PLANNED' }, { status: 'APPROVED' }, { status: 'ISSUED' }],
   })
+  prisma.backupSettings.findUnique.mockResolvedValue(null)
 })
 
 describe('GET /api/admin/dashboard/widgets weather projection', () => {
@@ -172,6 +178,72 @@ describe('GET /api/admin/dashboard/widgets tips projection', () => {
     const res = await GET(req())
     expect((await res.json()).tips).toBeNull()
     expect(prisma.tipsPeriod.findFirst).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/admin/dashboard/widgets backup health (#296)', () => {
+  it('returns the install-wide backup state to an ADMIN', async () => {
+    getServerSession.mockResolvedValue({ user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } })
+    prisma.backupSettings.findUnique.mockResolvedValue({
+      enabled: true,
+      lastRunAt: new Date(Date.now() - 40 * 3_600_000),
+      lastStatus: 'FAILED',
+      lastError: 'ENOSPC: no space left on device',
+    })
+
+    const body = await (await GET(req())).json()
+
+    expect(prisma.backupSettings.findUnique).toHaveBeenCalledWith({ where: { id: 'global' } })
+    expect(body.backupHealth).toMatchObject({
+      enabled: true,
+      lastStatus: 'FAILED',
+      lastError: 'ENOSPC: no space left on device',
+      stale: true,
+      daysSince: 1,
+    })
+    expect(typeof body.backupHealth.lastRunAt).toBe('string')
+  })
+
+  it('never sends the field to a manager', async () => {
+    const body = await (await GET(req())).json()
+
+    expect(body).not.toHaveProperty('backupHealth')
+    expect(prisma.backupSettings.findUnique).not.toHaveBeenCalled()
+  })
+
+  it('returns disabled defaults to an admin before the first save', async () => {
+    getServerSession.mockResolvedValue({ user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } })
+    prisma.backupSettings.findUnique.mockResolvedValue(null)
+
+    const body = await (await GET(req())).json()
+
+    expect(body.backupHealth).toEqual({
+      enabled: false,
+      lastRunAt: null,
+      lastStatus: null,
+      lastError: null,
+      stale: false,
+      daysSince: null,
+    })
+  })
+
+  it('flags a RUNNING row older than the reclaim window as stale', async () => {
+    getServerSession.mockResolvedValue({ user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } })
+    prisma.backupSettings.findUnique.mockResolvedValue({
+      enabled: true,
+      lastRunAt: new Date(Date.now() - 3 * 3_600_000),
+      lastStatus: 'RUNNING',
+      lastError: null,
+    })
+
+    const body = await (await GET(req())).json()
+
+    expect(body.backupHealth).toMatchObject({
+      enabled: true,
+      lastStatus: 'RUNNING',
+      stale: true,
+      daysSince: 0,
+    })
   })
 })
 

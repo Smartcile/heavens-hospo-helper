@@ -11,6 +11,7 @@ import { ftpHealthForVenue, worstFtpHealth } from '@/lib/ftp-health-state.server
 import { swiftPosHealthForVenue } from '@/lib/swiftpos-health.server'
 import { getVenueWeather } from '@/lib/weather.server'
 import { localDateKey } from '@/lib/weather'
+import { backupStaleness } from '@/lib/backup-schedule'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { listRoomClashes } from '@/lib/room-clashes.server'
 
@@ -33,7 +34,7 @@ export async function GET(req: NextRequest) {
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
   const today = getTodayDate(venue.timezone ?? 'Pacific/Auckland')
 
-  const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth, swiftPosHealth, weatherResult, roomClashes] = await Promise.all([
+  const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth, swiftPosHealth, weatherResult, backupSettings, roomClashes] = await Promise.all([
     prisma.booking.findMany({
       where: { venueId, deletedAt: null, date: today, status: { notIn: ['CANCELLED', 'NO_SHOW'] } },
       orderBy: { startTime: 'asc' },
@@ -74,6 +75,12 @@ export async function GET(req: NextRequest) {
     // Weather runs in the same fan-out with a short cap so it can never hold
     // the rest of the dashboard hostage; failure simply omits the entry.
     getVenueWeather(venueId, { days: 3, timeoutMs: 2000 }).catch(() => null),
+    // Install-wide backup health is ADMIN-only (#296 Phase 2). Managers must
+    // never receive the field, so it is not fetched for them at all. A missing
+    // table during a rolling deploy must not take the dashboard down.
+    session.user.role === 'ADMIN'
+      ? prisma.backupSettings.findUnique({ where: { id: 'global' } }).catch(() => null)
+      : Promise.resolve(null),
     // Room clashes (#306): dashboard reads revalidate only OPEN rows and never
     // run a full scan or call iVvy. A failure omits the widget, never the page.
     listRoomClashes(venueId, { accessibleVenueIds: getAccessibleVenueIds(session) }).catch(() => null),
@@ -159,6 +166,33 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // Install-wide scheduled-backup health (#296 Phase 2). ADMIN-only: a manager
+  // has no business seeing (or being warned about) the server's backups.
+  let backupHealth: {
+    enabled: boolean
+    lastRunAt: string | null
+    lastStatus: string | null
+    lastError: string | null
+    stale: boolean
+    daysSince: number | null
+  } | null = null
+  if (session.user.role === 'ADMIN') {
+    const enabled = backupSettings?.enabled ?? false
+    const staleness = backupStaleness(
+      enabled,
+      backupSettings?.lastRunAt ?? null,
+      new Date(),
+      backupSettings?.lastStatus ?? null,
+    )
+    backupHealth = {
+      enabled,
+      lastRunAt: backupSettings?.lastRunAt ? backupSettings.lastRunAt.toISOString() : null,
+      lastStatus: backupSettings?.lastStatus ?? null,
+      lastError: backupSettings?.lastError ?? null,
+      ...staleness,
+    }
+  }
+
   return NextResponse.json({
     date: today.toISOString().slice(0, 10),
     bookings: { count: bookingCount, next: bookings },
@@ -171,6 +205,7 @@ export async function GET(req: NextRequest) {
     swiftPosHealth,
     weather,
     tips,
+    ...(backupHealth ? { backupHealth } : {}),
     roomClashes,
   })
 }

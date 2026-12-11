@@ -9,6 +9,7 @@ import { Textarea } from '@/components/ui/Textarea'
 import { SETTINGS_TABS, resolveTab, hubUrl } from '@/lib/hub-tabs'
 import { LineTabs } from '@/components/admin/LineTabs'
 import { FileBrowser } from '@/components/admin/FileBrowser'
+import { ScheduledBackupsPanel } from '@/components/admin/ScheduledBackupsPanel'
 import { ReleaseUpdatesClient } from '@/components/admin/ReleaseUpdatesClient'
 import { StructureClient } from '@/components/admin/StructureClient'
 import { VenueSetupClient } from '@/components/admin/VenueSetupClient'
@@ -764,6 +765,11 @@ export function SettingsClient({
                 {restoreError && <p className="font-mono text-xs text-danger">{restoreError}</p>}
               </div>
             </div>
+
+            {/* Scheduled backups (admin only) */}
+            <div className="border-t border-grey-mid pt-4">
+              <ScheduledBackupsPanel />
+            </div>
           </div>
         </div>
       )}
@@ -935,7 +941,7 @@ export function SettingsClient({
             <p className="font-mono text-xs text-grey-light">
               BROWSE THE FILES THIS SERVER STORES — UPLOADED MEDIA AND KEPT BACKUP ARCHIVES. CLICK A FILE TO PREVIEW IT AND SEE WHERE IT&apos;S USED; LINKED FILES CANNOT BE DELETED.
             </p>
-            <FileBrowser />
+            <FileBrowser initialRoot={searchParams.get('root') === 'backups' ? 'backups' : undefined} />
           </div>
         )}
         {tab === 'updates' && role === 'ADMIN' && <ReleaseUpdatesClient />}

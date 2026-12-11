@@ -19,6 +19,7 @@ import {
   visibleWidgets,
   type DashboardLayout,
 } from '@/lib/dashboard-widgets'
+import { BACKUP_STALE_MS } from '@/lib/backup-schedule'
 import type { DashboardStats } from '@hospo-ops/types'
 
 interface MissedItem {
@@ -62,6 +63,14 @@ interface WidgetExtra {
   training: { summary: { green: number; yellow: number; red: number }; onShiftActionNeeded: number } | null
   parkingHealth: { ok: boolean; stale: boolean; message: string } | null
   swiftPosHealth: { ok: boolean; stale: boolean; message: string } | null
+  backupHealth: {
+    enabled: boolean
+    lastRunAt: string | null
+    lastStatus: string | null
+    lastError: string | null
+    stale: boolean
+    daysSince: number | null
+  } | null
   weather: {
     stale: boolean
     today: WeatherVerdictDay | null
@@ -186,6 +195,26 @@ export function DashboardClient({ role }: { role: string }) {
         // into `ok: false`, so this never warns on a never-configured venue.
         const swiftPosWarning =
           extra?.swiftPosHealth && !extra.swiftPosHealth.ok ? extra.swiftPosHealth : null
+        // Scheduled backups (#296 Phase 2): only present for ADMIN sessions.
+        // A failure is red only while the schedule is enabled or the last run
+        // is recent — a stale failure on a disabled schedule must not stick
+        // red forever. An enabled schedule with no run in >36h (or a RUNNING
+        // row older than the reclaim window) is amber.
+        const lastRunMs = extra?.backupHealth?.lastRunAt
+          ? new Date(extra.backupHealth.lastRunAt).getTime()
+          : null
+        const failureRecent =
+          lastRunMs !== null && Number.isFinite(lastRunMs) && Date.now() - lastRunMs < BACKUP_STALE_MS
+        const backupFailure =
+          extra?.backupHealth &&
+          extra.backupHealth.lastStatus === 'FAILED' &&
+          (extra.backupHealth.enabled || failureRecent)
+            ? extra.backupHealth
+            : null
+        const backupWarning =
+          extra?.backupHealth && extra.backupHealth.enabled && extra.backupHealth.stale && !backupFailure
+            ? extra.backupHealth
+            : null
         // Deck verdicts (#234): a BAD day is attention-worthy; a GOOD day is
         // shown quietly in the all-clear panel. No verdict = nothing to say.
         const weatherDays: Array<{ label: string; day: WeatherVerdictDay }> = []
@@ -199,6 +228,8 @@ export function DashboardClient({ role }: { role: string }) {
           pending === 0 &&
           !parkingWarning &&
           !swiftPosWarning &&
+          !backupFailure &&
+          !backupWarning &&
           roomClashCount === 0 &&
           weatherBad.length === 0
         ) {
@@ -217,7 +248,7 @@ export function DashboardClient({ role }: { role: string }) {
             </Panel>
           )
         }
-        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || roomClashCount > 0 || weatherBad.length > 0
+        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || Boolean(backupFailure) || roomClashCount > 0 || weatherBad.length > 0
         return (
           <Panel padding="lg" className={`${danger ? 'status-bar-danger' : 'status-bar-warning'} h-full`}>
             <p className={`font-mono text-sm uppercase tracking-wider ${danger ? 'text-danger' : 'text-warning'}`}>
@@ -246,6 +277,20 @@ export function DashboardClient({ role }: { role: string }) {
             {swiftPosWarning && (
               <p className="font-mono text-xs text-danger mt-1">
                 SWIFT POS LINK — {swiftPosWarning.message}
+              </p>
+            )}
+            {backupFailure && (
+              <p className="font-mono text-xs text-danger mt-1">
+                BACKUP FAILED — {backupFailure.lastError ?? 'CHECK SETTINGS'}
+              </p>
+            )}
+            {backupWarning && (
+              <p className="font-mono text-xs text-warning mt-1">
+                {backupWarning.lastStatus === 'RUNNING'
+                  ? 'BACKUP DID NOT FINISH — CHECK SETTINGS'
+                  : backupWarning.daysSince === null
+                    ? 'NO BACKUP HAS RUN YET'
+                    : `LAST BACKUP ${backupWarning.daysSince} DAY${backupWarning.daysSince === 1 ? '' : 'S'} AGO`}
               </p>
             )}
             {roomClashCount > 0 && (
