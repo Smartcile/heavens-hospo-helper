@@ -10,6 +10,7 @@ const { prisma, getServerSession, guardAccess, meetingAccess } = vi.hoisted(() =
     staffEvent: { findMany: vi.fn() },
     calendarNotification: { findMany: vi.fn() },
     managerMeeting: { findMany: vi.fn() },
+    roomClash: { findMany: vi.fn() },
     venue: { findUnique: vi.fn() },
   },
   getServerSession: vi.fn(),
@@ -69,6 +70,7 @@ beforeEach(() => {
   prisma.staffEvent.findMany.mockResolvedValue([])
   prisma.calendarNotification.findMany.mockResolvedValue([notificationRow()])
   prisma.managerMeeting.findMany.mockResolvedValue([])
+  prisma.roomClash.findMany.mockResolvedValue([])
   prisma.venue.findUnique.mockResolvedValue({ lastExternalSyncAt: null })
   meetingAccess.mockResolvedValue({
     can: () => true,
@@ -193,5 +195,60 @@ describe('GET /api/admin/calendar — meetings', () => {
     expect(body.days['2026-11-13'].meetings).toHaveLength(1)
     const where = prisma.managerMeeting.findMany.mock.calls[0][0].where
     expect(where).toMatchObject({ venueId: 'v1', deletedAt: null, status: { not: 'CANCELLED' } })
+  })
+})
+
+describe('GET /api/admin/calendar — room clash marker (#306)', () => {
+  const IVVY = {
+    id: 'ce1',
+    venueId: 'v1',
+    feedId: null,
+    areaId: 'a1',
+    source: 'IVVY',
+    uid: 'ivvy-session-55-900',
+    title: 'SMITH WEDDING',
+    description: null,
+    location: null,
+    startsAt: new Date('2026-11-12T18:00:00Z'),
+    endsAt: new Date('2026-11-12T23:00:00Z'),
+    allDay: false,
+    pax: 80,
+    pdfUrl: null,
+    pdfPath: null,
+    floorPlanSlug: null,
+    floorPlanName: null,
+    lastSyncedAt: new Date('2026-11-01T00:00:00Z'),
+    createdAt: new Date('2026-11-01T00:00:00Z'),
+    updatedAt: new Date('2026-11-01T00:00:00Z'),
+    deletedAt: null,
+    area: { id: 'a1', name: 'RESTAURANT', colour: null },
+    feed: null,
+  }
+
+  it('flags only the imported events with a live OPEN clash', async () => {
+    prisma.calendarEvent.findMany.mockResolvedValue([
+      IVVY,
+      { ...IVVY, id: 'ce2', uid: 'ivvy-session-55-901', title: 'OTHER PARTY' },
+    ])
+    prisma.roomClash.findMany.mockResolvedValue([{ ivvyEventId: 'ce1' }])
+
+    const body = await (await GET(req())).json()
+    const events = body.days['2026-11-12'].events
+    expect(events.find((event: { id: string }) => event.id === 'ce1').clash).toBe(true)
+    expect(events.find((event: { id: string }) => event.id === 'ce2').clash).toBe(false)
+    expect(prisma.roomClash.findMany).toHaveBeenCalledWith({
+      where: {
+        status: 'OPEN',
+        deletedAt: null,
+        ivvyEventId: { in: ['ce1', 'ce2'] },
+      },
+      select: { ivvyEventId: true },
+    })
+  })
+
+  it('does not query clashes when the month has no imported events', async () => {
+    const body = await (await GET(req())).json()
+    expect(prisma.roomClash.findMany).not.toHaveBeenCalled()
+    expect(body.days['2026-11-12'].events).toEqual([])
   })
 })

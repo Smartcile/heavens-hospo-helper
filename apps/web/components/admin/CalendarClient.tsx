@@ -43,6 +43,8 @@ interface EventItem {
   ivvyBookingId?: number | null
   /** iVvy room blockout (`BLOCKED — <name>`). */
   blockout?: boolean
+  /** A live clash row references this imported iVvy event (#306). */
+  clash?: boolean
   floorPlanSlug?: string | null
   floorPlanName?: string | null
 }
@@ -146,6 +148,7 @@ export function CalendarClient({
   const [editNotification, setEditNotification] = useState<CalendarNotificationEntry | null>(null)
   const [showNotifications, setShowNotifications] = useState(true)
   const pendingNotificationRef = useRef<string | null>(null)
+  const pendingDayRef = useRef<string | null>(null)
   const [queryReady, setQueryReady] = useState(false)
   const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
   const [beoBookingId, setBeoBookingId] = useState<number | null>(null)
@@ -312,6 +315,8 @@ export function CalendarClient({
   }
 
   // OPEN IN CALENDAR from the Notices hub: `?notification=<id>&month=YYYY-MM`.
+  // A room-clash link also carries `?day=YYYY-MM-DD`, which opens that day's
+  // modal once the month has loaded.
   useEffect(() => {
     if (typeof window === 'undefined') return
     const params = new URLSearchParams(window.location.search)
@@ -323,9 +328,27 @@ export function CalendarClient({
         setMonth(m)
       }
     }
+    const dayParam = params.get('day')
+    if (dayParam && /^\d{4}-\d{2}-\d{2}$/.test(dayParam)) {
+      const [y, m] = dayParam.split('-').map(Number)
+      if (y && m >= 1 && m <= 12) {
+        setYear(y)
+        setMonth(m)
+      }
+      pendingDayRef.current = dayParam
+    }
     pendingNotificationRef.current = params.get('notification')
     setQueryReady(true)
   }, [])
+
+  useEffect(() => {
+    if (!queryReady || !pendingDayRef.current || loading) return
+    const day = pendingDayRef.current
+    if (days[day]) {
+      pendingDayRef.current = null
+      setOpenDay(day)
+    }
+  }, [days, loading, queryReady])
 
   useEffect(() => {
     if (!queryReady || !pendingNotificationRef.current || loading) return
@@ -532,8 +555,8 @@ export function CalendarClient({
                     </div>
                   ))}
                   {data?.events.slice(0, 2).map((ev) => (
-                    <div key={ev.id} className="font-mono text-xs text-accent truncate leading-tight">
-                      ◆ {ev.time ? `${ev.time} ` : ''}{ev.title}
+                    <div key={ev.id} className={`font-mono text-xs truncate leading-tight ${ev.clash ? 'text-danger' : 'text-accent'}`}>
+                      {ev.clash ? '⚠' : '◆'} {ev.time ? `${ev.time} ` : ''}{ev.title}
                     </div>
                   ))}
                   {data && data.events.length > 2 && (
@@ -706,7 +729,7 @@ export function CalendarClient({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div
-                            className={`font-mono text-xs truncate ${ev.blockout ? 'text-grey-light' : 'text-accent'}`}
+                            className={`font-mono text-xs truncate ${ev.blockout ? 'text-grey-light' : ev.clash ? 'text-danger' : 'text-accent'}`}
                           >
                             {ev.blockout ? '⛔' : '◆'} {ev.allDay ? 'ALL DAY' : ev.time} · {ev.title}
                           </div>
@@ -718,6 +741,9 @@ export function CalendarClient({
                           ) : (
                             <span className={`font-mono text-2xs uppercase shrink-0 ${ev.blockout ? 'text-warning' : 'text-grey-light'}`}>
                               {ivvy ? (ev.blockout ? 'IVVY · BLOCKOUT' : 'IVVY') : ev.source === 'GOOGLE' ? 'GOOGLE' : 'ICAL'}
+                              {ev.clash && (
+                                <span className="ml-1 border border-danger px-1 text-danger">CLASH</span>
+                              )}
                             </span>
                           )}
                         </div>

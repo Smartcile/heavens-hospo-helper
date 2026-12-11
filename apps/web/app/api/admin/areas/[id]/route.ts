@@ -4,6 +4,13 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
+import {
+  applyAreaCombinationSet,
+  areaCombinationInclude,
+  detachAreaCombinationLinks,
+  mapAreaCombinationLinks,
+  resolveCombinationComponents,
+} from '@/lib/area-combinations.server'
 
 type SessionLike = {
   user: { role: string; venueId: string; availableVenueIds: string[] }
@@ -39,6 +46,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
     where: { id: params.id },
     include: {
       floorPlan: { select: { id: true, slug: true, name: true } },
+      ...areaCombinationInclude,
       feeds: {
         where: { deletedAt: null },
         orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
@@ -46,7 +54,11 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       },
     },
   })
-  return NextResponse.json({ area })
+  if (!area) return NextResponse.json({ area: null })
+  const { components, partOfCombinations, ...rest } = area
+  return NextResponse.json({
+    area: { ...rest, ...mapAreaCombinationLinks({ components, partOfCombinations }) },
+  })
 }
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
@@ -67,6 +79,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     isActive?: boolean
     notes?: string | null
     sharedVenueIds?: unknown
+    componentAreaIds?: unknown
   } | null
   if (!body) return NextResponse.json({ error: 'INVALID BODY' }, { status: 400 })
 
@@ -102,6 +115,20 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     } else {
       data.floorPlanId = null
     }
+  }
+
+  // Combined rooms (#304). `componentAreaIds` is replace-set semantics:
+  // omitted (or null) = untouched, `[]` = clear, an array = replace. A room
+  // that is already a component cannot gain components (one level only).
+  let componentAreaIds: string[] | null = null
+  if (body.componentAreaIds !== undefined && body.componentAreaIds !== null) {
+    const resolved = await resolveCombinationComponents({
+      venueId: area.venueId,
+      value: body.componentAreaIds,
+      selfId: area.id,
+    })
+    if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: 422 })
+    componentAreaIds = resolved.ids
   }
 
   const updated = await prisma.$transaction(async (tx) => {
@@ -144,6 +171,10 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       }
     }
 
+    if (componentAreaIds !== null) {
+      await applyAreaCombinationSet(tx, area.id, componentAreaIds)
+    }
+
     return areaRow
   })
 
@@ -164,24 +195,26 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   if ('error' in loaded) return loaded.error
   const { area } = loaded
 
-  await prisma.$transaction([
-    prisma.areaVenue.updateMany({
+  const detached = await prisma.$transaction(async (tx) => {
+    const result = await detachAreaCombinationLinks(tx, area.id)
+    await tx.areaVenue.updateMany({
       where: { areaId: area.id, deletedAt: null },
       data: { deletedAt: new Date() },
-    }),
-    prisma.calendarFeed.updateMany({
+    })
+    await tx.calendarFeed.updateMany({
       where: { areaId: area.id, deletedAt: null },
       data: { areaId: null, roomDismissed: true },
-    }),
-    prisma.calendarEvent.updateMany({
+    })
+    await tx.calendarEvent.updateMany({
       where: { areaId: area.id, deletedAt: null },
       data: { areaId: null },
-    }),
-    prisma.area.update({
+    })
+    await tx.area.update({
       where: { id: area.id },
       data: { deletedAt: new Date(), isActive: false },
-    }),
-  ])
+    })
+    return result
+  })
 
-  return NextResponse.json({ success: true })
+  return NextResponse.json({ success: true, ...detached })
 }

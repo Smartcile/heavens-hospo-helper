@@ -42,8 +42,22 @@ beforeEach(() => {
   prisma.staff.findUnique.mockResolvedValue({ restricted: false })
   prisma.staffPermission.findUnique.mockResolvedValue(null)
   prisma.area.findMany.mockResolvedValue([
-    { id: 'a1', name: 'BALLROOM', venueId: 'v1', ivvySpaceId: 7, colour: null },
-    { id: 'a2', name: 'SHARED ROOM', venueId: 'v2', ivvySpaceId: 8, colour: null },
+    {
+      id: 'a1',
+      name: 'BALLROOM',
+      venueId: 'v1',
+      ivvySpaceId: 7,
+      colour: null,
+      components: [],
+    },
+    {
+      id: 'a2',
+      name: 'SHARED ROOM',
+      venueId: 'v2',
+      ivvySpaceId: 8,
+      colour: null,
+      components: [],
+    },
   ])
   prisma.area.update.mockReturnValue({})
   prisma.area.updateMany.mockReturnValue({})
@@ -54,11 +68,41 @@ describe('GET /api/admin/ivvy/rooms', () => {
   it('lists owned and shared rooms without fetching spaces by default', async () => {
     const body = await (await GET(get())).json()
     expect(body.rooms).toEqual([
-      { id: 'a1', name: 'BALLROOM', ivvySpaceId: 7, shared: false, colour: null },
-      { id: 'a2', name: 'SHARED ROOM', ivvySpaceId: 8, shared: true, colour: null },
+      { id: 'a1', name: 'BALLROOM', ivvySpaceId: 7, shared: false, colour: null, components: [] },
+      { id: 'a2', name: 'SHARED ROOM', ivvySpaceId: 8, shared: true, colour: null, components: [] },
     ])
     expect(body.spaces).toBeNull()
     expect(body.canEdit).toBe(true)
+  })
+
+  it('exposes component rooms for a combined room', async () => {
+    prisma.area.findMany.mockResolvedValue([
+      {
+        id: 'a4',
+        name: 'RESTAURANT',
+        venueId: 'v1',
+        ivvySpaceId: 7,
+        colour: null,
+        components: [
+          { componentArea: { id: 'c1', name: 'MAIN DINING' } },
+          { componentArea: { id: 'c2', name: 'BAR' } },
+        ],
+      },
+    ])
+    const body = await (await GET(get())).json()
+    expect(body.rooms).toEqual([
+      {
+        id: 'a4',
+        name: 'RESTAURANT',
+        ivvySpaceId: 7,
+        shared: false,
+        colour: null,
+        components: [
+          { id: 'c1', name: 'MAIN DINING' },
+          { id: 'c2', name: 'BAR' },
+        ],
+      },
+    ])
   })
 })
 

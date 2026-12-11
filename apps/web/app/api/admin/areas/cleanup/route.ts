@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { isHumanRoomName } from '@/lib/room-names'
+import { detachAreaCombinationLinks } from '@/lib/area-combinations.server'
 
 type SessionLike = {
   user: { role: string; venueId: string; availableVenueIds: string[] }
@@ -90,46 +91,51 @@ export async function POST(req: NextRequest) {
     })
     if (!target) return NextResponse.json({ error: 'UNKNOWN TARGET ROOM' }, { status: 400 })
 
-    const [, feeds, events] = await prisma.$transaction([
-      prisma.areaVenue.updateMany({
+    const result = await prisma.$transaction(async (tx) => {
+      const detached = await detachAreaCombinationLinks(tx, area.id)
+      await tx.areaVenue.updateMany({
         where: { areaId: area.id, deletedAt: null },
         data: { deletedAt: new Date() },
-      }),
-      prisma.calendarFeed.updateMany({
+      })
+      const feeds = await tx.calendarFeed.updateMany({
         where: { areaId: area.id, deletedAt: null },
         data: { areaId: target.id, roomDismissed: false },
-      }),
-      prisma.calendarEvent.updateMany({
+      })
+      const events = await tx.calendarEvent.updateMany({
         where: { areaId: area.id, deletedAt: null },
         data: { areaId: target.id },
-      }),
-      prisma.area.update({ where: { id: area.id }, data: { deletedAt: new Date(), isActive: false } }),
-    ])
+      })
+      await tx.area.update({ where: { id: area.id }, data: { deletedAt: new Date(), isActive: false } })
+      return { detached, movedFeeds: feeds.count, movedEvents: events.count }
+    })
     return NextResponse.json({
       success: true,
       action: 'REHOME',
-      movedFeeds: feeds.count,
-      movedEvents: events.count,
+      movedFeeds: result.movedFeeds,
+      movedEvents: result.movedEvents,
+      ...result.detached,
     })
   }
 
   if (body.action === 'REMOVE') {
-    await prisma.$transaction([
-      prisma.areaVenue.updateMany({
+    const detached = await prisma.$transaction(async (tx) => {
+      const result = await detachAreaCombinationLinks(tx, area.id)
+      await tx.areaVenue.updateMany({
         where: { areaId: area.id, deletedAt: null },
         data: { deletedAt: new Date() },
-      }),
-      prisma.calendarFeed.updateMany({
+      })
+      await tx.calendarFeed.updateMany({
         where: { areaId: area.id, deletedAt: null },
         data: { areaId: null, roomDismissed: true },
-      }),
-      prisma.calendarEvent.updateMany({
+      })
+      await tx.calendarEvent.updateMany({
         where: { areaId: area.id, deletedAt: null },
         data: { areaId: null },
-      }),
-      prisma.area.update({ where: { id: area.id }, data: { deletedAt: new Date(), isActive: false } }),
-    ])
-    return NextResponse.json({ success: true, action: 'REMOVE' })
+      })
+      await tx.area.update({ where: { id: area.id }, data: { deletedAt: new Date(), isActive: false } })
+      return result
+    })
+    return NextResponse.json({ success: true, action: 'REMOVE', ...detached })
   }
 
   return NextResponse.json({ error: 'ACTION MUST BE REHOME OR REMOVE' }, { status: 400 })

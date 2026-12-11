@@ -314,17 +314,39 @@ department-level splits of the daily revenue, not peers of the total.
 SAT=25%, MON=5%. This drives how the monthly REVENUE distributes across working days.
 
 Click **GENERATE GRID** to compute the daily allocations. The grid shows weeks as card
-boxes with each day's REVENUE amount (editable) and an inline breakdown of department
-splits (read-only). The **SUMMARY** panel in the setup area shows live TARGET / ALLOCATED
-/ VARAINCE stats that update as you edit days.
+boxes with each day's REVENUE amount, a free-text day label (e.g. `CHRISTMAS DAY —
+CLOSED`) and an inline breakdown of department splits (read-only). **CLOSED** marks a
+day non-working — its share is re-spread across the open days by weekday weight and the
+day carries $0. Type a custom amount in a day's **pin** field (blank = **AUTO**) to
+override just that day; pinned amounts are kept exactly (no $100 rounding). The
+**SUMMARY** panel in the setup area shows live TARGET / ALLOCATED / VARIANCE stats that
+update as you edit days.
+
+The grid also shows **event counts by room** for each day (from the venue calendar),
+with an expandable list of titles, times and pax, plus month totals by room, so busy
+days can be weighted. Multi-day and all-day events are handled; soft-deleted events are
+ignored.
+
+If a month was saved by the old editor (custom per-day amounts before pins existed), a
+banner offers **KEEP AS PINS** (turn each saved amount into an exact day pin) or
+**REGENERATE** (replace them with the weight/pin-derived grid). Either choice is saved
+immediately, so reopening the month never silently changes it. A month saved under the
+old $500 grid shows the same banner on first open — REGENERATE applies the new $100
+result, while KEEP AS PINS preserves the old amounts exactly.
 
 **Sync breakdowns** across months: set up categories once, click **↻ SYNC BREAKDOWNS**
 to copy them to all months in the venue. Percentages sync too. When browsing to a month
 without a budget, the API auto-copies breakdowns from the most recent period that has them.
 
-All amounts are rounded to the nearest $500. The math engine normalises weekday weights
-against actual working days and applies post-rounding correction so the total never falls
-below budget.
+Automatic amounts are rounded to the nearest $100, including the post-rounding
+residual, so every generated day is on the $100 grid. The math engine normalises
+weekday weights against the open, unpinned days, then puts the $100-rounded remainder
+on the highest-weight open day; the month therefore lands on the nearest $100 to the
+target. Pins stay exact (cents included): when the target is not a multiple of $100, or
+a pin carries cents, the real difference is shown as the SUMMARY **VARIANCE** (within
+±$50 plus any pin cents) instead of being forced into an odd day. If the pinned days
+alone exceed the budget, the overspend is shown as a warning, never silently scaled
+down.
 
 
 The app includes a full inventory management system. Go to **Admin → OPS HUB → INVENTORY & STOCKTAKE** to create
@@ -463,6 +485,20 @@ Plan a banquet event end to end under **EVENTS → BEO Planner**
 - **Push to the floor.** **PUSH NOW** creates the booking, seats the party on
   the service's table plan (or the layout you chose) and raises the pre-order,
   all linked together.
+- **Room occupancy.** A booking or BEO cannot be saved into a room that is
+  already occupied. The check covers the room family (a combined room and its
+  components, or a component and its combinations), and treats imported iVvy
+  sessions/blockouts, live bookings and live BEOs as occupants. The ROOM BLOCKED
+  panel names each blocker; an ADMIN may override with a reason, which is
+  stamped on the record. Pushing a BEO re-checks; if the room is now blocked,
+  the push only proceeds when the event already carries an override covering
+  those blockers, and the booking inherits the stamp.
+- **Room clash alerts.** An iVvy sync can still import a session or blockout
+  that overlaps a live local booking or BEO. Nothing is cancelled or moved: the
+  dashboard raises a **ROOM CLASHES** alert listing both records with links, and
+  the calendar marks the imported row. Move/cancel the local booking (or let a
+  later sync replace the iVvy event) and the alert clears; a clash whose time
+  has passed stays until an admin **ACK**s it.
 - **Share with the customer.** **SHARE** mints a private link (`/e/<token>`).
   The customer sees the room setup, menu and drinks, dining style, guest count,
   dietary needs, run sheet and pricing — but never your internal notes or
@@ -537,6 +573,10 @@ imports it.
   `BLOCKED — <name>` on the planner and the roster EVENTS tab.
 - **Rooms** — map each HHH room to an iVvy function space. A shared room appears
   in both venues' calendars; an unmapped iVvy space is reported after a sync.
+  A **combined room** (e.g. RESTAURANT = MAIN DINING + BAR + DECK) is an ordinary
+  room made of components and maps to one space too — **CREATE COMBINATION** on
+  an unmapped space builds it and maps it in one step. Components stay
+  individually bookable, and imported sessions land on the combined room only.
   With no mapping at all the first sync imports everything and warns you.
 - **BEOs** — open a booking on the calendar and click **BEO**. The cached PDF
   opens in the in-app viewer. **IMPORT TO BEO PLANNER** creates one `Event` per

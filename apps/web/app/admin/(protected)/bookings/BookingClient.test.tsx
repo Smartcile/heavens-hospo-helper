@@ -48,6 +48,22 @@ describe('BookingClient room picker', () => {
     vi.restoreAllMocks()
   })
 
+  it('seeds the selected date from the ?date= deep link (#306)', async () => {
+    window.history.pushState({}, '', '/admin/ops?tab=bookings&date=2026-12-12')
+    try {
+      render(<BookingClient role="ADMIN" sessionVenueId="v1" sub="diary" />)
+      await waitFor(() =>
+        expect(
+          vi
+            .mocked(global.fetch)
+            .mock.calls.some(([input]) => String(input).includes('date=2026-12-12')),
+        ).toBe(true),
+      )
+    } finally {
+      window.history.pushState({}, '', '/')
+    }
+  })
+
   it('lists shared rooms and sends the selected room when saving an edit', async () => {
     render(<BookingClient role="ADMIN" sessionVenueId="v1" sub="diary" />)
 
@@ -66,6 +82,86 @@ describe('BookingClient room picker', () => {
           body: expect.stringContaining('"areaId":"shared-room"'),
         }),
       )
+    })
+  })
+})
+
+describe('BookingClient room occupancy (#305)', () => {
+  const activeBooking = {
+    ...deletedBooking,
+    id: 'bk-1',
+    deletedAt: null,
+    areaId: null,
+  }
+
+  const BLOCK_BODY = {
+    error: 'ROOM BLOCKED — SHARED ROOM',
+    code: 'ROOM_BLOCKED',
+    canOverride: true,
+    blockers: [
+      {
+        source: 'IVVY',
+        id: 'ce1',
+        roomId: 'shared-room',
+        roomName: 'SHARED ROOM',
+        title: 'SMITH WEDDING',
+        startsAt: '2026-08-14 18:00',
+        endsAt: '2026-08-14 23:00',
+        allDay: false,
+        href: '/admin/calendar',
+      },
+    ],
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    let puts = 0
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const res = (data: unknown, ok = true, status = 200) =>
+        ({ ok, status, json: async () => data }) as Response
+      if (url === '/api/admin/venues') return res([{ id: 'v1', name: 'TEST VENUE' }])
+      if (url.startsWith('/api/admin/areas')) return res({ areas: [{ id: 'shared-room', name: 'SHARED ROOM' }] })
+      if (url.startsWith('/api/admin/services')) return res([])
+      if (url.includes('deleted=1')) return res([])
+      if (url.startsWith('/api/admin/booking-tables')) return res({ tables: [], bookings: [] })
+      if (url.startsWith('/api/admin/bookings?date=')) return res([activeBooking])
+      if (url.startsWith('/api/admin/bookings/bk-1') && init?.method === 'PUT') {
+        puts += 1
+        // First attempt is blocked; the override retry succeeds.
+        return puts === 1 ? res(BLOCK_BODY, false, 409) : res(activeBooking)
+      }
+      return res({})
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('keeps the modal open on 409 and retries with the override reason', async () => {
+    render(<BookingClient role="ADMIN" sessionVenueId="v1" sub="diary" />)
+
+    fireEvent.click(await screen.findByText('SUE LANE'))
+    fireEvent.change(await screen.findByLabelText('Room'), { target: { value: 'shared-room' } })
+    fireEvent.click(screen.getByText('SAVE'))
+
+    expect(await screen.findByText('ROOM BLOCKED — SHARED ROOM')).toBeTruthy()
+    expect(screen.getByText(/SMITH WEDDING/)).toBeTruthy()
+    // The edit modal is still open behind the panel.
+    expect(screen.getByText('SAVE')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(/REASON \(REQUIRED, MIN 10 CHARACTERS\)/), {
+      target: { value: 'APPROVED BY THE OWNER' },
+    })
+    fireEvent.click(screen.getByText('OVERRIDE AND SAVE'))
+
+    await waitFor(() => {
+      const calls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.filter(
+        ([url, init]) => String(url) === '/api/admin/bookings/bk-1' && (init as RequestInit)?.method === 'PUT',
+      )
+      expect(calls).toHaveLength(2)
+      expect(String((calls[1][1] as RequestInit).body)).toContain('"occupancyOverrideReason":"APPROVED BY THE OWNER"')
     })
   })
 })

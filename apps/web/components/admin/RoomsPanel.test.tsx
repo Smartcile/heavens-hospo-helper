@@ -66,13 +66,75 @@ const JUNK = [
   { id: 'j1', name: '3f9a2b7c8d1e4f5a6b7c8d9e0f1a2b3c', feedCount: 1, eventCount: 0 },
 ]
 
-function installFetchMock() {
+const COMBINED_AREAS = [
+  {
+    id: 'a1',
+    name: 'RESTAURANT',
+    colour: null,
+    capacity: 120,
+    floorPlanId: null,
+    notes: null,
+    sortOrder: 0,
+    isActive: true,
+    feedCount: 0,
+    eventCount: 0,
+    components: [
+      { id: 'c1', name: 'MAIN DINING', colour: null, isActive: true },
+      { id: 'c2', name: 'BAR', colour: null, isActive: true },
+    ],
+    usedIn: [],
+  },
+  {
+    id: 'c1',
+    name: 'MAIN DINING',
+    colour: null,
+    capacity: 60,
+    floorPlanId: null,
+    notes: null,
+    sortOrder: 1,
+    isActive: true,
+    feedCount: 0,
+    eventCount: 0,
+    components: [],
+    usedIn: [{ id: 'a1', name: 'RESTAURANT' }],
+  },
+  {
+    id: 'c2',
+    name: 'BAR',
+    colour: null,
+    capacity: null,
+    floorPlanId: null,
+    notes: null,
+    sortOrder: 2,
+    isActive: true,
+    feedCount: 0,
+    eventCount: 0,
+    components: [],
+    usedIn: [{ id: 'a1', name: 'RESTAURANT' }],
+  },
+  {
+    id: 'c3',
+    name: 'DECK',
+    colour: null,
+    capacity: null,
+    floorPlanId: null,
+    notes: null,
+    sortOrder: 3,
+    isActive: true,
+    feedCount: 0,
+    eventCount: 0,
+    components: [],
+    usedIn: [],
+  },
+]
+
+function installFetchMock(areas: Array<Record<string, unknown>> = AREAS) {
   const posts: { url: string; method: string; body: unknown }[] = []
   const mock = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const method = init?.method ?? 'GET'
     if (url.startsWith('/api/admin/calendar-feeds') && method === 'GET') {
-      return json({ areas: AREAS, feeds: FEEDS, floorPlans: [{ id: 'p1', name: 'MAIN PLAN' }] })
+      return json({ areas, feeds: FEEDS, floorPlans: [{ id: 'p1', name: 'MAIN PLAN' }] })
     }
     if (url.startsWith('/api/admin/areas/cleanup') && method === 'GET') {
       return json({ rooms: JUNK })
@@ -261,5 +323,127 @@ describe('RoomsPanel (Settings rooms)', () => {
       method: 'POST',
       body: expect.objectContaining({ areaId: 'j1', action: 'REHOME', targetAreaId: 'a1' }),
     })
+  })
+
+  it('badges a combined room with its components and marks its component rooms', async () => {
+    installFetchMock(COMBINED_AREAS)
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (4)')
+    const combinedRow = roomsTable().getByText('RESTAURANT').closest('tr') as HTMLElement
+    expect(within(combinedRow).getByText('COMBINED')).toBeTruthy()
+    expect(within(combinedRow).getByText('MAIN DINING + BAR')).toBeTruthy()
+
+    const componentRow = roomsTable().getByText('MAIN DINING').closest('tr') as HTMLElement
+    expect(within(componentRow).getByText('PART OF RESTAURANT')).toBeTruthy()
+  })
+
+  it('warns when a combination has dropped to one room', async () => {
+    installFetchMock([
+      {
+        ...COMBINED_AREAS[1],
+        id: 'incomplete',
+        name: 'HALF ROOM',
+        usedIn: [],
+        components: [{ id: 'c1', name: 'MAIN DINING', colour: null, isActive: true }],
+      },
+      COMBINED_AREAS[1],
+    ])
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (2)')
+    const row = roomsTable().getByText('HALF ROOM').closest('tr') as HTMLElement
+    expect(within(row).getByText('INCOMPLETE — 1 ROOM')).toBeTruthy()
+  })
+
+  it('edits the component set and sends componentAreaIds', async () => {
+    const { posts } = installFetchMock(COMBINED_AREAS)
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (4)')
+    const combinedRow = roomsTable().getByText('RESTAURANT').closest('tr') as HTMLElement
+    fireEvent.click(within(combinedRow).getByText('EDIT COMPONENTS'))
+
+    const bar = screen.getByLabelText('Combine with BAR') as HTMLInputElement
+    const deck = screen.getByLabelText('Combine with DECK') as HTMLInputElement
+    expect(bar.checked).toBe(true)
+    expect(deck.checked).toBe(false)
+
+    fireEvent.click(bar)
+    fireEvent.click(deck)
+    fireEvent.click(screen.getByText('SAVE ROOM'))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({
+      url: '/api/admin/areas/a1',
+      method: 'PUT',
+      body: expect.objectContaining({ componentAreaIds: ['c1', 'c3'] }),
+    })
+  })
+
+  it('creates a combined room with its components', async () => {
+    const { posts } = installFetchMock(COMBINED_AREAS)
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (4)')
+    fireEvent.click(screen.getByTestId('add-room'))
+    fireEvent.change(screen.getByPlaceholderText('FUNCTION ROOM'), { target: { value: 'the hall' } })
+    fireEvent.click(screen.getByLabelText('Combine with MAIN DINING'))
+    fireEvent.click(screen.getByLabelText('Combine with BAR'))
+    fireEvent.click(screen.getByText('SAVE ROOM'))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({
+      url: '/api/admin/areas',
+      method: 'POST',
+      body: expect.objectContaining({ venueId: 'v1', name: 'THE HALL', componentAreaIds: ['c1', 'c2'] }),
+    })
+  })
+
+  it('lets an admin drop an existing component that is no longer available', async () => {
+    const withUnavailable = COMBINED_AREAS.map((area) =>
+      area.id === 'a1'
+        ? {
+            ...area,
+            components: [
+              ...area.components,
+              { id: 'gone', name: 'OLD TERRACE', colour: null, isActive: true },
+            ],
+          }
+        : area,
+    )
+    const { posts } = installFetchMock(withUnavailable)
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (4)')
+    const combinedRow = roomsTable().getByText('RESTAURANT').closest('tr') as HTMLElement
+    fireEvent.click(within(combinedRow).getByText('EDIT COMPONENTS'))
+
+    expect(screen.getByLabelText('Remove OLD TERRACE')).toBeTruthy()
+    expect(screen.getByText('UNAVAILABLE')).toBeTruthy()
+    fireEvent.click(screen.getByLabelText('Remove OLD TERRACE'))
+    fireEvent.click(screen.getByText('SAVE ROOM'))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({
+      url: '/api/admin/areas/a1',
+      method: 'PUT',
+      body: expect.objectContaining({ componentAreaIds: ['c1', 'c2'] }),
+    })
+  })
+
+  it('names the combinations a removed room belongs to', async () => {
+    installFetchMock(COMBINED_AREAS)
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (4)')
+    const combinedRow = roomsTable().getByText('RESTAURANT').closest('tr') as HTMLElement
+    fireEvent.click(within(combinedRow).getByText('✕'))
+    expect(String(confirmSpy.mock.calls[0][0])).toContain('THIS COMBINATION HAS 2 COMPONENTS')
+
+    const componentRow = roomsTable().getByText('MAIN DINING').closest('tr') as HTMLElement
+    fireEvent.click(within(componentRow).getByText('✕'))
+    expect(String(confirmSpy.mock.calls[1][0])).toContain('PART OF RESTAURANT')
   })
 })

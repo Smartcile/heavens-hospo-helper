@@ -4,6 +4,8 @@ import { getWorkerSession } from '@/lib/worker-session'
 import { workerMayManageEvents } from '@/lib/worker-event-access'
 import { buildEventData, eventInclude } from '@/lib/events.server'
 import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import { isEventOccupying } from '@/lib/room-occupancy'
+import { guardRoomOccupancy } from '@/lib/room-occupancy.server'
 
 // ── Worker event management ──────────────────────────────────────────────
 // Managers / granted floor staff can create and edit BEOs from the phone. The
@@ -53,6 +55,27 @@ export async function POST(req: NextRequest) {
     if (!(await areaVisibleToVenue(data.areaId, session!.venueId))) {
       return NextResponse.json({ error: 'UNKNOWN ROOM' }, { status: 400 })
     }
+  }
+
+  // Occupancy (#305) — workers never override (allowOverride false).
+  let resolvedAreaId = typeof data.areaId === 'string' ? data.areaId : null
+  if (!resolvedAreaId && typeof data.setupId === 'string' && data.setupId) {
+    const setup = await prisma.floorPlanSetup.findFirst({
+      where: { id: data.setupId, deletedAt: null },
+      select: { areaId: true },
+    })
+    resolvedAreaId = setup?.areaId ?? null
+  }
+  if (resolvedAreaId && typeof data.status === 'string' && isEventOccupying(data.status)) {
+    const guard = await guardRoomOccupancy({
+      areaId: resolvedAreaId,
+      dateKey: (data.eventDate as Date).toISOString().slice(0, 10),
+      startTime: data.startTime == null ? null : String(data.startTime),
+      endTime: data.endTime == null ? null : String(data.endTime),
+      role: session!.role,
+      allowOverride: false,
+    })
+    if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
   }
 
   const event = await prisma.event.create({

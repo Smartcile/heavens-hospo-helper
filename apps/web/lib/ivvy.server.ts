@@ -22,6 +22,8 @@ import { randomUUID } from 'node:crypto'
 import { prisma, Prisma, type IvvyIntegration } from '@hospo-ops/db'
 import { areaWhereForVenues } from './area-scope'
 import { resolveWithinRoot, storageDir, storageRel, storageRoot } from './storage'
+import { scanRoomClashes } from './room-clashes.server'
+import type { RoomClashKind } from './room-clashes'
 import {
   beoNeedsDownload,
   beoStatusLabel,
@@ -398,6 +400,8 @@ export interface IvvySyncResult {
   beosSkipped: number
   roomsMapped: boolean
   unmappedSpaces: Array<{ id: number; name: string }>
+  /** Room-clash reconciliation for this sync (#306). */
+  roomClashes: { open: number; created: number; resolved: number }
   warning?: string
   errors: string[]
   message?: string
@@ -418,6 +422,7 @@ function failure(venueId: string, sourceVenueId: string, error: string): IvvySyn
     beosSkipped: 0,
     roomsMapped: false,
     unmappedSpaces: [],
+    roomClashes: { open: 0, created: 0, resolved: 0 },
     errors: [error],
   }
 }
@@ -859,6 +864,24 @@ export async function syncIvvyVenue(
     removed += await sweepIvvyEvents(targetId, IVVY_BLOCKOUT_UID_PREFIX, seenBlockouts)
   }
 
+  // Room-clash reconciliation (#306), after both sweeps. Only datasets fetched
+  // cleanly this run may create or resolve rows; the target venue owns the
+  // imported rows (the source venue owns only credentials/BEO cache). A failure
+  // here is reported but never fails or delays the sync, and never writes to
+  // iVvy or to a booking/event.
+  const reliableKinds: RoomClashKind[] = [
+    ...(sessionSweepSafe ? (['SESSION'] as const) : []),
+    ...(blockoutsClean ? (['BLOCKOUT'] as const) : []),
+  ]
+  let roomClashes = { open: 0, created: 0, resolved: 0 }
+  if (reliableKinds.length > 0 && (sessions.length > 0 || blockouts.length > 0)) {
+    try {
+      roomClashes = await scanRoomClashes(targetId, { reliableKinds, now })
+    } catch (e) {
+      errors.push(`ROOM CLASHES: ${errorMessage(e)}`)
+    }
+  }
+
   const unmappedSpaces = [...unmappedSpaceIds]
     .sort((a, b) => a - b)
     .map((id) => ({ id, name: spaceNames.get(id) ?? `SPACE ${id}` }))
@@ -888,6 +911,7 @@ export async function syncIvvyVenue(
     beosSkipped,
     roomsMapped,
     unmappedSpaces,
+    roomClashes,
     warning: roomsMapped
       ? undefined
       : 'NO ROOMS MAPPED — EVERYTHING WAS IMPORTED. MAP IVVY SPACES TO YOUR ROOMS IN SETTINGS → IVVY.',

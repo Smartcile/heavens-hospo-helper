@@ -4,6 +4,8 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess } from '@/lib/permissions'
 import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import { isBookingOccupying } from '@/lib/room-occupancy'
+import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -16,7 +18,16 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
   const booking = await prisma.booking.findFirst({
     where: { id: params.id, deletedAt: null },
-    select: { id: true, venueId: true },
+    select: {
+      id: true,
+      venueId: true,
+      date: true,
+      startTime: true,
+      endTime: true,
+      areaId: true,
+      status: true,
+      events: { select: { id: true } },
+    },
   })
   if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (session.user.role === 'MANAGER' && booking.venueId !== session.user.venueId) {
@@ -43,6 +54,55 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     }
     data.areaId = areaId
   }
+
+  // Room occupancy (#305). Re-check only when the room/time actually changes,
+  // or a non-occupying booking becomes occupying; notes/contact-only edits and
+  // in-occupying status moves (e.g. CONFIRMED → SEATED) do not re-check, so an
+  // iVvy change can never lock routine floor edits. The booking's own linked
+  // Event is excluded in both directions so a pushed BEO never blocks its own
+  // booking.
+  const nextDateKey =
+    data.date instanceof Date
+      ? data.date.toISOString().slice(0, 10)
+      : booking.date.toISOString().slice(0, 10)
+  const nextStart =
+    body.startTime !== undefined
+      ? body.startTime == null ? null : String(body.startTime)
+      : booking.startTime
+  const nextEnd =
+    body.endTime !== undefined
+      ? body.endTime == null ? null : String(body.endTime)
+      : booking.endTime
+  const nextAreaId = data.areaId !== undefined ? (data.areaId as string | null) : booking.areaId
+  const roomOrTimeChanged =
+    (body.date !== undefined && nextDateKey !== booking.date.toISOString().slice(0, 10)) ||
+    (body.startTime !== undefined && nextStart !== booking.startTime) ||
+    (body.endTime !== undefined && nextEnd !== booking.endTime) ||
+    (body.areaId !== undefined && nextAreaId !== booking.areaId)
+  const nextStatus = body.status !== undefined ? String(body.status) : booking.status
+  const becameOccupying = !isBookingOccupying(booking.status) && isBookingOccupying(nextStatus)
+  const shouldCheck =
+    (roomOrTimeChanged || becameOccupying) && isBookingOccupying(nextStatus)
+  let occupancyStamps: OccupancyStamps | null = null
+  if (shouldCheck && nextAreaId) {
+    const guard = await guardRoomOccupancy({
+      areaId: nextAreaId,
+      dateKey: nextDateKey,
+      startTime: nextStart,
+      endTime: nextEnd,
+      exclude: {
+        bookingIds: [booking.id],
+        eventIds: booking.events.map((event) => event.id),
+      },
+      role: session.user.role,
+      actorId: session.user.id,
+      actorName: session.user.name ?? null,
+      reason: body.occupancyOverrideReason,
+    })
+    if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+    occupancyStamps = guard.stamps
+  }
+  if (occupancyStamps) Object.assign(data, occupancyStamps)
 
   if (body.tableIds !== undefined) {
     const ids = Array.isArray(body.tableIds) ? body.tableIds : []

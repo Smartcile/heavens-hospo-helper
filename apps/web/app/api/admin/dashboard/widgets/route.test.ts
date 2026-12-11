@@ -11,6 +11,7 @@ const {
   ftpHealthForVenue,
   worstFtpHealth,
   getVenueWeather,
+  listRoomClashes,
 } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
@@ -29,6 +30,7 @@ const {
   ftpHealthForVenue: vi.fn(),
   worstFtpHealth: vi.fn(),
   getVenueWeather: vi.fn(),
+  listRoomClashes: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -39,6 +41,7 @@ vi.mock('@/lib/training-status.server', () => ({ trainingStatusForVenue }))
 vi.mock('@/lib/parking-health.server', () => ({ parkingHealthForVenue }))
 vi.mock('@/lib/ftp-health-state.server', () => ({ ftpHealthForVenue, worstFtpHealth }))
 vi.mock('@/lib/weather.server', () => ({ getVenueWeather }))
+vi.mock('@/lib/room-clashes.server', () => ({ listRoomClashes }))
 
 import { GET } from './route'
 
@@ -99,6 +102,12 @@ beforeEach(() => {
   ftpHealthForVenue.mockResolvedValue([])
   worstFtpHealth.mockReturnValue(null)
   getVenueWeather.mockResolvedValue({ configured: false })
+  listRoomClashes.mockResolvedValue({
+    count: 0,
+    unacknowledged: 0,
+    truncated: false,
+    items: [],
+  })
   prisma.tipsPeriod.findFirst.mockResolvedValue({
     label: 'FEBRUARY 2026',
     fromDate: new Date('2026-02-01T00:00:00.000Z'),
@@ -235,5 +244,66 @@ describe('GET /api/admin/dashboard/widgets backup health (#296)', () => {
       stale: true,
       daysSince: 0,
     })
+  })
+})
+
+describe('GET /api/admin/dashboard/widgets room clashes (#306)', () => {
+  const WIDGET = {
+    count: 1,
+    unacknowledged: 1,
+    truncated: false,
+    items: [
+      {
+        id: 'c1',
+        roomName: 'RESTAURANT',
+        ivvy: {
+          title: 'SMITH WEDDING',
+          startsAt: '2026-12-12 18:00',
+          endsAt: '2026-12-12 23:00',
+          allDay: false,
+          areaName: 'RESTAURANT',
+          href: '/admin/calendar?month=2026-12&day=2026-12-12',
+        },
+        local: {
+          kind: 'BOOKING',
+          title: 'JONES',
+          startsAt: '2026-12-12 19:00',
+          endsAt: '2026-12-12 21:00',
+          allDay: false,
+          areaName: 'MAIN DINING',
+          venueName: 'VENUE ONE',
+          canOpen: true,
+          href: '/admin/ops?tab=bookings&date=2026-12-12',
+        },
+        detectedAt: '2026-12-01T00:00:00.000Z',
+        acknowledgedAt: null,
+      },
+    ],
+  }
+
+  it('projects the venue widget and passes the accessible venues', async () => {
+    listRoomClashes.mockResolvedValue(WIDGET)
+    const body = await (await GET(req())).json()
+    expect(body.roomClashes).toEqual(WIDGET)
+    expect(listRoomClashes).toHaveBeenCalledWith('v1', {
+      accessibleVenueIds: ['v1'],
+    })
+  })
+
+  it('locks a manager to their own venue and lets an admin pick one', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    await GET(new NextRequest('http://localhost/api/admin/dashboard/widgets?venueId=v2'))
+    expect(listRoomClashes).toHaveBeenLastCalledWith('v2', {
+      accessibleVenueIds: ['v1', 'v2'],
+    })
+  })
+
+  it('omits the widget when revalidation fails, never the dashboard', async () => {
+    listRoomClashes.mockRejectedValue(new Error('db down'))
+    const res = await GET(req())
+    expect(res.status).toBe(200)
+    expect((await res.json()).roomClashes).toBeNull()
   })
 })

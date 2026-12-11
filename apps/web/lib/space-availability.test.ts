@@ -139,4 +139,25 @@ describe('spaceAvailabilityForDay', () => {
     })
     expect(result.unassigned).toHaveLength(1)
   })
+
+  it('carries a combined room’s component names onto its lane', () => {
+    const result = spaceAvailabilityForDay({
+      date: day,
+      areas: [
+        {
+          id: 'a1',
+          name: 'RESTAURANT',
+          colour: null,
+          ownerVenueId: 'v1',
+          sortOrder: 0,
+          components: [{ name: 'MAIN DINING' }, { name: 'BAR' }],
+        },
+        AREAS[1],
+      ],
+      events: [],
+      bookings: [],
+    })
+    expect(result.rooms[0].components).toEqual(['MAIN DINING', 'BAR'])
+    expect(result.rooms[1].components).toEqual([])
+  })
 })

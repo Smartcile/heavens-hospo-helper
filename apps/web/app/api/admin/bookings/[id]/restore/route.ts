@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { isBookingOccupying } from '@/lib/room-occupancy'
+import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 
 function timeToMins(t: string) { const [h, m] = t.split(':').map(Number); return h * 60 + m }
 
@@ -23,7 +25,17 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   const booking = await prisma.booking.findFirst({
     where: { id: params.id },
-    select: { id: true, venueId: true, date: true, startTime: true, endTime: true, deletedAt: true },
+    select: {
+      id: true,
+      venueId: true,
+      date: true,
+      startTime: true,
+      endTime: true,
+      areaId: true,
+      status: true,
+      deletedAt: true,
+      events: { select: { id: true } },
+    },
   })
   if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (session.user.role === 'MANAGER' && booking.venueId !== session.user.venueId) {
@@ -37,6 +49,28 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const requestedIds = Array.isArray(body.tableIds)
     ? (body.tableIds as unknown[]).filter((x): x is string => typeof x === 'string')
     : null
+
+  // Room occupancy (#305): restoring must not smuggle a booking back into an
+  // occupied room. Excludes this booking and its linked Event.
+  let occupancyStamps: OccupancyStamps | null = null
+  if (booking.areaId && isBookingOccupying(booking.status)) {
+    const guard = await guardRoomOccupancy({
+      areaId: booking.areaId,
+      dateKey: booking.date.toISOString().slice(0, 10),
+      startTime: booking.startTime,
+      endTime: booking.endTime,
+      exclude: {
+        bookingIds: [booking.id],
+        eventIds: booking.events.map((event) => event.id),
+      },
+      role: session.user.role,
+      actorId: session.user.id,
+      actorName: session.user.name ?? null,
+      reason: body.occupancyOverrideReason,
+    })
+    if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+    occupancyStamps = guard.stamps
+  }
 
   // Target tables: the explicit selection, or the old rows when no selection
   // was sent (restore keeps the original seating).
@@ -82,7 +116,10 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   }
 
   await prisma.$transaction([
-    prisma.booking.update({ where: { id: params.id }, data: { deletedAt: null } }),
+    prisma.booking.update({
+      where: { id: params.id },
+      data: { deletedAt: null, ...(occupancyStamps ?? {}) },
+    }),
     ...(requestedIds !== null
       ? [
           prisma.bookingTable.deleteMany({ where: { bookingId: params.id } }),

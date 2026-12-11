@@ -3,10 +3,17 @@ import { NextRequest, NextResponse } from 'next/server'
 
 const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
-    area: { findFirst: vi.fn(), update: vi.fn() },
+    area: { findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     areaVenue: { findMany: vi.fn(), upsert: vi.fn(), updateMany: vi.fn() },
+    areaCombinationItem: {
+      findMany: vi.fn(),
+      updateMany: vi.fn(),
+      upsert: vi.fn(),
+      count: vi.fn(),
+    },
     calendarFeed: { updateMany: vi.fn() },
     calendarEvent: { updateMany: vi.fn() },
+    floorPlan: { findFirst: vi.fn() },
     $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
@@ -18,12 +25,18 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 
-import { DELETE, PUT } from '@/app/api/admin/areas/[id]/route'
+import { DELETE, GET, PUT } from '@/app/api/admin/areas/[id]/route'
 
 const params = { params: { id: 'a1' } }
 
 function request(): NextRequest {
   return new NextRequest('http://localhost/api/admin/areas/a1', { method: 'DELETE' })
+}
+
+function transactionImpl(arg: unknown): unknown {
+  return typeof arg === 'function'
+    ? (arg as (tx: typeof prisma) => unknown)(prisma)
+    : Promise.all(arg as unknown[])
 }
 
 beforeEach(() => {
@@ -37,7 +50,40 @@ beforeEach(() => {
   prisma.calendarFeed.updateMany.mockResolvedValue({ count: 1 })
   prisma.calendarEvent.updateMany.mockResolvedValue({ count: 2 })
   prisma.area.update.mockResolvedValue({ id: 'a1' })
-  prisma.$transaction.mockImplementation(async (ops: unknown[]) => Promise.all(ops))
+  prisma.area.findMany.mockResolvedValue([])
+  prisma.areaCombinationItem.findMany.mockResolvedValue([])
+  prisma.areaCombinationItem.updateMany.mockResolvedValue({ count: 0 })
+  prisma.areaCombinationItem.upsert.mockResolvedValue({})
+  prisma.areaCombinationItem.count.mockResolvedValue(0)
+  prisma.$transaction.mockImplementation(transactionImpl)
+})
+
+describe('GET /api/admin/areas/[id]', () => {
+  it('returns component rooms and the combinations the room belongs to', async () => {
+    prisma.area.findUnique.mockResolvedValue({
+      id: 'a1',
+      venueId: 'v1',
+      name: 'RESTAURANT',
+      floorPlan: null,
+      feeds: [],
+      components: [
+        { componentArea: { id: 'c1', name: 'MAIN DINING', colour: null, isActive: true } },
+        { componentArea: { id: 'c2', name: 'BAR', colour: '#222', isActive: true } },
+      ],
+      partOfCombinations: [{ combinationArea: { id: 'p1', name: 'WHOLE VENUE' } }],
+    })
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/areas/a1'), params)
+    expect(res!.status).toBe(200)
+    const body = await res!.json()
+    expect(body.area.components).toEqual([
+      { id: 'c1', name: 'MAIN DINING', colour: null, isActive: true },
+      { id: 'c2', name: 'BAR', colour: '#222', isActive: true },
+    ])
+    expect(body.area.usedIn).toEqual([{ id: 'p1', name: 'WHOLE VENUE' }])
+    // The raw relation keys never leak into the API shape.
+    expect(body.area.partOfCombinations).toBeUndefined()
+  })
 })
 
 describe('DELETE /api/admin/areas/[id]', () => {
@@ -79,6 +125,40 @@ describe('DELETE /api/admin/areas/[id]', () => {
     })
     expect(prisma.areaVenue.updateMany).toHaveBeenCalledWith({
       where: { areaId: 'a1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    })
+  })
+
+  it('detaches combination links in both directions and reports affected combinations', async () => {
+    prisma.areaCombinationItem.findMany.mockResolvedValue([
+      // a1 is a component of RESTAURANT …
+      {
+        combinationAreaId: 'c1',
+        componentAreaId: 'a1',
+        combinationArea: { id: 'c1', name: 'RESTAURANT' },
+      },
+      // … and a combination of its own.
+      {
+        combinationAreaId: 'a1',
+        componentAreaId: 'x1',
+        combinationArea: { id: 'a1', name: 'FUNCTION ROOM' },
+      },
+    ])
+    prisma.areaCombinationItem.count.mockResolvedValue(1)
+
+    const res = await DELETE(request(), params)
+    expect(res!.status).toBe(200)
+    const body = await res!.json()
+    expect(body).toMatchObject({
+      success: true,
+      combinationsAffected: 1,
+      incomplete: ['RESTAURANT'],
+    })
+    expect(prisma.areaCombinationItem.updateMany).toHaveBeenCalledWith({
+      where: {
+        deletedAt: null,
+        OR: [{ combinationAreaId: 'a1' }, { componentAreaId: 'a1' }],
+      },
       data: { deletedAt: expect.any(Date) },
     })
   })
@@ -129,5 +209,143 @@ describe('PUT /api/admin/areas/[id]', () => {
       where: { areaId: 'a1', venueId: { in: ['v3'] } },
       data: { deletedAt: expect.any(Date) },
     })
+  })
+
+  it('replaces the component set and revives a re-added link by its unique key', async () => {
+    prisma.area.findMany.mockResolvedValue([
+      { id: 'c1', name: 'MAIN DINING', isActive: true, components: [] },
+      { id: 'c2', name: 'BAR', isActive: true, components: [] },
+    ])
+    prisma.area.update.mockResolvedValue({ id: 'a1' })
+
+    const res = await PUT(putRequest({ componentAreaIds: ['c2', 'c1'] }), params)
+    expect(res!.status).toBe(200)
+    expect(prisma.areaCombinationItem.updateMany).toHaveBeenCalledWith({
+      where: {
+        combinationAreaId: 'a1',
+        deletedAt: null,
+        componentAreaId: { notIn: ['c2', 'c1'] },
+      },
+      data: { deletedAt: expect.any(Date) },
+    })
+    expect(prisma.areaCombinationItem.upsert).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: { combinationAreaId_componentAreaId: { combinationAreaId: 'a1', componentAreaId: 'c2' } },
+        update: { deletedAt: null, sortOrder: 0 },
+        create: { combinationAreaId: 'a1', componentAreaId: 'c2', sortOrder: 0 },
+      }),
+    )
+    expect(prisma.areaCombinationItem.upsert).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        create: { combinationAreaId: 'a1', componentAreaId: 'c1', sortOrder: 1 },
+      }),
+    )
+  })
+
+  it('clears every component with an empty array', async () => {
+    prisma.area.update.mockResolvedValue({ id: 'a1' })
+    const res = await PUT(putRequest({ componentAreaIds: [] }), params)
+    expect(res!.status).toBe(200)
+    expect(prisma.areaCombinationItem.updateMany).toHaveBeenCalledWith({
+      where: { combinationAreaId: 'a1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    })
+    expect(prisma.areaCombinationItem.upsert).not.toHaveBeenCalled()
+  })
+
+  it('leaves the component links untouched when the field is omitted', async () => {
+    prisma.area.update.mockResolvedValue({ id: 'a1' })
+    const res = await PUT(putRequest({ name: 'NEW NAME' }), params)
+    expect(res!.status).toBe(200)
+    expect(prisma.areaCombinationItem.updateMany).not.toHaveBeenCalled()
+    expect(prisma.area.findMany).not.toHaveBeenCalled()
+  })
+
+  it('treats a null componentAreaIds as untouched, like an omitted field', async () => {
+    prisma.area.update.mockResolvedValue({ id: 'a1' })
+    const res = await PUT(putRequest({ componentAreaIds: null }), params)
+    expect(res!.status).toBe(200)
+    expect(prisma.areaCombinationItem.updateMany).not.toHaveBeenCalled()
+    expect(prisma.area.findMany).not.toHaveBeenCalled()
+  })
+
+  it('keeps an existing component that is no longer visible to the venue', async () => {
+    prisma.area.findMany.mockResolvedValue([
+      { id: 'c1', name: 'MAIN DINING', isActive: true, components: [] },
+    ])
+    prisma.areaCombinationItem.findMany
+      .mockResolvedValueOnce([]) // the room is not part of another combination
+      .mockResolvedValueOnce([{ componentAreaId: 'gone' }]) // an existing live link
+    prisma.area.update.mockResolvedValue({ id: 'a1' })
+
+    const res = await PUT(putRequest({ componentAreaIds: ['c1', 'gone'] }), params)
+
+    expect(res!.status).toBe(200)
+    // Visibility is only enforced for additions; the existing link is kept.
+    expect(prisma.areaCombinationItem.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          combinationAreaId_componentAreaId: {
+            combinationAreaId: 'a1',
+            componentAreaId: 'gone',
+          },
+        },
+        create: { combinationAreaId: 'a1', componentAreaId: 'gone', sortOrder: 1 },
+      }),
+    )
+  })
+
+  it('allows a component that already belongs to another combination', async () => {
+    prisma.area.findMany.mockResolvedValue([
+      { id: 'c1', name: 'BAR', isActive: true, components: [] },
+      { id: 'c2', name: 'DECK', isActive: true, components: [] },
+    ])
+    prisma.area.update.mockResolvedValue({ id: 'a1' })
+
+    const res = await PUT(putRequest({ componentAreaIds: ['c1', 'c2'] }), params)
+
+    expect(res!.status).toBe(200)
+    expect(prisma.areaCombinationItem.upsert).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects a one-room component set', async () => {
+    const res = await PUT(putRequest({ componentAreaIds: ['c1'] }), params)
+    expect(res!.status).toBe(422)
+    expect((await res!.json()).error).toBe('A COMBINATION NEEDS AT LEAST TWO ROOMS')
+    expect(prisma.area.update).not.toHaveBeenCalled()
+  })
+
+  it('rejects combining a room with itself', async () => {
+    const res = await PUT(putRequest({ componentAreaIds: ['a1', 'c1'] }), params)
+    expect(res!.status).toBe(422)
+    expect((await res!.json()).error).toBe('A ROOM CANNOT BE COMBINED WITH ITSELF')
+  })
+
+  it('rejects a component that is already a combination', async () => {
+    prisma.area.findMany.mockResolvedValue([
+      { id: 'c1', name: 'BAR', isActive: true, components: [] },
+      { id: 'c2', name: 'RESTAURANT', isActive: true, components: [{ id: 'x' }] },
+    ])
+    const res = await PUT(putRequest({ componentAreaIds: ['c1', 'c2'] }), params)
+    expect(res!.status).toBe(422)
+    expect((await res!.json()).error).toBe('ROOM IS ALREADY A COMBINATION — ONE LEVEL ONLY')
+  })
+
+  it('rejects making a room that is part of a combination into a combination', async () => {
+    prisma.area.findMany.mockResolvedValue([
+      { id: 'c1', name: 'BAR', isActive: true, components: [] },
+      { id: 'c2', name: 'DECK', isActive: true, components: [] },
+    ])
+    prisma.areaCombinationItem.findMany.mockResolvedValue([
+      { combinationArea: { id: 'r1', name: 'RESTAURANT' } },
+    ])
+    const res = await PUT(putRequest({ componentAreaIds: ['c1', 'c2'] }), params)
+    expect(res!.status).toBe(422)
+    expect((await res!.json()).error).toBe(
+      'THIS ROOM IS PART OF RESTAURANT — A COMBINATION CANNOT BE A COMPONENT',
+    )
+    expect(prisma.area.update).not.toHaveBeenCalled()
   })
 })

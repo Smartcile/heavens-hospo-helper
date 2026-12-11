@@ -15,6 +15,19 @@ import { Modal } from '@/components/ui/Modal'
 import { Select } from '@/components/ui/Select'
 import { useBeforeUnload, useDirty } from '@/lib/use-dirty'
 import { roomNameFromFeed } from '@/lib/room-names'
+import {
+  componentNamesLabel,
+  isCompleteCombination,
+  isIncompleteCombination,
+} from '@/lib/area-combinations'
+import { AreaComponentPicker } from '@/components/admin/AreaComponentPicker'
+
+interface RoomComponent {
+  id: string
+  name: string
+  colour: string | null
+  isActive: boolean
+}
 
 interface RoomArea {
   id: string
@@ -31,6 +44,10 @@ interface RoomArea {
   isOwner?: boolean
   /** Other venues this room is shared with (#189). */
   sharedWith?: { venueId: string; name: string }[]
+  /** Component rooms when this room is a combination (#304). */
+  components?: RoomComponent[]
+  /** Combinations this room is a component of (#304). */
+  usedIn?: { id: string; name: string }[]
 }
 
 interface VenueOption { id: string; name: string }
@@ -167,7 +184,13 @@ export function RoomsPanel({ venueId }: { venueId: string }) {
     const sharedText = room.sharedWith?.length
       ? ` SHARED WITH ${room.sharedWith.map((v) => v.name).join(', ')} — THEY LOSE ACCESS, BUT THEIR BOOKINGS STAY`
       : ''
-    if (!confirm(`REMOVE ${room.name}? ${feedText}; ${eventText}.${sharedText}`)) return
+    const componentText = (room.components?.length ?? 0) > 0
+      ? ` THIS COMBINATION HAS ${room.components!.length} COMPONENT${room.components!.length === 1 ? '' : 'S'} (${componentNamesLabel(room.components)}); THEY STAY AS ROOMS.`
+      : ''
+    const partOfText = (room.usedIn?.length ?? 0) > 0
+      ? ` IT IS PART OF ${room.usedIn!.map((c) => c.name).join(', ')} — THOSE COMBINATIONS LOSE THIS ROOM.`
+      : ''
+    if (!confirm(`REMOVE ${room.name}? ${feedText}; ${eventText}.${sharedText}${componentText}${partOfText}`)) return
     setBusy(true); setMessage('')
     const r = await fetch(`/api/admin/areas/${room.id}`, { method: 'DELETE' })
     setBusy(false)
@@ -307,7 +330,29 @@ export function RoomsPanel({ venueId }: { venueId: string }) {
               {areas.map((a, i) => (
                 <tr key={a.id}>
                   <td className="px-3 py-2">
-                    <div>{a.name}</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>{a.name}</span>
+                      {isCompleteCombination(a) && (
+                        <span className="border border-accent px-1 font-mono text-2xs uppercase text-accent">
+                          COMBINED
+                        </span>
+                      )}
+                      {isIncompleteCombination(a) && (
+                        <span className="border border-warning px-1 font-mono text-2xs uppercase text-warning">
+                          INCOMPLETE — 1 ROOM
+                        </span>
+                      )}
+                    </div>
+                    {(a.components?.length ?? 0) > 0 && (
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        {componentNamesLabel(a.components)}
+                      </div>
+                    )}
+                    {(a.usedIn?.length ?? 0) > 0 && (
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        PART OF {a.usedIn!.map((c) => c.name).join(', ')}
+                      </div>
+                    )}
                     {a.isOwner === false && (
                       <div className="font-mono text-2xs uppercase text-accent">
                         SHARED FROM {venues.find((v) => v.id === a.ownerVenueId)?.name ?? 'ANOTHER VENUE'}
@@ -338,6 +383,15 @@ export function RoomsPanel({ venueId }: { venueId: string }) {
                       >↓</button>
                       {a.isOwner !== false && (
                         <>
+                          {(a.components?.length ?? 0) > 0 ? (
+                            <Button size="sm" variant="ghost" onClick={() => setEditing(a)}>
+                              EDIT COMPONENTS
+                            </Button>
+                          ) : (
+                            <Button size="sm" variant="ghost" onClick={() => setEditing(a)}>
+                              COMBINE
+                            </Button>
+                          )}
                           <Button size="sm" variant="ghost" onClick={() => setEditing(a)}>EDIT</Button>
                           <Button size="sm" variant="danger" onClick={() => void removeRoom(a)} disabled={busy}>✕</Button>
                         </>
@@ -459,6 +513,7 @@ export function RoomsPanel({ venueId }: { venueId: string }) {
           key={editing === 'new' ? 'new' : editing.id}
           venueId={venueId}
           room={editing === 'new' ? null : editing}
+          rooms={areas}
           floorPlans={floorPlans}
           venues={venues}
           onClose={() => setEditing(null)}
@@ -472,6 +527,7 @@ export function RoomsPanel({ venueId }: { venueId: string }) {
 function RoomEditorModal({
   venueId,
   room,
+  rooms,
   floorPlans,
   venues,
   onClose,
@@ -479,6 +535,7 @@ function RoomEditorModal({
 }: {
   venueId: string
   room: RoomArea | null
+  rooms: RoomArea[]
   floorPlans: PlanOption[]
   venues: VenueOption[]
   onClose: () => void
@@ -492,13 +549,18 @@ function RoomEditorModal({
   const [sharedVenueIds, setSharedVenueIds] = useState<string[]>(
     () => (room?.sharedWith ?? []).map((v) => v.venueId),
   )
+  const [componentAreaIds, setComponentAreaIds] = useState<string[]>(
+    () => (room?.components ?? []).map((c) => c.id),
+  )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  const { dirty, markClean } = useDirty({ name, capacity, floorPlanId, colour, notes, sharedVenueIds })
+  const { dirty, markClean } = useDirty({ name, capacity, floorPlanId, colour, notes, sharedVenueIds, componentAreaIds })
   useBeforeUnload(dirty)
 
   const shareOptions = venues.filter((v) => v.id !== (room?.ownerVenueId ?? venueId))
+  const partOf = room?.usedIn ?? []
+  const canCombine = partOf.length === 0
 
   function toggleShare(id: string, on: boolean) {
     if (!on && sharedVenueIds.includes(id)) {
@@ -516,6 +578,7 @@ function RoomEditorModal({
       capacity: capacity.trim() === '' ? null : Number(capacity),
       floorPlanId: floorPlanId || null,
       notes: notes.trim() || null,
+      componentAreaIds,
       ...(room ? { sharedVenueIds } : {}),
     }
     setBusy(true); setError('')
@@ -561,6 +624,29 @@ function RoomEditorModal({
           options={[{ value: '', label: 'NO FLOOR PLAN' }, ...floorPlans.map((p) => ({ value: p.id, label: p.name }))]}
         />
         <Input label="Setup notes" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="HOW THE ROOM IS SET UP" />
+        {canCombine ? (
+          <AreaComponentPicker
+            rooms={rooms.map((r) => ({
+              id: r.id,
+              name: r.name,
+              isActive: r.isActive,
+              shared: r.isOwner === false,
+              components: r.components,
+            }))}
+            selected={componentAreaIds}
+            onChange={setComponentAreaIds}
+            selfId={room?.id ?? null}
+            selectedLabels={Object.fromEntries(
+              (room?.components ?? []).map((component) => [component.id, component.name]),
+            )}
+            title="COMBINE WITH ROOMS"
+            notes="TICK TWO OR MORE ROOMS TO MAKE THIS A COMBINED ROOM. COMPONENTS STAY INDIVIDUALLY BOOKABLE, AND A ROOM CAN BELONG TO SEVERAL COMBINATIONS."
+          />
+        ) : (
+          <p className="border border-warning p-2 font-mono text-2xs uppercase text-warning">
+            PART OF {partOf.map((c) => c.name).join(', ')} — A COMBINATION CANNOT BE A COMPONENT.
+          </p>
+        )}
         {room && shareOptions.length > 0 && (
           <div className="border border-grey-mid p-3 space-y-2">
             <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">SHARE THIS ROOM WITH</h3>

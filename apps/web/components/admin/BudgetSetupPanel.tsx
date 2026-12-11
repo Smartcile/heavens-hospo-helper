@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { BudgetLinesPanel } from '@/components/admin/BudgetLinesPanel'
+import { formatBudgetMoney as money } from '@/lib/budget-math'
 import type { DayWeight } from '@/lib/budget-math'
 
 interface Department { id: string; name: string; venueId: string }
@@ -41,13 +42,10 @@ interface Props {
   onDelete: () => void
   generating: boolean
   saving: boolean
+  legacyBlocked?: boolean
   message: string
   year: number
   month: number
-}
-
-function money(n: number) {
-  return n.toLocaleString('en-NZ', { style: 'currency', currency: 'NZD', maximumFractionDigits: 0 })
 }
 
 const DAY_LABELS: { key: keyof DayWeight; label: string }[] = [
@@ -80,6 +78,7 @@ export function BudgetSetupPanel({
   onDelete,
   generating,
   saving,
+  legacyBlocked = false,
   message,
   year,
   month,
@@ -146,7 +145,7 @@ export function BudgetSetupPanel({
   }
 
   function handleGenerateClick() { commitBreakdowns(); onGenerate() }
-  const canGenerate = weightOk && periodId
+  const canGenerate = weightOk && periodId && !legacyBlocked
 
   return (
     <div className="space-y-4">
@@ -287,10 +286,15 @@ export function BudgetSetupPanel({
 
               <div className="flex items-center gap-2 flex-wrap">
                 <Button onClick={handleGenerateClick} disabled={!canGenerate} loading={generating}>GENERATE GRID</Button>
-                <Button size="sm" variant="ghost" onClick={onSave} loading={saving}>SAVE</Button>
+                <Button size="sm" variant="ghost" onClick={onSave} loading={saving} disabled={legacyBlocked}>SAVE</Button>
                 <Button size="sm" variant="danger" onClick={onDelete}>DELETE</Button>
+                {legacyBlocked && (
+                  <span className="font-mono text-xs text-warning">
+                    CHOOSE KEEP AS PINS OR REGENERATE BEFORE SAVING.
+                  </span>
+                )}
                 {message && (
-                  <span className={`font-mono text-xs ${message === 'SAVED' || message === 'GENERATED' || message.startsWith('SYNCED') ? 'text-success' : 'text-danger'}`}>{message}</span>
+                  <span className={`font-mono text-xs ${message.startsWith('SAVED') || message.startsWith('GENERATED') || message.startsWith('REGENERATED') || message.startsWith('SYNCED') ? 'text-success' : 'text-danger'}`}>{message}</span>
                 )}
               </div>
             </div>

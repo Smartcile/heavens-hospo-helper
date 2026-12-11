@@ -13,6 +13,12 @@ import { CustomerDrawer } from '@/components/admin/CustomerDrawer'
 import { planAutoSeat } from '@/lib/auto-seat'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { serviceWindowsForDate, bookableSlotsForService, type ServiceWindow } from '@/lib/service-windows'
+import { areaOptionLabel } from '@/lib/area-combinations'
+import {
+  RoomBlockersPanel,
+  type RoomBlockedPayload,
+} from '@/components/admin/RoomBlockersPanel'
+import { occupancyOverrideLabel } from '@/lib/room-occupancy'
 
 interface BookingTable { id: string; setupItem: { id: string; assignedNumber: string | null; label: string | null } }
 interface BookingOrderItem { id: string; menuItemId: string; productName: string | null; qty: number; unitPrice: number | null; allergenNote: string | null; customerNote: string | null }
@@ -26,9 +32,17 @@ interface Booking {
   tables: BookingTable[]
   service: { id: string; name: string } | null
   orders: BookingOrder[]
+  /** Room occupancy override audit (#305) — every save still re-checks. */
+  occupancyOverrideAt?: string | null
+  occupancyOverrideByName?: string | null
+  occupancyOverrideReason?: string | null
 }
 
-interface AreaLite { id: string; name: string }
+interface AreaLite {
+  id: string
+  name: string
+  components?: Array<{ id: string; name: string }>
+}
 
 /** "HOUSE BURGER ×2" lines for the linked pre-order(s), null when none. */
 function preOrderLines(b: Booking): string[] | null {
@@ -93,7 +107,7 @@ function todayStr() {
 export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { role: string; sessionVenueId: string; defaultVenueId?: string | null; sub?: string }) {
   const [bookings, setBookings] = useState<Booking[]>([])
   const [loading, setLoading] = useState(true)
-  const [date, setDate] = useState(todayStr())
+  const [date, setDate] = useState(todayStr)
   const [venues, setVenues] = useState<VenueLite[]>([])
   const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
   const [setups, setSetups] = useState<SetupLite[]>([])
@@ -120,6 +134,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
   const [formAreaId, setFormAreaId] = useState('')
   const [formNotes, setFormNotes] = useState('')
   const [saving, setSaving] = useState(false)
+  const [blockers, setBlockers] = useState<RoomBlockedPayload | null>(null)
 
   // Pre-order editor (edit the linked WooCommerce order's line items)
   const [preOrderEdit, setPreOrderEdit] = useState<BookingOrder | null>(null)
@@ -261,6 +276,15 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     })
   }, [])
 
+  // `?date=YYYY-MM-DD` from the room-clash alert. Read after mount so the
+  // server render and first client render both start on today (no hydration
+  // mismatch); the load effect picks up the new date immediately.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const param = new URLSearchParams(window.location.search).get('date')
+    if (param && /^\d{4}-\d{2}-\d{2}$/.test(param)) setDate(param)
+  }, [])
+
   // Services with their table plans, for the SERVICE picker in the modal.
   useEffect(() => {
     if (!venueId) { setServices([]); return }
@@ -365,6 +389,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     setFormSource('PHONE'); setFormSetupId(selectedSetupId || (setups.length > 0 ? setups[0].id : '')); setFormServiceId(''); setFormAreaId(''); setFormNotes(''); setAvailMsg('')
     setCreateSelectedTableIds([])
     setCreateTableSearchValue('')
+    setBlockers(null)
     setShowModal(true)
   }
 
@@ -376,6 +401,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     setFormServiceId(b.service?.id ?? '')
     setFormAreaId(b.areaId ?? '')
     setEditSelectedTableIds(b.tables.map((t) => t.setupItem.id))
+    setBlockers(null)
     setEditTableSearchValue('')
     setAvailMsg('')
     setShowModal(true)
@@ -477,6 +503,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
       if (svc.tablePlanSetup?.id) setFormSetupId(svc.tablePlanSetup.id)
       setTimeout(checkAvailability, 200)
     }
+    setBlockers(null)
     setShowModal(true)
   }
 
@@ -522,7 +549,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     if (r.ok) refresh()
   }
 
-  async function handleSave() {
+  async function handleSave(overrideReason?: string) {
     if (saving) return
     if (!formName) { setError('NAME REQUIRED'); return }
     if (!editing) {
@@ -531,20 +558,33 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
       if (!timeBoxes.some((b) => b.startMins === timeToMins(formStartTime))) { setError('PICK AN AVAILABLE TIME'); return }
     }
     setSaving(true); setError('')
+    const extra = overrideReason !== undefined ? { occupancyOverrideReason: overrideReason } : {}
     if (editing) {
       const r = await fetch(`/api/admin/bookings/${editing.id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contactName: formName, contactPhone: formPhone || null, contactEmail: formEmail || null, partySize: formPartySize, startTime: formStartTime, endTime: formEndTime, source: formSource, notes: formNotes || null, serviceId: formServiceId || null, areaId: formAreaId || null, tableIds: editSelectedTableIds }),
+        body: JSON.stringify({ contactName: formName, contactPhone: formPhone || null, contactEmail: formEmail || null, partySize: formPartySize, startTime: formStartTime, endTime: formEndTime, source: formSource, notes: formNotes || null, serviceId: formServiceId || null, areaId: formAreaId || null, tableIds: editSelectedTableIds, ...extra }),
       })
-      if (!r.ok) { setError('SAVE FAILED'); setSaving(false); return }
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) {
+        setSaving(false)
+        if (d.code === 'ROOM_BLOCKED') { setBlockers(d); return }
+        setError((d.error ?? 'SAVE FAILED').toUpperCase())
+        return
+      }
     } else {
       const r = await fetch('/api/admin/bookings', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date, startTime: formStartTime, endTime: formEndTime, partySize: parseInt(formPartySize), contactName: formName, contactPhone: formPhone || null, contactEmail: formEmail || null, source: formSource, notes: formNotes || null, venueId, serviceId: formServiceId || undefined, areaId: formAreaId || null, setupId: formSetupId || null, floorPlanSlug: formSetupId ? setups.find((s) => s.id === formSetupId)?.floorPlan?.slug ?? null : null, tableIds: createSelectedTableIds.length > 0 ? createSelectedTableIds : undefined }),
+        body: JSON.stringify({ date, startTime: formStartTime, endTime: formEndTime, partySize: parseInt(formPartySize), contactName: formName, contactPhone: formPhone || null, contactEmail: formEmail || null, source: formSource, notes: formNotes || null, venueId, serviceId: formServiceId || undefined, areaId: formAreaId || null, setupId: formSetupId || null, floorPlanSlug: formSetupId ? setups.find((s) => s.id === formSetupId)?.floorPlan?.slug ?? null : null, tableIds: createSelectedTableIds.length > 0 ? createSelectedTableIds : undefined, ...extra }),
       })
-      if (!r.ok) { const d = await r.json(); setError(d.error ?? 'SAVE FAILED'); setSaving(false); return }
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) {
+        setSaving(false)
+        if (d.code === 'ROOM_BLOCKED') { setBlockers(d); return }
+        setError((d.error ?? 'SAVE FAILED').toUpperCase())
+        return
+      }
     }
-    setSaving(false); setShowModal(false)
+    setSaving(false); setBlockers(null); setShowModal(false)
     refresh()
   }
 
@@ -1164,7 +1204,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
               options={[{ value: '', label: '— SELECT A SERVICE —' }, ...services.map((s) => ({ value: s.id, label: s.name }))]} />
           )}
           <Select label="ROOM (OPTIONAL)" aria-label="Room" value={formAreaId} onChange={(e) => setFormAreaId(e.target.value)}
-            options={[{ value: '', label: '— NO ROOM —' }, ...areas.map((a) => ({ value: a.id, label: a.name }))]} />
+            options={[{ value: '', label: '— NO ROOM —' }, ...areas.map((a) => ({ value: a.id, label: areaOptionLabel(a) }))]} />
           {!editing && formServiceId && (
             <Panel variant="outline" padding="xs" className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -1209,6 +1249,23 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
                 options={[{ value: '', label: '— NO AUTO-SEAT —' }, ...setups.map((s) => ({ value: s.id, label: s.name }))]} />
             )}
           </div>
+          {blockers && (
+            <RoomBlockersPanel
+              payload={blockers}
+              busy={saving}
+              onSubmit={(reason) => void handleSave(reason)}
+              onCancel={() => setBlockers(null)}
+            />
+          )}
+          {editing?.occupancyOverrideAt && (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              {occupancyOverrideLabel(
+                editing.occupancyOverrideAt,
+                editing.occupancyOverrideByName ?? null,
+                editing.occupancyOverrideReason ?? null,
+              )}
+            </p>
+          )}
           {availMsg && (
             <Panel variant="outline" padding="none" className="px-3 py-1.5 font-mono text-2xs uppercase"
               style={{ color: availMsg.includes('NOT') || availMsg.includes('NO ') ? '#F87171' : '#4ADE80' }}>
@@ -1385,7 +1442,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
           })()}
           {editing ? (
             <div className="flex gap-2 pt-2">
-              <Button onClick={handleSave} loading={saving}>SAVE</Button>
+              <Button onClick={() => void handleSave()} loading={saving}>SAVE</Button>
               <Button variant="danger" onClick={() => { if (confirm('CANCEL THIS BOOKING?')) deleteBooking(editing.id); setShowModal(false) }}>CANCEL BOOKING</Button>
               <Button variant="ghost" onClick={() => setShowModal(false)}>CLOSE</Button>
             </div>
@@ -1394,7 +1451,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
           )}
           {!editing && (
             <div className="flex gap-2 pt-2">
-              <Button onClick={handleSave} loading={saving} disabled={!formName || createSelectedTableIds.length === 0}>CREATE BOOKING</Button>
+              <Button onClick={() => void handleSave()} loading={saving} disabled={!formName || createSelectedTableIds.length === 0}>CREATE BOOKING</Button>
               <Button variant="ghost" onClick={() => setShowModal(false)}>CANCEL</Button>
             </div>
           )}

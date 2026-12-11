@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Textarea } from '@/components/ui/Textarea'
 import { isOverCapacity } from '@/lib/manual-event'
+import { areaOptionLabel } from '@/lib/area-combinations'
 import { useDirty } from '@/lib/use-dirty'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { inlinePdfUrl } from '@/lib/pdf-actions'
@@ -26,6 +27,7 @@ interface AreaOption {
   name: string
   capacity: number | null
   floorPlanName: string | null
+  components?: Array<{ id: string; name: string }>
 }
 
 interface PositionOption {
@@ -106,11 +108,12 @@ export function CalendarEventFormModal({
         setAreas(
           (areasD?.areas ?? [])
             .filter((a: { isActive?: boolean }) => a.isActive !== false)
-            .map((a: { id: string; name: string; capacity: number | null; floorPlan?: { name: string } | null }) => ({
+            .map((a: { id: string; name: string; capacity: number | null; floorPlan?: { name: string } | null; components?: Array<{ id: string; name: string }> }) => ({
               id: a.id,
               name: a.name,
               capacity: a.capacity,
               floorPlanName: a.floorPlan?.name ?? null,
+              components: a.components ?? [],
             })),
         )
         setPositions(Array.isArray(posD) ? posD.map((p: { id: string; name: string }) => ({ id: p.id, name: p.name })) : [])
@@ -235,7 +238,7 @@ export function CalendarEventFormModal({
                 label="Area"
                 value={areaId}
                 onChange={(e) => setAreaId(e.target.value)}
-                options={[{ value: '', label: 'NO AREA' }, ...areas.map((a) => ({ value: a.id, label: a.name }))]}
+                options={[{ value: '', label: 'NO AREA' }, ...areas.map((a) => ({ value: a.id, label: areaOptionLabel(a) }))]}
               />
               <Input label="Date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
             </div>

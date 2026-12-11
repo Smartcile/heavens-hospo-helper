@@ -16,6 +16,12 @@ import {
 } from '@/lib/service-seating.server'
 import { computeEventTotals, type EventBlockLike } from '@/lib/event-pricing'
 import { logEventEvent } from '@/lib/events.server'
+import { blockersCoveredBySnapshot } from '@/lib/room-occupancy'
+import {
+  findRoomBlockers,
+  occupancyStampsFromEvent,
+  type RoomBlocker,
+} from '@/lib/room-occupancy.server'
 
 export type PushEventResult =
   | {
@@ -26,6 +32,7 @@ export type PushEventResult =
       seatedTableIds: string[]
       warnings: string[]
     }
+  | { ok: false; reason: 'ROOM_BLOCKED'; areaName: string; blockers: RoomBlocker[] }
   | { ok: false; reason: string }
 
 export const PUSH_FAILURE_MESSAGES: Record<string, string> = {
@@ -113,7 +120,14 @@ export async function pushEventToBookings(
     include: {
       blocks: { where: { deletedAt: null }, orderBy: { sortOrder: 'asc' } },
       customer: { select: { id: true, name: true } },
-      service: { select: { id: true, name: true, tablePlanSetupId: true } },
+      service: {
+        select: {
+          id: true,
+          name: true,
+          tablePlanSetupId: true,
+          tablePlanSetup: { select: { areaId: true } },
+        },
+      },
       setup: { select: { id: true, name: true, areaId: true, floorPlan: { select: { slug: true } } } },
     },
   })
@@ -121,8 +135,45 @@ export async function pushEventToBookings(
   if (!event.startTime || !event.endTime) return { ok: false, reason: 'NO_TIMES' }
   if (!event.guestCount || event.guestCount <= 0) return { ok: false, reason: 'NO_GUESTS' }
 
-  // The room this event occupies: its own area, else the selected setup's area.
-  const roomId = event.areaId ?? event.setup?.areaId ?? null
+  // The room this event occupies: its own area, else the selected setup's area,
+  // else the service's table-plan room.
+  const roomId =
+    event.areaId ??
+    event.setup?.areaId ??
+    event.service?.tablePlanSetup?.areaId ??
+    null
+
+  // Occupancy (#305): a sync can introduce a clash after the event was saved,
+  // so push re-checks. An existing override only authorises the exact blockers
+  // it was granted for: every current blocker must appear in the stamped
+  // snapshot (source + id). A new clash needs the event re-saved with a fresh
+  // override. The stamps are copied onto the booking it creates/updates.
+  const eventStamps = occupancyStampsFromEvent(event)
+  if (roomId) {
+    const blocked = await findRoomBlockers({
+      areaId: roomId,
+      dateKey: dateKey(event.eventDate),
+      startTime: event.startTime,
+      endTime: event.endTime,
+      exclude: {
+        eventIds: [event.id],
+        bookingIds: event.bookingId ? [event.bookingId] : [],
+      },
+    })
+    if (blocked.blockers.length > 0) {
+      const stillCovered =
+        !!eventStamps &&
+        blockersCoveredBySnapshot(blocked.blockers, event.occupancyOverrideBlockers)
+      if (!stillCovered) {
+        return {
+          ok: false,
+          reason: 'ROOM_BLOCKED',
+          areaName: blocked.area?.name ?? 'ROOM',
+          blockers: blocked.blockers,
+        }
+      }
+    }
+  }
 
   const day = dateKey(event.eventDate)
   const contactName = (event.contactName || event.customer?.name || event.name).toUpperCase().trim()
@@ -211,6 +262,7 @@ export async function pushEventToBookings(
     areaId: roomId,
     calendarEventId: calEvent.id,
     deletedAt: null,
+    ...(eventStamps ?? {}),
   }
 
   const booking = event.bookingId
