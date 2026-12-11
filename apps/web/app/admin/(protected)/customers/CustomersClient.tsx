@@ -122,7 +122,7 @@ export function CustomersClient({
         name={selected?.name ?? ''}
         phone={selected?.phone}
         email={selected?.email}
-        venueId={venueId}
+        venueId={selected?.venueId ?? venueId}
       />
     </div>
   )
