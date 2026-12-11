@@ -1,15 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret, validateStaffVenueAssignments } = vi.hoisted(() => ({
   prisma: {
     staff: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
     staffVenue: { deleteMany: vi.fn(), createMany: vi.fn() },
+    venue: { findFirst: vi.fn(), findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   bcrypt: { hash: vi.fn() },
   encryptSecret: vi.fn(() => 'v1:encrypted'),
+  validateStaffVenueAssignments: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -18,19 +20,26 @@ vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('bcryptjs', () => ({ default: bcrypt }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret }))
+vi.mock('@/lib/staff-venues.server', () => ({ validateStaffVenueAssignments }))
 
 import { GET, POST } from './route'
 
-function post(body: Record<string, unknown>) {
+function post(body: Record<string, unknown>, cookie?: string) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (cookie) headers.cookie = cookie
   return new NextRequest('http://localhost/api/admin/staff', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
   })
 }
 
 const ADMIN = {
-  user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] },
+  user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+}
+
+const MANAGER = {
+  user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
 }
 
 beforeEach(() => {
@@ -39,7 +48,10 @@ beforeEach(() => {
   guardAccess.mockResolvedValue(null)
   prisma.staff.findFirst.mockResolvedValue(null)
   prisma.staff.create.mockResolvedValue({ id: 's1', pinSet: true })
+  prisma.venue.findFirst.mockResolvedValue({ id: 'v1' })
+  prisma.venue.findMany.mockResolvedValue([{ id: 'v2', name: 'TWO', sharingEnabled: true }])
   bcrypt.hash.mockResolvedValue('hashed-pin')
+  validateStaffVenueAssignments.mockResolvedValue({ ok: true, venueIds: ['v2'] })
 })
 
 describe('POST /api/admin/staff', () => {
@@ -64,6 +76,62 @@ describe('POST /api/admin/staff', () => {
         }),
       }),
     )
+  })
+
+  it('refuses a manager creating staff in another venue (#317)', async () => {
+    getServerSession.mockResolvedValue(MANAGER)
+    const res = await POST(
+      post({ firstName: 'Jane', lastName: 'Smith', venueId: 'v2', role: 'STAFF', pin: '1234' }, 'admin-active-venue=v1'),
+    )
+    expect(res.status).toBe(403)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+  })
+
+  it('lets a manager create staff at their validated active venue', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.venue.findFirst.mockResolvedValue({ id: 'v2' })
+    const res = await POST(
+      post({ firstName: 'Jane', lastName: 'Smith', venueId: 'v2', role: 'STAFF', pin: '1234' }, 'admin-active-venue=v2'),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.staff.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ venueId: 'v2' }) }),
+    )
+  })
+
+  it('refuses an unknown or inactive venue', async () => {
+    prisma.venue.findFirst.mockResolvedValue(null)
+    const res = await POST(
+      post({ firstName: 'Jane', lastName: 'Smith', venueId: 'v1', role: 'STAFF', pin: '1234' }),
+    )
+    expect(res.status).toBe(422)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+  })
+
+  it('validates admin venue grants before the create', async () => {
+    validateStaffVenueAssignments.mockResolvedValue({ ok: false, status: 422, error: 'SHARING OFF' })
+    const res = await POST(
+      post({ firstName: 'Jane', lastName: 'Smith', venueId: 'v1', role: 'STAFF', pin: '1234', venueIds: ['v2'] }),
+    )
+    expect(res.status).toBe(422)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+    expect(prisma.staffVenue.createMany).not.toHaveBeenCalled()
+  })
+
+  it('writes the validated admin venue grants after the create', async () => {
+    const res = await POST(
+      post({ firstName: 'Jane', lastName: 'Smith', venueId: 'v1', role: 'STAFF', pin: '1234', venueIds: ['v2'] }),
+    )
+    expect(res.status).toBe(201)
+    expect(validateStaffVenueAssignments).toHaveBeenCalledWith(
+      expect.objectContaining({ requestedVenueIds: ['v2'], homeVenueId: 'v1' }),
+    )
+    expect(prisma.staffVenue.deleteMany).toHaveBeenCalledWith({ where: { staffId: 's1' } })
+    expect(prisma.staffVenue.createMany).toHaveBeenCalledWith({
+      data: [{ staffId: 's1', venueId: 'v2' }],
+    })
   })
 })
 

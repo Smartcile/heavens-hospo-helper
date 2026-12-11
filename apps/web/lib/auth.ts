@@ -45,18 +45,30 @@ export const authOptions: NextAuthOptions = {
         if (!isValid) return null
 
         // Build available venue IDs: home venue + shared assignments (for MANAGER);
-        // all non-deleted venues for ADMIN.
+        // all live venues for ADMIN. Shared rows are only honoured while the
+        // venue itself is active and not soft-deleted (#317) — a stale
+        // StaffVenue row must not keep granting access to a closed venue. The
+        // home venue is always kept so a person can still reach their own site.
         let availableVenueIds: string[] = [staff.venueId]
         if (staff.role === 'ADMIN') {
           const allVenues = await prisma.venue.findMany({
-            where: { deletedAt: null },
+            where: { deletedAt: null, isActive: true },
             select: { id: true },
           })
-          availableVenueIds = allVenues.map((v) => v.id)
+          availableVenueIds = [...new Set([staff.venueId, ...allVenues.map((v) => v.id)])]
         } else {
+          const sharedVenueIds = [
+            ...new Set(staff.staffVenues.map((sv) => sv.venueId)),
+          ].filter((id) => id !== staff.venueId)
+          const liveVenues = sharedVenueIds.length
+            ? await prisma.venue.findMany({
+                where: { id: { in: sharedVenueIds }, deletedAt: null, isActive: true },
+                select: { id: true },
+              })
+            : []
           availableVenueIds = [
             staff.venueId,
-            ...staff.staffVenues.map((sv) => sv.venueId),
+            ...liveVenues.map((v) => v.id),
           ]
         }
 

@@ -157,8 +157,9 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
         positionId,
         hourlyRate: positionRates[positionId]?.trim() ? Number(positionRates[positionId]) : null,
       })),
-      venueIds,
     }
+    // Venue access is ADMIN-only on the server; a manager never sends it.
+    if (isAdmin) body.venueIds = venueIds
     if (pin) body.pin = pin
     if (password) body.password = password
     if (isAdmin) { body.role = staff.role; body.venueId = staff.venueId }
@@ -308,8 +309,9 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
             </div>
           )}
 
-          {/* Shared/extra venues — available venues other than home venue */}
-          {venues.length > 1 && (
+          {/* Shared/extra venues — available venues other than home venue.
+              Venue access is ADMIN-only (#317). */}
+          {isAdmin && venues.length > 1 && (
             <div className="flex flex-col gap-1">
               <label className="font-mono text-xs uppercase text-grey-light tracking-wider">SHARED VENUES (OPTIONAL)</label>
               <div className="flex flex-wrap gap-1">

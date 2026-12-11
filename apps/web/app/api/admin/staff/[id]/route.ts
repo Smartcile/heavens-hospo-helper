@@ -4,13 +4,33 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import bcrypt from 'bcryptjs'
 import { guardAccess } from '@/lib/permissions'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { dismissPendingSectionWorkForGrant } from '@/lib/section-work.server'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 import { encryptSecret } from '@/lib/secret-encryption.server'
+import { validateStaffVenueAssignments } from '@/lib/staff-venues.server'
 
 interface Params {
   params: { id: string }
+}
+
+type SessionLike = Parameters<typeof getAccessibleVenueIds>[0]
+
+/**
+ * A staff member is inside the session's scope when their home venue OR one of
+ * their shared venue assignments is a venue the session can access (#317) —
+ * the same rule the ADMIN PIN reveal uses.
+ */
+function staffScopeWhere(session: SessionLike) {
+  const accessible = getAccessibleVenueIds(session)
+  return {
+    deletedAt: null,
+    OR: [
+      { venueId: { in: accessible } },
+      { staffVenues: { some: { venueId: { in: accessible } } } },
+    ],
+  }
 }
 
 export async function GET(_req: NextRequest, { params }: Params) {
@@ -19,8 +39,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, _req, 'team.staff.view')
   if (denied) return denied
 
-  const staff = await prisma.staff.findUnique({
-    where: { id: params.id },
+  const staff = await prisma.staff.findFirst({
+    where: { id: params.id, ...staffScopeWhere(session) },
     select: {
       id: true, firstName: true, lastName: true, email: true, role: true, venueId: true,
       departmentId: true, isActive: true, hourlyRate: true, employmentType: true,
@@ -49,6 +69,13 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'team.staff.edit')
   if (denied) return denied
 
+  const target = await prisma.staff.findFirst({
+    where: { id: params.id, ...staffScopeWhere(session) },
+    select: { id: true, role: true, email: true, venueId: true },
+  })
+  if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  const isAdmin = session.user.role === 'ADMIN'
   const body = await req.json()
   const {
     firstName,
@@ -69,12 +96,38 @@ export async function PUT(req: NextRequest, { params }: Params) {
     venueIds,
   } = body
 
+  const normalisedEmail = email !== undefined ? (email?.trim().toLowerCase() || null) : undefined
+
+  // Credential, identity and venue moves are ADMIN-only. A manager may edit
+  // the operational fields of their staff, but must never be able to take over
+  // an account or grant venue access by id (#317).
+  if (!isAdmin) {
+    if (password) {
+      return NextResponse.json({ error: 'ONLY AN ADMIN CAN RESET A PASSWORD' }, { status: 403 })
+    }
+    if (normalisedEmail !== undefined && normalisedEmail !== target.email) {
+      return NextResponse.json({ error: 'ONLY AN ADMIN CAN CHANGE THE EMAIL' }, { status: 403 })
+    }
+    if (role !== undefined && role !== target.role) {
+      return NextResponse.json({ error: 'ONLY AN ADMIN CAN CHANGE A ROLE' }, { status: 403 })
+    }
+    if (venueId !== undefined && venueId !== target.venueId) {
+      return NextResponse.json({ error: 'ONLY AN ADMIN CAN MOVE A STAFF MEMBER' }, { status: 403 })
+    }
+  }
+
   const updates: Record<string, unknown> = {}
 
   if (firstName !== undefined) updates.firstName = String(firstName).toUpperCase().trim()
   if (lastName !== undefined) updates.lastName = String(lastName).toUpperCase().trim()
-  // Only ADMIN can move a staff member to another venue.
-  if (venueId !== undefined && session.user.role === 'ADMIN') updates.venueId = venueId
+  // Only ADMIN can move a staff member to another venue — and only to a venue
+  // they can access.
+  if (venueId !== undefined && isAdmin) {
+    if (!getAccessibleVenueIds(session).includes(venueId)) {
+      return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
+    }
+    updates.venueId = venueId
+  }
   if (departmentId !== undefined) updates.departmentId = departmentId ?? null
   if (isActive !== undefined) updates.isActive = isActive
   if (hourlyRate !== undefined) updates.hourlyRate = hourlyRate != null ? Number(hourlyRate) : null
@@ -137,8 +190,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     updates.pinEncrypted = encryptSecret(String(pin))
   }
 
-  if (email !== undefined) {
-    const normalisedEmail = email?.trim().toLowerCase() || null
+  if (normalisedEmail !== undefined) {
     if (normalisedEmail) {
       const clash = await prisma.staff.findFirst({
         where: { email: normalisedEmail, deletedAt: null, NOT: { id: params.id } },
@@ -158,8 +210,23 @@ export async function PUT(req: NextRequest, { params }: Params) {
     updates.password = await bcrypt.hash(String(password), 10)
   }
 
-  if (role !== undefined && session.user.role === 'ADMIN') {
+  if (role !== undefined && isAdmin) {
     updates.role = role
+  }
+
+  // Extra venue assignments are ADMIN-only and validated before anything is
+  // written; a manager save leaves existing rows untouched (#317).
+  let checkedVenueIds: string[] | null = null
+  if (venueIds !== undefined && isAdmin) {
+    const checked = await validateStaffVenueAssignments({
+      session,
+      requestedVenueIds: venueIds,
+      homeVenueId: (updates.venueId as string | undefined) ?? target.venueId,
+    })
+    if (!checked.ok) {
+      return NextResponse.json({ error: checked.error }, { status: checked.status })
+    }
+    checkedVenueIds = checked.venueIds
   }
 
   const staff = await prisma.staff.update({
@@ -197,13 +264,13 @@ export async function PUT(req: NextRequest, { params }: Params) {
     } catch { /* best-effort — the grant already succeeded */ }
   }
 
-  // Sync additional venue assignments
-  if (venueIds !== undefined) {
-    const ids: string[] = Array.isArray(venueIds) ? venueIds : []
+  // Extra venue assignments are ADMIN-only; the validation above ran before
+  // the staff update so a rejected grant writes nothing (#317).
+  if (checkedVenueIds !== null) {
     await prisma.staffVenue.deleteMany({ where: { staffId: params.id } })
-    if (ids.length > 0) {
+    if (checkedVenueIds.length > 0) {
       await prisma.staffVenue.createMany({
-        data: ids.map((venueId) => ({ staffId: params.id, venueId })),
+        data: checkedVenueIds.map((venueId) => ({ staffId: params.id, venueId })),
       })
     }
   }
@@ -216,6 +283,15 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, _req, 'team.staff.delete')
   if (denied) return denied
+
+  const target = await prisma.staff.findFirst({
+    where: { id: params.id, ...staffScopeWhere(session) },
+    select: { id: true, role: true },
+  })
+  if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  if (session.user.role !== 'ADMIN' && target.role !== 'STAFF') {
+    return NextResponse.json({ error: 'ONLY AN ADMIN CAN DELETE AN ADMIN OR MANAGER' }, { status: 403 })
+  }
 
   await prisma.staff.update({
     where: { id: params.id },

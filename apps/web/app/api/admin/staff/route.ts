@@ -3,11 +3,12 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import bcrypt from 'bcryptjs'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 import { encryptSecret } from '@/lib/secret-encryption.server'
+import { validateStaffVenueAssignments } from '@/lib/staff-venues.server'
 
 const STAFF_SELECT = {
   id: true,
@@ -139,9 +140,38 @@ export async function POST(req: NextRequest) {
   }
 
   if (session.user.role === 'MANAGER') {
-    if (session.user.venueId !== venueId || finalRole !== 'STAFF') {
+    // A manager creates floor staff at their validated active venue only — a
+    // stale home-venue check would ignore the left-panel selection and let a
+    // manager reach another venue (#317).
+    if (getManagerVenueId(session, req) !== venueId || finalRole !== 'STAFF') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
+  }
+
+  if (!getAccessibleVenueIds(session).includes(venueId)) {
+    return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
+  }
+  const homeVenue = await prisma.venue.findFirst({
+    where: { id: venueId, deletedAt: null, isActive: true },
+    select: { id: true },
+  })
+  if (!homeVenue) {
+    return NextResponse.json({ error: 'VENUE IS UNKNOWN OR INACTIVE' }, { status: 422 })
+  }
+
+  // Extra venue assignments are ADMIN-only and validated (exists, active,
+  // accessible, source venue sharing enabled) before the create (#317).
+  let checkedVenueIds: string[] | null = null
+  if (venueIds !== undefined && session.user.role === 'ADMIN') {
+    const checked = await validateStaffVenueAssignments({
+      session,
+      requestedVenueIds: venueIds,
+      homeVenueId: venueId,
+    })
+    if (!checked.ok) {
+      return NextResponse.json({ error: checked.error }, { status: checked.status })
+    }
+    checkedVenueIds = checked.venueIds
   }
 
   // Roles + optional per-role rates. `positions` (objects) supersedes `positionIds`.
@@ -209,9 +239,9 @@ export async function POST(req: NextRequest) {
     select: STAFF_SELECT,
   })
 
-  // Sync additional venue assignments
-  if (Array.isArray(venueIds) && venueIds.length > 0) {
-    await syncStaffVenues(staff.id, venueIds)
+  // Sync additional venue assignments (already validated above).
+  if (checkedVenueIds && checkedVenueIds.length > 0) {
+    await syncStaffVenues(staff.id, checkedVenueIds)
   }
 
   return NextResponse.json(staff, { status: 201 })
