@@ -3,6 +3,10 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+
+const NATIONAL_ONLY = { error: 'ONLY AN ADMIN CAN CHANGE NATIONAL PUBLIC HOLIDAYS' }
 
 // National defaults (venueId null) + per-venue additions. GET returns both,
 // POST adds a holiday, DELETE removes it (soft).
@@ -12,7 +16,11 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'team.payroll.view')
   if (denied) return denied
 
-  const venueId = req.nextUrl.searchParams.get('venueId') || session.user.venueId
+  // ?venueId= is a request, not a grant: a manager reads only their active
+  // venue, an admin only an accessible venue (#326).
+  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const venueId = scoped.venueId
 
   const holidays = await prisma.publicHoliday.findMany({
     where: { deletedAt: null, OR: [{ venueId: null }, { venueId }] },
@@ -37,10 +45,23 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = await req.json()
-  const venueId = body.venueId || session.user.venueId
   const { date, name, isRegional } = body
-
   if (!date || !name) return NextResponse.json({ error: 'DATE AND NAME ARE REQUIRED' }, { status: 400 })
+
+  // `venueId: null` is an explicit national row (ADMIN only). An omitted/blank
+  // venue falls back to the caller's scoped venue, preserving the old default.
+  const explicitNational = Object.prototype.hasOwnProperty.call(body, 'venueId') && body.venueId === null
+  let venueId: string | null = null
+  if (explicitNational) {
+    if (session.user.role !== 'ADMIN') {
+      return NextResponse.json(NATIONAL_ONLY, { status: 403 })
+    }
+  } else {
+    const requested = typeof body.venueId === 'string' && body.venueId.trim() ? body.venueId.trim() : null
+    const scoped = requireScopedVenueId(session, req, requested)
+    if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+    venueId = scoped.venueId
+  }
 
   const holiday = await prisma.publicHoliday.create({
     data: { venueId, date: new Date(date), name: name.trim(), isRegional: !!isRegional },
@@ -57,6 +78,23 @@ export async function DELETE(req: NextRequest) {
 
   const id = req.nextUrl.searchParams.get('id')
   if (!id) return NextResponse.json({ error: 'ID IS REQUIRED' }, { status: 400 })
+
+  const holiday = await prisma.publicHoliday.findFirst({
+    where: { id, deletedAt: null },
+    select: { id: true, venueId: true },
+  })
+  if (!holiday) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  // National rows affect every venue's payroll: ADMIN only. A venue row is
+  // tied to the manager's active venue / an admin's accessible venue (#326).
+  if (holiday.venueId === null) {
+    if (session.user.role !== 'ADMIN') {
+      return NextResponse.json(NATIONAL_ONLY, { status: 403 })
+    }
+  } else {
+    const scoped = requireScopedVenueId(session, req, holiday.venueId)
+    if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  }
 
   await prisma.publicHoliday.update({ where: { id }, data: { deletedAt: new Date() } })
   return NextResponse.json({ success: true })
