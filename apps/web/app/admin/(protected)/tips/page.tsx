@@ -1,7 +1,7 @@
 import { getServerSession } from 'next-auth'
 import { cookies } from 'next/headers'
 import { authOptions } from '@/lib/auth'
-import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId } from '@/lib/active-venue'
+import { ACTIVE_VENUE_COOKIE, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { TipsClient } from '@/components/admin/TipsClient'
 
 export const dynamic = 'force-dynamic'
@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic'
 export default async function TipsPage() {
   const session = await getServerSession(authOptions)
   const cookieStore = cookies()
-  const venueId = resolveActiveVenueId(
+  const venueId = resolveActiveVenuePageId(
     session,
     cookieStore.get(ACTIVE_VENUE_COOKIE)?.value ?? null,
   )

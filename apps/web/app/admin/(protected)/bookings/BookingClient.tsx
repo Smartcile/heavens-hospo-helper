@@ -64,7 +64,6 @@ interface ServiceLite {
   exceptions: { date: string; closed: boolean; startTime: string | null; endTime: string | null }[]
   tablePlanSetup: { id: string; name: string } | null
 }
-interface VenueLite { id: string; name: string }
 interface TableRow { id: string; assignedNumber: string | null; label: string | null; profile: { id: string; name: string; capacity: number; colour: string | null }; section: { id: string; name: string; colour: string | null; department: { id: string; name: string; colour: string | null } } | null; setupId: string; setupName: string }
 interface TableBooking { id: string; startTime: string; endTime: string; partySize: number; contactName: string; status: string; tableIds: string[] }
 
@@ -108,8 +107,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
   const [bookings, setBookings] = useState<Booking[]>([])
   const [loading, setLoading] = useState(true)
   const [date, setDate] = useState(todayStr)
-  const [venues, setVenues] = useState<VenueLite[]>([])
-  const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
+  const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [setups, setSetups] = useState<SetupLite[]>([])
   const [services, setServices] = useState<ServiceLite[]>([])
   const [areas, setAreas] = useState<AreaLite[]>([])
@@ -260,21 +258,6 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     setSetups(list)
     setSelectedSetupId((prev) => (list.some((s) => s.id === prev) ? prev : (list[0]?.id ?? '')))
   }, [tableRows])
-
-  useEffect(() => {
-    fetch('/api/admin/venues').then((r) => r.json()).then((data: VenueLite[]) => {
-      const vs = Array.isArray(data) ? data : []
-      setVenues(vs)
-      // The sidebar selection (admin-active-venue cookie) or the user's
-      // default venue wins; fall back to the first venue only when neither
-      // is part of the list.
-      const preferred = getActiveVenueId(role, sessionVenueId, defaultVenueId) || vs[0]?.id || ''
-      const effective = vs.some((v) => v.id === preferred) ? preferred : (vs[0]?.id ?? '')
-      // Setting the venue re-runs the load effect below — no direct calls here,
-      // or every endpoint is fetched twice on mount.
-      setVenueId((prev) => (vs.some((v) => v.id === prev) ? prev : effective))
-    })
-  }, [])
 
   // `?date=YYYY-MM-DD` from the room-clash alert. Read after mount so the
   // server render and first client render both start on today (no hydration
@@ -677,16 +660,22 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     <div className="space-y-4 pb-12">
       <div className="flex items-center justify-between">
         <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">BOOKINGS</h1>
-        <Button size="sm" onClick={openCreate}>+ NEW BOOKING</Button>
+        <Button size="sm" onClick={openCreate} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW BOOKING</Button>
       </div>
+      {!venueId && (
+        <div className="border border-warning px-3 py-2">
+          <span className="font-mono text-2xs uppercase tracking-wider text-warning">
+            ALL VENUES — READ ONLY
+          </span>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {' '}· SELECT A VENUE IN THE LEFT PANEL TO MANAGE BOOKINGS
+          </span>
+        </div>
+      )}
 
       {/* Date bar — same navigation as the Orders page */}
       <Panel variant="outline" padding="md" className="flex items-start justify-between gap-4 flex-wrap">
         <div className="flex items-center gap-4 font-mono text-xs pt-2">
-          {venues.length > 1 && (
-            <Select label="VENUE" value={venueId} onChange={(e) => setVenueId(e.target.value)}
-              options={venues.map((v) => ({ value: v.id, label: v.name.toUpperCase() }))} />
-          )}
           <span className="text-grey-light">
             BOOKINGS <span className="text-white">{bookings.length}</span>
           </span>

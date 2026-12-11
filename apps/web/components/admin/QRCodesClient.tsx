@@ -3,7 +3,6 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
-import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { Badge } from '@/components/ui/Badge'
@@ -54,7 +53,9 @@ export function QRCodesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   useEffect(() => { load() }, [])
 
   function openCreate() {
-    setForm({ ...EMPTY_FORM, venueId: getActiveVenueId(role, sessionVenueId, defaultVenueId) })
+    const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+    if (!activeVenueId) return
+    setForm({ ...EMPTY_FORM, venueId: activeVenueId })
     setError('')
     setModalOpen(true)
   }
@@ -107,13 +108,11 @@ export function QRCodesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     a.click()
   }
 
-  const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
-
   return (
     <div className="p-6 space-y-4">
       <div className="flex items-center justify-between">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest">QR CODES</h1>
-        <Button onClick={openCreate} size="sm">+ GENERATE QR CODE</Button>
+        <Button onClick={openCreate} size="sm" disabled={!getActiveVenueId(role, sessionVenueId, defaultVenueId)} title={!getActiveVenueId(role, sessionVenueId, defaultVenueId) ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ GENERATE QR CODE</Button>
       </div>
 
       {loading ? (
@@ -170,15 +169,12 @@ export function QRCodesClient({ role, sessionVenueId, defaultVenueId }: { role: 
             onChange={(e) => setForm({ ...form, label: e.target.value })}
             placeholder="BAR ENTRY QR"
           />
-          {role === 'ADMIN' && (
-            <Select
-              label="Venue"
-              value={form.venueId}
-              onChange={(e) => setForm({ ...form, venueId: e.target.value })}
-              options={venueOptions}
-              placeholder="SELECT VENUE"
-            />
-          )}
+          <div>
+            <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
+            <div className="font-mono text-xs text-white uppercase">
+              {venues.find((v) => v.id === form.venueId)?.name ?? 'SELECT A VENUE IN THE LEFT PANEL'}
+            </div>
+          </div>
           {error && <p className="font-mono text-xs text-danger">{error}</p>}
           <div className="flex gap-2 pt-2">
             <Button onClick={handleSave} loading={saving}>GENERATE</Button>

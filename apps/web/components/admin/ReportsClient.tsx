@@ -23,7 +23,6 @@ interface Completion {
   }
 }
 
-interface Venue { id: string; name: string }
 interface Department { id: string; name: string; venueId: string }
 
 const OUTCOME_VARIANTS = {
@@ -44,9 +43,8 @@ export function ReportsClient({ role, sessionVenueId, defaultVenueId }: { role: 
   const [page, setPage] = useState(1)
   const [pages, setPages] = useState(1)
   const [loading, setLoading] = useState(true)
-  const [venues, setVenues] = useState<Venue[]>([])
   const [departments, setDepartments] = useState<Department[]>([])
-  const [filterVenue, setFilterVenue] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
+  const filterVenue = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [filterDept, setFilterDept] = useState('')
   const [filterFrom, setFilterFrom] = useState('')
   const [filterTo, setFilterTo] = useState('')
@@ -73,12 +71,8 @@ export function ReportsClient({ role, sessionVenueId, defaultVenueId }: { role: 
   }
 
   async function loadMeta() {
-    const [vR, dR] = await Promise.all([
-      fetch('/api/admin/venues'),
-      fetch('/api/admin/departments'),
-    ])
-    const [vens, depts] = await Promise.all([vR.json(), dR.json()])
-    setVenues(vens)
+    const dR = await fetch('/api/admin/departments')
+    const depts = await dR.json()
     setDepartments(depts)
   }
 
@@ -105,7 +99,6 @@ export function ReportsClient({ role, sessionVenueId, defaultVenueId }: { role: 
     setExporting(false)
   }
 
-  const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
   const deptOptions = [
     { value: '', label: 'ALL DEPARTMENTS' },
     ...departments
@@ -123,14 +116,10 @@ export function ReportsClient({ role, sessionVenueId, defaultVenueId }: { role: 
       </div>
 
       <div className="flex flex-wrap gap-3">
-        {role === 'ADMIN' && (
-          <div className="w-48">
-            <Select
-              value={filterVenue}
-              onChange={(e) => { setFilterVenue(e.target.value); setFilterDept('') }}
-              options={[{ value: '', label: 'ALL VENUES' }, ...venueOptions]}
-            />
-          </div>
+        {!filterVenue && (
+          <span className="font-mono text-2xs uppercase border border-warning px-2 py-1.5 text-warning">
+            ALL VENUES — READ ONLY
+          </span>
         )}
         <div className="w-52">
           <Select
@@ -142,7 +131,7 @@ export function ReportsClient({ role, sessionVenueId, defaultVenueId }: { role: 
         <DateInput value={filterFrom} onChange={(e) => setFilterFrom(e.target.value)} className="w-40" />
         <DateInput value={filterTo} onChange={(e) => setFilterTo(e.target.value)} className="w-40" />
         <button
-          onClick={() => { setFilterFrom(''); setFilterTo(''); setFilterDept(''); if (role === 'ADMIN') setFilterVenue('') }}
+          onClick={() => { setFilterFrom(''); setFilterTo(''); setFilterDept('') }}
           className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors"
         >
           CLEAR

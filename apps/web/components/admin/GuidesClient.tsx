@@ -133,7 +133,6 @@ interface Guide {
   _count?: { tableRows: number }
 }
 
-interface Venue { id: string; name: string }
 interface Folder { id: string; name: string; venueId: string; sortOrder: number }
 interface Department { id: string; name: string; venueId: string }
 interface TaskLite { id: string; title: string; venueId: string }
@@ -169,7 +168,6 @@ export function GuidesClient({
   const [importRefs, setImportRefs] = useState<GuideImportRefs | null>(null)
   const [importError, setImportError] = useState('')
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set())
-  const [venues, setVenues] = useState<Venue[]>([])
   const [departments, setDepartments] = useState<Department[]>([])
   const [positions, setPositions] = useState<Position[]>([])
   const [tasks, setTasks] = useState<TaskLite[]>([])
@@ -190,7 +188,7 @@ export function GuidesClient({
   const [folderId, setFolderId] = useState('')
   const [isTracked, setIsTracked] = useState(true)
   const [requiresSignOff, setRequiresSignOff] = useState(false)
-  const [venueId, setVenueId] = useState('')
+  const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
   const [linkedTaskIds, setLinkedTaskIds] = useState<string[]>([])
   const [competencyTaskIds, setCompetencyTaskIds] = useState<string[]>([])
   const [steps, setSteps] = useState<Step[]>([emptyStep()])
@@ -304,6 +302,7 @@ export function GuidesClient({
   }
 
   async function addFolder() {
+    if (!effectiveVenueId) { setError('SELECT A VENUE IN THE LEFT PANEL'); return }
     const name = prompt('FOLDER NAME')
     if (!name?.trim()) return
     await fetch('/api/admin/guide-folders', {
@@ -393,20 +392,11 @@ export function GuidesClient({
   }, [role, venueId, sessionVenueId])
 
   useEffect(() => {
-    if (role === 'ADMIN') {
-      fetch('/api/admin/venues')
-        .then((r) => r.json())
-        .then((v: Venue[]) => {
-          setVenues(v)
-          if (!venueId && v.length > 0) {
-            const active = getActiveVenueId(role, sessionVenueId, defaultVenueId)
-            setVenueId(active || v[0].id)
-          }
-        })
-    }
+    // The left panel is the only venue selector (#325); no per-page venue list.
   }, [role])
 
   function openCreate() {
+    if (!getActiveVenueId(role, sessionVenueId, defaultVenueId)) { setError('SELECT A VENUE IN THE LEFT PANEL'); return }
     setEditing(null)
     setTitle(''); setDescription(''); setCategory('')
     setGuideType('HOW_TO'); setBodyHtml('')
@@ -678,7 +668,6 @@ export function GuidesClient({
     setSteps((prev) => prev.map((s, i) => (i === stepIndex ? { ...s, links: next } : s)))
   }
 
-  const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
   const taskOptions = filteredTasks.map((t) => ({ value: t.id, label: t.title }))
   const filteredFolders = folders.filter((f) => !effectiveVenueId || f.venueId === effectiveVenueId)
   const folderGroups = groupGuidesByFolder(filteredGuides, filteredFolders)
@@ -773,9 +762,9 @@ export function GuidesClient({
               ⬇ PDF ({selectedIds.size})
             </Button>
           )}
-          <Button size="sm" variant="ghost" onClick={addFolder}>+ NEW FOLDER</Button>
-          <Button size="sm" variant="ghost" onClick={openImport}>⬆ IMPORT</Button>
-          <Button size="sm" onClick={openCreate}>+ NEW GUIDE</Button>
+          <Button size="sm" variant="ghost" onClick={addFolder} disabled={!effectiveVenueId} title={!effectiveVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW FOLDER</Button>
+          <Button size="sm" variant="ghost" onClick={openImport} disabled={!effectiveVenueId} title={!effectiveVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>⬆ IMPORT</Button>
+          <Button size="sm" onClick={openCreate} disabled={!effectiveVenueId} title={!effectiveVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW GUIDE</Button>
         </div>
       </div>
 
@@ -849,9 +838,6 @@ export function GuidesClient({
         <div className="space-y-4">
           <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="HOW TO CLEAN THE COFFEE MACHINE" />
           <Textarea label="Description (optional)" value={description} onChange={(e) => setDescription(e.target.value)} />
-          {role === 'ADMIN' && !editing && (
-            <Select label="Venue" value={venueId} onChange={(e) => setVenueId(e.target.value)} options={venueOptions} />
-          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <Select
               label="Type"

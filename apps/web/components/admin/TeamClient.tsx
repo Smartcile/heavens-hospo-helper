@@ -11,6 +11,7 @@ import { BreachNoticesPanel } from '@/components/admin/BreachNoticesPanel'
 import { StaffBreachesPanel } from '@/components/admin/StaffBreachesPanel'
 import { PayrollClient } from '@/components/admin/PayrollClient'
 import { MeetingsClient } from '@/components/admin/MeetingsClient'
+import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
 
 interface TeamClientProps {
   role: string
@@ -51,6 +52,9 @@ export function TeamClient({
   return (
     <div className="min-h-screen bg-black flex flex-col">
       <LineTabs tabs={tabs} tab={tab} onNavigate={go} />
+      <div className="px-4 md:px-6 pt-3">
+        <VenueScopeNotice />
+      </div>
 
       <div className="flex-1 p-4 md:p-6">
         {tab === 'staff' && <StaffClient {...venueProps} />}

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Badge } from '@/components/ui/Badge'
+import { getActiveVenueId } from '@/lib/active-venue'
 
 interface FollowUp {
   id: string
@@ -27,21 +28,28 @@ const KIND_VARIANT: Record<FollowUp['kind'], 'danger' | 'warning' | 'default'> =
   INCORRECT: 'warning',
 }
 
-export function FollowUpsClient({ role }: { role: string }) {
+export function FollowUpsClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
+  const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [items, setItems] = useState<FollowUp[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
 
   async function load(generate = false) {
     setLoading(true)
-    const r = await fetch(`/api/admin/followups${generate ? '?generate=1' : ''}`)
+    const params = new URLSearchParams()
+    if (venueId) params.set('venueId', venueId)
+    // A scan writes follow-ups and needs a concrete venue (#324).
+    if (generate && venueId) params.set('generate', '1')
+    const qs = params.toString()
+    const r = await fetch(`/api/admin/followups${qs ? `?${qs}` : ''}`)
     const data = await r.json()
     setItems(Array.isArray(data) ? data : [])
     setLoading(false)
   }
 
   // Generate (scan for missed tasks) + load on first open.
-  useEffect(() => { load(true) }, [])
+  useEffect(() => { load(true) // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   async function act(id: string, action: 'resolve' | 'signoff') {
     setBusy(id)
@@ -63,8 +71,18 @@ export function FollowUpsClient({ role }: { role: string }) {
             AUTO-RAISED WHEN A TASK IS MISSED OR DONE BY SOMEONE WITHOUT THE REQUIRED TRAINING. RESOLVE OR SIGN OFF TO CLEAR.
           </p>
         </div>
-        <button onClick={() => load(true)} className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-white hover:border-white transition-colors">RE-SCAN</button>
+        <button onClick={() => load(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined} className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-white hover:border-white transition-colors disabled:opacity-40">RE-SCAN</button>
       </div>
+      {!venueId && (
+        <div className="border border-warning px-3 py-2">
+          <span className="font-mono text-2xs uppercase tracking-wider text-warning">
+            ALL VENUES — READ ONLY
+          </span>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {' '}· SELECT A VENUE IN THE LEFT PANEL TO RE-SCAN
+          </span>
+        </div>
+      )}
 
       {loading ? (
         <p className="font-mono text-xs text-grey-light loading-cursor">SCANNING</p>

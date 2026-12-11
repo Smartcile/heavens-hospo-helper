@@ -17,7 +17,6 @@ import { groupTasksBySection, taskSectionPrefix, taskSectionTitle } from '@/lib/
 import { describeLinkedItem, type LinkedItemView } from '@/lib/item-location'
 import { TaskThread } from '@/components/tasks/TaskThread'
 
-interface Venue { id: string; name: string }
 interface Department { id: string; name: string; venueId: string }
 interface Section { id: string; name: string; departmentId: string; venueId: string }
 interface GuideLite { id: string; title: string; venueId: string; isTracked: boolean; description: string | null }
@@ -52,7 +51,7 @@ const SCHEDULE_OPTIONS = [
 ]
 const DAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
 
-export function TaskEditModal({ taskId, role, onClose, onSaved }: { taskId: string; role: string; onClose: () => void; onSaved: () => void }) {
+export function TaskEditModal({ taskId, onClose, onSaved }: { taskId: string; role: string; onClose: () => void; onSaved: () => void }) {
   // Switching between a parent and its subtasks happens inside this modal, so
   // the fetch/save target is state (seeded from the prop) rather than the prop.
   const [activeId, setActiveId] = useState(taskId)
@@ -60,7 +59,6 @@ export function TaskEditModal({ taskId, role, onClose, onSaved }: { taskId: stri
   const [allTasks, setAllTasks] = useState<TaskData[]>([])
   const [items, setItems] = useState<LinkedItemView[]>([])
   const [competencyGuideIds, setCompetencyGuideIds] = useState<string[]>([])
-  const [venues, setVenues] = useState<Venue[]>([])
   const [departments, setDepartments] = useState<Department[]>([])
   const [sections, setSections] = useState<Section[]>([])
   const [guides, setGuides] = useState<GuideLite[]>([])
@@ -86,19 +84,17 @@ export function TaskEditModal({ taskId, role, onClose, onSaved }: { taskId: stri
     setLoading(true)
     Promise.all([
       fetch(`/api/admin/tasks/${activeId}`).then((r) => r.json()),
-      fetch('/api/admin/venues').then((r) => r.json()),
       fetch('/api/admin/departments').then((r) => r.json()),
       fetch('/api/admin/sections').then((r) => r.json()),
       fetch('/api/admin/guides').then((r) => r.json()),
       fetch('/api/admin/tasks').then((r) => r.json()),
-    ]).then(([t, v, d, s, m, all]) => {
+    ]).then(([t, d, s, m, all]) => {
       if (!active) return
       setTask(t)
       void loadItems(t.venueId)
       // Read competency from TaskGuide (new) or fall back to old requiredTraining
       const guideIds = (t.taskGuides ?? []).filter((g: { isRequiredForCompetency: boolean }) => g.isRequiredForCompetency).map((g: { guideId: string }) => g.guideId)
       setCompetencyGuideIds(guideIds.length > 0 ? guideIds : (t.requiredTraining ?? []).map((r: { moduleId: string }) => r.moduleId))
-      setVenues(Array.isArray(v) ? v : [])
       setDepartments(Array.isArray(d) ? d : [])
       setSections(Array.isArray(s) ? s : [])
       setGuides(Array.isArray(m) ? m : [])
@@ -177,7 +173,6 @@ export function TaskEditModal({ taskId, role, onClose, onSaved }: { taskId: stri
     setActiveId(created.id)
   }
 
-  const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
   const parentSelectGroups = task
     ? [
         { label: 'TOP LEVEL', options: [{ value: '', label: 'NONE (TOP-LEVEL TASK)' }] },
@@ -220,9 +215,10 @@ export function TaskEditModal({ taskId, role, onClose, onSaved }: { taskId: stri
             )}
           </div>
           <div className="grid grid-cols-2 gap-3">
-            {role === 'ADMIN' && (
-              <Select label="Venue" value={task.venueId} onChange={(e) => { const v = e.target.value; patch({ venueId: v, departmentId: '', sectionId: '', linkedItemId: '', linkedItem: null }); void loadItems(v) }} options={venueOptions} placeholder="SELECT VENUE" />
-            )}
+            <div>
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
+              <div className="font-mono text-xs text-white uppercase">{task.venueId}</div>
+            </div>
             <Select label="Department" value={task.departmentId ?? ''} onChange={(e) => patch({ departmentId: e.target.value, sectionId: '' })} options={deptOptions} />
           </div>
           <Select label="Section (optional)" value={task.sectionId ?? ''} onChange={(e) => patch({ sectionId: e.target.value })} options={sectionOptions} />

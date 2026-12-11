@@ -69,9 +69,8 @@ export function BudgetPageClient({
   const [saving, setSaving] = useState(false)
   const [syncModalOpen, setSyncModalOpen] = useState(false)
   const [message, setMessage] = useState('')
-  const [venues, setVenues] = useState<Venue[]>([])
+  const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [departments, setDepartments] = useState<Department[]>([])
-  const [selectedVenueId, setSelectedVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
   const [revenueCategoryId, setRevenueCategoryId] = useState(crypto.randomUUID())
 
   const [totalBudget, setTotalBudget] = useState(0)
@@ -136,7 +135,7 @@ export function BudgetPageClient({
   const load = useCallback(async () => {
     setLoading(true); setMessage('')
     const params = new URLSearchParams({ year: String(year), month: String(month) })
-    const vid = role === 'MANAGER' ? sessionVenueId : selectedVenueId
+    const vid = venueId
     if (vid) params.set('venueId', vid)
 
     if (!vid) {
@@ -211,25 +210,9 @@ export function BudgetPageClient({
       setDayState([]); setLegacyDiffs([]); setLegacyStored(new Map())
     }
     setLoading(false)
-  }, [year, month, role, sessionVenueId, selectedVenueId, buildGenerated])
+  }, [year, month, venueId, buildGenerated])
 
   useEffect(() => { load() }, [load])
-
-  useEffect(() => {
-    if (role === 'ADMIN') {
-      fetch('/api/admin/venues').then((r) => r.json()).then((v: Venue[]) => {
-        setVenues(v)
-        if (!selectedVenueId && v.length > 0) setSelectedVenueId(v[0].id)
-      })
-    }
-  }, [role])
-
-  function handleVenueChange(vid: string) {
-    setSelectedVenueId(vid); setPeriod(null); setTotalBudget(0); setBreakdownCategories([])
-    setDailyWeights(DEFAULT_WEIGHTS); setAllocations([]); setGeneratedResult(null)
-    setRevenueCategoryId(crypto.randomUUID()); setDepartments([])
-    setDayState([]); setEvents(null); setLegacyDiffs([]); setLegacyStored(new Map())
-  }
 
   function handleDepartmentsLoad(deps: Department[]) { setDepartments(deps) }
   async function handlePeriodCreated(id: string) { await load() }
@@ -403,7 +386,7 @@ export function BudgetPageClient({
   }
 
   function handleOpenSyncModal() {
-    const vid = role === 'MANAGER' ? sessionVenueId : selectedVenueId
+    const vid = venueId
     if (!vid || breakdownCategories.length === 0) return
     setSyncModalOpen(true)
   }
@@ -460,12 +443,21 @@ export function BudgetPageClient({
 
   return (
     <div className="p-6 space-y-6">
-      <BudgetMonthSelector year={year} month={month} role={role} venues={venues} selectedVenueId={selectedVenueId} onVenueChange={handleVenueChange} />
-      {loading ? (
+      <BudgetMonthSelector year={year} month={month} />
+      {!venueId ? (
+        <div className="border border-warning px-3 py-2 space-y-1">
+          <p className="font-mono text-xs uppercase text-warning">
+            SELECT A VENUE IN THE LEFT PANEL
+          </p>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            THE BUDGET IS VENUE-SCOPED. ALL VENUES IS A READ-ONLY AGGREGATE.
+          </p>
+        </div>
+      ) : loading ? (
         <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
       ) : (
         <>
-          <BudgetSetupPanel role={role} selectedVenueId={selectedVenueId} periodId={period?.id || null} totalBudget={totalBudget} dailyWeights={dailyWeights} savedBreakdowns={breakdownCategories} onDepartmentsLoad={handleDepartmentsLoad} onPeriodCreated={handlePeriodCreated} onUpdateTotal={setTotalBudget} onUpdateWeights={setDailyWeights} onUpdateCategories={setBreakdownCategories} onGenerate={handleGenerate}
+          <BudgetSetupPanel role={role} selectedVenueId={venueId} periodId={period?.id || null} totalBudget={totalBudget} dailyWeights={dailyWeights} savedBreakdowns={breakdownCategories} onDepartmentsLoad={handleDepartmentsLoad} onPeriodCreated={handlePeriodCreated} onUpdateTotal={setTotalBudget} onUpdateWeights={setDailyWeights} onUpdateCategories={setBreakdownCategories} onGenerate={handleGenerate}
             onOpenSyncModal={handleOpenSyncModal}
             onSave={handleSave} onDelete={handleDelete}
             budgetStats={budgetStats}
@@ -520,7 +512,7 @@ export function BudgetPageClient({
           <BudgetSyncModal
             isOpen={syncModalOpen}
             onClose={() => setSyncModalOpen(false)}
-            venueId={role === 'MANAGER' ? sessionVenueId : selectedVenueId}
+            venueId={venueId}
             year={year}
             breakdownCategories={breakdownCategories.map((c) => ({
               name: c.name, departmentId: c.departmentId, percentage: c.percentage,

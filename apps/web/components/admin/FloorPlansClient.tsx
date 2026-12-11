@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
-import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { InUseBlockersModal } from '@/components/ui/InUseBlockersModal'
 import { FLOORPLAN_IN_USE_ERROR, summariseFloorPlanBlockers, type FloorPlanBlocker } from '@/lib/floorplan-usage'
@@ -14,7 +13,6 @@ const FloorPlanEditor = dynamic(
   { ssr: false }
 )
 
-interface Venue { id: string; name: string }
 interface Section { id: string; name: string; colour: string | null; departmentId: string }
 
 interface PlanSummary {
@@ -28,9 +26,7 @@ interface FullPlan {
   roomWidth: number; roomDepth: number; gridUnit: number
 }
 
-export function FloorPlansClient({ role, venueId: sessionVenueId }: { role: string; venueId: string }) {
-  const [venues, setVenues] = useState<Venue[]>([])
-  const [selectedVenueId, setSelectedVenueId] = useState(sessionVenueId)
+export function FloorPlansClient({ venueId }: { role: string; venueId: string }) {
   const [plans, setPlans] = useState<PlanSummary[]>([])
   const [sections, setSections] = useState<Section[]>([])
   const [editingPlan, setEditingPlan] = useState<FullPlan | null>(null)
@@ -41,33 +37,29 @@ export function FloorPlansClient({ role, venueId: sessionVenueId }: { role: stri
   const [createError, setCreateError] = useState('')
   const [creating, setCreating] = useState(false)
 
-  useEffect(() => {
-    fetch('/api/admin/venues').then((r) => r.ok && r.json()).then((d) => setVenues(d ?? []))
-  }, [])
-
-  useEffect(() => { loadPlans(); loadSections() }, [selectedVenueId])
+  useEffect(() => { loadPlans(); loadSections() }, [venueId])
 
   async function loadPlans() {
-    if (!selectedVenueId) { setPlans([]); return }
-    const r = await fetch(`/api/admin/floorplan?venueId=${selectedVenueId}`)
+    if (!venueId) { setPlans([]); return }
+    const r = await fetch(`/api/admin/floorplan?venueId=${venueId}`)
     if (r.ok) setPlans(await r.json())
   }
 
   async function loadSections() {
-    if (!selectedVenueId) { setSections([]); return }
-    const r = await fetch(`/api/admin/sections?venueId=${selectedVenueId}`)
+    if (!venueId) { setSections([]); return }
+    const r = await fetch(`/api/admin/sections?venueId=${venueId}`)
     if (r.ok) setSections(await r.json())
   }
 
   async function handleCreate() {
-    if (!selectedVenueId) { setCreateError('SELECT A VENUE FIRST'); return }
+    if (!venueId) { setCreateError('SELECT A VENUE IN THE LEFT PANEL'); return }
     const { name, slug, roomWidth, roomDepth, gridUnit } = createForm
     if (!name.trim() || !slug.trim()) { setCreateError('NAME AND SLUG REQUIRED'); return }
     setCreating(true); setCreateError('')
     const r = await fetch('/api/admin/floorplan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ venueId: selectedVenueId, name: name.trim(), slug: slug.trim().toLowerCase().replace(/\s+/g, '-'), roomWidth: parseFloat(roomWidth) || 2000, roomDepth: parseFloat(roomDepth) || 1500, gridUnit: parseFloat(gridUnit) || 50 }),
+      body: JSON.stringify({ venueId, name: name.trim(), slug: slug.trim().toLowerCase().replace(/\s+/g, '-'), roomWidth: parseFloat(roomWidth) || 2000, roomDepth: parseFloat(roomDepth) || 1500, gridUnit: parseFloat(gridUnit) || 50 }),
     })
     setCreating(false)
     if (r.ok) {
@@ -99,8 +91,6 @@ export function FloorPlansClient({ role, venueId: sessionVenueId }: { role: stri
     return <FloorPlanEditor plan={editingPlan} sections={sections} onBack={() => setEditingPlan(null)} />
   }
 
-  const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
-
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-4 flex-wrap">
@@ -109,10 +99,12 @@ export function FloorPlansClient({ role, venueId: sessionVenueId }: { role: stri
           <p className="font-mono text-xs text-grey-light mt-1">TO-SCALE VENUE LAYOUT EDITOR</p>
         </div>
         <div className="flex items-center gap-3">
-          {role === 'ADMIN' && (
-            <Select value={selectedVenueId} onChange={(e) => setSelectedVenueId(e.target.value)} options={venueOptions} placeholder="SELECT VENUE" className="w-48" />
+          {!venueId && (
+            <span className="font-mono text-2xs uppercase border border-warning px-2 py-1 text-warning">
+              SELECT A VENUE IN THE LEFT PANEL
+            </span>
           )}
-          <Button onClick={() => setCreateOpen(true)} size="sm">+ NEW PLAN</Button>
+          <Button onClick={() => setCreateOpen(true)} size="sm" disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW PLAN</Button>
         </div>
       </div>
 

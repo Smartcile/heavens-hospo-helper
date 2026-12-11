@@ -7,6 +7,7 @@ import { ComplianceTasksClient } from '@/components/admin/ComplianceTasksClient'
 import { DeliveriesClient } from '@/components/admin/DeliveriesClient'
 import { AlertsClient } from '@/components/admin/AlertsClient'
 import { LoggersClient } from '@/components/admin/LoggersClient'
+import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
 
 interface ComplianceClientProps {
   role: string
@@ -30,6 +31,9 @@ export function ComplianceClient({ role, sessionVenueId, defaultVenueId }: Compl
   return (
     <div className="min-h-screen bg-black flex flex-col">
       <LineTabs tabs={COMPLIANCE_TABS} tab={tab} sub={sub} onNavigate={go} />
+      <div className="px-4 md:px-6 pt-3">
+        <VenueScopeNotice />
+      </div>
 
       <div className="flex-1 p-4 md:p-6">
         {tab === 'tasks' && <ComplianceTasksClient {...venueProps} />}

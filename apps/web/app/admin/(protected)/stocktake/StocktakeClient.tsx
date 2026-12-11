@@ -8,12 +8,13 @@ import { getActiveVenueId } from '@/lib/active-venue'
 
 interface LineItem { id: string; itemId: string; countedQuantity: number; expectedQuantity: number; variance: number; item: { id: string; name: string; unit: string; category: { id: string; name: string } } }
 interface Staff { id: string; firstName: string; lastName: string }
-interface Record { id: string; date: string; status: string; notes: string | null; assignedRoleId: string | null; assignedStaffId: string | null; completedAt: string | null; completedBy: { id: string; firstName: string; lastName: string } | null; assignedStaff: Staff | null; _count: { lineItems: number } }
-interface FullRecord extends Record { lineItems: LineItem[] }
+interface StocktakeRecord { id: string; date: string; venueId: string; status: string; notes: string | null; assignedRoleId: string | null; assignedStaffId: string | null; completedAt: string | null; completedBy: { id: string; firstName: string; lastName: string } | null; assignedStaff: Staff | null; _count: { lineItems: number } }
+interface FullRecord extends StocktakeRecord { lineItems: LineItem[] }
 
 export function StocktakeClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string | null }) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
-  const [records, setRecords] = useState<Record[]>([])
+  const [records, setRecords] = useState<StocktakeRecord[]>([])
+  const [venueNames, setVenueNames] = useState<Record<string, string>>({})
   const [staff, setStaff] = useState<Staff[]>([])
   const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState<FullRecord | null>(null)
@@ -36,6 +37,18 @@ export function StocktakeClient({ role, sessionVenueId, defaultVenueId }: { role
   }
 
   useEffect(() => { load() }, [])
+
+  // Label each ALL VENUES row with its venue (#327). The left panel remains the
+  // only scope selector.
+  useEffect(() => {
+    if (venueId) return
+    fetch('/api/admin/venues')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: { id: string; name: string }[]) =>
+        setVenueNames(Object.fromEntries((rows ?? []).map((v) => [v.id, v.name]))),
+      )
+      .catch(() => {})
+  }, [venueId])
 
   async function create() {
     setCreating(true)
@@ -161,8 +174,18 @@ export function StocktakeClient({ role, sessionVenueId, defaultVenueId }: { role
     <div className="max-w-4xl mx-auto space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">STOCKTAKES</h1>
-        <Button size="sm" onClick={() => setShowCreate(!showCreate)}>NEW STOCKTAKE</Button>
+        <Button size="sm" onClick={() => setShowCreate(!showCreate)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>NEW STOCKTAKE</Button>
       </div>
+      {!venueId && (
+        <div className="border border-warning px-3 py-2">
+          <span className="font-mono text-2xs uppercase tracking-wider text-warning">
+            ALL VENUES — READ ONLY
+          </span>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {' '}· SELECT A VENUE IN THE LEFT PANEL TO START A STOCKTAKE
+          </span>
+        </div>
+      )}
 
       {showCreate && (
         <div className="bg-grey-dark border border-grey-mid p-4 space-y-3">
@@ -184,6 +207,11 @@ export function StocktakeClient({ role, sessionVenueId, defaultVenueId }: { role
             className="flex items-center gap-3 bg-grey-dark border border-grey-mid p-3 cursor-pointer hover:border-white transition-colors">
             <div className="flex-1 min-w-0">
               <span className="font-mono text-xs text-white">{r.date}</span>
+              {!venueId && (
+                <span className="font-mono text-2xs uppercase text-grey-light ml-2">
+                  {venueNames[r.venueId] ?? r.venueId}
+                </span>
+              )}
               {r.assignedStaff && (
                 <span className="font-mono text-xs text-grey-light ml-2">→ {r.assignedStaff.firstName} {r.assignedStaff.lastName}</span>
               )}
@@ -199,3 +227,4 @@ export function StocktakeClient({ role, sessionVenueId, defaultVenueId }: { role
     </div>
   )
 }
+

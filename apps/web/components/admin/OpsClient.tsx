@@ -17,6 +17,7 @@ import { StocktakeClient } from '@/app/admin/(protected)/stocktake/StocktakeClie
 import { PurchaseOrdersClient } from '@/components/admin/PurchaseOrdersClient'
 import { SupplierInvoicesClient } from '@/components/admin/SupplierInvoicesClient'
 import { AutomationClient } from '@/components/admin/AutomationClient'
+import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
 
 interface OpsClientProps {
   role: string
@@ -64,6 +65,9 @@ export function OpsClient({
       {fineTabs && sub && (
         <LineTabs tabs={fineTabs} tab={sub} onNavigate={go} />
       )}
+      <div className="px-4 md:px-6 pt-3">
+        <VenueScopeNotice />
+      </div>
 
       {/* Active area */}
       <div className="flex-1 p-4 md:p-6">

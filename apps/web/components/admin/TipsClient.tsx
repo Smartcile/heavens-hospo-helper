@@ -101,6 +101,7 @@ type DisplayRow = {
 
 export function TipsClient({ venueId }: { venueId: string }) {
   const [periods, setPeriods] = useState<TipsPeriod[]>([])
+  const [venueNames, setVenueNames] = useState<Record<string, string>>({})
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [staffOptions, setStaffOptions] = useState<StaffOption[]>([])
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -155,7 +156,8 @@ export function TipsClient({ venueId }: { venueId: string }) {
 
   const loadList = useCallback(
     async (autoSelect = false) => {
-      const r = await fetch(`/api/admin/tips?venueId=${encodeURIComponent(venueId)}`)
+      const qs = venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''
+      const r = await fetch(`/api/admin/tips${qs}`)
       const data = await r.json().catch(() => [])
       const list: TipsPeriod[] = Array.isArray(data) ? data : []
       setPeriods(list)
@@ -170,9 +172,11 @@ export function TipsClient({ venueId }: { venueId: string }) {
     setLoading(true)
     Promise.all([
       loadList(true),
-      fetch(`/api/admin/tips/staff-options?venueId=${encodeURIComponent(venueId)}`)
-        .then((r) => (r.ok ? r.json() : []))
-        .catch(() => []),
+      venueId
+        ? fetch(`/api/admin/tips/staff-options?venueId=${encodeURIComponent(venueId)}`)
+            .then((r) => (r.ok ? r.json() : []))
+            .catch(() => [])
+        : Promise.resolve([]),
     ])
       .then(([, staff]) => {
         if (active) setStaffOptions(Array.isArray(staff) ? staff : [])
@@ -184,6 +188,17 @@ export function TipsClient({ venueId }: { venueId: string }) {
       active = false
     }
   }, [loadList, venueId])
+
+  // ALL VENUES read list: label every period with its venue (#327).
+  useEffect(() => {
+    if (venueId) return
+    fetch('/api/admin/venues')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: { id: string; name: string }[]) =>
+        setVenueNames(Object.fromEntries((rows ?? []).map((v) => [v.id, v.name]))),
+      )
+      .catch(() => {})
+  }, [venueId])
 
   // Column order is a per-venue client preference; no schema, no API.
   useEffect(() => {
@@ -371,7 +386,7 @@ export function TipsClient({ venueId }: { venueId: string }) {
   }
 
   async function save() {
-    setSaving(true)
+    if (!venueId) { setError('SELECT A VENUE IN THE LEFT PANEL'); return }    setSaving(true)
     setError('')
     const payload = {
       venueId,
@@ -544,8 +559,18 @@ export function TipsClient({ venueId }: { venueId: string }) {
             Pool split by share weight · cash-rounded to 10c · approve per person
           </p>
         </div>
-        <Button onClick={() => applyPeriod(null)}>+ NEW PERIOD</Button>
+        <Button onClick={() => applyPeriod(null)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW PERIOD</Button>
       </div>
+      {!venueId && (
+        <div className="border border-warning px-3 py-2">
+          <span className="font-mono text-2xs uppercase tracking-wider text-warning">
+            ALL VENUES — READ ONLY
+          </span>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {' '}· SELECT A VENUE IN THE LEFT PANEL TO EDIT TIPS
+          </span>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[16rem_1fr]">
         <aside className="space-y-2">
@@ -574,6 +599,11 @@ export function TipsClient({ venueId }: { venueId: string }) {
                     <div className="font-mono text-xs text-grey-light">
                       {dayKey(p.fromDate)} → {dayKey(p.toDate)} · {money(total)}
                     </div>
+                    {!venueId && (
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        {venueNames[p.venueId] ?? p.venueId}
+                      </div>
+                    )}
                   </button>
                 )
               })}
@@ -835,7 +865,7 @@ export function TipsClient({ venueId }: { venueId: string }) {
             <Textarea label="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} />
             {error && <p className="font-mono text-sm text-danger">{error}</p>}
             <div className="flex flex-wrap items-center gap-2 border-t border-grey-mid pt-3">
-              <Button onClick={save} loading={saving} disabled={locked}>
+              <Button onClick={save} loading={saving} disabled={locked || !venueId}>
                 SAVE PERIOD
               </Button>
               {selectedId && (

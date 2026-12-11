@@ -3,7 +3,6 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
-import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
 
@@ -36,7 +35,7 @@ const DEPT_COLOURS = [
   { value: '#6B6B6B', label: 'GREY' }, { value: '#F5F5F5', label: 'WHITE' },
 ]
 
-export function DepartmentsClient({ role, venueId }: { role: string; venueId: string }) {
+export function DepartmentsClient({ venueId }: { role: string; venueId: string }) {
   const [departments, setDepartments] = useState<Department[]>([])
   const [venues, setVenues] = useState<Venue[]>([])
   const [loading, setLoading] = useState(true)
@@ -60,14 +59,15 @@ export function DepartmentsClient({ role, venueId }: { role: string; venueId: st
   useEffect(() => { load() }, [])
 
   function openCreate() {
+    if (!venueId) return
     setEditing(null)
     const usedHexes = new Set(departments.map((d) => d.colour).filter(Boolean) as string[])
     const avail = DEPT_COLOURS.filter((c) => !usedHexes.has(c.value) && c.value !== '#6B6B6B')
     if (avail.length === 0) {
       const fallback = DEPT_COLOURS.find((c) => !usedHexes.has(c.value))
-      setForm({ ...EMPTY_FORM, venueId: role === 'MANAGER' ? venueId : '', colour: fallback ? fallback.value : DEPT_COLOURS[Math.floor(Math.random() * DEPT_COLOURS.length)].value })
+      setForm({ ...EMPTY_FORM, venueId, colour: fallback ? fallback.value : DEPT_COLOURS[Math.floor(Math.random() * DEPT_COLOURS.length)].value })
     } else {
-      setForm({ ...EMPTY_FORM, venueId: role === 'MANAGER' ? venueId : '', colour: avail[Math.floor(Math.random() * avail.length)].value })
+      setForm({ ...EMPTY_FORM, venueId, colour: avail[Math.floor(Math.random() * avail.length)].value })
     }
     setError('')
     setModalOpen(true)
@@ -115,13 +115,11 @@ export function DepartmentsClient({ role, venueId }: { role: string; venueId: st
     load()
   }
 
-  const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
-
   return (
     <div className="p-6 space-y-4">
       <div className="flex items-center justify-between">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest">DEPARTMENTS</h1>
-        <Button onClick={openCreate} size="sm">+ NEW DEPARTMENT</Button>
+        <Button onClick={openCreate} size="sm" disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW DEPARTMENT</Button>
       </div>
 
       {loading ? (
@@ -163,13 +161,12 @@ export function DepartmentsClient({ role, venueId }: { role: string; venueId: st
       <Modal isOpen={modalOpen} onClose={() => setModalOpen(false)} title={editing ? 'EDIT DEPARTMENT' : 'NEW DEPARTMENT'}>
         <div className="space-y-4">
           {!editing && (
-            <Select
-              label="Venue"
-              value={form.venueId}
-              onChange={(e) => setForm({ ...form, venueId: e.target.value })}
-              options={venueOptions}
-              placeholder="SELECT A VENUE"
-            />
+            <div>
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
+              <div className="font-mono text-xs text-white uppercase">
+                {venues.find((v) => v.id === form.venueId)?.name ?? 'SELECT A VENUE IN THE LEFT PANEL'}
+              </div>
+            </div>
           )}
           <Input
             label="Department Name"

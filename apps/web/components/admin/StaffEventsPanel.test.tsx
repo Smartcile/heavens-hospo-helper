@@ -139,7 +139,7 @@ describe('StaffEventsPanel', () => {
   })
 
   it('surfaces a visible warning when a picker is forbidden', async () => {
-    mockApi([], ['/api/admin/staff'])
+    mockApi([], ['/api/admin/staff?venueId=v1'])
     render(<StaffEventsPanel role="ADMIN" sessionVenueId="v1" />)
     await screen.findByText('TEAM BRIEFING')
     expect(await screen.findByText(/SOME PICKERS COULD NOT LOAD \(STAFF\)/)).toBeInTheDocument()

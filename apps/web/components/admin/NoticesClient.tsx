@@ -117,8 +117,10 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   }, [])
 
   function openCreate() {
+    const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+    if (!activeVenueId) return
     setEditing(null)
-    setForm({ ...EMPTY, venueId: getActiveVenueId(role, sessionVenueId, defaultVenueId) })
+    setForm({ ...EMPTY, venueId: activeVenueId })
     setError(''); setOpen(true)
   }
   function openEdit(n: Notice) {
@@ -189,7 +191,6 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     setVisibilitySaved(true)
   }
 
-  const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
   const audienceOptions: Record<AudienceRow['kind'], { value: string; label: string }[]> = {
     DEPARTMENT: departments.filter((d) => d.venueId === form.venueId).map((d) => ({ value: d.id, label: d.name })),
     SECTION: sections.filter((s) => s.venueId === form.venueId).map((s) => ({ value: s.id, label: s.name })),
@@ -203,7 +204,7 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
           <h1 className="font-mono text-xl font-bold uppercase tracking-widest">NOTICES</h1>
           <p className="font-mono text-xs text-grey-light mt-1 uppercase">POST WHAT&apos;S GOING ON — STAFF SEE IT ON THEIR PHONE</p>
         </div>
-        {view === 'notices' && <Button size="sm" onClick={openCreate}>+ NEW NOTICE</Button>}
+        {view === 'notices' && <Button size="sm" onClick={openCreate} disabled={!getActiveVenueId(role, sessionVenueId, defaultVenueId)} title={!getActiveVenueId(role, sessionVenueId, defaultVenueId) ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW NOTICE</Button>}
       </div>
 
       <div className="flex gap-2 border-b border-grey-mid pb-2">
@@ -353,9 +354,12 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
           <Input label="Title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="STAFF MEETING FRIDAY 3PM" />
           <Textarea label="Body" value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} placeholder="Details staff need to know..." />
           <div className="grid grid-cols-2 gap-3">
-            {role === 'ADMIN' && (
-              <Select label="Venue" value={form.venueId} onChange={(e) => setForm({ ...form, venueId: e.target.value, audiences: [] })} options={[{ value: '', label: 'SELECT VENUE' }, ...venueOptions]} />
-            )}
+            <div>
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
+              <div className="font-mono text-xs text-white uppercase">
+                {venues.find((v) => v.id === form.venueId)?.name ?? 'SELECT A VENUE IN THE LEFT PANEL'}
+              </div>
+            </div>
             <Select label="Priority" value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })} options={PRIORITY_OPTIONS} />
           </div>
 

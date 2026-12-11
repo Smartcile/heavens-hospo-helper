@@ -7,6 +7,7 @@ import { LineTabs } from '@/components/admin/LineTabs'
 import { GuidesClient } from '@/components/admin/GuidesClient'
 import { PathwaysClient } from '@/components/admin/PathwaysClient'
 import { TrainingStatusClient } from '@/components/admin/TrainingStatusClient'
+import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
 
 interface TrainingClientProps {
   role: string
@@ -37,6 +38,9 @@ export function TrainingClient({ role, sessionVenueId, defaultVenueId, canCreate
   return (
     <div className="min-h-screen bg-black flex flex-col">
       <LineTabs tabs={TRAINING_TABS} tab={tab} onNavigate={go} />
+      <div className="px-4 md:px-6 pt-3">
+        <VenueScopeNotice />
+      </div>
 
       <div className="flex-1 p-4 md:p-6">
         {tab === 'playbook' && (

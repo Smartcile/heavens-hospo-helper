@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
-import { Select } from '@/components/ui/Select'
 import { GuestParkingSettings } from '@/components/admin/GuestParkingSettings'
 import { StaffPlatesPanel } from '@/components/admin/StaffPlatesPanel'
 import { FtpFourHourPanel } from '@/components/admin/FtpFourHourPanel'
@@ -16,11 +15,6 @@ import {
   MAX_KIOSK_RESET_SECONDS,
   MIN_KIOSK_RESET_SECONDS,
 } from '@/lib/ftp-settings'
-
-interface Venue {
-  id: string
-  name: string
-}
 
 interface FtpSettings {
   contactEmail: string | null
@@ -93,8 +87,8 @@ export function FtpSettingsClient({
   sessionVenueId: string
   initialVenueId?: string
 }) {
-  const [venues, setVenues] = useState<Venue[]>([])
-  const [venueId, setVenueId] = useState(initialVenueId || sessionVenueId)
+  const venueId = initialVenueId ?? sessionVenueId
+  const noVenue = !venueId
   const [data, setData] = useState<FtpData | null>(null)
   const [types, setTypes] = useState<FtpTypeSummary[]>([])
   const [staffAreas, setStaffAreas] = useState<StaffAreaSummary[]>([])
@@ -110,30 +104,16 @@ export function FtpSettingsClient({
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
-  useEffect(() => {
-    void (async () => {
-      try {
-        const res = await fetch('/api/admin/venues')
-        if (!res.ok) return
-        const body = await res.json()
-        const raw: Venue[] = Array.isArray(body) ? body : (body.venues ?? [])
-        const list: Venue[] = raw.map((venue) => ({ id: venue.id, name: venue.name }))
-        setVenues(list)
-        if (!list.some((venue) => venue.id === venueId) && list[0]) {
-          setVenueId(list[0].id)
-        }
-      } catch {
-        // The selector is optional; the session venue still works.
-      }
-    })()
-  }, [venueId])
-
   const apply = useCallback((next: FtpData) => {
     setData(next)
     setForm({ ...EMPTY, ...next.settings })
   }, [])
 
   const loadTypes = useCallback(async () => {
+    if (!venueId) {
+      setTypes([])
+      return
+    }
     try {
       const res = await fetch(
         `/api/admin/parking/ftp/types?venueId=${encodeURIComponent(venueId)}`,
@@ -152,6 +132,10 @@ export function FtpSettingsClient({
   // One ACCESS SUMMARY row per staff area (the owner decision: staff areas are
   // separate parking places, not one venue-wide staff carpark).
   const loadStaffAreas = useCallback(async () => {
+    if (!venueId) {
+      setStaffAreas([])
+      return
+    }
     try {
       const res = await fetch(
         `/api/admin/parking/staff-areas?venueId=${encodeURIComponent(venueId)}`,
@@ -168,6 +152,10 @@ export function FtpSettingsClient({
   }, [venueId])
 
   const load = useCallback(async () => {
+    if (!venueId) {
+      setLoading(false)
+      return
+    }
     setLoading(true)
     try {
       const res = await fetch(`/api/admin/parking/ftp?venueId=${encodeURIComponent(venueId)}`)
@@ -334,16 +322,18 @@ export function FtpSettingsClient({
         </a>
       </div>
 
-      {venues.length > 1 && role === 'ADMIN' && (
-        <Select
-          label="Venue"
-          value={venueId}
-          onChange={(e) => setVenueId(e.target.value)}
-          options={venues.map((venue) => ({ value: venue.id, label: venue.name }))}
-        />
+      {noVenue && (
+        <div className="border border-warning px-3 py-2" data-testid="ftp-no-venue">
+          <span className="font-mono text-2xs uppercase tracking-wider text-warning">
+            SELECT A VENUE IN THE LEFT PANEL
+          </span>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {' '}· FTP SETTINGS ARE VENUE-SCOPED; ALL VENUES IS READ-ONLY
+          </span>
+        </div>
       )}
 
-      {loading ? (
+      {noVenue ? null : loading ? (
         <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
       ) : (
         <div className="space-y-6" data-testid="ftp-sections">

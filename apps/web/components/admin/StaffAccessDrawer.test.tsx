@@ -25,7 +25,7 @@ describe('StaffAccessDrawer', () => {
   })
 
   it('renders the access tree with presets and a restricted toggle', async () => {
-    render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={VENUES} onClose={() => {}} />)
+    render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={VENUES} activeVenueId="v1" onClose={() => {}} />)
     expect(await screen.findByText('ACCESS — JANE SMITH')).toBeTruthy()
     expect(screen.getByText('FULL ACCESS')).toBeTruthy()
     expect(screen.getByText('BAR MANAGER')).toBeTruthy()
@@ -36,7 +36,7 @@ describe('StaffAccessDrawer', () => {
   })
 
   it('applying a preset checks its keys and grants the implied views', async () => {
-    render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={VENUES} onClose={() => {}} />)
+    render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={VENUES} activeVenueId="v1" onClose={() => {}} />)
     await screen.findByText('ACCESS — JANE SMITH')
 
     fireEvent.click(screen.getByText('H&S OFFICER'))
@@ -50,7 +50,7 @@ describe('StaffAccessDrawer', () => {
 
   it('saves the restricted flag and grants per venue', async () => {
     const onClose = vi.fn()
-    render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={VENUES} onClose={onClose} />)
+    render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={VENUES} activeVenueId="v1" onClose={onClose} />)
     await screen.findByText('ACCESS — JANE SMITH')
 
     fireEvent.click(screen.getByLabelText('RESTRICTED — GRANTS ONLY'))
@@ -78,7 +78,7 @@ describe('StaffAccessDrawer', () => {
       vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(data) } as Response)),
     )
     const onClose = vi.fn()
-    render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={VENUES} onClose={onClose} />)
+    render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={VENUES} activeVenueId="v1" onClose={onClose} />)
     await screen.findByText('ACCESS — JANE SMITH')
 
     fireEvent.click(screen.getByText('APPLY ROLE DEFAULTS'))
@@ -94,4 +94,11 @@ describe('StaffAccessDrawer', () => {
     expect(body.restricted).toBe(true)
     expect(body.grants[0].keys).toEqual(expect.arrayContaining(['compliance.tasks.view', 'compliance.tasks.edit']))
   })
+
+  it('does not edit grants under ALL VENUES', async () => {
+    render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={VENUES} activeVenueId="" onClose={() => {}} />)
+    expect(await screen.findByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy()
+    expect(screen.queryByText('SAVE ACCESS')).toBeNull()
+  })
 })
+

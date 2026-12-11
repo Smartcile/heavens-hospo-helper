@@ -4,7 +4,7 @@ import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { authOptions } from '@/lib/auth'
 import { canManageFtp, sessionGrantedAreas } from '@/lib/permissions'
-import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId } from '@/lib/active-venue'
+import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { hubRedirect } from '@/lib/ops-redirect'
 
 export default async function SettingsPage({
@@ -23,6 +23,10 @@ export default async function SettingsPage({
     session,
     cookieStore.get(ACTIVE_VENUE_COOKIE)?.value ?? null,
   )
+  const pageVenueId = resolveActiveVenuePageId(
+    session,
+    cookieStore.get(ACTIVE_VENUE_COOKIE)?.value ?? null,
+  )
   const grantedAreas = await sessionGrantedAreas(session, activeVenueId)
   // FTP (Free the Parking) is ADMIN + unrestricted MANAGER only. A restricted
   // manager never sees the tab; a direct ?tab=ftp lands back on the first tab.
@@ -35,7 +39,7 @@ export default async function SettingsPage({
       staffId={session!.user.id}
       role={session!.user.role}
       sessionVenueId={session!.user.venueId}
-      defaultVenueId={activeVenueId ?? undefined}
+      defaultVenueId={pageVenueId}
       venueIsDemo={session!.user.venueIsDemo}
       grantedAreas={grantedAreas}
       canManageFtp={manageFtp}

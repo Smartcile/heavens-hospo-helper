@@ -181,8 +181,10 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
   useEffect(() => { load() }, [])
 
   function openCreate() {
+    const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+    if (!activeVenueId) return
     setEditing(null)
-    setForm({ ...EMPTY, venueId: getActiveVenueId(role, sessionVenueId, defaultVenueId) })
+    setForm({ ...EMPTY, venueId: activeVenueId })
     setError(''); setOpen(true)
   }
 
@@ -311,8 +313,6 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
     setImportOpen(true)
   }
 
-  const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
-
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
@@ -322,7 +322,7 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
         </div>
         <div className="flex gap-2">
           <Button size="sm" variant="ghost" onClick={openImport}>⬆ IMPORT FROM EMAIL</Button>
-          <Button size="sm" onClick={openCreate}>+ NEW STAFF EVENT</Button>
+          <Button size="sm" onClick={openCreate} disabled={!getActiveVenueId(role, sessionVenueId, defaultVenueId)} title={!getActiveVenueId(role, sessionVenueId, defaultVenueId) ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW STAFF EVENT</Button>
         </div>
       </div>
 
@@ -377,9 +377,12 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
           <Textarea label="Description / agenda" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="What the event is about" />
           <Input label="Location" value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} placeholder="FUNCTION ROOM / ONLINE / TBC" />
           <div className="grid grid-cols-2 gap-3">
-            {role === 'ADMIN' && (
-              <Select label="Venue" value={form.venueId} onChange={(e) => setForm({ ...form, venueId: e.target.value, audiences: [] })} options={[{ value: '', label: 'SELECT VENUE' }, ...venueOptions]} />
-            )}
+            <div>
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
+              <div className="font-mono text-xs text-white uppercase">
+                {venues.find((v) => v.id === form.venueId)?.name ?? 'SELECT A VENUE IN THE LEFT PANEL'}
+              </div>
+            </div>
             <Input label="Date" type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
           </div>
           <label className="flex items-center gap-2 cursor-pointer">

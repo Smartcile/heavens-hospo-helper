@@ -3,7 +3,7 @@ import { authOptions } from '@/lib/auth'
 import { cookies } from 'next/headers'
 import { prisma } from '@hospo-ops/db'
 import { resolveAccess } from '@/lib/permissions'
-import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId } from '@/lib/active-venue'
+import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { OpsClient } from '@/components/admin/OpsClient'
 
 export default async function OpsPage() {
@@ -13,6 +13,7 @@ export default async function OpsPage() {
   // The sidebar venue selection drives this page: the admin-active-venue
   // cookie when set, else the user's default venue.
   const activeVenueId = resolveActiveVenueId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
+  const pageVenueId = resolveActiveVenuePageId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
 
   // The menu builder's REFERENCE TABLE → shortcut opens the playbook: VIEW is
   // enough to open an existing table, but starting a new one needs CREATE (its
@@ -63,7 +64,7 @@ export default async function OpsPage() {
     <OpsClient
       role={session.user.role}
       sessionVenueId={session.user.venueId}
-      defaultVenueId={activeVenueId}
+      defaultVenueId={pageVenueId}
       canViewGuides={canViewGuides}
       canCreateGuides={canCreateGuides}
       linkedMenuIds={linkedMenuIds}

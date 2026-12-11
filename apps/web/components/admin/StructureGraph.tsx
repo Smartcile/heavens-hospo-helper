@@ -81,22 +81,25 @@ function EntityNode({ data, selected }: NodeProps) {
 
 const nodeTypes = { entity: EntityNode }
 
-export function StructureGraph() {
+export function StructureGraph({ venueId }: { venueId?: string }) {
   const [data, setData] = useState<GraphData | null>(null)
   const [loading, setLoading] = useState(true)
-  const [venueId, setVenueId] = useState<string>('')
   const [hidden, setHidden] = useState<Set<NodeType>>(new Set())
   const [focusId, setFocusId] = useState<string | null>(null)
 
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node>([])
   const [rfEdges, setRfEdges, onEdgesChange] = useEdgesState<Edge>([])
 
+  // The left panel is the only venue selector (#325). The MAP is a one-venue
+  // view, so it follows the active venue and never renders its own picker.
+  const activeVenueId =
+    venueId && data?.venues.some((v) => v.id === venueId) ? venueId : ''
+
   useEffect(() => {
     fetch('/api/admin/structure/graph')
       .then((r) => (r.ok ? r.json() : null))
       .then((d: GraphData | null) => {
         setData(d)
-        if (d?.venues.length) setVenueId(d.venues[0].id)
         setLoading(false)
       })
       .catch(() => setLoading(false))
@@ -105,8 +108,8 @@ export function StructureGraph() {
   // Neighbours of the focused node (for highlight).
   // Build laid-out nodes + styled edges whenever data / filters / focus change.
   useEffect(() => {
-    if (!data) return
-    const { nodes: laid, edges: laidEdges } = buildGraphLayout(data, venueId, hidden, focusId)
+    if (!data || !activeVenueId) return
+    const { nodes: laid, edges: laidEdges } = buildGraphLayout(data, activeVenueId, hidden, focusId)
 
     const rfLaidOut: Node[] = laid.map((n) => ({
       id: n.id,
@@ -135,7 +138,7 @@ export function StructureGraph() {
 
     setRfNodes(rfLaidOut)
     setRfEdges(styledEdges)
-  }, [data, venueId, hidden, focusId, setRfNodes, setRfEdges])
+  }, [data, activeVenueId, hidden, focusId, setRfNodes, setRfEdges])
 
   const toggleType = (t: NodeType) =>
     setHidden((prev) => {
@@ -151,22 +154,18 @@ export function StructureGraph() {
 
   if (loading) return <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
   if (!data || data.venues.length === 0) return <p className="font-mono text-xs text-grey-light">NO VENUES FOUND.</p>
+  if (!activeVenueId) {
+    return (
+      <p className="font-mono text-xs uppercase border border-warning px-3 py-2 text-warning">
+        SELECT A VENUE IN THE LEFT PANEL TO VIEW ITS MAP
+      </p>
+    )
+  }
 
   return (
     <div className="space-y-3">
       {/* Controls */}
       <div className="flex items-center gap-3 flex-wrap">
-        {data.venues.length > 1 && (
-          <select
-            value={venueId}
-            onChange={(e) => { setVenueId(e.target.value); setFocusId(null) }}
-            className="bg-black border border-grey-mid text-white font-mono text-xs uppercase px-2 py-1.5 outline-none focus:border-white"
-          >
-            {data.venues.map((v) => (
-              <option key={v.id} value={v.id}>{v.name}</option>
-            ))}
-          </select>
-        )}
         <div className="flex items-center gap-1.5 flex-wrap">
           {(Object.keys(TYPE_META) as NodeType[]).map((t) => {
             const on = !hidden.has(t)

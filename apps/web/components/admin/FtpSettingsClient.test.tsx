@@ -295,27 +295,29 @@ describe('FtpSettingsClient', () => {
     expect(screen.queryByRole('button', { name: 'REVEAL' })).toBeNull()
   })
 
-  it('clears a revealed code when the admin switches venue', async () => {
+  it('clears a revealed code when the active venue changes', async () => {
     install([
       { id: 'v1', name: 'ONE' },
       { id: 'v2', name: 'TWO' },
     ])
-    render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
+    const { rerender } = render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" initialVenueId="v1" />)
     await screen.findByText('FREE THE PARKING (FTP)')
 
     fireEvent.click(screen.getByRole('button', { name: 'REVEAL' }))
     expect(await screen.findByText('RC2026')).toBeInTheDocument()
 
-    const venueSelect = screen
-      .getAllByRole('combobox')
-      .find((element) =>
-        Array.from((element as HTMLSelectElement).options).some(
-          (option) => option.textContent === 'TWO',
-        ),
-      )
-    expect(venueSelect).toBeTruthy()
-    fireEvent.change(venueSelect as HTMLSelectElement, { target: { value: 'v2' } })
+    rerender(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" initialVenueId="v2" />)
 
     await waitFor(() => expect(screen.queryByText('RC2026')).toBeNull())
+  })
+
+  it('shows SELECT A VENUE instead of settings under ALL VENUES', async () => {
+    install()
+    render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" initialVenueId="" />)
+
+    expect(await screen.findByText('SELECT A VENUE IN THE LEFT PANEL')).toBeInTheDocument()
+    expect(screen.queryByTestId('ftp-sections')).toBeNull()
+    // No venue-scoped request is made.
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/admin/parking/ftp?'))).toBe(false)
   })
 })
