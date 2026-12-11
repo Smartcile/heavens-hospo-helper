@@ -26,13 +26,39 @@ async function withVenueName(scope: ActiveVenueScope) {
   return { mode: 'VENUE' as const, venueId: scope.venueId, venueName: venue?.name ?? null }
 }
 
+/**
+ * The pre-#323 cookie was written with `Path=/admin`. Same name + different
+ * path is a second cookie in the browser, so append the expiry directly — the
+ * ResponseCookies map is keyed by name and would overwrite the new value.
+ */
+function expireLegacyActiveVenueCookie(response: NextResponse) {
+  response.headers.append(
+    'set-cookie',
+    `${ACTIVE_VENUE_COOKIE}=; Path=/admin; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax`,
+  )
+}
+
+function setActiveVenueCookie(response: NextResponse, value: string) {
+  response.cookies.set(ACTIVE_VENUE_COOKIE, value, {
+    httpOnly: false,
+    secure: cookieSecure,
+    sameSite: 'lax',
+    maxAge: COOKIE_MAX_AGE,
+    path: '/',
+  })
+  // Clean up the stale /admin cookie so it cannot shadow the root-path one.
+  expireLegacyActiveVenueCookie(response)
+}
+
 /** The effective scope the server will use for this session. */
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const cookieValue = req.cookies.get(ACTIVE_VENUE_COOKIE)?.value
-  return NextResponse.json(await withVenueName(resolveActiveVenueScope(session, cookieValue)))
+  const response = NextResponse.json(await withVenueName(resolveActiveVenueScope(session, cookieValue)))
+  expireLegacyActiveVenueCookie(response)
+  return response
 }
 
 /**
@@ -65,13 +91,7 @@ export async function POST(req: NextRequest) {
     const response = NextResponse.json(
       await withVenueName({ mode: 'VENUE', venueId: requestedVenueId }),
     )
-    response.cookies.set(ACTIVE_VENUE_COOKIE, requestedVenueId, {
-      httpOnly: false,
-      secure: cookieSecure,
-      sameSite: 'lax',
-      maxAge: COOKIE_MAX_AGE,
-      path: '/',
-    })
+    setActiveVenueCookie(response, requestedVenueId)
     return response
   }
 
@@ -89,12 +109,6 @@ export async function POST(req: NextRequest) {
   const scope: ActiveVenueScope =
     requestedMode === 'ALL' ? { mode: 'ALL', venueId: null } : { mode: 'VENUE', venueId: requestedVenueId }
   const response = NextResponse.json(await withVenueName(scope))
-  response.cookies.set(ACTIVE_VENUE_COOKIE, scope.mode === 'ALL' ? ALL_VENUES : scope.venueId, {
-    httpOnly: false,
-    secure: cookieSecure,
-    sameSite: 'lax',
-    maxAge: COOKIE_MAX_AGE,
-    path: '/',
-  })
+  setActiveVenueCookie(response, scope.mode === 'ALL' ? ALL_VENUES : scope.venueId)
   return response
 }

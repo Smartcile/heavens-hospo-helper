@@ -32,6 +32,28 @@ function post(body: Record<string, unknown>) {
   })
 }
 
+function setCookieHeaders(res: { headers: Headers }): string[] {
+  const headers = res.headers as Headers & { getSetCookie?: () => string[] }
+  if (typeof headers.getSetCookie === 'function') return headers.getSetCookie()
+  const raw = headers.get('set-cookie') ?? ''
+  return raw ? raw.split(/,(?=\s*[A-Za-z0-9_-]+=)/) : []
+}
+
+/** Assert the fresh root-path cookie AND the legacy /admin expiry, exactly. */
+function expectActiveVenueCookies(res: { headers: Headers }, value: string) {
+  const headers = setCookieHeaders(res)
+  const fresh = headers.find((c) => c.startsWith(`admin-active-venue=${value};`))
+  expect(fresh).toBeDefined()
+  // `Path=/` exactly — `/Path=\/;?/` would also match the legacy `/admin`.
+  expect(fresh?.split('; ')).toContain('Path=/')
+  expect(fresh?.split('; ').some((part) => part.startsWith('Path=/admin'))).toBe(false)
+
+  const legacy = headers.find((c) => c.startsWith('admin-active-venue=;'))
+  expect(legacy).toBeDefined()
+  expect(legacy?.split('; ')).toContain('Path=/admin')
+  expect(legacy?.split('; ')).toContain('Max-Age=0')
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(ADMIN)
@@ -58,6 +80,15 @@ describe('GET /api/admin/active-venue', () => {
     expect(body).toEqual({ mode: 'VENUE', venueId: 'v2', venueName: 'VENUE TWO' })
   })
 
+  it('expires the legacy /admin cookie on read', async () => {
+    const res = await GET(get('v2'))
+    const headers = setCookieHeaders(res)
+    const legacy = headers.find((c) => c.startsWith('admin-active-venue=;'))
+    expect(legacy).toBeDefined()
+    expect(legacy?.split('; ')).toContain('Path=/admin')
+    expect(legacy?.split('; ')).toContain('Max-Age=0')
+  })
+
   it("resolves a manager's unusable cookie to their home venue", async () => {
     getServerSession.mockResolvedValue(MANAGER)
     prisma.venue.findUnique.mockResolvedValue({ id: 'v1', name: 'HOME' })
@@ -67,19 +98,19 @@ describe('GET /api/admin/active-venue', () => {
 })
 
 describe('POST /api/admin/active-venue', () => {
-  it('writes ALL for an admin with Path=/ so /api/admin receives the cookie', async () => {
+  it('writes ALL for an admin with an exact Path=/ and expires the legacy /admin cookie', async () => {
     const res = await POST(post({ mode: 'ALL' }))
     expect(res.status).toBe(200)
     expect(res.cookies.get(ACTIVE_VENUE_COOKIE)?.value).toBe(ALL_VENUES)
-    // The bug in #323 was `Path=/admin`; the cookie must be sent to the API.
-    expect(res.headers.get('set-cookie')).toMatch(/Path=\/;?/i)
+    expect(res.cookies.get(ACTIVE_VENUE_COOKIE)?.path).toBe('/')
+    expectActiveVenueCookies(res, ALL_VENUES)
   })
 
   it('writes a validated venue for an admin', async () => {
     const res = await POST(post({ mode: 'VENUE', venueId: 'v2' }))
     expect(res.status).toBe(200)
     expect(res.cookies.get(ACTIVE_VENUE_COOKIE)?.value).toBe('v2')
-    expect(res.headers.get('set-cookie')).toMatch(/Path=\/;?/i)
+    expectActiveVenueCookies(res, 'v2')
   })
 
   it('accepts the legacy venueId payload', async () => {

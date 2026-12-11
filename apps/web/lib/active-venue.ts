@@ -91,11 +91,22 @@ export function resolveActiveVenueId(
 
 function readActiveVenueCookie(): string | null {
   if (typeof document === 'undefined') return null
-  const entry = document.cookie
+  // Browsers order same-name cookies longest path first, so a legacy
+  // `admin-active-venue` written with `Path=/admin` precedes the new
+  // `Path=/` cookie. Prefer the LAST match (the root-path cookie the API
+  // actually receives) — a dual cookie must never shadow the current value.
+  const values = document.cookie
     .split('; ')
-    .find((row) => row.startsWith(`${ACTIVE_VENUE_COOKIE}=`))
-  if (!entry) return null
-  return decodeURIComponent(entry.substring(ACTIVE_VENUE_COOKIE.length + 1))
+    .filter((row) => row.startsWith(`${ACTIVE_VENUE_COOKIE}=`))
+    .map((row) => {
+      const raw = row.substring(ACTIVE_VENUE_COOKIE.length + 1)
+      try {
+        return decodeURIComponent(raw)
+      } catch {
+        return raw
+      }
+    })
+  return values.length > 0 ? values[values.length - 1] : null
 }
 
 /**
