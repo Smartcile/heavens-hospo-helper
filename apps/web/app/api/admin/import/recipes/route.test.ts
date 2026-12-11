@@ -197,6 +197,15 @@ describe('POST /api/admin/import/recipes', () => {
     expect(prisma.recipe.create.mock.calls[0][0].data.venueId).toBe('vm')
   })
 
+  it('refuses a MANAGER naming another venue', async () => {
+    getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER', venueId: 'vm' } })
+
+    const res = await POST(postReq({ venueId: 'other', rows: [recipeRow()] }))
+
+    expect(res.status).toBe(403)
+    expect(prisma.recipe.create).not.toHaveBeenCalled()
+  })
+
   it('rejects an empty payload', async () => {
     const res = await POST(postReq({ rows: [] }))
     expect(res.status).toBe(400)

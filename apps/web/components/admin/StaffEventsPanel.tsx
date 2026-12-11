@@ -313,6 +313,8 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
     setImportOpen(true)
   }
 
+  const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
@@ -321,7 +323,7 @@ export function StaffEventsPanel({ role, sessionVenueId, defaultVenueId }: { rol
           <p className="font-mono text-xs text-grey-light mt-1 uppercase">INVITE STAFF, TRACK ATTENDANCE, SEND REMINDERS</p>
         </div>
         <div className="flex gap-2">
-          <Button size="sm" variant="ghost" onClick={openImport}>⬆ IMPORT FROM EMAIL</Button>
+          <Button size="sm" variant="ghost" onClick={openImport} disabled={!activeVenueId} title={!activeVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>⬆ IMPORT FROM EMAIL</Button>
           <Button size="sm" onClick={openCreate} disabled={!getActiveVenueId(role, sessionVenueId, defaultVenueId)} title={!getActiveVenueId(role, sessionVenueId, defaultVenueId) ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW STAFF EVENT</Button>
         </div>
       </div>

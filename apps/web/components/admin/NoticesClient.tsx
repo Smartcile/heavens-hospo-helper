@@ -161,10 +161,12 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   }
 
   async function toggleActive(n: Notice) {
+    if (!activeVenueId) return
     await fetch(`/api/admin/notices/${n.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ isActive: !n.isActive }) })
     load()
   }
   async function remove(n: Notice) {
+    if (!activeVenueId) return
     if (!confirm(`DELETE NOTICE "${n.title}"?`)) return
     await fetch(`/api/admin/notices/${n.id}`, { method: 'DELETE' })
     load()
@@ -351,13 +353,19 @@ export function NoticesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                       EDIT THIS IN THE CALENDAR
                     </span>
                   </>
-                ) : (
+                ) : activeVenueId ? (
                   <>
                     <button onClick={() => toggleActive(n)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">{n.isActive ? 'DEACTIVATE' : 'ACTIVATE'}</button>
                     <button onClick={() => openEdit(n)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">EDIT</button>
                   </>
+                ) : null}
+                {activeVenueId ? (
+                  <button onClick={() => remove(n)} className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors">DELETE</button>
+                ) : (
+                  <span className="font-mono text-2xs uppercase text-grey-light self-center">
+                    SELECT A VENUE IN THE LEFT PANEL TO EDIT
+                  </span>
                 )}
-                <button onClick={() => remove(n)} className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors">DELETE</button>
               </div>
             </div>
           ))}

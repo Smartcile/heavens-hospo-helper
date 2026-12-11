@@ -144,4 +144,13 @@ describe('StaffEventsPanel', () => {
     await screen.findByText('TEAM BRIEFING')
     expect(await screen.findByText(/SOME PICKERS COULD NOT LOAD \(STAFF\)/)).toBeInTheDocument()
   })
+
+  it('disables IMPORT FROM EMAIL and + NEW STAFF EVENT under ALL VENUES', async () => {
+    mockApi([])
+    render(<StaffEventsPanel role="ADMIN" sessionVenueId="home" defaultVenueId="" />)
+    await screen.findByText('TEAM BRIEFING')
+
+    expect((screen.getByRole('button', { name: '⬆ IMPORT FROM EMAIL' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '+ NEW STAFF EVENT' }) as HTMLButtonElement).disabled).toBe(true)
+  })
 })

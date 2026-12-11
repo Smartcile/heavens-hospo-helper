@@ -53,6 +53,18 @@ describe('PUT /api/admin/notices/[id] — linked calendar notice', () => {
     const res = await PUT(req(), params)
     expect(res.status).toBe(200)
   })
+
+  it('refuses a row from another venue', async () => {
+    prisma.notice.findUnique.mockResolvedValue({
+      id: 'notice-1',
+      venueId: 'v2',
+      deletedAt: null,
+      calendarNotification: null,
+    })
+    const res = await PUT(req(), params)
+    expect(res.status).toBe(403)
+    expect(prisma.notice.update).not.toHaveBeenCalled()
+  })
 })
 
 describe('DELETE /api/admin/notices/[id] — linked calendar notice', () => {
@@ -81,5 +93,17 @@ describe('DELETE /api/admin/notices/[id] — linked calendar notice', () => {
     prisma.notice.update.mockResolvedValue({})
     await DELETE(req(), params)
     expect(prisma.calendarNotification.update).not.toHaveBeenCalled()
+  })
+
+  it('refuses a row from another venue', async () => {
+    prisma.notice.findUnique.mockResolvedValue({
+      id: 'notice-1',
+      venueId: 'v2',
+      deletedAt: null,
+      calendarNotification: null,
+    })
+    const res = await DELETE(req(), params)
+    expect(res.status).toBe(403)
+    expect(prisma.notice.update).not.toHaveBeenCalled()
   })
 })

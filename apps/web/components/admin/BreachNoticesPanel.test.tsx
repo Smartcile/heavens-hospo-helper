@@ -123,4 +123,10 @@ describe('BreachNoticesPanel', () => {
 
     expect(await screen.findByText('THIS NOTICE HAS ALREADY BEEN CLOSED')).toBeInTheDocument()
   })
+
+  it('shows SELECT A VENUE instead of home breach notices under ALL VENUES', () => {
+    render(<BreachNoticesPanel role="MANAGER" sessionVenueId="home" defaultVenueId="" />)
+    expect(screen.getByText(/SELECT A VENUE IN THE LEFT PANEL TO VIEW BREACH NOTICES/)).toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
 })

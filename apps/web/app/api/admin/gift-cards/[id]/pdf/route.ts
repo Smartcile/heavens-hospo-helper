@@ -16,8 +16,11 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   const denied = await guardAccess(session, _req, 'performance.giftcards.view')
   if (denied) return denied
 
+  const scoped = requireScopedVenueId(session, _req, _req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
   const card = await prisma.giftCard.findFirst({
-    where: { id: params.id, venueId: session.user.venueId, deletedAt: null },
+    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
   })
   if (!card) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (!card.pdfPath || !fs.existsSync(card.pdfPath)) {

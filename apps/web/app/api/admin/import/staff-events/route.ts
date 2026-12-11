@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { normaliseImportKey } from '@/lib/import/similarity'
 import { buildStaffEventFields } from '@/lib/staff-events'
 import { defaultEndTime } from '@/lib/import/staff-event'
@@ -47,11 +49,9 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'notices.notices.view')
   if (denied) return denied
 
-  const venueId = session.user.role === 'MANAGER'
-    ? session.user.venueId
-    : req.nextUrl.searchParams.get('venueId') || session.user.venueId
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
-
+  const scoped = requireScopedVenueId(session, req)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const { venueId } = scoped
   const [departments, sections, positions, events] = await Promise.all([
     prisma.department.findMany({ where: { venueId, deletedAt: null }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     prisma.section.findMany({ where: { venueId, deletedAt: null }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
@@ -79,8 +79,9 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = await req.json().catch(() => null) as { venueId?: string; rows?: RawRow[] } | null
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : body?.venueId || session.user.venueId
-  if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  const scoped = requireScopedVenueId(session, req, typeof body?.venueId === 'string' ? body.venueId : null)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const { venueId } = scoped
   if (!Array.isArray(body?.rows) || body.rows.length === 0) return NextResponse.json({ error: 'NO ROWS TO IMPORT' }, { status: 400 })
 
   try {

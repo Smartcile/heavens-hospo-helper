@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { discoverPdfFields, GIFT_CARD_DATA_KEYS, GIFT_CARD_AMOUNT_FORMATS, GiftCardFieldMapping } from '@/lib/gift-card-template'
 import { readFileSync, existsSync } from 'fs'
 
@@ -15,8 +17,11 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const denied = await guardAccess(session, req, 'performance.giftcards.issue')
   if (denied) return denied
 
+  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
   const template = await prisma.giftCardTemplate.findFirst({
-    where: { id: params.id, venueId: session.user.venueId, deletedAt: null },
+    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
   })
   if (!template) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
@@ -64,7 +69,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const updated = await prisma.$transaction(async (tx) => {
     if (data.isActive) {
       await tx.giftCardTemplate.updateMany({
-        where: { venueId: session.user.venueId, id: { not: params.id }, deletedAt: null },
+        where: { venueId: scoped.venueId, id: { not: params.id }, deletedAt: null },
         data: { isActive: false },
       })
     }
@@ -80,8 +85,11 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const denied = await guardAccess(session, req, 'performance.giftcards.issue')
   if (denied) return denied
 
+  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
   const template = await prisma.giftCardTemplate.findFirst({
-    where: { id: params.id, venueId: session.user.venueId, deletedAt: null },
+    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
   })
   if (!template) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
@@ -92,7 +100,7 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     await tx.giftCardTemplate.update({ where: { id: params.id }, data: { deletedAt: new Date() } })
     if (template.isActive) {
       const next = await tx.giftCardTemplate.findFirst({
-        where: { venueId: session.user.venueId, deletedAt: null, id: { not: params.id } },
+        where: { venueId: scoped.venueId, deletedAt: null, id: { not: params.id } },
         orderBy: { createdAt: 'desc' },
         select: { id: true },
       })

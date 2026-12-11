@@ -18,8 +18,10 @@ export default async function NoticesPage() {
   )
 
   return (
-    <div className="p-4 md:p-6 space-y-4">
-      <VenueScopeNotice />
+    <div className="space-y-4">
+      <div className="p-4 md:p-6 pb-0">
+        <VenueScopeNotice />
+      </div>
       <NoticesClient
         role={session.user.role}
         sessionVenueId={session.user.venueId}

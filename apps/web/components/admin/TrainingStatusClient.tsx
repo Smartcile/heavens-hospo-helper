@@ -442,6 +442,14 @@ export function TrainingStatusClient({
     )
   }
 
+  if (!venueId) {
+    return (
+      <p className="font-mono text-xs uppercase border border-warning px-3 py-2 text-warning">
+        SELECT A VENUE IN THE LEFT PANEL TO VIEW TRAINING STATUS
+      </p>
+    )
+  }
+
   if (loading) {
     return <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
   }
@@ -592,14 +600,6 @@ export function TrainingStatusClient({
           </button>
         </div>
       </div>
-    )
-  }
-
-  if (!venueId) {
-    return (
-      <p className="font-mono text-xs uppercase border border-warning px-3 py-2 text-warning">
-        SELECT A VENUE IN THE LEFT PANEL TO VIEW TRAINING STATUS
-      </p>
     )
   }
 

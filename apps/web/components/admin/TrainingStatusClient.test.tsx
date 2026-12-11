@@ -512,4 +512,13 @@ describe('TrainingStatusClient section reviews', () => {
     // The review stays in the queue so the manager can retry.
     expect(queryByText('2 GUIDES COMPLETE')).toBeTruthy()
   })
+
+  it('shows SELECT A VENUE instead of home training data under ALL VENUES', async () => {
+    const spy = mockFetch()
+    const { getByText } = render(<TrainingStatusClient role="ADMIN" sessionVenueId="home" defaultVenueId="" />)
+    await waitFor(() =>
+      expect(getByText(/SELECT A VENUE IN THE LEFT PANEL TO VIEW TRAINING STATUS/)).toBeInTheDocument(),
+    )
+    expect(spy).not.toHaveBeenCalled()
+  })
 })

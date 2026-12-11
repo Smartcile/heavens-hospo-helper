@@ -55,12 +55,13 @@ function makeCard(overrides: Record<string, unknown> = {}) {
 }
 
 const params = { params: { id: 'c1' } }
-const request = (url = 'http://localhost/api/admin/gift-cards/c1/pdf') => new NextRequest(url)
+const request = (url = 'http://localhost/api/admin/gift-cards/c1/pdf', cookie?: string) =>
+  new NextRequest(url, cookie ? { headers: { cookie } } : undefined)
 
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.getServerSession.mockResolvedValue({
-    user: { id: 's1', role: 'ADMIN', venueId: 'v1', name: 'BEA' },
+    user: { id: 's1', role: 'ADMIN', venueId: 'v1', name: 'BEA', availableVenueIds: ['v1', 'v2'] },
   })
   mocks.guardAccess.mockResolvedValue(null)
   mocks.prisma.giftCard.findFirst.mockResolvedValue(makeCard())
@@ -96,6 +97,28 @@ describe('GET /api/admin/gift-cards/[id]/pdf', () => {
     mocks.getServerSession.mockResolvedValue(null)
     const res = await GET(request(), params)
     expect(res.status).toBe(401)
+  })
+
+  it('streams a card in a non-home active venue', async () => {
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(makeCard({ venueId: 'v2' }))
+
+    const res = await GET(request(undefined, 'admin-active-venue=v2'), params)
+
+    expect(res.status).toBe(200)
+    expect(mocks.prisma.giftCard.findFirst).toHaveBeenCalledWith({
+      where: { id: 'c1', venueId: 'v2', deletedAt: null },
+    })
+  })
+
+  it('refuses a card from another venue with 404', async () => {
+    mocks.prisma.giftCard.findFirst.mockResolvedValue(null)
+
+    const res = await GET(request(undefined, 'admin-active-venue=v2'), params)
+
+    expect(res.status).toBe(404)
+    expect(mocks.prisma.giftCard.findFirst).toHaveBeenCalledWith({
+      where: { id: 'c1', venueId: 'v2', deletedAt: null },
+    })
   })
 })
 

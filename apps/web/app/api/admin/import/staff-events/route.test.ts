@@ -23,7 +23,13 @@ vi.mock('@/lib/permissions', () => ({ guardAccess }))
 import { GET, POST } from './route'
 
 const getReq = (url = 'http://localhost/api/admin/import/staff-events') => ({ nextUrl: new URL(url) } as unknown as NextRequest)
-const postReq = (body: unknown) => ({ json: async () => body } as unknown as NextRequest)
+const cookieReq = (url: string, cookie: string) => new NextRequest(url, { headers: { cookie } })
+const postReq = (body: unknown, cookie?: string) =>
+  new NextRequest('http://localhost/api/admin/import/staff-events', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+    body: JSON.stringify(body),
+  })
 
 function row(overrides: Record<string, unknown> = {}) {
   return {
@@ -78,6 +84,30 @@ describe('GET /api/admin/import/staff-events', () => {
     getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER', venueId: 'vm' } })
     await GET(getReq('http://localhost/api/admin/import/staff-events?venueId=other'))
     expect(prisma.department.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ venueId: 'vm' }) }))
+  })
+
+  it('returns 400 VENUE_REQUIRED under ALL VENUES', async () => {
+    const res = await GET(
+      cookieReq('http://localhost/api/admin/import/staff-events', 'admin-active-venue=all'),
+    )
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({
+      error: 'SELECT A VENUE IN THE LEFT PANEL',
+      code: 'VENUE_REQUIRED',
+    })
+    expect(prisma.department.findMany).not.toHaveBeenCalled()
+  })
+
+  it('uses a manager’s validated active venue', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'MANAGER', venueId: 'vm', availableVenueIds: ['vm', 'v2'] },
+    })
+    await GET(
+      cookieReq('http://localhost/api/admin/import/staff-events?venueId=other', 'admin-active-venue=v2'),
+    )
+    expect(prisma.department.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ venueId: 'v2' }) }),
+    )
   })
 })
 
@@ -160,5 +190,39 @@ describe('POST /api/admin/import/staff-events', () => {
   it('rejects an empty payload', async () => {
     const res = await POST(postReq({ rows: [] }))
     expect(res.status).toBe(400)
+  })
+
+  it('returns 400 VENUE_REQUIRED under ALL VENUES', async () => {
+    const res = await POST(postReq({ rows: [row()] }, 'admin-active-venue=all'))
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({
+      error: 'SELECT A VENUE IN THE LEFT PANEL',
+      code: 'VENUE_REQUIRED',
+    })
+    expect(prisma.staffEvent.create).not.toHaveBeenCalled()
+  })
+
+  it('writes into a manager’s validated active venue', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'MANAGER', venueId: 'vm', availableVenueIds: ['vm', 'v2'] },
+    })
+
+    const res = await POST(postReq({ venueId: 'v2', rows: [row()] }, 'admin-active-venue=v2'))
+
+    expect(res.status).toBe(200)
+    expect(prisma.staffEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ venueId: 'v2' }) }),
+    )
+  })
+
+  it('refuses a manager naming a venue that is not their active venue', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'MANAGER', venueId: 'vm', availableVenueIds: ['vm', 'v2'] },
+    })
+
+    const res = await POST(postReq({ venueId: 'v2', rows: [row()] }, 'admin-active-venue=vm'))
+
+    expect(res.status).toBe(403)
+    expect(prisma.staffEvent.create).not.toHaveBeenCalled()
   })
 })

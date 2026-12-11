@@ -167,6 +167,7 @@ export function MenuItemsClient({
       variations: formVariations.length > 0 ? formVariations : null,
       ...(venueId ? { venueId } : {}),
     }
+    setSaveError('')
     if (isCreating) {
       const r = await fetch('/api/admin/menu-items', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       if (!r.ok) {
@@ -182,7 +183,7 @@ export function MenuItemsClient({
         return
       }
     }
-    setSelectedId(null); setIsCreating(false); resetForm(); load()
+    setSelectedId(null); setIsCreating(false); resetForm(); setSaveError(''); load()
   }
 
   async function handleDelete() {
