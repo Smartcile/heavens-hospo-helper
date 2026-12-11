@@ -25,6 +25,7 @@ import { WeatherSettingsClient } from '@/components/admin/WeatherSettingsClient'
 import { AvailabilityPresetEditor } from '@/components/admin/AvailabilityPresetEditor'
 import { generateStaffPin } from '@/lib/secret-codes'
 import { getActiveVenueId } from '@/lib/active-venue'
+import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
 import {
   AVAILABILITY_WEEKDAYS,
   quarterHourOptions,
@@ -915,24 +916,30 @@ export function SettingsClient({
         </div>
         )}
         {tab === 'venue' && (
-          <VenueSetupClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId} />
+          venueId ? (
+            <VenueSetupClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId} />
+          ) : (
+            <VenueScopeNotice />
+          )
         )}
         {tab === 'structure' && <StructureClient role={role} venueId={venueId} />}
         {tab === 'rooms' && (!grantedAreas || grantedAreas.includes('team')) && (
-          <RoomsPanel venueId={venueId} />
+          venueId ? <RoomsPanel venueId={venueId} /> : <VenueScopeNotice />
         )}
         {tab === 'floorplans' && (!grantedAreas || grantedAreas.includes('floorplans')) && (
-          <FloorPlansClient role={role} venueId={venueId} />
+          venueId ? <FloorPlansClient role={role} venueId={venueId} /> : <VenueScopeNotice />
         )}
         {tab === 'weather' && (!grantedAreas || grantedAreas.includes('dashboard')) && (
-          <WeatherSettingsClient venueId={venueId} />
+          venueId ? <WeatherSettingsClient venueId={venueId} /> : <VenueScopeNotice />
         )}
-        {tab === 'uoms' && <UomsClient />}
-        {tab === 'suppliers' && <SuppliersClient />}
-        {tab === 'qrcodes' && <QRCodesClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId ?? undefined} />}
+        {tab === 'uoms' && (venueId ? <UomsClient /> : <VenueScopeNotice />)}
+        {tab === 'suppliers' && (venueId ? <SuppliersClient /> : <VenueScopeNotice />)}
+        {tab === 'qrcodes' && (venueId
+          ? <QRCodesClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId ?? undefined} />
+          : <VenueScopeNotice />)}
         {tab === 'swiftpos' && <SwiftPosSalesClient role={role} sessionVenueId={sessionVenueId} defaultVenueId={defaultVenueId ?? undefined} />}
         {tab === 'ivvy' && (!grantedAreas || grantedAreas.includes('events')) && (
-          <IvvySettingsClient role={role} venueId={venueId} />
+          venueId ? <IvvySettingsClient role={role} venueId={venueId} /> : <VenueScopeNotice />
         )}
         {tab === 'ftp' && canManageFtp && (
           <FtpSettingsClient
