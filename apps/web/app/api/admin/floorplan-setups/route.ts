@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { areaWhereForVenues } from '@/lib/area-scope'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 
 /**
  * Venue-scoped floor plan setups, for pickers (Services → TABLE PLAN).
@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
       // Plans owned by this venue, plus setups for a room shared into it.
       OR: [
         { floorPlan: { venueId, deletedAt: null } },
-        { area: { deletedAt: null, ...areaWhereForVenues([venueId]) } },
+        { area: { deletedAt: null, ...(await areaScopeWhereForVenue(venueId)) } },
       ],
     },
     select: {

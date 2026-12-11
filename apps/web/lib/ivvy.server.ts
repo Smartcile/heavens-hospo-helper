@@ -6,11 +6,12 @@
 // UTC parts, exactly like `lib/ical.ts` / `lib/external-sync.ts`. Never parse
 // them with `new Date(value)` — that would shift a 7 pm booking in Auckland.
 //
-// Room scoping (addendum 2): each sync resolves the rooms the HHH venue can see
-// (`areaWhereForVenues`) and writes only sessions/blockouts for mapped iVvy
-// spaces. A shared room therefore appears in both venues' calendars. A venue
-// with NO mapping imports everything for that run and reports a setup warning.
-// Unmapped iVvy spaces are reported, never silently dropped.
+// Room scoping (addendum 2): each sync resolves the venue's OWN mapped rooms
+// and writes only sessions/blockouts for them. A shared room receives the
+// owner's imports, so a second integration must not import the same space
+// again (#322). A venue with NO mapping imports everything for that run and
+// reports a setup warning. Unmapped iVvy spaces are reported, never silently
+// dropped.
 //
 // Clean-fetch guarantee: IVVY calendar rows are swept only for a dataset whose
 // every page fetched successfully (same rule as the iCal sync).
@@ -20,7 +21,7 @@ import { copyFile, mkdir, unlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { randomUUID } from 'node:crypto'
 import { prisma, Prisma, type IvvyIntegration } from '@hospo-ops/db'
-import { areaWhereForVenues } from './area-scope'
+import { venueSharesScope } from './venue-sharing'
 import { resolveWithinRoot, storageDir, storageRel, storageRoot } from './storage'
 import { scanRoomClashes } from './room-clashes.server'
 import type { RoomClashKind } from './room-clashes'
@@ -284,8 +285,9 @@ export type IvvyContextResult =
 /**
  * Resolve the venue whose credentials/cache this HHH venue uses. Mirrors
  * `resolveWooVenueId`: `sharedIvvyVenueId` wins, but only while the consumer's
- * `sharingEnabled` is on. A disabled or cleared link fails clearly and leaves
- * existing calendar data untouched.
+ * `sharingEnabled` is on AND the SOURCE venue still shares its IVVY connection
+ * (#322). A disabled or cleared link fails clearly and leaves existing calendar
+ * data untouched.
  */
 export async function ivvyVenueContext(venueId: string): Promise<IvvyContextResult> {
   const venue = await prisma.venue.findFirst({
@@ -296,7 +298,16 @@ export async function ivvyVenueContext(venueId: string): Promise<IvvyContextResu
       timezone: true,
       sharingEnabled: true,
       sharedIvvyVenueId: true,
-      sharedIvvyVenue: { select: { id: true, name: true, deletedAt: true } },
+      sharedIvvyVenue: {
+        select: {
+          id: true,
+          name: true,
+          deletedAt: true,
+          isActive: true,
+          sharingEnabled: true,
+          sharingScopes: true,
+        },
+      },
     },
   })
   if (!venue) return { ok: false, status: 404, error: 'VENUE NOT FOUND' }
@@ -313,6 +324,13 @@ export async function ivvyVenueContext(venueId: string): Promise<IvvyContextResu
     }
     if (!venue.sharedIvvyVenue || venue.sharedIvvyVenue.deletedAt) {
       return { ok: false, status: 409, error: 'THE SHARED IVVY VENUE NO LONGER EXISTS' }
+    }
+    if (!venueSharesScope(venue.sharedIvvyVenue, 'IVVY')) {
+      return {
+        ok: false,
+        status: 409,
+        error: `${venue.sharedIvvyVenue.name} IS NOT SHARING IVVY — ASK THAT VENUE TO ENABLE THE IVVY SCOPE`,
+      }
     }
     sourceVenueId = venue.sharedIvvyVenue.id
     shared = true
@@ -673,7 +691,10 @@ export async function syncIvvyVenue(
     where: {
       deletedAt: null,
       isActive: true,
-      ...areaWhereForVenues([targetId]),
+      // The sync imports a venue's own mapped rooms only. A room shared from
+      // another venue already receives that venue's imports — importing the
+      // same iVvy space here would duplicate the events (#322).
+      venueId: targetId,
       ivvySpaceId: { not: null },
     },
     select: { id: true, name: true, ivvySpaceId: true },

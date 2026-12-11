@@ -11,6 +11,7 @@ import {
   mapAreaCombinationLinks,
   resolveCombinationComponents,
 } from '@/lib/area-combinations.server'
+import { canShareFromVenue, recordVenueShareEvent } from '@/lib/venue-sharing.server'
 
 type SessionLike = {
   user: { role: string; venueId: string; availableVenueIds: string[] }
@@ -131,34 +132,69 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     componentAreaIds = resolved.ids
   }
 
+  // Shared-room targets — validated BEFORE the transaction (#321/#322): the
+  // owner must share ROOMS, every target must exist/be live, and only targets
+  // the actor can access are accepted. A bad list writes nothing.
+  let nextSharedIds: string[] | null = null
+  if (body.sharedVenueIds !== undefined) {
+    const raw = Array.isArray(body.sharedVenueIds) ? body.sharedVenueIds : []
+    const requested = [
+      ...new Set(
+        raw
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => id.trim())
+          .filter((id) => id && id !== area.venueId),
+      ),
+    ]
+    if (requested.length > 0) {
+      const accessible = getAccessibleVenueIds(session)
+      if (requested.some((id) => !accessible.includes(id))) {
+        return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
+      }
+      const shareCheck = await canShareFromVenue(area.venueId, 'ROOMS')
+      if (!shareCheck.ok) {
+        return NextResponse.json({ error: shareCheck.error }, { status: shareCheck.status })
+      }
+      const targets = await prisma.venue.findMany({
+        where: { id: { in: requested }, deletedAt: null, isActive: true },
+        select: { id: true },
+      })
+      if (targets.length !== requested.length) {
+        return NextResponse.json({ error: 'ONE OR MORE VENUES ARE UNKNOWN OR INACTIVE' }, { status: 422 })
+      }
+    }
+    nextSharedIds = requested
+  }
+
+  let previousSharedIds: string[] = []
+  if (nextSharedIds !== null) {
+    const prev = await prisma.areaVenue.findMany({
+      where: { areaId: area.id, isOwner: false, deletedAt: null },
+      select: { venueId: true },
+    })
+    previousSharedIds = prev.map((row) => row.venueId)
+  }
+
   const updated = await prisma.$transaction(async (tx) => {
     const areaRow = await tx.area.update({ where: { id: area.id }, data })
 
-    if (body.sharedVenueIds !== undefined) {
-      // Sharing is an owner-only write: `loadArea` already blocks a manager
-      // whose active venue is not the owner. An ADMIN may manage any venue,
-      // but only share with venues they can access.
-      const accessible = getAccessibleVenueIds(session)
-      const nextIds = (Array.isArray(body.sharedVenueIds) ? body.sharedVenueIds : [])
-        .filter((id): id is string => typeof id === 'string')
-        .map((id) => id.trim())
-        .filter((id) => id && id !== area.venueId && accessible.includes(id))
+    if (nextSharedIds !== null) {
       const current = await tx.areaVenue.findMany({
         where: { areaId: area.id, deletedAt: null },
         select: { venueId: true, isOwner: true },
       })
       const currentShared = new Set(current.filter((r) => !r.isOwner).map((r) => r.venueId))
-      const next = new Set(nextIds)
+      const next = new Set(nextSharedIds)
       // Owner row always stays.
       await tx.areaVenue.upsert({
         where: { areaId_venueId: { areaId: area.id, venueId: area.venueId } },
-        update: { isOwner: true, deletedAt: null },
+        update: { isOwner: true, deletedAt: null, isActive: true },
         create: { areaId: area.id, venueId: area.venueId, isOwner: true },
       })
       for (const venueId of next) {
         await tx.areaVenue.upsert({
           where: { areaId_venueId: { areaId: area.id, venueId } },
-          update: { isOwner: false, deletedAt: null },
+          update: { isOwner: false, deletedAt: null, isActive: true },
           create: { areaId: area.id, venueId, isOwner: false },
         })
       }
@@ -166,7 +202,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       if (removed.length > 0) {
         await tx.areaVenue.updateMany({
           where: { areaId: area.id, venueId: { in: removed } },
-          data: { deletedAt: new Date() },
+          data: { deletedAt: new Date(), isActive: false },
         })
       }
     }
@@ -177,6 +213,36 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
     return areaRow
   })
+
+  // Audit grants/revokes after the write (best-effort, never blocks the save).
+  if (nextSharedIds !== null) {
+    const previous = new Set(previousSharedIds)
+    const next = new Set(nextSharedIds)
+    for (const venueId of nextSharedIds) {
+      if (!previous.has(venueId)) {
+        await recordVenueShareEvent({
+          sourceVenueId: area.venueId,
+          targetVenueId: venueId,
+          scope: 'ROOMS',
+          action: 'GRANT',
+          itemCount: 1,
+          session,
+        })
+      }
+    }
+    for (const venueId of previousSharedIds) {
+      if (!next.has(venueId)) {
+        await recordVenueShareEvent({
+          sourceVenueId: area.venueId,
+          targetVenueId: venueId,
+          scope: 'ROOMS',
+          action: 'REVOKE',
+          itemCount: 1,
+          session,
+        })
+      }
+    }
+  }
 
   return NextResponse.json({ area: updated })
 }

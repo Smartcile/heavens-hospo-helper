@@ -48,7 +48,7 @@ with its default sub-tab, e.g. OPS HUB → Menu & Services → MENUS & CATEGORIE
 │ ▾ PERFORMANCE (the "Results")                                 │
 │     REPORTS · BUDGET · TIPS · GIFT CARDS                      │
 │ ▾ SETUP & CONFIG (the "Plumbing" — bottom)                    │
-│     SETTINGS          /admin/settings - 13 tabs (below)       │
+│     SETTINGS          /admin/settings - 14 tabs (below)       │
 │ SIGN OUT                                                     │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -116,7 +116,7 @@ that area's fine tabs** (section 2). Old standalone pages redirect here.
 
 | Item | URL | What it does |
 |---|---|---|
-| **Settings** | `/admin/settings` | 13 tabs - GENERAL · VENUE SETUP · STRUCTURE · ROOMS (event spaces + calendar feeds) · WEATHER (location + deck rules) · UNITS OF MEASURE · SUPPLIERS · QR CODES · SWIFT POS (SALES / STAFF SYNC / MENU LINKS / MEMBERS) · IVVY (read-only bookings + BEOs) · FTP (access summary, customer kiosk, 90-minute, 4-hour parking types, guest links, staff plates, health — admin + unrestricted managers only) · FILES (admin) · UPDATES (admin) (section 3). Table plans and room setups live under Events → Rooms & Plans |
+| **Settings** | `/admin/settings` | 14 tabs - GENERAL · SHARING (venue-to-venue shares: master gate, per-scope switches, outgoing/incoming, audit) · VENUE SETUP · STRUCTURE · ROOMS (event spaces + calendar feeds) · WEATHER (location + deck rules) · UNITS OF MEASURE · SUPPLIERS · QR CODES · SWIFT POS (SALES / STAFF SYNC / MENU LINKS / MEMBERS) · IVVY (read-only bookings + BEOs) · FTP (access summary, customer kiosk, 90-minute, 4-hour parking types, guest links, staff plates, health - admin + unrestricted managers only) · FILES (admin) · UPDATES (admin) (section 3). Table plans and room setups live under Events → Rooms & Plans |
 
 **Bottom utility links:** `✕ HEAVENLY HELP` → `/admin/help` (global in-app help catalogue, seeded from the repo and searchable) and `WORKER VIEW →`.
 
@@ -153,11 +153,12 @@ keeping other query params.
 
 ---
 
-## 3. SETTINGS - the 13 tabs (`/admin/settings`)
+## 3. SETTINGS - the 14 tabs (`/admin/settings`)
 
 | Tab | What it does |
 |---|---|
-| **GENERAL** | Integrations (Loaded roster embed, Google Calendar link + calendar import on/off + auto-refresh interval), WooCommerce (store keys, webhook secret, order field mapping, API keys — plugin-paired stores show MANAGED BY PLUGIN read-only with MANUAL OVERRIDE), DEMO VENUE, BACKUP & RESTORE, VENUE SHARING, NZ break entitlements, default venue, change password/PIN |
+| **GENERAL** | Integrations (Loaded roster embed, Google Calendar link + calendar import on/off + auto-refresh interval), WooCommerce (store keys, webhook secret, order field mapping, API keys — plugin-paired stores show MANAGED BY PLUGIN read-only with MANUAL OVERRIDE), DEMO VENUE, BACKUP & RESTORE, NZ break entitlements, default venue, change password/PIN. Venue sharing moved to **SHARING** |
+| **SHARING** | Venue-to-venue sharing control surface (#322; ADMIN + unrestricted managers). Master **SHARING ENABLED** gate + per-scope switches (**STAFF / PRODUCTS / ROOMS / WOO / IVVY**), OUTGOING (what this venue shares, to which venue, item count, last actor/time, status, REVOKE) and INCOMING (what it receives, source status, count, MUTE/UNMUTE), the Woo/iVvy source picker (the source must share that scope), and the append-only grant/revoke/mute audit. Revokes are soft and re-sharing revives the same rows |
 | **VENUE SETUP** | Stand up a venue in one place: **LOCATION** (address, Open-Meteo GEOCODE, lat/lon, map preview, timezone confirmation and the WEATHER toggle — hidden module until saved + enabled), **venues** (add / remove test ones), **roles** (Positions — with training requirements, team readiness, default access, per-role rate), **departments** and **sections** (add / edit / delete without leaving the page) |
 | **STRUCTURE** | The org tree + workflow node map (TREE/MAP) — moved here from the sidebar |
 | **ROOMS** | Event spaces (Areas) as a compact table (name, pax max, table plan, calendars) with a modal editor per room. Calendars are attached to a room or deliberately UNASSIGNED — a calendar never creates a room. A room can be a **combined room** made of two or more component rooms (`COMBINE` / `EDIT COMPONENTS`; `COMBINED` badge, `INCOMPLETE — 1 ROOM` warning, `PART OF <combination>` on components) — components stay individually bookable and one may belong to several combinations. Also lists likely-junk rooms (names that look like calendar ids) with RE-HOME / REMOVE. Guarded by the `team` grant (the room/calendar APIs use `team.roster.view|edit`) |

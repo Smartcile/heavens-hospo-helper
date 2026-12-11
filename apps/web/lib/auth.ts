@@ -30,7 +30,7 @@ export const authOptions: NextAuthOptions = {
           },
           include: {
             venue: { select: { isDemo: true, isActive: true } },
-            staffVenues: { select: { venueId: true } },
+            staffVenues: { where: { deletedAt: null }, select: { venueId: true } },
           },
         })
 

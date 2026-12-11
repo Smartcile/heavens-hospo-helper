@@ -179,7 +179,7 @@ export async function staffBreachPickers(
         deletedAt: null,
         isActive: true,
         ...(excludeStaffId ? { id: { not: excludeStaffId } } : {}),
-        OR: [{ venueId }, { staffVenues: { some: { venueId } } }],
+        OR: [{ venueId }, { staffVenues: { some: { venueId, deletedAt: null } } }],
       },
       select: { id: true, firstName: true, lastName: true },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
@@ -265,7 +265,7 @@ export async function createStaffBreach(
     where: {
       id: values.staffId,
       deletedAt: null,
-      OR: [{ venueId: args.venueId }, { staffVenues: { some: { venueId: args.venueId } } }],
+      OR: [{ venueId: args.venueId }, { staffVenues: { some: { venueId: args.venueId, deletedAt: null } } }],
     },
     select: { id: true },
   })

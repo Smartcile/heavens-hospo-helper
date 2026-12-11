@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { monthDays, formatDateKey } from '@/lib/calendar'
 import { guardAccess } from '@/lib/permissions'
-import { areaWhereForVenues } from '@/lib/area-scope'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { summariseBudgetEvents } from '@/lib/budget-events'
 
 function flattenAllocations(period: {
@@ -96,7 +96,7 @@ export async function GET(req: NextRequest) {
       },
     }),
     prisma.area.findMany({
-      where: { deletedAt: null, ...areaWhereForVenues([venueScope]) },
+      where: { deletedAt: null, ...(await areaScopeWhereForVenue(venueScope)) },
       select: { id: true, name: true, colour: true, floorPlan: { select: { slug: true } } },
     }),
   ])

@@ -38,7 +38,7 @@ export async function POST() {
       isActive: true,
       OR: [
         { venueId: session.venueId },
-        { staffVenues: { some: { venueId: session.venueId } } },
+        { staffVenues: { some: { venueId: session.venueId, deletedAt: null } } },
       ],
     },
     select: { departmentId: true, firstName: true, role: true },

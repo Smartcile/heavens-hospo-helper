@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { authOptions } from '@/lib/auth'
-import { canManageFtp, sessionGrantedAreas } from '@/lib/permissions'
+import { canManageFtp, canManageVenueSharing, sessionGrantedAreas } from '@/lib/permissions'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { hubRedirect } from '@/lib/ops-redirect'
 
@@ -34,6 +34,11 @@ export default async function SettingsPage({
   if (searchParams?.tab === 'ftp' && !manageFtp) {
     redirect('/admin/settings')
   }
+  // SHARING is ADMIN + unrestricted MANAGER only (#322).
+  const manageSharing = await canManageVenueSharing(session)
+  if (searchParams?.tab === 'sharing' && !manageSharing) {
+    redirect('/admin/settings')
+  }
   return (
     <SettingsClient
       staffId={session!.user.id}
@@ -43,6 +48,7 @@ export default async function SettingsPage({
       venueIsDemo={session!.user.venueIsDemo}
       grantedAreas={grantedAreas}
       canManageFtp={manageFtp}
+      canManageSharing={manageSharing}
     />
   )
 }

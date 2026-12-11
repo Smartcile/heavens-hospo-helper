@@ -150,7 +150,7 @@ describe('createStaffBreach', () => {
       expect.objectContaining({
         where: expect.objectContaining({
           id: 's2',
-          OR: [{ venueId: 'v1' }, { staffVenues: { some: { venueId: 'v1' } } }],
+          OR: [{ venueId: 'v1' }, { staffVenues: { some: { venueId: 'v1', deletedAt: null } } }],
         }),
       }),
     )

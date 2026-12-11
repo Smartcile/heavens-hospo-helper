@@ -7,6 +7,8 @@ const { getServerSession, prisma } = vi.hoisted(() => ({
     staff: { findUnique: vi.fn() },
     staffPermission: { findUnique: vi.fn() },
     area: { findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    areaVenue: { findMany: vi.fn() },
+    venue: { findMany: vi.fn() },
     $transaction: vi.fn(),
   },
 }))
@@ -41,6 +43,8 @@ beforeEach(() => {
   getServerSession.mockResolvedValue(ADMIN)
   prisma.staff.findUnique.mockResolvedValue({ restricted: false })
   prisma.staffPermission.findUnique.mockResolvedValue(null)
+  prisma.areaVenue.findMany.mockResolvedValue([])
+  prisma.venue.findMany.mockResolvedValue([])
   prisma.area.findMany.mockResolvedValue([
     {
       id: 'a1',

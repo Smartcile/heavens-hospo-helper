@@ -9,7 +9,7 @@ import { dismissPendingSectionWorkForGrant } from '@/lib/section-work.server'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 import { encryptSecret } from '@/lib/secret-encryption.server'
-import { validateStaffVenueAssignments } from '@/lib/staff-venues.server'
+import { validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges } from '@/lib/staff-venues.server'
 
 interface Params {
   params: { id: string }
@@ -28,7 +28,7 @@ function staffScopeWhere(session: SessionLike) {
     deletedAt: null,
     OR: [
       { venueId: { in: accessible } },
-      { staffVenues: { some: { venueId: { in: accessible } } } },
+      { staffVenues: { some: { venueId: { in: accessible }, deletedAt: null } } },
     ],
   }
 }
@@ -55,7 +55,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
         select: { sectionId: true },
       },
       positions: { select: { positionId: true, hourlyRate: true } },
-      staffVenues: { select: { venueId: true } },
+      staffVenues: { where: { deletedAt: null }, select: { venueId: true } },
     },
   })
   if (!staff) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -262,7 +262,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       wantedHoursPerWeek: true,
       targetHoursPerWeek: true,
       defaultVenueId: true,
-      staffVenues: { select: { venueId: true } },
+      staffVenues: { where: { deletedAt: null }, select: { venueId: true } },
     },
   })
 
@@ -275,12 +275,15 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   // Extra venue assignments are ADMIN-only; the validation above ran before
-  // the staff update so a rejected grant writes nothing (#317).
+  // the staff update so a rejected grant writes nothing (#317). Removed rows are
+  // soft-deleted and a returning venue revives the same row (#322).
   if (checkedVenueIds !== null) {
-    await prisma.staffVenue.deleteMany({ where: { staffId: params.id } })
-    if (checkedVenueIds.length > 0) {
-      await prisma.staffVenue.createMany({
-        data: checkedVenueIds.map((venueId) => ({ staffId: params.id, venueId })),
+    const changes = await syncStaffVenueAssignments(params.id, checkedVenueIds)
+    if (changes?.grantedVenueIds?.length || changes?.revokedVenueIds?.length) {
+      await auditStaffVenueChanges({
+        session,
+        homeVenueId: (updates.venueId as string | undefined) ?? target.venueId,
+        changes,
       })
     }
   }

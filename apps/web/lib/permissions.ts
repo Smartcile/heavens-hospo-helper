@@ -92,6 +92,21 @@ export async function guardFtpManage(session: Session | null): Promise<NextRespo
 }
 
 /**
+ * Venue-to-venue sharing (#322) is ADMIN + unrestricted MANAGER only. There is
+ * deliberately no permission key: sharing moves another venue's staff, products
+ * and rooms, so a restricted manager never controls it.
+ */
+export async function canManageVenueSharing(session: Session | null): Promise<boolean> {
+  return canManageFtp(session)
+}
+
+/** Route guard for venue sharing: 403 unless ADMIN / unrestricted MANAGER. */
+export async function guardVenueSharingManage(session: Session | null): Promise<NextResponse | null> {
+  if (await canManageVenueSharing(session)) return null
+  return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+}
+
+/**
  * The AREAS this session can see at the given venue (for nav/page gating).
  * ADMIN and unrestricted MANAGER get everything; a restricted MANAGER gets
  * the distinct areas of their granted keys.

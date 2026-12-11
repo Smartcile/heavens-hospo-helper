@@ -4,6 +4,8 @@ import { NextRequest } from 'next/server'
 const { prisma, getServerSession, guardAccess, guardRoomOccupancy } = vi.hoisted(() => ({
   prisma: {
     area: { findFirst: vi.fn() },
+    areaVenue: { findMany: vi.fn() },
+    venue: { findMany: vi.fn() },
     service: { findFirst: vi.fn() },
     floorPlanSetup: { findFirst: vi.fn() },
     booking: { create: vi.fn() },
@@ -51,6 +53,8 @@ beforeEach(() => {
     user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'], name: 'MANAGER ONE' },
   })
   prisma.area.findFirst.mockResolvedValue({ id: 'a1' })
+  prisma.areaVenue.findMany.mockResolvedValue([])
+  prisma.venue.findMany.mockResolvedValue([])
   prisma.booking.create.mockImplementation(async ({ data }: { data: unknown }) => ({ id: 'b1', ...(data as object) }))
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
 })

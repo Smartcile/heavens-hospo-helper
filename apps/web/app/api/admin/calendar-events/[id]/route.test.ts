@@ -5,6 +5,8 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
     calendarEvent: { findFirst: vi.fn(), update: vi.fn() },
     area: { findFirst: vi.fn() },
+    areaVenue: { findMany: vi.fn() },
+    venue: { findMany: vi.fn() },
     eventStaffing: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
@@ -50,6 +52,8 @@ beforeEach(() => {
     pdfUrl: null,
   })
   prisma.area.findFirst.mockResolvedValue({ id: 'shared-room', name: 'SHARED ROOM', floorPlan: null })
+  prisma.areaVenue.findMany.mockResolvedValue([])
+  prisma.venue.findMany.mockResolvedValue([])
   prisma.calendarEvent.update.mockResolvedValue({ id: 'ce1', areaId: 'shared-room' })
 })
 
@@ -62,8 +66,7 @@ describe('PUT /api/admin/calendar-events/[id] — room sharing', () => {
         id: 'shared-room',
         deletedAt: null,
         OR: [
-          { venueId: { in: ['v1'] } },
-          { venueLinks: { some: { venueId: { in: ['v1'] }, deletedAt: null } } },
+          { venueId: { in: ['v1'] }, venue: { deletedAt: null, isActive: true } },
         ],
       },
       select: { id: true, name: true, floorPlan: { select: { slug: true, name: true } } },

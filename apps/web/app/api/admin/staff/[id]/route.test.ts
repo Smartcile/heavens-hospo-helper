@@ -8,6 +8,8 @@ const {
   dismissPendingSectionWorkForGrant,
   bcrypt,
   validateStaffVenueAssignments,
+  syncStaffVenueAssignments,
+  auditStaffVenueChanges,
 } = vi.hoisted(() => ({
   prisma: {
     staff: { findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
@@ -18,6 +20,8 @@ const {
   dismissPendingSectionWorkForGrant: vi.fn(),
   bcrypt: { hash: vi.fn() },
   validateStaffVenueAssignments: vi.fn(),
+  syncStaffVenueAssignments: vi.fn(),
+  auditStaffVenueChanges: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -29,7 +33,7 @@ vi.mock('@/lib/section-work.server', () => ({ dismissPendingSectionWorkForGrant 
 vi.mock('@/lib/secret-encryption.server', () => ({
   encryptSecret: vi.fn(() => 'v1:encrypted'),
 }))
-vi.mock('@/lib/staff-venues.server', () => ({ validateStaffVenueAssignments }))
+vi.mock('@/lib/staff-venues.server', () => ({ validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges }))
 
 import { GET, PUT, DELETE } from '@/app/api/admin/staff/[id]/route'
 
@@ -62,6 +66,7 @@ beforeEach(() => {
   bcrypt.hash.mockResolvedValue('hashed-pin')
   dismissPendingSectionWorkForGrant.mockResolvedValue(1)
   validateStaffVenueAssignments.mockResolvedValue({ ok: true, venueIds: ['v2'] })
+  syncStaffVenueAssignments.mockResolvedValue({ revoked: 0, granted: 1 })
 })
 
 describe('PUT /api/admin/staff/[id]', () => {
@@ -193,10 +198,7 @@ describe('PUT /api/admin/staff/[id]', () => {
     expect(validateStaffVenueAssignments).toHaveBeenCalledWith(
       expect.objectContaining({ requestedVenueIds: ['v2'], homeVenueId: 'v1' }),
     )
-    expect(prisma.staffVenue.deleteMany).toHaveBeenCalledWith({ where: { staffId: 's1' } })
-    expect(prisma.staffVenue.createMany).toHaveBeenCalledWith({
-      data: [{ staffId: 's1', venueId: 'v2' }],
-    })
+    expect(syncStaffVenueAssignments).toHaveBeenCalledWith('s1', ['v2'])
   })
 
   it('refuses an invalid admin venue grant before writing the staff row', async () => {

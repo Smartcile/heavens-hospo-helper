@@ -1,0 +1,112 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { getServerSession } from 'next-auth'
+import { authOptions } from '@/lib/auth'
+import { prisma, Prisma } from '@hospo-ops/db'
+import { guardVenueSharingManage } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { normaliseSharingScopes, SHARE_SCOPES, type ShareScope } from '@/lib/venue-sharing'
+import {
+  applyVenueShareAction,
+  buildVenueShareSummary,
+  type VenueShareAction,
+} from '@/lib/venue-sharing.server'
+
+const ACTIONS: VenueShareAction[] = ['REVOKE', 'MUTE', 'UNMUTE']
+
+// GET /api/admin/venue-shares?venueId= — the Settings → SHARING page payload:
+// master gate + per-scope switches, every outgoing/incoming share and the
+// append-only audit (last 50 events).
+export async function GET(req: NextRequest) {
+  const session = await getServerSession(authOptions)
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardVenueSharingManage(session)
+  if (denied) return denied
+
+  const scoped = requireScopedVenueId(
+    session,
+    req,
+    req.nextUrl.searchParams.get('venueId'),
+  )
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
+  const summary = await buildVenueShareSummary(scoped.venueId).catch(() => null)
+  if (!summary) return NextResponse.json({ error: 'VENUE NOT FOUND' }, { status: 404 })
+  return NextResponse.json(summary)
+}
+
+// PUT /api/admin/venue-shares — save the master gate + per-scope switches.
+export async function PUT(req: NextRequest) {
+  const session = await getServerSession(authOptions)
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardVenueSharingManage(session)
+  if (denied) return denied
+
+  const body = (await req.json().catch(() => null)) as {
+    venueId?: string
+    sharingEnabled?: unknown
+    scopes?: unknown
+  } | null
+  const scoped = requireScopedVenueId(session, req, body?.venueId)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
+  const scopes = normaliseSharingScopes(body?.scopes)
+  await prisma.venue.update({
+    where: { id: scoped.venueId },
+    data: {
+      sharingEnabled: body?.sharingEnabled === true,
+      sharingScopes: scopes as unknown as Prisma.InputJsonValue,
+    },
+  })
+
+  const summary = await buildVenueShareSummary(scoped.venueId)
+  return NextResponse.json(summary)
+}
+
+// POST /api/admin/venue-shares — revoke an outgoing share or mute/unmute an
+// incoming one. Soft only: rows are revived by a later re-share.
+export async function POST(req: NextRequest) {
+  const session = await getServerSession(authOptions)
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardVenueSharingManage(session)
+  if (denied) return denied
+
+  const body = (await req.json().catch(() => null)) as {
+    venueId?: string
+    direction?: string
+    scope?: string
+    otherVenueId?: string
+    action?: string
+    reason?: string | null
+  } | null
+  const payload = body ?? {}
+
+  const scoped = requireScopedVenueId(session, req, payload.venueId)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
+  const direction = payload.direction === 'INCOMING' || payload.direction === 'OUTGOING'
+    ? payload.direction
+    : null
+  const scope = SHARE_SCOPES.includes(payload.scope as ShareScope) ? (payload.scope as ShareScope) : null
+  const action = ACTIONS.includes(payload.action as VenueShareAction)
+    ? (payload.action as VenueShareAction)
+    : null
+  const otherVenueId = payload.otherVenueId ?? ''
+  if (!direction || !scope || !action || !otherVenueId) {
+    return NextResponse.json({ error: 'INVALID SHARE ACTION' }, { status: 422 })
+  }
+
+  const result = await applyVenueShareAction({
+    session,
+    venueId: scoped.venueId,
+    direction,
+    scope,
+    otherVenueId,
+    action,
+    reason: payload.reason ?? null,
+  })
+  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
+
+  const summary = await buildVenueShareSummary(scoped.venueId)
+  return NextResponse.json({ ...result, summary })
+}

@@ -4,6 +4,8 @@ import { NextRequest } from 'next/server'
 const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
     calendarEvent: { findMany: vi.fn() },
+    areaVenue: { findMany: vi.fn() },
+    venue: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -23,6 +25,8 @@ beforeEach(() => {
     user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
   })
   prisma.calendarEvent.findMany.mockResolvedValue([])
+  prisma.areaVenue.findMany.mockResolvedValue([])
+  prisma.venue.findMany.mockResolvedValue([])
 })
 
 describe('GET /api/admin/calendar-events union read', () => {
@@ -39,8 +43,7 @@ describe('GET /api/admin/calendar-events union read', () => {
               area: {
                 deletedAt: null,
                 OR: [
-                  { venueId: { in: ['v1'] } },
-                  { venueLinks: { some: { venueId: { in: ['v1'] }, deletedAt: null } } },
+                  { venueId: { in: ['v1'] }, venue: { deletedAt: null, isActive: true } },
                 ],
               },
             },

@@ -31,7 +31,7 @@ export async function GET() {
       isActive: true,
       OR: [
         { venueId: session.venueId },
-        { staffVenues: { some: { venueId: session.venueId } } },
+        { staffVenues: { some: { venueId: session.venueId, deletedAt: null } } },
       ],
     },
     select: { id: true },

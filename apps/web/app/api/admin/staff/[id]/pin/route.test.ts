@@ -54,7 +54,7 @@ describe('GET /api/admin/staff/[id]/pin', () => {
           deletedAt: null,
           OR: [
             { venueId: { in: ['v1', 'v2'] } },
-            { staffVenues: { some: { venueId: { in: ['v1', 'v2'] } } } },
+            { staffVenues: { some: { venueId: { in: ['v1', 'v2'] }, deletedAt: null } } },
           ],
         }),
       }),

@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { areaWhereForVenues } from '@/lib/area-scope'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { loadWeatherRules } from '@/lib/weather.server'
 import {
   COMPASS_POINTS,
@@ -27,7 +27,7 @@ interface RuleBody extends WeatherRuleInput {
 
 async function areaOptions(venueId: string) {
   const rows = await prisma.area.findMany({
-    where: { deletedAt: null, ...areaWhereForVenues([venueId]) },
+    where: { deletedAt: null, ...(await areaScopeWhereForVenue(venueId)) },
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
     select: { id: true, name: true },
   })

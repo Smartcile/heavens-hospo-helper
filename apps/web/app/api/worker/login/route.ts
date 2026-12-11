@@ -30,7 +30,7 @@ export async function POST(req: NextRequest) {
     where: {
       OR: [
         { venueId },
-        { staffVenues: { some: { venueId } } },
+        { staffVenues: { some: { venueId, deletedAt: null } } },
       ],
       isActive: true,
       deletedAt: null,

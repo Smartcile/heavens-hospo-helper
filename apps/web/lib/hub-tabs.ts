@@ -111,6 +111,7 @@ export const TRAINING_TABS: TabDef[] = [
 
 export const SETTINGS_TABS: TabDef[] = [
   { id: 'general', label: 'GENERAL' },
+  { id: 'sharing', label: 'SHARING' }, // venue-to-venue sharing (#322) - see SettingsClient
   { id: 'venue', label: 'VENUE SETUP' },
   { id: 'structure', label: 'STRUCTURE' },
   { id: 'rooms', label: 'ROOMS' }, // Areas + their calendars — see SettingsClient

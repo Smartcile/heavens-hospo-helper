@@ -13,6 +13,7 @@ import { formatDateKey } from '@/lib/scheduling'
 import { addMinutesHHMM, slotEndForTime, type ServiceScheduleInput } from '@/lib/service-schedule'
 import { seatPartyOnServicePlan } from '@/lib/service-seating.server'
 import { withSeatLock } from '@/lib/seat-lock'
+import { resolveSharedIntegrationSource } from '@/lib/venue-sharing.server'
 import type { PrismaClient, OrderStatus, OrderOpStatus, PaymentStatus } from '@prisma/client'
 
 /**
@@ -462,14 +463,16 @@ async function fetchWooOrders(
 }
 
 export async function runOrderPull(venueId?: string): Promise<OrderPullResult[]> {
-  // Resolve shared Woo venue (source-venue model)
+  // Resolve shared Woo venue (source-venue model) — only while the source still
+  // shares WOO (#322).
   let effectiveVenueId = venueId
   if (venueId) {
-    const v = await prisma.venue.findUnique({
-      where: { id: venueId, deletedAt: null },
-      select: { sharedWooVenueId: true },
+    const resolved = await resolveSharedIntegrationSource({
+      consumerVenueId: venueId,
+      field: 'sharedWooVenueId',
+      scope: 'WOO',
     })
-    if (v?.sharedWooVenueId) effectiveVenueId = v.sharedWooVenueId
+    if (resolved.sourceVenueId) effectiveVenueId = resolved.sourceVenueId
   }
 
   const integrations = await prisma.wooIntegration.findMany({

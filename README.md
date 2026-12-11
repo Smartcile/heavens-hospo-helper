@@ -153,16 +153,27 @@ evaluate the app immediately. On an existing install with real venues it is crea
 
 ### Venue sharing
 
-Venues can opt into sharing via **Settings → VENUE SHARING**. When enabled:
+Venues can opt into sharing via **Settings → SHARING**. That page is the control surface: a master
+**SHARING ENABLED** gate plus per-scope switches (**STAFF / PRODUCTS / ROOMS / WOO / IVVY**), every
+outgoing and incoming share (venue, item count, status, last action) with **REVOKE** / **MUTE**,
+and an append-only audit of grants, revokes and mutes. When enabled:
 
 - **Staff** can be assigned to multiple venues (**Staff → Edit → SHARED VENUES**). Workers
   can then clock in at any assigned venue. Multi-venue managers see a venue dropdown in the
-  sidebar instead of a single-venue label.
+  sidebar instead of a single-venue label. A revoke is soft: the assignment disappears and a
+  later re-share revives it.
 - **Products (menu items)** can be shared to other venues with optional per-venue price
-  overrides. Shared items appear with a blue `(SHARED FROM X)` badge on the **Menu Items** page.
+  overrides. Shared items appear with a blue `(SHARED FROM X)` badge on the **Menu Items** page,
+  and the **override is the price charged** in menus, orders and BEO pricing (no override = the
+  source price). A revoked or disabled source fails closed — the product disappears.
+- **Rooms** can be shared to other venues. A receiving venue sees the room and its occupancy
+  only — never the owner's staffing lines, open shifts/claims, roster names, booking contact
+  names or calendar feed URLs.
 - **WooCommerce** uses a **source-venue model** — one venue connects to WooCommerce, other
-  venues pull products and orders through it by setting a **WooCommerce Source Venue** in
-  Settings. The sync dashboard, webhooks, and push all route through the source venue.
+  venues pull products and orders through it by linking the source in **Settings → SHARING**
+  (the source must also share the WOO scope). The sync dashboard, webhooks, and push all route
+  through the source venue.
+- **iVvy** follows the same source-venue link model, settable from **Settings → SHARING**.
 
 ### Department linking
 
@@ -565,8 +576,8 @@ imports it.
   365 forward by default) and which booking statuses to import. Cancelled
   bookings are never imported; **selecting no statuses imports nothing** (the
   page warns, and existing IVVY calendar rows are removed on the next clean
-  sync). A venue can share another venue's connection (Settings → VENUE SHARING
-  + the shared iVvy link), which is read-only here.
+  sync). A venue can share another venue's connection (Settings → SHARING: link the source; the
+  source must also share its WOO / IVVY scope), which is read-only here.
 - **Sync** — SYNC NOW, or automatically once a day at 06:00 (iVvy bills per
   call, so it never runs more often). Sessions become calendar events with the
   booking code, status, contact, pax and BEO numbers; blockouts show as

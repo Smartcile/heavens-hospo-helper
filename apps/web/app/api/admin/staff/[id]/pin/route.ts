@@ -26,7 +26,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       deletedAt: null,
       OR: [
         { venueId: { in: accessible } },
-        { staffVenues: { some: { venueId: { in: accessible } } } },
+        { staffVenues: { some: { venueId: { in: accessible }, deletedAt: null } } },
       ],
     },
     select: { pin: true, pinEncrypted: true },

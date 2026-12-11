@@ -1,5 +1,7 @@
 import { prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { venueSharesScope } from '@/lib/venue-sharing'
+import { recordVenueShareEvent } from '@/lib/venue-sharing.server'
 
 type SessionLike = Parameters<typeof getAccessibleVenueIds>[0]
 
@@ -21,13 +23,13 @@ function requestedVenueIds(value: unknown): string[] {
 
 /**
  * Validate the extra venue assignments (`StaffVenue` rows) a staff save wants
- * to grant (#317). Each venue must:
+ * to grant (#317/#322). Each venue must:
  *
  *  - exist, be active and not soft-deleted,
  *  - be one the acting session can access,
- *  - only be granted when the staff member's HOME venue has sharing enabled —
- *    the Settings → Venue sharing switch reads "allow this venue's products and
- *    staff to be used by other venues", so the source venue opts in.
+ *  - only be granted when the staff member's HOME venue has sharing enabled
+ *    AND the STAFF scope switched on — the Settings → SHARING copy reads
+ *    "what this venue shares", so the source venue opts in.
  *
  * A stale row for a venue the actor can no longer access is refused rather than
  * silently dropped, so a manager can never widen anyone's access.
@@ -49,7 +51,7 @@ export async function validateStaffVenueAssignments(args: {
 
   const venues = await prisma.venue.findMany({
     where: { id: { in: ids }, deletedAt: null, isActive: true },
-    select: { id: true, name: true, sharingEnabled: true },
+    select: { id: true, name: true },
   })
   if (venues.length !== ids.length) {
     return { ok: false, status: 422, error: 'ONE OR MORE VENUES ARE UNKNOWN OR INACTIVE' }
@@ -59,17 +61,109 @@ export async function validateStaffVenueAssignments(args: {
   if (sharedIds.length > 0) {
     const home = await prisma.venue.findFirst({
       where: { id: args.homeVenueId, deletedAt: null },
-      select: { id: true, name: true, sharingEnabled: true },
+      select: { id: true, name: true, isActive: true, sharingEnabled: true, sharingScopes: true },
     })
     if (!home) return { ok: false, status: 422, error: 'HOME VENUE IS UNKNOWN' }
     if (!home.sharingEnabled) {
       return {
         ok: false,
         status: 422,
-        error: `VENUE SHARING IS DISABLED FOR ${home.name} — ENABLE IT IN SETTINGS FIRST`,
+        error: `VENUE SHARING IS DISABLED FOR ${home.name} — ENABLE IT IN SETTINGS → SHARING`,
+      }
+    }
+    if (!venueSharesScope(home, 'STAFF')) {
+      return {
+        ok: false,
+        status: 422,
+        error: `STAFF SHARING IS OFF FOR ${home.name} — ENABLE IT IN SETTINGS → SHARING`,
       }
     }
   }
 
   return { ok: true, venueIds: ids }
+}
+
+export interface StaffVenueSyncResult {
+  revoked: number
+  granted: number
+  revokedVenueIds: string[]
+  grantedVenueIds: string[]
+}
+
+/**
+ * Apply a staff member's extra venue assignments. Removed rows are SOFT
+ * deleted (#322: a revoke never hard-deletes) and a returning venue revives the
+ * same row, so the audit trail survives.
+ */
+export async function syncStaffVenueAssignments(
+  staffId: string,
+  venueIds: readonly string[],
+): Promise<StaffVenueSyncResult> {
+  const wanted = [...new Set(venueIds.filter(Boolean))]
+  let revoked = 0
+  const revokedVenueIds: string[] = []
+  const grantedVenueIds: string[] = []
+
+  const existing = await prisma.staffVenue.findMany({
+    where: { staffId },
+    select: { id: true, venueId: true, deletedAt: true },
+  })
+  const wantedSet = new Set(wanted)
+
+  const toRevoke = existing.filter((row) => !row.deletedAt && !wantedSet.has(row.venueId))
+  if (toRevoke.length > 0) {
+    const result = await prisma.staffVenue.updateMany({
+      where: { id: { in: toRevoke.map((row) => row.id) } },
+      data: { deletedAt: new Date() },
+    })
+    revoked = result.count
+    revokedVenueIds.push(...toRevoke.map((row) => row.venueId))
+  }
+
+  const liveVenues = new Set(existing.filter((row) => !row.deletedAt).map((row) => row.venueId))
+  for (const venueId of wanted) {
+    await prisma.staffVenue.upsert({
+      where: { staffId_venueId: { staffId, venueId } },
+      update: { deletedAt: null },
+      create: { staffId, venueId },
+    })
+    if (!liveVenues.has(venueId)) grantedVenueIds.push(venueId)
+  }
+
+  return {
+    revoked,
+    granted: wanted.length,
+    revokedVenueIds,
+    grantedVenueIds,
+  }
+}
+
+/** Audit a staff share grant/revoke after the assignment write (#322). */
+export async function auditStaffVenueChanges(args: {
+  session: Parameters<typeof recordVenueShareEvent>[0]['session']
+  homeVenueId: string
+  changes: StaffVenueSyncResult
+}): Promise<void> {
+  for (const venueId of args.changes.grantedVenueIds ?? []) {
+    if (venueId === args.homeVenueId) continue
+    await recordVenueShareEvent({
+      sourceVenueId: args.homeVenueId,
+      targetVenueId: venueId,
+      scope: 'STAFF',
+      action: 'GRANT',
+      itemCount: 1,
+      session: args.session,
+    })
+  }
+  for (const venueId of args.changes.revokedVenueIds ?? []) {
+    if (venueId === args.homeVenueId) continue
+    await recordVenueShareEvent({
+      sourceVenueId: args.homeVenueId,
+      targetVenueId: venueId,
+      scope: 'STAFF',
+      action: 'REVOKE',
+      itemCount: 1,
+      session: args.session,
+    })
+  }
 }

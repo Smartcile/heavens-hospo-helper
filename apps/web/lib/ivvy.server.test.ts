@@ -193,7 +193,14 @@ describe('ivvy server — connection resolution', () => {
       ...VENUE,
       sharingEnabled: false,
       sharedIvvyVenueId: 'v2',
-      sharedIvvyVenue: { id: 'v2', name: 'VENUE TWO', deletedAt: null },
+      sharedIvvyVenue: {
+        id: 'v2',
+        name: 'VENUE TWO',
+        deletedAt: null,
+        isActive: true,
+        sharingEnabled: true,
+        sharingScopes: null,
+      },
     })
     const context = await ivvyVenueContext('v1')
     expect(context.ok).toBe(false)
@@ -211,7 +218,14 @@ describe('ivvy server — connection resolution', () => {
       id: 'v2',
       sharingEnabled: true,
       sharedIvvyVenueId: 'v1',
-      sharedIvvyVenue: { id: 'v1', name: 'VENUE ONE', deletedAt: null },
+      sharedIvvyVenue: {
+        id: 'v1',
+        name: 'VENUE ONE',
+        deletedAt: null,
+        isActive: true,
+        sharingEnabled: true,
+        sharingScopes: null,
+      },
     })
     const context = await ivvyVenueContext('v2')
     expect(context.ok).toBe(true)
@@ -219,6 +233,26 @@ describe('ivvy server — connection resolution', () => {
       expect(context.context.sourceVenueId).toBe('v1')
       expect(context.context.shared).toBe(true)
     }
+  })
+
+  it('fails clearly when the SOURCE venue switched the IVVY scope off (#322)', async () => {
+    prisma.venue.findFirst.mockResolvedValue({
+      ...VENUE,
+      id: 'v2',
+      sharingEnabled: true,
+      sharedIvvyVenueId: 'v1',
+      sharedIvvyVenue: {
+        id: 'v1',
+        name: 'VENUE ONE',
+        deletedAt: null,
+        isActive: true,
+        sharingEnabled: true,
+        sharingScopes: { ivvy: false },
+      },
+    })
+    const context = await ivvyVenueContext('v2')
+    expect(context.ok).toBe(false)
+    if (!context.ok) expect(context.error).toContain('IS NOT SHARING IVVY')
   })
 
   it('tests the connection against the configured iVvy venue', async () => {
@@ -894,7 +928,14 @@ describe('ivvy server — daily runner', () => {
             name: 'VENUE TWO',
             sharingEnabled: true,
             sharedIvvyVenueId: 'v1',
-            sharedIvvyVenue: { id: 'v1', name: 'VENUE ONE', deletedAt: null },
+            sharedIvvyVenue: {
+              id: 'v1',
+              name: 'VENUE ONE',
+              deletedAt: null,
+              isActive: true,
+              sharingEnabled: true,
+              sharingScopes: null,
+            },
           }
         : VENUE,
     )

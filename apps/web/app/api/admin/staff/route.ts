@@ -8,7 +8,7 @@ import { guardAccess } from '@/lib/permissions'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 import { encryptSecret } from '@/lib/secret-encryption.server'
-import { validateStaffVenueAssignments } from '@/lib/staff-venues.server'
+import { validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges } from '@/lib/staff-venues.server'
 
 const STAFF_SELECT = {
   id: true,
@@ -41,7 +41,7 @@ const STAFF_SELECT = {
       position: { select: { id: true, name: true, hourlyRate: true } },
     },
   },
-  staffVenues: { select: { venueId: true } },
+  staffVenues: { where: { deletedAt: null }, select: { venueId: true } },
 } as const
 
 export async function GET(req: NextRequest) {
@@ -76,12 +76,7 @@ export async function GET(req: NextRequest) {
 }
 
 async function syncStaffVenues(staffId: string, venueIds: string[]) {
-  await prisma.staffVenue.deleteMany({ where: { staffId } })
-  if (venueIds.length > 0) {
-    await prisma.staffVenue.createMany({
-      data: venueIds.map((venueId) => ({ staffId, venueId })),
-    })
-  }
+  return syncStaffVenueAssignments(staffId, venueIds)
 }
 
 export async function POST(req: NextRequest) {
@@ -241,7 +236,10 @@ export async function POST(req: NextRequest) {
 
   // Sync additional venue assignments (already validated above).
   if (checkedVenueIds && checkedVenueIds.length > 0) {
-    await syncStaffVenues(staff.id, checkedVenueIds)
+    const changes = await syncStaffVenues(staff.id, checkedVenueIds)
+    if (changes?.grantedVenueIds?.length || changes?.revokedVenueIds?.length) {
+      await auditStaffVenueChanges({ session, homeVenueId: venueId, changes })
+    }
   }
 
   return NextResponse.json(staff, { status: 201 })

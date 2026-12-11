@@ -6,6 +6,8 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
     budgetPeriod: { findFirst: vi.fn() },
     calendarEvent: { findMany: vi.fn() },
     area: { findMany: vi.fn() },
+    areaVenue: { findMany: vi.fn() },
+    venue: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -28,6 +30,8 @@ beforeEach(() => {
   prisma.budgetPeriod.findFirst.mockResolvedValue(null)
   prisma.calendarEvent.findMany.mockResolvedValue([])
   prisma.area.findMany.mockResolvedValue([])
+  prisma.areaVenue.findMany.mockResolvedValue([])
+  prisma.venue.findMany.mockResolvedValue([])
 })
 
 describe('GET /api/admin/budget — events summary (#295)', () => {
