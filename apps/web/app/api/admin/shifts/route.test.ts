@@ -1,0 +1,82 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const { prisma, getServerSession, guardAccess, syncShiftSeatLinks } = vi.hoisted(() => ({
+  prisma: {
+    staff: { findUnique: vi.fn() },
+    shift: { create: vi.fn() },
+    calendarEvent: { findFirst: vi.fn() },
+  },
+  getServerSession: vi.fn(),
+  guardAccess: vi.fn(),
+  syncShiftSeatLinks: vi.fn(),
+}))
+
+vi.mock('next-auth', () => ({ getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@hospo-ops/db', () => ({ prisma }))
+vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/open-shifts.server', () => ({ syncShiftSeatLinks }))
+
+import { POST } from './route'
+
+const MANAGER = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] } }
+const ADMIN = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] } }
+
+function post(venueStaffId: string, cookie?: string) {
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  if (cookie) headers.cookie = cookie
+  return new NextRequest('http://localhost/api/admin/shifts', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      staffId: venueStaffId,
+      date: '2026-12-14',
+      startTime: '09:00',
+      endTime: '17:00',
+    }),
+  })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  getServerSession.mockResolvedValue(ADMIN)
+  guardAccess.mockResolvedValue(null)
+  prisma.staff.findUnique.mockResolvedValue({ venueId: 'v1', departmentId: 'd1' })
+  prisma.shift.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'sh1', ...data }))
+  syncShiftSeatLinks.mockResolvedValue(undefined)
+})
+
+describe('POST /api/admin/shifts', () => {
+  it('lets a manager create a shift at their active shared venue (B3)', async () => {
+    getServerSession.mockResolvedValue(MANAGER)
+    prisma.staff.findUnique.mockResolvedValue({ venueId: 'v2', departmentId: 'd2' })
+    const res = await POST(post('s2', 'admin-active-venue=v2'))
+    expect(res.status).toBe(201)
+    expect(prisma.shift.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ venueId: 'v2', staffId: 's2' }) }),
+    )
+  })
+
+  it('refuses a manager creating a shift for another venue', async () => {
+    getServerSession.mockResolvedValue(MANAGER)
+    prisma.staff.findUnique.mockResolvedValue({ venueId: 'v2', departmentId: 'd2' })
+    const res = await POST(post('s2', 'admin-active-venue=v1'))
+    expect(res.status).toBe(403)
+    expect(prisma.shift.create).not.toHaveBeenCalled()
+  })
+
+  it('lets an admin create a shift at an accessible venue', async () => {
+    prisma.staff.findUnique.mockResolvedValue({ venueId: 'v2', departmentId: 'd2' })
+    const res = await POST(post('s2'))
+    expect(res.status).toBe(201)
+    expect(prisma.shift.create).toHaveBeenCalled()
+  })
+
+  it('refuses an admin shift at an inaccessible venue', async () => {
+    prisma.staff.findUnique.mockResolvedValue({ venueId: 'v9', departmentId: null })
+    const res = await POST(post('s9'))
+    expect(res.status).toBe(403)
+    expect(prisma.shift.create).not.toHaveBeenCalled()
+  })
+})

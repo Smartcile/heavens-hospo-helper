@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
 
 const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
@@ -18,8 +19,11 @@ vi.mock('@/lib/permissions', () => ({ guardAccess }))
 
 import { GET } from './route'
 
-const req = (query = '') =>
-  ({ nextUrl: new URL(`http://localhost/api/admin/roster${query}`) }) as never
+function req(query = '', cookie?: string): NextRequest {
+  const headers: Record<string, string> = {}
+  if (cookie) headers.cookie = cookie
+  return new NextRequest(`http://localhost/api/admin/roster${query}`, { headers })
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -88,7 +92,6 @@ describe('GET /api/admin/roster (shared week reader regression)', () => {
   it('returns the same grid shape and summary after the extraction', async () => {
     const res = await GET(req('?start=2026-11-02&end=2026-11-02'))
     const body = await res.json()
-
     expect(res.status).toBe(200)
     expect(body.shifts).toHaveLength(1)
     expect(body.shifts[0]).toMatchObject({
@@ -110,5 +113,46 @@ describe('GET /api/admin/roster (shared week reader regression)', () => {
   it('requires a session', async () => {
     getServerSession.mockResolvedValue(null)
     expect((await GET(req())).status).toBe(401)
+  })
+})
+
+describe('GET /api/admin/roster venue scoping (#326/B3)', () => {
+  it('refuses a manager reading another venue', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    const res = await GET(req('?venueId=v2&start=2026-12-14&end=2026-12-20', 'admin-active-venue=v1'))
+    expect(res.status).toBe(403)
+    expect(prisma.staff.findMany).not.toHaveBeenCalled()
+  })
+
+  it('reads the manager active shared venue', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    const res = await GET(req('?venueId=v2&start=2026-12-14&end=2026-12-20', 'admin-active-venue=v2'))
+    expect(res.status).toBe(200)
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ venueId: 'v2' }) }),
+    )
+  })
+
+  it('lets an admin read an accessible venue', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    const res = await GET(req('?venueId=v2&start=2026-12-14&end=2026-12-20'))
+    expect(res.status).toBe(200)
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ venueId: 'v2' }) }),
+    )
+  })
+
+  it('refuses an admin venue they cannot access', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    const res = await GET(req('?venueId=v9'))
+    expect(res.status).toBe(403)
   })
 })

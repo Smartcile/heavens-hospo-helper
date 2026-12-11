@@ -22,6 +22,7 @@ const params = { id: 'pp1' }
 
 const period = {
   id: 'pp1',
+  venueId: 'v1',
   startDate: new Date('2026-08-03T00:00:00Z'),
   endDate: new Date('2026-08-09T00:00:00Z'),
   deletedAt: null,
@@ -69,7 +70,7 @@ function csvLines(text: string) {
 describe('GET /api/admin/payroll/periods/[id]/export?format=csv', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
+    getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] } })
     guardAccess.mockResolvedValue(null)
     prismaMocks.payPeriod.findUnique.mockResolvedValue(period)
     prismaMocks.payrollEntry.findMany.mockResolvedValue([splitEntry])
@@ -105,5 +106,21 @@ describe('GET /api/admin/payroll/periods/[id]/export?format=csv', () => {
     prismaMocks.payPeriod.findUnique.mockResolvedValue(null)
     const res = await GET(getReq('http://localhost/api/admin/payroll/periods/pp1/export?format=csv'), { params })
     expect(res.status).toBe(404)
+  })
+
+  it('refuses a manager exporting another venue period (#326)', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    prismaMocks.payPeriod.findUnique.mockResolvedValue({ ...period, venueId: 'v2' })
+    const res = await GET(getReq('http://localhost/api/admin/payroll/periods/pp1/export?format=csv'), { params })
+    expect(res.status).toBe(403)
+    expect(prismaMocks.payrollEntry.findMany).not.toHaveBeenCalled()
+  })
+
+  it('lets an admin export an accessible venue period', async () => {
+    prismaMocks.payPeriod.findUnique.mockResolvedValue({ ...period, venueId: 'v2' })
+    const res = await GET(getReq('http://localhost/api/admin/payroll/periods/pp1/export?format=csv'), { params })
+    expect(res.status).toBe(200)
   })
 })
