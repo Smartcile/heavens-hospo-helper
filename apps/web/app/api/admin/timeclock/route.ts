@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveClockPosition } from '@/lib/clock-position.server'
+import { requireScopedVenueId } from '@/lib/venue-scope'
 
 const staffSelect = {
   select: {
@@ -24,7 +25,16 @@ export async function GET(req: NextRequest) {
   const activeOnly = url.searchParams.get('active') === '1'
   const showDeleted = url.searchParams.get('deleted') === '1'
   const statusFilter = url.searchParams.get('status') // PENDING | APPROVED | REJECTED
-  const venueId = url.searchParams.get('venueId') || session.user.venueId
+  // A manager reads only their validated active venue; ADMIN only a venue they
+  // can access (#326).
+  const scoped = requireScopedVenueId(session, req, url.searchParams.get('venueId'))
+  if ('error' in scoped) {
+    return NextResponse.json(
+      { error: scoped.error === 'VENUE_REQUIRED' ? 'VENUE IS REQUIRED' : 'Forbidden' },
+      { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 },
+    )
+  }
+  const venueId = scoped.venueId
   const from = url.searchParams.get('from')
   const to = url.searchParams.get('to')
   const limit = Number(url.searchParams.get('limit') ?? 500)
@@ -73,8 +83,19 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'STAFF AND CLOCK-IN TIME ARE REQUIRED' }, { status: 400 })
   }
 
+  // A manager writes only their validated active venue (#326). The staff member
+  // must belong to that same venue.
+  const scoped = requireScopedVenueId(session, req as NextRequest)
+  if ('error' in scoped) {
+    return NextResponse.json(
+      { error: scoped.error === 'VENUE_REQUIRED' ? 'VENUE IS REQUIRED' : 'Forbidden' },
+      { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 },
+    )
+  }
+  const venueId = scoped.venueId
+
   const staff = await prisma.staff.findUnique({ where: { id: staffId }, select: { venueId: true } })
-  if (!staff || staff.venueId !== session.user.venueId) {
+  if (!staff || staff.venueId !== venueId) {
     return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
   }
 
@@ -82,8 +103,8 @@ export async function POST(req: Request) {
   const tc = await prisma.timeClock.create({
     data: {
       staffId,
-      venueId: session.user.venueId,
-      positionId: await resolveClockPosition(staffId, session.user.venueId, clockInDate),
+      venueId,
+      positionId: await resolveClockPosition(staffId, venueId, clockInDate),
       clockIn: clockInDate,
       clockOut: clockOut ? new Date(clockOut) : null,
       isActive: !clockOut,

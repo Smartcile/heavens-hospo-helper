@@ -3,6 +3,14 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+
+function scopedError(error: 'FORBIDDEN' | 'VENUE_REQUIRED') {
+  return NextResponse.json(
+    { error: error === 'VENUE_REQUIRED' ? 'VENUE IS REQUIRED' : 'Forbidden' },
+    { status: error === 'VENUE_REQUIRED' ? 400 : 403 },
+  )
+}
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -10,7 +18,11 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'team.payroll.view')
   if (denied) return denied
 
-  const venueId = req.nextUrl.searchParams.get('venueId') || session.user.venueId
+  // A manager reads only their validated active venue; ADMIN only a venue they
+  // can access (#326).
+  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return scopedError(scoped.error)
+  const venueId = scoped.venueId
 
   const periods = await prisma.payPeriod.findMany({
     where: { venueId, deletedAt: null },
@@ -31,17 +43,21 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(result)
 }
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const denied = await guardAccess(session, req as NextRequest, 'team.payroll.view')
+  const denied = await guardAccess(session, req, 'team.payroll.view')
   if (denied) return denied
 
   const body = await req.json()
-  const { venueId, startDate, endDate, frequency } = body
+  const { startDate, endDate, frequency } = body
 
-  if (!venueId) return NextResponse.json({ error: 'VENUE IS REQUIRED' }, { status: 400 })
   if (!startDate || !endDate) return NextResponse.json({ error: 'START AND END DATES ARE REQUIRED' }, { status: 400 })
+
+  // Never trust an arbitrary body venueId (#326).
+  const scoped = requireScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
+  if ('error' in scoped) return scopedError(scoped.error)
+  const venueId = scoped.venueId
 
   // Overlapping OPEN periods would double-pay on close — refuse.
   const overlap = await prisma.payPeriod.findFirst({

@@ -3,8 +3,16 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
 
 const VIEW_TYPES = ['SERVICE', 'KITCHEN', 'FOH', 'PRODUCTION']
+
+function scopedError(error: 'FORBIDDEN' | 'VENUE_REQUIRED') {
+  return NextResponse.json(
+    { error: error === 'VENUE_REQUIRED' ? 'VENUE IS REQUIRED' : 'Forbidden' },
+    { status: error === 'VENUE_REQUIRED' ? 400 : 403 },
+  )
+}
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -12,10 +20,11 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'orders.orders.view')
   if (denied) return denied
 
-  const venueId =
-    session.user.role === 'MANAGER'
-      ? session.user.venueId
-      : req.nextUrl.searchParams.get('venueId') || session.user.venueId
+  // A manager reads only their validated active venue; ADMIN only a venue they
+  // can access (#326).
+  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return scopedError(scoped.error)
+  const venueId = scoped.venueId
 
   const views = await prisma.orderView.findMany({
     where: {
@@ -37,8 +46,10 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = await req.json()
-  const venueId =
-    session.user.role === 'MANAGER' ? session.user.venueId : body.venueId || session.user.venueId
+  // Never trust an arbitrary body venueId (#326).
+  const scoped = requireScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
+  if ('error' in scoped) return scopedError(scoped.error)
+  const venueId = scoped.venueId
 
   const name = String(body.name ?? '').toUpperCase().trim()
   if (!name) return NextResponse.json({ error: 'name is required' }, { status: 400 })
