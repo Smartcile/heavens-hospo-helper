@@ -5,7 +5,8 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId } from '@/lib/venue-scope'
 import { formatDateKey } from '@/lib/scheduling'
-import { areaWhereForVenues } from '@/lib/area-scope'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
+import { redactSharedRoomEvent } from '@/lib/room-sharing'
 
 // The event roster week payload: the venue's areas, the week's events with
 // their required staff + listed (open) shifts + linked roster shifts, the
@@ -26,11 +27,14 @@ export async function GET(req: NextRequest) {
   const start = new Date(`${startKey}T00:00:00Z`)
   const endExclusive = new Date(new Date(`${endKey}T00:00:00Z`).getTime() + 86_400_000)
 
+  const areaWhere = await areaScopeWhereForVenue(venueId)
+
   const [venue, areas, events, queue, positions] = await Promise.all([
     prisma.venue.findUnique({ where: { id: venueId }, select: { lastExternalSyncAt: true } }),
     prisma.area.findMany({
-      // Own rooms + rooms shared into this venue (#189).
-      where: { deletedAt: null, ...areaWhereForVenues([venueId]) },
+      // Own rooms + rooms shared into this venue, with the ROOMS scope and
+      // source status enforced (#321/#322).
+      where: { deletedAt: null, ...areaWhere },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       include: { floorPlan: { select: { slug: true, name: true } } },
     }),
@@ -41,12 +45,13 @@ export async function GET(req: NextRequest) {
         AND: [
           { OR: [{ endsAt: { gte: start } }, { endsAt: null, startsAt: { gte: start } }] },
           // Events of this venue, plus events in a room shared into it.
-          { OR: [{ venueId }, { area: { deletedAt: null, ...areaWhereForVenues([venueId]) } }] },
+          { OR: [{ venueId }, { area: { deletedAt: null, ...areaWhere } }] },
         ],
       },
       orderBy: { startsAt: 'asc' },
       include: {
         feed: { select: { areaId: true } },
+        area: { select: { venueId: true } },
         staffing: {
           where: { deletedAt: null },
           orderBy: { sortOrder: 'asc' },
@@ -120,7 +125,7 @@ export async function GET(req: NextRequest) {
     })),
     events: events.map((e) => {
       const filledShiftIds = new Set(e.openShifts.map((o) => o.filledShiftId).filter(Boolean))
-      return {
+      const base = {
         id: e.id,
         feedId: e.feedId,
         areaId: e.areaId ?? e.feed?.areaId ?? null,
@@ -191,6 +196,10 @@ export async function GET(req: NextRequest) {
           fromClaim: filledShiftIds.has(s.id),
         })),
       }
+      // #321: a receiving venue sees the room and its occupancy, never the
+      // owner's staffing lines, open shifts/claims, roster names, feed id or
+      // BEO PDF links.
+      return e.venueId === venueId ? base : redactSharedRoomEvent(base, false)
     }),
     queue: queue.map((c) => ({
       id: c.id,

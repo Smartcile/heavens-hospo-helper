@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
-import { areaWhereForVenues } from '@/lib/area-scope'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { expandRoomFeed } from '@/lib/calendar-feeds'
 import { areaCombinationInclude, mapAreaCombinationLinks } from '@/lib/area-combinations.server'
 
@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
   if (!canUseVenue(session, venueId)) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const areas = await prisma.area.findMany({
-    where: { deletedAt: null, ...areaWhereForVenues([venueId]) },
+    where: { deletedAt: null, ...(await areaScopeWhereForVenue(venueId)) },
     select: {
       id: true,
       venueId: true,
@@ -50,15 +50,12 @@ export async function GET(req: NextRequest) {
     },
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
   })
-  const areaIds = areas.map((a) => a.id)
 
   const [feeds, floorPlans, venues] = await Promise.all([
     prisma.calendarFeed.findMany({
-      // Feeds owned by this venue, plus the calendars of any room shared into it.
-      where: {
-        deletedAt: null,
-        OR: [{ venueId }, ...(areaIds.length > 0 ? [{ areaId: { in: areaIds } }] : [])],
-      },
+      // #321: feeds are the OWNER venue's private calendars. A receiving venue
+      // sees the room, never the source's feed ids or URLs.
+      where: { deletedAt: null, venueId },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       include: { floorPlan: { select: { id: true, slug: true, name: true } } },
     }),
@@ -167,6 +164,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (areaId) {
+    // #321: a calendar may only attach to a room this venue OWNS.
     const area = await prisma.area.findFirst({
       where: { id: areaId, venueId, deletedAt: null },
       select: { id: true },

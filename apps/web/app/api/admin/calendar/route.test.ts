@@ -11,7 +11,8 @@ const { prisma, getServerSession, guardAccess, meetingAccess } = vi.hoisted(() =
     calendarNotification: { findMany: vi.fn() },
     managerMeeting: { findMany: vi.fn() },
     roomClash: { findMany: vi.fn() },
-    venue: { findUnique: vi.fn() },
+    venue: { findUnique: vi.fn(), findMany: vi.fn() },
+    areaVenue: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -72,6 +73,8 @@ beforeEach(() => {
   prisma.managerMeeting.findMany.mockResolvedValue([])
   prisma.roomClash.findMany.mockResolvedValue([])
   prisma.venue.findUnique.mockResolvedValue({ lastExternalSyncAt: null })
+  prisma.venue.findMany.mockResolvedValue([])
+  prisma.areaVenue.findMany.mockResolvedValue([])
   meetingAccess.mockResolvedValue({
     can: () => true,
     canView: false,

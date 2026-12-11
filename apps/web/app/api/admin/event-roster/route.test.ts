@@ -5,6 +5,7 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
     area: { findMany: vi.fn() },
+    areaVenue: { findMany: vi.fn() },
     calendarEvent: { findMany: vi.fn() },
     openShiftClaim: { findMany: vi.fn() },
     position: { findMany: vi.fn() },
@@ -28,6 +29,7 @@ beforeEach(() => {
   })
   prisma.venue.findUnique.mockResolvedValue({ lastExternalSyncAt: null })
   prisma.area.findMany.mockResolvedValue([])
+  prisma.areaVenue.findMany.mockResolvedValue([])
   prisma.calendarEvent.findMany.mockResolvedValue([])
   prisma.openShiftClaim.findMany.mockResolvedValue([])
   prisma.position.findMany.mockResolvedValue([])
@@ -42,8 +44,7 @@ describe('GET /api/admin/event-roster union read', () => {
         where: {
           deletedAt: null,
           OR: [
-            { venueId: { in: ['v1'] } },
-            { venueLinks: { some: { venueId: { in: ['v1'] }, deletedAt: null } } },
+            { venueId: { in: ['v1'] }, venue: { deletedAt: null, isActive: true } },
           ],
         },
       }),
@@ -61,8 +62,7 @@ describe('GET /api/admin/event-roster union read', () => {
           area: {
             deletedAt: null,
             OR: [
-              { venueId: { in: ['v1'] } },
-              { venueLinks: { some: { venueId: { in: ['v1'] }, deletedAt: null } } },
+              { venueId: { in: ['v1'] }, venue: { deletedAt: null, isActive: true } },
             ],
           },
         },

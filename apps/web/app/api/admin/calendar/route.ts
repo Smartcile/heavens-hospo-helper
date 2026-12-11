@@ -12,6 +12,8 @@ import {
   type CalendarVisibilityValue,
 } from '@/lib/calendar-notifications'
 import { meetingAccessFor } from '@/lib/meetings-access.server'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
+import { redactSharedRoomEvent } from '@/lib/room-sharing'
 
 interface DayData {
   shifts: { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }[]
@@ -102,6 +104,7 @@ export async function GET(req: NextRequest) {
   const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId || undefined
 
   const { first, last, days } = monthDays(year, month)
+  const areaScope = venueScope ? await areaScopeWhereForVenue(venueScope) : null
 
   // Meetings get their own lane, only for viewers with team.meetings.view.
   // ADMIN sees every accessible venue's meetings; a manager their active venue.
@@ -147,7 +150,18 @@ export async function GET(req: NextRequest) {
       where: {
         deletedAt: null,
         startsAt: { lte: new Date(last.getTime() + 86400000) },
-        ...(venueScope ? { venueId: venueScope } : {}),
+        // Own events + events in a room shared into this venue, so the planner
+        // matches the roster/space views (#322).
+        ...(venueScope
+          ? {
+              OR: [
+                { venueId: venueScope },
+                ...(areaScope
+                  ? [{ area: { deletedAt: null, ...areaScope } }]
+                  : []),
+              ],
+            }
+          : {}),
       },
       orderBy: { startsAt: 'asc' },
       include: {
@@ -251,29 +265,58 @@ export async function GET(req: NextRequest) {
     if (ev.allDay && ev.endsAt) rangeEnd = new Date(ev.endsAt.getTime() - 86400000)
     if (rangeEnd.getTime() < ev.startsAt.getTime()) rangeEnd = ev.startsAt
     const area = ev.area ?? ev.feed?.area ?? null
-    const entry = {
-      id: ev.id,
-      title: ev.title,
-      description: ev.description,
-      time: ev.allDay ? null : utcTime(ev.startsAt),
-      allDay: ev.allDay,
-      location: ev.location,
-      source: ev.source,
-      areaId: area?.id ?? null,
-      areaName: area?.name ?? null,
-      areaColour: area?.colour ?? null,
-      pax: ev.pax,
-      pdfPath: ev.pdfPath,
-      pdfUrl: ev.pdfUrl,
-      startsAt: ev.startsAt.toISOString(),
-      endsAt: ev.endsAt ? ev.endsAt.toISOString() : null,
-      ivvyBookingId:
-        ev.source === 'IVVY' && ev.uid.startsWith(IVVY_SESSION_UID_PREFIX)
-          ? bookingIdFromUid(ev.uid)
-          : null,
-      blockout: ev.source === 'IVVY' && ev.uid.startsWith(IVVY_BLOCKOUT_UID_PREFIX),
-      clash: clashEventIds.has(ev.id),
-    }
+    // #321: another venue's event in a shared room exposes occupancy only —
+    // never its BEO PDF link or feed identity.
+    const entry = venueScope && ev.venueId !== venueScope
+      ? redactSharedRoomEvent(
+          {
+            id: ev.id,
+            title: ev.title,
+            description: ev.description,
+            time: ev.allDay ? null : utcTime(ev.startsAt),
+            allDay: ev.allDay,
+            location: ev.location,
+            source: ev.source,
+            areaId: area?.id ?? null,
+            areaName: area?.name ?? null,
+            areaColour: area?.colour ?? null,
+            pax: ev.pax,
+            pdfPath: ev.pdfPath,
+            pdfUrl: ev.pdfUrl,
+            startsAt: ev.startsAt.toISOString(),
+            endsAt: ev.endsAt ? ev.endsAt.toISOString() : null,
+            ivvyBookingId:
+              ev.source === 'IVVY' && ev.uid.startsWith(IVVY_SESSION_UID_PREFIX)
+                ? bookingIdFromUid(ev.uid)
+                : null,
+            blockout: ev.source === 'IVVY' && ev.uid.startsWith(IVVY_BLOCKOUT_UID_PREFIX),
+            clash: clashEventIds.has(ev.id),
+          },
+          false,
+        )
+      : {
+          id: ev.id,
+          title: ev.title,
+          description: ev.description,
+          time: ev.allDay ? null : utcTime(ev.startsAt),
+          allDay: ev.allDay,
+          location: ev.location,
+          source: ev.source,
+          areaId: area?.id ?? null,
+          areaName: area?.name ?? null,
+          areaColour: area?.colour ?? null,
+          pax: ev.pax,
+          pdfPath: ev.pdfPath,
+          pdfUrl: ev.pdfUrl,
+          startsAt: ev.startsAt.toISOString(),
+          endsAt: ev.endsAt ? ev.endsAt.toISOString() : null,
+          ivvyBookingId:
+            ev.source === 'IVVY' && ev.uid.startsWith(IVVY_SESSION_UID_PREFIX)
+              ? bookingIdFromUid(ev.uid)
+              : null,
+          blockout: ev.source === 'IVVY' && ev.uid.startsWith(IVVY_BLOCKOUT_UID_PREFIX),
+          clash: clashEventIds.has(ev.id),
+        }
     for (const key of dateKeysBetween(ev.startsAt, rangeEnd)) {
       if (dayMap[key]) dayMap[key].events.push(entry)
     }

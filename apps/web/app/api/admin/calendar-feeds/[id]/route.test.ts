@@ -40,7 +40,7 @@ beforeEach(() => {
     name: 'TE KAWAU ROOM',
     areaId: 'a1',
   })
-  prisma.area.findFirst.mockResolvedValue({ id: 'a1' })
+  prisma.area.findFirst.mockResolvedValue({ id: 'a1', venueId: 'v1' })
   prisma.calendarFeed.update.mockImplementation(async ({ data }: { data: unknown }) => data)
 })
 
@@ -61,6 +61,13 @@ describe('PUT /api/admin/calendar-feeds/[id]', () => {
       where: { id: 'f1' },
       data: expect.objectContaining({ areaId: 'a1', roomDismissed: false }),
     })
+  })
+
+  it('refuses to attach the feed to a room owned by another venue (#321)', async () => {
+    prisma.area.findFirst.mockResolvedValue({ id: 'shared-room', venueId: 'v2' })
+    const res = await PUT(request({ areaId: 'shared-room' }), params)
+    expect(res!.status).toBe(403)
+    expect(prisma.calendarFeed.update).not.toHaveBeenCalled()
   })
 
   it('leaves the room untouched when areaId is omitted', async () => {
