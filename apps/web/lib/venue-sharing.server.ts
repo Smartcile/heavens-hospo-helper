@@ -204,9 +204,17 @@ export async function priceOverridesForVenue(
       isActive: true,
       menuItem: { deletedAt: null },
     },
-    select: { menuItemId: true, priceOverride: true },
+    select: {
+      menuItemId: true,
+      priceOverride: true,
+      menuItem: { select: { venue: { select: SHARING_VENUE_SELECT } } },
+    },
   })
-  return new Map(rows.map((row) => [row.menuItemId, row.priceOverride]))
+  return new Map(
+    rows
+      .filter((row) => venueSharesScope(row.menuItem.venue as SharingVenueRow, 'PRODUCTS'))
+      .map((row) => [row.menuItemId, row.priceOverride]),
+  )
 }
 
 export interface PricedMenuItem {
