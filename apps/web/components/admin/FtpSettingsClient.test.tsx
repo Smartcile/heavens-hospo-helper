@@ -204,7 +204,7 @@ describe('FtpSettingsClient', () => {
     render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
     await screen.findByText('FREE THE PARKING (FTP)')
 
-    fireEvent.click(screen.getByRole('button', { name: 'SAVE FTP SETTINGS' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'SAVE FTP SETTINGS' }))
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(
