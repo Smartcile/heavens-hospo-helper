@@ -551,7 +551,7 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
   }
 
   async function handlePublish(published: boolean) {
-    if (!venueId) return
+    if (!venueId) { setError('SELECT A VENUE IN THE LEFT PANEL'); return }
     setBusy(true); setError('')
     const start = weekStart
     const end = shiftDay(weekStart, view === 'week' ? 6 : 0)
@@ -896,6 +896,8 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
           <Button size="sm"
             variant={publishedStatus === 'PUBLISHED' ? 'primary' : 'ghost'}
             onClick={() => handlePublish(publishedStatus !== 'PUBLISHED')}
+            disabled={!venueId}
+            title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}
             loading={busy}>
             {publishedStatus === 'PUBLISHED' ? '✔ PUBLISHED' : publishedStatus === 'MIXED' ? '● MIXED' : 'PUBLISH'}
           </Button>
