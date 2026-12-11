@@ -98,13 +98,29 @@ export function BudgetSetupPanel({
   useEffect(() => { setLocalBreakdowns(savedBreakdowns) }, [savedBreakdowns])
 
   useEffect(() => {
-    if (selectedVenueId) {
-      fetch(`/api/admin/departments?venueId=${selectedVenueId}`)
-        .then((r) => r.json())
-        .then((deps) => { setDepartments(deps); onDepartmentsLoad(deps) })
-    } else {
+    if (!selectedVenueId) {
       setDepartments([])
       onDepartmentsLoad([])
+      return
+    }
+    // The lookup is non-critical: abort on unmount/venue change and swallow a
+    // stale, aborted or failed response so it can never update an unmounted
+    // panel or surface as an unhandled rejection (#339).
+    const controller = new AbortController()
+    let cancelled = false
+    fetch(`/api/admin/departments?venueId=${selectedVenueId}`, { signal: controller.signal })
+      .then((r) => r.json())
+      .then((deps: Department[]) => {
+        if (cancelled) return
+        setDepartments(deps)
+        onDepartmentsLoad(deps)
+      })
+      .catch(() => {
+        // Leave the picker as-is; a failed department lookup is not fatal.
+      })
+    return () => {
+      cancelled = true
+      controller.abort()
     }
   }, [selectedVenueId])
 

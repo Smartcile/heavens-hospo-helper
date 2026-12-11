@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -59,15 +59,30 @@ function clonePeriod(period: PeriodFixture): PeriodFixture {
   return JSON.parse(JSON.stringify(period)) as PeriodFixture
 }
 
-function ok(body: unknown) {
-  return Promise.resolve({ ok: true, json: async () => body } as Response)
+// A complete Response-shaped mock: a relative-URL fetch that escapes the mock
+// would hit the real Node fetch, so every mocked route answers with a full
+// Response (status/headers included).
+function ok(body: unknown, onJson?: () => void) {
+  return Promise.resolve({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => { onJson?.(); return body },
+  } as Response)
 }
+
+const DEPARTMENTS = [{ id: 'dept-1', name: 'KITCHEN', venueId: 'v1' }]
 
 type FetchCall = [RequestInfo | URL, RequestInit | undefined]
 
 let fetchCalls: FetchCall[]
 let activePeriod: PeriodFixture
 let putFails = false
+// Deterministic completion tracking for the departments fetch: every response
+// that was requested must also be consumed before a test ends.
+let departmentsStarted = 0
+let departmentsSettled = 0
 
 function applyPut(period: PeriodFixture, init?: RequestInit) {
   const body = JSON.parse(String(init?.body ?? '{}')) as {
@@ -98,18 +113,34 @@ function applyPut(period: PeriodFixture, init?: RequestInit) {
 function installFetch() {
   fetchCalls = []
   putFails = false
+  departmentsStarted = 0
+  departmentsSettled = 0
   activePeriod = clonePeriod(PERIOD)
   vi.spyOn(global, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     fetchCalls.push([input, init])
     const url = String(input)
     if (url.startsWith('/api/admin/budget?')) return ok({ period: activePeriod, events: null })
-    if (url.startsWith('/api/admin/departments')) return ok([])
+    if (url.startsWith('/api/admin/departments')) {
+      departmentsStarted += 1
+      return ok(DEPARTMENTS, () => { departmentsSettled += 1 })
+    }
     if (url.startsWith('/api/admin/budget/p1') && init?.method === 'PUT') {
-      if (putFails) return Promise.resolve({ ok: false, json: async () => ({}) } as Response)
+      if (putFails) return Promise.resolve({ ok: false, status: 500, statusText: 'SERVER ERROR', headers: new Headers(), json: async () => ({}) } as Response)
       applyPut(activePeriod, init)
       return ok({ period: activePeriod })
     }
     return ok([])
+  })
+}
+
+// Wait for the setup panel's departments lookup to run to completion. The panel
+// unmounts while the page reloads and remounts when `loading` clears, so after a
+// SAVE there is a second lookup; this waits until its response has been consumed
+// instead of just counting fetch calls.
+async function waitForDepartmentsSettled() {
+  await waitFor(() => {
+    expect(departmentsStarted).toBeGreaterThanOrEqual(2)
+    expect(departmentsSettled).toBe(departmentsStarted)
   })
 }
 
@@ -127,12 +158,21 @@ describe('BudgetPageClient', () => {
   })
 
   afterEach(() => {
+    // Unmount BEFORE the fetch/console mocks are restored. RTL registers its
+    // auto-cleanup hook at import time, so under Vitest's stack hook ordering
+    // (and an awaited afterEach) it runs AFTER this hook — leaving a window
+    // where an in-flight load() can remount the panel and call the restored
+    // real Node fetch with a relative URL (Vitest unhandled rejection).
+    cleanup()
     vi.restoreAllMocks()
   })
 
   it('renders without crashing with required props', () => {
     vi.mocked(global.fetch).mockResolvedValue({
       ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Headers({ 'content-type': 'application/json' }),
       json: async () => [],
     } as Response)
     const { container } = render(
@@ -144,6 +184,9 @@ describe('BudgetPageClient', () => {
   it('renders for MANAGER role', () => {
     vi.mocked(global.fetch).mockResolvedValue({
       ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Headers({ 'content-type': 'application/json' }),
       json: async () => [],
     } as Response)
     const { container } = render(
@@ -203,13 +246,12 @@ describe('BudgetPageClient', () => {
       expect(revenueForClosed.amount).toBe(0)
     })
 
-    // SAVE reloads the period, which remounts the setup panel and fires its
-    // departments fetch again. Let that settle while fetch is still mocked so
-    // no real request escapes after the test (and the mocks are restored).
-    await waitFor(() => {
-      const departmentCalls = fetchCalls.filter(([url]) => String(url).startsWith('/api/admin/departments'))
-      expect(departmentCalls.length).toBeGreaterThanOrEqual(2)
-    })
+    // SAVE reloads the period before it reports SAVED, so waiting for the
+    // terminal message keeps no load() in flight when the test ends. The reload
+    // remounts the setup panel and fires its departments fetch again; wait for
+    // that response to be consumed too (a real completion, not a call count).
+    await waitFor(() => expect(screen.getByText('SAVED')).toBeTruthy())
+    await waitForDepartmentsSettled()
   })
 
   it('SAVE sends a typed label and a cleared pin', async () => {
@@ -228,6 +270,8 @@ describe('BudgetPageClient', () => {
       expect(body.days.find((d: { id: string }) => d.id === 'd1')).toMatchObject({ label: 'PRIVATE FUNCTION' })
       expect(body.days.find((d: { id: string }) => d.id === 'd2')).toMatchObject({ pinnedAmount: null })
     })
+    await waitFor(() => expect(screen.getByText('SAVED')).toBeTruthy())
+    await waitForDepartmentsSettled()
   })
 
   it('typing a decimal pin keystroke by keystroke keeps the cents (not 125)', async () => {
@@ -250,6 +294,8 @@ describe('BudgetPageClient', () => {
       const day = body.days.find((d: { id: string }) => d.id === 'd1')
       expect(day.pinnedAmount).toBe(12.5)
     })
+    await waitFor(() => expect(screen.getByText('SAVED')).toBeTruthy())
+    await waitForDepartmentsSettled()
   })
 
   it('typing a pin regenerates and GENERATE sends the day payload', async () => {
@@ -267,6 +313,8 @@ describe('BudgetPageClient', () => {
         isWorkingDay: true, pinnedAmount: 5000,
       })
     })
+    // GENERATE is terminal (no reload follows), so the message is the last write.
+    await waitFor(() => expect(screen.getByText('GENERATED')).toBeTruthy())
   })
 
   it('prompts on legacy saved amounts and KEEP AS PINS persists them as exact pins', async () => {
@@ -296,6 +344,9 @@ describe('BudgetPageClient', () => {
     expect(activePeriod.days.find((d) => d.id === 'd1')?.pinnedAmount).toBe(12000)
     await waitFor(() => expect(screen.queryByText(/SAVED REVENUE DIFFERS/)).toBeNull())
     expect(screen.getByLabelText('PIN DAY 1')).toHaveValue('12000')
+    // KEEP AS PINS reloads before its terminal message, then the panel remounts.
+    await waitFor(() => expect(screen.getByText('SAVED LEGACY AMOUNTS AS PINS')).toBeTruthy())
+    await waitForDepartmentsSettled()
   })
 
   it('prompts on legacy saved amounts and REGENERATE persists the grid, labels and notes', async () => {
@@ -318,6 +369,9 @@ describe('BudgetPageClient', () => {
 
     expect(activePeriod.allocations.find((a) => a.budgetDayId === 'd1')?.amount).toBe(15000)
     await waitFor(() => expect(screen.queryByText(/SAVED REVENUE DIFFERS/)).toBeNull())
+    // REGENERATE reloads before its terminal message, then the panel remounts.
+    await waitFor(() => expect(screen.getByText('REGENERATED FROM WEIGHTS')).toBeTruthy())
+    await waitForDepartmentsSettled()
   })
 
   it('a failed legacy save keeps the error and the prompt so nothing is overwritten', async () => {
@@ -380,6 +434,7 @@ describe('BudgetPageClient', () => {
     render(<BudgetPageClient role="MANAGER" sessionVenueId="v1" year={2026} month={12} />)
     expect(await screen.findByLabelText('PIN DAY 1')).toHaveValue('1000')
     expect(screen.queryByText(/SAVED REVENUE DIFFERS/)).toBeNull()
+    await waitForDepartmentsSettled()
   })
 
   it('does not prompt when the month has no stored allocations', async () => {
