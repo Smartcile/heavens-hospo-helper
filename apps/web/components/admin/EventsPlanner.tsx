@@ -12,6 +12,7 @@ import { EventBuilder, type BeoRefs, type EventDetail } from '@/components/admin
 import { summariseBlock } from '@/lib/beo-blocks'
 import { areaOptionLabel } from '@/lib/area-combinations'
 import { useBlockLibrary } from '@/lib/use-block-library'
+import { getActiveVenueId } from '@/lib/active-venue'
 
 interface EventListItem {
   id: string
@@ -63,7 +64,7 @@ export function EventsPlanner({
   initialEventId?: string | null
   onInitialOpened?: () => void
 }) {
-  const venueId = defaultVenueId || sessionVenueId
+  const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const library = useBlockLibrary(`/api/admin/beo-block-defs?venueId=${venueId}`)
 
   const [events, setEvents] = useState<EventListItem[]>([])
@@ -208,7 +209,7 @@ export function EventsPlanner({
       <div className="flex items-center gap-2 flex-wrap">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">EVENTS / BEO</h1>
         <div className="flex-1" />
-        <Button size="sm" onClick={() => setCreateOpen(true)}>+ NEW EVENT</Button>
+        <Button size="sm" onClick={() => setCreateOpen(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW EVENT</Button>
       </div>
 
       <div className="flex items-end gap-2 flex-wrap">
@@ -285,7 +286,7 @@ export function EventsPlanner({
           {error && <p className="font-mono text-xs text-danger uppercase">{error}</p>}
           <div className="flex justify-end gap-2 pt-1">
             <Button size="sm" variant="ghost" onClick={() => setCreateOpen(false)}>CANCEL</Button>
-            <Button size="sm" onClick={createEvent} loading={creating} disabled={!newName.trim()}>CREATE</Button>
+            <Button size="sm" onClick={createEvent} loading={creating} disabled={!newName.trim() || !venueId}>CREATE</Button>
           </div>
         </div>
       </Modal>

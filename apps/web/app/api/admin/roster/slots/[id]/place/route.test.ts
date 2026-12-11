@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, resolveScopedVenueId } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, resolveScopedVenueId, requireScopedVenueId } = vi.hoisted(() => ({
   prisma: {
     rosterSlot: { findUnique: vi.fn() },
     staff: { findMany: vi.fn() },
@@ -11,13 +11,18 @@ const { prisma, getServerSession, guardAccess, resolveScopedVenueId } = vi.hoist
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   resolveScopedVenueId: vi.fn(),
+  requireScopedVenueId: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
+vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId, requireScopedVenueId }))
+vi.mock('@/lib/venue-guard.server', () => ({
+  venueScopeErrorResponse: (error: string) =>
+    ({ status: error === 'VENUE_REQUIRED' ? 400 : 403, json: async () => ({ error }) }) as unknown as Response,
+}))
 
 import { POST } from './route'
 
@@ -45,6 +50,7 @@ beforeEach(() => {
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
+  requireScopedVenueId.mockReturnValue({ venueId: 'v1' })
   prisma.rosterSlot.findUnique.mockResolvedValue(slot())
   prisma.staff.findMany.mockResolvedValue([{ id: 's1', departmentId: 'd1' }])
   prisma.position.findFirst.mockResolvedValue({ id: 'p1' })
@@ -116,7 +122,7 @@ describe('POST /api/admin/roster/slots/[id]/place', () => {
   })
 
   it('refuses a cross-venue slot', async () => {
-    resolveScopedVenueId.mockReturnValue({ venueId: 'v2' })
+    requireScopedVenueId.mockReturnValue({ venueId: 'v2' })
     expect((await POST(req({ date: '2026-11-16', staffIds: ['s1'] }), params)).status).toBe(403)
   })
 })

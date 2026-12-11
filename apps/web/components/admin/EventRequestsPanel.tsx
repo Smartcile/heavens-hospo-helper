@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
+import { getActiveVenueId } from '@/lib/active-venue'
 
 export function EventRequestsPanel({
   sessionVenueId,
@@ -15,7 +16,7 @@ export function EventRequestsPanel({
   defaultVenueId?: string | null
   onOpenEvent: (eventId: string) => void
 }) {
-  const venueId = defaultVenueId || sessionVenueId
+  const venueId = getActiveVenueId('', sessionVenueId, defaultVenueId)
 
   const [requests, setRequests] = useState<
     {

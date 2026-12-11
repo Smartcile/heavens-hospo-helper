@@ -6,6 +6,8 @@ import { guardAccess } from '@/lib/permissions'
 import { createEnquiry } from '@/lib/enquiries.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
 import { eventInclude } from '@/lib/events.server'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 /**
  * GET  /api/admin/enquiries?venueId= — this venue's enquiries (status ENQUIRY).
@@ -40,13 +42,13 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
-  const venueId =
-    session.user.role === 'MANAGER'
-      ? session.user.venueId
-      : typeof body.venueId === 'string'
-        ? body.venueId
-        : session.user.venueId
-  if (!venueId) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
+  const scoped = requireScopedVenueId(
+    session,
+    req,
+    typeof body.venueId === 'string' ? body.venueId : null,
+  )
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const venueId = scoped.venueId
 
   const name = String(body.name ?? '').trim()
   if (!name) return NextResponse.json({ error: 'Name is required' }, { status: 400 })

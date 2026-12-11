@@ -7,6 +7,8 @@ import { guardAccess } from '@/lib/permissions'
 import { issueGiftCardPdf } from '@/lib/gift-card-issue'
 import { logGiftCardEvent } from '@/lib/gift-card-history'
 import { remainingBalance } from '@/lib/gift-card-redemption'
+import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -53,8 +55,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const denied = await guardAccess(session, req, 'performance.giftcards.issue')
   if (denied) return denied
 
+  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
   const card = await prisma.giftCard.findFirst({
-    where: { id: params.id, venueId: session.user.venueId, deletedAt: null },
+    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
   })
   if (!card) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 

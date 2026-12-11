@@ -124,3 +124,22 @@ describe('RecipesClient — volume/weight display mode', () => {
     expect(values).not.toContain('u-cup') // CUP — a COUNT item can't be measured by volume here
   })
 })
+
+describe('RecipesClient — ALL VENUES', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockFetch()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('disables IMPORT and + ADD when the page passes an empty active venue', async () => {
+    render(<RecipesClient role="ADMIN" sessionVenueId="home" defaultVenueId="" />)
+    await waitFor(() => expect(screen.getByText('PIZZA DOUGH')).toBeTruthy())
+
+    expect((screen.getByRole('button', { name: /IMPORT/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '+ ADD' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+})

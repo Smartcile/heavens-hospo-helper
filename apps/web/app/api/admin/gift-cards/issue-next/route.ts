@@ -4,6 +4,8 @@ import { authOptions } from '@/lib/auth'
 import { issuePremade } from '@/lib/gift-cards'
 import { logGiftCardEvent } from '@/lib/gift-card-history'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 /**
  * POST /api/admin/gift-cards/issue-next
@@ -23,8 +25,11 @@ export async function POST(req: NextRequest) {
   const amount = Number(body.amount)
   if (!amount || amount <= 0) return NextResponse.json({ error: 'Amount is required' }, { status: 400 })
 
+  const scoped = requireScopedVenueId(session, req)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
   try {
-    const card = await issuePremade(session.user.venueId, {
+    const card = await issuePremade(scoped.venueId, {
       amount,
       customerName: body.customerName ?? null,
       customerEmail: body.customerEmail ?? null,

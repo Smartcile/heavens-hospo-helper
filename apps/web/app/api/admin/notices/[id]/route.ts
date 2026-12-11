@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { cleanNoticeAudiences } from '@/lib/notice-audience'
 
 interface Params {
@@ -20,7 +22,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     include: { calendarNotification: { select: { id: true } } },
   })
   if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && existing.venueId !== session.user.venueId) {
+  const scoped = requireScopedVenueId(session, req)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (existing.venueId !== scoped.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   // A calendar notification is edited as a whole (Notice + date/visibility) in
@@ -59,7 +63,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     include: { calendarNotification: { select: { id: true, deletedAt: true } } },
   })
   if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && existing.venueId !== session.user.venueId) {
+  const scoped = requireScopedVenueId(session, _req)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  if (existing.venueId !== scoped.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

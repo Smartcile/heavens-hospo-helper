@@ -66,6 +66,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [isCreating, setIsCreating] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
   const [recipeSearch, setRecipeSearch] = useState('')
   const [importOpen, setImportOpen] = useState(false)
 
@@ -305,6 +306,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
 
   async function handleSave() {
     if (!formName.trim()) return
+    setSaveError('')
     setSaving(true)
     const body: any = {
       name: formName.trim().toUpperCase(),
@@ -323,9 +325,17 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     if (isCreating) {
       const r = await fetch('/api/admin/recipes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       if (r.ok) { const created = await r.json(); setSelectedId(created.id); setIsCreating(false); await load() }
+      else {
+        const d = await r.json().catch(() => ({}))
+        setSaveError(String(d.error ?? 'SAVE FAILED').toUpperCase())
+      }
     } else if (selectedId) {
       const r = await fetch(`/api/admin/recipes/${selectedId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       if (r.ok) await load()
+      else {
+        const d = await r.json().catch(() => ({}))
+        setSaveError(String(d.error ?? 'SAVE FAILED').toUpperCase())
+      }
     }
     setSaving(false)
   }
@@ -369,15 +379,16 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">RECIPES</h1>
-        <Button size="sm" variant="ghost" onClick={() => setImportOpen(true)}>⬆ IMPORT</Button>
+        <Button size="sm" variant="ghost" onClick={() => setImportOpen(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>⬆ IMPORT</Button>
       </div>
+      {saveError && <p className="font-mono text-xs uppercase text-danger">{saveError}</p>}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-3">
           <ListBox
             title="ITEMS"
             count={recipes.length}
-            action={<Button size="sm" onClick={() => { setSelectedId(null); setIsCreating(true); resetForm() }}>+ ADD</Button>}
+            action={<Button size="sm" onClick={() => { setSelectedId(null); setIsCreating(true); resetForm() }} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ ADD</Button>}
           >
             <div className="p-2">
               <Input value={recipeSearch} onChange={(e) => setRecipeSearch(e.target.value.toUpperCase())} placeholder="SEARCH..." />
@@ -530,7 +541,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                 </div>
 
                 <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
-                  <Button onClick={handleSave} disabled={saving || !formName.trim()}>
+                  <Button onClick={handleSave} disabled={saving || !formName.trim() || !venueId}>
                     {saving ? 'SAVING...' : 'SAVE'}
                   </Button>
                   {!isCreating && <Button variant="danger" size="sm" onClick={handleDelete}>DELETE</Button>}

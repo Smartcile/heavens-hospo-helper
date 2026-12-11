@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { cleanNoticeAudiences, noticeAppliesTo, type NoticeAudienceKind } from '@/lib/notice-audience'
 
 export async function GET(req: NextRequest) {
@@ -110,12 +112,16 @@ export async function POST(req: NextRequest) {
   if (!title?.trim() || !text?.trim()) {
     return NextResponse.json({ error: 'Title and body are required' }, { status: 400 })
   }
-  const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId
-  if (!venueScope) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
+  const venueScope = requireScopedVenueId(
+    session,
+    req,
+    typeof venueId === 'string' ? venueId : null,
+  )
+  if ('error' in venueScope) return venueScopeErrorResponse(venueScope.error)
 
   const notice = await prisma.notice.create({
     data: {
-      venueId: venueScope,
+      venueId: venueScope.venueId,
       departmentId: departmentId || null,
       title: title.trim(),
       body: text.trim(),

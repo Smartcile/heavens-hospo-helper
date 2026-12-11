@@ -64,7 +64,7 @@ const STATUS_COLORS: Record<string, string> = {
   EXPIRED: 'text-danger',
 }
 
-export function GiftCardsClient({ defaultYear }: { defaultYear?: string }) {
+export function GiftCardsClient({ defaultYear, venueId }: { defaultYear?: string; venueId: string }) {
   const [cards, setCards] = useState<GiftCard[]>([])
   const [templates, setTemplates] = useState<GiftCardTemplate[]>([])
   const [loading, setLoading] = useState(true)
@@ -103,14 +103,15 @@ export function GiftCardsClient({ defaultYear }: { defaultYear?: string }) {
 
   const load = useCallback(async () => {
     setLoading(true)
-    const params = new URLSearchParams()
+    const params = new URLSearchParams({ venueId })
     if (statusFilter) params.set('status', statusFilter)
     if (search) params.set('search', search)
     if (yearFilter) params.set('year', yearFilter)
+    const venueParam = `?venueId=${encodeURIComponent(venueId)}`
     const [cardsRes, templatesRes, nextRes] = await Promise.all([
       fetch(`/api/admin/gift-cards?${params}`),
-      fetch('/api/admin/gift-card-templates'),
-      fetch('/api/admin/gift-cards/next-number'),
+      fetch(`/api/admin/gift-card-templates${venueParam}`),
+      fetch(`/api/admin/gift-cards/next-number${venueParam}`),
     ])
     if (cardsRes.ok) setCards(await cardsRes.json())
     if (templatesRes.ok) setTemplates(await templatesRes.json())
@@ -119,7 +120,7 @@ export function GiftCardsClient({ defaultYear }: { defaultYear?: string }) {
       setNextDraft(d?.draft ?? null)
     }
     setLoading(false)
-  }, [search, statusFilter, yearFilter])
+  }, [search, statusFilter, yearFilter, venueId])
 
   useEffect(() => { load() }, [load])
 

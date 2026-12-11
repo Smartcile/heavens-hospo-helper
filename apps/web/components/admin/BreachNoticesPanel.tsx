@@ -71,6 +71,7 @@ export function BreachNoticesPanel({
   defaultVenueId?: string
 }) {
   const [items, setItems] = useState<BreachNoticeRow[]>([])
+  const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [canReview, setCanReview] = useState(false)
@@ -84,11 +85,16 @@ export function BreachNoticesPanel({
   const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
 
   function venueQuery(): string {
-    const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
     return venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''
   }
 
   async function load() {
+    if (!venueId) {
+      setItems([])
+      setLoading(false)
+      setError('')
+      return
+    }
     const r = await fetch(`/api/admin/breach-notices${venueQuery()}`)
     if (!r.ok) {
       setError(r.status === 403 ? 'YOU DO NOT HAVE ACCESS TO BREACH NOTICES' : 'COULD NOT LOAD NOTICES')
@@ -179,6 +185,14 @@ export function BreachNoticesPanel({
       filename: url.split('/').pop() || 'ticket.pdf',
       title: 'TICKET PDF',
     })
+  }
+
+  if (!venueId) {
+    return (
+      <p className="font-mono text-xs uppercase border border-warning px-3 py-2 text-warning">
+        SELECT A VENUE IN THE LEFT PANEL TO VIEW BREACH NOTICES
+      </p>
+    )
   }
 
   return (

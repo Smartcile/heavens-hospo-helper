@@ -167,7 +167,11 @@ export function SettingsClient({
   }, [venueId])
 
   useEffect(() => {
-    const params = venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''
+    if (!venueId) {
+      setExtKeys([])
+      return
+    }
+    const params = `?venueId=${encodeURIComponent(venueId)}`
     fetch(`/api/admin/api-keys${params}`)
       .then((r) => (r.ok ? r.json() : []))
       .then(setExtKeys)

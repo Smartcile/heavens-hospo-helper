@@ -3,7 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { validateRosterSlot } from '@/lib/roster-slot'
-import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { guardAccess } from '@/lib/permissions'
 
 // Reusable working slots (shift presets: role + time window + headcount).
@@ -54,8 +55,8 @@ export async function POST(req: NextRequest) {
     sortOrder?: number
   }
 
-  const scoped = resolveScopedVenueId(session, req, requestedVenueId)
-  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const scoped = requireScopedVenueId(session, req, requestedVenueId)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const { venueId } = scoped
 
   const errors = validateRosterSlot({ name, startTime, endTime, breakMinutes, headcount })

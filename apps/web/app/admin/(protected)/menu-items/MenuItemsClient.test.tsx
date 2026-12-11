@@ -23,8 +23,8 @@ describe('MenuItemsClient', () => {
   beforeEach(() => {
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
-      if (url === '/api/admin/menu-items' && init?.method === 'PUT') return json({ ...ITEM })
-      if (url === '/api/admin/menu-items') return json([ITEM])
+      if (url.startsWith('/api/admin/menu-items') && init?.method === 'PUT') return json({ ...ITEM })
+      if (url.startsWith('/api/admin/menu-items')) return json([ITEM])
       if (url.startsWith('/api/admin/recipes')) return json([{ id: 'r1', name: 'BATTER' }])
       return json([])
     })
@@ -36,7 +36,7 @@ describe('MenuItemsClient', () => {
 
   it('lists a recipe-less product and saves it with recipeId: null', async () => {
     const fetchMock = vi.mocked(global.fetch)
-    render(<MenuItemsClient />)
+    render(<MenuItemsClient sessionVenueId="v1" />)
 
     await waitFor(() => expect(screen.getByText('FISH & CHIPS')).toBeTruthy())
     expect(screen.getByText(/NO RECIPE/)).toBeTruthy()
@@ -55,5 +55,28 @@ describe('MenuItemsClient', () => {
       expect(body.recipeId).toBeNull()
       expect(body.name).toBe('FISH & CHIPS')
     })
+  })
+})
+
+describe('MenuItemsClient — ALL VENUES', () => {
+  beforeEach(() => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/menu-items')) return json([ITEM])
+      if (url.startsWith('/api/admin/recipes')) return json([{ id: 'r1', name: 'BATTER' }])
+      return json([])
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('disables IMPORT and + ADD when the page passes an empty active venue', async () => {
+    render(<MenuItemsClient role="ADMIN" sessionVenueId="home" defaultVenueId="" />)
+    await waitFor(() => expect(screen.getByText('FISH & CHIPS')).toBeTruthy())
+
+    expect((screen.getByRole('button', { name: '⬆ IMPORT' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '+ ADD' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })

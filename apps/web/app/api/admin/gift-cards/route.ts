@@ -5,6 +5,8 @@ import { prisma } from '@hospo-ops/db'
 import { premadeCards } from '@/lib/gift-cards'
 import { giftCardSortValue } from '@/lib/gift-card-numbers'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -17,7 +19,11 @@ export async function GET(req: NextRequest) {
   const search = url.searchParams.get('search')
   const year = url.searchParams.get('year')
 
-  const where: Record<string, unknown> = { venueId: session.user.venueId, deletedAt: null }
+  const where: Record<string, unknown> = { deletedAt: null }
+
+  const scoped = resolveScopedVenueId(session, req, url.searchParams.get('venueId'))
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  where.venueId = scoped.venueId
 
   if (status) where.status = status.toUpperCase()
   if (year) where.number = { startsWith: year }
@@ -55,15 +61,17 @@ export async function POST(req: NextRequest) {
 
   // Premake ONE blank draft — the next number in the current year's series.
   // Issuing never invents numbers; it consumes these premade drafts.
+  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   let numbers: string[]
   try {
-    numbers = await premadeCards(session.user.venueId, 1)
+    numbers = await premadeCards(scoped.venueId, 1)
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 400 })
   }
 
   const card = await prisma.giftCard.findFirst({
-    where: { venueId: session.user.venueId, number: numbers[0], deletedAt: null },
+    where: { venueId: scoped.venueId, number: numbers[0], deletedAt: null },
   })
 
   return NextResponse.json(card, { status: 201 })

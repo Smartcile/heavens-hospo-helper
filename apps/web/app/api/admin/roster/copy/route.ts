@@ -5,7 +5,8 @@ import { prisma } from '@hospo-ops/db'
 import { mondayOf } from '@/lib/date-nav'
 import { buildCopyWeekRows, isDateKey, normaliseApplyMode, weekRange } from '@/lib/roster-template'
 import { writeShiftWeek, type DraftShiftData } from '@/lib/roster-week.server'
-import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { guardAccess } from '@/lib/permissions'
 
 // Copy one week's roster directly onto another. ADD appends to the target
@@ -24,8 +25,8 @@ export async function POST(req: NextRequest) {
     mode?: string
   }
 
-  const scoped = resolveScopedVenueId(session, req, requestedVenueId)
-  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const scoped = requireScopedVenueId(session, req, requestedVenueId)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const { venueId } = scoped
 
   if (!isDateKey(sourceStart) || !isDateKey(targetStart)) {

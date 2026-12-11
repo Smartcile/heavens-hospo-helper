@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { resolveScopedVenueId } from '@/lib/venue-scope'
 import type { GiftCardHistoryEvent } from '@/lib/gift-card-history'
 
 /**
@@ -17,8 +18,12 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   const denied = await guardAccess(session, _req, 'performance.giftcards.view')
   if (denied) return denied
 
+  const scoped = resolveScopedVenueId(session, _req, _req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const venueId = scoped.venueId
+
   const card = await prisma.giftCard.findFirst({
-    where: { id: params.id, venueId: session.user.venueId, deletedAt: null },
+    where: { id: params.id, venueId, deletedAt: null },
   })
   if (!card) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
@@ -29,7 +34,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     // wooOrderId links to the LOCAL WooOrder row (uuid) — the numeric store
     // id lives on WooOrder.wooOrderId and drives the SyncLog lookup below.
     const orderRow = await prisma.wooOrder.findFirst({
-      where: { id: String(card.wooOrderId), venueId: session.user.venueId, deletedAt: null },
+      where: { id: String(card.wooOrderId), venueId, deletedAt: null },
       include: {
         items: {
           select: {
@@ -49,7 +54,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
       const syncLogs = storeOrderId
         ? await prisma.syncLog.findMany({
             where: {
-              venueId: session.user.venueId,
+              venueId,
               entity: 'ORDER',
               externalId: storeOrderId,
               deletedAt: null,

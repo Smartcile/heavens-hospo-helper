@@ -176,6 +176,16 @@ export function TrainingStatusClient({
   }
 
   async function loadWarnings() {
+    if (!venueId) {
+      setWarnings([])
+      setWarningFolders([])
+      setWarningStaff([])
+      setWarningGuides([])
+      setCanAssign(false)
+      setCanSignOff(false)
+      setWarningsError('')
+      return
+    }
     const venueQuery = venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''
     const res = await fetch(`/api/admin/guide-warnings${venueQuery}`)
     if (!res.ok) {
@@ -204,6 +214,14 @@ export function TrainingStatusClient({
     async function load() {
       setLoading(true)
       setReviewsError('')
+      if (!venueId) {
+        setData(null)
+        setPendingReviews([])
+        setDismissedReviews([])
+        await loadWarnings()
+        setLoading(false)
+        return
+      }
       const venueQuery = venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''
       const [statusRes, reviewsRes] = await Promise.all([
         fetch(`/api/admin/training/status${venueQuery}`),
@@ -574,6 +592,14 @@ export function TrainingStatusClient({
           </button>
         </div>
       </div>
+    )
+  }
+
+  if (!venueId) {
+    return (
+      <p className="font-mono text-xs uppercase border border-warning px-3 py-2 text-warning">
+        SELECT A VENUE IN THE LEFT PANEL TO VIEW TRAINING STATUS
+      </p>
     )
   }
 

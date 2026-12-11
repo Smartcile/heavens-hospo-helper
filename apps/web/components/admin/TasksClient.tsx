@@ -835,7 +835,7 @@ export function TasksClient({ role, sessionVenueId, defaultVenueId }: { role: st
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest">TASKS &amp; CHECKLISTS</h1>
         <div className="flex items-center gap-2">
           <Button variant="ghost" size="sm" onClick={() => setPdfOpen(true)}>⬇ PDF</Button>
-          <Button variant="ghost" size="sm" onClick={() => setImportOpen(true)}>⬆ IMPORT</Button>
+          <Button variant="ghost" size="sm" onClick={() => setImportOpen(true)} disabled={!activeVenueId} title={!activeVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>⬆ IMPORT</Button>
         </div>
       </div>
 

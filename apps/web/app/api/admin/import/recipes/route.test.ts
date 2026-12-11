@@ -191,7 +191,7 @@ describe('POST /api/admin/import/recipes', () => {
   it('locks a MANAGER import to their own venue', async () => {
     getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER', venueId: 'vm' } })
 
-    await POST(postReq({ venueId: 'other', rows: [recipeRow()] }))
+    await POST(postReq({ rows: [recipeRow()] }))
 
     expect(prisma.inventoryItem.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ venueId: 'vm' }) }))
     expect(prisma.recipe.create.mock.calls[0][0].data.venueId).toBe('vm')

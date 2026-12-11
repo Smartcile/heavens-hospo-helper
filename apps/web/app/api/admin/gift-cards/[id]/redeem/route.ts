@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { redeemGiftCard } from '@/lib/gift-card-redemption.server'
 
 /**
@@ -15,8 +17,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const denied = await guardAccess(session, req, 'performance.giftcards.redeem')
   if (denied) return denied
 
+  const scoped = requireScopedVenueId(session, req)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
   const body = await req.json().catch(() => null)
   const actor = session.user.name || session.user.email || session.user.id
-  const result = await redeemGiftCard(session.user.venueId, params.id, body?.amount, { actor })
+  const result = await redeemGiftCard(scoped.venueId, params.id, body?.amount, { actor })
   return NextResponse.json(result.body, { status: result.status })
 }

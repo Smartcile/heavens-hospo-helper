@@ -161,6 +161,13 @@ export function MeetingsClient({ role, sessionVenueId, defaultVenueId, canManage
   const [preview, setPreview] = useState<MeetingMetricsPreviewDTO | null>(null)
 
   async function load() {
+    if (!venueId) {
+      setMeetings([])
+      setTemplates([])
+      setStaff([])
+      setLoading(false)
+      return
+    }
     setLoading(true)
     setError('')
     try {
@@ -479,6 +486,14 @@ export function MeetingsClient({ role, sessionVenueId, defaultVenueId, canManage
           </button>
         ))}
       </div>
+    )
+  }
+
+  if (!venueId) {
+    return (
+      <p className="font-mono text-xs uppercase border border-warning px-3 py-2 text-warning">
+        SELECT A VENUE IN THE LEFT PANEL TO VIEW MEETINGS
+      </p>
     )
   }
 

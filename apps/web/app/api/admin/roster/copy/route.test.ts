@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, resolveScopedVenueId, releaseSeatForShift } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, resolveScopedVenueId, requireScopedVenueId, releaseSeatForShift } = vi.hoisted(() => ({
   prisma: {
     shift: { findMany: vi.fn(), update: vi.fn(), createMany: vi.fn() },
     staff: { findMany: vi.fn() },
@@ -10,6 +10,7 @@ const { prisma, getServerSession, guardAccess, resolveScopedVenueId, releaseSeat
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   resolveScopedVenueId: vi.fn(),
+  requireScopedVenueId: vi.fn(),
   releaseSeatForShift: vi.fn(),
 }))
 
@@ -17,7 +18,11 @@ vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
+vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId, requireScopedVenueId }))
+vi.mock('@/lib/venue-guard.server', () => ({
+  venueScopeErrorResponse: (error: string) =>
+    ({ status: error === 'VENUE_REQUIRED' ? 400 : 403, json: async () => ({ error }) }) as unknown as Response,
+}))
 vi.mock('@/lib/open-shifts.server', () => ({ releaseSeatForShift }))
 
 import { POST } from './route'
@@ -42,6 +47,7 @@ beforeEach(() => {
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
+  requireScopedVenueId.mockReturnValue({ venueId: 'v1' })
   prisma.shift.findMany.mockResolvedValue([sourceShift()])
   prisma.staff.findMany.mockResolvedValue([{ id: 's1', departmentId: 'd1' }])
   prisma.shift.update.mockResolvedValue({})

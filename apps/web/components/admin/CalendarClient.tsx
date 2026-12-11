@@ -642,7 +642,7 @@ export function CalendarClient({
             <div>
               <div className="flex items-center justify-between mb-2">
                 <div className="font-mono text-xs uppercase tracking-wider text-grey-light">NOTIFICATIONS</div>
-                {canNotify && (
+                {canNotify && venueId && (
                   <button
                     onClick={() => { setEditNotification(null); setNotificationOpen(true) }}
                     className="font-mono text-2xs uppercase text-accent hover:text-white transition-colors"

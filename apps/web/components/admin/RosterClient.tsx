@@ -886,9 +886,9 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
           <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="NAME..." className="w-40" />
           {tab === 'staff' && (
             <>
-              <Button size="sm" variant="ghost" onClick={() => setShowTemplates(true)}>TEMPLATES</Button>
-              <Button size="sm" variant="ghost" onClick={() => setShowCopyWeek(true)}>COPY WEEK</Button>
-              <Button size="sm" variant="ghost" onClick={() => setShowSlots(true)}>SLOTS</Button>
+              <Button size="sm" variant="ghost" onClick={() => setShowTemplates(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>TEMPLATES</Button>
+              <Button size="sm" variant="ghost" onClick={() => setShowCopyWeek(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>COPY WEEK</Button>
+              <Button size="sm" variant="ghost" onClick={() => setShowSlots(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>SLOTS</Button>
             </>
           )}
           <Button size="sm" variant="ghost" onClick={printRoster}>PRINT</Button>
@@ -1245,7 +1245,7 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
         />
       )}
 
-      {showTemplates && (
+      {showTemplates && venueId && (
         <RosterTemplatesModal
           venueId={venueId}
           weekStart={mondayOf(weekStart)}
@@ -1254,7 +1254,7 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
         />
       )}
 
-      {showCopyWeek && (
+      {showCopyWeek && venueId && (
         <RosterCopyWeekModal
           venueId={venueId}
           sourceStart={mondayOf(weekStart)}
@@ -1263,7 +1263,7 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
         />
       )}
 
-      {showSlots && (
+      {showSlots && venueId && (
         <RosterSlotsModal
           venueId={venueId}
           positions={positions}
