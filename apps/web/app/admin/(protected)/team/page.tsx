@@ -3,20 +3,15 @@ import { authOptions } from '@/lib/auth'
 import { cookies } from 'next/headers'
 import { prisma } from '@hospo-ops/db'
 import { resolveAccess } from '@/lib/permissions'
-import { resolveEffectiveVenueId } from '@/lib/venue-scope'
+import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId } from '@/lib/active-venue'
 import { TeamClient } from '@/components/admin/TeamClient'
 
 export default async function TeamPage() {
   const session = await getServerSession(authOptions)
   if (!session) return null
 
-  const cookieVenueId = cookies().get('admin-active-venue')?.value ?? null
-  const effectiveVenueId =
-    resolveEffectiveVenueId(session, cookieVenueId) ?? session.user.venueId
-  const activeVenueId =
-    session.user.role === 'MANAGER'
-      ? effectiveVenueId
-      : cookieVenueId ?? session.user.defaultVenueId ?? undefined
+  const activeVenueId = resolveActiveVenueId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
+  const effectiveVenueId = activeVenueId
 
   const staff = session.user.role === 'MANAGER'
     ? await prisma.staff.findUnique({ where: { id: session.user.id }, select: { restricted: true } })

@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server'
+import { ALL_VENUES } from '@/lib/active-venue'
 
 type SessionLike = {
   user: {
@@ -7,6 +8,12 @@ type SessionLike = {
     availableVenueIds: string[]
   }
 } | null
+
+/** Read the active-venue cookie from a request, tolerating test doubles. */
+function activeVenueCookie(req: NextRequest | null | undefined): string | null {
+  const value = req?.cookies?.get?.('admin-active-venue')?.value
+  return typeof value === 'string' ? value : null
+}
 
 /**
  * Resolve the venue a session is effectively acting on. A MANAGER uses the
@@ -37,7 +44,7 @@ export function getManagerVenueId(session: SessionLike, req: NextRequest): strin
   if (!session || !req) return null
   if (session.user.role !== 'MANAGER') return null
 
-  return resolveEffectiveVenueId(session, req.cookies.get('admin-active-venue')?.value)
+  return resolveEffectiveVenueId(session, activeVenueCookie(req))
 }
 
 /**
@@ -49,11 +56,17 @@ export function getAccessibleVenueIds(session: SessionLike): string[] {
   return session.user.availableVenueIds ?? [session.user.venueId]
 }
 
+/** True when the session may read or write the given venue. */
+export function sessionCanAccessVenue(session: SessionLike, venueId: string | null | undefined): boolean {
+  if (!session || !venueId) return false
+  return getAccessibleVenueIds(session).includes(venueId)
+}
+
 /**
  * Resolve the venue a route should operate on. A MANAGER is always bound to the
  * effective venue from the `admin-active-venue` cookie; their `requested` venue
- * is ignored. An ADMIN must name a venue they can access (falling back to their
- * home venue), otherwise the request is refused.
+ * is ignored. An ADMIN must name a venue they can access (falling back to the
+ * active-venue cookie, then their home venue), otherwise the request is refused.
  */
 export function resolveScopedVenueId(
   session: SessionLike,
@@ -67,13 +80,61 @@ export function resolveScopedVenueId(
     return venueId ? { venueId } : { error: 'FORBIDDEN' }
   }
 
-  const venueId = String(
-    requested || req.nextUrl.searchParams.get('venueId') || session.user.venueId,
+  const cookieVenueId = activeVenueCookie(req)
+  const activeVenueId =
+    cookieVenueId && cookieVenueId !== ALL_VENUES && getAccessibleVenueIds(session).includes(cookieVenueId)
+      ? cookieVenueId
+      : null
+  const rawRequested = String(
+    requested || req.nextUrl.searchParams.get('venueId') || '',
   ).trim()
-  if (!venueId) return { error: 'FORBIDDEN' }
+  const wanted = rawRequested && rawRequested !== ALL_VENUES ? rawRequested : activeVenueId || session.user.venueId
+
+  if (!wanted) return { error: 'FORBIDDEN' }
+  if (!getAccessibleVenueIds(session).includes(wanted)) return { error: 'FORBIDDEN' }
+
+  return { venueId: wanted }
+}
+
+export type RequiredVenueResult =
+  | { venueId: string }
+  | { error: 'FORBIDDEN' }
+  | { error: 'VENUE_REQUIRED' }
+
+/**
+ * The strict venue gate for routes that accept a caller-supplied `venueId`
+ * (roster publish, payroll settings/periods, timeclock, order views, …).
+ *
+ * - MANAGER: resolves their validated active venue and REFUSES a request that
+ *   names a different venue, so a manager can never write another venue.
+ * - ADMIN: the requested venue (else the active-venue cookie, else home) must
+ *   be one they can access; `all` is not a write target.
+ */
+export function requireScopedVenueId(
+  session: SessionLike,
+  req: NextRequest,
+  requested?: string | null,
+): RequiredVenueResult {
+  if (!session) return { error: 'FORBIDDEN' }
+
+  const rawRequested = typeof requested === 'string' ? requested.trim() : ''
+  const wanted = rawRequested && rawRequested !== ALL_VENUES ? rawRequested : null
+
+  if (session.user.role === 'MANAGER') {
+    const effective = getManagerVenueId(session, req)
+    if (!effective) return { error: 'FORBIDDEN' }
+    if (wanted && wanted !== effective) return { error: 'FORBIDDEN' }
+    return { venueId: effective }
+  }
 
   const accessible = getAccessibleVenueIds(session)
+  const cookieVenueId = activeVenueCookie(req)
+  const fallback =
+    cookieVenueId && cookieVenueId !== ALL_VENUES && accessible.includes(cookieVenueId)
+      ? cookieVenueId
+      : null
+  const venueId = wanted ?? fallback ?? session.user.venueId
+  if (!venueId) return { error: 'VENUE_REQUIRED' }
   if (!accessible.includes(venueId)) return { error: 'FORBIDDEN' }
-
   return { venueId }
 }

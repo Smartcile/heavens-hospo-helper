@@ -160,7 +160,7 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
 
   function openCreate() {
     setEditing(null)
-    setForm({ ...EMPTY_FORM, venueId: isAdmin ? getActiveVenueId(role, sessionVenueId, defaultVenueId) : sessionVenueId })
+    setForm({ ...EMPTY_FORM, venueId: getActiveVenueId(role, sessionVenueId, defaultVenueId) })
     setError('')
     setRevealedPin('')
     setGeneratedPin('')

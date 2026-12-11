@@ -3,7 +3,7 @@ import { authOptions } from '@/lib/auth'
 import { cookies } from 'next/headers'
 import { prisma } from '@hospo-ops/db'
 import { resolveAccess } from '@/lib/permissions'
-import { resolveEffectiveVenueId } from '@/lib/venue-scope'
+import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId } from '@/lib/active-venue'
 import { OpsClient } from '@/components/admin/OpsClient'
 
 export default async function OpsPage() {
@@ -12,8 +12,7 @@ export default async function OpsPage() {
 
   // The sidebar venue selection drives this page: the admin-active-venue
   // cookie when set, else the user's default venue.
-  const cookieVenueId = cookies().get('admin-active-venue')?.value ?? null
-  const activeVenueId = cookieVenueId ?? session.user.defaultVenueId ?? undefined
+  const activeVenueId = resolveActiveVenueId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
 
   // The menu builder's REFERENCE TABLE → shortcut opens the playbook: VIEW is
   // enough to open an existing table, but starting a new one needs CREATE (its
@@ -22,7 +21,7 @@ export default async function OpsPage() {
     session.user.role === 'MANAGER'
       ? await prisma.staff.findUnique({ where: { id: session.user.id }, select: { restricted: true } })
       : null
-  const effectiveVenueId = resolveEffectiveVenueId(session, cookieVenueId) ?? session.user.venueId
+  const effectiveVenueId = activeVenueId
   const grants = staff?.restricted
     ? await prisma.staffPermission.findMany({
         where: { staffId: session.user.id, venueId: effectiveVenueId, deletedAt: null },

@@ -4,6 +4,7 @@ import { cookies } from 'next/headers'
 import { authOptions } from '@/lib/auth'
 import { AdminNav } from '@/components/admin/AdminNav'
 import { sessionGrantedAreas } from '@/lib/permissions'
+import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId } from '@/lib/active-venue'
 
 export default async function AdminProtectedLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession(authOptions)
@@ -13,7 +14,7 @@ export default async function AdminProtectedLayout({ children }: { children: Rea
   }
 
   const cookieStore = cookies()
-  const activeVenueId = cookieStore.get('admin-active-venue')?.value ?? session.user.defaultVenueId ?? null
+  const activeVenueId = resolveActiveVenueId(session, cookieStore.get(ACTIVE_VENUE_COOKIE)?.value ?? null)
   const grantedAreas = await sessionGrantedAreas(session, activeVenueId)
 
   return (

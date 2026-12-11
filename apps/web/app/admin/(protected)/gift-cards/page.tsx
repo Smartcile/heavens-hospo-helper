@@ -4,6 +4,7 @@ import { cookies } from 'next/headers'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getTodayDate } from '@/lib/utils'
+import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId } from '@/lib/active-venue'
 
 export const dynamic = 'force-dynamic'
 
@@ -16,7 +17,10 @@ async function currentVenueYear(): Promise<number> {
   const session = await getServerSession(authOptions)
   if (!session) return new Date().getUTCFullYear()
   const cookieStore = cookies()
-  const venueId = cookieStore.get('admin-active-venue')?.value ?? session.user.defaultVenueId ?? session.user.venueId
+  const venueId = resolveActiveVenueId(
+    session,
+    cookieStore.get(ACTIVE_VENUE_COOKIE)?.value ?? null,
+  )
   const venue = venueId
     ? await prisma.venue.findUnique({ where: { id: venueId }, select: { timezone: true } }).catch(() => null)
     : null
