@@ -17,6 +17,8 @@ import {
   type OrderLineOption,
 } from '@/lib/order-options'
 import { loadOptionGroupsForItems } from '@/lib/order-options.server'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 /*
  * One payload, four views.
@@ -351,8 +353,13 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = await req.json()
-  const venueId =
-    session.user.role === 'MANAGER' ? session.user.venueId : body.venueId || session.user.venueId
+  const scoped = requireScopedVenueId(
+    session,
+    req,
+    typeof body.venueId === 'string' ? body.venueId : null,
+  )
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const venueId = scoped.venueId
 
   if (!body.serviceDate || !/^\d{4}-\d{2}-\d{2}$/.test(body.serviceDate)) {
     return NextResponse.json({ error: 'serviceDate (YYYY-MM-DD) is required' }, { status: 400 })

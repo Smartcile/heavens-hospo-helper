@@ -6,6 +6,8 @@ import { guardAccess } from '@/lib/permissions'
 import { isGiftCardCategorized } from '@/lib/gift-cards-woo'
 import { optionGroupInclude } from '@/lib/menu-lines.server'
 import { inheritedAllergensFromRecipe } from '@/lib/menu-item-allergens'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -153,7 +155,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'servesMax cannot be less than servesMin' }, { status: 400 })
   }
 
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : (bodyVenueId || session.user.venueId)
+  const scoped = requireScopedVenueId(session, req, typeof bodyVenueId === 'string' ? bodyVenueId : null)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const venueId = scoped.venueId
 
   if (recipeId) {
     const recipe = await prisma.recipe.count({ where: { id: recipeId, venueId, deletedAt: null } })

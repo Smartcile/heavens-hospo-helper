@@ -102,13 +102,15 @@ export type RequiredVenueResult =
   | { error: 'VENUE_REQUIRED' }
 
 /**
- * The strict venue gate for routes that accept a caller-supplied `venueId`
- * (roster publish, payroll settings/periods, timeclock, order views, …).
+ * The strict venue gate for every mutating route (#324).
  *
  * - MANAGER: resolves their validated active venue and REFUSES a request that
  *   names a different venue, so a manager can never write another venue.
- * - ADMIN: the requested venue (else the active-venue cookie, else home) must
- *   be one they can access; `all` is not a write target.
+ * - ADMIN: the requested venue (else the active-venue cookie) must be one they
+ *   can access. **ALL VENUES is a read-only aggregate**: when the left panel is
+ *   on ALL and the request names no venue, the write is refused with
+ *   `VENUE_REQUIRED` instead of silently landing on the home venue. No cookie
+ *   at all keeps the legacy home-venue fallback for API callers.
  */
 export function requireScopedVenueId(
   session: SessionLike,
@@ -129,6 +131,12 @@ export function requireScopedVenueId(
 
   const accessible = getAccessibleVenueIds(session)
   const cookieVenueId = activeVenueCookie(req)
+
+  // The user deliberately chose the aggregate scope: never guess a venue.
+  if (!wanted && (cookieVenueId === ALL_VENUES || cookieVenueId === '')) {
+    return { error: 'VENUE_REQUIRED' }
+  }
+
   const fallback =
     cookieVenueId && cookieVenueId !== ALL_VENUES && accessible.includes(cookieVenueId)
       ? cookieVenueId

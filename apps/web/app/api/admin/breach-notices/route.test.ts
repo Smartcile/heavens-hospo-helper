@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { getServerSession, guardAccess, canAccess, resolveScopedVenueId, createBreachNotice, prisma } = vi.hoisted(() => ({
+const { getServerSession, guardAccess, canAccess, resolveScopedVenueId, requireScopedVenueId, createBreachNotice, prisma } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   canAccess: vi.fn(),
   resolveScopedVenueId: vi.fn(),
+  requireScopedVenueId: vi.fn(),
   createBreachNotice: vi.fn(),
   prisma: { breachNotice: { findMany: vi.fn() }, venue: { findUnique: vi.fn() } },
 }))
@@ -13,7 +14,11 @@ const { getServerSession, guardAccess, canAccess, resolveScopedVenueId, createBr
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
+vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId, requireScopedVenueId }))
+vi.mock('@/lib/venue-guard.server', () => ({
+  venueScopeErrorResponse: (error: string) =>
+    ({ status: error === 'VENUE_REQUIRED' ? 400 : 403, json: async () => ({ error }) }) as unknown as Response,
+}))
 vi.mock('@/lib/breach-notices.server', () => ({ createBreachNotice }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 
@@ -27,6 +32,7 @@ beforeEach(() => {
   guardAccess.mockResolvedValue(null)
   canAccess.mockResolvedValue(true)
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
+  requireScopedVenueId.mockReturnValue({ venueId: 'v1' })
   createBreachNotice.mockResolvedValue({ ok: true, notice: { id: 'n1' } })
   prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
   prisma.breachNotice.findMany.mockResolvedValue([

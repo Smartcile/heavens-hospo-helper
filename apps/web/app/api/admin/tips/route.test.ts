@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, resolveScopedVenueId, getManagerVenueId, getAccessibleVenueIds } =
+const { prisma, getServerSession, guardAccess, resolveScopedVenueId, requireScopedVenueId, getManagerVenueId, getAccessibleVenueIds } =
   vi.hoisted(() => ({
     prisma: {
       tipsPeriod: { create: vi.fn(), findMany: vi.fn() },
@@ -10,6 +10,7 @@ const { prisma, getServerSession, guardAccess, resolveScopedVenueId, getManagerV
     getServerSession: vi.fn(),
     guardAccess: vi.fn(),
     resolveScopedVenueId: vi.fn(),
+    requireScopedVenueId: vi.fn(),
     getManagerVenueId: vi.fn(),
     getAccessibleVenueIds: vi.fn(),
   }))
@@ -18,7 +19,11 @@ vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
-vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId, getManagerVenueId, getAccessibleVenueIds }))
+vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId, requireScopedVenueId, getManagerVenueId, getAccessibleVenueIds }))
+vi.mock('@/lib/venue-guard.server', () => ({
+  venueScopeErrorResponse: (error: string) =>
+    ({ status: error === 'VENUE_REQUIRED' ? 400 : 403, json: async () => ({ error }) }) as unknown as Response,
+}))
 
 import { GET, POST } from './route'
 
@@ -77,6 +82,7 @@ beforeEach(() => {
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
+  requireScopedVenueId.mockReturnValue({ venueId: 'v1' })
   getManagerVenueId.mockReturnValue(null)
   getAccessibleVenueIds.mockReturnValue(['v1'])
   prisma.staff.findMany.mockResolvedValue([
@@ -105,7 +111,7 @@ describe('POST /api/admin/tips', () => {
   })
 
   it('refuses a venue the session cannot use', async () => {
-    resolveScopedVenueId.mockReturnValue({ error: 'FORBIDDEN' })
+    requireScopedVenueId.mockReturnValue({ error: 'FORBIDDEN' })
     const res = await POST(jsonReq({ fromDate: '2026-02-01', toDate: '2026-02-28', venueId: 'v2' }))
     expect(res.status).toBe(403)
     expect(prisma.tipsPeriod.create).not.toHaveBeenCalled()
