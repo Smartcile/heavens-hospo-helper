@@ -19,6 +19,8 @@ import {
 import { loadOptionGroupsForItems } from '@/lib/order-options.server'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { effectiveMenuPrice } from '@/lib/venue-sharing'
+import { priceOverridesForVenue } from '@/lib/venue-sharing.server'
 
 /*
  * One payload, four views.
@@ -53,7 +55,8 @@ export async function GET(req: NextRequest) {
 
     const tablesByEvent = await loadTablesByEvent(rows)
     const categoryByMenuItem = await loadCategoryPairs(rows)
-    const orders = projectOrders(rows, tablesByEvent, categoryByMenuItem)
+    const overrides = await orderPriceOverrides(venueId, rows)
+    const orders = projectOrders(rows, tablesByEvent, categoryByMenuItem, overrides)
     const undatedCount = await countUndated(venueId)
 
     return NextResponse.json({ scope: 'all', orders, categoryByMenuItem, undatedCount })
@@ -97,7 +100,9 @@ export async function GET(req: NextRequest) {
   // ── 3. Inventory categories per menu item, in ONE query ──
   const categoryByMenuItem = await loadCategoryPairs(rows)
 
-  const orders = projectOrders(rows, tablesByEvent, categoryByMenuItem)
+  // #320: charge/display the receiving venue's override for shared products.
+  const overrides = await orderPriceOverrides(venueId, rows)
+  const orders = projectOrders(rows, tablesByEvent, categoryByMenuItem, overrides)
 
   /*
    * Orders that arrived without a usable service date would otherwise be
@@ -210,6 +215,7 @@ function projectOrders(
   rows: OrderRow[],
   tablesByEvent: Map<string, string[]>,
   categoryByMenuItem: [string, string[]][],
+  priceOverrides: Map<string, number | null> = new Map(),
 ): OrderView[] {
   const orders: OrderView[] = rows.map((o) => {
     const items: OrderLineView[] = o.items.map((i) => ({
@@ -218,7 +224,9 @@ function projectOrders(
       name: i.menuItem?.name ?? i.productName ?? 'UNKNOWN',
       qty: i.qty,
       unitPrice: i.unitPrice,
-      menuItemPrice: i.menuItem?.price ?? null,
+      menuItemPrice: i.menuItem
+        ? effectiveMenuPrice(i.menuItem.price, priceOverrides.get(i.menuItem.id) ?? null)
+        : null,
       dietaryInfo: i.menuItem?.dietaryInfo ?? null,
       customerNote: i.customerNote,
       allergenNote: i.allergenNote,
@@ -269,6 +277,19 @@ function projectOrders(
   })
 
   return orders
+}
+
+/** The receiving venue's product overrides for every product on these orders. */
+async function orderPriceOverrides(
+  venueId: string,
+  rows: OrderRow[],
+): Promise<Map<string, number | null>> {
+  const ids = [
+    ...new Set(
+      rows.flatMap((o) => o.items.map((i) => i.menuItem?.id).filter((id): id is string => !!id)),
+    ),
+  ]
+  return priceOverridesForVenue(venueId, ids)
 }
 
 async function loadTablesByEvent(rows: OrderRow[]): Promise<Map<string, string[]>> {

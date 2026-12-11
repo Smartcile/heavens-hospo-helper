@@ -24,12 +24,26 @@ const SIDE_GROUP = {
   ],
 }
 
+const LIVE_VENUE = {
+  id: 'v2',
+  name: 'TWO',
+  isActive: true,
+  deletedAt: null,
+  sharingEnabled: true,
+  sharingScopes: null,
+}
+
+function ownItem(id: string, price: number) {
+  return { id, venueId: 'v1', price, venue: LIVE_VENUE, venueShares: [] }
+}
+
+function sharedItem(id: string, price: number, override: number | null, source = LIVE_VENUE) {
+  return { id, venueId: source.id, price, venue: source, venueShares: [{ priceOverride: override }] }
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
-  prisma.menuItem.findMany.mockResolvedValue([
-    { id: 'm1', price: 18 },
-    { id: 'm2', price: 12 },
-  ])
+  prisma.menuItem.findMany.mockResolvedValue([ownItem('m1', 18), sharedItem('m2', 12, null)])
   prisma.menuItemOptionGroup.findMany.mockResolvedValue([
     SIDE_GROUP,
     { ...SIDE_GROUP, id: 'g-side-2', menuItemId: 'm2' },
@@ -48,17 +62,37 @@ describe('loadOptionGroupsForItems', () => {
     expect(result.groupsByItem.get('m3')).toBeUndefined()
   })
 
-  it('scopes the product lookup to own or shared-in-venue products', async () => {
+  it('charges the receiving venue override for a shared product (#320)', async () => {
+    prisma.menuItem.findMany.mockResolvedValue([sharedItem('m2', 12, 15)])
+    const result = await loadOptionGroupsForItems(['m2'], 'v1')
+    expect(result.priceByItem.get('m2')).toBe(15)
+    expect(result.missingItemIds).toEqual([])
+  })
+
+  it('treats a product whose source disabled sharing as not in this venue', async () => {
+    prisma.menuItem.findMany.mockResolvedValue([
+      sharedItem('m2', 12, null, { ...LIVE_VENUE, sharingEnabled: false }),
+    ])
+    const result = await loadOptionGroupsForItems(['m2'], 'v1')
+    expect(result.missingItemIds).toEqual(['m2'])
+    expect(result.priceByItem.has('m2')).toBe(false)
+  })
+
+  it('scopes the product lookup to own or live shared-in-venue products', async () => {
     await loadOptionGroupsForItems(['m1'], 'v1')
 
-    expect(prisma.menuItem.findMany).toHaveBeenCalledWith({
-      where: {
-        id: { in: ['m1'] },
-        deletedAt: null,
-        OR: [{ venueId: 'v1' }, { venueShares: { some: { venueId: 'v1', isActive: true } } }],
-      },
-      select: { id: true, price: true },
-    })
+    expect(prisma.menuItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: { in: ['m1'] },
+          deletedAt: null,
+          OR: [
+            { venueId: 'v1' },
+            { venueShares: { some: { venueId: 'v1', isActive: true, deletedAt: null } } },
+          ],
+        },
+      }),
+    )
   })
 
   it('dedupes ids and skips both queries when there is nothing to load', async () => {

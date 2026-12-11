@@ -6,6 +6,7 @@
 import { Prisma } from '@hospo-ops/db'
 import { cleanSizes, variationSizes, type ShapedMenuLine } from './menu-lines'
 import { normaliseOptionGroups } from './menu-options'
+import { effectiveMenuPrice } from './venue-sharing'
 
 export type { ShapedMenuLine }
 
@@ -74,7 +75,7 @@ type RawLine = {
 }
 
 /** Turn a raw Prisma menu line into the shape the builder consumes. */
-export function shapeMenuLine(l: RawLine): ShapedMenuLine {
+export function shapeMenuLine(l: RawLine, priceOverride?: number | null): ShapedMenuLine {
   const isProduct = !!l.menuItemId
   const src = isProduct ? l.menuItem : l.inventoryItem
   return {
@@ -84,7 +85,8 @@ export function shapeMenuLine(l: RawLine): ShapedMenuLine {
     menuItemId: l.menuItemId,
     inventoryItemId: l.inventoryItemId,
     name: src?.name ?? 'REMOVED',
-    price: isProduct ? l.menuItem?.price ?? 0 : null,
+    // #320: a shared product is priced at the receiving venue's override.
+    price: isProduct ? effectiveMenuPrice(l.menuItem?.price, priceOverride) : null,
     dietaryInfo: isProduct ? l.menuItem?.dietaryInfo ?? null : null,
     isActive: src?.isActive ?? false,
     imageUrl: isProduct ? l.menuItem?.imageUrl ?? null : null,

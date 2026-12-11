@@ -4,8 +4,9 @@ import { NextRequest } from 'next/server'
 const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
     menuItem: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
-    menuItemVenue: { findMany: vi.fn(), createMany: vi.fn() },
-    venue: { findMany: vi.fn() },
+    menuItemVenue: { findMany: vi.fn(), createMany: vi.fn(), upsert: vi.fn() },
+    venue: { findMany: vi.fn(), findFirst: vi.fn() },
+    venueShareEvent: { create: vi.fn() },
     recipe: { count: vi.fn() },
   },
   getServerSession: vi.fn(),
@@ -27,7 +28,7 @@ const req = (body: unknown = {}) =>
     json: async () => body,
   }) as unknown as NextRequest
 
-const SESSION = { user: { id: 'st1', role: 'ADMIN', venueId: 'v1' } }
+const SESSION = { user: { id: 'st1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2', 'v3'] } }
 
 describe('/api/admin/menu-items POST', () => {
   beforeEach(() => {
@@ -37,7 +38,17 @@ describe('/api/admin/menu-items POST', () => {
     prisma.menuItem.findFirst.mockResolvedValue(null)
     prisma.menuItem.findMany.mockResolvedValue([])
     prisma.menuItemVenue.findMany.mockResolvedValue([])
+    prisma.menuItemVenue.upsert.mockResolvedValue({})
     prisma.venue.findMany.mockResolvedValue([])
+    prisma.venue.findFirst.mockResolvedValue({
+      id: 'v1',
+      name: 'ONE',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+    })
+    prisma.venueShareEvent.create.mockResolvedValue({})
     prisma.menuItem.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'm1', ...data }))
     prisma.recipe.count.mockResolvedValue(1)
   })
@@ -106,5 +117,142 @@ describe('/api/admin/menu-items POST', () => {
     expect(res.status).toBe(400)
     expect(await res.json()).toEqual({ error: 'PRICING VALUES CANNOT BE NEGATIVE' })
     expect(prisma.menuItem.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses an unknown target venue instead of writing shares (#319)', async () => {
+    prisma.venue.findMany.mockResolvedValue([{ id: 'v2' }])
+
+    const res = await POST(req({ name: 'CANAPE', price: 4, sharedVenueIds: ['v2', 'v3'] }))
+
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual({ error: 'ONE OR MORE VENUES ARE UNKNOWN OR INACTIVE' })
+    expect(prisma.menuItem.create).not.toHaveBeenCalled()
+    expect(prisma.menuItemVenue.upsert).not.toHaveBeenCalled()
+  })
+
+  it('refuses a target the session cannot access (#319)', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+
+    const res = await POST(req({ name: 'CANAPE', price: 4, sharedVenueIds: ['v2'] }))
+    expect(res.status).toBe(403)
+    expect(prisma.menuItem.create).not.toHaveBeenCalled()
+  })
+
+  it('fails closed when the source venue does not share products (#319)', async () => {
+    prisma.venue.findFirst.mockResolvedValue({
+      id: 'v1',
+      name: 'ONE',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: false,
+    })
+    const res = await POST(req({ name: 'CANAPE', price: 4, sharedVenueIds: ['v2'] }))
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual({
+      error: 'VENUE SHARING IS DISABLED FOR ONE — ENABLE IT IN SETTINGS → SHARING',
+    })
+    expect(prisma.menuItem.create).not.toHaveBeenCalled()
+  })
+
+  it('grants each valid target with a soft-revivable upsert and audits it (#319)', async () => {
+    prisma.venue.findMany.mockResolvedValue([{ id: 'v2' }])
+
+    const res = await POST(req({ name: 'CANAPE', price: 4, sharedVenueIds: ['v2'] }))
+    expect(res.status).toBe(201)
+    expect(prisma.menuItemVenue.upsert).toHaveBeenCalledWith({
+      where: { menuItemId_venueId: { menuItemId: 'm1', venueId: 'v2' } },
+      update: { isActive: true, deletedAt: null },
+      create: { menuItemId: 'm1', venueId: 'v2' },
+    })
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        sourceVenueId: 'v1',
+        targetVenueId: 'v2',
+        scope: 'PRODUCTS',
+        action: 'GRANT',
+        itemCount: 1,
+      }),
+    })
+  })
+
+  it('charges the receiving venue price override on the shared list (#320)', async () => {
+    prisma.menuItemVenue.findMany.mockResolvedValue([
+      {
+        id: 'mv1',
+        priceOverride: 15,
+        menuItem: {
+          id: 'm2',
+          venueId: 'v2',
+          name: 'SHARED DISH',
+          recipeId: null,
+          price: 12,
+          wooProductId: null,
+          wooCategoryId: null,
+          imageUrl: null,
+          shortDescription: null,
+          description: null,
+          dietaryInfo: null,
+          swiftPosId: null,
+          tastingNotes: null,
+          vintage: null,
+          howToServe: null,
+          pricingMode: null,
+          servesMin: null,
+          servesMax: null,
+          minQty: null,
+          leadTimeDays: null,
+          optionGroups: [],
+          isActive: true,
+          recipe: null,
+          venue: {
+            id: 'v2',
+            name: 'TWO',
+            isActive: true,
+            deletedAt: null,
+            sharingEnabled: true,
+            sharingScopes: null,
+          },
+        },
+      },
+    ])
+    prisma.venue.findMany.mockResolvedValue([
+      { id: 'v1', giftCardWooCategoryId: null },
+      { id: 'v2', giftCardWooCategoryId: null },
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/menu-items?venueId=v1'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body[0]).toMatchObject({ id: 'm2', price: 15, sourcePrice: 12, sharedPriceOverride: 15 })
+  })
+
+  it('hides a shared product whose source turned the PRODUCTS scope off (#319)', async () => {
+    prisma.menuItemVenue.findMany.mockResolvedValue([
+      {
+        id: 'mv1',
+        priceOverride: null,
+        menuItem: {
+          id: 'm2',
+          venueId: 'v2',
+          name: 'SHARED DISH',
+          recipe: null,
+          wooCategoryId: null,
+          optionGroups: [],
+          venue: {
+            id: 'v2',
+            name: 'TWO',
+            isActive: true,
+            deletedAt: null,
+            sharingEnabled: true,
+            sharingScopes: { products: false },
+          },
+        },
+      },
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/menu-items?venueId=v1'))
+    expect(await res.json()).toEqual([])
   })
 })

@@ -17,6 +17,7 @@ import {
 import { computeEventTotals, type EventBlockLike } from '@/lib/event-pricing'
 import { logEventEvent } from '@/lib/events.server'
 import { blockersCoveredBySnapshot } from '@/lib/room-occupancy'
+import { loadPricedMenuItemsForVenue } from '@/lib/venue-sharing.server'
 import {
   findRoomBlockers,
   occupancyStampsFromEvent,
@@ -284,10 +285,9 @@ export async function pushEventToBookings(
   let orderId: string | null = null
   let orderNumber: string | null = null
 
-  const menuItems = await prisma.menuItem.findMany({
-    where: { venueId, deletedAt: null },
-    select: { id: true, name: true, price: true },
-  })
+  // Own products + products shared into this venue, priced at the receiving
+  // venue's override (#320).
+  const menuItems = await loadPricedMenuItemsForVenue(venueId)
   const totals = computeEventTotals(
     event.blocks as unknown as EventBlockLike[],
     menuItems,

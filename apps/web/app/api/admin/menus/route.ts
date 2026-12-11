@@ -6,6 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { menuInclude, shapeMenuLine } from '@/lib/menu-lines.server'
+import { priceOverridesForVenue } from '@/lib/venue-sharing.server'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -23,8 +24,19 @@ export async function GET(req: NextRequest) {
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
   })
 
+  // #320: apply the receiving venue's product price overrides to menu lines.
+  const productIds = menus.flatMap((m) =>
+    m.items.map((i) => i.menuItemId).filter((id): id is string => !!id),
+  )
+  const overrides = await priceOverridesForVenue(venueId, productIds)
+
   return NextResponse.json(
-    menus.map((m) => ({ ...m, items: m.items.map(shapeMenuLine) })),
+    menus.map((m) => ({
+      ...m,
+      items: m.items.map((i) =>
+        shapeMenuLine(i, i.menuItemId ? overrides.get(i.menuItemId) ?? null : null),
+      ),
+    })),
   )
 }
 
