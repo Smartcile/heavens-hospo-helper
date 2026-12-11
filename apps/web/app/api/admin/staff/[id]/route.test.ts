@@ -149,6 +149,29 @@ describe('PUT /api/admin/staff/[id]', () => {
     )
   })
 
+  it('refuses a manager changing an admin/manager PIN', async () => {
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'MANAGER', isActive: true })
+    const res = await PUT(request('PUT', { pin: '1234' }), params)
+    expect(res.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('refuses a manager deactivating an admin/manager', async () => {
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'ADMIN', isActive: true })
+    const res = await PUT(request('PUT', { isActive: false }), params)
+    expect(res.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('lets an admin change a manager PIN and status', async () => {
+    getServerSession.mockResolvedValue(admin())
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'MANAGER', isActive: true })
+    const pinRes = await PUT(request('PUT', { pin: '1234' }), params)
+    expect(pinRes.status).toBe(200)
+    const statusRes = await PUT(request('PUT', { isActive: false }), params)
+    expect(statusRes.status).toBe(200)
+  })
+
   it('refuses an admin moving staff to a venue they cannot access', async () => {
     getServerSession.mockResolvedValue(admin())
     const res = await PUT(request('PUT', { venueId: 'v9' }), params)

@@ -430,9 +430,11 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
                         <button onClick={() => setGuidesFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
                           GUIDES
                         </button>
-                        <button onClick={() => toggleActive(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
-                          {s.isActive ? 'DEACTIVATE' : 'ACTIVATE'}
-                        </button>
+                        {(isAdmin || s.role === 'STAFF') && (
+                          <button onClick={() => toggleActive(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
+                            {s.isActive ? 'DEACTIVATE' : 'ACTIVATE'}
+                          </button>
+                        )}
                         <button onClick={() => openEdit(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
                           EDIT
                         </button>

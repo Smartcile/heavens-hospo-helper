@@ -35,7 +35,7 @@ export default async function SettingsPage({
       staffId={session!.user.id}
       role={session!.user.role}
       sessionVenueId={session!.user.venueId}
-      defaultVenueId={session!.user.defaultVenueId ?? undefined}
+      defaultVenueId={activeVenueId ?? undefined}
       venueIsDemo={session!.user.venueIsDemo}
       grantedAreas={grantedAreas}
       canManageFtp={manageFtp}

@@ -118,6 +118,11 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
   }
 
   const isWebUser = staff ? (staff.role === 'ADMIN' || staff.role === 'MANAGER') : false
+  // Credential changes for a web-login profile are ADMIN-only (the server
+  // refuses a manager resetting a peer/admin password or PIN). Managers can
+  // still manage a floor STAFF PIN.
+  const canEditPin = isAdmin || !isWebUser
+  const canEditPassword = isAdmin
 
   async function revealPin() {
     setRevealBusy(true)
@@ -160,8 +165,8 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
     }
     // Venue access is ADMIN-only on the server; a manager never sends it.
     if (isAdmin) body.venueIds = venueIds
-    if (pin) body.pin = pin
-    if (password) body.password = password
+    if (pin && canEditPin) body.pin = pin
+    if (password && canEditPassword) body.password = password
     if (isAdmin) { body.role = staff.role; body.venueId = staff.venueId }
     const r = await fetch(`/api/admin/staff/${staff.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     setSaving(false)
@@ -325,49 +330,53 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
           {isWebUser && (
             <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
               <p className="font-mono text-xs uppercase tracking-wider text-grey-light">WEB LOGIN</p>
-              <Input label="Email" type="email" value={staff.email ?? ''} onChange={(e) => patch({ email: e.target.value })} placeholder="name@venue.com" autoComplete="off" />
-              <Input label="New Password (leave blank to keep)" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" autoComplete="new-password" />
+              <Input label="Email" type="email" value={staff.email ?? ''} onChange={(e) => patch({ email: e.target.value })} placeholder="name@venue.com" autoComplete="off" disabled={!isAdmin} />
+              {canEditPassword && (
+                <Input label="New Password (leave blank to keep)" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" autoComplete="new-password" />
+              )}
             </div>
           )}
 
-          <div className="space-y-2">
-            <Input label={isWebUser ? 'Floor PIN — optional (leave blank to keep)' : 'New PIN (leave blank to keep)'} type="password" value={pin} onChange={(e) => { setPin(e.target.value); setGeneratedPin('') }} placeholder="••••" maxLength={4} pattern="\d{2,4}" />
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  const generated = generateStaffPin()
-                  setPin(generated)
-                  setGeneratedPin(generated)
-                }}
-              >
-                GENERATE
-              </Button>
-              {isAdmin && staff.pinSet && (
-                <Button type="button" size="sm" variant="ghost" loading={revealBusy} onClick={() => void revealPin()}>
-                  REVEAL
+          {canEditPin ? (
+            <div className="space-y-2">
+              <Input label={isWebUser ? 'Floor PIN — optional (leave blank to keep)' : 'New PIN (leave blank to keep)'} type="password" value={pin} onChange={(e) => { setPin(e.target.value); setGeneratedPin('') }} placeholder="••••" maxLength={4} pattern="\d{2,4}" />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    const generated = generateStaffPin()
+                    setPin(generated)
+                    setGeneratedPin(generated)
+                  }}
+                >
+                  GENERATE
                 </Button>
+                {isAdmin && staff.pinSet && (
+                  <Button type="button" size="sm" variant="ghost" loading={revealBusy} onClick={() => void revealPin()}>
+                    REVEAL
+                  </Button>
+                )}
+                {revealedPin && (
+                  <p className="font-mono text-xs uppercase text-grey-light">
+                    CURRENT PIN <span className="tracking-[0.2em] text-white">{revealedPin}</span>
+                  </p>
+                )}
+              </div>
+              {generatedPin && (
+                <p className="font-mono text-xs uppercase text-success" aria-live="polite">
+                  GENERATED PIN: <span className="tracking-widest text-white">{generatedPin}</span>
+                </p>
               )}
-              {revealedPin && (
-                <p className="font-mono text-xs uppercase text-grey-light">
-                  CURRENT PIN <span className="tracking-[0.2em] text-white">{revealedPin}</span>
+              {isAdmin && staff.pinSet && !revealedPin && (
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  REVEAL SHOWS THE CURRENT PIN. A PIN SET BEFORE THIS FEATURE SHOWS SET A NEW PIN TO
+                  REVEAL — THE OLD PIN STILL WORKS.
                 </p>
               )}
             </div>
-            {generatedPin && (
-              <p className="font-mono text-xs uppercase text-success" aria-live="polite">
-                GENERATED PIN: <span className="tracking-widest text-white">{generatedPin}</span>
-              </p>
-            )}
-            {isAdmin && staff.pinSet && !revealedPin && (
-              <p className="font-mono text-2xs uppercase text-grey-light">
-                REVEAL SHOWS THE CURRENT PIN. A PIN SET BEFORE THIS FEATURE SHOWS SET A NEW PIN TO
-                REVEAL — THE OLD PIN STILL WORKS.
-              </p>
-            )}
-          </div>
+          ) : null}
 
           <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
             <p className="font-mono text-xs uppercase tracking-wider text-grey-light">STAFF SYNC IDS</p>

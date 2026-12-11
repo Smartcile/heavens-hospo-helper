@@ -22,7 +22,7 @@ export default async function AdminProtectedLayout({ children }: { children: Rea
       <AdminNav
         role={session.user.role}
         venueId={session.user.venueId}
-        defaultVenueId={session.user.defaultVenueId ?? null}
+        defaultVenueId={activeVenueId ?? null}
         availableVenueIds={session.user.availableVenueIds ?? []}
         grantedAreas={grantedAreas}
       />

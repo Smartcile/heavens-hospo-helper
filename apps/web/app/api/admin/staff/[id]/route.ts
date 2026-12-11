@@ -71,7 +71,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   const target = await prisma.staff.findFirst({
     where: { id: params.id, ...staffScopeWhere(session) },
-    select: { id: true, role: true, email: true, venueId: true },
+    select: { id: true, role: true, email: true, venueId: true, isActive: true },
   })
   if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
@@ -113,6 +113,16 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
     if (venueId !== undefined && venueId !== target.venueId) {
       return NextResponse.json({ error: 'ONLY AN ADMIN CAN MOVE A STAFF MEMBER' }, { status: 403 })
+    }
+    // A manager must not lock an admin/manager out of the worker app by
+    // resetting their PIN or deactivating their profile.
+    if (target.role !== 'STAFF') {
+      if (pin) {
+        return NextResponse.json({ error: 'ONLY AN ADMIN CAN CHANGE AN ADMIN OR MANAGER PIN' }, { status: 403 })
+      }
+      if (isActive !== undefined && isActive !== target.isActive) {
+        return NextResponse.json({ error: 'ONLY AN ADMIN CAN CHANGE AN ADMIN OR MANAGER STATUS' }, { status: 403 })
+      }
     }
   }
 
