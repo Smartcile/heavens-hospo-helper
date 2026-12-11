@@ -2,7 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path, { join } from 'path'
-import { collectUploads, exportDatabase, restoreUploads, type RawQueryClient } from './backup.server'
+import {
+  buildBackupPayload,
+  collectUploads,
+  exportDatabase,
+  restoreUploads,
+  type RawQueryClient,
+} from './backup.server'
+import { EMPTY_EXPORT_ERROR } from './backup'
 
 function fakeClient(handler: (sql: string) => unknown) {
   const query = vi.fn(async (sql: string) => handler(sql))
@@ -66,6 +73,53 @@ describe('exportDatabase', () => {
     expect(result.stats).toEqual({ tables: 2, rows: 1 })
     expect(result.data).toEqual({ Venue: [{ id: 'v1' }] })
     expect(result.failedTables).toEqual(['Broken'])
+  })
+})
+
+describe('buildBackupPayload', () => {
+  it('returns the one payload shape shared by the download and the schedule', async () => {
+    const { client } = fakeClient((sql) => {
+      if (sql.includes('pg_catalog.pg_tables')) return [{ tablename: 'Venue' }]
+      return [{ id: 'v1' }]
+    })
+
+    const result = await buildBackupPayload({ client })
+
+    expect(result.payload).toMatchObject({ version: 1, data: { Venue: [{ id: 'v1' }] } })
+    expect(typeof result.payload.exportedAt).toBe('string')
+    expect(result.payload).not.toHaveProperty('uploads')
+    expect(result.stats).toEqual({ tables: 1, rows: 1, files: 0, bytes: 0 })
+    expect(result.failedTables).toEqual([])
+  })
+
+  it('adds the recursive upload map and its stats when requested', async () => {
+    mkdirSync(join(root, 'evidence', 'ftp', 'claim1'), { recursive: true })
+    writeFileSync(join(root, 'photo.png'), Buffer.from('png'))
+    writeFileSync(join(root, 'evidence', 'ftp', 'claim1', 'shot.png'), Buffer.from('shot'))
+    const { client } = fakeClient((sql) => {
+      if (sql.includes('pg_catalog.pg_tables')) return [{ tablename: 'Venue' }]
+      return [{ id: 'v1' }]
+    })
+
+    const result = await buildBackupPayload({ client, includeUploads: true })
+
+    expect(result.payload.uploads).toEqual({
+      'photo.png': Buffer.from('png').toString('base64'),
+      'evidence/ftp/claim1/shot.png': Buffer.from('shot').toString('base64'),
+    })
+    expect(result.stats).toEqual({ tables: 1, rows: 1, files: 2, bytes: 7 })
+  })
+
+  it('refuses an empty database before reading uploads', async () => {
+    // A file large enough that reading it would be obvious in stats if the
+    // uploads pass ran; the rejection proves the guard runs first.
+    mkdirSync(join(root, 'evidence'), { recursive: true })
+    writeFileSync(join(root, 'evidence', 'big.bin'), Buffer.alloc(1024, 1))
+    const { client } = fakeClient((sql) => (sql.includes('pg_catalog.pg_tables') ? [] : []))
+
+    await expect(buildBackupPayload({ client, includeUploads: true })).rejects.toThrow(
+      EMPTY_EXPORT_ERROR,
+    )
   })
 })
 

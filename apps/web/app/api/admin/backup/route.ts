@@ -2,12 +2,14 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { assertBackupNotEmpty } from '@/lib/backup'
-import { collectUploads, exportDatabase } from '@/lib/backup.server'
+import { buildBackupPayload } from '@/lib/backup.server'
 
 /**
  * The canonical backup download: a JSON export read through Prisma. There is
  * deliberately no `pg_dump`/`psql`/`tar` path — the runtime image ships none of
  * them, and the fallback used to return an empty archive while claiming success.
+ * The payload builder is shared with the scheduled backup so both write the
+ * same shape.
  */
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -19,27 +21,14 @@ export async function GET(req: NextRequest) {
   const stamp = new Date().toISOString().slice(0, 10)
 
   try {
-    const { prisma } = await import('@hospo-ops/db')
-    const { data, stats, failedTables } = await exportDatabase(prisma)
+    const { payload, stats, failedTables } = await buildBackupPayload({ includeUploads })
     assertBackupNotEmpty(stats)
 
-    const uploads = includeUploads ? await collectUploads() : null
-    const json = JSON.stringify(
-      {
-        version: 1,
-        exportedAt: new Date().toISOString(),
-        data,
-        ...(uploads ? { uploads: uploads.files } : {}),
-      },
-      null,
-      2,
-    )
-
-    return new NextResponse(json, {
+    return new NextResponse(JSON.stringify(payload, null, 2), {
       status: 200,
       headers: {
         'Content-Type': 'application/json',
-        'Content-Disposition': `attachment; filename="hospo-ops-backup-${stamp}${uploads ? '-with-files' : ''}.json"`,
+        'Content-Disposition': `attachment; filename="hospo-ops-backup-${stamp}${includeUploads ? '-with-files' : ''}.json"`,
         'Cache-Control': 'no-store',
         ...(failedTables.length > 0 ? { 'X-Backup-Failed-Tables': String(failedTables.length) } : {}),
       },

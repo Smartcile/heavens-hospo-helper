@@ -6287,3 +6287,28 @@ model AutomationRecordClaim {
   @@index([venueId, expiresAt])
   @@index([targetKind, targetRecordId])
 }
+
+// --- SCHEDULED BACKUPS (#296 Phase 2) ---
+// Install-wide (the database is shared by every venue), so this is a singleton
+// row with a fixed id. Every write goes through
+// `upsert({ where: { id: 'global' } })`. Archives are written to
+// UPLOAD_PATH/backups as `backup-YYYY-MM-DD-HHmm.json` and pruned by
+// `retainCount` (the newest archive is never deleted). `lastRunAt` is stamped
+// at the start of a run so a restart or a second instance cannot run twice in
+// one local day; `lastStatus` is RUNNING while a run is in progress.
+model BackupSettings {
+  id             String    @id @default("global")
+  enabled        Boolean   @default(false)
+  timeOfDay      String    @default("02:00") // HH:mm in DEFAULT_TIMEZONE
+  includeUploads Boolean   @default(false)
+  retainCount    Int       @default(7)
+  lastRunAt      DateTime?
+  lastStatus     String? // RUNNING | OK | FAILED
+  lastError      String? // truncated + sanitised — never a secret; failures only
+  lastWarning    String? // sanitised warning from the last OK run (e.g. "2 TABLES SKIPPED")
+  lastPath       String? // storage-root-relative, e.g. backups/backup-....json
+  lastBytes      Int?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+}
