@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess } from '@/lib/permissions'
 import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import { setupItemsUsableByVenue } from '@/lib/floorplan-scope.server'
 import { isBookingOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 
@@ -106,11 +107,19 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   if (occupancyStamps) Object.assign(data, occupancyStamps)
 
   if (body.tableIds !== undefined) {
-    const ids = Array.isArray(body.tableIds) ? body.tableIds : []
+    const ids = Array.isArray(body.tableIds)
+      ? (body.tableIds as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+      : []
+    // #318: every chosen table must belong to a layout this booking's venue may
+    // use. A foreign table id would seat the booking in another venue's room, so
+    // it is refused before the existing rows are touched.
+    if (!(await setupItemsUsableByVenue(ids, booking.venueId))) {
+      return NextResponse.json({ error: 'UNKNOWN TABLE' }, { status: 404 })
+    }
     await prisma.bookingTable.deleteMany({ where: { bookingId: params.id } })
     if (ids.length > 0) {
       await prisma.bookingTable.createMany({
-        data: ids.map((setupItemId: string) => ({ bookingId: params.id, setupItemId })),
+        data: ids.map((setupItemId) => ({ bookingId: params.id, setupItemId })),
       })
     }
   }

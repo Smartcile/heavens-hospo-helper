@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, canAccess, guardAccess, areaVisible, guardRoomOccupancy } =
+const { prisma, getServerSession, canAccess, guardAccess, areaVisible, guardRoomOccupancy, setupItemsUsableByVenue } =
   vi.hoisted(() => ({
     prisma: {
       booking: { findFirst: vi.fn(), update: vi.fn() },
@@ -12,6 +12,7 @@ const { prisma, getServerSession, canAccess, guardAccess, areaVisible, guardRoom
     guardAccess: vi.fn(),
     areaVisible: vi.fn(),
     guardRoomOccupancy: vi.fn(),
+    setupItemsUsableByVenue: vi.fn(),
   }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -20,6 +21,7 @@ vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ canAccess, guardAccess }))
 vi.mock('@/lib/area-scope.server', () => ({ areaVisibleToVenue: areaVisible }))
 vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
+vi.mock('@/lib/floorplan-scope.server', () => ({ setupItemsUsableByVenue }))
 
 import { PUT } from '@/app/api/admin/bookings/[id]/route'
 
@@ -62,6 +64,7 @@ beforeEach(() => {
   prisma.booking.findFirst.mockResolvedValue(BOOKING)
   prisma.booking.update.mockResolvedValue({ id: 'b1' })
   prisma.bookingTable.deleteMany.mockResolvedValue({ count: 0 })
+  setupItemsUsableByVenue.mockResolvedValue(true)
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
 })
 
@@ -152,5 +155,33 @@ describe('PUT /api/admin/bookings/[id] — room occupancy (#305)', () => {
     )
     expect(res.status).toBe(400)
     expect(prisma.booking.update).not.toHaveBeenCalled()
+  })
+})
+
+describe('PUT /api/admin/bookings/[id] — table scope (#318)', () => {
+  it('refuses a table from another venue and leaves the seating untouched', async () => {
+    setupItemsUsableByVenue.mockResolvedValue(false)
+
+    const res = await PUT(request({ tableIds: ['foreign-table'] }), params)
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'UNKNOWN TABLE' })
+    expect(setupItemsUsableByVenue).toHaveBeenCalledWith(['foreign-table'], 'v1')
+    expect(prisma.bookingTable.deleteMany).not.toHaveBeenCalled()
+    expect(prisma.bookingTable.createMany).not.toHaveBeenCalled()
+    expect(prisma.booking.update).not.toHaveBeenCalled()
+  })
+
+  it('replaces the seating when every table belongs to this venue', async () => {
+    const res = await PUT(request({ tableIds: ['t1', 't2'] }), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.bookingTable.deleteMany).toHaveBeenCalledWith({ where: { bookingId: 'b1' } })
+    expect(prisma.bookingTable.createMany).toHaveBeenCalledWith({
+      data: [
+        { bookingId: 'b1', setupItemId: 't1' },
+        { bookingId: 'b1', setupItemId: 't2' },
+      ],
+    })
   })
 })

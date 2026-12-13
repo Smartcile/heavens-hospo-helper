@@ -6,6 +6,7 @@
 
 import { prisma } from '@hospo-ops/db'
 import { resolvePlacedFurniture } from '@/lib/furniture-server'
+import { floorPlanSetupWhereForVenue } from '@/lib/floorplan-scope.server'
 import {
   planSeatingOnTables,
   type SeatPlanFailure,
@@ -81,7 +82,10 @@ export async function seatPartyOnServicePlan(opts: {
     where: { id: opts.serviceId, venueId: opts.venueId, deletedAt: null },
     include: {
       tablePlanSetup: {
-        where: { deletedAt: null },
+        // #318: only a layout this venue may use (its own plan or a room
+        // shared into it) can seat the service. A legacy foreign plan resolves
+        // to NO_PLAN instead of booking another venue's tables.
+        where: await floorPlanSetupWhereForVenue(opts.venueId),
         include: {
           floorPlan: { select: { slug: true } },
           items: {

@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
+import { floorPlanSetupWhereForVenue } from '@/lib/floorplan-scope.server'
 
 /**
  * Venue-scoped floor plan setups, for pickers (Services → TABLE PLAN).
@@ -22,14 +22,8 @@ export async function GET(req: NextRequest) {
   if (!venueId) return NextResponse.json({ error: 'venueId required' }, { status: 400 })
 
   const setups = await prisma.floorPlanSetup.findMany({
-    where: {
-      deletedAt: null,
-      // Plans owned by this venue, plus setups for a room shared into it.
-      OR: [
-        { floorPlan: { venueId, deletedAt: null } },
-        { area: { deletedAt: null, ...(await areaScopeWhereForVenue(venueId)) } },
-      ],
-    },
+    // Plans owned by this venue, plus setups for a room shared into it (#318).
+    where: await floorPlanSetupWhereForVenue(venueId),
     select: {
       id: true,
       name: true,

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, areaVisible, guardRoomOccupancy } =
+const { prisma, getServerSession, guardAccess, areaVisible, guardRoomOccupancy, findSetupForVenue } =
   vi.hoisted(() => ({
     prisma: {
       event: { create: vi.fn() },
@@ -11,6 +11,7 @@ const { prisma, getServerSession, guardAccess, areaVisible, guardRoomOccupancy }
     guardAccess: vi.fn(),
     areaVisible: vi.fn(),
     guardRoomOccupancy: vi.fn(),
+    findSetupForVenue: vi.fn(),
   }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -19,6 +20,7 @@ vi.mock('@hospo-ops/db', () => ({ prisma, Prisma: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/area-scope.server', () => ({ areaVisibleToVenue: areaVisible }))
 vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
+vi.mock('@/lib/floorplan-scope.server', () => ({ findSetupForVenue }))
 
 import { POST } from '@/app/api/admin/events/route'
 
@@ -45,8 +47,56 @@ beforeEach(() => {
   guardAccess.mockResolvedValue(null)
   areaVisible.mockResolvedValue(true)
   prisma.floorPlanSetup.findFirst.mockResolvedValue({ areaId: 'a2' })
+  findSetupForVenue.mockResolvedValue({
+    id: 's1',
+    name: 'LAYOUT',
+    areaId: 'a2',
+    floorPlanId: 'p1',
+    floorPlan: { slug: 'main', name: 'MAIN' },
+  })
   prisma.event.create.mockImplementation(async ({ data }: { data: unknown }) => ({ id: 'e1', ...(data as object) }))
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
+})
+
+describe('POST /api/admin/events — layout scope (#318)', () => {
+  it('refuses a layout this venue does not own or share, before any write', async () => {
+    findSetupForVenue.mockResolvedValue(null)
+
+    const res = await POST(
+      request({
+        venueId: 'v1',
+        name: 'WEDDING',
+        eventDate: '2026-12-12',
+        status: 'CONFIRMED',
+        setupId: 'foreign-layout',
+      }),
+    )
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'UNKNOWN LAYOUT' })
+    expect(findSetupForVenue).toHaveBeenCalledWith('foreign-layout', 'v1')
+    expect(guardRoomOccupancy).not.toHaveBeenCalled()
+    expect(prisma.event.create).not.toHaveBeenCalled()
+  })
+
+  it('accepts a layout on a room shared into the venue', async () => {
+    const res = await POST(
+      request({
+        venueId: 'v1',
+        name: 'WEDDING',
+        eventDate: '2026-12-12',
+        status: 'DRAFT',
+        setupId: 's1',
+      }),
+    )
+
+    expect(res.status).toBe(201)
+    expect(findSetupForVenue).toHaveBeenCalledWith('s1', 'v1')
+    expect(prisma.event.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ setupId: 's1', venueId: 'v1' }),
+      include: expect.anything(),
+    })
+  })
 })
 
 describe('POST /api/admin/events — room occupancy (#305)', () => {

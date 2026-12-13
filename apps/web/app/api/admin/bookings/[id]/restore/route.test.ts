@@ -1,15 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, guardRoomOccupancy } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, guardRoomOccupancy, setupItemsUsableByVenue } = vi.hoisted(() => ({
   prisma: {
-    booking: { findFirst: vi.fn(), update: vi.fn() },
+    booking: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     bookingTable: { findMany: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
     $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   guardRoomOccupancy: vi.fn(),
+  setupItemsUsableByVenue: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -17,6 +18,7 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
+vi.mock('@/lib/floorplan-scope.server', () => ({ setupItemsUsableByVenue }))
 
 import { POST } from '@/app/api/admin/bookings/[id]/restore/route'
 
@@ -55,8 +57,10 @@ beforeEach(() => {
     events: [{ id: 'e1' }],
   })
   prisma.bookingTable.findMany.mockResolvedValue([])
+  prisma.booking.findMany.mockResolvedValue([])
   prisma.booking.update.mockResolvedValue({ id: 'b1' })
   prisma.$transaction.mockResolvedValue([])
+  setupItemsUsableByVenue.mockResolvedValue(true)
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
 })
 
@@ -111,5 +115,27 @@ describe('POST /api/admin/bookings/[id]/restore — room occupancy (#305)', () =
     })
     await POST(request(), params)
     expect(guardRoomOccupancy).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/admin/bookings/[id]/restore — table scope (#318)', () => {
+  it('refuses a re-seat onto another venue’s table and writes nothing', async () => {
+    setupItemsUsableByVenue.mockResolvedValue(false)
+
+    const res = await POST(request({ tableIds: ['foreign-table'] }), params)
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'UNKNOWN TABLE' })
+    expect(setupItemsUsableByVenue).toHaveBeenCalledWith(['foreign-table'], 'v1')
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+    expect(prisma.booking.update).not.toHaveBeenCalled()
+  })
+
+  it('restores onto tables this venue may use', async () => {
+    const res = await POST(request({ tableIds: ['t1'] }), params)
+
+    expect(res.status).toBe(200)
+    expect(setupItemsUsableByVenue).toHaveBeenCalledWith(['t1'], 'v1')
+    expect(prisma.$transaction).toHaveBeenCalled()
   })
 })

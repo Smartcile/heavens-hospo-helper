@@ -1,13 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getWorkerSession, workerMayManageEvents, areaVisible, guardRoomOccupancy } =
+const { prisma, getWorkerSession, workerMayManageEvents, areaVisible, guardRoomOccupancy, findSetupForVenue } =
   vi.hoisted(() => ({
     prisma: { event: { create: vi.fn() }, floorPlanSetup: { findFirst: vi.fn() } },
     getWorkerSession: vi.fn(),
     workerMayManageEvents: vi.fn(),
     areaVisible: vi.fn(),
     guardRoomOccupancy: vi.fn(),
+    findSetupForVenue: vi.fn(),
   }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma, Prisma: {} }))
@@ -15,6 +16,7 @@ vi.mock('@/lib/worker-session', () => ({ getWorkerSession }))
 vi.mock('@/lib/worker-event-access', () => ({ workerMayManageEvents }))
 vi.mock('@/lib/area-scope.server', () => ({ areaVisibleToVenue: areaVisible }))
 vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
+vi.mock('@/lib/floorplan-scope.server', () => ({ findSetupForVenue }))
 vi.mock('@/lib/events.server', () => ({
   buildEventData: (body: Record<string, unknown>) => ({
     data: {
@@ -45,6 +47,13 @@ beforeEach(() => {
   getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'MANAGER' })
   workerMayManageEvents.mockResolvedValue(true)
   areaVisible.mockResolvedValue(false)
+  findSetupForVenue.mockResolvedValue({
+    id: 's1',
+    name: 'LAYOUT',
+    areaId: 'a2',
+    floorPlanId: 'p1',
+    floorPlan: { slug: 'main', name: 'MAIN' },
+  })
   prisma.event.create.mockImplementation(async ({ data }: { data: unknown }) => ({ id: 'e1', ...(data as object) }))
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
 })
@@ -97,7 +106,6 @@ describe('POST /api/worker/events — room scope (#189)', () => {
   })
 
   it('resolves the room from the setup before checking', async () => {
-    prisma.floorPlanSetup.findFirst.mockResolvedValue({ areaId: 'a2' })
     guardRoomOccupancy.mockResolvedValue({
       ok: false,
       status: 409,
@@ -108,5 +116,19 @@ describe('POST /api/worker/events — room scope (#189)', () => {
     )
     expect(res.status).toBe(409)
     expect(guardRoomOccupancy).toHaveBeenCalledWith(expect.objectContaining({ areaId: 'a2' }))
+  })
+})
+
+describe('POST /api/worker/events — layout scope (#318)', () => {
+  it('refuses a foreign layout before any write', async () => {
+    findSetupForVenue.mockResolvedValue(null)
+    const res = await POST(
+      request({ name: 'WEDDING', eventDate: '2026-11-26', status: 'CONFIRMED', setupId: 'foreign' }),
+    )
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'UNKNOWN LAYOUT' })
+    expect(findSetupForVenue).toHaveBeenCalledWith('foreign', 'v1')
+    expect(guardRoomOccupancy).not.toHaveBeenCalled()
+    expect(prisma.event.create).not.toHaveBeenCalled()
   })
 })

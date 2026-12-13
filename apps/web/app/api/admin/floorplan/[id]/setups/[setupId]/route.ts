@@ -16,8 +16,21 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, _req, 'floorplans.plans.view')
   if (denied) return denied
 
+  // #318: a layout is readable only through a plan this session can access. A
+  // shared room exposes its name/slug via the setup picker, never the owner's
+  // layout geometry (#321), so this raw read stays owner-only.
+  const plan = await prisma.floorPlan.findFirst({
+    where: { id: params.id, deletedAt: null },
+    select: { venueId: true },
+  })
+  if (!plan) return NextResponse.json({ error: 'Floor plan not found' }, { status: 404 })
+  if (!getAccessibleVenueIds(session).includes(plan.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
   const setup = await prisma.floorPlanSetup.findFirst({
-    where: { id: params.setupId, deletedAt: null },
+    // Plan-scoped: a setup id from another plan 404s instead of being read.
+    where: { id: params.setupId, floorPlanId: params.id, deletedAt: null },
     include: {
       items: {
         where: { deletedAt: null, isActive: true },

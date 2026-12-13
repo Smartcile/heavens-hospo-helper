@@ -1,19 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getWorkerSession, workerMayManageEvents, guardRoomOccupancy, convertEnquiry } =
+const { prisma, getWorkerSession, workerMayManageEvents, guardRoomOccupancy, convertEnquiry, findSetupForVenue } =
   vi.hoisted(() => ({
     prisma: { event: { findFirst: vi.fn() } },
     getWorkerSession: vi.fn(),
     workerMayManageEvents: vi.fn(),
     guardRoomOccupancy: vi.fn(),
     convertEnquiry: vi.fn(),
+    findSetupForVenue: vi.fn(),
   }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/worker-session', () => ({ getWorkerSession }))
 vi.mock('@/lib/worker-event-access', () => ({ workerMayManageEvents }))
 vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
+vi.mock('@/lib/floorplan-scope.server', () => ({ findSetupForVenue }))
 vi.mock('@/lib/enquiries.server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/enquiries.server')>()
   return { ...actual, convertEnquiry }
@@ -54,6 +56,7 @@ beforeEach(() => {
   workerMayManageEvents.mockResolvedValue(true)
   prisma.event.findFirst.mockResolvedValue(ENQUIRY)
   convertEnquiry.mockResolvedValue({ id: 'e1' })
+  findSetupForVenue.mockResolvedValue(null)
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
 })
 
@@ -96,5 +99,19 @@ describe('POST /api/worker/events/[id]/convert — room occupancy (#305)', () =>
     prisma.event.findFirst.mockResolvedValue(null)
     const res = await POST(request({ status: 'TENTATIVE' }), params)
     expect(res.status).toBe(404)
+  })
+})
+
+describe('POST /api/worker/events/[id]/convert — layout scope (#318)', () => {
+  it('ignores a foreign layout’s room on the worker conversion', async () => {
+    prisma.event.findFirst.mockResolvedValue({ ...ENQUIRY, areaId: null, setupId: 'foreign-layout' })
+    findSetupForVenue.mockResolvedValue(null)
+
+    const res = await POST(request({ status: 'CONFIRMED' }), params)
+
+    expect(res.status).toBe(200)
+    expect(findSetupForVenue).toHaveBeenCalledWith('foreign-layout', 'v1')
+    expect(guardRoomOccupancy).not.toHaveBeenCalled()
+    expect(convertEnquiry).toHaveBeenCalledWith('e1', 'v1', 'CONFIRMED')
   })
 })

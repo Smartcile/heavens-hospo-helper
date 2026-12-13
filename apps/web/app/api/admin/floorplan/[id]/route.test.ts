@@ -24,7 +24,7 @@ vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ getAccessibleVenueIds }))
 vi.mock('@/lib/floorplan-usage.server', () => ({ findFloorPlanBlockers }))
 
-import { DELETE, PUT } from './route'
+import { DELETE, GET, PUT } from './route'
 import { UNDERLAY_MAX_SCALE, UNDERLAY_MIN_SCALE } from '@/lib/floorplan-underlay'
 
 const managerSession = {
@@ -41,6 +41,66 @@ const req = (body: unknown) =>
   }) as unknown as NextRequest
 
 const params = { params: { id: 'plan-1' } }
+
+describe('GET /api/admin/floorplan/[id] — venue scope (#318)', () => {
+  const getReq = () => new NextRequest('http://localhost/api/admin/floorplan/plan-1')
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue(adminSession)
+    guardAccess.mockResolvedValue(null)
+    getAccessibleVenueIds.mockReturnValue(['v1', 'v2'])
+    prisma.floorPlan.findFirst.mockResolvedValue({ id: 'plan-1', venueId: 'v1', elements: [] })
+  })
+
+  it('rejects an unauthenticated request', async () => {
+    getServerSession.mockResolvedValue(null)
+    expect((await GET(getReq(), params)).status).toBe(401)
+    expect(prisma.floorPlan.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('honours the permission guard', async () => {
+    guardAccess.mockResolvedValue(new Response('Forbidden', { status: 403 }) as never)
+    expect((await GET(getReq(), params)).status).toBe(403)
+    expect(prisma.floorPlan.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('404s a missing or deleted plan', async () => {
+    prisma.floorPlan.findFirst.mockResolvedValue(null)
+    expect((await GET(getReq(), params)).status).toBe(404)
+  })
+
+  it('blocks a manager reading another venue’s plan', async () => {
+    getServerSession.mockResolvedValue(managerSession)
+    getAccessibleVenueIds.mockReturnValue(['v1'])
+    prisma.floorPlan.findFirst.mockResolvedValue({ id: 'plan-1', venueId: 'v2', elements: [] })
+
+    expect((await GET(getReq(), params)).status).toBe(403)
+  })
+
+  it('allows a manager reading a plan in their venue', async () => {
+    getServerSession.mockResolvedValue(managerSession)
+    getAccessibleVenueIds.mockReturnValue(['v1'])
+
+    const res = await GET(getReq(), params)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual(expect.objectContaining({ id: 'plan-1', venueId: 'v1' }))
+  })
+
+  it('blocks an admin reading a plan in a venue they cannot access', async () => {
+    getAccessibleVenueIds.mockReturnValue(['v1'])
+    prisma.floorPlan.findFirst.mockResolvedValue({ id: 'plan-1', venueId: 'v2', elements: [] })
+
+    expect((await GET(getReq(), params)).status).toBe(403)
+  })
+
+  it('allows an admin reading a plan in an accessible venue', async () => {
+    prisma.floorPlan.findFirst.mockResolvedValue({ id: 'plan-1', venueId: 'v2', elements: [] })
+
+    expect((await GET(getReq(), params)).status).toBe(200)
+  })
+})
 
 describe('PUT /api/admin/floorplan/[id]', () => {
   beforeEach(() => {

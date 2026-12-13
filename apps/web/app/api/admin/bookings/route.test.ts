@@ -1,19 +1,22 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, guardRoomOccupancy } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, guardRoomOccupancy, findSetupForVenue, floorPlanSetupWhereForVenue, setupItemsUsableByVenue } = vi.hoisted(() => ({
   prisma: {
     area: { findFirst: vi.fn() },
     areaVenue: { findMany: vi.fn() },
     venue: { findMany: vi.fn() },
     service: { findFirst: vi.fn() },
     floorPlanSetup: { findFirst: vi.fn() },
-    booking: { create: vi.fn() },
-    calendarEvent: { update: vi.fn() },
+    booking: { create: vi.fn(), findMany: vi.fn() },
+    calendarEvent: { create: vi.fn(), update: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   guardRoomOccupancy: vi.fn(),
+  findSetupForVenue: vi.fn(),
+  floorPlanSetupWhereForVenue: vi.fn(),
+  setupItemsUsableByVenue: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -21,6 +24,11 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
+vi.mock('@/lib/floorplan-scope.server', () => ({
+  findSetupForVenue,
+  floorPlanSetupWhereForVenue,
+  setupItemsUsableByVenue,
+}))
 
 import { POST } from '@/app/api/admin/bookings/route'
 
@@ -56,7 +64,12 @@ beforeEach(() => {
   prisma.areaVenue.findMany.mockResolvedValue([])
   prisma.venue.findMany.mockResolvedValue([])
   prisma.booking.create.mockImplementation(async ({ data }: { data: unknown }) => ({ id: 'b1', ...(data as object) }))
+  prisma.booking.findMany.mockResolvedValue([])
+  prisma.calendarEvent.create.mockResolvedValue({ id: 'ce1' })
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
+  findSetupForVenue.mockResolvedValue(null)
+  floorPlanSetupWhereForVenue.mockResolvedValue({ deletedAt: null, OR: [] })
+  setupItemsUsableByVenue.mockResolvedValue(true)
 })
 
 describe('POST /api/admin/bookings — room hold (#189)', () => {
@@ -216,7 +229,13 @@ describe('POST /api/admin/bookings — room occupancy (#305)', () => {
   })
 
   it('resolves the room from the chosen setup before checking', async () => {
-    prisma.floorPlanSetup.findFirst.mockResolvedValue({ areaId: 'a2' })
+    findSetupForVenue.mockResolvedValue({
+      id: 's1',
+      name: 'LAYOUT',
+      areaId: 'a2',
+      floorPlanId: 'p1',
+      floorPlan: { slug: 'main', name: 'MAIN' },
+    })
     guardRoomOccupancy.mockResolvedValue({ ok: false, status: 409, body: BLOCK_BODY })
     const res = await POST(holdRequest(null, undefined, { setupId: 's1' }))
     expect(res.status).toBe(409)
@@ -247,6 +266,64 @@ describe('POST /api/admin/bookings — room occupancy (#305)', () => {
     const res = await POST(req)
     expect(res.status).toBe(409)
     expect(guardRoomOccupancy).toHaveBeenCalledWith(expect.objectContaining({ areaId: 'a3' }))
+    expect(prisma.booking.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/admin/bookings — layout scope (#318)', () => {
+  const SHARED_SETUP = {
+    id: 's-shared',
+    name: 'SHARED ROOM',
+    areaId: null,
+    floorPlanId: 'p-source',
+    floorPlan: { slug: 'shared-room', name: 'SHARED ROOM' },
+  }
+
+  it('refuses a layout this venue does not own or share, before any write', async () => {
+    const res = await POST(holdRequest(null, undefined, { setupId: 'foreign-layout' }))
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'UNKNOWN LAYOUT' })
+    expect(findSetupForVenue).toHaveBeenCalledWith('foreign-layout', 'v1')
+    expect(guardRoomOccupancy).not.toHaveBeenCalled()
+    expect(prisma.booking.create).not.toHaveBeenCalled()
+  })
+
+  it('accepts a layout on a room explicitly shared into the venue', async () => {
+    findSetupForVenue.mockResolvedValue(SHARED_SETUP)
+    const res = await POST(
+      holdRequest(null, undefined, { setupId: 's-shared', tableIds: ['t1', 't2'] }),
+    )
+
+    expect(res.status).toBe(201)
+    expect(setupItemsUsableByVenue).toHaveBeenCalledWith(['t1', 't2'], 'v1', 's-shared')
+    expect(prisma.booking.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        seatingSetupId: 's-shared',
+        tables: { create: [{ setupItemId: 't1' }, { setupItemId: 't2' }] },
+      }),
+      include: { tables: true },
+    })
+  })
+
+  it('refuses tables that are not placements of the chosen layout', async () => {
+    findSetupForVenue.mockResolvedValue(SHARED_SETUP)
+    setupItemsUsableByVenue.mockResolvedValue(false)
+
+    const res = await POST(holdRequest(null, undefined, { setupId: 's-shared', tableIds: ['foreign-table'] }))
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'UNKNOWN TABLE' })
+    expect(prisma.calendarEvent.create).not.toHaveBeenCalled()
+    expect(prisma.booking.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses a manual table selection with no layout named', async () => {
+    const res = await POST(holdRequest(null, undefined, { tableIds: ['t1'] }))
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'UNKNOWN LAYOUT' })
+    expect(setupItemsUsableByVenue).not.toHaveBeenCalled()
     expect(prisma.booking.create).not.toHaveBeenCalled()
   })
 })

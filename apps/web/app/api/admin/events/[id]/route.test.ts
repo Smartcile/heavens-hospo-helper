@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, areaVisible, guardRoomOccupancy, logEventEvent } =
+const { prisma, getServerSession, guardAccess, areaVisible, guardRoomOccupancy, logEventEvent, findSetupForVenue } =
   vi.hoisted(() => ({
     prisma: {
       event: { findFirst: vi.fn(), update: vi.fn() },
@@ -12,6 +12,7 @@ const { prisma, getServerSession, guardAccess, areaVisible, guardRoomOccupancy, 
     areaVisible: vi.fn(),
     guardRoomOccupancy: vi.fn(),
     logEventEvent: vi.fn(),
+    findSetupForVenue: vi.fn(),
   }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -20,6 +21,7 @@ vi.mock('@hospo-ops/db', () => ({ prisma, Prisma: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/area-scope.server', () => ({ areaVisibleToVenue: areaVisible }))
 vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
+vi.mock('@/lib/floorplan-scope.server', () => ({ findSetupForVenue }))
 vi.mock('@/lib/events.server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/events.server')>()
   return { ...actual, logEventEvent }
@@ -67,6 +69,13 @@ beforeEach(() => {
   prisma.event.findFirst.mockResolvedValue(EXISTING)
   prisma.event.update.mockResolvedValue({ id: 'e1' })
   prisma.floorPlanSetup.findFirst.mockResolvedValue({ areaId: 'a2' })
+  findSetupForVenue.mockResolvedValue({
+    id: 's1',
+    name: 'LAYOUT',
+    areaId: 'a2',
+    floorPlanId: 'p1',
+    floorPlan: { slug: 'main', name: 'MAIN' },
+  })
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
 })
 
@@ -141,6 +150,7 @@ describe('PUT /api/admin/events/[id] — room occupancy (#305)', () => {
     guardRoomOccupancy.mockResolvedValue({ ok: false, status: 409, body: BLOCK })
     const res = await PUT(request({ startTime: '19:00' }), params)
     expect(res.status).toBe(409)
+    expect(findSetupForVenue).toHaveBeenCalledWith('s1', 'v1')
     expect(guardRoomOccupancy).toHaveBeenCalledWith(expect.objectContaining({ areaId: 'a2' }))
   })
 
@@ -168,5 +178,34 @@ describe('PUT /api/admin/events/[id] — room occupancy (#305)', () => {
       'OCCUPANCY_OVERRIDE',
       expect.stringContaining('APPROVED BY THE OWNER'),
     )
+  })
+})
+
+describe('PUT /api/admin/events/[id] — layout scope (#318)', () => {
+  it('refuses a foreign layout and writes nothing', async () => {
+    findSetupForVenue.mockResolvedValue(null)
+
+    const res = await PUT(request({ setupId: 'foreign-layout' }), params)
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'UNKNOWN LAYOUT' })
+    expect(findSetupForVenue).toHaveBeenCalledWith('foreign-layout', 'v1')
+    expect(guardRoomOccupancy).not.toHaveBeenCalled()
+    expect(prisma.event.update).not.toHaveBeenCalled()
+  })
+
+  it('keeps the event’s room when the body clears the layout', async () => {
+    prisma.event.findFirst.mockResolvedValue({ ...EXISTING, areaId: null, setupId: 's1', setup: { areaId: 'a2' } })
+
+    const res = await PUT(request({ setupId: null }), params)
+
+    expect(res.status).toBe(200)
+    expect(findSetupForVenue).not.toHaveBeenCalled()
+    expect(guardRoomOccupancy).not.toHaveBeenCalled()
+    expect(prisma.event.update).toHaveBeenCalledWith({
+      where: { id: 'e1' },
+      data: expect.objectContaining({ setupId: null }),
+      include: expect.anything(),
+    })
   })
 })

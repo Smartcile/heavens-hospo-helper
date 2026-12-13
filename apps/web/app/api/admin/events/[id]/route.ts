@@ -5,6 +5,7 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { buildEventData, eventInclude, logEventEvent } from '@/lib/events.server'
 import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import { findSetupForVenue } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 
@@ -90,16 +91,18 @@ export async function PUT(req: NextRequest, { params }: Params) {
       : existing.endTime
   const nextAreaId =
     data.areaId !== undefined ? (data.areaId as string | null) : existing.areaId
-  let nextSetupAreaId: string | null = existing.setup?.areaId ?? null
-  if (data.setupId !== undefined && data.setupId !== existing.setupId) {
-    nextSetupAreaId = null
-    if (typeof data.setupId === 'string' && data.setupId) {
-      const setup = await prisma.floorPlanSetup.findFirst({
-        where: { id: data.setupId, deletedAt: null, floorPlan: { venueId: existing.venueId, deletedAt: null } },
-        select: { areaId: true },
-      })
-      nextSetupAreaId = setup?.areaId ?? null
+  // #318: the effective layout is resolved against this venue — the body's
+  // choice, else the event's current one. A foreign layout never contributes a
+  // room, and a body that names one is refused before any write.
+  const nextSetupId =
+    data.setupId !== undefined ? (data.setupId as string | null) : existing.setupId
+  let nextSetupAreaId: string | null = null
+  if (nextSetupId) {
+    const setup = await findSetupForVenue(nextSetupId, existing.venueId)
+    if (data.setupId !== undefined && !setup) {
+      return NextResponse.json({ error: 'UNKNOWN LAYOUT' }, { status: 404 })
     }
+    nextSetupAreaId = setup?.areaId ?? null
   }
   const existingEffectiveAreaId = existing.areaId ?? existing.setup?.areaId ?? null
   const nextEffectiveAreaId = nextAreaId ?? nextSetupAreaId
