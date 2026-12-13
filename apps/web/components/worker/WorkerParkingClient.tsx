@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Button } from '@/components/ui/Button'
+import type { ExistingSessionKind } from '@/lib/parking'
 import { WorkerStaffPlateCard } from '@/components/worker/WorkerStaffPlateCard'
 
 interface ParkingRegistration {
@@ -42,6 +43,8 @@ interface Outcome {
   text: string
   registration?: ParkingRegistration
   extendUrl?: string
+  /** Vendor state for a duplicate: LIVE owes nothing yet, EXPIRED must pay via Extend Previous. */
+  existingKind?: ExistingSessionKind | null
 }
 
 function pad(value: number): string {
@@ -137,6 +140,7 @@ export function WorkerParkingClient() {
           text: body.error || 'THIS PLATE IS ALREADY REGISTERED TODAY',
           registration: body.registration,
           extendUrl: body.extendUrl,
+          existingKind: body.existingKind ?? null,
         })
         await load()
         return
@@ -149,6 +153,7 @@ export function WorkerParkingClient() {
           text: body.error || 'COULD NOT REGISTER PARKING',
           registration: body.registration,
           extendUrl: body.extendUrl,
+          existingKind: body.existingKind ?? null,
         })
         if (body.registration) await load()
         return
@@ -159,6 +164,7 @@ export function WorkerParkingClient() {
         text: body.result?.message || 'PARKING REGISTERED',
         registration: body.registration,
         extendUrl: body.extendUrl,
+        existingKind: body.existingKind ?? null,
       })
       setPlate('')
       setArrival(toLocalInputValue(new Date()))
@@ -327,16 +333,52 @@ export function WorkerParkingClient() {
             <p className="font-mono text-xs text-grey-light">{outcome.text}</p>
           )}
 
-          {outcome.extendUrl && (
-            <a
-              href={outcome.extendUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-block border border-grey-mid px-3 py-2 font-mono text-xs uppercase text-white hover:border-white transition-colors"
-            >
-              EXTEND ON SCAN2PAY ↗
-            </a>
-          )}
+          {outcome.extendUrl && outcome.kind === 'duplicate' && outcome.existingKind !== 'LIVE' ? (
+            <div className="space-y-2">
+              <p className="font-mono text-xs uppercase leading-relaxed text-warning">
+                ON SCAN2PAY CHOOSE EXTEND PREVIOUS — NEW SESSION STARTS A NEW VISIT FROM NOW.
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <a
+                  href={outcome.extendUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex min-h-11 items-center border border-grey-mid px-3 py-2 font-mono text-xs uppercase text-white hover:border-white transition-colors"
+                >
+                  PAY FOR TIME USED ↗
+                </a>
+                <a
+                  href={outcome.extendUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex min-h-11 items-center border border-grey-mid px-3 py-2 font-mono text-xs uppercase text-white hover:border-white transition-colors"
+                >
+                  EXTEND MY SESSION ↗
+                </a>
+              </div>
+              <p className="font-mono text-2xs uppercase leading-relaxed text-grey-light">
+                PAY FOR TIME USED — SET PAID UNTIL TO NOW. EXTEND MY SESSION — SET PAID UNTIL TO
+                THE LEAVE TIME.
+              </p>
+            </div>
+          ) : outcome.extendUrl ? (
+            <div className="space-y-2">
+              {outcome.kind === 'duplicate' && outcome.registration && (
+                <p className="font-mono text-xs uppercase text-warning">
+                  FREE UNTIL {formatTime(outcome.registration.expiresAt, timezone)} — SET PAID
+                  UNTIL TO THE LEAVE TIME.
+                </p>
+              )}
+              <a
+                href={outcome.extendUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-block border border-grey-mid px-3 py-2 font-mono text-xs uppercase text-white hover:border-white transition-colors"
+              >
+                EXTEND ON SCAN2PAY ↗
+              </a>
+            </div>
+          ) : null}
         </div>
       )}
 

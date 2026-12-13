@@ -122,6 +122,7 @@ export async function POST(req: NextRequest) {
     endTime: formatKioskClock(result.window.expiresAt, timezone),
     expiresAt: result.window.expiresAt.toISOString(),
     existingExpiry: result.existing?.expiry ?? null,
+    existingKind: result.existing?.existingKind ?? null,
     alreadyActive: result.status === 'ALREADY_ACTIVE',
     qrDataUrl,
     linkUrl,

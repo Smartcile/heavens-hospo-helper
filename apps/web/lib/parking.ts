@@ -36,10 +36,20 @@ export interface ArrivalCheck {
   warning?: string
 }
 
+/** Which vendor page state a plate with a session is in. */
+export type ExistingSessionKind = 'LIVE' | 'EXPIRED'
+
 export interface ExistingSession {
   active: boolean
   transactionId?: string
   expiry?: string
+  /**
+   * LIVE: the page opened in extension mode (nothing is owed yet).
+   * EXPIRED: the "Previous Session Found" notice offers New Session / Extend
+   * Previous (time already used must be paid through Extend Previous).
+   * null: no session, or a state the page did not identify.
+   */
+  existingKind?: ExistingSessionKind | null
 }
 
 export interface CreateSessionParseResult {
@@ -212,6 +222,13 @@ export function parseCarparkName(html: string): string | null {
 /**
  * A plate with a live/expired session is rendered with a non-empty
  * ExistingTransactionId, IsExtendingSession="True" or an expired-session notice.
+ *
+ * The vendor page behaves differently by state, and that difference is what the
+ * customer surfaces branch on:
+ *   - LIVE session   → page opens in extension mode (no choice; extra time only)
+ *   - EXPIRED        → "Previous Session Found" with New Session / Extend Previous
+ *                      (Extend Previous is how time already used gets paid)
+ *   - no session     → plain time form
  */
 export function detectExistingSession(html: string): ExistingSession {
   const transactionId =
@@ -221,11 +238,45 @@ export function detectExistingSession(html: string): ExistingSession {
   const expiry =
     html.match(/id="originalExpiryTime"[^>]*value="([^"]+)"/i)?.[1]?.trim() || undefined
 
+  // The notice wins: an expired session renders it with the extension flags off,
+  // while a live session only sets the extension flags.
+  const existingKind: ExistingSessionKind | null = expiredNotice
+    ? 'EXPIRED'
+    : Boolean(transactionId) || extending
+      ? 'LIVE'
+      : null
+
   return {
     active: Boolean(transactionId) || extending || expiredNotice,
     transactionId,
     expiry,
+    existingKind,
   }
+}
+
+/**
+ * The vendor page is authoritative when it loads. If the probe failed (or the
+ * page did not identify the state) fall back to our own registration window: a
+ * session still inside it is live, anything else is treated as expired — never
+ * offer "pay for time used" while nothing is owed.
+ */
+export function resolveExistingKind(args: {
+  existingKind?: ExistingSessionKind | null
+  expiresAt?: Date | string | null
+  now: Date
+}): ExistingSessionKind {
+  if (args.existingKind === 'LIVE' || args.existingKind === 'EXPIRED') return args.existingKind
+
+  const expires =
+    args.expiresAt instanceof Date
+      ? args.expiresAt
+      : args.expiresAt
+        ? new Date(args.expiresAt)
+        : null
+  if (expires && !Number.isNaN(expires.getTime()) && expires.getTime() > args.now.getTime()) {
+    return 'LIVE'
+  }
+  return 'EXPIRED'
 }
 
 /** Tolerant parse of the CreateSession response (its markup is not documented). */

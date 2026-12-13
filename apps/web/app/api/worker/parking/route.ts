@@ -6,10 +6,12 @@ import {
   checkArrival,
   isValidPlate,
   normalisePlate,
+  resolveExistingKind,
   SCAN2PAY_BASE_URL,
   wallClockParts,
+  type ExistingSessionKind,
 } from '@/lib/parking'
-import { registerParking } from '@/lib/scan2pay.server'
+import { fetchSelectTime, registerParking } from '@/lib/scan2pay.server'
 import { parkingHealthForVenue } from '@/lib/parking-health.server'
 
 const BLOCKING_STATUSES = ['CONFIRMED', 'ALREADY_ACTIVE'] as const
@@ -116,11 +118,40 @@ export async function POST(req: NextRequest) {
   })
 
   if (duplicate) {
+    // The vendor page is authoritative: a live session ("nothing owed yet") and
+    // an expired one (Extend Previous pays for time used) need different
+    // actions. Read-only probe — no session is created. If it fails, fall back
+    // to the registration's own window via resolveExistingKind.
+    let vendorKind: ExistingSessionKind | null = null
+    let existingExpiry: string | null = null
+    try {
+      const select = await fetchSelectTime(
+        {
+          baseUrl: SCAN2PAY_BASE_URL,
+          carparkId: config.carparkId,
+          carparkName: config.carparkName,
+          durationMinutes: config.durationMinutes,
+        },
+        plate,
+      )
+      vendorKind = select.existing.existingKind ?? null
+      existingExpiry = select.existing.expiry ?? null
+    } catch {
+      vendorKind = null
+    }
+    const existingKind = resolveExistingKind({
+      existingKind: vendorKind,
+      expiresAt: duplicate.expiresAt,
+      now,
+    })
+
     return NextResponse.json(
       {
         error: 'THIS PLATE IS ALREADY REGISTERED TODAY',
         registration: duplicate,
         extendUrl,
+        existingKind,
+        existingExpiry,
         timezone,
       },
       { status: 409 },
@@ -170,5 +201,11 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  return NextResponse.json({ result, registration, extendUrl, timezone })
+  return NextResponse.json({
+    result,
+    registration,
+    extendUrl,
+    existingKind: result.existing?.existingKind ?? null,
+    timezone,
+  })
 }
