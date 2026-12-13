@@ -45,6 +45,7 @@ export async function loadOptionGroupsForItems(
       id: true,
       venueId: true,
       price: true,
+      isActive: true,
       venue: {
         select: {
           id: true,
@@ -72,6 +73,9 @@ export async function loadOptionGroupsForItems(
     }
     const share = item.venueShares[0]
     if (!share) continue
+    // A disabled source product is not orderable here even if the share row is
+    // still live (#319 fail closed).
+    if (!item.isActive) continue
     if (!venueSharesScope(item.venue as SharingVenueLike, 'PRODUCTS')) continue
     valid.add(item.id)
     priceByItem.set(item.id, effectiveMenuPrice(item.price, share.priceOverride))

@@ -6,8 +6,8 @@ const { prisma } = vi.hoisted(() => ({
     menuItem: { findMany: vi.fn() },
     menuItemVenue: { findMany: vi.fn(), updateMany: vi.fn() },
     areaVenue: { findMany: vi.fn(), updateMany: vi.fn() },
-    staffVenue: { updateMany: vi.fn() },
-    venueShareEvent: { create: vi.fn() },
+    staffVenue: { updateMany: vi.fn(), findMany: vi.fn() },
+    venueShareEvent: { create: vi.fn(), findMany: vi.fn() },
   },
 }))
 
@@ -16,6 +16,8 @@ vi.mock('@hospo-ops/db', () => ({ prisma }))
 import {
   applyVenueShareAction,
   areaScopeWhereForVenue,
+  buildVenueShareSummary,
+  liveProductSharesForVenue,
   loadPricedMenuItemsForVenue,
   resolveSharedIntegrationSource,
   validateProductShareTargets,
@@ -48,9 +50,11 @@ beforeEach(() => {
   prisma.menuItemVenue.updateMany.mockResolvedValue({ count: 2 })
   prisma.areaVenue.findMany.mockResolvedValue([])
   prisma.areaVenue.updateMany.mockResolvedValue({ count: 1 })
+  prisma.staffVenue.findMany.mockResolvedValue([])
   prisma.staffVenue.updateMany.mockResolvedValue({ count: 1 })
   prisma.venue.updateMany.mockResolvedValue({ count: 1 })
   prisma.venueShareEvent.create.mockResolvedValue({})
+  prisma.venueShareEvent.findMany.mockResolvedValue([])
 })
 
 describe('validateProductShareTargets', () => {
@@ -173,6 +177,97 @@ describe('areaScopeWhereForVenue', () => {
   })
 })
 
+describe('liveProductSharesForVenue', () => {
+  it('returns the live shared ids + overrides and filters a disabled source', async () => {
+    prisma.menuItemVenue.findMany.mockResolvedValue([
+      { menuItemId: 'm1', priceOverride: 15, menuItem: { venue: venueRow({ id: 'v2', name: 'TWO' }) } },
+      {
+        menuItemId: 'm2',
+        priceOverride: null,
+        menuItem: { venue: venueRow({ id: 'v3', name: 'THREE', sharingEnabled: false }) },
+      },
+    ])
+
+    const { live, overrides } = await liveProductSharesForVenue('v1', ['m1', 'm2'])
+    expect([...live]).toEqual(['m1'])
+    expect(overrides.get('m1')).toBe(15)
+    expect(overrides.has('m2')).toBe(false)
+    // Source soft-delete AND disabled products fail closed on read (#319).
+    expect(prisma.menuItemVenue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          venueId: 'v1',
+          deletedAt: null,
+          isActive: true,
+          menuItem: { deletedAt: null, isActive: true },
+        }),
+      }),
+    )
+  })
+
+  it('short-circuits with no ids', async () => {
+    const result = await liveProductSharesForVenue('v1', [])
+    expect(result.live.size).toBe(0)
+    expect(result.overrides.size).toBe(0)
+    expect(prisma.menuItemVenue.findMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('buildVenueShareSummary', () => {
+  it('reports SCOPE_OFF, MUTED and SOURCE_DISABLED from live rows (#322)', async () => {
+    prisma.venue.findFirst.mockResolvedValue(
+      venueRow({ id: 'v1', name: 'ONE', sharingScopes: { products: false } }),
+    )
+    prisma.venue.findMany.mockResolvedValue([
+      venueRow({ id: 'v2', name: 'TWO' }),
+      venueRow({ id: 'v3', name: 'THREE', sharingEnabled: false }),
+      venueRow({ id: 'v4', name: 'FOUR' }),
+    ])
+    prisma.menuItemVenue.findMany
+      .mockResolvedValueOnce([{ venueId: 'v2', isActive: true }])
+      .mockResolvedValueOnce([{ isActive: false, menuItem: { venueId: 'v3' } }])
+    prisma.areaVenue.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ isActive: false, area: { venueId: 'v4' } }])
+
+    const summary = await buildVenueShareSummary('v1')
+    expect(summary.outgoing.find((r) => r.scope === 'PRODUCTS')).toMatchObject({
+      venueId: 'v2',
+      status: 'SCOPE_OFF',
+      itemCount: 1,
+    })
+    expect(summary.incoming.find((r) => r.scope === 'PRODUCTS')).toMatchObject({
+      venueId: 'v3',
+      status: 'SOURCE_DISABLED',
+      itemCount: 1,
+      activeCount: 0,
+    })
+    expect(summary.incoming.find((r) => r.scope === 'ROOMS')).toMatchObject({
+      venueId: 'v4',
+      status: 'MUTED',
+      activeCount: 0,
+    })
+  })
+
+  it('reports deleted and inactive sources as SOURCE_DELETED / SOURCE_INACTIVE', async () => {
+    prisma.venue.findFirst.mockResolvedValue(venueRow({ id: 'v1', name: 'ONE' }))
+    prisma.venue.findMany.mockResolvedValue([
+      venueRow({ id: 'v2', name: 'TWO', deletedAt: new Date() }),
+      venueRow({ id: 'v3', name: 'THREE', isActive: false }),
+    ])
+    prisma.menuItemVenue.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ isActive: true, menuItem: { venueId: 'v2' } }])
+    prisma.areaVenue.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ isActive: true, area: { venueId: 'v3' } }])
+
+    const summary = await buildVenueShareSummary('v1')
+    expect(summary.incoming.find((r) => r.scope === 'PRODUCTS')?.status).toBe('SOURCE_DELETED')
+    expect(summary.incoming.find((r) => r.scope === 'ROOMS')?.status).toBe('SOURCE_INACTIVE')
+  })
+})
+
 describe('applyVenueShareAction', () => {
   function venueFindById(rows: Record<string, Record<string, unknown>>) {
     prisma.venue.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) =>
@@ -233,7 +328,7 @@ describe('applyVenueShareAction', () => {
     })
   })
 
-  it('refuses to revoke when there is no live share', async () => {
+  it('repeats a revoke idempotently without a second audit row', async () => {
     venueFindById({ v1: venueRow({ id: 'v1' }), v2: venueRow({ id: 'v2' }) })
     prisma.menuItemVenue.updateMany.mockResolvedValue({ count: 0 })
     const result = await applyVenueShareAction({
@@ -244,8 +339,21 @@ describe('applyVenueShareAction', () => {
       otherVenueId: 'v2',
       action: 'REVOKE',
     })
-    expect(result).toMatchObject({ ok: false, status: 409 })
+    expect(result).toMatchObject({ ok: true, itemCount: 0 })
     expect(prisma.venueShareEvent.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses to MUTE an incoming STAFF share (it is removed, not muted)', async () => {
+    venueFindById({ v1: venueRow({ id: 'v1' }), v2: venueRow({ id: 'v2' }) })
+    const result = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'INCOMING',
+      scope: 'STAFF',
+      otherVenueId: 'v2',
+      action: 'MUTE',
+    })
+    expect(result).toMatchObject({ ok: false, status: 422 })
   })
 
   it('refuses a venue the session cannot access', async () => {

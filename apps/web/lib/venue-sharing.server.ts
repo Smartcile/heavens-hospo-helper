@@ -135,7 +135,7 @@ export async function validateProductShareTargets(args: {
 export async function recordVenueShareEvent(args: {
   sourceVenueId: string
   targetVenueId: string
-  scope: ShareScope
+  scope: ShareScope | 'MASTER'
   action: 'GRANT' | 'REVOKE' | 'MUTE' | 'UNMUTE' | 'SCOPE'
   itemCount?: number
   reason?: string | null
@@ -189,20 +189,25 @@ export async function grantProductShares(args: {
   return { created, perTarget }
 }
 
-/** Product shares currently live for one target venue (effective prices). */
-export async function priceOverridesForVenue(
+/**
+ * Live shared products for a target venue: the ids whose source status/scope
+ * still allow the share, plus the effective override for each. One query.
+ */
+export async function liveProductSharesForVenue(
   venueId: string,
   menuItemIds: readonly string[],
-): Promise<Map<string, number | null>> {
+): Promise<{ live: Set<string>; overrides: Map<string, number | null> }> {
   const ids = [...new Set(menuItemIds.filter(Boolean))]
-  if (ids.length === 0) return new Map()
+  if (ids.length === 0) return { live: new Set(), overrides: new Map() }
   const rows = await prisma.menuItemVenue.findMany({
     where: {
       venueId,
       menuItemId: { in: ids },
       deletedAt: null,
       isActive: true,
-      menuItem: { deletedAt: null },
+      // A source item that was soft-deleted OR disabled stops being shared
+      // (#319): the receiving menu lines are dropped, not shown at a stale price.
+      menuItem: { deletedAt: null, isActive: true },
     },
     select: {
       menuItemId: true,
@@ -210,11 +215,22 @@ export async function priceOverridesForVenue(
       menuItem: { select: { venue: { select: SHARING_VENUE_SELECT } } },
     },
   })
-  return new Map(
-    rows
-      .filter((row) => venueSharesScope(row.menuItem.venue as SharingVenueRow, 'PRODUCTS'))
-      .map((row) => [row.menuItemId, row.priceOverride]),
-  )
+  const live = new Set<string>()
+  const overrides = new Map<string, number | null>()
+  for (const row of rows) {
+    if (!venueSharesScope(row.menuItem.venue as SharingVenueRow, 'PRODUCTS')) continue
+    live.add(row.menuItemId)
+    overrides.set(row.menuItemId, row.priceOverride)
+  }
+  return { live, overrides }
+}
+
+/** Product shares currently live for one target venue (effective prices). */
+export async function priceOverridesForVenue(
+  venueId: string,
+  menuItemIds: readonly string[],
+): Promise<Map<string, number | null>> {
+  return (await liveProductSharesForVenue(venueId, menuItemIds)).overrides
 }
 
 export interface PricedMenuItem {
@@ -226,6 +242,7 @@ export interface PricedMenuItem {
   servesMax: number | null
   minQty: number | null
   leadTimeDays: number | null
+  wooCategoryId: string | null
 }
 
 /**
@@ -243,6 +260,7 @@ export async function loadPricedMenuItemsForVenue(venueId: string): Promise<Pric
     servesMax: true,
     minQty: true,
     leadTimeDays: true,
+    wooCategoryId: true,
   } as const
 
   const [own, shared] = await Promise.all([
@@ -283,6 +301,7 @@ export async function loadPricedMenuItemsForVenue(venueId: string): Promise<Pric
       servesMax: row.menuItem.servesMax,
       minQty: row.menuItem.minQty,
       leadTimeDays: row.menuItem.leadTimeDays,
+      wooCategoryId: row.menuItem.wooCategoryId,
     })
   }
   return [...byId.values()]
@@ -348,8 +367,8 @@ export async function sharedRoomSourceVenueIds(targetVenueId: string): Promise<s
 }
 
 /**
- * The Prisma where-fragment for every room visible to a venue, with the ROOMS
- * scope enforced. Use this instead of `areaWhereForVenues` on read paths.
+ * The only Prisma where-fragment for rooms visible to a venue, with the ROOMS
+ * scope enforced. All room read paths should use this.
  */
 export async function areaScopeWhereForVenue(venueId: string): Promise<AreaScopeWhere> {
   const sharedFromVenueIds = await sharedRoomSourceVenueIds(venueId)
@@ -624,9 +643,18 @@ export async function applyVenueShareAction(args: {
   if (direction === 'OUTGOING' && action === 'UNMUTE') {
     return { ok: false, status: 422, error: 'UNMUTE APPLIES TO INCOMING SHARES' }
   }
-  // Revoke must work even when the source has already turned sharing off — it
-  // is the cleanup action. Only the write paths that CREATE shares require the
-  // source scope to be on.
+  // Incoming semantics are explicit (#322 review): STAFF is removed (a share is
+  // access, not a mute) and WOO/IVVY are detached. Only PRODUCTS/ROOMS support
+  // mute/unmute. Revoke never needs the source scope to be on — it is cleanup.
+  if (direction === 'INCOMING') {
+    if (scope === 'STAFF' || scope === 'WOO' || scope === 'IVVY') {
+      if (action !== 'REVOKE') {
+        return { ok: false, status: 422, error: `${scope} SHARES ARE REMOVED, NOT MUTED` }
+      }
+    } else if (action === 'REVOKE') {
+      return { ok: false, status: 422, error: 'USE MUTE FOR AN INCOMING PRODUCT/ROOM SHARE' }
+    }
+  }
 
   const now = new Date()
   let itemCount = 0
@@ -634,9 +662,9 @@ export async function applyVenueShareAction(args: {
   const run = async () => {
     if (scope === 'STAFF') {
       // Staff shares cannot be muted separately from revoked: access is the
-      // share. A revoke removes the extra-venue assignment; re-sharing in the
+      // share. REMOVE clears the extra-venue assignment; re-sharing in the
       // staff editor revives the row.
-      if (direction === 'OUTGOING' && action === 'REVOKE') {
+      if (action === 'REVOKE') {
         const result = await prisma.staffVenue.updateMany({
           where: {
             venueId: targetVenueId,
@@ -644,22 +672,6 @@ export async function applyVenueShareAction(args: {
             staff: { venueId: sourceVenueId, deletedAt: null },
           },
           data: { deletedAt: now },
-        })
-        itemCount = result.count
-      } else if (direction === 'INCOMING' && action === 'MUTE') {
-        const result = await prisma.staffVenue.updateMany({
-          where: {
-            venueId,
-            deletedAt: null,
-            staff: { venueId: otherVenueId, deletedAt: null },
-          },
-          data: { deletedAt: now },
-        })
-        itemCount = result.count
-      } else if (direction === 'INCOMING' && action === 'UNMUTE') {
-        const result = await prisma.staffVenue.updateMany({
-          where: { venueId, deletedAt: { not: null }, staff: { venueId: otherVenueId, deletedAt: null } },
-          data: { deletedAt: null },
         })
         itemCount = result.count
       }
@@ -732,6 +744,9 @@ export async function applyVenueShareAction(args: {
 
   await run()
   if (itemCount === 0) {
+    // A repeated revoke is a no-op, not an error — the audit already records
+    // the original action and nothing changed.
+    if (action === 'REVOKE') return { ok: true, action, scope, itemCount: 0 }
     return { ok: false, status: 409, error: `NO LIVE ${scope} SHARE WITH ${(direction === 'OUTGOING' ? target : source).name}` }
   }
 

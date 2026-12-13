@@ -34,11 +34,11 @@ const LIVE_VENUE = {
 }
 
 function ownItem(id: string, price: number) {
-  return { id, venueId: 'v1', price, venue: LIVE_VENUE, venueShares: [] }
+  return { id, venueId: 'v1', price, isActive: true, venue: LIVE_VENUE, venueShares: [] }
 }
 
 function sharedItem(id: string, price: number, override: number | null, source = LIVE_VENUE) {
-  return { id, venueId: source.id, price, venue: source, venueShares: [{ priceOverride: override }] }
+  return { id, venueId: source.id, price, isActive: true, venue: source, venueShares: [{ priceOverride: override }] }
 }
 
 beforeEach(() => {
@@ -72,6 +72,15 @@ describe('loadOptionGroupsForItems', () => {
   it('treats a product whose source disabled sharing as not in this venue', async () => {
     prisma.menuItem.findMany.mockResolvedValue([
       sharedItem('m2', 12, null, { ...LIVE_VENUE, sharingEnabled: false }),
+    ])
+    const result = await loadOptionGroupsForItems(['m2'], 'v1')
+    expect(result.missingItemIds).toEqual(['m2'])
+    expect(result.priceByItem.has('m2')).toBe(false)
+  })
+
+  it('treats a disabled source product as not in this venue (#319)', async () => {
+    prisma.menuItem.findMany.mockResolvedValue([
+      { ...sharedItem('m2', 12, null), isActive: false },
     ])
     const result = await loadOptionGroupsForItems(['m2'], 'v1')
     expect(result.missingItemIds).toEqual(['m2'])
