@@ -640,8 +640,11 @@ export async function applyVenueShareAction(args: {
     return { ok: false, status: 404, error: 'VENUE NOT FOUND' }
   }
 
-  if (direction === 'OUTGOING' && action === 'UNMUTE') {
-    return { ok: false, status: 422, error: 'UNMUTE APPLIES TO INCOMING SHARES' }
+  // Outgoing shares are revoked, never muted: the action set is symmetric —
+  // OUTGOING has REVOKE only; MUTE/UNMUTE belong to the receiving venue. The
+  // UI never sends an outgoing mute.
+  if (direction === 'OUTGOING' && action !== 'REVOKE') {
+    return { ok: false, status: 422, error: 'OUTGOING SHARES ARE REVOKED, NOT MUTED' }
   }
   // Incoming semantics are explicit (#322 review): STAFF is removed (a share is
   // access, not a mute) and WOO/IVVY are detached. Only PRODUCTS/ROOMS support

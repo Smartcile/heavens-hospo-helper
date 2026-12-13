@@ -55,6 +55,9 @@ export function staffVenueAccessWhere(
   sourceVenueIds: Array<string | null | undefined>,
 ): Prisma.StaffWhereInput {
   const targets = uniqueIds(venueIds)
+  // Footgun: an empty target list is NOT "no filter" — it returns an id-filter
+  // that matches nothing (fail closed). A caller with no target venue must
+  // branch before calling this, never treat the result as "every staff member".
   if (targets.length === 0) return { id: { in: [] } }
   const sources = uniqueIds(sourceVenueIds)
   return {

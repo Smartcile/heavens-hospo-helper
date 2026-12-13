@@ -87,7 +87,7 @@ describe('/api/admin/venue-shares', () => {
     expect(buildVenueShareSummary).not.toHaveBeenCalled()
   })
 
-  it('saves the master gate and normalised scopes', async () => {
+  it('saves the master gate and normalised scopes and audits the scope change', async () => {
     const res = await PUT(req('PUT', { sharingEnabled: true, scopes: { products: false } }) as NextRequest)
     expect(res.status).toBe(200)
     expect(prisma.venue.update).toHaveBeenCalledWith({
@@ -96,6 +96,36 @@ describe('/api/admin/venue-shares', () => {
         sharingEnabled: true,
         sharingScopes: { staff: true, products: false, rooms: true, woo: true, ivvy: true },
       },
+    })
+    expect(recordVenueShareEvent).toHaveBeenCalledTimes(1)
+    expect(recordVenueShareEvent).toHaveBeenCalledWith({
+      sourceVenueId: 'v1',
+      targetVenueId: 'v1',
+      scope: 'PRODUCTS',
+      action: 'SCOPE',
+      itemCount: 0,
+      reason: 'PRODUCTS OFF',
+      session: ADMIN,
+    })
+  })
+
+  it('a master-only save leaves the stored scopes untouched and audits MASTER', async () => {
+    prisma.venue.findUnique.mockResolvedValue({ sharingEnabled: false, sharingScopes: null })
+    const res = await PUT(req('PUT', { sharingEnabled: true }) as NextRequest)
+    expect(res.status).toBe(200)
+    expect(prisma.venue.update).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      data: { sharingEnabled: true },
+    })
+    expect(recordVenueShareEvent).toHaveBeenCalledTimes(1)
+    expect(recordVenueShareEvent).toHaveBeenCalledWith({
+      sourceVenueId: 'v1',
+      targetVenueId: 'v1',
+      scope: 'MASTER',
+      action: 'SCOPE',
+      itemCount: 0,
+      reason: 'MASTER SHARING ON',
+      session: ADMIN,
     })
   })
 

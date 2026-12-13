@@ -343,6 +343,21 @@ describe('applyVenueShareAction', () => {
     expect(prisma.venueShareEvent.create).not.toHaveBeenCalled()
   })
 
+  it('refuses to MUTE an outgoing share (outgoing actions are REVOKE only)', async () => {
+    venueFindById({ v1: venueRow({ id: 'v1' }), v2: venueRow({ id: 'v2' }) })
+    const result = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'OUTGOING',
+      scope: 'PRODUCTS',
+      otherVenueId: 'v2',
+      action: 'MUTE',
+    })
+    expect(result).toMatchObject({ ok: false, status: 422 })
+    expect(prisma.menuItemVenue.updateMany).not.toHaveBeenCalled()
+    expect(prisma.venueShareEvent.create).not.toHaveBeenCalled()
+  })
+
   it('refuses to MUTE an incoming STAFF share (it is removed, not muted)', async () => {
     venueFindById({ v1: venueRow({ id: 'v1' }), v2: venueRow({ id: 'v2' }) })
     const result = await applyVenueShareAction({

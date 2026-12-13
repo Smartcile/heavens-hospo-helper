@@ -60,14 +60,22 @@ export async function PUT(req: NextRequest) {
   })
   if (!current) return NextResponse.json({ error: 'VENUE NOT FOUND' }, { status: 404 })
 
-  const scopes = normaliseSharingScopes(body?.scopes)
+  // Only write the per-scope switches when the client sent them. A master-only
+  // save must leave a legacy `null` (all-on) untouched instead of freezing it
+  // into an explicit object.
+  const scopesProvided = body?.scopes !== undefined
+  const scopes = scopesProvided
+    ? normaliseSharingScopes(body?.scopes)
+    : resolveSharingScopes(current.sharingScopes)
   const previousScopes = resolveSharingScopes(current.sharingScopes)
   const nextEnabled = body?.sharingEnabled === true
   await prisma.venue.update({
     where: { id: scoped.venueId },
     data: {
       sharingEnabled: nextEnabled,
-      sharingScopes: scopes as unknown as Prisma.InputJsonValue,
+      ...(scopesProvided
+        ? { sharingScopes: scopes as unknown as Prisma.InputJsonValue }
+        : {}),
     },
   })
 

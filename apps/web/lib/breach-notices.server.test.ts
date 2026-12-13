@@ -136,7 +136,7 @@ describe('createBreachNotice', () => {
     expect(prisma.breachNotice.create).not.toHaveBeenCalled()
   })
 
-  it('rejects a cross-venue submitter whose link is soft-revoked', async () => {
+  it('rejects a cross-venue submitter when no live link is returned (revoked links are filtered in SQL)', async () => {
     prisma.staff.findFirst.mockResolvedValue({
       id: 's1',
       role: 'STAFF',
@@ -152,6 +152,11 @@ describe('createBreachNotice', () => {
       allowClient: false,
     })
     expect(result).toMatchObject({ ok: false, status: 403 })
+    expect(prisma.staffVenue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ staffId: 's1', deletedAt: null }),
+      }),
+    )
   })
 
   it('accepts a submitter linked to the acting venue through StaffVenue', async () => {

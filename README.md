@@ -168,8 +168,10 @@ and an append-only audit of grants, revokes and mutes. When enabled:
   overrides. Shared items appear with a blue `(SHARED FROM X)` badge on the **Menu Items** page,
   and the **override applies to the base product price** — it is the price charged in menus,
   orders and BEO pricing (no override = the source price; variation/size prices are unchanged).
-  A revoked or disabled source fails closed — the product (and its existing menu lines)
-  disappears.
+  A revoked or disabled source fails closed - the product (and its existing menu lines)
+  disappears. Removing a share also drops the product from the receiving venue's **menu
+  builder**, so the next menu save deletes that line; re-sharing does not restore it - the
+  line has to be added again.
 - **Rooms** can be shared to other venues. A receiving venue sees the room and its occupancy
   only - never the owner's staffing lines, open shifts/claims, roster names, booking contact
   names or calendar feed URLs. The owner's table plan stays private too: a shared room appears
