@@ -153,16 +153,41 @@ evaluate the app immediately. On an existing install with real venues it is crea
 
 ### Venue sharing
 
-Venues can opt into sharing via **Settings → VENUE SHARING**. When enabled:
+Venues can opt into sharing via **Settings → SHARING**. That page is the control surface: a master
+**SHARING ENABLED** gate plus per-scope switches (**STAFF / PRODUCTS / ROOMS / WOO / IVVY**), every
+outgoing and incoming share (venue, item count, status, last action) with **REVOKE** / **MUTE**,
+and an append-only audit of grants, revokes and mutes. When enabled:
 
 - **Staff** can be assigned to multiple venues (**Staff → Edit → SHARED VENUES**). Workers
-  can then clock in at any assigned venue. Multi-venue managers see a venue dropdown in the
-  sidebar instead of a single-venue label.
+  can then clock in at any assigned venue and use the worker app (tasks, clocks) there.
+  Roster, availability, payroll and shift planning stay venue-scoped — a shared staff member
+  is **login / task / clock-in access only**, not a cross-venue roster record. Multi-venue
+  managers see a venue dropdown in the sidebar. A revoke is soft: the assignment disappears
+  and a later re-share revives it.
 - **Products (menu items)** can be shared to other venues with optional per-venue price
-  overrides. Shared items appear with a blue `(SHARED FROM X)` badge on the **Menu Items** page.
+  overrides. Shared items appear with a blue `(SHARED FROM X)` badge on the **Menu Items** page,
+  and the **override applies to the base product price** — it is the price charged in menus,
+  orders and BEO pricing (no override = the source price; variation/size prices are unchanged).
+  A revoked or disabled source fails closed - the product (and its existing menu lines)
+  disappears. Removing a share also drops the product from the receiving venue's **menu
+  builder**, so the next menu save deletes that line; re-sharing does not restore it - the
+  line has to be added again.
+- **Rooms** can be shared to other venues. A receiving venue sees the room and its occupancy
+  only - never the owner's staffing lines, open shifts/claims, roster names, booking contact
+  names or calendar feed URLs. The owner's table plan stays private too: a shared room appears
+  on the calendar, roster, space-availability view and budget, but the receiving venue's worker
+  floor plan never opens the owner's layout (and a receiving venue cannot attach its own
+  calendar feed to the owner's room).
 - **WooCommerce** uses a **source-venue model** — one venue connects to WooCommerce, other
-  venues pull products and orders through it by setting a **WooCommerce Source Venue** in
-  Settings. The sync dashboard, webhooks, and push all route through the source venue.
+  venues pull products and orders through it by linking the source in **Settings → SHARING**
+  (the source must also share the WOO scope). The sync dashboard, webhooks, and push all route
+  through the source venue.
+- **iVvy** follows the same source-venue link model, settable from **Settings → SHARING**.
+  A venue using another venue's iVvy connection must map at least one of its own rooms before
+  a sync, so a shared connection can never re-import every unmapped space a second time.
+
+The legacy `CustomerVenue` model is **unused** (no API, no UI; kept in the schema only for
+backup/restore compatibility). Customer-directory sharing is not implemented.
 
 ### Department linking
 
@@ -565,8 +590,8 @@ imports it.
   365 forward by default) and which booking statuses to import. Cancelled
   bookings are never imported; **selecting no statuses imports nothing** (the
   page warns, and existing IVVY calendar rows are removed on the next clean
-  sync). A venue can share another venue's connection (Settings → VENUE SHARING
-  + the shared iVvy link), which is read-only here.
+  sync). A venue can share another venue's connection (Settings → SHARING: link the source; the
+  source must also share its WOO / IVVY scope), which is read-only here.
 - **Sync** — SYNC NOW, or automatically once a day at 06:00 (iVvy bills per
   call, so it never runs more often). Sessions become calendar events with the
   booking code, status, contact, pax and BEO numbers; blockouts show as

@@ -8,6 +8,13 @@ import { optionGroupInclude } from '@/lib/menu-lines.server'
 import { inheritedAllergensFromRecipe } from '@/lib/menu-item-allergens'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { effectiveMenuPrice, venueSharesScope } from '@/lib/venue-sharing'
+import {
+  grantProductShares,
+  recordVenueShareEvent,
+  validateProductShareTargets,
+  type SharingVenueRow,
+} from '@/lib/venue-sharing.server'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -39,9 +46,20 @@ export async function GET(req: NextRequest) {
     orderBy: { name: 'asc' },
   })
 
-  // Shared menu items from other venues (via MenuItemVenue)
+  // Shared menu items from other venues (via MenuItemVenue). A share is only
+  // live while the SOURCE item + venue are live and the source still shares
+  // products (#319) — the scope switch is applied below with the venue rows.
   const shared = await prisma.menuItemVenue.findMany({
-    where: { venueId, isActive: true },
+    where: {
+      venueId,
+      isActive: true,
+      deletedAt: null,
+      menuItem: {
+        deletedAt: null,
+        isActive: true,
+        venue: { deletedAt: null, isActive: true, sharingEnabled: true },
+      },
+    },
     include: {
       menuItem: {
         include: {
@@ -56,7 +74,16 @@ export async function GET(req: NextRequest) {
           },
         },
       },
-          venue: { select: { id: true, name: true } },
+          venue: {
+            select: {
+              id: true,
+              name: true,
+              isActive: true,
+              deletedAt: true,
+              sharingEnabled: true,
+              sharingScopes: true,
+            },
+          },
           optionGroups: optionGroupInclude,
         },
       },
@@ -78,12 +105,16 @@ export async function GET(req: NextRequest) {
     !isGiftCardCategorized(wooCategoryId, giftCategoryByVenue.get(itemVenueId))
 
   const sharedItems = shared
+    .filter((s) => venueSharesScope(s.menuItem.venue as SharingVenueRow, 'PRODUCTS'))
     .filter((s) => isFoodItem(s.menuItem.venueId, s.menuItem.wooCategoryId))
     .map((s) => ({
       id: s.menuItem.id,
       name: s.menuItem.name,
       recipeId: s.menuItem.recipeId,
-      price: s.menuItem.price,
+      // #320: the receiving venue is charged its override, never the raw
+      // source price. The source price is kept for transparency.
+      price: effectiveMenuPrice(s.menuItem.price, s.priceOverride),
+      sourcePrice: s.menuItem.price,
       wooProductId: s.menuItem.wooProductId,
       wooCategoryId: s.menuItem.wooCategoryId,
       imageUrl: s.menuItem.imageUrl,
@@ -159,6 +190,18 @@ export async function POST(req: NextRequest) {
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const venueId = scoped.venueId
 
+  // #319: a product share is granted by the SOURCE venue and only to venues it
+  // can reach. Validate BEFORE the product exists so a bad target list never
+  // creates a half-shared product.
+  const shareCheck = await validateProductShareTargets({
+    session,
+    sourceVenueId: venueId,
+    targetVenueIds: sharedVenueIds,
+  })
+  if (!shareCheck.ok) {
+    return NextResponse.json({ error: shareCheck.error }, { status: shareCheck.status })
+  }
+
   if (recipeId) {
     const recipe = await prisma.recipe.count({ where: { id: recipeId, venueId, deletedAt: null } })
     if (recipe !== 1) return NextResponse.json({ error: 'RECIPE IS NOT IN THIS VENUE' }, { status: 400 })
@@ -201,14 +244,24 @@ export async function POST(req: NextRequest) {
     include: { recipe: { select: { id: true, name: true } } },
   })
 
-  // Share to other venues
-  if (Array.isArray(sharedVenueIds) && sharedVenueIds.length > 0) {
-    await prisma.menuItemVenue.createMany({
-      data: sharedVenueIds.map((venueId: string) => ({
-        menuItemId: item.id,
-        venueId,
-      })),
+  // Share to other venues — soft-revive an existing share row, then audit each
+  // grant. A re-share of a previously revoked row revives the same record.
+  if (shareCheck.targetIds.length > 0) {
+    const granted = await grantProductShares({
+      sourceVenueId: venueId,
+      targetVenueIds: shareCheck.targetIds,
+      menuItemIds: [item.id],
     })
+    for (const row of granted.perTarget) {
+      await recordVenueShareEvent({
+        sourceVenueId: venueId,
+        targetVenueId: row.targetVenueId,
+        scope: 'PRODUCTS',
+        action: 'GRANT',
+        itemCount: row.itemCount,
+        session,
+      })
+    }
   }
 
   return NextResponse.json(item, { status: 201 })

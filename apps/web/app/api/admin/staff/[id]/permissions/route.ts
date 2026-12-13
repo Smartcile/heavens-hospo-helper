@@ -17,7 +17,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     select: {
       restricted: true,
       venueId: true,
-      staffVenues: { select: { venueId: true } },
+      staffVenues: { where: { deletedAt: null }, select: { venueId: true } },
       permissions: {
         where: { deletedAt: null },
         select: { venueId: true, permissionKey: true },
@@ -65,7 +65,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   // Venue scoping: a target's grants must stay within its own venues.
   const targetWithVenues = await prisma.staff.findUnique({
     where: { id: params.id, deletedAt: null },
-    select: { venueId: true, staffVenues: { select: { venueId: true } } },
+    select: { venueId: true, staffVenues: { where: { deletedAt: null }, select: { venueId: true } } },
   })
   if (!targetWithVenues) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const allowedVenues = new Set([

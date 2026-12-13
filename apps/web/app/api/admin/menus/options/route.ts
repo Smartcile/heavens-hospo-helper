@@ -5,6 +5,8 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { isGiftCardCategorized } from '@/lib/gift-cards-woo'
 import { optionGroupInclude } from '@/lib/menu-lines.server'
+import { effectiveMenuPrice, venueSharesScope } from '@/lib/venue-sharing'
+import type { SharingVenueRow } from '@/lib/venue-sharing.server'
 
 /**
  * Everything the menu builder can add to a menu, in one call: products
@@ -29,8 +31,31 @@ export async function GET(req: NextRequest) {
       orderBy: { name: 'asc' },
     }),
     prisma.menuItemVenue.findMany({
-      where: { venueId, isActive: true },
-      include: { menuItem: { select: { id: true, name: true, price: true, wooCategoryId: true, imageUrl: true, dietaryInfo: true, isActive: true, variations: true, venueId: true, optionGroups: optionGroupInclude } } },
+      where: {
+        venueId,
+        isActive: true,
+        deletedAt: null,
+        menuItem: {
+          deletedAt: null,
+          isActive: true,
+          venue: { deletedAt: null, isActive: true, sharingEnabled: true },
+        },
+      },
+      include: {
+        menuItem: {
+          select: {
+            id: true, name: true, price: true, wooCategoryId: true, imageUrl: true,
+            dietaryInfo: true, isActive: true, variations: true, venueId: true,
+            optionGroups: optionGroupInclude,
+            venue: {
+              select: {
+                id: true, name: true, isActive: true, deletedAt: true,
+                sharingEnabled: true, sharingScopes: true,
+              },
+            },
+          },
+        },
+      },
     }),
     prisma.inventoryItem.findMany({
       where: { venueId, deletedAt: null, furnitureType: null },
@@ -48,8 +73,12 @@ export async function GET(req: NextRequest) {
   const products = [
     ...local.filter((l) => !isGiftCardCategorized(l.wooCategoryId, giftByVenue.get(venueId))),
     ...shared
+      .filter((s) => venueSharesScope(s.menuItem.venue as SharingVenueRow, 'PRODUCTS'))
       .filter((s) => !isGiftCardCategorized(s.menuItem.wooCategoryId, giftByVenue.get(s.menuItem.venueId)))
-      .map((s) => s.menuItem),
+      .map((s) => {
+        const { venue: _ignored, ...item } = s.menuItem
+        return { ...item, price: effectiveMenuPrice(item.price, s.priceOverride) }
+      }),
   ]
 
   return NextResponse.json({ products, inventory })

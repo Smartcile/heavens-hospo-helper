@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { prisma } from '@hospo-ops/db'
 import { eventByShareToken, buildEventPricing } from '@/lib/events.server'
 import { buildPublicEventView } from '@/lib/event-share'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
 import { computeEventTotals, type EventBlockLike } from '@/lib/event-pricing'
+import { loadPricedMenuItemsForVenue } from '@/lib/venue-sharing.server'
 
 type Params = { params: { token: string } }
 
@@ -16,19 +16,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const event = await eventByShareToken(params.token)
   if (!event) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  const menuItems = await prisma.menuItem.findMany({
-    where: { venueId: event.venueId, deletedAt: null },
-    select: {
-      id: true,
-      name: true,
-      price: true,
-      pricingMode: true,
-      servesMin: true,
-      servesMax: true,
-      minQty: true,
-      leadTimeDays: true,
-    },
-  })
+  const menuItems = await loadPricedMenuItemsForVenue(event.venueId)
   const pricing = await buildEventPricing(event, menuItems)
   const totals = computeEventTotals(
     event.blocks as unknown as EventBlockLike[],

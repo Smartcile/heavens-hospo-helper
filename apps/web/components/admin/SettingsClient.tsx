@@ -21,6 +21,7 @@ import { QRCodesClient } from '@/components/admin/QRCodesClient'
 import { SwiftPosSalesClient } from '@/components/admin/SwiftPosSalesClient'
 import { IvvySettingsClient } from '@/components/admin/IvvySettingsClient'
 import { FtpSettingsClient } from '@/components/admin/FtpSettingsClient'
+import { VenueSharingClient } from '@/components/admin/VenueSharingClient'
 import { WeatherSettingsClient } from '@/components/admin/WeatherSettingsClient'
 import { AvailabilityPresetEditor } from '@/components/admin/AvailabilityPresetEditor'
 import { generateStaffPin } from '@/lib/secret-codes'
@@ -48,7 +49,6 @@ interface Venue {
   availabilityPresets: unknown
   workerSessionTimeoutMinutes: number | null
   staffCanDeleteAvailabilityComments: boolean
-  sharingEnabled: boolean
 }
 
 const PRESET_START_OPTIONS = quarterHourOptions().map((t) => ({ value: t, label: t }))
@@ -69,6 +69,7 @@ export function SettingsClient({
   venueIsDemo,
   grantedAreas,
   canManageFtp = role === 'ADMIN',
+  canManageSharing = role === 'ADMIN',
 }: {
   staffId: string
   role: string
@@ -77,6 +78,7 @@ export function SettingsClient({
   venueIsDemo: boolean
   grantedAreas?: string[]
   canManageFtp?: boolean
+  canManageSharing?: boolean
 }) {
   // Change password
   const [newPassword, setNewPassword] = useState('')
@@ -139,10 +141,7 @@ export function SettingsClient({
   const [demoSaving, setDemoSaving] = useState(false)
   const [demoMessage, setDemoMessage] = useState('')
 
-  // Venue sharing
-  const [sharingEnabled, setSharingEnabled] = useState(false)
-  const [shareSaving, setShareSaving] = useState(false)
-  const [shareMessage, setShareMessage] = useState('')
+  // Venue sharing moved to Settings → SHARING (#322); the GENERAL tab links there.
 
   // Backup & restore (admin only)
   const [backupLoading, setBackupLoading] = useState(false)
@@ -204,7 +203,6 @@ export function SettingsClient({
     setPresets(resolveAvailabilityPresets(v.availabilityPresets))
     setStaffCanDeleteComments(v.staffCanDeleteAvailabilityComments ?? false)
     setWorkerSessionMinutes(String(v.workerSessionTimeoutMinutes ?? 0))
-    setSharingEnabled(v.sharingEnabled ?? false)
   }
 
   function requireVenue(): boolean {
@@ -453,23 +451,6 @@ export function SettingsClient({
     setRestoreLoading(false)
   }
 
-  async function saveSharing() {
-    if (!requireVenue()) return
-    setShareSaving(true); setShareMessage('')
-    const r = await fetch(`/api/admin/venues/${venueId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sharingEnabled }),
-    })
-    setShareSaving(false)
-    if (r.ok) {
-      setShareMessage('SAVED')
-    } else {
-      const d = await r.json()
-      setShareMessage(d.error ?? 'SAVE FAILED')
-    }
-  }
-
   const router = useRouter()
   const searchParams = useSearchParams()
   // FILES is admin-only; FTP is ADMIN + unrestricted MANAGER only (no grant
@@ -480,6 +461,7 @@ export function SettingsClient({
   const settingsTabs = SETTINGS_TABS.filter((t) => {
     if (t.id === 'files' || t.id === 'updates') return role === 'ADMIN'
     if (t.id === 'ftp') return canManageFtp
+    if (t.id === 'sharing') return canManageSharing
     if (t.id === 'rooms') return !grantedAreas || grantedAreas.includes('team')
     // IVVY reads/writes the events area (bookings + BEOs).
     if (t.id === 'ivvy') return !grantedAreas || grantedAreas.includes('events')
@@ -785,32 +767,16 @@ export function SettingsClient({
         </div>
       )}
 
-      {/* Venue sharing */}
+      {/* Venue sharing moved to its own tab (#322) */}
       <div className="max-w-2xl border-l-4 border-l-grey-mid pl-4">
         <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">VENUE SHARING</h2>
         <p className="font-mono text-xs text-grey-light mb-3">
-          ENABLE SHARING TO ALLOW THIS VENUE&apos;S PRODUCTS AND STAFF TO BE USED BY OTHER VENUES.
+          THE MASTER SWITCH AND PER-SCOPE CONTROLS (STAFF / PRODUCTS / ROOMS / WOO / IVVY), EVERY OUTGOING AND
+          INCOMING SHARE, AND THE AUDIT NOW LIVE IN SETTINGS → SHARING.
         </p>
-        <div className="space-y-3">
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => setSharingEnabled(!sharingEnabled)}
-              className={`font-mono text-xs uppercase px-3 py-1.5 border ${sharingEnabled ? 'border-success text-success' : 'border-grey-mid text-grey-light'}`}
-            >
-              {sharingEnabled ? 'ENABLED' : 'DISABLED'}
-            </button>
-            <span className="font-mono text-xs text-grey-light">VENUE SHARING</span>
-          </div>
-
-          <p className="font-mono text-xs text-grey-light">
-            {sharingEnabled
-              ? 'OTHER VENUES CAN NOW SHARE THIS VENUE\'S PRODUCTS AND STAFF.'
-              : 'TURN ON SHARING TO ALLOW OTHER VENUES TO USE THIS VENUE\'S PRODUCTS AND STAFF.'}
-          </p>
-
-          {shareMessage && <p className={`font-mono text-xs ${shareMessage === 'SAVED' ? 'text-success' : 'text-danger'}`}>{shareMessage}</p>}
-          <Button onClick={saveSharing} loading={shareSaving} size="sm" disabled={!venueId}>SAVE SHARING</Button>
-        </div>
+        <Button onClick={() => go('sharing')} size="sm" disabled={!canManageSharing || !venueId}>
+          OPEN SHARING
+        </Button>
       </div>
 
       {/* NZ break entitlements reference */}
@@ -918,6 +884,9 @@ export function SettingsClient({
 
       </div>
         </div>
+        )}
+        {tab === 'sharing' && canManageSharing && (
+          venueId ? <VenueSharingClient venueId={venueId} /> : <VenueScopeNotice />
         )}
         {tab === 'venue' && (
           venueId ? (

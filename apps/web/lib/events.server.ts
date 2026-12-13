@@ -13,6 +13,7 @@ import {
   type BlockLibrary,
 } from '@/lib/beo-blocks'
 import { computeEventTotals, type EventBlockLike, type EventPricingOptions, type MenuPrice } from '@/lib/event-pricing'
+import { loadPricedMenuItemsForVenue } from '@/lib/venue-sharing.server'
 // Type-only — keeps jspdf out of every route that imports this module.
 import type { BeoPdfData } from '@/lib/beo-pdf'
 
@@ -479,19 +480,7 @@ export async function buildBeoPdfData(eventId: string, venueId: string): Promise
   })
   if (!event) return null
 
-  const menuItems = await prisma.menuItem.findMany({
-    where: { venueId, deletedAt: null },
-    select: {
-      id: true,
-      name: true,
-      price: true,
-      pricingMode: true,
-      servesMin: true,
-      servesMax: true,
-      minQty: true,
-      leadTimeDays: true,
-    },
-  })
+  const menuItems = await loadPricedMenuItemsForVenue(venueId)
   const pricing = await buildEventPricing(event, menuItems)
   const totals = computeEventTotals(
     event.blocks as unknown as EventBlockLike[],

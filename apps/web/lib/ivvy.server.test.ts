@@ -193,7 +193,14 @@ describe('ivvy server — connection resolution', () => {
       ...VENUE,
       sharingEnabled: false,
       sharedIvvyVenueId: 'v2',
-      sharedIvvyVenue: { id: 'v2', name: 'VENUE TWO', deletedAt: null },
+      sharedIvvyVenue: {
+        id: 'v2',
+        name: 'VENUE TWO',
+        deletedAt: null,
+        isActive: true,
+        sharingEnabled: true,
+        sharingScopes: null,
+      },
     })
     const context = await ivvyVenueContext('v1')
     expect(context.ok).toBe(false)
@@ -211,7 +218,14 @@ describe('ivvy server — connection resolution', () => {
       id: 'v2',
       sharingEnabled: true,
       sharedIvvyVenueId: 'v1',
-      sharedIvvyVenue: { id: 'v1', name: 'VENUE ONE', deletedAt: null },
+      sharedIvvyVenue: {
+        id: 'v1',
+        name: 'VENUE ONE',
+        deletedAt: null,
+        isActive: true,
+        sharingEnabled: true,
+        sharingScopes: null,
+      },
     })
     const context = await ivvyVenueContext('v2')
     expect(context.ok).toBe(true)
@@ -219,6 +233,26 @@ describe('ivvy server — connection resolution', () => {
       expect(context.context.sourceVenueId).toBe('v1')
       expect(context.context.shared).toBe(true)
     }
+  })
+
+  it('fails clearly when the SOURCE venue switched the IVVY scope off (#322)', async () => {
+    prisma.venue.findFirst.mockResolvedValue({
+      ...VENUE,
+      id: 'v2',
+      sharingEnabled: true,
+      sharedIvvyVenueId: 'v1',
+      sharedIvvyVenue: {
+        id: 'v1',
+        name: 'VENUE ONE',
+        deletedAt: null,
+        isActive: true,
+        sharingEnabled: true,
+        sharingScopes: { ivvy: false },
+      },
+    })
+    const context = await ivvyVenueContext('v2')
+    expect(context.ok).toBe(false)
+    if (!context.ok) expect(context.error).toContain('IS NOT SHARING IVVY')
   })
 
   it('tests the connection against the configured iVvy venue', async () => {
@@ -396,6 +430,32 @@ describe('ivvy server — sync engine', () => {
     expect(result.bookings).toBe(0)
     expect(prisma.calendarEvent.upsert).not.toHaveBeenCalled()
     expect(client.getBookingBeoList).not.toHaveBeenCalled()
+  })
+
+  it('refuses a shared consumer with no own mapped rooms (#322 review)', async () => {
+    prisma.venue.findFirst.mockResolvedValue({
+      ...VENUE,
+      id: 'v2',
+      name: 'VENUE TWO',
+      sharingEnabled: true,
+      sharedIvvyVenueId: 'v1',
+      sharedIvvyVenue: {
+        id: 'v1',
+        name: 'VENUE ONE',
+        deletedAt: null,
+        isActive: true,
+        sharingEnabled: true,
+        sharingScopes: null,
+      },
+    })
+    prisma.area.findMany.mockResolvedValue([])
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
+
+    const result = await syncIvvyVenue('v2', { client, now: NOW })
+    expect(result.ok).toBe(false)
+    expect(result.errors[0]).toContain('NO MAPPED ROOMS')
+    expect(client.getBookingList).not.toHaveBeenCalled()
   })
 
   it('imports everything and warns when no room is mapped', async () => {
@@ -894,7 +954,14 @@ describe('ivvy server — daily runner', () => {
             name: 'VENUE TWO',
             sharingEnabled: true,
             sharedIvvyVenueId: 'v1',
-            sharedIvvyVenue: { id: 'v1', name: 'VENUE ONE', deletedAt: null },
+            sharedIvvyVenue: {
+              id: 'v1',
+              name: 'VENUE ONE',
+              deletedAt: null,
+              isActive: true,
+              sharingEnabled: true,
+              sharingScopes: null,
+            },
           }
         : VENUE,
     )

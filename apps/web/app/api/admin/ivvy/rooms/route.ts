@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { areaWhereForVenues } from '@/lib/area-scope'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { createIvvyClient, ivvyVenueContext } from '@/lib/ivvy.server'
 import { parseIvvySpace } from '@/lib/ivvy'
 
@@ -37,7 +37,7 @@ export async function GET(req: NextRequest) {
     where: {
       deletedAt: null,
       isActive: true,
-      ...areaWhereForVenues([scoped.venueId]),
+      ...(await areaScopeWhereForVenue(scoped.venueId)),
     },
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
     select: {

@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
-import { areaWhereForVenues } from '@/lib/area-scope'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { expandRoomFeed } from '@/lib/calendar-feeds'
 import {
   applyAreaCombinationSet,
@@ -23,10 +23,12 @@ function canUseVenue(session: SessionLike, venueId: string): boolean {
 }
 
 async function payloadFor(venueId: string, shareableVenueIds: string[]) {
+  const areaWhere = await areaScopeWhereForVenue(venueId)
   const [areas, floorPlans, unassignedFeeds, venues] = await Promise.all([
     prisma.area.findMany({
-      // Owner rooms + rooms shared into this venue (#189).
-      where: { deletedAt: null, ...areaWhereForVenues([venueId]) },
+      // Owner rooms + rooms shared into this venue, with the ROOMS scope and
+      // source status enforced (#321/#322).
+      where: { deletedAt: null, ...areaWhere },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       include: {
         floorPlan: { select: { id: true, slug: true, name: true } },
@@ -71,6 +73,8 @@ async function payloadFor(venueId: string, shareableVenueIds: string[]) {
     areas: areas.map(({ components, partOfCombinations, ...a }) => ({
       ...a,
       ...mapAreaCombinationLinks({ components, partOfCombinations }),
+      // #321: a receiving venue never gets the owner's feed URLs.
+      feeds: a.venueId === venueId ? a.feeds : [],
       ownerVenueId: a.venueId,
       isOwner: a.venueId === venueId,
       sharedWith: a.venueLinks
@@ -157,7 +161,7 @@ export async function POST(req: NextRequest) {
   let staleMapping: { id: string } | null = null
   if (ivvySpaceId !== null) {
     const mapped = await prisma.area.findFirst({
-      where: { deletedAt: null, ivvySpaceId, ...areaWhereForVenues([venueId]) },
+      where: { deletedAt: null, ivvySpaceId, ...(await areaScopeWhereForVenue(venueId)) },
       select: { id: true, name: true },
     })
     if (mapped) {

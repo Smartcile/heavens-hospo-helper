@@ -6,7 +6,8 @@ import { guardAccess, canAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
-import { areaWhereForVenues } from '@/lib/area-scope'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
+import { sharedBookingContactLabel } from '@/lib/room-sharing'
 import { spaceAvailabilityForDay } from '@/lib/space-availability'
 
 type SessionLike = {
@@ -49,7 +50,7 @@ export async function GET(req: NextRequest) {
   // shown to callers who may view bookings; everyone else sees a masked name.
   const canViewBookings = await canAccess(session, req, 'bookings.bookings.view')
 
-  const areaWhere = areaWhereForVenues([venueId])
+  const areaWhere = await areaScopeWhereForVenue(venueId)
   const areas = await prisma.area.findMany({
     where: { deletedAt: null, ...areaWhere },
     select: {
@@ -100,6 +101,7 @@ export async function GET(req: NextRequest) {
       },
       select: {
         id: true,
+        venueId: true,
         contactName: true,
         areaId: true,
         date: true,
@@ -125,9 +127,15 @@ export async function GET(req: NextRequest) {
       components: (a.components ?? []).map((link) => link.componentArea),
     })),
     events,
-    bookings: canViewBookings
-      ? bookings
-      : bookings.map((b) => ({ ...b, contactName: 'RESERVED' })),
+    // #321: a receiving venue never sees the owner's booking contact name,
+    // even when it holds bookings.view at its own venue.
+    bookings: bookings.map((b) => {
+      const label = sharedBookingContactLabel({
+        isOwner: b.venueId === venueId,
+        canViewBookings,
+      })
+      return label ? { ...b, contactName: label } : b
+    }),
   })
 
   return NextResponse.json(view)

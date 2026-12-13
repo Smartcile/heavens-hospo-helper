@@ -7,6 +7,7 @@
 // two more (staff + guides). No per-row lookups.
 
 import { prisma, type Prisma } from '@hospo-ops/db'
+import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 import {
   breachTransitionError,
   dayKeyOf,
@@ -173,13 +174,14 @@ export async function staffBreachPickers(
   guideOptions: StaffBreachGuideOption[]
 }> {
   const excludeStaffId = options.excludeStaffId?.trim() || null
+  const sourceVenueIds = await staffShareSourceVenueIds()
   const [staff, guides] = await Promise.all([
     prisma.staff.findMany({
       where: {
         deletedAt: null,
         isActive: true,
         ...(excludeStaffId ? { id: { not: excludeStaffId } } : {}),
-        OR: [{ venueId }, { staffVenues: { some: { venueId } } }],
+        ...staffVenueAccessWhere([venueId], sourceVenueIds),
       },
       select: { id: true, firstName: true, lastName: true },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
@@ -261,11 +263,12 @@ export async function createStaffBreach(
     return { ok: false, status: 422, error: 'YOU CANNOT RECORD A BREACH AGAINST YOURSELF' }
   }
 
+  const sourceVenueIds = await staffShareSourceVenueIds()
   const subject = await prisma.staff.findFirst({
     where: {
       id: values.staffId,
       deletedAt: null,
-      OR: [{ venueId: args.venueId }, { staffVenues: { some: { venueId: args.venueId } } }],
+      ...staffVenueAccessWhere([args.venueId], sourceVenueIds),
     },
     select: { id: true },
   })

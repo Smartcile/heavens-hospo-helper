@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { prisma } = vi.hoisted(() => ({
   prisma: {
     staff: { findFirst: vi.fn(), findUnique: vi.fn() },
-    staffVenue: { findFirst: vi.fn() },
+    staffVenue: { findFirst: vi.fn(), findMany: vi.fn() },
     breachNotice: { findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
     staffParkingPlate: { findMany: vi.fn() },
     staffParkingPlateRequest: { findMany: vi.fn(), create: vi.fn() },
@@ -35,8 +35,14 @@ function notice(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  prisma.staff.findFirst.mockResolvedValue({ id: 's1', role: 'STAFF', venueId: 'v1' })
+  prisma.staff.findFirst.mockResolvedValue({
+    id: 's1',
+    role: 'STAFF',
+    venueId: 'v1',
+    venue: { id: 'v1', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: null },
+  })
   prisma.staffVenue.findFirst.mockResolvedValue(null)
+  prisma.staffVenue.findMany.mockResolvedValue([])
   prisma.breachNotice.findFirst.mockResolvedValue(null)
   prisma.breachNotice.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) =>
     notice({ ...data }),
@@ -112,8 +118,13 @@ describe('createBreachNotice', () => {
   })
 
   it('rejects a cross-venue submitter with no StaffVenue link', async () => {
-    prisma.staff.findFirst.mockResolvedValue({ id: 's1', role: 'STAFF', venueId: 'v2' })
-    prisma.staffVenue.findFirst.mockResolvedValue(null)
+    prisma.staff.findFirst.mockResolvedValue({
+      id: 's1',
+      role: 'STAFF',
+      venueId: 'v2',
+      venue: { id: 'v2', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: null },
+    })
+    prisma.staffVenue.findMany.mockResolvedValue([])
     const result = await createBreachNotice({
       venueId: 'v1',
       submittedById: 's1',
@@ -125,9 +136,37 @@ describe('createBreachNotice', () => {
     expect(prisma.breachNotice.create).not.toHaveBeenCalled()
   })
 
+  it('rejects a cross-venue submitter when no live link is returned (revoked links are filtered in SQL)', async () => {
+    prisma.staff.findFirst.mockResolvedValue({
+      id: 's1',
+      role: 'STAFF',
+      venueId: 'v2',
+      venue: { id: 'v2', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: null },
+    })
+    prisma.staffVenue.findMany.mockResolvedValue([])
+    const result = await createBreachNotice({
+      venueId: 'v1',
+      submittedById: 's1',
+      input,
+      today: '2026-11-26',
+      allowClient: false,
+    })
+    expect(result).toMatchObject({ ok: false, status: 403 })
+    expect(prisma.staffVenue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ staffId: 's1', deletedAt: null }),
+      }),
+    )
+  })
+
   it('accepts a submitter linked to the acting venue through StaffVenue', async () => {
-    prisma.staff.findFirst.mockResolvedValue({ id: 's1', role: 'STAFF', venueId: 'v2' })
-    prisma.staffVenue.findFirst.mockResolvedValue({ id: 'sv1' })
+    prisma.staff.findFirst.mockResolvedValue({
+      id: 's1',
+      role: 'STAFF',
+      venueId: 'v2',
+      venue: { id: 'v2', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: null },
+    })
+    prisma.staffVenue.findMany.mockResolvedValue([{ venueId: 'v1' }])
     const result = await createBreachNotice({
       venueId: 'v1',
       submittedById: 's1',
@@ -151,7 +190,7 @@ describe('createBreachNotice', () => {
       allowClient: true,
     })
     expect(result.ok).toBe(true)
-    expect(prisma.staffVenue.findFirst).not.toHaveBeenCalled()
+    expect(prisma.staffVenue.findMany).not.toHaveBeenCalled()
   })
 
   it('requires review permission for a CLIENT notice and keeps no staff subject', async () => {

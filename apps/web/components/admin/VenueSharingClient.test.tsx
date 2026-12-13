@@ -1,0 +1,162 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { VenueSharingClient } from './VenueSharingClient'
+
+const SUMMARY = {
+  venueId: 'v1',
+  venueName: 'ONE',
+  status: 'ACTIVE',
+  sharingEnabled: true,
+  scopes: { staff: true, products: false, rooms: true, woo: true, ivvy: true },
+  outgoing: [
+    {
+      direction: 'OUTGOING',
+      scope: 'PRODUCTS',
+      venueId: 'v2',
+      venueName: 'TWO',
+      itemCount: 3,
+      activeCount: 3,
+      status: 'SCOPE_OFF',
+      lastAction: 'GRANT',
+      lastActionAt: '2026-12-10T09:00:00.000Z',
+      lastActorName: 'ADMIN',
+    },
+  ],
+  incoming: [
+    {
+      direction: 'INCOMING',
+      scope: 'ROOMS',
+      venueId: 'v2',
+      venueName: 'TWO',
+      itemCount: 2,
+      activeCount: 0,
+      status: 'MUTED',
+      lastAction: 'MUTE',
+      lastActionAt: '2026-12-10T10:00:00.000Z',
+      lastActorName: 'ADMIN',
+    },
+    {
+      direction: 'INCOMING',
+      scope: 'STAFF',
+      venueId: 'v3',
+      venueName: 'THREE',
+      itemCount: 1,
+      activeCount: 1,
+      status: 'ACTIVE',
+      lastAction: 'GRANT',
+      lastActionAt: '2026-12-10T11:00:00.000Z',
+      lastActorName: 'ADMIN',
+    },
+    {
+      direction: 'INCOMING',
+      scope: 'WOO',
+      venueId: 'v4',
+      venueName: 'FOUR',
+      itemCount: 1,
+      activeCount: 1,
+      status: 'ACTIVE',
+      lastAction: 'GRANT',
+      lastActionAt: '2026-12-10T12:00:00.000Z',
+      lastActorName: 'ADMIN',
+    },
+  ],
+  audit: [
+    {
+      id: 'a1',
+      scope: 'ROOMS',
+      action: 'MUTE',
+      sourceVenueName: 'TWO',
+      targetVenueName: 'ONE',
+      itemCount: 2,
+      reason: null,
+      actorName: 'ADMIN',
+      createdAt: '2026-12-10T10:00:00.000Z',
+    },
+  ],
+}
+
+const VENUES = [
+  { id: 'v1', name: 'ONE', sharedWooVenueId: null, sharedIvvyVenueId: null },
+  { id: 'v2', name: 'TWO', sharedWooVenueId: null, sharedIvvyVenueId: null },
+]
+
+function jsonResponse(body: unknown, ok = true) {
+  return Promise.resolve({ ok, json: async () => body } as Response)
+}
+
+let fetchMock: ReturnType<typeof vi.fn>
+
+beforeEach(() => {
+  fetchMock = vi.fn((url: string) => {
+    if (url.startsWith('/api/admin/venue-shares?')) return jsonResponse(SUMMARY)
+    if (url === '/api/admin/venues') return jsonResponse(VENUES)
+    return jsonResponse(SUMMARY)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('VenueSharingClient', () => {
+  it('lists outgoing and incoming shares with counts and status', async () => {
+    render(<VenueSharingClient venueId="v1" />)
+    await screen.findByText('SHARING')
+    expect(screen.getByText('OUTGOING')).toBeTruthy()
+    expect(screen.getByText('INCOMING')).toBeTruthy()
+    expect(screen.getAllByText('TWO').length).toBeGreaterThan(0)
+    expect(screen.getByText('SCOPE OFF')).toBeTruthy()
+    expect(screen.getByText('MUTED')).toBeTruthy()
+    expect(screen.getByText('3')).toBeTruthy()
+  })
+
+  it('revokes an outgoing share through the action route', async () => {
+    render(<VenueSharingClient venueId="v1" />)
+    await screen.findByText('SHARING')
+    fireEvent.click(screen.getAllByRole('button', { name: 'REVOKE' })[0])
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find((call) => call[1]?.method === 'POST')
+      expect(post).toBeTruthy()
+      const body = JSON.parse((post as [string, { body: string }])[1].body)
+      expect(body).toMatchObject({
+        venueId: 'v1',
+        direction: 'OUTGOING',
+        scope: 'PRODUCTS',
+        otherVenueId: 'v2',
+        action: 'REVOKE',
+      })
+    })
+  })
+
+  it('saves the master gate and per-scope switches', async () => {
+    render(<VenueSharingClient venueId="v1" />)
+    await screen.findByText('SHARING')
+    fireEvent.click(screen.getByRole('button', { name: /PRODUCTS OFF/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE SHARING' }))
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find((call) => call[1]?.method === 'PUT')
+      expect(put).toBeTruthy()
+      const body = JSON.parse((put as [string, { body: string }])[1].body)
+      expect(body).toMatchObject({
+        venueId: 'v1',
+        sharingEnabled: true,
+        scopes: { products: true, staff: true, rooms: true, woo: true, ivvy: true },
+      })
+    })
+  })
+
+  it('shows the audit trail', async () => {
+    render(<VenueSharingClient venueId="v1" />)
+    await screen.findByText('AUDIT')
+    expect(screen.getByText('MUTE')).toBeTruthy()
+    expect(screen.getAllByText('2').length).toBeGreaterThan(0)
+  })
+
+  it('labels incoming STAFF as REVOKE and incoming WOO as DETACH (no fake mute)', async () => {
+    render(<VenueSharingClient venueId="v1" />)
+    await screen.findByText('SHARING')
+    expect(screen.getAllByRole('button', { name: 'REVOKE' }).length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByRole('button', { name: 'DETACH' })).toBeTruthy()
+  })
+})

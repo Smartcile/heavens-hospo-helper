@@ -4,6 +4,7 @@
 // never block the notice itself.
 
 import { prisma, type BreachNotice } from '@hospo-ops/db'
+import { staffVenueIsLive } from '@/lib/staff-venues.server'
 import { normalisePlate } from './parking'
 import { PLATE_REASON_MAX, plateSubmissionError } from './staff-parking'
 import {
@@ -190,11 +191,7 @@ export async function createBreachNotice(args: CreateBreachNoticeArgs): Promise<
   })
   if (!submitter) return { ok: false, status: 403, error: 'YOU ARE NOT A STAFF MEMBER' }
   if (submitter.role !== 'ADMIN' && submitter.venueId !== args.venueId) {
-    const linked = await prisma.staffVenue.findFirst({
-      where: { staffId: args.submittedById, venueId: args.venueId },
-      select: { id: true },
-    })
-    if (!linked) {
+    if (!(await staffVenueIsLive(args.submittedById, args.venueId))) {
       return { ok: false, status: 403, error: 'YOU ARE NOT A STAFF MEMBER AT THIS VENUE' }
     }
   }

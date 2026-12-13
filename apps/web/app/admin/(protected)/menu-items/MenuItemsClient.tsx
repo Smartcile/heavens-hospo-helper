@@ -56,6 +56,8 @@ export function MenuItemsClient({
   const [formDescription, setFormDescription] = useState('')
   const [formSharedPriceOverride, setFormSharedPriceOverride] = useState('')
   const [selectedIsShared, setSelectedIsShared] = useState(false)
+  const [venueOptions, setVenueOptions] = useState<{ id: string; name: string }[]>([])
+  const [shareVenueIds, setShareVenueIds] = useState<string[]>([])
 
   const [formImageUrl, setFormImageUrl] = useState<string | null>(null)
   const [imageUploading, setImageUploading] = useState(false)
@@ -75,6 +77,7 @@ export function MenuItemsClient({
     setFormDescription(''); setFormShortDescription(''); setFormDietaryInfo('')
     setFormInherited([]); setFormIsVariable(false); setFormVariations([])
     setFormSharedPriceOverride(''); setSelectedIsShared(false); setFormImageUrl(null)
+    setShareVenueIds([])
     setServesOpen(false); setDetailsOpen(false)
   }
 
@@ -117,14 +120,19 @@ export function MenuItemsClient({
 
   async function load() {
     setLoading(true)
-    const [mRes, rRes] = await Promise.all([
+    const [mRes, rRes, vRes] = await Promise.all([
       fetch(`/api/admin/menu-items${venueParam}`),
       fetch(`/api/admin/recipes${venueParam}`),
+      fetch('/api/admin/venues'),
     ])
     if (mRes.ok) setItems(await mRes.json())
     if (rRes.ok) {
       const prs = await rRes.json()
       setRecipes(Array.isArray(prs) ? prs.map((r: any) => ({ id: r.id, name: r.name })) : [])
+    }
+    if (vRes.ok) {
+      const vs = await vRes.json()
+      if (Array.isArray(vs)) setVenueOptions(vs.map((v: { id: string; name: string }) => ({ id: v.id, name: v.name })))
     }
     setLoading(false)
   }
@@ -166,6 +174,7 @@ export function MenuItemsClient({
       isVariable: formIsVariable,
       variations: formVariations.length > 0 ? formVariations : null,
       ...(venueId ? { venueId } : {}),
+      ...(isCreating && shareVenueIds.length > 0 ? { sharedVenueIds: shareVenueIds } : {}),
     }
     setSaveError('')
     if (isCreating) {
@@ -190,6 +199,22 @@ export function MenuItemsClient({
     if (!selectedId) return
     if (!confirm('Delete this menu item?')) return
     await fetch(`/api/admin/menu-items/${selectedId}`, { method: 'DELETE' })
+    setSelectedId(null); resetForm(); load()
+  }
+
+  // #319: a real soft revoke of this incoming product share. The owner's product
+  // survives; the row is revived if they share it again.
+  async function handleRevokeShare() {
+    if (!selectedId) return
+    const shared = items.find((x) => x.id === selectedId)
+    if (!shared?.menuItemVenueId) return
+    if (!confirm(`Stop receiving "${shared.name}" from ${shared.sharedFromVenueName ?? 'the source venue'}?`)) return
+    const res = await fetch(`/api/admin/menu-item-venues/${shared.menuItemVenueId}`, { method: 'DELETE' })
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}))
+      setSaveError(String(d.error ?? 'REVOKE FAILED').toUpperCase())
+      return
+    }
     setSelectedId(null); resetForm(); load()
   }
 
@@ -257,6 +282,31 @@ export function MenuItemsClient({
                     <div>
                       <label className="font-mono text-xs uppercase text-info block mb-1">PRICE OVERRIDE</label>
                       <Input type="number" step="0.01" value={formSharedPriceOverride} onChange={(e) => setFormSharedPriceOverride(e.target.value)} placeholder="LEAVE BLANK FOR SOURCE PRICE" />
+                    </div>
+                  )}
+                  {isCreating && !selectedIsShared && venueOptions.filter((v) => v.id !== venueId).length > 0 && (
+                    <div className="md:col-span-2 border border-grey-mid p-3">
+                      <label className="font-mono text-xs uppercase text-grey-light block mb-2">
+                        SHARE TO VENUES ({shareVenueIds.length}) - THE SOURCE MUST HAVE PRODUCTS SHARING ON
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        {venueOptions.filter((v) => v.id !== venueId).map((v) => {
+                          const on = shareVenueIds.includes(v.id)
+                          return (
+                            <button
+                              key={v.id}
+                              type="button"
+                              aria-pressed={on}
+                              onClick={() =>
+                                setShareVenueIds((ids) => (on ? ids.filter((id) => id !== v.id) : [...ids, v.id]))
+                              }
+                              className={`font-mono text-xs uppercase px-2 py-1 border ${on ? 'border-success text-success' : 'border-grey-mid text-grey-light'}`}
+                            >
+                              {v.name}
+                            </button>
+                          )
+                        })}
+                      </div>
                     </div>
                   )}
                   <div className="md:col-span-2">
@@ -361,6 +411,9 @@ export function MenuItemsClient({
 
                 <div className="border-t border-grey-mid pt-3 flex items-center gap-2 flex-wrap">
                   <Button onClick={handleSave} disabled={!formName.trim() || !venueId}>{selectedIsShared ? 'SAVE OVERRIDE' : 'SAVE'}</Button>
+                  {selectedIsShared && selectedId && (
+                    <Button variant="danger" size="sm" onClick={handleRevokeShare}>REVOKE SHARE</Button>
+                  )}
                   {!isCreating && selectedId && !selectedIsShared && (
                     <>
                       <Button variant="ghost" size="sm" onClick={() => setServesOpen(true)}>ITEM LINKS (SERVES)</Button>

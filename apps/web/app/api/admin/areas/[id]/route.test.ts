@@ -14,6 +14,8 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
     calendarFeed: { updateMany: vi.fn() },
     calendarEvent: { updateMany: vi.fn() },
     floorPlan: { findFirst: vi.fn() },
+    venue: { findFirst: vi.fn(), findMany: vi.fn() },
+    venueShareEvent: { create: vi.fn() },
     $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
@@ -47,10 +49,22 @@ beforeEach(() => {
   })
   prisma.area.findFirst.mockResolvedValue({ id: 'a1', venueId: 'v1' })
   prisma.areaVenue.updateMany.mockResolvedValue({ count: 1 })
+  prisma.areaVenue.findMany.mockResolvedValue([])
+  prisma.venueShareEvent.create.mockResolvedValue({})
   prisma.calendarFeed.updateMany.mockResolvedValue({ count: 1 })
   prisma.calendarEvent.updateMany.mockResolvedValue({ count: 2 })
   prisma.area.update.mockResolvedValue({ id: 'a1' })
   prisma.area.findMany.mockResolvedValue([])
+  prisma.venue.findFirst.mockResolvedValue({
+    id: 'v1',
+    name: 'ONE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: null,
+  })
+  prisma.venue.findMany.mockResolvedValue([{ id: 'v2' }, { id: 'v3' }])
+  prisma.venueShareEvent.create.mockResolvedValue({})
   prisma.areaCombinationItem.findMany.mockResolvedValue([])
   prisma.areaCombinationItem.updateMany.mockResolvedValue({ count: 0 })
   prisma.areaCombinationItem.upsert.mockResolvedValue({})
@@ -193,6 +207,7 @@ describe('PUT /api/admin/areas/[id]', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2', 'v3'] },
     })
+    prisma.venue.findMany.mockResolvedValue([{ id: 'v2' }])
     prisma.areaVenue.findMany.mockResolvedValue([
       { venueId: 'v1', isOwner: true },
       { venueId: 'v3', isOwner: false },
@@ -202,12 +217,12 @@ describe('PUT /api/admin/areas/[id]', () => {
     expect(res!.status).toBe(200)
     expect(prisma.areaVenue.upsert).toHaveBeenCalledWith({
       where: { areaId_venueId: { areaId: 'a1', venueId: 'v2' } },
-      update: { isOwner: false, deletedAt: null },
+      update: { isOwner: false, deletedAt: null, isActive: true },
       create: { areaId: 'a1', venueId: 'v2', isOwner: false },
     })
     expect(prisma.areaVenue.updateMany).toHaveBeenCalledWith({
       where: { areaId: 'a1', venueId: { in: ['v3'] } },
-      data: { deletedAt: expect.any(Date) },
+      data: { deletedAt: expect.any(Date), isActive: false },
     })
   })
 

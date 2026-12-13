@@ -56,6 +56,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (booking.areaId && isBookingOccupying(booking.status)) {
     const guard = await guardRoomOccupancy({
       areaId: booking.areaId,
+      actingVenueId: booking.venueId,
       dateKey: booking.date.toISOString().slice(0, 10),
       startTime: booking.startTime,
       endTime: booking.endTime,

@@ -5,7 +5,7 @@
 // cannot drift.
 
 import { prisma, type Prisma } from '@hospo-ops/db'
-import { areaWhereForVenues } from '@/lib/area-scope'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import {
   normaliseComponentAreaIds,
   validateCombinationComponents,
@@ -28,7 +28,7 @@ export async function loadComponentRooms(
     where: {
       id: { in: [...ids] },
       deletedAt: null,
-      ...areaWhereForVenues([venueId]),
+      ...(await areaScopeWhereForVenue(venueId)),
     },
     select: {
       id: true,

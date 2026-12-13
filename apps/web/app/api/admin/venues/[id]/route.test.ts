@@ -6,10 +6,18 @@ const mocks = vi.hoisted(() => ({
   venueUpdate: vi.fn(),
   venueFindUnique: vi.fn(),
   weatherCacheUpdateMany: vi.fn(),
+  canManageVenueSharing: vi.fn(),
+  canShareFromVenue: vi.fn(),
+  recordVenueShareEvent: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@/lib/permissions', () => ({ canManageVenueSharing: mocks.canManageVenueSharing }))
+vi.mock('@/lib/venue-sharing.server', () => ({
+  canShareFromVenue: mocks.canShareFromVenue,
+  recordVenueShareEvent: mocks.recordVenueShareEvent,
+}))
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
     venue: { update: mocks.venueUpdate, findUnique: mocks.venueFindUnique },
@@ -41,6 +49,73 @@ beforeEach(() => {
   // "saves a normalised URL" case, so saving it is not a target change.
   mocks.venueFindUnique.mockResolvedValue({ swiftPosBaseUrl: 'http://10.88.0.2:5080' })
   mocks.weatherCacheUpdateMany.mockResolvedValue({ count: 1 })
+  mocks.canManageVenueSharing.mockResolvedValue(true)
+  mocks.canShareFromVenue.mockResolvedValue({
+    ok: true,
+    venue: { id: 'venue-2', name: 'TWO', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: null },
+  })
+  mocks.recordVenueShareEvent.mockResolvedValue(undefined)
+})
+
+describe('PUT /api/admin/venues/[id] — sharing gate (#322 review B3)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('refuses a restricted manager enabling sharing', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
+    })
+    mocks.canManageVenueSharing.mockResolvedValue(false)
+
+    const res = await PUT(request({ sharingEnabled: true }), params)
+    expect(res.status).toBe(403)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refuses a restricted manager linking another venue’s Woo connection', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
+    })
+    mocks.canManageVenueSharing.mockResolvedValue(false)
+
+    const res = await PUT(request({ sharedWooVenueId: 'venue-1' }), params)
+    expect(res.status).toBe(403)
+    expect(mocks.canShareFromVenue).not.toHaveBeenCalled()
+  })
+
+  it('lets an unrestricted manager save sharing', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1', 'venue-2'] },
+    })
+    mocks.venueFindUnique.mockResolvedValue({
+      sharedWooVenueId: 'venue-2',
+      sharedIvvyVenueId: null,
+      sharingEnabled: false,
+      swiftPosBaseUrl: null,
+    })
+
+    const res = await PUT(request({ sharingEnabled: true, sharedWooVenueId: 'venue-2' }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toMatchObject({ sharingEnabled: true, sharedWooVenueId: 'venue-2' })
+  })
+
+  it('does not write a duplicate GRANT when the link is unchanged', async () => {
+    mocks.venueFindUnique.mockResolvedValue({
+      sharedWooVenueId: 'venue-2',
+      sharedIvvyVenueId: null,
+      sharingEnabled: true,
+      swiftPosBaseUrl: null,
+    })
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'ADMIN', venueId: 'venue-1', availableVenueIds: ['venue-1', 'venue-2'] },
+    })
+
+    const res = await PUT(request({ sharedWooVenueId: 'venue-2' }), params)
+    expect(res.status).toBe(200)
+    expect(mocks.recordVenueShareEvent).not.toHaveBeenCalled()
+  })
 })
 
 describe('PUT /api/admin/venues/[id] — SwiftDOSnet auth', () => {

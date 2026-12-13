@@ -6,6 +6,7 @@
 import { Prisma } from '@hospo-ops/db'
 import { cleanSizes, variationSizes, type ShapedMenuLine } from './menu-lines'
 import { normaliseOptionGroups } from './menu-options'
+import { effectiveMenuPrice } from './venue-sharing'
 
 export type { ShapedMenuLine }
 
@@ -38,6 +39,7 @@ export const menuInclude = {
           id: true,
           name: true,
           price: true,
+          venueId: true,
           dietaryInfo: true,
           isActive: true,
           imageUrl: true,
@@ -64,6 +66,7 @@ type RawLine = {
     id: string
     name: string
     price: number
+    venueId?: string | null
     dietaryInfo: string | null
     isActive: boolean
     imageUrl: string | null
@@ -73,8 +76,29 @@ type RawLine = {
   inventoryItem?: { id: string; name: string; unit: string; isActive: boolean } | null
 }
 
+/** True when a menu line's product is visible to the target venue. */
+export function menuLineVisibleToVenue(
+  line: { menuItemId: string | null; menuItem?: { venueId?: string | null } | null },
+  venueId: string,
+  liveSharedIds: ReadonlySet<string>,
+): boolean {
+  if (!line.menuItemId) return true
+  if (!line.menuItem) return false
+  if ((line.menuItem.venueId ?? null) === venueId) return true
+  return liveSharedIds.has(line.menuItemId)
+}
+
+/** Drop shared menu lines whose source revoked/disabled the product share. */
+export function filterVisibleMenuItems<T extends RawLine>(
+  items: T[],
+  venueId: string,
+  liveSharedIds: ReadonlySet<string>,
+): T[] {
+  return items.filter((line) => menuLineVisibleToVenue(line, venueId, liveSharedIds))
+}
+
 /** Turn a raw Prisma menu line into the shape the builder consumes. */
-export function shapeMenuLine(l: RawLine): ShapedMenuLine {
+export function shapeMenuLine(l: RawLine, priceOverride?: number | null): ShapedMenuLine {
   const isProduct = !!l.menuItemId
   const src = isProduct ? l.menuItem : l.inventoryItem
   return {
@@ -84,7 +108,8 @@ export function shapeMenuLine(l: RawLine): ShapedMenuLine {
     menuItemId: l.menuItemId,
     inventoryItemId: l.inventoryItemId,
     name: src?.name ?? 'REMOVED',
-    price: isProduct ? l.menuItem?.price ?? 0 : null,
+    // #320: a shared product is priced at the receiving venue's override.
+    price: isProduct ? effectiveMenuPrice(l.menuItem?.price, priceOverride) : null,
     dietaryInfo: isProduct ? l.menuItem?.dietaryInfo ?? null : null,
     isActive: src?.isActive ?? false,
     imageUrl: isProduct ? l.menuItem?.imageUrl ?? null : null,

@@ -108,12 +108,17 @@ export function buildOrderStatusPayload(status: OrderStatus, now: Date = new Dat
   }
 }
 
+import { resolveSharedIntegrationSource } from '@/lib/venue-sharing.server'
+
 async function resolveWooVenueId(venueId: string): Promise<string> {
-  const venue = await prisma.venue.findUnique({
-    where: { id: venueId, deletedAt: null },
-    select: { sharedWooVenueId: true },
+  // #322: only follow a link whose SOURCE venue still shares WOO. A disabled
+  // source falls back to the venue's own integration instead of leaking it.
+  const resolved = await resolveSharedIntegrationSource({
+    consumerVenueId: venueId,
+    field: 'sharedWooVenueId',
+    scope: 'WOO',
   })
-  return venue?.sharedWooVenueId ?? venueId
+  return resolved.sourceVenueId ?? venueId
 }
 
 export async function getIntegration(venueId: string): Promise<WooIntegration | null> {

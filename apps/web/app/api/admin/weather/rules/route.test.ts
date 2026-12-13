@@ -9,6 +9,8 @@ const { getServerSession, guardAccess, canAccess, prisma, loadWeatherRules } =
     loadWeatherRules: vi.fn(),
     prisma: {
       area: { findMany: vi.fn() },
+      areaVenue: { findMany: vi.fn() },
+      venue: { findMany: vi.fn() },
       weatherRule: { findMany: vi.fn(), update: vi.fn(), create: vi.fn(), updateMany: vi.fn() },
       $transaction: vi.fn(),
     },
@@ -40,6 +42,8 @@ beforeEach(() => {
   guardAccess.mockResolvedValue(null)
   canAccess.mockResolvedValue(true)
   prisma.area.findMany.mockResolvedValue([{ id: 'a1', name: 'DECK' }])
+  prisma.areaVenue.findMany.mockResolvedValue([])
+  prisma.venue.findMany.mockResolvedValue([])
   prisma.weatherRule.findMany.mockResolvedValue([])
   prisma.weatherRule.update.mockResolvedValue({})
   prisma.weatherRule.create.mockResolvedValue({ id: 'r2' })
@@ -64,7 +68,9 @@ describe('GET /api/admin/weather/rules', () => {
     expect(prisma.area.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          OR: expect.arrayContaining([{ venueId: { in: ['v1'] } }]),
+          OR: expect.arrayContaining([
+            { venueId: { in: ['v1'] }, venue: { deletedAt: null, isActive: true } },
+          ]),
         }),
       }),
     )

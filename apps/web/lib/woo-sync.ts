@@ -5,6 +5,7 @@ import { writeFile, mkdir } from 'fs/promises'
 import { existsSync } from 'fs'
 import { join } from 'path'
 import { createHash } from 'crypto'
+import { resolveSharedIntegrationSource } from '@/lib/venue-sharing.server'
 
 // ── WooCommerce Product Pull ──────────────────────────────────────────
 // Shared by: the internal scheduler, GET /api/cron/woocommerce-sync,
@@ -271,16 +272,18 @@ export async function upsertProductFromWoo(
 }
 
 // Pull products for all active integrations (or a single venue). If the venue
-// has sharedWooVenueId set, the source venue's integration is used instead.
+// has sharedWooVenueId set AND the source still shares WOO, that source's
+// integration is used instead (#322).
 export async function runProductPull(venueId?: string): Promise<ProductPullResult[]> {
   // Resolve shared Woo venue (source-venue model)
   let effectiveVenueId = venueId
   if (venueId) {
-    const v = await prisma.venue.findUnique({
-      where: { id: venueId, deletedAt: null },
-      select: { sharedWooVenueId: true },
+    const resolved = await resolveSharedIntegrationSource({
+      consumerVenueId: venueId,
+      field: 'sharedWooVenueId',
+      scope: 'WOO',
     })
-    if (v?.sharedWooVenueId) effectiveVenueId = v.sharedWooVenueId
+    if (resolved.sourceVenueId) effectiveVenueId = resolved.sourceVenueId
   }
 
   const integrations = await prisma.wooIntegration.findMany({

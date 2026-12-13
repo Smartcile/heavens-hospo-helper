@@ -6,6 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { isHumanRoomName } from '@/lib/room-names'
 import { detachAreaCombinationLinks } from '@/lib/area-combinations.server'
+import { recordVenueShareEvent } from '@/lib/venue-sharing.server'
 
 type SessionLike = {
   user: { role: string; venueId: string; availableVenueIds: string[] }
@@ -80,6 +81,26 @@ export async function POST(req: NextRequest) {
   })
   if (!area) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })
 
+  const sharedVenueIds = (
+    await prisma.areaVenue.findMany({
+      where: { areaId: area.id, isOwner: false, deletedAt: null },
+      select: { venueId: true },
+    })
+  ).map((link) => link.venueId)
+  const auditDetach = async () => {
+    for (const targetVenueId of sharedVenueIds) {
+      await recordVenueShareEvent({
+        sourceVenueId: venueId,
+        targetVenueId,
+        scope: 'ROOMS',
+        action: 'REVOKE',
+        itemCount: 1,
+        reason: 'ROOM REMOVED',
+        session,
+      })
+    }
+  }
+
   if (body.action === 'REHOME') {
     if (!body.targetAreaId) return NextResponse.json({ error: 'CHOOSE A ROOM TO MOVE TO' }, { status: 400 })
     if (body.targetAreaId === area.id) {
@@ -108,6 +129,7 @@ export async function POST(req: NextRequest) {
       await tx.area.update({ where: { id: area.id }, data: { deletedAt: new Date(), isActive: false } })
       return { detached, movedFeeds: feeds.count, movedEvents: events.count }
     })
+    await auditDetach()
     return NextResponse.json({
       success: true,
       action: 'REHOME',
@@ -135,6 +157,7 @@ export async function POST(req: NextRequest) {
       await tx.area.update({ where: { id: area.id }, data: { deletedAt: new Date(), isActive: false } })
       return result
     })
+    await auditDetach()
     return NextResponse.json({ success: true, action: 'REMOVE', ...detached })
   }
 

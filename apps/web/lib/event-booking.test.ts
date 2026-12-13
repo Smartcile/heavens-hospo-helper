@@ -7,6 +7,7 @@ const { prisma, logEventEvent, findRoomBlockers } = vi.hoisted(() => ({
     booking: { create: vi.fn(), update: vi.fn() },
     bookingTable: { deleteMany: vi.fn(), createMany: vi.fn() },
     menuItem: { findMany: vi.fn() },
+    menuItemVenue: { findMany: vi.fn() },
     wooOrder: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     wooOrderItem: { deleteMany: vi.fn() },
     floorPlanSetup: { findFirst: vi.fn() },
@@ -71,8 +72,68 @@ beforeEach(() => {
   prisma.booking.create.mockResolvedValue({ id: 'b1' })
   prisma.bookingTable.deleteMany.mockResolvedValue({ count: 0 })
   prisma.menuItem.findMany.mockResolvedValue([])
+  prisma.menuItemVenue.findMany.mockResolvedValue([])
   prisma.calendarEvent.upsert.mockResolvedValue({ id: 'cal1' })
   findRoomBlockers.mockResolvedValue({ area: { id: 'a1', name: 'ROOM A' }, blockers: [] })
+})
+
+describe('pushEventToBookings — shared product pricing (#320)', () => {
+  it('prices a shared product at the receiving venue override', async () => {
+    prisma.event.findFirst.mockResolvedValue(
+      baseEvent({
+        blocks: [
+          {
+            id: 'blk1',
+            type: 'MENU_SELECTION',
+            title: 'MENU',
+            config: { items: [{ menuItemId: 'shared-1', qty: 2, unit: 'EACH' }] },
+            sortOrder: 0,
+          },
+        ],
+      }),
+    )
+    prisma.menuItemVenue.findMany.mockResolvedValue([
+      {
+        priceOverride: 15,
+        menuItem: {
+          id: 'shared-1',
+          name: 'SHARED DISH',
+          price: 12,
+          pricingMode: null,
+          servesMin: null,
+          servesMax: null,
+          minQty: null,
+          leadTimeDays: null,
+          venue: {
+            id: 'v2',
+            name: 'TWO',
+            isActive: true,
+            deletedAt: null,
+            sharingEnabled: true,
+            sharingScopes: null,
+          },
+        },
+      },
+    ])
+    prisma.wooOrder.findFirst.mockResolvedValue(null)
+    prisma.wooOrder.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: 'o1',
+      orderNumber: 'M-0001',
+      ...data,
+    }))
+
+    const result = await pushEventToBookings('e1', 'v1')
+    expect(result.ok).toBe(true)
+    expect(prisma.wooOrder.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          items: {
+            create: [expect.objectContaining({ menuItemId: 'shared-1', unitPrice: 15, qty: 2 })],
+          },
+        }),
+      }),
+    )
+  })
 })
 
 describe('pushEventToBookings — room copy (#189)', () => {

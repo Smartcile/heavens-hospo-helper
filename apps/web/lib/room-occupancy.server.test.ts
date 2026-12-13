@@ -16,6 +16,7 @@ import { findRoomBlockers, guardRoomOccupancy } from './room-occupancy.server'
 const AREA = {
   id: 'restaurant',
   name: 'RESTAURANT',
+  venueId: 'v1',
   components: [
     { componentArea: { id: 'main', name: 'MAIN DINING' } },
     { componentArea: { id: 'bar', name: 'BAR' } },
@@ -162,6 +163,38 @@ describe('findRoomBlockers', () => {
     const result = await findRoomBlockers(QUERY)
     expect(result).toEqual({ area: null, blockers: [] })
     expect(prisma.booking.findMany).not.toHaveBeenCalled()
+  })
+
+  it('keeps names for the room owner', async () => {
+    prisma.calendarEvent.findMany.mockResolvedValue([IVVY])
+    prisma.booking.findMany.mockResolvedValue([BOOKING])
+    prisma.event.findMany.mockResolvedValue([BEO])
+
+    const result = await findRoomBlockers({ ...QUERY, actingVenueId: 'v1' })
+    expect(result.blockers.map((b) => b.title).sort()).toEqual([
+      'JONES',
+      'SMITH WEDDING',
+      'WEDDING RECEPTION',
+    ])
+  })
+
+  it('redacts customer and event names for a non-owner acting venue (#321/B4)', async () => {
+    prisma.calendarEvent.findMany.mockResolvedValue([IVVY])
+    prisma.booking.findMany.mockResolvedValue([BOOKING])
+    prisma.event.findMany.mockResolvedValue([BEO])
+
+    const result = await findRoomBlockers({
+      ...QUERY,
+      actingVenueId: 'v2',
+    })
+    expect(result.blockers.map((b) => b.title).sort()).toEqual(['BLOCKED', 'BLOCKED', 'RESERVED'])
+    expect(result.blockers.every((b) => !/SMITH|JONES|WEDDING/i.test(b.title))).toBe(true)
+    // Times/counts/rooms are still exposed so the receiver can see the clash.
+    expect(result.blockers.map((b) => [b.source, b.roomName, b.startsAt, b.endsAt])).toEqual([
+      ['EVENT', 'MAIN DINING', '2026-12-12 17:00', '2026-12-12 22:00'],
+      ['IVVY', 'MAIN DINING', '2026-12-12 18:00', '2026-12-12 23:00'],
+      ['BOOKING', 'BAR', '2026-12-12 19:00', '2026-12-12 21:00'],
+    ])
   })
 })
 

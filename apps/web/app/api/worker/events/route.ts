@@ -69,6 +69,7 @@ export async function POST(req: NextRequest) {
   if (resolvedAreaId && typeof data.status === 'string' && isEventOccupying(data.status)) {
     const guard = await guardRoomOccupancy({
       areaId: resolvedAreaId,
+      actingVenueId: session!.venueId,
       dateKey: (data.eventDate as Date).toISOString().slice(0, 10),
       startTime: data.startTime == null ? null : String(data.startTime),
       endTime: data.endTime == null ? null : String(data.endTime),

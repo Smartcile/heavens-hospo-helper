@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { decryptSecret } from '@/lib/secret-encryption.server'
+import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 
 // Reveal a staff member's floor PIN. ADMIN only, no-store, and scoped to the
 // venues the session can access so an admin cannot read another venue's PIN.
@@ -20,14 +21,12 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   }
 
   const accessible = getAccessibleVenueIds(session)
+  const sourceVenueIds = await staffShareSourceVenueIds()
   const staff = await prisma.staff.findFirst({
     where: {
       id: params.id,
       deletedAt: null,
-      OR: [
-        { venueId: { in: accessible } },
-        { staffVenues: { some: { venueId: { in: accessible } } } },
-      ],
+      ...staffVenueAccessWhere(accessible, sourceVenueIds),
     },
     select: { pin: true, pinEncrypted: true },
   })

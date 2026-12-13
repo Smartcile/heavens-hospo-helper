@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret, validateStaffVenueAssignments } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret, validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere } = vi.hoisted(() => ({
   prisma: {
     staff: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
     staffVenue: { deleteMany: vi.fn(), createMany: vi.fn() },
@@ -12,6 +12,10 @@ const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret, validateSt
   bcrypt: { hash: vi.fn() },
   encryptSecret: vi.fn(() => 'v1:encrypted'),
   validateStaffVenueAssignments: vi.fn(),
+  syncStaffVenueAssignments: vi.fn(),
+  auditStaffVenueChanges: vi.fn(),
+  staffShareSourceVenueIds: vi.fn(async () => []),
+  staffVenueAccessWhere: vi.fn(() => ({})),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -20,7 +24,7 @@ vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('bcryptjs', () => ({ default: bcrypt }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret }))
-vi.mock('@/lib/staff-venues.server', () => ({ validateStaffVenueAssignments }))
+vi.mock('@/lib/staff-venues.server', () => ({ validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere }))
 
 import { GET, POST } from './route'
 
@@ -52,6 +56,7 @@ beforeEach(() => {
   prisma.venue.findMany.mockResolvedValue([{ id: 'v2', name: 'TWO', sharingEnabled: true }])
   bcrypt.hash.mockResolvedValue('hashed-pin')
   validateStaffVenueAssignments.mockResolvedValue({ ok: true, venueIds: ['v2'] })
+  syncStaffVenueAssignments.mockResolvedValue({ revoked: 0, granted: 1 })
 })
 
 describe('POST /api/admin/staff', () => {
@@ -128,10 +133,7 @@ describe('POST /api/admin/staff', () => {
     expect(validateStaffVenueAssignments).toHaveBeenCalledWith(
       expect.objectContaining({ requestedVenueIds: ['v2'], homeVenueId: 'v1' }),
     )
-    expect(prisma.staffVenue.deleteMany).toHaveBeenCalledWith({ where: { staffId: 's1' } })
-    expect(prisma.staffVenue.createMany).toHaveBeenCalledWith({
-      data: [{ staffId: 's1', venueId: 'v2' }],
-    })
+    expect(syncStaffVenueAssignments).toHaveBeenCalledWith('s1', ['v2'])
   })
 })
 

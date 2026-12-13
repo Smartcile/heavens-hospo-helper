@@ -1,15 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { getServerSession, findFirst, decryptSecret } = vi.hoisted(() => ({
+const { getServerSession, findFirst, venueFindMany, decryptSecret } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   findFirst: vi.fn(),
+  venueFindMany: vi.fn(),
   decryptSecret: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
-vi.mock('@hospo-ops/db', () => ({ prisma: { staff: { findFirst } } }))
+vi.mock('@hospo-ops/db', () => ({
+  prisma: { staff: { findFirst }, venue: { findMany: venueFindMany } },
+}))
 vi.mock('@/lib/secret-encryption.server', () => ({ decryptSecret }))
 
 import { GET } from './route'
@@ -26,6 +29,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(ADMIN)
   findFirst.mockResolvedValue({ pin: 'bcrypt-hash', pinEncrypted: 'v1:encrypted' })
+  venueFindMany.mockResolvedValue([
+    { id: 'v2', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: null },
+  ])
   decryptSecret.mockReturnValue('1234')
 })
 
@@ -54,7 +60,15 @@ describe('GET /api/admin/staff/[id]/pin', () => {
           deletedAt: null,
           OR: [
             { venueId: { in: ['v1', 'v2'] } },
-            { staffVenues: { some: { venueId: { in: ['v1', 'v2'] } } } },
+            {
+              staffVenues: {
+                some: {
+                  venueId: { in: ['v1', 'v2'] },
+                  deletedAt: null,
+                  staff: { venueId: { in: ['v2'] } },
+                },
+              },
+            },
           ],
         }),
       }),

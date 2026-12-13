@@ -144,6 +144,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       if (areaId) {
         const guard = await guardRoomOccupancy({
           areaId,
+          actingVenueId: order.venueId,
           dateKey,
           startTime: serviceTime,
           endTime,

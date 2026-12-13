@@ -6,6 +6,7 @@ import {
   workerSessionCookieOptions,
 } from '@/lib/worker-session'
 import { resolveWorkerSessionMinutes } from '@/lib/worker-session-timeout'
+import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 
 export async function POST(req: NextRequest) {
   const body = await req.json()
@@ -25,13 +26,12 @@ export async function POST(req: NextRequest) {
   }
   const timeoutMinutes = resolveWorkerSessionMinutes(venue.workerSessionTimeoutMinutes)
 
-  // Find staff matching PIN in this venue (home venue OR shared venue)
+  // Find staff matching PIN in this venue (home venue OR a live shared venue
+  // whose home still shares STAFF — #322 fails closed).
+  const sourceVenueIds = await staffShareSourceVenueIds()
   const staffList = await prisma.staff.findMany({
     where: {
-      OR: [
-        { venueId },
-        { staffVenues: { some: { venueId } } },
-      ],
+      ...staffVenueAccessWhere([venueId], sourceVenueIds),
       isActive: true,
       deletedAt: null,
       pin: { not: null },

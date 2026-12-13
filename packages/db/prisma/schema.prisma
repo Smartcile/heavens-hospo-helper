@@ -381,7 +381,10 @@ model Venue {
   timezone               String    @default("Pacific/Auckland")
   isActive               Boolean   @default(true)
   isDemo                 Boolean   @default(false) // seeded demo venue — read-only for non-admins, excluded from syncs
-  sharingEnabled         Boolean   @default(false) // venue can share/receive staff, products, and WooCommerce data
+  sharingEnabled         Boolean   @default(false) // master gate for sharing this venue's data (#322)
+  // Per-scope outgoing switches (#322): { staff, products, rooms, woo, ivvy }.
+  // Null = every scope on while `sharingEnabled` is true (legacy behaviour).
+  sharingScopes          Json?
   sharedWooVenueId       String? // source venue for WooCommerce sync (source-venue model)
   sharedWooVenue         Venue?    @relation("SharedWooVenue", fields: [sharedWooVenueId], references: [id])
   wooSourceFor           Venue[]   @relation("SharedWooVenue")
@@ -525,6 +528,8 @@ model Venue {
   syncLogs            SyncLog[]
   staffVenues         StaffVenue[]
   menuItemVenues      MenuItemVenue[]
+  shareEventsSource   VenueShareEvent[] @relation("VenueShareSource")
+  shareEventsTarget   VenueShareEvent[] @relation("VenueShareTarget")
   bookings            Booking[]
   positions           Position[]
   pathways            Pathway[]
@@ -1798,6 +1803,9 @@ model AreaVenue {
   areaId    String
   venueId   String
   isOwner   Boolean   @default(false)
+  // Incoming MUTE for a shared room (#322): the receiving venue hides the room
+  // without touching the owner's grant. Reviving sets it back to true.
+  isActive  Boolean   @default(true)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
@@ -2758,11 +2766,15 @@ model StaffVenue {
   // Optional per-venue base rate (a person may be paid differently per site).
   hourlyRate Float?
   createdAt DateTime @default(now())
+  // Soft revoke (#322): a sharing revoke/removal never hard-deletes the row,
+  // and re-sharing revives it in place.
+  deletedAt DateTime?
 
   staff Staff @relation(fields: [staffId], references: [id], onDelete: Cascade)
   venue Venue @relation(fields: [venueId], references: [id], onDelete: Cascade)
 
   @@unique([staffId, venueId])
+  @@index([venueId])
 }
 
 // A job title — distinct from Section, which is a place. "DUTY MANAGER" spans
@@ -4382,12 +4394,39 @@ model MenuItemVenue {
   priceOverride Float? // venue-specific price (null = use menuItem.price)
   isActive      Boolean  @default(true)
   createdAt     DateTime @default(now())
+  // Real soft revoke (#319): revoking a product share never hard-deletes the
+  // row; re-sharing revives it in place.
+  deletedAt     DateTime?
 
   menuItem MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
   venue    Venue    @relation(fields: [venueId], references: [id], onDelete: Cascade)
 
   @@unique([menuItemId, venueId])
   @@index([venueId])
+}
+
+// Append-only audit of every venue-to-venue grant, revoke and mute (#322).
+// No `deletedAt`: audit history is never edited or removed.
+model VenueShareEvent {
+  id            String   @id @default(uuid())
+  // STAFF | PRODUCTS | ROOMS | WOO | IVVY
+  scope         String
+  // GRANT | REVOKE | MUTE | UNMUTE | SCOPE
+  action        String
+  sourceVenueId String
+  targetVenueId String
+  itemCount     Int      @default(0)
+  reason        String?
+  actorId       String?
+  actorName     String?
+  createdAt     DateTime @default(now())
+
+  sourceVenue Venue @relation("VenueShareSource", fields: [sourceVenueId], references: [id], onDelete: Cascade)
+  targetVenue Venue @relation("VenueShareTarget", fields: [targetVenueId], references: [id], onDelete: Cascade)
+
+  @@index([sourceVenueId, createdAt])
+  @@index([targetVenueId, createdAt])
+  @@index([scope])
 }
 
 // --- MENUS ---

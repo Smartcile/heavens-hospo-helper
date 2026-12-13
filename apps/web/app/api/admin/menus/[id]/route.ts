@@ -3,8 +3,9 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { menuInclude, shapeMenuLine } from '@/lib/menu-lines.server'
+import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
 import { cleanSizes } from '@/lib/menu-lines'
+import { liveProductSharesForVenue } from '@/lib/venue-sharing.server'
 
 async function loadScoped(id: string, session: { user: { role: string; venueId: string } }) {
   const menu = await prisma.menu.findFirst({ where: { id, deletedAt: null } })
@@ -13,6 +14,22 @@ async function loadScoped(id: string, session: { user: { role: string; venueId: 
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { menu }
+}
+
+/** Shape a menu with the receiving venue's product price overrides (#320). */
+async function shapeMenu(menu: { id: string; venueId: string }) {
+  const withLines = await prisma.menu.findUnique({ where: { id: menu.id }, include: menuInclude })
+  if (!withLines) return null
+  const productIds = withLines.items
+    .map((i) => i.menuItemId)
+    .filter((id): id is string => !!id)
+  const { live, overrides } = await liveProductSharesForVenue(menu.venueId, productIds)
+  return {
+    ...withLines,
+    items: filterVisibleMenuItems(withLines.items, menu.venueId, live).map((i) =>
+      shapeMenuLine(i, i.menuItemId ? overrides.get(i.menuItemId) ?? null : null),
+    ),
+  }
 }
 
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
@@ -24,12 +41,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   const scoped = await loadScoped(params.id, session)
   if (scoped.error) return scoped.error
 
-  const menu = await prisma.menu.findUnique({
-    where: { id: params.id },
-    include: menuInclude,
-  })
-
-  return NextResponse.json(menu ? { ...menu, items: menu.items.map(shapeMenuLine) } : null)
+  return NextResponse.json(await shapeMenu(scoped.menu))
 }
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
@@ -200,12 +212,9 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     await prisma.menu.update({ where: { id: params.id }, data })
   }
 
-  const updated = await prisma.menu.findUnique({
-    where: { id: params.id },
-    include: menuInclude,
-  })
+  const updated = await shapeMenu(scoped.menu!)
 
-  return NextResponse.json(updated ? { ...updated, items: updated.items.map(shapeMenuLine) } : null)
+  return NextResponse.json(updated)
 }
 
 export async function DELETE(_req: NextRequest, { params }: { params: { id: string } }) {

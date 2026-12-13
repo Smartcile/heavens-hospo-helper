@@ -87,6 +87,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   if (shouldCheck && nextAreaId) {
     const guard = await guardRoomOccupancy({
       areaId: nextAreaId,
+      actingVenueId: booking.venueId,
       dateKey: nextDateKey,
       startTime: nextStart,
       endTime: nextEnd,

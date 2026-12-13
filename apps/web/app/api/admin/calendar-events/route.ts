@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds, resolveScopedVenueId } from '@/lib/venue-scope'
-import { areaWhereForVenues } from '@/lib/area-scope'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { validateManualEvent } from '@/lib/manual-event'
 import { saveEventStaffing } from '@/lib/open-shifts.server'
 import { summariseCalendarEvent } from '@/lib/checklist-activation'
@@ -32,10 +32,11 @@ export async function GET(req: NextRequest) {
   const events = await prisma.calendarEvent.findMany({
     where: {
       deletedAt: null,
-      // Own events + events in a room shared into this venue (#189).
+      // Own events + events in a room shared into this venue, with the ROOMS
+      // scope + source status enforced (#322).
       OR: [
         { venueId: scoped.venueId },
-        { area: { deletedAt: null, ...areaWhereForVenues([scoped.venueId]) } },
+        { area: { deletedAt: null, ...(await areaScopeWhereForVenue(scoped.venueId)) } },
       ],
     },
     select: { id: true, venueId: true, title: true, startsAt: true, endsAt: true, allDay: true },
@@ -80,7 +81,7 @@ export async function POST(req: NextRequest) {
   let area: { id: string; name: string; floorPlan: { slug: string; name: string } | null } | null = null
   if (fields.areaId) {
     area = await prisma.area.findFirst({
-      where: { id: fields.areaId, deletedAt: null, ...areaWhereForVenues([venueId]) },
+      where: { id: fields.areaId, deletedAt: null, ...(await areaScopeWhereForVenue(venueId)) },
       select: { id: true, name: true, floorPlan: { select: { slug: true, name: true } } },
     })
     if (!area) return NextResponse.json({ error: 'UNKNOWN AREA' }, { status: 400 })

@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
-import { areaWhereForVenues } from '@/lib/area-scope'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { validateManualEvent } from '@/lib/manual-event'
 import { saveEventStaffing } from '@/lib/open-shifts.server'
 
@@ -98,7 +98,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   if (fields.areaId) {
     // A room shared into this venue is a valid choice, same as on create.
     area = await prisma.area.findFirst({
-      where: { id: fields.areaId, deletedAt: null, ...areaWhereForVenues([event.venueId]) },
+      where: { id: fields.areaId, deletedAt: null, ...(await areaScopeWhereForVenue(event.venueId)) },
       select: { id: true, name: true, floorPlan: { select: { slug: true, name: true } } },
     })
     if (!area) return NextResponse.json({ error: 'UNKNOWN AREA' }, { status: 400 })

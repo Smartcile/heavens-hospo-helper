@@ -5,6 +5,7 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   prisma: {
     calendarFeed: { findFirst: vi.fn(), create: vi.fn(), findMany: vi.fn() },
     area: { findFirst: vi.fn(), findMany: vi.fn() },
+    areaVenue: { findMany: vi.fn() },
     floorPlan: { findMany: vi.fn() },
     venue: { findMany: vi.fn() },
     $transaction: vi.fn(),
@@ -35,7 +36,8 @@ beforeEach(() => {
     user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1'] },
   })
   prisma.calendarFeed.findFirst.mockResolvedValue(null)
-  prisma.area.findFirst.mockResolvedValue({ id: 'a1' })
+  prisma.area.findFirst.mockResolvedValue({ id: 'a1', venueId: 'v1' })
+  prisma.areaVenue.findMany.mockResolvedValue([])
   prisma.venue.findMany.mockResolvedValue([{ id: 'v1', name: 'VENUE' }])
   prisma.calendarFeed.create.mockImplementation(async ({ data }: { data: unknown }) => data)
   prisma.$transaction.mockImplementation(async (ops: unknown[]) => Promise.all(ops))

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   createWorkerSession: vi.fn(),
   setWorkerSessionCookie: vi.fn(),
   venueFindFirst: vi.fn(),
+  venueFindMany: vi.fn(),
   staffFindFirst: vi.fn(),
 }))
 
@@ -18,7 +19,7 @@ vi.mock('@/lib/worker-session', () => ({
 
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
-    venue: { findFirst: mocks.venueFindFirst },
+    venue: { findFirst: mocks.venueFindFirst, findMany: mocks.venueFindMany },
     staff: { findFirst: mocks.staffFindFirst },
   },
 }))
@@ -34,7 +35,7 @@ type StaffRow = {
   role: string
   isActive: boolean
   deletedAt: Date | null
-  staffVenues: { venueId: string }[]
+  staffVenues: { venueId: string; deletedAt?: Date | null }[]
 }
 
 let staffRow: StaffRow | null = null
@@ -74,25 +75,56 @@ beforeEach(() => {
     isActive: true,
     workerSessionTimeoutMinutes: 30,
   })
+  mocks.venueFindMany.mockResolvedValue([
+    {
+      id: 'venue-2',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+    },
+  ])
 
-  // Minimal in-memory evaluation of the route's staff query so the four
-  // negative cases (inactive / deleted / wrong venue / shared venue) really
-  // exercise the where clause rather than a blanket null.
+  // Minimal in-memory evaluation of the route's staff query so the negative
+  // cases (inactive / deleted / wrong venue / revoked link / source gate off)
+  // really exercise the where clause rather than a blanket null.
   mocks.staffFindFirst.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
     if (!staffRow || staffRow.id !== where.id) return null
     if (where.deletedAt === null && staffRow.deletedAt !== null) return null
     if (where.isActive === true && !staffRow.isActive) return null
 
     const or = (where.OR ?? []) as Record<string, unknown>[]
-    const home = or.find((c) => 'venueId' in c)?.venueId
-    const homeVenue = typeof home === 'string' ? home : undefined
-    const shared = or.find((c) => 'staffVenues' in c)?.staffVenues as
-      | { some?: { venueId?: string } }
+    const homeFilter = or.find((c) => 'venueId' in c)?.venueId as
+      | string
+      | { in?: string[] }
       | undefined
-    const sharedVenue = shared?.some?.venueId
+    const shared = or.find((c) => 'staffVenues' in c)?.staffVenues as
+      | {
+          some?: {
+            venueId?: string | { in?: string[] }
+            deletedAt?: Date | null
+            staff?: { venueId?: string | { in?: string[] } }
+          }
+        }
+      | undefined
+    const some = shared?.some
+    const targetFilter = some?.venueId
+    const sourceFilter = some?.staff?.venueId
+    const matches = (filter: string | { in?: string[] } | undefined, id: string) => {
+      if (filter === undefined) return false
+      if (typeof filter === 'string') return id === filter
+      return (filter.in ?? []).includes(id)
+    }
+    const sourceOk = sourceFilter === undefined || matches(sourceFilter, staffRow.venueId)
     const linked =
-      (homeVenue !== undefined && staffRow.venueId === homeVenue) ||
-      (sharedVenue !== undefined && staffRow.staffVenues.some((v) => v.venueId === sharedVenue))
+      matches(homeFilter, staffRow.venueId) ||
+      (targetFilter !== undefined &&
+        sourceOk &&
+        staffRow.staffVenues.some(
+          (v) =>
+            matches(targetFilter, v.venueId) &&
+            !(some?.deletedAt === null && v.deletedAt != null),
+        ))
 
     return linked ? staffRow : null
   })
@@ -131,6 +163,21 @@ describe.each([
     const res = await call()
     expect(res.status).toBe(200)
     expect(mocks.clearWorkerSessionCookie).not.toHaveBeenCalled()
+  })
+
+  it('returns 401 when the shared link is soft-revoked', async () => {
+    setStaff({ venueId: 'venue-2', staffVenues: [{ venueId: 'venue-1', deletedAt: new Date() }] })
+    const res = await call()
+    expect(res.status).toBe(401)
+    expect(mocks.clearWorkerSessionCookie).toHaveBeenCalled()
+  })
+
+  it('returns 401 when the HOME venue no longer shares STAFF', async () => {
+    setStaff({ venueId: 'venue-2', staffVenues: [{ venueId: 'venue-1' }] })
+    mocks.venueFindMany.mockResolvedValue([])
+    const res = await call()
+    expect(res.status).toBe(401)
+    expect(mocks.clearWorkerSessionCookie).toHaveBeenCalled()
   })
 })
 

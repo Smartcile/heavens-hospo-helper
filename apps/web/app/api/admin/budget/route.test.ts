@@ -6,6 +6,8 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
     budgetPeriod: { findFirst: vi.fn() },
     calendarEvent: { findMany: vi.fn() },
     area: { findMany: vi.fn() },
+    areaVenue: { findMany: vi.fn() },
+    venue: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -28,6 +30,8 @@ beforeEach(() => {
   prisma.budgetPeriod.findFirst.mockResolvedValue(null)
   prisma.calendarEvent.findMany.mockResolvedValue([])
   prisma.area.findMany.mockResolvedValue([])
+  prisma.areaVenue.findMany.mockResolvedValue([])
+  prisma.venue.findMany.mockResolvedValue([])
 })
 
 describe('GET /api/admin/budget — events summary (#295)', () => {
@@ -38,15 +42,29 @@ describe('GET /api/admin/budget — events summary (#295)', () => {
     expect(body.events).toEqual({ total: 0, monthByArea: [], byDay: {} })
   })
 
-  it('scopes events to the venue with a month-overlap query and deletedAt null', async () => {
+  it('scopes events to the venue (plus shared rooms) with a month-overlap query and deletedAt null', async () => {
     await GET(req())
     const where = prisma.calendarEvent.findMany.mock.calls[0][0].where
-    expect(where.venueId).toBe('v1')
     expect(where.deletedAt).toBeNull()
     expect(where.startsAt.lt.toISOString()).toBe('2027-01-01T00:00:00.000Z')
-    expect(where.OR).toEqual([
-      { endsAt: null, startsAt: { gte: new Date(Date.UTC(2026, 11, 1)) } },
-      { endsAt: { gte: new Date(Date.UTC(2026, 11, 1)) } },
+    expect(where.AND).toEqual([
+      {
+        OR: [
+          { endsAt: null, startsAt: { gte: new Date(Date.UTC(2026, 11, 1)) } },
+          { endsAt: { gte: new Date(Date.UTC(2026, 11, 1)) } },
+        ],
+      },
+      {
+        OR: [
+          { venueId: 'v1' },
+          {
+            area: {
+              deletedAt: null,
+              OR: [{ venueId: { in: ['v1'] }, venue: { deletedAt: null, isActive: true } }],
+            },
+          },
+        ],
+      },
     ])
   })
 

@@ -155,6 +155,7 @@ export async function POST(req: NextRequest) {
   if (resolvedAreaId) {
     const guard = await guardRoomOccupancy({
       areaId: resolvedAreaId,
+      actingVenueId: scopedVenueId,
       dateKey: String(date),
       startTime,
       endTime,

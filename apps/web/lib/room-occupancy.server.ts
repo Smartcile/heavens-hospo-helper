@@ -52,6 +52,12 @@ export interface RoomBlockerQuery {
   dateKey: string
   startTime: string | null
   endTime: string | null
+  /**
+   * The venue making the request. When it is not the room's owner, blocker
+   * titles are redacted (a shared room must not leak the source's customer or
+   * event names — #321/#322). Omitted means unknown → fail closed.
+   */
+  actingVenueId?: string
   exclude?: OccupancyExclude
 }
 
@@ -78,6 +84,7 @@ export async function findRoomBlockers(input: RoomBlockerQuery): Promise<RoomBlo
     select: {
       id: true,
       name: true,
+      venueId: true,
       components: {
         where: { deletedAt: null, componentArea: { deletedAt: null } },
         orderBy: { sortOrder: 'asc' },
@@ -90,6 +97,10 @@ export async function findRoomBlockers(input: RoomBlockerQuery): Promise<RoomBlo
     },
   })
   if (!area) return { area: null, blockers: [] }
+  // Fail closed: an unknown acting venue is treated as a non-owner.
+  const redactTitles = !input.actingVenueId || area.venueId !== input.actingVenueId
+  const bookingTitle = redactTitles ? 'RESERVED' : null
+  const otherTitle = redactTitles ? 'BLOCKED' : null
 
   const family = occupancyFamily(
     { id: area.id, name: area.name },
@@ -180,16 +191,17 @@ export async function findRoomBlockers(input: RoomBlockerQuery): Promise<RoomBlo
     if (!event.areaId) continue
     const range = calendarEventRange(event)
     if (!rangesOverlap(target, range)) continue
+    const title = otherTitle ?? event.title
     rows.push({
       startMs: range.startMs,
       source: 'IVVY',
-      title: event.title,
+      title,
       blocker: {
         source: 'IVVY',
         id: event.id,
         roomId: event.areaId,
         roomName: event.area?.name ?? familyName.get(event.areaId) ?? event.areaId,
-        title: event.title,
+        title,
         startsAt: range.startKey,
         endsAt: range.endKey,
         allDay: event.allDay,
@@ -207,16 +219,17 @@ export async function findRoomBlockers(input: RoomBlockerQuery): Promise<RoomBlo
       booking.endTime,
     )
     if (!rangesOverlap(target, range)) continue
+    const title = bookingTitle ?? booking.contactName
     rows.push({
       startMs: range.startMs,
       source: 'BOOKING',
-      title: booking.contactName,
+      title,
       blocker: {
         source: 'BOOKING',
         id: booking.id,
         roomId: booking.areaId,
         roomName: booking.area?.name ?? familyName.get(booking.areaId) ?? booking.areaId,
-        title: booking.contactName,
+        title,
         startsAt: range.startKey,
         endsAt: range.endKey,
         allDay: false,
@@ -242,13 +255,13 @@ export async function findRoomBlockers(input: RoomBlockerQuery): Promise<RoomBlo
     rows.push({
       startMs: range.startMs,
       source: 'EVENT',
-      title: event.name,
+      title: otherTitle ?? event.name,
       blocker: {
         source: 'EVENT',
         id: event.id,
         roomId,
         roomName,
-        title: event.name,
+        title: otherTitle ?? event.name,
         startsAt: range.startKey,
         endsAt: range.endKey,
         allDay: !event.startTime && !event.endTime,
