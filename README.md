@@ -159,21 +159,33 @@ outgoing and incoming share (venue, item count, status, last action) with **REVO
 and an append-only audit of grants, revokes and mutes. When enabled:
 
 - **Staff** can be assigned to multiple venues (**Staff → Edit → SHARED VENUES**). Workers
-  can then clock in at any assigned venue. Multi-venue managers see a venue dropdown in the
-  sidebar instead of a single-venue label. A revoke is soft: the assignment disappears and a
-  later re-share revives it.
+  can then clock in at any assigned venue and use the worker app (tasks, clocks) there.
+  Roster, availability, payroll and shift planning stay venue-scoped — a shared staff member
+  is **login / task / clock-in access only**, not a cross-venue roster record. Multi-venue
+  managers see a venue dropdown in the sidebar. A revoke is soft: the assignment disappears
+  and a later re-share revives it.
 - **Products (menu items)** can be shared to other venues with optional per-venue price
   overrides. Shared items appear with a blue `(SHARED FROM X)` badge on the **Menu Items** page,
-  and the **override is the price charged** in menus, orders and BEO pricing (no override = the
-  source price). A revoked or disabled source fails closed — the product disappears.
+  and the **override applies to the base product price** — it is the price charged in menus,
+  orders and BEO pricing (no override = the source price; variation/size prices are unchanged).
+  A revoked or disabled source fails closed — the product (and its existing menu lines)
+  disappears.
 - **Rooms** can be shared to other venues. A receiving venue sees the room and its occupancy
-  only — never the owner's staffing lines, open shifts/claims, roster names, booking contact
-  names or calendar feed URLs.
+  only - never the owner's staffing lines, open shifts/claims, roster names, booking contact
+  names or calendar feed URLs. The owner's table plan stays private too: a shared room appears
+  on the calendar, roster, space-availability view and budget, but the receiving venue's worker
+  floor plan never opens the owner's layout (and a receiving venue cannot attach its own
+  calendar feed to the owner's room).
 - **WooCommerce** uses a **source-venue model** — one venue connects to WooCommerce, other
   venues pull products and orders through it by linking the source in **Settings → SHARING**
   (the source must also share the WOO scope). The sync dashboard, webhooks, and push all route
   through the source venue.
 - **iVvy** follows the same source-venue link model, settable from **Settings → SHARING**.
+  A venue using another venue's iVvy connection must map at least one of its own rooms before
+  a sync, so a shared connection can never re-import every unmapped space a second time.
+
+The legacy `CustomerVenue` model is **unused** (no API, no UI; kept in the schema only for
+backup/restore compatibility). Customer-directory sharing is not implemented.
 
 ### Department linking
 
