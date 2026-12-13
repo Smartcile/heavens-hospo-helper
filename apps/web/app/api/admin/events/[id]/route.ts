@@ -118,6 +118,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   ) {
     const guard = await guardRoomOccupancy({
       areaId: nextEffectiveAreaId,
+      actingVenueId: existing.venueId,
       dateKey: nextDateKey,
       startTime: nextStart,
       endTime: nextEnd,

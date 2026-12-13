@@ -14,6 +14,8 @@ const OWNER_EVENT = {
   title: 'WEDDING',
   description: 'PRIVATE NOTES',
   location: 'BALLROOM',
+  uid: 'uid-1',
+  ivvyBookingId: 42,
   source: 'ICAL',
   startsAt: '2026-12-12T18:00:00.000Z',
   endsAt: '2026-12-12T22:00:00.000Z',
@@ -35,7 +37,17 @@ describe('shared-room event contract', () => {
     expect(redacted.pax).toBe(80)
     expect(redacted.sharedRoom).toBe(true)
     expect(redacted.feedId).toBeNull()
-    for (const field of ['pdfPath', 'pdfUrl', 'staffing', 'openShifts', 'shifts']) {
+    for (const field of [
+      'pdfPath',
+      'pdfUrl',
+      'staffing',
+      'openShifts',
+      'shifts',
+      'description',
+      'location',
+      'uid',
+      'ivvyBookingId',
+    ]) {
       expect(redacted).not.toHaveProperty(field)
     }
     expect(SHARED_ROOM_EVENT_REDACTED_FIELDS).toContain('staffing')

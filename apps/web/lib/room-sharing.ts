@@ -58,6 +58,10 @@ export const SHARED_ROOM_EVENT_REDACTED_FIELDS = [
   'staffing',
   'openShifts',
   'shifts',
+  'description',
+  'location',
+  'uid',
+  'ivvyBookingId',
 ] as const
 
 /** The label a receiving venue sees instead of the owner's booking name. */
@@ -73,8 +77,9 @@ export function isSharedRoom(
 
 /**
  * Redact one event for a shared room: drops feed identity/URLs, BEO PDF links,
- * staffing lines, open shifts/claims and roster shift names, and marks the row
- * `sharedRoom` so the UI can label it. Owner events are returned untouched.
+ * staffing lines, open shifts/claims, roster shift names, description, location,
+ * the source uid and the iVvy booking link, and marks the row `sharedRoom` so
+ * the UI can label it. Owner events are returned untouched.
  */
 export function redactSharedRoomEvent<T extends SharedRoomEventLike>(
   event: T,

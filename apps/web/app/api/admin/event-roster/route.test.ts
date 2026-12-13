@@ -69,4 +69,45 @@ describe('GET /api/admin/event-roster union read', () => {
       ],
     })
   })
+
+  it('redacts another venue’s event inside a shared room (#321)', async () => {
+    prisma.area.findMany.mockResolvedValue([
+      { id: 'a2', name: 'SHARED ROOM', colour: null, capacity: 40, venueId: 'v2', floorPlan: null },
+    ])
+    prisma.calendarEvent.findMany.mockResolvedValue([
+      {
+        id: 'e-shared',
+        venueId: 'v2',
+        feedId: 'feed-src',
+        areaId: 'a2',
+        title: 'SOURCE EVENT',
+        description: 'PRIVATE NOTES',
+        location: 'BACK ENTRANCE',
+        source: 'ICAL',
+        uid: 'uid-src',
+        startsAt: new Date('2026-11-26T18:00:00Z'),
+        endsAt: new Date('2026-11-26T22:00:00Z'),
+        allDay: false,
+        pax: 30,
+        pdfPath: '/uploads/beo.pdf',
+        pdfUrl: 'https://example.test/beo.pdf',
+        floorPlanSlug: null,
+        floorPlanName: null,
+        feed: { areaId: 'a2' },
+        area: { venueId: 'v2' },
+        staffing: [{ id: 'st1', positionId: null, position: null, label: 'CHEF', count: 1, startTime: '18:00', endTime: '22:00', breakMinutes: 0, note: null, sortOrder: 0 }],
+        openShifts: [],
+        shifts: [{ id: 'sh1', staffId: 's9', staff: { firstName: 'JANE', lastName: 'DOE' }, position: null, date: new Date('2026-11-26T00:00:00Z'), startTime: '18:00', endTime: '22:00', breakMinutes: 0, tag: null, status: 'PUBLISHED' }],
+      },
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/event-roster?start=2026-11-26&end=2026-11-26'))
+    const body = await res.json()
+    const event = body.events[0]
+    expect(event).toMatchObject({ id: 'e-shared', title: 'SOURCE EVENT', sharedRoom: true })
+    expect(event.feedId).toBeNull()
+    for (const key of ['description', 'location', 'uid', 'pdfPath', 'pdfUrl', 'staffing', 'openShifts', 'shifts', 'ivvyBookingId']) {
+      expect(event).not.toHaveProperty(key)
+    }
+  })
 })

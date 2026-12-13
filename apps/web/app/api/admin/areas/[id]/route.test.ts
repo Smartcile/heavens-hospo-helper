@@ -49,6 +49,8 @@ beforeEach(() => {
   })
   prisma.area.findFirst.mockResolvedValue({ id: 'a1', venueId: 'v1' })
   prisma.areaVenue.updateMany.mockResolvedValue({ count: 1 })
+  prisma.areaVenue.findMany.mockResolvedValue([])
+  prisma.venueShareEvent.create.mockResolvedValue({})
   prisma.calendarFeed.updateMany.mockResolvedValue({ count: 1 })
   prisma.calendarEvent.updateMany.mockResolvedValue({ count: 2 })
   prisma.area.update.mockResolvedValue({ id: 'a1' })

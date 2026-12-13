@@ -153,6 +153,7 @@ export async function pushEventToBookings(
   if (roomId) {
     const blocked = await findRoomBlockers({
       areaId: roomId,
+      actingVenueId: venueId,
       dateKey: dateKey(event.eventDate),
       startTime: event.startTime,
       endTime: event.endTime,

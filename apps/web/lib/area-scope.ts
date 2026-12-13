@@ -70,19 +70,8 @@ export function areaWhereForSharing(args: {
 }
 
 /**
- * Back-compat helper: the union of rooms owned by, or shared into, any of the
- * given venues. Master sharing must be on for the shared branch; per-scope
- * gating is applied by callers that can resolve it (see `areaScopeWhereForVenue`).
- * An empty venue list matches nothing (Prisma treats `OR: []` as false), so a
- * caller with no scoped venue can never widen the read.
+ * A room may only be edited/deleted by the venue that owns it.
  */
-export function areaWhereForVenues(
-  venueIds: Array<string | null | undefined>,
-): AreaScopeWhere {
-  return areaWhereForSharing({ ownVenueIds: venueIds, sharedFromVenueIds: venueIds })
-}
-
-/** A room may only be edited/deleted by the venue that owns it. */
 export function isAreaOwner(
   ownerVenueId: string,
   actingVenueId: string | null | undefined,

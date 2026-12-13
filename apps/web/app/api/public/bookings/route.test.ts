@@ -106,6 +106,7 @@ describe('POST /api/public/bookings — room occupancy (#305)', () => {
       endTime: '20:00',
       role: 'PUBLIC',
       allowOverride: false,
+      actingVenueId: 'v1',
     })
     expect(prisma.calendarEvent.create).not.toHaveBeenCalled()
     expect(prisma.booking.create).not.toHaveBeenCalled()

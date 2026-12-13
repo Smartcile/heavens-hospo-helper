@@ -107,6 +107,7 @@ export async function POST(req: NextRequest) {
   ) {
     const guard = await guardRoomOccupancy({
       areaId: resolvedAreaId,
+      actingVenueId: scoped.venueId,
       dateKey: (data.eventDate as Date).toISOString().slice(0, 10),
       startTime: data.startTime == null ? null : String(data.startTime),
       endTime: data.endTime == null ? null : String(data.endTime),

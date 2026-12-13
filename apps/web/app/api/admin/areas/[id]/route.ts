@@ -260,6 +260,12 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const loaded = await loadArea(session, req, params.id)
   if ('error' in loaded) return loaded.error
   const { area } = loaded
+  const sharedVenueIds = (
+    await prisma.areaVenue.findMany({
+      where: { areaId: area.id, isOwner: false, deletedAt: null },
+      select: { venueId: true },
+    })
+  ).map((link) => link.venueId)
 
   const detached = await prisma.$transaction(async (tx) => {
     const result = await detachAreaCombinationLinks(tx, area.id)
@@ -281,6 +287,18 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     })
     return result
   })
+
+  for (const targetVenueId of sharedVenueIds) {
+    await recordVenueShareEvent({
+      sourceVenueId: area.venueId,
+      targetVenueId,
+      scope: 'ROOMS',
+      action: 'REVOKE',
+      itemCount: 1,
+      reason: 'ROOM DELETED',
+      session,
+    })
+  }
 
   return NextResponse.json({ success: true, ...detached })
 }

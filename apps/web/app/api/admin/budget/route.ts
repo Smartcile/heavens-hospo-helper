@@ -64,6 +64,7 @@ export async function GET(req: NextRequest) {
   const nextMonthStart = new Date(Date.UTC(year, month, 1))
   const startKey = formatDateKey(monthStart)
   const endKey = formatDateKey(new Date(nextMonthStart.getTime() - 86_400_000))
+  const areaScope = await areaScopeWhereForVenue(venueScope)
   const [period, eventRows, areaRows] = await Promise.all([
     prisma.budgetPeriod.findFirst({
       where: { venueId: venueScope, year, month, deletedAt: null },
@@ -82,12 +83,18 @@ export async function GET(req: NextRequest) {
     }),
     prisma.calendarEvent.findMany({
       where: {
-        venueId: venueScope,
         deletedAt: null,
         startsAt: { lt: nextMonthStart },
-        OR: [
-          { endsAt: null, startsAt: { gte: monthStart } },
-          { endsAt: { gte: monthStart } },
+        AND: [
+          {
+            OR: [
+              { endsAt: null, startsAt: { gte: monthStart } },
+              { endsAt: { gte: monthStart } },
+            ],
+          },
+          // Own events + events in a shared room, so the budget matches the
+          // calendar/roster (#322).
+          { OR: [{ venueId: venueScope }, { area: { deletedAt: null, ...areaScope } }] },
         ],
       },
       select: {
@@ -96,7 +103,7 @@ export async function GET(req: NextRequest) {
       },
     }),
     prisma.area.findMany({
-      where: { deletedAt: null, ...(await areaScopeWhereForVenue(venueScope)) },
+      where: { deletedAt: null, ...areaScope },
       select: { id: true, name: true, colour: true, floorPlan: { select: { slug: true } } },
     }),
   ])
