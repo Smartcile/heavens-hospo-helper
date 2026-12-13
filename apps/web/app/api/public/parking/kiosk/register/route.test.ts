@@ -151,7 +151,7 @@ describe('POST /api/public/parking/kiosk/register', () => {
     expect(event).not.toHaveProperty('plateHash')
   })
 
-  it('returns ALREADY_ACTIVE for an existing session', async () => {
+  it('returns ALREADY_ACTIVE for an existing expired session', async () => {
     registerParking.mockResolvedValue({
       status: 'ALREADY_ACTIVE',
       ok: true,
@@ -160,12 +160,42 @@ describe('POST /api/public/parking/kiosk/register', () => {
       window: WINDOW,
       snippet: '',
       httpStatus: 200,
-      existing: { active: true, expiry: '2026-11-12T23:00:00' },
+      existing: {
+        active: true,
+        expiry: '2026-11-12T23:00:00',
+        existingKind: 'EXPIRED',
+      },
     })
     const body = await (await POST(req({ licensePlate: 'QUZ69' }))).json()
     expect(body.status).toBe('ALREADY_ACTIVE')
     expect(body.alreadyActive).toBe(true)
     expect(body.existingExpiry).toBe('2026-11-12T23:00:00')
+    expect(body.existingKind).toBe('EXPIRED')
+    expect(body.qrDataUrl).toBe('data:image/png;base64,QR')
+  })
+
+  it('returns ALREADY_ACTIVE with LIVE for a session still running', async () => {
+    registerParking.mockResolvedValue({
+      status: 'ALREADY_ACTIVE',
+      ok: true,
+      message: 'THIS PLATE ALREADY HAS A SESSION TODAY',
+      licensePlate: 'QUZ69',
+      window: WINDOW,
+      snippet: '',
+      httpStatus: 200,
+      existing: {
+        active: true,
+        expiry: '2026-11-12T23:00:00',
+        existingKind: 'LIVE',
+      },
+    })
+    const body = await (await POST(req({ licensePlate: 'QUZ69' }))).json()
+    expect(body.existingKind).toBe('LIVE')
+  })
+
+  it('reports no existing kind for a fresh registration', async () => {
+    const body = await (await POST(req({ licensePlate: 'QUZ69' }))).json()
+    expect(body.existingKind).toBeNull()
   })
 
   it('reports an upstream failure as a 200 result for the kiosk UI', async () => {

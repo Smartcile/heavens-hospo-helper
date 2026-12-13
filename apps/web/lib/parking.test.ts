@@ -10,6 +10,7 @@ import {
   parseAntiforgeryToken,
   parseCarparkName,
   detectExistingSession,
+  resolveExistingKind,
   parseCreateSessionResult,
   applySetCookies,
   cookieHeader,
@@ -165,7 +166,9 @@ describe('detectExistingSession', () => {
     const html =
       '<input id="isExtendingSession" name="IsExtendingSession" value="False" />' +
       '<input id="existingTransactionId" name="ExistingTransactionId" value="" />'
-    expect(detectExistingSession(html).active).toBe(false)
+    const session = detectExistingSession(html)
+    expect(session.active).toBe(false)
+    expect(session.existingKind).toBeNull()
   })
 
   it('is true when a transaction id is present', () => {
@@ -182,6 +185,75 @@ describe('detectExistingSession', () => {
 
   it('is true when an expired-session notice is rendered', () => {
     expect(detectExistingSession('<div class="expired-session-notice"></div>').active).toBe(true)
+  })
+
+  it('marks a live session LIVE (extension mode / populated transaction id)', () => {
+    expect(
+      detectExistingSession(
+        '<input id="isExtendingSession" name="IsExtendingSession" value="True" />',
+      ).existingKind,
+    ).toBe('LIVE')
+    expect(
+      detectExistingSession(
+        '<input id="existingTransactionId" name="ExistingTransactionId" value="12345" />',
+      ).existingKind,
+    ).toBe('LIVE')
+  })
+
+  it('marks an expired session EXPIRED from the previous-session notice', () => {
+    // Live-verified expired markup: the notice renders with the extension
+    // flags off and an empty transaction id, so the notice is load-bearing.
+    const html =
+      '<div class="expired-session-notice ">' +
+      '<input id="isExtendingSession" name="IsExtendingSession" value="False" />' +
+      '<input id="isExtendingExpiredSession" name="IsExtendingExpiredSession" value="False" />' +
+      '<input id="existingTransactionId" name="ExistingTransactionId" value="" />' +
+      '<input id="originalExpiryTime" name="OriginalExpiryTime" value="13/12/2026 5:29:00 pm" />' +
+      '</div>'
+    const session = detectExistingSession(html)
+    expect(session.active).toBe(true)
+    expect(session.existingKind).toBe('EXPIRED')
+    expect(session.expiry).toBe('13/12/2026 5:29:00 pm')
+  })
+})
+
+describe('resolveExistingKind', () => {
+  const now = new Date('2026-12-14T00:00:00Z')
+
+  it('prefers the vendor state', () => {
+    expect(resolveExistingKind({ existingKind: 'LIVE', expiresAt: null, now })).toBe('LIVE')
+    expect(
+      resolveExistingKind({
+        existingKind: 'EXPIRED',
+        expiresAt: new Date('2026-12-14T02:00:00Z'),
+        now,
+      }),
+    ).toBe('EXPIRED')
+  })
+
+  it('falls back to the app window when the vendor state is unknown', () => {
+    expect(
+      resolveExistingKind({
+        existingKind: null,
+        expiresAt: new Date('2026-12-14T01:30:00Z'),
+        now,
+      }),
+    ).toBe('LIVE')
+    expect(
+      resolveExistingKind({
+        existingKind: null,
+        expiresAt: new Date('2026-12-13T22:00:00Z'),
+        now,
+      }),
+    ).toBe('EXPIRED')
+    expect(
+      resolveExistingKind({ existingKind: null, expiresAt: '2026-12-14T01:30:00Z', now }),
+    ).toBe('LIVE')
+  })
+
+  it('treats a missing or invalid window as expired (never offer a pay step with nothing owed)', () => {
+    expect(resolveExistingKind({ existingKind: null, expiresAt: null, now })).toBe('EXPIRED')
+    expect(resolveExistingKind({ existingKind: null, expiresAt: 'not a date', now })).toBe('EXPIRED')
   })
 })
 

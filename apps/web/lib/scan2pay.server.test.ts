@@ -267,7 +267,7 @@ describe('checkParking', () => {
       message: 'FORM READY',
       mode: 'READINESS',
       snippet: '',
-      existing: { active: false, transactionId: undefined, expiry: undefined },
+      existing: { active: false, transactionId: undefined, expiry: undefined, existingKind: null },
     })
     expect(mock).toHaveBeenCalledTimes(1)
   })

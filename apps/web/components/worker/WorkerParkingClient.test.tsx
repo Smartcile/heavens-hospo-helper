@@ -86,7 +86,7 @@ describe('WorkerParkingClient', () => {
     expect(body.arrivedAt).toBeTruthy()
   })
 
-  it('shows the existing registration and extend link on 409', async () => {
+  it('shows both actions when the duplicate session has expired', async () => {
     fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
       if (init?.method === 'POST') {
         return jsonResponse(
@@ -94,6 +94,7 @@ describe('WorkerParkingClient', () => {
             error: 'THIS PLATE IS ALREADY REGISTERED TODAY',
             registration: REGISTRATION,
             extendUrl: 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69',
+            existingKind: 'EXPIRED',
             timezone: 'Pacific/Auckland',
           },
           409,
@@ -107,8 +108,65 @@ describe('WorkerParkingClient', () => {
     fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
 
     expect(await screen.findByText('ALREADY REGISTERED TODAY')).toBeInTheDocument()
-    const extend = screen.getByText(/EXTEND ON SCAN2PAY/i)
+    expect(screen.getByText(/CHOOSE EXTEND PREVIOUS/)).toBeInTheDocument()
+    const pay = screen.getByRole('link', { name: /PAY FOR TIME USED/i })
+    const extend = screen.getByRole('link', { name: /EXTEND MY SESSION/i })
+    expect(pay).toHaveAttribute('href', 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69')
     expect(extend).toHaveAttribute('href', 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69')
+    expect(screen.getByText(/SET PAID UNTIL TO NOW/)).toBeInTheDocument()
+    expect(screen.queryByText(/EXTEND ON SCAN2PAY/i)).toBeNull()
+  })
+
+  it('shows the single extend link with the free-until hint for a live session', async () => {
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return jsonResponse(
+          {
+            error: 'THIS PLATE IS ALREADY REGISTERED TODAY',
+            registration: REGISTRATION,
+            extendUrl: 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69',
+            existingKind: 'LIVE',
+            timezone: 'Pacific/Auckland',
+          },
+          409,
+        )
+      }
+      return jsonResponse(BASE_DATA)
+    })
+
+    render(<WorkerParkingClient />)
+    fireEvent.change(await screen.findByLabelText(/NUMBER PLATE/i), { target: { value: 'QUZ69' } })
+    fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
+
+    expect(await screen.findByText('ALREADY REGISTERED TODAY')).toBeInTheDocument()
+    expect(screen.getByText(/FREE UNTIL 00:17/)).toBeInTheDocument()
+    const extend = screen.getByRole('link', { name: /EXTEND ON SCAN2PAY/i })
+    expect(extend).toHaveAttribute('href', 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69')
+    expect(screen.queryByText(/PAY FOR TIME USED/i)).toBeNull()
+  })
+
+  it('keeps a single extend link after a fresh registration', async () => {
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return jsonResponse({
+          result: { status: 'CONFIRMED', message: 'PARKING REGISTERED' },
+          registration: REGISTRATION,
+          extendUrl: 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69',
+          existingKind: null,
+          timezone: 'Pacific/Auckland',
+        })
+      }
+      return jsonResponse(BASE_DATA)
+    })
+
+    render(<WorkerParkingClient />)
+    fireEvent.change(await screen.findByLabelText(/NUMBER PLATE/i), { target: { value: 'QUZ69' } })
+    fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
+
+    expect(await screen.findByText('PARKING REGISTERED')).toBeInTheDocument()
+    expect(screen.getByText(/EXTEND ON SCAN2PAY/i)).toBeInTheDocument()
+    expect(screen.queryByText(/PAY FOR TIME USED/i)).toBeNull()
+    expect(screen.queryByText(/FREE UNTIL/)).toBeNull()
   })
 
   it('adjusts the arrival time with the quick buttons', async () => {
