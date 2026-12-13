@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server'
 
 const { prisma, getServerSession, guardAccess, getAccessibleVenueIds, findFloorPlanSetupBlockers } = vi.hoisted(() => ({
   prisma: {
+    floorPlan: { findFirst: vi.fn() },
     floorPlanSetup: { findFirst: vi.fn(), update: vi.fn() },
     setupItem: { updateMany: vi.fn() },
     tableGroup: { updateMany: vi.fn() },
@@ -21,7 +22,7 @@ vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ getAccessibleVenueIds }))
 vi.mock('@/lib/floorplan-usage.server', () => ({ findFloorPlanSetupBlockers }))
 
-import { DELETE } from './route'
+import { DELETE, GET } from './route'
 
 const adminSession = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } }
 const managerSession = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1' } }
@@ -160,5 +161,56 @@ describe('DELETE /api/admin/floorplan/[id]/setups/[setupId]', () => {
       where: { id: 's-event' },
       data: { deletedAt: expect.any(Date), isActive: false },
     })
+  })
+})
+
+describe('GET /api/admin/floorplan/[id]/setups/[setupId] — venue scope (#318)', () => {
+  const getReq = () =>
+    new NextRequest('http://localhost/api/admin/floorplan/plan-1/setups/s-event')
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue(adminSession)
+    guardAccess.mockResolvedValue(null)
+    getAccessibleVenueIds.mockReturnValue(['v1'])
+    prisma.floorPlan.findFirst.mockResolvedValue({ venueId: 'v1' })
+    prisma.floorPlanSetup.findFirst.mockResolvedValue({ id: 's-event', items: [], groups: [] })
+  })
+
+  it('rejects an unauthenticated request', async () => {
+    getServerSession.mockResolvedValue(null)
+    expect((await GET(getReq(), params)).status).toBe(401)
+    expect(prisma.floorPlan.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('404s a missing plan', async () => {
+    prisma.floorPlan.findFirst.mockResolvedValue(null)
+
+    expect((await GET(getReq(), params)).status).toBe(404)
+    expect(prisma.floorPlanSetup.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('blocks a layout on a plan from a venue the session cannot access', async () => {
+    getServerSession.mockResolvedValue(managerSession)
+    prisma.floorPlan.findFirst.mockResolvedValue({ venueId: 'v2' })
+
+    expect((await GET(getReq(), params)).status).toBe(403)
+    expect(prisma.floorPlanSetup.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('404s a setup that belongs to another plan', async () => {
+    prisma.floorPlanSetup.findFirst.mockResolvedValue(null)
+
+    expect((await GET(getReq(), params)).status).toBe(404)
+    expect(prisma.floorPlanSetup.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 's-event', floorPlanId: 'plan-1', deletedAt: null },
+      }),
+    )
+  })
+
+  it('returns the layout for its venue', async () => {
+    const res = await GET(getReq(), params)
+    expect(res.status).toBe(200)
   })
 })

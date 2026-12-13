@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { setupItemsUsableByVenue } from '@/lib/floorplan-scope.server'
 import { isBookingOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 
@@ -47,8 +48,14 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   const body = await req.json().catch(() => ({}))
   const requestedIds = Array.isArray(body.tableIds)
-    ? (body.tableIds as unknown[]).filter((x): x is string => typeof x === 'string')
+    ? (body.tableIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.trim() !== '')
     : null
+
+  // #318: a re-seat must use this booking venue's tables. Checked before the
+  // restore writes anything; the old rows (no selection sent) are left alone.
+  if (requestedIds !== null && !(await setupItemsUsableByVenue(requestedIds, booking.venueId))) {
+    return NextResponse.json({ error: 'UNKNOWN TABLE' }, { status: 404 })
+  }
 
   // Room occupancy (#305): restoring must not smuggle a booking back into an
   // occupied room. Excludes this booking and its linked Event.

@@ -29,6 +29,13 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
   if (!plan) return NextResponse.json({ error: 'Floor plan not found' }, { status: 404 })
 
+  // #318: a plan is readable only by a session that can access its venue. The
+  // plan carries the room geometry; a room shared into another venue exposes
+  // only its own name/occupancy (#321), never the owner's plan.
+  if (!getAccessibleVenueIds(session).includes(plan.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
   return NextResponse.json(plan)
 }
 

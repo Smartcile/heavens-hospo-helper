@@ -3,8 +3,59 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { findAccessiblePlan } from '@/lib/floorplan-scope.server'
 
 interface Params { params: { id: string } }
+
+interface NormalisedLink {
+  /** Incoming element id, client id, or this request's saved-element key. */
+  elementKey: string
+  itemId: string
+  remove: boolean
+  quantity: number
+}
+
+/**
+ * #318: validate the whole `inventoryLinks` payload before any write. Every
+ * link must target a live element of THIS plan or an element this request is
+ * saving, and every item must be this venue's live inventory. A partial write
+ * is never left behind by a bad link.
+ */
+async function validateInventoryLinks(
+  raw: unknown,
+  ctx: { elementKeys: Set<string>; liveElementIds: Set<string>; venueId: string },
+): Promise<{ links: NormalisedLink[] } | { error: string }> {
+  if (raw === undefined || raw === null) return { links: [] }
+  if (!Array.isArray(raw)) return { error: 'inventoryLinks must be an array' }
+  if (raw.length === 0) return { links: [] }
+
+  const links: NormalisedLink[] = []
+  for (const entry of raw) {
+    const link = (entry ?? {}) as { elementId?: unknown; itemId?: unknown; remove?: unknown; quantity?: unknown }
+    const elementKey = typeof link.elementId === 'string' ? link.elementId.trim() : ''
+    const itemId = typeof link.itemId === 'string' ? link.itemId.trim() : ''
+    if (!elementKey || (!ctx.liveElementIds.has(elementKey) && !ctx.elementKeys.has(elementKey))) {
+      return { error: 'UNKNOWN ELEMENT' }
+    }
+    if (!itemId) return { error: 'UNKNOWN ITEM' }
+    links.push({
+      elementKey,
+      itemId,
+      remove: link.remove === true,
+      quantity: Number.isFinite(Number(link.quantity)) ? Number(link.quantity) : 1,
+    })
+  }
+
+  const itemIds = [...new Set(links.map((l) => l.itemId))]
+  const items = await prisma.inventoryItem.findMany({
+    where: { id: { in: itemIds }, venueId: ctx.venueId, deletedAt: null },
+    select: { id: true },
+  })
+  if (items.length !== itemIds.length) return { error: 'UNKNOWN ITEM' }
+
+  return { links }
+}
 
 export async function PUT(req: NextRequest, { params }: Params) {
   const session = await getServerSession(authOptions)
@@ -12,15 +63,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'floorplans.plans.edit')
   if (denied) return denied
 
-  const plan = await prisma.floorPlan.findFirst({
-    where: { id: params.id, deletedAt: null },
-    select: { id: true, venueId: true },
-  })
-  if (!plan) return NextResponse.json({ error: 'Floor plan not found' }, { status: 404 })
-
-  if (session.user.role === 'MANAGER' && plan.venueId !== session.user.venueId) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const access = await findAccessiblePlan(params.id, getAccessibleVenueIds(session))
+  if ('status' in access) {
+    return NextResponse.json({ error: access.error }, { status: access.status })
   }
+  const plan = access.plan
 
   const { elements, zones, inventoryLinks } = await req.json()
   if (!Array.isArray(elements)) {
@@ -35,6 +82,26 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const existingIds = new Set(existing.map((e) => e.id))
   const incomingIds = new Set(elements.filter((e: { id?: string }) => e.id).map((e: { id: string }) => e.id))
 
+  // Every element key this request yields: an existing plan element's id, or
+  // the client id / temp id the save will map to a real element.
+  const elementKeys = new Set<string>()
+  for (const el of elements as { id?: unknown; _clientId?: unknown }[]) {
+    const key = typeof el?._clientId === 'string' ? el._clientId : el?.id
+    if (typeof key === 'string' && key) elementKeys.add(key)
+  }
+
+  // Validate links BEFORE the element diff/delete loop, so a foreign element or
+  // item id can never partially write (including the delete path).
+  const validatedLinks = await validateInventoryLinks(inventoryLinks, {
+    elementKeys,
+    liveElementIds: existingIds,
+    venueId: plan.venueId,
+  })
+  if ('error' in validatedLinks) {
+    return NextResponse.json({ error: validatedLinks.error }, { status: 400 })
+  }
+  const pendingLinks = validatedLinks.links
+
   // Delete elements not in the incoming set (and their inventory links)
   const toDelete = [...existingIds].filter((id) => !incomingIds.has(id))
   if (toDelete.length > 0) {
@@ -47,7 +114,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   // Upsert each incoming element
   const results: Record<string, unknown>[] = []
-  for (const el of elements) {
+  for (const el of elements as Record<string, any>[]) {
     const data = {
       floorPlanId: params.id,
       type: el.type ?? 'OTHER',
@@ -85,13 +152,17 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
-  // Process pending inventory links
-  if (Array.isArray(inventoryLinks) && inventoryLinks.length > 0) {
-    const linkElementIds = new Set(inventoryLinks.map((l: any) => l.elementId))
-    // Build clientId → realId mapping from results
+  // Process pending inventory links (already validated above)
+  if (pendingLinks.length > 0) {
+    // Build clientId → realId mapping from results.
     const clientToReal = new Map(results.map((r: any) => [r._clientId, r.id]))
-    for (const link of inventoryLinks) {
-      const realElementId = clientToReal.get(link.elementId) ?? link.elementId
+    const savedIds = new Set(results.map((r) => r.id))
+    for (const link of pendingLinks) {
+      const realElementId = clientToReal.get(link.elementKey) ?? link.elementKey
+      // Defence in depth: never touch a row outside this plan / this save.
+      if (!existingIds.has(realElementId) && !savedIds.has(realElementId)) {
+        return NextResponse.json({ error: 'UNKNOWN ELEMENT' }, { status: 400 })
+      }
       if (link.remove) {
         await prisma.elementInventoryItem.deleteMany({
           where: { elementId: realElementId, itemId: link.itemId },
@@ -99,8 +170,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
       } else {
         await prisma.elementInventoryItem.upsert({
           where: { elementId_itemId: { elementId: realElementId, itemId: link.itemId } },
-          update: { quantity: link.quantity ?? 1 },
-          create: { elementId: realElementId, itemId: link.itemId, quantity: link.quantity ?? 1 },
+          update: { quantity: link.quantity },
+          create: { elementId: realElementId, itemId: link.itemId, quantity: link.quantity },
         })
       }
     }
@@ -114,14 +185,15 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   // Validate table label uniqueness (plan-wide)
-  const tableLabels = elements
-    .filter((e: any) => e.type === 'TABLE' && e.label)
-    .map((e: any) => e.label.trim().toUpperCase())
+  const tableLabels = (elements as Record<string, any>[])
+    .filter((e) => e.type === 'TABLE' && e.label)
+    .map((e) => String(e.label).trim().toUpperCase())
   if (new Set(tableLabels).size !== tableLabels.length) {
     return NextResponse.json({ error: 'Duplicate table labels are not allowed within a floor plan' }, { status: 400 })
   }
 
-  // Validate stock limits (placed on this plan ≤ totalQty)
+  // Validate stock limits (placed on this plan ≤ totalQty). Scoped to this
+  // plan's venue so a legacy foreign link can never echo another venue's stock.
   const allLinks = await prisma.elementInventoryItem.findMany({
     where: { element: { floorPlanId: params.id, deletedAt: null } },
     select: { itemId: true },
@@ -133,7 +205,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const itemIds = [...placedByItem.keys()]
   if (itemIds.length > 0) {
     const items = await prisma.inventoryItem.findMany({
-      where: { id: { in: itemIds }, deletedAt: null },
+      where: { id: { in: itemIds }, deletedAt: null, venueId: plan.venueId },
       select: { id: true, totalQty: true },
     })
     for (const it of items) {

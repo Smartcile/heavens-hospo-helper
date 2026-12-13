@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
 interface Params { params: { id: string } }
 
@@ -11,6 +12,17 @@ export async function GET(_req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, _req, 'floorplans.plans.view')
   if (denied) return denied
+
+  // #318: section boundaries are plan geometry — readable only by a session
+  // that can access the plan's venue.
+  const plan = await prisma.floorPlan.findFirst({
+    where: { id: params.id, deletedAt: null },
+    select: { venueId: true },
+  })
+  if (!plan) return NextResponse.json({ error: 'Floor plan not found' }, { status: 404 })
+  if (!getAccessibleVenueIds(session).includes(plan.venueId)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
 
   const boundaries = await prisma.sectionBoundary.findMany({
     where: { floorPlanId: params.id, deletedAt: null },

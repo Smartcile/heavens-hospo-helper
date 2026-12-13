@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, guardRoomOccupancy, convertEnquiry } = vi.hoisted(
+const { prisma, getServerSession, guardAccess, guardRoomOccupancy, convertEnquiry, findSetupForVenue } = vi.hoisted(
   () => ({
     prisma: { event: { findFirst: vi.fn() } },
     getServerSession: vi.fn(),
     guardAccess: vi.fn(),
     guardRoomOccupancy: vi.fn(),
     convertEnquiry: vi.fn(),
+    findSetupForVenue: vi.fn(),
   }),
 )
 
@@ -16,6 +17,7 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
+vi.mock('@/lib/floorplan-scope.server', () => ({ findSetupForVenue }))
 vi.mock('@/lib/enquiries.server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/enquiries.server')>()
   return { ...actual, convertEnquiry }
@@ -60,6 +62,7 @@ beforeEach(() => {
   guardAccess.mockResolvedValue(null)
   prisma.event.findFirst.mockResolvedValue(ENQUIRY)
   convertEnquiry.mockResolvedValue({ id: 'e1' })
+  findSetupForVenue.mockResolvedValue(null)
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
 })
 
@@ -104,5 +107,37 @@ describe('POST /api/admin/events/[id]/convert — room occupancy (#305)', () => 
     prisma.event.findFirst.mockResolvedValue(null)
     const res = await POST(request({ status: 'TENTATIVE' }), params)
     expect(res.status).toBe(404)
+  })
+})
+
+describe('POST /api/admin/events/[id]/convert — layout scope (#318)', () => {
+  it('ignores a foreign layout’s room when the enquiry has no explicit room', async () => {
+    prisma.event.findFirst.mockResolvedValue({ ...ENQUIRY, areaId: null, setupId: 'foreign-layout' })
+    findSetupForVenue.mockResolvedValue(null)
+
+    const res = await POST(request({ status: 'CONFIRMED' }), params)
+
+    expect(res.status).toBe(200)
+    expect(findSetupForVenue).toHaveBeenCalledWith('foreign-layout', 'v1')
+    // No room resolves, so no occupancy check runs against a foreign room.
+    expect(guardRoomOccupancy).not.toHaveBeenCalled()
+    expect(convertEnquiry).toHaveBeenCalledWith('e1', null, 'CONFIRMED', undefined)
+  })
+
+  it('uses a shared room layout’s room for the occupancy check', async () => {
+    prisma.event.findFirst.mockResolvedValue({ ...ENQUIRY, areaId: null, setupId: 's-shared' })
+    findSetupForVenue.mockResolvedValue({
+      id: 's-shared',
+      name: 'SHARED',
+      areaId: 'a-shared',
+      floorPlanId: 'p-source',
+      floorPlan: { slug: 'shared', name: 'SHARED' },
+    })
+
+    await POST(request({ status: 'CONFIRMED' }), params)
+
+    expect(guardRoomOccupancy).toHaveBeenCalledWith(
+      expect.objectContaining({ areaId: 'a-shared', actingVenueId: 'v1' }),
+    )
   })
 })

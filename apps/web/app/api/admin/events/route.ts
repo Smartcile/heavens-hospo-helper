@@ -5,6 +5,7 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { EVENT_STATUS_VALUES, buildEventData, eventInclude } from '@/lib/events.server'
 import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import { findSetupForVenue, type VenueSetup } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 import { requireScopedVenueId } from '@/lib/venue-scope'
@@ -86,16 +87,21 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // #318: the chosen layout must belong to this venue or to a room explicitly
+  // shared into it — a foreign layout would seat the event on another venue's
+  // tables.
+  let chosenSetup: VenueSetup | null = null
+  if (typeof data.setupId === 'string' && data.setupId) {
+    chosenSetup = await findSetupForVenue(data.setupId, scopedVenueId)
+    if (!chosenSetup) return NextResponse.json({ error: 'UNKNOWN LAYOUT' }, { status: 404 })
+  }
+
   // Occupancy (#305): a room resolves from the explicit area or the chosen
   // setup. DRAFT/no-room creation stays free; a CONFIRMED create checks. The
   // check runs before any write.
   let resolvedAreaId = typeof data.areaId === 'string' ? data.areaId : null
-  if (!resolvedAreaId && typeof data.setupId === 'string' && data.setupId) {
-    const setup = await prisma.floorPlanSetup.findFirst({
-      where: { id: data.setupId, deletedAt: null },
-      select: { areaId: true },
-    })
-    resolvedAreaId = setup?.areaId ?? null
+  if (!resolvedAreaId && chosenSetup) {
+    resolvedAreaId = chosenSetup.areaId
   }
 
   let occupancyStamps: OccupancyStamps | null = null

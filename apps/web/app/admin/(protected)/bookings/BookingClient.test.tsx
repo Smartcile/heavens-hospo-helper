@@ -166,6 +166,58 @@ describe('BookingClient room occupancy (#305)', () => {
   })
 })
 
+describe('BookingClient table picker (#318)', () => {
+  const tableRow = {
+    id: 'tbl-1',
+    assignedNumber: '1',
+    label: null,
+    profile: { id: 'prof-1', name: 'SMALL', capacity: 2, colour: null },
+    section: null,
+    setupId: 's1',
+    setupName: 'MAIN',
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const res = (data: unknown) => ({ ok: true, json: async () => data }) as Response
+      if (url === '/api/admin/venues') return res([{ id: 'v1', name: 'TEST VENUE' }])
+      if (url.startsWith('/api/admin/areas')) return res({ areas: [] })
+      if (url.startsWith('/api/admin/services')) return res([])
+      if (url.includes('deleted=1')) return res([])
+      if (url.startsWith('/api/admin/booking-tables')) return res({ tables: [tableRow], bookings: [] })
+      if (url.startsWith('/api/admin/bookings?date=')) return res([])
+      return res({})
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('hides the table picker until a room / setup is chosen', async () => {
+    render(<BookingClient role="ADMIN" sessionVenueId="v1" sub="diary" />)
+
+    const newBooking = await screen.findByRole('button', { name: '+ NEW BOOKING' })
+    await waitFor(() => expect((newBooking as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(newBooking)
+
+    // The only setup is selected by default, so its tables are pickable (the
+    // create modal auto-seats on open, hence either placeholder).
+    expect(await screen.findByPlaceholderText(/ADD TABLE|SELECT TABLE/)).toBeTruthy()
+
+    // Choosing NO AUTO-SEAT clears the selection and removes the picker — a
+    // table id can never be submitted without its layout.
+    fireEvent.change(await screen.findByDisplayValue('MAIN'), { target: { value: '' } })
+
+    await waitFor(() => expect(screen.queryByPlaceholderText(/ADD TABLE|SELECT TABLE/)).toBeNull())
+    expect(
+      screen.getByText(/CHOOSE A ROOM \/ SETUP TO SELECT TABLES/),
+    ).toBeTruthy()
+  })
+})
+
 describe('BookingClient deleted bookings', () => {
   beforeEach(() => {
     vi.spyOn(console, 'error').mockImplementation(() => {})

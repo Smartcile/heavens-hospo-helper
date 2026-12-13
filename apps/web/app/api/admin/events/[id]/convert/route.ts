@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { BEO_STATUS_VALUES, convertEnquiry } from '@/lib/enquiries.server'
 import { logEventEvent } from '@/lib/events.server'
+import { findSetupForVenue } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 
@@ -42,7 +43,6 @@ export async function POST(req: NextRequest, { params }: Params) {
       eventDate: true,
       startTime: true,
       endTime: true,
-      setup: { select: { areaId: true } },
     },
   })
   if (!enquiry) return NextResponse.json({ error: 'Not an enquiry in this venue' }, { status: 404 })
@@ -51,7 +51,13 @@ export async function POST(req: NextRequest, { params }: Params) {
   let occupancyStamps: OccupancyStamps | null = null
   let occupancyAreaName: string | null = null
   if (isEventOccupying(status)) {
-    const areaId = enquiry.areaId ?? enquiry.setup?.areaId ?? null
+    // #318: the enquiry's chosen layout only contributes its room when this
+    // venue may use it — a foreign layout must not leak or occupy a room.
+    let setupAreaId: string | null = null
+    if (!enquiry.areaId && enquiry.setupId) {
+      setupAreaId = (await findSetupForVenue(enquiry.setupId, enquiry.venueId))?.areaId ?? null
+    }
+    const areaId = enquiry.areaId ?? setupAreaId ?? null
     if (areaId) {
       const guard = await guardRoomOccupancy({
         areaId,

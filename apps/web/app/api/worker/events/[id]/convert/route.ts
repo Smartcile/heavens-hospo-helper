@@ -3,6 +3,7 @@ import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
 import { workerMayManageEvents } from '@/lib/worker-event-access'
 import { BEO_STATUS_VALUES, convertEnquiry } from '@/lib/enquiries.server'
+import { findSetupForVenue } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy } from '@/lib/room-occupancy.server'
 
@@ -30,7 +31,6 @@ export async function POST(req: NextRequest, { params }: Params) {
       eventDate: true,
       startTime: true,
       endTime: true,
-      setup: { select: { areaId: true } },
     },
   })
   if (!enquiry) {
@@ -39,7 +39,13 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   // Occupancy (#305) — workers never override.
   if (isEventOccupying(status)) {
-    const areaId = enquiry.areaId ?? enquiry.setup?.areaId ?? null
+    // #318: the chosen layout only contributes its room when this venue may use
+    // it — a foreign layout must not leak or occupy a room.
+    let setupAreaId: string | null = null
+    if (!enquiry.areaId && enquiry.setupId) {
+      setupAreaId = (await findSetupForVenue(enquiry.setupId, session!.venueId))?.areaId ?? null
+    }
+    const areaId = enquiry.areaId ?? setupAreaId ?? null
     if (areaId) {
       const guard = await guardRoomOccupancy({
         areaId,

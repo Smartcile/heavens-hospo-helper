@@ -14,6 +14,7 @@ import {
 } from '@/lib/beo-blocks'
 import { computeEventTotals, type EventBlockLike, type EventPricingOptions, type MenuPrice } from '@/lib/event-pricing'
 import { loadPricedMenuItemsForVenue } from '@/lib/venue-sharing.server'
+import { findSetupForVenue } from '@/lib/floorplan-scope.server'
 // Type-only — keeps jspdf out of every route that imports this module.
 import type { BeoPdfData } from '@/lib/beo-pdf'
 
@@ -244,6 +245,9 @@ export function buildEventData(
   if (body.contactPhone !== undefined) data.contactPhone = nullableStr(body.contactPhone)
   if (body.menuId !== undefined) data.menuId = nullableStr(body.menuId)
   if (body.serviceId !== undefined) data.serviceId = nullableStr(body.serviceId)
+  // Convenience mapping only: every caller must resolve this id against the
+  // event's venue (`findSetupForVenue`) before writing (#318) — a foreign
+  // layout would seat the BEO on another venue's tables.
   if (body.setupId !== undefined) data.setupId = nullableStr(body.setupId)
   if (body.areaId !== undefined) data.areaId = nullableStr(body.areaId)
   if (body.notes !== undefined) data.notes = nullableStr(body.notes)
@@ -367,15 +371,11 @@ export async function createEventFromTemplate(
   )
 
   // A template's default layout already names a room — carry that room onto the
-  // created event so its space view is correct immediately (#189).
-  let defaultAreaId: string | null = null
-  if (tpl.defaultSetupId) {
-    const setup = await prisma.floorPlanSetup.findFirst({
-      where: { id: tpl.defaultSetupId, deletedAt: null },
-      select: { areaId: true },
-    })
-    defaultAreaId = setup?.areaId ?? null
-  }
+  // created event so its space view is correct immediately (#189). #318: only a
+  // layout this venue may use is copied — never a foreign plan or its room.
+  const defaultSetup = tpl.defaultSetupId
+    ? await findSetupForVenue(tpl.defaultSetupId, venueId)
+    : null
 
   return prisma.event.create({
     data: {
@@ -387,8 +387,8 @@ export async function createEventFromTemplate(
       diningStyle: overrides.diningStyle ?? tpl.defaultStyle ?? null,
       menuId: tpl.defaultMenuId ?? null,
       serviceId: tpl.defaultServiceId ?? null,
-      setupId: tpl.defaultSetupId ?? null,
-      areaId: defaultAreaId,
+      setupId: defaultSetup?.id ?? null,
+      areaId: defaultSetup?.areaId ?? null,
       templateId: tpl.id,
       contactName: overrides.contactName ?? null,
       contactEmail: overrides.contactEmail ?? null,

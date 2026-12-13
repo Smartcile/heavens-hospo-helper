@@ -11,7 +11,16 @@ import { seatPartyOnServicePlan, seatFailureMessage } from '@/lib/service-seatin
 import { bookableSlotsForService } from '@/lib/service-windows'
 import { guardAccess } from '@/lib/permissions'
 import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import {
+  findSetupForVenue,
+  floorPlanSetupWhereForVenue,
+  setupItemsUsableByVenue,
+  type SetupScopeWhere,
+  type VenueSetup,
+} from '@/lib/floorplan-scope.server'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 function timeToMins(t: string) { const [h, m] = t.split(':').map(Number); return h * 60 + m }
 
@@ -81,13 +90,52 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'date, startTime, endTime, partySize, and contactName are required' }, { status: 400 })
   }
 
-  const scopedVenueId = session.user.role === 'MANAGER' ? session.user.venueId : body.venueId
-  if (!scopedVenueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  // #324/#318: MANAGER is bound to their validated active venue; ADMIN must
+  // name a venue they can access (ALL VENUES is a read-only aggregate). This is
+  // the same gate the rest of the wave uses.
+  const scoped = requireScopedVenueId(
+    session,
+    req,
+    typeof body.venueId === 'string' ? body.venueId : null,
+  )
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const scopedVenueId = scoped.venueId
 
   const isHold = hold === true
   const requestedAreaId = typeof areaId === 'string' && areaId.trim() ? areaId.trim() : null
   if (requestedAreaId && !(await areaVisibleToVenue(requestedAreaId, scopedVenueId))) {
     return NextResponse.json({ error: 'UNKNOWN ROOM' }, { status: 400 })
+  }
+
+  // The ROOMS sharing graph is resolved once per request, lazily, and reused by
+  // every layout lookup below (#318 review — the hot path must not fan out).
+  let setupScope: SetupScopeWhere | null = null
+  const getSetupScope = async (): Promise<SetupScopeWhere> => {
+    if (!setupScope) setupScope = await floorPlanSetupWhereForVenue(scopedVenueId)
+    return setupScope
+  }
+
+  // The chosen layout must belong to this venue or to a room explicitly shared
+  // into it (#318). A foreign layout would seat the booking on another venue's
+  // tables, so it is refused before anything is written.
+  let chosenSetup: VenueSetup | null = null
+  if (typeof setupId === 'string' && setupId.trim()) {
+    chosenSetup = await findSetupForVenue(setupId.trim(), scopedVenueId, await getSetupScope())
+    if (!chosenSetup) return NextResponse.json({ error: 'UNKNOWN LAYOUT' }, { status: 404 })
+  }
+
+  // Manual table selection is pinned to a layout this venue may use — and to
+  // the chosen layout when one was sent — so a foreign table id can never be
+  // attached to the booking.
+  const manualTableIds = Array.isArray(tableIds)
+    ? (tableIds as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+    : []
+  const manualSetup: VenueSetup | null = manualTableIds.length > 0 ? chosenSetup : null
+  if (manualTableIds.length > 0) {
+    if (!manualSetup) return NextResponse.json({ error: 'UNKNOWN LAYOUT' }, { status: 404 })
+    if (!(await setupItemsUsableByVenue(manualTableIds, scopedVenueId, manualSetup.id, await getSetupScope()))) {
+      return NextResponse.json({ error: 'UNKNOWN TABLE' }, { status: 404 })
+    }
   }
 
   // Bookings are made against a dated service — its windows define the only
@@ -108,7 +156,7 @@ export async function POST(req: NextRequest) {
           exceptions: { select: { date: true, closed: true, startTime: true, endTime: true } },
           bookingIntervalMinutes: true,
           bookableTimes: true,
-          tablePlanSetup: { select: { areaId: true } },
+          tablePlanSetupId: true,
         },
       })
     : null
@@ -133,19 +181,22 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  // #318: the service's table plan only contributes its room when this venue
+  // may use it. A legacy plan from another venue behaves like NO_PLAN — it
+  // must not leak its room into the booking or its calendar event.
+  const servicePlan = service?.tablePlanSetupId
+    ? await findSetupForVenue(service.tablePlanSetupId, scopedVenueId, await getSetupScope())
+    : null
+
   // Fall back to the chosen layout's room when no explicit room was picked,
   // then to the service's table-plan room. Resolving it BEFORE the seating
   // branches means a blocked save never creates an orphan MANUAL calendar event.
   let resolvedAreaId = requestedAreaId
-  if (!resolvedAreaId && setupId) {
-    const setup = await prisma.floorPlanSetup.findFirst({
-      where: { id: setupId, deletedAt: null },
-      select: { areaId: true },
-    })
-    resolvedAreaId = setup?.areaId ?? null
+  if (!resolvedAreaId && chosenSetup) {
+    resolvedAreaId = chosenSetup.areaId
   }
-  if (!resolvedAreaId && service?.tablePlanSetup?.areaId) {
-    resolvedAreaId = service.tablePlanSetup.areaId
+  if (!resolvedAreaId && servicePlan?.areaId) {
+    resolvedAreaId = servicePlan.areaId
   }
 
   // Room occupancy (#305) — every save re-checks; a stored stamp is audit, not
@@ -190,7 +241,7 @@ export async function POST(req: NextRequest) {
   // double-booking: the tables the operator picked may already be held by an
   // overlapping booking (the UI filters, but a stale screen or a second admin
   // must not double-book a table).
-  if (Array.isArray(tableIds) && tableIds.length > 0) {
+  if (manualTableIds.length > 0 && manualSetup) {
     const slotStart = timeToMins(startTime)
     const slotEnd = timeToMins(endTime)
 
@@ -213,15 +264,10 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const clash = (tableIds as string[]).find((id) => occupiedIds.has(id))
+    const clash = manualTableIds.find((id) => occupiedIds.has(id))
     if (clash) {
       return NextResponse.json({ error: 'One or more selected tables are already booked for this time' }, { status: 409 })
     }
-
-    const setup = await prisma.floorPlanSetup.findFirst({
-      where: { id: setupId, deletedAt: null },
-      select: { name: true, floorPlan: { select: { slug: true } } },
-    })
 
     const eventTitle = `${contactName.toUpperCase().trim()} — ${partySize} PAX`
     const calEvent = await prisma.calendarEvent.create({
@@ -233,20 +279,20 @@ export async function POST(req: NextRequest) {
         startsAt: new Date(`${date}T${startTime}:00`),
         endsAt: new Date(`${date}T${endTime}:00`),
         areaId: resolvedAreaId,
-        floorPlanSlug: floorPlanSlug || setup?.floorPlan?.slug || undefined,
-        floorPlanName: setup?.name,
+        floorPlanSlug: floorPlanSlug || manualSetup.floorPlan.slug || undefined,
+        floorPlanName: manualSetup.name,
       },
     })
 
     bookingData.calendarEventId = calEvent.id
-    bookingData.seatingSetupId = setupId || null
-    bookingData.tables = { create: tableIds.map((id: string) => ({ setupItemId: id })) }
+    bookingData.seatingSetupId = manualSetup.id
+    bookingData.tables = { create: manualTableIds.map((id: string) => ({ setupItemId: id })) }
   }
 
   // Auto-seat: use existing tables from the selected setup
-  if (!(Array.isArray(tableIds) && tableIds.length > 0) && setupId && partySize > 0) {
+  if (manualTableIds.length === 0 && chosenSetup && partySize > 0) {
     const setup = await prisma.floorPlanSetup.findFirst({
-      where: { id: setupId, deletedAt: null },
+      where: { id: chosenSetup.id, ...(await getSetupScope()) },
       include: {
         items: {
           where: { deletedAt: null },
@@ -319,7 +365,7 @@ export async function POST(req: NextRequest) {
     })
 
     bookingData.calendarEventId = calEvent.id
-    bookingData.seatingSetupId = setupId
+    bookingData.seatingSetupId = setup.id
     bookingData.tables = { create: plan.itemIds.map((id) => ({ setupItemId: id })) }
   }
 
@@ -327,7 +373,7 @@ export async function POST(req: NextRequest) {
   // and no explicit setup/table choice was made, seat against the plan's
   // physical tables. A plan that cannot seat the party rejects the booking —
   // the venue configured the plan, so its capacity is the constraint.
-  if (!(Array.isArray(tableIds) && tableIds.length > 0) && !setupId && serviceId && partySize > 0) {
+  if (manualTableIds.length === 0 && !chosenSetup && serviceId && partySize > 0) {
     const seat = await seatPartyOnServicePlan({
       serviceId,
       venueId: scopedVenueId,
@@ -364,7 +410,7 @@ export async function POST(req: NextRequest) {
   // booking and its calendar event land in the same room's occupancy list.
   if (!bookingData.areaId && bookingData.seatingSetupId) {
     const seatSetup = await prisma.floorPlanSetup.findFirst({
-      where: { id: bookingData.seatingSetupId },
+      where: { id: bookingData.seatingSetupId, deletedAt: null },
       select: { areaId: true },
     })
     if (seatSetup?.areaId) {
