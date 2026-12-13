@@ -3049,7 +3049,49 @@ Per-venue opt-in via `Venue.sharingEnabled`. When enabled for a venue:
 | WooCommerce source | `Venue.sharedWooVenueId` (self-FK) | A venue can point to another venue's WooCommerce integration. `lib/woo-sync.ts`, `lib/woo-orders-sync.ts`, `lib/woo-push.ts` all call `resolveWooVenueId()` before sync/push. Settings WooCommerce GET returns the source venue's data read-only; PUT is blocked. |
 | Product sharing | `MenuItemVenue` (menuItemId, venueId, priceOverride, @@unique) | Products can be shared to other venues with optional price overrides. `GET /api/admin/menu-items` returns local + shared items. `PATCH /api/admin/menu-item-venues/[id]` updates overrides. Shared items show blue `(SHARED FROM X)` badge in the menu items list. |
 
-Key helpers in `lib/venue-scope.ts`: `getManagerVenueId(session, req)` returns the effective venue ID from the `admin-active-venue` cookie, and `getAccessibleVenueIds(session)` returns all venue IDs the user can access.
+Key helpers in `lib/venue-scope.ts`: `getManagerVenueId(session, req)` returns the effective venue ID from the `admin-active-venue` cookie, and `getAccessibleVenueIds(session)` returns all venue IDs the user can access. The #319–#322 rework recorded below supersedes the enforcement details here: `sharingEnabled` is now a master gate and every share requires a live scope.
+
+### Venue sharing control surface + scoped sharing (#319–#322, built 2026-12)
+
+`Venue.sharingEnabled` is the master gate; `Venue.sharingScopes Json?` adds
+per-scope switches (`staff`, `products`, `rooms`, `woo`, `ivvy`; `null` = all
+scopes on, the legacy behaviour). Settings → SHARING (`VenueSharingClient`,
+ADMIN + unrestricted MANAGER) lists every outgoing and incoming share
+(scope × venue × count × actor × status), with per-scope toggles, revoke/mute and
+the audit trail. `VenueShareEvent` is the append-only audit
+(`GRANT | REVOKE | MUTE | UNMUTE | SCOPE`, plus `MASTER` for gate changes; no
+`deletedAt`).
+
+Every sharing resolver fails closed on source/target `deletedAt`/`isActive`, the
+scope switch and item status. `lib/venue-sharing.ts` is the pure policy and
+`lib/venue-sharing.server.ts` the DB half; `areaScopeWhereForVenue` is the only
+room where-fragment and `liveProductSharesForVenue` the product read path. STAFF
+shares are honoured only while the home venue still shares STAFF (worker login,
+session refresh and breach pickers). Product revoke and staff removal are soft
+(`MenuItemVenue.deletedAt`, `StaffVenue.deletedAt`) and revive in place; incoming
+PRODUCTS/ROOMS can be muted (`AreaVenue.isActive`), while incoming STAFF/WOO/IVVY
+are removed, not muted.
+
+Shared product pricing is charged at `priceOverride ?? price` in menu lines,
+order create/edit and option pricing, and BEO pricing/PDF (shared products load
+into the BEO picker). Shared rooms expose occupancy only — never the owner's
+staffing, contact names, feed URLs or table plan — and the worker floor plan
+intentionally excludes shared rooms. iVvy sharing is settable in Settings and the
+consumer must map its own rooms. Deploy: additive `db push` only
+(`Venue.sharingScopes`, `VenueShareEvent`, the soft-revoke/mute columns); no
+backfill. `CustomerVenue` remains unused and documented.
+
+Known follow-ups: guide PRODUCT_REFERENCE PRICE display still shows the source
+price; share actions currently require access to both venues (so an incoming
+WOO/IVVY detach needs source access); the worker floor plan consistency item is
+intentionally deferred.
+
+### Floor-plan and booking setup venue scoping (#318, built 2026-12)
+
+Floor-plan element/section saves, setup reads/writes, booking setup ids and event
+conversions resolve furniture/setup ids against the acting venue and reject a
+foreign id. Bulk element saves also validate `inventoryLinks` against the acting
+venue. No schema change.
 
 ### Department linking
 
