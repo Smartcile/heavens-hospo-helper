@@ -11,6 +11,7 @@ import {
   shouldRefreshWorkerSession,
   workerSessionExpiresAt,
 } from '@/lib/worker-session-timeout'
+import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 
 // Sliding idle session: re-mint the current worker JWT with a fresh expiry.
 // Throttled server-side — a token with more than one refresh window left is
@@ -31,15 +32,14 @@ export async function POST() {
 
   // A live token must still belong to an active staff member at this venue.
   // Without this a deactivated/offboarded worker could keep renewing forever.
+  // A shared link only counts while the HOME venue still shares STAFF (#322).
+  const sourceVenueIds = await staffShareSourceVenueIds()
   const staff = await prisma.staff.findFirst({
     where: {
       id: session.staffId,
       deletedAt: null,
       isActive: true,
-      OR: [
-        { venueId: session.venueId },
-        { staffVenues: { some: { venueId: session.venueId, deletedAt: null } } },
-      ],
+      ...staffVenueAccessWhere([session.venueId], sourceVenueIds),
     },
     select: { departmentId: true, firstName: true, role: true },
   })

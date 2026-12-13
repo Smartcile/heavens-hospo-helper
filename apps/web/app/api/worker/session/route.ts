@@ -5,6 +5,7 @@ import {
   resolveWorkerSessionMinutes,
   workerSessionRefreshIntervalMs,
 } from '@/lib/worker-session-timeout'
+import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 
 // Tells the worker session guard which venue timeout to honour. The guard is
 // the only client-side owner of the idle timer; this route lets it read the
@@ -24,15 +25,14 @@ export async function GET() {
 
   // A live token must still belong to an active staff member at this venue.
   // Without this a deactivated/offboarded worker could keep renewing forever.
+  // A shared link only counts while the HOME venue still shares STAFF (#322).
+  const sourceVenueIds = await staffShareSourceVenueIds()
   const staff = await prisma.staff.findFirst({
     where: {
       id: session.staffId,
       deletedAt: null,
       isActive: true,
-      OR: [
-        { venueId: session.venueId },
-        { staffVenues: { some: { venueId: session.venueId, deletedAt: null } } },
-      ],
+      ...staffVenueAccessWhere([session.venueId], sourceVenueIds),
     },
     select: { id: true },
   })

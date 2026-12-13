@@ -5,10 +5,11 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { guardVenueSharingManage } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
-import { normaliseSharingScopes, SHARE_SCOPES, type ShareScope } from '@/lib/venue-sharing'
+import { normaliseSharingScopes, resolveSharingScopes, SHARE_SCOPES, type ShareScope } from '@/lib/venue-sharing'
 import {
   applyVenueShareAction,
   buildVenueShareSummary,
+  recordVenueShareEvent,
   type VenueShareAction,
 } from '@/lib/venue-sharing.server'
 
@@ -30,8 +31,11 @@ export async function GET(req: NextRequest) {
   )
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
-  const summary = await buildVenueShareSummary(scoped.venueId).catch(() => null)
-  if (!summary) return NextResponse.json({ error: 'VENUE NOT FOUND' }, { status: 404 })
+  const summary = await buildVenueShareSummary(scoped.venueId).catch((error) => {
+    console.error('Venue sharing summary failed:', error)
+    return null
+  })
+  if (!summary) return NextResponse.json({ error: 'COULD NOT LOAD SHARING' }, { status: 500 })
   return NextResponse.json(summary)
 }
 
@@ -50,14 +54,48 @@ export async function PUT(req: NextRequest) {
   const scoped = requireScopedVenueId(session, req, body?.venueId)
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
+  const current = await prisma.venue.findUnique({
+    where: { id: scoped.venueId },
+    select: { sharingEnabled: true, sharingScopes: true },
+  })
+  if (!current) return NextResponse.json({ error: 'VENUE NOT FOUND' }, { status: 404 })
+
   const scopes = normaliseSharingScopes(body?.scopes)
+  const previousScopes = resolveSharingScopes(current.sharingScopes)
+  const nextEnabled = body?.sharingEnabled === true
   await prisma.venue.update({
     where: { id: scoped.venueId },
     data: {
-      sharingEnabled: body?.sharingEnabled === true,
+      sharingEnabled: nextEnabled,
       sharingScopes: scopes as unknown as Prisma.InputJsonValue,
     },
   })
+
+  // Append-only audit of every switch change. These are self-scoped events
+  // (source = target) so the audit list shows who changed which gate.
+  if (current.sharingEnabled !== nextEnabled) {
+    await recordVenueShareEvent({
+      sourceVenueId: scoped.venueId,
+      targetVenueId: scoped.venueId,
+      scope: 'MASTER',
+      action: 'SCOPE',
+      itemCount: 0,
+      reason: nextEnabled ? 'MASTER SHARING ON' : 'MASTER SHARING OFF',
+      session,
+    })
+  }
+  for (const [key, enabled] of Object.entries(scopes) as Array<[keyof typeof scopes, boolean]>) {
+    if (previousScopes[key] === enabled) continue
+    await recordVenueShareEvent({
+      sourceVenueId: scoped.venueId,
+      targetVenueId: scoped.venueId,
+      scope: key.toUpperCase() as ShareScope,
+      action: 'SCOPE',
+      itemCount: 0,
+      reason: `${key.toUpperCase()} ${enabled ? 'ON' : 'OFF'}`,
+      session,
+    })
+  }
 
   const summary = await buildVenueShareSummary(scoped.venueId)
   return NextResponse.json(summary)

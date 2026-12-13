@@ -705,6 +705,16 @@ export async function syncIvvyVenue(
     roomMap.set(area.ivvySpaceId, { id: area.id, name: area.name })
   }
   const roomsMapped = roomMap.size > 0
+  if (context.shared && !roomsMapped) {
+    // A consumer of another venue's iVvy connection must map its own rooms.
+    // Falling through would import EVERY unmapped space a second time (the
+    // source already imports them), duplicating events (#322 review).
+    return failure(
+      targetId,
+      sourceVenueId,
+      'SHARED IVVY CONNECTION HAS NO MAPPED ROOMS — MAP AT LEAST ONE ROOM IN SETTINGS → IVVY BEFORE SYNCING',
+    )
+  }
   const spaceNames = new Map<number, string>()
   const unmappedSpaceIds = new Set<number>()
 

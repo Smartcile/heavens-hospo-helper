@@ -9,6 +9,7 @@ import { encryptSecret } from '@/lib/secret-encryption.server'
 import { publicSwiftPosVenue } from '@/lib/swiftpos-auth.server'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { canShareFromVenue, recordVenueShareEvent } from '@/lib/venue-sharing.server'
+import { canManageVenueSharing } from '@/lib/permissions'
 
 interface Params {
   params: { id: string }
@@ -187,11 +188,22 @@ export async function PUT(req: NextRequest, { params }: Params) {
   // Venue sharing settings. The SOURCE venue opts in: the linked source must
   // be live and share that integration scope (#322). The actor must be able to
   // access the source too, so a manager cannot link a venue they cannot see.
+  // Sharing changes are ADMIN + unrestricted MANAGER only, the same rule as
+  // Settings → SHARING — a restricted manager cannot flip the master gate or
+  // borrow another venue's integration (#322 review B3).
+  const sharingFieldsPresent =
+    'sharingEnabled' in body || 'sharedWooVenueId' in body || 'sharedIvvyVenueId' in body
+  if (sharingFieldsPresent && !(await canManageVenueSharing(session))) {
+    return NextResponse.json(
+      { error: 'ONLY AN ADMIN OR UNRESTRICTED MANAGER CAN CHANGE SHARING' },
+      { status: 403 },
+    )
+  }
   if (sharingEnabled !== undefined) data.sharingEnabled = sharingEnabled === true
   const shareAudits: Array<{ sourceVenueId: string; scope: 'WOO' | 'IVVY'; action: 'GRANT' | 'REVOKE' }> = []
   const currentLinks = await prisma.venue.findUnique({
     where: { id: params.id },
-    select: { sharedWooVenueId: true, sharedIvvyVenueId: true },
+    select: { sharedWooVenueId: true, sharedIvvyVenueId: true, sharingEnabled: true },
   })
 
   if (sharedWooVenueId !== undefined) {
@@ -204,7 +216,6 @@ export async function PUT(req: NextRequest, { params }: Params) {
         return NextResponse.json({ error: source.error }, { status: source.status })
       }
       data.sharedWooVenueId = sharedWooVenueId
-      shareAudits.push({ sourceVenueId: sharedWooVenueId, scope: 'WOO', action: 'GRANT' })
     } else {
       data.sharedWooVenueId = null
     }
@@ -220,25 +231,26 @@ export async function PUT(req: NextRequest, { params }: Params) {
         return NextResponse.json({ error: source.error }, { status: source.status })
       }
       data.sharedIvvyVenueId = sharedIvvyVenueId
-      shareAudits.push({ sourceVenueId: sharedIvvyVenueId, scope: 'IVVY', action: 'GRANT' })
     } else {
       data.sharedIvvyVenueId = null
     }
   }
 
-  // A replaced/cleared link is a revoke of the previous source.
+  // Audit only a REAL link change: re-saving the same source is not a new grant.
   if (data.sharedWooVenueId !== undefined) {
     const previous = currentLinks?.sharedWooVenueId ?? null
     const next = (data.sharedWooVenueId as string | null) ?? null
-    if (previous && previous !== next) {
-      shareAudits.push({ sourceVenueId: previous, scope: 'WOO', action: 'REVOKE' })
+    if (previous !== next) {
+      if (previous) shareAudits.push({ sourceVenueId: previous, scope: 'WOO', action: 'REVOKE' })
+      if (next) shareAudits.push({ sourceVenueId: next, scope: 'WOO', action: 'GRANT' })
     }
   }
   if (data.sharedIvvyVenueId !== undefined) {
     const previous = currentLinks?.sharedIvvyVenueId ?? null
     const next = (data.sharedIvvyVenueId as string | null) ?? null
-    if (previous && previous !== next) {
-      shareAudits.push({ sourceVenueId: previous, scope: 'IVVY', action: 'REVOKE' })
+    if (previous !== next) {
+      if (previous) shareAudits.push({ sourceVenueId: previous, scope: 'IVVY', action: 'REVOKE' })
+      if (next) shareAudits.push({ sourceVenueId: next, scope: 'IVVY', action: 'GRANT' })
     }
   }
   // Core venue fields — admin only.
@@ -250,6 +262,20 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   const venue = await prisma.venue.update({ where: { id: params.id }, data })
+  if (
+    sharingEnabled !== undefined &&
+    (currentLinks?.sharingEnabled ?? false) !== (sharingEnabled === true)
+  ) {
+    await recordVenueShareEvent({
+      sourceVenueId: params.id,
+      targetVenueId: params.id,
+      scope: 'MASTER',
+      action: 'SCOPE',
+      itemCount: 0,
+      reason: sharingEnabled === true ? 'MASTER SHARING ON' : 'MASTER SHARING OFF',
+      session,
+    })
+  }
   for (const audit of shareAudits) {
     await recordVenueShareEvent({
       sourceVenueId: audit.sourceVenueId,

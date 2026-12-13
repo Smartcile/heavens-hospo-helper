@@ -11,6 +11,7 @@ const { prisma } = vi.hoisted(() => ({
       updateMany: vi.fn(),
     },
     staff: { findFirst: vi.fn(), findMany: vi.fn() },
+    venue: { findMany: vi.fn() },
     guide: { findFirst: vi.fn(), findMany: vi.fn() },
     guideAssignment: { upsert: vi.fn() },
   },
@@ -70,6 +71,9 @@ function row(overrides: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   prisma.staff.findFirst.mockResolvedValue({ id: 's2' })
+  prisma.venue.findMany.mockResolvedValue([
+    { id: 'v1', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: null },
+  ])
   prisma.guide.findFirst.mockResolvedValue(null)
   prisma.staffBreach.findFirst.mockResolvedValue(null)
   prisma.staffBreach.findMany.mockResolvedValue([])
@@ -150,7 +154,18 @@ describe('createStaffBreach', () => {
       expect.objectContaining({
         where: expect.objectContaining({
           id: 's2',
-          OR: [{ venueId: 'v1' }, { staffVenues: { some: { venueId: 'v1', deletedAt: null } } }],
+          OR: [
+            { venueId: { in: ['v1'] } },
+            {
+              staffVenues: {
+                some: {
+                  venueId: { in: ['v1'] },
+                  deletedAt: null,
+                  staff: { venueId: { in: ['v1'] } },
+                },
+              },
+            },
+          ],
         }),
       }),
     )

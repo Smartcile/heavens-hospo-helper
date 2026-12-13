@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret, validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret, validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere } = vi.hoisted(() => ({
   prisma: {
     staff: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
     staffVenue: { deleteMany: vi.fn(), createMany: vi.fn() },
@@ -14,6 +14,8 @@ const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret, validateSt
   validateStaffVenueAssignments: vi.fn(),
   syncStaffVenueAssignments: vi.fn(),
   auditStaffVenueChanges: vi.fn(),
+  staffShareSourceVenueIds: vi.fn(async () => []),
+  staffVenueAccessWhere: vi.fn(() => ({})),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -22,7 +24,7 @@ vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('bcryptjs', () => ({ default: bcrypt }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret }))
-vi.mock('@/lib/staff-venues.server', () => ({ validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges }))
+vi.mock('@/lib/staff-venues.server', () => ({ validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere }))
 
 import { GET, POST } from './route'
 

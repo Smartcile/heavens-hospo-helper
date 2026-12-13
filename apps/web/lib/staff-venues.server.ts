@@ -1,4 +1,4 @@
-import { prisma } from '@hospo-ops/db'
+import { prisma, type Prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { venueSharesScope } from '@/lib/venue-sharing'
 import { recordVenueShareEvent } from '@/lib/venue-sharing.server'
@@ -19,6 +19,104 @@ function requestedVenueIds(value: unknown): string[] {
         .filter(Boolean),
     ),
   ]
+}
+
+function uniqueIds(values: Array<string | null | undefined>): string[] {
+  return Array.from(new Set(values.filter((id): id is string => !!id)))
+}
+
+/**
+ * Home venues whose master gate + STAFF scope are ON — the only venues allowed
+ * to lend staff to another venue (#322). Shared staff reads use this so a
+ * venue that turns sharing (or the STAFF scope) off fails closed immediately,
+ * not just on the next save.
+ */
+export async function staffShareSourceVenueIds(): Promise<string[]> {
+  const venues = await prisma.venue.findMany({
+    where: { deletedAt: null, isActive: true, sharingEnabled: true },
+    select: {
+      id: true,
+      isActive: true,
+      deletedAt: true,
+      sharingEnabled: true,
+      sharingScopes: true,
+    },
+  })
+  return venues.filter((venue) => venueSharesScope(venue, 'STAFF')).map((venue) => venue.id)
+}
+
+/**
+ * Prisma where-fragment for "this staff member is in scope at these venues":
+ * their home venue, or a live StaffVenue link whose HOME venue still shares
+ * STAFF. Pass `staffShareSourceVenueIds()` in.
+ */
+export function staffVenueAccessWhere(
+  venueIds: Array<string | null | undefined>,
+  sourceVenueIds: Array<string | null | undefined>,
+): Prisma.StaffWhereInput {
+  const targets = uniqueIds(venueIds)
+  if (targets.length === 0) return { id: { in: [] } }
+  const sources = uniqueIds(sourceVenueIds)
+  return {
+    OR: [
+      { venueId: { in: targets } },
+      ...(sources.length > 0
+        ? [
+            {
+              staffVenues: {
+                some: {
+                  venueId: { in: targets },
+                  deletedAt: null,
+                  staff: { venueId: { in: sources } },
+                },
+              },
+            },
+          ]
+        : []),
+    ],
+  }
+}
+
+/**
+ * The extra venues this staff member may currently act at. Requires their HOME
+ * venue's master gate + STAFF scope, a live link and a live target venue.
+ * Batched (two queries), never one per row.
+ */
+export async function liveSharedVenueIdsForStaff(staffId: string): Promise<string[]> {
+  const staff = await prisma.staff.findFirst({
+    where: { id: staffId, deletedAt: null },
+    select: {
+      venueId: true,
+      venue: {
+        select: {
+          id: true,
+          isActive: true,
+          deletedAt: true,
+          sharingEnabled: true,
+          sharingScopes: true,
+        },
+      },
+    },
+  })
+  if (!staff) return []
+  if (!venueSharesScope(staff.venue, 'STAFF')) return []
+
+  const links = await prisma.staffVenue.findMany({
+    where: {
+      staffId,
+      deletedAt: null,
+      venueId: { not: staff.venueId },
+      venue: { deletedAt: null, isActive: true },
+    },
+    select: { venueId: true },
+  })
+  return uniqueIds(links.map((link) => link.venueId))
+}
+
+/** True when a StaffVenue link is live AND its home venue still shares STAFF. */
+export async function staffVenueIsLive(staffId: string, venueId: string): Promise<boolean> {
+  const ids = await liveSharedVenueIdsForStaff(staffId)
+  return ids.includes(venueId)
 }
 
 /**

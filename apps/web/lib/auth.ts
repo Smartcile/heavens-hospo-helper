@@ -2,6 +2,7 @@ import { NextAuthOptions } from 'next-auth'
 import CredentialsProvider from 'next-auth/providers/credentials'
 import bcrypt from 'bcryptjs'
 import { prisma } from '@hospo-ops/db'
+import { liveSharedVenueIdsForStaff } from '@/lib/staff-venues.server'
 
 export const authOptions: NextAuthOptions = {
   session: {
@@ -30,7 +31,6 @@ export const authOptions: NextAuthOptions = {
           },
           include: {
             venue: { select: { isDemo: true, isActive: true } },
-            staffVenues: { where: { deletedAt: null }, select: { venueId: true } },
           },
         })
 
@@ -57,19 +57,12 @@ export const authOptions: NextAuthOptions = {
           })
           availableVenueIds = [...new Set([staff.venueId, ...allVenues.map((v) => v.id)])]
         } else {
-          const sharedVenueIds = [
-            ...new Set(staff.staffVenues.map((sv) => sv.venueId)),
-          ].filter((id) => id !== staff.venueId)
-          const liveVenues = sharedVenueIds.length
-            ? await prisma.venue.findMany({
-                where: { id: { in: sharedVenueIds }, deletedAt: null, isActive: true },
-                select: { id: true },
-              })
-            : []
-          availableVenueIds = [
-            staff.venueId,
-            ...liveVenues.map((v) => v.id),
-          ]
+          // Shared rows are honoured only while the HOME venue still shares
+          // STAFF (#322). The helper filters live links + live target venues, so
+          // turning the master gate or STAFF scope off removes the venue on the
+          // next login — no per-row queries.
+          const sharedVenueIds = await liveSharedVenueIdsForStaff(staff.id)
+          availableVenueIds = [staff.venueId, ...sharedVenueIds]
         }
 
         return {

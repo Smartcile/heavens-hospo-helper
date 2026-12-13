@@ -74,6 +74,8 @@ vi.mock('@/lib/permissions', () => ({
   guardAccess: mocks.guardAccess,
   canAccess: mocks.canAccess,
   resolveAccess: () => true,
+  guardVenueSharingManage: vi.fn(async () => null),
+  canManageVenueSharing: vi.fn(async () => true),
 }))
 vi.mock('@/lib/menu-lines.server', () => ({
   menuInclude: {},
@@ -166,6 +168,7 @@ import { POST as rosterSlotsPOST } from './roster/slots/route'
 import { POST as importTasksPOST } from './import/tasks/route'
 import { POST as importRecipesPOST } from './import/recipes/route'
 import { POST as importMenuItemsPOST } from './import/menu-items/route'
+import { POST as venueSharesPOST, PUT as venueSharesPUT } from './venue-shares/route'
 
 const ALL_COOKIE = 'admin-active-venue=all'
 const ADMIN = {
@@ -247,6 +250,20 @@ const CASES: Array<{ name: string; run: () => Promise<Response> }> = [
   { name: 'import tasks', run: () => invoke(importTasksPOST, {}) },
   { name: 'import recipes', run: () => invoke(importRecipesPOST, {}) },
   { name: 'import menu items', run: () => invoke(importMenuItemsPOST, {}) },
+  {
+    name: 'venue sharing revoke',
+    run: () =>
+      invoke(venueSharesPOST, {
+        direction: 'OUTGOING',
+        scope: 'PRODUCTS',
+        otherVenueId: 'v2',
+        action: 'REVOKE',
+      }),
+  },
+  {
+    name: 'venue sharing settings PUT',
+    run: () => invoke(venueSharesPUT, { sharingEnabled: true }),
+  },
 ]
 
 describe('ALL VENUES write gate (#324)', () => {

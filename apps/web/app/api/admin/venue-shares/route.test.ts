@@ -6,20 +6,26 @@ const {
   guardVenueSharingManage,
   buildVenueShareSummary,
   applyVenueShareAction,
+  recordVenueShareEvent,
   prisma,
 } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   guardVenueSharingManage: vi.fn(),
   buildVenueShareSummary: vi.fn(),
   applyVenueShareAction: vi.fn(),
-  prisma: { venue: { update: vi.fn() } },
+  recordVenueShareEvent: vi.fn(),
+  prisma: { venue: { update: vi.fn(), findUnique: vi.fn() } },
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma, Prisma: { InputJsonValue: {} } }))
 vi.mock('@/lib/permissions', () => ({ guardVenueSharingManage }))
-vi.mock('@/lib/venue-sharing.server', () => ({ buildVenueShareSummary, applyVenueShareAction }))
+vi.mock('@/lib/venue-sharing.server', () => ({
+  buildVenueShareSummary,
+  applyVenueShareAction,
+  recordVenueShareEvent,
+}))
 
 import { GET, POST, PUT } from './route'
 
@@ -48,6 +54,11 @@ beforeEach(() => {
   guardVenueSharingManage.mockResolvedValue(null)
   buildVenueShareSummary.mockResolvedValue(SUMMARY)
   prisma.venue.update.mockResolvedValue({})
+  prisma.venue.findUnique.mockResolvedValue({
+    sharingEnabled: true,
+    sharingScopes: null,
+  })
+  recordVenueShareEvent.mockResolvedValue(undefined)
 })
 
 describe('/api/admin/venue-shares', () => {

@@ -432,6 +432,32 @@ describe('ivvy server — sync engine', () => {
     expect(client.getBookingBeoList).not.toHaveBeenCalled()
   })
 
+  it('refuses a shared consumer with no own mapped rooms (#322 review)', async () => {
+    prisma.venue.findFirst.mockResolvedValue({
+      ...VENUE,
+      id: 'v2',
+      name: 'VENUE TWO',
+      sharingEnabled: true,
+      sharedIvvyVenueId: 'v1',
+      sharedIvvyVenue: {
+        id: 'v1',
+        name: 'VENUE ONE',
+        deletedAt: null,
+        isActive: true,
+        sharingEnabled: true,
+        sharingScopes: null,
+      },
+    })
+    prisma.area.findMany.mockResolvedValue([])
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
+
+    const result = await syncIvvyVenue('v2', { client, now: NOW })
+    expect(result.ok).toBe(false)
+    expect(result.errors[0]).toContain('NO MAPPED ROOMS')
+    expect(client.getBookingList).not.toHaveBeenCalled()
+  })
+
   it('imports everything and warns when no room is mapped', async () => {
     prisma.area.findMany.mockResolvedValue([])
     const client = emptyClient()

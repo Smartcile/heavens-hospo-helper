@@ -35,6 +35,30 @@ const SUMMARY = {
       lastActionAt: '2026-12-10T10:00:00.000Z',
       lastActorName: 'ADMIN',
     },
+    {
+      direction: 'INCOMING',
+      scope: 'STAFF',
+      venueId: 'v3',
+      venueName: 'THREE',
+      itemCount: 1,
+      activeCount: 1,
+      status: 'ACTIVE',
+      lastAction: 'GRANT',
+      lastActionAt: '2026-12-10T11:00:00.000Z',
+      lastActorName: 'ADMIN',
+    },
+    {
+      direction: 'INCOMING',
+      scope: 'WOO',
+      venueId: 'v4',
+      venueName: 'FOUR',
+      itemCount: 1,
+      activeCount: 1,
+      status: 'ACTIVE',
+      lastAction: 'GRANT',
+      lastActionAt: '2026-12-10T12:00:00.000Z',
+      lastActorName: 'ADMIN',
+    },
   ],
   audit: [
     {
@@ -90,7 +114,7 @@ describe('VenueSharingClient', () => {
   it('revokes an outgoing share through the action route', async () => {
     render(<VenueSharingClient venueId="v1" />)
     await screen.findByText('SHARING')
-    fireEvent.click(screen.getByRole('button', { name: 'REVOKE' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'REVOKE' })[0])
     await waitFor(() => {
       const post = fetchMock.mock.calls.find((call) => call[1]?.method === 'POST')
       expect(post).toBeTruthy()
@@ -126,6 +150,13 @@ describe('VenueSharingClient', () => {
     render(<VenueSharingClient venueId="v1" />)
     await screen.findByText('AUDIT')
     expect(screen.getByText('MUTE')).toBeTruthy()
-    expect(screen.getByText('2')).toBeTruthy()
+    expect(screen.getAllByText('2').length).toBeGreaterThan(0)
+  })
+
+  it('labels incoming STAFF as REVOKE and incoming WOO as DETACH (no fake mute)', async () => {
+    render(<VenueSharingClient venueId="v1" />)
+    await screen.findByText('SHARING')
+    expect(screen.getAllByRole('button', { name: 'REVOKE' }).length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByRole('button', { name: 'DETACH' })).toBeTruthy()
   })
 })

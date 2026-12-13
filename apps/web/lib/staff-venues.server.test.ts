@@ -3,13 +3,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { prisma } = vi.hoisted(() => ({
   prisma: {
     venue: { findMany: vi.fn(), findFirst: vi.fn() },
+    staff: { findFirst: vi.fn() },
     staffVenue: { findMany: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() },
   },
 }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 
-import { syncStaffVenueAssignments, validateStaffVenueAssignments } from './staff-venues.server'
+import {
+  liveSharedVenueIdsForStaff,
+  staffShareSourceVenueIds,
+  staffVenueAccessWhere,
+  syncStaffVenueAssignments,
+  validateStaffVenueAssignments,
+} from './staff-venues.server'
 
 const session = {
   user: { role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2', 'v3'] },
@@ -21,6 +28,12 @@ beforeEach(() => {
     { id: 'v2', name: 'TWO', sharingEnabled: true },
   ])
   prisma.venue.findFirst.mockResolvedValue({ id: 'v1', name: 'ONE', sharingEnabled: true })
+  prisma.staff.findFirst.mockResolvedValue({
+    id: 's1',
+    venueId: 'v1',
+    venue: { id: 'v1', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: null },
+  })
+  prisma.staffVenue.findMany.mockResolvedValue([])
 })
 
 describe('validateStaffVenueAssignments', () => {
@@ -98,6 +111,52 @@ describe('validateStaffVenueAssignments', () => {
     await expect(
       validateStaffVenueAssignments({ session: null, requestedVenueIds: ['v2'], homeVenueId: 'v1' }),
     ).resolves.toEqual({ ok: false, status: 401, error: 'Unauthorized' })
+  })
+})
+
+describe('staff share read helpers (#322 B1)', () => {
+  it('builds a fail-closed access fragment (live link + HOME shares STAFF)', () => {
+    expect(staffVenueAccessWhere(['v2'], ['v1', 'v3'])).toEqual({
+      OR: [
+        { venueId: { in: ['v2'] } },
+        {
+          staffVenues: {
+            some: {
+              venueId: { in: ['v2'] },
+              deletedAt: null,
+              staff: { venueId: { in: ['v1', 'v3'] } },
+            },
+          },
+        },
+      ],
+    })
+    expect(staffVenueAccessWhere([], [])).toEqual({ id: { in: [] } })
+  })
+
+  it('returns the live extra venues only while the home venue shares STAFF', async () => {
+    prisma.staffVenue.findMany.mockResolvedValue([{ venueId: 'v2' }, { venueId: 'v3' }])
+    await expect(liveSharedVenueIdsForStaff('s1')).resolves.toEqual(['v2', 'v3'])
+    expect(prisma.staffVenue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ staffId: 's1', deletedAt: null }),
+      }),
+    )
+
+    prisma.staff.findFirst.mockResolvedValue({
+      id: 's1',
+      venueId: 'v1',
+      venue: { id: 'v1', isActive: true, deletedAt: null, sharingEnabled: false, sharingScopes: null },
+    })
+    await expect(liveSharedVenueIdsForStaff('s1')).resolves.toEqual([])
+  })
+
+  it('lists only venues whose master gate and STAFF scope are on', async () => {
+    prisma.venue.findMany.mockResolvedValue([
+      { id: 'v1', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: null },
+      { id: 'v2', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: { staff: false } },
+      { id: 'v3', isActive: false, deletedAt: null, sharingEnabled: true, sharingScopes: null },
+    ])
+    await expect(staffShareSourceVenueIds()).resolves.toEqual(['v1'])
   })
 })
 

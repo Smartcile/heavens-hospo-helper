@@ -304,8 +304,6 @@ export function VenueSharingClient({
         canEdit={canEdit}
         busyKey={busyKey}
         onAct={act}
-        actionLabel="REVOKE"
-        action="REVOKE"
       />
 
       <ShareTable
@@ -315,8 +313,6 @@ export function VenueSharingClient({
         canEdit={canEdit}
         busyKey={busyKey}
         onAct={act}
-        actionLabel="MUTE"
-        action="MUTE"
         unmute
       />
 
@@ -404,8 +400,6 @@ function ShareTable({
   canEdit,
   busyKey,
   onAct,
-  action,
-  actionLabel,
   unmute = false,
 }: {
   title: string
@@ -414,8 +408,6 @@ function ShareTable({
   canEdit: boolean
   busyKey: string | null
   onAct: (row: SummaryRow, action: 'REVOKE' | 'MUTE' | 'UNMUTE') => void
-  action: 'REVOKE' | 'MUTE'
-  actionLabel: string
   unmute?: boolean
 }) {
   return (
@@ -437,6 +429,19 @@ function ShareTable({
             </thead>
             <tbody className="divide-y divide-grey-mid">
               {rows.map((row) => {
+                const detach =
+                  row.direction === 'INCOMING' &&
+                  (row.scope === 'STAFF' || row.scope === 'WOO' || row.scope === 'IVVY')
+                const rowAction: 'REVOKE' | 'MUTE' = detach || row.direction === 'OUTGOING'
+                  ? 'REVOKE'
+                  : 'MUTE'
+                const label = detach
+                  ? row.scope === 'STAFF'
+                    ? 'REVOKE'
+                    : 'DETACH'
+                  : row.direction === 'OUTGOING'
+                    ? 'REVOKE'
+                    : 'MUTE'
                 const canUnmute =
                   unmute &&
                   (row.scope === 'PRODUCTS' || row.scope === 'ROOMS') &&
@@ -463,11 +468,11 @@ function ShareTable({
                         {canAct && (
                           <Button
                             size="sm"
-                            variant={action === 'REVOKE' ? 'danger' : 'ghost'}
-                            loading={busyKey === `${row.direction}:${row.scope}:${row.venueId}:${action}`}
-                            onClick={() => onAct(row, action)}
+                            variant={rowAction === 'REVOKE' ? 'danger' : 'ghost'}
+                            loading={busyKey === `${row.direction}:${row.scope}:${row.venueId}:${rowAction}`}
+                            onClick={() => onAct(row, rowAction)}
                           >
-                            {actionLabel}
+                            {label}
                           </Button>
                         )}
                         {canUnmute && (

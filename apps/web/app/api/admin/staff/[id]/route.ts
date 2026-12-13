@@ -9,7 +9,7 @@ import { dismissPendingSectionWorkForGrant } from '@/lib/section-work.server'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 import { encryptSecret } from '@/lib/secret-encryption.server'
-import { validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges } from '@/lib/staff-venues.server'
+import { validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 
 interface Params {
   params: { id: string }
@@ -22,14 +22,14 @@ type SessionLike = Parameters<typeof getAccessibleVenueIds>[0]
  * their shared venue assignments is a venue the session can access (#317) —
  * the same rule the ADMIN PIN reveal uses.
  */
-function staffScopeWhere(session: SessionLike) {
+function staffScopeWhere(
+  session: SessionLike,
+  sourceVenueIds: string[],
+): Record<string, unknown> {
   const accessible = getAccessibleVenueIds(session)
   return {
     deletedAt: null,
-    OR: [
-      { venueId: { in: accessible } },
-      { staffVenues: { some: { venueId: { in: accessible }, deletedAt: null } } },
-    ],
+    ...staffVenueAccessWhere(accessible, sourceVenueIds),
   }
 }
 
@@ -39,8 +39,9 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, _req, 'team.staff.view')
   if (denied) return denied
 
+  const sourceVenueIds = await staffShareSourceVenueIds()
   const staff = await prisma.staff.findFirst({
-    where: { id: params.id, ...staffScopeWhere(session) },
+    where: { id: params.id, ...staffScopeWhere(session, sourceVenueIds) },
     select: {
       id: true, firstName: true, lastName: true, email: true, role: true, venueId: true,
       departmentId: true, isActive: true, hourlyRate: true, employmentType: true,
@@ -69,8 +70,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'team.staff.edit')
   if (denied) return denied
 
+  const sourceVenueIds = await staffShareSourceVenueIds()
   const target = await prisma.staff.findFirst({
-    where: { id: params.id, ...staffScopeWhere(session) },
+    where: { id: params.id, ...staffScopeWhere(session, sourceVenueIds) },
     select: { id: true, role: true, email: true, venueId: true, isActive: true },
   })
   if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -297,8 +299,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, _req, 'team.staff.delete')
   if (denied) return denied
 
+  const sourceVenueIds = await staffShareSourceVenueIds()
   const target = await prisma.staff.findFirst({
-    where: { id: params.id, ...staffScopeWhere(session) },
+    where: { id: params.id, ...staffScopeWhere(session, sourceVenueIds) },
     select: { id: true, role: true },
   })
   if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
