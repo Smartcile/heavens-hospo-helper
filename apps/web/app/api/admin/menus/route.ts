@@ -5,8 +5,8 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
-import { menuInclude, shapeMenuLine } from '@/lib/menu-lines.server'
-import { priceOverridesForVenue } from '@/lib/venue-sharing.server'
+import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
+import { liveProductSharesForVenue } from '@/lib/venue-sharing.server'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -25,15 +25,16 @@ export async function GET(req: NextRequest) {
   })
 
   // #320: apply the receiving venue's product price overrides to menu lines.
+  // Revoked/disabled shared products are removed entirely (fail closed).
   const productIds = menus.flatMap((m) =>
     m.items.map((i) => i.menuItemId).filter((id): id is string => !!id),
   )
-  const overrides = await priceOverridesForVenue(venueId, productIds)
+  const { live, overrides } = await liveProductSharesForVenue(venueId, productIds)
 
   return NextResponse.json(
     menus.map((m) => ({
       ...m,
-      items: m.items.map((i) =>
+      items: filterVisibleMenuItems(m.items, venueId, live).map((i) =>
         shapeMenuLine(i, i.menuItemId ? overrides.get(i.menuItemId) ?? null : null),
       ),
     })),

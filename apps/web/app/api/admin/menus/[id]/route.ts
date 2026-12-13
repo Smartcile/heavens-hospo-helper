@@ -3,9 +3,9 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-import { menuInclude, shapeMenuLine } from '@/lib/menu-lines.server'
+import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
 import { cleanSizes } from '@/lib/menu-lines'
-import { priceOverridesForVenue } from '@/lib/venue-sharing.server'
+import { liveProductSharesForVenue } from '@/lib/venue-sharing.server'
 
 async function loadScoped(id: string, session: { user: { role: string; venueId: string } }) {
   const menu = await prisma.menu.findFirst({ where: { id, deletedAt: null } })
@@ -23,10 +23,10 @@ async function shapeMenu(menu: { id: string; venueId: string }) {
   const productIds = withLines.items
     .map((i) => i.menuItemId)
     .filter((id): id is string => !!id)
-  const overrides = await priceOverridesForVenue(menu.venueId, productIds)
+  const { live, overrides } = await liveProductSharesForVenue(menu.venueId, productIds)
   return {
     ...withLines,
-    items: withLines.items.map((i) =>
+    items: filterVisibleMenuItems(withLines.items, menu.venueId, live).map((i) =>
       shapeMenuLine(i, i.menuItemId ? overrides.get(i.menuItemId) ?? null : null),
     ),
   }

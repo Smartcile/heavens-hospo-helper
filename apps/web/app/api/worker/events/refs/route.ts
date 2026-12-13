@@ -4,7 +4,11 @@ import { getWorkerSession } from '@/lib/worker-session'
 import { workerMayManageEvents } from '@/lib/worker-event-access'
 import { isGiftCardCategorized } from '@/lib/gift-cards-woo'
 import { loadCustomDefRows } from '@/lib/beo-block-defs.server'
-import { menuInclude, shapeMenuLine } from '@/lib/menu-lines.server'
+import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
+import {
+  liveProductSharesForVenue,
+  loadPricedMenuItemsForVenue,
+} from '@/lib/venue-sharing.server'
 
 /**
  * GET /api/worker/events/refs — the picker data the worker BEO builder needs
@@ -20,27 +24,13 @@ export async function GET() {
 
   const venueId = session!.venueId
 
-  const [rawMenus, items, services, setups, venue, blockDefs] = await Promise.all([
+  const [rawMenus, itemRows, services, setups, venue, blockDefs] = await Promise.all([
     prisma.menu.findMany({
       where: { venueId, deletedAt: null },
       include: menuInclude,
       orderBy: { name: 'asc' },
     }),
-    prisma.menuItem.findMany({
-      where: { venueId, deletedAt: null },
-      select: {
-        id: true,
-        name: true,
-        wooCategoryId: true,
-        price: true,
-        pricingMode: true,
-        servesMin: true,
-        servesMax: true,
-        minQty: true,
-        leadTimeDays: true,
-      },
-      orderBy: { name: 'asc' },
-    }),
+    loadPricedMenuItemsForVenue(venueId),
     prisma.service.findMany({
       where: { venueId, deletedAt: null },
       select: { id: true, name: true },
@@ -57,8 +47,10 @@ export async function GET() {
 
   // Gift card products are managed on the Gift Cards page only — keep them out
   // of the event menu picker, the same rule the recipes/menus lists follow.
-  const menuItems = items
+  // Products arrive at their EFFECTIVE price (own + live shared, #320).
+  const menuItems = itemRows
     .filter((i) => !isGiftCardCategorized(i.wooCategoryId, venue?.giftCardWooCategoryId))
+    .sort((a, b) => a.name.localeCompare(b.name))
     .map((i) => ({
       id: i.id,
       name: i.name,
@@ -72,7 +64,17 @@ export async function GET() {
 
   // Full menus (groups + shaped lines) so the worker editor can default the
   // pricing unit, author set-menu picks and show the right minimums (#192).
-  const menus = rawMenus.map((m) => ({ ...m, items: m.items.map(shapeMenuLine) }))
+  // Revoked/disabled shared products are dropped; live overrides are applied.
+  const menuProductIds = rawMenus.flatMap((m) =>
+    m.items.map((i) => i.menuItemId).filter((id): id is string => !!id),
+  )
+  const { live, overrides } = await liveProductSharesForVenue(venueId, menuProductIds)
+  const menus = rawMenus.map((m) => ({
+    ...m,
+    items: filterVisibleMenuItems(m.items, venueId, live).map((i) =>
+      shapeMenuLine(i, i.menuItemId ? overrides.get(i.menuItemId) ?? null : null),
+    ),
+  }))
 
   return NextResponse.json({
     menus,
