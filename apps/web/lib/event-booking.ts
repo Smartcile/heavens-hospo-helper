@@ -18,7 +18,7 @@ import { computeEventTotals, type EventBlockLike } from '@/lib/event-pricing'
 import { logEventEvent } from '@/lib/events.server'
 import { blockersCoveredBySnapshot } from '@/lib/room-occupancy'
 import { loadPricedMenuItemsForVenue } from '@/lib/venue-sharing.server'
-import { findSetupForVenue, floorPlanSetupWhereForVenue } from '@/lib/floorplan-scope.server'
+import { findSetupForVenue, floorPlanSetupWhereForVenue, type SetupScopeWhere } from '@/lib/floorplan-scope.server'
 import {
   findRoomBlockers,
   occupancyStampsFromEvent,
@@ -62,6 +62,7 @@ function dateKey(d: Date): string {
 async function seatOnSetup(opts: {
   setupId: string
   venueId: string
+  scope: SetupScopeWhere
   date: Date
   startTime: string
   endTime: string
@@ -70,7 +71,7 @@ async function seatOnSetup(opts: {
   // Same venue scope as the caller's resolution (#318): the venue's own layout
   // or one on a room explicitly shared into it.
   const setup = await prisma.floorPlanSetup.findFirst({
-    where: { id: opts.setupId, ...(await floorPlanSetupWhereForVenue(opts.venueId)) },
+    where: { id: opts.setupId, ...opts.scope },
     include: {
       items: {
         where: { deletedAt: null },
@@ -125,7 +126,6 @@ export async function pushEventToBookings(
           id: true,
           name: true,
           tablePlanSetupId: true,
-          tablePlanSetup: { select: { areaId: true } },
         },
       },
     },
@@ -134,18 +134,34 @@ export async function pushEventToBookings(
   if (!event.startTime || !event.endTime) return { ok: false, reason: 'NO_TIMES' }
   if (!event.guestCount || event.guestCount <= 0) return { ok: false, reason: 'NO_GUESTS' }
 
+  // Resolve the ROOMS sharing graph once for every layout lookup below (lazily:
+  // an event with no layout and no service plan pays nothing).
+  let setupScope: SetupScopeWhere | null = null
+  const getSetupScope = async (): Promise<SetupScopeWhere> => {
+    if (!setupScope) setupScope = await floorPlanSetupWhereForVenue(venueId)
+    return setupScope
+  }
+
   // #318: the event's layout only counts when this venue may use it (its own
   // plan, or a room explicitly shared into it). A legacy foreign link must
   // never seat the booking, stamp `seatingSetupId`, or copy the source venue's
   // room/plan onto the calendar event.
-  const setup = event.setupId ? await findSetupForVenue(event.setupId, venueId) : null
+  const setup = event.setupId
+    ? await findSetupForVenue(event.setupId, venueId, await getSetupScope())
+    : null
+
+  // The service's table plan is the same contract: a legacy foreign plan
+  // behaves like NO_PLAN and contributes no room.
+  const servicePlan = event.service?.tablePlanSetupId
+    ? await findSetupForVenue(event.service.tablePlanSetupId, venueId, await getSetupScope())
+    : null
 
   // The room this event occupies: its own area, else the selected setup's area,
   // else the service's table-plan room.
   const roomId =
     event.areaId ??
     setup?.areaId ??
-    event.service?.tablePlanSetup?.areaId ??
+    servicePlan?.areaId ??
     null
 
   // Occupancy (#305): a sync can introduce a clash after the event was saved,
@@ -238,6 +254,7 @@ export async function pushEventToBookings(
     const seat = await seatOnSetup({
       setupId: setup.id,
       venueId,
+      scope: await getSetupScope(),
       date: event.eventDate,
       startTime: event.startTime,
       endTime: event.endTime,

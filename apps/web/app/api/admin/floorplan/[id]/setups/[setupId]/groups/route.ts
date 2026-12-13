@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { findAccessiblePlanSetup } from '@/lib/floorplan-scope.server'
 
 interface Params { params: { id: string; setupId: string } }
 
@@ -11,6 +13,13 @@ export async function GET(_req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, _req, 'floorplans.plans.view')
   if (denied) return denied
+
+  // #318: group rows carry placement geometry, so they are owner/admin-only —
+  // a room shared into another venue exposes only its summary (#321).
+  const lookup = await findAccessiblePlanSetup(params.id, params.setupId, getAccessibleVenueIds(session))
+  if ('status' in lookup) {
+    return NextResponse.json({ error: lookup.error }, { status: lookup.status })
+  }
 
   const groups = await prisma.tableGroup.findMany({
     where: { setupId: params.setupId, deletedAt: null },
@@ -26,13 +35,12 @@ export async function POST(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'floorplans.plans.edit')
   if (denied) return denied
 
-  const setup = await prisma.floorPlanSetup.findFirst({
-    where: { id: params.setupId, deletedAt: null },
-    include: { floorPlan: { select: { venueId: true } } },
-  })
-  if (!setup) return NextResponse.json({ error: 'Setup not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && setup.floorPlan.venueId !== session.user.venueId) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  // Same scope for writes: the validated accessible venue replaces the old
+  // home-venue ternary, so an assigned-venue manager keeps working and a
+  // foreign setup is refused.
+  const lookup = await findAccessiblePlanSetup(params.id, params.setupId, getAccessibleVenueIds(session))
+  if ('status' in lookup) {
+    return NextResponse.json({ error: lookup.error }, { status: lookup.status })
   }
 
   const body = await req.json()

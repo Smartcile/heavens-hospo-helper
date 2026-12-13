@@ -248,7 +248,14 @@ describe('POST /api/admin/bookings — room occupancy (#305)', () => {
       exceptions: [],
       bookingIntervalMinutes: 60,
       bookableTimes: null,
-      tablePlanSetup: { areaId: 'a3' },
+      tablePlanSetupId: 's-service',
+    })
+    findSetupForVenue.mockResolvedValue({
+      id: 's-service',
+      name: 'SERVICE PLAN',
+      areaId: 'a3',
+      floorPlanId: 'p1',
+      floorPlan: { slug: 'main', name: 'MAIN' },
     })
     guardRoomOccupancy.mockResolvedValue({ ok: false, status: 409, body: BLOCK_BODY })
     const req = new NextRequest('http://localhost/api/admin/bookings', {
@@ -265,6 +272,7 @@ describe('POST /api/admin/bookings — room occupancy (#305)', () => {
     })
     const res = await POST(req)
     expect(res.status).toBe(409)
+    expect(findSetupForVenue).toHaveBeenCalledWith('s-service', 'v1', expect.anything())
     expect(guardRoomOccupancy).toHaveBeenCalledWith(expect.objectContaining({ areaId: 'a3' }))
     expect(prisma.booking.create).not.toHaveBeenCalled()
   })
@@ -284,9 +292,44 @@ describe('POST /api/admin/bookings — layout scope (#318)', () => {
 
     expect(res.status).toBe(404)
     expect(await res.json()).toEqual({ error: 'UNKNOWN LAYOUT' })
-    expect(findSetupForVenue).toHaveBeenCalledWith('foreign-layout', 'v1')
+    expect(findSetupForVenue).toHaveBeenCalledWith('foreign-layout', 'v1', expect.anything())
     expect(guardRoomOccupancy).not.toHaveBeenCalled()
     expect(prisma.booking.create).not.toHaveBeenCalled()
+  })
+
+  it('never uses a legacy foreign service plan’s room (#318 review)', async () => {
+    prisma.service.findFirst.mockResolvedValue({
+      slots: [{ dayOfWeek: 4, startTime: '06:00', endTime: '23:00' }],
+      exceptions: [],
+      bookingIntervalMinutes: 60,
+      bookableTimes: null,
+      tablePlanSetupId: 's-foreign',
+    })
+    findSetupForVenue.mockResolvedValue(null)
+
+    const req = new NextRequest('http://localhost/api/admin/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        date: '2026-11-26',
+        startTime: '18:00',
+        endTime: '20:00',
+        partySize: 6,
+        contactName: 'JONES',
+        serviceId: 'svc1',
+      }),
+    })
+    const res = await POST(req)
+
+    expect(res.status).toBe(201)
+    expect(findSetupForVenue).toHaveBeenCalledWith('s-foreign', 'v1', expect.anything())
+    // A foreign plan behaves like NO_PLAN: no room, no seating layout, no slug.
+    expect(guardRoomOccupancy).not.toHaveBeenCalled()
+    expect(prisma.calendarEvent.create).not.toHaveBeenCalled()
+    const data = prisma.booking.create.mock.calls[0][0].data
+    expect(data.areaId).toBeNull()
+    expect(data.floorPlanSlug).toBeNull()
+    expect(data).not.toHaveProperty('seatingSetupId')
   })
 
   it('accepts a layout on a room explicitly shared into the venue', async () => {
@@ -296,7 +339,7 @@ describe('POST /api/admin/bookings — layout scope (#318)', () => {
     )
 
     expect(res.status).toBe(201)
-    expect(setupItemsUsableByVenue).toHaveBeenCalledWith(['t1', 't2'], 'v1', 's-shared')
+    expect(setupItemsUsableByVenue).toHaveBeenCalledWith(['t1', 't2'], 'v1', 's-shared', expect.anything())
     expect(prisma.booking.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         seatingSetupId: 's-shared',

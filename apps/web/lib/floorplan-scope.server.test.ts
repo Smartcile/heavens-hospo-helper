@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { prisma, areaScopeWhereForVenue } = vi.hoisted(() => ({
   prisma: {
+    floorPlan: { findFirst: vi.fn() },
     floorPlanSetup: { findFirst: vi.fn() },
     setupItem: { count: vi.fn() },
   },
@@ -12,6 +13,8 @@ vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/venue-sharing.server', () => ({ areaScopeWhereForVenue }))
 
 import {
+  findAccessiblePlan,
+  findAccessiblePlanSetup,
   findSetupForVenue,
   floorPlanSetupWhereForVenue,
   setupItemsUsableByVenue,
@@ -39,6 +42,7 @@ const SETUP = {
 beforeEach(() => {
   vi.clearAllMocks()
   areaScopeWhereForVenue.mockResolvedValue(AREA_SCOPE)
+  prisma.floorPlan.findFirst.mockResolvedValue({ id: 'p1', venueId: 'v1' })
   prisma.floorPlanSetup.findFirst.mockResolvedValue(SETUP)
   prisma.setupItem.count.mockResolvedValue(2)
 })
@@ -50,11 +54,27 @@ describe('floorPlanSetupWhereForVenue (#318)', () => {
     expect(areaScopeWhereForVenue).toHaveBeenCalledWith('v1')
     expect(where).toEqual({
       deletedAt: null,
+      // A layout on a soft-deleted plan is dead for every venue.
+      floorPlan: { deletedAt: null },
       OR: [
-        { floorPlan: { venueId: 'v1', deletedAt: null } },
+        { floorPlan: { venueId: 'v1' } },
         { area: { deletedAt: null, ...AREA_SCOPE } },
       ],
     })
+  })
+
+  it('fails closed without a venue', async () => {
+    expect(await floorPlanSetupWhereForVenue('')).toEqual({
+      deletedAt: null,
+      floorPlan: { deletedAt: null },
+      OR: [],
+    })
+    expect(await floorPlanSetupWhereForVenue('   ')).toEqual({
+      deletedAt: null,
+      floorPlan: { deletedAt: null },
+      OR: [],
+    })
+    expect(areaScopeWhereForVenue).not.toHaveBeenCalled()
   })
 })
 
@@ -65,8 +85,9 @@ describe('findSetupForVenue (#318)', () => {
       where: {
         id: 's1',
         deletedAt: null,
+        floorPlan: { deletedAt: null },
         OR: [
-          { floorPlan: { venueId: 'v1', deletedAt: null } },
+          { floorPlan: { venueId: 'v1' } },
           { area: { deletedAt: null, ...AREA_SCOPE } },
         ],
       },
@@ -77,6 +98,22 @@ describe('findSetupForVenue (#318)', () => {
         floorPlanId: true,
         floorPlan: { select: { slug: true, name: true } },
       },
+    })
+  })
+
+  it('reuses a precomputed scope instead of re-resolving the sharing graph', async () => {
+    const scope = {
+      deletedAt: null,
+      floorPlan: { deletedAt: null },
+      OR: [{ floorPlan: { venueId: 'v1' } }],
+    }
+
+    await findSetupForVenue('s1', 'v1', scope)
+
+    expect(areaScopeWhereForVenue).not.toHaveBeenCalled()
+    expect(prisma.floorPlanSetup.findFirst).toHaveBeenCalledWith({
+      where: { id: 's1', ...scope },
+      select: expect.anything(),
     })
   })
 
@@ -105,8 +142,9 @@ describe('setupItemsUsableByVenue (#318)', () => {
         deletedAt: null,
         setup: {
           deletedAt: null,
+          floorPlan: { deletedAt: null },
           OR: [
-            { floorPlan: { venueId: 'v1', deletedAt: null } },
+            { floorPlan: { venueId: 'v1' } },
             { area: { deletedAt: null, ...AREA_SCOPE } },
           ],
         },
@@ -119,10 +157,78 @@ describe('setupItemsUsableByVenue (#318)', () => {
     await expect(setupItemsUsableByVenue(['i1', 'foreign-table'], 'v1')).resolves.toBe(false)
   })
 
-  it('pins the selection to the chosen layout', async () => {
-    await setupItemsUsableByVenue(['i1'], 'v1', 's1')
+  it('pins the selection to the chosen layout and reuses a computed scope', async () => {
+    const scope = { deletedAt: null, floorPlan: { deletedAt: null }, OR: [] }
+    await setupItemsUsableByVenue(['i1'], 'v1', 's1', scope)
+    expect(areaScopeWhereForVenue).not.toHaveBeenCalled()
     expect(prisma.setupItem.count).toHaveBeenCalledWith({
-      where: expect.objectContaining({ setupId: 's1' }),
+      where: expect.objectContaining({ setupId: 's1', setup: scope }),
+    })
+  })
+})
+
+describe('findAccessiblePlan (#318)', () => {
+  it('404s a missing or deleted plan', async () => {
+    prisma.floorPlan.findFirst.mockResolvedValue(null)
+    await expect(findAccessiblePlan('p1', ['v1'])).resolves.toEqual({
+      status: 404,
+      error: 'Floor plan not found',
+    })
+  })
+
+  it('403s a plan in a venue the session cannot access', async () => {
+    await expect(findAccessiblePlan('p1', ['v2'])).resolves.toEqual({
+      status: 403,
+      error: 'Forbidden',
+    })
+  })
+
+  it('returns the plan when its venue is accessible', async () => {
+    await expect(findAccessiblePlan('p1', ['v2', 'v1'])).resolves.toEqual({
+      plan: { id: 'p1', venueId: 'v1' },
+    })
+  })
+})
+
+describe('findAccessiblePlanSetup (#318)', () => {
+  const ROW = { id: 's1', floorPlanId: 'p1', floorPlan: { venueId: 'v1', deletedAt: null } }
+
+  it('404s a setup that is not part of the named plan', async () => {
+    prisma.floorPlanSetup.findFirst.mockResolvedValue(null)
+    await expect(findAccessiblePlanSetup('p-other', 's1', ['v1'])).resolves.toEqual({
+      status: 404,
+      error: 'Setup not found',
+    })
+    expect(prisma.floorPlanSetup.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 's1', floorPlanId: 'p-other', deletedAt: null },
+      }),
+    )
+  })
+
+  it('404s a layout whose plan is soft-deleted', async () => {
+    prisma.floorPlanSetup.findFirst.mockResolvedValue({
+      ...ROW,
+      floorPlan: { venueId: 'v1', deletedAt: new Date() },
+    })
+    await expect(findAccessiblePlanSetup('p1', 's1', ['v1'])).resolves.toEqual({
+      status: 404,
+      error: 'Setup not found',
+    })
+  })
+
+  it('403s a setup whose plan belongs to another venue (shared room geometry)', async () => {
+    prisma.floorPlanSetup.findFirst.mockResolvedValue(ROW)
+    await expect(findAccessiblePlanSetup('p1', 's1', ['v2'])).resolves.toEqual({
+      status: 403,
+      error: 'Forbidden',
+    })
+  })
+
+  it('returns the setup for its own venue', async () => {
+    prisma.floorPlanSetup.findFirst.mockResolvedValue(ROW)
+    await expect(findAccessiblePlanSetup('p1', 's1', ['v2', 'v1'])).resolves.toEqual({
+      setup: { id: 's1', floorPlanId: 'p1', venueId: 'v1' },
     })
   })
 })

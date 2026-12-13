@@ -36,6 +36,7 @@ vi.mock('@/lib/room-occupancy.server', async (importOriginal) => {
   return { ...actual, findRoomBlockers }
 })
 
+import { seatPartyOnServicePlan } from '@/lib/service-seating.server'
 import { pushEventToBookings } from './event-booking'
 
 function baseEvent(over: Record<string, unknown> = {}) {
@@ -83,6 +84,7 @@ beforeEach(() => {
   findRoomBlockers.mockResolvedValue({ area: { id: 'a1', name: 'ROOM A' }, blockers: [] })
   findSetupForVenue.mockResolvedValue(null)
   floorPlanSetupWhereForVenue.mockResolvedValue({ deletedAt: null, OR: [] })
+  vi.mocked(seatPartyOnServicePlan).mockResolvedValue({ ok: false, reason: 'NO_PLAN' })
 })
 
 describe('pushEventToBookings — shared product pricing (#320)', () => {
@@ -179,7 +181,7 @@ describe('pushEventToBookings — room copy (#189)', () => {
 
     await pushEventToBookings('e1', 'v1')
 
-    expect(findSetupForVenue).toHaveBeenCalledWith('s1', 'v1')
+    expect(findSetupForVenue).toHaveBeenCalledWith('s1', 'v1', expect.anything())
     expect(prisma.booking.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ areaId: 'a2', seatingSetupId: 's1' }),
     })
@@ -212,6 +214,32 @@ describe('pushEventToBookings — room copy (#189)', () => {
       expect(result.warnings).toContain('NO SERVICE OR LAYOUT — BOOKING LEFT UNSEATED')
       expect(result.seatedTableIds).toEqual([])
     }
+  })
+
+  it('never uses a legacy foreign service plan’s room (#318 review)', async () => {
+    prisma.event.findFirst.mockResolvedValue(
+      baseEvent({
+        areaId: null,
+        serviceId: 'svc1',
+        service: { id: 'svc1', name: 'DINNER', tablePlanSetupId: 's-foreign' },
+      }),
+    )
+    findSetupForVenue.mockResolvedValue(null)
+
+    const result = await pushEventToBookings('e1', 'v1')
+
+    expect(result.ok).toBe(true)
+    expect(findSetupForVenue).toHaveBeenCalledWith('s-foreign', 'v1', expect.anything())
+    // NO_PLAN: no room, no seating layout, no plan copy on the calendar event.
+    expect(prisma.calendarEvent.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ areaId: null, floorPlanSlug: null, floorPlanName: null }),
+      }),
+    )
+    expect(prisma.booking.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ areaId: null, seatingSetupId: null, floorPlanSlug: null }),
+    })
+    expect(prisma.bookingTable.createMany).not.toHaveBeenCalled()
   })
 })
 

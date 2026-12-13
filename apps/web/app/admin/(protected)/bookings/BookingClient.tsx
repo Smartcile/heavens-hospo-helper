@@ -557,7 +557,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     } else {
       const r = await fetch('/api/admin/bookings', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date, startTime: formStartTime, endTime: formEndTime, partySize: parseInt(formPartySize), contactName: formName, contactPhone: formPhone || null, contactEmail: formEmail || null, source: formSource, notes: formNotes || null, venueId, serviceId: formServiceId || undefined, areaId: formAreaId || null, setupId: formSetupId || null, floorPlanSlug: formSetupId ? setups.find((s) => s.id === formSetupId)?.floorPlan?.slug ?? null : null, tableIds: createSelectedTableIds.length > 0 ? createSelectedTableIds : undefined, ...extra }),
+        body: JSON.stringify({ date, startTime: formStartTime, endTime: formEndTime, partySize: parseInt(formPartySize), contactName: formName, contactPhone: formPhone || null, contactEmail: formEmail || null, source: formSource, notes: formNotes || null, venueId, serviceId: formServiceId || undefined, areaId: formAreaId || null, setupId: formSetupId || null, floorPlanSlug: formSetupId ? setups.find((s) => s.id === formSetupId)?.floorPlan?.slug ?? null : null, tableIds: formSetupId && createSelectedTableIds.length > 0 ? createSelectedTableIds : undefined, ...extra }),
       })
       const d = await r.json().catch(() => ({}))
       if (!r.ok) {
@@ -1234,7 +1234,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
               </p>
             )}
             {setups.length > 0 && (
-              <Select label="ROOM / SETUP" value={formSetupId} onChange={(e) => { setFormSetupId(e.target.value); setTimeout(checkAvailability, 200) }}
+              <Select label="ROOM / SETUP" value={formSetupId} onChange={(e) => { setFormSetupId(e.target.value); setCreateSelectedTableIds([]); setTimeout(checkAvailability, 200) }}
                 options={[{ value: '', label: '— NO AUTO-SEAT —' }, ...setups.map((s) => ({ value: s.id, label: s.name }))]} />
             )}
           </div>
@@ -1346,7 +1346,12 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
               </div>
             )
           })()}
-          {!editing && (() => {
+          {!editing && !formSetupId && tableRows.length > 0 && (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              CHOOSE A ROOM / SETUP TO SELECT TABLES — OTHERWISE THE SERVICE TABLE PLAN SEATS THE PARTY.
+            </p>
+          )}
+          {!editing && formSetupId && (() => {
             const csStart = timeToMins(formStartTime)
             const csEnd = timeToMins(formEndTime)
             const conflictingIds = new Set<string>()
@@ -1360,7 +1365,9 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
             const selectedSet = new Set(createSelectedTableIds)
             const sectionMap = new Map<string, { name: string; tables: TableRow[] }>()
             for (const t of tableRows) {
-              if (formSetupId && t.setupId !== formSetupId) continue
+              // Only the chosen setup is selectable — an unscoped table pick is
+              // refused by the API (#318).
+              if (t.setupId !== formSetupId) continue
               const key = t.section?.id ?? '_unsorted'
               if (!sectionMap.has(key)) sectionMap.set(key, { name: t.section?.name ?? 'UNSORTED', tables: [] })
               sectionMap.get(key)!.tables.push(t)
@@ -1408,7 +1415,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
                   <button onClick={() => {
                     const ps = parseInt(formPartySize)
                     if (!ps || ps <= 0) return
-                    const available = tableRows.filter((t) => !conflictingIds.has(t.id))
+                    const available = tableRows.filter((t) => t.setupId === formSetupId && !conflictingIds.has(t.id))
                     const seatProfiles = available.map((t) => ({
                       id: t.profile.id, capacity: t.profile.capacity, chairCount: 0, width: 100, depth: 100,
                       tableNumbers: t.assignedNumber ? [t.assignedNumber] : [],
