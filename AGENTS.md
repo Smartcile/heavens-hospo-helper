@@ -1860,6 +1860,47 @@ check. The shared `InUseBlockersModal` (OPEN links) is wired into
 it. No schema change. Follow-ups filed as #290–#292 (setup calendar-event refs,
 booking-generated calendar events, restore `isActive`).
 
+### Floor-plan delete blockers and restore (#290–#292, built 2026-12)
+
+Follow-ups from #122. A layout's pinned live `FloorPlanSetup.calendarEventId`
+now counts as a `CALENDAR_EVENT` deletion blocker (same kind/label/href; no UI
+change), and plan-level `findFloorPlanBlockers` dedupes it against MANUAL
+`floorPlanSlug` references in one `calendarEvent.findMany`, so an event
+reachable both ways counts once. The setup-level blocker counts its pinned
+event only while the event is live — a soft-deleted pin never blocks, because
+nothing clears the pin on event delete and a dead pin must not make a layout
+permanently undeletable. Additive `@@index([calendarEventId])`; `db push` only,
+no backfill. The pin can only come from the layouts API or the dormant Woo
+auto-seat path (no admin UI sends it), so a future pinning UI must clear the pin
+when its event is deleted; blockers count distinct events, not layouts.
+
+The slug-collision restore in `POST /api/admin/floorplan` is the precise
+inverse of delete: `isActive: true`, the `getAccessibleVenueIds` venue gate, and
+a transactional child revive keyed on the plan's shared delete stamp (elements,
+section boundaries, layouts, items, table groups). Rows deleted individually
+before the plan delete carry a different stamp and stay deleted. If the restored
+plan was the venue default and another live default exists it returns
+non-default; the incumbent is never demoted (the count runs inside the restore
+transaction). The response adds `restored: true` + `restoredLayouts`, and
+`FloorPlansClient` banners `RESTORED <NAME> — N SAVED LAYOUTS BACK` (or `— NO
+SAVED LAYOUTS MATCHED; A DEFAULT WAS CREATED`) and clears it on venue change or
+the next create. Older-format deletes match no cascade and fall back to a blank
+default. A restored plan is immediately `isActive` (it reappears on the worker
+floor plan); `Booking.seatingSetupId`/`BookingTable` rows re-resolve to the
+revived layout without re-seating. The explicit SHOW DELETED list + restore
+route remains deferred.
+
+Booking `DELETE` now also soft-deletes the booking's linked live MANUAL calendar
+event in the same transaction — only when no other live booking and no live
+`WooOrder` references it (order→booking conversion shares the event, so hiding
+it would take the kitchen's table numbers). The write is conditional (`source:
+'MANUAL'`, `deletedAt: null`), shares the booking's delete stamp, and booking
+restore revives the event in place (`deletedAt: { not: null }` only) — it is
+never regenerated, so manual edits (title/time/room) survive. Follow-ups: a
+pushed BEO `Event.calendarEventId` is not in the live-reference guard yet, and
+historical ghost events from older booking deletes are not backfilled. No schema
+change.
+
 **Magnetic Edge Snapping + auto-join:** When a `SetupItem` is dragged close to another
 same-furniture item, the canvas detects edge proximity (parallelism, distance, facing, overlap)
 and snaps the item flush against the target edge (`snapThreshold`, default 15cm; fires on
@@ -2745,6 +2786,68 @@ an explicit TEST toggle and badge. Settings → FTP still has a shortcut and the
 no backfill. Tests: `ftp-guest-entry.test.ts`, the three guest route tests,
 `guest-pin/route.test.ts` and `ParkingMembersPanel.test.tsx`.
 
+### Staff licence register (#341 Phase 1, built 2026-12)
+
+Additive models only: `LicenceType` (venue catalogue — ALL-CAPS `name`,
+`category` ALCOHOL|FOOD_SAFETY|OTHER, optional `issuingAuthority`,
+`requiresExpiry`, `reminderDays` 0–365 default 30, `isActive`, `sortOrder`, soft
+delete) and `StaffLicence` (`venueId` = the recording venue, `staffId`,
+`licenceTypeId`, `licenceNumber` preserved exactly as typed, `issuedOn`/
+`expiresOn` `@db.Date`, private `filePath`/`fileName`, `notes`,
+`verifiedById`/`verifiedAt`, soft delete). One row per certificate or renewal —
+renewals add a row, they never overwrite. `Venue`/`Staff` gained relation fields
+only; there is no `PositionLicenceRequirement`/`LicenceReminder` yet.
+
+**Routes.** `/api/admin/licence-types` (GET/POST; `[id]` PUT/DELETE — DELETE is
+409 while live licences use the type), `/api/admin/licences` (GET returns rows +
+`summary`, `typeOptions`, `staffOptions`, `canEdit`, venue-local `today` and
+`timezone`; POST), `/api/admin/licences/[id]` (GET/PUT/DELETE), `[id]/attachment`
+(POST/DELETE) and `[id]/file` (GET). All MANAGER venue-locked through
+`resolveScopedVenueId`; writes use the acting venue.
+
+**Private certificate storage.** PDFs live under
+`UPLOAD_PATH/licences/<venueId>/<licenceId>/` as a storage-relative path and are
+served only by the session-gated `[id]/file` route with `Cache-Control: private,
+no-store` (`?inline=1` for the in-app viewer) — never the public `/api/upload`
+route. PDF-only, 25MB, type/size validated from File metadata before buffering;
+`resolveWithinRoot` guards traversal. Replacing the PDF removes the previous
+file; deleting a licence keeps the file (guide-attachment policy).
+
+**Visibility/sharing.** A licence is person-owned and visible at every venue the
+person currently works at (home venue plus live `StaffVenue` links whose home
+venue still enables sharing and the STAFF scope — `staffVenueAccessWhere` /
+`staffShareSourceVenueIds`), while the recording venue always sees its own rows.
+A row recorded at another venue is read-only (`writable: false`; PUT/DELETE 409
+`THIS LICENCE IS RECORDED AT ANOTHER VENUE`).
+
+**Statuses** (`lib/licences.ts`, venue-local `getTodayDate`): `EXPIRED` (<0
+days), `EXPIRES_TODAY` (0), `EXPIRING` (1..`type.reminderDays`), `VALID`, and
+`NO_EXPIRY` (null expiry). The expiry day is still valid but flagged; summary
+buckets and an EXPIRING-SOONEST sort apply, with client-side filters. Type names
+are ALL CAPS; licence numbers are never uppercased.
+
+**Calendar/dashboard gating.** `/api/admin/calendar` gains `licenceExpiries`
+only for viewers with `team.licences.view`, and `/api/admin/dashboard/widgets`
+gains `licenceWarnings` only with the grant. Both use the new
+`canAccessAtVenue(session, venueId, key)` in `lib/permissions.ts`, which checks
+the grant at the venue whose data is returned (not the active-venue cookie), so
+a restricted multi-venue manager only gets licence data for the venue where the
+grant applies. A failure omits the field; nothing is written to `CalendarEvent`.
+
+**Permissions + UI.** New `team.licences.view|edit` under TEAM & PAY: OWNER
+inherits, FOH/KITCHEN presets get view+edit, H&S gets view. The Team hub adds a
+**LICENCES** tab after STAFF (`TEAM_TABS`), with `LicenceRegisterClient`
+(summary strip, filters, + NEW LICENCE, **MANAGE TYPES** incl. **ADD SUGGESTED
+TYPES** reporting ADDED/SKIPPED/FAILED), a staff-row **LICENCES** action opening
+`StaffLicencesModal`, the calendar month line/legend and a LICENCES EXPIRING day
+deep link (`/admin/team?tab=licences&licence=<id>`, opens once), plus the
+dashboard ATTENTION line. A hidden `?tab=licences` falls back to STAFF. Help
+article `staff-licences` (screenshots pending) and NAVIGATION.md updated.
+
+**Deploy:** additive `prisma db push` only; no backfill or seed. Phase 2 (role
+requirements/readiness, roster warning, MISSING FOR ROLE) and Phase 3 (reminder
+rows/cron/notices, worker own-licence view) are deliberately not built.
+
 ### Unified staff identity
 A single `Staff` profile carries external-system link IDs — `swiftPosId`,
 `myHrId`, `loadedReportsId` — so one person maps across SwiftPOS, MyHR, and
@@ -3115,10 +3218,61 @@ consumer must map its own rooms. Deploy: additive `db push` only
 (`Venue.sharingScopes`, `VenueShareEvent`, the soft-revoke/mute columns); no
 backfill. `CustomerVenue` remains unused and documented.
 
+**Share actions require only the acting venue (#350/#352, built 2026-12).**
+Incoming mute/detach needs the receiving venue and outgoing revoke needs the
+source venue; the other venue is validated for existence/live state only (404
+when missing or soft-deleted, while an inactive target stays revocable). Grants
+are unchanged and still require both venues (`validateProductShareTargets`).
+`PUT /api/admin/venue-shares` writes `sharingEnabled` only when the field is
+present (`enabledProvided`), so a scopes-only save cannot disable the master
+gate and never appends a `MASTER` audit row; an explicit boolean still writes
+and audits. An outgoing WOO/IVVY revoke clears the receiving venue's
+`sharedWooVenueId`/`sharedIvvyVenueId` only when it points at the acting venue,
+and a source manager may do that without access to the target. WOO/IVVY stay
+revoke-only on both sides (removed, never muted) while PRODUCTS/ROOMS remain
+mute/unmute.
+
 Known follow-ups: guide PRODUCT_REFERENCE PRICE display still shows the source
-price; share actions currently require access to both venues (so an incoming
-WOO/IVVY detach needs source access); the worker floor plan consistency item is
-intentionally deferred.
+price; the worker floor plan consistency item is intentionally deferred.
+
+### Shared-room payload + blocker redaction (#353/#354, built 2026-12)
+
+`/api/admin/areas` and `/api/admin/calendar-feeds` shape every room through
+`lib/room-sharing.ts` `sharedAreaPayload`. A receiving venue gets only the
+documented set — `id, name, colour, capacity, floorPlanId,
+floorPlan{id,slug,name}, isActive, sortOrder, ownerVenueId, ownerVenueName,
+isOwner` plus explicit `components`/`usedIn` links. Owner-only, never leaked to
+a receiver: `notes`, `ivvySpaceId`, the raw `venueLinks` (replaced by
+`sharedWith`), `sharedWith`, the owner venue relation, timestamps, other-target
+names and the owner's `eventCount` (the key is omitted); `feedCount` fails
+closed to 0. Room/link fields are picked explicitly so a future Prisma include
+cannot leak through a relation. `RoomsPanel` shows `SHARED FROM
+<ownerVenueName>`.
+
+`GET /api/admin/floorplan-setups` returns `isOwner` per row and `imageUrls: []`
+for a foreign plan; `RoomSetupsPanel` renders those rows read-only (EDIT SETUP
+and the room link disabled). The setup PUT is plan-scoped like GET/DELETE
+(`id + floorPlanId + deletedAt`) and writes `imageUrls` only when the acting
+venue owns the plan — **ADMIN included** — and never returns the owner's photos
+to a foreign save. A manager's home-venue plan counts as owned regardless of
+the active-venue cookie (prevents a multi-venue silent no-op).
+`FloorPlansClient`/`FloorPlanEditor` carry the plan's `venueId` on setup saves.
+`GET /api/admin/ivvy/rooms` returns `ivvySpaceId: null` for a shared room; the
+mapping stays owner-only.
+
+Room occupancy blockers are redacted per blocker by its own venue:
+`findRoomBlockers` (`lib/room-occupancy.server.ts`) keys on `blocker.venueId ===
+actingVenueId` rather than the room owner, so each side reads its own booking's
+contact label and never the other's (bookings via `sharedBookingContactLabel`;
+event/iVvy titles stay owner-only `BLOCKED`). An omitted `actingVenueId` redacts
+everything (fail closed). `RoomBlockerQuery.canViewBookings` exists (optional,
+default `true`) but no call site threads the `bookings.bookings.view` grant yet.
+`occupancyOverrideBlockers` snapshots are historical and never rendered.
+
+Deferred area-link follow-up: the setup PUT still accepts a foreign plan's
+`areaId`, so a foreign caller passing another venue's room id can null the
+owner's room link (the panel select is disabled, the server is not denied).
+Deploy: no schema change.
 
 ### Floor-plan and booking setup venue scoping (#318, built 2026-12)
 
