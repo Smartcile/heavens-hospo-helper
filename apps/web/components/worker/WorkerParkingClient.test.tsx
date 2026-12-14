@@ -77,6 +77,7 @@ describe('WorkerParkingClient', () => {
 
     expect(await screen.findByText('PARKING REGISTERED')).toBeInTheDocument()
     expect(screen.getByText('QUZ69')).toBeInTheDocument()
+    expect(screen.getByText(/UNTIL 00:17/)).toBeInTheDocument()
     expect(screen.getByText(/REF 12345/)).toBeInTheDocument()
 
     const postCall = fetchMock.mock.calls.find((call) => (call[1] as RequestInit)?.method === 'POST')
@@ -115,6 +116,7 @@ describe('WorkerParkingClient', () => {
       ),
     ).toBeInTheDocument()
     expect(screen.getByText(/IT RAN UNTIL 13-12-2026 17:29/)).toBeInTheDocument()
+    expect(screen.queryByText(/UNTIL 00:17/)).toBeNull()
     const pay = screen.getByRole('link', { name: /PAY FOR TIME USED/i })
     const extend = screen.getByRole('link', { name: /EXTEND MY SESSION/i })
     expect(pay).toHaveAttribute('href', 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69')
@@ -150,6 +152,10 @@ describe('WorkerParkingClient', () => {
     expect(await screen.findByText('ALREADY REGISTERED TODAY')).toBeInTheDocument()
     expect(screen.getByText(/FREE UNTIL 13-12-2026 13:38/)).toBeInTheDocument()
     expect(screen.queryByText(/FREE UNTIL 00:17/)).toBeNull()
+    // The stored window is stale after a vendor extension; it must not print
+    // beside the vendor-accurate time.
+    expect(screen.queryByText(/UNTIL 00:17/)).toBeNull()
+    expect(screen.getByText(/REF 12345/)).toBeInTheDocument()
     const extend = screen.getByRole('link', { name: /EXTEND ON SCAN2PAY/i })
     expect(extend).toHaveAttribute('href', 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69')
     expect(screen.queryByText(/PAY FOR TIME USED/i)).toBeNull()

@@ -338,10 +338,18 @@ export function WorkerParkingClient() {
           {outcome.registration && (
             <div className="font-mono text-xs text-white space-y-1">
               <div className="text-lg tracking-[0.2em]">{outcome.registration.licensePlate}</div>
-              <div className="text-grey-light">
-                UNTIL {formatTime(outcome.registration.expiresAt, timezone)}
-                {outcome.registration.confirmationRef ? ` · REF ${outcome.registration.confirmationRef}` : ''}
-              </div>
+              {outcome.kind !== 'duplicate' ? (
+                <div className="text-grey-light">
+                  UNTIL {formatTime(outcome.registration.expiresAt, timezone)}
+                  {outcome.registration.confirmationRef ? ` · REF ${outcome.registration.confirmationRef}` : ''}
+                </div>
+              ) : (
+                // The vendor state below is fresher than our stored window, so
+                // a duplicate never prints the app's own expiry here.
+                outcome.registration.confirmationRef && (
+                  <div className="text-grey-light">REF {outcome.registration.confirmationRef}</div>
+                )
+              )}
             </div>
           )}
 
