@@ -219,7 +219,8 @@ Seen in the Loaded knowledge-base screens:
    each serve (recipe or pour) → reconcile against on-hand
    (`lib/swiftpos-consumption.server.ts`; `lib/inventory-engine.ts` + the existing
    `/api/admin/inventory/reconcile` do the same for Woo orders). **Built** — the
-   Settings → SWIFT POS tab runs it; auto-deduct is pending.
+   Settings → SWIFT POS tab runs it; auto-deduct is pending (Phase 0 of #116
+   ships a read-only ledger preview — see §8).
 
 ---
 
@@ -495,13 +496,43 @@ remains read-only; no stock was mutated.
   tests for all five surfaces, venue read/write redaction tests, and component
   tests for the write-only field and the dockets pause.
 
+### Stock ledger — preview only (Phase 0 of #116, built 2026-12-15)
+
+The deduction design is fixed and the ledger models exist, but **nothing posts
+yet**:
+
+- `StockPosting` / `StockMovement` / `StockBalance` (additive `db push`) — one
+  atomic, reversible posting event; one **signed Float** movement per stock item
+  in the item's canonical unit (grams via the density / unit-weight bridge, else
+  base units — the `explodeRecipe` rule); a per-item balance cache.
+  `InventoryItem.totalQty` stays the furniture / physical-count field and is
+  never decremented by a posting.
+- `lib/stock-ledger.ts` (pure) owns the canonical unit, the movement sign per
+  source, the idempotency keys (`stock:<venue>:ORDER:<orderId>` and
+  `…:ORDER:DAY:<date>`, `…:SWIFTPOS_SALES:<from>..<to>`,
+  `…:STOCKTAKE:<recordId>`, `…:REVERSAL:<postingId>`) and the preview shape.
+  `lib/stock-posting.ts` owns the warning rules: furniture is never deducted, a
+  receiving venue selling a shared product is skipped, a recipe-less product
+  only falls back to a single serve, and negative stock is warned (never
+  clamped).
+- `GET /api/admin/stock-posting/preview?source=ORDER|SWIFTPOS_SALES|STOCKTAKE`
+  (guard `ops.inventory.view`) computes the lines LIVE from `explodeRecipe` plus
+  the selected option drawdowns — never the frozen `explodedIngredients` blob —
+  and returns the opening balance (ledger row, else `totalQty`), the balance
+  each movement would leave, the warnings and the proposed posting key.
+  **Read-only: no posting, no movement, no balance and no `totalQty` write.**
+- Inventory → **STOCK PREVIEW** opens the drawer. There is deliberately no
+  POST/APPLY button; P1 adds manager-approved day-close posting, reversal and
+  the ON HAND column.
+
 ### Still to do
 
 1. **WireGuard + relay runbook** — the private link and reachability gate
    (PR 4 of #221, **parked** pending the connectivity design).
-2. **Auto-deduct** (write the drawdown back to stock) vs. review-then-post — a
-   decision. Currently the tab only *reports*; nothing mutates `totalQty`
-   (#116).
+2. **Posting itself** (P1 of #116) — the ledger models and a read-only preview
+   are built; day-close posting, reversal, the ON HAND column and the
+   `ops.inventory.movements` / `ops.inventory.adjust` grants are not. Nothing
+   mutates `totalQty` (it stays the physical count).
 3. **Trading-day window** — SwiftPOS uses a 06:00 start-of-day; the pull
    currently uses calendar dates from/to (#123).
 4. **Schedule the pull** (internal cron) so drawdown is ready each morning
