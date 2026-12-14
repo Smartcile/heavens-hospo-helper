@@ -6,6 +6,7 @@ const { getWorkerSession, saveDeliveryCapturePhoto, prisma } = vi.hoisted(() => 
   saveDeliveryCapturePhoto: vi.fn(),
   prisma: {
     supplier: { findFirst: vi.fn() },
+    venue: { findUnique: vi.fn() },
     deliveryCapture: { create: vi.fn() },
     delivery: { create: vi.fn() },
     hsAlert: { createMany: vi.fn() },
@@ -37,6 +38,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   getWorkerSession.mockResolvedValue({ staffId: 'st1', venueId: 'v1', role: 'STAFF', firstName: 'ALEX' })
   prisma.supplier.findFirst.mockResolvedValue({ id: 's1', name: 'BIDFOOD' })
+  prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
   prisma.deliveryCapture.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
     id: 'c1',
     ...data,
@@ -99,8 +101,11 @@ describe('POST /api/worker/delivery-captures', () => {
     const [firstCall] = saveDeliveryCapturePhoto.mock.calls
     expect(firstCall[0].venueId).toBe('v1')
     expect(firstCall[0].capturedAt).toBeInstanceOf(Date)
+    // The folder follows the venue's local day, not UTC.
+    expect(firstCall[0].timeZone).toBe('Pacific/Auckland')
     // Both photos share one capture timestamp / folder.
     expect(saveDeliveryCapturePhoto.mock.calls[1][0].capturedAt).toBe(firstCall[0].capturedAt)
+    expect(saveDeliveryCapturePhoto.mock.calls[1][0].timeZone).toBe('Pacific/Auckland')
 
     expect(prisma.deliveryCapture.create).toHaveBeenCalledTimes(1)
     const data = prisma.deliveryCapture.create.mock.calls[0][0].data
@@ -122,7 +127,19 @@ describe('POST /api/worker/delivery-captures', () => {
     expect(prisma.hsAlert.createMany).not.toHaveBeenCalled()
 
     const body = await res.json()
-    expect(body).toMatchObject({ id: 'c1', status: 'PENDING', photoUrls: data.photoUrls })
+    // The echo carries a count, never the private storage paths.
+    expect(body).toMatchObject({ id: 'c1', status: 'PENDING', photoCount: 2 })
+    expect(body.photoUrls).toBeUndefined()
+  })
+
+  it('caps a capture at six photos before storing anything', async () => {
+    const tooMany = Array.from({ length: 7 }, (_, i) => photo(`page-${i + 1}.jpg`))
+    const res = await POST(reqWith(formWith(tooMany)))
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('UP TO 6 PHOTOS AT A TIME')
+    expect(saveDeliveryCapturePhoto).not.toHaveBeenCalled()
+    expect(prisma.deliveryCapture.create).not.toHaveBeenCalled()
   })
 
   it('keeps a free-text supplier name ALL CAPS and optional fields null', async () => {

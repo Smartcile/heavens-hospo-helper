@@ -4,7 +4,6 @@ import {
   captureDismissError,
   capturePhotoDayKey,
   capturePhotoExtension,
-  captureStatusLabel,
   canReviewDeliveryCapture,
   deliveryCapturePhotoError,
   deliveryCapturePhotoUrl,
@@ -14,6 +13,7 @@ import {
   deliveryEvidencePhotoUrl,
   normaliseCaptureNote,
   normaliseCaptureSupplierName,
+  withEvidencePhotoCount,
 } from './delivery-captures'
 
 const jpeg = { type: 'image/jpeg', size: 1024 }
@@ -71,6 +71,18 @@ describe('delivery capture storage paths', () => {
     )
   })
 
+  it('uses the venue-local day for the folder (not UTC)', () => {
+    // 23:30 UTC is already the next day in Auckland (NZDT, +13).
+    const late = new Date('2026-12-15T11:30:00Z')
+    expect(capturePhotoDayKey(late)).toBe('2026-12-15')
+    expect(capturePhotoDayKey(late, 'Pacific/Auckland')).toBe('2026-12-16')
+    expect(deliveryCaptureStoragePath('v1', late, 'abc.jpg', 'Pacific/Auckland')).toBe(
+      'delivery-captures/v1/2026-12-16/abc.jpg',
+    )
+    // An unknown time zone falls back to UTC rather than dropping the photo.
+    expect(capturePhotoDayKey(late, 'Not/AZone')).toBe('2026-12-15')
+  })
+
   it('never exposes a public /api/upload URL for evidence', () => {
     expect(deliveryCapturePhotoUrl('c1', 0, 'worker')).toBe('/api/worker/delivery-captures/c1/photos/0')
     expect(deliveryCapturePhotoUrl('c1', 2, 'admin')).toBe('/api/admin/delivery-captures/c1/photos/2')
@@ -88,6 +100,17 @@ describe('delivery capture storage paths', () => {
     expect(deliveryEvidenceContentType('delivery-captures/v1/2026-12-15/a.png')).toBe('image/png')
     expect(deliveryEvidenceContentType('delivery-captures/v1/2026-12-15/a.webp')).toBe('image/webp')
     expect(deliveryEvidenceContentType('delivery-captures/v1/2026-12-15/a.heic')).toBe('image/heic')
+  })
+
+  it('shapes evidence rows to a count and never leaks storage paths', () => {
+    const shaped = withEvidencePhotoCount({
+      id: 'd1',
+      photoUrls: ['delivery-captures/v1/2026-12-15/a.jpg', 'delivery-captures/v1/2026-12-15/b.jpg'],
+      supplierName: 'BIDFOOD',
+    })
+    expect(shaped).toEqual({ id: 'd1', supplierName: 'BIDFOOD', photoCount: 2 })
+    expect('photoUrls' in shaped).toBe(false)
+    expect(withEvidencePhotoCount({ id: 'd2', photoUrls: [] }).photoCount).toBe(0)
   })
 })
 
@@ -108,14 +131,10 @@ describe('delivery capture input + transitions', () => {
     expect(canReviewDeliveryCapture('DISMISSED')).toBe(false)
   })
 
-  it('requires a reason to dismiss and labels statuses', () => {
+  it('requires a reason to dismiss', () => {
     expect(captureDismissError('')).toBe('A REASON IS REQUIRED')
     expect(captureDismissError('   ')).toBe('A REASON IS REQUIRED')
     expect(captureDismissError(undefined)).toBe('A REASON IS REQUIRED')
     expect(captureDismissError('DUPLICATE LOG')).toBeNull()
-    expect(captureStatusLabel('PENDING')).toBe('PENDING')
-    expect(captureStatusLabel('COMPLETED')).toBe('COMPLETED')
-    expect(captureStatusLabel('DISMISSED')).toBe('DISMISSED')
-    expect(captureStatusLabel('WHATEVER')).toBe('PENDING')
   })
 })

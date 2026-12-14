@@ -176,7 +176,7 @@ describe('DeliveriesClient', () => {
     mockRoutes({
       deliveries: {
         ...payload,
-        deliveries: [{ ...payload.deliveries[0], photoUrls: ['delivery-captures/v1/2026-08-13/a.jpg'] }],
+        deliveries: [{ ...payload.deliveries[0], photoCount: 1 }],
       },
     })
 

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest } from 'next/server'
 
 const { getServerSession, guardAccess, prisma } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
@@ -76,6 +76,15 @@ beforeEach(() => {
 
 describe('GET /api/admin/deliveries', () => {
   it('lists PENDING captures separately from deliveries and hides storage paths', async () => {
+    prisma.delivery.findMany.mockResolvedValue([
+      {
+        id: 'd1',
+        supplierName: 'BIDFOOD',
+        deliveredAt: new Date('2026-12-14T20:00:00Z'),
+        photoUrls: ['delivery-captures/v1/2026-12-14/page-1.jpg'],
+        items: [],
+      },
+    ])
     prisma.deliveryCapture.findMany.mockResolvedValue([
       {
         id: 'c1',
@@ -94,7 +103,11 @@ describe('GET /api/admin/deliveries', () => {
     const body = await res.json()
 
     expect(res.status).toBe(200)
-    expect(body.deliveries).toEqual([])
+    // Evidence paths never leave the server — deliveries and captures both
+    // expose only a count for the private photo route.
+    expect(body.deliveries).toHaveLength(1)
+    expect(body.deliveries[0].photoCount).toBe(1)
+    expect(body.deliveries[0].photoUrls).toBeUndefined()
     expect(body.captures).toHaveLength(1)
     expect(body.captures[0].photoCount).toBe(2)
     expect(body.captures[0].photoUrls).toBeUndefined()
@@ -121,6 +134,10 @@ describe('POST /api/admin/deliveries (capture completion)', () => {
         photoUrls: CAPTURE.photoUrls,
       }),
     })
+    // The API response exposes a count, never the private storage paths.
+    const body = await res.json()
+    expect(body.photoCount).toBe(2)
+    expect(body.photoUrls).toBeUndefined()
     expect(prisma.deliveryCapture.updateMany).toHaveBeenCalledWith({
       where: { id: 'c1', status: 'PENDING', deletedAt: null },
       data: expect.objectContaining({
@@ -132,6 +149,51 @@ describe('POST /api/admin/deliveries (capture completion)', () => {
     })
     // The capture itself never raises an H&S alert — only failed lines do.
     expect(prisma.hsAlert.createMany).not.toHaveBeenCalled()
+  })
+
+  it('lets the COMPLETE form clear the prefilled supplier and note', async () => {
+    prisma.deliveryCapture.findFirst.mockResolvedValue(CAPTURE)
+
+    const res = await POST(
+      post({
+        venueId: 'v1',
+        fromCaptureId: 'c1',
+        supplierId: null,
+        supplierName: null,
+        notes: null,
+        items: [line()],
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.supplier.findFirst).not.toHaveBeenCalled()
+    expect(prisma.delivery.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        supplierId: null,
+        supplierName: 'UNKNOWN SUPPLIER',
+        notes: null,
+      }),
+    })
+  })
+
+  it('prefers explicitly typed values over the capture prefill', async () => {
+    prisma.deliveryCapture.findFirst.mockResolvedValue(CAPTURE)
+
+    await POST(
+      post({
+        venueId: 'v1',
+        fromCaptureId: 'c1',
+        supplierId: null,
+        supplierName: 'NEW SUPPLIER',
+        notes: 'TYPED NOTE',
+        items: [line()],
+      }),
+    )
+    expect(prisma.delivery.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        supplierName: 'NEW SUPPLIER',
+        notes: 'TYPED NOTE',
+      }),
+    })
   })
 
   it('404s an unknown capture and 409s one already reviewed', async () => {

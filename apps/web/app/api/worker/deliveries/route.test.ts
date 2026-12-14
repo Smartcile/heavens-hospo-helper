@@ -103,4 +103,22 @@ describe('GET /api/worker/deliveries', () => {
     expect(body.captures[0].photoCount).toBe(2)
     expect(body.captures[0].photoUrls).toBeUndefined()
   })
+
+  it('returns deliveries with a photo count, never the private storage paths', async () => {
+    prisma.delivery.findMany.mockResolvedValue([
+      {
+        id: 'd1',
+        supplierName: 'BIDFOOD',
+        deliveredAt: '2026-12-15T02:00:00.000Z',
+        photoUrls: ['delivery-captures/v1/2026-12-15/a.jpg'],
+        items: [],
+      },
+    ])
+
+    const body = await (await GET(request)).json()
+
+    expect(body.deliveries).toHaveLength(1)
+    expect(body.deliveries[0].photoCount).toBe(1)
+    expect(body.deliveries[0].photoUrls).toBeUndefined()
+  })
 })
