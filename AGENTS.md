@@ -4380,7 +4380,8 @@ with `performance.tips.issue`. Once **any** live share is `ISSUED` /
 `FULLY_ISSUED` the period is locked: approval (single or bulk, admin or worker)
 returns **409 `PERIOD IS LOCKED`**. `maybeFullyIssuePeriod` still stamps
 `TipsPeriod.fullyIssuedAt` and flips every row to `FULLY_ISSUED` automatically
-once the last person is paid.
+once the last person is paid. An accidental `MARK ISSUED` is reversible — see
+the Tips issue revert subsection below.
 
 **Access + UI.** Tips are **not** a floor-staff feature:
 `lib/worker-tips-access.ts` `resolveWorkerTipsAccess({ role, restricted,
@@ -4403,6 +4404,43 @@ period.
 `TipsShareStatus` enum and adds `TipsPeriod.label`/`fullyIssuedAt`; the
 idempotent `db:migrate-tips-shares` runs **after** `db push` (before seed) to
 rebuild each period's people from `legacyShares` once. No other backfill.
+
+### Tips issue revert (#345, built 2026-12)
+
+Tips issuance gained a reversible step: an accidental `MARK ISSUED` can be
+reverted from `ISSUED` / `FULLY_ISSUED` back to `APPROVED`.
+
+- `lib/tips.ts` — pure `canRevertTipsShareIssue(from)` is true only for
+  `ISSUED` / `FULLY_ISSUED`. `canTransitionTipsShare()` stays forward-only (the
+  revert is a separate rule).
+- `lib/tips.server.ts` `revertTipsShareIssue({ tipsPeriodId, shareId,
+  actionById, reason })` runs in one interactive `$transaction`: it filters
+  `tipsShare.deletedAt: null` + `tipsPeriod.deletedAt: null`, conditionally
+  `updateMany`es the target `ISSUED|FULLY_ISSUED → APPROVED` clearing `issuedAt`
+  / `issuedById` / `issueNote` (count 0 → `NOT_ISSUED`), demotes every other live
+  `FULLY_ISSUED` row in the period to `ISSUED`, clears `TipsPeriod.fullyIssuedAt`,
+  and writes one `TipsShareNote` (`source: MANAGER`, `authorId` = actor) with body
+  `ISSUE REVERTED TO APPROVED - <reason>` plus `(WAS: <previous issue note>)` when
+  present. Re-issuing the last person re-runs `maybeFullyIssuePeriod()` and
+  re-stamps.
+- Routes: worker `POST /api/worker/tips/[shareId]/revert-issue` (`canIssue`,
+  mandatory reason, venue-scoped 404, 409 `SHARE IS NOT ISSUED`) and admin
+  `PATCH /api/admin/tips/[id]/shares/[shareId]` `{ action: 'REVERT_ISSUE',
+  reason }` with per-action guards (`APPROVE → performance.tips.approve`,
+  `REVERT_ISSUE → performance.tips.issue`). A lost race / double tap is a 409,
+  never a double revert.
+- UI: worker `/w/tips` issued rows show `REVERT TO APPROVED` with a confirm modal
+  naming the person and amount, a required reason and the warning `ONLY IF THE
+  MONEY WAS NOT HANDED OUT`. Admin `/admin/tips` issued rows show `REVERT` in
+  ACTIONS — deliberately **not** disabled by the period `locked` flag (an issued
+  row is exactly what locks the period) — using the existing confirm + required
+  `window.prompt` reason pattern with a double-tap guard.
+- Only the target row's issue stamps are cleared; other people's `issuedAt` /
+  `issuedById`, money, hours and weights are never touched. No hard delete; the
+  audit is the existing `TipsShareNote` thread.
+- Deploy: **no schema change, no migration, no backfill** (additive
+  routes/actions only). Undoing an accidental APPROVE (`APPROVED → PLANNED`) is
+  out of scope.
 
 ### Public API + API keys (built 2026-09)
 `ApiKey` (venue-scoped, `keyHash` sha256, `lastUsedAt`; raw `ho_…` shown once)
