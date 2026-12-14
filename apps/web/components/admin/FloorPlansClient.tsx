@@ -38,7 +38,7 @@ export function FloorPlansClient({ venueId }: { role: string; venueId: string })
   const [creating, setCreating] = useState(false)
   const [restoredBanner, setRestoredBanner] = useState('')
 
-  useEffect(() => { loadPlans(); loadSections() }, [venueId])
+  useEffect(() => { setRestoredBanner(''); loadPlans(); loadSections() }, [venueId])
 
   async function loadPlans() {
     if (!venueId) { setPlans([]); return }
@@ -65,9 +65,19 @@ export function FloorPlansClient({ venueId }: { role: string; venueId: string })
     setCreating(false)
     if (r.ok) {
       // Creating a plan with a deleted plan's slug restores that plan and its
-      // saved layouts (#291); say so instead of silently reloading.
-      const data = await r.json().catch(() => null) as { name?: string; restored?: boolean } | null
-      if (data?.restored) setRestoredBanner(`RESTORED ${data.name ?? name.toUpperCase()} — ITS SAVED LAYOUTS ARE BACK`)
+      // saved layouts (#291); say so instead of silently reloading. When the
+      // older-format delete matched no cascade, be honest that the layout list
+      // comes back blank.
+      const data = await r.json().catch(() => null) as { name?: string; restored?: boolean; restoredLayouts?: number } | null
+      if (data?.restored) {
+        const restoredName = data.name ?? name.toUpperCase()
+        const layouts = data.restoredLayouts ?? 0
+        setRestoredBanner(
+          layouts > 0
+            ? `RESTORED ${restoredName} — ${layouts} SAVED LAYOUT${layouts === 1 ? '' : 'S'} BACK`
+            : `RESTORED ${restoredName} — NO SAVED LAYOUTS MATCHED; A DEFAULT WAS CREATED`,
+        )
+      }
       setCreateOpen(false)
       setCreateForm({ name: '', slug: '', roomWidth: '2000', roomDepth: '1500', gridUnit: '50' })
       loadPlans()

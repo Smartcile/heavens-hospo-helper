@@ -83,20 +83,22 @@ export async function POST(req: NextRequest) {
         // rows carrying that exact stamp is the precise inverse — anything
         // deleted individually before the plan went is left alone (#291).
         const stamp = existing.deletedAt
-        // Never demote another live default: if this plan was the default and a
-        // replacement already exists, it comes back as a normal plan.
-        const anotherDefault = existing.isDefault
-          ? await prisma.floorPlan.count({
-              where: {
-                venueId,
-                isDefault: true,
-                deletedAt: null,
-                id: { not: existing.id },
-              },
-            })
-          : 0
 
         const plan = await prisma.$transaction(async (tx) => {
+          // Never demote another live default: if this plan was the default and
+          // a replacement already exists, it comes back as a normal plan.
+          // Counted inside the transaction so a concurrent promote is seen.
+          const anotherDefault = existing.isDefault
+            ? await tx.floorPlan.count({
+                where: {
+                  venueId,
+                  isDefault: true,
+                  deletedAt: null,
+                  id: { not: existing.id },
+                },
+              })
+            : 0
+
           await tx.floorPlanElement.updateMany({
             where: { floorPlanId: existing.id, deletedAt: stamp },
             data: { deletedAt: null, isActive: true },
@@ -121,12 +123,12 @@ export async function POST(req: NextRequest) {
               data: { deletedAt: null },
             })
             await tx.floorPlanSetup.updateMany({
-              where: { id: { in: setupIds } },
+              where: { id: { in: setupIds }, deletedAt: stamp },
               data: { deletedAt: null, isActive: true },
             })
           }
 
-          return tx.floorPlan.update({
+          const restoredPlan = await tx.floorPlan.update({
             where: { id: existing.id },
             data: {
               name: String(name).toUpperCase().trim(),
@@ -138,8 +140,15 @@ export async function POST(req: NextRequest) {
               deletedAt: null,
             },
           })
+          // Tell the client whether the saved layouts came back or the restore
+          // matched no cascade (older-format delete) and a blank default will be
+          // created on the next editor open.
+          return { restoredPlan, restoredLayouts: setupIds.length }
         })
-        return NextResponse.json({ ...plan, restored: true }, { status: 201 })
+        return NextResponse.json(
+          { ...plan.restoredPlan, restored: true, restoredLayouts: plan.restoredLayouts },
+          { status: 201 },
+        )
       }
       return NextResponse.json({ error: 'A plan with this slug already exists for this venue' }, { status: 409 })
     }

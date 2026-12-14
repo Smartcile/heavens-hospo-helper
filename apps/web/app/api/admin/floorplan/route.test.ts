@@ -105,7 +105,7 @@ describe('POST /api/admin/floorplan — restore a deleted plan (#291)', () => {
     expect(prisma.floorPlan.findFirst).not.toHaveBeenCalled()
   })
 
-  it('restores the plan and its saved cascade, returning restored: true', async () => {
+  it('restores the plan and its saved cascade, returning restored: true and the layout count', async () => {
     mockDeletedPlan()
 
     const res = await POST(request())
@@ -118,6 +118,7 @@ describe('POST /api/admin/floorplan — restore a deleted plan (#291)', () => {
         isActive: true,
         deletedAt: null,
         restored: true,
+        restoredLayouts: 2,
       }),
     )
     expect(prisma.$transaction).toHaveBeenCalledTimes(1)
@@ -142,7 +143,7 @@ describe('POST /api/admin/floorplan — restore a deleted plan (#291)', () => {
       data: { deletedAt: null },
     })
     expect(prisma.floorPlanSetup.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: ['s1', 's2'] } },
+      where: { id: { in: ['s1', 's2'] }, deletedAt: STAMP },
       data: { deletedAt: null, isActive: true },
     })
     expect(prisma.floorPlan.update).toHaveBeenCalledWith({
@@ -160,8 +161,10 @@ describe('POST /api/admin/floorplan — restore a deleted plan (#291)', () => {
     prisma.floorPlanSetup.findMany.mockResolvedValue([])
 
     const res = await POST(request())
+    const body = await res.json()
 
     expect(res.status).toBe(201)
+    expect(body.restoredLayouts).toBe(0)
     expect(prisma.setupItem.updateMany).not.toHaveBeenCalled()
     expect(prisma.tableGroup.updateMany).not.toHaveBeenCalled()
     expect(prisma.floorPlanSetup.updateMany).not.toHaveBeenCalled()
