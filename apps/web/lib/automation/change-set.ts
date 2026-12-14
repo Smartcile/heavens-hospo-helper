@@ -193,6 +193,38 @@ export function approvableChangeIds(changes: readonly StatusLike[]): string[] {
     .map((change) => change.id)
 }
 
+/**
+ * The default include selection for a review: every change that can be
+ * approved in ONE batch together. A child is only preselected when every
+ * ancestor is itself preselected (or already APPROVED/APPLIED), so the
+ * reviewer never starts with a batch the server would 422 because a parent
+ * carries an exception or is already settled.
+ */
+export function defaultApprovalSelection(changes: readonly StatusLike[]): string[] {
+  const byId = new Map(changes.map((change) => [change.id, change]))
+  const cache = new Map<string, boolean>()
+  const visiting = new Set<string>()
+
+  const ancestorsApprovable = (change: StatusLike): boolean => {
+    if (!change.parentChangeId) return true
+    const parent = byId.get(change.parentChangeId)
+    if (!parent) return false
+    if (parent.status === 'APPROVED' || parent.status === 'APPLIED') return true
+    if (parent.status !== 'PENDING' || parent.exceptionCode) return false
+    if (cache.has(parent.id)) return cache.get(parent.id) as boolean
+    if (visiting.has(parent.id)) return false
+    visiting.add(parent.id)
+    const result = ancestorsApprovable(parent)
+    visiting.delete(parent.id)
+    cache.set(parent.id, result)
+    return result
+  }
+
+  return changes
+    .filter((change) => change.status === 'PENDING' && !change.exceptionCode && ancestorsApprovable(change))
+    .map((change) => change.id)
+}
+
 export interface ApprovalPlan {
   ok: boolean
   errors: string[]

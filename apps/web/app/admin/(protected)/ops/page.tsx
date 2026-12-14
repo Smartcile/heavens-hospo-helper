@@ -39,10 +39,14 @@ export default async function OpsPage() {
   // Stock ledger preview (#116 Phase 0) — read-only, so the inventory VIEW grant
   // is the only gate. Nothing is posted from this tab.
   const canPreviewStock = resolveAccess(access, 'ops.inventory.view')
-  // Supplier-document automation (#231 Phase A) — the tab shows a locked state
-  // without VIEW; creating jobs or bridge change sets needs CREATE.
+  // Supplier-document automation (#231) — the tab shows a locked state
+  // without VIEW; creating jobs or bridge change sets needs CREATE. APPROVE is
+  // the decision grant; APPLY needs RUN plus the invoice write grant.
   const canViewAutomation = resolveAccess(access, 'ops.automation.view')
   const canCreateAutomation = resolveAccess(access, 'ops.automation.create')
+  const canApproveAutomation = resolveAccess(access, 'ops.automation.approve')
+  const canApplyAutomation =
+    resolveAccess(access, 'ops.automation.run') && resolveAccess(access, 'ops.purchasing.edit')
   // Match canManageFtp (lib/permissions): ADMIN + unrestricted managers only.
   // Derived from the staff row already loaded above, so no extra query.
   const canManageFtp =
@@ -75,6 +79,8 @@ export default async function OpsPage() {
       canViewAutomation={canViewAutomation}
       canCreateAutomation={canCreateAutomation}
       canPreviewStock={canPreviewStock}
+      canApproveAutomation={canApproveAutomation}
+      canApplyAutomation={canApplyAutomation}
     />
   )
 }

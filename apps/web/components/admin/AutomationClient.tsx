@@ -11,12 +11,14 @@ import { Textarea } from '@/components/ui/Textarea'
 import { getActiveVenueId } from '@/lib/active-venue'
 import {
   changeActionLabel,
+  defaultApprovalSelection,
   diffChange,
   formatDiffValue,
   groupChangesForReview,
   summariseChangeSet,
   targetKindLabel,
   type ChangeAction,
+  type ChangeSetStatus,
   type ChangeStatus,
   type GroupedChild,
   type TargetKind,
@@ -70,6 +72,8 @@ interface ChangeRow {
   status: ChangeStatus
   exceptionCode: string | null
   exceptionMessage: string | null
+  approvedAt?: string | null
+  appliedAt?: string | null
   sortOrder: number
 }
 
@@ -83,15 +87,37 @@ interface ChangeSetSummaryJson {
 interface ChangeSetRow {
   id: string
   title: string
-  status: string
+  status: ChangeSetStatus
   source: string
   createdAt: string
   submittedAt: string | null
+  approvedAt?: string | null
+  rejectedAt?: string | null
+  appliedAt?: string | null
   summary: ChangeSetSummaryJson | null
   job?: { id: string; name: string } | null
   _count?: { changes: number }
   changes?: ChangeRow[]
   runs?: RunRow[]
+}
+
+/** Shape returned by the apply route; kept local so the client never imports the
+ *  Prisma-backed `apply.server.ts`. */
+interface ApplyResultView {
+  changeId: string
+  status: 'APPLIED' | 'FAILED' | 'BLOCKED'
+  verified: boolean
+  idempotent?: boolean
+  invoiceId?: string
+  error?: string
+  mismatches?: string[]
+}
+
+type DecisionKind = 'APPROVE' | 'REJECT' | 'APPLY'
+
+interface DecisionConfirm {
+  kind: DecisionKind
+  ids: string[]
 }
 
 interface JobDetail extends JobRow {
@@ -157,12 +183,16 @@ export function AutomationClient({
   defaultVenueId,
   canView = true,
   canCreate = true,
+  canApprove = true,
+  canApply = true,
 }: {
   role: string
   sessionVenueId: string
   defaultVenueId?: string | null
   canView?: boolean
   canCreate?: boolean
+  canApprove?: boolean
+  canApply?: boolean
 }) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [tab, setTab] = useState<'JOBS' | 'CHANGE_SETS'>('JOBS')
@@ -196,6 +226,13 @@ export function AutomationClient({
   const [scopeTo, setScopeTo] = useState('')
   const [savingJob, setSavingJob] = useState(false)
   const [jobError, setJobError] = useState('')
+
+  const [selectedChangeIds, setSelectedChangeIds] = useState<string[]>([])
+  const [decisionNote, setDecisionNote] = useState('')
+  const [deciding, setDeciding] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [confirm, setConfirm] = useState<DecisionConfirm | null>(null)
+  const [applyResults, setApplyResults] = useState<Record<string, ApplyResultView>>({})
 
   const loadAll = useCallback(async () => {
     if (!venueId || !canView) {
@@ -279,6 +316,20 @@ export function AutomationClient({
     if (selectedChangeSetId) void loadChangeSet(selectedChangeSetId)
     else setChangeSetDetail(null)
   }, [selectedChangeSetId, loadChangeSet])
+
+  useEffect(() => {
+    if (!changeSetDetail) {
+      setSelectedChangeIds([])
+      return
+    }
+    setSelectedChangeIds(defaultApprovalSelection(changeSetDetail.changes ?? []))
+    setDecisionNote('')
+  }, [changeSetDetail])
+
+  useEffect(() => {
+    setApplyResults({})
+    setActionError('')
+  }, [selectedChangeSetId])
 
   const openAudit = useCallback(
     async (filter: { jobId?: string; changeSetId?: string }, title: string) => {
@@ -380,6 +431,159 @@ export function AutomationClient({
     [changeSetDetail],
   )
   const sortedAudit = useMemo(() => sortAuditNewestFirst(auditEvents), [auditEvents])
+  const pendingChangeIds = useMemo(
+    () =>
+      (changeSetDetail?.changes ?? [])
+        .filter((change) => change.status === 'PENDING')
+        .map((change) => change.id),
+    [changeSetDetail],
+  )
+  const approvedChangeIds = useMemo(
+    () =>
+      (changeSetDetail?.changes ?? [])
+        .filter((change) => change.status === 'APPROVED' && !change.parentChangeId)
+        .map((change) => change.id),
+    [changeSetDetail],
+  )
+  const changeById = useMemo(
+    () => new Map((changeSetDetail?.changes ?? []).map((change) => [change.id, change])),
+    [changeSetDetail],
+  )
+  const selectedSet = useMemo(() => new Set(selectedChangeIds), [selectedChangeIds])
+  const isPendingSet = changeSetDetail?.status === 'PENDING_APPROVAL'
+  const isApprovedSet =
+    changeSetDetail?.status === 'APPROVED' || changeSetDetail?.status === 'PARTIALLY_APPROVED'
+
+  function includeDisabledReason(change: ChangeRow): string | null {
+    if (change.status !== 'PENDING') return 'SETTLED'
+    if (change.exceptionCode) return 'EXCEPTION'
+    if (change.parentChangeId) {
+      const parent = changeById.get(change.parentChangeId)
+      if (!parent) return 'PARENT MISSING'
+      if (parent.status !== 'APPROVED' && parent.status !== 'APPLIED') {
+        const parentIncluded =
+          parent.status === 'PENDING' && !parent.exceptionCode && selectedSet.has(parent.id)
+        if (!parentIncluded) return 'APPROVE THE PARENT FIRST'
+      }
+    }
+    return null
+  }
+
+  function toggleChange(change: ChangeRow) {
+    setSelectedChangeIds((current) => {
+      const next = new Set(current)
+      if (next.has(change.id)) {
+        next.delete(change.id)
+        // Dropping a parent must drop its children too, or the batch would be
+        // rejected as "child needs its parent" by the server.
+        for (const other of changeSetDetail?.changes ?? []) {
+          if (other.parentChangeId === change.id) next.delete(other.id)
+        }
+      } else {
+        next.add(change.id)
+      }
+      return [...next]
+    })
+  }
+
+  async function submitDecision() {
+    if (!venueId || !changeSetDetail || !confirm || confirm.kind === 'APPLY') return
+    const isApprove = confirm.kind === 'APPROVE'
+    setDeciding(true)
+    setActionError('')
+    try {
+      const res = await fetch(`/api/admin/automation/change-sets/${changeSetDetail.id}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          venueId,
+          approve: isApprove ? confirm.ids : [],
+          reject: isApprove ? [] : confirm.ids,
+          note: decisionNote.trim() || null,
+        }),
+      })
+      const body = (await res.json().catch(() => ({}))) as { error?: unknown; errors?: unknown }
+      if (!res.ok) {
+        const details =
+          Array.isArray(body.errors) && body.errors.length > 0
+            ? ` — ${body.errors.join(' · ')}`
+            : ''
+        setConfirm(null)
+        setActionError(`${String(body.error ?? 'COULD NOT SAVE THE DECISION')}${details}`)
+        return
+      }
+      setConfirm(null)
+      setNotice(isApprove ? 'DECISION SAVED' : 'CHANGE SET REJECTED')
+      await loadChangeSet(changeSetDetail.id)
+      await loadAll()
+    } catch {
+      setConfirm(null)
+      setActionError('COULD NOT REACH THE SERVER')
+    } finally {
+      setDeciding(false)
+    }
+  }
+
+  async function submitApply() {
+    if (!venueId || !changeSetDetail || confirm?.kind !== 'APPLY') return
+    setDeciding(true)
+    setActionError('')
+    try {
+      const res = await fetch(`/api/admin/automation/change-sets/${changeSetDetail.id}/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ venueId }),
+      })
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: unknown
+        results?: unknown
+        message?: unknown
+        status?: unknown
+      }
+      if (!res.ok) {
+        setConfirm(null)
+        setActionError(String(body.error ?? 'COULD NOT APPLY THE CHANGE SET'))
+        return
+      }
+      const results = Array.isArray(body.results) ? (body.results as ApplyResultView[]) : []
+      const next: Record<string, ApplyResultView> = {}
+      for (const result of results) next[result.changeId] = result
+      setApplyResults(next)
+      const verified = results.filter((result) => result.status === 'APPLIED' && result.verified).length
+      const failedApply = body.status === 'FAILED'
+      setConfirm(null)
+      await loadChangeSet(changeSetDetail.id)
+      await loadAll()
+      if (failedApply) {
+        setActionError('APPLY FAILED — REVIEW THE RECORDS BELOW')
+      } else {
+        setNotice(body.message === 'ALREADY APPLIED' ? 'ALREADY APPLIED' : `APPLIED — ${verified} VERIFIED`)
+      }
+    } catch {
+      setConfirm(null)
+      setActionError('COULD NOT REACH THE SERVER')
+    } finally {
+      setDeciding(false)
+    }
+  }
+
+  const confirmTitle =
+    confirm?.kind === 'APPLY'
+      ? 'APPLY CHANGE SET'
+      : confirm?.kind === 'APPROVE'
+        ? 'APPROVE CHANGES'
+        : 'REJECT CHANGE SET'
+  const confirmMessage = confirm
+    ? confirm.kind === 'APPLY'
+      ? `APPLY ${
+          changeSetDetail?.summary?.number ? `INVOICE ${changeSetDetail.summary.number}` : 'THIS CHANGE SET'
+        }${
+          typeof changeSetDetail?.summary?.total === 'number'
+            ? ` · ${changeSetDetail.summary.supplierName ?? 'SUPPLIER'} · $${changeSetDetail.summary.total.toFixed(2)}`
+            : ''
+        }?`
+      : `${confirm.kind} ${confirm.ids.length} CHANGE(S)?`
+    : ''
 
   if (!venueId) {
     return <p className="font-mono text-xs text-grey-light uppercase">SELECT A VENUE.</p>
@@ -405,7 +609,7 @@ export function AutomationClient({
             SUPPLIER-DOCUMENT JOBS, PERSISTED CHANGE SETS AND AN APPEND-ONLY AUDIT.
           </p>
           <p className="font-mono text-2xs uppercase text-grey-light">
-            PHASE A — READ-ONLY REVIEW. NO BROWSER, NO SECRETS, NO APPROVAL AND NO DOMAIN WRITES.
+            PLAN → REVIEW → APPROVE → VERIFIED APPLY. EVERY WRITE IS RE-READ AND COMPARED WITH THE APPROVED VALUES.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -619,22 +823,77 @@ export function AutomationClient({
                     </div>
                   )}
 
-                  <div className="flex items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() =>
-                        void openAudit(
-                          { changeSetId: changeSetDetail.id },
-                          `CHANGE SET · ${changeSetDetail.title}`,
-                        )
-                      }
-                    >
-                      AUDIT
-                    </Button>
-                    <span className="font-mono text-2xs uppercase text-grey-light">
-                      REVIEW ONLY — APPROVAL ARRIVES IN A LATER PHASE
-                    </span>
+                  <div className="border-y border-grey-mid py-2 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          void openAudit(
+                            { changeSetId: changeSetDetail.id },
+                            `CHANGE SET · ${changeSetDetail.title}`,
+                          )
+                        }
+                      >
+                        AUDIT
+                      </Button>
+                      {isPendingSet && canApprove && (
+                        <>
+                          <Button
+                            size="sm"
+                            onClick={() => setConfirm({ kind: 'APPROVE', ids: selectedChangeIds })}
+                            disabled={selectedChangeIds.length === 0 || deciding}
+                          >
+                            APPROVE SELECTED ({selectedChangeIds.length})
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={() => setConfirm({ kind: 'REJECT', ids: pendingChangeIds })}
+                            disabled={pendingChangeIds.length === 0 || deciding}
+                          >
+                            REJECT SET
+                          </Button>
+                        </>
+                      )}
+                      {isApprovedSet &&
+                        (canApply ? (
+                          <Button
+                            size="sm"
+                            onClick={() => setConfirm({ kind: 'APPLY', ids: [] })}
+                            disabled={approvedChangeIds.length === 0 || deciding}
+                          >
+                            APPLY ({approvedChangeIds.length})
+                          </Button>
+                        ) : (
+                          <span className="font-mono text-2xs uppercase text-grey-light">
+                            APPLY NEEDS OPS.AUTOMATION.RUN AND OPS.PURCHASING.EDIT
+                          </span>
+                        ))}
+                      {isPendingSet && !canApprove && (
+                        <span className="font-mono text-2xs uppercase text-grey-light">
+                          APPROVAL NEEDS THE OPS.AUTOMATION.APPROVE GRANT
+                        </span>
+                      )}
+                      {changeSetDetail.status === 'APPLIED' && (
+                        <span className="font-mono text-2xs uppercase text-success">
+                          APPLIED — EVERY WRITE WAS RE-READ AND VERIFIED
+                        </span>
+                      )}
+                    </div>
+                    {isPendingSet && canApprove && (
+                      <Textarea
+                        label="DECISION NOTE"
+                        aria-label="DECISION NOTE"
+                        value={decisionNote}
+                        onChange={(e) => setDecisionNote(e.target.value)}
+                        rows={2}
+                        placeholder="WHY (OPTIONAL)"
+                      />
+                    )}
+                    {actionError && (
+                      <p className="font-mono text-xs text-danger border border-danger p-2">{actionError}</p>
+                    )}
                   </div>
 
                   <div className="space-y-2">
@@ -643,10 +902,24 @@ export function AutomationClient({
                         key={group.change.id}
                         change={group.change}
                         childChanges={group.children}
+                        showInclude={isPendingSet === true && canApprove}
+                        selectedIds={selectedChangeIds}
+                        disabledReasonFor={includeDisabledReason}
+                        onToggle={toggleChange}
+                        results={applyResults}
                       />
                     ))}
                     {groupedChanges.orphans.map((change) => (
-                      <ChangeCard key={change.id} change={change} orphan />
+                      <ChangeCard
+                        key={change.id}
+                        change={change}
+                        orphan
+                        showInclude={isPendingSet === true && canApprove}
+                        selected={selectedChangeIds.includes(change.id)}
+                        disabledReason={includeDisabledReason(change)}
+                        onToggle={() => toggleChange(change)}
+                        result={applyResults[change.id]}
+                      />
                     ))}
                     {groupedChanges.groups.length === 0 && groupedChanges.orphans.length === 0 && (
                       <p className="font-mono text-xs text-grey-light uppercase">NO CHANGES IN THIS SET.</p>
@@ -717,6 +990,45 @@ export function AutomationClient({
               {editingJobId ? 'SAVE JOB' : 'CREATE JOB'}
             </Button>
             <Button variant="ghost" onClick={() => setJobModalOpen(false)}>
+              CANCEL
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={confirm !== null}
+        onClose={() => setConfirm(null)}
+        title={confirmTitle}
+        size="sm"
+      >
+        <div className="space-y-3">
+          <p className="font-mono text-xs uppercase text-grey-light">{confirmMessage}</p>
+          {confirm?.kind === 'REJECT' && (
+            <p className="font-mono text-2xs uppercase text-danger">
+              REJECTING IS FINAL FOR THE CHANGES YOU SELECT. IF ANY CHANGES REMAIN, THE SET STAYS PENDING FOR REVIEW.
+              NOTHING IS WRITTEN.
+            </p>
+          )}
+          {confirm?.kind === 'APPLY' && (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              ONLY APPROVED INVOICE CREATES ARE WRITTEN. EACH WRITE IS RE-READ AND VERIFIED; A MISMATCH IS
+              REPORTED AND NEVER RETRIED.
+            </p>
+          )}
+          <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
+            <Button
+              onClick={() => (confirm?.kind === 'APPLY' ? void submitApply() : void submitDecision())}
+              loading={deciding}
+              variant={confirm?.kind === 'REJECT' ? 'danger' : 'primary'}
+            >
+              {confirm?.kind === 'APPLY'
+                ? 'CONFIRM APPLY'
+                : confirm?.kind === 'REJECT'
+                  ? `CONFIRM REJECT (${confirm.ids.length})`
+                  : `CONFIRM APPROVE (${confirm?.ids.length ?? 0})`}
+            </Button>
+            <Button variant="ghost" onClick={() => setConfirm(null)}>
               CANCEL
             </Button>
           </div>
@@ -866,17 +1178,44 @@ function RunRows({ runs }: { runs: RunRow[] }) {
 function ChangeGroupRow({
   change,
   childChanges,
+  showInclude,
+  selectedIds,
+  disabledReasonFor,
+  onToggle,
+  results,
 }: {
   change: ChangeRow
   childChanges: GroupedChild<ChangeRow>[]
+  showInclude: boolean
+  selectedIds: string[]
+  disabledReasonFor: (change: ChangeRow) => string | null
+  onToggle: (change: ChangeRow) => void
+  results: Record<string, ApplyResultView>
 }) {
   return (
     <div className="border border-grey-mid">
-      <ChangeCard change={change} />
+      <ChangeCard
+        change={change}
+        showInclude={showInclude}
+        selected={selectedIds.includes(change.id)}
+        disabledReason={disabledReasonFor(change)}
+        onToggle={() => onToggle(change)}
+        result={results[change.id]}
+      />
       {childChanges.length > 0 && (
         <div className="border-l border-grey-mid ml-2 pl-2 space-y-2 py-2 pr-2">
           {childChanges.map(({ change: child, depth }) => (
-            <ChangeCard key={child.id} change={child} child depth={depth} />
+            <ChangeCard
+              key={child.id}
+              change={child}
+              child
+              depth={depth}
+              showInclude={showInclude}
+              selected={selectedIds.includes(child.id)}
+              disabledReason={disabledReasonFor(child)}
+              onToggle={() => onToggle(child)}
+              result={results[child.id]}
+            />
           ))}
         </div>
       )}
@@ -889,13 +1228,26 @@ function ChangeCard({
   child = false,
   depth = 1,
   orphan = false,
+  showInclude = false,
+  selected = false,
+  disabledReason = null,
+  onToggle,
+  result,
 }: {
   change: ChangeRow
   child?: boolean
   depth?: number
   orphan?: boolean
+  showInclude?: boolean
+  selected?: boolean
+  disabledReason?: string | null
+  onToggle?: () => void
+  result?: ApplyResultView
 }) {
   const diffs = diffChange(change.beforeJson ?? {}, change.afterJson ?? {})
+  const includeLabel = `INCLUDE ${targetKindLabel(change.targetKind)} ${
+    change.summary ?? change.id
+  }`
   return (
     <div className={`p-2 space-y-1 ${child ? 'bg-grey-dark/20' : ''}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -920,6 +1272,39 @@ function ChangeCard({
             <div className="font-mono text-2xs uppercase text-warning">
               {change.exceptionCode}
               {change.exceptionMessage ? ` — ${change.exceptionMessage}` : ''}
+            </div>
+          )}
+          {showInclude && (
+            <label className="mt-1 flex flex-wrap items-center gap-1 font-mono text-2xs uppercase text-grey-light">
+              <input
+                type="checkbox"
+                aria-label={includeLabel}
+                checked={selected}
+                disabled={!!disabledReason}
+                onChange={() => onToggle?.()}
+              />
+              INCLUDE
+              {disabledReason && <span className="text-warning">— {disabledReason}</span>}
+            </label>
+          )}
+          {result && (
+            <div
+              className={`font-mono text-2xs uppercase ${
+                result.status === 'APPLIED'
+                  ? 'text-success'
+                  : result.status === 'FAILED'
+                    ? 'text-danger'
+                    : 'text-warning'
+              }`}
+            >
+              {result.status === 'APPLIED'
+                ? `VERIFIED — APPLIED${result.idempotent ? ' (ALREADY WRITTEN)' : ''}`
+                : result.status === 'FAILED'
+                  ? `FAILED — ${result.error ?? 'NOT VERIFIED'}`
+                  : `BLOCKED — ${result.error ?? 'RECORD CLAIMED'}`}
+              {result.mismatches && result.mismatches.length > 0
+                ? ` · ${result.mismatches.join(', ')}`
+                : ''}
             </div>
           )}
         </div>

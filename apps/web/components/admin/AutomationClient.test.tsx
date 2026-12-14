@@ -86,6 +86,12 @@ const CHANGE_SET_DETAIL = {
   changes: [PARENT_CHANGE, PRICE_CHILD, STOCK_CHILD],
 }
 
+const APPROVED_DETAIL = {
+  ...CHANGE_SET_DETAIL,
+  status: 'APPROVED',
+  changes: [{ ...PARENT_CHANGE, status: 'APPROVED' }],
+}
+
 const AUDIT = [
   {
     id: 'a1',
@@ -103,6 +109,13 @@ const AUDIT = [
 
 let posts: Record<string, unknown>[] = []
 let puts: Record<string, unknown>[] = []
+let approvals: Record<string, unknown>[] = []
+let applies: Record<string, unknown>[] = []
+let activeDetail: Record<string, unknown> = CHANGE_SET_DETAIL
+let approveStatus = 200
+let approveError = ''
+let applyStatus = 200
+let applyError = ''
 
 function json(data: unknown, status = 200) {
   return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) })
@@ -111,6 +124,21 @@ function json(data: unknown, status = 200) {
 function mockFetch() {
   return vi.fn((url: string, init?: RequestInit) => {
     const href = String(url)
+    if (href === '/api/admin/automation/change-sets/cs1/approve' && init?.method === 'POST') {
+      approvals.push(JSON.parse(String(init.body)))
+      if (approveStatus >= 400) return json({ error: approveError }, approveStatus)
+      return json({ status: 'APPROVED', approved: ['ch1', 'ch2'], rejected: [] })
+    }
+    if (href === '/api/admin/automation/change-sets/cs1/apply' && init?.method === 'POST') {
+      applies.push(JSON.parse(String(init.body)))
+      if (applyStatus >= 400) return json({ error: applyError }, applyStatus)
+      return json({
+        status: 'APPLIED',
+        results: [
+          { changeId: 'ch1', targetKind: 'SUPPLIER_INVOICE', status: 'APPLIED', verified: true, invoiceId: 'inv1' },
+        ],
+      })
+    }
     if (href === '/api/admin/automation/jobs/j1' && init?.method === 'PUT') {
       puts.push(JSON.parse(String(init.body)))
       return json({ ...JOB, ...JSON.parse(String(init.body)) })
@@ -118,7 +146,7 @@ function mockFetch() {
     if (href.includes('/api/admin/automation/jobs/j1')) {
       return json({ ...JOB, runs: [RUN], changeSets: [CHANGE_SET] })
     }
-    if (href.includes('/api/admin/automation/change-sets/cs1')) return json(CHANGE_SET_DETAIL)
+    if (href.includes('/api/admin/automation/change-sets/cs1')) return json(activeDetail)
     if (href.includes('/api/admin/automation/jobs?')) return json([JOB])
     if (href.includes('/api/admin/automation/runs?')) return json([RUN])
     if (href.includes('/api/admin/automation/change-sets?')) return json([CHANGE_SET])
@@ -131,7 +159,9 @@ function mockFetch() {
   }) as unknown as typeof fetch
 }
 
-function renderClient(overrides: { canView?: boolean; canCreate?: boolean } = {}) {
+function renderClient(
+  overrides: { canView?: boolean; canCreate?: boolean; canApprove?: boolean; canApply?: boolean } = {},
+) {
   return render(
     <AutomationClient
       role="ADMIN"
@@ -139,14 +169,32 @@ function renderClient(overrides: { canView?: boolean; canCreate?: boolean } = {}
       defaultVenueId="v1"
       canView={overrides.canView ?? true}
       canCreate={overrides.canCreate ?? true}
+      canApprove={overrides.canApprove ?? true}
+      canApply={overrides.canApply ?? true}
     />,
   )
+}
+
+async function openChangeSet() {
+  renderClient()
+  await screen.findByText('BIDFOOD INVOICES')
+  fireEvent.click(screen.getByText('CHANGE SETS'))
+  await screen.findByText('MANUAL IMPORT — ACME FOODS INV-7')
+  fireEvent.click(screen.getByText('MANUAL IMPORT — ACME FOODS INV-7'))
+  await screen.findByText(/INVOICE · CREATE/)
 }
 
 describe('AutomationClient', () => {
   beforeEach(() => {
     posts = []
     puts = []
+    approvals = []
+    applies = []
+    activeDetail = CHANGE_SET_DETAIL
+    approveStatus = 200
+    approveError = ''
+    applyStatus = 200
+    applyError = ''
     globalThis.fetch = mockFetch()
   })
 
@@ -214,17 +262,138 @@ describe('AutomationClient', () => {
   })
 
   it('renders a change set with parent and child cost/stock rows', async () => {
-    renderClient()
-    await screen.findByText('BIDFOOD INVOICES')
+    await openChangeSet()
 
+    expect(screen.getByText(/COST PRICE · UPDATE/)).toBeTruthy()
+    expect(screen.getByText(/STOCK ADJUSTMENT · ADJUST/)).toBeTruthy()
+    expect(screen.getByText(/COST 10.00 → 11.00/)).toBeTruthy()
+  })
+
+  it('preselects approvable changes and posts the include selection with a note', async () => {
+    await openChangeSet()
+
+    const stock = screen.getByLabelText(/INCLUDE STOCK ADJUSTMENT/) as HTMLInputElement
+    expect(stock.checked).toBe(true)
+    fireEvent.click(stock)
+    fireEvent.change(screen.getByLabelText('DECISION NOTE'), { target: { value: 'CHECKED AGAINST THE DOCUMENT' } })
+    fireEvent.click(screen.getByText('APPROVE SELECTED (2)'))
+
+    await screen.findByText('APPROVE CHANGES')
+    fireEvent.click(screen.getByText('CONFIRM APPROVE (2)'))
+
+    await waitFor(() => expect(approvals).toHaveLength(1))
+    expect(approvals[0]).toEqual({
+      venueId: 'v1',
+      approve: ['ch1', 'ch2'],
+      reject: [],
+      note: 'CHECKED AGAINST THE DOCUMENT',
+    })
+    await screen.findByText('DECISION SAVED')
+  })
+
+  it('rejects the whole pending set after a confirmation', async () => {
+    await openChangeSet()
+
+    fireEvent.click(screen.getByText('REJECT SET'))
+    await screen.findByText('REJECT CHANGE SET')
+    fireEvent.click(screen.getByText('CONFIRM REJECT (3)'))
+
+    await waitFor(() => expect(approvals).toHaveLength(1))
+    expect(approvals[0]).toEqual({ venueId: 'v1', approve: [], reject: ['ch1', 'ch2', 'ch3'], note: null })
+    await screen.findByText('CHANGE SET REJECTED')
+  })
+
+  it('disables include on an exception row', async () => {
+    activeDetail = {
+      ...CHANGE_SET_DETAIL,
+      changes: [
+        {
+          ...PARENT_CHANGE,
+          exceptionCode: 'POSSIBLE_DUPLICATE',
+          exceptionMessage: 'INVOICE NUMBER ALREADY EXISTS',
+        },
+      ],
+    }
+    await openChangeSet()
+
+    const include = screen.getByLabelText(/INCLUDE INVOICE/) as HTMLInputElement
+    expect(include.disabled).toBe(true)
+    expect(include.checked).toBe(false)
+    expect(screen.getByText(/— EXCEPTION/)).toBeTruthy()
+  })
+
+  it('shows the missing approve grant message instead of the decision actions', async () => {
+    renderClient({ canApprove: false })
+    await screen.findByText('BIDFOOD INVOICES')
     fireEvent.click(screen.getByText('CHANGE SETS'))
     await screen.findByText('MANUAL IMPORT — ACME FOODS INV-7')
     fireEvent.click(screen.getByText('MANUAL IMPORT — ACME FOODS INV-7'))
 
-    await screen.findByText(/INVOICE · CREATE/)
-    expect(screen.getByText(/COST PRICE · UPDATE/)).toBeTruthy()
-    expect(screen.getByText(/STOCK ADJUSTMENT · ADJUST/)).toBeTruthy()
-    expect(screen.getByText(/COST 10.00 → 11.00/)).toBeTruthy()
+    await screen.findByText('APPROVAL NEEDS THE OPS.AUTOMATION.APPROVE GRANT')
+    expect(screen.queryByText(/APPROVE SELECTED/)).toBeNull()
+  })
+
+  it('closes the decision confirmation and shows a decision error inline', async () => {
+    approveStatus = 422
+    approveError = 'APPROVAL PLAN IS NOT VALID'
+    await openChangeSet()
+
+    fireEvent.click(screen.getByText('APPROVE SELECTED (3)'))
+    await screen.findByText('APPROVE CHANGES')
+    fireEvent.click(screen.getByText('CONFIRM APPROVE (3)'))
+
+    await screen.findByText(/APPROVAL PLAN IS NOT VALID/)
+    // The inline error must not sit behind an open confirm overlay.
+    expect(screen.queryByText('APPROVE CHANGES')).toBeNull()
+  })
+
+  it('applies an approved set and shows the verified result', async () => {
+    activeDetail = APPROVED_DETAIL
+    renderClient()
+    await screen.findByText('BIDFOOD INVOICES')
+    fireEvent.click(screen.getByText('CHANGE SETS'))
+    await screen.findByText('MANUAL IMPORT — ACME FOODS INV-7')
+    fireEvent.click(screen.getByText('MANUAL IMPORT — ACME FOODS INV-7'))
+
+    fireEvent.click(await screen.findByText('APPLY (1)'))
+    await screen.findByText('APPLY CHANGE SET')
+    expect(screen.getByText(/INVOICE INV-7 · ACME FOODS · \$115\.00\?/)).toBeTruthy()
+    fireEvent.click(screen.getByText('CONFIRM APPLY'))
+
+    await waitFor(() => expect(applies).toHaveLength(1))
+    expect(applies[0]).toEqual({ venueId: 'v1' })
+    await screen.findByText('VERIFIED — APPLIED')
+    await screen.findByText('APPLIED — 1 VERIFIED')
+  })
+
+  it('closes the apply confirmation and shows the server error when apply is refused', async () => {
+    activeDetail = APPROVED_DETAIL
+    applyStatus = 409
+    applyError = 'CHANGE SET IS NOT APPROVED'
+    renderClient()
+    await screen.findByText('BIDFOOD INVOICES')
+    fireEvent.click(screen.getByText('CHANGE SETS'))
+    await screen.findByText('MANUAL IMPORT — ACME FOODS INV-7')
+    fireEvent.click(screen.getByText('MANUAL IMPORT — ACME FOODS INV-7'))
+
+    fireEvent.click(await screen.findByText('APPLY (1)'))
+    await screen.findByText('APPLY CHANGE SET')
+    fireEvent.click(screen.getByText('CONFIRM APPLY'))
+
+    await screen.findByText('CHANGE SET IS NOT APPROVED')
+    expect(screen.queryByText('APPLY CHANGE SET')).toBeNull()
+  })
+
+  it('hides APPLY without both the run and invoice write grants', async () => {
+    activeDetail = APPROVED_DETAIL
+    renderClient({ canApply: false })
+    await screen.findByText('BIDFOOD INVOICES')
+    fireEvent.click(screen.getByText('CHANGE SETS'))
+    await screen.findByText('MANUAL IMPORT — ACME FOODS INV-7')
+    fireEvent.click(screen.getByText('MANUAL IMPORT — ACME FOODS INV-7'))
+
+    await screen.findByText('APPLY NEEDS OPS.AUTOMATION.RUN AND OPS.PURCHASING.EDIT')
+    expect(screen.queryByText(/^APPLY \(/)).toBeNull()
   })
 
   it('shows a locked state without the view grant', () => {
