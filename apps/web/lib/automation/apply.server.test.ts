@@ -57,6 +57,30 @@ const AFTER = {
   ],
 }
 
+const MULTI_AFTER = {
+  ...AFTER,
+  subtotal: 27,
+  gst: 4.05,
+  total: 31.05,
+  lines: [
+    ...AFTER.lines,
+    {
+      ...AFTER.lines[0],
+      description: 'SUGAR 1KG',
+      qty: 1,
+      unitPrice: 3,
+      lineTotal: 3,
+    },
+    {
+      ...AFTER.lines[0],
+      description: 'SALT 1KG',
+      qty: 4,
+      unitPrice: 1,
+      lineTotal: 4,
+    },
+  ],
+}
+
 const CHANGE = {
   id: 'ch1',
   changeSetId: 'cs1',
@@ -98,6 +122,31 @@ const VERIFIED = {
     },
   ],
 }
+
+function readLine(overrides: Record<string, unknown> = {}) {
+  return { ...VERIFIED.lines[0], ...overrides, deletedAt: null }
+}
+
+const MULTI_VERIFIED_REVERSED = {
+  ...VERIFIED,
+  subtotal: 27,
+  gst: 4.05,
+  total: 31.05,
+  // Same transaction timestamp on every row, returned in a different order.
+  lines: [
+    readLine({ description: 'SALT 1KG', qty: 4, unitPrice: 1, lineTotal: 4 }),
+    readLine(),
+    readLine({ description: 'SUGAR 1KG', qty: 1, unitPrice: 3, lineTotal: 3 }),
+  ],
+}
+
+const OTHER_CHANGE = {
+  ...CHANGE,
+  id: 'ch2',
+  externalKey: 'invoice:SUP1:INV-43',
+  afterJson: { ...AFTER, number: 'INV-43' },
+}
+const OTHER_VERIFIED = { ...VERIFIED, id: 'inv2', number: 'INV-43' }
 
 function changeSet(overrides: Record<string, unknown> = {}) {
   return { id: 'cs1', venueId: 'v1', status: 'APPROVED', changes: [CHANGE], ...overrides }
@@ -169,6 +218,67 @@ describe('applyApprovedChangeSet', () => {
     )
     expect(prisma.automationChangeSet.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: 'APPLIED' }) }),
+    )
+  })
+
+  it('verifies a multi-line invoice when the re-read lines come back in another order', async () => {
+    prisma.automationChangeSet.findFirst.mockResolvedValue(
+      changeSet({ changes: [{ ...CHANGE, afterJson: MULTI_AFTER }] }),
+    )
+    prisma.supplierInvoice.findFirst
+      .mockResolvedValueOnce(null) // pre-check
+      .mockResolvedValueOnce(MULTI_VERIFIED_REVERSED) // re-read, database order
+
+    const outcome = await applyApprovedChangeSet({ venueId: 'v1', changeSetId: 'cs1', actorId: 'u1' })
+
+    expect(outcome).toMatchObject({ ok: true, code: 'APPLIED', status: 'APPLIED' })
+    expect(outcome.results[0]).toMatchObject({
+      changeId: 'ch1',
+      status: 'APPLIED',
+      verified: true,
+      invoiceId: 'inv1',
+    })
+    expect(changeUpdates()[0]).toMatchObject({ data: { status: 'APPLIED' } })
+    expect(auditActions()).toContain('CHANGE_SET_APPLIED')
+  })
+
+  it('continues other invoice groups after one group fails', async () => {
+    prisma.automationChangeSet.findFirst.mockResolvedValue(
+      changeSet({ changes: [CHANGE, OTHER_CHANGE] }),
+    )
+    prisma.supplierInvoice.findFirst
+      .mockResolvedValueOnce({ ...VERIFIED, total: 99 }) // ch1 already exists and mismatches
+      .mockResolvedValueOnce(null) // ch2 pre-check
+      .mockResolvedValueOnce(OTHER_VERIFIED) // ch2 re-read
+
+    const outcome = await applyApprovedChangeSet({ venueId: 'v1', changeSetId: 'cs1', actorId: 'u1' })
+
+    expect(outcome).toMatchObject({ ok: true, status: 'FAILED' })
+    expect(outcome.results).toEqual([
+      expect.objectContaining({
+        changeId: 'ch1',
+        status: 'FAILED',
+        error: 'INVOICE NUMBER ALREADY EXISTS',
+      }),
+      expect.objectContaining({
+        changeId: 'ch2',
+        status: 'APPLIED',
+        verified: true,
+        invoiceId: 'inv2',
+      }),
+    ])
+    expect(tx.supplierInvoice.create).toHaveBeenCalledTimes(1)
+    expect(changeUpdates()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ where: { id: 'ch1' }, data: { status: 'FAILED' } }),
+        expect.objectContaining({ where: { id: 'ch2' }, data: expect.objectContaining({ status: 'APPLIED' }) }),
+      ]),
+    )
+    expect(auditActions()).toEqual(
+      expect.arrayContaining(['CHANGE_VERIFY_FAILED', 'CHANGE_APPLIED', 'CHANGE_SET_APPLY_FAILED']),
+    )
+    expect(prisma.automationChangeSet.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'FAILED' }) }),
     )
   })
 

@@ -1,6 +1,25 @@
 import { describe, expect, it } from 'vitest'
 import { verifyInvoiceState } from './verify'
 
+function afterLine(overrides: Record<string, unknown> = {}) {
+  return {
+    inventoryItemId: 'i1',
+    supplierSku: 'FLOUR25',
+    description: 'FLOUR 25KG',
+    qty: 2,
+    uomId: null,
+    unitPrice: 10,
+    lineTotal: 20,
+    matchStatus: 'MATCHED',
+    purchaseOrderLineId: null,
+    ...overrides,
+  }
+}
+
+function readLine(overrides: Record<string, unknown> = {}) {
+  return { ...afterLine(overrides), deletedAt: null }
+}
+
 const AFTER = {
   supplierId: 'sup1',
   number: 'INV-42',
@@ -13,19 +32,7 @@ const AFTER = {
   subtotal: 20,
   gst: 3,
   total: 23,
-  lines: [
-    {
-      inventoryItemId: 'i1',
-      supplierSku: 'FLOUR25',
-      description: 'FLOUR 25KG',
-      qty: 2,
-      uomId: null,
-      unitPrice: 10,
-      lineTotal: 20,
-      matchStatus: 'MATCHED',
-      purchaseOrderLineId: null,
-    },
-  ],
+  lines: [afterLine()],
 }
 
 function invoice(overrides: Record<string, unknown> = {}) {
@@ -41,27 +48,74 @@ function invoice(overrides: Record<string, unknown> = {}) {
     subtotal: 20,
     gst: 3,
     total: 23,
-    lines: [
-      {
-        inventoryItemId: 'i1',
-        supplierSku: 'FLOUR25',
-        description: 'FLOUR 25KG',
-        qty: 2,
-        uomId: null,
-        unitPrice: 10,
-        lineTotal: 20,
-        matchStatus: 'MATCHED',
-        purchaseOrderLineId: null,
-        deletedAt: null,
-      },
-    ],
+    lines: [readLine()],
     ...overrides,
   }
+}
+
+const MULTI_AFTER = {
+  ...AFTER,
+  lines: [
+    afterLine(),
+    afterLine({
+      inventoryItemId: 'i2',
+      supplierSku: 'SUGAR1',
+      description: 'SUGAR 1KG',
+      qty: 1,
+      unitPrice: 3,
+      lineTotal: 3,
+    }),
+    afterLine({
+      inventoryItemId: 'i3',
+      supplierSku: 'SALT1',
+      description: 'SALT 1KG',
+      qty: 4,
+      unitPrice: 1,
+      lineTotal: 4,
+    }),
+  ],
 }
 
 describe('verifyInvoiceState', () => {
   it('passes when the re-read invoice matches the approved after-state', () => {
     expect(verifyInvoiceState(AFTER, invoice())).toEqual({ ok: true, mismatches: [] })
+  })
+
+  it('compares lines as an unordered multiset (database order is not stable)', () => {
+    const written = invoice({
+      lines: [
+        readLine({
+          inventoryItemId: 'i3',
+          supplierSku: 'SALT1',
+          description: 'SALT 1KG',
+          qty: 4,
+          unitPrice: 1,
+          lineTotal: 4,
+        }),
+        readLine(),
+        readLine({
+          inventoryItemId: 'i2',
+          supplierSku: 'SUGAR1',
+          description: 'SUGAR 1KG',
+          qty: 1,
+          unitPrice: 3,
+          lineTotal: 3,
+        }),
+      ],
+    })
+    expect(verifyInvoiceState(MULTI_AFTER, written)).toEqual({ ok: true, mismatches: [] })
+  })
+
+  it('treats duplicate lines as a multiset, not as a set', () => {
+    const after = { ...AFTER, lines: [afterLine(), afterLine()] }
+    expect(verifyInvoiceState(after, invoice({ lines: [readLine(), readLine()] }))).toEqual({
+      ok: true,
+      mismatches: [],
+    })
+    expect(verifyInvoiceState(after, invoice({ lines: [readLine()] }))).toEqual({
+      ok: false,
+      mismatches: ['LINES.count'],
+    })
   })
 
   it('reports a money mismatch', () => {
@@ -85,13 +139,22 @@ describe('verifyInvoiceState', () => {
     expect(result.mismatches).toEqual(['LINES.count'])
   })
 
-  it('reports a line quantity mismatch by index', () => {
+  it('reports a line quantity mismatch', () => {
     const written = invoice()
     const result = verifyInvoiceState(AFTER, {
       ...written,
       lines: [{ ...written.lines[0], qty: 3 }],
     })
-    expect(result.mismatches).toContain('LINES[0].qty')
+    expect(result.mismatches).toContain('LINES.qty')
+  })
+
+  it('reports a description mismatch', () => {
+    const written = invoice()
+    const result = verifyInvoiceState(AFTER, {
+      ...written,
+      lines: [{ ...written.lines[0], description: 'BREAD' }],
+    })
+    expect(result.mismatches).toEqual(['LINES.description'])
   })
 
   it('ignores a soft-deleted line so a purged row cannot mask a match', () => {

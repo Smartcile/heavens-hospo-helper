@@ -114,6 +114,8 @@ let applies: Record<string, unknown>[] = []
 let activeDetail: Record<string, unknown> = CHANGE_SET_DETAIL
 let approveStatus = 200
 let approveError = ''
+let applyStatus = 200
+let applyError = ''
 
 function json(data: unknown, status = 200) {
   return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(data) })
@@ -129,6 +131,7 @@ function mockFetch() {
     }
     if (href === '/api/admin/automation/change-sets/cs1/apply' && init?.method === 'POST') {
       applies.push(JSON.parse(String(init.body)))
+      if (applyStatus >= 400) return json({ error: applyError }, applyStatus)
       return json({
         status: 'APPLIED',
         results: [
@@ -190,6 +193,8 @@ describe('AutomationClient', () => {
     activeDetail = CHANGE_SET_DETAIL
     approveStatus = 200
     approveError = ''
+    applyStatus = 200
+    applyError = ''
     globalThis.fetch = mockFetch()
   })
 
@@ -328,7 +333,7 @@ describe('AutomationClient', () => {
     expect(screen.queryByText(/APPROVE SELECTED/)).toBeNull()
   })
 
-  it('shows a decision error inline', async () => {
+  it('closes the decision confirmation and shows a decision error inline', async () => {
     approveStatus = 422
     approveError = 'APPROVAL PLAN IS NOT VALID'
     await openChangeSet()
@@ -338,6 +343,8 @@ describe('AutomationClient', () => {
     fireEvent.click(screen.getByText('CONFIRM APPROVE (3)'))
 
     await screen.findByText(/APPROVAL PLAN IS NOT VALID/)
+    // The inline error must not sit behind an open confirm overlay.
+    expect(screen.queryByText('APPROVE CHANGES')).toBeNull()
   })
 
   it('applies an approved set and shows the verified result', async () => {
@@ -357,6 +364,24 @@ describe('AutomationClient', () => {
     expect(applies[0]).toEqual({ venueId: 'v1' })
     await screen.findByText('VERIFIED — APPLIED')
     await screen.findByText('APPLIED — 1 VERIFIED')
+  })
+
+  it('closes the apply confirmation and shows the server error when apply is refused', async () => {
+    activeDetail = APPROVED_DETAIL
+    applyStatus = 409
+    applyError = 'CHANGE SET IS NOT APPROVED'
+    renderClient()
+    await screen.findByText('BIDFOOD INVOICES')
+    fireEvent.click(screen.getByText('CHANGE SETS'))
+    await screen.findByText('MANUAL IMPORT — ACME FOODS INV-7')
+    fireEvent.click(screen.getByText('MANUAL IMPORT — ACME FOODS INV-7'))
+
+    fireEvent.click(await screen.findByText('APPLY (1)'))
+    await screen.findByText('APPLY CHANGE SET')
+    fireEvent.click(screen.getByText('CONFIRM APPLY'))
+
+    await screen.findByText('CHANGE SET IS NOT APPROVED')
+    expect(screen.queryByText('APPLY CHANGE SET')).toBeNull()
   })
 
   it('hides APPLY without both the run and invoice write grants', async () => {
