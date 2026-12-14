@@ -2406,8 +2406,8 @@ saves a `scan2pay.nz` carpark URL and enables it in **Settings → FTP →
   (`status CONFIRMED | FAILED | ALREADY_ACTIVE`, window, confirmation ref, HTTP
   status, snippet, who registered). Duplicate protection is per plate per
   venue-local day; an existing session is never resubmitted (the site allows one
-  free claim per plate per day) and the UI offers the **EXTEND ON SCAN2PAY** link
-  instead.
+  free claim per plate per day) and the UI offers the pay-for-time-used /
+  extend actions described in the next section instead.
 - **Flow** — server-side only (`lib/scan2pay.server.ts`): GET the SelectTime page
   with a manual cookie jar, read the ASP.NET antiforgery token, then POST
   `/Parking/CreateSession` with `EntryTime`/`ExitTime` as venue-local
@@ -2424,7 +2424,8 @@ saves a `scan2pay.nz` carpark URL and enables it in **Settings → FTP →
   enabled) → `/w/parking` (`WorkerParkingClient` + `WorkerStaffPlateCard`): the
   guest form is the big plate input, arrival defaults to now with
   `-30/-15/-5/NOW` and a full `datetime-local` picker, one SUBMIT, success card
-  with paid-until + confirmation + extend link, `ALREADY REGISTERED` card, and
+  with paid-until + confirmation + extend link, and an `ALREADY REGISTERED` card
+  whose actions branch on the vendor session state (see the next section), and
   today's registrations. `/api/worker/parking/access` gates the tile and returns
   `{ enabled, staffParkingEnabled, health }`.
 - **Health check** — `lib/parking-health.server.ts` runs daily at **05:00**
@@ -2448,6 +2449,39 @@ saves a `scan2pay.nz` carpark URL and enables it in **Settings → FTP →
 **Deploy note:** additive only — `prisma db push` creates the three tables; no
 data migration. The demo seed does not enable it. **Risk:** HTML automation and
 one free claim per plate/day; treat the URL as private.
+
+### Kiosk pay/extend options for the 90-minute car park (#346, built 2026-12)
+
+The Scan2Pay 90-minute flow now branches on the vendor session state. There is
+**no per-intent URL**: the same `/Parking/SelectTime?…&LicensePlate=…` page is
+**LIVE** (opens in extension mode and charges only the extra time) or
+**EXPIRED** (`Previous Session Found` with **New Session** / **Extend Previous**;
+Extend Previous pays from the old expiry time, New Session starts fresh and does
+**not** pay for time already used). `lib/parking.ts` exposes
+`ExistingSession.existingKind?: 'LIVE' | 'EXPIRED' | null` from
+`detectExistingSession` (the expired notice wins over the extension flags) and the
+pure `resolveExistingKind` fallback (the vendor state wins; the app window is a
+best-effort fallback that can be stale after a vendor-side extension).
+`formatVendorExpiry` in `lib/parking-kiosk.ts` day-firsts the raw vendor expiry.
+
+Kiosk `/park`, **ALREADY_ACTIVE only**: LIVE → one `EXTEND MY SESSION` card then
+the QR (PAID UNTIL = leave time); EXPIRED → two choices (`PAY FOR TIME USED` /
+`EXTEND MY SESSION`) then one QR instructing **EXTEND PREVIOUS**, PAID UNTIL =
+now / leave time, warning that **NEW SESSION** does not pay for used time;
+unknown state → neutral two-choice fallback. A fresh CONFIRMED registration keeps
+the single view/extend QR. Countdown, START AGAIN, reset and the silent exit are
+unchanged.
+
+Worker `/w/parking`: success keeps the single `EXTEND ON SCAN2PAY`; duplicate +
+EXPIRED shows both actions with “ON SCAN2PAY CHOOSE EXTEND PREVIOUS — NEW SESSION
+STARTS A NEW VISIT — IT DOES NOT PAY FOR TIME ALREADY USED.” plus the vendor
+expiry; duplicate + LIVE shows the single extend link plus vendor-accurate
+`FREE UNTIL …`. The stored registration window is not printed for a duplicate.
+
+API is additive: the kiosk register route returns `existingKind`; the worker 409
+returns `existingKind` + `existingExpiry` from a read-only 4 s `fetchSelectTime`
+probe. No schema change. The `free-the-carpark` help article, README and
+NAVIGATION already describe the branching.
 
 
 ### Free the Parking (FTP) — customer kiosk + staff plates (built 2026-11)
