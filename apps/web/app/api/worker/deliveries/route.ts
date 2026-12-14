@@ -10,7 +10,7 @@ export async function GET(_req: NextRequest) {
   const session = await getWorkerSession()
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const [deliveries, catalog, suppliers] = await Promise.all([
+  const [deliveries, catalog, suppliers, captures] = await Promise.all([
     prisma.delivery.findMany({
       where: { venueId: session.venueId, deletedAt: null },
       include: {
@@ -35,6 +35,18 @@ export async function GET(_req: NextRequest) {
       },
       orderBy: { name: 'asc' },
     }),
+    // Photo-only goods-in logs still waiting for a manager (#316). The venue
+    // shared-delivery model applies: floor staff see the venue's pending
+    // captures, but never the storage paths (photos are addressed by route).
+    prisma.deliveryCapture.findMany({
+      where: { venueId: session.venueId, status: 'PENDING', deletedAt: null },
+      include: {
+        supplier: { select: { id: true, name: true } },
+        staff: { select: { id: true, firstName: true, lastName: true } },
+      },
+      orderBy: { capturedAt: 'desc' },
+      take: 20,
+    }),
   ])
 
   // Only a PUBLISHED, live SUPPLIER_INFO guide is exposed to the phone. A draft
@@ -51,7 +63,22 @@ export async function GET(_req: NextRequest) {
         : null,
   }))
 
-  return NextResponse.json({ deliveries, catalog, suppliers: supplierOptions, firstName: session.firstName })
+  return NextResponse.json({
+    deliveries,
+    catalog,
+    suppliers: supplierOptions,
+    captures: captures.map((c) => ({
+      id: c.id,
+      capturedAt: c.capturedAt,
+      supplierName: c.supplierName,
+      supplier: c.supplier,
+      staff: c.staff,
+      note: c.note,
+      status: c.status,
+      photoCount: c.photoUrls.length,
+    })),
+    firstName: session.firstName,
+  })
 }
 
 export async function POST(req: NextRequest) {
