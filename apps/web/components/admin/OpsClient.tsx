@@ -37,6 +37,10 @@ interface OpsClientProps {
   canCreateAutomation?: boolean
   /** Stock ledger preview (#116 Phase 0) — read-only, needs ops.inventory.view. */
   canPreviewStock?: boolean
+  /** Approve/reject change sets (ops.automation.approve). */
+  canApproveAutomation?: boolean
+  /** Apply an approved set (ops.automation.run AND ops.purchasing.edit). */
+  canApplyAutomation?: boolean
 }
 
 export function OpsClient({
@@ -50,6 +54,8 @@ export function OpsClient({
   canViewAutomation = true,
   canCreateAutomation = true,
   canPreviewStock = true,
+  canApproveAutomation = true,
+  canApplyAutomation = true,
 }: OpsClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -105,6 +111,8 @@ export function OpsClient({
             {...venueProps}
             canView={canViewAutomation}
             canCreate={canCreateAutomation}
+            canApprove={canApproveAutomation}
+            canApply={canApplyAutomation}
           />
         )}
       </div>
