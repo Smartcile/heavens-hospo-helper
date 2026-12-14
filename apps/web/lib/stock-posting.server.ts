@@ -23,6 +23,7 @@ import { normaliseOrderOptions } from './order-options'
 import { computeSwiftPosConsumption } from './swiftpos-consumption.server'
 import { runSwiftPosSalesReport } from './swiftpos-sales.server'
 import {
+  openingBalanceQty,
   orderDayPostingKey,
   roundQty,
   stocktakePostingKey,
@@ -36,6 +37,7 @@ import {
   buildStockPreview,
   countTruncationWarning,
   missingItemWarning,
+  missingOpeningBalanceWarning,
   productStockScope,
   resolveProductBasis,
   sharedProductWarning,
@@ -190,7 +192,8 @@ export interface OrderPreviewArgs {
 /**
  * Preview the posting a closed venue day implies. Orders in scope are the ones
  * whose stock has left the building: `opStatus FINALISED` or `status COMPLETED`,
- * never `CANCELLED`.
+ * and never cancelled on EITHER lifecycle (the Woo status and our operational
+ * status are independent).
  */
 export async function previewOrderPosting({ venueId, date }: OrderPreviewArgs): Promise<StockPreviewResult> {
   const orders = await prisma.wooOrder.findMany({
@@ -199,6 +202,7 @@ export async function previewOrderPosting({ venueId, date }: OrderPreviewArgs): 
       deletedAt: null,
       serviceDate: new Date(`${date}T00:00:00.000Z`),
       status: { not: 'CANCELLED' },
+      opStatus: { not: 'CANCELLED' },
       OR: [{ opStatus: 'FINALISED' }, { status: 'COMPLETED' }],
     },
     select: {
@@ -361,6 +365,28 @@ export async function previewSwiftPosSalesPosting({
   const consumption = await computeSwiftPosConsumption(venueId, report.combined.sales)
   const warnings: StockWarning[] = []
 
+  // A partial / truncated report must never read as "this is all that sold" —
+  // the posting would silently miss sales.
+  const failedCalls = report.combined.groups.filter((group) => !group.ok)
+  if (report.combined.partial) {
+    const detail = failedCalls
+      .map((group) => group.label || 'A LOCATION/TERMINAL')
+      .slice(0, 3)
+      .join(', ')
+    warnings.push({
+      kind: 'INCOMPLETE_SALES',
+      message: `SWIFTPOS REPORT IS PARTIAL — ${failedCalls.length} CALL(S) FAILED${
+        detail ? ` (${detail})` : ''
+      }; THE DEDUCTION WOULD MISS THESE SALES`,
+    })
+  }
+  if (report.combined.truncated) {
+    warnings.push({
+      kind: 'INCOMPLETE_SALES',
+      message: 'SWIFTPOS HIT ITS ROW CAP — THE SALES TOTAL MAY BE CUT SHORT',
+    })
+  }
+
   for (const sale of consumption.unmatched) {
     warnings.push({
       kind: 'UNRESOLVED_RECIPE',
@@ -442,7 +468,23 @@ export async function previewStocktakePosting({
       continue
     }
     const balance = balances.get(line.itemId)
-    const delta = stocktakeDelta(line.countedQuantity, balance?.qty ?? 0)
+
+    // The counted quantity is an Int in `InventoryItem.unit`, while the balance
+    // is in the CANONICAL unit (grams for any density / unit-weight item,
+    // EA × ratio for a COUNT UOM). Converting the count the same way as the
+    // opening balance is the only way the delta is meaningful — comparing an EA
+    // count to a gram balance would post a nonsense movement.
+    if (!balance || balance.known === false) {
+      warnings.push(missingOpeningBalanceWarning(row.name, line.itemId))
+      continue
+    }
+    const counted = openingBalanceQty({ ...toStockItem(row), totalQty: line.countedQuantity })
+    if (!counted.known) {
+      warnings.push(missingOpeningBalanceWarning(row.name, line.itemId))
+      continue
+    }
+
+    const delta = stocktakeDelta(counted.qty, balance.qty)
     if (delta === 0) continue
 
     if (row.densityGramsPerMl != null || row.weightPerUnitGrams != null) {

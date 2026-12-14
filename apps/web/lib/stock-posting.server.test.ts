@@ -98,7 +98,10 @@ beforeEach(() => {
   prisma.stocktakeRecord.findFirst.mockResolvedValue(null)
   explodeRecipe.mockResolvedValue(new Map([['i1', 300]]))
   loadChoiceDrawdowns.mockResolvedValue(new Map())
-  runSwiftPosSalesReport.mockResolvedValue({ ok: true, combined: { sales: [] } })
+  runSwiftPosSalesReport.mockResolvedValue({
+    ok: true,
+    combined: { sales: [], groups: [], partial: false, truncated: false, complete: true },
+  })
   computeSwiftPosConsumption.mockResolvedValue({
     matchedQty: 0,
     totalQty: 0,
@@ -312,22 +315,91 @@ describe('previewOrderPosting — LIVE recipe explosion', () => {
   })
 })
 
+describe('previewOrderPosting — order scope', () => {
+  it('scopes the query to the venue, the service date and the stock-bearing states', async () => {
+    await previewOrderPosting({ venueId: 'v1', date: '2026-12-15' })
+
+    const where = prisma.wooOrder.findMany.mock.calls[0][0].where
+    expect(where.venueId).toBe('v1')
+    expect(where.deletedAt).toBeNull()
+    expect(where.serviceDate).toEqual(new Date('2026-12-15T00:00:00.000Z'))
+    // Cancelled on EITHER lifecycle is out: the store status and our op status
+    // are independent, so `status: COMPLETED` must not rescue an op-cancelled order.
+    expect(where.status).toEqual({ not: 'CANCELLED' })
+    expect(where.opStatus).toEqual({ not: 'CANCELLED' })
+    expect(where.OR).toEqual([{ opStatus: 'FINALISED' }, { status: 'COMPLETED' }])
+  })
+})
+
 describe('previewStocktakePosting', () => {
-  it('previews a completed count as the delta to the current balance', async () => {
+  it('converts the Int count into the canonical unit before the delta', async () => {
+    // FLOUR is counted in EA (50 g each) but its balance is GRAMS. 8 EA = 400 g
+    // against 500 g on hand is a −100 g movement — never 8 EA against 500 g.
     prisma.stocktakeRecord.findFirst.mockResolvedValue({
       id: 's1',
       date: new Date('2026-12-14T00:00:00.000Z'),
       status: 'COMPLETED',
-      lineItems: [{ itemId: 'i1', countedQuantity: 2, item: itemRow() }],
+      lineItems: [{ itemId: 'i1', countedQuantity: 8, item: itemRow() }],
     })
-    prisma.stockBalance.findMany.mockResolvedValue([{ inventoryItemId: 'i1', qty: 10, unit: 'G' }])
+    prisma.stockBalance.findMany.mockResolvedValue([{ inventoryItemId: 'i1', qty: 500, unit: 'G' }])
 
     const result = await previewStocktakePosting({ venueId: 'v1', recordId: 's1' })
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.preview.source).toBe('STOCKTAKE')
     expect(result.preview.postingKey).toBe('stock:v1:STOCKTAKE:s1')
-    expect(result.preview.lines[0]).toMatchObject({ requiredQty: 8, movementQty: -8, balanceAfter: 2 })
+    expect(result.preview.lines[0]).toMatchObject({
+      unit: 'G',
+      requiredQty: 100,
+      movementQty: -100,
+      onHandQty: 500,
+      balanceAfter: 400,
+    })
+  })
+
+  it('uses the converted totalQty opening baseline when there is no ledger row', async () => {
+    prisma.stocktakeRecord.findFirst.mockResolvedValue({
+      id: 's1',
+      date: null,
+      status: 'COMPLETED',
+      lineItems: [{ itemId: 'i1', countedQuantity: 8, item: itemRow({ totalQty: 10 }) }],
+    })
+
+    const result = await previewStocktakePosting({ venueId: 'v1', recordId: 's1' })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    // 10 EA × 50 g = 500 g opening; 8 EA counted = 400 g → −100 g.
+    expect(result.preview.lines[0]).toMatchObject({
+      balanceSource: 'OPENING_TOTAL_QTY',
+      movementQty: -100,
+      balanceAfter: 400,
+    })
+  })
+
+  it('skips the delta (no invented movement) when the opening balance is unknown', async () => {
+    prisma.stocktakeRecord.findFirst.mockResolvedValue({
+      id: 's1',
+      date: null,
+      status: 'COMPLETED',
+      // Density-only with no counting UOM: the count cannot be converted to grams.
+      lineItems: [
+        {
+          itemId: 'i1',
+          countedQuantity: 8,
+          item: itemRow({
+            densityGramsPerMl: 0.5,
+            weightPerUnitGrams: null,
+            countingUnit: null,
+          }),
+        },
+      ],
+    })
+
+    const result = await previewStocktakePosting({ venueId: 'v1', recordId: 's1' })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.preview.lines).toEqual([])
+    expect(result.preview.warnings.some((w) => w.kind === 'MISSING_OPENING_BALANCE')).toBe(true)
   })
 
   it('refuses a count that is still in progress (409)', async () => {
@@ -369,6 +441,56 @@ describe('previewSwiftPosSalesPosting', () => {
     expect(result.preview.postingKey).toBe('stock:v1:SWIFTPOS_SALES:2026-12-01..2026-12-02')
     expect(result.preview.lines[0]).toMatchObject({ requiredQty: 600, movementQty: -600, balanceAfter: 1400 })
     expect(result.preview.warnings.filter((w) => w.kind === 'UNRESOLVED_RECIPE')).toHaveLength(2)
+  })
+
+  it('warns when the SwiftPOS report is partial or truncated', async () => {
+    runSwiftPosSalesReport.mockResolvedValue({
+      ok: true,
+      combined: {
+        sales: [],
+        groups: [
+          {
+            label: 'BAR — 1',
+            locationId: 1,
+            locationName: 'BAR',
+            terminalId: 1,
+            terminalName: '1',
+            ok: true,
+            error: null,
+            truncated: false,
+            totalQty: 0,
+            rowCount: 0,
+            sales: [],
+          },
+          {
+            label: 'CAFE — 2',
+            locationId: 2,
+            locationName: 'CAFE',
+            terminalId: 2,
+            terminalName: '2',
+            ok: false,
+            error: 'TIMEOUT',
+            truncated: false,
+            totalQty: 0,
+            rowCount: 0,
+            sales: [],
+          },
+        ],
+        partial: true,
+        truncated: true,
+        complete: false,
+      },
+    })
+
+    const result = await previewSwiftPosSalesPosting({ venueId: 'v1', from: '2026-12-01', to: '2026-12-02' })
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const incomplete = result.preview.warnings.filter((w) => w.kind === 'INCOMPLETE_SALES')
+    expect(incomplete).toHaveLength(2)
+    expect(incomplete[0].message).toMatch(/PARTIAL/)
+    expect(incomplete[0].message).toMatch(/CAFE/)
+    expect(incomplete[1].message).toMatch(/ROW CAP/)
   })
 
   it('passes a SwiftPOS failure through instead of pretending there is nothing to post', async () => {

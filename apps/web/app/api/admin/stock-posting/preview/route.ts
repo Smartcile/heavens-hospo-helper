@@ -30,7 +30,8 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
  * `source=SWIFTPOS_SALES` (`&from=&to=`), `source=STOCKTAKE` (`&recordId=`).
  * RECEIPT / WASTE / MANUAL / REVERSAL are named in the schema but not
  * previewable yet — they answer 422 rather than an empty plan.
- */export async function GET(req: NextRequest) {
+ */
+export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 

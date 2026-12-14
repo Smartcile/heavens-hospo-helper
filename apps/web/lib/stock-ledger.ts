@@ -115,7 +115,8 @@ export function hasDensityBridge(item: StockItemLike | null | undefined): boolea
  *   VOLUME counting UOM       → ML
  *   MASS counting UOM         → G
  *   COUNT counting UOM        → the item's unit string (EA / CASE / …)
- *   unknown counting UOM      → BASE (the SwiftPOS drawdown convention)
+ *   unknown counting UOM      → the item's unit string, else BASE (the
+ *                               SwiftPOS drawdown convention)
  */
 export function canonicalUnit(item: StockItemLike | null | undefined): string {
   if (hasDensityBridge(item)) return 'G'
@@ -297,6 +298,8 @@ export type StockWarningKind =
   | 'MISSING_ITEM'
   /** No ledger balance yet and `totalQty` cannot be converted into the canonical unit. */
   | 'MISSING_OPENING_BALANCE'
+  /** The SwiftPOS report is partial / truncated, so the total may be short. */
+  | 'INCOMPLETE_SALES'
   /** Stocktake counts are Int; a gram-bridged item truncates. */
   | 'COUNT_UNIT_TRUNCATION'
 
