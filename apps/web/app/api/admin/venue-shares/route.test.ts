@@ -129,10 +129,118 @@ describe('/api/admin/venue-shares', () => {
     })
   })
 
+  it('a scopes-only save leaves the master gate untouched and never audits MASTER (#352)', async () => {
+    prisma.venue.findUnique.mockResolvedValue({ sharingEnabled: true, sharingScopes: null })
+    const res = await PUT(req('PUT', { venueId: 'v1', scopes: { products: false } }) as NextRequest)
+    expect(res.status).toBe(200)
+    expect(prisma.venue.update).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      data: { sharingScopes: { staff: true, products: false, rooms: true, woo: true, ivvy: true } },
+    })
+    expect(recordVenueShareEvent).toHaveBeenCalledTimes(1)
+    expect(recordVenueShareEvent).toHaveBeenCalledWith({
+      sourceVenueId: 'v1',
+      targetVenueId: 'v1',
+      scope: 'PRODUCTS',
+      action: 'SCOPE',
+      itemCount: 0,
+      reason: 'PRODUCTS OFF',
+      session: ADMIN,
+    })
+    expect(recordVenueShareEvent).not.toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'MASTER' }),
+    )
+  })
+
+  it('an explicit false still disables sharing and audits MASTER only', async () => {
+    prisma.venue.findUnique.mockResolvedValue({ sharingEnabled: true, sharingScopes: null })
+    const res = await PUT(req('PUT', { venueId: 'v1', sharingEnabled: false }) as NextRequest)
+    expect(res.status).toBe(200)
+    expect(prisma.venue.update).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      data: { sharingEnabled: false },
+    })
+    expect(recordVenueShareEvent).toHaveBeenCalledTimes(1)
+    expect(recordVenueShareEvent).toHaveBeenCalledWith({
+      sourceVenueId: 'v1',
+      targetVenueId: 'v1',
+      scope: 'MASTER',
+      action: 'SCOPE',
+      itemCount: 0,
+      reason: 'MASTER SHARING OFF',
+      session: ADMIN,
+    })
+  })
+
+  it('an explicit true still enables sharing on a disabled venue', async () => {
+    prisma.venue.findUnique.mockResolvedValue({ sharingEnabled: false, sharingScopes: null })
+    const res = await PUT(req('PUT', { venueId: 'v1', sharingEnabled: true }) as NextRequest)
+    expect(res.status).toBe(200)
+    expect(prisma.venue.update).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      data: { sharingEnabled: true },
+    })
+    expect(recordVenueShareEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'MASTER', reason: 'MASTER SHARING ON' }),
+    )
+  })
+
+  it('a scopes-only save with no changed switch writes no audit row', async () => {
+    prisma.venue.findUnique.mockResolvedValue({ sharingEnabled: true, sharingScopes: null })
+    const res = await PUT(req('PUT', { venueId: 'v1', scopes: { products: true } }) as NextRequest)
+    expect(res.status).toBe(200)
+    expect(recordVenueShareEvent).not.toHaveBeenCalled()
+  })
+
   it('rejects an invalid share action before touching the data', async () => {
     const res = await POST(req('POST', { direction: 'SIDEWAYS', scope: 'PRODUCTS' }) as NextRequest)
     expect(res.status).toBe(422)
     expect(applyVenueShareAction).not.toHaveBeenCalled()
+  })
+
+  it('rejects a share action without a target venue', async () => {
+    const res = await POST(
+      req('POST', { direction: 'OUTGOING', scope: 'PRODUCTS', action: 'REVOKE' }) as NextRequest,
+    )
+    expect(res.status).toBe(422)
+    expect(applyVenueShareAction).not.toHaveBeenCalled()
+  })
+
+  it('delegates an INCOMING mute for a receiver-only manager (#350)', async () => {
+    // The source venue is NOT in this manager's available venues: only the
+    // acting venue must be theirs, and the route must not gate on the source.
+    getServerSession.mockResolvedValue({
+      user: { id: 'm2', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    applyVenueShareAction.mockResolvedValue({ ok: true, action: 'MUTE', scope: 'PRODUCTS', itemCount: 2 })
+    const res = await POST(
+      req('POST', {
+        venueId: 'v1',
+        direction: 'INCOMING',
+        scope: 'PRODUCTS',
+        otherVenueId: 'v2',
+        action: 'MUTE',
+      }) as NextRequest,
+    )
+    expect(res.status).toBe(200)
+    expect(applyVenueShareAction).toHaveBeenCalledWith(
+      expect.objectContaining({ venueId: 'v1', direction: 'INCOMING', otherVenueId: 'v2', action: 'MUTE' }),
+    )
+  })
+
+  it('surfaces the helper error status for a refused action', async () => {
+    applyVenueShareAction.mockResolvedValue({ ok: false, status: 404, error: 'VENUE NOT FOUND' })
+    const res = await POST(
+      req('POST', {
+        venueId: 'v1',
+        direction: 'OUTGOING',
+        scope: 'PRODUCTS',
+        otherVenueId: 'missing',
+        action: 'REVOKE',
+      }) as NextRequest,
+    )
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'VENUE NOT FOUND' })
   })
 
   it('delegates a valid revoke and returns the refreshed summary', async () => {

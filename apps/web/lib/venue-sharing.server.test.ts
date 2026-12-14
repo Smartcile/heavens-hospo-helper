@@ -371,8 +371,24 @@ describe('applyVenueShareAction', () => {
     expect(result).toMatchObject({ ok: false, status: 422 })
   })
 
-  it('refuses a venue the session cannot access', async () => {
+  it('refuses when the ACTING venue is not one the session can access', async () => {
     const manager = { user: { role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } }
+    const result = await applyVenueShareAction({
+      session: manager,
+      venueId: 'v3',
+      direction: 'OUTGOING',
+      scope: 'STAFF',
+      otherVenueId: 'v2',
+      action: 'REVOKE',
+    })
+    expect(result).toMatchObject({ ok: false, status: 403 })
+    expect(prisma.staffVenue.updateMany).not.toHaveBeenCalled()
+    expect(prisma.venueShareEvent.create).not.toHaveBeenCalled()
+  })
+
+  it('lets a source-only manager revoke towards a target they cannot see (#350)', async () => {
+    venueFindById({ v1: venueRow({ id: 'v1' }), v2: venueRow({ id: 'v2' }) })
+    const manager = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } }
     const result = await applyVenueShareAction({
       session: manager,
       venueId: 'v1',
@@ -381,7 +397,140 @@ describe('applyVenueShareAction', () => {
       otherVenueId: 'v2',
       action: 'REVOKE',
     })
-    expect(result).toMatchObject({ ok: false, status: 403 })
+    expect(result).toMatchObject({ ok: true, itemCount: 1 })
+    expect(prisma.staffVenue.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        venueId: 'v2',
+        deletedAt: null,
+        staff: { venueId: 'v1', deletedAt: null },
+      }),
+      data: { deletedAt: expect.any(Date) },
+    })
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        sourceVenueId: 'v1',
+        targetVenueId: 'v2',
+        scope: 'STAFF',
+        action: 'REVOKE',
+      }),
+    })
+  })
+
+  it('lets a receiver-only manager mute an incoming product share (#350)', async () => {
+    venueFindById({ v1: venueRow({ id: 'v1' }), v2: venueRow({ id: 'v2' }) })
+    const manager = { user: { id: 'm2', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } }
+    const result = await applyVenueShareAction({
+      session: manager,
+      venueId: 'v1',
+      direction: 'INCOMING',
+      scope: 'PRODUCTS',
+      otherVenueId: 'v2',
+      action: 'MUTE',
+    })
+    expect(result).toMatchObject({ ok: true, itemCount: 2 })
+    expect(prisma.menuItemVenue.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        venueId: 'v1',
+        deletedAt: null,
+        menuItem: { venueId: 'v2', deletedAt: null },
+      }),
+      data: { isActive: false },
+    })
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        sourceVenueId: 'v2',
+        targetVenueId: 'v1',
+        scope: 'PRODUCTS',
+        action: 'MUTE',
+      }),
+    })
+  })
+
+  it('lets a receiver-only manager detach an incoming STAFF and WOO share (#350)', async () => {
+    venueFindById({
+      v1: venueRow({ id: 'v1', sharedWooVenueId: 'v2' }),
+      v2: venueRow({ id: 'v2' }),
+    })
+    const manager = { user: { id: 'm2', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } }
+
+    const staff = await applyVenueShareAction({
+      session: manager,
+      venueId: 'v1',
+      direction: 'INCOMING',
+      scope: 'STAFF',
+      otherVenueId: 'v2',
+      action: 'REVOKE',
+    })
+    expect(staff).toMatchObject({ ok: true, itemCount: 1 })
+
+    const woo = await applyVenueShareAction({
+      session: manager,
+      venueId: 'v1',
+      direction: 'INCOMING',
+      scope: 'WOO',
+      otherVenueId: 'v2',
+      action: 'REVOKE',
+    })
+    expect(woo).toMatchObject({ ok: true, itemCount: 1 })
+    expect(prisma.venue.updateMany).toHaveBeenCalledWith({
+      where: { id: 'v1', sharedWooVenueId: 'v2' },
+      data: { sharedWooVenueId: null },
+    })
+  })
+
+  it('allows a revoke towards an INACTIVE target (revoke is cleanup) (#350)', async () => {
+    venueFindById({
+      v1: venueRow({ id: 'v1' }),
+      v2: venueRow({ id: 'v2', isActive: false }),
+    })
+    const result = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'OUTGOING',
+      scope: 'PRODUCTS',
+      otherVenueId: 'v2',
+      action: 'REVOKE',
+    })
+    expect(result).toMatchObject({ ok: true, itemCount: 2 })
+  })
+
+  it('404s an unknown or soft-deleted other venue', async () => {
+    venueFindById({
+      v1: venueRow({ id: 'v1' }),
+      v3: venueRow({ id: 'v3', deletedAt: new Date() }),
+    })
+    const unknown = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'OUTGOING',
+      scope: 'PRODUCTS',
+      otherVenueId: 'missing',
+      action: 'REVOKE',
+    })
+    expect(unknown).toMatchObject({ ok: false, status: 404 })
+
+    const deleted = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'INCOMING',
+      scope: 'PRODUCTS',
+      otherVenueId: 'v3',
+      action: 'MUTE',
+    })
+    expect(deleted).toMatchObject({ ok: false, status: 404 })
+    expect(prisma.menuItemVenue.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('422s when the other venue is the acting venue', async () => {
+    const result = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'OUTGOING',
+      scope: 'PRODUCTS',
+      otherVenueId: 'v1',
+      action: 'REVOKE',
+    })
+    expect(result).toMatchObject({ ok: false, status: 422 })
   })
 }) 
 
