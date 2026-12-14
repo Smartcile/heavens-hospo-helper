@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getTodayDate } from '@/lib/utils'
-import { canAccess } from '@/lib/permissions'
+import { canAccess, canAccessAtVenue } from '@/lib/permissions'
 import { tipsProgress } from '@/lib/tips'
 import { trainingStatusForVenue } from '@/lib/training-status.server'
 import { parkingHealthForVenue } from '@/lib/parking-health.server'
@@ -14,6 +14,7 @@ import { localDateKey } from '@/lib/weather'
 import { backupStaleness } from '@/lib/backup-schedule'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { listRoomClashes } from '@/lib/room-clashes.server'
+import { licenceDashboardWarnings, type LicenceWarnings } from '@/lib/licences.server'
 
 // Data for the draggable dashboard modules that the core /api/admin/dashboard
 // payload doesn't carry: today's bookings/orders, upcoming events, open
@@ -193,6 +194,17 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // Licence expiries are only fetched for a viewer with team.licences.view at
+  // the venue whose data this payload is for — not the sidebar cookie — so a
+  // restricted multi-venue manager only receives the count/name from the venue
+  // where the grant applies. A restricted manager without the grant never
+  // receives the field at all (omitted, not CSS-hidden). Best-effort: a failure
+  // must never take the dashboard down.
+  let licenceWarnings: LicenceWarnings | null = null
+  if (await canAccessAtVenue(session, venueId, 'team.licences.view')) {
+    licenceWarnings = await licenceDashboardWarnings(venueId).catch(() => null)
+  }
+
   return NextResponse.json({
     date: today.toISOString().slice(0, 10),
     bookings: { count: bookingCount, next: bookings },
@@ -206,6 +218,7 @@ export async function GET(req: NextRequest) {
     weather,
     tips,
     ...(backupHealth ? { backupHealth } : {}),
+    ...(licenceWarnings ? { licenceWarnings } : {}),
     roomClashes,
   })
 }

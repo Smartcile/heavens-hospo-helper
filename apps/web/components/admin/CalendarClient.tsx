@@ -18,7 +18,7 @@ import { inlinePdfUrl } from '@/lib/pdf-actions'
 import { formatBreaks } from '@/lib/breaks'
 import { calendarNotificationKind, describeNotificationRecurrence } from '@/lib/calendar-notifications'
 import { getActiveVenueId } from '@/lib/active-venue'
-import { localDayKey } from '@/lib/date-nav'
+import { formatDateDMY, localDayKey } from '@/lib/date-nav'
 import { WeatherDayIcon, WeatherStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
 
 interface ShiftItem { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }
@@ -71,8 +71,16 @@ interface MeetingItem {
   endsAt: string | null
 }
 
+interface LicenceExpiryItem {
+  id: string
+  staffId: string
+  staffName: string
+  typeName: string
+  expiresOn: string
+}
+
 interface FloorPlanLite { slug: string; name: string }
-interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; staffEvents: StaffEventItem[]; notifications: CalendarNotificationEntry[]; meetings?: MeetingItem[]; dutiesRequired: boolean }
+interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; staffEvents: StaffEventItem[]; notifications: CalendarNotificationEntry[]; meetings?: MeetingItem[]; licenceExpiries?: LicenceExpiryItem[]; dutiesRequired: boolean }
 
 interface Venue {
   id: string
@@ -111,12 +119,14 @@ export function CalendarClient({
   defaultVenueId,
   canNotify = false,
   canViewMeetings = false,
+  canViewLicences = false,
 }: {
   role: string
   sessionVenueId: string
   defaultVenueId?: string
   canNotify?: boolean
   canViewMeetings?: boolean
+  canViewLicences?: boolean
 }) {
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
@@ -590,6 +600,14 @@ export function CalendarClient({
                   {canViewMeetings && data && (data.meetings?.length ?? 0) > 1 && (
                     <div className="font-mono text-xs text-grey-light">+{(data.meetings?.length ?? 0) - 1} MEETING{(data.meetings?.length ?? 0) - 1 > 1 ? 'S' : ''}</div>
                   )}
+                  {canViewLicences && data?.licenceExpiries?.slice(0, 1).map((lic) => (
+                    <div key={lic.id} className="font-mono text-xs text-danger truncate leading-tight">
+                      ⚠ LIC · {lic.staffName.split(' ')[0]}
+                    </div>
+                  ))}
+                  {canViewLicences && data && (data.licenceExpiries?.length ?? 0) > 1 && (
+                    <div className="font-mono text-xs text-danger">+{(data.licenceExpiries?.length ?? 0) - 1} LICENCE EXPIR{(data.licenceExpiries?.length ?? 0) - 1 === 1 ? 'Y' : 'IES'}</div>
+                  )}
                 </button>
               )
             })}
@@ -605,6 +623,7 @@ export function CalendarClient({
         <span><span className="text-accent">◆</span> IMPORTED EVENT</span>
         <span><span className="text-warning">▲</span> STAFF EVENT</span>
         {canViewMeetings && <span><span className="text-accent">◊</span> MEETING</span>}
+        {canViewLicences && <span><span className="text-danger">⚠</span> LICENCE EXPIRY</span>}
         <button
           type="button"
           onClick={() => setShowNotifications((v) => !v)}
@@ -700,6 +719,30 @@ export function CalendarClient({
                         {m.status}
                         {m.location ? ` · ${m.location}` : ''}
                         {' · OPEN IN TEAM → MEETINGS'}
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {canViewLicences && openDayData?.licenceExpiries?.length ? (
+              <div>
+                <div className="font-mono text-xs uppercase tracking-wider text-grey-light mb-2">
+                  LICENCES EXPIRING
+                </div>
+                <div className="space-y-1">
+                  {openDayData.licenceExpiries.map((lic) => (
+                    <Link
+                      key={`${lic.id}-${openDay}`}
+                      href={`/admin/team?tab=licences&licence=${lic.id}`}
+                      className="block border border-grey-mid p-2 hover:border-white transition-colors"
+                    >
+                      <div className="font-mono text-xs text-danger truncate">
+                        ⚠ {lic.staffName} · {lic.typeName}
+                      </div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        EXPIRES {formatDateDMY(lic.expiresOn)} · OPEN THE LICENCE REGISTER
                       </div>
                     </Link>
                   ))}

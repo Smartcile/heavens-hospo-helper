@@ -311,6 +311,17 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'resolve', label: 'RESOLVE / REOPEN / DELETE' },
         ],
       },
+      {
+        // Staff licence / certificate register (#341). Certificate PDFs are
+        // manager-only: view grants the register, calendar lane, dashboard
+        // count and the private PDF; edit grants the catalogue and records.
+        key: 'licences',
+        label: 'LICENCES',
+        functions: [
+          { key: 'view', label: 'VIEW THE LICENCE REGISTER' },
+          { key: 'edit', label: 'ADD / EDIT / DELETE LICENCES & TYPES' },
+        ],
+      },
     ],
   },
   {
@@ -559,6 +570,8 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('team', 'breaches', 'view'),
       keyFor('team', 'staffbreaches', 'view'),
       keyFor('team', 'staffbreaches', 'create'),
+      keyFor('team', 'licences', 'view'),
+      keyFor('team', 'licences', 'edit'),
       keyFor('compliance', 'tasks', 'view'),
       keyFor('compliance', 'tasks', 'create'),
       keyFor('compliance', 'tasks', 'edit'),
@@ -601,6 +614,8 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('team', 'breaches', 'review'),
       keyFor('team', 'staffbreaches', 'view'),
       keyFor('team', 'staffbreaches', 'create'),
+      keyFor('team', 'licences', 'view'),
+      keyFor('team', 'licences', 'edit'),
       keyFor('floorplans', 'plans', 'view'),
       keyFor('performance', 'tips', 'view'),
       keyFor('performance', 'tips', 'create'),
@@ -624,6 +639,7 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('compliance', 'alerts', 'view'),
       keyFor('compliance', 'alerts', 'raise'),
       keyFor('compliance', 'alerts', 'resolve'),
+      keyFor('team', 'licences', 'view'),
       keyFor('ops', 'inventory', 'view'),
       keyFor('notices', 'notices', 'view'),
     ],

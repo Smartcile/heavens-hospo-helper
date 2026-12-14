@@ -554,6 +554,8 @@ model Venue {
   ftpSettings         FtpSettings?
   ftpParkingTypes     FtpParkingType[]
   weatherCache        WeatherCache?
+  licenceTypes        LicenceType[]
+  staffLicences       StaffLicence[]
   weatherRules        WeatherRule[]
   weatherAlerts       WeatherAlert[]
   members             Member[]
@@ -775,6 +777,8 @@ model Staff {
   staffBreachesReported  StaffBreach[]  @relation("StaffBreachReportedBy")
   staffBreachesAcknowledged StaffBreach[] @relation("StaffBreachAcknowledgedBy")
   staffBreachesResolved  StaffBreach[]  @relation("StaffBreachResolvedBy")
+  staffLicences          StaffLicence[] @relation("StaffLicenceSubject")
+  staffLicencesVerified  StaffLicence[] @relation("LicenceVerifiedBy")
   meetingsCreated         ManagerMeeting[] @relation("MeetingCreatedBy")
   meetingAttendees        MeetingAttendee[]
   meetingActionsOwned     MeetingAction[] @relation("MeetingActionOwner")
@@ -842,6 +846,65 @@ model StaffBreach {
   @@index([staffId, occurredOn])
   @@index([staffId, status])
   @@index([staffId, acknowledgedAt])
+}
+
+// A venue-defined licence / certificate CATALOGUE entry (e.g. "NZ MANAGERS
+// CERTIFICATE", "LCQ", "FOOD SAFETY CERTIFICATE"). Plain labels only — the app
+// never implies it verifies legal compliance. `category` is a registry key in
+// apps/web/lib/licences.ts (ALCOHOL | FOOD_SAFETY | OTHER), so a new category
+// is a library entry, not a migration. Name is stored ALL CAPS.
+model LicenceType {
+  id               String   @id @default(uuid())
+  venueId          String
+  name             String // ALL CAPS
+  category         String   @default("ALCOHOL")
+  issuingAuthority String?
+  requiresExpiry   Boolean  @default(true)
+  reminderDays     Int      @default(30) // EXPIRING window before expiresOn
+  isActive         Boolean  @default(true)
+  sortOrder        Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  deletedAt        DateTime?
+
+  venue    Venue          @relation(fields: [venueId], references: [id])
+  licences StaffLicence[]
+
+  @@index([venueId, category])
+  @@index([venueId, isActive])
+}
+
+// One row per issued certificate. A renewal is a NEW row (never an overwrite),
+// so the register keeps its history; the current licence is the live row with
+// the latest expiresOn. `expiresOn` null = never expires (type.requiresExpiry
+// false). `filePath` is a storage-relative path under UPLOAD_PATH — the
+// certificate is served only by the session-gated file route, never through the
+// public /api/upload helper.
+model StaffLicence {
+  id            String    @id @default(uuid())
+  venueId       String // the venue that recorded it (writes are scoped there)
+  staffId       String
+  licenceTypeId String
+  licenceNumber String?
+  issuedOn      DateTime? @db.Date
+  expiresOn     DateTime? @db.Date
+  filePath      String?
+  fileName      String?
+  notes         String?
+  verifiedById  String?
+  verifiedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  venue       Venue       @relation(fields: [venueId], references: [id])
+  staff       Staff       @relation("StaffLicenceSubject", fields: [staffId], references: [id])
+  licenceType LicenceType @relation(fields: [licenceTypeId], references: [id])
+  verifiedBy  Staff?      @relation("LicenceVerifiedBy", fields: [verifiedById], references: [id])
+
+  @@index([venueId, expiresOn])
+  @@index([staffId, licenceTypeId])
+  @@index([licenceTypeId])
 }
 
 model Task {

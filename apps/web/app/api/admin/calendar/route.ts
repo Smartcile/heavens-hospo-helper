@@ -4,8 +4,9 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { monthDays, formatDateKey, dateKeysBetween } from '@/lib/calendar'
 import { isTaskDueOnDate } from '@/lib/scheduling'
-import { guardAccess } from '@/lib/permissions'
+import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
 import { bookingIdFromUid, IVVY_BLOCKOUT_UID_PREFIX, IVVY_SESSION_UID_PREFIX } from '@/lib/ivvy'
+import { licenceExpiryLane, type LicenceExpiryEntry } from '@/lib/licences.server'
 import {
   calendarNotificationOccurrences,
   notificationVisibleToRole,
@@ -82,6 +83,8 @@ interface DayData {
     startsAt: string
     endsAt: string | null
   }[]
+  /** Present only when the viewer has team.licences.view (read-only lane). */
+  licenceExpiries?: LicenceExpiryEntry[]
   dutiesRequired: boolean
 }
 
@@ -123,7 +126,20 @@ export async function GET(req: NextRequest) {
       })
     : Promise.resolve([])
 
-  const [shifts, timeOff, tasks, events, staffEvents, notifications, meetings] = await Promise.all([
+  // Licence expiries are a read-only lane and are OMITTED entirely without
+  // team.licences.view (or without a venue scope). The grant is checked against
+  // the venue whose data the calendar returns (not the sidebar cookie), so a
+  // restricted multi-venue manager only sees grants from the right venue. No
+  // derived rows are ever written to CalendarEvent — this is a projection of
+  // StaffLicence.expiresOn.
+  const canViewLicences = venueScope
+    ? await canAccessAtVenue(session, venueScope, 'team.licences.view')
+    : false
+  const licenceLanePromise = canViewLicences && venueScope
+    ? licenceExpiryLane({ venueId: venueScope, first, last })
+    : Promise.resolve({} as Record<string, LicenceExpiryEntry[]>)
+
+  const [shifts, timeOff, tasks, events, staffEvents, notifications, meetings, licenceLane] = await Promise.all([
     prisma.shift.findMany({
       where: { deletedAt: null, date: { gte: first, lte: last }, ...(venueScope ? { venueId: venueScope } : {}) },
       include: {
@@ -208,8 +224,8 @@ export async function GET(req: NextRequest) {
       },
     }),
     meetingsPromise,
+    licenceLanePromise,
   ])
-
   // Build empty day map
   const dayMap: Record<string, DayData> = {}
   for (const d of days) {
@@ -220,8 +236,15 @@ export async function GET(req: NextRequest) {
       staffEvents: [],
       notifications: [],
       ...(canViewMeetings ? { meetings: [] } : {}),
+      ...(canViewLicences ? { licenceExpiries: [] } : {}),
       dutiesRequired: tasks.some((t) => isTaskDueOnDate(t, d)),
     }
+  }
+
+  for (const [key, entries] of Object.entries(licenceLane)) {
+    const day = dayMap[key]
+    if (!day?.licenceExpiries) continue
+    day.licenceExpiries.push(...entries)
   }
 
   for (const s of shifts) {

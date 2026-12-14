@@ -25,7 +25,9 @@ export function resolveAccess(
   return args.grants.includes(key)
 }
 
-/** Whether the staff member has the function grant at a venue (DB-backed). */
+/**
+ * Whether the staff member has the function grant at a venue (DB-backed).
+ */
 export async function staffHasPermission(staffId: string, venueId: string, key: string): Promise<boolean> {
   const grant = await prisma.staffPermission.findUnique({
     where: {
@@ -34,6 +36,32 @@ export async function staffHasPermission(staffId: string, venueId: string, key: 
     select: { id: true },
   })
   return !!grant
+}
+
+/**
+ * Can this session perform `key` at a SPECIFIC venue? Unlike `canAccess` this
+ * does not resolve the `admin-active-venue` cookie — callers pass the venue
+ * whose data they are about to return, so a restricted multi-venue manager is
+ * checked against THAT venue rather than whichever venue the sidebar happens to
+ * be on. Grant writes are per venue, so the two must be the same venue.
+ */
+export async function canAccessAtVenue(
+  session: Session | null,
+  venueId: string | null | undefined,
+  key: string,
+): Promise<boolean> {
+  if (!session) return false
+  if (session.user.role === 'ADMIN') return true
+  if (session.user.role !== 'MANAGER') return false
+
+  const staff = await prisma.staff.findUnique({
+    where: { id: session.user.id },
+    select: { restricted: true },
+  })
+  if (!staff || !staff.restricted) return true
+  if (!venueId) return false
+
+  return staffHasPermission(session.user.id, venueId, key)
 }
 
 /**

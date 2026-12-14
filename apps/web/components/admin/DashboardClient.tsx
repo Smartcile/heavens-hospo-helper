@@ -86,6 +86,12 @@ interface WidgetExtra {
     percent: number
     stage: string
   } | null
+  /** Present only for a viewer with team.licences.view (server-filtered). */
+  licenceWarnings?: {
+    expired: number
+    expiring: number
+    nearest: { staffName: string; typeName: string; expiresOn: string; daysLeft: number } | null
+  } | null
   roomClashes: RoomClashWidget | null
 }
 
@@ -223,6 +229,13 @@ export function DashboardClient({ role }: { role: string }) {
         const weatherBad = weatherDays.filter((w) => w.day.verdict === 'BAD')
         const weatherGood = weatherDays.filter((w) => w.day.verdict === 'GOOD')
         const roomClashCount = extra?.roomClashes?.count ?? 0
+        // Staff licence expiries (#341): the field only arrives when the viewer
+        // holds team.licences.view, so its absence is not "all clear", it is
+        // "not permitted to know". An expired licence is red; expiring is amber.
+        const licenceWarnings = extra?.licenceWarnings ?? null
+        const licenceExpired = licenceWarnings?.expired ?? 0
+        const licenceExpiring = licenceWarnings?.expiring ?? 0
+        const licenceTotal = licenceExpired + licenceExpiring
         if (
           missed === 0 &&
           pending === 0 &&
@@ -231,6 +244,7 @@ export function DashboardClient({ role }: { role: string }) {
           !backupFailure &&
           !backupWarning &&
           roomClashCount === 0 &&
+          licenceTotal === 0 &&
           weatherBad.length === 0
         ) {
           return (
@@ -248,7 +262,7 @@ export function DashboardClient({ role }: { role: string }) {
             </Panel>
           )
         }
-        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || Boolean(backupFailure) || roomClashCount > 0 || weatherBad.length > 0
+        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || Boolean(backupFailure) || roomClashCount > 0 || licenceExpired > 0 || weatherBad.length > 0
         return (
           <Panel padding="lg" className={`${danger ? 'status-bar-danger' : 'status-bar-warning'} h-full`}>
             <p className={`font-mono text-sm uppercase tracking-wider ${danger ? 'text-danger' : 'text-warning'}`}>
@@ -296,6 +310,23 @@ export function DashboardClient({ role }: { role: string }) {
             {roomClashCount > 0 && (
               <p className="font-mono text-xs text-danger mt-1">
                 {roomClashCount} ROOM CLASH{roomClashCount === 1 ? '' : 'ES'} — IVVY VS LOCAL
+              </p>
+            )}
+            {licenceTotal > 0 && (
+              <p className={`font-mono text-xs mt-1 ${licenceExpired > 0 ? 'text-danger' : 'text-warning'}`}>
+                {licenceExpired > 0 && `${licenceExpired} LICENCE${licenceExpired === 1 ? '' : 'S'} EXPIRED`}
+                {licenceExpired > 0 && licenceExpiring > 0 && ' · '}
+                {licenceExpiring > 0 && (
+                  <>
+                    {licenceExpiring} EXPIR{licenceExpiring === 1 ? 'ES' : 'E'}
+                    {licenceWarnings?.nearest
+                      ? licenceWarnings.nearest.daysLeft <= 0
+                        ? ' TODAY'
+                        : ` IN ${licenceWarnings.nearest.daysLeft} DAY${licenceWarnings.nearest.daysLeft === 1 ? '' : 'S'}`
+                      : ''}
+                  </>
+                )}
+                {' — OPEN TEAM → LICENCES'}
               </p>
             )}
           </Panel>

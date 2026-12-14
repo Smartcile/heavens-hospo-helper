@@ -11,6 +11,7 @@ import { BreachNoticesPanel } from '@/components/admin/BreachNoticesPanel'
 import { StaffBreachesPanel } from '@/components/admin/StaffBreachesPanel'
 import { PayrollClient } from '@/components/admin/PayrollClient'
 import { MeetingsClient } from '@/components/admin/MeetingsClient'
+import { LicenceRegisterClient } from '@/components/admin/LicenceRegisterClient'
 import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
 
 interface TeamClientProps {
@@ -23,6 +24,8 @@ interface TeamClientProps {
   canResolveStaffBreaches?: boolean
   canViewMeetings?: boolean
   canManageMeetings?: boolean
+  canViewLicences?: boolean
+  canEditLicences?: boolean
 }
 
 export function TeamClient({
@@ -35,12 +38,17 @@ export function TeamClient({
   canResolveStaffBreaches = false,
   canViewMeetings = false,
   canManageMeetings = false,
+  canViewLicences = false,
+  canEditLicences = false,
 }: TeamClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
   // Filter BEFORE resolveTab: a restricted manager opening a hidden
-  // ?tab=meetings URL falls back to STAFF rather than rendering an ungranted tab.
-  const tabs = canViewMeetings ? TEAM_TABS : TEAM_TABS.filter((t) => t.id !== 'meetings')
+  // ?tab=meetings / ?tab=licences URL falls back to STAFF rather than rendering
+  // an ungranted tab.
+  const tabs = TEAM_TABS.filter(
+    (t) => (t.id !== 'meetings' || canViewMeetings) && (t.id !== 'licences' || canViewLicences),
+  )
   const { tab } = resolveTab(tabs, searchParams.get('tab'), null)
 
   function go(nextTab: string) {
@@ -57,7 +65,20 @@ export function TeamClient({
       </div>
 
       <div className="flex-1 p-4 md:p-6">
-        {tab === 'staff' && <StaffClient {...venueProps} />}
+        {tab === 'staff' && (
+          <StaffClient
+            {...venueProps}
+            canViewLicences={canViewLicences}
+            canEditLicences={canEditLicences}
+          />
+        )}
+        {tab === 'licences' && (
+          <LicenceRegisterClient
+            {...venueProps}
+            canView={canViewLicences}
+            canEdit={canEditLicences}
+          />
+        )}
         {tab === 'roster' && <RosterClient {...venueProps} />}
         {tab === 'meetings' && (
           <MeetingsClient {...venueProps} canManage={canManageMeetings} />
