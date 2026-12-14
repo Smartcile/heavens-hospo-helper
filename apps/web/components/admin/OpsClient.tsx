@@ -35,6 +35,8 @@ interface OpsClientProps {
   canViewAutomation?: boolean
   /** Job definitions + saving an import preview as a change set. */
   canCreateAutomation?: boolean
+  /** Stock ledger preview (#116 Phase 0) — read-only, needs ops.inventory.view. */
+  canPreviewStock?: boolean
 }
 
 export function OpsClient({
@@ -47,6 +49,7 @@ export function OpsClient({
   canManageFtp = true,
   canViewAutomation = true,
   canCreateAutomation = true,
+  canPreviewStock = true,
 }: OpsClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -86,7 +89,9 @@ export function OpsClient({
         {area === 'customers' && (
           <CustomersClient {...venueProps} sub={sub} canManageFtp={canManageFtp} />
         )}
-        {area === 'inventory' && sub === 'inventory' && <InventoryClient {...venueProps} />}
+        {area === 'inventory' && sub === 'inventory' && (
+          <InventoryClient {...venueProps} canPreviewStock={canPreviewStock} />
+        )}
         {area === 'inventory' && sub === 'recipes' && <RecipesClient {...venueProps} />}
         {area === 'inventory' && sub === 'menu-items' && <MenuItemsClient {...venueProps} />}
         {area === 'inventory' && sub === 'pantry' && <PantryBibleClient {...venueProps} />}

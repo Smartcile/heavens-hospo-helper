@@ -16,6 +16,7 @@ import { MultiImagePicker } from '@/components/ui/MultiImagePicker'
 import { inventoryItemUsageKey } from '@/lib/image-annotations'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { summariseInventoryBlockers, type InventoryBlocker } from '@/lib/inventory-usage'
+import { StockPostingPreviewDrawer } from '@/components/admin/StockPostingPreviewDrawer'
 import type { FurnitureView } from '@hospo-ops/types'
 
 interface Category { id: string; name: string; isBuiltIn: boolean; venueId: string | null; tab: string | null; showDeepFields: boolean; showEquipmentFields: boolean }
@@ -49,10 +50,12 @@ interface PantryRef {
   weightPerUnitGrams: number | null; notes: string | null
 }
 
-export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string | null }) {
+export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPreviewStock = false }: { role: string; sessionVenueId: string; defaultVenueId?: string | null; canPreviewStock?: boolean }) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [categories, setCategories] = useState<Category[]>([])
   const [items, setItems] = useState<Item[]>([])
+  // Stock ledger preview (#116 Phase 0) — read-only, nothing is posted.
+  const [showStockPreview, setShowStockPreview] = useState(false)
   const [venueNames, setVenueNames] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [stock, setStock] = useState<StockSection[]>([])
@@ -476,6 +479,12 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
             ))}
           </Panel>
           <Button size="sm" onClick={() => { setEditingCat(null); setNewCatName(''); setNewCatTab('FOOD'); setShowCatModal(true) }} variant="ghost">+ CATEGORY</Button>
+          {canPreviewStock && (
+            <Button size="sm" onClick={() => setShowStockPreview(true)} variant="ghost"
+              title="READ-ONLY STOCK LEDGER PREVIEW — NOTHING IS DEDUCTED">
+              STOCK PREVIEW
+            </Button>
+          )}
           <Button size="sm" onClick={() => { if (!showDeleted) loadDeleted(); setShowDeleted(!showDeleted) }} variant="ghost">{showDeleted ? 'HIDE DELETED' : 'SHOW DELETED'}</Button>
         </div>
       </div>
@@ -1138,6 +1147,14 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
           </div>
         </div>
       </Modal>
+
+      {/* Stock ledger preview (#116 Phase 0) — READ ONLY, no posting. */}
+      <StockPostingPreviewDrawer
+        isOpen={showStockPreview}
+        onClose={() => setShowStockPreview(false)}
+        venueId={venueId}
+        canView={canPreviewStock}
+      />
 
       {/* Delete protection: the item is still referenced somewhere. */}
       <Modal isOpen={!!deleteBlocked} onClose={() => setDeleteBlocked(null)} title="ITEM IS STILL IN USE" size="md">

@@ -36,6 +36,9 @@ export default async function OpsPage() {
   }
   const canViewGuides = resolveAccess(access, 'training.playbook.view')
   const canCreateGuides = resolveAccess(access, 'training.playbook.create')
+  // Stock ledger preview (#116 Phase 0) — read-only, so the inventory VIEW grant
+  // is the only gate. Nothing is posted from this tab.
+  const canPreviewStock = resolveAccess(access, 'ops.inventory.view')
   // Supplier-document automation (#231 Phase A) — the tab shows a locked state
   // without VIEW; creating jobs or bridge change sets needs CREATE.
   const canViewAutomation = resolveAccess(access, 'ops.automation.view')
@@ -71,6 +74,7 @@ export default async function OpsPage() {
       canManageFtp={canManageFtp}
       canViewAutomation={canViewAutomation}
       canCreateAutomation={canCreateAutomation}
+      canPreviewStock={canPreviewStock}
     />
   )
 }
