@@ -2,6 +2,8 @@
 // browser UI and the server routes, so nothing here may touch Node crypto or
 // the database. The server half lives in `parking-kiosk.server.ts`.
 
+import { formatDateDMY } from './date-nav'
+
 export const KIOSK_COOKIE_NAME = 'hospo-parking-kiosk'
 export const KIOSK_COOKIE_MAX_AGE_DAYS = 30
 export const KIOSK_CODE_MIN_LENGTH = 6
@@ -97,6 +99,28 @@ export function formatKioskClock(date: Date, timezone: string): string {
     minute: '2-digit',
     hour12: false,
   }).format(date)
+}
+
+/**
+ * Scan2Pay renders an existing session's expiry as `13/12/2026 5:29:00 pm`.
+ * Show it day-first without the seconds so a guest can read it at arm's length.
+ * Anything that is not that shape comes back trimmed, never reformatted.
+ */
+export function formatVendorExpiry(raw: string | null | undefined): string {
+  const value = (raw ?? '').trim()
+  const match = value.match(
+    /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?$/i,
+  )
+  if (!match) return value
+
+  const [, day, month, year, hour, minute, meridiem] = match
+  let hour24 = Number(hour)
+  if (meridiem) {
+    const pm = meridiem.toLowerCase() === 'pm'
+    hour24 = (hour24 % 12) + (pm ? 12 : 0)
+  }
+  const key = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`
+  return `${formatDateDMY(key)} ${String(hour24).padStart(2, '0')}:${minute}`
 }
 
 /** Once-per-day messaging for the duplicate case. */

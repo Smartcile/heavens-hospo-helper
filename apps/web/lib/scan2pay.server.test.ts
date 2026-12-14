@@ -64,6 +64,23 @@ describe('fetchSelectTime', () => {
     expect(result.existing.active).toBe(true)
     expect(result.existing.transactionId).toBe('TX-1')
   })
+
+  it('honours a shorter timeout for a read-only probe', async () => {
+    // The worker duplicate probe passes a short timeout so a vendor outage
+    // cannot hold the 409 open. The mock only settles when the signal aborts.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_input: RequestInfo | URL, init?: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(new DOMException('The operation was aborted.', 'AbortError')),
+            )
+          }),
+      ),
+    )
+    await expect(fetchSelectTime(TARGET, 'STELLA', { timeoutMs: 5 })).rejects.toThrow(/abort/i)
+  })
 })
 
 describe('registerParking', () => {
@@ -267,7 +284,7 @@ describe('checkParking', () => {
       message: 'FORM READY',
       mode: 'READINESS',
       snippet: '',
-      existing: { active: false, transactionId: undefined, expiry: undefined },
+      existing: { active: false, transactionId: undefined, expiry: undefined, existingKind: null },
     })
     expect(mock).toHaveBeenCalledTimes(1)
   })

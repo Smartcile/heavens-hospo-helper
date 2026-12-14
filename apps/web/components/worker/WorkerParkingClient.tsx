@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Button } from '@/components/ui/Button'
+import type { ExistingSessionKind } from '@/lib/parking'
+import { formatVendorExpiry } from '@/lib/parking-kiosk'
 import { WorkerStaffPlateCard } from '@/components/worker/WorkerStaffPlateCard'
 
 interface ParkingRegistration {
@@ -42,6 +44,10 @@ interface Outcome {
   text: string
   registration?: ParkingRegistration
   extendUrl?: string
+  /** Vendor state for a duplicate: LIVE owes nothing yet, EXPIRED must pay via Extend Previous. */
+  existingKind?: ExistingSessionKind | null
+  /** The vendor's own expiry (raw Scan2Pay text); newer than our stored window. */
+  existingExpiry?: string | null
 }
 
 function pad(value: number): string {
@@ -137,6 +143,8 @@ export function WorkerParkingClient() {
           text: body.error || 'THIS PLATE IS ALREADY REGISTERED TODAY',
           registration: body.registration,
           extendUrl: body.extendUrl,
+          existingKind: body.existingKind ?? null,
+          existingExpiry: body.existingExpiry ?? null,
         })
         await load()
         return
@@ -149,6 +157,8 @@ export function WorkerParkingClient() {
           text: body.error || 'COULD NOT REGISTER PARKING',
           registration: body.registration,
           extendUrl: body.extendUrl,
+          existingKind: body.existingKind ?? null,
+          existingExpiry: body.existingExpiry ?? null,
         })
         if (body.registration) await load()
         return
@@ -159,6 +169,8 @@ export function WorkerParkingClient() {
         text: body.result?.message || 'PARKING REGISTERED',
         registration: body.registration,
         extendUrl: body.extendUrl,
+        existingKind: body.existingKind ?? null,
+        existingExpiry: body.existingExpiry ?? null,
       })
       setPlate('')
       setArrival(toLocalInputValue(new Date()))
@@ -195,6 +207,16 @@ export function WorkerParkingClient() {
   const registrations = data.registrations ?? []
   const health = data.health
   const warning = health && !health.ok
+  // The vendor's expiry is fresher than our stored window after an extension on
+  // Scan2Pay. Fall back to the registration's end time when it was not read.
+  const duplicateUntil =
+    outcome && outcome.kind === 'duplicate'
+      ? outcome.existingExpiry
+        ? formatVendorExpiry(outcome.existingExpiry)
+        : outcome.registration
+          ? formatTime(outcome.registration.expiresAt, timezone)
+          : ''
+      : ''
 
   return (
     <div className="min-h-screen bg-black p-4 pb-28 space-y-4">
@@ -316,10 +338,18 @@ export function WorkerParkingClient() {
           {outcome.registration && (
             <div className="font-mono text-xs text-white space-y-1">
               <div className="text-lg tracking-[0.2em]">{outcome.registration.licensePlate}</div>
-              <div className="text-grey-light">
-                UNTIL {formatTime(outcome.registration.expiresAt, timezone)}
-                {outcome.registration.confirmationRef ? ` · REF ${outcome.registration.confirmationRef}` : ''}
-              </div>
+              {outcome.kind !== 'duplicate' ? (
+                <div className="text-grey-light">
+                  UNTIL {formatTime(outcome.registration.expiresAt, timezone)}
+                  {outcome.registration.confirmationRef ? ` · REF ${outcome.registration.confirmationRef}` : ''}
+                </div>
+              ) : (
+                // The vendor state below is fresher than our stored window, so
+                // a duplicate never prints the app's own expiry here.
+                outcome.registration.confirmationRef && (
+                  <div className="text-grey-light">REF {outcome.registration.confirmationRef}</div>
+                )
+              )}
             </div>
           )}
 
@@ -327,16 +357,56 @@ export function WorkerParkingClient() {
             <p className="font-mono text-xs text-grey-light">{outcome.text}</p>
           )}
 
-          {outcome.extendUrl && (
-            <a
-              href={outcome.extendUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-block border border-grey-mid px-3 py-2 font-mono text-xs uppercase text-white hover:border-white transition-colors"
-            >
-              EXTEND ON SCAN2PAY ↗
-            </a>
-          )}
+          {outcome.extendUrl && outcome.kind === 'duplicate' && outcome.existingKind !== 'LIVE' ? (
+            <div className="space-y-2">
+              <p className="font-mono text-xs uppercase leading-relaxed text-warning">
+                ON SCAN2PAY CHOOSE EXTEND PREVIOUS — NEW SESSION STARTS A NEW VISIT — IT DOES NOT PAY FOR TIME ALREADY USED.
+              </p>
+              {duplicateUntil && (
+                <p className="font-mono text-xs uppercase text-grey-light">
+                  IT RAN UNTIL {duplicateUntil}.
+                </p>
+              )}
+              <div className="grid gap-2 sm:grid-cols-2">
+                <a
+                  href={outcome.extendUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex min-h-11 items-center border border-grey-mid px-3 py-2 font-mono text-xs uppercase text-white hover:border-white transition-colors"
+                >
+                  PAY FOR TIME USED ↗
+                </a>
+                <a
+                  href={outcome.extendUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex min-h-11 items-center border border-grey-mid px-3 py-2 font-mono text-xs uppercase text-white hover:border-white transition-colors"
+                >
+                  EXTEND MY SESSION ↗
+                </a>
+              </div>
+              <p className="font-mono text-2xs uppercase leading-relaxed text-grey-light">
+                PAY FOR TIME USED — SET PAID UNTIL TO NOW. EXTEND MY SESSION — SET PAID UNTIL TO
+                THE LEAVE TIME.
+              </p>
+            </div>
+          ) : outcome.extendUrl ? (
+            <div className="space-y-2">
+              {outcome.kind === 'duplicate' && duplicateUntil && (
+                <p className="font-mono text-xs uppercase text-warning">
+                  FREE UNTIL {duplicateUntil} — SET PAID UNTIL TO THE LEAVE TIME.
+                </p>
+              )}
+              <a
+                href={outcome.extendUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-block border border-grey-mid px-3 py-2 font-mono text-xs uppercase text-white hover:border-white transition-colors"
+              >
+                EXTEND ON SCAN2PAY ↗
+              </a>
+            </div>
+          ) : null}
         </div>
       )}
 

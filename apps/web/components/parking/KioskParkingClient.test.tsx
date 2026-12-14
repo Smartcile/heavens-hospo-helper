@@ -211,6 +211,9 @@ describe('KioskParkingClient — 90 minute', () => {
     expect(
       screen.getByAltText('QR code to open this parking session on your phone'),
     ).toBeInTheDocument()
+    expect(screen.getByText('SCAN ME WITH YOUR PHONE CAMERA TO VIEW OR EXTEND')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /PAY FOR TIME USED/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /EXTEND MY SESSION/ })).toBeNull()
 
     const body = JSON.parse(String(fetchMock.mock.calls[0][1].body))
     expect(body.licensePlate).toBe('QUZ69')
@@ -230,13 +233,14 @@ describe('KioskParkingClient — 90 minute', () => {
     expect(screen.queryByText('QUZ69')).toBeNull()
   })
 
-  it('shows the already-registered state', async () => {
+  it('shows the already-registered state with the two choices and no QR yet', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
         ...SUCCESS,
         status: 'ALREADY_ACTIVE',
         alreadyActive: true,
-        existingExpiry: '2026-11-12T23:00:00',
+        existingKind: 'EXPIRED',
+        existingExpiry: '12/11/2026 11:00:00 pm',
       }),
     )
     render(<KioskParkingClient config={CONFIG} />)
@@ -245,7 +249,147 @@ describe('KioskParkingClient — 90 minute', () => {
     fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
 
     expect(await screen.findByText('ALREADY REGISTERED')).toBeInTheDocument()
-    expect(screen.getByText(/ALREADY HAS A SESSION TODAY/)).toBeInTheDocument()
+    expect(screen.getByText(/SESSION TODAY THAT HAS ENDED/)).toBeInTheDocument()
+    expect(screen.getByText(/IT RAN UNTIL 12-11-2026 23:00/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /PAY FOR TIME USED/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /EXTEND MY SESSION/ })).toBeInTheDocument()
+    expect(screen.queryByAltText('QR code to open this parking session on your phone')).toBeNull()
+  })
+
+  it('walks an expired session through PAY FOR TIME USED and back to the choices', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        ...SUCCESS,
+        status: 'ALREADY_ACTIVE',
+        alreadyActive: true,
+        existingKind: 'EXPIRED',
+        existingExpiry: '12/11/2026 11:00:00 pm',
+      }),
+    )
+    render(<KioskParkingClient config={CONFIG} />)
+
+    typePlate('QUZ69')
+    fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
+    await screen.findByText('ALREADY REGISTERED')
+
+    fireEvent.click(screen.getByRole('button', { name: /PAY FOR TIME USED/ }))
+
+    expect(
+      screen.getByAltText('QR code to open this parking session on your phone'),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/CHOOSE EXTEND PREVIOUS/)).toBeInTheDocument()
+    expect(screen.getByText(/SET PAID UNTIL TO NOW/)).toBeInTheDocument()
+    expect(screen.getByText(/NEW SESSION STARTS A NEW PARKING SESSION/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'BACK' }))
+    expect(screen.queryByAltText('QR code to open this parking session on your phone')).toBeNull()
+    expect(screen.getByRole('button', { name: /PAY FOR TIME USED/ })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /EXTEND MY SESSION/ }))
+    expect(screen.getByText(/CHOOSE EXTEND PREVIOUS/)).toBeInTheDocument()
+    expect(screen.getByText(/SET PAID UNTIL TO WHEN YOU'LL LEAVE/)).toBeInTheDocument()
+  })
+
+  it('offers one EXTEND MY SESSION card while the free session is live', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        ...SUCCESS,
+        status: 'ALREADY_ACTIVE',
+        alreadyActive: true,
+        existingKind: 'LIVE',
+        existingExpiry: '12/11/2026 11:00:00 pm',
+      }),
+    )
+    render(<KioskParkingClient config={CONFIG} />)
+
+    typePlate('QUZ69')
+    fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
+
+    expect(await screen.findByText('ALREADY REGISTERED')).toBeInTheDocument()
+    expect(screen.getByText(/FREE SESSION RUNS UNTIL 12-11-2026 23:00/)).toBeInTheDocument()
+    expect(screen.getByText(/NOTHING TO PAY YET/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /PAY FOR TIME USED/ })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /EXTEND MY SESSION/ }))
+
+    expect(
+      screen.getByAltText('QR code to open this parking session on your phone'),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/ONLY BE CHARGED FOR THE EXTRA TIME/)).toBeInTheDocument()
+    expect(screen.queryByText(/NEW SESSION STARTS/)).toBeNull()
+  })
+
+  it('defaults to the two choices with neutral wording when the vendor state is unknown', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        ...SUCCESS,
+        status: 'ALREADY_ACTIVE',
+        alreadyActive: true,
+        existingKind: null,
+        existingExpiry: '12/11/2026 11:00:00 pm',
+      }),
+    )
+    render(<KioskParkingClient config={CONFIG} />)
+
+    typePlate('QUZ69')
+    fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
+
+    expect(await screen.findByText('ALREADY REGISTERED')).toBeInTheDocument()
+    expect(screen.getByText('THIS PLATE ALREADY HAS A SESSION TODAY')).toBeInTheDocument()
+    expect(screen.queryByText(/THAT HAS ENDED/)).toBeNull()
+    expect(screen.queryByText(/IT RAN UNTIL/)).toBeNull()
+    expect(screen.getByRole('button', { name: /PAY FOR TIME USED/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /EXTEND MY SESSION/ })).toBeInTheDocument()
+  })
+
+  it('clears the chosen option on START AGAIN', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        ...SUCCESS,
+        status: 'ALREADY_ACTIVE',
+        alreadyActive: true,
+        existingKind: 'EXPIRED',
+        existingExpiry: '12/11/2026 11:00:00 pm',
+      }),
+    )
+    render(<KioskParkingClient config={CONFIG} />)
+
+    typePlate('QUZ69')
+    fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
+    await screen.findByText('ALREADY REGISTERED')
+    fireEvent.click(screen.getByRole('button', { name: /PAY FOR TIME USED/ }))
+    expect(screen.getByText(/SET PAID UNTIL TO NOW/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'START AGAIN' }))
+    expect(screen.getByText('ENTER YOUR NUMBER PLATE')).toBeInTheDocument()
+
+    typePlate('QUZ69')
+    fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
+    await screen.findByText('ALREADY REGISTERED')
+    expect(screen.getByRole('button', { name: /PAY FOR TIME USED/ })).toBeInTheDocument()
+    expect(screen.queryByAltText('QR code to open this parking session on your phone')).toBeNull()
+  })
+
+  it('keeps the reset countdown running on the choice step', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        ...SUCCESS,
+        status: 'ALREADY_ACTIVE',
+        alreadyActive: true,
+        existingKind: 'EXPIRED',
+      }),
+    )
+    render(<KioskParkingClient config={{ ...CONFIG, resetSeconds: 1 }} />)
+
+    typePlate('QUZ69')
+    fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
+    await screen.findByText('ALREADY REGISTERED')
+
+    await waitFor(
+      () => expect(screen.getByText('ENTER YOUR NUMBER PLATE')).toBeInTheDocument(),
+      { timeout: 3000 },
+    )
+    expect(screen.queryByText('QUZ69')).toBeNull()
   })
 
   it('clears itself when the visible timer ends', async () => {

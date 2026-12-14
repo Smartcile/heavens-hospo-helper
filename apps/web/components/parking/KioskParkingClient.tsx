@@ -1,10 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ExistingSessionKind } from '@/lib/parking'
 import {
   EMPTY_ADMIN_TAP_STATE,
   appendPlateKey,
   formatKioskCountdown,
+  formatVendorExpiry,
   kioskCountdownProgress,
   registerAdminTap,
   removeLastPlateKey,
@@ -64,6 +66,8 @@ interface KioskResult {
   endTime: string | null
   expiresAt?: string | null
   existingExpiry?: string | null
+  /** LIVE = free session still running; EXPIRED = time already used. */
+  existingKind?: ExistingSessionKind | null
   alreadyActive?: boolean
   qrDataUrl: string | null
   linkUrl: string | null
@@ -99,6 +103,7 @@ interface CredentialView {
 type GuestStage = 'entry' | 'submitting' | 'result'
 type FourStage = 'type' | 'credential' | 'member' | 'plate' | 'claiming' | 'result' | 'ask'
 type Tab = 'guest' | 'four'
+type GuestChoice = 'PAY' | 'EXTEND'
 
 const GUEST_RESULT_TIMEOUT_MS = 20_000
 const FOUR_RESULT_TIMEOUT_MS = 100_000
@@ -106,6 +111,23 @@ const HOLD_EXIT_MS = 5_000
 const FALLBACK_IDLE_RESET_MS = 5 * 60_000
 
 const HOLD_LABEL = 'SPEAK WITH STAFF IF YOU NEED HELP'
+
+// Already-registered copy (decisions from #346; the vendor buttons are
+// "New Session" and "Extend Previous" — Extend Previous is the one that pays
+// for time already used).
+const PAY_TIME_COPY = `YOU'RE LEAVING. ON SCAN2PAY CHOOSE EXTEND PREVIOUS, THEN SET PAID UNTIL TO NOW.`
+const EXTEND_EXPIRED_COPY = `STAYING LONGER? CHOOSE EXTEND PREVIOUS, THEN SET PAID UNTIL TO WHEN YOU'LL LEAVE.`
+const EXTEND_LIVE_COPY =
+  'SET PAID UNTIL TO WHEN YOU WILL LEAVE — YOU WILL ONLY BE CHARGED FOR THE EXTRA TIME.'
+const NEW_SESSION_WARNING =
+  'NEW SESSION STARTS A NEW PARKING SESSION FROM NOW — IT DOES NOT PAY FOR TIME YOU HAVE ALREADY USED.'
+
+function liveSessionCopy(expiry: string | null | undefined): string {
+  const until = formatVendorExpiry(expiry)
+  return until
+    ? `YOUR FREE SESSION RUNS UNTIL ${until}. NOTHING TO PAY YET — IF YOU'RE LEAVING NOW, YOU DON'T NEED TO DO ANYTHING.`
+    : `YOUR FREE SESSION IS STILL RUNNING. NOTHING TO PAY YET — IF YOU'RE LEAVING NOW, YOU DON'T NEED TO DO ANYTHING.`
+}
 
 function appendDigit(value: string, key: string, max = 8): string {
   const digits = String(key).replace(/\D/g, '')
@@ -173,6 +195,7 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
   const [guestStage, setGuestStage] = useState<GuestStage>('entry')
   const [guestPlate, setGuestPlate] = useState('')
   const [guestResult, setGuestResult] = useState<KioskResult | null>(null)
+  const [guestChoice, setGuestChoice] = useState<GuestChoice | null>(null)
   const [guestError, setGuestError] = useState('')
   const [guestSeconds, setGuestSeconds] = useState(config.resetSeconds)
   const guestAbort = useRef<AbortController | null>(null)
@@ -217,6 +240,7 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
     guestAbort.current?.abort()
     setGuestPlate('')
     setGuestResult(null)
+    setGuestChoice(null)
     setGuestError('')
     setGuestSeconds(config.resetSeconds)
     setGuestStage('entry')
@@ -755,6 +779,18 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
       : guestResult?.status === 'ALREADY_ACTIVE'
         ? 'ALREADY REGISTERED'
         : 'COULD NOT REGISTER'
+  const guestDuplicate = guestResult?.status === 'ALREADY_ACTIVE'
+  // A live session owes nothing yet, so it gets one extension card. Anything
+  // else (expired, or a vendor state we could not read) gets the two choices.
+  const guestLive = guestDuplicate && guestResult?.existingKind === 'LIVE'
+  const guestQrInstruction =
+    guestChoice === 'PAY'
+      ? PAY_TIME_COPY
+      : guestChoice === 'EXTEND'
+        ? guestLive
+          ? EXTEND_LIVE_COPY
+          : EXTEND_EXPIRED_COPY
+        : 'SCAN ME WITH YOUR PHONE CAMERA TO VIEW OR EXTEND'
 
   const keypadScreen =
     (tab === 'guest' && guestStage !== 'result') ||
@@ -863,37 +899,108 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
                   {guestResult.plate}
                 </p>
 
-                {guestResult.status === 'CONFIRMED' && guestResult.endTime && (
-                  <p className="text-center font-mono text-xl uppercase tracking-wider text-white">
-                    FREE PARKING UNTIL{' '}
-                    <span className="font-bold text-success">{guestResult.endTime}</span>
-                  </p>
-                )}
-                {guestResult.status === 'ALREADY_ACTIVE' && (
-                  <p className="text-center font-mono text-lg uppercase tracking-wider text-white">
-                    THIS PLATE ALREADY HAS A SESSION TODAY
-                    {guestResult.existingExpiry ? ` — UNTIL ${guestResult.existingExpiry}` : ''}
-                  </p>
-                )}
-                {guestResult.status === 'FAILED' && (
-                  <p className="text-center font-mono text-lg uppercase text-danger">
-                    {guestResult.message || 'PLEASE SPEAK WITH STAFF'}
-                  </p>
-                )}
+                {guestDuplicate && guestChoice === null ? (
+                  guestLive ? (
+                    <div className="flex w-full max-w-xl flex-col gap-3">
+                      <p className="text-center font-mono text-lg uppercase leading-relaxed tracking-wider text-white">
+                        {liveSessionCopy(guestResult.existingExpiry)}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setGuestChoice('EXTEND')}
+                        className="min-h-16 w-full border border-white bg-white px-4 py-5 font-mono text-xl font-bold uppercase tracking-widest text-black"
+                      >
+                        EXTEND MY SESSION
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex w-full max-w-xl flex-col gap-2">
+                      {guestResult.existingKind === 'EXPIRED' ? (
+                        <p className="text-center font-mono text-lg uppercase tracking-wider text-white">
+                          THIS PLATE HAS A SESSION TODAY THAT HAS ENDED
+                          {guestResult.existingExpiry
+                            ? ` — IT RAN UNTIL ${formatVendorExpiry(guestResult.existingExpiry)}`
+                            : ''}
+                        </p>
+                      ) : (
+                        // The vendor state could not be read: do not claim the
+                        // session has ended, just offer both safe choices.
+                        <p className="text-center font-mono text-lg uppercase tracking-wider text-white">
+                          THIS PLATE ALREADY HAS A SESSION TODAY
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setGuestChoice('PAY')}
+                        className="min-h-16 w-full border-2 border-white px-4 py-4 text-left"
+                      >
+                        <span className="block font-mono text-xl font-bold uppercase tracking-widest text-white">
+                          PAY FOR TIME USED
+                        </span>
+                        <span className="mt-1 block font-mono text-xs uppercase leading-relaxed text-grey-light">
+                          {PAY_TIME_COPY}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGuestChoice('EXTEND')}
+                        className="min-h-16 w-full border-2 border-white px-4 py-4 text-left"
+                      >
+                        <span className="block font-mono text-xl font-bold uppercase tracking-widest text-white">
+                          EXTEND MY SESSION
+                        </span>
+                        <span className="mt-1 block font-mono text-xs uppercase leading-relaxed text-grey-light">
+                          {EXTEND_EXPIRED_COPY}
+                        </span>
+                      </button>
+                      <p className="text-center font-mono text-xs uppercase leading-relaxed text-warning">
+                        {NEW_SESSION_WARNING}
+                      </p>
+                    </div>
+                  )
+                ) : (
+                  <>
+                    {guestResult.status === 'CONFIRMED' && guestResult.endTime && (
+                      <p className="text-center font-mono text-xl uppercase tracking-wider text-white">
+                        FREE PARKING UNTIL{' '}
+                        <span className="font-bold text-success">{guestResult.endTime}</span>
+                      </p>
+                    )}
+                    {guestResult.status === 'FAILED' && (
+                      <p className="text-center font-mono text-lg uppercase text-danger">
+                        {guestResult.message || 'PLEASE SPEAK WITH STAFF'}
+                      </p>
+                    )}
 
-                {guestResult.qrDataUrl && (
-                  <div className="flex flex-col items-center gap-2 rounded-sm bg-white p-2">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={guestResult.qrDataUrl}
-                      alt="QR code to open this parking session on your phone"
-                      className="h-40 w-40 md:h-48 md:w-48"
-                    />
-                  </div>
+                    {guestResult.qrDataUrl && (
+                      <div className="flex flex-col items-center gap-2 rounded-sm bg-white p-2">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={guestResult.qrDataUrl}
+                          alt="QR code to open this parking session on your phone"
+                          className="h-40 w-40 md:h-48 md:w-48"
+                        />
+                      </div>
+                    )}
+                    <p className="max-w-md text-center font-mono text-sm uppercase leading-relaxed text-grey-light">
+                      {guestQrInstruction}
+                    </p>
+                    {guestDuplicate && !guestLive && (
+                      <p className="max-w-md text-center font-mono text-xs uppercase leading-relaxed text-warning">
+                        {NEW_SESSION_WARNING}
+                      </p>
+                    )}
+                    {guestDuplicate && (
+                      <button
+                        type="button"
+                        onClick={() => setGuestChoice(null)}
+                        className="min-h-11 w-full max-w-md border border-grey-mid py-3 font-mono text-sm uppercase tracking-wider text-grey-light"
+                      >
+                        BACK
+                      </button>
+                    )}
+                  </>
                 )}
-                <p className="max-w-md text-center font-mono text-sm uppercase leading-relaxed text-grey-light">
-                  SCAN ME WITH YOUR PHONE CAMERA TO VIEW OR EXTEND
-                </p>
 
                 <div className="w-full max-w-md">
                   <div className="h-3 w-full border border-grey-mid bg-grey-dark">

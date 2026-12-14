@@ -7,6 +7,7 @@ import {
   describeKioskResult,
   formatKioskClock,
   formatKioskCountdown,
+  formatVendorExpiry,
   isValidKioskCode,
   kioskCodeError,
   kioskCountdownProgress,
@@ -73,6 +74,19 @@ describe('labels', () => {
     expect(describeKioskResult('CONFIRMED')).toBe('REGISTERED')
     expect(describeKioskResult('ALREADY_ACTIVE')).toBe('ALREADY REGISTERED')
     expect(describeKioskResult('FAILED')).toBe('COULD NOT REGISTER')
+  })
+
+  it('rewrites the vendor expiry day-first without seconds', () => {
+    expect(formatVendorExpiry('13/12/2026 5:29:00 pm')).toBe('13-12-2026 17:29')
+    expect(formatVendorExpiry('01/01/2027 9:05:00 am')).toBe('01-01-2027 09:05')
+    expect(formatVendorExpiry('14/12/2026 12:08:01 pm')).toBe('14-12-2026 12:08')
+    expect(formatVendorExpiry('14/12/2026 12:30:00 pm')).toBe('14-12-2026 12:30')
+  })
+
+  it('leaves an unrecognised or missing vendor expiry untouched', () => {
+    expect(formatVendorExpiry('2026-12-13T17:29:00')).toBe('2026-12-13T17:29:00')
+    expect(formatVendorExpiry(null)).toBe('')
+    expect(formatVendorExpiry(undefined)).toBe('')
   })
 })
 

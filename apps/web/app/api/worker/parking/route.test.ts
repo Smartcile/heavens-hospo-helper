@@ -1,20 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { getWorkerSession, registerParking, parkingHealthForVenue, prisma } = vi.hoisted(() => ({
-  getWorkerSession: vi.fn(),
-  registerParking: vi.fn(),
-  parkingHealthForVenue: vi.fn(),
-  prisma: {
-    parkingConfig: { findUnique: vi.fn() },
-    parkingRegistration: { findMany: vi.fn(), create: vi.fn() },
-    venue: { findUnique: vi.fn() },
-    ftpSettings: { findUnique: vi.fn() },
-  },
-}))
+const { getWorkerSession, registerParking, fetchSelectTime, parkingHealthForVenue, prisma } =
+  vi.hoisted(() => ({
+    getWorkerSession: vi.fn(),
+    registerParking: vi.fn(),
+    fetchSelectTime: vi.fn(),
+    parkingHealthForVenue: vi.fn(),
+    prisma: {
+      parkingConfig: { findUnique: vi.fn() },
+      parkingRegistration: { findMany: vi.fn(), create: vi.fn() },
+      venue: { findUnique: vi.fn() },
+      ftpSettings: { findUnique: vi.fn() },
+    },
+  }))
 
 vi.mock('@/lib/worker-session', () => ({ getWorkerSession }))
-vi.mock('@/lib/scan2pay.server', () => ({ registerParking }))
+vi.mock('@/lib/scan2pay.server', () => ({ registerParking, fetchSelectTime }))
 vi.mock('@/lib/parking-health.server', () => ({ parkingHealthForVenue }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 
@@ -65,6 +67,15 @@ beforeEach(() => {
     confirmationRef: '12345',
     snippet: 'Success',
     httpStatus: 200,
+  })
+  fetchSelectTime.mockResolvedValue({
+    ok: true,
+    status: 200,
+    url: 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69',
+    html: '',
+    token: 'token',
+    jar: {},
+    existing: { active: true, existingKind: 'EXPIRED', expiry: '2026-11-12T23:00:00' },
   })
   parkingHealthForVenue.mockResolvedValue({ ok: true, stale: false, message: 'FORM READY' })
 })
@@ -123,7 +134,7 @@ describe('POST /api/worker/parking', () => {
     expect(registerParking).not.toHaveBeenCalled()
   })
 
-  it('blocks a plate already registered today and returns the extend link', async () => {
+  it('blocks a plate already registered today and returns the vendor state', async () => {
     prisma.parkingRegistration.findMany.mockResolvedValue([
       { id: 'r0', createdAt: new Date(), status: 'CONFIRMED', licensePlate: 'QUZ69' },
     ])
@@ -135,7 +146,64 @@ describe('POST /api/worker/parking', () => {
     expect(body.registration.id).toBe('r0')
     expect(body.extendUrl).toContain('/Parking/SelectTime?')
     expect(body.extendUrl).toContain('LicensePlate=QUZ69')
+    expect(body.existingKind).toBe('EXPIRED')
+    expect(body.existingExpiry).toBe('2026-11-12T23:00:00')
+    expect(fetchSelectTime).toHaveBeenCalledWith(
+      expect.objectContaining({ carparkId: 19, durationMinutes: 90 }),
+      'QUZ69',
+      { timeoutMs: 4000 },
+    )
     expect(registerParking).not.toHaveBeenCalled()
+  })
+
+  it('reports a live duplicate as LIVE so nothing-to-pay copy is shown', async () => {
+    prisma.parkingRegistration.findMany.mockResolvedValue([
+      { id: 'r0', createdAt: new Date(), status: 'CONFIRMED', licensePlate: 'QUZ69' },
+    ])
+    fetchSelectTime.mockResolvedValue({
+      ok: true,
+      status: 200,
+      url: '',
+      html: '',
+      token: 'token',
+      jar: {},
+      existing: { active: true, existingKind: 'LIVE', expiry: '2026-11-12T23:00:00' },
+    })
+
+    const res = await POST(post({ licensePlate: 'QUZ69', arrivedAt: new Date().toISOString() }))
+    const body = await res.json()
+    expect(res.status).toBe(409)
+    expect(body.existingKind).toBe('LIVE')
+  })
+
+  it('falls back to the registration window when the vendor probe fails', async () => {
+    prisma.parkingRegistration.findMany.mockResolvedValue([
+      { id: 'r0', createdAt: new Date(), status: 'CONFIRMED', licensePlate: 'QUZ69' },
+    ])
+    fetchSelectTime.mockRejectedValue(new Error('network down'))
+
+    const res = await POST(post({ licensePlate: 'QUZ69', arrivedAt: new Date().toISOString() }))
+    const body = await res.json()
+    expect(res.status).toBe(409)
+    expect(body.existingKind).toBe('EXPIRED')
+  })
+
+  it('falls back to LIVE when the probe fails and the free window is still open', async () => {
+    prisma.parkingRegistration.findMany.mockResolvedValue([
+      {
+        id: 'r0',
+        createdAt: new Date(),
+        expiresAt: new Date(Date.now() + 30 * 60 * 1000),
+        status: 'CONFIRMED',
+        licensePlate: 'QUZ69',
+      },
+    ])
+    fetchSelectTime.mockRejectedValue(new Error('network down'))
+
+    const res = await POST(post({ licensePlate: 'QUZ69', arrivedAt: new Date().toISOString() }))
+    const body = await res.json()
+    expect(res.status).toBe(409)
+    expect(body.existingKind).toBe('LIVE')
   })
 
   it('registers the plate, persists the result and returns the extend link', async () => {
@@ -164,6 +232,7 @@ describe('POST /api/worker/parking', () => {
     expect(body.result.status).toBe('CONFIRMED')
     expect(body.registration.id).toBe('r1')
     expect(body.extendUrl).toContain('LicensePlate=QUZ69')
+    expect(body.existingKind).toBeNull()
   })
 
   it('returns 502 when Scan2Pay does not confirm', async () => {

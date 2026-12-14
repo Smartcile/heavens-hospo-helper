@@ -623,7 +623,11 @@ routes return 403.
   it and can reveal it later), and for the hardest lock turn on iPad **Guided
   Access**. A guest taps their plate on the big keypad, sees the end time and a
   large QR code to view or extend, and the screen clears itself on a visible
-  timer.
+  timer. A plate that is already registered gets the matching choice: one
+  **EXTEND MY SESSION** card while the free session is still running, or
+  **PAY FOR TIME USED** / **EXTEND MY SESSION** once it has ended (both use
+  Scan2Pay&rsquo;s **EXTEND PREVIOUS**; **NEW SESSION** starts a fresh visit and
+  does not pay for time already used).
 - **Five credentials** — the kiosk code, a member's membership number, the
   per-type **kiosk event PIN**, the per-type **guest link PIN**, and the per-type
   **admin PIN**. Admins set and reveal every PIN/code except the admin PIN;
