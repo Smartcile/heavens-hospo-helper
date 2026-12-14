@@ -295,6 +295,56 @@ describe('WorkerTipsClient', () => {
     await waitFor(() => expect(screen.getByText('ACCESS DENIED — MANAGERS ONLY')).toBeTruthy())
   })
 
+  it('shows REVERT TO APPROVED on issued rows only, and only with canIssue', async () => {
+    globalThis.fetch = vi.fn(() => json({ periods: [PERIOD] })) as unknown as typeof fetch
+
+    const withIssue = render(<WorkerTipsClient canApprove canIssue />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+    expect(screen.getAllByText('REVERT TO APPROVED')).toHaveLength(1)
+    withIssue.unmount()
+
+    const withoutIssue = render(<WorkerTipsClient canApprove canIssue={false} />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+    expect(screen.queryByText('REVERT TO APPROVED')).toBeNull()
+    withoutIssue.unmount()
+  })
+
+  it('requires a reason in the revert modal and posts it to the revert route', async () => {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (String(url) === '/api/worker/tips') return json({ periods: [PERIOD] })
+      if (String(url).includes('/revert-issue')) return json({ share: { id: 'r1', status: 'APPROVED' } })
+      return json({})
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    render(<WorkerTipsClient canApprove canIssue />)
+    await waitFor(() => expect(screen.getByText('REVERT TO APPROVED')).toBeTruthy())
+    fireEvent.click(screen.getByText('REVERT TO APPROVED'))
+
+    // The confirmation names the person and the amount.
+    expect(screen.getByText('REVERT LIAM SMITH · $50.00?')).toBeTruthy()
+    expect(screen.getByText(/ONLY IF THE MONEY WAS NOT HANDED OUT/)).toBeTruthy()
+
+    fireEvent.click(screen.getByText('REVERT'))
+    await waitFor(() => expect(screen.getByText('A REASON IS REQUIRED')).toBeTruthy())
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/revert-issue'))).toBe(false)
+
+    fireEvent.change(screen.getByLabelText('Revert reason'), { target: { value: 'WRONG TAP' } })
+    fireEvent.click(screen.getByText('REVERT'))
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u]) => String(u).includes('/revert-issue'))
+      expect(call).toBeTruthy()
+      expect(String(call![0])).toBe('/api/worker/tips/r1/revert-issue')
+      const body = JSON.parse((call![1] as RequestInit).body as string)
+      expect(body.reason).toBe('WRONG TAP')
+    })
+    // A successful revert reloads the desk.
+    expect(
+      fetchMock.mock.calls.filter(([u]) => String(u) === '/api/worker/tips').length,
+    ).toBeGreaterThanOrEqual(2)
+  })
+
   it('shows per-person notes only after SHOW NOTES is toggled', async () => {
     const fetchMock = vi.fn((url: string) => {
       if (String(url) === '/api/worker/tips?notes=1') {
