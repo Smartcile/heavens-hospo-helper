@@ -96,6 +96,7 @@ async function fetchPage(
   jar: CookieJar,
   init?: RequestInit,
   redirects = 0,
+  timeoutMs = TIMEOUT_MS,
 ): Promise<PageResult> {
   const headers = new Headers(init?.headers)
   headers.set('Accept', 'text/html,application/xhtml+xml')
@@ -106,7 +107,7 @@ async function fetchPage(
     headers,
     redirect: 'manual',
     cache: 'no-store',
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   })
 
   const nextJar = applySetCookies(jar, setCookiesFrom(res))
@@ -118,7 +119,7 @@ async function fetchPage(
     const nextInit: RequestInit = preserveMethod
       ? { ...init }
       : { method: 'GET', headers: { Referer: url } }
-    return fetchPage(nextUrl, nextJar, nextInit, redirects + 1)
+    return fetchPage(nextUrl, nextJar, nextInit, redirects + 1, timeoutMs)
   }
 
   const html = await res.text()
@@ -247,8 +248,16 @@ async function completePayment(
   }
 }
 
-/** GET the SelectTime page for a plate, capturing the antiforgery cookie + token. */
-export async function fetchSelectTime(target: ParkingTarget, rawPlate: string): Promise<SelectTimeResult> {
+/**
+ * GET the SelectTime page for a plate, capturing the antiforgery cookie + token.
+ * `timeoutMs` lets a read-only duplicate probe fail fast; the default is the
+ * shared request timeout.
+ */
+export async function fetchSelectTime(
+  target: ParkingTarget,
+  rawPlate: string,
+  options?: { timeoutMs?: number },
+): Promise<SelectTimeResult> {
   const plate = normalisePlate(rawPlate)
   const url = buildSelectTimeUrl({
     baseUrl: target.baseUrl,
@@ -256,9 +265,15 @@ export async function fetchSelectTime(target: ParkingTarget, rawPlate: string): 
     carparkName: target.carparkName,
     plate,
   })
-  const page = await fetchPage(url, {}, {
-    headers: { Referer: `${target.baseUrl}/Parking/Scan?carparkId=${target.carparkId}` },
-  })
+  const page = await fetchPage(
+    url,
+    {},
+    {
+      headers: { Referer: `${target.baseUrl}/Parking/Scan?carparkId=${target.carparkId}` },
+    },
+    0,
+    options?.timeoutMs,
+  )
   return {
     ok: page.ok,
     status: page.status,

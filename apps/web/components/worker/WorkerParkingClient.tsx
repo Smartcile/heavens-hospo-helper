@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Button } from '@/components/ui/Button'
 import type { ExistingSessionKind } from '@/lib/parking'
+import { formatVendorExpiry } from '@/lib/parking-kiosk'
 import { WorkerStaffPlateCard } from '@/components/worker/WorkerStaffPlateCard'
 
 interface ParkingRegistration {
@@ -45,6 +46,8 @@ interface Outcome {
   extendUrl?: string
   /** Vendor state for a duplicate: LIVE owes nothing yet, EXPIRED must pay via Extend Previous. */
   existingKind?: ExistingSessionKind | null
+  /** The vendor's own expiry (raw Scan2Pay text); newer than our stored window. */
+  existingExpiry?: string | null
 }
 
 function pad(value: number): string {
@@ -141,6 +144,7 @@ export function WorkerParkingClient() {
           registration: body.registration,
           extendUrl: body.extendUrl,
           existingKind: body.existingKind ?? null,
+          existingExpiry: body.existingExpiry ?? null,
         })
         await load()
         return
@@ -154,6 +158,7 @@ export function WorkerParkingClient() {
           registration: body.registration,
           extendUrl: body.extendUrl,
           existingKind: body.existingKind ?? null,
+          existingExpiry: body.existingExpiry ?? null,
         })
         if (body.registration) await load()
         return
@@ -165,6 +170,7 @@ export function WorkerParkingClient() {
         registration: body.registration,
         extendUrl: body.extendUrl,
         existingKind: body.existingKind ?? null,
+        existingExpiry: body.existingExpiry ?? null,
       })
       setPlate('')
       setArrival(toLocalInputValue(new Date()))
@@ -201,6 +207,16 @@ export function WorkerParkingClient() {
   const registrations = data.registrations ?? []
   const health = data.health
   const warning = health && !health.ok
+  // The vendor's expiry is fresher than our stored window after an extension on
+  // Scan2Pay. Fall back to the registration's end time when it was not read.
+  const duplicateUntil =
+    outcome && outcome.kind === 'duplicate'
+      ? outcome.existingExpiry
+        ? formatVendorExpiry(outcome.existingExpiry)
+        : outcome.registration
+          ? formatTime(outcome.registration.expiresAt, timezone)
+          : ''
+      : ''
 
   return (
     <div className="min-h-screen bg-black p-4 pb-28 space-y-4">
@@ -336,8 +352,13 @@ export function WorkerParkingClient() {
           {outcome.extendUrl && outcome.kind === 'duplicate' && outcome.existingKind !== 'LIVE' ? (
             <div className="space-y-2">
               <p className="font-mono text-xs uppercase leading-relaxed text-warning">
-                ON SCAN2PAY CHOOSE EXTEND PREVIOUS — NEW SESSION STARTS A NEW VISIT FROM NOW.
+                ON SCAN2PAY CHOOSE EXTEND PREVIOUS — NEW SESSION STARTS A NEW VISIT — IT DOES NOT PAY FOR TIME ALREADY USED.
               </p>
+              {duplicateUntil && (
+                <p className="font-mono text-xs uppercase text-grey-light">
+                  IT RAN UNTIL {duplicateUntil}.
+                </p>
+              )}
               <div className="grid gap-2 sm:grid-cols-2">
                 <a
                   href={outcome.extendUrl}
@@ -363,10 +384,9 @@ export function WorkerParkingClient() {
             </div>
           ) : outcome.extendUrl ? (
             <div className="space-y-2">
-              {outcome.kind === 'duplicate' && outcome.registration && (
+              {outcome.kind === 'duplicate' && duplicateUntil && (
                 <p className="font-mono text-xs uppercase text-warning">
-                  FREE UNTIL {formatTime(outcome.registration.expiresAt, timezone)} — SET PAID
-                  UNTIL TO THE LEAVE TIME.
+                  FREE UNTIL {duplicateUntil} — SET PAID UNTIL TO THE LEAVE TIME.
                 </p>
               )}
               <a

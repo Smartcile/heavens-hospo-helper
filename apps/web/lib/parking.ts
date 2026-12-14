@@ -255,10 +255,13 @@ export function detectExistingSession(html: string): ExistingSession {
 }
 
 /**
- * The vendor page is authoritative when it loads. If the probe failed (or the
- * page did not identify the state) fall back to our own registration window: a
- * session still inside it is live, anything else is treated as expired — never
- * offer "pay for time used" while nothing is owed.
+ * Best-effort label for a duplicate registration. The vendor page is
+ * authoritative: a LIVE session opens in extension mode and an EXPIRED one
+ * renders the previous-session notice, so use that state when it was read.
+ * Otherwise fall back to our own registration window (still inside it → LIVE).
+ * The fallback can be stale — for example after an extension made on Scan2Pay —
+ * so it only decides which copy and actions to show. The vendor remains the
+ * authority on what is actually owed.
  */
 export function resolveExistingKind(args: {
   existingKind?: ExistingSessionKind | null

@@ -915,12 +915,20 @@ export function KioskParkingClient({ config }: { config: KioskParkingConfig }) {
                     </div>
                   ) : (
                     <div className="flex w-full max-w-xl flex-col gap-2">
-                      <p className="text-center font-mono text-lg uppercase tracking-wider text-white">
-                        THIS PLATE HAS A SESSION TODAY THAT HAS ENDED
-                        {guestResult.existingExpiry
-                          ? ` — IT RAN UNTIL ${formatVendorExpiry(guestResult.existingExpiry)}`
-                          : ''}
-                      </p>
+                      {guestResult.existingKind === 'EXPIRED' ? (
+                        <p className="text-center font-mono text-lg uppercase tracking-wider text-white">
+                          THIS PLATE HAS A SESSION TODAY THAT HAS ENDED
+                          {guestResult.existingExpiry
+                            ? ` — IT RAN UNTIL ${formatVendorExpiry(guestResult.existingExpiry)}`
+                            : ''}
+                        </p>
+                      ) : (
+                        // The vendor state could not be read: do not claim the
+                        // session has ended, just offer both safe choices.
+                        <p className="text-center font-mono text-lg uppercase tracking-wider text-white">
+                          THIS PLATE ALREADY HAS A SESSION TODAY
+                        </p>
+                      )}
                       <button
                         type="button"
                         onClick={() => setGuestChoice('PAY')}

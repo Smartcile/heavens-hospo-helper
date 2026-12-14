@@ -15,6 +15,9 @@ import { fetchSelectTime, registerParking } from '@/lib/scan2pay.server'
 import { parkingHealthForVenue } from '@/lib/parking-health.server'
 
 const BLOCKING_STATUSES = ['CONFIRMED', 'ALREADY_ACTIVE'] as const
+// A duplicate labels the card from the vendor page. Keep the stall short: a
+// vendor outage must not hold the 409 for the full shared timeout.
+const DUPLICATE_PROBE_TIMEOUT_MS = 4_000
 
 export async function GET() {
   const session = await getWorkerSession()
@@ -133,6 +136,7 @@ export async function POST(req: NextRequest) {
           durationMinutes: config.durationMinutes,
         },
         plate,
+        { timeoutMs: DUPLICATE_PROBE_TIMEOUT_MS },
       )
       vendorKind = select.existing.existingKind ?? null
       existingExpiry = select.existing.expiry ?? null
