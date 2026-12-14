@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
+  SHARED_AREA_EXPOSED_FIELDS,
   SHARED_BOOKING_CONTACT_LABEL,
   SHARED_ROOM_EVENT_REDACTED_FIELDS,
   canAttachFeedToArea,
   isSharedRoom,
   redactSharedRoomEvent,
+  sharedAreaPayload,
   sharedBookingContactLabel,
 } from './room-sharing'
 
@@ -69,6 +71,68 @@ describe('shared booking contact contract', () => {
       SHARED_BOOKING_CONTACT_LABEL,
     )
     expect(sharedBookingContactLabel({ isOwner: true, canViewBookings: true })).toBeNull()
+  })
+})
+
+const OWNER_AREA = {
+  id: 'a1',
+  name: 'RESTAURANT',
+  colour: '#111111',
+  capacity: 120,
+  floorPlanId: 'fp1',
+  floorPlan: { id: 'fp1', slug: 'restaurant', name: 'RESTAURANT PLAN' },
+  isActive: true,
+  sortOrder: 2,
+  notes: 'OWNER ONLY NOTE',
+  ivvySpaceId: 42,
+  venueId: 'v1',
+  venue: { id: 'v1', name: 'OWNER VENUE' },
+  venueLinks: [
+    { venueId: 'v1', isOwner: true, venue: { id: 'v1', name: 'OWNER VENUE' } },
+    { venueId: 'v2', isOwner: false, venue: { id: 'v2', name: 'RECEIVER A' } },
+    { venueId: 'v3', isOwner: false, venue: { id: 'v3', name: 'RECEIVER B' } },
+  ],
+  components: [
+    { componentArea: { id: 'c1', name: 'MAIN DINING', colour: '#222222', isActive: true } },
+  ],
+  partOfCombinations: [{ combinationArea: { id: 'p1', name: 'WHOLE VENUE' } }],
+}
+
+describe('shared-room room contract (#353)', () => {
+  it('returns only the exposed fields to a receiving venue', () => {
+    const received = sharedAreaPayload(OWNER_AREA, false)
+    expect(Object.keys(received).sort()).toEqual([...SHARED_AREA_EXPOSED_FIELDS].sort())
+    expect(received).toMatchObject({
+      id: 'a1',
+      name: 'RESTAURANT',
+      colour: '#111111',
+      capacity: 120,
+      floorPlanId: 'fp1',
+      isActive: true,
+      ownerVenueId: 'v1',
+      ownerVenueName: 'OWNER VENUE',
+      isOwner: false,
+    })
+    expect(received.components).toEqual([
+      { id: 'c1', name: 'MAIN DINING', colour: '#222222', isActive: true },
+    ])
+    expect(received.usedIn).toEqual([{ id: 'p1', name: 'WHOLE VENUE' }])
+    for (const field of ['notes', 'ivvySpaceId', 'venueLinks', 'sharedWith', 'venue']) {
+      expect(received).not.toHaveProperty(field)
+    }
+  })
+
+  it('keeps the owner payload and names every other shared venue', () => {
+    const owned = sharedAreaPayload(OWNER_AREA, true)
+    expect(owned.isOwner).toBe(true)
+    expect(owned.notes).toBe('OWNER ONLY NOTE')
+    expect(owned.ivvySpaceId).toBe(42)
+    expect(owned.sharedWith).toEqual([
+      { venueId: 'v2', name: 'RECEIVER A' },
+      { venueId: 'v3', name: 'RECEIVER B' },
+    ])
+    // The raw relation is replaced by sharedWith for both roles.
+    expect(owned).not.toHaveProperty('venueLinks')
   })
 })
 

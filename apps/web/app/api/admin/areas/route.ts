@@ -6,10 +6,10 @@ import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { expandRoomFeed } from '@/lib/calendar-feeds'
+import { sharedAreaPayload } from '@/lib/room-sharing'
 import {
   applyAreaCombinationSet,
   areaCombinationInclude,
-  mapAreaCombinationLinks,
   resolveCombinationComponents,
 } from '@/lib/area-combinations.server'
 
@@ -70,17 +70,17 @@ async function payloadFor(venueId: string, shareableVenueIds: string[]) {
   ])
   return {
     venueId,
-    areas: areas.map(({ components, partOfCombinations, ...a }) => ({
-      ...a,
-      ...mapAreaCombinationLinks({ components, partOfCombinations }),
-      // #321: a receiving venue never gets the owner's feed URLs.
-      feeds: a.venueId === venueId ? a.feeds : [],
-      ownerVenueId: a.venueId,
-      isOwner: a.venueId === venueId,
-      sharedWith: a.venueLinks
-        .filter((l) => !l.isOwner && l.venueId !== a.venueId)
-        .map((l) => ({ venueId: l.venueId, name: l.venue?.name ?? l.venueId })),
-    })),
+    // #353: the payload is shaped by the privacy contract — a receiving venue
+    // gets the room's exposed fields only (#321/#322), never the owner's notes,
+    // iVvy room map, sharing graph or feed URLs.
+    areas: areas.map((a) => {
+      const isOwner = a.venueId === venueId
+      return {
+        ...sharedAreaPayload(a, isOwner),
+        // #321: a receiving venue never gets the owner's feed URLs.
+        feeds: isOwner ? a.feeds : [],
+      }
+    }),
     floorPlans,
     unassignedFeeds,
     venues,

@@ -6,7 +6,8 @@ import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { expandRoomFeed } from '@/lib/calendar-feeds'
-import { areaCombinationInclude, mapAreaCombinationLinks } from '@/lib/area-combinations.server'
+import { sharedAreaPayload } from '@/lib/room-sharing'
+import { areaCombinationInclude } from '@/lib/area-combinations.server'
 
 type SessionLike = {
   user: { role: string; venueId: string; availableVenueIds: string[] }
@@ -41,6 +42,7 @@ export async function GET(req: NextRequest) {
       sortOrder: true,
       isActive: true,
       notes: true,
+      venue: { select: { id: true, name: true } },
       venueLinks: {
         where: { deletedAt: null },
         select: { venueId: true, isOwner: true, venue: { select: { id: true, name: true } } },
@@ -90,24 +92,18 @@ export async function GET(req: NextRequest) {
     })),
     floorPlans,
     venues,
-    areas: areas.map(({ components, partOfCombinations, ...a }) => ({
-      id: a.id,
-      name: a.name,
-      colour: a.colour,
-      capacity: a.capacity,
-      floorPlanId: a.floorPlanId,
-      sortOrder: a.sortOrder,
-      isActive: a.isActive,
-      notes: a.notes,
-      ...mapAreaCombinationLinks({ components, partOfCombinations }),
-      ownerVenueId: a.venueId,
-      isOwner: a.venueId === venueId,
-      sharedWith: a.venueLinks
-        .filter((l) => !l.isOwner && l.venueId !== a.venueId)
-        .map((l) => ({ venueId: l.venueId, name: l.venue?.name ?? l.venueId })),
-      feedCount: feeds.filter((f) => f.areaId === a.id).length,
-      eventCount: a._count.events,
-    })),
+    areas: areas.map((a) => {
+      const isOwner = a.venueId === venueId
+      return {
+        // #353: the room list is shaped by the privacy contract; a receiving
+        // venue never gets the owner's notes, sharing graph or live counts.
+        ...sharedAreaPayload(a, isOwner),
+        // Feeds are owner-scoped; a receiver's count is always zero regardless
+        // of what the loaded feed list happens to hold.
+        feedCount: isOwner ? feeds.filter((f) => f.areaId === a.id).length : 0,
+        ...(isOwner ? { eventCount: a._count.events } : {}),
+      }
+    }),
   })
 }
 

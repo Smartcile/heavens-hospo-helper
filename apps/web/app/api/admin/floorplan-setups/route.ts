@@ -32,10 +32,18 @@ export async function GET(req: NextRequest) {
       guestCapacity: true,
       setupStyle: true,
       imageUrls: true,
-      floorPlan: { select: { id: true, name: true, slug: true } },
+      floorPlan: { select: { id: true, name: true, slug: true, venueId: true } },
     },
     orderBy: [{ floorPlan: { isDefault: 'desc' } }, { floorPlan: { name: 'asc' } }, { name: 'asc' }],
   })
 
-  return NextResponse.json(setups)
+  return NextResponse.json(
+    setups.map(({ floorPlan, ...setup }) => ({
+      ...setup,
+      // #353: a receiving venue keeps the room metadata (name/pax/style) but
+      // never the owner's dressed-room photos.
+      imageUrls: floorPlan.venueId === venueId ? setup.imageUrls : [],
+      floorPlan: { id: floorPlan.id, name: floorPlan.name, slug: floorPlan.slug },
+    })),
+  )
 }
