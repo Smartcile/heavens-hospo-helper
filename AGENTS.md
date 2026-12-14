@@ -2180,6 +2180,94 @@ inventory deduction is still not built.
 Inventory Items tree in one query. `GET /api/admin/structure` extends with
 `floorPlan { tables, chairs, equip }` per section.
 
+### Delivery photo capture (#316, built 2026-12)
+
+A delivery can be photo-logged at the door and completed later at a desk.
+Additive `DeliveryCapture` (`venueId`, `staffId`, `capturedAt`, `supplierId?`,
+`supplierName?`, `note?`, `photoUrls String[]`, status
+`PENDING | COMPLETED | DISMISSED`, `deliveryId?`, `reviewedById/At`,
+`reviewNote?`, soft delete; indexes
+`(venueId,status)`, `(staffId,capturedAt)`, `(deliveryId)`) plus additive
+`Delivery.photoUrls String[]`. Worker `/w/deliveries` gains **📷 QUICK LOG**
+(`accept="image/*" capture="environment"`, up to 6 compressed photos, optional
+supplier/note) which creates a PENDING capture only — no `Delivery`, no
+temperature, no verdict and no `HsAlert`.
+
+Photos are stored privately under
+`UPLOAD_PATH/delivery-captures/<venueId>/<venue-local day>/` and served ONLY by
+session-gated routes (`/api/worker/delivery-captures/[id]/photos/[index]`,
+`/api/admin/delivery-captures/[id]/photos/[index]`,
+`/api/admin/deliveries/[id]/photos/[index]`) with
+`Cache-Control: private, no-store`; API payloads carry `photoCount`, never
+storage paths, and `/api/upload` is never used. Compliance → DELIVERIES shows a
+separate **PENDING CAPTURES** strip: **COMPLETE** opens the normal delivery form
+prefilled with the photos/supplier/date/note (an explicit `null` clears a
+prefill) and `POST /api/admin/deliveries` with `fromCaptureId` copies the photos
+onto `Delivery.photoUrls` and then conditionally claims the capture COMPLETED (a
+lost race is a 409 with the delivery rolled back) — verdicts/alerts are only
+written after that claim. **DISMISS** archives it with a mandatory reason (409 on
+a double review). Guards: worker session + venue; admin
+`compliance.deliveries.view` / `.create` (complete) / `.edit` (dismiss), MANAGER
+venue-locked. **Incidental fix:** `DeliveriesClient` now sends `venueId` on POST
+(the API always required it for non-MANAGER roles, so ADMIN creation previously
+400'd). Deploy: additive `prisma db push` only, no backfill.
+
+Follow-ups: COMPLETE scoping can mismatch (the deliveries POST uses
+`session.user.venueId` for MANAGER but `body.venueId` for ADMIN, while the
+GET/photo routes use the active-venue cookie — align on `resolveScopedVenueId`);
+create + items + claim are not one transaction (the claim rollback is a
+compensating soft delete); no server-side "at least one line" check (UI-only);
+`lib/file-usage.ts` does not track `delivery-captures/**` evidence, so the admin
+FILES delete is not blocked; HEIC is accepted and passes through uncompressed;
+small test gaps (admin `deliveries/[id]` GET/PUT shaping, the photos 404 path and
+capture-photo removal).
+
+### Stock ledger — preview only (#116 P0, built 2026-12)
+
+The ledger that will deduct stock from sales/orders. **P0 ships the models and a
+read-only preview — nothing posts stock.** Additive `StockPosting` (`venueId`,
+`source ORDER|SWIFTPOS_SALES|STOCKTAKE|RECEIPT|WASTE|MANUAL|REVERSAL`, optional
+`sourceId`, unique `idempotencyKey`, `status POSTED|REVERSED`, `postedById/At`,
+`reversesId` unique, soft delete), `StockMovement` (`postingId`,
+`inventoryItemId`, **signed Float** `qty`, `unit` snapshot, `balanceAfter`,
+timestamps) and `StockBalance` (`inventoryItemId @unique`, `qty`, `unit`,
+`lastPostingId`). `InventoryItem.totalQty` stays the furniture / physical-count
+field and is **never** decremented by a posting.
+
+`lib/stock-ledger.ts` (pure) owns the canonical unit (grams through the density /
+unit-weight bridge, else base units — the same rule as `explodeRecipe` /
+`canonicalQty`), `openingBalanceQty` (converts `totalQty` into that unit,
+`known: false` when it cannot be converted), the movement sign per source,
+aggregation, idempotency keys `stock:<venue>:<SOURCE>:<ref>` and the preview
+shape. `lib/stock-posting.ts` (pure) holds the warning rules and preview builder:
+furniture never deducted, shared products skipped (owner-venue stock),
+recipe-less products fall back only to an unambiguous single serve, negative
+stock warned not clamped, unknown opening balance reported.
+
+`GET /api/admin/stock-posting/preview?source=ORDER|SWIFTPOS_SALES|STOCKTAKE`
+(guard `ops.inventory.view`, venue-scoped, `no-store`) is the only route. Order
+content is exploded **live** (`explodeRecipe` plus
+`loadChoiceDrawdowns`/`mergeDrawdown`) — **never** from
+`WooOrderItem.explodedIngredients` — and the balance comes from `StockBalance`
+when a row exists, else the converted `totalQty`. A stocktake delta converts the
+Int count through `openingBalanceQty` before comparing and skips the line when
+the opening balance is unknown; a partial/truncated SwiftPOS report raises
+`INCOMPLETE_SALES`. UI: Inventory → **STOCK PREVIEW**
+(`StockPostingPreviewDrawer`) — preview only, no POST/apply action.
+
+**P0 boundaries (deliberate):** no writer, posting or reversal route and **no
+writes at all** (`totalQty` untouched); `/api/admin/inventory/reconcile` still
+tallies the stored `explodedIngredients` blob; `lib/inventory-usage.server.ts`
+does not count `StockMovement` rows; no `ops.inventory.movements`/`.adjust` keys;
+stocktake counts are still Int; negative stock is warned, never clamped. Deploy:
+additive `prisma db push` only, no backfill.
+
+P1+ stays gated on the decision list: the trigger point (FINALISED / COMPLETED /
+PAID), the double-count rule (ORDER xor SWIFTPOS_SALES per venue), the
+negative-stock policy, refunds/voids, who may reverse, the opening-balance seed,
+the recipe-less fallback, and whether unresolved lines post what resolves or
+block the whole order.
+
 ### Purchasing (purchase orders, supplier invoices, 3-way match, price movements)
 
 Phase 1 of #105. **New, additive models:** `PurchaseOrder` (+ `PurchaseOrderLine`
@@ -2247,12 +2335,13 @@ MANAGER venue-locked, ADMIN across accessible venues):
 reports and price-history reporting (Phase 2), and automatic stock deduction
 (not built anywhere).
 
-### Supplier-document automation — Phases A + B (built 2026-12)
+### Supplier-document automation — Phases A, B, D1 + E1 (built 2026-12)
 
 The foundation for the plan/approve/apply supplier-document automation in #231.
-**No browser, adapter, rules engine, approval UI or apply is shipped yet** (Phases
-C–F). Phase A adds the durable change-set/audit model and UI shell; Phase B adds
-the Vaultwarden secret broker.
+**Phases A, B, D1 and E1 are shipped** — the durable change-set/audit model and
+UI shell (A), the Vaultwarden secret broker (B), per-change approval (D1) and a
+verified apply for invoice creates (E1). **No browser, adapter or rules engine
+yet** (Phases C/F and E2 remain gated).
 
 **Models (additive).** `AutomationJob` (venue, name, description, status
 `DRAFT|ACTIVE|PAUSED`, `scope` restricted to `{ from?, to? }`, soft delete),
@@ -2269,9 +2358,10 @@ parent/child grouping incl. depth>1, partial-approval plan), `audit.ts`
 (redaction, newest-first) and `lock.ts` (claim planning).
 
 **Permissions + UI.** `ops.automation.view | create | run | approve` (OWNER
-inherits; `run`/`approve` are reserved for later phases). Ops → Inventory gains an
-**AUTOMATION** sub-tab: jobs → runs → change sets (parent/child rows, before/after,
-exceptions) → audit drawer; read-only except job create/edit. The manual invoice
+inherits; `approve` gates the approval route and `run` + `ops.purchasing.edit`
+gate apply). Ops → Inventory gains an **AUTOMATION** sub-tab: jobs → runs →
+change sets (parent/child rows, before/after, exceptions) → audit drawer;
+read-only except job create/edit, approval and apply. The manual invoice
 import preview can be stored with **SAVE AS CHANGE SET** (`from-import`,
 `ops.automation.create`): it writes only the change set + one `SUPPLIER_INVOICE`
 CREATE change (plus a `POSSIBLE_DUPLICATE` exception when the same supplier+number
@@ -2293,6 +2383,48 @@ cover the personal vault only (organisation items need the item id). The image
 installs the pinned `bw` CLI; the dev image does not. **Deploy:** additive
 `db push`; the Alpine CLI install is proven by the image build (`bw --version`
 fails loudly), not by `check.ps1`.
+
+### Approval and verified apply (#231 D1+E1, built 2026-12)
+
+**D1 — approve/reject.** `POST /api/admin/automation/change-sets/[id]/approve`
+(`ops.automation.approve`, MANAGER venue-locked) drives the existing pure
+`planChangeApproval` / `deriveApprovalStatus` through
+`lib/automation/approval.server.ts`: it accepts only `PENDING_APPROVAL` (409
+otherwise), 422s an exception row, a child without its approved parent, an
+overlap or an empty batch, 404s cross-venue, writes APPROVED/REJECTED per change
+with the actor + timestamp, the set status, and one audit event per decision plus
+a set-level event. `AutomationClient` adds include toggles (exceptions and
+unsettled parents disabled, the safe batch preselected), a decision note, APPROVE
+SELECTED / REJECT SET confirmation, inline errors and a read-only settled state.
+
+**E1 — verified apply.** The manual invoice commit is extracted into
+**`apps/web/lib/automation/supplier-invoice-commit.server.ts`** (inside
+`lib/automation`, not at `lib/` root); the manual import/commit route is a thin
+caller and its existing tests — including zero inventory writes — stay green.
+`lib/automation/verify.ts` (pure) re-reads the target and compares the approved
+`afterJson`; invoice lines are an **unordered multiset** (canonical per-line key
+plus multiset counts, 2dp money, per-field diagnostics) because every line shares
+the transaction `createdAt` and Postgres order is not stable.
+`lib/automation/apply.server.ts` applies only `APPROVED`/`PARTIALLY_APPROVED`
+sets and APPROVED `SUPPLIER_INVOICE` CREATE roots: claim via `planClaim`, one
+transaction per invoice group, re-read + verify, `APPLIED`/`FAILED`, continue the
+other groups, adopt a matching existing invoice idempotently (external key +
+unique invoice number; P2002 handled), and never retry a verification mismatch.
+`POST /api/admin/automation/change-sets/[id]/apply` requires **both**
+`ops.automation.run` and `ops.purchasing.edit`. `AutomationClient` adds the apply
+confirmation and APPLIED/FAILED badges. No schema change, no env var.
+
+Follow-ups: approved non-root/child changes are silently unapplied (E1 applies
+approved invoice roots only); a partial approval strands the remaining `PENDING`
+rows because D1 then only accepts `PENDING_APPROVAL`; a thrown write is terminal
+(`FAILED`, no retry path); rejections carry no per-row actor/timestamp
+(`AutomationChange` has `approvedAt/ById` only — attribution lives in
+`AutomationAuditEvent`); claims keep the Phase A 120-minute TTL with no stale
+sweep, so a crash mid-apply blocks re-apply until expiry; structured apply
+failures (`errorCode`/`mismatches`) are not surfaced in the UI; grant-venue vs
+write-venue remains the pre-existing pattern (`guardAccess` active-venue cookie
+vs `resolvePurchasingVenue`); and a line comparison is vacuous when the approved
+lines share no recognised field (every key `[]`, compared only by count).
 
 ### SwiftPOS integration (sales + staff sync + menu links + dockets, 2026-10)
 `Venue.swiftPosBaseUrl` + `MenuItem.swiftPosId` (SwiftPOS `Inventory_Code`).
@@ -3231,6 +3363,31 @@ and audits. An outgoing WOO/IVVY revoke clears the receiving venue's
 and a source manager may do that without access to the target. WOO/IVVY stay
 revoke-only on both sides (removed, never muted) while PRODUCTS/ROOMS remain
 mute/unmute.
+
+**Product re-share (#351, built 2026-12).** `GET /api/admin/menu-items` adds
+`sharedToVenueIds` per **local** item (one batched `MenuItemVenue` query grouped
+in memory; revoked rows excluded, muted rows included because they are still live
+shares). `PUT /api/admin/menu-items/[id]` accepts `sharedVenueIds` as a
+replace-set — omitted/null leaves shares untouched, `[]` revokes every outgoing
+share, an array replaces the set — validating the whole list with
+`validateProductShareTargets` **before any write**, then diffing: additions via
+`grantProductShares` + a GRANT audit, removals via `applyVenueShareAction`
+(`OUTGOING`/`PRODUCTS`, which now takes an optional `menuItemIds` filter so one
+product's revoke cannot revoke the venue's other shares) + a REVOKE audit. A
+no-op save never re-grants a live target, so it preserves a receiver's MUTE and
+`priceOverride`; a revoked link revived by re-sharing also keeps the override.
+`MenuItemsClient` shows the picker in edit mode (prefilled; confirm + warning on
+untick), hides it for shared-incoming products and only sends `sharedVenueIds`
+when the selection changed, so a failed prefill cannot send `[]`. A malformed
+(non-array) list is a 400. Deploy: no schema change —
+`@@unique([menuItemId, venueId])` makes revive in place safe.
+
+Follow-ups: with PRODUCTS scope off a *partial* removal validates the whole list
+and 422s (`[]` and Settings → SHARING still clean up); a phantom prefill target
+(a target venue the session can no longer access) blocks a picker save with 403;
+the product update lands before the share diff, so a post-validation share
+failure can 4xx after the save; `menuItemIds` is ignored for non-PRODUCTS
+scopes; revokes are sequential per target (no batch call).
 
 Known follow-ups: guide PRODUCT_REFERENCE PRICE display still shows the source
 price; the worker floor plan consistency item is intentionally deferred.
