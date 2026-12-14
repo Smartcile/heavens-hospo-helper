@@ -17,7 +17,7 @@ describe('RoomSetupsPanel', () => {
         return json([
           {
             id: 's1', name: 'WEDDING A', roomName: null, areaId: null,
-            guestCapacity: 22, setupStyle: 'SIT DOWN', imageUrls: [],
+            guestCapacity: 22, setupStyle: 'SIT DOWN', imageUrls: [], isOwner: true,
             floorPlan: { id: 'p1', name: 'MAIN PLAN' },
           },
         ])
@@ -40,6 +40,32 @@ describe('RoomSetupsPanel', () => {
     fireEvent.change(screen.getByLabelText('Room for WEDDING A'), { target: { value: 'a1' } })
 
     await waitFor(() => expect(puts).toHaveLength(1))
-    expect(puts[0]).toEqual({ areaId: 'a1' })
+    expect(puts[0]).toEqual({ areaId: 'a1', venueId: 'v1' })
+  })
+
+  it('disables the room link and EDIT SETUP for a setup on another venue plan (#353)', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/admin/floorplan-setups')) {
+        return json([
+          {
+            id: 's-foreign', name: 'OWNER WEDDING', roomName: 'BALLROOM', areaId: 'a1',
+            guestCapacity: 80, setupStyle: 'SIT DOWN', imageUrls: [], isOwner: false,
+            floorPlan: { id: 'p-owner', name: 'OWNER PLAN' },
+          },
+        ])
+      }
+      if (url.includes('/api/admin/calendar-feeds')) {
+        return json({ areas: [], feeds: [], floorPlans: [] })
+      }
+      return json({})
+    })
+
+    render(<RoomSetupsPanel venueId="v2" />)
+
+    expect(await screen.findByText('OWNER WEDDING')).toBeDefined()
+    expect(screen.getByText(/READ-ONLY — THE OWNING VENUE EDITS THIS ROOM SETUP/)).toBeDefined()
+    expect(screen.getByLabelText('Room for OWNER WEDDING')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'EDIT SETUP' })).toBeDisabled()
   })
 })

@@ -76,7 +76,7 @@ interface SectionZone {
 interface Section { id: string; name: string; colour: string | null; departmentId: string; department?: { id: string; name: string; colour: string | null } }
 
 interface FullPlan {
-  id: string; name: string; slug: string; isDefault: boolean
+  id: string; venueId: string; name: string; slug: string; isDefault: boolean
   roomWidth: number; roomDepth: number; gridUnit: number
 }
 
@@ -421,7 +421,8 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     const r = await fetch(url, {
       method: isEdit ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      // The plan's own venue makes the setup PUT's photo guard explicit (#353).
+      body: JSON.stringify(isEdit ? { ...payload, venueId: plan.venueId } : payload),
     })
     setSetupSaving(false)
     if (!r.ok) {

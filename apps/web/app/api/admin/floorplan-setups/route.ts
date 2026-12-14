@@ -38,12 +38,17 @@ export async function GET(req: NextRequest) {
   })
 
   return NextResponse.json(
-    setups.map(({ floorPlan, ...setup }) => ({
-      ...setup,
-      // #353: a receiving venue keeps the room metadata (name/pax/style) but
-      // never the owner's dressed-room photos.
-      imageUrls: floorPlan.venueId === venueId ? setup.imageUrls : [],
-      floorPlan: { id: floorPlan.id, name: floorPlan.name, slug: floorPlan.slug },
-    })),
+    setups.map(({ floorPlan, ...setup }) => {
+      const isOwner = floorPlan.venueId === venueId
+      return {
+        ...setup,
+        // #353: a receiving venue keeps the room metadata (name/pax/style) but
+        // never the owner's dressed-room photos, and cannot edit the owner's
+        // setup presentation.
+        imageUrls: isOwner ? setup.imageUrls : [],
+        floorPlan: { id: floorPlan.id, name: floorPlan.name, slug: floorPlan.slug },
+        isOwner,
+      }
+    }),
   )
 }

@@ -89,6 +89,7 @@ describe('GET /api/admin/floorplan-setups — layout scope (#318)', () => {
         setupStyle: 'SIT DOWN',
         imageUrls: ['/uploads/room.jpg'],
         floorPlan: { id: 'fp1', name: 'MAIN PLAN', slug: 'main' },
+        isOwner: true,
       },
     ])
   })
@@ -101,7 +102,7 @@ describe('GET /api/admin/floorplan-setups — layout scope (#318)', () => {
     const body = await (
       await GET(request('http://localhost/api/admin/floorplan-setups?venueId=v2'))
     ).json()
-    expect(body[0]).toMatchObject({ id: 's1', areaId: 'a1', imageUrls: [] })
+    expect(body[0]).toMatchObject({ id: 's1', areaId: 'a1', imageUrls: [], isOwner: false })
     // The room stays usable: name/pax/style and the plan label are kept.
     expect(body[0]).toMatchObject({
       roomName: 'RESTAURANT',
@@ -128,6 +129,7 @@ describe('GET /api/admin/floorplan-setups — layout scope (#318)', () => {
       await GET(request('http://localhost/api/admin/floorplan-setups?venueId=v2'))
     ).json()
     expect(body[0].imageUrls).toEqual(['/uploads/room.jpg'])
+    expect(body[0].isOwner).toBe(true)
   })
 
   it('binds a MANAGER to their own venue regardless of the query', async () => {

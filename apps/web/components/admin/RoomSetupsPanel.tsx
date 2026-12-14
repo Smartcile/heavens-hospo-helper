@@ -24,6 +24,8 @@ interface SetupRow {
   setupStyle: string | null
   imageUrls: string[]
   floorPlan: { id: string; name: string }
+  /** False when the plan belongs to another venue sharing the room (#353). */
+  isOwner: boolean
 }
 
 interface Area {
@@ -62,7 +64,7 @@ export function RoomSetupsPanel({ venueId }: { venueId: string }) {
     const r = await fetch(`/api/admin/floorplan/${setup.floorPlan.id}/setups/${setup.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ areaId: areaId || null }),
+      body: JSON.stringify({ areaId: areaId || null, venueId }),
     })
     setBusy(false)
     if (!r.ok) { const d = await r.json().catch(() => ({})); setError((d.error ?? 'COULD NOT LINK THE ROOM').toUpperCase()); return }
@@ -76,7 +78,7 @@ export function RoomSetupsPanel({ venueId }: { venueId: string }) {
     const r = await fetch(`/api/admin/floorplan/${editing.setup.floorPlan.id}/setups/${editing.setup.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, venueId }),
     })
     setBusy(false)
     if (!r.ok) { const d = await r.json().catch(() => ({})); setError((d.error ?? 'SAVE FAILED').toUpperCase()); return }
@@ -118,6 +120,11 @@ export function RoomSetupsPanel({ venueId }: { venueId: string }) {
                   <p className="font-mono text-2xs uppercase text-grey-light truncate">
                     {s.floorPlan.name}{label ? ` · ${label}` : ''}{s.imageUrls.length > 0 ? ` · ${s.imageUrls.length} PHOTO${s.imageUrls.length === 1 ? '' : 'S'}` : ''}
                   </p>
+                  {!s.isOwner && (
+                    <p className="font-mono text-2xs uppercase text-grey-light mt-0.5">
+                      READ-ONLY — THE OWNING VENUE EDITS THIS ROOM SETUP
+                    </p>
+                  )}
                 </div>
                 <div className="w-48">
                   <Select
@@ -125,9 +132,16 @@ export function RoomSetupsPanel({ venueId }: { venueId: string }) {
                     onChange={(e) => void setRoom(s, e.target.value)}
                     options={areaOptions}
                     aria-label={`Room for ${s.name}`}
+                    disabled={!s.isOwner}
                   />
                 </div>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing({ setup: s, draft: roomSetupDraftFrom(s) })}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy || !s.isOwner}
+                  title={!s.isOwner ? 'THE OWNING VENUE EDITS THIS ROOM SETUP' : undefined}
+                  onClick={() => setEditing({ setup: s, draft: roomSetupDraftFrom(s) })}
+                >
                   EDIT SETUP
                 </Button>
               </div>

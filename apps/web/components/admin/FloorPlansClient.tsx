@@ -16,13 +16,13 @@ const FloorPlanEditor = dynamic(
 interface Section { id: string; name: string; colour: string | null; departmentId: string }
 
 interface PlanSummary {
-  id: string; name: string; slug: string; isDefault: boolean
+  id: string; venueId: string; name: string; slug: string; isDefault: boolean
   roomWidth: number; roomDepth: number; gridUnit: number
   _count: { elements: number }
 }
 
 interface FullPlan {
-  id: string; name: string; slug: string; isDefault: boolean
+  id: string; venueId: string; name: string; slug: string; isDefault: boolean
   roomWidth: number; roomDepth: number; gridUnit: number
 }
 
@@ -126,7 +126,7 @@ export function FloorPlansClient({ venueId }: { role: string; venueId: string })
                 <div>ELEMENTS: {p._count.elements}</div>
               </div>
               <div className="flex flex-wrap gap-3 pt-1">
-                <button onClick={() => setEditingPlan({ id: p.id, name: p.name, slug: p.slug, isDefault: p.isDefault, roomWidth: p.roomWidth, roomDepth: p.roomDepth, gridUnit: p.gridUnit })} className="font-mono text-xs uppercase text-grey-light hover:text-white">EDIT</button>
+                <button onClick={() => setEditingPlan({ id: p.id, venueId: p.venueId, name: p.name, slug: p.slug, isDefault: p.isDefault, roomWidth: p.roomWidth, roomDepth: p.roomDepth, gridUnit: p.gridUnit })} className="font-mono text-xs uppercase text-grey-light hover:text-white">EDIT</button>
                 <button onClick={() => handleDeletePlan(p.id, p.name)} className="font-mono text-xs uppercase text-grey-light hover:text-danger">DELETE</button>
               </div>
             </div>
