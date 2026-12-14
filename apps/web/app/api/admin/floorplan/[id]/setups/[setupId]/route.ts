@@ -87,7 +87,12 @@ export async function PUT(req: NextRequest, { params }: Params) {
     req,
     typeof body?.venueId === 'string' ? body.venueId : undefined,
   )
-  const ownsPlan = !('error' in scoped) && scoped.venueId === setup.floorPlan.venueId
+  // A MANAGER only reaches this point when their HOME venue owns the plan (the
+  // 403 above refuses anything else), so the active-venue cookie must never turn
+  // their own photo edit into a silent no-op.
+  const ownsPlan =
+    session.user.role === 'MANAGER' ||
+    (!('error' in scoped) && scoped.venueId === setup.floorPlan.venueId)
 
   const data: Record<string, unknown> = {}
   if (body.name !== undefined) data.name = String(body.name).toUpperCase().trim()

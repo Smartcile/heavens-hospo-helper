@@ -232,6 +232,25 @@ describe('PUT /api/admin/floorplan/[id]/setups/[setupId] — presentation guard 
     expect(body.imageUrls).toEqual([])
   })
 
+  it('lets a multi-venue manager edit home-venue photos while active on another venue', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    // The active-venue cookie names the manager's other venue; the plan is on
+    // their home venue, so the photo write must still apply.
+    resolveScopedVenueId.mockReturnValue({ venueId: 'v2' })
+
+    const res = await PUT(putReq({ imageUrls: ['/uploads/new.jpg'] }), params)
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(prisma.floorPlanSetup.update).toHaveBeenCalledWith({
+      where: { id: 's-event' },
+      data: { imageUrls: ['/uploads/new.jpg'] },
+    })
+    expect(body.imageUrls).toEqual(['/uploads/owner.jpg'])
+  })
+
   it('404s a setup that belongs to another plan and writes nothing', async () => {
     prisma.floorPlanSetup.findFirst.mockResolvedValue(null)
 
