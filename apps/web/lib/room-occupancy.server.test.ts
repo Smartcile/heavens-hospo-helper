@@ -33,6 +33,7 @@ const OTHER_AREA = {
 
 const IVVY = {
   id: 'ce1',
+  venueId: 'v1',
   title: 'SMITH WEDDING',
   startsAt: new Date('2026-12-12T18:00:00Z'),
   endsAt: new Date('2026-12-12T23:00:00Z'),
@@ -43,6 +44,7 @@ const IVVY = {
 
 const BOOKING = {
   id: 'b1',
+  venueId: 'v1',
   contactName: 'JONES',
   date: new Date('2026-12-12T00:00:00Z'),
   startTime: '19:00',
@@ -54,6 +56,7 @@ const BOOKING = {
 
 const BEO = {
   id: 'e1',
+  venueId: 'v1',
   name: 'WEDDING RECEPTION',
   eventDate: new Date('2026-12-12T00:00:00Z'),
   startTime: '17:00',
@@ -68,6 +71,22 @@ const QUERY = {
   dateKey: '2026-12-12',
   startTime: '18:00',
   endTime: '20:00',
+}
+
+/** A booking made by the receiving venue (v2) in the owner's (v1) room. */
+const RECEIVER_BOOKING = {
+  ...BOOKING,
+  id: 'b2',
+  venueId: 'v2',
+  contactName: 'LEE',
+}
+
+/** A BEO run by the receiving venue (v2) in the owner's (v1) room. */
+const RECEIVER_BEO = {
+  ...BEO,
+  id: 'e2',
+  venueId: 'v2',
+  name: 'PRIVATE PARTY',
 }
 
 beforeEach(() => {
@@ -195,6 +214,57 @@ describe('findRoomBlockers', () => {
       ['IVVY', 'MAIN DINING', '2026-12-12 18:00', '2026-12-12 23:00'],
       ['BOOKING', 'BAR', '2026-12-12 19:00', '2026-12-12 21:00'],
     ])
+  })
+
+  it('selects each blocker venue so redaction can key per row (#354)', async () => {
+    await findRoomBlockers(QUERY)
+    expect(prisma.calendarEvent.findMany.mock.calls[0][0].select.venueId).toBe(true)
+    expect(prisma.booking.findMany.mock.calls[0][0].select.venueId).toBe(true)
+    expect(prisma.event.findMany.mock.calls[0][0].select.venueId).toBe(true)
+  })
+
+  it('lets a receiving venue read its OWN booking in the owner room (#354)', async () => {
+    prisma.booking.findMany.mockResolvedValue([RECEIVER_BOOKING])
+
+    const result = await findRoomBlockers({ ...QUERY, actingVenueId: 'v2' })
+    expect(result.blockers.map((b) => [b.source, b.title])).toEqual([['BOOKING', 'LEE']])
+  })
+
+  it('hides a receiving venue booking from the room owner (#354)', async () => {
+    prisma.booking.findMany.mockResolvedValue([RECEIVER_BOOKING])
+
+    const result = await findRoomBlockers({ ...QUERY, actingVenueId: 'v1' })
+    expect(result.blockers.map((b) => [b.source, b.title])).toEqual([['BOOKING', 'RESERVED']])
+  })
+
+  it('keeps the owner event name and blocks the receiver event for the owner (#354)', async () => {
+    prisma.event.findMany.mockResolvedValue([BEO, RECEIVER_BEO])
+
+    const result = await findRoomBlockers({ ...QUERY, actingVenueId: 'v1' })
+    expect(result.blockers.map((b) => [b.source, b.title]).sort()).toEqual([
+      ['EVENT', 'BLOCKED'],
+      ['EVENT', 'WEDDING RECEPTION'],
+    ])
+  })
+
+  it('masks a same-venue booking when the caller cannot view bookings', async () => {
+    prisma.booking.findMany.mockResolvedValue([RECEIVER_BOOKING])
+
+    const result = await findRoomBlockers({
+      ...QUERY,
+      actingVenueId: 'v2',
+      canViewBookings: false,
+    })
+    expect(result.blockers.map((b) => [b.source, b.title])).toEqual([['BOOKING', 'RESERVED']])
+  })
+
+  it('redacts every blocker when the acting venue is unknown (fail closed)', async () => {
+    prisma.calendarEvent.findMany.mockResolvedValue([IVVY])
+    prisma.booking.findMany.mockResolvedValue([BOOKING])
+    prisma.event.findMany.mockResolvedValue([BEO])
+
+    const result = await findRoomBlockers(QUERY)
+    expect(result.blockers.map((b) => b.title).sort()).toEqual(['BLOCKED', 'BLOCKED', 'RESERVED'])
   })
 })
 
