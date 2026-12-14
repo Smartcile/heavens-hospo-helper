@@ -126,4 +126,104 @@ describe('StockPostingPreviewDrawer', () => {
     expect(url).toContain('venueId=v1')
     expect(url).toMatch(/date=\d{4}-\d{2}-\d{2}/)
   })
+
+  it('loads the completed stocktake picker and previews the chosen record', async () => {
+    fetchMock.mockImplementation(async (input: unknown) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/stocktake')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { id: 's1', date: '2026-12-14T00:00:00.000Z', status: 'COMPLETED', _count: { lineItems: 12 } },
+            { id: 's2', date: '2026-12-13T00:00:00.000Z', status: 'IN_PROGRESS', _count: { lineItems: 3 } },
+          ],
+        }
+      }
+      if (url.includes('source=STOCKTAKE')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...PREVIEW,
+            source: 'STOCKTAKE' as const,
+            postingKey: 'stock:v1:STOCKTAKE:s1',
+            context: { recordId: 's1' },
+            lines: [],
+            warnings: [],
+          }),
+        }
+      }
+      return { ok: true, status: 200, json: async () => PREVIEW }
+    })
+
+    render(<StockPostingPreviewDrawer isOpen onClose={vi.fn()} venueId="v1" canView />)
+    await screen.findByText('FLOUR')
+
+    fireEvent.click(screen.getByText('STOCKTAKE'))
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some((call) => String(call[0]).startsWith('/api/admin/stocktake'))).toBe(
+        true,
+      )
+    })
+
+    const select = screen.getByRole('combobox') as HTMLSelectElement
+    await waitFor(() => expect(select.value).toBe('s1'))
+    // Only COMPLETED counts are offered (a count in progress cannot be posted).
+    expect(Array.from(select.options).some((o) => o.textContent?.includes('IN_PROGRESS'))).toBe(false)
+    expect(select.options[1].textContent).toContain('2026-12-14')
+
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          (call) => String(call[0]).includes('source=STOCKTAKE') && String(call[0]).includes('recordId=s1'),
+        ),
+      ).toBe(true)
+    })
+    expect(await screen.findByText('stock:v1:STOCKTAKE:s1')).toBeTruthy()
+  })
+
+  it('reloads the stocktake list when the venue changes while the drawer is open', async () => {
+    fetchMock.mockImplementation(async (input: unknown) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/stocktake')) {
+        return { ok: true, status: 200, json: async () => [] }
+      }
+      return { ok: true, status: 200, json: async () => PREVIEW }
+    })
+
+    const { rerender } = render(
+      <StockPostingPreviewDrawer isOpen onClose={vi.fn()} venueId="v1" canView />,
+    )
+    await screen.findByText('FLOUR')
+    fireEvent.click(screen.getByText('STOCKTAKE'))
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('venueId=v1'))).toBe(true)
+    })
+
+    rerender(<StockPostingPreviewDrawer isOpen onClose={vi.fn()} venueId="v2" canView />)
+
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          (call) =>
+            String(call[0]).startsWith('/api/admin/stocktake') &&
+            String(call[0]).includes('venueId=v2'),
+        ),
+      ).toBe(true)
+    })
+  })
+
+  it('never lists stocktakes without a venue (ALL VENUES)', async () => {
+    render(<StockPostingPreviewDrawer isOpen onClose={vi.fn()} venueId={null} canView />)
+    await screen.findByText('FLOUR')
+
+    fireEvent.click(screen.getByText('STOCKTAKE'))
+
+    expect(await screen.findByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy()
+    expect(fetchMock.mock.calls.some((call) => String(call[0]).startsWith('/api/admin/stocktake'))).toBe(
+      false,
+    )
+  })
 })

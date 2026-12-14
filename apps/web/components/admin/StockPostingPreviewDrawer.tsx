@@ -54,7 +54,7 @@ export function StockPostingPreviewDrawer({
   const [to, setTo] = useState(() => localDayKey())
   const [recordId, setRecordId] = useState('')
   const [records, setRecords] = useState<StocktakeRecordOption[]>([])
-  const [recordsLoaded, setRecordsLoaded] = useState(false)
+  const [recordsVenueId, setRecordsVenueId] = useState<string | null>(null)
   const [recordsError, setRecordsError] = useState<string | null>(null)
   const [preview, setPreview] = useState<StockPreview | null>(null)
   const [loading, setLoading] = useState(false)
@@ -75,13 +75,27 @@ export function StockPostingPreviewDrawer({
 
   // Load the stocktake picker lazily — a viewer without the stocktake grant
   // still gets the order / POS tabs, so the failure is shown, never thrown.
-  // A stocktake belongs to one venue, so ALL VENUES (no venueId) cannot list.
+  // A stocktake belongs to ONE venue: ALL VENUES (no venueId) cannot list, and
+  // changing venue while the drawer is open reloads for the new venue rather
+  // than reusing the old venue's records.
   useEffect(() => {
-    if (!isOpen || source !== 'STOCKTAKE' || recordsLoaded) return
+    if (!isOpen || source !== 'STOCKTAKE') return
+
     if (!venueId) {
-      setRecordsLoaded(true)
+      setRecords([])
+      setRecordId('')
+      setRecordsVenueId(null)
+      setRecordsError(null)
       return
     }
+
+    if (recordsVenueId === venueId) return
+
+    // First open / venue change: the previous picker and its chosen record are stale.
+    setRecords([])
+    setRecordId('')
+    setRecordsError(null)
+
     let cancelled = false
     const url = `/api/admin/stocktake?venueId=${encodeURIComponent(venueId)}`
     fetch(url)
@@ -104,18 +118,18 @@ export function StockPostingPreviewDrawer({
           }))
         setRecords(completed)
         setRecordsError(null)
-        setRecordsLoaded(true)
-        if (completed.length > 0) setRecordId((current) => current || completed[0].id)
+        setRecordsVenueId(venueId)
+        if (completed.length > 0) setRecordId(completed[0].id)
       })
       .catch((e: Error) => {
         if (cancelled) return
+        setRecordsVenueId(venueId)
         setRecordsError(e.message)
-        setRecordsLoaded(true)
       })
     return () => {
       cancelled = true
     }
-  }, [isOpen, source, venueId, recordsLoaded])
+  }, [isOpen, source, venueId, recordsVenueId])
 
   useEffect(() => {
     if (!isOpen || !canView) return
@@ -231,7 +245,7 @@ export function StockPostingPreviewDrawer({
         {source === 'STOCKTAKE' && !venueId && (
           <p className="font-mono text-xs text-grey-light">SELECT A VENUE IN THE LEFT PANEL</p>
         )}
-        {source === 'STOCKTAKE' && venueId && !recordsError && recordsLoaded && records.length === 0 && (
+        {source === 'STOCKTAKE' && venueId && !recordsError && recordsVenueId === venueId && records.length === 0 && (
           <p className="font-mono text-xs text-grey-light">NO COMPLETED STOCKTAKE TO PREVIEW.</p>
         )}
 
