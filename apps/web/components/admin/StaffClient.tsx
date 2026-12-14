@@ -8,6 +8,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
 import { StaffGuidesModal } from '@/components/admin/StaffGuidesModal'
 import { StaffAccessDrawer } from '@/components/admin/StaffAccessDrawer'
+import { StaffLicencesModal } from '@/components/admin/StaffLicencesModal'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { generateStaffPin } from '@/lib/secret-codes'
 
@@ -117,7 +118,19 @@ const ROLE_OPTIONS = [
   { value: 'ADMIN', label: 'ADMIN' },
 ]
 
-export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
+export function StaffClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  canViewLicences = false,
+  canEditLicences = false,
+}: {
+  role: string
+  sessionVenueId: string
+  defaultVenueId?: string
+  canViewLicences?: boolean
+  canEditLicences?: boolean
+}) {
   const [staff, setStaff] = useState<StaffMember[]>([])
   const [venues, setVenues] = useState<Venue[]>([])
   const [departments, setDepartments] = useState<Department[]>([])
@@ -126,6 +139,7 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
   const [loading, setLoading] = useState(true)
   const [modalOpen, setModalOpen] = useState(false)
   const [guidesFor, setGuidesFor] = useState<StaffMember | null>(null)
+  const [licencesFor, setLicencesFor] = useState<StaffMember | null>(null)
   const [accessFor, setAccessFor] = useState<StaffMember | null>(null)
   const [editing, setEditing] = useState<StaffMember | null>(null)
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
@@ -427,6 +441,11 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
                         <button onClick={() => setGuidesFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
                           GUIDES
                         </button>
+                        {canViewLicences && (
+                          <button onClick={() => setLicencesFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
+                            LICENCES
+                          </button>
+                        )}
                         {(isAdmin || s.role === 'STAFF') && (
                           <button onClick={() => toggleActive(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
                             {s.isActive ? 'DEACTIVATE' : 'ACTIVATE'}
@@ -747,6 +766,18 @@ export function StaffClient({ role, sessionVenueId, defaultVenueId }: { role: st
           staffId={guidesFor.id}
           staffName={`${guidesFor.firstName} ${guidesFor.lastName}`}
           onClose={() => setGuidesFor(null)}
+        />
+      )}
+
+      {licencesFor && (
+        <StaffLicencesModal
+          staffId={licencesFor.id}
+          staffName={`${licencesFor.firstName} ${licencesFor.lastName}`}
+          role={role}
+          sessionVenueId={sessionVenueId}
+          defaultVenueId={defaultVenueId}
+          canEdit={canEditLicences}
+          onClose={() => setLicencesFor(null)}
         />
       )}
 

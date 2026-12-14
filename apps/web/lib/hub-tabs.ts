@@ -84,6 +84,11 @@ export function resolveOps(
 
 export const TEAM_TABS: TabDef[] = [
   { id: 'staff', label: 'STAFF' },
+  {
+    id: 'licences',
+    label: 'LICENCES',
+    title: 'STAFF LICENCE REGISTER — EXPIRY TRACKING',
+  },
   { id: 'roster', label: 'ROSTER' },
   {
     id: 'meetings',
