@@ -93,9 +93,21 @@ const OWNER_AREA = {
     { venueId: 'v3', isOwner: false, venue: { id: 'v3', name: 'RECEIVER B' } },
   ],
   components: [
-    { componentArea: { id: 'c1', name: 'MAIN DINING', colour: '#222222', isActive: true } },
+    {
+      componentArea: {
+        id: 'c1',
+        name: 'MAIN DINING',
+        colour: '#222222',
+        isActive: true,
+        // Extra relation fields must never ride the relation through (#353).
+        ivvySpaceId: 99,
+        notes: 'COMPONENT INTERNAL',
+      },
+    },
   ],
-  partOfCombinations: [{ combinationArea: { id: 'p1', name: 'WHOLE VENUE' } }],
+  partOfCombinations: [
+    { combinationArea: { id: 'p1', name: 'WHOLE VENUE', isActive: false } },
+  ],
 }
 
 describe('shared-room room contract (#353)', () => {

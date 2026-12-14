@@ -5,8 +5,8 @@
 // definition of what a receiving venue may see:
 //
 //   EXPOSED   room: id, name, colour, capacity, floor plan id/slug/name,
-//             isActive, ownerVenueId, ownerVenueName, isOwner, the combination
-//             links needed for display
+//             isActive, sortOrder, ownerVenueId, ownerVenueName, isOwner, the
+//             combination links needed for display
 //             calendar event: id, title, startsAt, endsAt, allDay, pax,
 //             areaId, source, blockout
 //             booking: id, date, start/end time, party size, status, source,
@@ -174,8 +174,18 @@ export function sharedAreaPayload(area: SharedAreaSource, isOwner: boolean): Sha
     ownerVenueId: area.venueId,
     ownerVenueName: area.venue?.name ?? null,
     isOwner,
-    components: (area.components ?? []).map((link) => link.componentArea),
-    usedIn: (area.partOfCombinations ?? []).map((link) => link.combinationArea),
+    // Pick each field explicitly: a future Prisma include must not ride the
+    // relation through into a receiving venue's payload.
+    components: (area.components ?? []).map((link) => ({
+      id: link.componentArea.id,
+      name: link.componentArea.name,
+      colour: link.componentArea.colour,
+      isActive: link.componentArea.isActive,
+    })),
+    usedIn: (area.partOfCombinations ?? []).map((link) => ({
+      id: link.combinationArea.id,
+      name: link.combinationArea.name,
+    })),
   }
   if (!isOwner) return base
   return {

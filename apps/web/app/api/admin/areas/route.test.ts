@@ -94,7 +94,16 @@ describe('GET /api/admin/areas', () => {
           { componentArea: { id: 'c2', name: 'BAR', colour: null, isActive: true } },
         ],
         partOfCombinations: [{ combinationArea: { id: 'p1', name: 'WHOLE VENUE' } }],
-        feeds: [],
+        feeds: [
+          {
+            id: 'f1',
+            name: 'OWNER CALENDAR',
+            url: 'https://example.test/owner.ics',
+            source: 'ICAL',
+            isActive: true,
+            lastSyncedAt: null,
+          },
+        ],
       },
     ])
     const res = await GET(new NextRequest('http://localhost/api/admin/areas?venueId=v1'))
@@ -107,6 +116,16 @@ describe('GET /api/admin/areas', () => {
       ivvySpaceId: 42,
     })
     expect(body.areas[0].sharedWith).toEqual([{ venueId: 'v2', name: 'OTHER' }])
+    expect(body.areas[0].feeds).toEqual([
+      {
+        id: 'f1',
+        name: 'OWNER CALENDAR',
+        url: 'https://example.test/owner.ics',
+        source: 'ICAL',
+        isActive: true,
+        lastSyncedAt: null,
+      },
+    ])
     expect(body.areas[0].components).toEqual([
       { id: 'c1', name: 'MAIN DINING', colour: '#111', isActive: true },
       { id: 'c2', name: 'BAR', colour: null, isActive: true },
@@ -118,8 +137,10 @@ describe('GET /api/admin/areas', () => {
     }
   })
 
-  it('trims the payload to the contract for a receiving venue (#353)', async () => {
-    getServerSession.mockResolvedValue(adminSession)
+  it('trims the payload to the contract for a MANAGER at the receiving venue (#353)', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm2', role: 'MANAGER', venueId: 'v2', availableVenueIds: ['v1', 'v2'] },
+    })
     prisma.area.findMany.mockResolvedValue([
       {
         id: 'a1',
@@ -147,8 +168,10 @@ describe('GET /api/admin/areas', () => {
         feeds: [{ id: 'f1', name: 'OWNER CALENDAR', url: 'https://example.test/a.ics' }],
       },
     ])
-    const res = await GET(new NextRequest('http://localhost/api/admin/areas?venueId=v2'))
+    const res = await GET(new NextRequest('http://localhost/api/admin/areas?venueId=v1'))
     const body = await res.json()
+    // A MANAGER acts for their own venue only, whatever the query names.
+    expect(body.venueId).toBe('v2')
     expect(body.areas[0]).toMatchObject({
       id: 'a1',
       ownerVenueId: 'v1',
