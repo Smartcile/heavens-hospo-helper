@@ -23,6 +23,7 @@ import {
   CASH_DENOMINATIONS,
   DEFAULT_TIPS_COLUMN_ORDER,
   TIPS_COLUMNS,
+  canRevertTipsShareIssue,
   cashTotalOf,
   denominationLabel,
   isTipsPeriodLocked,
@@ -385,6 +386,66 @@ export function TipsClient({ venueId }: { venueId: string }) {
     )
   }
 
+  async function revert(index: number) {
+    const share = shares[index]
+    if (!selectedId || !share.id) {
+      setError('SAVE THE PERIOD BEFORE REVERTING SHARES')
+      return
+    }
+    if (typeof window !== 'undefined') {
+      const confirmed = window.confirm(
+        `REVERT ${share.name || 'THIS SHARE'} TO APPROVED? ONLY IF THE MONEY WAS NOT HANDED OUT.`,
+      )
+      if (!confirmed) return
+    }
+    const reason = typeof window !== 'undefined'
+      ? window.prompt('REASON FOR REVERTING (REQUIRED)', '')
+      : ''
+    if (reason === null) return
+    if (!reason.trim()) {
+      setError('A REASON IS REQUIRED')
+      return
+    }
+    const r = await fetch(`/api/admin/tips/${selectedId}/shares/${share.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'REVERT_ISSUE', reason: reason.trim() }),
+    }).catch(() => null)
+    if (!r || !r.ok) {
+      const body = r ? await r.json().catch(() => ({})) : {}
+      setError(body.error || 'REVERT FAILED')
+      return
+    }
+    setError('')
+    // Mirror the server: the target goes back to APPROVED and any other
+    // FULLY_ISSUED row is demoted to ISSUED (the period is no longer complete).
+    // Unsaved edits elsewhere on the form are kept exactly as typed.
+    setShares((prev) =>
+      prev.map((s) =>
+        s.id === share.id
+          ? { ...s, status: 'APPROVED' as const, issueNote: null, issuedAt: null }
+          : s.status === 'FULLY_ISSUED'
+            ? { ...s, status: 'ISSUED' as const }
+            : s,
+      ),
+    )
+    setPeriods((prev) =>
+      prev.map((p) => {
+        if (p.id !== selectedId) return p
+        return {
+          ...p,
+          shares: p.shares.map((row) =>
+            row.id === share.id
+              ? { ...row, status: 'APPROVED' as const, issueNote: null, issuedAt: null }
+              : row.status === 'FULLY_ISSUED'
+                ? { ...row, status: 'ISSUED' as const }
+                : row,
+          ),
+        }
+      }),
+    )
+  }
+
   async function save() {
     if (!venueId) { setError('SELECT A VENUE IN THE LEFT PANEL'); return }    setSaving(true)
     setError('')
@@ -542,6 +603,14 @@ export function TipsClient({ venueId }: { venueId: string }) {
               >
                 ✕
               </button>
+            )}
+            {canRevertTipsShareIssue(s.status) && (
+              // Deliberately NOT disabled by `locked`: an issued row is exactly
+              // what makes the period locked, so gating it would make the
+              // accidental-payout undo unreachable.
+              <Button size="sm" variant="danger" onClick={() => revert(i)}>
+                REVERT
+              </Button>
             )}
           </div>
         )
