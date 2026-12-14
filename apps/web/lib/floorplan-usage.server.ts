@@ -93,10 +93,12 @@ export async function findFloorPlanBlockers(planId: string): Promise<FloorPlanBl
 
   // A layout pinned to a calendar event (FloorPlanSetup.calendarEventId) is a
   // live reference too: the kitchen event view resolves its table numbers
-  // through it (#290). One query covers both the plan-slug reference and every
-  // pin, so the same event reachable both ways is counted once. Only manual
-  // events block: imported events come from a room calendar (which blocks via
-  // CALENDAR_FEED) and cannot be edited individually.
+  // through it (#290). One query covers both kinds of reference, so the same
+  // event reachable both ways is counted once:
+  //   - MANUAL events carrying this plan's slug (imported events come from a
+  //     room calendar, blocked via CALENDAR_FEED, and are not editable here);
+  //   - ANY live event pinned by a layout id, whatever its source (the pin is
+  //     API-only today, so its event source cannot be assumed to be MANUAL).
   const pinned = setups
     .map((s) => s.calendarEventId)
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
