@@ -6,6 +6,7 @@ import {
   deliveryCapturePhotosError,
   normaliseCaptureNote,
   normaliseCaptureSupplierName,
+  withEvidencePhotoCount,
 } from '@/lib/delivery-captures'
 
 function text(form: FormData, key: string): string | null {
@@ -42,12 +43,23 @@ export async function POST(req: NextRequest) {
   }
 
   // One timestamp for the row and the folder so the storage path and the
-  // queue agree on the day.
+  // queue agree on the day. The folder follows the venue's local day.
   const capturedAt = new Date()
+  const venue = await prisma.venue.findUnique({
+    where: { id: session.venueId },
+    select: { timezone: true },
+  })
   const photoUrls: string[] = []
   try {
     for (const photo of photos) {
-      photoUrls.push(await saveDeliveryCapturePhoto({ file: photo, venueId: session.venueId, capturedAt }))
+      photoUrls.push(
+        await saveDeliveryCapturePhoto({
+          file: photo,
+          venueId: session.venueId,
+          capturedAt,
+          timeZone: venue?.timezone ?? null,
+        }),
+      )
     }
   } catch {
     return NextResponse.json({ error: 'PHOTO COULD NOT BE SAVED' }, { status: 500 })
@@ -66,5 +78,5 @@ export async function POST(req: NextRequest) {
     },
   })
 
-  return NextResponse.json(capture, { status: 201 })
+  return NextResponse.json(withEvidencePhotoCount(capture), { status: 201 })
 }

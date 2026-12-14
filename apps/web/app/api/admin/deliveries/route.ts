@@ -9,6 +9,7 @@ import {
   type Verdict,
 } from '@/lib/food-safety'
 import { guardAccess } from '@/lib/permissions'
+import { withEvidencePhotoCount } from '@/lib/delivery-captures'
 
 interface DeliveryLineInput {
   inventoryItemId: string
@@ -90,7 +91,13 @@ export async function GET(req: NextRequest) {
     photoCount: c.photoUrls.length,
   }))
 
-  return NextResponse.json({ deliveries, catalog, suppliers, captures: captureQueue })
+  return NextResponse.json({
+    // Evidence paths stay server-side; the client gets a count + private route.
+    deliveries: deliveries.map(withEvidencePhotoCount),
+    catalog,
+    suppliers,
+    captures: captureQueue,
+  })
 }
 
 export async function POST(req: NextRequest) {
@@ -127,7 +134,11 @@ export async function POST(req: NextRequest) {
   }
 
   const items: DeliveryLineInput[] = Array.isArray(body.items) ? body.items : []
-  const supplierId = body.supplierId ?? capture?.supplierId ?? null
+  // Explicit `null` from the form means "clear the prefilled capture value";
+  // only an omitted field falls back to the capture.
+  const supplierId = body.supplierId !== undefined ? body.supplierId : capture?.supplierId ?? null
+  const supplierNameInput = body.supplierName !== undefined ? body.supplierName : capture?.supplierName ?? null
+  const notesInput = body.notes !== undefined ? body.notes : capture?.note ?? null
   const supplier = supplierId
     ? await prisma.supplier.findFirst({ where: { id: supplierId, venueId }, select: { id: true, name: true } })
     : null
@@ -147,13 +158,13 @@ export async function POST(req: NextRequest) {
     data: {
       venueId,
       supplierId,
-      supplierName: supplier?.name ?? String(body.supplierName ?? capture?.supplierName ?? 'UNKNOWN SUPPLIER').toUpperCase().trim(),
+      supplierName: supplier?.name ?? String(supplierNameInput ?? 'UNKNOWN SUPPLIER').toUpperCase().trim(),
       deliveredAt: body.deliveredAt ? new Date(body.deliveredAt) : capture?.capturedAt ?? new Date(),
       receivedById: session.user.id,
       vehicleTemp,
       vehicleVerdict: vehicleVerdictValue,
       invoiceRef: body.invoiceRef ?? null,
-      notes: body.notes ?? capture?.note ?? null,
+      notes: notesInput,
       photoUrls: capture?.photoUrls ?? [],
     },
   })
@@ -222,5 +233,5 @@ export async function POST(req: NextRequest) {
     } catch { /* ignore */ }
   }
 
-  return NextResponse.json(delivery, { status: 201 })
+  return NextResponse.json(withEvidencePhotoCount(delivery), { status: 201 })
 }

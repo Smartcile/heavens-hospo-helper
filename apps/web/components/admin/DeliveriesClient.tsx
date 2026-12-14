@@ -46,7 +46,7 @@ interface Delivery {
   vehicleVerdict: string
   invoiceRef: string | null
   notes: string | null
-  photoUrls?: string[]
+  photoCount?: number
   receivedBy: { id: string; firstName: string; lastName: string } | null
   supplier: { id: string; name: string } | null
   items: DeliveryItem[]
@@ -388,10 +388,10 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
                   <Button size="sm" variant="danger" onClick={() => removeDelivery(d)}>DEL</Button>
                 </div>
               </div>
-              {(d.photoUrls?.length ?? 0) > 0 && (
+              {(d.photoCount ?? 0) > 0 && (
                 <div className="px-3 py-2 border-b border-grey-mid flex items-center gap-2 flex-wrap">
                   <span className="font-mono text-xs uppercase text-grey-light tracking-wider">DELIVERY PHOTOS</span>
-                  {(d.photoUrls ?? []).map((_, i) => (
+                  {Array.from({ length: d.photoCount ?? 0 }).map((_, i) => (
                     <a
                       key={i}
                       href={deliveryEvidencePhotoUrl(d.id, i, 'admin')}

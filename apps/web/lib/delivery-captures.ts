@@ -10,8 +10,6 @@
 // they live under UPLOAD_PATH/delivery-captures/<venueId>/<date>/ and are served
 // only by the session-gated worker/admin photo routes — never /api/upload.
 
-export type DeliveryCaptureStatus = 'PENDING' | 'COMPLETED' | 'DISMISSED'
-
 export const DELIVERY_CAPTURE_PHOTO_MAX_BYTES = 25 * 1024 * 1024
 export const DELIVERY_CAPTURE_MAX_PHOTOS = 6
 export const DELIVERY_CAPTURE_NOTE_MAX = 1000
@@ -67,17 +65,51 @@ export function capturePhotoExtension(type: string): string {
   return PHOTO_EXTENSIONS[type] ?? 'jpg'
 }
 
-/** Venue-local-ish day folder key (YYYY-MM-DD) for the storage path. */
-export function capturePhotoDayKey(capturedAt: Date): string {
+/** Venue-local day folder key (YYYY-MM-DD) for the storage path. */
+export function capturePhotoDayKey(capturedAt: Date, timeZone?: string | null): string {
+  if (timeZone) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+      }).formatToParts(capturedAt)
+      const part = (type: string) => parts.find((p) => p.type === type)?.value
+      const year = part('year')
+      const month = part('month')
+      const day = part('day')
+      if (year && month && day) return `${year}-${month}-${day}`
+    } catch {
+      // Invalid/unknown time zone — fall back to UTC rather than failing a capture.
+    }
+  }
   return capturedAt.toISOString().slice(0, 10)
 }
 
 /** Storage-relative path under UPLOAD_PATH. Always forward slashes. */
-export function deliveryCaptureStoragePath(venueId: string, capturedAt: Date, filename: string): string {
-  return ['delivery-captures', venueId, capturePhotoDayKey(capturedAt), filename].join('/')
+export function deliveryCaptureStoragePath(
+  venueId: string,
+  capturedAt: Date,
+  filename: string,
+  timeZone?: string | null,
+): string {
+  return ['delivery-captures', venueId, capturePhotoDayKey(capturedAt, timeZone), filename].join('/')
 }
 
 export type DeliveryEvidenceScope = 'admin' | 'worker'
+
+/**
+ * Client-facing row shape for a delivery or capture. The private storage paths
+ * never leave the server; the client gets a count and addresses each photo
+ * through the authenticated route by id + index.
+ */
+export function withEvidencePhotoCount<T extends { photoUrls: string[] }>(
+  row: T,
+): Omit<T, 'photoUrls'> & { photoCount: number } {
+  const { photoUrls, ...rest } = row
+  return { ...rest, photoCount: photoUrls.length }
+}
 
 /**
  * The ONLY way a pending capture photo is addressed — an authenticated,
@@ -133,10 +165,4 @@ export function canReviewDeliveryCapture(status: string): boolean {
 export function captureDismissError(reason: unknown): string | null {
   if (typeof reason !== 'string' || reason.trim() === '') return 'A REASON IS REQUIRED'
   return null
-}
-
-export function captureStatusLabel(status: string): string {
-  if (status === 'COMPLETED') return 'COMPLETED'
-  if (status === 'DISMISSED') return 'DISMISSED'
-  return 'PENDING'
 }

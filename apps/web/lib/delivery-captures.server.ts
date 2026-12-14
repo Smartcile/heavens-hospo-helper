@@ -24,6 +24,8 @@ export interface SaveCapturePhotoInput {
   file: File
   venueId: string
   capturedAt: Date
+  /** Venue timezone so the folder follows the venue's local goods-in day. */
+  timeZone?: string | null
 }
 
 /**
@@ -31,9 +33,14 @@ export interface SaveCapturePhotoInput {
  * type/size gate; this writes a compressed copy and returns the
  * storage-relative path recorded on the capture row.
  */
-export async function saveDeliveryCapturePhoto({ file, venueId, capturedAt }: SaveCapturePhotoInput): Promise<string> {
+export async function saveDeliveryCapturePhoto({
+  file,
+  venueId,
+  capturedAt,
+  timeZone,
+}: SaveCapturePhotoInput): Promise<string> {
   const filename = `${randomUUID()}.${capturePhotoExtension(file.type)}`
-  const relPath = deliveryCaptureStoragePath(venueId, capturedAt, filename)
+  const relPath = deliveryCaptureStoragePath(venueId, capturedAt, filename, timeZone)
   const absolutePath = resolveWithinRoot(storageRoot(), relPath)
   if (!absolutePath) throw new Error('INVALID DELIVERY CAPTURE PATH')
 

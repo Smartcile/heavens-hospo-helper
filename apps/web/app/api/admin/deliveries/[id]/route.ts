@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { deliveryLineVerdict, vehicleVerdict, deliveryAlertSeverity } from '@/lib/food-safety'
 import { guardAccess } from '@/lib/permissions'
+import { withEvidencePhotoCount } from '@/lib/delivery-captures'
 
 interface Params {
   params: { id: string }
@@ -24,7 +25,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
     },
   })
   if (!delivery) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  return NextResponse.json(delivery)
+  return NextResponse.json(withEvidencePhotoCount(delivery))
 }
 
 // Edit the receipt: replace the line items wholesale (like the recipe editor),
@@ -114,7 +115,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   } catch { /* ignore */ }
 
-  return NextResponse.json(delivery)
+  return NextResponse.json(withEvidencePhotoCount(delivery))
 }
 
 export async function DELETE(_req: NextRequest, { params }: Params) {

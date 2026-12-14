@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
 import { deliveryLineVerdict, vehicleVerdict, deliveryAlertSeverity } from '@/lib/food-safety'
+import { withEvidencePhotoCount } from '@/lib/delivery-captures'
 
 // Worker receipt flow: the phone shows recent deliveries + the product catalog
 // + the supplier list in one round trip, then POSTs the receipt. Venue and
@@ -64,7 +65,8 @@ export async function GET(_req: NextRequest) {
   }))
 
   return NextResponse.json({
-    deliveries,
+    // Evidence paths stay server-side; the phone gets a count + private route.
+    deliveries: deliveries.map(withEvidencePhotoCount),
     catalog,
     suppliers: supplierOptions,
     captures: captures.map((c) => ({
@@ -164,5 +166,5 @@ export async function POST(req: NextRequest) {
     } catch { /* ignore */ }
   }
 
-  return NextResponse.json(delivery, { status: 201 })
+  return NextResponse.json(withEvidencePhotoCount(delivery), { status: 201 })
 }
