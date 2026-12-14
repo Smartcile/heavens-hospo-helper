@@ -125,6 +125,7 @@ export function TipsClient({ venueId }: { venueId: string }) {
 
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [revertBusy, setRevertBusy] = useState(false)
   const [error, setError] = useState('')
 
   const applyPeriod = useCallback((p: TipsPeriod | null) => {
@@ -387,6 +388,7 @@ export function TipsClient({ venueId }: { venueId: string }) {
   }
 
   async function revert(index: number) {
+    if (revertBusy) return
     const share = shares[index]
     if (!selectedId || !share.id) {
       setError('SAVE THE PERIOD BEFORE REVERTING SHARES')
@@ -406,11 +408,13 @@ export function TipsClient({ venueId }: { venueId: string }) {
       setError('A REASON IS REQUIRED')
       return
     }
+    setRevertBusy(true)
     const r = await fetch(`/api/admin/tips/${selectedId}/shares/${share.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'REVERT_ISSUE', reason: reason.trim() }),
     }).catch(() => null)
+    setRevertBusy(false)
     if (!r || !r.ok) {
       const body = r ? await r.json().catch(() => ({})) : {}
       setError(body.error || 'REVERT FAILED')
@@ -608,7 +612,7 @@ export function TipsClient({ venueId }: { venueId: string }) {
               // Deliberately NOT disabled by `locked`: an issued row is exactly
               // what makes the period locked, so gating it would make the
               // accidental-payout undo unreachable.
-              <Button size="sm" variant="danger" onClick={() => revert(i)}>
+              <Button size="sm" variant="danger" onClick={() => revert(i)} disabled={revertBusy}>
                 REVERT
               </Button>
             )}

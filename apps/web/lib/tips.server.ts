@@ -271,15 +271,26 @@ export async function revertTipsShareIssue(input: {
 }): Promise<RevertTipsShareOutcome> {
   return prisma.$transaction(async (tx) => {
     const share = await tx.tipsShare.findFirst({
-      where: { id: input.shareId, tipsPeriodId: input.tipsPeriodId, deletedAt: null },
+      where: {
+        id: input.shareId,
+        tipsPeriodId: input.tipsPeriodId,
+        deletedAt: null,
+        // A period soft-deleted between the route check and this transaction
+        // must not be reverted (the route only guards its own earlier read).
+        tipsPeriod: { deletedAt: null },
+      },
       select: {
         id: true,
         status: true,
         issueNote: true,
-        tipsPeriod: { select: { venueId: true } },
+        tipsPeriod: { select: { venueId: true, deletedAt: true } },
       },
     })
-    if (!share || !canRevertTipsShareIssue(share.status as TipsShareStatusValue)) {
+    if (
+      !share ||
+      share.tipsPeriod.deletedAt ||
+      !canRevertTipsShareIssue(share.status as TipsShareStatusValue)
+    ) {
       return 'NOT_ISSUED'
     }
 
