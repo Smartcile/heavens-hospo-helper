@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { getAccessibleVenueIds } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   try {
@@ -62,7 +63,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'venueId, name, and slug are required' }, { status: 400 })
     }
 
-    if (session.user.role === 'MANAGER' && venueId !== session.user.venueId) {
+    // Same venue gate as the plan PUT/DELETE (#318): a plan may be created or
+    // restored only into a venue this session can access.
+    if (!getAccessibleVenueIds(session).includes(venueId)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
@@ -70,22 +73,73 @@ export async function POST(req: NextRequest) {
     // since the DB unique constraint covers them too)
     const existing = await prisma.floorPlan.findFirst({
       where: { venueId, slug: slug.trim().toLowerCase() },
+      select: { id: true, deletedAt: true, isDefault: true },
     })
 
     if (existing) {
       if (existing.deletedAt) {
-        // Restore the soft-deleted plan with the same slug
-        const plan = await prisma.floorPlan.update({
-          where: { id: existing.id },
-          data: {
-            name: String(name).toUpperCase().trim(),
-            roomWidth: roomWidth ?? 2000,
-            roomDepth: roomDepth ?? 1500,
-            gridUnit: gridUnit ?? 50,
-            deletedAt: null,
-          },
+        // Restore the soft-deleted plan with the same slug. The plan DELETE
+        // writes ONE shared timestamp to every row it cascades, so reviving the
+        // rows carrying that exact stamp is the precise inverse — anything
+        // deleted individually before the plan went is left alone (#291).
+        const stamp = existing.deletedAt
+        // Never demote another live default: if this plan was the default and a
+        // replacement already exists, it comes back as a normal plan.
+        const anotherDefault = existing.isDefault
+          ? await prisma.floorPlan.count({
+              where: {
+                venueId,
+                isDefault: true,
+                deletedAt: null,
+                id: { not: existing.id },
+              },
+            })
+          : 0
+
+        const plan = await prisma.$transaction(async (tx) => {
+          await tx.floorPlanElement.updateMany({
+            where: { floorPlanId: existing.id, deletedAt: stamp },
+            data: { deletedAt: null, isActive: true },
+          })
+          await tx.sectionBoundary.updateMany({
+            where: { floorPlanId: existing.id, deletedAt: stamp },
+            data: { deletedAt: null },
+          })
+
+          const setups = await tx.floorPlanSetup.findMany({
+            where: { floorPlanId: existing.id, deletedAt: stamp },
+            select: { id: true },
+          })
+          const setupIds = setups.map((s) => s.id)
+          if (setupIds.length > 0) {
+            await tx.setupItem.updateMany({
+              where: { setupId: { in: setupIds }, deletedAt: stamp },
+              data: { deletedAt: null, isActive: true },
+            })
+            await tx.tableGroup.updateMany({
+              where: { setupId: { in: setupIds }, deletedAt: stamp },
+              data: { deletedAt: null },
+            })
+            await tx.floorPlanSetup.updateMany({
+              where: { id: { in: setupIds } },
+              data: { deletedAt: null, isActive: true },
+            })
+          }
+
+          return tx.floorPlan.update({
+            where: { id: existing.id },
+            data: {
+              name: String(name).toUpperCase().trim(),
+              roomWidth: roomWidth ?? 2000,
+              roomDepth: roomDepth ?? 1500,
+              gridUnit: gridUnit ?? 50,
+              isActive: true,
+              isDefault: existing.isDefault && anotherDefault === 0,
+              deletedAt: null,
+            },
+          })
         })
-        return NextResponse.json(plan, { status: 201 })
+        return NextResponse.json({ ...plan, restored: true }, { status: 201 })
       }
       return NextResponse.json({ error: 'A plan with this slug already exists for this venue' }, { status: 409 })
     }

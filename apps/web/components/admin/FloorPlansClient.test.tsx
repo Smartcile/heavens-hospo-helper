@@ -125,4 +125,44 @@ describe('FloorPlansClient', () => {
     )
     expect(queryByText('FLOOR PLAN IS STILL IN USE')).toBeNull()
   })
+
+  it('shows a restored banner when a deleted plan is re-created and clears it on the next create', async () => {
+    let postCount = 0
+    vi.spyOn(global, 'fetch').mockImplementation(((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST' && url === '/api/admin/floorplan') {
+        postCount += 1
+        const body = postCount === 1
+          ? { id: 'p1', name: 'MAIN DINING', restored: true }
+          : { id: 'p2', name: 'SECOND ROOM' }
+        return Promise.resolve({ ok: true, status: 201, json: async () => body } as Response)
+      }
+      if (url.startsWith('/api/admin/floorplan?')) {
+        return Promise.resolve({ ok: true, json: async () => [] } as Response)
+      }
+      return Promise.resolve({ ok: true, json: async () => [] } as Response)
+    }) as typeof fetch)
+
+    const { getByText, getByPlaceholderText, findByText, queryByText } = render(
+      <FloorPlansClient role="ADMIN" venueId="venue-1" />
+    )
+
+    fireEvent.click(getByText('+ NEW PLAN'))
+    fireEvent.change(getByPlaceholderText('MAIN DINING'), { target: { value: 'Main Dining' } })
+    fireEvent.change(getByPlaceholderText('main-dining'), { target: { value: 'main-dining' } })
+    fireEvent.click(getByText('CREATE'))
+
+    expect(await findByText('RESTORED MAIN DINING — ITS SAVED LAYOUTS ARE BACK')).toBeTruthy()
+    expect(postCount).toBe(1)
+
+    // The next create clears the banner.
+    fireEvent.click(getByText('+ NEW PLAN'))
+    fireEvent.change(getByPlaceholderText('MAIN DINING'), { target: { value: 'Second Room' } })
+    fireEvent.change(getByPlaceholderText('main-dining'), { target: { value: 'second-room' } })
+    fireEvent.click(getByText('CREATE'))
+
+    await waitFor(() =>
+      expect(queryByText('RESTORED MAIN DINING — ITS SAVED LAYOUTS ARE BACK')).toBeNull(),
+    )
+    expect(postCount).toBe(2)
+  })
 })
