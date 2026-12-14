@@ -199,6 +199,47 @@ describe('/api/admin/menu-items/[id] PUT', () => {
     expect(prisma.menuItemVenue.updateMany).not.toHaveBeenCalled()
   })
 
+  it('revokes EVERY live target for [] without needing the PRODUCTS scope (#351)', async () => {
+    // The source has stopped sharing products — cleanup must still work. An
+    // empty list short-circuits validation (`canShareFromVenue` is never called)
+    // while grants keep the both-venues/scope rule.
+    prisma.venue.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+      ...venueRow(where.id),
+      sharingEnabled: false,
+      sharingScopes: { products: false },
+    }))
+    prisma.menuItemVenue.findMany.mockResolvedValue([{ venueId: 'v2' }, { venueId: 'v3' }])
+
+    const res = await PUT(req({ name: 'CANAPE', sharedVenueIds: [] }), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.venue.findMany).not.toHaveBeenCalled()
+    expect(prisma.menuItemVenue.upsert).not.toHaveBeenCalled()
+    expect(prisma.menuItemVenue.updateMany).toHaveBeenCalledTimes(2)
+    expect(prisma.menuItemVenue.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ venueId: 'v2', menuItemId: { in: ['m1'] } }),
+        data: { deletedAt: expect.any(Date), isActive: false },
+      }),
+    )
+    expect(prisma.menuItemVenue.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ venueId: 'v3', menuItemId: { in: ['m1'] } }),
+        data: { deletedAt: expect.any(Date), isActive: false },
+      }),
+    )
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledTimes(2)
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ targetVenueId: 'v2', action: 'REVOKE', itemCount: 1 }),
+    })
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ targetVenueId: 'v3', action: 'REVOKE', itemCount: 1 }),
+    })
+    expect(prisma.venueShareEvent.create).not.toHaveBeenCalledWith({
+      data: expect.objectContaining({ action: 'GRANT' }),
+    })
+  })
+
   it('collapses duplicate targets into one grant (#351)', async () => {
     const res = await PUT(req({ name: 'CANAPE', sharedVenueIds: ['v2', 'v2', ' v2 '] }), params)
 

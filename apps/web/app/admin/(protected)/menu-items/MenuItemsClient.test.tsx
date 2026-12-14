@@ -150,6 +150,25 @@ describe('MenuItemsClient — edit-mode product sharing (#351)', () => {
     })
   })
 
+  it('keeps the existing target when the untick confirmation is cancelled', async () => {
+    mockLoad([{ ...ITEM, venueId: 'v1', sharedToVenueIds: ['v2'] }])
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const fetchMock = vi.mocked(global.fetch)
+    render(<MenuItemsClient sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('FISH & CHIPS')).toBeTruthy())
+    fireEvent.click(screen.getByText('FISH & CHIPS'))
+    await waitFor(() => expect(screen.getByDisplayValue('FISH & CHIPS')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'TWO' }))
+
+    expect(confirmSpy).toHaveBeenCalled()
+    // Nothing was sent and the target is still selected.
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
+    expect(screen.getByRole('button', { name: 'TWO' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText('SHARE TO VENUES (1) - THE SOURCE MUST HAVE PRODUCTS SHARING ON')).toBeTruthy()
+  })
+
   it('shows no share picker for a shared-incoming product', async () => {
     mockLoad([
       {
