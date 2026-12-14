@@ -35,6 +35,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       areaId: true,
       status: true,
       deletedAt: true,
+      calendarEventId: true,
       events: { select: { id: true } },
     },
   })
@@ -128,6 +129,19 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       where: { id: params.id },
       data: { deletedAt: null, ...(occupancyStamps ?? {}) },
     }),
+    // Restore puts the booking's calendar entry back. The conditional
+    // `deletedAt: { not: null }` leaves a live event untouched, and the event
+    // is never regenerated — manual edits survive (#292).
+    ...(booking.calendarEventId
+      ? [prisma.calendarEvent.updateMany({
+          where: {
+            id: booking.calendarEventId,
+            source: 'MANUAL',
+            deletedAt: { not: null },
+          },
+          data: { deletedAt: null },
+        })]
+      : []),
     ...(requestedIds !== null
       ? [
           prisma.bookingTable.deleteMany({ where: { bookingId: params.id } }),

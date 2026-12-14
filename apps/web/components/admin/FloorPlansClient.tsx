@@ -36,8 +36,9 @@ export function FloorPlansClient({ venueId }: { role: string; venueId: string })
   const [createForm, setCreateForm] = useState({ name: '', slug: '', roomWidth: '2000', roomDepth: '1500', gridUnit: '50' })
   const [createError, setCreateError] = useState('')
   const [creating, setCreating] = useState(false)
+  const [restoredBanner, setRestoredBanner] = useState('')
 
-  useEffect(() => { loadPlans(); loadSections() }, [venueId])
+  useEffect(() => { setRestoredBanner(''); loadPlans(); loadSections() }, [venueId])
 
   async function loadPlans() {
     if (!venueId) { setPlans([]); return }
@@ -55,7 +56,7 @@ export function FloorPlansClient({ venueId }: { role: string; venueId: string })
     if (!venueId) { setCreateError('SELECT A VENUE IN THE LEFT PANEL'); return }
     const { name, slug, roomWidth, roomDepth, gridUnit } = createForm
     if (!name.trim() || !slug.trim()) { setCreateError('NAME AND SLUG REQUIRED'); return }
-    setCreating(true); setCreateError('')
+    setCreating(true); setCreateError(''); setRestoredBanner('')
     const r = await fetch('/api/admin/floorplan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -63,6 +64,20 @@ export function FloorPlansClient({ venueId }: { role: string; venueId: string })
     })
     setCreating(false)
     if (r.ok) {
+      // Creating a plan with a deleted plan's slug restores that plan and its
+      // saved layouts (#291); say so instead of silently reloading. When the
+      // older-format delete matched no cascade, be honest that the layout list
+      // comes back blank.
+      const data = await r.json().catch(() => null) as { name?: string; restored?: boolean; restoredLayouts?: number } | null
+      if (data?.restored) {
+        const restoredName = data.name ?? name.toUpperCase()
+        const layouts = data.restoredLayouts ?? 0
+        setRestoredBanner(
+          layouts > 0
+            ? `RESTORED ${restoredName} — ${layouts} SAVED LAYOUT${layouts === 1 ? '' : 'S'} BACK`
+            : `RESTORED ${restoredName} — NO SAVED LAYOUTS MATCHED; A DEFAULT WAS CREATED`,
+        )
+      }
       setCreateOpen(false)
       setCreateForm({ name: '', slug: '', roomWidth: '2000', roomDepth: '1500', gridUnit: '50' })
       loadPlans()
@@ -107,6 +122,12 @@ export function FloorPlansClient({ venueId }: { role: string; venueId: string })
           <Button onClick={() => setCreateOpen(true)} size="sm" disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW PLAN</Button>
         </div>
       </div>
+
+      {restoredBanner && (
+        <div className="border border-success p-3 font-mono text-xs uppercase tracking-wider text-success">
+          {restoredBanner}
+        </div>
+      )}
 
       {plans.length === 0 ? (
         <p className="font-mono text-xs text-grey-light">NO FLOOR PLANS YET.</p>

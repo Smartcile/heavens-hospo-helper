@@ -141,16 +141,44 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
 
   const booking = await prisma.booking.findFirst({
     where: { id: params.id, deletedAt: null },
-    select: { id: true, venueId: true },
+    select: { id: true, venueId: true, calendarEventId: true },
   })
   if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (session.user.role === 'MANAGER' && booking.venueId !== session.user.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  await prisma.booking.update({
-    where: { id: params.id },
-    data: { deletedAt: new Date() },
+  const now = new Date()
+  await prisma.$transaction(async (tx) => {
+    await tx.booking.update({
+      where: { id: params.id },
+      data: { deletedAt: now },
+    })
+
+    // The booking-generated MANUAL calendar event is a live reference to its
+    // floor plan (#292). Soft-delete it with the booking so it stops blocking
+    // plan deletes and stops showing as a ghost event — but only while no
+    // other live record still resolves through it. An order→booking
+    // conversion shares the event, so hiding it would take the kitchen's table
+    // numbers away from a live order. Restore revives it; it is never
+    // regenerated, so manual edits survive.
+    if (!booking.calendarEventId) return
+    const eventId = booking.calendarEventId
+    const [otherBookings, liveOrders] = await Promise.all([
+      tx.booking.count({
+        where: { id: { not: booking.id }, calendarEventId: eventId, deletedAt: null },
+      }),
+      tx.wooOrder.count({
+        where: { calendarEventId: eventId, deletedAt: null },
+      }),
+    ])
+    if (otherBookings > 0 || liveOrders > 0) return
+
+    // Conditional write, so an already-removed or non-MANUAL event is a no-op.
+    await tx.calendarEvent.updateMany({
+      where: { id: eventId, source: 'MANUAL', deletedAt: null },
+      data: { deletedAt: now },
+    })
   })
 
   return NextResponse.json({ ok: true })

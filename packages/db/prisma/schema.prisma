@@ -3518,6 +3518,7 @@ model FloorPlanSetup {
 
     @@index([floorPlanId])
     @@index([areaId])
+    @@index([calendarEventId])
   }
 
 model SetupItem {

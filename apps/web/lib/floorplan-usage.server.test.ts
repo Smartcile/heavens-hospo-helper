@@ -10,7 +10,7 @@ const { prisma } = vi.hoisted(() => ({
     service: { count: vi.fn() },
     booking: { count: vi.fn() },
     beoTemplate: { count: vi.fn() },
-    calendarEvent: { count: vi.fn() },
+    calendarEvent: { count: vi.fn(), findMany: vi.fn() },
   },
 }))
 
@@ -21,8 +21,8 @@ import { findFloorPlanBlockers, findFloorPlanSetupBlockers } from './floorplan-u
 beforeEach(() => {
   vi.clearAllMocks()
   prisma.floorPlan.findFirst.mockResolvedValue({ id: 'p1', venueId: 'v1', slug: 'main' })
-  prisma.floorPlanSetup.findFirst.mockResolvedValue({ id: 's-event' })
-  prisma.floorPlanSetup.findMany.mockResolvedValue([{ id: 's-default', isDefault: true }])
+  prisma.floorPlanSetup.findFirst.mockResolvedValue({ id: 's-event', calendarEventId: null })
+  prisma.floorPlanSetup.findMany.mockResolvedValue([{ id: 's-default', isDefault: true, calendarEventId: null }])
   prisma.area.count.mockResolvedValue(0)
   prisma.calendarFeed.count.mockResolvedValue(0)
   prisma.event.count.mockResolvedValue(0)
@@ -30,6 +30,7 @@ beforeEach(() => {
   prisma.booking.count.mockResolvedValue(0)
   prisma.beoTemplate.count.mockResolvedValue(0)
   prisma.calendarEvent.count.mockResolvedValue(0)
+  prisma.calendarEvent.findMany.mockResolvedValue([])
 })
 
 describe('findFloorPlanBlockers', () => {
@@ -47,8 +48,8 @@ describe('findFloorPlanBlockers', () => {
 
   it('counts rooms, room calendars and saved (non-default) layouts', async () => {
     prisma.floorPlanSetup.findMany.mockResolvedValue([
-      { id: 's-default', isDefault: true },
-      { id: 's-event', isDefault: false },
+      { id: 's-default', isDefault: true, calendarEventId: null },
+      { id: 's-event', isDefault: false, calendarEventId: null },
     ])
     prisma.area.count.mockResolvedValue(3)
     prisma.calendarFeed.count.mockResolvedValue(2)
@@ -68,7 +69,7 @@ describe('findFloorPlanBlockers', () => {
     })
     expect(prisma.floorPlanSetup.findMany).toHaveBeenCalledWith({
       where: { floorPlanId: 'p1', deletedAt: null },
-      select: { id: true, isDefault: true },
+      select: { id: true, isDefault: true, calendarEventId: true },
     })
   })
 
@@ -90,8 +91,8 @@ describe('findFloorPlanBlockers', () => {
 
   it('counts live bookings through the seating setup and through held tables', async () => {
     prisma.floorPlanSetup.findMany.mockResolvedValue([
-      { id: 's-default', isDefault: true },
-      { id: 's-event', isDefault: false },
+      { id: 's-default', isDefault: true, calendarEventId: null },
+      { id: 's-event', isDefault: false, calendarEventId: null },
     ])
     prisma.booking.count.mockResolvedValue(6)
 
@@ -121,24 +122,70 @@ describe('findFloorPlanBlockers', () => {
 
   it('counts event templates and only MANUAL calendar events on the plan slug', async () => {
     prisma.beoTemplate.count.mockResolvedValue(1)
-    prisma.calendarEvent.count.mockResolvedValue(12)
+    prisma.calendarEvent.findMany.mockResolvedValue([{ id: 'ce-1' }, { id: 'ce-2' }])
 
     const blockers = await findFloorPlanBlockers('p1')
 
-    expect(blockers.map((b) => b.kind)).toEqual(['EVENT_TEMPLATE', 'CALENDAR_EVENT'])
+    expect(blockers.map((b) => [b.kind, b.count])).toEqual([
+      ['EVENT_TEMPLATE', 1],
+      ['CALENDAR_EVENT', 2],
+    ])
     expect(prisma.beoTemplate.count).toHaveBeenCalledWith({
       where: { deletedAt: null, defaultSetupId: { in: ['s-default'] } },
     })
     // Imported events are derived from a room calendar (blocked via CALENDAR_FEED)
     // and cannot be edited individually, so they never block on their own.
-    expect(prisma.calendarEvent.count).toHaveBeenCalledWith({
+    expect(prisma.calendarEvent.findMany).toHaveBeenCalledWith({
       where: {
         venueId: 'v1',
         deletedAt: null,
-        source: 'MANUAL',
-        floorPlanSlug: 'main',
+        OR: [{ source: 'MANUAL', floorPlanSlug: 'main' }],
       },
+      select: { id: true },
     })
+  })
+
+  it('blocks on a layout pinned to a calendar event even without the plan slug', async () => {
+    prisma.floorPlanSetup.findMany.mockResolvedValue([
+      { id: 's-default', isDefault: true, calendarEventId: null },
+      { id: 's-event', isDefault: false, calendarEventId: 'ce-pinned' },
+    ])
+    prisma.calendarEvent.findMany.mockResolvedValue([{ id: 'ce-pinned' }])
+
+    const blockers = await findFloorPlanBlockers('p1')
+
+    expect(blockers.find((b) => b.kind === 'CALENDAR_EVENT')).toEqual({
+      kind: 'CALENDAR_EVENT',
+      count: 1,
+      label: 'Linked from a calendar event',
+      href: '/admin/calendar',
+    })
+    expect(prisma.calendarEvent.findMany).toHaveBeenCalledWith({
+      where: {
+        venueId: 'v1',
+        deletedAt: null,
+        OR: [
+          { source: 'MANUAL', floorPlanSlug: 'main' },
+          { id: { in: ['ce-pinned'] } },
+        ],
+      },
+      select: { id: true },
+    })
+  })
+
+  it('counts an event reachable through both the plan slug and a pin once', async () => {
+    prisma.floorPlanSetup.findMany.mockResolvedValue([
+      { id: 's-default', isDefault: true, calendarEventId: 'ce-both' },
+      { id: 's-event', isDefault: false, calendarEventId: 'ce-both' },
+    ])
+    // findMany returns distinct rows, so the DB itself dedupes the shared event.
+    prisma.calendarEvent.findMany.mockResolvedValue([{ id: 'ce-both' }])
+
+    const blockers = await findFloorPlanBlockers('p1')
+
+    expect(blockers.filter((b) => b.kind === 'CALENDAR_EVENT')).toHaveLength(1)
+    expect(blockers.find((b) => b.kind === 'CALENDAR_EVENT')?.count).toBe(1)
+    expect(prisma.calendarEvent.findMany).toHaveBeenCalledTimes(1)
   })
 
   it('ignores soft-deleted rooms, feeds and layouts', async () => {
@@ -161,8 +208,8 @@ describe('findFloorPlanBlockers', () => {
 
   it('returns blockers in the fixed human order', async () => {
     prisma.floorPlanSetup.findMany.mockResolvedValue([
-      { id: 's-default', isDefault: true },
-      { id: 's-event', isDefault: false },
+      { id: 's-default', isDefault: true, calendarEventId: null },
+      { id: 's-event', isDefault: false, calendarEventId: 'ce-1' },
     ])
     prisma.area.count.mockResolvedValue(1)
     prisma.calendarFeed.count.mockResolvedValue(1)
@@ -170,7 +217,7 @@ describe('findFloorPlanBlockers', () => {
     prisma.service.count.mockResolvedValue(1)
     prisma.booking.count.mockResolvedValue(1)
     prisma.beoTemplate.count.mockResolvedValue(1)
-    prisma.calendarEvent.count.mockResolvedValue(1)
+    prisma.calendarEvent.findMany.mockResolvedValue([{ id: 'ce-1' }])
 
     const blockers = await findFloorPlanBlockers('p1')
 
@@ -195,7 +242,7 @@ describe('findFloorPlanSetupBlockers', () => {
     expect(prisma.event.count).not.toHaveBeenCalled()
     expect(prisma.floorPlanSetup.findFirst).toHaveBeenCalledWith({
       where: { id: 's-event', deletedAt: null },
-      select: { id: true },
+      select: { id: true, calendarEventId: true },
     })
   })
 
@@ -223,5 +270,40 @@ describe('findFloorPlanSetupBlockers', () => {
 
   it('returns no blockers when the layout is unused', async () => {
     expect(await findFloorPlanSetupBlockers('s-event')).toEqual([])
+  })
+
+  it('blocks a layout pinned to a live calendar event', async () => {
+    prisma.floorPlanSetup.findFirst.mockResolvedValue({ id: 's-event', calendarEventId: 'ce-1' })
+    prisma.calendarEvent.count.mockResolvedValue(1)
+
+    const blockers = await findFloorPlanSetupBlockers('s-event')
+
+    expect(blockers).toEqual([
+      {
+        kind: 'CALENDAR_EVENT',
+        count: 1,
+        label: 'Linked from a calendar event',
+        href: '/admin/calendar',
+      },
+    ])
+    expect(prisma.calendarEvent.count).toHaveBeenCalledWith({
+      where: { id: 'ce-1', deletedAt: null },
+    })
+  })
+
+  it('does not block a layout pinned to a soft-deleted event', async () => {
+    prisma.floorPlanSetup.findFirst.mockResolvedValue({ id: 's-event', calendarEventId: 'ce-dead' })
+    prisma.calendarEvent.count.mockResolvedValue(0)
+
+    expect(await findFloorPlanSetupBlockers('s-event')).toEqual([])
+    expect(prisma.calendarEvent.count).toHaveBeenCalledWith({
+      where: { id: 'ce-dead', deletedAt: null },
+    })
+  })
+
+  it('skips the pinned-event lookup when the layout has no pin', async () => {
+    await findFloorPlanSetupBlockers('s-event')
+
+    expect(prisma.calendarEvent.count).not.toHaveBeenCalled()
   })
 })

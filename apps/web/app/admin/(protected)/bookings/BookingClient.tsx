@@ -1439,7 +1439,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
           {editing ? (
             <div className="flex gap-2 pt-2">
               <Button onClick={() => void handleSave()} loading={saving}>SAVE</Button>
-              <Button variant="danger" onClick={() => { if (confirm('CANCEL THIS BOOKING?')) deleteBooking(editing.id); setShowModal(false) }}>CANCEL BOOKING</Button>
+              <Button variant="danger" onClick={() => { if (confirm('CANCEL THIS BOOKING? ITS CALENDAR ENTRY IS REMOVED WHEN NOTHING ELSE USES IT — RECOVERING THE BOOKING PUTS IT BACK.')) deleteBooking(editing.id); setShowModal(false) }}>CANCEL BOOKING</Button>
               <Button variant="ghost" onClick={() => setShowModal(false)}>CLOSE</Button>
             </div>
           ) : (

@@ -5,6 +5,7 @@ const { prisma, getServerSession, guardAccess, guardRoomOccupancy, setupItemsUsa
   prisma: {
     booking: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     bookingTable: { findMany: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
+    calendarEvent: { updateMany: vi.fn() },
     $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
@@ -54,11 +55,13 @@ beforeEach(() => {
     areaId: 'a1',
     status: 'CONFIRMED',
     deletedAt: new Date('2026-11-20T00:00:00Z'),
+    calendarEventId: 'ce1',
     events: [{ id: 'e1' }],
   })
   prisma.bookingTable.findMany.mockResolvedValue([])
   prisma.booking.findMany.mockResolvedValue([])
   prisma.booking.update.mockResolvedValue({ id: 'b1' })
+  prisma.calendarEvent.updateMany.mockResolvedValue({ count: 1 })
   prisma.$transaction.mockResolvedValue([])
   setupItemsUsableByVenue.mockResolvedValue(true)
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
@@ -137,5 +140,53 @@ describe('POST /api/admin/bookings/[id]/restore — table scope (#318)', () => {
     expect(res.status).toBe(200)
     expect(setupItemsUsableByVenue).toHaveBeenCalledWith(['t1'], 'v1')
     expect(prisma.$transaction).toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/admin/bookings/[id]/restore — calendar event (#292)', () => {
+  it('revives the soft-deleted linked MANUAL event', async () => {
+    const res = await POST(request(), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.calendarEvent.updateMany).toHaveBeenCalledWith({
+      where: { id: 'ce1', source: 'MANUAL', deletedAt: { not: null } },
+      data: { deletedAt: null },
+    })
+    // booking update + event revive, in the same transaction.
+    const txn = prisma.$transaction.mock.calls[0][0]
+    expect(Array.isArray(txn)).toBe(true)
+    expect(txn).toHaveLength(2)
+  })
+
+  it('leaves a live event alone (conditional revive only)', async () => {
+    prisma.calendarEvent.updateMany.mockResolvedValue({ count: 0 })
+
+    const res = await POST(request(), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.calendarEvent.updateMany).toHaveBeenCalledWith({
+      where: { id: 'ce1', source: 'MANUAL', deletedAt: { not: null } },
+      data: { deletedAt: null },
+    })
+  })
+
+  it('writes no event when the booking has no calendar link', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      id: 'b1',
+      venueId: 'v1',
+      date: new Date('2026-11-26T00:00:00Z'),
+      startTime: '18:00',
+      endTime: '20:00',
+      areaId: 'a1',
+      status: 'CONFIRMED',
+      deletedAt: new Date('2026-11-20T00:00:00Z'),
+      calendarEventId: null,
+      events: [],
+    })
+
+    const res = await POST(request(), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.calendarEvent.updateMany).not.toHaveBeenCalled()
   })
 })

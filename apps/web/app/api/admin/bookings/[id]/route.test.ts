@@ -4,8 +4,11 @@ import { NextRequest } from 'next/server'
 const { prisma, getServerSession, canAccess, guardAccess, areaVisible, guardRoomOccupancy, setupItemsUsableByVenue } =
   vi.hoisted(() => ({
     prisma: {
-      booking: { findFirst: vi.fn(), update: vi.fn() },
+      booking: { findFirst: vi.fn(), update: vi.fn(), count: vi.fn() },
       bookingTable: { deleteMany: vi.fn(), createMany: vi.fn() },
+      wooOrder: { count: vi.fn() },
+      calendarEvent: { updateMany: vi.fn() },
+      $transaction: vi.fn(),
     },
     getServerSession: vi.fn(),
     canAccess: vi.fn(),
@@ -23,7 +26,7 @@ vi.mock('@/lib/area-scope.server', () => ({ areaVisibleToVenue: areaVisible }))
 vi.mock('@/lib/room-occupancy.server', () => ({ guardRoomOccupancy }))
 vi.mock('@/lib/floorplan-scope.server', () => ({ setupItemsUsableByVenue }))
 
-import { PUT } from '@/app/api/admin/bookings/[id]/route'
+import { PUT, DELETE } from '@/app/api/admin/bookings/[id]/route'
 
 const params = { params: { id: 'b1' } }
 
@@ -63,7 +66,11 @@ beforeEach(() => {
   areaVisible.mockResolvedValue(true)
   prisma.booking.findFirst.mockResolvedValue(BOOKING)
   prisma.booking.update.mockResolvedValue({ id: 'b1' })
+  prisma.booking.count.mockResolvedValue(0)
   prisma.bookingTable.deleteMany.mockResolvedValue({ count: 0 })
+  prisma.wooOrder.count.mockResolvedValue(0)
+  prisma.calendarEvent.updateMany.mockResolvedValue({ count: 1 })
+  prisma.$transaction.mockImplementation(async (cb: (tx: typeof prisma) => unknown) => cb(prisma))
   setupItemsUsableByVenue.mockResolvedValue(true)
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
 })
@@ -183,5 +190,102 @@ describe('PUT /api/admin/bookings/[id] — table scope (#318)', () => {
         { bookingId: 'b1', setupItemId: 't2' },
       ],
     })
+  })
+})
+
+describe('DELETE /api/admin/bookings/[id] — booking calendar event (#292)', () => {
+  const deleteRequest = () =>
+    new NextRequest('http://localhost/api/admin/bookings/b1', { method: 'DELETE' })
+
+  function deletedBooking(overrides: Record<string, unknown> = {}) {
+    return { id: 'b1', venueId: 'v1', calendarEventId: 'ce1', ...overrides }
+  }
+
+  it('soft-deletes the booking and its MANUAL event in one transaction', async () => {
+    prisma.booking.findFirst.mockResolvedValue(deletedBooking())
+
+    const res = await DELETE(deleteRequest(), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
+    expect(prisma.booking.update).toHaveBeenCalledWith({
+      where: { id: 'b1' },
+      data: { deletedAt: expect.any(Date) },
+    })
+    expect(prisma.booking.count).toHaveBeenCalledWith({
+      where: { id: { not: 'b1' }, calendarEventId: 'ce1', deletedAt: null },
+    })
+    expect(prisma.wooOrder.count).toHaveBeenCalledWith({
+      where: { calendarEventId: 'ce1', deletedAt: null },
+    })
+    expect(prisma.calendarEvent.updateMany).toHaveBeenCalledWith({
+      where: { id: 'ce1', source: 'MANUAL', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    })
+    // The delete stamp is shared, so the booking and event go together.
+    const bookingStamp = prisma.booking.update.mock.calls[0][0].data.deletedAt
+    const eventStamp = prisma.calendarEvent.updateMany.mock.calls[0][0].data.deletedAt
+    expect(eventStamp).toEqual(bookingStamp)
+  })
+
+  it('keeps the event when another live booking still references it', async () => {
+    prisma.booking.findFirst.mockResolvedValue(deletedBooking())
+    prisma.booking.count.mockResolvedValue(1)
+
+    const res = await DELETE(deleteRequest(), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.booking.update).toHaveBeenCalled()
+    expect(prisma.calendarEvent.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('keeps the event when a live WooOrder still references it', async () => {
+    prisma.booking.findFirst.mockResolvedValue(deletedBooking())
+    prisma.wooOrder.count.mockResolvedValue(1)
+
+    const res = await DELETE(deleteRequest(), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.booking.update).toHaveBeenCalled()
+    expect(prisma.calendarEvent.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('uses a conditional write so an already-removed or non-MANUAL event is a no-op', async () => {
+    prisma.booking.findFirst.mockResolvedValue(deletedBooking())
+    prisma.calendarEvent.updateMany.mockResolvedValue({ count: 0 })
+
+    const res = await DELETE(deleteRequest(), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.calendarEvent.updateMany).toHaveBeenCalledTimes(1)
+    expect(prisma.calendarEvent.updateMany).toHaveBeenCalledWith({
+      where: { id: 'ce1', source: 'MANUAL', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    })
+  })
+
+  it('writes no event when the booking has no calendar link', async () => {
+    prisma.booking.findFirst.mockResolvedValue(deletedBooking({ calendarEventId: null }))
+
+    const res = await DELETE(deleteRequest(), params)
+
+    expect(res.status).toBe(200)
+    expect(prisma.booking.update).toHaveBeenCalled()
+    expect(prisma.booking.count).not.toHaveBeenCalled()
+    expect(prisma.wooOrder.count).not.toHaveBeenCalled()
+    expect(prisma.calendarEvent.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses a manager deleting another venue’s booking and writes nothing', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v2', availableVenueIds: ['v2'] },
+    })
+
+    const res = await DELETE(deleteRequest(), params)
+
+    expect(res.status).toBe(403)
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+    expect(prisma.booking.update).not.toHaveBeenCalled()
+    expect(prisma.calendarEvent.updateMany).not.toHaveBeenCalled()
   })
 })
