@@ -46,6 +46,28 @@ export async function GET(req: NextRequest) {
     orderBy: { name: 'asc' },
   })
 
+  // Outgoing product shares (#351): the targets the acting venue has shared
+  // each local item to, so the product editor can prefill its share picker.
+  // A soft-deleted (revoked) row is excluded; a MUTED row is still a live share
+  // and stays listed — otherwise an unrelated save would revoke it. One batched
+  // query, grouped in memory (never one query per item).
+  const outgoingShares = local.length
+    ? await prisma.menuItemVenue.findMany({
+        where: {
+          menuItemId: { in: local.map((item) => item.id) },
+          venueId: { not: venueId },
+          deletedAt: null,
+        },
+        select: { menuItemId: true, venueId: true },
+      })
+    : []
+  const sharedToByItem = new Map<string, string[]>()
+  for (const row of outgoingShares) {
+    const ids = sharedToByItem.get(row.menuItemId) ?? []
+    ids.push(row.venueId)
+    sharedToByItem.set(row.menuItemId, ids)
+  }
+
   // Shared menu items from other venues (via MenuItemVenue). A share is only
   // live while the SOURCE item + venue are live and the source still shares
   // products (#319) — the scope switch is applied below with the venue rows.
@@ -142,7 +164,11 @@ export async function GET(req: NextRequest) {
 
   const localItems = local
     .filter((l) => isFoodItem(l.venueId, l.wooCategoryId))
-    .map((item) => ({ ...item, recipeAllergens: inheritedAllergensFromRecipe(item.recipe) }))
+    .map((item) => ({
+      ...item,
+      recipeAllergens: inheritedAllergensFromRecipe(item.recipe),
+      sharedToVenueIds: sharedToByItem.get(item.id) ?? [],
+    }))
 
   return NextResponse.json([...localItems, ...sharedItems])
 }

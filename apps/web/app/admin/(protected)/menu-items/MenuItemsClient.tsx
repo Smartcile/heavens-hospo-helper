@@ -18,6 +18,7 @@ interface Variation { name: string; price: number | string }
 
 interface MenuItem {
   id: string; name: string; recipeId: string | null; price: number
+  venueId?: string
   imageUrl: string | null; shortDescription: string | null; description: string | null; isActive: boolean
   dietaryInfo: string | null
   isVariable?: boolean
@@ -28,6 +29,8 @@ interface MenuItem {
   sharedFromVenueId?: string
   sharedPriceOverride?: number | null
   menuItemVenueId?: string
+  /** Outgoing targets this venue has shared the product to (#351). */
+  sharedToVenueIds?: string[]
 }
 
 interface RecipeBrief { id: string; name: string }
@@ -58,6 +61,10 @@ export function MenuItemsClient({
   const [selectedIsShared, setSelectedIsShared] = useState(false)
   const [venueOptions, setVenueOptions] = useState<{ id: string; name: string }[]>([])
   const [shareVenueIds, setShareVenueIds] = useState<string[]>([])
+  // The live outgoing targets as loaded (#351). Sent back only when the
+  // selection actually changed, so a failed prefill can never POST [] and
+  // silently revoke every share.
+  const [prefilledShareVenueIds, setPrefilledShareVenueIds] = useState<string[]>([])
 
   const [formImageUrl, setFormImageUrl] = useState<string | null>(null)
   const [imageUploading, setImageUploading] = useState(false)
@@ -77,7 +84,7 @@ export function MenuItemsClient({
     setFormDescription(''); setFormShortDescription(''); setFormDietaryInfo('')
     setFormInherited([]); setFormIsVariable(false); setFormVariations([])
     setFormSharedPriceOverride(''); setSelectedIsShared(false); setFormImageUrl(null)
-    setShareVenueIds([])
+    setShareVenueIds([]); setPrefilledShareVenueIds([])
     setServesOpen(false); setDetailsOpen(false)
   }
 
@@ -92,6 +99,9 @@ export function MenuItemsClient({
     setFormSharedPriceOverride(m.sharedPriceOverride != null ? String(m.sharedPriceOverride) : '')
     setSelectedIsShared(!!m.sharedFromVenueId)
     setFormImageUrl(m.imageUrl ?? null)
+    const sharedTo = Array.isArray(m.sharedToVenueIds) ? m.sharedToVenueIds : []
+    setShareVenueIds(sharedTo)
+    setPrefilledShareVenueIds(sharedTo)
   }
 
   function addVariation() {
@@ -146,6 +156,21 @@ export function MenuItemsClient({
     }
   }, [selectedId])
 
+  const selectedItem = selectedId ? items.find((x) => x.id === selectedId) : undefined
+  const shareSourceVenueId = (isCreating ? venueId : selectedItem?.venueId) ?? venueId
+  const shareOptions = venueOptions.filter((v) => v.id !== shareSourceVenueId)
+  const canEditShares = !selectedIsShared && (isCreating || !!selectedId) && shareOptions.length > 0
+
+  function toggleShare(id: string, on: boolean) {
+    // Removing an existing outgoing share is destructive: the receiving venue's
+    // menu lines go with it and a re-share does not restore them.
+    if (!on && !isCreating && prefilledShareVenueIds.includes(id)) {
+      const venueName = venueOptions.find((v) => v.id === id)?.name ?? 'THIS VENUE'
+      if (!confirm(`STOP SHARING ${formName || 'THIS PRODUCT'} WITH ${venueName}? THEIR MENU LINES ARE REMOVED, AND RE-SHARING WILL NOT RESTORE THEM.`)) return
+    }
+    setShareVenueIds((ids) => (on ? [...new Set([...ids, id])] : ids.filter((x) => x !== id)))
+  }
+
   async function handleSave() {
     if (!formName.trim()) return
 
@@ -175,6 +200,11 @@ export function MenuItemsClient({
       variations: formVariations.length > 0 ? formVariations : null,
       ...(venueId ? { venueId } : {}),
       ...(isCreating && shareVenueIds.length > 0 ? { sharedVenueIds: shareVenueIds } : {}),
+      // Only when the selection changed — an unchanged save must not re-grant
+      // (that clears a receiver's mute) or revoke anything.
+      ...(!isCreating && selectedId && !sameVenueSet(shareVenueIds, prefilledShareVenueIds)
+        ? { sharedVenueIds: shareVenueIds }
+        : {}),
     }
     setSaveError('')
     if (isCreating) {
@@ -284,22 +314,25 @@ export function MenuItemsClient({
                       <Input type="number" step="0.01" value={formSharedPriceOverride} onChange={(e) => setFormSharedPriceOverride(e.target.value)} placeholder="LEAVE BLANK FOR SOURCE PRICE" />
                     </div>
                   )}
-                  {isCreating && !selectedIsShared && venueOptions.filter((v) => v.id !== venueId).length > 0 && (
+                  {canEditShares && (
                     <div className="md:col-span-2 border border-grey-mid p-3">
                       <label className="font-mono text-xs uppercase text-grey-light block mb-2">
                         SHARE TO VENUES ({shareVenueIds.length}) - THE SOURCE MUST HAVE PRODUCTS SHARING ON
                       </label>
+                      {!isCreating && (
+                        <p className="font-mono text-2xs uppercase text-grey-light mb-2">
+                          UNTICKING REVOKES THE SHARE. THEIR MENU LINES ARE REMOVED, AND RE-SHARING WILL NOT RESTORE THEM.
+                        </p>
+                      )}
                       <div className="flex flex-wrap gap-2">
-                        {venueOptions.filter((v) => v.id !== venueId).map((v) => {
+                        {shareOptions.map((v) => {
                           const on = shareVenueIds.includes(v.id)
                           return (
                             <button
                               key={v.id}
                               type="button"
                               aria-pressed={on}
-                              onClick={() =>
-                                setShareVenueIds((ids) => (on ? ids.filter((id) => id !== v.id) : [...ids, v.id]))
-                              }
+                              onClick={() => toggleShare(v.id, !on)}
                               className={`font-mono text-xs uppercase px-2 py-1 border ${on ? 'border-success text-success' : 'border-grey-mid text-grey-light'}`}
                             >
                               {v.name}
@@ -465,4 +498,11 @@ export function MenuItemsClient({
       </Modal>
     </div>
   )
+}
+
+/** Order-insensitive comparison for the product's outgoing share targets. */
+function sameVenueSet(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  const set = new Set(b)
+  return a.every((id) => set.has(id))
 }

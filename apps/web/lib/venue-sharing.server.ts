@@ -620,6 +620,13 @@ export async function applyVenueShareAction(args: {
   otherVenueId: string
   action: VenueShareAction
   reason?: string | null
+  /**
+   * Narrow a PRODUCTS action to specific products (#351). Omitted = every
+   * product shared with the other venue (the Settings → SHARING behaviour);
+   * supplied = only those rows, so editing one product's share list cannot
+   * revoke the rest of the venue's shares.
+   */
+  menuItemIds?: readonly string[]
 }): Promise<VenueShareActionResult> {
   const { session, venueId, direction, scope, otherVenueId, action } = args
   if (!session) return { ok: false, status: 401, error: 'Unauthorized' }
@@ -699,6 +706,9 @@ export async function applyVenueShareAction(args: {
         venueId: targetVenueId,
         deletedAt: null,
         menuItem: { venueId: sourceVenueId, deletedAt: null },
+        ...(args.menuItemIds !== undefined
+          ? { menuItemId: { in: [...args.menuItemIds] } }
+          : {}),
       }
       if (action === 'REVOKE') {
         const result = await prisma.menuItemVenue.updateMany({

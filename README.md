@@ -165,13 +165,16 @@ and an append-only audit of grants, revokes and mutes. When enabled:
   managers see a venue dropdown in the sidebar. A revoke is soft: the assignment disappears
   and a later re-share revives it.
 - **Products (menu items)** can be shared to other venues with optional per-venue price
-  overrides. Shared items appear with a blue `(SHARED FROM X)` badge on the **Menu Items** page,
-  and the **override applies to the base product price** — it is the price charged in menus,
-  orders and BEO pricing (no override = the source price; variation/size prices are unchanged).
-  A revoked or disabled source fails closed - the product (and its existing menu lines)
-  disappears. Removing a share also drops the product from the receiving venue's **menu
-  builder**, so the next menu save deletes that line; re-sharing does not restore it - the
-  line has to be added again.
+  overrides. The share list is edited on the product itself — **Menu Items → + ADD** to share on
+  create, or open an existing product and tick/untick **SHARE TO VENUES** to change it later;
+  unticking revokes that venue's share. Shared items appear with a blue `(SHARED FROM X)` badge
+  on the **Menu Items** page, and the **override applies to the base product price** — it is the
+  price charged in menus, orders and BEO pricing (no override = the source price;
+  variation/size prices are unchanged). A revoked or disabled source fails closed - the product
+  (and its existing menu lines) disappears. Removing a share also drops the product from the
+  receiving venue's **menu builder**, so the next menu save deletes that line; re-sharing revives
+  the same share (keeping the receiving venue's price override) but does not restore its menu
+  line - it has to be added again.
 - **Rooms** can be shared to other venues. A receiving venue sees the room and its occupancy
   only - never the owner's staffing lines, open shifts/claims, roster names, booking contact
   names or calendar feed URLs. The owner's table plan stays private too: a shared room appears

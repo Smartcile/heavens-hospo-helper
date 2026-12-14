@@ -3,6 +3,12 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import {
+  applyVenueShareAction,
+  grantProductShares,
+  recordVenueShareEvent,
+  validateProductShareTargets,
+} from '@/lib/venue-sharing.server'
 
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -62,6 +68,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     servesMax,
     minQty,
     leadTimeDays,
+    sharedVenueIds,
   } = await req.json()
 
   const nextServesMin = servesMin !== undefined ? toIntOrNull(servesMin) : item.servesMin
@@ -71,6 +78,29 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   }
   if (nextServesMin != null && nextServesMax != null && nextServesMax < nextServesMin) {
     return NextResponse.json({ error: 'servesMax cannot be less than servesMin' }, { status: 400 })
+  }
+
+  // #351: `sharedVenueIds` is replace-set on the PRODUCT (omitted/null =
+  // untouched, [] = revoke every target, an array = replace). The whole list is
+  // validated BEFORE any write, so a foreign/unknown target changes nothing.
+  // Shares are then DIFFED below — never blanket re-granted — because a re-grant
+  // would clear a receiver's MUTE (`isActive: false → true`) on every save.
+  let nextSharedIds: string[] | null = null
+  if (sharedVenueIds !== undefined && sharedVenueIds !== null) {
+    // A malformed (non-array) list must be rejected: the validator would read
+    // it as [] and silently revoke EVERY target.
+    if (!Array.isArray(sharedVenueIds)) {
+      return NextResponse.json({ error: 'sharedVenueIds MUST BE AN ARRAY' }, { status: 400 })
+    }
+    const shareCheck = await validateProductShareTargets({
+      session,
+      sourceVenueId: item.venueId,
+      targetVenueIds: sharedVenueIds,
+    })
+    if (!shareCheck.ok) {
+      return NextResponse.json({ error: shareCheck.error }, { status: shareCheck.status })
+    }
+    nextSharedIds = shareCheck.targetIds
   }
   const data: Record<string, unknown> = {}
   if (name !== undefined) data.name = String(name).toUpperCase().trim()
@@ -106,6 +136,54 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     data,
     include: { recipe: { select: { id: true, name: true } } },
   })
+
+  // Diff the outgoing shares: only additions are granted and only removals are
+  // revoked, so a MUTE (`isActive: false`, `deletedAt: null`) or a negotiated
+  // `priceOverride` on a live row is never touched by an unrelated save.
+  // Additions go through `grantProductShares` (reviving a revoked row in place
+  // keeps its override) and removals through `applyVenueShareAction` — the one
+  // revoke writer, narrowed to this product so the venue's other shares survive.
+  if (nextSharedIds !== null) {
+    const current = await prisma.menuItemVenue.findMany({
+      where: { menuItemId: item.id, venueId: { not: item.venueId }, deletedAt: null },
+      select: { venueId: true },
+    })
+    const currentIds = new Set(current.map((row) => row.venueId))
+    const next = new Set(nextSharedIds)
+    const additions = nextSharedIds.filter((targetVenueId) => !currentIds.has(targetVenueId))
+    const removals = [...currentIds].filter((targetVenueId) => !next.has(targetVenueId))
+
+    if (additions.length > 0) {
+      const granted = await grantProductShares({
+        sourceVenueId: item.venueId,
+        targetVenueIds: additions,
+        menuItemIds: [item.id],
+      })
+      for (const row of granted.perTarget) {
+        await recordVenueShareEvent({
+          sourceVenueId: item.venueId,
+          targetVenueId: row.targetVenueId,
+          scope: 'PRODUCTS',
+          action: 'GRANT',
+          itemCount: row.itemCount,
+          session,
+        })
+      }
+    }
+
+    for (const otherVenueId of removals) {
+      const result = await applyVenueShareAction({
+        session,
+        venueId: item.venueId,
+        direction: 'OUTGOING',
+        scope: 'PRODUCTS',
+        otherVenueId,
+        action: 'REVOKE',
+        menuItemIds: [item.id],
+      })
+      if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
+    }
+  }
 
   return NextResponse.json(updated)
 }
