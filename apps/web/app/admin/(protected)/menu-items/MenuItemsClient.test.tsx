@@ -80,3 +80,93 @@ describe('MenuItemsClient — ALL VENUES', () => {
     expect((screen.getByRole('button', { name: '+ ADD' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })
+
+describe('MenuItemsClient — edit-mode product sharing (#351)', () => {
+  const VENUES = [
+    { id: 'v1', name: 'ONE' },
+    { id: 'v2', name: 'TWO' },
+    { id: 'v3', name: 'THREE' },
+  ]
+
+  function mockLoad(items: unknown[]) {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/menu-items') && init?.method === 'PUT') return json({ ...ITEM })
+      if (url.startsWith('/api/admin/menu-items')) return json(items)
+      if (url.startsWith('/api/admin/recipes')) return json([{ id: 'r1', name: 'BATTER' }])
+      if (url.startsWith('/api/admin/venues')) return json(VENUES)
+      return json([])
+    })
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('prefills the picker on an existing product and PUTs adding a target', async () => {
+    mockLoad([{ ...ITEM, venueId: 'v1', sharedToVenueIds: ['v2'] }])
+    const fetchMock = vi.mocked(global.fetch)
+    render(<MenuItemsClient sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('FISH & CHIPS')).toBeTruthy())
+    fireEvent.click(screen.getByText('FISH & CHIPS'))
+    await waitFor(() => expect(screen.getByDisplayValue('FISH & CHIPS')).toBeTruthy())
+
+    expect(screen.getByText('SHARE TO VENUES (1) - THE SOURCE MUST HAVE PRODUCTS SHARING ON')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'TWO' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'THREE' }).getAttribute('aria-pressed')).toBe('false')
+
+    fireEvent.click(screen.getByRole('button', { name: 'THREE' }))
+    expect(screen.getByText('SHARE TO VENUES (2) - THE SOURCE MUST HAVE PRODUCTS SHARING ON')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) => String(url) === '/api/admin/menu-items/m1' && init?.method === 'PUT',
+      )
+      expect(put).toBeDefined()
+      const body = JSON.parse(String((put![1] as RequestInit).body))
+      expect(body.sharedVenueIds).toEqual(['v2', 'v3'])
+    })
+  })
+
+  it('omits sharedVenueIds when the selection is unchanged', async () => {
+    mockLoad([{ ...ITEM, venueId: 'v1', sharedToVenueIds: ['v2'] }])
+    const fetchMock = vi.mocked(global.fetch)
+    render(<MenuItemsClient sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('FISH & CHIPS')).toBeTruthy())
+    fireEvent.click(screen.getByText('FISH & CHIPS'))
+    await waitFor(() => expect(screen.getByDisplayValue('FISH & CHIPS')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) => String(url) === '/api/admin/menu-items/m1' && init?.method === 'PUT',
+      )
+      expect(put).toBeDefined()
+      const body = JSON.parse(String((put![1] as RequestInit).body))
+      expect(body).not.toHaveProperty('sharedVenueIds')
+    })
+  })
+
+  it('shows no share picker for a shared-incoming product', async () => {
+    mockLoad([
+      {
+        ...ITEM,
+        venueId: 'v2',
+        sharedFromVenueId: 'v2',
+        sharedFromVenueName: 'TWO',
+        sharedPriceOverride: null,
+        menuItemVenueId: 'mv1',
+      },
+    ])
+    render(<MenuItemsClient sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText(/SHARED FROM TWO/)).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /FISH & CHIPS/ }))
+    await waitFor(() => expect(screen.getByDisplayValue('FISH & CHIPS')).toBeTruthy())
+
+    expect(screen.queryByText(/SHARE TO VENUES/)).toBeNull()
+  })
+})

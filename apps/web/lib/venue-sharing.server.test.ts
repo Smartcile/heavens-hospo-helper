@@ -306,6 +306,46 @@ describe('applyVenueShareAction', () => {
     })
   })
 
+  it('narrows a PRODUCTS revoke to the named products (#351)', async () => {
+    venueFindById({ v1: venueRow({ id: 'v1' }), v2: venueRow({ id: 'v2' }) })
+    const result = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'OUTGOING',
+      scope: 'PRODUCTS',
+      otherVenueId: 'v2',
+      action: 'REVOKE',
+      menuItemIds: ['m1'],
+    })
+    expect(result).toMatchObject({ ok: true, itemCount: 2 })
+    expect(prisma.menuItemVenue.updateMany).toHaveBeenCalledWith({
+      where: {
+        venueId: 'v2',
+        deletedAt: null,
+        menuItem: { venueId: 'v1', deletedAt: null },
+        menuItemId: { in: ['m1'] },
+      },
+      data: { deletedAt: expect.any(Date), isActive: false },
+    })
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ scope: 'PRODUCTS', action: 'REVOKE', itemCount: 2 }),
+    })
+  })
+
+  it('keeps the whole-scope revoke when no products are named (#351)', async () => {
+    venueFindById({ v1: venueRow({ id: 'v1' }), v2: venueRow({ id: 'v2' }) })
+    await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'OUTGOING',
+      scope: 'PRODUCTS',
+      otherVenueId: 'v2',
+      action: 'REVOKE',
+    })
+    const where = prisma.menuItemVenue.updateMany.mock.calls[0][0].where
+    expect(where).not.toHaveProperty('menuItemId')
+  })
+
   it('mutes an incoming room share without deleting the owner link', async () => {
     venueFindById({ v1: venueRow({ id: 'v1' }), v2: venueRow({ id: 'v2' }) })
     const result = await applyVenueShareAction({
