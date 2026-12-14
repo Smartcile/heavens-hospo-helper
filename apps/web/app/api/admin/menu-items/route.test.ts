@@ -76,6 +76,56 @@ describe('/api/admin/menu-items POST', () => {
     ])
   })
 
+  it('returns sharedToVenueIds for local items only (#351)', async () => {
+    prisma.menuItem.findMany.mockResolvedValue([
+      { id: 'm1', name: 'LOCAL', venueId: 'v1', wooCategoryId: null, recipeId: null, price: 10, recipe: null },
+    ])
+    prisma.menuItemVenue.findMany
+      .mockResolvedValueOnce([
+        { menuItemId: 'm1', venueId: 'v2' },
+        { menuItemId: 'm1', venueId: 'v3' },
+      ])
+      .mockResolvedValueOnce([
+        {
+          id: 'mv1',
+          priceOverride: null,
+          menuItem: {
+            id: 'm9',
+            venueId: 'v2',
+            name: 'SHARED DISH',
+            recipe: null,
+            wooCategoryId: null,
+            optionGroups: [],
+            venue: {
+              id: 'v2',
+              name: 'TWO',
+              isActive: true,
+              deletedAt: null,
+              sharingEnabled: true,
+              sharingScopes: null,
+            },
+          },
+        },
+      ])
+    prisma.venue.findMany.mockResolvedValue([
+      { id: 'v1', giftCardWooCategoryId: null },
+      { id: 'v2', giftCardWooCategoryId: null },
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/menu-items?venueId=v1'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.find((row: { id: string }) => row.id === 'm1').sharedToVenueIds).toEqual(['v2', 'v3'])
+    // A shared-INCOMING item must never advertise outgoing targets.
+    expect(body.find((row: { id: string }) => row.id === 'm9')).not.toHaveProperty('sharedToVenueIds')
+    // One batched query for every local item, revoked rows excluded.
+    expect(prisma.menuItemVenue.findMany).toHaveBeenNthCalledWith(1, {
+      where: { menuItemId: { in: ['m1'] }, venueId: { not: 'v1' }, deletedAt: null },
+      select: { menuItemId: true, venueId: true },
+    })
+  })
+
   it('creates a menu item without a recipe', async () => {
     const res = await POST(req({ name: 'FISH & CHIPS', recipeId: null, price: 18 }))
 
