@@ -27,6 +27,7 @@ export async function GET(req: NextRequest) {
       where,
       select: {
         id: true,
+        venueId: true,
         name: true,
         slug: true,
         isDefault: true,

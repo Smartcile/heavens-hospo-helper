@@ -77,7 +77,12 @@ describe('GET /api/admin/areas', () => {
         capacity: 10,
         floorPlanId: null,
         sortOrder: 0,
-        notes: null,
+        notes: 'OWNER ONLY NOTE',
+        ivvySpaceId: 42,
+        isActive: true,
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        updatedAt: new Date('2026-01-01T00:00:00Z'),
+        deletedAt: null,
         floorPlan: null,
         venue: { id: 'v1', name: 'VENUE' },
         venueLinks: [
@@ -89,18 +94,104 @@ describe('GET /api/admin/areas', () => {
           { componentArea: { id: 'c2', name: 'BAR', colour: null, isActive: true } },
         ],
         partOfCombinations: [{ combinationArea: { id: 'p1', name: 'WHOLE VENUE' } }],
-        feeds: [],
+        feeds: [
+          {
+            id: 'f1',
+            name: 'OWNER CALENDAR',
+            url: 'https://example.test/owner.ics',
+            source: 'ICAL',
+            isActive: true,
+            lastSyncedAt: null,
+          },
+        ],
       },
     ])
     const res = await GET(new NextRequest('http://localhost/api/admin/areas?venueId=v1'))
     const body = await res.json()
-    expect(body.areas[0]).toMatchObject({ id: 'a1', isOwner: true })
+    expect(body.areas[0]).toMatchObject({
+      id: 'a1',
+      isOwner: true,
+      ownerVenueName: 'VENUE',
+      notes: 'OWNER ONLY NOTE',
+      ivvySpaceId: 42,
+    })
     expect(body.areas[0].sharedWith).toEqual([{ venueId: 'v2', name: 'OTHER' }])
+    expect(body.areas[0].feeds).toEqual([
+      {
+        id: 'f1',
+        name: 'OWNER CALENDAR',
+        url: 'https://example.test/owner.ics',
+        source: 'ICAL',
+        isActive: true,
+        lastSyncedAt: null,
+      },
+    ])
     expect(body.areas[0].components).toEqual([
       { id: 'c1', name: 'MAIN DINING', colour: '#111', isActive: true },
       { id: 'c2', name: 'BAR', colour: null, isActive: true },
     ])
     expect(body.areas[0].usedIn).toEqual([{ id: 'p1', name: 'WHOLE VENUE' }])
+    // The raw sharing relation and soft-delete stamps never reach the client.
+    for (const field of ['venueLinks', 'createdAt', 'updatedAt', 'deletedAt']) {
+      expect(body.areas[0]).not.toHaveProperty(field)
+    }
+  })
+
+  it('trims the payload to the contract for a MANAGER at the receiving venue (#353)', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm2', role: 'MANAGER', venueId: 'v2', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.area.findMany.mockResolvedValue([
+      {
+        id: 'a1',
+        venueId: 'v1',
+        name: 'RESTAURANT',
+        colour: null,
+        capacity: 10,
+        floorPlanId: 'fp1',
+        sortOrder: 0,
+        notes: 'OWNER ONLY NOTE',
+        ivvySpaceId: 42,
+        isActive: true,
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        updatedAt: new Date('2026-01-01T00:00:00Z'),
+        deletedAt: null,
+        floorPlan: { id: 'fp1', slug: 'restaurant', name: 'RESTAURANT PLAN' },
+        venue: { id: 'v1', name: 'OWNER VENUE' },
+        venueLinks: [
+          { venueId: 'v1', isOwner: true, venue: { id: 'v1', name: 'OWNER VENUE' } },
+          { venueId: 'v2', isOwner: false, venue: { id: 'v2', name: 'THIS VENUE' } },
+          { venueId: 'v3', isOwner: false, venue: { id: 'v3', name: 'THIRD VENUE' } },
+        ],
+        components: [],
+        partOfCombinations: [],
+        feeds: [{ id: 'f1', name: 'OWNER CALENDAR', url: 'https://example.test/a.ics' }],
+      },
+    ])
+    const res = await GET(new NextRequest('http://localhost/api/admin/areas?venueId=v1'))
+    const body = await res.json()
+    // A MANAGER acts for their own venue only, whatever the query names.
+    expect(body.venueId).toBe('v2')
+    expect(body.areas[0]).toMatchObject({
+      id: 'a1',
+      ownerVenueId: 'v1',
+      ownerVenueName: 'OWNER VENUE',
+      isOwner: false,
+      capacity: 10,
+    })
+    expect(body.areas[0].feeds).toEqual([])
+    for (const field of [
+      'notes',
+      'ivvySpaceId',
+      'venueLinks',
+      'sharedWith',
+      'venue',
+      'createdAt',
+      'updatedAt',
+      'deletedAt',
+    ]) {
+      expect(body.areas[0]).not.toHaveProperty(field)
+    }
   })
 })
 

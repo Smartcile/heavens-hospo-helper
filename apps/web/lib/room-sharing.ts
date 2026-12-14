@@ -4,15 +4,18 @@
 // occupancy — not the owner's operations. This module is the single, pure
 // definition of what a receiving venue may see:
 //
-//   EXPOSED   room: id, name, colour, capacity, floor plan slug/name, isOwner
+//   EXPOSED   room: id, name, colour, capacity, floor plan id/slug/name,
+//             isActive, sortOrder, ownerVenueId, ownerVenueName, isOwner, the
+//             combination links needed for display
 //             calendar event: id, title, startsAt, endsAt, allDay, pax,
 //             areaId, source, blockout
 //             booking: id, date, start/end time, party size, status, source,
 //             areaId (contact name masked)
 //
-//   NEVER     the owner's calendar feed id/URL and feed notes, event staffing
-//             lines, open shifts and their claims, roster shift names, booking
-//             contact names, and BEO PDF links.
+//   NEVER     the owner's room notes, iVvy room map and other sharing targets,
+//             calendar feed id/URL and feed notes, room-setup photos, event
+//             staffing lines, open shifts and their claims, roster shift names,
+//             booking contact names, BEO PDF links and the owner's live counts.
 //
 // Redaction is fail-closed: callers pass `isOwner: false` for anything the
 // venue does not own, and the helper strips rather than trusting the client.
@@ -66,6 +69,134 @@ export const SHARED_ROOM_EVENT_REDACTED_FIELDS = [
 
 /** The label a receiving venue sees instead of the owner's booking name. */
 export const SHARED_BOOKING_CONTACT_LABEL = 'RESERVED'
+
+/**
+ * The room fields a receiving venue may see (#353). Anything else on the Area
+ * row (notes, iVvy room map, sharing graph, feeds, use counts) stays with the
+ * owner. `ownerVenueName` is exposed so "SHARED FROM <VENUE>" is labelable.
+ */
+export const SHARED_AREA_EXPOSED_FIELDS = [
+  'id',
+  'name',
+  'colour',
+  'capacity',
+  'floorPlanId',
+  'floorPlan',
+  'isActive',
+  'sortOrder',
+  'ownerVenueId',
+  'ownerVenueName',
+  'isOwner',
+  'components',
+  'usedIn',
+] as const
+
+export interface SharedAreaFloorPlan {
+  id: string
+  slug: string
+  name: string
+}
+
+export interface SharedAreaComponent {
+  id: string
+  name: string
+  colour: string | null
+  isActive: boolean
+}
+
+export interface SharedAreaUsedIn {
+  id: string
+  name: string
+}
+
+/** The live Area row shape both room list routes load before shaping. */
+export interface SharedAreaSource {
+  id: string
+  name: string
+  colour?: string | null
+  capacity?: number | null
+  floorPlanId?: string | null
+  floorPlan?: SharedAreaFloorPlan | null
+  isActive?: boolean
+  sortOrder?: number
+  notes?: string | null
+  ivvySpaceId?: number | null
+  venueId: string
+  venue?: { id: string; name: string } | null
+  venueLinks?: Array<{
+    venueId: string
+    isOwner: boolean
+    venue?: { id: string; name: string } | null
+  }>
+  components?: Array<{ componentArea: SharedAreaComponent }>
+  partOfCombinations?: Array<{ combinationArea: SharedAreaUsedIn }>
+}
+
+/** A room as returned to its owner or to a receiving venue. */
+export interface SharedAreaPayload {
+  id: string
+  name: string
+  colour: string | null
+  capacity: number | null
+  floorPlanId: string | null
+  floorPlan: SharedAreaFloorPlan | null
+  isActive: boolean
+  sortOrder: number
+  ownerVenueId: string
+  ownerVenueName: string | null
+  isOwner: boolean
+  components: SharedAreaComponent[]
+  usedIn: SharedAreaUsedIn[]
+  /** Owner only: a room's own notes never leave the owner's venue. */
+  notes?: string | null
+  /** Owner only: the iVvy room map is the owner's integration detail. */
+  ivvySpaceId?: number | null
+  /** Owner only: the other venues this room is shared with. */
+  sharedWith?: Array<{ venueId: string; name: string }>
+}
+
+/**
+ * Shape one room for the acting venue (#353). The owner gets its own fields
+ * (minus the raw `venueLinks` relation, which `sharedWith` replaces); a
+ * receiving venue gets only `SHARED_AREA_EXPOSED_FIELDS` plus the combination
+ * links its room cards need. Neither role ever receives `venueLinks`.
+ */
+export function sharedAreaPayload(area: SharedAreaSource, isOwner: boolean): SharedAreaPayload {
+  const base: SharedAreaPayload = {
+    id: area.id,
+    name: area.name,
+    colour: area.colour ?? null,
+    capacity: area.capacity ?? null,
+    floorPlanId: area.floorPlanId ?? null,
+    floorPlan: area.floorPlan ?? null,
+    isActive: area.isActive ?? true,
+    sortOrder: area.sortOrder ?? 0,
+    ownerVenueId: area.venueId,
+    ownerVenueName: area.venue?.name ?? null,
+    isOwner,
+    // Pick each field explicitly: a future Prisma include must not ride the
+    // relation through into a receiving venue's payload.
+    components: (area.components ?? []).map((link) => ({
+      id: link.componentArea.id,
+      name: link.componentArea.name,
+      colour: link.componentArea.colour,
+      isActive: link.componentArea.isActive,
+    })),
+    usedIn: (area.partOfCombinations ?? []).map((link) => ({
+      id: link.combinationArea.id,
+      name: link.combinationArea.name,
+    })),
+  }
+  if (!isOwner) return base
+  return {
+    ...base,
+    notes: area.notes ?? null,
+    ivvySpaceId: area.ivvySpaceId ?? null,
+    sharedWith: (area.venueLinks ?? [])
+      .filter((link) => !link.isOwner && link.venueId !== area.venueId)
+      .map((link) => ({ venueId: link.venueId, name: link.venue?.name ?? link.venueId })),
+  }
+}
 
 /** True when the acting venue is not the room's owner. */
 export function isSharedRoom(

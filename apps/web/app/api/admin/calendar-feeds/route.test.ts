@@ -90,10 +90,71 @@ describe('GET /api/admin/calendar-feeds', () => {
       expect.objectContaining({
         select: expect.objectContaining({
           isActive: true,
+          venue: { select: { id: true, name: true } },
           _count: { select: { events: { where: { deletedAt: null } } } },
         }),
       }),
     )
+  })
+
+  it('trims the room list to the contract for a receiving venue (#353)', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.calendarFeed.findMany.mockResolvedValue([
+      {
+        id: 'f1',
+        areaId: 'a1',
+        name: 'OWNER CALENDAR',
+        url: 'https://example.com/a.ics',
+        source: 'ICAL',
+        colour: null,
+        floorPlanId: null,
+        sortOrder: 0,
+        isActive: true,
+        lastSyncedAt: null,
+        notes: 'OWNER FEED NOTE',
+        roomDismissed: false,
+        floorPlan: null,
+      },
+    ])
+    prisma.floorPlan.findMany.mockResolvedValue([])
+    prisma.area.findMany.mockResolvedValue([
+      {
+        id: 'a1',
+        venueId: 'v1',
+        name: 'FUNCTION ROOM',
+        colour: null,
+        capacity: 22,
+        floorPlanId: null,
+        sortOrder: 0,
+        notes: 'OWNER ONLY NOTE',
+        isActive: true,
+        venue: { id: 'v1', name: 'OWNER VENUE' },
+        venueLinks: [
+          { venueId: 'v1', isOwner: true, venue: { id: 'v1', name: 'OWNER VENUE' } },
+          { venueId: 'v2', isOwner: false, venue: { id: 'v2', name: 'THIS VENUE' } },
+          { venueId: 'v3', isOwner: false, venue: { id: 'v3', name: 'THIRD VENUE' } },
+        ],
+        components: [],
+        partOfCombinations: [],
+        _count: { events: 3 },
+      },
+    ])
+
+    const body = await (
+      await GET(new NextRequest('http://localhost/api/admin/calendar-feeds?venueId=v2'))
+    ).json()
+    expect(body.areas[0]).toMatchObject({
+      id: 'a1',
+      isOwner: false,
+      ownerVenueId: 'v1',
+      ownerVenueName: 'OWNER VENUE',
+      feedCount: 0,
+    })
+    for (const field of ['notes', 'venueLinks', 'sharedWith', 'eventCount', 'venue']) {
+      expect(body.areas[0]).not.toHaveProperty(field)
+    }
   })
 
   it('exposes component rooms and the combinations a room belongs to', async () => {

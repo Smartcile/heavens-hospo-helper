@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, getAccessibleVenueIds, findFloorPlanSetupBlockers } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, getAccessibleVenueIds, resolveScopedVenueId, findFloorPlanSetupBlockers } = vi.hoisted(() => ({
   prisma: {
     floorPlan: { findFirst: vi.fn() },
     floorPlanSetup: { findFirst: vi.fn(), update: vi.fn() },
+    area: { findFirst: vi.fn() },
     setupItem: { updateMany: vi.fn() },
     tableGroup: { updateMany: vi.fn() },
     $transaction: vi.fn(),
@@ -12,6 +13,7 @@ const { prisma, getServerSession, guardAccess, getAccessibleVenueIds, findFloorP
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
   getAccessibleVenueIds: vi.fn(),
+  resolveScopedVenueId: vi.fn(),
   findFloorPlanSetupBlockers: vi.fn(),
 }))
 
@@ -19,10 +21,10 @@ vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
-vi.mock('@/lib/venue-scope', () => ({ getAccessibleVenueIds }))
+vi.mock('@/lib/venue-scope', () => ({ getAccessibleVenueIds, resolveScopedVenueId }))
 vi.mock('@/lib/floorplan-usage.server', () => ({ findFloorPlanSetupBlockers }))
 
-import { DELETE, GET } from './route'
+import { DELETE, GET, PUT } from './route'
 
 const adminSession = { user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } }
 const managerSession = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1' } }
@@ -161,6 +163,123 @@ describe('DELETE /api/admin/floorplan/[id]/setups/[setupId]', () => {
       where: { id: 's-event' },
       data: { deletedAt: expect.any(Date), isActive: false },
     })
+  })
+})
+
+describe('PUT /api/admin/floorplan/[id]/setups/[setupId] — presentation guard (#353)', () => {
+  const putReq = (body: unknown) =>
+    new NextRequest('http://localhost/api/admin/floorplan/plan-1/setups/s-event', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue(adminSession)
+    guardAccess.mockResolvedValue(null)
+    getAccessibleVenueIds.mockReturnValue(['v1', 'v2'])
+    resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
+    prisma.area.findFirst.mockResolvedValue(null)
+    prisma.floorPlanSetup.findFirst.mockResolvedValue({
+      id: 's-event',
+      floorPlanId: 'plan-1',
+      isDefault: false,
+      imageUrls: ['/uploads/owner.jpg'],
+      floorPlan: { venueId: 'v1' },
+    })
+    prisma.floorPlanSetup.update.mockResolvedValue({
+      id: 's-event',
+      imageUrls: ['/uploads/owner.jpg'],
+      roomName: 'BALLROOM',
+    })
+  })
+
+  it('writes and returns the photos when the acting venue owns the plan', async () => {
+    const res = await PUT(putReq({ imageUrls: ['/uploads/new.jpg'], venueId: 'v1' }), params)
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(resolveScopedVenueId).toHaveBeenCalledWith(adminSession, expect.anything(), 'v1')
+    expect(prisma.floorPlanSetup.findFirst).toHaveBeenCalledWith({
+      where: { id: 's-event', floorPlanId: 'plan-1', deletedAt: null },
+      include: { floorPlan: { select: { venueId: true } } },
+    })
+    expect(prisma.floorPlanSetup.update).toHaveBeenCalledWith({
+      where: { id: 's-event' },
+      data: { imageUrls: ['/uploads/new.jpg'] },
+    })
+    expect(body.imageUrls).toEqual(['/uploads/owner.jpg'])
+  })
+
+  it('never lets an ADMIN acting for another venue wipe the owner photos', async () => {
+    resolveScopedVenueId.mockReturnValue({ venueId: 'v2' })
+
+    const res = await PUT(
+      putReq({ imageUrls: [], roomName: 'RENAMED BY RECEIVER', venueId: 'v2' }),
+      params,
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    // The non-photo save is allowed; the photo list is never written.
+    expect(prisma.floorPlanSetup.update).toHaveBeenCalledWith({
+      where: { id: 's-event' },
+      data: { roomName: 'RENAMED BY RECEIVER' },
+    })
+    expect(prisma.floorPlanSetup.update.mock.calls[0][0].data).not.toHaveProperty('imageUrls')
+    // The response never carries the owner's photos either.
+    expect(body.imageUrls).toEqual([])
+  })
+
+  it('lets a multi-venue manager edit home-venue photos while active on another venue', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    // The active-venue cookie names the manager's other venue; the plan is on
+    // their home venue, so the photo write must still apply.
+    resolveScopedVenueId.mockReturnValue({ venueId: 'v2' })
+
+    const res = await PUT(putReq({ imageUrls: ['/uploads/new.jpg'] }), params)
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(prisma.floorPlanSetup.update).toHaveBeenCalledWith({
+      where: { id: 's-event' },
+      data: { imageUrls: ['/uploads/new.jpg'] },
+    })
+    expect(body.imageUrls).toEqual(['/uploads/owner.jpg'])
+  })
+
+  it('404s a setup that belongs to another plan and writes nothing', async () => {
+    prisma.floorPlanSetup.findFirst.mockResolvedValue(null)
+
+    const res = await PUT(
+      putReq({ imageUrls: ['/uploads/new.jpg'] }),
+      { params: { id: 'plan-A', setupId: 'setup-of-plan-B' } },
+    )
+
+    expect(res.status).toBe(404)
+    expect(prisma.floorPlanSetup.findFirst).toHaveBeenCalledWith({
+      where: { id: 'setup-of-plan-B', floorPlanId: 'plan-A', deletedAt: null },
+      include: { floorPlan: { select: { venueId: true } } },
+    })
+    expect(prisma.floorPlanSetup.update).not.toHaveBeenCalled()
+  })
+
+  it('refuses a manager from another home venue', async () => {
+    getServerSession.mockResolvedValue(managerSession)
+    prisma.floorPlanSetup.findFirst.mockResolvedValue({
+      id: 's-event',
+      floorPlanId: 'plan-1',
+      isDefault: false,
+      imageUrls: [],
+      floorPlan: { venueId: 'v2' },
+    })
+
+    const res = await PUT(putReq({ imageUrls: ['/uploads/new.jpg'] }), params)
+    expect(res.status).toBe(403)
+    expect(prisma.floorPlanSetup.update).not.toHaveBeenCalled()
   })
 })
 

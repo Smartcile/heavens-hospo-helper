@@ -69,11 +69,12 @@ beforeEach(() => {
 })
 
 describe('GET /api/admin/ivvy/rooms', () => {
-  it('lists owned and shared rooms without fetching spaces by default', async () => {
+  it('lists owned and shared rooms and trims the shared room map (#353)', async () => {
     const body = await (await GET(get())).json()
     expect(body.rooms).toEqual([
       { id: 'a1', name: 'BALLROOM', ivvySpaceId: 7, shared: false, colour: null, components: [] },
-      { id: 'a2', name: 'SHARED ROOM', ivvySpaceId: 8, shared: true, colour: null, components: [] },
+      // The owner's iVvy room map stays with the owner.
+      { id: 'a2', name: 'SHARED ROOM', ivvySpaceId: null, shared: true, colour: null, components: [] },
     ])
     expect(body.spaces).toBeNull()
     expect(body.canEdit).toBe(true)

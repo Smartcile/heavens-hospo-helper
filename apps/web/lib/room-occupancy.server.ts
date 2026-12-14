@@ -9,6 +9,7 @@
 
 import { prisma, type Prisma } from '@hospo-ops/db'
 import { occupancyFamily, type AreaLinkRow } from '@/lib/area-combinations'
+import { sharedBookingContactLabel } from '@/lib/room-sharing'
 import {
   OCCUPYING_BOOKING_STATUSES,
   OCCUPYING_EVENT_STATUSES,
@@ -53,11 +54,18 @@ export interface RoomBlockerQuery {
   startTime: string | null
   endTime: string | null
   /**
-   * The venue making the request. When it is not the room's owner, blocker
-   * titles are redacted (a shared room must not leak the source's customer or
-   * event names — #321/#322). Omitted means unknown → fail closed.
+   * The venue making the request. Titles are redacted PER BLOCKER by the
+   * booking/event's own venue (#354): a blocker from another venue never
+   * leaks, and a same-venue blocker is readable. Omitted means unknown →
+   * everything redacted (fail closed).
    */
   actingVenueId?: string
+  /**
+   * Whether the caller may read booking contact names at its own venue
+   * (bookings.bookings.view). Defaults to true so call sites need no change;
+   * a blocker from another venue is always masked either way.
+   */
+  canViewBookings?: boolean
   exclude?: OccupancyExclude
 }
 
@@ -97,10 +105,11 @@ export async function findRoomBlockers(input: RoomBlockerQuery): Promise<RoomBlo
     },
   })
   if (!area) return { area: null, blockers: [] }
-  // Fail closed: an unknown acting venue is treated as a non-owner.
-  const redactTitles = !input.actingVenueId || area.venueId !== input.actingVenueId
-  const bookingTitle = redactTitles ? 'RESERVED' : null
-  const otherTitle = redactTitles ? 'BLOCKED' : null
+  // #354: redaction is per blocker, keyed on the booking/event's own venue —
+  // not the room owner. A same-venue blocker is readable (when the caller may
+  // view bookings at all); another venue's blocker never names its customer or
+  // event. An unknown acting venue redacts everything (fail closed).
+  const canViewBookings = input.canViewBookings !== false
 
   const family = occupancyFamily(
     { id: area.id, name: area.name },
@@ -131,6 +140,7 @@ export async function findRoomBlockers(input: RoomBlockerQuery): Promise<RoomBlo
       },
       select: {
         id: true,
+        venueId: true,
         title: true,
         startsAt: true,
         endsAt: true,
@@ -149,6 +159,7 @@ export async function findRoomBlockers(input: RoomBlockerQuery): Promise<RoomBlo
       },
       select: {
         id: true,
+        venueId: true,
         contactName: true,
         date: true,
         startTime: true,
@@ -174,6 +185,7 @@ export async function findRoomBlockers(input: RoomBlockerQuery): Promise<RoomBlo
       },
       select: {
         id: true,
+        venueId: true,
         name: true,
         eventDate: true,
         startTime: true,
@@ -191,7 +203,8 @@ export async function findRoomBlockers(input: RoomBlockerQuery): Promise<RoomBlo
     if (!event.areaId) continue
     const range = calendarEventRange(event)
     if (!rangesOverlap(target, range)) continue
-    const title = otherTitle ?? event.title
+    // Event/iVvy names stay owner-only; a foreign blocker reads BLOCKED.
+    const title = input.actingVenueId && event.venueId === input.actingVenueId ? event.title : 'BLOCKED'
     rows.push({
       startMs: range.startMs,
       source: 'IVVY',
@@ -219,7 +232,14 @@ export async function findRoomBlockers(input: RoomBlockerQuery): Promise<RoomBlo
       booking.endTime,
     )
     if (!rangesOverlap(target, range)) continue
-    const title = bookingTitle ?? booking.contactName
+    // Bookings go through the shared label helper so the mask matches
+    // space-availability: never a foreign contact, and never one the caller
+    // is not permitted to read at its own venue.
+    const label = sharedBookingContactLabel({
+      isOwner: !!input.actingVenueId && booking.venueId === input.actingVenueId,
+      canViewBookings,
+    })
+    const title = label ?? booking.contactName
     rows.push({
       startMs: range.startMs,
       source: 'BOOKING',
@@ -252,16 +272,18 @@ export async function findRoomBlockers(input: RoomBlockerQuery): Promise<RoomBlo
       event.setup?.area?.name ??
       familyName.get(roomId) ??
       roomId
+    // Event/iVvy names stay owner-only (#354): another venue's BEO is BLOCKED.
+    const title = input.actingVenueId && event.venueId === input.actingVenueId ? event.name : 'BLOCKED'
     rows.push({
       startMs: range.startMs,
       source: 'EVENT',
-      title: otherTitle ?? event.name,
+      title,
       blocker: {
         source: 'EVENT',
         id: event.id,
         roomId,
         roomName,
-        title: otherTitle ?? event.name,
+        title,
         startsAt: range.startKey,
         endsAt: range.endKey,
         allDay: !event.startTime && !event.endTime,

@@ -53,14 +53,19 @@ export async function GET(req: NextRequest) {
       },
     },
   })
-  const rooms: RoomRow[] = areas.map((a) => ({
-    id: a.id,
-    name: a.name,
-    ivvySpaceId: a.ivvySpaceId,
-    shared: a.venueId !== scoped.venueId,
-    colour: a.colour,
-    components: (a.components ?? []).map((link) => link.componentArea),
-  }))
+  const rooms: RoomRow[] = areas.map((a) => {
+    const shared = a.venueId !== scoped.venueId
+    return {
+      id: a.id,
+      name: a.name,
+      // #353: the iVvy room map is the owner's integration detail — a receiving
+      // venue sees the shared room but not which iVvy space it maps to.
+      ivvySpaceId: shared ? null : a.ivvySpaceId,
+      shared,
+      colour: a.colour,
+      components: (a.components ?? []).map((link) => link.componentArea),
+    }
+  })
 
   let spaces: Array<{ id: number; name: string }> | null = null
   let spaceError: string | null = null

@@ -18,6 +18,7 @@ vi.mock('@/components/admin/floorplan-elements', async () => {
 
 const mockPlan = {
   id: 'plan-1',
+  venueId: 'venue-1',
   name: 'TEST FLOOR',
   slug: 'test-floor',
   isDefault: true,

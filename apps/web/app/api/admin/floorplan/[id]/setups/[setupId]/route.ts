@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { normaliseRoomSetupInput } from '@/lib/room-setup'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, resolveScopedVenueId } from '@/lib/venue-scope'
 import { FLOORPLAN_IN_USE_ERROR } from '@/lib/floorplan-usage'
 import { findFloorPlanSetupBlockers } from '@/lib/floorplan-usage.server'
 
@@ -67,7 +67,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (denied) return denied
 
   const setup = await prisma.floorPlanSetup.findFirst({
-    where: { id: params.setupId, deletedAt: null },
+    // Plan-scoped like GET/DELETE: a setup id from another plan 404s instead of
+    // being written, so the venue gate below can never be routed around.
+    where: { id: params.setupId, floorPlanId: params.id, deletedAt: null },
     include: { floorPlan: { select: { venueId: true } } },
   })
   if (!setup) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -76,6 +78,22 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   const body = await req.json()
+  // #353: the owner's dressed-room photos are only writable by the venue that
+  // owns the plan. An ADMIN acting for another venue may still link the room and
+  // update its label, but never change (or clear) the owner's photos. The acting
+  // venue comes from the explicit payload, the query, or the active-venue cookie.
+  const scoped = resolveScopedVenueId(
+    session,
+    req,
+    typeof body?.venueId === 'string' ? body.venueId : undefined,
+  )
+  // A MANAGER only reaches this point when their HOME venue owns the plan (the
+  // 403 above refuses anything else), so the active-venue cookie must never turn
+  // their own photo edit into a silent no-op.
+  const ownsPlan =
+    session.user.role === 'MANAGER' ||
+    (!('error' in scoped) && scoped.venueId === setup.floorPlan.venueId)
+
   const data: Record<string, unknown> = {}
   if (body.name !== undefined) data.name = String(body.name).toUpperCase().trim()
   if (body.eventDate !== undefined) data.eventDate = body.eventDate ? new Date(body.eventDate) : null
@@ -105,8 +123,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
     if (body.roomName !== undefined) data.roomName = room.roomName
     if (body.guestCapacity !== undefined) data.guestCapacity = room.guestCapacity
     if (body.setupStyle !== undefined) data.setupStyle = room.setupStyle
-    if (body.imageUrls !== undefined) data.imageUrls = room.imageUrls
+    // Elsewhere in the payload the photo list is dropped before the write, so a
+    // foreign save can never wipe the owner's photos.
+    if (body.imageUrls !== undefined && ownsPlan) data.imageUrls = room.imageUrls
   }
+
+  // A foreign save still returns the row, but never the owner's photos.
+  const respond = <T extends object>(row: T) =>
+    NextResponse.json(ownsPlan ? row : { ...row, imageUrls: [] })
 
   // Promoting a layout to default demotes the incumbent in the same
   // transaction — two defaults would make "what does the room revert to?"
@@ -122,14 +146,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
         data: { ...data, isDefault: true },
       })
     })
-    return NextResponse.json(updated)
+    return respond(updated)
   }
 
   const updated = await prisma.floorPlanSetup.update({
     where: { id: params.setupId },
     data,
   })
-  return NextResponse.json(updated)
+  return respond(updated)
 }
 
 export async function DELETE(_req: NextRequest, { params }: Params) {

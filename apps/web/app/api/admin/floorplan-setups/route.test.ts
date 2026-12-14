@@ -24,6 +24,17 @@ const AREA_SCOPE = {
   OR: [{ venueId: { in: ['v1'] }, venue: { deletedAt: null, isActive: true } }],
 }
 
+const OWN_SETUP = {
+  id: 's1',
+  name: 'DEFAULT',
+  roomName: 'RESTAURANT',
+  areaId: 'a1',
+  guestCapacity: 80,
+  setupStyle: 'SIT DOWN',
+  imageUrls: ['/uploads/room.jpg'],
+  floorPlan: { id: 'fp1', name: 'MAIN PLAN', slug: 'main', venueId: 'v1' },
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue({
@@ -31,7 +42,7 @@ beforeEach(() => {
   })
   guardAccess.mockResolvedValue(null)
   areaScopeWhereForVenue.mockResolvedValue(AREA_SCOPE)
-  prisma.floorPlanSetup.findMany.mockResolvedValue([{ id: 's1', name: 'DEFAULT' }])
+  prisma.floorPlanSetup.findMany.mockResolvedValue([OWN_SETUP])
 })
 
 describe('GET /api/admin/floorplan-setups — layout scope (#318)', () => {
@@ -68,7 +79,57 @@ describe('GET /api/admin/floorplan-setups — layout scope (#318)', () => {
         },
       }),
     )
-    expect(await res.json()).toEqual([{ id: 's1', name: 'DEFAULT' }])
+    expect(await res.json()).toEqual([
+      {
+        id: 's1',
+        name: 'DEFAULT',
+        roomName: 'RESTAURANT',
+        areaId: 'a1',
+        guestCapacity: 80,
+        setupStyle: 'SIT DOWN',
+        imageUrls: ['/uploads/room.jpg'],
+        floorPlan: { id: 'fp1', name: 'MAIN PLAN', slug: 'main' },
+        isOwner: true,
+      },
+    ])
+  })
+
+  it('hides the owner room-setup photos from a receiving venue (#353)', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+
+    const body = await (
+      await GET(request('http://localhost/api/admin/floorplan-setups?venueId=v2'))
+    ).json()
+    expect(body[0]).toMatchObject({ id: 's1', areaId: 'a1', imageUrls: [], isOwner: false })
+    // The room stays usable: name/pax/style and the plan label are kept.
+    expect(body[0]).toMatchObject({
+      roomName: 'RESTAURANT',
+      guestCapacity: 80,
+      setupStyle: 'SIT DOWN',
+      floorPlan: { id: 'fp1', name: 'MAIN PLAN', slug: 'main' },
+    })
+  })
+
+  it('keeps photos on a receiving venue setup that names a shared room', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'a1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.floorPlanSetup.findMany.mockResolvedValue([
+      {
+        ...OWN_SETUP,
+        id: 's2',
+        areaId: 'shared-from-v1',
+        floorPlan: { id: 'fp2', name: 'OWN PLAN', slug: 'own', venueId: 'v2' },
+      },
+    ])
+
+    const body = await (
+      await GET(request('http://localhost/api/admin/floorplan-setups?venueId=v2'))
+    ).json()
+    expect(body[0].imageUrls).toEqual(['/uploads/room.jpg'])
+    expect(body[0].isOwner).toBe(true)
   })
 
   it('binds a MANAGER to their own venue regardless of the query', async () => {

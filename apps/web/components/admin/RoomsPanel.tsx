@@ -35,12 +35,14 @@ interface RoomArea {
   colour: string | null
   capacity: number | null
   floorPlanId: string | null
-  notes: string | null
+  /** Owner only — a receiving venue never gets the owner's notes. */
+  notes?: string | null
   sortOrder: number
   isActive: boolean
   feedCount: number
   eventCount?: number
   ownerVenueId?: string
+  ownerVenueName?: string | null
   isOwner?: boolean
   /** Other venues this room is shared with (#189). */
   sharedWith?: { venueId: string; name: string }[]
@@ -355,7 +357,7 @@ export function RoomsPanel({ venueId }: { venueId: string }) {
                     )}
                     {a.isOwner === false && (
                       <div className="font-mono text-2xs uppercase text-accent">
-                        SHARED FROM {venues.find((v) => v.id === a.ownerVenueId)?.name ?? 'ANOTHER VENUE'}
+                        SHARED FROM {a.ownerVenueName ?? venues.find((v) => v.id === a.ownerVenueId)?.name ?? 'ANOTHER VENUE'}
                       </div>
                     )}
                     {a.isOwner !== false && (a.sharedWith?.length ?? 0) > 0 && (
