@@ -984,6 +984,10 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<h3>Where to put a delivery</h3>',
       '<p>A supplier can carry its own drop-off instructions. Create a guide with Type <strong>SUPPLIER INFO</strong> under <strong>Training → Playbook</strong> (steps, photos and an optional PDF), then assign it to the supplier under <strong>Settings → SUPPLIERS</strong>. Publish the guide when it is ready — a draft stays hidden from the floor.</p>',
       '<p>On the phone, staff tap <strong>+ RECEIVE</strong>, choose the supplier, and the <strong>DROP-OFF INSTRUCTIONS</strong> button appears when that supplier has a published guide. It opens the real guide read-only: the same images, steps and PDF a manager sees.</p>',
+      '<h3>Photo-log a delivery and finish it later</h3>',
+      '<p>At goods-in, a worker can tap <strong>📷 QUICK LOG</strong> on <strong>/w/deliveries</strong>, photograph the docket or packing slip (one or more pages), optionally pick the supplier and add a note, then <strong>SEND CAPTURE</strong>. That saves a <strong>PENDING CAPTURE</strong> only — no temperature, verdict or alert is recorded yet, and the photos are kept privately (never on a public link).</p>',
+      '<p>A manager opens <strong>Compliance → DELIVERIES</strong> and finds <strong>PENDING CAPTURES</strong> above the receipts, with thumbnails, who captured it and when, the supplier and the note. <strong>COMPLETE</strong> opens the normal delivery form prefilled with the capture&rsquo;s photos, supplier and date: enter the products and temperatures, then <strong>RECORD DELIVERY</strong>. The photos stay on the saved receipt as H&amp;S evidence. <strong>DISMISS</strong> archives a capture that is not needed and asks for a reason.</p>',
+      '<p>Pending captures are deliberately separate from the delivery list and counts. Only the completed delivery can raise a PASS/FAIL verdict or an alert.</p>',
     ].join(''),
   },
   {

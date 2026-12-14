@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { DateInput } from '@/components/ui/DateInput'
 import { deliveryLineVerdict, vehicleVerdict, verdictLabel, type Verdict } from '@/lib/food-safety'
+import { deliveryCapturePhotoUrl, deliveryEvidencePhotoUrl } from '@/lib/delivery-captures'
 import { cn } from '@/lib/utils'
 
 interface DeliveriesClientProps {
@@ -45,15 +46,29 @@ interface Delivery {
   vehicleVerdict: string
   invoiceRef: string | null
   notes: string | null
+  photoCount?: number
   receivedBy: { id: string; firstName: string; lastName: string } | null
   supplier: { id: string; name: string } | null
   items: DeliveryItem[]
+}
+
+interface CaptureRow {
+  id: string
+  capturedAt: string
+  supplierId: string | null
+  supplierName: string | null
+  supplier: { id: string; name: string } | null
+  staff: { id: string; firstName: string; lastName: string } | null
+  note: string | null
+  status: string
+  photoCount: number
 }
 
 interface DeliveryData {
   deliveries: Delivery[]
   catalog: CatalogItem[]
   suppliers: { id: string; name: string }[]
+  captures?: CaptureRow[]
 }
 
 interface LineForm {
@@ -82,6 +97,15 @@ function fmtDate(d: string) {
   return new Date(d).toLocaleString('en-NZ', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
+/** YYYY-MM-DD for a DateInput (local date parts, matching how it is displayed). */
+function inputDateValue(d: string): string {
+  const date = new Date(d)
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
 export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: DeliveriesClientProps) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [data, setData] = useState<DeliveryData | null>(null)
@@ -97,6 +121,10 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
   const [itemSearch, setItemSearch] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [deliveredAt, setDeliveredAt] = useState('')
+  // A PENDING photo capture being completed into a real delivery (#316).
+  const [fromCapture, setFromCapture] = useState<CaptureRow | null>(null)
+  const [captureError, setCaptureError] = useState('')
 
   const load = useCallback(async () => {
     if (!venueId) return
@@ -112,11 +140,27 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
 
   const openNew = () => {
     setEditing('new')
+    setFromCapture(null)
     setSupplierId('')
     setSupplierName('')
     setVehicleTemp('')
     setInvoiceRef('')
     setNotes('')
+    setDeliveredAt('')
+    setLines([EMPTY_LINE])
+    setItemSearch('')
+    setError('')
+  }
+
+  const openFromCapture = (c: CaptureRow) => {
+    setEditing('new')
+    setFromCapture(c)
+    setSupplierId(c.supplier ? c.supplierId ?? '' : '')
+    setSupplierName(c.supplier?.name ?? c.supplierName ?? '')
+    setVehicleTemp('')
+    setInvoiceRef('')
+    setNotes(c.note ?? '')
+    setDeliveredAt(inputDateValue(c.capturedAt))
     setLines([EMPTY_LINE])
     setItemSearch('')
     setError('')
@@ -124,11 +168,13 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
 
   const openEdit = (d: Delivery) => {
     setEditing(d)
+    setFromCapture(null)
     setSupplierId(d.supplierId ?? '')
     setSupplierName(d.supplier?.name ?? d.supplierName)
     setVehicleTemp(d.vehicleTemp != null ? String(d.vehicleTemp) : '')
     setInvoiceRef(d.invoiceRef ?? '')
     setNotes(d.notes ?? '')
+    setDeliveredAt(inputDateValue(d.deliveredAt))
     setLines(d.items.map((i) => ({
       inventoryItemId: i.inventoryItemId,
       itemName: i.itemName,
@@ -167,11 +213,14 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
       return
     }
     const payload = {
+      venueId,
       supplierId: supplierId || null,
       supplierName: supplierId ? undefined : (supplierName.trim() || null),
+      deliveredAt: deliveredAt || undefined,
       vehicleTemp: vehicleTemp !== '' ? Number(vehicleTemp) : null,
       invoiceRef: invoiceRef.trim() || null,
       notes: notes.trim() || null,
+      fromCaptureId: fromCapture?.id ?? undefined,
       items: cleanLines.map((l) => ({
         inventoryItemId: l.inventoryItemId,
         itemName: l.itemName,
@@ -196,10 +245,28 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
         return
       }
       setEditing(null)
+      setFromCapture(null)
       load()
     } finally {
       setSaving(false)
     }
+  }
+
+  const dismissCapture = async (c: CaptureRow) => {
+    const reason = window.prompt('WHY IS THIS CAPTURE BEING DISMISSED?')
+    if (reason == null || !reason.trim()) return
+    setCaptureError('')
+    const r = await fetch(`/api/admin/delivery-captures/${c.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'DISMISS', reason: reason.trim(), venueId }),
+    })
+    if (!r.ok) {
+      const j = await r.json().catch(() => null)
+      setCaptureError(j?.error ?? 'DISMISS FAILED')
+      return
+    }
+    load()
   }
 
   const removeDelivery = async (d: Delivery) => {
@@ -240,6 +307,55 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
       {loading && <p className="font-mono text-xs text-grey-light py-8 text-center">LOADING…</p>}
       {!loading && !data && <p className="font-mono text-xs text-danger py-8 text-center">SELECT A VENUE IN THE SIDEBAR</p>}
 
+      {(data?.captures?.length ?? 0) > 0 && (
+        <div className="border border-warning/60">
+          <div className="px-3 py-2 border-b border-grey-mid bg-grey-dark/30 flex items-center justify-between gap-2">
+            <h2 className="font-mono text-xs uppercase tracking-wider text-warning">
+              PENDING CAPTURES ({data?.captures?.length})
+            </h2>
+            <span className="font-mono text-xs text-grey-light">PHOTO LOGS — NOT DELIVERIES UNTIL COMPLETED</span>
+          </div>
+          <div className="divide-y divide-grey-mid">
+            {data?.captures?.map((c) => (
+              <div key={c.id} className="px-3 py-2 flex items-center gap-3 flex-wrap">
+                <div className="flex gap-1 shrink-0">
+                  {Array.from({ length: Math.min(c.photoCount, 4) }).map((_, i) => (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      key={i}
+                      src={deliveryCapturePhotoUrl(c.id, i, 'admin')}
+                      alt={`Capture photo ${i + 1}`}
+                      loading="lazy"
+                      decoding="async"
+                      className="h-12 w-12 border border-grey-mid object-cover"
+                    />
+                  ))}
+                  {c.photoCount > 4 && (
+                    <span className="h-12 w-12 border border-grey-mid flex items-center justify-center font-mono text-xs text-grey-light">
+                      +{c.photoCount - 4}
+                    </span>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-mono text-xs text-white uppercase truncate">
+                    {c.supplier?.name ?? c.supplierName ?? 'NO SUPPLIER'}
+                  </div>
+                  <div className="font-mono text-xs text-grey-light">
+                    {c.staff ? `${c.staff.firstName} ${c.staff.lastName} · ` : ''}{fmtDate(c.capturedAt)}
+                  </div>
+                  {c.note && <div className="font-mono text-xs text-grey-light truncate">{c.note}</div>}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button size="sm" onClick={() => openFromCapture(c)}>COMPLETE</Button>
+                  <Button size="sm" variant="danger" onClick={() => dismissCapture(c)}>DISMISS</Button>
+                </div>
+              </div>
+            ))}
+          </div>
+          {captureError && <div className="px-3 py-2 border-t border-grey-mid font-mono text-xs text-danger">{captureError}</div>}
+        </div>
+      )}
+
       <div className="space-y-4">
         {data?.deliveries.length === 0 && (
           <div className="border border-grey-mid p-8 text-center font-mono text-xs text-grey-light">NO DELIVERIES RECORDED</div>
@@ -272,6 +388,29 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
                   <Button size="sm" variant="danger" onClick={() => removeDelivery(d)}>DEL</Button>
                 </div>
               </div>
+              {(d.photoCount ?? 0) > 0 && (
+                <div className="px-3 py-2 border-b border-grey-mid flex items-center gap-2 flex-wrap">
+                  <span className="font-mono text-xs uppercase text-grey-light tracking-wider">DELIVERY PHOTOS</span>
+                  {Array.from({ length: d.photoCount ?? 0 }).map((_, i) => (
+                    <a
+                      key={i}
+                      href={deliveryEvidencePhotoUrl(d.id, i, 'admin')}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block h-12 w-12 border border-grey-mid hover:border-white"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={deliveryEvidencePhotoUrl(d.id, i, 'admin')}
+                        alt={`Delivery photo ${i + 1}`}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-full w-full object-cover"
+                      />
+                    </a>
+                  ))}
+                </div>
+              )}
               <table className="w-full table-fixed">
                 <thead>
                   <tr className="border-b border-grey-mid font-mono text-xs uppercase text-grey-light tracking-wider">
@@ -318,7 +457,7 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setEditing(null)}>
           <div className="border border-grey-mid bg-grey-dark w-full max-w-3xl max-h-[90vh] overflow-y-auto p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
             <h2 className="font-mono text-lg font-bold uppercase tracking-widest">
-              {editing === 'new' ? 'RECEIVE DELIVERY' : `EDIT — ${editing.supplierName}`}
+              {editing === 'new' ? (fromCapture ? 'COMPLETE CAPTURE' : 'RECEIVE DELIVERY') : `EDIT — ${editing.supplierName}`}
             </h2>
 
             <div className="grid grid-cols-2 gap-3">
@@ -344,6 +483,36 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
               <Input label="INVOICE REF" value={invoiceRef} onChange={(e) => setInvoiceRef(e.target.value)} />
             </div>
             <Input label="NOTES" value={notes} onChange={(e) => setNotes(e.target.value)} />
+
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                label="DELIVERED ON"
+                aria-label="DELIVERED ON"
+                type="date"
+                value={deliveredAt}
+                onChange={(e) => setDeliveredAt(e.target.value)}
+              />
+              {fromCapture && (
+                <div className="space-y-1">
+                  <span className="font-mono text-xs uppercase text-grey-light tracking-wider">
+                    CAPTURED PHOTOS — KEPT AS H&amp;S EVIDENCE
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {Array.from({ length: fromCapture.photoCount }).map((_, i) => (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        key={i}
+                        src={deliveryCapturePhotoUrl(fromCapture.id, i, 'admin')}
+                        alt={`Capture photo ${i + 1}`}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-16 w-16 border border-grey-mid object-cover"
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* Product search */}
             <div>

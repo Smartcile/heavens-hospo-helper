@@ -97,4 +97,93 @@ describe('DeliveriesClient', () => {
       expect(body.items[0].temp).toBe(6)
     })
   })
+
+  const capture = {
+    id: 'c1',
+    capturedAt: '2026-08-13T07:30:00',
+    supplierId: 's1',
+    supplierName: 'BIDFOOD',
+    supplier: { id: 's1', name: 'BIDFOOD' },
+    staff: { id: 'st1', firstName: 'ALEX', lastName: 'CHEN' },
+    note: 'THREE BOXES',
+    status: 'PENDING',
+    photoCount: 2,
+  }
+
+  it('shows a separate PENDING CAPTURES strip with private thumbnails', async () => {
+    mockRoutes({ deliveries: { ...payload, captures: [capture] } })
+
+    render(<DeliveriesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/PENDING CAPTURES \(1\)/)).toBeDefined()
+    const thumbs = screen.getAllByAltText(/Capture photo/)
+    expect(thumbs).toHaveLength(2)
+    expect(thumbs[0].getAttribute('src')).toBe('/api/admin/delivery-captures/c1/photos/0')
+    expect(thumbs.every((img) => !img.getAttribute('src')?.includes('/api/upload'))).toBe(true)
+    expect(screen.getByText('THREE BOXES')).toBeDefined()
+  })
+
+  it('completes a capture through the normal form with fromCaptureId + prefilled supplier/date', async () => {
+    const fetchMock = mockRoutes({ deliveries: { ...payload, captures: [capture] } })
+
+    render(<DeliveriesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findByText(/PENDING CAPTURES \(1\)/)
+    fireEvent.click(screen.getByText('COMPLETE'))
+
+    expect(await screen.findByText('COMPLETE CAPTURE')).toBeDefined()
+    expect(screen.getByText(/CAPTURED PHOTOS/)).toBeDefined()
+    const dateInput = screen.getByLabelText('DELIVERED ON') as HTMLInputElement
+    expect(dateInput.value).toBe('2026-08-13')
+
+    const search = screen.getByPlaceholderText('SEARCH INVENTORY…') as HTMLInputElement
+    fireEvent.change(search, { target: { value: 'MILK' } })
+    const milkButtons = await screen.findAllByText('MILK')
+    fireEvent.click(milkButtons[milkButtons.length - 1])
+
+    fireEvent.click(screen.getByText('RECORD DELIVERY'))
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find((c) => c[0] === '/api/admin/deliveries' && c[1]?.method === 'POST')
+      expect(post).toBeDefined()
+      const body = JSON.parse(post![1]!.body as string)
+      expect(body.fromCaptureId).toBe('c1')
+      expect(body.venueId).toBe('v1')
+      expect(body.supplierId).toBe('s1')
+      expect(body.deliveredAt).toBe('2026-08-13')
+    })
+  })
+
+  it('dismisses a capture with a reason', async () => {
+    const fetchMock = mockRoutes({ 'delivery-captures': {}, deliveries: { ...payload, captures: [capture] } })
+    vi.spyOn(window, 'prompt').mockReturnValue('DUPLICATE LOG')
+
+    render(<DeliveriesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findByText(/PENDING CAPTURES \(1\)/)
+    fireEvent.click(screen.getByText('DISMISS'))
+
+    await waitFor(() => {
+      const patch = fetchMock.mock.calls.find(
+        (c) => String(c[0]) === '/api/admin/delivery-captures/c1' && c[1]?.method === 'PATCH',
+      )
+      expect(patch).toBeDefined()
+      const body = JSON.parse(patch![1]!.body as string)
+      expect(body).toEqual({ action: 'DISMISS', reason: 'DUPLICATE LOG', venueId: 'v1' })
+    })
+  })
+
+  it('shows completed delivery evidence through the private photo route', async () => {
+    mockRoutes({
+      deliveries: {
+        ...payload,
+        deliveries: [{ ...payload.deliveries[0], photoCount: 1 }],
+      },
+    })
+
+    render(<DeliveriesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    const img = await screen.findByAltText('Delivery photo 1')
+    expect(img.getAttribute('src')).toBe('/api/admin/deliveries/dl1/photos/0')
+    expect(img.getAttribute('src')).not.toContain('/api/upload')
+  })
 })

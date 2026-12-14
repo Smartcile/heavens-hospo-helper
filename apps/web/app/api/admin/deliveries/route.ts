@@ -9,6 +9,7 @@ import {
   type Verdict,
 } from '@/lib/food-safety'
 import { guardAccess } from '@/lib/permissions'
+import { withEvidencePhotoCount } from '@/lib/delivery-captures'
 
 interface DeliveryLineInput {
   inventoryItemId: string
@@ -43,7 +44,7 @@ export async function GET(req: NextRequest) {
     where.deliveredAt = { gte: day, lt: next }
   }
 
-  const [deliveries, catalog, suppliers] = await Promise.all([
+  const [deliveries, catalog, suppliers, captures] = await Promise.all([
     prisma.delivery.findMany({
       where,
       include: {
@@ -63,9 +64,40 @@ export async function GET(req: NextRequest) {
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
     }),
+    // Photo-only goods-in logs (#316) — kept out of the delivery list and the
+    // delivery counts until a manager completes the real receipt.
+    prisma.deliveryCapture.findMany({
+      where: { venueId, status: 'PENDING', deletedAt: null },
+      include: {
+        supplier: { select: { id: true, name: true } },
+        staff: { select: { id: true, firstName: true, lastName: true } },
+      },
+      orderBy: { capturedAt: 'asc' },
+      take: 100,
+    }),
   ])
 
-  return NextResponse.json({ deliveries, catalog, suppliers })
+  // Storage paths stay server-side; the client addresses photos through the
+  // authenticated capture photo route by id + index.
+  const captureQueue = captures.map((c) => ({
+    id: c.id,
+    capturedAt: c.capturedAt,
+    supplierId: c.supplierId,
+    supplierName: c.supplierName,
+    supplier: c.supplier,
+    staff: c.staff,
+    note: c.note,
+    status: c.status,
+    photoCount: c.photoUrls.length,
+  }))
+
+  return NextResponse.json({
+    // Evidence paths stay server-side; the client gets a count + private route.
+    deliveries: deliveries.map(withEvidencePhotoCount),
+    catalog,
+    suppliers,
+    captures: captureQueue,
+  })
 }
 
 export async function POST(req: NextRequest) {
@@ -78,8 +110,35 @@ export async function POST(req: NextRequest) {
   const venueId = session.user.role === 'MANAGER' ? session.user.venueId : body.venueId
   if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
 
+  // Completing a pending photo capture (#316): the receipt inherits the
+  // capture's photos, supplier and goods-in time, and the capture flips
+  // COMPLETED in the same request. Only a PENDING capture can be completed.
+  const fromCaptureId = typeof body.fromCaptureId === 'string' && body.fromCaptureId ? body.fromCaptureId : null
+  const capture = fromCaptureId
+    ? await prisma.deliveryCapture.findFirst({
+        where: { id: fromCaptureId, venueId, deletedAt: null },
+        select: {
+          id: true,
+          status: true,
+          supplierId: true,
+          supplierName: true,
+          capturedAt: true,
+          photoUrls: true,
+          note: true,
+        },
+      })
+    : null
+  if (fromCaptureId && !capture) return NextResponse.json({ error: 'CAPTURE NOT FOUND' }, { status: 404 })
+  if (capture && capture.status !== 'PENDING') {
+    return NextResponse.json({ error: 'CAPTURE ALREADY REVIEWED' }, { status: 409 })
+  }
+
   const items: DeliveryLineInput[] = Array.isArray(body.items) ? body.items : []
-  const supplierId = body.supplierId ?? null
+  // Explicit `null` from the form means "clear the prefilled capture value";
+  // only an omitted field falls back to the capture.
+  const supplierId = body.supplierId !== undefined ? body.supplierId : capture?.supplierId ?? null
+  const supplierNameInput = body.supplierName !== undefined ? body.supplierName : capture?.supplierName ?? null
+  const notesInput = body.notes !== undefined ? body.notes : capture?.note ?? null
   const supplier = supplierId
     ? await prisma.supplier.findFirst({ where: { id: supplierId, venueId }, select: { id: true, name: true } })
     : null
@@ -99,13 +158,14 @@ export async function POST(req: NextRequest) {
     data: {
       venueId,
       supplierId,
-      supplierName: supplier?.name ?? String(body.supplierName ?? 'UNKNOWN SUPPLIER').toUpperCase().trim(),
-      deliveredAt: body.deliveredAt ? new Date(body.deliveredAt) : new Date(),
+      supplierName: supplier?.name ?? String(supplierNameInput ?? 'UNKNOWN SUPPLIER').toUpperCase().trim(),
+      deliveredAt: body.deliveredAt ? new Date(body.deliveredAt) : capture?.capturedAt ?? new Date(),
       receivedById: session.user.id,
       vehicleTemp,
       vehicleVerdict: vehicleVerdictValue,
       invoiceRef: body.invoiceRef ?? null,
-      notes: body.notes ?? null,
+      notes: notesInput,
+      photoUrls: capture?.photoUrls ?? [],
     },
   })
 
@@ -126,6 +186,26 @@ export async function POST(req: NextRequest) {
       }
     }),
   })
+
+  if (capture) {
+    // Conditional claim: a second reviewer racing the first gets a 409 and its
+    // receipt is rolled back, so one capture can never feed two deliveries.
+    const claimed = await prisma.deliveryCapture.updateMany({
+      where: { id: capture.id, status: 'PENDING', deletedAt: null },
+      data: {
+        status: 'COMPLETED',
+        deliveryId: delivery.id,
+        reviewedById: session.user.id,
+        reviewedAt: new Date(),
+      },
+    })
+    if (claimed.count === 0) {
+      const stamp = new Date()
+      await prisma.deliveryItem.updateMany({ where: { deliveryId: delivery.id }, data: { deletedAt: stamp } })
+      await prisma.delivery.update({ where: { id: delivery.id }, data: { deletedAt: stamp } })
+      return NextResponse.json({ error: 'CAPTURE ALREADY REVIEWED' }, { status: 409 })
+    }
+  }
 
   // Failed lines raise DELIVERY_TEMP alerts (CRITICAL when goods are likely
   // lost). Best-effort — never block the save.
@@ -153,5 +233,5 @@ export async function POST(req: NextRequest) {
     } catch { /* ignore */ }
   }
 
-  return NextResponse.json(delivery, { status: 201 })
+  return NextResponse.json(withEvidencePhotoCount(delivery), { status: 201 })
 }

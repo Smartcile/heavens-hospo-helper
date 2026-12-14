@@ -537,6 +537,7 @@ model Venue {
   apiKeys             ApiKey[]
   hsAlerts            HsAlert[]
   deliveries          Delivery[]
+  deliveryCaptures    DeliveryCapture[]
   staffPermissions    StaffPermission[]
   events              Event[]
   menuItemServes      MenuItemServe[]
@@ -763,6 +764,8 @@ model Staff {
   positions            StaffPosition[]
   resolvedAlerts       HsAlert[]
   receivedDeliveries   Delivery[]
+  deliveryCaptures     DeliveryCapture[] @relation("DeliveryCaptureStaff")
+  reviewedDeliveryCaptures DeliveryCapture[] @relation("DeliveryCaptureReviewedBy")
   permissions          StaffPermission[]
   openShiftsFilled     OpenShift[]      @relation("OpenShiftFilledBy")
   openShiftClaims      OpenShiftClaim[]
@@ -1134,6 +1137,10 @@ model Delivery {
   purchaseOrderId String?
   invoiceId     String?
   notes         String?
+  // Private H&S evidence photos (storage-relative paths under
+  // delivery-captures/). Copied from a DeliveryCapture at completion; served
+  // only by the session-gated delivery photo routes, never /api/upload.
+  photoUrls     String[] @default([])
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
   deletedAt     DateTime?
@@ -1144,6 +1151,7 @@ model Delivery {
   purchaseOrder PurchaseOrder?  @relation(fields: [purchaseOrderId], references: [id])
   invoice       SupplierInvoice? @relation(fields: [invoiceId], references: [id])
   items       DeliveryItem[]
+  captures    DeliveryCapture[]
 
   @@index([venueId])
   @@index([supplierId])
@@ -1177,6 +1185,48 @@ model DeliveryItem {
   @@index([deliveryId])
   @@index([inventoryItemId])
   @@index([purchaseOrderLineId])
+}
+
+// A worker's photo-only goods-in log (#316). The photos are the delivery
+// docket/packing slip; a manager completes the normal Delivery later, which
+// copies the photos onto the receipt as H&S evidence. A capture on its own
+// never creates a temperature, verdict, Delivery or HsAlert — it is only a
+// PENDING reminder in Compliance → DELIVERIES.
+model DeliveryCapture {
+  id           String                @id @default(uuid())
+  venueId      String
+  staffId      String
+  capturedAt   DateTime              @default(now())
+  supplierId   String?
+  supplierName String? // snapshot / free-text label when no supplier row matched
+  note         String?
+  // Storage-relative paths under delivery-captures/<venueId>/<date>/. Private:
+  // served only by the session-gated photo routes, never /api/upload.
+  photoUrls    String[]              @default([])
+  status       DeliveryCaptureStatus @default(PENDING)
+  deliveryId   String?
+  reviewedById String?
+  reviewedAt   DateTime?
+  reviewNote   String?
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+  deletedAt    DateTime?
+
+  venue      Venue     @relation(fields: [venueId], references: [id])
+  staff      Staff     @relation("DeliveryCaptureStaff", fields: [staffId], references: [id])
+  supplier   Supplier? @relation(fields: [supplierId], references: [id])
+  delivery   Delivery? @relation(fields: [deliveryId], references: [id])
+  reviewedBy Staff?    @relation("DeliveryCaptureReviewedBy", fields: [reviewedById], references: [id])
+
+  @@index([venueId, status])
+  @@index([staffId, capturedAt])
+  @@index([deliveryId])
+}
+
+enum DeliveryCaptureStatus {
+  PENDING
+  COMPLETED
+  DISMISSED
 }
 
 model QRCode {
@@ -4019,6 +4069,7 @@ model Supplier {
   itemCodes SupplierItemCode[]
   items     InventoryItem[]
   deliveries Delivery[]
+  deliveryCaptures DeliveryCapture[]
   assetServiceLinks AssetServiceSupplier[]
   purchaseOrders           PurchaseOrder[]
   supplierInvoices         SupplierInvoice[]

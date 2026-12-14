@@ -148,4 +148,65 @@ describe('WorkerDeliveriesClient', () => {
       expect(body.items[0].storageType).toBe('FROZEN')
     })
   })
+
+  it('takes camera photos and submits a PENDING quick log with a note', async () => {
+    const fetchMock = mockRoutes({ deliveries: payload })
+
+    render(<WorkerDeliveriesClient />)
+    await screen.findByText('DELIVERIES')
+
+    fireEvent.click(screen.getByText('📷 QUICK LOG'))
+
+    const input = screen.getByLabelText('DELIVERY PHOTOS') as HTMLInputElement
+    expect(input.getAttribute('accept')).toBe('image/*')
+    expect(input.getAttribute('capture')).toBe('environment')
+
+    const file = new File(['x'], 'docket.jpg', { type: 'image/jpeg' })
+    fireEvent.change(input, { target: { files: [file] } })
+    fireEvent.change(screen.getByPlaceholderText('E.G. 3 BOXES, ONE CRUSHED...'), {
+      target: { value: 'THREE BOXES' },
+    })
+
+    fireEvent.click(screen.getByText('SEND CAPTURE'))
+
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(
+        (c) => String(c[0]) === '/api/worker/delivery-captures' && c[1]?.method === 'POST',
+      )
+      expect(post).toBeDefined()
+      const body = post![1]!.body as FormData
+      expect(body.getAll('photos')).toHaveLength(1)
+      expect(body.get('note')).toBe('THREE BOXES')
+    })
+    expect(await screen.findByText('CAPTURE SENT')).toBeDefined()
+  })
+
+  it('lists pending captures with private photo thumbnails (never /api/upload)', async () => {
+    const withCaptures = {
+      ...payload,
+      captures: [
+        {
+          id: 'c1',
+          capturedAt: '2026-08-13T07:30:00Z',
+          supplierName: 'BIDFOOD',
+          supplier: null,
+          staff: { id: 'st1', firstName: 'ALEX', lastName: 'CHEN' },
+          note: 'THREE BOXES',
+          status: 'PENDING',
+          photoCount: 2,
+        },
+      ],
+    }
+    mockRoutes({ deliveries: withCaptures })
+
+    render(<WorkerDeliveriesClient />)
+
+    expect(await screen.findByText(/PENDING CAPTURES \(1\)/)).toBeDefined()
+    const thumbs = screen.getAllByAltText(/Capture photo/)
+    expect(thumbs).toHaveLength(2)
+    expect(thumbs[0].getAttribute('src')).toBe('/api/worker/delivery-captures/c1/photos/0')
+    expect(thumbs[1].getAttribute('src')).toBe('/api/worker/delivery-captures/c1/photos/1')
+    expect(thumbs.every((img) => !img.getAttribute('src')?.includes('/api/upload'))).toBe(true)
+    expect(screen.getByText('THREE BOXES')).toBeDefined()
+  })
 })

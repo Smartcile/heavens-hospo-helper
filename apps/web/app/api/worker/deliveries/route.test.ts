@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const { prisma, getWorkerSession } = vi.hoisted(() => ({
   prisma: {
     delivery: { findMany: vi.fn() },
+    deliveryCapture: { findMany: vi.fn() },
     inventoryItem: { findMany: vi.fn() },
     supplier: { findMany: vi.fn() },
   },
@@ -21,6 +22,7 @@ describe('GET /api/worker/deliveries', () => {
     vi.clearAllMocks()
     getWorkerSession.mockResolvedValue({ staffId: 'st1', venueId: 'v1', firstName: 'ALEX', role: 'STAFF' })
     prisma.delivery.findMany.mockResolvedValue([])
+    prisma.deliveryCapture.findMany.mockResolvedValue([])
     prisma.inventoryItem.findMany.mockResolvedValue([])
     prisma.supplier.findMany.mockResolvedValue([
       {
@@ -76,5 +78,47 @@ describe('GET /api/worker/deliveries', () => {
       { id: 's5', name: 'RE-TYPED SUPPLIER', dropOffGuide: null },
       { id: 's4', name: 'NO GUIDE', dropOffGuide: null },
     ])
+  })
+
+  it('returns PENDING captures without their private storage paths', async () => {
+    prisma.deliveryCapture.findMany.mockResolvedValue([
+      {
+        id: 'c1',
+        capturedAt: '2026-12-15T02:00:00.000Z',
+        supplierName: 'BIDFOOD',
+        supplier: { id: 's1', name: 'BIDFOOD' },
+        staff: { id: 'st1', firstName: 'ALEX', lastName: 'CHEN' },
+        note: 'THREE BOXES',
+        status: 'PENDING',
+        photoUrls: ['delivery-captures/v1/2026-12-15/a.jpg', 'delivery-captures/v1/2026-12-15/b.jpg'],
+      },
+    ])
+
+    const body = await (await GET(request)).json()
+
+    expect(prisma.deliveryCapture.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: 'v1', status: 'PENDING', deletedAt: null } }),
+    )
+    expect(body.captures).toHaveLength(1)
+    expect(body.captures[0].photoCount).toBe(2)
+    expect(body.captures[0].photoUrls).toBeUndefined()
+  })
+
+  it('returns deliveries with a photo count, never the private storage paths', async () => {
+    prisma.delivery.findMany.mockResolvedValue([
+      {
+        id: 'd1',
+        supplierName: 'BIDFOOD',
+        deliveredAt: '2026-12-15T02:00:00.000Z',
+        photoUrls: ['delivery-captures/v1/2026-12-15/a.jpg'],
+        items: [],
+      },
+    ])
+
+    const body = await (await GET(request)).json()
+
+    expect(body.deliveries).toHaveLength(1)
+    expect(body.deliveries[0].photoCount).toBe(1)
+    expect(body.deliveries[0].photoUrls).toBeUndefined()
   })
 })
