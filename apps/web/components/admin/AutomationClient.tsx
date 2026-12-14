@@ -508,6 +508,7 @@ export function AutomationClient({
           Array.isArray(body.errors) && body.errors.length > 0
             ? ` — ${body.errors.join(' · ')}`
             : ''
+        setConfirm(null)
         setActionError(`${String(body.error ?? 'COULD NOT SAVE THE DECISION')}${details}`)
         return
       }
@@ -516,6 +517,7 @@ export function AutomationClient({
       await loadChangeSet(changeSetDetail.id)
       await loadAll()
     } catch {
+      setConfirm(null)
       setActionError('COULD NOT REACH THE SERVER')
     } finally {
       setDeciding(false)
@@ -539,6 +541,7 @@ export function AutomationClient({
         status?: unknown
       }
       if (!res.ok) {
+        setConfirm(null)
         setActionError(String(body.error ?? 'COULD NOT APPLY THE CHANGE SET'))
         return
       }
@@ -557,6 +560,7 @@ export function AutomationClient({
         setNotice(body.message === 'ALREADY APPLIED' ? 'ALREADY APPLIED' : `APPLIED — ${verified} VERIFIED`)
       }
     } catch {
+      setConfirm(null)
       setActionError('COULD NOT REACH THE SERVER')
     } finally {
       setDeciding(false)
@@ -1002,7 +1006,8 @@ export function AutomationClient({
           <p className="font-mono text-xs uppercase text-grey-light">{confirmMessage}</p>
           {confirm?.kind === 'REJECT' && (
             <p className="font-mono text-2xs uppercase text-danger">
-              REJECTING IS FINAL FOR THIS SET. NOTHING IS WRITTEN.
+              REJECTING IS FINAL FOR THE CHANGES YOU SELECT. IF ANY CHANGES REMAIN, THE SET STAYS PENDING FOR REVIEW.
+              NOTHING IS WRITTEN.
             </p>
           )}
           {confirm?.kind === 'APPLY' && (

@@ -65,10 +65,15 @@ function sameId(expected: unknown, actual: unknown): boolean {
 }
 
 /**
- * Compares an approved invoice `afterJson` with the re-read invoice row
- * (including its live lines, ordered by creation). Only fields present in the
- * approved state are checked, so an older change set cannot fail on a field it
- * never proposed. Money is compared to the same 2dp the commit rounds to.
+ * Compares an approved invoice `afterJson` with the re-read invoice row.
+ *
+ * The header, dates and money are compared field-by-field. Lines are compared
+ * as an **unordered multiset**, because every line is created in one
+ * transaction and therefore shares the same `createdAt`; Postgres is free to
+ * return them in any order, and a positional comparison would fail a correctly
+ * written invoice. The compared line fields are the ones common to every
+ * approved line, so an older change set cannot fail on a field it never
+ * proposed. Money is compared to the same 2dp the commit rounds to.
  */
 export function verifyInvoiceState(afterJson: unknown, invoice: unknown): VerificationResult {
   const after = asRecord(afterJson)
@@ -123,32 +128,95 @@ export function verifyInvoiceState(afterJson: unknown, invoice: unknown): Verifi
     return { ok: false, mismatches }
   }
 
-  const lineChecks: { key: string; label: string; check: (a: unknown, b: unknown) => boolean }[] = [
-    { key: 'inventoryItemId', label: 'item', check: sameId },
-    { key: 'supplierSku', label: 'sku', check: sameId },
-    { key: 'description', label: 'description', check: sameText },
-    { key: 'qty', label: 'qty', check: sameNumber },
-    { key: 'uomId', label: 'unit', check: sameId },
-    { key: 'unitPrice', label: 'unit price', check: sameNumber },
-    { key: 'lineTotal', label: 'line total', check: sameNumber },
-    { key: 'purchaseOrderLineId', label: 'purchase order line', check: sameId },
-    { key: 'matchStatus', label: 'match status', check: sameText },
-  ]
+  const expectedLines = afterLines.map(asRecord)
+  const actualLines = rowLines.map(asRecord)
+  if (expectedLines.some((line) => line === null) || actualLines.some((line) => line === null)) {
+    mismatches.push('LINES')
+    return { ok: false, mismatches }
+  }
 
-  afterLines.forEach((expectedLine, index) => {
-    const expected = asRecord(expectedLine)
-    const actual = asRecord(rowLines[index])
-    if (!expected || !actual) {
-      mismatches.push(`LINES[${index}]`)
-      return
+  const lineChecks: LineFieldCheck[] = [
+    { key: 'inventoryItemId', label: 'item', kind: 'text' },
+    { key: 'supplierSku', label: 'sku', kind: 'text' },
+    { key: 'description', label: 'description', kind: 'text' },
+    { key: 'qty', label: 'qty', kind: 'number' },
+    { key: 'uomId', label: 'unit', kind: 'text' },
+    { key: 'unitPrice', label: 'unit price', kind: 'number' },
+    { key: 'lineTotal', label: 'line total', kind: 'number' },
+    { key: 'purchaseOrderLineId', label: 'purchase order line', kind: 'text' },
+    { key: 'matchStatus', label: 'match status', kind: 'text' },
+  ]
+  // Only fields present on EVERY approved line are compared. The manual-import
+  // bridge and the future planner emit a consistent line shape, so this is the
+  // same field set as before while making an absent field unambiguous.
+  const comparedFields = lineChecks.filter((check) =>
+    expectedLines.every(
+      (line) => line !== null && Object.prototype.hasOwnProperty.call(line, check.key),
+    ),
+  )
+
+  const fieldCounts = (lines: (Record<string, unknown> | null)[], check: LineFieldCheck) => {
+    const counts = new Map<string, number>()
+    for (const line of lines) {
+      const value = canonicalLineValue(check, line ? line[check.key] : undefined)
+      counts.set(value, (counts.get(value) ?? 0) + 1)
     }
-    for (const check of lineChecks) {
-      if (!Object.prototype.hasOwnProperty.call(expected, check.key)) continue
-      if (!check.check(expected[check.key], actual[check.key])) {
-        mismatches.push(`LINES[${index}].${check.label}`)
+    return counts
+  }
+
+  const lineKey = (line: Record<string, unknown> | null) =>
+    JSON.stringify(comparedFields.map((check) => [check.key, canonicalLineValue(check, line?.[check.key])]))
+
+  const expectedKeys = expectedLines.map(lineKey)
+  const actualKeys = actualLines.map(lineKey)
+  const expectedKeyCounts = countKeys(expectedKeys)
+  const actualKeyCounts = countKeys(actualKeys)
+  const linesMatch =
+    expectedKeys.length === actualKeys.length &&
+    expectedKeyCounts.size === actualKeyCounts.size &&
+    [...expectedKeyCounts].every(([key, count]) => actualKeyCounts.get(key) === count)
+
+  if (!linesMatch) {
+    let reported = false
+    for (const check of comparedFields) {
+      if (!sameCounts(fieldCounts(expectedLines, check), fieldCounts(actualLines, check))) {
+        mismatches.push(`LINES.${check.label}`)
+        reported = true
       }
     }
-  })
+    if (!reported) mismatches.push('LINES')
+  }
 
   return { ok: mismatches.length === 0, mismatches }
+}
+
+type LineFieldKind = 'text' | 'number'
+
+interface LineFieldCheck {
+  key: string
+  label: string
+  kind: LineFieldKind
+}
+
+function canonicalLineValue(check: LineFieldCheck, value: unknown): string {
+  if (check.kind === 'number') {
+    const number = asNumber(value)
+    return number === null ? 'null' : `n:${round2(number).toFixed(2)}`
+  }
+  const text = asText(value)
+  return text === null ? 'null' : `t:${text}`
+}
+
+function countKeys(keys: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1)
+  return counts
+}
+
+function sameCounts(left: Map<string, number>, right: Map<string, number>): boolean {
+  if (left.size !== right.size) return false
+  for (const [key, count] of left) {
+    if (right.get(key) !== count) return false
+  }
+  return true
 }
