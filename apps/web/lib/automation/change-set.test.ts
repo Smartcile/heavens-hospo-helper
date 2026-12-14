@@ -4,6 +4,7 @@ import {
   canTransitionChange,
   canTransitionChangeSet,
   changeActionLabel,
+  defaultApprovalSelection,
   deriveApprovalStatus,
   diffChange,
   formatDiffValue,
@@ -146,6 +147,32 @@ describe('automation change-set grouping and summary', () => {
       approvable: 3,
     })
     expect(approvableChangeIds([parent, exception, childB])).toEqual(['p'])
+  })
+})
+
+describe('automation default approval selection', () => {
+  it('preselects a parent with its approvable children', () => {
+    const parent = change({ id: 'p' })
+    const child = change({ id: 'c', parentChangeId: 'p' })
+    expect(defaultApprovalSelection([parent, child])).toEqual(['p', 'c'])
+  })
+
+  it('leaves an exception row and its children out of the batch', () => {
+    const exception = change({ id: 'x', exceptionCode: 'AMBIGUOUS_ITEM' })
+    const child = change({ id: 'c', parentChangeId: 'x' })
+    expect(defaultApprovalSelection([exception, child])).toEqual([])
+  })
+
+  it('allows a child of an already-approved parent', () => {
+    const parent = change({ id: 'p', status: 'APPROVED' })
+    const child = change({ id: 'c', parentChangeId: 'p' })
+    expect(defaultApprovalSelection([parent, child])).toEqual(['c'])
+  })
+
+  it('drops settled rows and unknown parents', () => {
+    const settled = change({ id: 's', status: 'REJECTED' })
+    const orphan = change({ id: 'o', parentChangeId: 'missing' })
+    expect(defaultApprovalSelection([settled, orphan])).toEqual([])
   })
 })
 
