@@ -95,6 +95,7 @@ describe('WorkerParkingClient', () => {
             registration: REGISTRATION,
             extendUrl: 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69',
             existingKind: 'EXPIRED',
+            existingExpiry: '13/12/2026 5:29:00 pm',
             timezone: 'Pacific/Auckland',
           },
           409,
@@ -108,7 +109,12 @@ describe('WorkerParkingClient', () => {
     fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
 
     expect(await screen.findByText('ALREADY REGISTERED TODAY')).toBeInTheDocument()
-    expect(screen.getByText(/CHOOSE EXTEND PREVIOUS/)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'ON SCAN2PAY CHOOSE EXTEND PREVIOUS — NEW SESSION STARTS A NEW VISIT — IT DOES NOT PAY FOR TIME ALREADY USED.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/IT RAN UNTIL 13-12-2026 17:29/)).toBeInTheDocument()
     const pay = screen.getByRole('link', { name: /PAY FOR TIME USED/i })
     const extend = screen.getByRole('link', { name: /EXTEND MY SESSION/i })
     expect(pay).toHaveAttribute('href', 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69')
@@ -117,7 +123,39 @@ describe('WorkerParkingClient', () => {
     expect(screen.queryByText(/EXTEND ON SCAN2PAY/i)).toBeNull()
   })
 
-  it('shows the single extend link with the free-until hint for a live session', async () => {
+  it('shows the single extend link with the vendor free-until time for a live session', async () => {
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return jsonResponse(
+          {
+            error: 'THIS PLATE IS ALREADY REGISTERED TODAY',
+            registration: REGISTRATION,
+            extendUrl: 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69',
+            existingKind: 'LIVE',
+            // The vendor was extended after our row was written, so its expiry
+            // (not REGISTRATION.expiresAt) is the one to show.
+            existingExpiry: '13/12/2026 1:38:01 pm',
+            timezone: 'Pacific/Auckland',
+          },
+          409,
+        )
+      }
+      return jsonResponse(BASE_DATA)
+    })
+
+    render(<WorkerParkingClient />)
+    fireEvent.change(await screen.findByLabelText(/NUMBER PLATE/i), { target: { value: 'QUZ69' } })
+    fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
+
+    expect(await screen.findByText('ALREADY REGISTERED TODAY')).toBeInTheDocument()
+    expect(screen.getByText(/FREE UNTIL 13-12-2026 13:38/)).toBeInTheDocument()
+    expect(screen.queryByText(/FREE UNTIL 00:17/)).toBeNull()
+    const extend = screen.getByRole('link', { name: /EXTEND ON SCAN2PAY/i })
+    expect(extend).toHaveAttribute('href', 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69')
+    expect(screen.queryByText(/PAY FOR TIME USED/i)).toBeNull()
+  })
+
+  it('falls back to the stored window when the vendor expiry is missing', async () => {
     fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
       if (init?.method === 'POST') {
         return jsonResponse(
@@ -140,9 +178,6 @@ describe('WorkerParkingClient', () => {
 
     expect(await screen.findByText('ALREADY REGISTERED TODAY')).toBeInTheDocument()
     expect(screen.getByText(/FREE UNTIL 00:17/)).toBeInTheDocument()
-    const extend = screen.getByRole('link', { name: /EXTEND ON SCAN2PAY/i })
-    expect(extend).toHaveAttribute('href', 'https://scan2pay.nz/Parking/SelectTime?LicensePlate=QUZ69')
-    expect(screen.queryByText(/PAY FOR TIME USED/i)).toBeNull()
   })
 
   it('keeps a single extend link after a fresh registration', async () => {

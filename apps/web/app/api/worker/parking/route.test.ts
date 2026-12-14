@@ -151,6 +151,7 @@ describe('POST /api/worker/parking', () => {
     expect(fetchSelectTime).toHaveBeenCalledWith(
       expect.objectContaining({ carparkId: 19, durationMinutes: 90 }),
       'QUZ69',
+      { timeoutMs: 4000 },
     )
     expect(registerParking).not.toHaveBeenCalled()
   })

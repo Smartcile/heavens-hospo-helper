@@ -277,6 +277,7 @@ describe('KioskParkingClient — 90 minute', () => {
     expect(
       screen.getByAltText('QR code to open this parking session on your phone'),
     ).toBeInTheDocument()
+    expect(screen.getByText(/CHOOSE EXTEND PREVIOUS/)).toBeInTheDocument()
     expect(screen.getByText(/SET PAID UNTIL TO NOW/)).toBeInTheDocument()
     expect(screen.getByText(/NEW SESSION STARTS A NEW PARKING SESSION/)).toBeInTheDocument()
 
@@ -285,6 +286,7 @@ describe('KioskParkingClient — 90 minute', () => {
     expect(screen.getByRole('button', { name: /PAY FOR TIME USED/ })).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /EXTEND MY SESSION/ }))
+    expect(screen.getByText(/CHOOSE EXTEND PREVIOUS/)).toBeInTheDocument()
     expect(screen.getByText(/SET PAID UNTIL TO WHEN YOU'LL LEAVE/)).toBeInTheDocument()
   })
 
@@ -317,7 +319,7 @@ describe('KioskParkingClient — 90 minute', () => {
     expect(screen.queryByText(/NEW SESSION STARTS/)).toBeNull()
   })
 
-  it('defaults to the two choices when the vendor state is unknown', async () => {
+  it('defaults to the two choices with neutral wording when the vendor state is unknown', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
         ...SUCCESS,
@@ -333,6 +335,9 @@ describe('KioskParkingClient — 90 minute', () => {
     fireEvent.click(screen.getByRole('button', { name: /REGISTER 90 MINUTES/i }))
 
     expect(await screen.findByText('ALREADY REGISTERED')).toBeInTheDocument()
+    expect(screen.getByText('THIS PLATE ALREADY HAS A SESSION TODAY')).toBeInTheDocument()
+    expect(screen.queryByText(/THAT HAS ENDED/)).toBeNull()
+    expect(screen.queryByText(/IT RAN UNTIL/)).toBeNull()
     expect(screen.getByRole('button', { name: /PAY FOR TIME USED/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /EXTEND MY SESSION/ })).toBeInTheDocument()
   })

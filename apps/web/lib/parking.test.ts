@@ -215,6 +215,18 @@ describe('detectExistingSession', () => {
     expect(session.existingKind).toBe('EXPIRED')
     expect(session.expiry).toBe('13/12/2026 5:29:00 pm')
   })
+
+  it('prefers the expired notice when live markers are present too', () => {
+    // The notice is server-rendered only for an expired session; the extension
+    // flags are what a live session sets. If both appear, the notice wins.
+    const html =
+      '<div class="expired-session-notice"></div>' +
+      '<input id="isExtendingSession" name="IsExtendingSession" value="True" />' +
+      '<input id="existingTransactionId" name="ExistingTransactionId" value="12345" />'
+    const session = detectExistingSession(html)
+    expect(session.active).toBe(true)
+    expect(session.existingKind).toBe('EXPIRED')
+  })
 })
 
 describe('resolveExistingKind', () => {
@@ -222,6 +234,25 @@ describe('resolveExistingKind', () => {
 
   it('prefers the vendor state', () => {
     expect(resolveExistingKind({ existingKind: 'LIVE', expiresAt: null, now })).toBe('LIVE')
+    expect(
+      resolveExistingKind({
+        existingKind: 'EXPIRED',
+        expiresAt: new Date('2026-12-14T02:00:00Z'),
+        now,
+      }),
+    ).toBe('EXPIRED')
+  })
+
+  it('lets the vendor override a stale app window (vendor-side extension)', () => {
+    // Our stored window already lapsed, but the guest extended on Scan2Pay.
+    expect(
+      resolveExistingKind({
+        existingKind: 'LIVE',
+        expiresAt: new Date('2026-12-13T22:00:00Z'),
+        now,
+      }),
+    ).toBe('LIVE')
+    // The reverse: our window still looks open, but the vendor says it ended.
     expect(
       resolveExistingKind({
         existingKind: 'EXPIRED',
