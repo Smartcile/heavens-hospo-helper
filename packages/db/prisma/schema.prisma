@@ -504,6 +504,7 @@ model Venue {
   floorPlans          FloorPlan[]
   inventoryCategories InventoryCategory[]
   inventoryItems      InventoryItem[]
+  stockPostings       StockPosting[]
   paletteDefaults     PaletteDefault[]
   tableProfiles       TableProfile[]
   stocktakeRecords    StocktakeRecord[]
@@ -3900,6 +3901,10 @@ model InventoryItem {
   supplierInvoiceLines SupplierInvoiceLine[]
   supplierItemAliases  SupplierItemAlias[]
   supplierPriceMovements SupplierPriceMovement[]
+  // Stock ledger (#116 Phase 0). Movements are append-only; the balance is a
+  // per-item cache. `totalQty` is deliberately NOT decremented by a posting.
+  stockMovements  StockMovement[]
+  stockBalance    StockBalance?
 
   // --- Furniture relations ---
   chairItem       InventoryItem?     @relation("FurnitureChair", fields: [chairItemId], references: [id])
@@ -6466,3 +6471,111 @@ model BackupSettings {
   updatedAt      DateTime  @updatedAt
   deletedAt      DateTime?
 }
+
+// --- STOCK LEDGER (#116 Phase 0) ---
+// Additive ledger for stock deducted from sales/orders. Phase 0 ships the
+// models plus a READ-ONLY preview — nothing in the app writes a posting, a
+// movement or a balance yet (that is P1: manager-approved day-close posting).
+//
+// Shape: `StockPosting` is ONE atomic, reversible event (a closed venue day, a
+// POS period, a stocktake, a receipt, waste, or a reversal); `StockMovement` is
+// one SIGNED line per stock item in the item's canonical unit (grams when the
+// item has a density / unit-weight bridge, else base units — the same rule as
+// `explodeRecipe`/`canonicalQty`); `StockBalance` is a per-item cache updated in
+// the same transaction as the movements. The ledger stays authoritative.
+//
+// `InventoryItem.totalQty` is NEVER decremented by a posting — it stays the
+// furniture / physical-count field (it drives furniture availability).
+// Corrections are a new REVERSAL posting; the app never edits or deletes a
+// movement (the soft-delete column is the repo-wide table convention only).
+enum StockPostingSource {
+  ORDER
+  SWIFTPOS_SALES
+  STOCKTAKE
+  RECEIPT
+  WASTE
+  MANUAL
+  REVERSAL
+}
+
+enum StockPostingStatus {
+  POSTED
+  REVERSED
+}
+
+model StockPosting {
+  id             String             @id @default(uuid())
+  venueId        String
+  source         StockPostingSource
+  // What the posting derives from: an order id, a stocktake record id, a
+  // receipt id, or a `from:to` range for a POS period. Free-form — the unique
+  // idempotency key is the dedupe authority, never this field.
+  sourceId       String?
+  // Stable dedupe key (`stock:<venueId>:ORDER:<orderId>` etc, built by
+  // `lib/stock-ledger.ts`). A duplicate post hits this unique constraint and
+  // becomes a 409 instead of double-deducting.
+  idempotencyKey String             @unique
+  status         StockPostingStatus @default(POSTED)
+  note           String?
+  postedById     String? // attribution only — a plain Staff id, no relation
+  postedAt       DateTime           @default(now())
+  // A reversal is its own posting (source REVERSAL) pointing back at the one it
+  // undoes. At most one reversal per posting.
+  reversesId     String?            @unique
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  deletedAt      DateTime?
+
+  venue      Venue           @relation(fields: [venueId], references: [id])
+  reverses   StockPosting?   @relation("StockPostingReversal", fields: [reversesId], references: [id])
+  reversedBy StockPosting?   @relation("StockPostingReversal")
+  movements  StockMovement[]
+
+  @@index([venueId, status])
+  @@index([venueId, source])
+  @@index([venueId, postedAt])
+  @@index([sourceId])
+}
+
+model StockMovement {
+  id              String   @id @default(uuid())
+  postingId       String
+  inventoryItemId String
+  // SIGNED quantity in the item's canonical unit: negative = a deduction,
+  // positive = a receipt or a reversal credit. Never edited.
+  qty             Float
+  // The canonical unit label the qty was recorded in ("G", "ML", "EA", ...).
+  // Snapshotted so a later density edit cannot rewrite history.
+  unit            String?
+  // The item's ledger balance immediately after this movement (cache read).
+  balanceAfter    Float    @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  deletedAt       DateTime?
+
+  posting       StockPosting  @relation(fields: [postingId], references: [id])
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id])
+
+  @@index([postingId])
+  @@index([inventoryItemId, createdAt])
+}
+
+// One row per inventory item: the ledger's running on-hand in the item's
+// canonical unit. A cache only — the movements sum stays authoritative, and
+// nothing writes this until P1 posts a movement in the same transaction.
+model StockBalance {
+  id              String    @id @default(uuid())
+  inventoryItemId String    @unique
+  qty             Float     @default(0)
+  unit            String?
+  // The last posting that touched this balance (plain id, no relation).
+  lastPostingId   String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id])
+
+  @@index([updatedAt])
+}
+
