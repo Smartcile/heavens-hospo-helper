@@ -193,9 +193,15 @@ describe('revertTipsShareIssue', () => {
     await expect(revertTipsShareIssue(input)).resolves.toBe('REVERTED')
 
     expect(prisma.tipsShare.findFirst).toHaveBeenCalledWith({
-      where: { id: 'r1', tipsPeriodId: 'p1', deletedAt: null },
+      where: {
+        id: 'r1',
+        tipsPeriodId: 'p1',
+        deletedAt: null,
+        tipsPeriod: { deletedAt: null },
+      },
       select: expect.any(Object),
     })
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
     expect(prisma.tipsShare.updateMany).toHaveBeenNthCalledWith(1, {
       where: {
         id: 'r1',
@@ -282,8 +288,26 @@ describe('revertTipsShareIssue', () => {
     prisma.tipsShare.updateMany.mockResolvedValue({ count: 0 })
 
     await expect(revertTipsShareIssue(input)).resolves.toBe('NOT_ISSUED')
+    // Only the failed conditional target write ran — no sibling demotion.
+    expect(prisma.tipsShare.updateMany).toHaveBeenCalledTimes(1)
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: 'ISSUED' } }),
+    )
     expect(prisma.tipsShareNote.create).not.toHaveBeenCalled()
     expect(prisma.tipsPeriod.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses a period that was soft-deleted inside the transaction', async () => {
+    prisma.tipsShare.findFirst.mockResolvedValue({
+      id: 'r1',
+      status: 'ISSUED',
+      issueNote: null,
+      tipsPeriod: { venueId: 'v1', deletedAt: new Date() },
+    })
+
+    await expect(revertTipsShareIssue(input)).resolves.toBe('NOT_ISSUED')
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
+    expect(prisma.tipsShareNote.create).not.toHaveBeenCalled()
   })
 
   it('refuses a row that is not issued', async () => {
