@@ -1,15 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from 'next-auth'
 
-const { staffFindUnique } = vi.hoisted(() => ({ staffFindUnique: vi.fn() }))
+const { staffFindUnique, permissionFindUnique } = vi.hoisted(() => ({
+  staffFindUnique: vi.fn(),
+  permissionFindUnique: vi.fn(),
+}))
 
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
     staff: { findUnique: staffFindUnique },
+    staffPermission: { findUnique: permissionFindUnique },
   },
 }))
 
-import { canManageFtp, guardFtpManage } from './permissions'
+import { canAccessAtVenue, canManageFtp, guardFtpManage } from './permissions'
 
 function session(user: Record<string, unknown> | null): Session | null {
   return user ? ({ user } as unknown as Session) : null
@@ -22,6 +26,56 @@ const STAFF = session({ id: 's1', role: 'STAFF', venueId: 'v1', availableVenueId
 beforeEach(() => {
   vi.clearAllMocks()
   staffFindUnique.mockResolvedValue({ restricted: false })
+  permissionFindUnique.mockResolvedValue({ id: 'p1' })
+})
+
+describe('canAccessAtVenue', () => {
+  it('allows an admin and floor STAFF never, without a staff lookup', async () => {
+    await expect(canAccessAtVenue(ADMIN, 'v2', 'team.licences.view')).resolves.toBe(true)
+    await expect(canAccessAtVenue(STAFF, 'v2', 'team.licences.view')).resolves.toBe(false)
+    expect(staffFindUnique).not.toHaveBeenCalled()
+  })
+
+  it('allows an unrestricted manager without a permission lookup', async () => {
+    staffFindUnique.mockResolvedValue({ restricted: false })
+    await expect(canAccessAtVenue(MANAGER, 'v2', 'team.licences.view')).resolves.toBe(true)
+    expect(permissionFindUnique).not.toHaveBeenCalled()
+  })
+
+  it('checks a restricted manager at the PASSED venue, not the cookie/home venue', async () => {
+    staffFindUnique.mockResolvedValue({ restricted: true })
+    permissionFindUnique.mockResolvedValue({ id: 'p1' })
+
+    // The manager's home venue is v1, but this read is for v2 — the grant must
+    // be looked up at v2.
+    await expect(canAccessAtVenue(MANAGER, 'v2', 'team.licences.view')).resolves.toBe(true)
+    expect(permissionFindUnique).toHaveBeenCalledWith({
+      where: {
+        staffId_venueId_permissionKey: {
+          staffId: 'm1',
+          venueId: 'v2',
+          permissionKey: 'team.licences.view',
+        },
+      },
+      select: { id: true },
+    })
+  })
+
+  it('refuses a restricted manager without the grant at that venue', async () => {
+    staffFindUnique.mockResolvedValue({ restricted: true })
+    permissionFindUnique.mockResolvedValue(null)
+    await expect(canAccessAtVenue(MANAGER, 'v2', 'team.licences.view')).resolves.toBe(false)
+  })
+
+  it('fails closed for a restricted manager when no venue is supplied', async () => {
+    staffFindUnique.mockResolvedValue({ restricted: true })
+    await expect(canAccessAtVenue(MANAGER, null, 'team.licences.view')).resolves.toBe(false)
+    expect(permissionFindUnique).not.toHaveBeenCalled()
+  })
+
+  it('refuses a missing session', async () => {
+    await expect(canAccessAtVenue(null, 'v1', 'team.licences.view')).resolves.toBe(false)
+  })
 })
 
 describe('canManageFtp', () => {

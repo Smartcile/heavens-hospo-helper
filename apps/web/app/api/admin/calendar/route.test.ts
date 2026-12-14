@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, canAccess, meetingAccess } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, canAccessAtVenue, meetingAccess } = vi.hoisted(() => ({
   prisma: {
     shift: { findMany: vi.fn() },
     staffAvailability: { findMany: vi.fn() },
@@ -18,14 +18,14 @@ const { prisma, getServerSession, guardAccess, canAccess, meetingAccess } = vi.h
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
-  canAccess: vi.fn(),
+  canAccessAtVenue: vi.fn(),
   meetingAccess: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
+vi.mock('@/lib/permissions', () => ({ guardAccess, canAccessAtVenue }))
 vi.mock('@/lib/meetings-access.server', () => ({ meetingAccessFor: meetingAccess }))
 
 import { GET } from './route'
@@ -67,7 +67,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(session('MANAGER'))
   guardAccess.mockResolvedValue(null)
-  canAccess.mockResolvedValue(false)
+  canAccessAtVenue.mockResolvedValue(false)
   prisma.shift.findMany.mockResolvedValue([])
   prisma.staffAvailability.findMany.mockResolvedValue([])
   prisma.task.findMany.mockResolvedValue([])
@@ -281,9 +281,7 @@ describe('GET /api/admin/calendar — licence expiries (#341)', () => {
   })
 
   it('adds the expiry to its day for a viewer with the grant', async () => {
-    canAccess.mockImplementation(async (_s: unknown, _r: unknown, key: string) =>
-      key === 'team.licences.view',
-    )
+    canAccessAtVenue.mockResolvedValue(true)
     prisma.staff.findMany.mockResolvedValue([{ id: 's1' }])
     prisma.staffLicence.findMany.mockResolvedValue([licenceRow()])
 
@@ -304,5 +302,22 @@ describe('GET /api/admin/calendar — licence expiries (#341)', () => {
       staff: { deletedAt: null, isActive: true },
       expiresOn: { gte: expect.any(Date), lte: expect.any(Date) },
     })
+  })
+
+  it('checks the grant against the calendar data venue, not the sidebar cookie', async () => {
+    canAccessAtVenue.mockResolvedValue(true)
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+
+    await GET(req())
+
+    // The lane is built for the manager's venue (v1), so the per-venue grant
+    // must be read from v1 — never whichever venue the sidebar cookie is on.
+    expect(canAccessAtVenue).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: 'm1' }) }),
+      'v1',
+      'team.licences.view',
+    )
   })
 })

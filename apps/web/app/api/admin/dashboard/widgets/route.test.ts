@@ -6,6 +6,7 @@ const {
   prisma,
   getServerSession,
   canAccess,
+  canAccessAtVenue,
   trainingStatusForVenue,
   parkingHealthForVenue,
   ftpHealthForVenue,
@@ -27,6 +28,7 @@ const {
   },
   getServerSession: vi.fn(),
   canAccess: vi.fn(),
+  canAccessAtVenue: vi.fn(),
   trainingStatusForVenue: vi.fn(),
   parkingHealthForVenue: vi.fn(),
   ftpHealthForVenue: vi.fn(),
@@ -38,7 +40,7 @@ const {
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ canAccess }))
+vi.mock('@/lib/permissions', () => ({ canAccess, canAccessAtVenue }))
 vi.mock('@/lib/training-status.server', () => ({ trainingStatusForVenue }))
 vi.mock('@/lib/parking-health.server', () => ({ parkingHealthForVenue }))
 vi.mock('@/lib/ftp-health-state.server', () => ({ ftpHealthForVenue, worstFtpHealth }))
@@ -91,6 +93,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER', venueId: 'v1' } })
   canAccess.mockResolvedValue(true)
+  canAccessAtVenue.mockResolvedValue(true)
   prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
   prisma.venue.findMany.mockResolvedValue([])
   prisma.booking.findMany.mockResolvedValue([])
@@ -336,13 +339,28 @@ describe('GET /api/admin/dashboard/widgets licence warnings (#341)', () => {
   })
 
   it('omits the field entirely without team.licences.view', async () => {
-    canAccess.mockImplementation(async (_s: unknown, _r: unknown, key: string) =>
-      key === 'performance.tips.view',
-    )
+    canAccessAtVenue.mockResolvedValue(false)
 
     const body = await (await GET(req())).json()
 
     expect(body).not.toHaveProperty('licenceWarnings')
     expect(prisma.staffLicence.findMany).not.toHaveBeenCalled()
+  })
+
+  it('checks the grant at the venue whose dashboard data is returned', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+
+    // A MANAGER's dashboard data is always their own venue (v1), even when the
+    // URL/left panel names another venue, so the per-venue grant must be read
+    // from v1 — never from the sidebar cookie.
+    await GET(new NextRequest('http://localhost/api/admin/dashboard/widgets?venueId=v2'))
+
+    expect(canAccessAtVenue).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: 'm1' }) }),
+      'v1',
+      'team.licences.view',
+    )
   })
 })

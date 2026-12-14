@@ -78,6 +78,19 @@ describe('POST /api/admin/licences/[id]/attachment', () => {
     expect((await res.json()).error).toContain('TOO LARGE')
   })
 
+  it('rejects an oversized PDF before buffering the body', async () => {
+    const file = new File(['x'], 'cert.pdf', { type: 'application/pdf' })
+    Object.defineProperty(file, 'size', { value: LICENCE_PDF_MAX_BYTES + 1 })
+    const readBody = vi.fn(async () => new ArrayBuffer(0))
+    Object.defineProperty(file, 'arrayBuffer', { value: readBody })
+
+    const res = await POST(reqWith(formWith(file)), params)
+
+    expect(res.status).toBe(400)
+    expect(readBody).not.toHaveBeenCalled()
+    expect(saveLicenceAttachment).not.toHaveBeenCalled()
+  })
+
   it('stores the PDF at the scoped venue', async () => {
     const res = await POST(reqWith(formWith(new File(['%PDF-1.4'], 'cert.pdf', { type: 'application/pdf' }))), params)
     expect(res.status).toBe(201)

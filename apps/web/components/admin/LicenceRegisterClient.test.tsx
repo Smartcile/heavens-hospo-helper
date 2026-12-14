@@ -144,7 +144,7 @@ describe('LicenceRegisterClient', () => {
     await screen.findByText('LICENCE RECORDED')
   })
 
-  it('adds the missing suggested types from MANAGE TYPES', async () => {
+  it('adds the missing suggested types from MANAGE TYPES and reports the counts', async () => {
     const fetchMock = mockApi()
     globalThis.fetch = fetchMock as unknown as typeof fetch
     render(<LicenceRegisterClient role="ADMIN" sessionVenueId="v1" canView canEdit />)
@@ -167,15 +167,84 @@ describe('LicenceRegisterClient', () => {
       expect(posted).not.toContain('LCQ')
       expect(posted).not.toContain('FOOD SAFETY CERTIFICATE')
     })
+    // Two missing types added, two already present skipped.
+    expect(await screen.findByText('ADDED 2 / SKIPPED 2')).toBeTruthy()
   })
 
-  it('opens the deep-linked licence from the calendar', async () => {
+  it('surfaces a suggested-type failure instead of continuing silently', async () => {
+    const base = mockApi()
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/api/admin/licence-types' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { name: string }
+        if (body.name === 'NZ MANAGERS CERTIFICATE') {
+          return jsonResponse({ error: 'A LICENCE TYPE WITH THIS NAME ALREADY EXISTS' }, 409)
+        }
+      }
+      return base(input, init)
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    render(<LicenceRegisterClient role="ADMIN" sessionVenueId="v1" canView canEdit />)
+    await screen.findByRole('cell', { name: 'JANE DOE' })
+
+    fireEvent.click(screen.getByText('MANAGE TYPES'))
+    await screen.findByText('MANAGE LICENCE TYPES')
+    fireEvent.click(screen.getByText('ADD SUGGESTED TYPES'))
+
+    expect(await screen.findByText('ADDED 1 / SKIPPED 2 / FAILED 1')).toBeTruthy()
+    expect(
+      screen.getByText(/NZ MANAGERS CERTIFICATE: A LICENCE TYPE WITH THIS NAME ALREADY EXISTS/),
+    ).toBeTruthy()
+  })
+
+  it('falls back to the default 30 reminder days when the field is blank', async () => {
+    const fetchMock = mockApi()
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    render(<LicenceRegisterClient role="ADMIN" sessionVenueId="v1" canView canEdit />)
+    await screen.findByRole('cell', { name: 'JANE DOE' })
+
+    fireEvent.click(screen.getByText('MANAGE TYPES'))
+    await screen.findByText('MANAGE LICENCE TYPES')
+    fireEvent.change(screen.getByLabelText('Type name'), { target: { value: 'first aid' } })
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '' } })
+    fireEvent.click(screen.getByText('ADD TYPE'))
+
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/licence-types' && (init as RequestInit)?.method === 'POST',
+      )
+      expect(post).toBeTruthy()
+      expect(JSON.parse(String((post?.[1] as RequestInit).body)).reminderDays).toBe(30)
+    })
+  })
+
+  it('opens the deep-linked licence once and does not reopen it after a reload', async () => {
     nav.params = new URLSearchParams('licence=l2')
-    globalThis.fetch = mockApi() as unknown as typeof fetch
+    const fetchMock = mockApi()
+    globalThis.fetch = fetchMock as unknown as typeof fetch
     render(<LicenceRegisterClient role="ADMIN" sessionVenueId="v1" canView canEdit />)
 
     await screen.findByText('VERIFIED BY')
     expect(screen.getAllByText('LCQ-999').length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByText('[ESC]'))
+    await waitFor(() => expect(screen.queryByText('VERIFIED BY')).toBeNull())
+
+    const licenceLoads = () =>
+      fetchMock.mock.calls.filter(([url, init]) => {
+        if (!String(url).startsWith('/api/admin/licences')) return false
+        const method = (init as RequestInit | undefined)?.method
+        return !method || method === 'GET'
+      }).length
+    const before = licenceLoads()
+
+    // ADD SUGGESTED TYPES calls load() again — the closed deep link must stay shut.
+    fireEvent.click(screen.getByText('MANAGE TYPES'))
+    await screen.findByText('MANAGE LICENCE TYPES')
+    fireEvent.click(screen.getByText('ADD SUGGESTED TYPES'))
+    await waitFor(() => expect(licenceLoads()).toBeGreaterThan(before))
+
+    expect(screen.queryByText('VERIFIED BY')).toBeNull()
   })
 
   it('renders the no-access state without the grant', () => {
