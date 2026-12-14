@@ -174,3 +174,31 @@ describe('staff breaches', () => {
     expect(completeGrantSet(['team.staffbreaches.resolve'])).toContain('team.staffbreaches.view')
   })
 })
+
+describe('staff licences', () => {
+  it('has its own Team sub-area with view/edit', () => {
+    expect(allPermissionKeys()).toContain('team.licences.view')
+    expect(allPermissionKeys()).toContain('team.licences.edit')
+  })
+
+  it('grants view/edit to FOH and KITCHEN and view to H&S', () => {
+    const foh = PERMISSION_PRESETS.find((p) => p.key === 'foh')
+    const kitchen = PERMISSION_PRESETS.find((p) => p.key === 'kitchen')
+    const hs = PERMISSION_PRESETS.find((p) => p.key === 'hs')
+
+    expect(foh?.keys).toContain('team.licences.view')
+    expect(foh?.keys).toContain('team.licences.edit')
+    expect(kitchen?.keys).toContain('team.licences.view')
+    expect(kitchen?.keys).toContain('team.licences.edit')
+    expect(hs?.keys).toContain('team.licences.view')
+    expect(hs?.keys).not.toContain('team.licences.edit')
+    // OWNER inherits every leaf key, including the new sub-area.
+    const owner = PERMISSION_PRESETS.find((p) => p.key === 'owner')
+    expect(owner?.keys).toContain('team.licences.edit')
+  })
+
+  it('implies view when edit is granted', () => {
+    expect(completeGrantSet(['team.licences.edit'])).toContain('team.licences.view')
+    expect(registryErrors()).toEqual([])
+  })
+})

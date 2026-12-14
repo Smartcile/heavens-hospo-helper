@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, meetingAccess } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, canAccess, meetingAccess } = vi.hoisted(() => ({
   prisma: {
     shift: { findMany: vi.fn() },
     staffAvailability: { findMany: vi.fn() },
@@ -11,18 +11,21 @@ const { prisma, getServerSession, guardAccess, meetingAccess } = vi.hoisted(() =
     calendarNotification: { findMany: vi.fn() },
     managerMeeting: { findMany: vi.fn() },
     roomClash: { findMany: vi.fn() },
+    staff: { findMany: vi.fn() },
+    staffLicence: { findMany: vi.fn() },
     venue: { findUnique: vi.fn(), findMany: vi.fn() },
     areaVenue: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
+  canAccess: vi.fn(),
   meetingAccess: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
-vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
 vi.mock('@/lib/meetings-access.server', () => ({ meetingAccessFor: meetingAccess }))
 
 import { GET } from './route'
@@ -64,6 +67,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue(session('MANAGER'))
   guardAccess.mockResolvedValue(null)
+  canAccess.mockResolvedValue(false)
   prisma.shift.findMany.mockResolvedValue([])
   prisma.staffAvailability.findMany.mockResolvedValue([])
   prisma.task.findMany.mockResolvedValue([])
@@ -72,6 +76,8 @@ beforeEach(() => {
   prisma.calendarNotification.findMany.mockResolvedValue([notificationRow()])
   prisma.managerMeeting.findMany.mockResolvedValue([])
   prisma.roomClash.findMany.mockResolvedValue([])
+  prisma.staff.findMany.mockResolvedValue([])
+  prisma.staffLicence.findMany.mockResolvedValue([])
   prisma.venue.findUnique.mockResolvedValue({ lastExternalSyncAt: null })
   prisma.venue.findMany.mockResolvedValue([])
   prisma.areaVenue.findMany.mockResolvedValue([])
@@ -253,5 +259,50 @@ describe('GET /api/admin/calendar — room clash marker (#306)', () => {
     const body = await (await GET(req())).json()
     expect(prisma.roomClash.findMany).not.toHaveBeenCalled()
     expect(body.days['2026-11-12'].events).toEqual([])
+  })
+})
+
+describe('GET /api/admin/calendar — licence expiries (#341)', () => {
+  function licenceRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'lic-1',
+      staffId: 's1',
+      expiresOn: new Date('2026-11-12T00:00:00Z'),
+      staff: { firstName: 'JANE', lastName: 'DOE' },
+      licenceType: { name: 'LCQ', deletedAt: null },
+      ...overrides,
+    }
+  }
+
+  it('omits the whole lane without team.licences.view', async () => {
+    const body = await (await GET(req())).json()
+    expect(body.days['2026-11-12'].licenceExpiries).toBeUndefined()
+    expect(prisma.staffLicence.findMany).not.toHaveBeenCalled()
+  })
+
+  it('adds the expiry to its day for a viewer with the grant', async () => {
+    canAccess.mockImplementation(async (_s: unknown, _r: unknown, key: string) =>
+      key === 'team.licences.view',
+    )
+    prisma.staff.findMany.mockResolvedValue([{ id: 's1' }])
+    prisma.staffLicence.findMany.mockResolvedValue([licenceRow()])
+
+    const body = await (await GET(req())).json()
+    expect(body.days['2026-11-12'].licenceExpiries).toEqual([
+      {
+        id: 'lic-1',
+        staffId: 's1',
+        staffName: 'JANE DOE',
+        typeName: 'LCQ',
+        expiresOn: '2026-11-12',
+      },
+    ])
+    // Only live, active-staff rows inside the month window are read.
+    const where = prisma.staffLicence.findMany.mock.calls[0][0].where
+    expect(where).toMatchObject({
+      deletedAt: null,
+      staff: { deletedAt: null, isActive: true },
+      expiresOn: { gte: expect.any(Date), lte: expect.any(Date) },
+    })
   })
 })

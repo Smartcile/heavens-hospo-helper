@@ -265,3 +265,46 @@ describe('DashboardClient — room clashes (#306)', () => {
     expect(screen.getByText(/IVVY SMITH WEDDING/)).toBeTruthy()
   })
 })
+
+describe('DashboardClient - licence expiries (#341)', () => {
+  beforeEach(() => { globalThis.fetch = mockFetch({}) })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('shows expired + expiring counts in ATTENTION', async () => {
+    globalThis.fetch = mockFetch({
+      licenceWarnings: {
+        expired: 2,
+        expiring: 1,
+        nearest: { staffName: 'JANE DOE', typeName: 'LCQ', expiresOn: '2026-12-28', daysLeft: 14 },
+      },
+    })
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ATTENTION NEEDED')).toBeTruthy())
+    const line = screen.getByText(/2 LICENCES EXPIRED/)
+    expect(line.textContent).toContain('1 EXPIRES IN 14 DAYS')
+    expect(line.textContent).toContain('OPEN TEAM')
+  })
+
+  it('says TODAY when the nearest expiry is the current day', async () => {
+    globalThis.fetch = mockFetch({
+      licenceWarnings: {
+        expired: 0,
+        expiring: 1,
+        nearest: { staffName: 'JANE DOE', typeName: 'LCQ', expiresOn: '2026-12-14', daysLeft: 0 },
+      },
+    })
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ATTENTION NEEDED')).toBeTruthy())
+    expect(screen.getByText(/1 EXPIRES TODAY/)).toBeTruthy()
+  })
+
+  it('stays quiet when the payload omits licenceWarnings (no grant)', async () => {
+    globalThis.fetch = mockFetch({})
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
+    expect(screen.queryByText(/LICENCES EXPIRED/)).not.toBeInTheDocument()
+  })
+})

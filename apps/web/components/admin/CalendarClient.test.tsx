@@ -34,7 +34,7 @@ const MEETING = {
   endsAt: '2026-11-12T10:00:00.000Z',
 }
 
-function mockCalendar(notifications: unknown[], meetings: unknown[] = [], events: unknown[] = []) {
+function mockCalendar(notifications: unknown[], meetings: unknown[] = [], events: unknown[] = [], licenceExpiries: unknown[] = []) {
   return vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
     const url = String(input)
     if (url.includes('/api/admin/calendar') && !url.includes('sync')) {
@@ -50,6 +50,7 @@ function mockCalendar(notifications: unknown[], meetings: unknown[] = [], events
               staffEvents: [],
               notifications,
               meetings,
+              licenceExpiries,
               dutiesRequired: false,
             },
           },
@@ -198,5 +199,47 @@ describe('CalendarClient', () => {
     await screen.findByText('SUN')
     expect(screen.queryByText(/WEEKLY MANAGERS/)).not.toBeInTheDocument()
     expect(screen.queryByText(/◊ MEETING/)).not.toBeInTheDocument()
+  })
+})
+
+describe('CalendarClient - licence expiries (#341)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-15T12:00:00.000Z'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  const LICENCE = {
+    id: 'lic-1',
+    staffId: 's1',
+    staffName: 'JANE DOE',
+    typeName: 'LCQ',
+    expiresOn: '2026-11-12',
+  }
+
+  it('shows the licence expiry line, the legend and a day-modal deep link', async () => {
+    mockCalendar([], [], [], [LICENCE])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewLicences />)
+
+    expect(await screen.findByText(/JANE/)).toBeInTheDocument()
+    expect(screen.getByText('LICENCE EXPIRY')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText(/JANE/))
+    expect(await screen.findByText('LICENCES EXPIRING')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: /JANE DOE/ })
+    expect(link).toHaveAttribute('href', '/admin/team?tab=licences&licence=lic-1')
+  })
+
+  it('never renders the licence lane without team.licences.view', async () => {
+    mockCalendar([], [], [], [LICENCE])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('SUN')
+    expect(screen.queryByText(/JANE/)).not.toBeInTheDocument()
+    expect(screen.queryByText('LICENCE EXPIRY')).not.toBeInTheDocument()
   })
 })
