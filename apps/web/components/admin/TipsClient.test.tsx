@@ -54,6 +54,14 @@ const PERIOD = {
   ],
 }
 
+const ISSUED_PERIOD = {
+  ...PERIOD,
+  shares: [
+    { ...PERIOD.shares[0], status: 'ISSUED', issueNote: 'CASH HANDED' },
+    { ...PERIOD.shares[1], status: 'ISSUED', issueNote: null },
+  ],
+}
+
 const json = (data: unknown) =>
   Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(data) } as Response)
 
@@ -144,6 +152,71 @@ describe('TipsClient', () => {
         (screen.getByLabelText('EFTPOS / POS holding (from finance)') as HTMLInputElement).value,
       ).toBe('1234')
     })
+  })
+
+  it('shows REVERT on an issued row while the period is locked', async () => {
+    globalThis.fetch = mockFetch([ISSUED_PERIOD])
+    render(<TipsClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+
+    expect(screen.getByText(/LOCKED — SOME SHARES HAVE BEEN ISSUED/)).toBeTruthy()
+    const reverts = screen.getAllByText('REVERT')
+    expect(reverts).toHaveLength(2)
+    // The undo must stay reachable even though `locked` disables every other control.
+    for (const button of reverts) expect((button as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByText('SAVE PERIOD') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('reverts an issued share with a required reason', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(window, 'prompt').mockReturnValue('WRONG TAP')
+    globalThis.fetch = mockFetch([ISSUED_PERIOD])
+    render(<TipsClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+
+    fireEvent.click(screen.getAllByText('REVERT')[0])
+
+    expect(window.confirm).toHaveBeenCalledWith(
+      'REVERT LIAM SMITH TO APPROVED? ONLY IF THE MONEY WAS NOT HANDED OUT.',
+    )
+    await waitFor(() => {
+      const patches = methodCalls('PATCH')
+      expect(patches.length).toBe(1)
+      expect(String(patches[0][0])).toContain('/api/admin/tips/t1/shares/r1')
+      const body = JSON.parse((patches[0][1] as RequestInit).body as string)
+      expect(body).toEqual({ action: 'REVERT_ISSUE', reason: 'WRONG TAP' })
+    })
+    // The row reads APPROVED again; the sibling ISSUED row is untouched.
+    await waitFor(() => {
+      expect(screen.getAllByText('APPROVED').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('ISSUED').length).toBeGreaterThan(0)
+    })
+  })
+
+  it('refuses a revert without a reason', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(window, 'prompt').mockReturnValue('   ')
+    globalThis.fetch = mockFetch([ISSUED_PERIOD])
+    render(<TipsClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+
+    fireEvent.click(screen.getAllByText('REVERT')[0])
+
+    await waitFor(() => expect(screen.getByText('A REASON IS REQUIRED')).toBeTruthy())
+    expect(methodCalls('PATCH').length).toBe(0)
+  })
+
+  it('does nothing when the revert confirmation is cancelled', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const promptSpy = vi.spyOn(window, 'prompt').mockReturnValue('WRONG TAP')
+    globalThis.fetch = mockFetch([ISSUED_PERIOD])
+    render(<TipsClient venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FEBRUARY 2026')).toBeTruthy())
+
+    fireEvent.click(screen.getAllByText('REVERT')[0])
+
+    expect(promptSpy).not.toHaveBeenCalled()
+    expect(methodCalls('PATCH').length).toBe(0)
   })
 
   it('saves shares by id without sending dollar amounts', async () => {

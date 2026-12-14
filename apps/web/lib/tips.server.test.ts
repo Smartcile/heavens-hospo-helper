@@ -2,8 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { prisma } = vi.hoisted(() => ({
   prisma: {
-    tipsShare: { count: vi.fn(), updateMany: vi.fn() },
+    tipsShare: { count: vi.fn(), findFirst: vi.fn(), updateMany: vi.fn() },
     tipsPeriod: { updateMany: vi.fn() },
+    tipsShareNote: { create: vi.fn() },
     $transaction: vi.fn(),
   },
 }))
@@ -23,6 +24,7 @@ import {
   approveTipsShareRow,
   buildTipsPeriodPayload,
   maybeFullyIssuePeriod,
+  revertTipsShareIssue,
   tipsPeriodHasIssuedShares,
 } from './tips.server'
 
@@ -172,6 +174,159 @@ describe('approveAllTipsShares', () => {
       approved: 0,
       skipped: 2,
     })
+  })
+})
+
+describe('revertTipsShareIssue', () => {
+  const input = { tipsPeriodId: 'p1', shareId: 'r1', actionById: 's1', reason: 'MARKED BY MISTAKE' }
+
+  it('moves an issued share back to APPROVED and clears its issue stamps', async () => {
+    prisma.tipsShare.findFirst.mockResolvedValue({
+      id: 'r1',
+      status: 'ISSUED',
+      issueNote: 'CASH',
+      tipsPeriod: { venueId: 'v1' },
+    })
+    prisma.tipsShare.updateMany.mockResolvedValue({ count: 1 })
+    prisma.tipsShareNote.create.mockResolvedValue({ id: 'n1' })
+
+    await expect(revertTipsShareIssue(input)).resolves.toBe('REVERTED')
+
+    expect(prisma.tipsShare.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: 'r1',
+        tipsPeriodId: 'p1',
+        deletedAt: null,
+        tipsPeriod: { deletedAt: null },
+      },
+      select: expect.any(Object),
+    })
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1)
+    expect(prisma.tipsShare.updateMany).toHaveBeenNthCalledWith(1, {
+      where: {
+        id: 'r1',
+        tipsPeriodId: 'p1',
+        deletedAt: null,
+        status: { in: ['ISSUED', 'FULLY_ISSUED'] },
+      },
+      data: {
+        status: 'APPROVED',
+        issuedAt: null,
+        issuedById: null,
+        issueNote: null,
+      },
+    })
+    expect(prisma.tipsPeriod.updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', fullyIssuedAt: { not: null } },
+      data: { fullyIssuedAt: null },
+    })
+    expect(prisma.tipsShareNote.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        venueId: 'v1',
+        tipsPeriodId: 'p1',
+        tipsShareId: 'r1',
+        body: 'ISSUE REVERTED TO APPROVED - MARKED BY MISTAKE (WAS: CASH)',
+        source: 'MANAGER',
+        authorId: 's1',
+      }),
+    })
+  })
+
+  it('demotes the other FULLY_ISSUED rows to ISSUED and clears the stamp', async () => {
+    prisma.tipsShare.findFirst.mockResolvedValue({
+      id: 'r1',
+      status: 'FULLY_ISSUED',
+      issueNote: null,
+      tipsPeriod: { venueId: 'v1' },
+    })
+    prisma.tipsShare.updateMany.mockResolvedValue({ count: 1 })
+    prisma.tipsShareNote.create.mockResolvedValue({ id: 'n1' })
+
+    await expect(revertTipsShareIssue(input)).resolves.toBe('REVERTED')
+
+    expect(prisma.tipsShare.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { tipsPeriodId: 'p1', deletedAt: null, status: 'FULLY_ISSUED' },
+      data: { status: 'ISSUED' },
+    })
+    expect(prisma.tipsShare.updateMany).toHaveBeenCalledTimes(2)
+    // No previous issue note means no "(WAS: ...)" suffix.
+    expect(prisma.tipsShareNote.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        body: 'ISSUE REVERTED TO APPROVED - MARKED BY MISTAKE',
+      }),
+    })
+  })
+
+  it('leaves other ISSUED rows alone on a partially-issued period', async () => {
+    prisma.tipsShare.findFirst.mockResolvedValue({
+      id: 'r1',
+      status: 'ISSUED',
+      issueNote: null,
+      tipsPeriod: { venueId: 'v1' },
+    })
+    prisma.tipsShare.updateMany.mockResolvedValue({ count: 1 })
+    prisma.tipsShareNote.create.mockResolvedValue({ id: 'n1' })
+
+    await revertTipsShareIssue(input)
+
+    // Only FULLY_ISSUED siblings are touched — other ISSUED payouts stay paid.
+    expect(prisma.tipsShare.updateMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: expect.objectContaining({ status: 'FULLY_ISSUED' }),
+      }),
+    )
+  })
+
+  it('reports a lost race as NOT_ISSUED without writing a note', async () => {
+    prisma.tipsShare.findFirst.mockResolvedValue({
+      id: 'r1',
+      status: 'ISSUED',
+      issueNote: null,
+      tipsPeriod: { venueId: 'v1' },
+    })
+    prisma.tipsShare.updateMany.mockResolvedValue({ count: 0 })
+
+    await expect(revertTipsShareIssue(input)).resolves.toBe('NOT_ISSUED')
+    // Only the failed conditional target write ran — no sibling demotion.
+    expect(prisma.tipsShare.updateMany).toHaveBeenCalledTimes(1)
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: 'ISSUED' } }),
+    )
+    expect(prisma.tipsShareNote.create).not.toHaveBeenCalled()
+    expect(prisma.tipsPeriod.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses a period that was soft-deleted inside the transaction', async () => {
+    prisma.tipsShare.findFirst.mockResolvedValue({
+      id: 'r1',
+      status: 'ISSUED',
+      issueNote: null,
+      tipsPeriod: { venueId: 'v1', deletedAt: new Date() },
+    })
+
+    await expect(revertTipsShareIssue(input)).resolves.toBe('NOT_ISSUED')
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
+    expect(prisma.tipsShareNote.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses a row that is not issued', async () => {
+    prisma.tipsShare.findFirst.mockResolvedValue({
+      id: 'r1',
+      status: 'APPROVED',
+      issueNote: null,
+      tipsPeriod: { venueId: 'v1' },
+    })
+
+    await expect(revertTipsShareIssue(input)).resolves.toBe('NOT_ISSUED')
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
+    expect(prisma.tipsShareNote.create).not.toHaveBeenCalled()
+  })
+
+  it('reports a missing share as NOT_ISSUED', async () => {
+    prisma.tipsShare.findFirst.mockResolvedValue(null)
+    await expect(revertTipsShareIssue(input)).resolves.toBe('NOT_ISSUED')
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
   })
 })
 

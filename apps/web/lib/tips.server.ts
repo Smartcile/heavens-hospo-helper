@@ -1,5 +1,6 @@
 import { prisma, TipsShareStatus } from '@hospo-ops/db'
 import {
+  canRevertTipsShareIssue,
   cashTotalOf,
   tipsProgress,
   totalTips,
@@ -241,4 +242,104 @@ export async function maybeFullyIssuePeriod(tipsPeriodId: string): Promise<boole
     }),
   ])
   return true
+}
+
+export type RevertTipsShareOutcome = 'REVERTED' | 'NOT_ISSUED'
+
+/**
+ * Revert an accidental MARK ISSUED back to APPROVED (#345). Shared by the worker
+ * route and the admin PATCH so both enforce the same rules:
+ *
+ * - only a live ISSUED / FULLY_ISSUED row moves; a lost race or a double tap is
+ *   a clean NOT_ISSUED (409 in the routes), never a second revert;
+ * - the target row's issue stamps are cleared and the reason is written to its
+ *   existing note thread (the audit) — money, hours and weights are untouched;
+ * - a fully-issued period is demoted: every other live FULLY_ISSUED row goes
+ *   back to ISSUED and `fullyIssuedAt` is cleared, so re-issuing the last person
+ *   re-runs `maybeFullyIssuePeriod()`. A still-partially-issued period keeps its
+ *   other ISSUED rows exactly as they are.
+ *
+ * Everything runs in one interactive transaction: the read (status + previous
+ * issue note) and the conditional writes cannot interleave with another revert
+ * or an issue.
+ */
+export async function revertTipsShareIssue(input: {
+  tipsPeriodId: string
+  shareId: string
+  actionById: string
+  reason: string
+}): Promise<RevertTipsShareOutcome> {
+  return prisma.$transaction(async (tx) => {
+    const share = await tx.tipsShare.findFirst({
+      where: {
+        id: input.shareId,
+        tipsPeriodId: input.tipsPeriodId,
+        deletedAt: null,
+        // A period soft-deleted between the route check and this transaction
+        // must not be reverted (the route only guards its own earlier read).
+        tipsPeriod: { deletedAt: null },
+      },
+      select: {
+        id: true,
+        status: true,
+        issueNote: true,
+        tipsPeriod: { select: { venueId: true, deletedAt: true } },
+      },
+    })
+    if (
+      !share ||
+      share.tipsPeriod.deletedAt ||
+      !canRevertTipsShareIssue(share.status as TipsShareStatusValue)
+    ) {
+      return 'NOT_ISSUED'
+    }
+
+    const updated = await tx.tipsShare.updateMany({
+      where: {
+        id: input.shareId,
+        tipsPeriodId: input.tipsPeriodId,
+        deletedAt: null,
+        status: { in: [TipsShareStatus.ISSUED, TipsShareStatus.FULLY_ISSUED] },
+      },
+      data: {
+        status: TipsShareStatus.APPROVED,
+        issuedAt: null,
+        issuedById: null,
+        issueNote: null,
+      },
+    })
+    if (updated.count === 0) return 'NOT_ISSUED'
+
+    // A fully-issued period no longer is one: demote the remaining siblings so
+    // the stage reads ISSUED (not complete) and re-issuing re-finalises.
+    await tx.tipsShare.updateMany({
+      where: {
+        tipsPeriodId: input.tipsPeriodId,
+        deletedAt: null,
+        status: TipsShareStatus.FULLY_ISSUED,
+      },
+      data: { status: TipsShareStatus.ISSUED },
+    })
+    await tx.tipsPeriod.updateMany({
+      where: { id: input.tipsPeriodId, fullyIssuedAt: { not: null } },
+      data: { fullyIssuedAt: null },
+    })
+
+    const body = [`ISSUE REVERTED TO APPROVED - ${input.reason}`]
+    if (share.issueNote && share.issueNote.trim()) {
+      body.push(`(WAS: ${share.issueNote.trim()})`)
+    }
+    await tx.tipsShareNote.create({
+      data: {
+        venueId: share.tipsPeriod.venueId,
+        tipsPeriodId: input.tipsPeriodId,
+        tipsShareId: input.shareId,
+        body: body.join(' '),
+        source: 'MANAGER',
+        authorId: input.actionById,
+      },
+    })
+
+    return 'REVERTED'
+  })
 }

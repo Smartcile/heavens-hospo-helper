@@ -213,6 +213,16 @@ export function canTransitionTipsShare(from: TipsShareStatusValue, to: TipsShare
   return false
 }
 
+/**
+ * An accidental MARK ISSUED can be reverted back to APPROVED (#345). This is
+ * deliberately separate from `canTransitionTipsShare`, which stays forward-only
+ * so the normal state machine cannot drift backwards. Only a paid row can be
+ * reverted; undoing an APPROVE is not supported.
+ */
+export function canRevertTipsShareIssue(from: TipsShareStatusValue): boolean {
+  return from === 'ISSUED' || from === 'FULLY_ISSUED'
+}
+
 /** Hours/weight/name edits are only allowed before any payout is issued. */
 export function isTipsShareEditable(status: TipsShareStatusValue): boolean {
   return status === 'PLANNED' || status === 'APPROVED'

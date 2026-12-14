@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Panel } from '@/components/ui/Panel'
 import { ProgressBar } from '@/components/ui/ProgressBar'
-import type { TipsProgress, TipsShareValue } from '@/lib/tips'
+import { canRevertTipsShareIssue, type TipsProgress, type TipsShareValue } from '@/lib/tips'
 
 interface WorkerNote {
   id: string
@@ -61,6 +61,10 @@ export function WorkerTipsClient({ canApprove, canIssue }: WorkerTipsClientProps
   const [bulkNote, setBulkNote] = useState('')
   const [bulkBusy, setBulkBusy] = useState(false)
   const [bulkError, setBulkError] = useState('')
+  const [revertShare, setRevertShare] = useState<TipsShareWithNotes | null>(null)
+  const [revertReason, setRevertReason] = useState('')
+  const [revertError, setRevertError] = useState('')
+  const [revertBusy, setRevertBusy] = useState(false)
 
   const load = useCallback(async (withNotes: boolean) => {
     const r = await fetch(`/api/worker/tips${withNotes ? '?notes=1' : ''}`).catch(() => null)
@@ -161,6 +165,40 @@ export function WorkerTipsClient({ canApprove, canIssue }: WorkerTipsClientProps
     setFlash(`${data.approved ?? 0} APPROVED · ${data.skipped ?? 0} SKIPPED`)
     setBulkOpen(false)
     setBulkNote('')
+    await load(showNotes)
+  }
+
+  function openRevert(share: TipsShareWithNotes) {
+    setRevertShare(share)
+    setRevertReason('')
+    setRevertError('')
+    setFlash('')
+    setError('')
+  }
+
+  async function revert() {
+    if (!revertShare?.id) return
+    const reason = revertReason.trim()
+    if (!reason) {
+      setRevertError('A REASON IS REQUIRED')
+      return
+    }
+    setRevertBusy(true)
+    setRevertError('')
+    const r = await fetch(`/api/worker/tips/${revertShare.id}/revert-issue`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    }).catch(() => null)
+    setRevertBusy(false)
+    if (!r || !r.ok) {
+      const body = r ? await r.json().catch(() => ({})) : {}
+      setRevertError(body.error || 'COULD NOT REVERT')
+      return
+    }
+    setFlash(`${revertShare.name} REVERTED TO APPROVED`)
+    setRevertShare(null)
+    setRevertReason('')
     await load(showNotes)
   }
 
@@ -379,6 +417,20 @@ export function WorkerTipsClient({ canApprove, canIssue }: WorkerTipsClientProps
                             </Button>
                           </div>
                         )}
+
+                        {canRevertTipsShareIssue(share.status) && canIssue && (
+                          <div className="mt-2">
+                            <Button
+                              size="lg"
+                              variant="ghost"
+                              className="h-11"
+                              onClick={() => openRevert(share)}
+                              disabled={!!busyId}
+                            >
+                              REVERT TO APPROVED
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     ))
                   )}
@@ -421,6 +473,47 @@ export function WorkerTipsClient({ canApprove, canIssue }: WorkerTipsClientProps
               </Button>
               <Button size="lg" className="h-11 flex-1" onClick={approveAll} loading={bulkBusy}>
                 CONFIRM
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {revertShare && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="w-full max-w-md space-y-3 border border-grey-mid bg-grey-dark p-4">
+            <div className="font-mono text-xs font-bold uppercase tracking-widest text-white">
+              REVERT {revertShare.name} · {money(revertShare.amount)}?
+            </div>
+            <p className="border border-danger px-2 py-1 font-mono text-xs uppercase text-danger">
+              ONLY IF THE MONEY WAS NOT HANDED OUT. THIS MARKS THE PAYOUT BACK TO APPROVED.
+            </p>
+            <Input
+              label="Reason (required)"
+              value={revertReason}
+              onChange={(e) => setRevertReason(e.target.value)}
+              placeholder="MARKED ISSUED BY MISTAKE"
+              aria-label="Revert reason"
+            />
+            {revertError && <p className="font-mono text-xs text-danger">{revertError}</p>}
+            <div className="flex gap-2 pt-1">
+              <Button
+                size="lg"
+                variant="ghost"
+                className="h-11 flex-1"
+                onClick={() => setRevertShare(null)}
+                disabled={revertBusy}
+              >
+                CANCEL
+              </Button>
+              <Button
+                size="lg"
+                variant="danger"
+                className="h-11 flex-1"
+                onClick={revert}
+                loading={revertBusy}
+              >
+                REVERT
               </Button>
             </div>
           </div>

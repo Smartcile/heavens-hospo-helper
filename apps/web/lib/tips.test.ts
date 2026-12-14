@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   DEFAULT_TIPS_COLUMN_ORDER,
   TIPS_COLUMNS,
+  canRevertTipsShareIssue,
   canTransitionTipsShare,
   cashRound,
   cashTotalOf,
@@ -232,6 +233,16 @@ describe('relational tip shares', () => {
     expect(canTransitionTipsShare('APPROVED', 'ISSUED')).toBe(true)
     expect(canTransitionTipsShare('ISSUED', 'FULLY_ISSUED')).toBe(true)
     expect(canTransitionTipsShare('FULLY_ISSUED', 'ISSUED')).toBe(false)
+    // The state machine stays forward-only: the revert is a separate rule.
+    expect(canTransitionTipsShare('ISSUED', 'APPROVED')).toBe(false)
+    expect(canTransitionTipsShare('FULLY_ISSUED', 'APPROVED')).toBe(false)
+  })
+
+  it('allows reverting an issue only from ISSUED or FULLY_ISSUED', () => {
+    expect(canRevertTipsShareIssue('ISSUED')).toBe(true)
+    expect(canRevertTipsShareIssue('FULLY_ISSUED')).toBe(true)
+    expect(canRevertTipsShareIssue('PLANNED')).toBe(false)
+    expect(canRevertTipsShareIssue('APPROVED')).toBe(false)
   })
 
   it('editable only before issuance', () => {

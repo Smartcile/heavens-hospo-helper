@@ -4,6 +4,8 @@ import { NextRequest, NextResponse } from 'next/server'
 const { prisma, getServerSession, guardAccess, getManagerVenueId } = vi.hoisted(() => ({
   prisma: {
     tipsShare: { findFirst: vi.fn(), count: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
+    tipsPeriod: { updateMany: vi.fn() },
+    tipsShareNote: { create: vi.fn() },
     $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
@@ -55,6 +57,8 @@ beforeEach(() => {
   prisma.tipsShare.count.mockResolvedValue(0)
   prisma.tipsShare.updateMany.mockResolvedValue({ count: 1 })
   prisma.tipsShare.findUnique.mockResolvedValue({ id: 'r1', status: 'APPROVED' })
+  prisma.tipsPeriod.updateMany.mockResolvedValue({ count: 1 })
+  prisma.tipsShareNote.create.mockResolvedValue({ id: 'n1' })
 })
 
 describe('PATCH /api/admin/tips/[id]/shares/[shareId]', () => {
@@ -62,6 +66,7 @@ describe('PATCH /api/admin/tips/[id]/shares/[shareId]', () => {
     guardAccess.mockResolvedValue(NextResponse.json({ error: 'Forbidden' }, { status: 403 }))
     const res = await PATCH(req({ action: 'APPROVE' }), params)
     expect(res.status).toBe(403)
+    expect(guardAccess).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'performance.tips.approve')
     expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
   })
 
@@ -105,5 +110,99 @@ describe('PATCH /api/admin/tips/[id]/shares/[shareId]', () => {
   it('rejects an unsupported action', async () => {
     const res = await PATCH(req({ action: 'ISSUE' }), params)
     expect(res.status).toBe(400)
+  })
+
+  it('guards REVERT_ISSUE with performance.tips.issue, not approve', async () => {
+    guardAccess.mockImplementation(async (_session, _req, key: string) =>
+      key === 'performance.tips.issue'
+        ? NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+        : null,
+    )
+    const res = await PATCH(req({ action: 'REVERT_ISSUE', reason: 'WRONG TAP' }), params)
+    expect(res.status).toBe(403)
+    expect(guardAccess).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'performance.tips.issue')
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('reverts an issued share with a reason and an audit note', async () => {
+    let findFirstCalls = 0
+    prisma.tipsShare.findFirst.mockImplementation(async () => {
+      findFirstCalls++
+      return share({
+        status: 'ISSUED',
+        issueNote: 'CASH',
+        tipsPeriod: { venueId: 'v1', deletedAt: null },
+      })
+    })
+    prisma.tipsShare.updateMany.mockResolvedValue({ count: 1 })
+
+    const res = await PATCH(req({ action: 'REVERT_ISSUE', reason: ' MARKED BY MISTAKE ' }), params)
+    expect(res.status).toBe(200)
+    expect(findFirstCalls).toBe(2)
+    expect(guardAccess).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'performance.tips.issue')
+    expect(prisma.tipsShare.updateMany).toHaveBeenNthCalledWith(1, {
+      where: expect.objectContaining({
+        id: 'r1',
+        tipsPeriodId: 'p1',
+        status: { in: ['ISSUED', 'FULLY_ISSUED'] },
+      }),
+      data: {
+        status: 'APPROVED',
+        issuedAt: null,
+        issuedById: null,
+        issueNote: null,
+      },
+    })
+    expect(prisma.tipsPeriod.updateMany).toHaveBeenCalledWith({
+      where: { id: 'p1', fullyIssuedAt: { not: null } },
+      data: { fullyIssuedAt: null },
+    })
+    expect(prisma.tipsShareNote.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        body: 'ISSUE REVERTED TO APPROVED - MARKED BY MISTAKE (WAS: CASH)',
+        source: 'MANAGER',
+        authorId: 'u1',
+      }),
+    })
+  })
+
+  it('409s a REVERT_ISSUE on a share that is not issued', async () => {
+    prisma.tipsShare.findFirst.mockResolvedValue(
+      share({ status: 'APPROVED', tipsPeriod: { venueId: 'v1', deletedAt: null } }),
+    )
+    const res = await PATCH(req({ action: 'REVERT_ISSUE', reason: 'WRONG TAP' }), params)
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toBe('SHARE IS NOT ISSUED')
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('400s a REVERT_ISSUE without a reason', async () => {
+    prisma.tipsShare.findFirst.mockResolvedValue(
+      share({ status: 'ISSUED', tipsPeriod: { venueId: 'v1', deletedAt: null } }),
+    )
+    const res = await PATCH(req({ action: 'REVERT_ISSUE', reason: '  ' }), params)
+    expect(res.status).toBe(400)
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('409s a lost REVERT_ISSUE race', async () => {
+    prisma.tipsShare.findFirst.mockResolvedValue(
+      share({ status: 'ISSUED', tipsPeriod: { venueId: 'v1', deletedAt: null } }),
+    )
+    prisma.tipsShare.updateMany.mockResolvedValue({ count: 0 })
+    const res = await PATCH(req({ action: 'REVERT_ISSUE', reason: 'WRONG TAP' }), params)
+    expect(res.status).toBe(409)
+    expect(prisma.tipsShareNote.create).not.toHaveBeenCalled()
+  })
+
+  it('403s a manager reverting another venue\u2019s share', async () => {
+    getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER', venueId: 'v2' } })
+    getManagerVenueId.mockReturnValue('v2')
+    prisma.tipsShare.findFirst.mockResolvedValue(
+      share({ status: 'ISSUED', tipsPeriod: { venueId: 'v1', deletedAt: null } }),
+    )
+    const res = await PATCH(req({ action: 'REVERT_ISSUE', reason: 'WRONG TAP' }), params)
+    expect(res.status).toBe(403)
+    expect(prisma.tipsShare.updateMany).not.toHaveBeenCalled()
   })
 })
