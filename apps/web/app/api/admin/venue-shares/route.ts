@@ -68,11 +68,15 @@ export async function PUT(req: NextRequest) {
     ? normaliseSharingScopes(body?.scopes)
     : resolveSharingScopes(current.sharingScopes)
   const previousScopes = resolveSharingScopes(current.sharingScopes)
-  const nextEnabled = body?.sharingEnabled === true
+  // Mirror the presence gate for the master switch (#352): a scopes-only save
+  // must not silently disable all sharing. `nextEnabled` then matches the
+  // stored value, so the MASTER audit below cannot fire on a scopes-only save.
+  const enabledProvided = body?.sharingEnabled !== undefined
+  const nextEnabled = enabledProvided ? body?.sharingEnabled === true : current.sharingEnabled
   await prisma.venue.update({
     where: { id: scoped.venueId },
     data: {
-      sharingEnabled: nextEnabled,
+      ...(enabledProvided ? { sharingEnabled: nextEnabled } : {}),
       ...(scopesProvided
         ? { sharingScopes: scopes as unknown as Prisma.InputJsonValue }
         : {}),

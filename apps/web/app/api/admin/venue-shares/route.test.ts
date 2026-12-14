@@ -129,6 +129,69 @@ describe('/api/admin/venue-shares', () => {
     })
   })
 
+  it('a scopes-only save leaves the master gate untouched and never audits MASTER (#352)', async () => {
+    prisma.venue.findUnique.mockResolvedValue({ sharingEnabled: true, sharingScopes: null })
+    const res = await PUT(req('PUT', { venueId: 'v1', scopes: { products: false } }) as NextRequest)
+    expect(res.status).toBe(200)
+    expect(prisma.venue.update).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      data: { sharingScopes: { staff: true, products: false, rooms: true, woo: true, ivvy: true } },
+    })
+    expect(recordVenueShareEvent).toHaveBeenCalledTimes(1)
+    expect(recordVenueShareEvent).toHaveBeenCalledWith({
+      sourceVenueId: 'v1',
+      targetVenueId: 'v1',
+      scope: 'PRODUCTS',
+      action: 'SCOPE',
+      itemCount: 0,
+      reason: 'PRODUCTS OFF',
+      session: ADMIN,
+    })
+    expect(recordVenueShareEvent).not.toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'MASTER' }),
+    )
+  })
+
+  it('an explicit false still disables sharing and audits MASTER only', async () => {
+    prisma.venue.findUnique.mockResolvedValue({ sharingEnabled: true, sharingScopes: null })
+    const res = await PUT(req('PUT', { venueId: 'v1', sharingEnabled: false }) as NextRequest)
+    expect(res.status).toBe(200)
+    expect(prisma.venue.update).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      data: { sharingEnabled: false },
+    })
+    expect(recordVenueShareEvent).toHaveBeenCalledTimes(1)
+    expect(recordVenueShareEvent).toHaveBeenCalledWith({
+      sourceVenueId: 'v1',
+      targetVenueId: 'v1',
+      scope: 'MASTER',
+      action: 'SCOPE',
+      itemCount: 0,
+      reason: 'MASTER SHARING OFF',
+      session: ADMIN,
+    })
+  })
+
+  it('an explicit true still enables sharing on a disabled venue', async () => {
+    prisma.venue.findUnique.mockResolvedValue({ sharingEnabled: false, sharingScopes: null })
+    const res = await PUT(req('PUT', { venueId: 'v1', sharingEnabled: true }) as NextRequest)
+    expect(res.status).toBe(200)
+    expect(prisma.venue.update).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      data: { sharingEnabled: true },
+    })
+    expect(recordVenueShareEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'MASTER', reason: 'MASTER SHARING ON' }),
+    )
+  })
+
+  it('a scopes-only save with no changed switch writes no audit row', async () => {
+    prisma.venue.findUnique.mockResolvedValue({ sharingEnabled: true, sharingScopes: null })
+    const res = await PUT(req('PUT', { venueId: 'v1', scopes: { products: true } }) as NextRequest)
+    expect(res.status).toBe(200)
+    expect(recordVenueShareEvent).not.toHaveBeenCalled()
+  })
+
   it('rejects an invalid share action before touching the data', async () => {
     const res = await POST(req('POST', { direction: 'SIDEWAYS', scope: 'PRODUCTS' }) as NextRequest)
     expect(res.status).toBe(422)
