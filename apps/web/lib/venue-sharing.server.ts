@@ -627,8 +627,21 @@ export async function applyVenueShareAction(args: {
     return { ok: false, status: 422, error: 'A DIFFERENT VENUE IS REQUIRED' }
   }
 
+  // The ACTING venue is the anchor and the only venue the session must hold.
+  // `POST /api/admin/venue-shares` already resolves it through
+  // `requireScopedVenueId` (a MANAGER is locked to their own venue, an ADMIN
+  // must be able to access it); keep asserting it as defence in depth. The
+  // OTHER venue is deliberately NOT in `availableVenueIds` (#350): a receiving
+  // manager mutes/detaches on their own page, and a source manager may revoke
+  // towards a venue they can no longer see. A sharing relationship is not a
+  // venue assignment (`auth.ts` builds `availableVenueIds` from the home venue
+  // plus live `StaffVenue` rows). Every write below is anchored to `venueId`
+  // (OUTGOING = source, INCOMING = target), so nothing can reach a third venue;
+  // the other venue only has to exist and be live. An INACTIVE target stays
+  // revocable — revoke is cleanup. Grants keep the both-venues rule: do NOT
+  // copy this relaxed check into `validateProductShareTargets`.
   const accessible = getAccessibleVenueIds(session)
-  if (!accessible.includes(venueId) || !accessible.includes(otherVenueId)) {
+  if (!accessible.includes(venueId)) {
     return { ok: false, status: 403, error: 'VENUE NOT AVAILABLE TO THIS SESSION' }
   }
 
