@@ -28,12 +28,14 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return NextResponse.json({ error: 'A PDF FILE IS REQUIRED' }, { status: 400 })
   }
 
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  // `file.size` is the authoritative byte count the browser reports; the test
-  // doubles use it to exercise the cap without allocating a real 25MB buffer.
+  // Validate type + size from the File metadata BEFORE buffering the body, so
+  // an oversized upload is refused without reading it into memory (the same
+  // ordering as the guide attachment route). `file.size` is the authoritative
+  // byte count the browser reports.
   const problem = licenceFileError({ name: file.name, type: file.type, size: file.size })
   if (problem) return NextResponse.json({ error: problem }, { status: 400 })
 
+  const bytes = new Uint8Array(await file.arrayBuffer())
   const result = await saveLicenceAttachment({
     id: params.id,
     venueId: scoped.venueId,

@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { monthDays, formatDateKey, dateKeysBetween } from '@/lib/calendar'
 import { isTaskDueOnDate } from '@/lib/scheduling'
-import { canAccess, guardAccess } from '@/lib/permissions'
+import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
 import { bookingIdFromUid, IVVY_BLOCKOUT_UID_PREFIX, IVVY_SESSION_UID_PREFIX } from '@/lib/ivvy'
 import { licenceExpiryLane, type LicenceExpiryEntry } from '@/lib/licences.server'
 import {
@@ -127,10 +127,13 @@ export async function GET(req: NextRequest) {
     : Promise.resolve([])
 
   // Licence expiries are a read-only lane and are OMITTED entirely without
-  // team.licences.view (or without a venue scope). No derived rows are ever
-  // written to CalendarEvent — this is a projection of StaffLicence.expiresOn.
+  // team.licences.view (or without a venue scope). The grant is checked against
+  // the venue whose data the calendar returns (not the sidebar cookie), so a
+  // restricted multi-venue manager only sees grants from the right venue. No
+  // derived rows are ever written to CalendarEvent — this is a projection of
+  // StaffLicence.expiresOn.
   const canViewLicences = venueScope
-    ? await canAccess(session, req, 'team.licences.view')
+    ? await canAccessAtVenue(session, venueScope, 'team.licences.view')
     : false
   const licenceLanePromise = canViewLicences && venueScope
     ? licenceExpiryLane({ venueId: venueScope, first, last })

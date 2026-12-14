@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
@@ -139,7 +139,10 @@ export function LicenceRegisterClient({
   const [typesOpen, setTypesOpen] = useState(false)
   const [typeForm, setTypeForm] = useState(emptyTypeForm)
   const [typesError, setTypesError] = useState('')
+  const [typesNotice, setTypesNotice] = useState('')
   const [typesBusy, setTypesBusy] = useState(false)
+  /** The `?licence=` deep link already opened in this mount (never reopen). */
+  const deepLinkHandled = useRef<string | null>(null)
 
   const [selected, setSelected] = useState<LicenceRow | null>(null)
   const [editingRow, setEditingRow] = useState(false)
@@ -200,12 +203,17 @@ export function LicenceRegisterClient({
   }, [canView])
 
   // Deep link from the calendar day modal (`?tab=licences&licence=<id>`): open
-  // the row once the register has loaded. Filters are client-side over the
-  // full list, so the row is always present.
+  // the row ONCE per deep link. Closing the modal must not reopen it on the
+  // next register reload; a different `?licence=` (new navigation) opens again.
+  // Filters are client-side over the full list, so the row is always present.
   useEffect(() => {
-    if (!deepLink || !canView || selected) return
+    if (!deepLink || !canView) return
+    if (deepLinkHandled.current === deepLink) return
     const row = items.find((item) => item.id === deepLink)
-    if (row) setSelected(row)
+    if (row) {
+      deepLinkHandled.current = deepLink
+      setSelected(row)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deepLink, items, canView])
 
@@ -413,6 +421,7 @@ export function LicenceRegisterClient({
 
   function openTypes() {
     setTypesError('')
+    setTypesNotice('')
     setTypeForm(emptyTypeForm())
     setTypesOpen(true)
     void loadTypes()
@@ -429,6 +438,7 @@ export function LicenceRegisterClient({
       isActive: type.isActive,
     })
     setTypesError('')
+    setTypesNotice('')
   }
 
   async function saveType() {
@@ -438,13 +448,17 @@ export function LicenceRegisterClient({
     }
     setTypesBusy(true)
     setTypesError('')
+    setTypesNotice('')
     const body = {
       venueId: venueId(),
       name: typeForm.name,
       category: typeForm.category,
       issuingAuthority: typeForm.issuingAuthority,
       requiresExpiry: typeForm.requiresExpiry,
-      reminderDays: Number(typeForm.reminderDays) || 0,
+      // A blank field means "use the default lead time" — not a zero-day
+      // reminder. The server applies the same fallback.
+      reminderDays:
+        typeForm.reminderDays.trim() === '' ? 30 : Number(typeForm.reminderDays),
       isActive: typeForm.isActive,
     }
     const r = await fetch(
@@ -488,9 +502,16 @@ export function LicenceRegisterClient({
   async function addSuggestedTypes() {
     setTypesBusy(true)
     setTypesError('')
+    setTypesNotice('')
+    let added = 0
+    let skipped = 0
+    const failures: string[] = []
     for (const suggested of SUGGESTED_LICENCE_TYPES) {
-      if (types.some((type) => type.name === suggested.name)) continue
-      await fetch('/api/admin/licence-types', {
+      if (types.some((type) => type.name === suggested.name)) {
+        skipped += 1
+        continue
+      }
+      const r = await fetch('/api/admin/licence-types', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -503,10 +524,22 @@ export function LicenceRegisterClient({
           isActive: true,
         }),
       })
+      if (r.ok) {
+        added += 1
+      } else {
+        const data = await r.json().catch(() => ({}))
+        failures.push(`${suggested.name}: ${data.error ?? `HTTP ${r.status}`}`)
+      }
     }
     setTypesBusy(false)
     await loadTypes()
     await load()
+    if (failures.length > 0) {
+      setTypesNotice(`ADDED ${added} / SKIPPED ${skipped} / FAILED ${failures.length}`)
+      setTypesError(failures.join(' · '))
+    } else {
+      setTypesNotice(`ADDED ${added} / SKIPPED ${skipped}`)
+    }
   }
 
   if (!canView) {
@@ -1047,6 +1080,7 @@ export function LicenceRegisterClient({
                 ACTIVE
               </label>
             </div>
+            {typesNotice && <p className="font-mono text-xs uppercase text-success">{typesNotice}</p>}
             {typesError && <p className="font-mono text-xs uppercase text-danger">{typesError}</p>}
             <div className="flex gap-2">
               <Button size="sm" onClick={saveType} loading={typesBusy}>

@@ -35,11 +35,12 @@ with its default sub-tab, e.g. OPS HUB → Menu & Services → MENUS & CATEGORIE
 │     REQUESTS          /admin/events?tab=requests             │
 │     BLOCK LIBRARY     /admin/events?tab=library              │
 │     ROOMS & PLANS     /admin/events?tab=rooms                │
-│ ▾ TEAM & EXECUTION (the "People")                             │
-│     ROSTER & PAY      /admin/team — STAFF·LICENCES·ROSTER·       │
-│                       MEETINGS·AVAIL·CLOCKS·BREACHES·          │
-│                       STAFF BREACHES·PAYROLL                   │
-│     DAILY TASKS       /admin/execution — TASKS·REVIEW·FOLLOW-UP│
+│ ▾ TEAM & EXECUTION (the "People")                            │
+│     ROSTER & PAY      /admin/team — STAFF·LICENCES·ROSTER·   │
+│                       MEETINGS·AVAIL·CLOCKS·BREACHES·        │
+│                       STAFF BREACHES·PAYROLL                 │
+│     DAILY TASKS       /admin/execution — TASKS·REVIEW·       │
+│                       FOLLOW-UPS                             │
 │     TRAINING          /admin/training — PLAYBOOK·PATHWAYS    │
 │     NOTICES           /admin/notices                         │
 │ ▾ COMPLIANCE (the "Safe")                                      │

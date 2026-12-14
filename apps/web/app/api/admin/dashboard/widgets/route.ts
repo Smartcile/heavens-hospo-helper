@@ -3,7 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getTodayDate } from '@/lib/utils'
-import { canAccess } from '@/lib/permissions'
+import { canAccess, canAccessAtVenue } from '@/lib/permissions'
 import { tipsProgress } from '@/lib/tips'
 import { trainingStatusForVenue } from '@/lib/training-status.server'
 import { parkingHealthForVenue } from '@/lib/parking-health.server'
@@ -194,12 +194,14 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // Licence expiries are only fetched for a viewer with team.licences.view —
-  // a restricted manager without the grant never receives the counts or a name
-  // (the whole field is omitted, not CSS-hidden). Best-effort: a failure must
-  // never take the dashboard down.
+  // Licence expiries are only fetched for a viewer with team.licences.view at
+  // the venue whose data this payload is for — not the sidebar cookie — so a
+  // restricted multi-venue manager only receives the count/name from the venue
+  // where the grant applies. A restricted manager without the grant never
+  // receives the field at all (omitted, not CSS-hidden). Best-effort: a failure
+  // must never take the dashboard down.
   let licenceWarnings: LicenceWarnings | null = null
-  if (await canAccess(session, req, 'team.licences.view')) {
+  if (await canAccessAtVenue(session, venueId, 'team.licences.view')) {
     licenceWarnings = await licenceDashboardWarnings(venueId).catch(() => null)
   }
 
