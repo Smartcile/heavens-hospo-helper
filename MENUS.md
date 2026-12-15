@@ -527,8 +527,9 @@ yet**:
 
 ### Still to do
 
-1. **WireGuard + relay runbook** — the private link and reachability gate
-   (PR 4 of #221, **parked** pending the connectivity design).
+1. **Tailscale onboarding + API-only filter** documented (§8 of
+   `SOP-SWIFTPOS.md`); the vendor USB kit / wizard rebuild remains
+   `Smartcile/SwiftDOSnet#42` / `#61`.
 2. **Posting itself** (P1 of #116) — the ledger models and a read-only preview
    are built; day-close posting, reversal, the ON HAND column and the
    `ops.inventory.movements` / `ops.inventory.adjust` grants are not. Nothing
