@@ -583,7 +583,7 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   clerk, with optional location/terminal/clerk/table filters, an optional
   comparison window and a previous/delta table. Covers are a receipt-header
   fact (counter and takeaway receipts carry none); null ratios show as `—`.
-- **STAFF SYNC** - pull the POS clerks and LINK them to staff (setting
+- **STAFF SYNC** — pull the POS clerks and LINK them to staff (setting
   `Staff.swiftPosId`, and the worker PIN from the clerk id when the staff has no
   PIN) or CREATE a floor profile (clerk number as the PIN). A daily 07:00
   snapshot records NEW / RENAMED / NO LONGER LISTED clerks (it never links or

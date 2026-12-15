@@ -219,6 +219,17 @@ describe('SwiftPosStaffSync', () => {
     )
   })
 
+  it('shows an explicit unknown PIN forecast when the staff row is missing', async () => {
+    globalThis.fetch = mockFetch({
+      payload: { ...PAYLOAD, staff: PAYLOAD.staff.filter((staff) => staff.id !== 's2') },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SWIFTPOS STAFF')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'LINK ALL SUGGESTED (1)' }))
+    expect(screen.getByText('PIN OUTCOME UNKNOWN — STAFF MISSING')).toBeTruthy()
+  })
+
   it('lists recent link changes with the actor', async () => {
     render(<SwiftPosStaffSync venueId="v1" />)
 

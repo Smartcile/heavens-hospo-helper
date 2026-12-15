@@ -285,6 +285,22 @@ describe('POST /api/admin/swiftpos/staff LINK', () => {
     })
   })
 
+  it('refuses LINK and BULK_LINK for a team.staff.view-only user', async () => {
+    guardAccess.mockImplementation(async (_session: unknown, _req: unknown, key: string) =>
+      key === 'team.staff.view'
+        ? null
+        : NextResponse.json({ error: 'Forbidden' }, { status: 403 }),
+    )
+
+    const linkRes = await POST(req({ action: 'LINK', clerkId: '15', staffId: 's1' }))
+    const bulkRes = await POST(req({ action: 'BULK_LINK', clerkIds: ['2'] }))
+
+    expect(linkRes.status).toBe(403)
+    expect(bulkRes.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+    expect(fetchLookups).not.toHaveBeenCalled()
+  })
+
   it('links without a PIN when another staff member already uses it', async () => {
     prisma.staff.findMany.mockResolvedValue([
       target,

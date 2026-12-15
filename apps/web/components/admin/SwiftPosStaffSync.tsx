@@ -566,7 +566,9 @@ export function SwiftPosStaffSync({ venueId }: { venueId: string }) {
                     {pair.confidence ?? 'HIGH'} · {pair.reason ?? 'SUGGESTED'}
                   </div>
                   <div className="font-mono text-2xs uppercase text-grey-light">
-                    {forecastLinkPin(Boolean(staff?.hasPin), pair.clerkId)}
+                    {staff
+                      ? forecastLinkPin(Boolean(staff.hasPin), pair.clerkId)
+                      : 'PIN OUTCOME UNKNOWN — STAFF MISSING'}
                   </div>
                 </div>
               )

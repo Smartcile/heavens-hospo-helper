@@ -420,6 +420,27 @@ export async function recordStaffSyncRun(
     select: { clerks: true },
   })
   const baseline = clerkSnapshot(previous?.clerks)
+
+  // A transient empty lookup (or a vendor shape change) must never replace a
+  // real baseline: doing so would report every clerk as missing, then every
+  // clerk as NEW on the next good run. Record a failed run instead and keep
+  // the previous snapshot untouched.
+  if (input.clerks.length === 0 && baseline && baseline.length > 0) {
+    const failed = await prisma.swiftPosStaffSyncRun.create({
+      data: {
+        venueId: input.venueId,
+        source: input.source,
+        status: 'FAILED',
+        actorId: input.actorId ?? null,
+        error: 'EMPTY CLERK LIST — BASELINE KEPT',
+        startedAt,
+        finishedAt: now,
+      },
+      select: RUN_SELECT,
+    })
+    return syncRunView(failed)
+  }
+
   const diff = diffClerks(baseline, input.clerks)
   const changes: StaffSyncChanges | null = diff.baseline
     ? null
@@ -552,7 +573,9 @@ export async function runVenueStaffSync(
   if (!force) {
     const timezone = venue.timezone || 'Pacific/Auckland'
     const latest = await prisma.swiftPosStaffSyncRun.findFirst({
-      where: { venueId, deletedAt: null },
+      // Only a successful run blocks the rest of the venue-local day. A failed
+      // 07:00 cron attempt must not stop a plain retry later in the day.
+      where: { venueId, deletedAt: null, status: 'OK' },
       orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
       select: { startedAt: true },
     })
@@ -598,6 +621,16 @@ export async function runVenueStaffSync(
     startedAt,
     now,
   })
+  if (run.status === 'FAILED') {
+    return {
+      venueId,
+      status: 'FAILED',
+      httpStatus: 502,
+      error: run.error ?? 'CLERK SYNC FAILED',
+      venueName,
+      run,
+    }
+  }
   return {
     venueId,
     status: 'OK',

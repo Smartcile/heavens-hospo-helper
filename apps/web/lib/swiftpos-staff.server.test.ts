@@ -186,6 +186,24 @@ describe('recordStaffSyncRun', () => {
     expect(data.clerks).toBeUndefined()
     expect(data.changes).toBeUndefined()
   })
+
+  it('refuses to replace a non-empty baseline with an empty clerk list', async () => {
+    prisma.swiftPosStaffSyncRun.findFirst.mockResolvedValue({
+      clerks: [{ clerkId: '1', name: 'Jane Doe' }],
+    })
+
+    const run = await recordStaffSyncRun({
+      venueId: 'v1',
+      source: 'CRON',
+      clerks: [],
+    })
+
+    expect(run).toMatchObject({ status: 'FAILED', error: 'EMPTY CLERK LIST — BASELINE KEPT' })
+    const data = prisma.swiftPosStaffSyncRun.create.mock.calls[0][0].data
+    expect(data).toMatchObject({ status: 'FAILED', error: 'EMPTY CLERK LIST — BASELINE KEPT' })
+    expect(data.clerks).toBeUndefined()
+    expect(data.changes).toBeUndefined()
+  })
 })
 
 describe('runVenueStaffSync', () => {
@@ -203,6 +221,46 @@ describe('runVenueStaffSync', () => {
     expect(result).toMatchObject({ status: 'SKIPPED', reason: 'ALREADY RAN TODAY' })
     expect(fetchLookups).not.toHaveBeenCalled()
     expect(prisma.swiftPosStaffSyncRun.create).not.toHaveBeenCalled()
+  })
+
+  it('only lets an OK run block the rest of the venue-local day', async () => {
+    // The query is filtered to status OK, so a FAILED run earlier today is not
+    // returned and the plain cron retry proceeds.
+    prisma.swiftPosStaffSyncRun.findFirst.mockResolvedValue(null)
+    fetchLookups.mockResolvedValue({ clerks: [{ value: '1', text: 'Jane Doe' }] })
+
+    const result = await runVenueStaffSync('v1', {
+      source: 'CRON',
+      force: false,
+      now: new Date('2026-12-15T18:00:00.000Z'),
+    })
+
+    expect(result).toMatchObject({ status: 'OK' })
+    expect(fetchLookups).toHaveBeenCalledTimes(1)
+    expect(prisma.swiftPosStaffSyncRun.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ venueId: 'v1', deletedAt: null, status: 'OK' }),
+      }),
+    )
+  })
+
+  it('reports an empty clerk list over a non-empty baseline as FAILED', async () => {
+    prisma.swiftPosStaffSyncRun.findFirst.mockResolvedValue({
+      clerks: [{ clerkId: '1', name: 'Jane Doe' }],
+    })
+    fetchLookups.mockResolvedValue({ clerks: [] })
+
+    const result = await runVenueStaffSync('v1', {
+      source: 'CRON',
+      force: true,
+      now: new Date('2026-12-15T18:00:00.000Z'),
+    })
+
+    expect(result).toMatchObject({
+      status: 'FAILED',
+      httpStatus: 502,
+      error: 'EMPTY CLERK LIST — BASELINE KEPT',
+    })
   })
 
   it('records a FAILED run on a vendor failure but returns the refreshed status', async () => {
