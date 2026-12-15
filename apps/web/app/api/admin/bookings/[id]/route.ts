@@ -7,6 +7,7 @@ import { areaVisibleToVenue } from '@/lib/area-scope.server'
 import { setupItemsUsableByVenue } from '@/lib/floorplan-scope.server'
 import { isBookingOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
+import { bookingContactIdentity, hasContactIdentity } from '@/lib/customer-link'
 import { resolveBookingCustomerId } from '@/lib/customer-link.server'
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
@@ -58,13 +59,26 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       (nextPhone ?? null) !== (booking.contactPhone ?? null) ||
       (nextEmail ?? null) !== (booking.contactEmail ?? null)
     if (contactChanged) {
-      const effectiveNotes = body.notes !== undefined ? (body.notes || null) : booking.notes
-      data.customerId = await resolveBookingCustomerId(booking.venueId, {
+      const identity = bookingContactIdentity({
         contactName: nextName,
         contactPhone: nextPhone,
         contactEmail: nextEmail,
-        notes: effectiveNotes,
       })
+      if (!hasContactIdentity(identity)) {
+        // Genuinely empty contact → clear the link.
+        data.customerId = null
+      } else {
+        const effectiveNotes = body.notes !== undefined ? (body.notes || null) : booking.notes
+        const resolved = await resolveBookingCustomerId(booking.venueId, {
+          contactName: nextName,
+          contactPhone: nextPhone,
+          contactEmail: nextEmail,
+          notes: effectiveNotes,
+        })
+        // Best-effort: only write when resolved so a transient failure keeps
+        // the existing link (same rule as the event PUT #119).
+        if (resolved) data.customerId = resolved
+      }
     }
   }
   if (body.partySize !== undefined) data.partySize = parseInt(String(body.partySize)) || 0

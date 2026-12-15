@@ -225,7 +225,38 @@ describe('PUT /api/admin/bookings/[id] — table scope (#318)', () => {
     })
     await PUT(request({ contactName: 'NEW NAME' }), params)
     expect(prisma.customer.findMany).not.toHaveBeenCalled()
-    expect(prisma.booking.update.mock.calls[1][0].data.customerId).toBeNull()
+    expect(prisma.booking.update.mock.calls[1][0].data).not.toHaveProperty('customerId')
+  })
+
+  it('keeps the existing customer link when the resolver fails on a changed contact (#119)', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      ...BOOKING,
+      contactName: 'ADA',
+      contactPhone: '021 555 1234',
+      contactEmail: null,
+      notes: null,
+      customerId: 'c-old',
+    })
+    prisma.customer.findMany.mockRejectedValue(new Error('DB DOWN'))
+    const res = await PUT(request({ contactPhone: '021 999 8888' }), params)
+    expect(res.status).toBe(200)
+    expect(prisma.customer.findMany).toHaveBeenCalled()
+    expect(prisma.booking.update.mock.calls[0][0].data).not.toHaveProperty('customerId')
+  })
+
+  it('clears the customer link when the new contact is genuinely empty (#119)', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      ...BOOKING,
+      contactName: 'ADA',
+      contactPhone: '021 555 1234',
+      contactEmail: 'ada@example.com',
+      notes: null,
+      customerId: 'c-old',
+    })
+    const res = await PUT(request({ contactName: '', contactEmail: '', contactPhone: '' }), params)
+    expect(res.status).toBe(200)
+    expect(prisma.customer.findMany).not.toHaveBeenCalled()
+    expect(prisma.booking.update.mock.calls[0][0].data.customerId).toBeNull()
   })
 
   it('replaces the seating when every table belongs to this venue', async () => {

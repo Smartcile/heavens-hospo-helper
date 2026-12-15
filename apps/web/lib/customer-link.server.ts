@@ -39,7 +39,6 @@ export interface StoredEventContact {
   contactName: string | null
   contactEmail: string | null
   contactPhone: string | null
-  customerId: string | null
 }
 
 /**
