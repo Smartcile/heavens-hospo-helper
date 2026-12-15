@@ -173,6 +173,7 @@ export async function POST(req: NextRequest) {
               yieldUnitId,
               instructions: null,
               prepTime: null,
+              isActive: true,
             },
             select: { id: true },
           })
@@ -184,6 +185,7 @@ export async function POST(req: NextRequest) {
               recipeId: recipe.id,
               swiftPosId: row.inventoryCode,
               wooProductId: null,
+              isActive: true,
             },
             select: { id: true },
           })
@@ -205,6 +207,7 @@ export async function POST(req: NextRequest) {
               unit: 'EA',
               defaultParLevel: 0,
               totalQty: 0,
+              isActive: true,
             },
             select: { id: true },
           })
@@ -216,6 +219,7 @@ export async function POST(req: NextRequest) {
               recipeId: null,
               swiftPosId: row.inventoryCode,
               wooProductId: null,
+              isActive: true,
             },
             select: { id: true },
           })

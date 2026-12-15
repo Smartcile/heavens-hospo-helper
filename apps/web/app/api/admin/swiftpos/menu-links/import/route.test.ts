@@ -357,6 +357,7 @@ describe('POST /api/admin/swiftpos/menu-links/import creates records', () => {
         yieldUnitId: 'uom-each',
         instructions: null,
         prepTime: null,
+        isActive: true,
       },
       select: { id: true },
     })
@@ -368,6 +369,7 @@ describe('POST /api/admin/swiftpos/menu-links/import creates records', () => {
         recipeId: 'recipe-1',
         swiftPosId: 'HEINEKEN',
         wooProductId: null,
+        isActive: true,
       },
       select: { id: true },
     })
@@ -414,6 +416,7 @@ describe('POST /api/admin/swiftpos/menu-links/import creates records', () => {
         unit: 'EA',
         defaultParLevel: 0,
         totalQty: 0,
+        isActive: true,
       },
       select: { id: true },
     })
@@ -425,6 +428,7 @@ describe('POST /api/admin/swiftpos/menu-links/import creates records', () => {
         recipeId: null,
         swiftPosId: 'SALAD',
         wooProductId: null,
+        isActive: true,
       },
       select: { id: true },
     })

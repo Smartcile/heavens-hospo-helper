@@ -385,6 +385,7 @@ const GATED_WRITE_ROUTES = [
   'app/api/admin/import/recipes/route.ts',
   'app/api/admin/import/menu-items/route.ts',
   'app/api/admin/menus/import/route.ts',
+  'app/api/admin/swiftpos/menu-links/import/route.ts',
 ] as const
 
 describe('venue write route contract (supplementary)', () => {
