@@ -171,7 +171,7 @@ describe('ComplianceTasksClient', () => {
 
     expect(await screen.findByText('TASK MANAGER')).toBeDefined()
     expect(screen.getByText('TASKS PROVED')).toBeDefined()
-    expect(screen.getByText(/PASS: 2\/3/)).toBeDefined() // t1: 2 pass of 3
+    expect(await screen.findByText(/PASS: 2\/3/)).toBeDefined() // t1: 2 pass of 3
     expect(screen.getAllByText('EQUIPMENT').length).toBeGreaterThan(0)
     expect(screen.getAllByText('FOOD').length).toBeGreaterThan(0)
     expect(screen.getAllByText('FACILITY').length).toBeGreaterThan(0)
@@ -188,7 +188,7 @@ describe('ComplianceTasksClient', () => {
 
     await screen.findByText('TASK MANAGER')
     fireEvent.click(screen.getByText(/DRAFT TASKS/))
-    expect(screen.getByText('DRAFT CHECK')).toBeDefined()
+    expect(await screen.findByText('DRAFT CHECK')).toBeDefined()
     expect(screen.queryByText('FRIDGE 1 — WALK-IN TEMP')).toBeNull()
   })
 
@@ -199,7 +199,7 @@ describe('ComplianceTasksClient', () => {
 
     await screen.findByText('TASK MANAGER')
     fireEvent.click(screen.getByText('GRID'))
-    expect(screen.getByText('FRIDGE 1 — WALK-IN TEMP')).toBeDefined()
+    expect(await screen.findByText('FRIDGE 1 — WALK-IN TEMP')).toBeDefined()
   })
 
   it('+ ADD opens the form; GFMP FRIDGE preset fills the band fields; save sends the reading fields', async () => {
