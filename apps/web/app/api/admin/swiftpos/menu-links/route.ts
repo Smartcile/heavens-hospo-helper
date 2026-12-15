@@ -14,6 +14,8 @@ import {
 import { buildProductLinks } from '@/lib/swiftpos-products'
 import { codeConflictMessage, findCodeHolder } from '@/lib/swiftpos-link-planner'
 import { ensureBuiltInInventoryCategories } from '@/lib/inventory-category-defaults.server'
+import { ensureBuiltInUoms } from '@/lib/uom-builtins.server'
+import { normaliseImportKey } from '@/lib/import/similarity'
 
 // The SwiftPOS ↔ product mapping view. Reads the SwiftDOSnet product master and
 // joins each `InventoryCode` to a local product via `MenuItem.swiftPosId`.
@@ -72,14 +74,22 @@ export async function GET(req: NextRequest) {
   // venue's live recipes / inventory items for conflict preview, and whether
   // this session may create each target kind at this venue.
   await ensureBuiltInInventoryCategories(prisma)
+  await ensureBuiltInUoms(prisma)
   const recipes = await prisma.recipe.findMany({
     where: { venueId, deletedAt: null },
-    select: { id: true, name: true },
+    select: { id: true, name: true, yieldUnit: { select: { kind: true } } },
     orderBy: { name: 'asc' },
   })
   const inventoryItems = await prisma.inventoryItem.findMany({
     where: { venueId, deletedAt: null },
-    select: { id: true, name: true },
+    select: {
+      id: true,
+      name: true,
+      unit: true,
+      densityGramsPerMl: true,
+      weightPerUnitGrams: true,
+      allergyInfo: true,
+    },
     orderBy: { name: 'asc' },
   })
   const categories = await prisma.inventoryCategory.findMany({
@@ -91,8 +101,54 @@ export async function GET(req: NextRequest) {
     select: { id: true, name: true, isActive: true },
     orderBy: [{ isBuiltIn: 'desc' }, { name: 'asc' }],
   })
-  const [canMenusCreate, canRecipesCreate, canInventoryCreate] = await Promise.all([
+  // Additive recipe-create references (#420): units, pantry entries and
+  // recipe yields so the CREATE RECIPE modal can offer the same line editor
+  // options as the Recipes page without extra requests.
+  const uomRows = await prisma.unitOfMeasure.findMany({
+    where: {
+      deletedAt: null,
+      isActive: true,
+      OR: [{ venueId: null, isBuiltIn: true }, { venueId }],
+    },
+    select: {
+      id: true,
+      name: true,
+      baseUnit: true,
+      conversionRatio: true,
+      kind: true,
+      venueId: true,
+    },
+    orderBy: { name: 'asc' },
+  })
+  const pantryRows = await prisma.ingredientReference.findMany({
+    where: { deletedAt: null, OR: [{ venueId }, { venueId: null }] },
+    select: {
+      id: true,
+      name: true,
+      densityGramsPerMl: true,
+      weightPerUnitGrams: true,
+      notes: true,
+      venueId: true,
+    },
+    orderBy: { name: 'asc' },
+  })
+  const uoms = dedupeByName(uomRows, venueId, (u) => ({
+    id: u.id,
+    name: u.name,
+    baseUnit: u.baseUnit,
+    conversionRatio: u.conversionRatio,
+    kind: u.kind,
+  }))
+  const ingredientReferences = dedupeByName(pantryRows, venueId, (p) => ({
+    id: p.id,
+    name: p.name,
+    densityGramsPerMl: p.densityGramsPerMl,
+    weightPerUnitGrams: p.weightPerUnitGrams,
+    notes: p.notes,
+  }))
+  const [canMenusCreate, canMenusEdit, canRecipesCreate, canInventoryCreate] = await Promise.all([
     canAccessAtVenue(session, venueId, 'ops.menus.create'),
+    canAccessAtVenue(session, venueId, 'ops.menus.edit'),
     canAccessAtVenue(session, venueId, 'ops.recipes.create'),
     canAccessAtVenue(session, venueId, 'ops.inventory.create'),
   ])
@@ -105,14 +161,40 @@ export async function GET(req: NextRequest) {
     truncated: products.truncated,
     menuItems,
     ...buildProductLinks(products.rows, menuItems, { truncated: products.truncated }),
+    // Linking grant for the per-row CREATE PRODUCT / CREATE RECIPE actions.
+    canLink: canMenusEdit,
     import: {
       canCreateRecipe: canMenusCreate && canRecipesCreate,
       canCreateStock: canMenusCreate && canInventoryCreate,
+      canCreateProduct: canMenusCreate,
       recipes,
       inventoryItems,
       categories,
+      uoms,
+      ingredientReferences,
     },
   })
+}
+
+/**
+ * Venue-scoped rows override a global row with the same normalised name (a
+ * venue EACH unit wins over the built-in one). Stable order preserved.
+ */
+function dedupeByName<T extends { name: string; venueId?: string | null }, R>(
+  rows: T[],
+  venueId: string,
+  map: (row: T) => R,
+): R[] {
+  const byName = new Map<string, T>()
+  for (const row of rows) {
+    const key = normaliseImportKey(row.name)
+    if (!key) continue
+    const existing = byName.get(key)
+    if (!existing || (row.venueId === venueId && existing.venueId !== venueId)) {
+      byName.set(key, row)
+    }
+  }
+  return [...byName.values()].map(map)
 }
 
 export async function PUT(req: NextRequest) {

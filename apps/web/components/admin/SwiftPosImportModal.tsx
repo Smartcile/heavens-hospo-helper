@@ -24,13 +24,33 @@ import {
   type PlannedProductImportRow,
 } from '@/lib/swiftpos-import-planner'
 import type { MenuItemRef, ProductLinkRow } from '@/lib/swiftpos-products'
+import type {
+  SwiftPosCreatePantryRef,
+  SwiftPosCreateUomRef,
+} from '@/lib/swiftpos-create'
+
+export interface SwiftPosImportRecipeRef extends ProductImportNamedRef {
+  yieldUnit?: { kind: string | null } | null
+}
+
+export interface SwiftPosImportInventoryRef extends ProductImportNamedRef {
+  unit?: string | null
+  densityGramsPerMl?: number | null
+  weightPerUnitGrams?: number | null
+  allergyInfo?: string | null
+}
 
 export interface SwiftPosImportContext {
   canCreateRecipe: boolean
   canCreateStock: boolean
-  recipes: ProductImportNamedRef[]
-  inventoryItems: ProductImportNamedRef[]
+  /** Whether the session has `ops.menus.create` (CREATE PRODUCT gate). */
+  canCreateProduct?: boolean
+  recipes: SwiftPosImportRecipeRef[]
+  inventoryItems: SwiftPosImportInventoryRef[]
   categories: ProductImportCategoryRef[]
+  /** Recipe-create modal references (additive, #420). */
+  uoms?: SwiftPosCreateUomRef[]
+  ingredientReferences?: SwiftPosCreatePantryRef[]
 }
 
 interface SwiftPosImportModalProps {

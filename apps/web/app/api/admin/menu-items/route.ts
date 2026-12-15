@@ -17,6 +17,10 @@ import {
   validateProductShareTargets,
   type SharingVenueRow,
 } from '@/lib/venue-sharing.server'
+import { normaliseImportKey } from '@/lib/import/similarity'
+import { codeConflictMessage, findCodeHolder } from '@/lib/swiftpos-link-planner'
+
+class MenuItemLinkConflictError extends Error {}
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -249,6 +253,7 @@ export async function POST(req: NextRequest) {
     servesMax,
     minQty,
     leadTimeDays,
+    swiftPosId: bodySwiftPosId,
   } = await req.json()
   if (!name?.trim()) {
     return NextResponse.json({ error: 'name is required' }, { status: 400 })
@@ -267,6 +272,16 @@ export async function POST(req: NextRequest) {
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const venueId = scoped.venueId
 
+  // Effective SwiftPOS code (#420). Blank/missing keeps the legacy create path;
+  // a supplied code links the new product in the same transaction and needs
+  // the linking grant in addition to `ops.menus.create`.
+  const rawSwiftPosId = typeof bodySwiftPosId === 'string' ? bodySwiftPosId.trim() : ''
+  const swiftPosId = rawSwiftPosId || null
+  if (swiftPosId) {
+    const deniedLink = await guardAccess(session, req, 'ops.menus.edit')
+    if (deniedLink) return deniedLink
+  }
+
   // #319: a product share is granted by the SOURCE venue and only to venues it
   // can reach. Validate BEFORE the product exists so a bad target list never
   // creates a half-shared product.
@@ -284,42 +299,83 @@ export async function POST(req: NextRequest) {
     if (recipe !== 1) return NextResponse.json({ error: 'RECIPE IS NOT IN THIS VENUE' }, { status: 400 })
   }
 
-  // Auto-generate wooProductId as max existing + 1 when not provided
-  let wooProductId = providedWooProductId || null
-  if (!wooProductId) {
-    const max = await prisma.menuItem.findFirst({
-      where: { wooProductId: { not: null }, venueId, deletedAt: null },
-      orderBy: { wooProductId: 'desc' },
-      select: { wooProductId: true },
-    })
-    if (max?.wooProductId) {
-      const num = parseInt(max.wooProductId, 10)
-      if (!isNaN(num)) wooProductId = String(num + 1)
-    }
+  const normalizedName = name.toUpperCase().trim()
+  const baseData = {
+    venueId,
+    name: normalizedName,
+    recipeId: recipeId || null,
+    price: parseFloat(String(price)) || 0,
+    wooCategoryId: wooCategoryId || null,
+    imageUrl: imageUrl || null,
+    shortDescription: shortDescription || null,
+    isVariable: !!isVariable,
+    variations: variations || null,
+    description: description || null,
+    dietaryInfo: dietaryInfo || null,
+    pricingMode: productPricingMode(pricingMode),
+    servesMin: serveMin,
+    servesMax: serveMax,
+    minQty: toIntOrNull(minQty),
+    leadTimeDays: toIntOrNull(leadTimeDays),
   }
 
-  const item = await prisma.menuItem.create({
-    data: {
-      venueId,
-      name: name.toUpperCase().trim(),
-      recipeId: recipeId || null,
-      price: parseFloat(String(price)) || 0,
-      wooProductId,
-      wooCategoryId: wooCategoryId || null,
-      imageUrl: imageUrl || null,
-      shortDescription: shortDescription || null,
-      isVariable: !!isVariable,
-      variations: variations || null,
-      description: description || null,
-      dietaryInfo: dietaryInfo || null,
-      pricingMode: productPricingMode(pricingMode),
-      servesMin: serveMin,
-      servesMax: serveMax,
-      minQty: toIntOrNull(minQty),
-      leadTimeDays: toIntOrNull(leadTimeDays),
-    },
-    include: { recipe: { select: { id: true, name: true } } },
-  })
+  async function nextWooProductId(
+    client: Pick<typeof prisma, 'menuItem'>,
+  ): Promise<string | null> {
+    let wooProductId = providedWooProductId || null
+    if (!wooProductId) {
+      const max = await client.menuItem.findFirst({
+        where: { wooProductId: { not: null }, venueId, deletedAt: null },
+        orderBy: { wooProductId: 'desc' },
+        select: { wooProductId: true },
+      })
+      if (max?.wooProductId) {
+        const num = parseInt(max.wooProductId, 10)
+        if (!isNaN(num)) wooProductId = String(num + 1)
+      }
+    }
+    return wooProductId
+  }
+
+  let item
+  if (swiftPosId) {
+    // Create + link atomically (#420): conflict checks run against a fresh read
+    // inside the same transaction; a conflict 409s with zero writes.
+    try {
+      item = await prisma.$transaction(async (tx) => {
+        const liveItems = await tx.menuItem.findMany({
+          where: { venueId, deletedAt: null },
+          select: { id: true, name: true, swiftPosId: true },
+        })
+        const holder = findCodeHolder(liveItems, null, swiftPosId)
+        if (holder) {
+          throw new MenuItemLinkConflictError(codeConflictMessage(holder.name, swiftPosId))
+        }
+        const nameKey = normaliseImportKey(normalizedName)
+        if (liveItems.some((existing) => normaliseImportKey(existing.name) === nameKey)) {
+          throw new MenuItemLinkConflictError(
+            'A LOCAL PRODUCT WITH THIS NAME ALREADY EXISTS — LINK IT INSTEAD',
+          )
+        }
+        const wooProductId = await nextWooProductId({ menuItem: tx.menuItem })
+        return tx.menuItem.create({
+          data: { ...baseData, swiftPosId, wooProductId },
+          include: { recipe: { select: { id: true, name: true } } },
+        })
+      })
+    } catch (e) {
+      if (e instanceof MenuItemLinkConflictError) {
+        return NextResponse.json({ error: e.message }, { status: 409 })
+      }
+      throw e
+    }
+  } else {
+    const wooProductId = await nextWooProductId(prisma)
+    item = await prisma.menuItem.create({
+      data: { ...baseData, wooProductId },
+      include: { recipe: { select: { id: true, name: true } } },
+    })
+  }
 
   // Share to other venues — soft-revive an existing share row, then audit each
   // grant. A re-share of a previously revoked row revives the same record.

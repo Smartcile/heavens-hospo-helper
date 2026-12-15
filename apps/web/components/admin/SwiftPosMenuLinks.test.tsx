@@ -32,6 +32,7 @@ const PAYLOAD = {
   duplicates: [{ code: 'DUP', items: [{ id: 'm4', name: 'DUP ONE' }, { id: 'm5', name: 'DUP TWO' }] }],
   linkedCount: 2,
   unlinkedCount: 2,
+  canLink: true,
   menuItems: [
     { id: 'm1', name: 'ASAHI TAP', swiftPosId: 'TAP ASAHI' },
     { id: 'm2', name: 'HEINEKEN', swiftPosId: null },
@@ -42,16 +43,21 @@ const PAYLOAD = {
   import: {
     canCreateRecipe: true,
     canCreateStock: true,
+    canCreateProduct: true,
     recipes: [],
     inventoryItems: [],
     categories: [
       { id: 'cat-beer', name: 'BEER', isActive: true },
       { id: 'cat-wine', name: 'WINE', isActive: true },
     ],
+    uoms: [{ id: 'uom-each', name: 'EACH', baseUnit: 'ea', conversionRatio: 1, kind: 'COUNT' }],
+    ingredientReferences: [],
   },
 }
 
 let puts: Record<string, unknown>[] = []
+let posts: { url: string; body: Record<string, unknown> }[] = []
+let menuLinkGets = 0
 
 function mockFetch() {
   return vi.fn((url: string, init?: RequestInit) => {
@@ -61,7 +67,18 @@ function mockFetch() {
       puts.push(JSON.parse(String(init.body)))
       return json({ ok: true })
     }
-    if (String(url).startsWith('/api/admin/swiftpos/menu-links')) return json(PAYLOAD)
+    if (init?.method === 'POST') {
+      posts.push({ url: String(url), body: JSON.parse(String(init.body)) })
+      if (String(url) === '/api/admin/menu-items') return json({ id: 'm9' }, 201)
+      if (String(url) === '/api/admin/swiftpos/menu-links/create-recipe') {
+        return json({ ok: true, recipeId: 'r1', menuItemId: 'm9' })
+      }
+      return json({ ok: true })
+    }
+    if (String(url).startsWith('/api/admin/swiftpos/menu-links')) {
+      menuLinkGets += 1
+      return json(PAYLOAD)
+    }
     return json(null)
   }) as unknown as typeof fetch
 }
@@ -69,6 +86,8 @@ function mockFetch() {
 describe('SwiftPosMenuLinks', () => {
   beforeEach(() => {
     puts = []
+    posts = []
+    menuLinkGets = 0
     vi.mocked(pushToast).mockClear()
     globalThis.fetch = mockFetch()
   })
@@ -258,6 +277,128 @@ describe('SwiftPosMenuLinks', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'IMPORT' })).toBeTruthy())
     expect((screen.getByRole('button', { name: 'IMPORT' }) as HTMLButtonElement).disabled).toBe(
       true,
+    )
+  })
+
+  it('shows CREATE PRODUCT / CREATE RECIPE on unlinked rows only (#420)', async () => {
+    render(<SwiftPosMenuLinks venueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByLabelText('CREATE PRODUCT FOR BTL HEINEKEN')).toBeTruthy(),
+    )
+    expect(screen.getByLabelText('CREATE RECIPE FOR BTL HEINEKEN')).toBeTruthy()
+    expect(screen.getByLabelText('CREATE PRODUCT FOR UNMAPPED')).toBeTruthy()
+    expect(screen.getByLabelText('CREATE RECIPE FOR UNMAPPED')).toBeTruthy()
+    // Linked rows only offer UNLINK.
+    expect(screen.queryByLabelText('CREATE PRODUCT FOR TAP ASAHI')).toBeNull()
+    expect(screen.queryByLabelText('CREATE RECIPE FOR TAP ASAHI')).toBeNull()
+  })
+
+  it('hides CREATE PRODUCT / CREATE RECIPE when the grants are missing (#420)', async () => {
+    globalThis.fetch = vi.fn((url: string) => {
+      if (String(url).startsWith('/api/admin/swiftpos/menu-links')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ ...PAYLOAD, canLink: false }),
+        })
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(null) })
+    }) as unknown as typeof fetch
+
+    render(<SwiftPosMenuLinks venueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN')).toBeTruthy(),
+    )
+    expect(screen.queryByLabelText('CREATE PRODUCT FOR BTL HEINEKEN')).toBeNull()
+    expect(screen.queryByLabelText('CREATE RECIPE FOR BTL HEINEKEN')).toBeNull()
+  })
+
+  it('hides each create action when its create grant is missing (#420)', async () => {
+    globalThis.fetch = vi.fn((url: string) => {
+      if (String(url).startsWith('/api/admin/swiftpos/menu-links')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              ...PAYLOAD,
+              import: { ...PAYLOAD.import, canCreateProduct: false, canCreateRecipe: false },
+            }),
+        })
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(null) })
+    }) as unknown as typeof fetch
+
+    render(<SwiftPosMenuLinks venueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN')).toBeTruthy(),
+    )
+    expect(screen.queryByLabelText('CREATE PRODUCT FOR BTL HEINEKEN')).toBeNull()
+    expect(screen.queryByLabelText('CREATE RECIPE FOR BTL HEINEKEN')).toBeNull()
+  })
+
+  it('opens the prefilled product modal, creates the product, toasts and reloads (#420)', async () => {
+    render(<SwiftPosMenuLinks venueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByLabelText('CREATE PRODUCT FOR UNMAPPED')).toBeTruthy(),
+    )
+    expect(menuLinkGets).toBe(1)
+
+    fireEvent.click(screen.getByLabelText('CREATE PRODUCT FOR UNMAPPED'))
+    expect(screen.getByRole('heading', { name: 'CREATE PRODUCT — UNMAPPED' })).toBeTruthy()
+    expect((screen.getByLabelText('PRODUCT NAME') as HTMLInputElement).value).toBe('NOTHING LOCAL')
+    expect((screen.getByLabelText('PRICE') as HTMLInputElement).value).toBe('12')
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE & LINK' }))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0].url).toBe('/api/admin/menu-items')
+    expect(posts[0].body).toMatchObject({
+      venueId: 'v1',
+      swiftPosId: 'UNMAPPED',
+      name: 'NOTHING LOCAL',
+      price: 12,
+    })
+    expect(pushToast).toHaveBeenCalledWith(
+      'PRODUCT CREATED & LINKED TO UNMAPPED',
+      'success',
+    )
+    await waitFor(() => expect(menuLinkGets).toBe(2))
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'CREATE PRODUCT — UNMAPPED' })).toBeNull(),
+    )
+  })
+
+  it('opens the prefilled recipe modal, creates the recipe, toasts and reloads (#420)', async () => {
+    render(<SwiftPosMenuLinks venueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByLabelText('CREATE RECIPE FOR UNMAPPED')).toBeTruthy(),
+    )
+
+    fireEvent.click(screen.getByLabelText('CREATE RECIPE FOR UNMAPPED'))
+    expect(screen.getByRole('heading', { name: 'CREATE RECIPE — UNMAPPED' })).toBeTruthy()
+    expect((screen.getByLabelText('RECIPE NAME') as HTMLInputElement).value).toBe('NOTHING LOCAL')
+    expect((screen.getByLabelText('YIELD UNIT') as HTMLSelectElement).value).toBe('uom-each')
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE & LINK' }))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0].url).toBe('/api/admin/swiftpos/menu-links/create-recipe')
+    expect(posts[0].body).toMatchObject({
+      venueId: 'v1',
+      swiftPosId: 'UNMAPPED',
+      name: 'NOTHING LOCAL',
+      price: 12,
+      yieldQty: 1,
+      yieldUnitId: 'uom-each',
+    })
+    expect(pushToast).toHaveBeenCalledWith(
+      'RECIPE CREATED & LINKED TO UNMAPPED',
+      'success',
+    )
+    await waitFor(() => expect(menuLinkGets).toBe(2))
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'CREATE RECIPE — UNMAPPED' })).toBeNull(),
     )
   })
 })

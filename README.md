@@ -686,7 +686,13 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   `NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)`. Backed by
   `GET /api/admin/swiftpos/timeclock` (SwiftDOSnet `GET /api/timeclock`).
 - **MENU LINKS** — map each SwiftPOS product to the local product carrying its
-  code; orphans and duplicate codes are flagged.
+  code; orphans and duplicate codes are flagged. Unlinked rows also offer
+  **CREATE PRODUCT** and **CREATE RECIPE** (gated by `ops.menus.edit` plus the
+  matching create grants): each opens a prefilled editor (product fields with
+  optional recipe attach; recipe with yield, instructions and ingredient lines)
+  and creates the local record with the SwiftPOS code linked in one step. A
+  taken code or duplicate name is refused with a 409 and writes nothing — use
+  the row's picker/LINK instead. The batch **IMPORT** modal stays available.
 - **Kitchen dockets (KVS)** — **Ops → Orders → DOCKETS** shows live open-table
   sales **and** straight / table-0 sales (`COUNTER / TAKEAWAY`), refreshing
   every 5 seconds by default while visible (venue setting 5–60 s; 30/60/120 min
