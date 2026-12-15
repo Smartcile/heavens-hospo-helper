@@ -605,6 +605,18 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   unlinks anyone), and suggestions use email, employee number (when the POS
   supplies it) or an exact name. Bulk link confirms up to 20 pairs and every
   manual change is audited.
+- **STAFF CLOCKS** — **Team & execution → Roster & Pay → CLOCKS** shows a
+  **SWIFTPOS CLOCKS** strip: live Touch open clocks (read-only, with clock-on,
+  elapsed, location/role, break state and a `LIVE` / `SNAPSHOT` source marker)
+  and an idempotent import of committed SwiftPOS clocks into HOSPO `TimeClock`
+  (`source: SWIFTPOS`, approval `PENDING` — approve/edit like any clock; re-syncs
+  never duplicate and never overwrite approved/rejected rows). Clerks are matched
+  by `Staff.swiftPosId`; unmatched or ambiguous clerks are listed with a
+  **SETTINGS → SWIFT POS → STAFF SYNC** shortcut. If SwiftPOS is not connected,
+  auth fails or the vendor endpoint is unavailable the strip shows a notice while
+  local clocks keep working; empty committed data reads
+  `NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)`. Backed by
+  `GET /api/admin/swiftpos/timeclock` (SwiftDOSnet `GET /api/timeclock`).
 - **MENU LINKS** — map each SwiftPOS product to the local product carrying its
   code; orphans and duplicate codes are flagged.
 - **Kitchen dockets (KVS)** — **Ops → Orders → DOCKETS** shows live open-table

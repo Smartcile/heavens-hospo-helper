@@ -319,6 +319,7 @@ enum ApprovalStatus {
 enum ClockSource {
   WORKER // staff clocked in/out from the worker app
   ADMIN // manager entered/edited it manually
+  SWIFTPOS // committed SwiftPOS time-clock row imported (#397)
 }
 
 enum PayFrequency {
@@ -2420,6 +2421,10 @@ model TimeClock {
   geoValid       Boolean        @default(true)
   note           String?
   source         ClockSource    @default(WORKER)
+  // Vendor identity for an imported committed SwiftPOS clock (#397):
+  // ClerkTimeClockTable.ClockingGUID (fallback ID). Unique per venue so a
+  // re-sync updates in place and never duplicates.
+  swiftPosClockId String?
   // --- Approval (only APPROVED sessions feed payroll) ---
   approvalStatus ApprovalStatus @default(PENDING)
   approvedById   String? // Staff id (no relation — mirrors ShiftNote.authorId)
@@ -2437,6 +2442,7 @@ model TimeClock {
   breaks         TimeClockBreak[]
   timeClockEdits TimeClockEdit[]
 
+  @@unique([venueId, swiftPosClockId])
   @@index([staffId, clockIn])
   @@index([venueId, clockIn])
   @@index([isActive])

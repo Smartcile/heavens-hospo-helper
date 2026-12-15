@@ -1,0 +1,531 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { NextRequest } from 'next/server'
+
+const mocks = vi.hoisted(() => ({
+  getServerSession: vi.fn(),
+  guardAccess: vi.fn(),
+  fetchTimeClock: vi.fn(),
+  resolveSwiftPosIdentity: vi.fn(),
+  resolveClockPosition: vi.fn(),
+  prisma: {
+    venue: { findUnique: vi.fn() },
+    staff: { findMany: vi.fn() },
+    timeClock: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
+    $transaction: vi.fn(),
+  },
+}))
+
+vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
+vi.mock('@/lib/permissions', () => ({ guardAccess: mocks.guardAccess }))
+vi.mock('@/lib/clock-position.server', () => ({
+  resolveClockPosition: mocks.resolveClockPosition,
+}))
+vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/swiftpos.server')>()
+  return { ...actual, fetchTimeClock: mocks.fetchTimeClock }
+})
+vi.mock('@/lib/swiftpos-identity.server', () => ({
+  resolveSwiftPosIdentity: mocks.resolveSwiftPosIdentity,
+}))
+
+import { GET } from './route'
+import { SwiftPosHttpError } from '@/lib/swiftpos.server'
+import { encryptSecret } from '@/lib/secret-encryption.server'
+import { resetSwiftPosRouteCaches } from '@/lib/swiftpos-route-cache.server'
+import { parseTimeClockReport } from '@/lib/swiftpos-timeclock'
+
+function session(role: 'ADMIN' | 'MANAGER', homeVenueId: string, availableVenueIds: string[]) {
+  return { user: { id: 'staff-1', role, venueId: homeVenueId, availableVenueIds } }
+}
+
+function request(path: string, cookies?: Record<string, string>): NextRequest {
+  return {
+    nextUrl: new URL(`http://localhost${path}`),
+    cookies: {
+      get: (name: string) => (cookies?.[name] ? { value: cookies[name] } : undefined),
+    },
+  } as unknown as NextRequest
+}
+
+const venue = (id: string, overrides: Record<string, unknown> = {}) => ({
+  id,
+  name: `VENUE ${id}`,
+  swiftPosBaseUrl: `http://swift-${id.toLowerCase()}:5080`,
+  swiftPosAuthMode: 'NONE',
+  swiftPosAuthToken: null,
+  timezone: 'Pacific/Auckland',
+  ...overrides,
+})
+
+const STAFF = [
+  { id: 's1', firstName: 'JANE', lastName: 'DOE', swiftPosId: '17' },
+  { id: 's2', firstName: 'JOHN', lastName: 'SMITH', swiftPosId: '18' },
+  { id: 's3', firstName: 'DUP', lastName: 'ONE', swiftPosId: '99' },
+  { id: 's4', firstName: 'DUP', lastName: 'TWO', swiftPosId: '99' },
+]
+
+const OK_IDENTITY = {
+  status: 'OK',
+  service: 'SwiftDOSNet',
+  apiVersion: '1',
+  authMode: 'none',
+  message: 'SWIFTDOSNET — API 1 — AUTH NONE',
+  canProceed: true,
+}
+
+const EMPTY_REPORT = parseTimeClockReport({
+  sources: { touch: { state: 'live', note: null } },
+  live: [],
+  committed: [],
+})
+
+const URL_BASE = '/api/admin/swiftpos/timeclock?venueId=A&from=2026-12-16&to=2026-12-16'
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  resetSwiftPosRouteCaches()
+  mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+  mocks.guardAccess.mockResolvedValue(null)
+  mocks.resolveSwiftPosIdentity.mockResolvedValue(OK_IDENTITY)
+  mocks.resolveClockPosition.mockResolvedValue('pos-1')
+  mocks.fetchTimeClock.mockResolvedValue(EMPTY_REPORT)
+  mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
+    Promise.resolve(venue(where.id)),
+  )
+  mocks.prisma.staff.findMany.mockResolvedValue(STAFF)
+  mocks.prisma.timeClock.findMany.mockResolvedValue([])
+  mocks.prisma.timeClock.create.mockImplementation(
+    async ({ data }: { data: Record<string, unknown> }) => ({ id: 'tc-new', ...data }),
+  )
+  mocks.prisma.timeClock.update.mockImplementation(
+    async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
+      id: where.id,
+      ...data,
+    }),
+  )
+  mocks.prisma.$transaction.mockImplementation((ops: unknown[]) => Promise.all(ops))
+})
+
+describe('GET /api/admin/swiftpos/timeclock guards + venue scope', () => {
+  it('requires a session', async () => {
+    mocks.getServerSession.mockResolvedValue(null)
+    expect((await GET(request(URL_BASE))).status).toBe(401)
+  })
+
+  it('enforces team.clocks.view', async () => {
+    mocks.guardAccess.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 }),
+    )
+    const res = await GET(request(URL_BASE))
+    expect(res.status).toBe(403)
+    expect(mocks.guardAccess).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'team.clocks.view')
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+  })
+
+  it('locks a manager to their validated active venue and refuses another', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+
+    const ok = await GET(
+      request('/api/admin/swiftpos/timeclock?from=2026-12-16&to=2026-12-16', {
+        'admin-active-venue': 'B',
+      }),
+    )
+    expect(ok.status).toBe(200)
+    expect((await ok.json()).venueId).toBe('B')
+
+    const refused = await GET(
+      request(URL_BASE, { 'admin-active-venue': 'B' }),
+    )
+    expect(refused.status).toBe(403)
+    expect(mocks.prisma.venue.findUnique).toHaveBeenCalledTimes(1)
+  })
+
+  it('requires a venue for an ADMIN on ALL VENUES and refuses inaccessible venues', async () => {
+    const all = await GET(
+      request('/api/admin/swiftpos/timeclock?from=2026-12-16&to=2026-12-16', {
+        'admin-active-venue': 'all',
+      }),
+    )
+    expect(all.status).toBe(400)
+    expect((await all.json()).error).toBe('VENUE IS REQUIRED')
+
+    const inaccessible = await GET(
+      request('/api/admin/swiftpos/timeclock?venueId=C&from=2026-12-16&to=2026-12-16'),
+    )
+    expect(inaccessible.status).toBe(403)
+    expect(mocks.fetchTimeClock).not.toHaveBeenCalled()
+  })
+
+  it('validates the date range and returns 404 for a missing venue', async () => {
+    const bad = await GET(
+      request('/api/admin/swiftpos/timeclock?venueId=A&from=2026-12-32&to=2026-12-16'),
+    )
+    expect(bad.status).toBe(400)
+
+    const reversed = await GET(
+      request('/api/admin/swiftpos/timeclock?venueId=A&from=2026-12-17&to=2026-12-16'),
+    )
+    expect(reversed.status).toBe(400)
+    expect(mocks.fetchTimeClock).not.toHaveBeenCalled()
+
+    mocks.prisma.venue.findUnique.mockResolvedValue(null)
+    const missing = await GET(request(URL_BASE))
+    expect(missing.status).toBe(404)
+  })
+
+  it('returns 400 when SwiftPOS is not connected and 409 on an identity mismatch', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(venue('A', { swiftPosBaseUrl: null }))
+    const notConnected = await GET(request(URL_BASE))
+    expect(notConnected.status).toBe(400)
+    expect((await notConnected.json()).error).toContain('SWIFTPOS NOT CONNECTED')
+
+    mocks.prisma.venue.findUnique.mockResolvedValue(venue('A'))
+    mocks.resolveSwiftPosIdentity.mockResolvedValue({
+      status: 'MISMATCH',
+      service: 'OtherPOS',
+      apiVersion: '1',
+      authMode: 'none',
+      message: 'NOT A SWIFTDOSNET ENDPOINT',
+      canProceed: false,
+    })
+    const blocked = await GET(request(URL_BASE))
+    expect(blocked.status).toBe(409)
+    expect((await blocked.json()).error).toBe('NOT A SWIFTDOSNET ENDPOINT')
+    expect(mocks.fetchTimeClock).not.toHaveBeenCalled()
+  })
+
+  it('maps a vendor auth failure and an unavailable vendor to the shared 502 bodies', async () => {
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_INVALID'),
+    )
+    const auth = await GET(request(URL_BASE))
+    const authBody = await auth.json()
+    expect(auth.status).toBe(502)
+    expect(authBody.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(authBody.authFailed).toBe(true)
+    expect(authBody.vendorCode).toBe('AUTH_INVALID')
+
+    mocks.fetchTimeClock.mockRejectedValueOnce(new Error('connection refused'))
+    const down = await GET(request(URL_BASE))
+    expect(down.status).toBe(502)
+    expect((await down.json()).error).toContain('COULD NOT REACH SWIFTDOSNET')
+  })
+})
+
+describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () => {
+  const REPORT = parseTimeClockReport({
+    sources: { touch: { state: 'live', note: null }, sales: { provider: 'sqlserver' } },
+    live: [
+      {
+        id: 12,
+        clockingGuid: 'guid-live',
+        source: 'live',
+        clerk: 17,
+        clerkName: 'Jane Doe',
+        clockOn: '2026-12-16 08:00:00',
+        clockOff: null,
+        breaks: [],
+        location: 1,
+        locationName: 'MAIN BAR',
+        role: 'BARISTA',
+      },
+      { id: 13, clerk: 55, clerkName: 'NEW PERSON', clockOn: '2026-12-16 08:00:00' },
+      { id: 14, clerk: 99, clerkName: 'DUP PERSON', clockOn: '2026-12-16 08:00:00' },
+    ],
+    committed: [
+      {
+        id: 9001,
+        clockingGuid: 'GUID-NEW',
+        clerk: 17,
+        clerkName: 'Jane Doe',
+        clockOn: '2026-12-16 08:00:00',
+        clockOff: '2026-12-16 16:30:00',
+        breaks: [
+          { start: '2026-12-16 12:00:00', end: '2026-12-16 12:30:00' },
+          { start: '2026-12-16 15:00:00', end: '2026-12-16 15:15:00' },
+        ],
+        shiftNotes: '  note here  ',
+      },
+      {
+        id: 9002,
+        clockingGuid: 'GUID-UPD',
+        clerk: 18,
+        clerkName: 'John Smith',
+        clockOn: '2026-12-16 09:00:00',
+        clockOff: '2026-12-16 17:00:00',
+        breaks: [{ start: '2026-12-16 13:00:00', end: '2026-12-16 13:30:00' }],
+        shiftNotes: 'UPDATED NOTE',
+      },
+      {
+        id: 9003,
+        clockingGuid: 'GUID-APP',
+        clerk: 18,
+        clerkName: 'John Smith',
+        clockOn: '2026-12-16 07:00:00',
+        clockOff: '2026-12-16 15:00:00',
+      },
+      { id: 9004, clockingGuid: 'GUID-77', clerk: 77, clerkName: 'UNKNOWN', clockOn: '2026-12-16 08:00:00' },
+      { id: 9005, clockingGuid: 'GUID-BAD', clerk: 17, clockOn: 'not a time' },
+    ],
+    truncated: { live: false, committed: true },
+  })
+
+  it('returns live clocks + unmatched clerks and imports committed rows idempotently', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(REPORT)
+    mocks.prisma.timeClock.findMany.mockResolvedValue([
+      {
+        id: 'tc-upd',
+        swiftPosClockId: 'guid-upd',
+        approvalStatus: 'PENDING',
+        deletedAt: null,
+        clockOut: null,
+        breaksMinutes: 0,
+        note: null,
+        isActive: true,
+      },
+      {
+        id: 'tc-app',
+        swiftPosClockId: 'guid-app',
+        approvalStatus: 'APPROVED',
+        deletedAt: null,
+        clockOut: new Date('2026-12-16T03:00:00.000Z'),
+        breaksMinutes: 0,
+        note: null,
+        isActive: false,
+      },
+    ])
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toContain('no-store')
+    expect(body).toMatchObject({
+      venueId: 'A',
+      venueName: 'VENUE A',
+      from: '2026-12-16',
+      to: '2026-12-16',
+      timezone: 'Pacific/Auckland',
+      cached: false,
+      touch: { state: 'live', note: null },
+    })
+    expect(body.live).toHaveLength(1)
+    expect(body.live[0]).toMatchObject({
+      staffId: 's1',
+      staffName: 'JANE DOE',
+      source: 'live',
+      clockOn: '2026-12-15T19:00:00.000Z',
+      clockOnLocal: '08:00',
+      locationName: 'MAIN BAR',
+      role: 'BARISTA',
+      breakState: 'WORKING',
+    })
+    expect(body.unmatchedClerks).toEqual([
+      {
+        clerk: '55',
+        clerkName: 'NEW PERSON',
+        sources: ['live'],
+        reason: 'UNMATCHED',
+        candidateCount: 0,
+      },
+      {
+        clerk: '77',
+        clerkName: 'UNKNOWN',
+        sources: ['committed'],
+        reason: 'UNMATCHED',
+        candidateCount: 0,
+      },
+      {
+        clerk: '99',
+        clerkName: 'DUP PERSON',
+        sources: ['live'],
+        reason: 'AMBIGUOUS',
+        candidateCount: 2,
+      },
+    ])
+
+    expect(mocks.prisma.timeClock.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { venueId: 'A', swiftPosClockId: { in: ['guid-new', 'guid-upd', 'guid-app'] } },
+      }),
+    )
+    expect(mocks.resolveClockPosition).toHaveBeenCalledWith(
+      's1',
+      'A',
+      new Date('2026-12-15T19:00:00.000Z'),
+    )
+    expect(mocks.prisma.timeClock.create).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.timeClock.create).toHaveBeenCalledWith({
+      data: {
+        staffId: 's1',
+        venueId: 'A',
+        positionId: 'pos-1',
+        clockIn: new Date('2026-12-15T19:00:00.000Z'),
+        clockOut: new Date('2026-12-16T03:30:00.000Z'),
+        isActive: false,
+        geoValid: true,
+        note: 'note here',
+        source: 'SWIFTPOS',
+        approvalStatus: 'PENDING',
+        breaksMinutes: 45,
+        swiftPosClockId: 'guid-new',
+      },
+    })
+    expect(mocks.prisma.timeClock.update).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.timeClock.update).toHaveBeenCalledWith({
+      where: { id: 'tc-upd' },
+      data: {
+        clockOut: new Date('2026-12-16T04:00:00.000Z'),
+        isActive: false,
+        breaksMinutes: 30,
+        note: 'UPDATED NOTE',
+      },
+    })
+    expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(1)
+    expect(body.import).toMatchObject({
+      committed: 3,
+      created: 1,
+      updated: 1,
+      unchanged: 0,
+      truncated: true,
+    })
+    expect(body.import.skipped).toEqual([
+      expect.objectContaining({ swiftPosClockId: 'guid-app', reason: 'APPROVED' }),
+      expect.objectContaining({ swiftPosClockId: 'guid-bad', reason: 'INVALID' }),
+    ])
+    // GUID is the stored identity, never the vendor integer id.
+    expect(body.import.skipped[0]).not.toHaveProperty('id')
+  })
+
+  it('imports an open committed row as an active session and never stores a vendor id fallback in lieu of the GUID', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        committed: [
+          {
+            id: 9002,
+            clerk: 18,
+            clockOn: '2026-12-16 09:00:00',
+            clockOff: null,
+            breaks: [],
+          },
+        ],
+      }),
+    )
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(mocks.prisma.timeClock.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        staffId: 's2',
+        clockOut: null,
+        isActive: true,
+        source: 'SWIFTPOS',
+        approvalStatus: 'PENDING',
+        swiftPosClockId: '9002',
+        breaksMinutes: 0,
+        note: null,
+      }),
+    })
+    expect(body.import).toMatchObject({ committed: 1, created: 1, updated: 0 })
+  })
+
+  it('does not rewrite a re-synced row that is already current (no duplicate, no update)', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        committed: [
+          {
+            id: 9001,
+            clockingGuid: 'GUID-IDEM',
+            clerk: 17,
+            clockOn: '2026-12-16 08:00:00',
+            clockOff: '2026-12-16 16:00:00',
+            breaks: [],
+          },
+        ],
+      }),
+    )
+    mocks.prisma.timeClock.findMany.mockResolvedValueOnce([])
+    mocks.prisma.timeClock.findMany.mockResolvedValueOnce([
+      {
+        id: 'tc-1',
+        swiftPosClockId: 'guid-idem',
+        approvalStatus: 'PENDING',
+        deletedAt: null,
+        clockOut: new Date('2026-12-16T03:00:00.000Z'),
+        breaksMinutes: 0,
+        note: null,
+        isActive: false,
+      },
+    ])
+
+    const first = await GET(request(URL_BASE))
+    expect((await first.json()).import).toMatchObject({ created: 1, updated: 0, unchanged: 0 })
+    expect(mocks.prisma.timeClock.create).toHaveBeenCalledTimes(1)
+
+    const second = await GET(request(URL_BASE))
+    const secondBody = await second.json()
+    expect(secondBody.import).toMatchObject({ created: 0, updated: 0, unchanged: 1 })
+    expect(mocks.prisma.timeClock.create).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.timeClock.update).not.toHaveBeenCalled()
+    expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('GET /api/admin/swiftpos/timeclock vendor cache', () => {
+  it('serves a repeated read from cache with original fetchedAt, still runs guards, and ?refresh=1 bypasses', async () => {
+    const first = await GET(request(URL_BASE))
+    const firstBody = await first.json()
+    const second = await GET(request(URL_BASE))
+    const secondBody = await second.json()
+
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    expect(firstBody.cached).toBe(false)
+    expect(secondBody.cached).toBe(true)
+    expect(secondBody.fetchedAt).toBe(firstBody.fetchedAt)
+    expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(1)
+    expect(mocks.getServerSession).toHaveBeenCalledTimes(2)
+    expect(mocks.resolveSwiftPosIdentity).toHaveBeenCalledTimes(2)
+
+    await GET(request(`${URL_BASE}&refresh=1`))
+    expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(2)
+  })
+
+  it('misses for a different range, venue or credential fingerprint', async () => {
+    await GET(request(URL_BASE))
+    await GET(request('/api/admin/swiftpos/timeclock?venueId=A&from=2026-12-15&to=2026-12-16'))
+    await GET(request('/api/admin/swiftpos/timeclock?venueId=B&from=2026-12-16&to=2026-12-16'))
+    expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(3)
+
+    mocks.prisma.venue.findUnique.mockResolvedValueOnce(
+      venue('A', {
+        swiftPosAuthMode: 'TOKEN',
+        swiftPosAuthToken: encryptSecret('sdos_TimeClockTokenA'),
+      }),
+    )
+    await GET(request(URL_BASE))
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosAuthMode: 'TOKEN',
+        swiftPosAuthToken: encryptSecret('sdos_TimeClockTokenB'),
+      }),
+    )
+    await GET(request(URL_BASE))
+    expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(5)
+  })
+
+  it('does not cache a vendor failure', async () => {
+    mocks.fetchTimeClock.mockRejectedValueOnce(new Error('connection refused'))
+    const failed = await GET(request(URL_BASE))
+    expect(failed.status).toBe(502)
+
+    mocks.fetchTimeClock.mockResolvedValue(EMPTY_REPORT)
+    const second = await GET(request(URL_BASE))
+    expect(second.status).toBe(200)
+    expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(2)
+  })
+})

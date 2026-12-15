@@ -71,7 +71,9 @@ an unreachable target until it is re-saved.
 | Auth errors | `401 { error: "AUTH_REQUIRED" \| "AUTH_INVALID" }`, `403 { error: "SCOPE_DENIED" }` |
 
 Endpoints HHH consumes: `/api/version`, `/api/lookups`, `/api/products`,
-`/api/analytics/sales`, `/api/analytics/covers`, `/api/table-tracking/kitchen-dockets`.
+`/api/analytics/sales`, `/api/analytics/covers`, `/api/table-tracking/kitchen-dockets`
+and `/api/timeclock` (#397, paired SwiftDOSnet#64 — live Touch open clocks plus
+committed main-DB clocks in a date range).
 The connection check additionally probes **`/api/health`** (the vendor's own per-source
 freshness verdict) with **`/api/status`** (`lastSyncAt`) as the fallback.
 `/api/diagnostics` is **not** part of the HHH contract and is never called.
@@ -317,8 +319,8 @@ writes; no token is revealed or managed from HHH.
 ### Auth errors
 
 Every call surfaces a vendor `401 { error: "AUTH_REQUIRED" | "AUTH_INVALID" }`
-or `403 { error: "SCOPE_DENIED" }` as a typed failure. The six admin surfaces
-(health, sales, covers, staff, menu-links, dockets) return **502**
+or `403 { error: "SCOPE_DENIED" }` as a typed failure. The admin surfaces
+(health, sales, covers, staff, menu-links, dockets, timeclock) return **502**
 `AUTH FAILED — CHECK THE SWIFTPOS TOKEN` with `authFailed: true` (and
 `vendorCode`), never a generic reachability error and never the vendor body.
 DOCKETS stops its auto-refresh (default 5 s; venue setting 5–60 s) on an auth
@@ -614,6 +616,52 @@ shared cache keeps several browsers to roughly one vendor read per window.
 - **Deploy:** additive `prisma db push` only (one new table reusing the
   `KitchenStatus` enum); no backfill or data migration. No SwiftPOS writes and
   no stock posting.
+
+### Staff clocks in the Clocks tab (#397)
+
+`GET /api/admin/swiftpos/timeclock?venueId=&from=&to=` (guard `team.clocks.view`,
+venue-scoped via `requireScopedVenueId`, connection + identity guard before the
+~15 s fingerprint-keyed cache, `?refresh=1` bypass) reads SwiftDOSnet's
+`GET /api/timeclock` (paired **Smartcile/SwiftDOSnet#64**; the endpoint is not
+live yet, so HHH parses tolerantly and the Clocks UI fails soft with a POS
+status notice while local clocks still work):
+
+- **Live Touch clocks = read-only.** `ClerkTimeClockTable` rows with
+  `ClockOff IS NULL` are matched to staff by `Staff.swiftPosId` (trim/uppercase;
+  a duplicate code is reported **AMBIGUOUS** and never silently picked) and shown
+  in the Clocks tab's **ON SHIFT NOW (SWIFTPOS)** strip with clock-on, elapsed
+  time, location/role, break state and the `Live` / `Snapshot` source marker.
+  A snapshot fallback is labelled `SNAPSHOT — NOT LIVE` so it is never trusted as
+  live data. Live clocks are not date-clipped (an overnight open shift from
+  yesterday still shows).
+- **Committed clocks = idempotent import into HOSPO `TimeClock`.** Matched
+  main-DB rows in the inclusive venue-local range are upserted keyed on
+  `TimeClock.swiftPosClockId` = `ClockingGUID` (fallback vendor `ID` when the
+  GUID is absent/empty). New rows are `source: SWIFTPOS`, `approvalStatus:
+  PENDING` (the existing manager approval still gates payroll), `clockOut: null`
+  + `isActive: true` when the committed row is open, `breaksMinutes` from the
+  three break pairs (complete pairs only), `note` from `ShiftNotes`, and the
+  paid role resolved from the day's roster. Existing **PENDING** rows update
+  `clockOut` / breaks / note in place only when they changed; existing
+  **APPROVED** / **REJECTED** / soft-deleted rows are skipped and reported.
+  A re-sync never duplicates. Completed SwiftPOS rows appear in the Clocks table
+  from local `TimeClock` with a `SWIFTPOS` source badge and remain editable /
+  approvable like any other clock (ALL / HOSPO / SWIFTPOS source filter).
+- **Unmatched clerks** (live or committed) cannot import; they are returned and
+  shown in an **UNMATCHED CLERKS** strip with clerk number/name and a shortcut
+  to `/admin/settings?tab=swiftpos` (Settings → SWIFT POS → STAFF SYNC).
+- **Empty / error states.** The route returns the usual friendly 400 (not
+  connected), 409 (identity blocked) and 502 (`swiftPosFailureResponse`, auth
+  message); the UI shows `NOT CONNECTED` / `AUTH FAILED` / `UNAVAILABLE` without
+  breaking local clocks. Empty committed data shows
+  `NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)` (Touch commit is POS key
+  #145 + the Sales Processing Service run).
+- **Schema (additive):** `ClockSource` gains `SWIFTPOS`;
+  `TimeClock.swiftPosClockId String?` with `@@unique([venueId, swiftPosClockId])`.
+  Deploy is additive `prisma db push` only — no migration or backfill. Nothing
+  is written to SwiftPOS; local `TimeClock` / approval / payroll behaviour is
+  unchanged, and the dashboard `LIVE_STAFF` widget does not consume live
+  SwiftPOS clocks (imported rows flow through `TimeClock` automatically).
 
 ### Dashboard sales by location (#315)
 

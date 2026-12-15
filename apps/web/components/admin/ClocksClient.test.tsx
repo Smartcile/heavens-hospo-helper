@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
 }))
 
 import { ClocksClient } from '@/components/admin/ClocksClient'
+import type { SwiftPosTimeClockResponse } from '@/lib/swiftpos-timeclock'
 
 const row = {
   id: 'tc1',
@@ -28,18 +29,49 @@ const row = {
   },
 }
 
+const EMPTY_SWIFTPOS: SwiftPosTimeClockResponse = {
+  venueId: 'v1',
+  venueName: 'VENUE V1',
+  from: '2026-08-10',
+  to: '2026-08-10',
+  timezone: 'Pacific/Auckland',
+  fetchedAt: '2026-08-10T00:00:00.000Z',
+  cached: false,
+  touch: { state: 'live', note: null },
+  live: [],
+  unmatchedClerks: [],
+  import: { committed: 0, created: 0, updated: 0, unchanged: 0, skipped: [], truncated: false },
+}
+
+type MockReply = { __reply: true; status: number; body: unknown }
+function reply(status: number, body: unknown): MockReply {
+  return { __reply: true, status, body }
+}
+function isReply(value: unknown): value is MockReply {
+  return Boolean(value && typeof value === 'object' && (value as MockReply).__reply === true)
+}
+
 function mockFetch(routes: Record<string, unknown>) {
   return vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown) => {
     const u = String(url)
     const hit = Object.entries(routes).find(([key]) => u.includes(key))
-    return { ok: true, json: async () => (hit ? hit[1] : []) } as Response
+    const value = hit ? hit[1] : []
+    if (isReply(value)) {
+      return {
+        ok: value.status >= 200 && value.status < 300,
+        status: value.status,
+        json: async () => value.body,
+      } as Response
+    }
+    return { ok: true, status: 200, json: async () => value } as Response
   })
 }
 
-const routes = (clocks: unknown, positions: unknown = []) => ({
+const routes = (clocks: unknown, positions: unknown = [], swiftpos: unknown = EMPTY_SWIFTPOS) => ({
   '/api/admin/staff': [],
   '/api/admin/positions': positions,
   '/api/admin/timeclock?': clocks,
+  '/api/admin/swiftpos/timeclock': swiftpos,
 })
 
 describe('ClocksClient', () => {
@@ -117,5 +149,229 @@ describe('ClocksClient', () => {
 
     fireEvent.click(screen.getByText('GROUP'))
     await waitFor(() => expect(screen.getAllByText('BARISTA').length).toBe(2))
+  })
+
+  it('shows the SwiftPOS live ON SHIFT NOW strip with elapsed, break state and source marker', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      live: [
+        {
+          id: '12',
+          clockingGuid: 'guid-live',
+          source: 'live',
+          clerk: '17',
+          clerkName: 'JANE DOE',
+          staffId: 's9',
+          staffName: 'JANE DOE',
+          clockOn: '2026-08-09T20:00:00.000Z',
+          clockOnLocal: '08:00',
+          elapsedMinutes: 125,
+          breakState: 'ON_BREAK',
+          breakSinceLocal: '10:00',
+          location: '1',
+          locationName: 'MAIN BAR',
+          role: 'BARISTA',
+          roleId: '2',
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/ON SHIFT NOW \(SWIFTPOS\) — 1/)).toBeDefined()
+    expect(screen.getByText('JANE DOE')).toBeDefined()
+    expect(screen.getByText(/CLOCK ON 08:00/)).toBeDefined()
+    expect(screen.getByText(/ELAPSED 2H 5M/)).toBeDefined()
+    expect(screen.getByText(/MAIN BAR · BARISTA/)).toBeDefined()
+    expect(screen.getByText(/ON BREAK SINCE 10:00/)).toBeDefined()
+    expect(screen.getByText('LIVE')).toBeDefined()
+  })
+
+  it('flags a snapshot fallback and never presents it as live', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      touch: { state: 'snapshot', note: 'live touch unavailable' },
+      live: [
+        {
+          id: '13',
+          clockingGuid: null,
+          source: 'snapshot',
+          clerk: '17',
+          clerkName: 'JANE DOE',
+          staffId: 's9',
+          staffName: 'JANE DOE',
+          clockOn: '2026-08-09T20:00:00.000Z',
+          clockOnLocal: '08:00',
+          elapsedMinutes: 60,
+          breakState: 'WORKING',
+          breakSinceLocal: null,
+          location: null,
+          locationName: null,
+          role: null,
+          roleId: null,
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('SNAPSHOT — NOT LIVE')).toBeDefined()
+    expect(screen.getByText(/SOURCE SNAPSHOT/)).toBeDefined()
+    expect(screen.getByText('SNAPSHOT')).toBeDefined()
+    expect(screen.queryByText('LIVE')).toBeNull()
+  })
+
+  it('shows the empty-committed notice when SwiftPOS has no live or committed clocks', async () => {
+    mockFetch(routes([]))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(
+      await screen.findByText('NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)'),
+    ).toBeDefined()
+  })
+
+  it('shows a SWIFTPOS source badge on imported rows and filters local clocks by source', async () => {
+    const swiftRow = {
+      ...row,
+      id: 'tc2',
+      source: 'SWIFTPOS',
+      staff: {
+        ...row.staff,
+        firstName: 'SWIFT',
+        lastName: 'CLOCK',
+      },
+    }
+    mockFetch(routes([row, swiftRow]))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findByText('SWIFT CLOCK')
+    const swiftTr = screen.getByText('SWIFT CLOCK').closest('tr') as HTMLElement
+    const liamTr = screen.getByText('LIAM HEAVEN').closest('tr') as HTMLElement
+    expect(within(swiftTr).getByText('SWIFTPOS')).toBeDefined()
+    expect(within(liamTr).queryByText('SWIFTPOS')).toBeNull()
+
+    fireEvent.click(screen.getByText('HOSPO'))
+    await waitFor(() => {
+      expect(screen.queryByText('SWIFT CLOCK')).toBeNull()
+      expect(screen.getByText('LIAM HEAVEN')).toBeDefined()
+      expect(screen.getByText(/TOTAL ROWS: 1/)).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByText('SWIFTPOS'))
+    await waitFor(() => {
+      expect(screen.getByText('SWIFT CLOCK')).toBeDefined()
+      expect(screen.queryByText('LIAM HEAVEN')).toBeNull()
+    })
+  })
+
+  it('lists unmatched clerks with the Staff Sync shortcut', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      unmatchedClerks: [
+        {
+          clerk: '55',
+          clerkName: 'NEW PERSON',
+          sources: ['live', 'committed'],
+          reason: 'UNMATCHED',
+          candidateCount: 0,
+        },
+        {
+          clerk: '99',
+          clerkName: 'DUP PERSON',
+          sources: ['live'],
+          reason: 'AMBIGUOUS',
+          candidateCount: 2,
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('UNMATCHED CLERKS — 2')).toBeDefined()
+    expect(screen.getByText(/CLERK #55 — NEW PERSON/)).toBeDefined()
+    expect(screen.getByText(/LIVE \+ COMMITTED/)).toBeDefined()
+    expect(screen.getByText(/AMBIGUOUS — 2 STAFF MATCH/)).toBeDefined()
+    const link = screen.getByText('SETTINGS → SWIFT POS → STAFF SYNC')
+    expect(link.getAttribute('href')).toBe('/admin/settings?tab=swiftpos')
+  })
+
+  it('keeps local clocks working and shows NOT CONNECTED when SwiftPOS is unconfigured', async () => {
+    mockFetch(
+      routes(
+        [row],
+        [],
+        reply(400, { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' }),
+      ),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('NOT CONNECTED')).toBeDefined()
+    expect(screen.getByText(/LOCAL HOSPO CLOCKS ARE UNAFFECTED/)).toBeDefined()
+    await waitFor(() => {
+      expect(screen.getByText(/LIAM HEAVEN/)).toBeDefined()
+    })
+  })
+
+  it('shows AUTH FAILED and UNAVAILABLE notices on SwiftPOS errors', async () => {
+    mockFetch(
+      routes(
+        [],
+        [],
+        reply(502, { error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN', authFailed: true }),
+      ),
+    )
+    const first = render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    expect(await screen.findByText('AUTH FAILED')).toBeDefined()
+    expect(screen.getByText('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')).toBeDefined()
+    first.unmount()
+    vi.restoreAllMocks()
+
+    mockFetch(routes([], [], reply(502, { error: 'COULD NOT REACH SWIFTDOSNET: refused' })))
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    expect(await screen.findByText('UNAVAILABLE')).toBeDefined()
+    expect(screen.getByText(/COULD NOT REACH SWIFTDOSNET/)).toBeDefined()
+  })
+
+  it('shows the import summary + skipped rows and refreshes local clocks after a new import', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      import: {
+        committed: 1,
+        created: 1,
+        updated: 0,
+        unchanged: 0,
+        skipped: [
+          {
+            swiftPosClockId: 'guid-app',
+            clerk: '18',
+            clerkName: 'JOHN SMITH',
+            staffName: 'JOHN SMITH',
+            reason: 'APPROVED',
+          },
+        ],
+        truncated: false,
+      },
+    }
+    const fetchSpy = mockFetch(routes([row], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(
+      await screen.findByText(/IMPORT — 1 NEW · 0 UPDATED · 0 UNCHANGED · 1 SKIPPED \(1 APPROVED\)/),
+    ).toBeDefined()
+    expect(screen.getByText(/SKIPPED APPROVED — JOHN SMITH/)).toBeDefined()
+
+    await waitFor(() => {
+      const localCalls = fetchSpy.mock.calls.filter(([url]) =>
+        String(url).includes('/api/admin/timeclock?'),
+      )
+      expect(localCalls.length).toBeGreaterThanOrEqual(2)
+    })
   })
 })
