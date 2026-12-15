@@ -428,6 +428,10 @@ model Venue {
   // Live kitchen dockets client poll interval in seconds (#312). Additive; a
   // hand-edited DB value is clamped to 5–60 on read and validated on write.
   swiftPosDocketRefreshSeconds Int     @default(5)
+  // Dashboard SwiftPOS sales-by-location widget refresh cadence in minutes
+  // (#315). 1-60, default 5; validated on PUT /api/admin/venues/[id] and
+  // clamped on read.
+  swiftPosSalesRefreshMinutes Int?    @default(5)
   // Cached result of the last SwiftDOSnet connection check (identity handshake
   // + /api/lookups reachability). `swiftPosLastCheck` is the JSON snapshot;
   // null = never checked. See SOP-SWIFTPOS.md.

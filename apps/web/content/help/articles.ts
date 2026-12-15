@@ -56,6 +56,7 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<li><strong>TRAINING STATUS</strong> — people with missing or out-of-date guides.</li>',
       '<li><strong>PAR / STOCK ALERTS</strong> and <strong>FOOD SAFETY ALERTS</strong> — items below par and any open safety alert.</li>',
       '<li><strong>LIVE FLOOR</strong> — who is clocked in right now.</li>',
+      '<li><strong>SALES TODAY — BY LOCATION</strong> — today’s SwiftPOS sales per POS location (gross GST inclusive, net, receipts and average) with the POS full-set totals. Location chips filter the card and are remembered for your login; a truncated or partial vendor report is flagged and never shown as complete. The card refreshes on the venue’s configured cadence (Settings → SWIFT POS → SALES REFRESH (MIN), default 5 minutes) and pauses while the tab is hidden. It is shown only with the inventory view grant; on ALL VENUES an admin sees SELECT A VENUE.</li>',
       '<li><strong>ROOM CLASHES</strong> — imported iVvy sessions or blockouts that overlap a live local booking or BEO.</li>',
       '<li><strong>MISSED TASKS — 7 DAYS</strong> — jobs that were due but never completed.</li>',
       '<li><strong>RECENT ACTIVITY</strong> and <strong>BY DEPARTMENT</strong> — the latest changes and a department-by-department progress split.</li>',

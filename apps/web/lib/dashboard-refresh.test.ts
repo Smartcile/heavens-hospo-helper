@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   LOCAL_REFRESH_INTERVAL_MS,
   clampSwiftPosRefreshMinutes,
+  fastestRefreshIntervalMs,
   formatLastUpdated,
   formatRefreshFailed,
   initialSourceSnapshot,
   isLiveSource,
+  parseSwiftPosRefreshMinutes,
   resolveRefreshIntervals,
   selectDueSources,
   sourceFailure,
@@ -26,6 +28,21 @@ describe('refresh interval resolution', () => {
     expect(clampSwiftPosRefreshMinutes(2.6)).toBe(3)
   })
 
+  it('parses the stored refresh setting strictly: blank/null → 5, whole 1–60, else error', () => {
+    expect(parseSwiftPosRefreshMinutes(null)).toEqual({ ok: true, minutes: 5 })
+    expect(parseSwiftPosRefreshMinutes(undefined)).toEqual({ ok: true, minutes: 5 })
+    expect(parseSwiftPosRefreshMinutes('')).toEqual({ ok: true, minutes: 5 })
+    expect(parseSwiftPosRefreshMinutes('   ')).toEqual({ ok: true, minutes: 5 })
+    expect(parseSwiftPosRefreshMinutes(1)).toEqual({ ok: true, minutes: 1 })
+    expect(parseSwiftPosRefreshMinutes(60)).toEqual({ ok: true, minutes: 60 })
+    expect(parseSwiftPosRefreshMinutes('15')).toEqual({ ok: true, minutes: 15 })
+    for (const invalid of [0, 61, -1, 5.5, '2.5', 'abc', true, false, {}]) {
+      const parsed = parseSwiftPosRefreshMinutes(invalid)
+      expect(parsed.ok).toBe(false)
+      if (!parsed.ok) expect(parsed.error).toContain('1 TO 60 MINUTES')
+    }
+  })
+
   it('resolves local ~60 s and SwiftPOS minutes to ms', () => {
     expect(swiftPosRefreshIntervalMs()).toBe(5 * 60_000)
     expect(swiftPosRefreshIntervalMs(1)).toBe(60_000)
@@ -41,6 +58,18 @@ describe('refresh interval resolution', () => {
     expect(isLiveSource({ key: 'layout', intervalMs: null })).toBe(false)
     expect(isLiveSource({ key: 'bad', intervalMs: 0 })).toBe(false)
     expect(isLiveSource({ key: 'dashboard', intervalMs: 60_000 })).toBe(true)
+  })
+
+  it('resolves the fastest live source interval for the header cadence', () => {
+    expect(fastestRefreshIntervalMs([])).toBeNull()
+    expect(
+      fastestRefreshIntervalMs([
+        { key: 'layout', intervalMs: null },
+        { key: 'local', intervalMs: 60_000 },
+        { key: 'sales', intervalMs: 300_000 },
+      ]),
+    ).toBe(60_000)
+    expect(fastestRefreshIntervalMs([{ key: 'sales', intervalMs: 300_000 }])).toBe(300_000)
   })
 })
 

@@ -35,6 +35,42 @@ export function swiftPosRefreshIntervalMs(minutes?: number | null): number {
   return clampSwiftPosRefreshMinutes(minutes) * 60_000
 }
 
+export type SwiftPosRefreshParseResult =
+  | { ok: true; minutes: number }
+  | { ok: false; error: string }
+
+/**
+ * Strict write validation for `Venue.swiftPosSalesRefreshMinutes` (#315):
+ * null / undefined / blank fall back to the 5-minute default; a whole number
+ * from 1 to 60 is accepted; anything else is an error so the route can 422.
+ * Hand-edited stored values are clamped on read by `clampSwiftPosRefreshMinutes`.
+ */
+export function parseSwiftPosRefreshMinutes(value: unknown): SwiftPosRefreshParseResult {
+  const error = `SALES REFRESH MUST BE A WHOLE NUMBER FROM ${SWIFTPOS_MIN_REFRESH_MINUTES} TO ${SWIFTPOS_MAX_REFRESH_MINUTES} MINUTES`
+  if (value === null || value === undefined) {
+    return { ok: true, minutes: SWIFTPOS_DEFAULT_REFRESH_MINUTES }
+  }
+  if (typeof value === 'string' && value.trim() === '') {
+    return { ok: true, minutes: SWIFTPOS_DEFAULT_REFRESH_MINUTES }
+  }
+  let n: number
+  if (typeof value === 'number') {
+    n = value
+  } else if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    n = Number(value.trim())
+  } else {
+    return { ok: false, error }
+  }
+  if (
+    !Number.isInteger(n) ||
+    n < SWIFTPOS_MIN_REFRESH_MINUTES ||
+    n > SWIFTPOS_MAX_REFRESH_MINUTES
+  ) {
+    return { ok: false, error }
+  }
+  return { ok: true, minutes: n }
+}
+
 export interface DashboardRefreshIntervals {
   localMs: number
   swiftPosMs: number
@@ -50,6 +86,22 @@ export function resolveRefreshIntervals(swiftPosMinutes?: number | null): Dashbo
 
 export function isLiveSource(source: RefreshSource): boolean {
   return typeof source.intervalMs === 'number' && Number.isFinite(source.intervalMs) && source.intervalMs > 0
+}
+
+/**
+ * The coordinator's active tick cadence: the shortest live source interval.
+ * The dashboard header `LAST UPDATED` follows sources on this cadence; a
+ * slower vendor widget (e.g. SwiftPOS sales, default 5 min) stamps its own
+ * `LAST UPDATED` and must not hold the header clock back.
+ */
+export function fastestRefreshIntervalMs(sources: readonly RefreshSource[]): number | null {
+  let fastest: number | null = null
+  for (const source of sources) {
+    if (!isLiveSource(source)) continue
+    const ms = source.intervalMs as number
+    if (fastest === null || ms < fastest) fastest = ms
+  }
+  return fastest
 }
 
 /**

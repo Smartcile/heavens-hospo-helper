@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { shouldPoll } from '@/lib/use-live-refresh'
 import {
+  fastestRefreshIntervalMs,
   isLiveSource,
   selectDueSources,
   sourceFailure,
@@ -254,13 +255,17 @@ export function useDashboardRefresh<M extends Record<string, UnknownSourceDef>>(
     }
   }, [sources, runDue, runSource])
 
-  const liveKeys = liveSourcesOf(sources).map((source) => source.key)
+  const liveSources = liveSourcesOf(sources)
+  const fastestMs = fastestRefreshIntervalMs(liveSources)
   let lastUpdatedAt: number | null = null
   let hasError = false
-  for (const key of liveKeys) {
-    const snapshot = snapshots[key]
+  for (const source of liveSources) {
+    const snapshot = snapshots[source.key]
     if (!snapshot) continue
     if (snapshot.error !== null) hasError = true
+    // Slower vendor sources stamp their own card timestamp; the header follows
+    // the fastest live cadence so a 5-minute sales widget cannot freeze it.
+    if (fastestMs !== null && source.intervalMs !== fastestMs) continue
     if (snapshot.lastUpdatedAt !== null && (lastUpdatedAt === null || snapshot.lastUpdatedAt < lastUpdatedAt)) {
       lastUpdatedAt = snapshot.lastUpdatedAt
     }

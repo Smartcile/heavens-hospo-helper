@@ -591,6 +591,13 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   clerk, with optional location/terminal/clerk/table filters, an optional
   comparison window and a previous/delta table. Covers are a receipt-header
   fact (counter and takeaway receipts carry none); null ratios show as `—`.
+- **Dashboard sales by location / SALES REFRESH (MIN)** — the dashboard
+  **SALES TODAY — BY LOCATION** widget shows today's SwiftPOS sales per POS
+  location (gross GST inclusive, net, receipts, average) with client-side
+  location chips saved per login. The venue sets **SALES REFRESH (MIN)** in
+  Settings → SWIFT POS (default 5, 1–60 minutes); manual REFRESH bypasses the
+  ~60 s server cache and the widget shows PARTIAL/TRUNCATED honestly. Hidden
+  without `ops.inventory.view`; ADMIN on ALL VENUES sees SELECT A VENUE.
 - **STAFF SYNC** — pull the POS clerks and LINK them to staff (setting
   `Staff.swiftPosId`, and the worker PIN from the clerk id when the staff has no
   PIN) or CREATE a floor profile (clerk number as the PIN). A daily 07:00

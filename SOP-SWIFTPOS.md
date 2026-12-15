@@ -571,6 +571,39 @@ the tab is hidden, refreshes on visibility/focus, and its manual **REFRESH**
 sends `?refresh=1` to bypass the server cache. There is no SSE hub — the 4 s
 shared cache keeps several browsers to roughly one vendor read per window.
 
+### Dashboard sales by location (#315)
+
+`GET /api/admin/swiftpos/sales/summary` is the read-only feed for the dashboard
+**SALES TODAY — BY LOCATION** widget. It reads
+`GET /api/analytics/sales?groupBy=location&from=<today>&to=<today>` where
+`<today>` is the venue-local **trading day** from `Venue.swiftPosTradingDayStart`
+(default 06:00; date-only vendor bounds, same caveat as §6). Guards run in order:
+session → `ops.inventory.view` → strict `requireScopedVenueId` (MANAGER locked
+to the active venue; ADMIN on ALL VENUES gets `state: 'SELECT_VENUE'`, never the
+home venue) → grant at the resolved venue → venue/trading day → identity check
+BEFORE the shared ~60 s route cache (venue + date + non-secret connection
+fingerprint, success-only, single-flight, `?refresh=1` bypass, original
+`fetchedAt` plus `cached`). Expected states are 200 `{ state }`: `OK`,
+`NOT_CONFIGURED` (no URL), `SELECT_VENUE`, `AUTH_FAILED` (identity blocked or
+vendor 401/403), `ERROR` (contract drift); a vendor 5xx/network failure is 502.
+Rows are normalised from `{ key, label, gross, net, gst, receipts, qty, avg }`;
+the vendor `totals` always win and a truncated 1,000-row location page is never
+summed into a "complete" total (missing vendor totals on a truncated page sets
+`partial: true`). A response whose `groupBy` is not `location` is refused, never
+rendered as locations. `locationOptions` come from the cached health/lookups
+snapshot. No token or base URL leaves the server and nothing is written to
+SwiftPOS.
+
+`Venue.swiftPosSalesRefreshMinutes` (default **5**, whole minutes 1–60, validated
+on `PUT /api/admin/venues/[id]` as **SALES REFRESH (MIN)**, clamped on read) sets
+the widget's poll cadence. The dashboard's #374 coordinator keeps its shared
+60 s tick for local sources and fetches this route only when the venue cadence
+is due, pauses when hidden, and manual **REFRESH** sends `?refresh=1`. The
+slower source stamps the card's own `LAST UPDATED` and does not hold the
+dashboard header clock back. Location filter chips are client-side and saved
+per user in `Staff.dashboardLayout.settings.swiftposSales.locations` (empty =
+all), including on a settings-only layout save.
+
 ---
 
 ## 7 · HHH setup
@@ -589,6 +622,8 @@ shared cache keeps several browsers to roughly one vendor read per window.
    the location/terminal filter list.
 5. SALES / COVERS / STAFF SYNC / MENU LINKS / DOCKETS work as before. Optionally set
    **DOCKET REFRESH (S)** (default 5, range 5–60) for the kitchen dockets poll.
+   Optionally set **SALES REFRESH (MIN)** (default 5, range 1–60) for the dashboard
+   sales-by-location widget.
 6. Rotation: use the **TOKEN ROTATION** panel and follow §5.
 
 There is **no public hostname**. The base URL is the API-only filter endpoint on

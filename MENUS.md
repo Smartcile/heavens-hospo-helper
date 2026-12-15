@@ -556,6 +556,59 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   venue + query + connection fingerprint, success-only, `?refresh=1` bypass,
   original `fetchedAt` preserved). Read-only; no new token, schema or env var.
 
+### Built (dashboard sales by location, 2026-12 — #315)
+
+- **Dashboard → SALES TODAY — BY LOCATION** (`SWIFTPOS_SALES`, half-width, after
+  TODAY'S ORDERS): today's SwiftPOS sales grouped by POS location from
+  SwiftDOSnet `GET /api/analytics/sales?groupBy=location&from=<trading-day>&to=<trading-day>`.
+  Shows the vendor full-set total gross (GST inclusive), net, receipts and
+  average plus per-location rows. Location chips come from the cached
+  `/api/lookups` options and filter the card client-side; the selection is
+  persisted per user in `Staff.dashboardLayout.settings.swiftposSales.locations`
+  (empty = all). Filtered totals are summed from the selected rows only, never
+  from the all-location vendor totals. `COMPLETE` / `PARTIAL` / `TRUNCATED` is
+  shown honestly: a truncated row page still uses the vendor `totals` for the
+  all-locations figures, and a truncated page missing vendor totals is marked
+  partial/incomplete. Hidden without `ops.inventory.view`; ADMIN on ALL VENUES
+  sees SELECT A VENUE; no URL, identity blocked, auth failure and vendor outage
+  states are handled without fake empty sales. `LAST UPDATED` is the vendor
+  read time (venue timezone) and failures keep the last good data.
+- **`Venue.swiftPosSalesRefreshMinutes Int? @default(5)`** (additive): the
+  widget refresh cadence in whole minutes 1–60, validated on
+  `PUT /api/admin/venues/[id]` (blank/null → 5, invalid → 422), clamped on
+  read, edited in Settings → SWIFT POS as **SALES REFRESH (MIN)**. The #374
+  coordinator keeps its 60 s shared tick for local sources and fetches the
+  summary only when this cadence is due; manual REFRESH sends `?refresh=1`.
+  The slow source does not hold the dashboard header `LAST UPDATED` back.
+- **`lib/swiftpos-grouped.ts`** (pure): `parseGroupedSales` (camel/Pascal
+  tolerant, rows/totals/truncated, missing/null numbers, malformed rows
+  dropped, `groupBy` mismatch flagged so day rows are never rendered as
+  locations; declared `truncated` wins, otherwise a 1,000-row page is
+  truncated), `sumGroupedSalesRows` and `summariseGroupedSales` (vendor
+  `totals` always win; truncated rows are never summed into a complete total).
+- **`lib/swiftpos.server.ts` `fetchGroupedSales`** + reusable
+  `lib/swiftpos-sales-summary.server.ts` `runSwiftPosLocationSales`
+  (connection/Bearer auth reused; vendor 401/403 → AUTH_FAILED, 5xx/network →
+  502 unavailable, groupBy contract drift → ERROR; read-only, no vendor
+  writes).
+- **Route `GET /api/admin/swiftpos/sales/summary`**: session → `guardAccess`
+  (`ops.inventory.view`) → strict `requireScopedVenueId` (MANAGER venue-locked;
+  ADMIN ALL VENUES → 200 `{ state: 'SELECT_VENUE' }`, never the home venue) →
+  `canAccessAtVenue` at the returned venue → venue-local trading day from
+  `swiftPosTradingDayStart` → identity guard BEFORE the ~60 s shared route
+  cache (venue + date + non-secret connection fingerprint, success-only,
+  single-flight, `?refresh=1` bypass, `fetchedAt`/`cached`) → today's location
+  rows + totals + cached location options + `refreshMinutes`. Expected states
+  are 200 `{ state }`: `OK`, `NOT_CONFIGURED`, `SELECT_VENUE`, `AUTH_FAILED`,
+  `ERROR`; vendor 5xx is 502. Token/base URL never leave the server.
+- **`lib/swiftpos-sales-summary.ts`** (pure): summary response classifier,
+  location filter helpers and average per receipt; `parseDashboardLayout` now
+  parses/keeps `settings` backward-compatibly and `isDefaultDashboardLayout`
+  protects settings-only saves in `PUT /api/admin/dashboard/layout`.
+  Tests: `swiftpos-grouped`, `swiftpos-sales-summary`, summary route, layout
+  route, `SwiftPosSalesWidget`, `DashboardClient`, `SwiftPosSalesClient`,
+  venues `[id]` PUT.
+
 ### Live smoke test (2026-10-29)
 
 SwiftDOSnet (`swiftdosnet-web` + `swiftdosnet-postgres` + `swiftpos-sql`) was

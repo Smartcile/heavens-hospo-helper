@@ -14,6 +14,11 @@ const STATS = {
 
 const OVERDUE = { days: 7, totalMissed: 0, items: [] }
 
+const SUMMARY_NOT_CONFIGURED = {
+  state: 'NOT_CONFIGURED',
+  error: 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS',
+}
+
 // Show ONLY the requested widget so the other blocks (which need a full
 // dashboard payload) never render.
 
@@ -24,6 +29,7 @@ function mockFetch(extra: Record<string, unknown>, order: string[] = ['ATTENTION
     const json = (d: unknown) => Promise.resolve({ ok: true, json: () => Promise.resolve(d) })
     if (u.includes('/api/admin/dashboard/layout')) return json({ order, hidden })
     if (u.includes('/api/admin/dashboard/widgets')) return json(extra)
+    if (u.includes('/api/admin/swiftpos/sales/summary')) return json(SUMMARY_NOT_CONFIGURED)
     if (u.includes('/api/admin/overdue')) return json(OVERDUE)
     if (u.includes('/api/admin/dashboard')) return json(STATS)
     return json(null)
@@ -437,6 +443,7 @@ describe('DashboardClient — SwiftPOS data health (#373) and live dockets (#372
       const json = (d: unknown) => Promise.resolve({ ok: true, json: () => Promise.resolve(d) })
       if (u.includes('/api/admin/dashboard/layout')) return json({ order: options.order, hidden })
       if (u.includes('/api/admin/dashboard/widgets')) return json(options.extra)
+      if (u.includes('/api/admin/swiftpos/sales/summary')) return json(SUMMARY_NOT_CONFIGURED)
       if (u.includes('/api/admin/swiftpos/dockets')) return json(DOCKETS_RESPONSE)
       if (u.includes('/api/admin/overdue')) return json(OVERDUE)
       if (u.includes('/api/admin/dashboard')) return json(STATS)
@@ -510,6 +517,7 @@ describe('DashboardClient — refresh coordinator (#374)', () => {
       const ok = (d: unknown) => Promise.resolve({ ok: true, json: () => Promise.resolve(d) })
       if (u.includes('/api/admin/dashboard/layout')) return ok({ order, hidden })
       if (u.includes('/api/admin/dashboard/widgets')) return ok(state.extra)
+      if (u.includes('/api/admin/swiftpos/sales/summary')) return ok(SUMMARY_NOT_CONFIGURED)
       if (u.includes('/api/admin/overdue')) return ok(OVERDUE)
       if (u.endsWith('/api/admin/dashboard')) {
         if (state.failStats) return Promise.reject(new Error('network down'))
@@ -693,8 +701,9 @@ describe('DashboardClient — refresh coordinator (#374)', () => {
     await flush()
     // The dockets source waits for the widgets payload's SwiftPOS config before
     // fetching, and the widgets request never settles in this test. The live
-    // staff source (#369) is non-blocking and launches immediately.
-    expect(liveSignals).toHaveLength(4)
+    // staff (#369) and sales summary (#315) sources are non-blocking and launch
+    // immediately alongside the three blocking live sources.
+    expect(liveSignals).toHaveLength(5)
     expect(liveSignals.every((signal) => !signal.aborted)).toBe(true)
 
     unmount()
@@ -751,6 +760,9 @@ describe('DashboardClient — live dockets source logic (#372)', () => {
         })
       if (u.includes('/api/admin/dashboard/layout')) return respond(200, { order, hidden })
       if (u.includes('/api/admin/dashboard/widgets')) return respond(200, options.extra)
+      if (u.includes('/api/admin/swiftpos/sales/summary')) {
+        return respond(200, SUMMARY_NOT_CONFIGURED)
+      }
       if (u.includes('/api/admin/swiftpos/dockets')) {
         const next = options.dockets[Math.min(index, options.dockets.length - 1)]
         index += 1
@@ -883,6 +895,9 @@ describe('DashboardClient — live dockets source logic (#372)', () => {
         })
       if (u.includes('/api/admin/dashboard/layout')) return respond(200, { order, hidden })
       if (u.includes('/api/admin/dashboard/widgets')) return respond(200, CONFIGURED_EXTRA)
+      if (u.includes('/api/admin/swiftpos/sales/summary')) {
+        return respond(200, SUMMARY_NOT_CONFIGURED)
+      }
       if (u.includes('/api/admin/swiftpos/dockets')) {
         docketsCalls += 1
         docketsUrls.push(u)
@@ -966,6 +981,9 @@ describe('DashboardClient — live staff widget source (#369)', () => {
         return respond(LIVE_STAFF_VIEW)
       }
       if (u.includes('/api/admin/dashboard/widgets')) return respond({ swiftPosHealth: null })
+      if (u.includes('/api/admin/swiftpos/sales/summary')) {
+        return respond(SUMMARY_NOT_CONFIGURED)
+      }
       if (u.includes('/api/admin/overdue')) return respond(OVERDUE)
       if (u.endsWith('/api/admin/dashboard')) return respond(STATS)
       return respond(null)
@@ -1051,5 +1069,258 @@ describe('DashboardClient — live staff widget source (#369)', () => {
     fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
     expect(screen.getByRole('button', { name: /LIVE STAFF/ })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /LIVE FLOOR/ })).toBeNull()
+  })
+})
+
+describe('DashboardClient — SwiftPOS sales-by-location widget source (#315)', () => {
+  function setVisibility(value: 'visible' | 'hidden') {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+  }
+
+  const SALES_VIEW = {
+    venueId: 'v1',
+    venueName: 'TEST VENUE',
+    date: '2026-12-15',
+    timezone: 'UTC',
+    tradingDay: {
+      date: '2026-12-15',
+      start: '06:00',
+      label: 'TRADING DAY 2026-12-15 · 06:00–06:00',
+    },
+    fetchedAt: '2026-12-15T09:05:00.000Z',
+    cached: false,
+    refreshMinutes: 5,
+    rows: [
+      {
+        key: '1',
+        label: 'MAIN BAR',
+        gross: 600,
+        net: 521.74,
+        gst: 78.26,
+        receipts: 12,
+        qty: 20,
+        avg: 50,
+      },
+      {
+        key: '2',
+        label: 'UPSTAIRS',
+        gross: 400,
+        net: 347.83,
+        gst: 52.17,
+        receipts: 8,
+        qty: 10,
+        avg: 50,
+      },
+    ],
+    totals: {
+      gross: 1000,
+      net: 869.57,
+      gst: 130.43,
+      receipts: 20,
+      qty: 30,
+      avg: 50,
+    },
+    locationOptions: [
+      { id: '1', name: 'MAIN BAR' },
+      { id: '2', name: 'UPSTAIRS' },
+    ],
+    truncated: false,
+    partial: false,
+    complete: true,
+  }
+
+  function salesFetch(options: {
+    order: string[]
+    settings?: unknown
+    hiddenOverride?: string[]
+    summary: () => { status: number; body: unknown }
+  }) {
+    const hidden =
+      options.hiddenOverride ??
+      DASHBOARD_WIDGETS.filter((w) => !options.order.includes(w.id)).map((w) => w.id)
+    const summaryUrls: string[] = []
+    const layoutPuts: unknown[] = []
+    const fn = vi.fn((url: string, init?: { method?: string; body?: string }) => {
+      const u = String(url)
+      const respond = (status: number, body: unknown) =>
+        Promise.resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          json: () => Promise.resolve(body),
+        })
+      if (u.includes('/api/admin/dashboard/layout')) {
+        if (init?.method === 'PUT') {
+          const parsed = JSON.parse(String(init.body))
+          layoutPuts.push(parsed)
+          return respond(200, { layout: parsed })
+        }
+        return respond(200, {
+          order: options.order,
+          hidden,
+          ...(options.settings ? { settings: options.settings } : {}),
+        })
+      }
+      if (u.includes('/api/admin/dashboard/widgets')) return respond(200, { swiftPosHealth: null })
+      if (u.includes('/api/admin/swiftpos/sales/summary')) {
+        summaryUrls.push(u)
+        const next = options.summary()
+        return respond(next.status, next.body)
+      }
+      if (u.includes('/api/admin/dashboard/live-staff')) return respond(403, {})
+      if (u.includes('/api/admin/overdue')) return respond(200, OVERDUE)
+      if (u.endsWith('/api/admin/dashboard')) return respond(200, STATS)
+      return respond(200, null)
+    })
+    return { fn, summaryUrls, layoutPuts }
+  }
+
+  async function flush() {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  }
+
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 15, 9, 5, 0))
+    setVisibility('visible')
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    setVisibility('visible')
+  })
+
+  it('renders the summary widget, polls on its cadence and forces refresh=1 on manual REFRESH', async () => {
+    const { fn, summaryUrls } = salesFetch({
+      order: ['SWIFTPOS_SALES'],
+      summary: () => ({ status: 200, body: { state: 'OK', ...SALES_VIEW, refreshMinutes: 2 } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    expect(screen.getByText('SALES TODAY — BY LOCATION')).toBeTruthy()
+    expect(screen.getAllByText('MAIN BAR').length).toBeGreaterThan(0)
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+    expect(summaryUrls).toEqual(['/api/admin/swiftpos/sales/summary'])
+
+    // Local sources tick every 60 s, but the summary honours the venue's
+    // refreshMinutes (2 min here).
+    await advance(60_000)
+    expect(summaryUrls).toHaveLength(1)
+    await advance(60_000)
+    expect(summaryUrls).toHaveLength(2)
+    expect(summaryUrls[1]).toBe('/api/admin/swiftpos/sales/summary')
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /REFRESH/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(summaryUrls).toHaveLength(3)
+    expect(summaryUrls[2]).toBe('/api/admin/swiftpos/sales/summary?refresh=1')
+  })
+
+  it('hides the widget from the grid and CUSTOMIZE without ops.inventory.view and never fetches it', async () => {
+    const { fn, summaryUrls } = salesFetch({
+      order: ['ATTENTION', 'SWIFTPOS_SALES'],
+      summary: () => ({ status: 200, body: { state: 'OK', ...SALES_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" unavailableWidgetIds={['SWIFTPOS_SALES']} />)
+    await flush()
+
+    expect(screen.queryByText('SALES TODAY — BY LOCATION')).toBeNull()
+    expect(summaryUrls).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    expect(screen.queryByRole('button', { name: /SALES TODAY — BY LOCATION/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /ATTENTION NEEDED/ })).toBeTruthy()
+  })
+
+  it('skips polling the summary route while the widget is hidden in CUSTOMIZE', async () => {
+    const { fn, summaryUrls } = salesFetch({
+      order: ['ATTENTION', 'SWIFTPOS_SALES'],
+      hiddenOverride: DASHBOARD_WIDGETS.filter((w) => w.id !== 'ATTENTION').map((w) => w.id),
+      summary: () => ({ status: 200, body: { state: 'OK', ...SALES_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    await flush()
+    expect(summaryUrls).toHaveLength(0)
+    expect(screen.queryByText('SALES TODAY — BY LOCATION')).toBeNull()
+
+    await advance(300_000)
+    expect(summaryUrls).toHaveLength(0)
+  })
+
+  it('persists location chips in the layout settings (settings-only save)', async () => {
+    const { fn, layoutPuts } = salesFetch({
+      order: ['SWIFTPOS_SALES'],
+      summary: () => ({ status: 200, body: { state: 'OK', ...SALES_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'UPSTAIRS' }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(layoutPuts).toHaveLength(1)
+    expect(layoutPuts[0]).toMatchObject({
+      order: ['SWIFTPOS_SALES', ...DASHBOARD_WIDGETS.map((w) => w.id).filter((id) => id !== 'SWIFTPOS_SALES')],
+      hidden: expect.any(Array),
+      settings: { swiftposSales: { locations: ['2'] } },
+    })
+    expect(screen.queryByText(/\$600\.00/)).toBeNull()
+    expect(screen.getAllByText(/\$400\.00/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('UPSTAIRS').length).toBeGreaterThan(0)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'ALL' }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(layoutPuts).toHaveLength(2)
+    expect(layoutPuts[1]).toMatchObject({ settings: { swiftposSales: { locations: [] } } })
+  })
+
+  it('keeps the last good summary and shows a warning after a failed refresh', async () => {
+    let fail = false
+    const { fn, summaryUrls } = salesFetch({
+      order: ['SWIFTPOS_SALES'],
+      summary: () =>
+        fail
+          ? { status: 502, body: { state: 'ERROR', error: 'COULD NOT REACH SWIFTDOSNET' } }
+          : { status: 200, body: { state: 'OK', ...SALES_VIEW } },
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    expect(screen.getAllByText('MAIN BAR').length).toBeGreaterThan(0)
+
+    fail = true
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /REFRESH/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(summaryUrls).toHaveLength(2)
+    expect(summaryUrls[1]).toBe('/api/admin/swiftpos/sales/summary?refresh=1')
+    expect(screen.getAllByText('MAIN BAR').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('REFRESH FAILED — SHOWING 09:05 DATA').length).toBeGreaterThan(0)
+    expect(screen.queryByText('LOADING')).toBeNull()
   })
 })

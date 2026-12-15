@@ -319,6 +319,27 @@ describe('useDashboardRefresh', () => {
     expect(result.current.sources.live.lastUpdatedAt).toBeGreaterThan(initialAt as number)
   })
 
+  it('keeps the header timestamp on the fastest live cadence while a slower source waits', async () => {
+    const fast = vi.fn(async () => 'fast')
+    const slow = vi.fn(async () => 'slow')
+    const sources: Record<string, DashboardSourceDef<unknown>> = {
+      fast: { intervalMs: 1_000, load: fast },
+      slow: { intervalMs: 5_000, load: slow },
+    }
+    const { result } = renderHook(() => useDashboardRefresh(sources))
+    await flush()
+    const initialAt = result.current.lastUpdatedAt
+    expect(initialAt).not.toBeNull()
+
+    await advance(1_000)
+    expect(fast).toHaveBeenCalledTimes(2)
+    expect(slow).toHaveBeenCalledTimes(1)
+    // The slow source stays at the old apply time but does not hold the
+    // header clock back; the header follows the fastest live cadence.
+    expect(result.current.sources.slow.lastUpdatedAt).toBe(initialAt)
+    expect(result.current.lastUpdatedAt).toBeGreaterThan(initialAt as number)
+  })
+
   it('keeps the header timestamp at the oldest live source when one refresh fails', async () => {
     const a = vi.fn(async () => 'a')
     const b = vi

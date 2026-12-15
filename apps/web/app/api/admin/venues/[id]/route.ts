@@ -6,6 +6,7 @@ import { resolveAvailabilityPresets, parseAvailabilityCutoff } from '@/lib/avail
 import { parseVenueWorkerSessionMinutes } from '@/lib/worker-session-timeout'
 import { normaliseSwiftPosBaseUrl, normaliseSwiftPosAuthMode, normaliseSwiftPosToken } from '@/lib/swiftpos-connection'
 import { parseDocketRefreshSeconds } from '@/lib/swiftpos-dockets'
+import { parseSwiftPosRefreshMinutes } from '@/lib/dashboard-refresh'
 import {
   normaliseSwiftPosSalesPullTime,
   normaliseSwiftPosTradingDayStart,
@@ -34,7 +35,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   const body = await req.json()
-  const { name, address, timezone, isActive, loadedRosterUrl, googleCalendarUrl, icalFeedUrl, calendarImportEnabled, swiftPosBaseUrl, swiftPosAuthMode, swiftPosAuthToken, clearSwiftPosAuthToken, swiftPosDocketRefreshSeconds, swiftPosTradingDayStart, swiftPosSalesPullTime, externalRefreshMinutes, availabilityLockDays, availabilityCutoff, availabilityPresets, staffCanDeleteAvailabilityComments, workerSessionTimeoutMinutes, sharingEnabled, sharedWooVenueId, sharedIvvyVenueId, latitude, longitude, locationLabel, weatherEnabled } = body
+  const { name, address, timezone, isActive, loadedRosterUrl, googleCalendarUrl, icalFeedUrl, calendarImportEnabled, swiftPosBaseUrl, swiftPosAuthMode, swiftPosAuthToken, clearSwiftPosAuthToken, swiftPosDocketRefreshSeconds, swiftPosSalesRefreshMinutes, swiftPosTradingDayStart, swiftPosSalesPullTime, externalRefreshMinutes, availabilityLockDays, availabilityCutoff, availabilityPresets, staffCanDeleteAvailabilityComments, workerSessionTimeoutMinutes, sharingEnabled, sharedWooVenueId, sharedIvvyVenueId, latitude, longitude, locationLabel, weatherEnabled } = body
 
   const data: Record<string, unknown> = {}
   // Integration settings — editable by an admin or the venue's own manager.
@@ -121,6 +122,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
     const parsed = parseDocketRefreshSeconds(swiftPosDocketRefreshSeconds)
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
     data.swiftPosDocketRefreshSeconds = parsed.seconds
+  }
+  // Dashboard sales-by-location widget refresh (#315): whole minutes 1-60
+  // (default 5). Blank/null falls back to 5; anything else is a 422. The
+  // summary route clamps the stored value too.
+  if (swiftPosSalesRefreshMinutes !== undefined) {
+    const parsed = parseSwiftPosRefreshMinutes(swiftPosSalesRefreshMinutes)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
+    data.swiftPosSalesRefreshMinutes = parsed.minutes
   }
   // Trading day + scheduled sales pull (#123): strict HH:mm; blank falls back
   // to the defaults (06:00 / 06:05), malformed input is a 422 with no write.

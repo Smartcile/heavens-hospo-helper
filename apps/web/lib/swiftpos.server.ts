@@ -12,6 +12,10 @@ import {
 import { parseProducts, type SwiftPosProduct } from '@/lib/swiftpos-products'
 import { parseKitchenDockets, type KitchenDocket } from '@/lib/swiftpos-dockets'
 import {
+  parseGroupedSales,
+  type SwiftPosGroupedSalesReport,
+} from '@/lib/swiftpos-grouped'
+import {
   buildCoversQueryParams,
   parseCoversReport,
   type CoversQuery,
@@ -313,6 +317,33 @@ export async function fetchClerkSales(
   const raw = await getJson(connection, `/api/analytics/sales?${params.toString()}`)
   const parsed = parseClerkSalesReport(raw)
   return { rows: parsed.rows, totals: parsed.totals, truncated: parsed.truncated }
+}
+
+export interface GroupedSalesQuery {
+  groupBy: string
+  from: string
+  to: string
+}
+
+/**
+ * Pull a grouped sales report from SwiftDOSnet (#315 / #370):
+ * GET {base}/api/analytics/sales?groupBy=<group>&from=&to=.
+ * The parser is tolerant (camel/Pascal) and flags a response `groupBy` that
+ * does not match the request; the vendor silently falls back to `day` for an
+ * unknown group. Throws `SwiftPosHttpError` so auth (401/403) stays
+ * distinguishable from an outage. Read-only: nothing is written to the vendor.
+ */
+export async function fetchGroupedSales(
+  value: SwiftPosConnection | string,
+  query: GroupedSalesQuery,
+): Promise<SwiftPosGroupedSalesReport> {
+  const connection = asSwiftPosConnection(value)
+  const params = new URLSearchParams()
+  params.set('groupBy', query.groupBy)
+  params.set('from', query.from)
+  params.set('to', query.to)
+  const raw = await getJson(connection, `/api/analytics/sales?${params.toString()}`)
+  return parseGroupedSales(raw, query.groupBy)
 }
 
 /**

@@ -3,6 +3,7 @@ import {
   PRODUCT_MAX_PAGES,
   fetchClerkSales,
   fetchCoversReport,
+  fetchGroupedSales,
   fetchKitchenDockets,
   fetchLookups,
   fetchProductSales,
@@ -408,6 +409,97 @@ describe('fetchClerkSales', () => {
     const outage = await fetchClerkSales(CONNECTION, '2026-12-15', '2026-12-15').catch(
       (e: unknown) => e,
     )
+    expect(isSwiftPosAuthFailure(outage)).toBe(false)
+    expect((outage as Error).message).toContain('SQL is down')
+  })
+})
+
+describe('fetchGroupedSales', () => {
+  const TOKEN = 'sdos_GroupedSalesToken1234'
+  const CONNECTION = {
+    baseUrl: 'http://swift:5080/',
+    authMode: 'TOKEN' as const,
+    authToken: TOKEN,
+  }
+
+  it('requests groupBy=location for the inclusive day range with the auth header', async () => {
+    const calls: { url: string; init?: RequestInit }[] = []
+    globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      return Promise.resolve(
+        jsonResponse({
+          groupBy: 'location',
+          rows: [
+            {
+              Key: '1',
+              Label: 'MAIN BAR',
+              Gross: 250,
+              Net: 217.39,
+              Gst: 32.61,
+              Receipts: 8,
+              Qty: 14,
+              Avg: 31.25,
+            },
+          ],
+          totals: { Gross: 250, Net: 217.39, Gst: 32.61, Receipts: 8, Qty: 14, Avg: 31.25 },
+          truncated: false,
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const result = await fetchGroupedSales(CONNECTION, {
+      groupBy: 'location',
+      from: '2026-12-15',
+      to: '2026-12-15',
+    })
+
+    expect(result.groupBy).toBe('location')
+    expect(result.groupByMismatch).toBe(false)
+    expect(result.rows).toEqual([
+      {
+        key: '1',
+        label: 'MAIN BAR',
+        gross: 250,
+        net: 217.39,
+        gst: 32.61,
+        receipts: 8,
+        qty: 14,
+        avg: 31.25,
+      },
+    ])
+    expect(result.totals?.gross).toBe(250)
+    expect(result.truncated).toBe(false)
+    expect(calls).toHaveLength(1)
+    const params = new URL(calls[0].url).searchParams
+    expect(calls[0].url.startsWith('http://swift:5080/api/analytics/sales?')).toBe(true)
+    expect(params.get('groupBy')).toBe('location')
+    expect(params.get('from')).toBe('2026-12-15')
+    expect(params.get('to')).toBe('2026-12-15')
+    const headers = (calls[0].init?.headers ?? {}) as Record<string, string>
+    expect(headers.Authorization).toBe(`Bearer ${TOKEN}`)
+    expect(calls[0].url).not.toContain(TOKEN)
+  })
+
+  it('maps 401 to a typed auth failure and 5xx to reachability detail', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ error: 'AUTH_REQUIRED' }, 401)),
+    ) as unknown as typeof fetch
+    const authFailure = await fetchGroupedSales(CONNECTION, {
+      groupBy: 'location',
+      from: '2026-12-15',
+      to: '2026-12-15',
+    }).catch((e: unknown) => e)
+    expect(authFailure).toBeInstanceOf(SwiftPosHttpError)
+    expect(isSwiftPosAuthFailure(authFailure)).toBe(true)
+
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ title: 'Sales unavailable', detail: 'SQL is down' }, 503)),
+    ) as unknown as typeof fetch
+    const outage = await fetchGroupedSales(CONNECTION, {
+      groupBy: 'location',
+      from: '2026-12-15',
+      to: '2026-12-15',
+    }).catch((e: unknown) => e)
     expect(isSwiftPosAuthFailure(outage)).toBe(false)
     expect((outage as Error).message).toContain('SQL is down')
   })
