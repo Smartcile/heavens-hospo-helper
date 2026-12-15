@@ -714,6 +714,12 @@ no live venue data leaves the site.
 
 - Every POS call is **read-only**. Nothing writes to SwiftPOS or SwiftDOSnet;
   stock drawdown is a report, never a deduction (#116).
+- **MENU LINKS → IMPORT (#379)** creates local `Recipe` / `InventoryItem` +
+  `MenuItem` rows from the product master already fetched by the menu-links
+  page. It makes **no extra SwiftDOSnet call** and writes nothing to SwiftPOS
+  or WooCommerce; `POST /api/admin/swiftpos/menu-links/import` is local-only,
+  one all-or-nothing transaction with a 409 conflict response and zero writes
+  on any conflict.
 - HHH supports `AUTH NONE` and `AUTH TOKEN`; production requires `AUTH TOKEN`
   and the vendor's auth build. Keep the link private: Tailscale is the chosen
   transport, the API-only filter is mandatory, and never expose SwiftDOSnet's

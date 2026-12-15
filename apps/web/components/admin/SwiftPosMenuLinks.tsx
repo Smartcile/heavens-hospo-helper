@@ -11,6 +11,10 @@ import { Select } from '@/components/ui/Select'
 import { pushToast } from '@/components/ui/Toast'
 import { SwiftPosBulkLinkModal } from '@/components/admin/SwiftPosBulkLinkModal'
 import {
+  SwiftPosImportModal,
+  type SwiftPosImportContext,
+} from '@/components/admin/SwiftPosImportModal'
+import {
   UNCATEGORISED,
   groupProductsByCategory,
   type CodeGroup,
@@ -37,6 +41,7 @@ interface Payload {
   linkedCount: number
   unlinkedCount: number
   menuItems: MenuItemRef[]
+  import?: SwiftPosImportContext
 }
 
 export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
@@ -49,6 +54,7 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [selected, setSelected] = useState<Record<string, string>>({})
   const [bulkOpen, setBulkOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
   const [unmatchedOpen, setUnmatchedOpen] = useState(true)
 
   const load = useCallback(async () => {
@@ -142,6 +148,21 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
     [data],
   )
 
+  const importInfo: SwiftPosImportContext = data?.import ?? {
+    canCreateRecipe: false,
+    canCreateStock: false,
+    recipes: [],
+    inventoryItems: [],
+    categories: [],
+  }
+  const canImport = Boolean(
+    data && (importInfo.canCreateRecipe || importInfo.canCreateStock),
+  )
+  const filteredRows = useMemo(
+    () => groups.flatMap((group) => group.rows),
+    [groups],
+  )
+
   function downloadCsv(filename: string, content: string) {
     const blob = new Blob([content], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
@@ -172,6 +193,14 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" variant="ghost" onClick={() => setBulkOpen(true)} disabled={!data}>
             BULK LINK
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setImportOpen(true)}
+            disabled={!canImport}
+          >
+            IMPORT
           </Button>
           <Button size="sm" variant="ghost" onClick={load} loading={loading}>↻ REFRESH</Button>
         </div>
@@ -417,18 +446,32 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
       )}
 
       {data && (
-        <SwiftPosBulkLinkModal
-          isOpen={bulkOpen}
-          onClose={() => setBulkOpen(false)}
-          venueId={venueId}
-          rows={data.rows}
-          menuItems={data.menuItems}
-          truncated={data.truncated}
-          onApplied={async () => {
-            setBulkOpen(false)
-            await load()
-          }}
-        />
+        <>
+          <SwiftPosBulkLinkModal
+            isOpen={bulkOpen}
+            onClose={() => setBulkOpen(false)}
+            venueId={venueId}
+            rows={data.rows}
+            menuItems={data.menuItems}
+            truncated={data.truncated}
+            onApplied={async () => {
+              setBulkOpen(false)
+              await load()
+            }}
+          />
+          <SwiftPosImportModal
+            isOpen={importOpen}
+            onClose={() => setImportOpen(false)}
+            venueId={venueId}
+            rows={filteredRows}
+            menuItems={data.menuItems}
+            importContext={importInfo}
+            onApplied={async () => {
+              setImportOpen(false)
+              await load()
+            }}
+          />
+        </>
       )}
     </div>
   )

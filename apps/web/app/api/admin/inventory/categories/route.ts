@@ -3,34 +3,10 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
-
-const BUILT_IN: { name: string; tab: string | null; showDeepFields: boolean; showEquipmentFields: boolean }[] = [
-  // FOOD
-  { name: 'PROTEIN', tab: 'FOOD', showDeepFields: true, showEquipmentFields: false },
-  { name: 'DAIRY', tab: 'FOOD', showDeepFields: true, showEquipmentFields: false },
-  { name: 'PRODUCE', tab: 'FOOD', showDeepFields: true, showEquipmentFields: false },
-  { name: 'DRY GOODS', tab: 'FOOD', showDeepFields: true, showEquipmentFields: false },
-  { name: 'BAKERY', tab: 'FOOD', showDeepFields: true, showEquipmentFields: false },
-  { name: 'CONDIMENTS', tab: 'FOOD', showDeepFields: true, showEquipmentFields: false },
-  // BEVERAGE
-  { name: 'LIQUOR', tab: 'BEVERAGE', showDeepFields: true, showEquipmentFields: false },
-  { name: 'WINE', tab: 'BEVERAGE', showDeepFields: true, showEquipmentFields: false },
-  { name: 'BEER', tab: 'BEVERAGE', showDeepFields: true, showEquipmentFields: false },
-  { name: 'SOFT DRINK', tab: 'BEVERAGE', showDeepFields: true, showEquipmentFields: false },
-  { name: 'JUICE', tab: 'BEVERAGE', showDeepFields: true, showEquipmentFields: false },
-  { name: 'COFFEE', tab: 'BEVERAGE', showDeepFields: true, showEquipmentFields: false },
-  // OTHER (equipment, utensils, etc.)
-  { name: 'CUTLERY', tab: null, showDeepFields: false, showEquipmentFields: true },
-  { name: 'GLASSWARE', tab: null, showDeepFields: false, showEquipmentFields: true },
-  { name: 'LINEN', tab: null, showDeepFields: false, showEquipmentFields: true },
-  { name: 'BARWARE', tab: null, showDeepFields: false, showEquipmentFields: true },
-  { name: 'CROCKERY', tab: null, showDeepFields: false, showEquipmentFields: true },
-  { name: 'CLEANING', tab: null, showDeepFields: false, showEquipmentFields: true },
-  { name: 'MISCELLANEOUS', tab: null, showDeepFields: false, showEquipmentFields: true },
-  { name: 'TABLES', tab: null, showDeepFields: false, showEquipmentFields: true },
-]
-
-const BUILT_IN_NAMES = BUILT_IN.map((b) => b.name)
+import {
+  BUILT_IN_INVENTORY_CATEGORY_NAMES,
+  ensureBuiltInInventoryCategories,
+} from '@/lib/inventory-category-defaults.server'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -39,13 +15,7 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   // Auto-seed any missing built-in categories
-  const current = await prisma.inventoryCategory.findMany({ where: { name: { in: BUILT_IN_NAMES }, deletedAt: null } })
-  const currentNames = new Set(current.map((c) => c.name))
-  for (const bi of BUILT_IN) {
-    if (!currentNames.has(bi.name)) {
-      await prisma.inventoryCategory.create({ data: { name: bi.name, tab: bi.tab, showDeepFields: bi.showDeepFields, showEquipmentFields: bi.showEquipmentFields, isBuiltIn: true, venueId: null } })
-    }
-  }
+  await ensureBuiltInInventoryCategories(prisma)
 
   const where: any = { deletedAt: null }
   const venueId = session.user.role === 'MANAGER'
@@ -72,7 +42,7 @@ export async function POST(req: NextRequest) {
   const venueId = session.user.role === 'MANAGER' ? session.user.venueId : (bodyVenueId || session.user.venueId)
 
   const upper = name.toUpperCase().trim()
-  if (BUILT_IN_NAMES.includes(upper)) {
+  if (BUILT_IN_INVENTORY_CATEGORY_NAMES.includes(upper)) {
     return NextResponse.json({ error: 'BUILT-IN CATEGORIES ARE SEEDED AUTOMATICALLY' }, { status: 400 })
   }
 
