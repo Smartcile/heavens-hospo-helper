@@ -574,6 +574,47 @@ the tab is hidden, refreshes on visibility/focus, and its manual **REFRESH**
 sends `?refresh=1` to bypass the server cache. There is no SSE hub — the 4 s
 shared cache keeps several browsers to roughly one vendor read per window.
 
+### Dual-feed KVS dockets — straight/table-0 sales, line states, dietary (#396)
+
+`GET /api/admin/swiftpos/dockets` is now the live KVS board feed:
+
+- **Open-table + straight sales.** Open sales still come from
+  `GET /api/table-tracking/kitchen-dockets` and remain the backward-compatible
+  `dockets` array. Completed table-0 / counter sales are an **additive**
+  `straightDockets` array read from `GET /api/table-tracking/paid-dockets`
+  (paged 100/page to a bounded cap, `truncated` reported; query sends only
+  `from`/`to`/`limit`/`page` — **never** `includeCleared`, `/clear` or
+  `/restore`). Straight tickets are labelled `COUNTER / TAKEAWAY`. `minutes=0`
+  caps paid receipts to a rolling 24 h (venue-local); open-table dockets stay
+  all open. The paid-dockets endpoint is not yet pinned in the SwiftDOSnet v1
+  contract (see Smartcile/SwiftDOSnet#63); the loader treats it tolerantly and
+  **fails soft** — paid 404/500/auth failures return the open dockets plus
+  `straight.available: false` / `straight.error`, and the board shows
+  `STRAIGHT SALES UNAVAILABLE`.
+- **HHH-local KVS states.** SwiftDOSnet has no KVS data and nothing is posted
+  back. Per-dish `COOKING` / `READY` / `SERVED` (buttons COOK / READY / SERVED)
+  live in the additive `SwiftPosDocketLineState` table keyed by
+  `(venueId, source, transactionId, lineKey)` — `lineKey` is the open `detailId`
+  or paid `lineCounter`, ids stored as strings (64-bit transaction numbers).
+  `PATCH /api/admin/swiftpos/dockets/status` requires `orders.orders.status`
+  (reads stay `orders.orders.view`), is venue-scoped, is a no-op when the status
+  is unchanged (timestamp/actor kept), and soft-deletes on `PENDING` (undo)
+  with upsert/revive. States are merged **after** the ~4 s vendor cache. A
+  straight ticket hides once every dish line is `SERVED`; open-table tickets
+  stay visible and show as DONE on the ticket filter.
+- **Dietary badges.** Local venue `MenuItem` rows are matched on `swiftPosId`
+  (trimmed, case-insensitive, live only) and `dietaryInfo` +
+  recipe-derived allergens are unioned across duplicate codes; unknown codes
+  stay neutral. The route returns an additive `dietary` map.
+- **Board.** `KitchenDocketsClient` keeps the freshness badge/refresh setting
+  and 5 s polling, and adds per-line buttons with who/when + waiting age, the
+  ALL/OPEN/DONE ticket filter, a station/print-group filter (blank =
+  UNSTATIONED), ticket age, allergen chips and the unavailable/truncated
+  notices. `canUpdate` reflects `orders.orders.status`.
+- **Deploy:** additive `prisma db push` only (one new table reusing the
+  `KitchenStatus` enum); no backfill or data migration. No SwiftPOS writes and
+  no stock posting.
+
 ### Dashboard sales by location (#315)
 
 `GET /api/admin/swiftpos/sales/summary` is the read-only feed for the dashboard

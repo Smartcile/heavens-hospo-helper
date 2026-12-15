@@ -10,7 +10,13 @@ import {
   type SwiftPosSale,
 } from '@/lib/swiftpos'
 import { parseProducts, type SwiftPosProduct } from '@/lib/swiftpos-products'
-import { parseKitchenDockets, type KitchenDocket } from '@/lib/swiftpos-dockets'
+import {
+  PAID_DOCKETS_MAX_PAGES,
+  PAID_DOCKETS_PAGE_SIZE,
+  parseKitchenDockets,
+  parsePaidDocketsPage,
+  type KitchenDocket,
+} from '@/lib/swiftpos-dockets'
 import {
   parseGroupedSales,
   type SwiftPosGroupedSalesReport,
@@ -280,6 +286,55 @@ export async function fetchKitchenDockets(
     `/api/table-tracking/kitchen-dockets${query ? `?${query}` : ''}`,
   )
   return parseKitchenDockets(raw)
+}
+
+export interface PaidDocketsFetch {
+  rows: KitchenDocket[]
+  clearedBefore: string | null
+  /** True when the page cap was hit before `hasMore` went false. */
+  truncated: boolean
+  pages: number
+  total: number
+}
+
+/**
+ * Completed table-0 / straight sales from SwiftDOSnet's
+ * `GET /api/table-tracking/paid-dockets` (#396). Read-only GET only — never
+ * sends `includeCleared` and never calls `/clear` or `/restore`. Pages
+ * 100/page up to a bounded cap and reports `truncated` rather than shipping an
+ * unbounded list. `from` / `to` are unzoned venue-local `yyyy-MM-dd HH:mm`
+ * strings from `paidDocketWindow`.
+ */
+export async function fetchPaidDockets(
+  value: SwiftPosConnection | string,
+  from: string,
+  to: string,
+): Promise<PaidDocketsFetch> {
+  const rows: KitchenDocket[] = []
+  let clearedBefore: string | null = null
+  let truncated = false
+  let total = 0
+  let pages = 0
+
+  for (let page = 1; page <= PAID_DOCKETS_MAX_PAGES; page++) {
+    const params = new URLSearchParams()
+    if (from) params.set('from', from)
+    if (to) params.set('to', to)
+    params.set('limit', String(PAID_DOCKETS_PAGE_SIZE))
+    params.set('page', String(page))
+    const parsed = parsePaidDocketsPage(
+      await getJson(value, `/api/table-tracking/paid-dockets?${params.toString()}`),
+    )
+    pages = page
+    rows.push(...parsed.rows)
+    total = Math.max(total, parsed.total, rows.length)
+    if (parsed.clearedBefore) clearedBefore = parsed.clearedBefore
+    if (!parsed.hasMore) break
+    if (parsed.rows.length === 0) break
+    if (page === PAID_DOCKETS_MAX_PAGES) truncated = true
+  }
+
+  return { rows, clearedBefore, truncated, pages, total }
 }
 
 export interface ClerkSalesFetch {

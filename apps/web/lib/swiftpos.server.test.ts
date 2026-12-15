@@ -6,6 +6,7 @@ import {
   fetchGroupedSales,
   fetchKitchenDockets,
   fetchLookups,
+  fetchPaidDockets,
   fetchProductSales,
   fetchProducts,
   fetchSwiftPosProbe,
@@ -15,6 +16,7 @@ import {
 } from '@/lib/swiftpos.server'
 import { SWIFTPOS_AUTH_FAILED_MESSAGE } from '@/lib/swiftpos-connection'
 import type { CoversQuery } from '@/lib/swiftpos-covers'
+import { PAID_DOCKETS_MAX_PAGES, PAID_DOCKETS_PAGE_SIZE } from '@/lib/swiftpos-dockets'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -193,6 +195,109 @@ describe('fetchKitchenDockets', () => {
   it('surfaces the problem detail from SwiftDOSnet', async () => {
     globalThis.fetch = vi.fn(() => Promise.resolve(jsonResponse({ title: 'Kitchen dockets are unavailable', detail: 'LIVE SQL OFFLINE' }, 500))) as unknown as typeof fetch
     await expect(fetchKitchenDockets('http://swift:5080', null, '2026-10-27 18:00')).rejects.toThrow(/LIVE SQL OFFLINE/)
+  })
+})
+
+describe('fetchPaidDockets (#396)', () => {
+  const TOKEN = 'sdos_PaidDocketsToken1234'
+  const CONNECTION = {
+    baseUrl: 'http://swift:5080/',
+    authMode: 'TOKEN' as const,
+    authToken: TOKEN,
+  }
+
+  it('GETs paid-dockets with the wall-clock window, page/limit, Bearer auth, no includeCleared and no writes', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      return Promise.resolve(
+        jsonResponse({
+          page: 1,
+          pageSize: 100,
+          total: 1,
+          totalPages: 1,
+          hasMore: false,
+          clearedBefore: '2026-12-16T09:00:00',
+          rows: [
+            {
+              transactionNumber: 501,
+              receiptNumber: 12,
+              tableNumber: 0,
+              lines: [
+                {
+                  lineCounter: 1,
+                  inventoryCode: 'COFFEE',
+                  description: 'FLAT WHITE',
+                  quantity: 1,
+                  salesInc: 6,
+                },
+              ],
+            },
+          ],
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const result = await fetchPaidDockets(CONNECTION, '2026-12-16 09:00', '2026-12-16 10:00')
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url.startsWith('http://swift:5080/api/table-tracking/paid-dockets?')).toBe(true)
+    const params = new URL(calls[0].url).searchParams
+    expect(params.get('from')).toBe('2026-12-16 09:00')
+    expect(params.get('to')).toBe('2026-12-16 10:00')
+    expect(params.get('limit')).toBe(String(PAID_DOCKETS_PAGE_SIZE))
+    expect(params.get('page')).toBe('1')
+    expect(params.get('includeCleared')).toBeNull()
+    expect(calls[0].url).not.toContain('/clear')
+    expect(calls[0].url).not.toContain('/restore')
+    expect(calls[0].url).not.toContain(TOKEN)
+    const headers = (calls[0].init?.headers ?? {}) as Record<string, string>
+    expect(headers.Authorization).toBe(`Bearer ${TOKEN}`)
+    const method = String(calls[0].init?.method ?? 'GET').toUpperCase()
+    expect(method).toBe('GET')
+
+    expect(result.rows).toHaveLength(1)
+    expect(result.rows[0]).toMatchObject({ transactionKey: '501', source: 'STRAIGHT' })
+    expect(result.clearedBefore).toBe('2026-12-16 09:00:00')
+    expect(result.truncated).toBe(false)
+    expect(result.pages).toBe(1)
+  })
+
+  it('pages while hasMore is true and reports truncation at the bounded cap', async () => {
+    const calls: string[] = []
+    globalThis.fetch = vi.fn((url: string) => {
+      calls.push(String(url))
+      const page = Number(new URL(String(url)).searchParams.get('page'))
+      return Promise.resolve(
+        jsonResponse({
+          page,
+          pageSize: 100,
+          total: 99999,
+          hasMore: true,
+          rows: [
+            {
+              transactionNumber: 500 + page,
+              lines: [{ lineCounter: 1, description: `ITEM ${page}`, quantity: 1 }],
+            },
+          ],
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const result = await fetchPaidDockets('http://swift:5080', '2026-12-16 09:00', '2026-12-16 10:00')
+    expect(calls).toHaveLength(PAID_DOCKETS_MAX_PAGES)
+    expect(result.truncated).toBe(true)
+    expect(result.pages).toBe(PAID_DOCKETS_MAX_PAGES)
+    expect(result.rows).toHaveLength(PAID_DOCKETS_MAX_PAGES)
+  })
+
+  it('surfaces the SwiftDOSnet problem detail on a 500', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ title: 'Paid dockets are unavailable', detail: 'SQL DOWN' }, 500)),
+    ) as unknown as typeof fetch
+    await expect(
+      fetchPaidDockets('http://swift:5080', '2026-12-16 09:00', '2026-12-16 10:00'),
+    ).rejects.toThrow(/SQL DOWN/)
   })
 })
 

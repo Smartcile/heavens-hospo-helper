@@ -12,9 +12,31 @@ import {
   parseHealthSources,
 } from '@/lib/swiftpos-connection'
 import { formatVenueClock } from './data-health'
+import type { KitchenStatusValue } from './kitchen-status'
+
+export type DocketSource = 'OPEN_TABLE' | 'STRAIGHT'
+
+export const DOCKET_SOURCES = ['OPEN_TABLE', 'STRAIGHT'] as const
+/** Straight / table-0 sales are labelled as counter/takeaway, never TABLE 0. */
+export const STRAIGHT_DOCKET_LABEL = 'COUNTER / TAKEAWAY'
+/**
+ * `ALL LINES` for paid receipts is capped to a rolling 24 h (venue-local) so
+ * the pass never tries to render a whole history of completed table-0 sales.
+ * Open-table dockets keep `from: null` (every line on the live open sales).
+ */
+export const STRAIGHT_DOCKET_ALL_LINES_HOURS = 24
+/** Paid-receipt paging: 100/page (vendor default) and a bounded page cap. */
+export const PAID_DOCKETS_PAGE_SIZE = 100
+export const PAID_DOCKETS_MAX_PAGES = 10
+
+export const DOCKET_ALL_STATIONS = '__ALL__'
+export const DOCKET_UNSTATIONED = '__UNSTATIONED__'
+export type DocketTicketFilter = 'ALL' | 'OPEN' | 'DONE'
 
 export interface DocketLine {
   detailId: number
+  /** Stable within-ticket key: detailId (open table) or lineCounter (paid receipt). */
+  lineKey?: string
   /** Wall-clock `yyyy-MM-dd HH:mm:ss` (SwiftDOSnet's local time). */
   addedAt: string
   inventoryCode: string
@@ -28,10 +50,19 @@ export interface DocketLine {
   system: boolean
   /** A modifier / instruction ("No ice", "Large") — nested under the item above. */
   instruction: boolean
+  /** HHH-local KVS state, merged after the vendor read (#396). */
+  status?: KitchenStatusValue
+  /** ISO instant of the last KVS change. */
+  statusAt?: string | null
+  statusById?: string | null
+  statusByName?: string | null
 }
 
 export interface KitchenDocket {
   transactionId: number
+  /** Exact vendor transaction id as a string (64-bit safe for state storage). */
+  transactionKey?: string
+  source?: DocketSource
   tableNumber: number
   tableName: string
   booking: string
@@ -40,6 +71,9 @@ export interface KitchenDocket {
   terminal: string
   /** Wall-clock `yyyy-MM-dd HH:mm:ss`. */
   opened: string
+  /** Paid receipts: completion wall-clock and receipt number (additive). */
+  saleCompleted?: string | null
+  receiptNumber?: number | null
   lines: DocketLine[]
   /**
    * Negative-quantity vendor lines (reversals/voids) excluded from `lines`.
@@ -53,6 +87,21 @@ export interface DocketWindow {
   /** `null` when the caller asked for every line on the open sales. */
   from: string | null
   to: string
+}
+
+export interface PaidDocketWindow {
+  from: string
+  to: string
+}
+
+export interface PaidDocketsPage {
+  rows: KitchenDocket[]
+  clearedBefore: string | null
+  page: number
+  pageSize: number
+  total: number
+  totalPages: number
+  hasMore: boolean
 }
 
 export const DOCKET_WINDOWS = [30, 60, 120, 0] as const
@@ -217,8 +266,10 @@ function parseLine(raw: unknown): DocketLine | null {
   const description = str(pick(r, 'description', 'Description'))
   const inventoryCode = str(pick(r, 'inventoryCode', 'InventoryCode'))
   if (!description && !inventoryCode) return null
+  const detailId = num(pick(r, 'detailId', 'DetailId', 'DetailID'))
   return {
-    detailId: num(pick(r, 'detailId', 'DetailId', 'DetailID')),
+    detailId,
+    lineKey: String(detailId),
     addedAt: str(pick(r, 'addedAt', 'AddedAt')),
     inventoryCode,
     description,
@@ -256,6 +307,8 @@ export function parseKitchenDockets(raw: unknown): KitchenDocket[] {
     if (parsedLines.length > 0 && lines.length === 0) continue
     out.push({
       transactionId,
+      transactionKey: String(transactionId),
+      source: 'OPEN_TABLE',
       tableNumber: num(pick(r, 'tableNumber', 'TableNumber')),
       tableName: str(pick(r, 'tableName', 'TableName')),
       booking: str(pick(r, 'booking', 'Booking')),
@@ -268,6 +321,174 @@ export function parseKitchenDockets(raw: unknown): KitchenDocket[] {
     })
   }
   return out
+}
+
+/**
+ * Normalise a vendor wall-clock stamp (`2026-12-16T12:34:56.123` or
+ * `2026-12-16 12:34:56`) to the unzoned `yyyy-MM-dd HH:mm:ss` form used by the
+ * docket UI. Never parses with `new Date()` — the value is local wall clock.
+ */
+export function normaliseWallClock(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const raw = value.trim()
+  if (!raw) return ''
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?/.exec(raw)
+  if (!match) return raw
+  return `${match[1]} ${match[2]}:${match[3] ?? '00'}`
+}
+
+function parsePaidLine(
+  raw: unknown,
+  fallbackAddedAt: string,
+  index: number,
+): DocketLine | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const description = str(pick(r, 'description', 'Description'))
+  const inventoryCode = str(pick(r, 'inventoryCode', 'InventoryCode'))
+  if (!description && !inventoryCode) return null
+  const rawCounter = Math.trunc(num(pick(r, 'lineCounter', 'LineCounter')))
+  const lineCounter = rawCounter > 0 ? rawCounter : index + 1
+  const soldAt = normaliseWallClock(pick(r, 'soldDateTime', 'SoldDateTime')) || fallbackAddedAt
+  const stringValue = str(pick(r, 'stringValue', 'StringValue', 'pluText', 'PluText'))
+  const stringPlu = str(pick(r, 'stringPlu', 'StringPlu'))
+  return {
+    detailId: lineCounter,
+    lineKey: String(lineCounter),
+    addedAt: soldAt,
+    inventoryCode,
+    description,
+    quantity: num(pick(r, 'quantity', 'Quantity', 'qty', 'Qty')),
+    value: num(pick(r, 'salesInc', 'SalesInc', 'value', 'Value')),
+    seat: nullableInt(pick(r, 'seat', 'Seat')),
+    clerk: nullableInt(pick(r, 'clerk', 'Clerk', 'clerkNumber', 'ClerkNumber')),
+    printGroup: str(
+      pick(r, 'printGroupDescription', 'PrintGroupDescription', 'printGroup', 'PrintGroup'),
+    ),
+    pluText: stringValue || stringPlu,
+    system: bool(pick(r, 'system', 'System')),
+    instruction: bool(pick(r, 'instruction', 'Instruction')),
+  }
+}
+
+function earliestLineAddedAt(lines: readonly DocketLine[]): string | null {
+  let earliest: string | null = null
+  let earliestMs = Number.POSITIVE_INFINITY
+  for (const line of lines) {
+    const ms = wallClockMs(line.addedAt)
+    if (ms === null || ms >= earliestMs) continue
+    earliestMs = ms
+    earliest = line.addedAt
+  }
+  return earliest
+}
+
+/** Parse one paid receipt row from `GET /api/table-tracking/paid-dockets`. */
+export function parsePaidReceipt(raw: unknown): KitchenDocket | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const transactionRaw = pick(
+    r,
+    'transactionNumber',
+    'TransactionNumber',
+    'transactionId',
+    'TransactionId',
+  )
+  const transactionKey = str(transactionRaw)
+  if (!transactionKey || transactionKey === '0') return null
+  // Refund receipts (negative sale total) never belong on the pass.
+  const saleTotalRaw = pick(r, 'saleTotal', 'SaleTotal')
+  if (saleTotalRaw !== undefined && num(saleTotalRaw) < 0) return null
+
+  const transactionId = num(transactionRaw)
+  const receiptDateTime = normaliseWallClock(pick(r, 'receiptDateTime', 'ReceiptDateTime'))
+  const saleCompleted = normaliseWallClock(pick(r, 'saleCompleted', 'SaleCompleted')) || null
+  const opened =
+    normaliseWallClock(pick(r, 'opened', 'Opened')) ||
+    normaliseWallClock(pick(r, 'saleStart', 'SaleStart')) ||
+    receiptDateTime ||
+    saleCompleted ||
+    ''
+
+  const rawLines = pick(r, 'lines', 'Lines')
+  const parsedLines = Array.isArray(rawLines)
+    ? rawLines.flatMap((l, index) => {
+        const line = parsePaidLine(l, opened || receiptDateTime, index)
+        return line ? [line] : []
+      })
+    : []
+  // Same reversal rule as open dockets: negative-qty lines are never ordered
+  // items, and a receipt left with nothing to cook (missing lines, refund-only)
+  // is dropped.
+  const lines = parsedLines.filter((line) => line.quantity >= 0)
+  if (lines.length === 0) return null
+
+  return {
+    transactionId,
+    transactionKey,
+    source: 'STRAIGHT',
+    tableNumber: num(pick(r, 'tableNumber', 'TableNumber')),
+    tableName: '',
+    booking: '',
+    covers: num(pick(r, 'adultCovers', 'AdultCovers')) + num(pick(r, 'childCovers', 'ChildCovers')),
+    clerk:
+      str(pick(r, 'clerkName', 'ClerkName')) || str(pick(r, 'clerkNumber', 'ClerkNumber')),
+    terminal:
+      str(pick(r, 'terminalName', 'TerminalName')) || str(pick(r, 'registerId', 'RegisterId')),
+    opened: opened || earliestLineAddedAt(lines) || '',
+    saleCompleted,
+    receiptNumber: nullableInt(pick(r, 'receiptNumber', 'ReceiptNumber')),
+    lines,
+    hiddenReversals: parsedLines.length - lines.length,
+  }
+}
+
+/**
+ * Parse the `GET /api/table-tracking/paid-dockets` envelope tolerantly
+ * (camel/Pascal, bare array fallback). Returns the normalised straight
+ * tickets plus paging/cleared metadata; never interprets timestamps with
+ * `new Date()`.
+ */
+export function parsePaidDocketsPage(raw: unknown): PaidDocketsPage {
+  let meta: Record<string, unknown> = {}
+  let rawRows: unknown = raw
+  if (Array.isArray(raw)) {
+    rawRows = raw
+  } else if (raw && typeof raw === 'object') {
+    meta = raw as Record<string, unknown>
+    rawRows = pick(meta, 'rows', 'Rows', 'results', 'Results', 'items', 'Items')
+    if (!Array.isArray(rawRows)) rawRows = []
+  } else {
+    rawRows = []
+  }
+
+  const rows = (rawRows as unknown[]).flatMap((entry) => {
+    const receipt = parsePaidReceipt(entry)
+    return receipt ? [receipt] : []
+  })
+
+  const page = Math.max(1, Math.trunc(num(pick(meta, 'page', 'Page'))) || 1)
+  const pageSizeRaw = Math.trunc(num(pick(meta, 'pageSize', 'PageSize')))
+  const pageSize = pageSizeRaw > 0 ? pageSizeRaw : rows.length
+  const totalRaw = pick(meta, 'total', 'Total')
+  const total =
+    totalRaw !== undefined ? Math.max(0, Math.trunc(num(totalRaw))) : rows.length
+  const totalPagesRaw = Math.trunc(num(pick(meta, 'totalPages', 'TotalPages')))
+  const totalPages =
+    totalPagesRaw > 0 ? totalPagesRaw : pageSize > 0 ? Math.ceil(total / pageSize) : 0
+  const hasMoreRaw = pick(meta, 'hasMore', 'HasMore')
+  const hasMore =
+    hasMoreRaw !== undefined
+      ? bool(hasMoreRaw)
+      : total > page * pageSize && rows.length > 0
+  const clearedBefore = normaliseWallClock(pick(meta, 'clearedBefore', 'ClearedBefore')) || null
+
+  return { rows, clearedBefore, page, pageSize, total, totalPages, hasMore }
+}
+
+/** Rows-only helper around `parsePaidDocketsPage`. */
+export function parsePaidDockets(raw: unknown): KitchenDocket[] {
+  return parsePaidDocketsPage(raw).rows
 }
 
 /** Only the windows the route accepts; anything else falls back to the default. */
@@ -298,6 +519,20 @@ function localStamp(ms: number, tz: string): string {
 export function docketWindow(nowMs: number, tz: string, minutes: number): DocketWindow {
   return {
     from: minutes > 0 ? localStamp(nowMs - minutes * 60_000, tz) : null,
+    to: localStamp(nowMs, tz),
+  }
+}
+
+/**
+ * Venue-local `from` / `to` window for paid receipts. Unlike open table
+ * dockets there is always a `from`: `minutes = 0` (ALL LINES) is capped to a
+ * rolling 24 h so completed table-0 sales never run back through history.
+ */
+export function paidDocketWindow(nowMs: number, tz: string, minutes: number): PaidDocketWindow {
+  const effectiveMinutes =
+    minutes > 0 ? minutes : STRAIGHT_DOCKET_ALL_LINES_HOURS * 60
+  return {
+    from: localStamp(nowMs - effectiveMinutes * 60_000, tz),
     to: localStamp(nowMs, tz),
   }
 }
@@ -507,6 +742,141 @@ export function formatDocketAge(minutes: number | null): string {
   const h = Math.floor(m / 60)
   const rem = m % 60
   return rem === 0 ? `${h}H` : `${h}H ${String(rem).padStart(2, '0')}M`
+}
+
+export function isDocketSource(value: unknown): value is DocketSource {
+  return value === 'OPEN_TABLE' || value === 'STRAIGHT'
+}
+
+/** Normalise a docket's source (legacy payloads without one are open tables). */
+export function docketSourceOf(
+  docket: Pick<KitchenDocket, 'source'> & { tableNumber?: number },
+): DocketSource {
+  if (docket.source === 'STRAIGHT') return 'STRAIGHT'
+  if (!docket.source && docket.tableNumber === 0) return 'STRAIGHT'
+  return 'OPEN_TABLE'
+}
+
+/** Exact transaction id as a string for the HHH-local line-state key. */
+export function docketTransactionKey(
+  docket: Pick<KitchenDocket, 'transactionKey' | 'transactionId'>,
+): string {
+  if (typeof docket.transactionKey === 'string' && docket.transactionKey.trim()) {
+    return docket.transactionKey.trim()
+  }
+  return docket.transactionId === undefined || docket.transactionId === null
+    ? ''
+    : String(docket.transactionId)
+}
+
+export function docketLineKey(
+  line: Pick<DocketLine, 'lineKey' | 'detailId'>,
+  index = 0,
+): string {
+  if (typeof line.lineKey === 'string' && line.lineKey.trim()) return line.lineKey.trim()
+  if (line.detailId !== undefined && line.detailId !== null) return String(line.detailId)
+  return String(index)
+}
+
+export function docketStateKey(
+  source: DocketSource,
+  transactionId: string,
+  lineKey: string,
+): string {
+  return `${source}:${transactionId}:${lineKey}`
+}
+
+/** Ticket header label — table-0 / straight sales read COUNTER / TAKEAWAY. */
+export function docketTicketLabel(
+  docket: Pick<KitchenDocket, 'source' | 'tableNumber' | 'tableName' | 'booking'>,
+): string {
+  if (docket.source === 'STRAIGHT' || docket.tableNumber === 0) {
+    return STRAIGHT_DOCKET_LABEL
+  }
+  return docket.booking || docket.tableName || `TABLE ${docket.tableNumber}`
+}
+
+/** Ordered dish lines (modifier/instruction and system rows are not dishes). */
+export function isDocketDishLine(
+  line: Pick<DocketLine, 'instruction' | 'system'>,
+): boolean {
+  return !line.instruction && !line.system
+}
+
+export function docketDishLines(
+  docket: Pick<KitchenDocket, 'lines'>,
+): DocketLine[] {
+  return (docket.lines ?? []).filter(isDocketDishLine)
+}
+
+/**
+ * A straight-sale ticket hides once every dish line is SERVED (anti-reshow of
+ * completed table-0 receipts still inside the vendor window). A receipt with
+ * no dish lines has nothing to cook, so it hides too.
+ */
+export function shouldHideStraightDocket(docket: Pick<KitchenDocket, 'lines'>): boolean {
+  const dishes = docketDishLines(docket)
+  return dishes.every((line) => (line.status ?? 'PENDING') === 'SERVED')
+}
+
+/** A ticket is DONE when it has dish lines and all of them are SERVED. */
+export function isDocketTicketDone(docket: Pick<KitchenDocket, 'lines'>): boolean {
+  const dishes = docketDishLines(docket)
+  return dishes.length > 0 && dishes.every((line) => (line.status ?? 'PENDING') === 'SERVED')
+}
+
+export function matchesDocketTicketFilter(
+  docket: Pick<KitchenDocket, 'lines'>,
+  filter: DocketTicketFilter,
+): boolean {
+  if (filter === 'ALL') return true
+  const done = isDocketTicketDone(docket)
+  return filter === 'DONE' ? done : !done
+}
+
+export function docketLineStation(line: Pick<DocketLine, 'printGroup'>): string {
+  return (line.printGroup ?? '').trim().toUpperCase()
+}
+
+export interface DocketStationOption {
+  value: string
+  label: string
+}
+
+/** Station / print-group filter options derived from the visible dish lines. */
+export function docketStations(
+  dockets: readonly Pick<KitchenDocket, 'lines'>[],
+): DocketStationOption[] {
+  const names = new Set<string>()
+  let hasUnstationed = false
+  for (const docket of dockets) {
+    for (const line of docketDishLines(docket)) {
+      const station = docketLineStation(line)
+      if (station) names.add(station)
+      else hasUnstationed = true
+    }
+  }
+  const options: DocketStationOption[] = [
+    { value: DOCKET_ALL_STATIONS, label: 'ALL STATIONS' },
+  ]
+  for (const name of [...names].sort()) options.push({ value: name, label: name })
+  if (hasUnstationed) {
+    options.push({ value: DOCKET_UNSTATIONED, label: 'UNSTATIONED' })
+  }
+  return options
+}
+
+export function docketMatchesStation(
+  docket: Pick<KitchenDocket, 'lines'>,
+  station: string,
+): boolean {
+  if (!station || station === DOCKET_ALL_STATIONS) return true
+  const dishes = docketDishLines(docket)
+  if (station === DOCKET_UNSTATIONED) {
+    return dishes.some((line) => !docketLineStation(line))
+  }
+  const wanted = station.trim().toUpperCase()
+  return dishes.some((line) => docketLineStation(line) === wanted)
 }
 
 export type DocketsFreshnessKind =

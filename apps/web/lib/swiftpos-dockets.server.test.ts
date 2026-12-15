@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   fetchKitchenDockets: vi.fn(),
+  fetchPaidDockets: vi.fn(),
   fetchSwiftPosProbe: vi.fn(),
+  loadDocketLineStates: vi.fn(),
+  loadDocketDietaryMap: vi.fn(),
 }))
 
 vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
@@ -10,9 +13,18 @@ vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
   return {
     ...actual,
     fetchKitchenDockets: mocks.fetchKitchenDockets,
+    fetchPaidDockets: mocks.fetchPaidDockets,
     fetchSwiftPosProbe: mocks.fetchSwiftPosProbe,
   }
 })
+
+vi.mock('@/lib/docket-kvs.server', () => ({
+  loadDocketLineStates: mocks.loadDocketLineStates,
+}))
+
+vi.mock('@/lib/docket-dietary.server', () => ({
+  loadDocketDietaryMap: mocks.loadDocketDietaryMap,
+}))
 
 import { loadKitchenDockets, resetSwiftPosDocketCache } from '@/lib/swiftpos-dockets.server'
 
@@ -56,7 +68,16 @@ beforeEach(() => {
   mocks.fetchKitchenDockets.mockResolvedValue([
     { transactionId: 9001, tableNumber: 12, lines: [] },
   ])
+  mocks.fetchPaidDockets.mockResolvedValue({
+    rows: [],
+    clearedBefore: null,
+    truncated: false,
+    pages: 1,
+    total: 0,
+  })
   mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 200, body: FRESH_HEALTH })
+  mocks.loadDocketLineStates.mockResolvedValue(new Map())
+  mocks.loadDocketDietaryMap.mockResolvedValue({})
 })
 
 afterEach(() => {
@@ -127,8 +148,8 @@ describe('loadKitchenDockets cache (#312 + #374)', () => {
     resolveDockets([{ transactionId: 1, lines: [] }])
     const results = await Promise.all([first, second])
     expect(results.map((r) => r.dockets)).toEqual([
-      [{ transactionId: 1, lines: [] }],
-      [{ transactionId: 1, lines: [] }],
+      [{ transactionId: 1, source: 'OPEN_TABLE', transactionKey: '1', lines: [] }],
+      [{ transactionId: 1, source: 'OPEN_TABLE', transactionKey: '1', lines: [] }],
     ])
   })
 
@@ -143,7 +164,7 @@ describe('loadKitchenDockets cache (#312 + #374)', () => {
   it('health failure yields UNKNOWN freshness but still returns dockets', async () => {
     mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 404, body: null })
     const result = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
-    expect(result.dockets).toEqual([{ transactionId: 9001, tableNumber: 12, lines: [] }])
+    expect(result.dockets).toMatchObject([{ transactionId: 9001, tableNumber: 12, lines: [] }])
     expect(result.freshness).toMatchObject({ level: 'UNKNOWN', vendorState: null })
   })
 
@@ -192,5 +213,287 @@ describe('loadKitchenDockets cache (#312 + #374)', () => {
     const third = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
     expect(third.cached).toBe(false)
     expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(3)
+  })
+})
+
+function straightReceipt(overrides: Record<string, unknown> = {}) {
+  return {
+    transactionId: 501,
+    transactionKey: '501',
+    source: 'STRAIGHT' as const,
+    tableNumber: 0,
+    tableName: '',
+    booking: '',
+    covers: 0,
+    clerk: 'JANE',
+    terminal: 'REG 1',
+    opened: '2026-12-15 11:55:00',
+    receiptNumber: 12,
+    lines: [
+      {
+        detailId: 1,
+        lineKey: '1',
+        addedAt: '2026-12-15 11:55:00',
+        inventoryCode: 'COFFEE',
+        description: 'FLAT WHITE',
+        quantity: 1,
+        value: 6,
+        seat: null,
+        clerk: 3,
+        printGroup: 'DRINKS',
+        pluText: '',
+        system: false,
+        instruction: false,
+      },
+    ],
+    ...overrides,
+  }
+}
+
+describe('loadKitchenDockets dual feed (#396)', () => {
+  it('fetches open-table and paid dockets and normalises the straight feed', async () => {
+    mocks.fetchPaidDockets.mockResolvedValue({
+      rows: [
+        straightReceipt({
+          lines: [
+            {
+              detailId: 1,
+              lineKey: '1',
+              addedAt: '2026-12-15 11:55:00',
+              inventoryCode: 'COFFEE',
+              description: 'FLAT WHITE',
+              quantity: 1,
+              value: 6,
+              seat: null,
+              clerk: 3,
+              printGroup: 'DRINKS',
+              pluText: '',
+              system: false,
+              instruction: false,
+            },
+          ],
+        }),
+      ],
+      clearedBefore: '2026-12-15 11:00:00',
+      truncated: true,
+      pages: 2,
+      total: 120,
+    })
+
+    const result = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledWith(
+      CONNECTION,
+      expect.any(String),
+      expect.any(String),
+    )
+    expect(mocks.fetchPaidDockets).toHaveBeenCalledWith(
+      CONNECTION,
+      expect.any(String),
+      expect.any(String),
+    )
+    expect(result.dockets[0]).toMatchObject({ source: 'OPEN_TABLE', transactionKey: '9001' })
+    expect(result.straightDockets).toHaveLength(1)
+    expect(result.straightDockets[0]).toMatchObject({
+      transactionId: 501,
+      transactionKey: '501',
+      source: 'STRAIGHT',
+      tableNumber: 0,
+    })
+    expect(result.straightDockets[0].lines[0]).toMatchObject({
+      lineKey: '1',
+      status: 'PENDING',
+    })
+    expect(result.straight).toMatchObject({
+      available: true,
+      error: null,
+      truncated: true,
+      clearedBefore: '2026-12-15 11:00:00',
+    })
+  })
+
+  it('caps ALL LINES for paid receipts to 24 h while open dockets stay all open', async () => {
+    await loadKitchenDockets({ ...baseInput, minutes: 0, timezone: 'UTC', now: () => nowMs })
+
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledWith(CONNECTION, null, '2026-12-15 12:00')
+    expect(mocks.fetchPaidDockets).toHaveBeenCalledWith(
+      CONNECTION,
+      '2026-12-14 12:00',
+      '2026-12-15 12:00',
+    )
+  })
+
+  it('soft-fails the paid source on a 500/404 and still returns open dockets', async () => {
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      { transactionId: 9001, tableNumber: 12, lines: [] },
+    ])
+    mocks.fetchPaidDockets.mockRejectedValue(new Error('paid source exploded'))
+
+    const result = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+
+    expect(result.dockets).toHaveLength(1)
+    expect(result.straightDockets).toEqual([])
+    expect(result.straight).toMatchObject({
+      available: false,
+      error: 'paid source exploded',
+      truncated: false,
+      clearedBefore: null,
+    })
+  })
+
+  it('reports AUTH FAILED when the paid endpoint rejects with an auth error', async () => {
+    const { SwiftPosHttpError } = await import('@/lib/swiftpos.server')
+    mocks.fetchPaidDockets.mockRejectedValue(new SwiftPosHttpError(403, 'forbidden', 'SCOPE_DENIED'))
+
+    const result = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(result.straight.available).toBe(false)
+    expect(result.straight.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+  })
+
+  it('merges line states AFTER the vendor cache so a bump is visible on the next poll', async () => {
+    mocks.fetchPaidDockets.mockResolvedValue({
+      rows: [straightReceipt()],
+      clearedBefore: null,
+      truncated: false,
+      pages: 1,
+      total: 1,
+    })
+
+    const first = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(first.cached).toBe(false)
+    expect(first.straightDockets[0].lines[0]).toMatchObject({
+      lineKey: '1',
+      status: 'PENDING',
+      statusAt: null,
+      statusByName: null,
+    })
+
+    const statusAt = new Date(nowMs).toISOString()
+    mocks.loadDocketLineStates.mockResolvedValue(
+      new Map([
+        [
+          'STRAIGHT:501:1',
+          {
+            status: 'READY',
+            statusAt,
+            statusById: 'staff-1',
+            statusByName: 'JANE COOK',
+          },
+        ],
+      ]),
+    )
+    advance(1_000)
+    const second = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+
+    expect(second.cached).toBe(true)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchPaidDockets).toHaveBeenCalledTimes(1)
+    expect(mocks.loadDocketLineStates).toHaveBeenCalledTimes(2)
+    expect(second.straightDockets[0].lines[0]).toMatchObject({
+      status: 'READY',
+      statusAt,
+      statusById: 'staff-1',
+      statusByName: 'JANE COOK',
+    })
+  })
+
+  it('hides a straight ticket once every dish line is SERVED, ignoring instructions', async () => {
+    const ticket = straightReceipt({
+      lines: [
+        {
+          detailId: 1,
+          lineKey: '1',
+          addedAt: '2026-12-15 11:55:00',
+          inventoryCode: 'COFFEE',
+          description: 'FLAT WHITE',
+          quantity: 1,
+          value: 6,
+          seat: null,
+          clerk: 3,
+          printGroup: 'DRINKS',
+          pluText: '',
+          system: false,
+          instruction: false,
+        },
+        {
+          detailId: 2,
+          lineKey: '2',
+          addedAt: '2026-12-15 11:55:00',
+          inventoryCode: '',
+          description: 'NO SUGAR',
+          quantity: 0,
+          value: 0,
+          seat: null,
+          clerk: 3,
+          printGroup: 'DRINKS',
+          pluText: '',
+          system: false,
+          instruction: true,
+        },
+      ],
+    })
+    mocks.fetchPaidDockets.mockResolvedValue({
+      rows: [ticket],
+      clearedBefore: null,
+      truncated: false,
+      pages: 1,
+      total: 1,
+    })
+    mocks.loadDocketLineStates.mockResolvedValue(
+      new Map([
+        ['STRAIGHT:501:1', { status: 'SERVED', statusAt: new Date(nowMs).toISOString(), statusById: null, statusByName: null }],
+        ['STRAIGHT:501:2', { status: 'PENDING', statusAt: null, statusById: null, statusByName: null }],
+      ]),
+    )
+
+    const result = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(result.straightDockets).toEqual([])
+    expect(result.straight.available).toBe(true)
+  })
+
+  it('keeps an open-table ticket even when every dish line is SERVED', async () => {
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      {
+        transactionId: 9001,
+        tableNumber: 12,
+        lines: [
+          { detailId: 1, addedAt: '2026-12-15 11:55:00', inventoryCode: 'STEAK', description: 'STEAK', quantity: 1, value: 30, seat: 1, clerk: 1, printGroup: 'GRILL', pluText: '', system: false, instruction: false },
+        ],
+      },
+    ])
+    mocks.loadDocketLineStates.mockResolvedValue(
+      new Map([
+        ['OPEN_TABLE:9001:1', { status: 'SERVED', statusAt: new Date(nowMs).toISOString(), statusById: null, statusByName: null }],
+      ]),
+    )
+
+    const result = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(result.dockets).toHaveLength(1)
+    expect(result.dockets[0].lines[0]).toMatchObject({ status: 'SERVED' })
+  })
+
+  it('loads the dietary map for visible docket codes and tolerates local DB failures', async () => {
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      {
+        transactionId: 9001,
+        tableNumber: 12,
+        lines: [
+          { detailId: 1, addedAt: '2026-12-15 11:55:00', inventoryCode: 'STEAK', description: 'STEAK', quantity: 1, value: 30, seat: 1, clerk: 1, printGroup: 'GRILL', pluText: '', system: false, instruction: false },
+        ],
+      },
+    ])
+    mocks.loadDocketDietaryMap.mockResolvedValue({ STEAK: ['GLUTEN', 'MILK'] })
+
+    const result = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(mocks.loadDocketDietaryMap).toHaveBeenCalledWith('A', ['STEAK'])
+    expect(result.dietary).toEqual({ STEAK: ['GLUTEN', 'MILK'] })
+
+    resetSwiftPosDocketCache()
+    mocks.loadDocketLineStates.mockRejectedValue(new Error('state db down'))
+    mocks.loadDocketDietaryMap.mockRejectedValue(new Error('dietary db down'))
+    const degraded = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(degraded.dockets).toHaveLength(1)
+    expect(degraded.dockets[0].lines[0]).toMatchObject({ status: 'PENDING' })
+    expect(degraded.dietary).toEqual({})
   })
 })

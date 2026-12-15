@@ -8,12 +8,15 @@ import { resetSwiftPosRouteCaches } from '@/lib/swiftpos-route-cache.server'
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   fetchKitchenDockets: vi.fn(),
+  fetchPaidDockets: vi.fn(),
   fetchSwiftPosProbe: vi.fn(),
   resolveSwiftPosIdentity: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn() },
-    staff: { findUnique: vi.fn() },
+    staff: { findUnique: vi.fn(), findMany: vi.fn() },
     staffPermission: { findUnique: vi.fn() },
+    swiftPosDocketLineState: { findMany: vi.fn() },
+    menuItem: { findMany: vi.fn() },
   },
 }))
 
@@ -25,6 +28,7 @@ vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
   return {
     ...actual,
     fetchKitchenDockets: mocks.fetchKitchenDockets,
+    fetchPaidDockets: mocks.fetchPaidDockets,
     fetchSwiftPosProbe: mocks.fetchSwiftPosProbe,
   }
 })
@@ -67,6 +71,13 @@ beforeEach(() => {
   vi.clearAllMocks()
   resetSwiftPosRouteCaches()
   mocks.fetchKitchenDockets.mockResolvedValue([])
+  mocks.fetchPaidDockets.mockResolvedValue({
+    rows: [],
+    clearedBefore: null,
+    truncated: false,
+    pages: 1,
+    total: 0,
+  })
   // Older SwiftDOSnet builds answer neither /api/health; freshness is UNKNOWN.
   mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 404, body: null })
   mocks.resolveSwiftPosIdentity.mockResolvedValue({
@@ -78,7 +89,10 @@ beforeEach(() => {
     canProceed: true,
   })
   mocks.prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+  mocks.prisma.staff.findMany.mockResolvedValue([])
   mocks.prisma.staffPermission.findUnique.mockResolvedValue({ id: 'grant' })
+  mocks.prisma.swiftPosDocketLineState.findMany.mockResolvedValue([])
+  mocks.prisma.menuItem.findMany.mockResolvedValue([])
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
     Promise.resolve(venue(where.id)),
   )
@@ -229,7 +243,7 @@ describe('GET /api/admin/swiftpos/dockets vendor cache (#374)', () => {
     expect(mocks.resolveSwiftPosIdentity).toHaveBeenCalledTimes(2)
     expect(secondBody.generatedAt).toBe(firstBody.generatedAt)
     expect(secondBody.from).toBe(firstBody.from)
-    expect(secondBody.dockets).toEqual([{ id: 'd1' }])
+    expect(secondBody.dockets).toMatchObject([{ id: 'd1' }])
   })
 
   it('?refresh=1 bypasses the cache', async () => {
@@ -354,7 +368,7 @@ describe('GET /api/admin/swiftpos/dockets freshness + refresh setting (#312)', (
     const body = await res.json()
     expect(res.status).toBe(200)
     expect(body.freshness.level).toBe('SNAPSHOT')
-    expect(body.dockets).toEqual([{ transactionId: 1, lines: [] }])
+    expect(body.dockets).toMatchObject([{ transactionId: 1, lines: [] }])
 
     resetSwiftPosRouteCaches()
     mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 404, body: null })
@@ -372,5 +386,140 @@ describe('GET /api/admin/swiftpos/dockets freshness + refresh setting (#312)', (
     await GET(request(`${url}&refresh=1`))
     expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(2)
     expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('GET /api/admin/swiftpos/dockets dual feed + KVS (#396)', () => {
+  const url = '/api/admin/swiftpos/dockets?venueId=A&minutes=60'
+
+  it('returns straightDockets, straight metadata, dietary map and canUpdate additively', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.fetchPaidDockets.mockResolvedValue({
+      rows: [
+        {
+          transactionId: 501,
+          transactionKey: '501',
+          source: 'STRAIGHT',
+          tableNumber: 0,
+          tableName: '',
+          booking: '',
+          covers: 0,
+          clerk: 'JANE',
+          terminal: 'REG 1',
+          opened: '2026-12-15 11:55:00',
+          receiptNumber: 12,
+          lines: [
+            {
+              detailId: 1,
+              lineKey: '1',
+              addedAt: '2026-12-15 11:55:00',
+              inventoryCode: 'COFFEE',
+              description: 'FLAT WHITE',
+              quantity: 1,
+              value: 6,
+              seat: null,
+              clerk: 3,
+              printGroup: 'DRINKS',
+              pluText: '',
+              system: false,
+              instruction: false,
+            },
+          ],
+        },
+      ],
+      clearedBefore: '2026-12-15 11:00:00',
+      truncated: true,
+      pages: 2,
+      total: 120,
+    })
+    mocks.prisma.menuItem.findMany.mockResolvedValue([
+      { swiftPosId: ' coffee ', dietaryInfo: 'MILK', recipe: null },
+    ])
+    mocks.prisma.swiftPosDocketLineState.findMany.mockResolvedValue([
+      {
+        source: 'STRAIGHT',
+        transactionId: '501',
+        lineKey: '1',
+        status: 'READY',
+        statusAt: new Date('2026-12-15T11:57:00.000Z'),
+        statusById: 'staff-2',
+      },
+    ])
+    mocks.prisma.staff.findMany.mockResolvedValue([
+      { id: 'staff-2', firstName: 'JANE', lastName: 'COOK' },
+    ])
+
+    const res = await GET(request(url))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toContain('no-store')
+    expect(body.dockets).toEqual([])
+    expect(body.straightDockets).toHaveLength(1)
+    expect(body.straightDockets[0]).toMatchObject({
+      source: 'STRAIGHT',
+      transactionKey: '501',
+      tableNumber: 0,
+    })
+    expect(body.straightDockets[0].lines[0]).toMatchObject({
+      lineKey: '1',
+      status: 'READY',
+      statusById: 'staff-2',
+      statusByName: 'JANE COOK',
+    })
+    expect(body.straight).toMatchObject({
+      available: true,
+      error: null,
+      truncated: true,
+      clearedBefore: '2026-12-15 11:00:00',
+    })
+    expect(body.dietary).toEqual({ COFFEE: ['MILK'] })
+    expect(body.canUpdate).toBe(true)
+    expect(mocks.fetchPaidDockets).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
+      expect.any(String),
+      expect.any(String),
+    )
+  })
+
+  it('soft-fails paid-dockets on a 500 and still returns the open dockets', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      {
+        transactionId: 9001,
+        tableNumber: 12,
+        lines: [],
+      },
+    ])
+    mocks.fetchPaidDockets.mockRejectedValue(
+      new SwiftPosHttpError(500, 'SwiftDOSnet returned 500 Internal Server Error'),
+    )
+
+    const res = await GET(request(url))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.dockets).toHaveLength(1)
+    expect(body.straightDockets).toEqual([])
+    expect(body.straight.available).toBe(false)
+    expect(body.straight.error).toContain('500')
+  })
+
+  it('reports canUpdate=false for a restricted manager without orders.orders.status', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
+    mocks.prisma.staffPermission.findUnique.mockImplementation(
+      ({ where }: { where: { staffId_venueId_permissionKey: { permissionKey: string } } }) =>
+        Promise.resolve(
+          where.staffId_venueId_permissionKey.permissionKey === 'orders.orders.view'
+            ? { id: 'grant' }
+            : null,
+        ),
+    )
+
+    const res = await GET(request(url))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.canUpdate).toBe(false)
   })
 })

@@ -607,8 +607,17 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   manual change is audited.
 - **MENU LINKS** — map each SwiftPOS product to the local product carrying its
   code; orphans and duplicate codes are flagged.
-- **Kitchen dockets** — **Ops → Orders → DOCKETS** shows live open sales,
-  refreshing every 30 seconds while visible (30/60/120 min / ALL LINES windows).
+- **Kitchen dockets (KVS)** — **Ops → Orders → DOCKETS** shows live open-table
+  sales **and** straight / table-0 sales (`COUNTER / TAKEAWAY`), refreshing
+  every 5 seconds by default while visible (venue setting 5–60 s; 30/60/120 min
+  / ALL LINES windows, with ALL LINES capped to the last 24 h for paid
+  receipts). Each dish can be moved COOK → READY → SERVED with who/when and a
+  waiting age; state lives in HOSPO OPS only (nothing is posted back to
+  SwiftPOS). A straight ticket hides once every dish line is SERVED. Allergen
+  badges come from matching the local menu item by SwiftPOS code, and the pass
+  can be filtered by ALL/OPEN/DONE and station/print group. If the straight
+  sales feed is unavailable the open dockets still render with a clear
+  `STRAIGHT SALES UNAVAILABLE` notice.
 
 ### IVVY (READ-ONLY)
 
