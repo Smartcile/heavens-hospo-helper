@@ -190,6 +190,21 @@ describe('widget registry', () => {
     expect(DEFAULT_WIDGET_ORDER).toContain('SALES_PACE')
   })
 
+  it('includes the half-width COVERS widget after SALES_PACE (#371)', () => {
+    const covers = DASHBOARD_WIDGETS.find((w) => w.id === 'COVERS')
+    expect(covers).toEqual({ id: 'COVERS', label: 'COVERS VS BOOKINGS', span: 'half' })
+    const ids = DASHBOARD_WIDGETS.map((w) => w.id)
+    expect(ids.indexOf('COVERS')).toBe(ids.indexOf('SALES_PACE') + 1)
+    expect(DEFAULT_WIDGET_ORDER).toContain('COVERS')
+  })
+
+  it('appends COVERS to a saved layout that predates it (#371)', () => {
+    const withoutCovers = DEFAULT_WIDGET_ORDER.filter((id) => id !== 'COVERS')
+    const layout = parseDashboardLayout({ order: withoutCovers, hidden: [] })
+    expect(layout.order).toContain('COVERS')
+    expect(visibleWidgets(layout).map((w) => w.id)).toContain('COVERS')
+  })
+
   it('replaces LIVE_FLOOR with the full-width LIVE_STAFF widget (#369)', () => {
     const liveStaff = DASHBOARD_WIDGETS.find((w) => w.id === 'LIVE_STAFF')
     expect(liveStaff).toEqual({ id: 'LIVE_STAFF', label: 'LIVE STAFF', span: 'full' })
