@@ -68,20 +68,24 @@ export function PositionsPanel({ venueId }: { venueId: string }) {
   const [editError, setEditError] = useState('')
 
   const load = useCallback(async () => {
+    const qs = venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''
     const [pR, dR, rR] = await Promise.all([
-      fetch(`/api/admin/positions?venueId=${encodeURIComponent(venueId)}`),
-      fetch('/api/admin/departments'),
-      fetch(`/api/admin/positions/readiness?venueId=${encodeURIComponent(venueId)}`),
+      fetch(`/api/admin/positions${qs}`),
+      fetch(`/api/admin/departments${qs}`),
+      venueId
+        ? fetch(`/api/admin/positions/readiness?venueId=${encodeURIComponent(venueId)}`)
+        : Promise.resolve(null),
     ])
     setPositions(pR.ok ? await pR.json() : [])
     setDepartments(dR.ok ? await dR.json() : [])
-    setReadiness(rR.ok ? await rR.json() : {})
+    setReadiness(rR && rR.ok ? await rR.json() : {})
     setLoading(false)
   }, [venueId])
 
   useEffect(() => { load() }, [load])
 
   async function create() {
+    if (!venueId) { setError('SELECT A VENUE IN THE LEFT PANEL'); return }
     if (!name.trim()) return
     setSaving(true); setError('')
     const r = await fetch('/api/admin/positions', {
@@ -235,8 +239,20 @@ export function PositionsPanel({ venueId }: { venueId: string }) {
           <div className="w-28">
             <Input label="Rate $" type="number" min="0" step="0.01" value={hourlyRate} onChange={(e) => setHourlyRate(e.target.value)} placeholder="25.00" />
           </div>
-          <Button size="sm" variant="ghost" onClick={create} loading={saving}>+ ADD</Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={create}
+            loading={saving}
+            disabled={!venueId}
+            title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}
+          >
+            + ADD
+          </Button>
         </div>
+        {!venueId && (
+          <p className="font-mono text-xs uppercase text-grey-light">SELECT A VENUE IN THE LEFT PANEL</p>
+        )}
         <div>
           <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Departments (optional — a role can span several)</label>
           <div className="mt-1">

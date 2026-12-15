@@ -10,6 +10,9 @@ const DEPARTMENTS = [{ id: 'd1', name: 'FOH', venueId: 'v1' }]
 
 function mockFetch(positions = POSITIONS) {
   return vi.fn((url: string) => {
+    if (url.startsWith('/api/admin/positions/readiness')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) })
+    }
     if (url.startsWith('/api/admin/positions')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve(positions) })
     }
@@ -65,6 +68,39 @@ describe('PositionsPanel', () => {
         venueId: 'v1',
       })
     })
+  })
+
+  it('scopes the departments, positions and readiness lookups to the active venue', async () => {
+    globalThis.fetch = mockFetch()
+    render(<PositionsPanel venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('BARTENDER')).toBeTruthy())
+
+    const calls = (globalThis.fetch as unknown as { mock: { calls: [string][] } }).mock.calls
+    const urls = calls.map(([u]) => String(u))
+    expect(urls).toContain('/api/admin/positions?venueId=v1')
+    expect(urls).toContain('/api/admin/departments?venueId=v1')
+    expect(urls).toContain('/api/admin/positions/readiness?venueId=v1')
+  })
+
+  it('disables adding a position until a venue is selected', async () => {
+    globalThis.fetch = mockFetch([])
+    render(<PositionsPanel venueId="" />)
+    await waitFor(() => expect(screen.getByText('NO POSITIONS YET.')).toBeTruthy())
+
+    const addButton = screen.getByText('+ ADD') as HTMLButtonElement
+    expect(addButton.disabled).toBe(true)
+    expect(addButton.title).toBe('SELECT A VENUE IN THE LEFT PANEL')
+    expect(screen.getByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy()
+
+    fireEvent.change(screen.getByPlaceholderText('BARTENDER'), { target: { value: 'BARISTA' } })
+    fireEvent.click(addButton)
+
+    const calls = (globalThis.fetch as unknown as { mock: { calls: [string, RequestInit?][] } }).mock.calls
+    expect(calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+    const urls = calls.map(([u]) => String(u))
+    expect(urls).toContain('/api/admin/positions')
+    expect(urls).toContain('/api/admin/departments')
+    expect(urls.some((u) => u.startsWith('/api/admin/positions/readiness'))).toBe(false)
   })
 
   it('edits a position to remove a department', async () => {
