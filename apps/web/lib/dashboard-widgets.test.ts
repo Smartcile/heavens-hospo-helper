@@ -65,4 +65,22 @@ describe('widget registry', () => {
     expect(DASHBOARD_WIDGETS.find((w) => w.id === 'ROOM_CLASHES')?.span).toBe('full')
     expect(DEFAULT_WIDGET_ORDER).toContain('ROOM_CLASHES')
   })
+
+  it('includes the SwiftPOS data-health and live-dockets half-width widgets (#372/#373)', () => {
+    const dataHealth = DASHBOARD_WIDGETS.find((w) => w.id === 'DATA_HEALTH')
+    expect(dataHealth).toEqual({
+      id: 'DATA_HEALTH',
+      label: 'SWIFTPOS DATA HEALTH',
+      span: 'half',
+    })
+    expect(DEFAULT_WIDGET_ORDER).toContain('DATA_HEALTH')
+
+    const dockets = DASHBOARD_WIDGETS.find((w) => w.id === 'LIVE_DOCKETS')
+    expect(dockets).toEqual({
+      id: 'LIVE_DOCKETS',
+      label: 'LIVE KITCHEN DOCKETS',
+      span: 'half',
+    })
+    expect(DEFAULT_WIDGET_ORDER).toContain('LIVE_DOCKETS')
+  })
 })

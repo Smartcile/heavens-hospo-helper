@@ -309,6 +309,117 @@ describe('DashboardClient - licence expiries (#341)', () => {
   })
 })
 
+describe('DashboardClient — SwiftPOS data health (#373) and live dockets (#372)', () => {
+  const DATA_HEALTH = {
+    configured: true,
+    tone: 'OK',
+    identityStatus: 'OK',
+    authMode: 'TOKEN',
+    authConfigured: true,
+    lastCheckAt: '2026-11-12T15:55:00.000Z',
+    lastCheckClock: '04:55',
+    lastCheckAge: '5 MIN AGO',
+    stale: false,
+    failed: false,
+    neverChecked: false,
+    source: 'HEALTH',
+    sources: [{ name: 'RAW', state: 'FRESH', expected: true, ageLabel: '4 MIN AGO' }],
+    warehouseAge: '4 MIN AGO',
+    degraded: false,
+    unreadable: false,
+    warnings: [],
+  }
+
+  const DOCKETS_RESPONSE = {
+    venueName: 'TESTURANT',
+    minutes: 60,
+    from: '2026-12-15 17:10',
+    to: '2026-12-15 18:10',
+    generatedAt: '2026-12-15T08:05:00Z',
+    dockets: [
+      {
+        transactionId: 77,
+        tableNumber: 3,
+        tableName: 'Table 3',
+        booking: 'JONES',
+        covers: 2,
+        opened: '2026-12-15 17:50:00',
+        lines: [
+          {
+            detailId: 1,
+            addedAt: '2026-12-15 17:51:00',
+            inventoryCode: 'FRIES',
+            description: 'Fries',
+            quantity: 1,
+            printGroup: 'FRYER',
+          },
+        ],
+      },
+    ],
+  }
+
+  function swiftPosFetch(options: {
+    order: string[]
+    extra: Record<string, unknown>
+  }) {
+    const hidden = DASHBOARD_WIDGETS.filter((w) => !options.order.includes(w.id)).map((w) => w.id)
+    return vi.fn((url: string) => {
+      const u = String(url)
+      const json = (d: unknown) => Promise.resolve({ ok: true, json: () => Promise.resolve(d) })
+      if (u.includes('/api/admin/dashboard/layout')) return json({ order: options.order, hidden })
+      if (u.includes('/api/admin/dashboard/widgets')) return json(options.extra)
+      if (u.includes('/api/admin/swiftpos/dockets')) return json(DOCKETS_RESPONSE)
+      if (u.includes('/api/admin/overdue')) return json(OVERDUE)
+      if (u.includes('/api/admin/dashboard')) return json(STATS)
+      return json(null)
+    }) as unknown as typeof fetch
+  }
+
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('renders DATA_HEALTH and LIVE_DOCKETS when SwiftPOS is configured', async () => {
+    globalThis.fetch = swiftPosFetch({
+      order: ['DATA_HEALTH', 'LIVE_DOCKETS'],
+      extra: {
+        swiftPosHealth: { ok: true, stale: false, message: 'CONNECTED' },
+        dataHealth: DATA_HEALTH,
+      },
+    })
+    render(<DashboardClient role="ADMIN" />)
+
+    expect(await screen.findByText('SWIFTPOS DATA HEALTH')).toBeTruthy()
+    expect(await screen.findByText('LIVE KITCHEN DOCKETS')).toBeTruthy()
+    expect(screen.getByText('IDENTITY: OK')).toBeTruthy()
+    expect(screen.getByText(/LAST FETCHED \d{2}:\d{2}/)).toBeTruthy()
+    expect(screen.getByText('JONES')).toBeTruthy()
+  })
+
+  it('hides both widgets when no SwiftDOSNet URL is configured, while ATTENTION stays quiet', async () => {
+    globalThis.fetch = swiftPosFetch({
+      order: ['ATTENTION', 'DATA_HEALTH', 'LIVE_DOCKETS'],
+      extra: { swiftPosHealth: null, dataHealth: null },
+    })
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
+    expect(screen.queryByText('SWIFTPOS DATA HEALTH')).toBeNull()
+    expect(screen.queryByText('LIVE KITCHEN DOCKETS')).toBeNull()
+  })
+
+  it('lists both widgets in CUSTOMIZE', async () => {
+    globalThis.fetch = swiftPosFetch({
+      order: ['ATTENTION'],
+      extra: { swiftPosHealth: null },
+    })
+    render(<DashboardClient role="ADMIN" />)
+    await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    expect(screen.getByRole('button', { name: /SWIFTPOS DATA HEALTH/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /LIVE KITCHEN DOCKETS/ })).toBeTruthy()
+  })
+})
+
 describe('DashboardClient — refresh coordinator (#374)', () => {
   function setVisibility(value: 'visible' | 'hidden') {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value })
@@ -511,6 +622,8 @@ describe('DashboardClient — refresh coordinator (#374)', () => {
 
     const { unmount } = render(<DashboardClient role="ADMIN" />)
     await flush()
+    // The dockets source waits for the widgets payload's SwiftPOS config before
+    // fetching, and the widgets request never settles in this test.
     expect(liveSignals).toHaveLength(3)
     expect(liveSignals.every((signal) => !signal.aborted)).toBe(true)
 
@@ -519,5 +632,214 @@ describe('DashboardClient — refresh coordinator (#374)', () => {
     const callsAtUnmount = fn.mock.calls.length
     await advance(180_000)
     expect(fn.mock.calls.length).toBe(callsAtUnmount)
+  })
+})
+
+describe('DashboardClient — live dockets source logic (#372)', () => {
+  function setVisibility(value: 'visible' | 'hidden') {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+  }
+
+  const DOCKETS_FEED = {
+    venueName: 'TESTURANT',
+    minutes: 60,
+    from: '2026-12-15 08:05',
+    to: '2026-12-15 09:05',
+    generatedAt: '2026-12-15T09:05:00Z',
+    dockets: [],
+  }
+
+  async function flush() {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  }
+
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  function docketsFetch(options: {
+    extra: Record<string, unknown>
+    dockets: Array<{ status: number; body: unknown }>
+  }) {
+    const order = ['ATTENTION']
+    const hidden = DASHBOARD_WIDGETS.filter((w) => !order.includes(w.id)).map((w) => w.id)
+    let index = 0
+    const fn = vi.fn((url: string) => {
+      const u = String(url)
+      const respond = (status: number, body: unknown) =>
+        Promise.resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          json: () => Promise.resolve(body),
+        })
+      if (u.includes('/api/admin/dashboard/layout')) return respond(200, { order, hidden })
+      if (u.includes('/api/admin/dashboard/widgets')) return respond(200, options.extra)
+      if (u.includes('/api/admin/swiftpos/dockets')) {
+        const next = options.dockets[Math.min(index, options.dockets.length - 1)]
+        index += 1
+        return respond(next?.status ?? 500, next?.body ?? { error: 'UNEXPECTED DOCKETS CALL' })
+      }
+      if (u.includes('/api/admin/overdue')) return respond(200, OVERDUE)
+      if (u.endsWith('/api/admin/dashboard')) return respond(200, STATS)
+      return respond(200, null)
+    })
+    const docketsUrls = () =>
+      fn.mock.calls.map(([url]) => String(url)).filter((u) => u.includes('/api/admin/swiftpos/dockets'))
+    return { fn, docketsUrls }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 15, 9, 5, 0))
+    setVisibility('visible')
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    setVisibility('visible')
+  })
+
+  const CONFIGURED_EXTRA = {
+    swiftPosHealth: { ok: true, stale: false, message: 'CONNECTED' },
+  }
+
+  it('polls without refresh=1 and sends refresh=1 only on manual REFRESH', async () => {
+    const { fn, docketsUrls } = docketsFetch({
+      extra: CONFIGURED_EXTRA,
+      dockets: [
+        { status: 200, body: DOCKETS_FEED },
+        { status: 200, body: DOCKETS_FEED },
+        { status: 200, body: DOCKETS_FEED },
+      ],
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    expect(docketsUrls()).toHaveLength(1)
+    expect(docketsUrls()[0]).toBe('/api/admin/swiftpos/dockets?minutes=60')
+
+    await advance(60_000)
+    expect(docketsUrls()).toHaveLength(2)
+    expect(docketsUrls()[1]).toBe('/api/admin/swiftpos/dockets?minutes=60')
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /REFRESH/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(docketsUrls()).toHaveLength(3)
+    expect(docketsUrls()[2]).toBe('/api/admin/swiftpos/dockets?minutes=60&refresh=1')
+  })
+
+  it('pauses dockets polling after authFailed until a forced refresh succeeds', async () => {
+    const { fn, docketsUrls } = docketsFetch({
+      extra: CONFIGURED_EXTRA,
+      dockets: [
+        { status: 200, body: DOCKETS_FEED },
+        { status: 502, body: { error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN', authFailed: true } },
+        { status: 200, body: DOCKETS_FEED },
+        { status: 200, body: DOCKETS_FEED },
+      ],
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    expect(docketsUrls()).toHaveLength(1)
+
+    await advance(60_000)
+    expect(docketsUrls()).toHaveLength(2)
+    expect(docketsUrls()[1]).not.toContain('refresh=1')
+
+    // Paused: further ticks do not fetch dockets, while blocking sources keep
+    // refreshing on their normal cadence.
+    await advance(60_000)
+    await advance(60_000)
+    expect(docketsUrls()).toHaveLength(2)
+    expect(
+      fn.mock.calls.filter(([url]) => String(url).endsWith('/api/admin/dashboard')).length,
+    ).toBeGreaterThanOrEqual(3)
+
+    // Manual REFRESH forces through with refresh=1 and resumes polling.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /REFRESH/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(docketsUrls()).toHaveLength(3)
+    expect(docketsUrls()[2]).toBe('/api/admin/swiftpos/dockets?minutes=60&refresh=1')
+
+    await advance(60_000)
+    expect(docketsUrls()).toHaveLength(4)
+    expect(docketsUrls()[3]).toBe('/api/admin/swiftpos/dockets?minutes=60')
+  })
+
+  it('skips dockets polling entirely when SwiftPOS is unconfigured', async () => {
+    const { fn, docketsUrls } = docketsFetch({
+      extra: { swiftPosHealth: null },
+      dockets: [
+        { status: 400, body: { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' } },
+      ],
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    await advance(120_000)
+
+    expect(docketsUrls()).toHaveLength(0)
+    expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy()
+  })
+
+  it('a hung dockets fetch does not hold initial paint or stretch blocking ticks', async () => {
+    const order = ['ATTENTION']
+    const hidden = DASHBOARD_WIDGETS.filter((w) => !order.includes(w.id)).map((w) => w.id)
+    const docketsUrls: string[] = []
+    let docketsCalls = 0
+    const fn = vi.fn((url: string) => {
+      const u = String(url)
+      const respond = (status: number, body: unknown) =>
+        Promise.resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          json: () => Promise.resolve(body),
+        })
+      if (u.includes('/api/admin/dashboard/layout')) return respond(200, { order, hidden })
+      if (u.includes('/api/admin/dashboard/widgets')) return respond(200, CONFIGURED_EXTRA)
+      if (u.includes('/api/admin/swiftpos/dockets')) {
+        docketsCalls += 1
+        docketsUrls.push(u)
+        return new Promise(() => { /* vendor host blackholed — never settles */ })
+      }
+      if (u.includes('/api/admin/overdue')) return respond(200, OVERDUE)
+      if (u.endsWith('/api/admin/dashboard')) return respond(200, STATS)
+      return respond(200, null)
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    const { unmount } = render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    // Blocking sources resolved → dashboard painted despite the hung dockets fetch.
+    expect(screen.queryByText('LOADING')).toBeNull()
+    expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy()
+    expect(docketsCalls).toBe(1)
+
+    // Blocking sources still refresh on their 60 s cadence; the hung request is
+    // shared (not re-fired) and never stretches the tick.
+    await advance(60_000)
+    expect(docketsCalls).toBe(1)
+    expect(
+      fn.mock.calls.filter(([url]) => String(url).endsWith('/api/admin/dashboard')).length,
+    ).toBe(2)
+    expect(docketsUrls).toHaveLength(1)
+    unmount()
   })
 })

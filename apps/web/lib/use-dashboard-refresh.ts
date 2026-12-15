@@ -24,10 +24,22 @@ import {
 export interface DashboardSourceDef<T> {
   /** Poll cadence in ms; `null` = one-shot (mount only, never polled). */
   intervalMs: number | null
+  /**
+   * Whether the initial paint waits for this source's first load (default
+   * `true`). A non-blocking source (e.g. a slow vendor read) is launched in
+   * parallel on mount, but the dashboard paints as soon as the blocking
+   * sources settle; non-forced tick/visibility refreshes also fire it without
+   * awaiting so it cannot stretch the shared cadence.
+   */
+  blockInitialPaint?: boolean
   load: (signal: AbortSignal, context: { force: boolean }) => Promise<T>
 }
 
 type UnknownSourceDef = DashboardSourceDef<unknown>
+
+function isBlockingSource(def: UnknownSourceDef): boolean {
+  return def.blockInitialPaint !== false
+}
 
 export type RefreshSnapshots<M> = {
   [K in keyof M]: M[K] extends DashboardSourceDef<infer T> ? SourceSnapshot<T> : SourceSnapshot<unknown>
@@ -39,7 +51,10 @@ export interface UseDashboardRefreshResult<M extends Record<string, UnknownSourc
   lastUpdatedAt: number | null
   /** True when any live source's last refresh failed. */
   hasError: boolean
-  /** True until the initial pass over every source (including one-shot) settles. */
+  /**
+   * True until the initial pass over every blocking source (including one-shot)
+   * settles. Non-blocking sources are launched in parallel and do not hold it.
+   */
   initializing: boolean
   /** Manual REFRESH: force every live source (one-shot sources are skipped). */
   refreshAll: () => void
@@ -144,7 +159,16 @@ export function useDashboardRefresh<M extends Record<string, UnknownSourceDef>>(
       for (const key of allKeys) lastUpdated[key] = snapshotsRef.current[key]?.lastUpdatedAt ?? null
       const due = selectDueSources(live, lastUpdated, Date.now())
       if (due.length === 0) return Promise.resolve()
-      return Promise.allSettled(due.map((key) => runSource(key, false))).then(() => undefined)
+      // Non-blocking due sources are fired without awaiting so a slow vendor
+      // fetch cannot stretch the blocking sources' tick cadence. runSource
+      // keeps the existing single-flight/abort/seq protection.
+      const blockingDue: string[] = []
+      for (const key of due) {
+        if (isBlockingSource(current[key])) blockingDue.push(key)
+        else void runSource(key, false).catch(() => undefined)
+      }
+      if (blockingDue.length === 0) return Promise.resolve()
+      return Promise.allSettled(blockingDue.map((key) => runSource(key, false))).then(() => undefined)
     },
     [runSource],
   )
@@ -203,9 +227,16 @@ export function useDashboardRefresh<M extends Record<string, UnknownSourceDef>>(
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('focus', onFocus)
 
-    // Initial pass: every source once, including one-shot sources.
+    // Initial pass: every source once, including one-shot sources. Only
+    // blocking sources hold initial paint; non-blocking sources launch in
+    // parallel and settle in the background.
     const initialKeys = Object.keys(sourcesRef.current)
-    void Promise.allSettled(initialKeys.map((key) => runSource(key, false))).then(() => {
+    const blockingInitialKeys: string[] = []
+    for (const key of initialKeys) {
+      if (isBlockingSource(sourcesRef.current[key])) blockingInitialKeys.push(key)
+      else void runSource(key, false).catch(() => undefined)
+    }
+    void Promise.allSettled(blockingInitialKeys.map((key) => runSource(key, false))).then(() => {
       if (!active) return
       initialDone = true
       setInitializing(false)

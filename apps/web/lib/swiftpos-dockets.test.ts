@@ -4,11 +4,17 @@ import {
   DOCKET_REFRESH_MAX_SECONDS,
   DOCKET_REFRESH_MIN_SECONDS,
   clampDocketRefreshSeconds,
+  describeDocketsFreshness,
   docketFreshness,
   docketWindow,
+  formatDocketAge,
   normaliseDocketMinutes,
   parseDocketRefreshSeconds,
   parseKitchenDockets,
+  summariseDockets,
+  wallClockMinutes,
+  wallClockNow,
+  type KitchenDocket,
 } from '@/lib/swiftpos-dockets'
 
 describe('parseKitchenDockets', () => {
@@ -256,6 +262,210 @@ describe('docketFreshness (#312)', () => {
       vendorState: 'fresh',
       checkedAt: '2026-12-15T11:59:00Z',
       lastSuccessAt: '2026-12-15T11:56:00Z',
+    })
+  })
+})
+
+function docket(
+  transactionId: number,
+  opened: string,
+  lines: Partial<KitchenDocket['lines'][number]>[] = [],
+): KitchenDocket {
+  return {
+    transactionId,
+    tableNumber: transactionId,
+    tableName: `Table ${transactionId}`,
+    booking: '',
+    covers: 2,
+    clerk: '7',
+    terminal: 'BAR',
+    opened,
+    lines: lines.map((line, index) => ({
+      detailId: index + 1,
+      addedAt: line.addedAt ?? opened,
+      inventoryCode: line.inventoryCode ?? 'ITEM',
+      description: line.description ?? 'Item',
+      quantity: line.quantity ?? 1,
+      value: 10,
+      seat: null,
+      clerk: null,
+      printGroup: line.printGroup ?? 'GRILL',
+      pluText: '',
+      system: false,
+      instruction: line.instruction ?? false,
+    })),
+  }
+}
+
+describe('wall-clock helpers', () => {
+  it('formats venue-local unzoned wall-clock stamps', () => {
+    const ms = Date.UTC(2026, 5, 1, 0, 30, 5) // June → NZST (UTC+12)
+    expect(wallClockNow('Pacific/Auckland', ms)).toBe('2026-06-01 12:30:05')
+    expect(wallClockNow('UTC', ms)).toBe('2026-06-01 00:30:05')
+  })
+
+  it('differences unzoned stamps without timezone parsing, across midnight/month boundaries', () => {
+    expect(wallClockMinutes('2026-12-31 23:50:00', '2027-01-01 00:05:00')).toBe(15)
+    expect(wallClockMinutes('2026-12-15 17:40:00', '2026-12-15 18:10:00')).toBe(30)
+    expect(wallClockMinutes('', '2026-12-15 18:10')).toBeNull()
+    expect(wallClockMinutes('2026-12-15 18:10', 'nope')).toBeNull()
+    expect(wallClockMinutes('2026-12-15 18:10:00', '2026-12-15 18:05:00')).toBe(-5)
+  })
+})
+
+describe('summariseDockets', () => {
+  it('counts open dockets, lines, items and print groups and sorts oldest-first', () => {
+    const dockets = [
+      docket(20, '2026-12-15 18:00:00', [
+        { printGroup: 'GRILL', addedAt: '2026-12-15 18:00:30' },
+        { description: 'No sauce', quantity: 0, instruction: true, printGroup: 'GRILL' },
+      ]),
+      docket(10, '2026-12-15 17:30:00', [{ printGroup: 'BAR' }]),
+      docket(30, '', [{ addedAt: '2026-12-15 17:45:00', printGroup: 'BAR' }, { addedAt: '2026-12-15 17:50:00' }]),
+    ]
+    const summary = summariseDockets(dockets, '2026-12-15 18:10:00', 2)
+
+    expect(summary.open).toBe(3)
+    expect(summary.lines).toBe(5)
+    expect(summary.oldestMinutes).toBe(40)
+    expect(summary.top.map((t) => t.transactionId)).toEqual([10, 30])
+    expect(summary.top[0].ageMinutes).toBe(40)
+    expect(summary.top[1].ageMinutes).toBe(25) // fallback to earliest line addedAt
+    expect(summary.top[0]).toMatchObject({ lineCount: 1, itemCount: 1 })
+    expect(summary.printGroups).toEqual([
+      { name: 'GRILL', lines: 3 },
+      { name: 'BAR', lines: 2 },
+    ])
+    const newest = summariseDockets(dockets, '2026-12-15 18:10:00').top[2]
+    expect(newest.transactionId).toBe(20)
+    expect(newest.itemCount).toBe(1)
+    expect(newest.lineCount).toBe(2)
+  })
+
+  it('clamps negative ages at 0 and leaves blank/invalid timestamps null (sorted last)', () => {
+    const summary = summariseDockets(
+      [
+        docket(1, '2026-12-15 18:20:00'), // ahead of nowStamp
+        docket(2, ''),
+        docket(3, 'not a time'),
+      ],
+      '2026-12-15 18:10:00',
+    )
+    expect(summary.oldestMinutes).toBe(0)
+    expect(summary.top.map((t) => t.transactionId)).toEqual([1, 2, 3])
+    expect(summary.top[0].ageMinutes).toBe(0)
+    expect(summary.top[1].ageMinutes).toBeNull()
+    expect(summary.top[2].ageMinutes).toBeNull()
+  })
+
+  it('returns null ages for an empty list or bad nowStamp', () => {
+    expect(summariseDockets([], '2026-12-15 18:10:00')).toMatchObject({
+      open: 0,
+      lines: 0,
+      oldestMinutes: null,
+      top: [],
+      printGroups: [],
+    })
+    const badNow = summariseDockets([docket(1, '2026-12-15 18:00:00')], 'invalid')
+    expect(badNow.top[0].ageMinutes).toBeNull()
+  })
+
+  it('handles midnight and year boundaries', () => {
+    const summary = summariseDockets(
+      [docket(1, '2026-12-31 23:50:00')],
+      '2027-01-01 00:05:00',
+    )
+    expect(summary.oldestMinutes).toBe(15)
+  })
+})
+
+describe('formatDocketAge', () => {
+  it('formats minutes and hours, and a dash for null', () => {
+    expect(formatDocketAge(null)).toBe('—')
+    expect(formatDocketAge(-5)).toBe('0 MIN')
+    expect(formatDocketAge(12)).toBe('12 MIN')
+    expect(formatDocketAge(60)).toBe('1H')
+    expect(formatDocketAge(65)).toBe('1H 05M')
+  })
+})
+
+describe('describeDocketsFreshness', () => {
+  it('falls back to LAST FETCHED HH:mm (never LIVE) when freshness fields are absent', () => {
+    const freshness = describeDocketsFreshness(
+      { fetchedAt: '2026-12-15T08:05:00Z', generatedAt: '2026-12-15T08:00:00Z' },
+      'Pacific/Auckland',
+    )
+    expect(freshness).toEqual({
+      kind: 'LAST_FETCHED',
+      label: 'LAST FETCHED 21:05',
+      warning: false,
+    })
+    expect(freshness.label).not.toContain('LIVE')
+    expect(
+      describeDocketsFreshness({ generatedAt: '2026-12-15T08:05:00Z' }, 'UTC'),
+    ).toEqual({ kind: 'LAST_FETCHED', label: 'LAST FETCHED 08:05', warning: false })
+    expect(describeDocketsFreshness({ generatedAt: '' })).toEqual({
+      kind: 'LAST_FETCHED',
+      label: 'LAST FETCHED —',
+      warning: false,
+    })
+  })
+
+  it('maps the #312 freshness marker levels to LIVE / SNAPSHOT / STALE / UNKNOWN badges', () => {
+    const marker = (level: string, extra: Record<string, unknown> = {}) => ({
+      freshness: {
+        level,
+        vendorState: 'fresh',
+        checkedAt: '2026-12-15T11:59:00Z',
+        lastSuccessAt: '2026-12-15T11:56:00Z',
+        message: 'SYNCED 4 MIN AGO',
+        ...extra,
+      },
+      fetchedAt: '2026-12-15T11:59:00Z',
+    })
+    expect(describeDocketsFreshness(marker('LIVE'))).toEqual({
+      kind: 'LIVE',
+      label: 'LIVE',
+      warning: false,
+    })
+    expect(describeDocketsFreshness(marker('SNAPSHOT'))).toEqual({
+      kind: 'SNAPSHOT',
+      label: 'SNAPSHOT',
+      warning: true,
+    })
+    expect(describeDocketsFreshness(marker('STALE'))).toEqual({
+      kind: 'STALE',
+      label: 'STALE',
+      warning: true,
+    })
+    expect(describeDocketsFreshness(marker('UNKNOWN'))).toEqual({
+      kind: 'UNKNOWN',
+      label: 'UNKNOWN',
+      warning: true,
+    })
+    // Unreadable marker object is still never treated as live.
+    expect(describeDocketsFreshness({ freshness: {} })).toEqual({
+      kind: 'UNKNOWN',
+      label: 'UNKNOWN',
+      warning: true,
+    })
+  })
+
+  it('still tolerates legacy string/shape freshness values', () => {
+    expect(describeDocketsFreshness({ freshness: 'live' })).toEqual({
+      kind: 'LIVE',
+      label: 'LIVE',
+      warning: false,
+    })
+    expect(describeDocketsFreshness({ freshness: { mode: 'stale' } })).toEqual({
+      kind: 'STALE',
+      label: 'STALE',
+      warning: true,
+    })
+    expect(describeDocketsFreshness({ freshness: 'nonsense', generatedAt: '' })).toEqual({
+      kind: 'LAST_FETCHED',
+      label: 'LAST FETCHED —',
+      warning: false,
     })
   })
 })

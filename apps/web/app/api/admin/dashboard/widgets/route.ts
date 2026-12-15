@@ -9,6 +9,7 @@ import { trainingStatusForVenue } from '@/lib/training-status.server'
 import { parkingHealthForVenue } from '@/lib/parking-health.server'
 import { ftpHealthForVenue, worstFtpHealth } from '@/lib/ftp-health-state.server'
 import { swiftPosHealthForVenue } from '@/lib/swiftpos-health.server'
+import { swiftPosDataHealthForVenue } from '@/lib/data-health.server'
 import { getVenueWeather } from '@/lib/weather.server'
 import { localDateKey } from '@/lib/weather'
 import { backupStaleness } from '@/lib/backup-schedule'
@@ -35,7 +36,7 @@ export async function GET(req: NextRequest) {
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
   const today = getTodayDate(venue.timezone ?? 'Pacific/Auckland')
 
-  const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth, swiftPosHealth, weatherResult, backupSettings, roomClashes] = await Promise.all([
+  const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth, swiftPosHealth, dataHealth, weatherResult, backupSettings, roomClashes] = await Promise.all([
     prisma.booking.findMany({
       where: { venueId, deletedAt: null, date: today, status: { notIn: ['CANCELLED', 'NO_SHOW'] } },
       orderBy: { startTime: 'asc' },
@@ -73,6 +74,9 @@ export async function GET(req: NextRequest) {
     parkingHealthForVenue(venueId),
     ftpHealthForVenue(venueId),
     swiftPosHealthForVenue(venueId),
+    // Cached SwiftPOS data-health view (#373): DB-only, zero network. A failure
+    // omits the field and never takes the dashboard down.
+    swiftPosDataHealthForVenue(venueId).catch(() => null),
     // Weather runs in the same fan-out with a short cap so it can never hold
     // the rest of the dashboard hostage; failure simply omits the entry.
     getVenueWeather(venueId, { days: 3, timeoutMs: 2000 }).catch(() => null),
@@ -215,6 +219,7 @@ export async function GET(req: NextRequest) {
     training: training ? { summary: training.summary, onShiftActionNeeded: training.staff.filter((s) => s.onShift && s.level !== 'GREEN').length } : null,
     parkingHealth,
     swiftPosHealth,
+    ...(dataHealth ? { dataHealth } : {}),
     weather,
     tips,
     ...(backupHealth ? { backupHealth } : {}),
