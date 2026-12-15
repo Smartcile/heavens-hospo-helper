@@ -22,6 +22,7 @@ const VENUE_SELECT = {
   swiftPosBaseUrl: true,
   swiftPosAuthMode: true,
   swiftPosAuthToken: true,
+  swiftPosTokenUpdatedAt: true,
   swiftPosLastCheckAt: true,
   swiftPosLastCheckOk: true,
   swiftPosLastCheck: true,
@@ -33,6 +34,7 @@ type LoadedVenue = {
   swiftPosBaseUrl: string
   swiftPosAuthMode: string | null
   swiftPosAuthToken: string | null
+  swiftPosTokenUpdatedAt: Date | null
   swiftPosLastCheckAt: Date | null
   swiftPosLastCheckOk: boolean | null
   swiftPosLastCheck: unknown

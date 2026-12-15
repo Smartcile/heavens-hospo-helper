@@ -152,14 +152,18 @@ export function LiveDocketsWidget({
   const summary = summariseDockets(feed.dockets, nowStamp, TOP_DOCKETS)
   const freshness = describeDocketsFreshness({
     freshness: feed.freshness,
+    fetchedAt: feed.fetchedAt,
     generatedAt: feed.generatedAt,
+    cached: feed.cached,
   })
   const staleWarning =
     freshness.kind === 'SNAPSHOT'
       ? 'SNAPSHOT DATA — NOT LIVE'
       : freshness.kind === 'STALE'
         ? 'STALE DATA — MAY BE OLD'
-        : null
+        : freshness.kind === 'UNKNOWN'
+          ? 'FRESHNESS UNKNOWN — NOT CONFIRMED LIVE'
+          : null
 
   return (
     <Panel padding="lg" className="h-full space-y-3">

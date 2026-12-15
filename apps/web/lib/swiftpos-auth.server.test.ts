@@ -123,38 +123,73 @@ describe('swiftPosConnectionFingerprint', () => {
 })
 
 describe('swiftPosAuthStatus / publicSwiftPosVenue', () => {
-  it('derives the configured flag + masked hint from the decrypted token', () => {
-    const venue = { swiftPosAuthToken: encryptSecret(TOKEN) }
-    expect(swiftPosAuthStatus(venue)).toEqual({ authConfigured: true, authHint: '****1234' })
+  it('derives the configured flag + masked hint + rotation stamp from the decrypted token', () => {
+    const updatedAt = new Date('2026-12-01T08:30:00.000Z')
+    const venue = { swiftPosAuthToken: encryptSecret(TOKEN), swiftPosTokenUpdatedAt: updatedAt }
+    expect(swiftPosAuthStatus(venue)).toEqual({
+      authConfigured: true,
+      authHint: '****1234',
+      tokenUpdatedAt: '2026-12-01T08:30:00.000Z',
+    })
     expect(swiftPosAuthTokenFromVenue(venue)).toBe(TOKEN)
   })
 
-  it('reports not configured for a legacy or undecryptable value', () => {
+  it('reports not configured for a legacy or undecryptable value, with a null stamp by default', () => {
     expect(swiftPosAuthStatus({ swiftPosAuthToken: 'garbage' })).toEqual({
       authConfigured: false,
       authHint: null,
+      tokenUpdatedAt: null,
     })
-    expect(swiftPosAuthStatus({})).toEqual({ authConfigured: false, authHint: null })
+    expect(swiftPosAuthStatus({})).toEqual({
+      authConfigured: false,
+      authHint: null,
+      tokenUpdatedAt: null,
+    })
+    // An invalid stored stamp is never echoed as a bogus date.
+    expect(
+      swiftPosAuthStatus({
+        swiftPosAuthToken: encryptSecret(TOKEN),
+        swiftPosTokenUpdatedAt: 'not-a-date',
+      }),
+    ).toEqual({
+      authConfigured: true,
+      authHint: '****1234',
+      tokenUpdatedAt: null,
+    })
   })
 
-  it('removes the encrypted token column from a client-bound venue row', () => {
+  it('removes the encrypted token column from a client-bound venue row and exposes tokenUpdatedAt only', () => {
     const ciphertext = encryptSecret(TOKEN)
+    const updatedAt = new Date('2026-12-01T08:30:00.000Z')
     const row = publicSwiftPosVenue({
       id: 'v1',
       name: 'VENUE',
       swiftPosAuthMode: 'TOKEN',
       swiftPosAuthToken: ciphertext,
+      swiftPosTokenUpdatedAt: updatedAt,
     })
 
     expect(Object.prototype.hasOwnProperty.call(row, 'swiftPosAuthToken')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(row, 'swiftPosTokenUpdatedAt')).toBe(false)
     expect(row).toMatchObject({
       id: 'v1',
       swiftPosAuthMode: 'TOKEN',
       authConfigured: true,
       authHint: '****1234',
+      tokenUpdatedAt: '2026-12-01T08:30:00.000Z',
     })
     const serialised = JSON.stringify(row)
     expect(serialised).not.toContain(TOKEN)
     expect(serialised).not.toContain(ciphertext)
+  })
+
+  it('exposes a null tokenUpdatedAt for a legacy row with no stamp', () => {
+    const row = publicSwiftPosVenue({
+      id: 'v1',
+      name: 'VENUE',
+      swiftPosAuthMode: 'TOKEN',
+      swiftPosAuthToken: encryptSecret(TOKEN),
+    })
+    expect(row.tokenUpdatedAt).toBeNull()
   })
 })

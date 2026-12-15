@@ -363,8 +363,9 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   sales from SwiftDOSnet `GET /api/table-tracking/kitchen-dockets`, one card per
   docket with table/booking, covers, clerk, terminal and opened time. Lines show
   quantity, seat and print group; instruction/modifier lines are nested.
-  Auto-refreshes every 30 s only while the tab is visible, with manual REFRESH
-  and 30 / 60 / 120 min / ALL LINES windows.
+  Auto-refreshes every 5 s by default (venue setting 5–60 s, #312) only while
+  the tab is visible, with manual REFRESH and 30 / 60 / 120 min / ALL LINES
+  windows.
 - `lib/swiftpos-dockets.ts` (pure): `parseKitchenDockets` (bare array,
   camel/Pascal, drops malformed rows) and `docketWindow` — unzoned venue-local
   `YYYY-MM-DD HH:mm` strings. The feed's `opened`/`addedAt` are unzoned
@@ -525,6 +526,54 @@ yet**:
   POST/APPLY button; P1 adds manager-approved day-close posting, reversal and
   the ON HAND column.
 
+### Built (token rotation UI + audit, 2026-12 — #313)
+
+- **Additive column.** `Venue.swiftPosTokenUpdatedAt DateTime?` (no backfill) is
+  stamped only when a non-blank token is written; cleared by CLEAR TOKEN;
+  mode-only / blank-token / URL saves leave it untouched.
+- **API.** Venue GET/PUT return `tokenUpdatedAt` (ISO or null) alongside
+  `authConfigured` / `authHint` — never the token or ciphertext.
+  `GET/POST /api/admin/swiftpos/health` carry the same `tokenUpdatedAt`.
+- **Pure helper.** `SWIFTPOS_TOKEN_ROTATION_DAYS = 90` and
+  `swiftPosTokenRotationState(tokenUpdatedAt, now, thresholdDays)` in
+  `lib/swiftpos-connection.ts`: `{ ageDays, stale, message }`; a null/invalid
+  stamp is UNKNOWN (never 0 days) and `stale` is strictly > 90 days.
+- **Settings UI.** Settings → SWIFT POS gets a **TOKEN ROTATION** panel:
+  `LAST UPDATED: DD-MM-YYYY (N DAYS AGO)`, masked hint, amber reminder when a
+  token is > 90 days old, and the numbered `hhh-a` → `hhh-b` runbook (create
+  `hhh-b`, paste + SAVE AUTH, confirm green / `AUTH TOKEN`, remove `hhh-a`).
+  Blank keeps the token, CLEAR TOKEN remains, and TEST CONNECTION still runs
+  after save. No token is ever rendered; the vendor token stays the only
+  credential HHH writes.
+
+### Built (near-real-time kitchen dockets + freshness, 2026-12 — #312)
+
+- **Server cache/loader.** `lib/swiftpos-dockets.server.ts` reuses the #374
+  shared dockets cache (~4 s, single-flight, `?refresh=1` bypass) and adds a
+  separate ~10 s cache for the best-effort vendor `/api/health` probe. Keys stay
+  venue + minutes + connection fingerprint; a thrown dockets error is never
+  cached. Returns `{ dockets, from, to, fetchedAt, freshness, cached }`.
+- **Freshness marker.** Reads only the `/api/health` `sources[]` row named
+  `tabletracking` (exported `parseHealthSources` / `parseHealthCheckedAt` in
+  `lib/swiftpos-connection.ts`): `fresh`/`running` → `LIVE`, `stale` or
+  `unknown`+`lastError` → `STALE`, `unknown` → `UNKNOWN`, `disabled` →
+  `SNAPSHOT`, missing row/health unavailable → `UNKNOWN`. Top-level `ok`, the
+  `raw` source and docket dates never decide the verdict. Vendor error text is
+  not echoed.
+- **Route.** `GET /api/admin/swiftpos/dockets` adds `refreshSeconds`,
+  `fetchedAt`, `freshness`, `cached` (keeps `generatedAt`/`from`/`to`) and
+  `Cache-Control: no-store`; auth/grant/venue/identity guards and the 502
+  `authFailed` mapping are unchanged.
+- **Setting.** Additive `Venue.swiftPosDocketRefreshSeconds Int @default(5)`
+  (whole seconds 5–60 validated on `PUT /api/admin/venues/[id]` with 400, clamped
+  on read) edited as **DOCKET REFRESH (S)** in Settings → SWIFT POS.
+- **Client.** `KitchenDocketsClient` polls via `useLiveRefresh` every
+  `refreshSeconds` (default 5 s), pauses when the tab is hidden, refreshes on
+  visibility/focus, manual REFRESH sends `?refresh=1`, and shows
+  `● LIVE` / `● LIVE · SYNCING` / `● SNAPSHOT` / `● STALE` / `● UNKNOWN` plus an
+  amber fetched-at warning when not live. `UPDATED` comes from `fetchedAt`.
+  No SSE hub (out of scope); the cached poll holds the 5 s requirement.
+
 ### Built (shared vendor response cache, 2026-12 — #374)
 
 - **Server-side short cache** (`lib/server-ttl-cache.ts`,
@@ -540,7 +589,8 @@ yet**:
   (`MISMATCH` / `AUTH_REQUIRED` → 409) run **before** the cache on both routes,
   so a cached hit can never skip them. `?refresh=1` bypasses the cache for a
   manual refresh. Responses keep the original vendor read time — sales adds
-  `fetchedAt`, dockets keeps `generatedAt`/`from`/`to` from the cached fetch.
+  `fetchedAt`, dockets keeps `generatedAt`/`from`/`to` from the cached fetch and
+  (since #312) adds `fetchedAt`, `freshness` and `cached`.
   `drawdown` is local post-processing and does not split the sales cache.
 - **Dashboard coordinator (#374).** `DashboardClient` registers its live sources
   (`/dashboard`, `/overdue`, `/dashboard/widgets`) on one shared refresh

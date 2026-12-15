@@ -6,9 +6,19 @@ describe('parseDocketsResponse', () => {
     const result = parseDocketsResponse(200, {
       venueName: 'TESTURANT',
       minutes: 60,
+      refreshSeconds: 10,
       from: '2026-12-15 17:10',
       to: '2026-12-15 18:10',
       generatedAt: '2026-12-15T05:10:00.000Z',
+      fetchedAt: '2026-12-15T05:09:55.000Z',
+      cached: true,
+      freshness: {
+        level: 'LIVE',
+        vendorState: 'fresh',
+        checkedAt: '2026-12-15T05:09:00.000Z',
+        lastSuccessAt: '2026-12-15T05:06:00.000Z',
+        message: 'SYNCED 4 MIN AGO',
+      },
       dockets: [
         {
           transactionId: 42,
@@ -27,11 +37,15 @@ describe('parseDocketsResponse', () => {
     expect(result.feed.venueName).toBe('TESTURANT')
     expect(result.feed.to).toBe('2026-12-15 18:10')
     expect(result.feed.generatedAt).toBe('2026-12-15T05:10:00.000Z')
+    expect(result.feed.fetchedAt).toBe('2026-12-15T05:09:55.000Z')
+    expect(result.feed.refreshSeconds).toBe(10)
+    expect(result.feed.cached).toBe(true)
+    expect(result.feed.freshness).toMatchObject({ level: 'LIVE', vendorState: 'fresh' })
     expect(result.feed.dockets).toHaveLength(1)
     expect(result.feed.dockets[0].transactionId).toBe(42)
   })
 
-  it('preserves optional future freshness fields', () => {
+  it('falls back to generatedAt for fetchedAt and tolerates legacy payloads', () => {
     const result = parseDocketsResponse(200, {
       generatedAt: '2026-12-15T05:10:00.000Z',
       freshness: 'SNAPSHOT',
@@ -40,6 +54,9 @@ describe('parseDocketsResponse', () => {
     expect(result.status).toBe('OK')
     if (result.status !== 'OK') return
     expect(result.feed.freshness).toBe('SNAPSHOT')
+    expect(result.feed.fetchedAt).toBe('2026-12-15T05:10:00.000Z')
+    expect(result.feed.refreshSeconds).toBeNull()
+    expect(result.feed.cached).toBe(false)
   })
 
   it('degrades a malformed 200 payload to an empty feed', () => {

@@ -75,15 +75,41 @@ describe('LiveDocketsWidget', () => {
     expect(screen.getByText('—')).toBeTruthy()
   })
 
-  it('warns but does not label snapshot or stale data LIVE', () => {
-    const { rerender } = render(<LiveDocketsWidget result={ok({ freshness: 'SNAPSHOT' })} />)
+  it('maps the real #312 freshness marker to LIVE / SNAPSHOT / STALE / UNKNOWN badges', () => {
+    const marker = (level: string) => ({
+      freshness: {
+        level,
+        vendorState: 'fresh',
+        checkedAt: '2026-12-15T08:05:00Z',
+        lastSuccessAt: '2026-12-15T08:02:00Z',
+        message: 'SYNCED 3 MIN AGO',
+      },
+      fetchedAt: '2026-12-15T08:05:00Z',
+    })
+    const { rerender } = render(
+      <LiveDocketsWidget result={ok(marker('SNAPSHOT'))} />,
+    )
     expect(screen.getByText('SNAPSHOT')).toBeTruthy()
     expect(screen.getByText('SNAPSHOT DATA — NOT LIVE')).toBeTruthy()
     expect(screen.queryByText('LIVE')).toBeNull()
 
-    rerender(<LiveDocketsWidget result={ok({ freshness: 'STALE' })} />)
+    rerender(<LiveDocketsWidget result={ok(marker('STALE'))} />)
     expect(screen.getByText('STALE')).toBeTruthy()
     expect(screen.getByText('STALE DATA — MAY BE OLD')).toBeTruthy()
+
+    rerender(<LiveDocketsWidget result={ok(marker('UNKNOWN'))} />)
+    expect(screen.getByText('UNKNOWN')).toBeTruthy()
+    expect(screen.getByText('FRESHNESS UNKNOWN — NOT CONFIRMED LIVE')).toBeTruthy()
+
+    rerender(<LiveDocketsWidget result={ok(marker('LIVE'))} />)
+    expect(screen.getByText('LIVE')).toBeTruthy()
+    expect(screen.queryByText(/NOT LIVE/)).toBeNull()
+  })
+
+  it('keeps the LAST FETCHED fallback when freshness fields are absent', () => {
+    render(<LiveDocketsWidget result={ok({ fetchedAt: '2026-12-15T08:05:00Z' })} />)
+    expect(screen.getByText(/LAST FETCHED \d{2}:\d{2}/)).toBeTruthy()
+    expect(screen.queryByText('LIVE')).toBeNull()
   })
 
   it('hides the widget when the viewer has no access (403)', () => {

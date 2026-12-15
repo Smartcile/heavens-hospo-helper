@@ -12,7 +12,7 @@ export function shouldPoll(visibility: DocumentVisibilityState | string | undefi
 }
 
 export interface LiveRefreshOptions {
-  /** Default 30 s — matches the kitchen dockets view. */
+  /** Default 30 s; callers such as the kitchen dockets view pass their own interval. */
   intervalMs?: number
   enabled?: boolean
   /**

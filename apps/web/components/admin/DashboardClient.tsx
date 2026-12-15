@@ -113,7 +113,9 @@ interface WidgetExtra {
 
 const SWIFTPOS_WIDGET_IDS = new Set(['LIVE_DOCKETS', 'DATA_HEALTH'])
 // Same cadence as the other live dashboard sources so the #374 coordinator's
-// tick behaviour is unchanged.
+// tick behaviour is unchanged. #312's per-venue `refreshSeconds` (5–60 s) is
+// not wired into the coordinator yet — no second timer; the 4 s server cache
+// still keeps rapid refreshes cheap.
 const DOCKETS_SOURCE_INTERVAL_MS = LOCAL_REFRESH_INTERVAL_MS
 const DOCKETS_PAUSED_RESULT: DocketsFeedResult = {
   status: 'ERROR',

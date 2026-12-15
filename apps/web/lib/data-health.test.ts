@@ -100,6 +100,57 @@ describe('parseCachedHealth', () => {
     expect(JSON.stringify(parsed)).not.toContain('lastError')
   })
 
+  it('reads the exact #312 SwiftPosHealthSourceSummary shape (sanitised, hasError)', () => {
+    const parsed = parseCachedHealth({
+      checkedAt: '2026-12-15T11:59:00Z',
+      identity: { status: 'OK' },
+      health: {
+        source: 'HEALTH',
+        available: true,
+        ok: true,
+        sources: [
+          {
+            name: 'raw',
+            state: 'fresh',
+            expected: true,
+            watermarkAt: '2026-12-15T11:55:00Z',
+            finishedAt: '2026-12-15T11:54:00Z',
+            lastSuccess: { finishedAt: '2026-12-15T11:54:00Z' },
+            hasError: false,
+          },
+          {
+            name: 'tabletracking',
+            state: 'unknown',
+            expected: true,
+            watermarkAt: null,
+            finishedAt: null,
+            lastSuccess: null,
+            hasError: true,
+          },
+        ],
+      },
+    })
+    expect(parsed.sources).toEqual([
+      {
+        name: 'raw',
+        state: 'fresh',
+        expected: true,
+        watermarkAt: '2026-12-15T11:55:00Z',
+        finishedAt: '2026-12-15T11:54:00Z',
+        lastSuccessAt: '2026-12-15T11:54:00Z',
+      },
+      {
+        name: 'tabletracking',
+        state: 'unknown',
+        expected: true,
+        watermarkAt: null,
+        finishedAt: null,
+        lastSuccessAt: null,
+      },
+    ])
+    expect(JSON.stringify(parsed)).not.toContain('hasError')
+  })
+
   it('reads PascalCase health fields and disabled sources', () => {
     const parsed = parseCachedHealth({
       CheckedAt: '2026-11-12T15:00:00Z',

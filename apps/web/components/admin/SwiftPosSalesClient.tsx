@@ -20,7 +20,14 @@ import { Select } from '@/components/ui/Select'
 import { DateInput } from '@/components/ui/DateInput'
 import { pushToast } from '@/components/ui/Toast'
 import { getActiveVenueId } from '@/lib/active-venue'
+import { formatDateDMY, localDayKey } from '@/lib/date-nav'
 import { salesRangeWarning } from '@/lib/swiftpos'
+import {
+  DOCKET_REFRESH_MAX_SECONDS,
+  DOCKET_REFRESH_MIN_SECONDS,
+  clampDocketRefreshSeconds,
+  parseDocketRefreshSeconds,
+} from '@/lib/swiftpos-dockets'
 import {
   SWIFTPOS_MAX_REPORT_CALLS,
   SWIFTPOS_REPEATABLE_LOCATION,
@@ -28,9 +35,11 @@ import {
 } from '@/lib/swiftpos-multi'
 import {
   EMPTY_LOOKUP_OPTIONS,
+  SWIFTPOS_TOKEN_ROTATION_DAYS,
   describeLookupCounts,
   describeSwiftPosAge,
   swiftPosHealthTone,
+  swiftPosTokenRotationState,
   type SwiftPosHealthSnapshot,
   type SwiftPosLookupOption,
 } from '@/lib/swiftpos-connection'
@@ -43,9 +52,11 @@ interface VenueRow {
   name: string
   swiftPosBaseUrl: string | null
   swiftPosAuthMode?: string | null
-  /** Derived, never the token: `{ authConfigured, authHint }` only. */
+  /** Derived, never the token: `{ authConfigured, authHint, tokenUpdatedAt }` only. */
   authConfigured?: boolean
   authHint?: string | null
+  tokenUpdatedAt?: string | null
+  swiftPosDocketRefreshSeconds?: number | null
 }
 
 interface HealthResponse {
@@ -55,6 +66,7 @@ interface HealthResponse {
   /** A token resolves — only the masked hint is ever returned. */
   authConfigured?: boolean
   authHint?: string | null
+  tokenUpdatedAt?: string | null
   lastCheckAt?: string | null
   lastCheckOk?: boolean | null
   snapshot?: SwiftPosHealthSnapshot | null
@@ -195,7 +207,10 @@ export function SwiftPosSalesClient({
   const [authToken, setAuthToken] = useState('')
   const [authConfigured, setAuthConfigured] = useState(false)
   const [authHint, setAuthHint] = useState<string | null>(null)
+  const [tokenUpdatedAt, setTokenUpdatedAt] = useState<string | null>(null)
   const [savingAuth, setSavingAuth] = useState(false)
+  const [docketRefresh, setDocketRefresh] = useState('5')
+  const [savingDocketRefresh, setSavingDocketRefresh] = useState(false)
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [running, setRunning] = useState(false)
@@ -219,6 +234,8 @@ export function SwiftPosSalesClient({
       setAuthMode('NONE')
       setAuthConfigured(false)
       setAuthHint(null)
+      setTokenUpdatedAt(null)
+      setDocketRefresh('5')
       setLoaded(true)
       return
     }
@@ -230,6 +247,9 @@ export function SwiftPosSalesClient({
         setAuthMode(row?.swiftPosAuthMode === 'TOKEN' ? 'TOKEN' : 'NONE')
         setAuthConfigured(row?.authConfigured === true)
         setAuthHint(row?.authHint ?? null)
+        if (row && 'tokenUpdatedAt' in row) setTokenUpdatedAt(row.tokenUpdatedAt ?? null)
+        else if (!row) setTokenUpdatedAt(null)
+        setDocketRefresh(String(clampDocketRefreshSeconds(row?.swiftPosDocketRefreshSeconds)))
         setLoaded(true)
       })
       .catch(() => setLoaded(true))
@@ -246,6 +266,7 @@ export function SwiftPosSalesClient({
       if (next.health && typeof next.health.authConfigured === 'boolean') {
         setAuthConfigured(next.health.authConfigured)
         setAuthHint(next.health.authHint ?? null)
+        if ('tokenUpdatedAt' in next.health) setTokenUpdatedAt(next.health.tokenUpdatedAt ?? null)
       }
     } catch {
       /* the strip is best-effort */
@@ -271,6 +292,7 @@ export function SwiftPosSalesClient({
         if (next.health && typeof next.health.authConfigured === 'boolean') {
           setAuthConfigured(next.health.authConfigured)
           setAuthHint(next.health.authHint ?? null)
+          if ('tokenUpdatedAt' in next.health) setTokenUpdatedAt(next.health.tokenUpdatedAt ?? null)
         }
       })
       .catch(() => {
@@ -319,6 +341,7 @@ export function SwiftPosSalesClient({
       if (body && typeof body.authConfigured === 'boolean') {
         setAuthConfigured(body.authConfigured)
         setAuthHint(body.authHint ?? null)
+        if ('tokenUpdatedAt' in body) setTokenUpdatedAt(body.tokenUpdatedAt ?? null)
       }
       if (!r.ok) {
         setHealthNote(String(body?.error ?? `CHECK FAILED (${r.status})`))
@@ -365,6 +388,7 @@ export function SwiftPosSalesClient({
       if (body && typeof body.authConfigured === 'boolean') {
         setAuthConfigured(body.authConfigured)
         setAuthHint(body.authHint ?? null)
+        if ('tokenUpdatedAt' in body) setTokenUpdatedAt(body.tokenUpdatedAt ?? null)
       }
       pushToast('SWIFT POS AUTH SAVED', 'success')
       await testConnection()
@@ -398,12 +422,49 @@ export function SwiftPosSalesClient({
       setAuthToken('')
       setAuthConfigured(false)
       setAuthHint(null)
+      setTokenUpdatedAt(body?.tokenUpdatedAt ?? null)
       pushToast('SWIFT POS TOKEN CLEARED', 'success')
       await testConnection()
     } catch {
       pushToast('COULD NOT REACH THE SERVER', 'error')
     } finally {
       setSavingAuth(false)
+    }
+  }
+
+  /** Save the kitchen-dockets poll interval (whole seconds, 5–60) (#312). */
+  async function saveDocketRefresh() {
+    if (!venueId) {
+      pushToast('SELECT A VENUE IN THE LEFT PANEL', 'error')
+      return
+    }
+    const parsed = parseDocketRefreshSeconds(docketRefresh)
+    if (!parsed.ok) {
+      pushToast(parsed.error, 'error')
+      return
+    }
+    setSavingDocketRefresh(true)
+    try {
+      const r = await fetch(`/api/admin/venues/${venueId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ swiftPosDocketRefreshSeconds: parsed.seconds }),
+      })
+      const body = (await r.json().catch(() => null)) as
+        | (VenueRow & { error?: string })
+        | null
+      if (!r.ok) {
+        pushToast(String(body?.error ?? 'SAVE FAILED'), 'error')
+        return
+      }
+      if (typeof body?.swiftPosDocketRefreshSeconds === 'number') {
+        setDocketRefresh(String(clampDocketRefreshSeconds(body.swiftPosDocketRefreshSeconds)))
+      }
+      pushToast('DOCKET REFRESH SAVED', 'success')
+    } catch {
+      pushToast('COULD NOT REACH THE SERVER', 'error')
+    } finally {
+      setSavingDocketRefresh(false)
     }
   }
 
@@ -495,6 +556,16 @@ export function SwiftPosSalesClient({
   const healthLine = snapshot?.health?.message ?? 'HEALTH: NOT AVAILABLE'
   const effectiveUrl = snapshot?.baseUrl ?? health?.baseUrl ?? (baseUrl.trim() || null)
   const lastMessage = snapshot?.message ?? health?.error ?? '—'
+  const rotation = swiftPosTokenRotationState(tokenUpdatedAt, new Date())
+  const tokenUpdatedLabel = (() => {
+    if (!authConfigured) return 'NO TOKEN STORED'
+    if (rotation.ageDays === null || !tokenUpdatedAt) {
+      return 'UNKNOWN — RE-SAVE THE TOKEN TO START TRACKING'
+    }
+    const at = new Date(tokenUpdatedAt)
+    if (Number.isNaN(at.getTime())) return 'UNKNOWN — RE-SAVE THE TOKEN TO START TRACKING'
+    return `${formatDateDMY(localDayKey(at))} (${rotation.ageDays} ${rotation.ageDays === 1 ? 'DAY' : 'DAYS'} AGO)`
+  })()
 
   // Location/terminal labels cached by the connection check — the picker needs
   // no extra POS call. A snapshot from before PR 3 (or no check yet) has none.
@@ -613,6 +684,37 @@ export function SwiftPosSalesClient({
         </p>
       </div>
 
+      {/* Kitchen dockets poll interval (#312) */}
+      <div className="border border-grey-mid p-3 space-y-2">
+        <div className="flex flex-wrap items-end gap-2">
+          <Input
+            label="DOCKET REFRESH (S)"
+            type="number"
+            min={DOCKET_REFRESH_MIN_SECONDS}
+            max={DOCKET_REFRESH_MAX_SECONDS}
+            value={docketRefresh}
+            onChange={(e) => setDocketRefresh(e.target.value)}
+            className="w-40"
+            disabled={noVenue}
+          />
+          <Button
+            size="sm"
+            onClick={saveDocketRefresh}
+            loading={savingDocketRefresh}
+            disabled={noVenue}
+          >
+            SAVE REFRESH
+          </Button>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            WHOLE SECONDS, {DOCKET_REFRESH_MIN_SECONDS}–{DOCKET_REFRESH_MAX_SECONDS} · DEFAULT 5
+          </span>
+        </div>
+        <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+          HOW OFTEN THE KITCHEN DOCKETS TAB POLLS WHILE VISIBLE. THE SERVER SHARES A ~4 S CACHE SO
+          SEVERAL BROWSERS DO NOT MULTIPLY SWIFTDOSNET CALLS.
+        </p>
+      </div>
+
       {/* Auth — the token is write-only; only the masked hint comes back. */}
       <div className="border border-grey-mid p-3 space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -656,6 +758,42 @@ export function SwiftPosSalesClient({
           <span className="text-white"> NONE </span>. USE
           <span className="text-white"> TOKEN (BEARER) </span> WHEN SWIFTDOSNET REQUIRES AUTH.
         </p>
+      </div>
+
+      {/* Token rotation (#313) — rotation is safe only in the vendor's
+          two-token overlap order; the stamp is the audit trail. */}
+      <div className="border border-grey-mid p-3 space-y-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">Token rotation</h3>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            MASKED HINT: {authConfigured ? (authHint ?? '****') : '—'}
+          </span>
+        </div>
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          LAST UPDATED: <span className="text-white">{tokenUpdatedLabel}</span>
+        </p>
+        {authConfigured && rotation.stale && (
+          <p className="font-mono text-xs uppercase text-warning">
+            ● ROTATION REMINDER — {rotation.message}. OLDER THAN {SWIFTPOS_TOKEN_ROTATION_DAYS} DAYS.
+          </p>
+        )}
+        <ol className="list-decimal list-inside space-y-0.5 font-mono text-2xs uppercase text-grey-light">
+          <li>
+            CREATE <span className="text-white">hhh-b</span> ON SWIFTDOSNET — KEEP{' '}
+            <span className="text-white">hhh-a</span> ACTIVE.
+          </li>
+          <li>
+            PASTE <span className="text-white">hhh-b</span> ABOVE AND PRESS SAVE AUTH (OVERWRITES
+            hhh-a; A BLANK FIELD KEEPS THE STORED TOKEN).
+          </li>
+          <li>
+            CONFIRM THE STRIP IS GREEN / <span className="text-white">AUTH TOKEN</span>.
+          </li>
+          <li>
+            REMOVE <span className="text-white">hhh-a</span> ON THE VENDOR SIDE. NEVER REMOVE THE OLD
+            TOKEN FIRST; LABELS SWAP NEXT TIME.
+          </li>
+        </ol>
       </div>
 
       <div className="flex flex-wrap gap-2">

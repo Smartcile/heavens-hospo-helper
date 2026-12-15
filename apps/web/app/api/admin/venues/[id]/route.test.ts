@@ -143,6 +143,7 @@ describe('PUT /api/admin/venues/[id] — SwiftDOSnet auth', () => {
     expect(data.swiftPosAuthMode).toBe('TOKEN')
     expect(String(data.swiftPosAuthToken)).toMatch(/^v1:/)
     expect(String(data.swiftPosAuthToken)).not.toContain(token)
+    expect(data.swiftPosTokenUpdatedAt).toBeInstanceOf(Date)
     expect(data.swiftPosLastCheckAt).toBeNull()
     expect(data.swiftPosLastCheckOk).toBeNull()
     expect(data.swiftPosLastCheck).toBe('DbNull')
@@ -152,17 +153,26 @@ describe('PUT /api/admin/venues/[id] — SwiftDOSnet auth', () => {
     expect(JSON.stringify(body)).not.toContain(token)
   })
 
-  it('keeps the stored token when the field is blank', async () => {
+  it('keeps the stored token when the field is blank — and does not move the rotation stamp', async () => {
     await PUT(request({ swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: '   ' }), params)
     const data = lastData()
     expect(data.swiftPosAuthMode).toBe('TOKEN')
     expect(data).not.toHaveProperty('swiftPosAuthToken')
+    expect(data).not.toHaveProperty('swiftPosTokenUpdatedAt')
   })
 
-  it('clears the token with the explicit flag and resets the mode to NONE', async () => {
+  it('does not move the rotation stamp on a mode-only save', async () => {
+    await PUT(request({ swiftPosAuthMode: 'TOKEN' }), params)
+    const data = lastData()
+    expect(data.swiftPosAuthMode).toBe('TOKEN')
+    expect(data).not.toHaveProperty('swiftPosTokenUpdatedAt')
+  })
+
+  it('clears the token with the explicit flag, resets the mode to NONE and nulls the stamp', async () => {
     await PUT(request({ clearSwiftPosAuthToken: true }), params)
     const data = lastData()
     expect(data.swiftPosAuthToken).toBeNull()
+    expect(data.swiftPosTokenUpdatedAt).toBeNull()
     expect(data.swiftPosAuthMode).toBe('NONE')
     expect(data.swiftPosLastCheckAt).toBeNull()
   })
@@ -175,6 +185,34 @@ describe('PUT /api/admin/venues/[id] — SwiftDOSnet auth', () => {
     const data = lastData()
     expect(data.swiftPosAuthToken).toBeNull()
     expect(data.swiftPosAuthMode).toBe('TOKEN')
+    expect(data.swiftPosTokenUpdatedAt).toBeNull()
+  })
+
+  it('returns tokenUpdatedAt in the PUT response and never the token or ciphertext', async () => {
+    const token = 'sdos_StampResponseToken1234'
+    const ciphertext = encryptSecret(token)
+    mocks.venueUpdate.mockResolvedValue({
+      id: 'venue-1',
+      swiftPosAuthMode: 'TOKEN',
+      swiftPosAuthToken: ciphertext,
+      swiftPosTokenUpdatedAt: new Date('2026-12-01T08:30:00.000Z'),
+    })
+
+    const res = await PUT(request({ swiftPosAuthToken: token }), params)
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.tokenUpdatedAt).toBe('2026-12-01T08:30:00.000Z')
+    expect(body.swiftPosAuthToken).toBeUndefined()
+    expect(body.swiftPosTokenUpdatedAt).toBeUndefined()
+    const serialised = JSON.stringify(body)
+    expect(serialised).not.toContain(token)
+    expect(serialised).not.toContain(ciphertext)
+  })
+
+  it('does not move the rotation stamp on a URL save', async () => {
+    await PUT(request({ swiftPosBaseUrl: 'http://10.88.0.2:5080/' }), params)
+    expect(lastData()).not.toHaveProperty('swiftPosTokenUpdatedAt')
   })
 
   it('rejects an unknown auth mode (422)', async () => {
@@ -198,6 +236,46 @@ describe('PUT /api/admin/venues/[id] — SwiftDOSnet auth', () => {
     const res = await PUT(request({ swiftPosAuthToken: 'x'.repeat(513) }), params)
     expect(res.status).toBe(422)
     expect((await res.json()).error).toMatch(/512 CHARACTERS OR FEWER/)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('PUT /api/admin/venues/[id] — docket refresh setting (#312)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it.each([5, 60])('saves a whole value of %i seconds', async (seconds) => {
+    const res = await PUT(request({ swiftPosDocketRefreshSeconds: seconds }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ swiftPosDocketRefreshSeconds: seconds })
+  })
+
+  it('rejects 4, 61, non-numeric, fractional and blank values with 400 and writes nothing', async () => {
+    for (const invalid of [4, 61, 'abc', 5.5, '', null, true]) {
+      const res = await PUT(request({ swiftPosDocketRefreshSeconds: invalid }), params)
+      expect(res.status).toBe(400)
+      expect((await res.json()).error).toContain('BETWEEN 5 AND 60')
+    }
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it("lets the venue's own manager save it", async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+    })
+    const res = await PUT(request({ swiftPosDocketRefreshSeconds: 15 }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ swiftPosDocketRefreshSeconds: 15 })
+  })
+
+  it('is 403 for a manager of another venue and writes nothing', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-2', availableVenueIds: ['venue-2'] },
+    })
+    const res = await PUT(request({ swiftPosDocketRefreshSeconds: 15 }), params)
+    expect(res.status).toBe(403)
     expect(mocks.venueUpdate).not.toHaveBeenCalled()
   })
 })

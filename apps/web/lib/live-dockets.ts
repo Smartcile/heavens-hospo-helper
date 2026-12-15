@@ -10,8 +10,14 @@ export interface DocketsFeed {
   from: string | null
   to: string | null
   generatedAt: string
+  /** Vendor read time from #312 (falls back to `generatedAt`). */
+  fetchedAt?: string | null
+  /** Venue docket refresh setting (5–60 s); not used by the 60 s coordinator. */
+  refreshSeconds?: number | null
+  /** True when the route answered from its short vendor cache. */
+  cached?: boolean
   dockets: KitchenDocket[]
-  /** Optional #312 freshness field; tolerant extension point. */
+  /** Sanitised #312 freshness marker (`DocketFreshness`), when present. */
   freshness?: unknown
 }
 
@@ -67,12 +73,28 @@ export function parseDocketsResponse(status: number, body: unknown): DocketsFeed
     const freshness = freshnessFrom(o)
     const minutes =
       typeof o.minutes === 'number' && Number.isFinite(o.minutes) ? o.minutes : 60
+    const generatedAt =
+      typeof o.generatedAt === 'string'
+        ? o.generatedAt
+        : typeof o.fetchedAt === 'string'
+          ? o.fetchedAt
+          : ''
+    const fetchedAt =
+      typeof o.fetchedAt === 'string' && o.fetchedAt.trim()
+        ? o.fetchedAt
+        : generatedAt || null
     const feed: DocketsFeed = {
       venueName: text(o.venueName),
       minutes,
       from: typeof o.from === 'string' && o.from.trim() ? o.from : null,
       to: typeof o.to === 'string' && o.to.trim() ? o.to : null,
-      generatedAt: typeof o.generatedAt === 'string' ? o.generatedAt : '',
+      generatedAt,
+      fetchedAt,
+      refreshSeconds:
+        typeof o.refreshSeconds === 'number' && Number.isFinite(o.refreshSeconds)
+          ? o.refreshSeconds
+          : null,
+      cached: o.cached === true,
       dockets: parseKitchenDockets(o.dockets),
       ...(freshness !== undefined ? { freshness } : {}),
     }

@@ -33,15 +33,26 @@ function venueRow(overrides: Record<string, unknown> = {}) {
         degraded: false,
         unreadable: false,
         lastSyncAt: '2026-11-12T15:56:00Z',
+        // Exact sanitised shape persisted by #312 `SwiftPosHealthDetail.sources`.
         sources: [
           {
             name: 'raw',
             state: 'fresh',
             expected: true,
-            lastError: 'SECRET VENDOR DETAIL',
+            watermarkAt: '2026-11-12T15:56:00Z',
+            finishedAt: '2026-11-12T15:56:00Z',
             lastSuccess: { finishedAt: '2026-11-12T15:56:00Z' },
+            hasError: false,
           },
-          { name: 'tabletracking', state: 'fresh', expected: true },
+          {
+            name: 'tabletracking',
+            state: 'fresh',
+            expected: true,
+            watermarkAt: null,
+            finishedAt: '2026-11-12T15:57:00Z',
+            lastSuccess: { finishedAt: '2026-11-12T15:57:00Z' },
+            hasError: false,
+          },
         ],
       },
     },
@@ -76,7 +87,10 @@ describe('swiftPosDataHealthForVenue', () => {
       stale: false,
       failed: false,
     })
-    expect(view?.sources.map((s) => s.name)).toEqual(['RAW', 'TABLETRACKING'])
+    expect(view?.sources).toEqual([
+      { name: 'RAW', state: 'FRESH', expected: true, ageLabel: '4 MIN AGO' },
+      { name: 'TABLETRACKING', state: 'FRESH', expected: true, ageLabel: '3 MIN AGO' },
+    ])
     expect(fetchSpy).not.toHaveBeenCalled()
     fetchSpy.mockRestore()
   })
@@ -96,8 +110,8 @@ describe('swiftPosDataHealthForVenue', () => {
     expect(serialised).not.toContain(token)
     expect(serialised).not.toContain('****1234')
     expect(serialised).not.toContain('swift-v1')
-    expect(serialised).not.toContain('SECRET VENDOR DETAIL')
     expect(serialised).not.toContain('lastError')
+    expect(serialised).not.toContain('hasError')
     expect(serialised).not.toContain('baseUrl')
     expect(serialised).not.toContain('authHint')
   })

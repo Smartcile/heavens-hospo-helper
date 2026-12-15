@@ -147,9 +147,11 @@ function parseSource(raw: unknown): CachedHealthSource | null {
   const state = text(pick(raw, 'state', 'State')).toLowerCase()
   const expectedRaw = pick(raw, 'expected', 'Expected')
   const lastSuccessRaw = pick(raw, 'lastSuccess', 'LastSuccess')
-  const finishedAt = isRecord(lastSuccessRaw)
+  const lastSuccessFinishedAt = isRecord(lastSuccessRaw)
     ? isoOrNull(pick(lastSuccessRaw, 'finishedAt', 'FinishedAt'))
     : isoOrNull(lastSuccessRaw)
+  const finishedAt =
+    lastSuccessFinishedAt ?? isoOrNull(pick(raw, 'finishedAt', 'FinishedAt'))
   const watermarkAt = isoOrNull(pick(raw, 'watermarkAt', 'WatermarkAt'))
   return {
     name,

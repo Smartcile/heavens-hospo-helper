@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { SwiftPosSalesClient } from '@/components/admin/SwiftPosSalesClient'
+import { pushToast } from '@/components/ui/Toast'
+import { formatDateDMY, localDayKey } from '@/lib/date-nav'
 
 vi.mock('@/components/ui/Toast', () => ({ pushToast: vi.fn() }))
 
@@ -69,12 +71,19 @@ function mockFetch(options: {
   venues?: unknown
   venueSave?: unknown
   venueSaveOk?: boolean
+  putResponses?: unknown[]
+  postResponses?: unknown[]
 } = {}) {
   return vi.fn((url: string, init?: RequestInit) => {
     const u = String(url)
     if (u.startsWith('/api/admin/swiftpos/health')) {
       if (init?.method === 'POST') {
-        return healthResponse(options.post ?? null, options.postOk ?? true, options.postStatus ?? 200)
+        const next = options.postResponses?.length ? options.postResponses.shift() : undefined
+        return healthResponse(
+          next ?? options.post ?? null,
+          options.postOk ?? true,
+          options.postStatus ?? 200,
+        )
       }
       return healthResponse(options.health ?? null, options.healthOk ?? true, options.healthStatus ?? 200)
     }
@@ -83,12 +92,14 @@ function mockFetch(options: {
     }
     if (u.startsWith('/api/admin/venues')) {
       if (init?.method === 'PUT') {
+        const next = options.putResponses?.length ? options.putResponses.shift() : undefined
         return healthResponse(
-          options.venueSave ?? {
-            id: 'v1',
-            authConfigured: false,
-            authHint: null,
-          },
+          next ??
+            options.venueSave ?? {
+              id: 'v1',
+              authConfigured: false,
+              authHint: null,
+            },
           options.venueSaveOk ?? true,
           options.venueSaveOk === false ? 422 : 200,
         )
@@ -770,10 +781,248 @@ describe('SwiftPosSalesClient', () => {
 
     expect((screen.getByText('SAVE URL') as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByText('SAVE AUTH') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByText('SAVE REFRESH') as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByText('↻ RUN — PULL + DRAWDOWN') as HTMLButtonElement).disabled).toBe(true)
+    expect((document.querySelector('input[type="number"]') as HTMLInputElement).disabled).toBe(true)
     // No health request and no strip: health can never describe a different
     // venue from the disabled controls.
     expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/admin/swiftpos/health'))).toBe(false)
     expect(screen.queryByText('TEST CONNECTION')).toBeNull()
+  })
+
+  it('shows LAST UPDATED with age, the masked hint and the hhh-a → hhh-b runbook — never the token', async () => {
+    const updatedAt = new Date(Date.now() - 5 * 86_400_000).toISOString()
+    useFetch({
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosAuthMode: 'TOKEN',
+          authConfigured: true,
+          authHint: '****1234',
+          tokenUpdatedAt: updatedAt,
+        },
+      ],
+      health: {
+        authConfigured: true,
+        authHint: '****1234',
+        tokenUpdatedAt: updatedAt,
+        snapshot: snapshot('OK'),
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('Token rotation')).toBeTruthy())
+    const day = formatDateDMY(localDayKey(new Date(updatedAt)))
+    expect(screen.getByText(`${day} (5 DAYS AGO)`)).toBeTruthy()
+    expect(screen.getByText(/MASKED HINT: \*\*\*\*1234/)).toBeTruthy()
+    // Numbered runbook: hhh-b created first, saved, verify green, remove hhh-a.
+    expect(screen.getAllByText(/hhh-b/).length).toBeGreaterThan(0)
+    expect(screen.getByText(/CREATE/)).toBeTruthy()
+    expect(screen.getByText(/ON THE VENDOR SIDE/)).toBeTruthy()
+    expect(screen.getByText(/NEVER REMOVE THE OLD/)).toBeTruthy()
+    expect(screen.queryByText(/ROTATION REMINDER/)).toBeNull()
+  })
+
+  it('shows UNKNOWN LAST UPDATED for a legacy token with no timestamp', async () => {
+    useFetch({
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosAuthMode: 'TOKEN',
+          authConfigured: true,
+          authHint: '****1234',
+        },
+      ],
+      health: { authConfigured: true, authHint: '****1234', tokenUpdatedAt: null, snapshot: snapshot('OK') },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() =>
+      expect(screen.getByText('UNKNOWN — RE-SAVE THE TOKEN TO START TRACKING')).toBeTruthy(),
+    )
+  })
+
+  it('shows an amber reminder when the token is older than 90 days', async () => {
+    const old = new Date(Date.now() - 120 * 86_400_000).toISOString()
+    useFetch({
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosAuthMode: 'TOKEN',
+          authConfigured: true,
+          authHint: '****1234',
+          tokenUpdatedAt: old,
+        },
+      ],
+      health: {
+        authConfigured: true,
+        authHint: '****1234',
+        tokenUpdatedAt: old,
+        snapshot: snapshot('OK'),
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText(/ROTATION REMINDER/)).toBeTruthy())
+    const reminder = screen.getByText(/ROTATION REMINDER/)
+    expect(reminder.className).toContain('text-warning')
+    expect(reminder.textContent).toContain('120 DAYS OLD')
+    expect(reminder.textContent).toContain('OLDER THAN 90 DAYS')
+  })
+
+  it('reads LAST UPDATED from the health response when the venue list has no stamp', async () => {
+    const stamp = new Date(Date.now() - 10 * 86_400_000).toISOString()
+    useFetch({
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosAuthMode: 'TOKEN',
+          authConfigured: true,
+          authHint: '****1234',
+        },
+      ],
+      health: { authConfigured: true, authHint: '****1234', tokenUpdatedAt: stamp, snapshot: snapshot('OK') },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText(/\(10 DAYS AGO\)/)).toBeTruthy())
+  })
+
+  it('updates LAST UPDATED after SAVE AUTH without reload and nulls it on CLEAR TOKEN', async () => {
+    const old = new Date(Date.now() - 150 * 86_400_000).toISOString()
+    const fresh = new Date(Date.now() - 1 * 86_400_000).toISOString()
+    const newToken = 'sdos_FreshRotatedToken5678'
+    useFetch({
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosAuthMode: 'TOKEN',
+          authConfigured: true,
+          authHint: '****1234',
+          tokenUpdatedAt: old,
+        },
+      ],
+      health: {
+        authConfigured: true,
+        authHint: '****1234',
+        tokenUpdatedAt: old,
+        snapshot: snapshot('OK'),
+      },
+      putResponses: [
+        {
+          id: 'v1',
+          authConfigured: true,
+          authHint: '****5678',
+          tokenUpdatedAt: fresh,
+        },
+        {
+          id: 'v1',
+          authConfigured: false,
+          authHint: null,
+          tokenUpdatedAt: null,
+        },
+      ],
+      postResponses: [
+        {
+          ok: true,
+          authConfigured: true,
+          authHint: '****5678',
+          tokenUpdatedAt: fresh,
+          snapshot: snapshot('OK'),
+        },
+        {
+          ok: true,
+          authConfigured: false,
+          authHint: null,
+          tokenUpdatedAt: null,
+          snapshot: snapshot('OK'),
+        },
+      ],
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText(/ROTATION REMINDER/)).toBeTruthy())
+
+    fireEvent.change(screen.getByPlaceholderText('LEAVE BLANK TO KEEP THE SAVED TOKEN'), {
+      target: { value: newToken },
+    })
+    fireEvent.click(screen.getByText('SAVE AUTH'))
+
+    await waitFor(() => expect(screen.getByText(/MASKED HINT: \*\*\*\*5678/)).toBeTruthy())
+    // The health POST after save returned the new stamp, replacing the stale one.
+    await waitFor(() => expect(screen.queryByText(/ROTATION REMINDER/)).toBeNull())
+    const day = formatDateDMY(localDayKey(new Date(fresh)))
+    await waitFor(() => expect(screen.getByText(`${day} (1 DAY AGO)`)).toBeTruthy())
+    expect(document.body.textContent).not.toContain(newToken)
+
+    fireEvent.click(screen.getByRole('button', { name: 'CLEAR TOKEN' }))
+    await waitFor(() => expect(screen.getByText('NO TOKEN STORED')).toBeTruthy())
+    expect(screen.queryByText(new RegExp(day))).toBeNull()
+  })
+
+  it('loads and saves the DOCKET REFRESH (S) setting and rejects invalid input client-side', async () => {
+    vi.mocked(pushToast).mockClear()
+    const fetchMock = useFetch({
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosDocketRefreshSeconds: 15,
+        },
+      ],
+      putResponses: [
+        { id: 'v1', swiftPosDocketRefreshSeconds: 30 },
+      ],
+      health: { snapshot: snapshot('OK') },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() =>
+      expect(document.querySelector('input[type="number"]')).toBeTruthy(),
+    )
+    const input = document.querySelector('input[type="number"]') as HTMLInputElement
+    await waitFor(() => expect(input.value).toBe('15'))
+
+    // Invalid value: client-side rejection, no PUT.
+    fireEvent.change(input, { target: { value: '4' } })
+    fireEvent.click(screen.getByText('SAVE REFRESH'))
+    await waitFor(() => expect(vi.mocked(pushToast)).toHaveBeenCalled())
+    expect(
+      fetchMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).startsWith('/api/admin/venues') &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      ),
+    ).toBe(false)
+
+    fireEvent.change(input, { target: { value: '30' } })
+    fireEvent.click(screen.getByText('SAVE REFRESH'))
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) =>
+            String(url).startsWith('/api/admin/venues') &&
+            (init as RequestInit | undefined)?.method === 'PUT' &&
+            String((init as RequestInit).body).includes('"swiftPosDocketRefreshSeconds":30'),
+        ),
+      ).toBe(true),
+    )
+    await waitFor(() => expect(input.value).toBe('30'))
   })
 })
