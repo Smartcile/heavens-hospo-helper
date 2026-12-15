@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
@@ -44,19 +44,34 @@ export function DepartmentsClient({ venueId }: { role: string; venueId: string }
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const requestSeq = useRef(0)
 
-  async function load() {
+  const load = useCallback(async () => {
+    const seq = ++requestSeq.current
+    const qs = venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''
     const [dR, vR] = await Promise.all([
-      fetch('/api/admin/departments'),
+      fetch(`/api/admin/departments${qs}`),
       fetch('/api/admin/venues'),
     ])
     const [depts, vens] = await Promise.all([dR.json(), vR.json()])
+    // Ignore a response from a previous scope (or after unmount).
+    if (seq !== requestSeq.current) return
     setDepartments(depts)
     setVenues(vens)
     setLoading(false)
-  }
+  }, [venueId])
 
-  useEffect(() => { load() }, [])
+  useEffect(() => {
+    // A scope change closes any open modal so a department can never be saved
+    // against the previously selected venue.
+    setModalOpen(false)
+    setEditing(null)
+    setForm(EMPTY_FORM)
+    setError('')
+    setLoading(true)
+    load()
+    return () => { requestSeq.current += 1 }
+  }, [load])
 
   function openCreate() {
     if (!venueId) return
@@ -142,7 +157,9 @@ export function DepartmentsClient({ venueId }: { role: string; venueId: string }
                       {d.isActive ? 'ACTIVE' : 'INACTIVE'}
                     </Badge>
                   </div>
-                  <p className="font-mono text-xs text-grey-light">{d.venue.name}</p>
+                  {!venueId && (
+                    <p className="font-mono text-xs text-grey-light">{d.venue.name}</p>
+                  )}
                 </div>
               </div>
               <div className="flex gap-3">

@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -10,13 +11,22 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'training.playbook.view')
   if (denied) return denied
 
-  const venueId = new URL(req.url).searchParams.get('venueId')
+  const requestedVenueId = new URL(req.url).searchParams.get('venueId')
+  // A shared MANAGER's validated active-venue cookie is honoured (#422).
+  const managerVenueId = getManagerVenueId(session, req)
+  if (
+    session.user.role !== 'MANAGER' &&
+    requestedVenueId &&
+    !getAccessibleVenueIds(session).includes(requestedVenueId)
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+  const venueId = managerVenueId ?? requestedVenueId
 
   const positions = await prisma.position.findMany({
     where: {
       deletedAt: null,
       ...(venueId ? { venueId } : {}),
-      ...(session.user.role === 'MANAGER' ? { venueId: session.user.venueId } : {}),
     },
     include: {
       department: { select: { id: true, name: true } },
