@@ -94,7 +94,15 @@ describe('/api/admin/venue-shares', () => {
       where: { id: 'v1' },
       data: {
         sharingEnabled: true,
-        sharingScopes: { staff: true, products: false, rooms: true, woo: true, ivvy: true },
+        sharingScopes: {
+          staff: true,
+          products: false,
+          rooms: true,
+          woo: true,
+          ivvy: true,
+          swiftpos: false,
+          location: false,
+        },
       },
     })
     expect(recordVenueShareEvent).toHaveBeenCalledTimes(1)
@@ -135,7 +143,17 @@ describe('/api/admin/venue-shares', () => {
     expect(res.status).toBe(200)
     expect(prisma.venue.update).toHaveBeenCalledWith({
       where: { id: 'v1' },
-      data: { sharingScopes: { staff: true, products: false, rooms: true, woo: true, ivvy: true } },
+      data: {
+        sharingScopes: {
+          staff: true,
+          products: false,
+          rooms: true,
+          woo: true,
+          ivvy: true,
+          swiftpos: false,
+          location: false,
+        },
+      },
     })
     expect(recordVenueShareEvent).toHaveBeenCalledTimes(1)
     expect(recordVenueShareEvent).toHaveBeenCalledWith({

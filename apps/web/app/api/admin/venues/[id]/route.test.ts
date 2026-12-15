@@ -4,7 +4,10 @@ import { NextRequest } from 'next/server'
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   venueUpdate: vi.fn(),
+  venueUpdateMany: vi.fn(),
   venueFindUnique: vi.fn(),
+  venueFindFirst: vi.fn(),
+  venueFindMany: vi.fn(),
   weatherCacheUpdateMany: vi.fn(),
   canManageVenueSharing: vi.fn(),
   canShareFromVenue: vi.fn(),
@@ -20,7 +23,13 @@ vi.mock('@/lib/venue-sharing.server', () => ({
 }))
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
-    venue: { update: mocks.venueUpdate, findUnique: mocks.venueFindUnique },
+    venue: {
+      update: mocks.venueUpdate,
+      updateMany: mocks.venueUpdateMany,
+      findUnique: mocks.venueFindUnique,
+      findFirst: mocks.venueFindFirst,
+      findMany: mocks.venueFindMany,
+    },
     weatherCache: { updateMany: mocks.weatherCacheUpdateMany },
   },
   Prisma: { DbNull: 'DbNull' },
@@ -48,6 +57,9 @@ beforeEach(() => {
   // Default: the stored URL already matches the normalised form used in the
   // "saves a normalised URL" case, so saving it is not a target change.
   mocks.venueFindUnique.mockResolvedValue({ swiftPosBaseUrl: 'http://10.88.0.2:5080' })
+  mocks.venueFindFirst.mockResolvedValue(null)
+  mocks.venueFindMany.mockResolvedValue([])
+  mocks.venueUpdateMany.mockResolvedValue({ count: 0 })
   mocks.weatherCacheUpdateMany.mockResolvedValue({ count: 1 })
   mocks.canManageVenueSharing.mockResolvedValue(true)
   mocks.canShareFromVenue.mockResolvedValue({
@@ -597,6 +609,300 @@ describe('PUT /api/admin/venues/[id] — SwiftPOS trading day + sales pull time 
     expect(lastData()).toMatchObject({
       swiftPosTradingDayStart: '06:00',
       swiftPosSalesPullTime: '06:05',
+    })
+  })
+})
+
+describe('PUT /api/admin/venues/[id] — shared SwiftPOS + location settings sync (#423)', () => {
+  const SOURCE_SWIFT = {
+    id: 'venue-2',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://source:5080',
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '06:00',
+    swiftPosSalesPullTime: '06:05',
+    swiftPosSalesRefreshMinutes: 5,
+    swiftPosDocketRefreshSeconds: 5,
+  }
+  const SOURCE_LOCATION = {
+    id: 'venue-2',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { location: true },
+    sharedLocationVenueId: null,
+    latitude: -36.8,
+    longitude: 174.7,
+    locationLabel: 'OLD LABEL',
+  }
+  const receiverCurrent = (overrides: Record<string, unknown> = {}) => ({
+    id: 'venue-1',
+    name: 'RECEIVER',
+    timezone: 'Pacific/Auckland',
+    latitude: null,
+    longitude: null,
+    locationLabel: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true, location: true },
+    sharedWooVenueId: null,
+    sharedIvvyVenueId: null,
+    sharedSwiftPosVenueId: 'venue-2',
+    sharedSwiftPosVenue: SOURCE_SWIFT,
+    sharedLocationVenueId: null,
+    sharedLocationVenue: null,
+    swiftPosBaseUrl: null,
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '06:00',
+    swiftPosSalesPullTime: '06:05',
+    swiftPosSalesRefreshMinutes: 5,
+    swiftPosDocketRefreshSeconds: 5,
+    ...overrides,
+  })
+
+  it('writes shared SwiftPOS edits from the receiver to the single source record, invalidates snapshots and hides the hint', async () => {
+    mocks.venueFindUnique.mockResolvedValue(receiverCurrent())
+    mocks.venueUpdate.mockImplementation(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
+      ...(where.id === 'venue-2' ? SOURCE_SWIFT : receiverCurrent()),
+      id: where.id,
+      ...data,
+    }))
+
+    const res = await PUT(
+      request({ swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: 'sdos_SharedEdit1234', swiftPosSalesPullTime: '08:30' }),
+      params,
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    const sourceCall = mocks.venueUpdate.mock.calls.find((c) => c[0].where.id === 'venue-2')
+    expect(sourceCall).toBeTruthy()
+    expect(sourceCall![0].data).toMatchObject({
+      swiftPosAuthMode: 'TOKEN',
+      swiftPosSalesPullTime: '08:30',
+      swiftPosLastCheckAt: null,
+      swiftPosLastCheckOk: null,
+    })
+    expect(String(sourceCall![0].data.swiftPosAuthToken)).toMatch(/^v1:/)
+    // The receiver row only records local fields — the shared fields are not copied locally.
+    const receiverCall = mocks.venueUpdate.mock.calls.find((c) => c[0].where.id === 'venue-1')
+    expect(receiverCall![0].data).toEqual({})
+    expect(mocks.venueUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ sharedSwiftPosVenueId: 'venue-2' }),
+      }),
+    )
+    expect(body).toMatchObject({
+      id: 'venue-1',
+      swiftPosBaseUrl: 'http://source:5080',
+      swiftPosAuthMode: 'TOKEN',
+      swiftPosSalesPullTime: '08:30',
+      authConfigured: true,
+      authHint: null,
+      tokenUpdatedAt: null,
+      sharedSwiftPosVenueId: 'venue-2',
+      sharedSwiftPosVenueName: 'SOURCE VENUE',
+      swiftPosShared: true,
+    })
+    const text = JSON.stringify(body)
+    expect(text).not.toContain('sdos_SharedEdit1234')
+    expect(text).not.toContain('****1234')
+  })
+
+  it('fails closed with 409 when the receiver edits settings while the shared source scope is off', async () => {
+    mocks.venueFindUnique.mockResolvedValue(
+      receiverCurrent({
+        sharedSwiftPosVenue: { ...SOURCE_SWIFT, sharingScopes: null },
+      }),
+    )
+    const res = await PUT(request({ swiftPosSalesPullTime: '08:30' }), params)
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('NOT SHARING SWIFTPOS')
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('validates and audits new sharing pointers (SWIFTPOS / LOCATION)', async () => {
+    mocks.venueFindUnique.mockResolvedValue({
+      ...receiverCurrent(),
+      sharedSwiftPosVenueId: null,
+      sharedSwiftPosVenue: null,
+      sharedLocationVenueId: null,
+      sharedLocationVenue: null,
+    })
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'ADMIN', venueId: 'venue-1', availableVenueIds: ['venue-1', 'venue-2'] },
+    })
+
+    const res = await PUT(
+      request({ sharedSwiftPosVenueId: 'venue-2', sharedLocationVenueId: 'venue-2' }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(mocks.canShareFromVenue).toHaveBeenCalledWith('venue-2', 'SWIFTPOS')
+    expect(mocks.canShareFromVenue).toHaveBeenCalledWith('venue-2', 'LOCATION')
+    expect(mocks.venueUpdate).toHaveBeenCalledWith({
+      where: { id: 'venue-1' },
+      data: expect.objectContaining({
+        sharedSwiftPosVenueId: 'venue-2',
+        sharedLocationVenueId: 'venue-2',
+        swiftPosLastCheckAt: null,
+        weatherLastFetchedAt: null,
+      }),
+    })
+    expect(mocks.recordVenueShareEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'SWIFTPOS', action: 'GRANT' }),
+    )
+    expect(mocks.recordVenueShareEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'LOCATION', action: 'GRANT' }),
+    )
+    expect(mocks.weatherCacheUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: 'venue-1', deletedAt: null } }),
+    )
+  })
+
+  it('refuses a restricted manager changing the new sharing pointers', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
+    })
+    mocks.canManageVenueSharing.mockResolvedValue(false)
+    const res = await PUT(request({ sharedLocationVenueId: 'venue-2' }), params)
+    expect(res.status).toBe(403)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('clears a shared SwiftPOS link, audits REVOKE and invalidates the receiver snapshot', async () => {
+    mocks.venueFindUnique.mockResolvedValue(receiverCurrent())
+    const res = await PUT(request({ sharedSwiftPosVenueId: null }), params)
+    expect(res.status).toBe(200)
+    expect(mocks.venueUpdate).toHaveBeenCalledWith({
+      where: { id: 'venue-1' },
+      data: expect.objectContaining({ sharedSwiftPosVenueId: null }),
+    })
+    expect(mocks.recordVenueShareEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'SWIFTPOS', action: 'REVOKE' }),
+    )
+  })
+
+  it('writes shared location edits from the receiver to the source record and invalidates all affected caches', async () => {
+    mocks.venueFindUnique.mockResolvedValue(
+      receiverCurrent({
+        sharedSwiftPosVenueId: null,
+        sharedSwiftPosVenue: null,
+        sharedLocationVenueId: 'venue-2',
+        sharedLocationVenue: SOURCE_LOCATION,
+      }),
+    )
+    mocks.venueFindMany.mockResolvedValue([{ id: 'venue-1' }])
+    mocks.venueUpdate.mockImplementation(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
+      ...(where.id === 'venue-2' ? SOURCE_LOCATION : receiverCurrent()),
+      id: where.id,
+      ...data,
+    }))
+
+    const res = await PUT(
+      request({ latitude: -36.9, longitude: 174.8, locationLabel: ' new label ', weatherEnabled: true }),
+      params,
+    )
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    const sourceCall = mocks.venueUpdate.mock.calls.find((c) => c[0].where.id === 'venue-2')
+    expect(sourceCall![0].data).toEqual({
+      latitude: -36.9,
+      longitude: 174.8,
+      locationLabel: 'NEW LABEL',
+      weatherLastFetchedAt: null,
+    })
+    expect(mocks.venueUpdate.mock.calls.find((c) => c[0].where.id === 'venue-1')![0].data).toEqual({
+      weatherEnabled: true,
+    })
+    expect(mocks.weatherCacheUpdateMany).toHaveBeenCalledWith({
+      where: { venueId: { in: ['venue-2', 'venue-1'] }, deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    })
+    expect(mocks.venueUpdateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['venue-2', 'venue-1'] } },
+      data: { weatherLastFetchedAt: null },
+    })
+    expect(body).toMatchObject({
+      latitude: -36.9,
+      longitude: 174.8,
+      locationLabel: 'NEW LABEL',
+      weatherEnabled: true,
+      sharedLocationVenueId: 'venue-2',
+      sharedLocationVenueName: 'SOURCE VENUE',
+      locationShared: true,
+    })
+  })
+
+  it('validates weatherEnabled against shared effective coordinates and fails closed when broken', async () => {
+    mocks.venueFindUnique.mockResolvedValue(
+      receiverCurrent({
+        sharedSwiftPosVenueId: null,
+        sharedSwiftPosVenue: null,
+        sharedLocationVenueId: 'venue-2',
+        sharedLocationVenue: SOURCE_LOCATION,
+      }),
+    )
+    const ok = await PUT(request({ weatherEnabled: true }), params)
+    expect(ok.status).toBe(200)
+
+    mocks.venueFindUnique.mockResolvedValue(
+      receiverCurrent({
+        sharedSwiftPosVenueId: null,
+        sharedSwiftPosVenue: null,
+        sharedLocationVenueId: 'venue-2',
+        sharedLocationVenue: { ...SOURCE_LOCATION, latitude: null, longitude: null },
+      }),
+    )
+    const refused = await PUT(request({ weatherEnabled: true }), params)
+    expect(refused.status).toBe(422)
+
+    mocks.venueFindUnique.mockResolvedValue(
+      receiverCurrent({
+        sharedSwiftPosVenueId: null,
+        sharedSwiftPosVenue: null,
+        sharedLocationVenueId: 'venue-2',
+        sharedLocationVenue: { ...SOURCE_LOCATION, sharingScopes: null },
+      }),
+    )
+    const failed = await PUT(request({ latitude: -36.9 }), params)
+    expect(failed.status).toBe(409)
+  })
+
+  it('invalidates receiving venues when the owner changes the shared coordinates', async () => {
+    mocks.venueFindUnique.mockResolvedValue({
+      ...receiverCurrent(),
+      sharedSwiftPosVenueId: null,
+      sharedSwiftPosVenue: null,
+      sharedLocationVenueId: null,
+      sharedLocationVenue: null,
+      latitude: -36.8,
+      longitude: 174.7,
+    })
+    mocks.venueFindMany.mockResolvedValue([{ id: 'venue-r' }])
+    const res = await PUT(request({ latitude: -36.9, longitude: 174.8 }), params)
+    expect(res.status).toBe(200)
+    expect(mocks.venueFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { deletedAt: null, sharedLocationVenueId: 'venue-1' },
+      }),
+    )
+    expect(mocks.venueUpdateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['venue-r'] } },
+      data: { weatherLastFetchedAt: null },
+    })
+    expect(mocks.weatherCacheUpdateMany).toHaveBeenCalledWith({
+      where: { venueId: { in: ['venue-r'] }, deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
     })
   })
 })

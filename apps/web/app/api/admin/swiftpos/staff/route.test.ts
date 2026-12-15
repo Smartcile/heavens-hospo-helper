@@ -489,3 +489,79 @@ describe('POST /api/admin/swiftpos/staff BULK_LINK', () => {
     expect(fetchLookups).not.toHaveBeenCalled()
   })
 })
+
+describe('SwiftPOS staff sync — shared SwiftPOS source + shared staff (#423)', () => {
+  const SOURCE = {
+    id: 'SRC',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://swift-source:5080',
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '06:00',
+    swiftPosSalesPullTime: '06:05',
+    swiftPosSalesRefreshMinutes: 5,
+    swiftPosDocketRefreshSeconds: 5,
+  }
+
+  it('GET reads clerks through the shared source connection', async () => {
+    prisma.venue.findUnique.mockResolvedValue({
+      id: 'v1',
+      name: 'VENUE',
+      timezone: 'Pacific/Auckland',
+      swiftPosBaseUrl: null,
+      swiftPosAuthMode: 'NONE',
+      swiftPosAuthToken: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: 'SRC',
+      sharedSwiftPosVenue: SOURCE,
+    })
+    fetchLookups.mockResolvedValue({ clerks: [] })
+    const res = await GET(getReq())
+    expect(res.status).toBe(200)
+    expect(fetchLookups).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-source:5080' }),
+    )
+  })
+
+  it('fails closed with 409 when the shared source has not enabled SWIFTPOS', async () => {
+    prisma.venue.findUnique.mockResolvedValue({
+      id: 'v1',
+      name: 'VENUE',
+      timezone: 'Pacific/Auckland',
+      swiftPosBaseUrl: null,
+      swiftPosAuthMode: 'NONE',
+      swiftPosAuthToken: null,
+      sharingEnabled: true,
+      sharedSwiftPosVenueId: 'SRC',
+      sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null },
+    })
+    const res = await GET(getReq())
+    expect(res.status).toBe(409)
+    expect(fetchLookups).not.toHaveBeenCalled()
+  })
+
+  it('blocks a receiving-venue manager from editing a shared staff clerk link, but allows ADMIN', async () => {
+    prisma.venue.findMany.mockResolvedValue([
+      { id: 'HOME', name: 'HOME', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: { staff: true } },
+    ])
+    prisma.staff.findMany.mockResolvedValue([{ ...target, venueId: 'HOME' }])
+
+    getServerSession.mockResolvedValue({ user: { id: 'm1', name: 'MANAGER', role: 'MANAGER', venueId: 'v1' } })
+    const blocked = await POST(req({ action: 'LINK', venueId: 'v1', clerkId: '15', staffId: 's1' }))
+    expect(blocked.status).toBe(403)
+    expect((await blocked.json()).error).toContain('HOME VENUE')
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+
+    getServerSession.mockResolvedValue({ user: { id: 'u1', name: 'ADMIN', role: 'ADMIN', venueId: 'v1' } })
+    const allowed = await POST(req({ action: 'LINK', venueId: 'v1', clerkId: '15', staffId: 's1' }))
+    expect(allowed.status).toBe(200)
+    expect(prisma.staff.update).toHaveBeenCalled()
+  })
+})

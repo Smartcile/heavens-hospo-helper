@@ -246,3 +246,50 @@ describe('POST /api/admin/swiftpos/sales/runs', () => {
     )
   })
 })
+
+describe('sales runs — shared SwiftPOS source (#423)', () => {
+  const SOURCE = {
+    id: 'SRC',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://swift-source:5080',
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '07:00',
+    swiftPosSalesPullTime: '07:15',
+    swiftPosSalesRefreshMinutes: 10,
+    swiftPosDocketRefreshSeconds: 15,
+  }
+  it('GET fails closed when the shared source is not sharing SWIFTPOS, and POST records the failure through the pull', async () => {
+    const shared = {
+      ...VENUE,
+      swiftPosBaseUrl: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: 'SRC',
+      sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null },
+    }
+    mocks.prisma.venue.findUnique.mockResolvedValue(shared)
+    const get = await GET(request('/api/admin/swiftpos/sales/runs?venueId=A'))
+    expect(get.status).toBe(409)
+
+    mocks.runVenueSalesPull.mockResolvedValue({
+      venueId: 'A',
+      status: 'FAILED',
+      tradingDay: '2026-12-15',
+      httpStatus: 409,
+      error: 'SOURCE VENUE IS NOT SHARING SWIFTPOS — ASK THAT VENUE TO ENABLE THE SWIFTPOS SCOPE',
+      run: RUN_VIEW,
+    })
+    const post = await POST(request('/api/admin/swiftpos/sales/runs', { method: 'POST', body: {} }))
+    expect(mocks.runVenueSalesPull).toHaveBeenCalledWith(
+      expect.objectContaining({ venueId: 'A', venue: shared }),
+    )
+    expect(post.status).toBe(409)
+  })
+})

@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   fetchTimeClock: vi.fn(),
   resolveSwiftPosIdentity: vi.fn(),
   prisma: {
-    venue: { findUnique: vi.fn() },
+    venue: { findUnique: vi.fn(), findMany: vi.fn() },
     timeClock: { findMany: vi.fn() },
     shift: { findMany: vi.fn() },
     staff: { findMany: vi.fn() },
@@ -160,6 +160,7 @@ beforeEach(() => {
   )
   mocks.prisma.timeClock.findMany.mockResolvedValue([])
   mocks.prisma.shift.findMany.mockResolvedValue([])
+  mocks.prisma.venue.findMany.mockResolvedValue([])
   mocks.prisma.staff.findMany.mockResolvedValue([])
   mocks.resolveSwiftPosIdentity.mockResolvedValue(IDENTITY_OK)
   mocks.fetchClerkSales.mockResolvedValue({ rows: [], totals: null, truncated: false })
@@ -931,5 +932,71 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS clocks (#419)', () => {
     vi.setSystemTime(new Date('2026-12-15T10:00:31.000Z'))
     await GET(request(url))
     expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('GET /api/admin/dashboard/live-staff — shared source + shared staff (#423)', () => {
+  const SOURCE = {
+    id: 'SRC',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://swift-source:5080',
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '06:00',
+    swiftPosSalesPullTime: '06:05',
+    swiftPosSalesRefreshMinutes: 5,
+    swiftPosDocketRefreshSeconds: 5,
+  }
+
+  it('reads POS sales + clocks through the shared source and fails closed when its scope is off', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharingScopes: { swiftpos: true },
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: SOURCE,
+      }),
+    )
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF_ROWS_WITH_CLERKS)
+    const ok = await GET(request('/api/admin/dashboard/live-staff'))
+    expect(ok.status).toBe(200)
+    expect(mocks.fetchClerkSales).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-source:5080' }),
+      expect.any(String),
+      expect.any(String),
+    )
+
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null },
+      }),
+    )
+    const blocked = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await blocked.json()
+    expect(blocked.status).toBe(200)
+    expect(body.posStatus).toBe('UNAVAILABLE')
+    expect(body.posMessage).toContain('NOT SHARING SWIFTPOS')
+  })
+
+  it('includes shared staff in the clerk / clock matching query', async () => {
+    mocks.prisma.venue.findMany.mockResolvedValue([
+      { id: 'HOME', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: { staff: true } },
+    ])
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF_ROWS_WITH_CLERKS)
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    expect(res.status).toBe(200)
+    const where = mocks.prisma.staff.findMany.mock.calls.at(-1)?.[0]?.where
+    expect(JSON.stringify(where)).toContain('staffVenues')
+    expect(JSON.stringify(where)).toContain('HOME')
   })
 })

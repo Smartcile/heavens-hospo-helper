@@ -523,3 +523,54 @@ describe('GET /api/admin/swiftpos/dockets dual feed + KVS (#396)', () => {
     expect(body.canUpdate).toBe(false)
   })
 })
+
+describe('GET /api/admin/swiftpos/dockets — shared SwiftPOS source (#423)', () => {
+  const SOURCE = {
+    id: 'SRC',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://swift-source:5080',
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '07:00',
+    swiftPosSalesPullTime: '07:15',
+    swiftPosSalesRefreshMinutes: 10,
+    swiftPosDocketRefreshSeconds: 20,
+  }
+  const sharedVenue = (overrides: Record<string, unknown> = {}) =>
+    venue('A', {
+      swiftPosBaseUrl: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: 'SRC',
+      sharedSwiftPosVenue: SOURCE,
+      ...overrides,
+    })
+
+  it('reads dockets through the source connection with the shared docket refresh setting', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(sharedVenue())
+    const res = await GET(request('/api/admin/swiftpos/dockets?minutes=30'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-source:5080' }),
+      expect.any(String),
+      expect.any(String),
+    )
+    expect(body.refreshSeconds).toBe(20)
+  })
+
+  it('fails closed when the source is not sharing SWIFTPOS', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      sharedVenue({ sharedSwiftPosVenue: { ...SOURCE, sharingScopes: { swiftpos: false } } }),
+    )
+    const res = await GET(request('/api/admin/swiftpos/dockets?minutes=30'))
+    expect(res.status).toBe(409)
+    expect(mocks.fetchKitchenDockets).not.toHaveBeenCalled()
+  })
+})

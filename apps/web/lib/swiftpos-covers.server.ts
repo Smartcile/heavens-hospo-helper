@@ -18,7 +18,11 @@ import {
   SwiftPosHttpError,
 } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
-import { swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from '@/lib/swiftpos-source.server'
 import {
   coversQueryError,
   type CoversQuery,
@@ -33,6 +37,15 @@ export interface SwiftPosCoversVenue {
   swiftPosBaseUrl: string | null
   swiftPosAuthMode?: string | null
   swiftPosAuthToken?: string | null
+  sharingEnabled?: boolean | null
+  sharingScopes?: unknown
+  sharedSwiftPosVenueId?: string | null
+  sharedSwiftPosVenue?: unknown
+  swiftPosTokenUpdatedAt?: Date | string | null
+  swiftPosTradingDayStart?: string | null
+  swiftPosSalesPullTime?: string | null
+  swiftPosSalesRefreshMinutes?: number | null
+  swiftPosDocketRefreshSeconds?: number | null
 }
 
 export interface SwiftPosCoversReportSuccess {
@@ -70,17 +83,19 @@ export async function runSwiftPosCoversReport(options: {
   const venue = options.venue ?? await prisma.venue.findUnique({
     where: { id: options.venueId },
     select: {
-      id: true,
-      name: true,
-      swiftPosBaseUrl: true,
-      timezone: true,
+      ...SWIFTPOS_CONSUMER_SELECT,
       swiftPosLastCheck: true,
-      swiftPosAuthMode: true,
-      swiftPosAuthToken: true,
     },
   })
   if (!venue) return { ok: false, status: 404, body: { error: 'Venue not found' } }
-  if (!venue.swiftPosBaseUrl) {
+
+  const resolved = await resolveSwiftPosVenue(options.venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok) {
+    return { ok: false, status: resolved.status, body: { error: resolved.error } }
+  }
+  if (!resolved.context.connection || !resolved.context.baseUrl) {
     return {
       ok: false,
       status: 400,
@@ -91,18 +106,10 @@ export async function runSwiftPosCoversReport(options: {
   const queryError = coversQueryError(options.query)
   if (queryError) return { ok: false, status: 400, body: { error: queryError } }
 
-  // Prove the target is SwiftDOSnet before calling it. MISSING (older build)
+  // Prove the target is SwiftDOSNet before calling it. MISSING (older build)
   // and UNREACHABLE proceed; a wrong service, a version mismatch or a vendor
   // AUTH REQUIRED mode (with no HHH token) fails closed.
-  const linked = swiftPosConnectionFromVenue(venue)
-  if (!linked) {
-    return {
-      ok: false,
-      status: 400,
-      body: { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
-    }
-  }
-  const connection = linked.connection
+  const connection = resolved.context.connection
   const identity = await resolveSwiftPosIdentity(connection)
   if (!identity.canProceed) {
     return { ok: false, status: 409, body: { error: identity.message, identity } }
@@ -138,7 +145,7 @@ export async function runSwiftPosCoversReport(options: {
 
   return {
     ok: true,
-    venue: { ...venue, swiftPosBaseUrl: linked.baseUrl },
+    venue: { ...venue, swiftPosBaseUrl: resolved.context.baseUrl },
     query: options.query,
     report,
     durationMs,

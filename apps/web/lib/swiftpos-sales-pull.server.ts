@@ -15,6 +15,11 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { buildSalesReportPayload, runSwiftPosSalesReport } from './swiftpos-sales.server'
 import type { SwiftPosSalesReportSuccess, SwiftPosSalesVenue } from './swiftpos-sales.server'
 import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from './swiftpos-source.server'
+import {
   SWIFTPOS_SALES_CATCHUP_DAYS,
   SWIFTPOS_SALES_RUN_MAX_ATTEMPTS,
   SWIFTPOS_SALES_RUN_STALE_MINUTES,
@@ -108,14 +113,8 @@ export interface ScheduledSalesPullRow {
 }
 
 const VENUE_PULL_SELECT = {
-  id: true,
-  timezone: true,
-  swiftPosBaseUrl: true,
-  swiftPosAuthMode: true,
-  swiftPosAuthToken: true,
+  ...SWIFTPOS_CONSUMER_SELECT,
   swiftPosLastCheck: true,
-  swiftPosTradingDayStart: true,
-  swiftPosSalesPullTime: true,
 } as const
 
 const RUN_SELECT = {
@@ -408,7 +407,7 @@ export async function runVenueSalesPull(
       run: null,
     }
   }
-  if (!venue.swiftPosBaseUrl || !venue.swiftPosBaseUrl.trim()) {
+  if (!venue.swiftPosBaseUrl?.trim() && !venue.sharedSwiftPosVenueId) {
     return {
       venueId: options.venueId,
       status: 'FAILED',
@@ -418,6 +417,13 @@ export async function runVenueSalesPull(
       run: null,
     }
   }
+
+  const resolved = await resolveSwiftPosVenue(options.venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  const tradingDayStart = resolved.ok
+    ? resolved.context.config.tradingDayStart
+    : resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
 
   const claim = await claimSalesRun({
     venueId: options.venueId,
@@ -484,7 +490,6 @@ export async function runVenueSalesPull(
       drawdown: true,
     })
     const successReport: SwiftPosSalesReportSuccess = report
-    const tradingDayStart = resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
     const storedReport = {
       ...payload,
       tradingDay: {
@@ -563,6 +568,16 @@ interface VenueSalesConfigRow {
   timezone: string
   swiftPosTradingDayStart?: string | null
   swiftPosSalesPullTime?: string | null
+  sharingEnabled?: boolean | null
+  sharingScopes?: unknown
+  sharedSwiftPosVenueId?: string | null
+  sharedSwiftPosVenue?: unknown
+  swiftPosBaseUrl?: string | null
+  swiftPosAuthMode?: string | null
+  swiftPosAuthToken?: string | null
+  swiftPosTokenUpdatedAt?: Date | string | null
+  swiftPosSalesRefreshMinutes?: number | null
+  swiftPosDocketRefreshSeconds?: number | null
 }
 
 /** Recent runs + the last-completed trading day's state/cached report (GET + POST payload). */
@@ -575,19 +590,21 @@ export async function loadSwiftPosSalesRuns(
     options.venue === undefined
       ? await prisma.venue.findUnique({
           where: { id: venueId },
-          select: {
-            id: true,
-            timezone: true,
-            swiftPosTradingDayStart: true,
-            swiftPosSalesPullTime: true,
-          },
+          select: SWIFTPOS_CONSUMER_SELECT,
         })
       : options.venue
   if (!venue) return null
 
   const timezone = venue.timezone || 'Pacific/Auckland'
-  const tradingDayStart = resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
-  const salesPullTime = resolveSwiftPosSalesPullTime(venue.swiftPosSalesPullTime)
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  const tradingDayStart = resolved.ok
+    ? resolved.context.config.tradingDayStart
+    : resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
+  const salesPullTime = resolved.ok
+    ? resolved.context.config.salesPullTime
+    : resolveSwiftPosSalesPullTime(venue.swiftPosSalesPullTime)
   const lastCompletedTradingDay = lastCompletedTradingDayKey(now, timezone, tradingDayStart)
 
   const [rows, lastCompletedRow] = await Promise.all([
@@ -642,7 +659,6 @@ export async function runScheduledSalesPulls(
   const now = args.now ?? new Date()
   const venues = await prisma.venue.findMany({
     where: {
-      swiftPosBaseUrl: { not: null },
       isActive: true,
       isDemo: false,
       deletedAt: null,
@@ -650,8 +666,9 @@ export async function runScheduledSalesPulls(
     select: VENUE_PULL_SELECT,
   })
   const configured = venues.filter(
-    (venue): venue is typeof venue & { swiftPosBaseUrl: string } =>
-      Boolean(venue.swiftPosBaseUrl && venue.swiftPosBaseUrl.trim()),
+    (venue) =>
+      Boolean(venue.swiftPosBaseUrl && venue.swiftPosBaseUrl.trim()) ||
+      Boolean(venue.sharedSwiftPosVenueId),
   )
   if (configured.length === 0) return []
 
@@ -659,8 +676,15 @@ export async function runScheduledSalesPulls(
   for (const venue of configured) {
     try {
       const timezone = venue.timezone || 'Pacific/Auckland'
-      const start = resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
-      const pullTime = resolveSwiftPosSalesPullTime(venue.swiftPosSalesPullTime)
+      const resolved = await resolveSwiftPosVenue(venue.id, {
+        venue: venue as unknown as SwiftPosConsumerVenueRow,
+      })
+      const start = resolved.ok
+        ? resolved.context.config.tradingDayStart
+        : resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
+      const pullTime = resolved.ok
+        ? resolved.context.config.salesPullTime
+        : resolveSwiftPosSalesPullTime(venue.swiftPosSalesPullTime)
 
       if (!args.force && !isSalesPullDue(now, timezone, pullTime)) {
         rows.push({
@@ -791,18 +815,27 @@ export async function swiftPosSalesHealthForVenue(
 ): Promise<SwiftPosSalesHealthState | null> {
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: {
-      swiftPosBaseUrl: true,
-      timezone: true,
-      swiftPosTradingDayStart: true,
-      swiftPosSalesPullTime: true,
-    },
+    select: SWIFTPOS_CONSUMER_SELECT,
   })
-  if (!venue || !venue.swiftPosBaseUrl || !venue.swiftPosBaseUrl.trim()) return null
+  if (!venue) return null
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok) {
+    return {
+      tone: 'DANGER',
+      message: resolved.error,
+      tradingDay: null,
+      lastRunStatus: null,
+      lastRunAt: null,
+      lastError: resolved.error,
+    }
+  }
+  if (!resolved.context.connection) return null
 
   const timezone = venue.timezone || 'Pacific/Auckland'
-  const start = resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
-  const pullTime = resolveSwiftPosSalesPullTime(venue.swiftPosSalesPullTime)
+  const start = resolved.context.config.tradingDayStart
+  const pullTime = resolved.context.config.salesPullTime
   const window = salesPullHealthWindow(now, timezone, start, pullTime)
   const lastCompletedKey = window.lastCompletedDay
   const evaluatedKey = window.evaluatedDay

@@ -8,7 +8,13 @@ import { guardAccess } from '@/lib/permissions'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 import { encryptSecret } from '@/lib/secret-encryption.server'
-import { validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges } from '@/lib/staff-venues.server'
+import {
+  validateStaffVenueAssignments,
+  syncStaffVenueAssignments,
+  auditStaffVenueChanges,
+  staffShareSourceVenueIds,
+  staffVenueAccessWhere,
+} from '@/lib/staff-venues.server'
 
 const STAFF_SELECT = {
   id: true,
@@ -54,13 +60,18 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const venueId = searchParams.get('venueId')
   const accessibleVenueIds = getAccessibleVenueIds(session)
+  const sourceVenueIds = await staffShareSourceVenueIds()
 
-  const where: Record<string, unknown> = {
-    deletedAt: null,
-    ...(venueId ? { venueId } : {}),
-    ...(session.user.role === 'MANAGER'
-      ? { venueId: { in: accessibleVenueIds } }
-      : !venueId ? { venue: { NOT: { isDemo: true, isActive: false } } } : {}),
+  // #423: a venue-scoped list includes live shared staff (home venue shares
+  // STAFF and a StaffVenue link points at the requested venue). One row per
+  // person; `homeVenueId` / `shared` let the UI label borrowed records.
+  const where: Record<string, unknown> = { deletedAt: null }
+  if (session.user.role === 'MANAGER') {
+    Object.assign(where, staffVenueAccessWhere(accessibleVenueIds, sourceVenueIds))
+  } else if (venueId) {
+    Object.assign(where, staffVenueAccessWhere([venueId], sourceVenueIds))
+  } else {
+    where.venue = { NOT: { isDemo: true, isActive: false } }
   }
 
   const staff = await prisma.staff.findMany({
@@ -69,10 +80,17 @@ export async function GET(req: NextRequest) {
     orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
   })
 
+  const scopeVenueId = venueId ?? (session.user.role === 'MANAGER' ? session.user.venueId : null)
+
   // Never return the PIN hash; the UI only needs to know whether one is set
   // (and therefore whether REVEAL can be offered).
   return NextResponse.json(
-    staff.map(({ pin, ...row }) => ({ ...row, pinSet: Boolean(pin) })),
+    staff.map(({ pin, ...row }) => ({
+      ...row,
+      pinSet: Boolean(pin),
+      homeVenueId: row.venueId,
+      shared: Boolean(scopeVenueId && row.venueId !== scopeVenueId),
+    })),
   )
 }
 

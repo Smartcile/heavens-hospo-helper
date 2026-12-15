@@ -5,7 +5,11 @@
 // token hint, base URL or vendor error text.
 
 import { prisma } from '@hospo-ops/db'
-import { swiftPosAuthStatus } from './swiftpos-auth.server'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from './swiftpos-source.server'
 import { dataHealthView, parseCachedHealth, type DataHealthView } from './data-health'
 
 /**
@@ -19,27 +23,29 @@ export async function swiftPosDataHealthForVenue(
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
     select: {
-      swiftPosBaseUrl: true,
-      swiftPosAuthMode: true,
-      swiftPosAuthToken: true,
-      timezone: true,
+      ...SWIFTPOS_CONSUMER_SELECT,
       swiftPosLastCheckAt: true,
       swiftPosLastCheckOk: true,
       swiftPosLastCheck: true,
     },
   })
-  if (!venue || !venue.swiftPosBaseUrl || !venue.swiftPosBaseUrl.trim()) return null
+  if (!venue) return null
+  // Resolve the effective SwiftPOS source (#423). A broken shared source fails
+  // closed (widget hidden) rather than showing a stale local connection state.
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok || !resolved.context.connection) return null
 
   // Decryption stays server-side; only the boolean `authConfigured` leaves here.
-  const auth = swiftPosAuthStatus({ swiftPosAuthToken: venue.swiftPosAuthToken })
   const snapshot = parseCachedHealth(venue.swiftPosLastCheck, {
     lastCheckAt: venue.swiftPosLastCheckAt,
     lastCheckOk: venue.swiftPosLastCheckOk,
   })
   return dataHealthView({
     snapshot,
-    authMode: venue.swiftPosAuthMode,
-    authConfigured: auth.authConfigured,
+    authMode: resolved.context.authMode,
+    authConfigured: resolved.context.authConfigured,
     now,
     timezone: venue.timezone,
   })

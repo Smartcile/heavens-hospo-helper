@@ -140,8 +140,8 @@ describe('POST /api/admin/staff', () => {
 describe('GET /api/admin/staff', () => {
   it('reports pinSet and never returns the PIN hash', async () => {
     prisma.staff.findMany.mockResolvedValue([
-      { id: 's1', firstName: 'JANE', lastName: 'SMITH', pin: 'bcrypt-hash' },
-      { id: 's2', firstName: 'SAM', lastName: 'WILSON', pin: null },
+      { id: 's1', firstName: 'JANE', lastName: 'SMITH', pin: 'bcrypt-hash', venueId: 'v1' },
+      { id: 's2', firstName: 'SAM', lastName: 'WILSON', pin: null, venueId: 'v1' },
     ])
 
     const res = await GET(new NextRequest('http://localhost/api/admin/staff'))
@@ -150,5 +150,23 @@ describe('GET /api/admin/staff', () => {
     expect(body[0]).toMatchObject({ id: 's1', pinSet: true })
     expect(body[1]).toMatchObject({ id: 's2', pinSet: false })
     expect(body[0].pin).toBeUndefined()
+  })
+
+  it('includes shared staff in a venue-scoped list with home venue + shared flag (#423)', async () => {
+    prisma.staff.findMany.mockResolvedValue([
+      { id: 's1', firstName: 'HOME', lastName: 'STAFF', pin: null, venueId: 'v1', venue: { id: 'v1', name: 'ONE' } },
+      { id: 's2', firstName: 'SHARED', lastName: 'STAFF', pin: null, venueId: 'v2', venue: { id: 'v2', name: 'TWO' } },
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/staff?venueId=v1'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(staffShareSourceVenueIds).toHaveBeenCalled()
+    expect(staffVenueAccessWhere).toHaveBeenCalledWith(['v1'], [])
+    expect(body).toEqual([
+      expect.objectContaining({ id: 's1', homeVenueId: 'v1', shared: false }),
+      expect.objectContaining({ id: 's2', homeVenueId: 'v2', shared: true }),
+    ])
   })
 })

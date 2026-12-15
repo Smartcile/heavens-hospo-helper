@@ -20,6 +20,10 @@ interface VenueRow {
   longitude: number | null
   locationLabel: string | null
   weatherEnabled: boolean
+  /** #423: effective coordinates/label shared from another venue. */
+  sharedLocationVenueId?: string | null
+  sharedLocationVenueName?: string | null
+  locationShared?: boolean
 }
 
 interface GeocodeResult {
@@ -185,6 +189,18 @@ export function VenueLocationPanel({
         <p className="font-mono text-xs text-danger">VENUE NOT FOUND.</p>
       ) : (
         <>
+          {(venue.sharedLocationVenueId || venue.locationShared) && (
+            <div className="border border-info p-2">
+              <p className="font-mono text-xs uppercase text-info">
+                LOCATION SHARED FROM {venue.sharedLocationVenueName ?? 'ANOTHER VENUE'} — CHANGES APPLY TO ALL SHARED
+                VENUES
+              </p>
+              <p className="font-mono text-2xs uppercase text-grey-light mt-0.5">
+                LATITUDE, LONGITUDE AND LOCATION LABEL ARE SYNCHRONISED WITH THE SHARED SOURCE RECORD. WEATHER
+                ENABLED, DECK RULES, TIMEZONE AND ALERTS STAY LOCAL TO THIS VENUE.
+              </p>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <Input
               label="Address / suburb"

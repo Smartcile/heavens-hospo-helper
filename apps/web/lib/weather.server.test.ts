@@ -428,11 +428,120 @@ describe('runWeatherSync', () => {
 
     expect(db.venue.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ weatherEnabled: true, latitude: { not: null } }),
+        where: expect.objectContaining({
+          weatherEnabled: true,
+          OR: expect.arrayContaining([
+            expect.objectContaining({ latitude: { not: null } }),
+            expect.objectContaining({ sharedLocationVenueId: { not: null } }),
+          ]),
+        }),
       }),
     )
     expect(results).toHaveLength(1)
     expect(results[0].error).toContain('OFFLINE')
+  })
+})
+
+describe('shared location source (#423)', () => {
+  const SOURCE = {
+    id: 'v2',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { location: true },
+    sharedLocationVenueId: null,
+    latitude: -36.827,
+    longitude: 174.795,
+    locationLabel: 'DEVONPORT · AUCKLAND',
+  }
+  const sharedVenue = (overrides: Record<string, unknown> = {}) => ({
+    ...VENUE,
+    latitude: null,
+    longitude: null,
+    locationLabel: null,
+    sharingEnabled: true,
+    sharingScopes: { location: true },
+    sharedLocationVenueId: 'v2',
+    sharedLocationVenue: SOURCE,
+    ...overrides,
+  })
+
+  it('fetches the forecast with the source coordinates and uses the source label, keeping the consumer timezone', async () => {
+    db.venue.findUnique.mockResolvedValue(sharedVenue())
+    const fetchImpl = fetchJson(RAW_FORECAST)
+    const result = await getVenueWeather('v1', { now: NOW, fetchImpl, days: 1 })
+    expect(result.configured).toBe(true)
+    expect(result.venue).toMatchObject({
+      id: 'v1',
+      locationLabel: 'DEVONPORT · AUCKLAND',
+      latitude: -36.827,
+      longitude: 174.795,
+      timezone: 'Pacific/Auckland',
+      sharedLocation: true,
+      sharedLocationVenueName: 'SOURCE VENUE',
+    })
+    const url = String(fetchImpl.mock.calls[0][0])
+    expect(url).toContain('latitude=-36.827')
+    expect(url).toContain('longitude=174.795')
+  })
+
+  it('fails closed when the source is missing, inactive or has not enabled LOCATION (legacy null = OFF)', async () => {
+    for (const source of [
+      null,
+      { ...SOURCE, isActive: false },
+      { ...SOURCE, sharingEnabled: false },
+      { ...SOURCE, sharingScopes: null },
+      { ...SOURCE, sharingScopes: { location: false } },
+      { ...SOURCE, sharedLocationVenueId: 'v9' },
+    ]) {
+      db.venue.findUnique.mockResolvedValue(sharedVenue({ sharedLocationVenue: source }))
+      const fetchImpl = vi.fn()
+      const result = await getVenueWeather('v1', { now: NOW, fetchImpl })
+      expect(result.configured).toBe(false)
+      expect(result.error).toBeTruthy()
+      expect(fetchImpl).not.toHaveBeenCalled()
+      expect(db.weatherCache.findUnique).not.toHaveBeenCalled()
+    }
+  })
+
+  it('fails closed when the consumer sharing master gate is off', async () => {
+    db.venue.findUnique.mockResolvedValue(sharedVenue({ sharingEnabled: false }))
+    const fetchImpl = vi.fn()
+    const result = await getVenueWeather('v1', { now: NOW, fetchImpl })
+    expect(result.configured).toBe(false)
+    expect(result.error).toContain('SHARING IS OFF')
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('runWeatherSync includes shared-location receivers and reports a broken share as failed', async () => {
+    db.venue.findMany.mockResolvedValue([{ id: 'v1' }, { id: 'v2' }])
+    db.venue.findUnique.mockResolvedValue(sharedVenue())
+    db.weatherRule.findMany.mockResolvedValue([])
+    db.weatherCache.findUnique.mockResolvedValue(null)
+    const fetchImpl = fetchJson(RAW_FORECAST)
+    const results = await runWeatherSync({ now: NOW, fetchImpl })
+    expect(results).toHaveLength(2)
+    expect(results.every((r) => r.configured)).toBe(true)
+    expect(fetchImpl).toHaveBeenCalled()
+    expect(db.venue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: expect.arrayContaining([
+            expect.objectContaining({ sharedLocationVenueId: { not: null } }),
+          ]),
+        }),
+      }),
+    )
+
+    db.venue.findMany.mockResolvedValue([{ id: 'v1' }])
+    db.venue.findUnique.mockResolvedValue(
+      sharedVenue({ sharedLocationVenue: { ...SOURCE, sharingScopes: null } }),
+    )
+    const failed = await runWeatherSync({ now: NOW, fetchImpl: vi.fn() })
+    expect(failed).toHaveLength(1)
+    expect(failed[0].configured).toBe(true)
+    expect(failed[0].error).toContain('NOT SHARING LOCATION')
   })
 })
 

@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import bcrypt from 'bcryptjs'
 import { guardAccess } from '@/lib/permissions'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
 import { dismissPendingSectionWorkForGrant } from '@/lib/section-work.server'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
@@ -78,6 +78,17 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   const isAdmin = session.user.role === 'ADMIN'
+  // #423: receiving-venue edits to shared staff are read-only — only the home
+  // venue (or an ADMIN) may change the profile.
+  if (!isAdmin) {
+    const actingVenueId = getManagerVenueId(session, req)
+    if (target.venueId !== actingVenueId) {
+      return NextResponse.json(
+        { error: 'SHARED STAFF CAN ONLY BE EDITED AT THEIR HOME VENUE OR BY AN ADMIN' },
+        { status: 403 },
+      )
+    }
+  }
   const body = await req.json()
   const {
     firstName,
@@ -296,20 +307,28 @@ export async function PUT(req: NextRequest, { params }: Params) {
   return NextResponse.json(staff)
 }
 
-export async function DELETE(_req: NextRequest, { params }: Params) {
+export async function DELETE(req: NextRequest, { params }: Params) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const denied = await guardAccess(session, _req, 'team.staff.delete')
+  const denied = await guardAccess(session, req, 'team.staff.delete')
   if (denied) return denied
 
   const sourceVenueIds = await staffShareSourceVenueIds()
   const target = await prisma.staff.findFirst({
     where: { id: params.id, ...staffScopeWhere(session, sourceVenueIds) },
-    select: { id: true, role: true },
+    select: { id: true, role: true, venueId: true },
   })
   if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (session.user.role !== 'ADMIN' && target.role !== 'STAFF') {
-    return NextResponse.json({ error: 'ONLY AN ADMIN CAN DELETE AN ADMIN OR MANAGER' }, { status: 403 })
+  if (session.user.role !== 'ADMIN') {
+    if (target.role !== 'STAFF') {
+      return NextResponse.json({ error: 'ONLY AN ADMIN CAN DELETE AN ADMIN OR MANAGER' }, { status: 403 })
+    }
+    if (target.venueId !== getManagerVenueId(session, req)) {
+      return NextResponse.json(
+        { error: 'SHARED STAFF CAN ONLY BE DELETED AT THEIR HOME VENUE OR BY AN ADMIN' },
+        { status: 403 },
+      )
+    }
   }
 
   await prisma.staff.update({

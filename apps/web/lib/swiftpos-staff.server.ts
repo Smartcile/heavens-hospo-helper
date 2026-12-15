@@ -11,7 +11,15 @@ import bcrypt from 'bcryptjs'
 import { decryptSecret, encryptSecret } from './secret-encryption.server'
 import { fetchLookups, swiftPosFailureResponse } from './swiftpos.server'
 import { resolveSwiftPosIdentity } from './swiftpos-identity.server'
-import { swiftPosConnectionFromVenue } from './swiftpos-auth.server'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from './swiftpos-source.server'
+import {
+  staffShareSourceVenueIds,
+  staffVenueAccessWhere,
+} from './staff-venues.server'
 import type { SwiftPosIdentity } from './swiftpos-connection'
 import {
   BULK_LINK_MAX,
@@ -39,6 +47,16 @@ export interface SwiftPosStaffVenueRow {
   swiftPosBaseUrl: string | null
   swiftPosAuthMode: string | null
   swiftPosAuthToken: string | null
+  sharingEnabled?: boolean | null
+  sharingScopes?: unknown
+  sharedSwiftPosVenueId?: string | null
+  sharedSwiftPosVenue?: unknown
+  swiftPosTokenUpdatedAt?: Date | string | null
+  swiftPosTradingDayStart?: string | null
+  swiftPosSalesPullTime?: string | null
+  swiftPosSalesRefreshMinutes?: number | null
+  swiftPosDocketRefreshSeconds?: number | null
+  deletedAt?: Date | null
 }
 
 export interface PublicStaffRow {
@@ -100,12 +118,7 @@ export interface SwiftPosStaffFailure {
 }
 
 const VENUE_CONNECTION_SELECT = {
-  id: true,
-  name: true,
-  timezone: true,
-  swiftPosBaseUrl: true,
-  swiftPosAuthMode: true,
-  swiftPosAuthToken: true,
+  ...SWIFTPOS_CONSUMER_SELECT,
 } as const
 
 const STAFF_PUBLIC_SELECT = {
@@ -120,6 +133,7 @@ const STAFF_PUBLIC_SELECT = {
 
 const STAFF_LINK_SELECT = {
   ...STAFF_PUBLIC_SELECT,
+  venueId: true,
   pin: true,
   pinEncrypted: true,
 } as const
@@ -196,10 +210,19 @@ export function toPublicStaffRow(staff: {
   }
 }
 
-/** Every live venue staff row, public fields only (never a PIN hash). */
+/**
+ * Every staff row in scope at a venue: home-venue staff plus live shared staff
+ * whose HOME venue still shares STAFF (#423). One row per person.
+ */
+async function venueStaffWhere(venueId: string) {
+  const sourceVenueIds = await staffShareSourceVenueIds()
+  return { deletedAt: null, ...staffVenueAccessWhere([venueId], sourceVenueIds) } as const
+}
+
+/** Every live venue staff row (incl. shared staff), public fields only (never a PIN hash). */
 export async function loadVenueStaff(venueId: string): Promise<PublicStaffRow[]> {
   const rows = await prisma.staff.findMany({
-    where: { venueId, deletedAt: null },
+    where: await venueStaffWhere(venueId),
     select: STAFF_LINK_SELECT,
     orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
   })
@@ -208,7 +231,7 @@ export async function loadVenueStaff(venueId: string): Promise<PublicStaffRow[]>
 
 async function loadVenueStaffLinkRows(venueId: string): Promise<VenueStaffRow[]> {
   return prisma.staff.findMany({
-    where: { venueId, deletedAt: null },
+    where: await venueStaffWhere(venueId),
     select: STAFF_LINK_SELECT,
   })
 }
@@ -236,7 +259,13 @@ type FetchClerksResult =
   | SwiftPosStaffFailure
 
 async function fetchClerksForVenue(venue: SwiftPosStaffVenueRow): Promise<FetchClerksResult> {
-  const linked = swiftPosConnectionFromVenue(venue)
+  // Resolve the effective SwiftPOS source (#423): own or live shared. A broken
+  // share fails closed with its clear error.
+  const resolved = await resolveSwiftPosVenue(venue.id, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok) return { ok: false, status: resolved.status, error: resolved.error }
+  const linked = resolved.context.connection
   if (!linked) {
     return {
       ok: false,
@@ -245,14 +274,14 @@ async function fetchClerksForVenue(venue: SwiftPosStaffVenueRow): Promise<FetchC
     }
   }
 
-  const identity = await resolveSwiftPosIdentity(linked.connection)
+  const identity = await resolveSwiftPosIdentity(linked)
   if (!identity.canProceed) {
     return { ok: false, status: 409, error: identity.message, identity }
   }
 
   let raw: unknown
   try {
-    raw = await fetchLookups(linked.connection)
+    raw = await fetchLookups(linked)
   } catch (e) {
     const failure = swiftPosFailureResponse(e)
     const detail = failure.body.error
@@ -264,7 +293,7 @@ async function fetchClerksForVenue(venue: SwiftPosStaffVenueRow): Promise<FetchC
     }
   }
 
-  return { ok: true, baseUrl: linked.baseUrl, clerks: parseClerks(raw) }
+  return { ok: true, baseUrl: resolved.context.baseUrl!, clerks: parseClerks(raw) }
 }
 
 /** Fetch + identity-check the live clerk list for one venue (same link/token as today). */
@@ -560,7 +589,7 @@ export async function runVenueStaffSync(
     }
   }
   const venueName = venue.name
-  if (!venue.swiftPosBaseUrl || !venue.swiftPosBaseUrl.trim()) {
+  if (!venue.swiftPosBaseUrl?.trim() && !venue.sharedSwiftPosVenueId) {
     return {
       venueId,
       status: 'FAILED',
@@ -657,7 +686,6 @@ export async function runSwiftPosStaffSyncAll(
   const now = args.now ?? new Date()
   const venues = await prisma.venue.findMany({
     where: {
-      swiftPosBaseUrl: { not: null },
       isActive: true,
       isDemo: false,
       deletedAt: null,
@@ -666,8 +694,9 @@ export async function runSwiftPosStaffSyncAll(
   })
 
   const configured = venues.filter(
-    (v): v is typeof v & { swiftPosBaseUrl: string } =>
-      Boolean(v.swiftPosBaseUrl && v.swiftPosBaseUrl.trim()),
+    (v) =>
+      Boolean(v.swiftPosBaseUrl && v.swiftPosBaseUrl.trim()) ||
+      Boolean(v.sharedSwiftPosVenueId),
   )
   if (configured.length === 0) return []
 
@@ -753,6 +782,19 @@ export interface LinkClerkInput {
   actorId?: string | null
   actorName?: string | null
   note?: string | null
+  /** ADMIN may edit a shared staff member's clerk link from a receiving venue (#423). */
+  allowSharedStaff?: boolean
+}
+
+const SHARED_STAFF_READ_ONLY = 'SHARED STAFF ARE MANAGED AT THEIR HOME VENUE'
+
+/** Receiving-venue edits to shared staff are read-only unless ADMIN (#423). */
+function sharedStaffWriteBlocked(
+  staff: { venueId?: string | null },
+  venueId: string,
+  allowSharedStaff: boolean | undefined,
+): boolean {
+  return !allowSharedStaff && Boolean(staff.venueId) && staff.venueId !== venueId
 }
 
 export interface LinkClerkSuccess {
@@ -777,6 +819,9 @@ export async function linkClerkToStaff(input: LinkClerkInput): Promise<LinkClerk
   const venueStaff = await loadVenueStaffLinkRows(input.venueId)
   const staff = venueStaff.find((s) => s.id === input.staffId)
   if (!staff) return { ok: false, status: 404, error: 'STAFF NOT FOUND' }
+  if (sharedStaffWriteBlocked(staff, input.venueId, input.allowSharedStaff)) {
+    return { ok: false, status: 403, error: SHARED_STAFF_READ_ONLY }
+  }
 
   const clash = clerkCodeConflict(venueStaff, clerkId, staff.id)
   if (clash) {
@@ -862,6 +907,8 @@ export interface UnlinkStaffInput {
   staffId: string
   actorId?: string | null
   actorName?: string | null
+  /** ADMIN may edit a shared staff member's clerk link from a receiving venue (#423). */
+  allowSharedStaff?: boolean
 }
 
 export interface UnlinkStaffSuccess {
@@ -872,11 +919,19 @@ export interface UnlinkStaffSuccess {
 export type UnlinkStaffResult = UnlinkStaffSuccess | SwiftPosStaffFailure
 
 export async function unlinkStaff(input: UnlinkStaffInput): Promise<UnlinkStaffResult> {
+  const sourceVenueIds = await staffShareSourceVenueIds()
   const staff = await prisma.staff.findFirst({
-    where: { id: input.staffId, venueId: input.venueId, deletedAt: null },
+    where: {
+      id: input.staffId,
+      deletedAt: null,
+      ...staffVenueAccessWhere([input.venueId], sourceVenueIds),
+    },
     select: STAFF_LINK_SELECT,
   })
   if (!staff) return { ok: false, status: 404, error: 'STAFF NOT FOUND' }
+  if (sharedStaffWriteBlocked(staff, input.venueId, input.allowSharedStaff)) {
+    return { ok: false, status: 403, error: SHARED_STAFF_READ_ONLY }
+  }
 
   const previousClerk = staff.swiftPosId
   const staffName = `${staff.firstName} ${staff.lastName}`.trim()
@@ -1032,6 +1087,7 @@ export async function bulkLinkSuggested(input: {
   clerkIds: readonly string[]
   actorId?: string | null
   actorName?: string | null
+  allowSharedStaff?: boolean
 }): Promise<BulkLinkResult> {
   const requested = [...new Set(input.clerkIds.map((id) => String(id).trim()).filter(Boolean))]
   if (requested.length === 0) {
@@ -1101,6 +1157,7 @@ export async function bulkLinkSuggested(input: {
       actorId: input.actorId,
       actorName: input.actorName,
       note: 'BULK',
+      allowSharedStaff: input.allowSharedStaff,
     })
 
     if (!linked.ok) {

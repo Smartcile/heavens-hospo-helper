@@ -6,8 +6,12 @@ import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
-import { swiftPosConnectionFingerprint, swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import { clampDocketRefreshSeconds, normaliseDocketMinutes } from '@/lib/swiftpos-dockets'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from '@/lib/swiftpos-source.server'
 import { loadKitchenDockets } from '@/lib/swiftpos-dockets.server'
 
 // Live kitchen dockets — the open-table sales PLUS straight / table-0 sales
@@ -37,26 +41,23 @@ export async function GET(req: NextRequest) {
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: {
-      id: true,
-      name: true,
-      swiftPosBaseUrl: true,
-      swiftPosAuthMode: true,
-      swiftPosAuthToken: true,
-      swiftPosDocketRefreshSeconds: true,
-      timezone: true,
-    },
+    select: SWIFTPOS_CONSUMER_SELECT,
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
-  const linked = swiftPosConnectionFromVenue(venue)
-  if (!linked) {
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok) {
+    return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  }
+  if (!resolved.context.connection) {
     return NextResponse.json(
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
     )
   }
 
-  const identity = await resolveSwiftPosIdentity(linked.connection)
+  const identity = await resolveSwiftPosIdentity(resolved.context.connection)
   if (!identity.canProceed) {
     return NextResponse.json({ error: identity.message, identity }, { status: 409 })
   }
@@ -70,9 +71,9 @@ export async function GET(req: NextRequest) {
   let loaded
   try {
     loaded = await loadKitchenDockets({
-      connection: linked.connection,
+      connection: resolved.context.connection,
       venueId,
-      fingerprint: swiftPosConnectionFingerprint(venue),
+      fingerprint: resolved.context.fingerprint,
       minutes,
       timezone: venue.timezone,
       force,
@@ -95,7 +96,7 @@ export async function GET(req: NextRequest) {
       venueId,
       venueName: venue.name,
       minutes,
-      refreshSeconds: clampDocketRefreshSeconds(venue.swiftPosDocketRefreshSeconds),
+      refreshSeconds: clampDocketRefreshSeconds(resolved.context.config.docketRefreshSeconds),
       from: loaded.from,
       to: loaded.to,
       // Keep `generatedAt` for existing callers; `fetchedAt` is the vendor read time.

@@ -16,11 +16,12 @@ import {
   SWIFTPOS_COVERS_CACHE_TTL_MS,
   swiftPosCoversCache,
 } from '@/lib/swiftpos-route-cache.server'
-import {
-  swiftPosConnectionFingerprint,
-  swiftPosConnectionFromVenue,
-} from '@/lib/swiftpos-auth.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from '@/lib/swiftpos-source.server'
 import { runSwiftPosCoversReport } from '@/lib/swiftpos-covers.server'
 import type { CoversQuery } from '@/lib/swiftpos-covers'
 import {
@@ -105,22 +106,20 @@ export async function GET(req: NextRequest) {
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
     select: {
-      id: true,
-      name: true,
-      timezone: true,
-      swiftPosBaseUrl: true,
-      swiftPosAuthMode: true,
-      swiftPosAuthToken: true,
+      ...SWIFTPOS_CONSUMER_SELECT,
       swiftPosLastCheck: true,
-      swiftPosTradingDayStart: true,
-      swiftPosSalesRefreshMinutes: true,
     },
   })
   if (!venue) return json({ error: 'Venue not found' }, 404)
 
   const timezone = venue.timezone?.trim() || 'Pacific/Auckland'
-  const tradingDayStart = resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
   const now = new Date()
+  const tradingDayStart = resolved.ok
+    ? resolved.context.config.tradingDayStart
+    : resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
   const date = tradingDayKey(now, timezone, tradingDayStart)
   const base = {
     venueId: venue.id,
@@ -132,18 +131,16 @@ export async function GET(req: NextRequest) {
       start: tradingDayStart,
       label: swiftPosTradingDayCaption(date, tradingDayStart),
     },
-    refreshMinutes: clampSwiftPosRefreshMinutes(venue.swiftPosSalesRefreshMinutes),
+    refreshMinutes: resolved.ok
+      ? resolved.context.config.salesRefreshMinutes
+      : clampSwiftPosRefreshMinutes(venue.swiftPosSalesRefreshMinutes),
   }
 
-  if (!venue.swiftPosBaseUrl) {
-    return json({
-      state: 'NOT_CONFIGURED',
-      ...base,
-      error: 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS',
-    })
+  if (!resolved.ok) {
+    return json({ state: 'ERROR', ...base, error: resolved.error }, resolved.status)
   }
-  const linked = swiftPosConnectionFromVenue(venue)
-  if (!linked) {
+  const linked = resolved.context.connection
+  if (!linked || !resolved.context.baseUrl) {
     return json({
       state: 'NOT_CONFIGURED',
       ...base,
@@ -154,7 +151,7 @@ export async function GET(req: NextRequest) {
   // Identity is verified before the cache (mirrors sales/covers/dockets): a
   // cached report must never skip a MISMATCH / AUTH_REQUIRED block. The helper
   // keeps its internal check too.
-  const identity = await resolveSwiftPosIdentity(linked.connection)
+  const identity = await resolveSwiftPosIdentity(linked)
   if (!identity.canProceed) {
     return json({
       state: 'AUTH_FAILED',
@@ -193,7 +190,7 @@ export async function GET(req: NextRequest) {
       compareFrom: query.compareFrom,
       compareTo: query.compareTo,
     },
-    fingerprint: swiftPosConnectionFingerprint(venue),
+    fingerprint: resolved.context.fingerprint,
   })
 
   const [loaded, bookedPax] = await Promise.all([

@@ -74,6 +74,10 @@ interface VenueRow {
   swiftPosSalesRefreshMinutes?: number | null
   swiftPosTradingDayStart?: string | null
   swiftPosSalesPullTime?: string | null
+  /** #423: this venue resolves a shared SwiftPOS source venue. */
+  sharedSwiftPosVenueId?: string | null
+  sharedSwiftPosVenueName?: string | null
+  swiftPosShared?: boolean
 }
 
 /** One persisted scheduled/manual sales pull row (#123). */
@@ -121,6 +125,8 @@ interface HealthResponse {
   snapshot?: SwiftPosHealthSnapshot | null
   error?: string
   authFailed?: boolean
+  shared?: boolean
+  sharedFrom?: string | null
 }
 
 /**
@@ -293,6 +299,7 @@ export function SwiftPosSalesClient({
   const [section, setSection] = useState<'sales' | 'covers' | 'staff' | 'menu' | 'members'>('sales')
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [healthAccess, setHealthAccess] = useState<HealthAccess>('OK')
+  const [sharedFrom, setSharedFrom] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
   const [healthNote, setHealthNote] = useState('')
   // The multi-location filter. Ids, not names — SwiftDOSnet's `location` is a
@@ -314,6 +321,7 @@ export function SwiftPosSalesClient({
       setTradingDayStart(DEFAULT_SWIFTPOS_TRADING_DAY_START)
       setSalesPullTime(DEFAULT_SWIFTPOS_SALES_PULL_TIME)
       setRunsState(null)
+      setSharedFrom(null)
       setLoaded(true)
       return
     }
@@ -321,6 +329,11 @@ export function SwiftPosSalesClient({
       .then((r) => (r.ok ? r.json() : []))
       .then((venues: VenueRow[]) => {
         const row = venues.find((v) => v.id === venueId)
+        setSharedFrom(
+          row?.sharedSwiftPosVenueId
+            ? (row.sharedSwiftPosVenueName ?? 'ANOTHER VENUE')
+            : null,
+        )
         setBaseUrl(row?.swiftPosBaseUrl ?? '')
         setAuthMode(row?.swiftPosAuthMode === 'TOKEN' ? 'TOKEN' : 'NONE')
         setAuthConfigured(row?.authConfigured === true)
@@ -377,6 +390,7 @@ export function SwiftPosSalesClient({
       const next = healthFromResponse(res.status, body)
       setHealthAccess(next.access)
       setHealth(next.health)
+      if (next.health?.sharedFrom) setSharedFrom(next.health.sharedFrom)
       if (next.health && typeof next.health.authConfigured === 'boolean') {
         setAuthConfigured(next.health.authConfigured)
         setAuthHint(next.health.authHint ?? null)
@@ -403,6 +417,7 @@ export function SwiftPosSalesClient({
         if (!alive) return
         setHealthAccess(next.access)
         setHealth(next.health)
+        if (next.health?.sharedFrom) setSharedFrom(next.health.sharedFrom)
         if (next.health && typeof next.health.authConfigured === 'boolean') {
           setAuthConfigured(next.health.authConfigured)
           setAuthHint(next.health.authHint ?? null)
@@ -830,6 +845,20 @@ export function SwiftPosSalesClient({
           PULL SALES AND CLERKS FROM SWIFTDOSNET. SALES ARE READ-ONLY — NOTHING IS DEDUCTED.
         </p>
       </div>
+
+      {/* ALL VENUES — every SwiftPOS write is venue-scoped (#307). */}
+      {!noVenue && sharedFrom && (
+        <div className="border border-info p-3 space-y-1">
+          <p className="font-mono text-xs uppercase tracking-wider text-info">
+            SHARED FROM {sharedFrom} — CHANGES APPLY TO ALL SHARED VENUES
+          </p>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            CONNECTION, AUTH, TRADING DAY, SALES PULL TIME, SALES REFRESH AND DOCKET REFRESH ARE SYNCHRONISED
+            THROUGH THE SOURCE RECORD — EDITING THEM HERE UPDATES EVERY SHARED VENUE. MENU LINKS, STAFF LINKS,
+            RUNS, SNAPSHOTS AND DOCKET STATES STAY LOCAL TO THIS VENUE. THE SOURCE TOKEN HINT IS NOT SHOWN.
+          </p>
+        </div>
+      )}
 
       {/* ALL VENUES — every SwiftPOS write is venue-scoped (#307). */}
       {noVenue && (

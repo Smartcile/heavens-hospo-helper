@@ -1,13 +1,17 @@
-// Pure venue-to-venue sharing policy (#319/#320/#322).
+// Pure venue-to-venue sharing policy (#319/#320/#322/#423).
 //
 // `Venue.sharingEnabled` is the MASTER gate: nothing this venue owns is shared
 // unless it is on. `Venue.sharingScopes` narrows that to individual scopes —
-// STAFF, PRODUCTS, ROOMS, WOO and IVVY — so an operator can share rooms but
-// not products. A null/legacy/localised JSON value resolves to every scope ON,
-// which keeps existing deployments behaving exactly as before the switch
-// existed. Prisma-free so routes, resolvers and UI read the same rule.
+// STAFF, PRODUCTS, ROOMS, WOO, IVVY, SWIFTPOS and LOCATION — so an operator can
+// share rooms but not products. For the five original scopes a null/legacy/
+// localised JSON value resolves to ON, which keeps existing deployments
+// behaving exactly as before the switch existed. The two newer scopes
+// (SWIFTPOS credentials and LOCATION coordinates) deliberately default OFF when
+// absent: a legacy all-on venue must never start sharing credentials or its
+// location by accident. Prisma-free so routes, resolvers and UI read the same
+// rule.
 
-export type ShareScope = 'STAFF' | 'PRODUCTS' | 'ROOMS' | 'WOO' | 'IVVY'
+export type ShareScope = 'STAFF' | 'PRODUCTS' | 'ROOMS' | 'WOO' | 'IVVY' | 'SWIFTPOS' | 'LOCATION'
 
 export const SHARE_SCOPES: readonly ShareScope[] = [
   'STAFF',
@@ -15,6 +19,8 @@ export const SHARE_SCOPES: readonly ShareScope[] = [
   'ROOMS',
   'WOO',
   'IVVY',
+  'SWIFTPOS',
+  'LOCATION',
 ]
 
 export const SHARE_SCOPE_LABELS: Record<ShareScope, string> = {
@@ -23,10 +29,19 @@ export const SHARE_SCOPE_LABELS: Record<ShareScope, string> = {
   ROOMS: 'ROOMS',
   WOO: 'WOOCOMMERCE',
   IVVY: 'IVVY',
+  SWIFTPOS: 'SWIFTPOS',
+  LOCATION: 'LOCATION',
 }
 
 /** Lower-case JSON keys stored on `Venue.sharingScopes`. */
-export type SharingScopeKey = 'staff' | 'products' | 'rooms' | 'woo' | 'ivvy'
+export type SharingScopeKey =
+  | 'staff'
+  | 'products'
+  | 'rooms'
+  | 'woo'
+  | 'ivvy'
+  | 'swiftpos'
+  | 'location'
 
 export const SHARING_SCOPE_KEYS: Record<ShareScope, SharingScopeKey> = {
   STAFF: 'staff',
@@ -34,6 +49,8 @@ export const SHARING_SCOPE_KEYS: Record<ShareScope, SharingScopeKey> = {
   ROOMS: 'rooms',
   WOO: 'woo',
   IVVY: 'ivvy',
+  SWIFTPOS: 'swiftpos',
+  LOCATION: 'location',
 }
 
 export interface SharingScopes {
@@ -42,33 +59,43 @@ export interface SharingScopes {
   rooms: boolean
   woo: boolean
   ivvy: boolean
+  swiftpos: boolean
+  location: boolean
 }
 
-const ALL_ON: SharingScopes = {
+/** Scopes added in #423: absent means OFF, never legacy-ON. */
+const DEFAULT_OFF_KEYS: readonly SharingScopeKey[] = ['swiftpos', 'location']
+
+const LEGACY_ON: SharingScopes = {
   staff: true,
   products: true,
   rooms: true,
   woo: true,
   ivvy: true,
+  swiftpos: false,
+  location: false,
 }
 
 /**
  * Resolve the stored per-scope switches. Null, malformed or partially written
- * JSON resolves the missing keys to ON (legacy behaviour); only an explicit
- * `false` turns a scope off. Accepts `{ scopes: {...} }` too so a caller can
- * pass a full settings payload.
+ * JSON resolves the FIVE original keys to ON (legacy behaviour). `swiftpos` and
+ * `location` are the exception: they resolve to OFF unless explicitly `true`,
+ * so legacy `sharingScopes: null` (or any partial object that omits them)
+ * never starts sharing SwiftPOS credentials or coordinates. Accepts
+ * `{ scopes: {...} }` too so a caller can pass a full settings payload.
  */
 export function resolveSharingScopes(raw: unknown): SharingScopes {
   const source =
     raw && typeof raw === 'object' && 'scopes' in (raw as Record<string, unknown>)
       ? (raw as { scopes?: unknown }).scopes
       : raw
-  if (!source || typeof source !== 'object' || Array.isArray(source)) return { ...ALL_ON }
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return { ...LEGACY_ON }
   const obj = source as Record<string, unknown>
   const read = (key: SharingScopeKey): boolean => {
     // Accept both the lowercase JSON keys and the SCREAMING scope keys.
     const value = key in obj ? obj[key] : obj[key.toUpperCase()]
-    return value === undefined || value === null ? true : value === true
+    const defaultValue = DEFAULT_OFF_KEYS.includes(key) ? false : true
+    return value === undefined || value === null ? defaultValue : value === true
   }
   return {
     staff: read('staff'),
@@ -76,6 +103,8 @@ export function resolveSharingScopes(raw: unknown): SharingScopes {
     rooms: read('rooms'),
     woo: read('woo'),
     ivvy: read('ivvy'),
+    swiftpos: read('swiftpos'),
+    location: read('location'),
   }
 }
 

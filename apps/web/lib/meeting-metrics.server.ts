@@ -15,6 +15,11 @@ import { loadRosterWeekMetrics } from '@/lib/roster-metrics.server'
 import { trainingStatusForVenue } from '@/lib/training-status.server'
 import { runSwiftPosSalesReport } from '@/lib/swiftpos-sales.server'
 import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from '@/lib/swiftpos-source.server'
+import {
   MEETING_METRIC_GROUP_DEFS,
   buildMeetingMetrics,
   metricValue,
@@ -291,10 +296,16 @@ export async function captureSwiftPosGroup(
   const timeoutMs = options.swiftPosTimeoutMs ?? DEFAULT_SWIFTPOS_TIMEOUT_MS
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: { swiftPosBaseUrl: true },
+    select: { ...SWIFTPOS_CONSUMER_SELECT, swiftPosLastCheck: true },
   })
   if (!venue) return unavailableMetricGroup('SWIFTPOS', capturedAt, 'VENUE NOT FOUND')
-  if (!venue.swiftPosBaseUrl) {
+  // Resolve the effective source (#423): own or live shared connection. A
+  // broken share is reported unavailable, never silently treated as local.
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok) return unavailableMetricGroup('SWIFTPOS', capturedAt, resolved.error)
+  if (!resolved.context.connection) {
     return unavailableMetricGroup('SWIFTPOS', capturedAt, 'SWIFTPOS NOT CONNECTED')
   }
 
@@ -305,6 +316,7 @@ export async function captureSwiftPosGroup(
         venueId,
         from: formatDateKey(from),
         to: formatDateKey(to),
+        venue: venue as never,
       }),
       timeoutMs,
     )

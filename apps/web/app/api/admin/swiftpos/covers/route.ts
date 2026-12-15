@@ -10,8 +10,12 @@ import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
 import { SWIFTPOS_COVERS_CACHE_TTL_MS, swiftPosCoversCache } from '@/lib/swiftpos-route-cache.server'
-import { swiftPosConnectionFingerprint, swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from '@/lib/swiftpos-source.server'
 
 // Guest covers (receipt-header visitation) from SwiftDOSnet's
 // GET /api/analytics/covers. Read-only: nothing is written to SwiftDOSnet or
@@ -36,17 +40,16 @@ export async function GET(req: NextRequest) {
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: {
-      id: true,
-      name: true,
-      swiftPosBaseUrl: true,
-      timezone: true,
-      swiftPosAuthMode: true,
-      swiftPosAuthToken: true,
-    },
+    select: SWIFTPOS_CONSUMER_SELECT,
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
-  if (!venue.swiftPosBaseUrl) {
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok) {
+    return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  }
+  if (!resolved.context.connection || !resolved.context.baseUrl) {
     return NextResponse.json(
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
@@ -61,14 +64,7 @@ export async function GET(req: NextRequest) {
   // Identity is checked BEFORE the cache (mirrors sales/dockets): a cached
   // report must never skip a MISMATCH / AUTH_REQUIRED 409. The identity cache
   // makes this cheap, and runSwiftPosCoversReport keeps its internal check.
-  const linked = swiftPosConnectionFromVenue(venue)
-  if (!linked) {
-    return NextResponse.json(
-      { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
-      { status: 400 },
-    )
-  }
-  const identity = await resolveSwiftPosIdentity(linked.connection)
+  const identity = await resolveSwiftPosIdentity(resolved.context.connection)
   if (!identity.canProceed) {
     return NextResponse.json({ error: identity.message, identity }, { status: 409 })
   }
@@ -92,7 +88,7 @@ export async function GET(req: NextRequest) {
       compareFrom: query.compareFrom,
       compareTo: query.compareTo,
     },
-    fingerprint: swiftPosConnectionFingerprint(venue),
+    fingerprint: resolved.context.fingerprint,
   })
   const loaded = await swiftPosCoversCache.getOrLoad(
     cacheKey,

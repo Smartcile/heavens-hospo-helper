@@ -919,3 +919,59 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
     expect(body.totals).toEqual(REPORT.totals)
   })
 })
+
+describe('GET /api/admin/swiftpos/sales/summary — shared SwiftPOS source (#423)', () => {
+  const SOURCE = {
+    id: 'SRC',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://swift-source:5080',
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '07:00',
+    swiftPosSalesPullTime: '07:15',
+    swiftPosSalesRefreshMinutes: 10,
+    swiftPosDocketRefreshSeconds: 15,
+  }
+  const sharedVenue = (overrides: Record<string, unknown> = {}) =>
+    venue('A', {
+      swiftPosBaseUrl: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: 'SRC',
+      sharedSwiftPosVenue: SOURCE,
+      ...overrides,
+    })
+
+  it('reads through the source connection and uses the shared trading day + refresh config', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(sharedVenue())
+    mocks.fetchGroupedSales.mockResolvedValue(REPORT)
+    mocks.prisma.budgetDay.findFirst.mockResolvedValue(null)
+    mocks.canAccessAtVenue.mockResolvedValue(true)
+
+    const res = await GET(request('/api/admin/swiftpos/sales/summary'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.tradingDay.start).toBe('07:00')
+    expect(body.refreshMinutes).toBe(10)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-source:5080' }),
+      expect.objectContaining({ groupBy: 'location' }),
+    )
+  })
+
+  it('fails closed with 409 when the shared source has not enabled SWIFTPOS', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      sharedVenue({ sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null } }),
+    )
+    const res = await GET(request('/api/admin/swiftpos/sales/summary'))
+    expect(res.status).toBe(409)
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+})
