@@ -6,6 +6,7 @@ import { createEventFromTemplate } from '@/lib/events.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { resolveEventCustomerId } from '@/lib/customer-link.server'
 
 type Params = { params: { id: string } }
 
@@ -38,6 +39,11 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
 
   const library = await loadBlockLibrary(scopedVenueId)
+  const customerId = await resolveEventCustomerId(scopedVenueId, {
+    contactName: (body.contactName as string | undefined) ?? null,
+    contactEmail: (body.contactEmail as string | undefined) ?? null,
+    contactPhone: (body.contactPhone as string | undefined) ?? null,
+  })
   const event = await createEventFromTemplate(
     params.id,
     scopedVenueId,
@@ -50,6 +56,7 @@ export async function POST(req: NextRequest, { params }: Params) {
       contactName: (body.contactName as string | undefined) ?? null,
       contactEmail: (body.contactEmail as string | undefined) ?? null,
       contactPhone: (body.contactPhone as string | undefined) ?? null,
+      customerId,
     },
     library,
   )

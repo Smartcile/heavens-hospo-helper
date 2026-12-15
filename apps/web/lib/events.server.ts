@@ -345,6 +345,8 @@ export interface CreateFromTemplateOverrides {
   contactName?: string | null
   contactEmail?: string | null
   contactPhone?: string | null
+  /** Customer record resolved from the contact (#119); omitted when unresolved. */
+  customerId?: string | null
   /** Lifecycle the new event starts in. Defaults to DRAFT. */
   status?: (typeof EVENT_STATUS_VALUES)[number]
 }
@@ -393,6 +395,7 @@ export async function createEventFromTemplate(
       contactName: overrides.contactName ?? null,
       contactEmail: overrides.contactEmail ?? null,
       contactPhone: overrides.contactPhone ?? null,
+      customerId: overrides.customerId ?? null,
       status: overrides.status ?? 'DRAFT',
       history: [
         {

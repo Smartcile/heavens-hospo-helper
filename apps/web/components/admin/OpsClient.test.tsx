@@ -101,7 +101,7 @@ describe('OpsClient', () => {
   it('CUSTOMERS is a leaf — it renders without a top tab bar', async () => {
     mocks.params = new URLSearchParams('tab=customers')
     render(<OpsClient {...props} />)
-    expect(await screen.findByText('CUSTOMERS')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'CUSTOMERS' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'RECIPES' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'DIARY' })).toBeNull()
   })

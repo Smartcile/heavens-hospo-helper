@@ -124,6 +124,13 @@ echo "▸ Backfilling booking rooms (occupancy guard #305)..."
 npm run db:migrate-booking-areas || echo "⚠ Booking area backfill failed (see error above) — continuing to start the app."
 
 echo ""
+echo "▸ Linking bookings and events to customer records (#119)..."
+# Every legacy booking/event with a NULL customerId is linked to an existing
+# Customer (email -> phone -> name only when neither) or a new one; SPACE HOLD
+# bookings are skipped. Only NULL links are stamped, so this is idempotent.
+npm run db:migrate-booking-customers || echo "⚠ Booking customer backfill failed (see error above) — continuing to start the app."
+
+echo ""
 echo "▸ Seeding database (safe to re-run)..."
 cd /app/packages/db
 npm run db:seed || echo "⚠ Seed step failed (see error above) — continuing to start the app."

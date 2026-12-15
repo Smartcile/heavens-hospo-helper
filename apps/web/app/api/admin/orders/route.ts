@@ -165,6 +165,7 @@ type OrderRow = {
   customerName: string | null
   customerPhone: string | null
   customerEmail: string | null
+  customerId: string | null
   serviceDate: Date | null
   serviceTime: string | null
   syncedAt: Date | null
@@ -242,6 +243,7 @@ function projectOrders(
       customerName: o.customerName,
       customerPhone: o.customerPhone,
       customerEmail: o.customerEmail,
+      customerId: o.customerId ?? null,
       serviceDate: o.serviceDate ? o.serviceDate.toISOString().slice(0, 10) : null,
       serviceTime: o.serviceTime,
       syncedAt: o.syncedAt ? o.syncedAt.toISOString() : null,

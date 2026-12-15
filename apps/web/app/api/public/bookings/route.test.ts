@@ -8,6 +8,7 @@ const { prisma, venueFromApiKey, availabilityForDate, seatPartyOnServicePlan, gu
       floorPlanSetup: { findFirst: vi.fn() },
       calendarEvent: { create: vi.fn() },
       booking: { create: vi.fn() },
+      customer: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     },
     venueFromApiKey: vi.fn(),
     availabilityForDate: vi.fn(),
@@ -88,6 +89,9 @@ beforeEach(() => {
   prisma.floorPlanSetup.findFirst.mockResolvedValue({ areaId: 'a1' })
   prisma.calendarEvent.create.mockResolvedValue({ id: 'cal1' })
   prisma.booking.create.mockResolvedValue({ id: 'b1', startTime: '18:00', endTime: '20:00', partySize: 4, status: 'CONFIRMED' })
+  prisma.customer.findMany.mockResolvedValue([])
+  prisma.customer.create.mockResolvedValue({ id: 'c-new' })
+  prisma.customer.update.mockResolvedValue({})
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'FUNCTION ROOM' })
 })
 
@@ -123,5 +127,34 @@ describe('POST /api/public/bookings — room occupancy (#305)', () => {
       data: expect.objectContaining({ areaId: 'a1', seatingSetupId: 's1' }),
       include: expect.anything(),
     })
+  })
+})
+
+describe('POST /api/public/bookings — customer link (#119)', () => {
+  it('links the booking to a matched customer', async () => {
+    prisma.customer.findMany.mockResolvedValue([
+      { id: 'c1', name: 'SMITH', emailKey: 'smith@example.com', phoneKey: null },
+    ])
+    const res = await POST(request({ ...BODY, phone: '021 555 1234', email: 'smith@example.com' }))
+    expect(res.status).toBe(201)
+    expect(prisma.booking.create.mock.calls[0][0].data.customerId).toBe('c1')
+  })
+
+  it('creates a customer when no match exists', async () => {
+    prisma.customer.findMany.mockResolvedValue([])
+    prisma.customer.create.mockResolvedValue({ id: 'c-new' })
+    const res = await POST(request({ ...BODY, phone: '021 555 1234' }))
+    expect(res.status).toBe(201)
+    expect(prisma.customer.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ venueId: 'v1', phoneKey: '0215551234' }),
+    })
+    expect(prisma.booking.create.mock.calls[0][0].data.customerId).toBe('c-new')
+  })
+
+  it('never fails the booking when the resolver throws', async () => {
+    prisma.customer.findMany.mockRejectedValue(new Error('DB DOWN'))
+    const res = await POST(request({ ...BODY, phone: '021 555 1234' }))
+    expect(res.status).toBe(201)
+    expect(prisma.booking.create.mock.calls[0][0].data.customerId).toBeNull()
   })
 })

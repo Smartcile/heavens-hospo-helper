@@ -21,6 +21,7 @@ import {
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { resolveBookingCustomerId } from '@/lib/customer-link.server'
 
 function timeToMins(t: string) { const [h, m] = t.split(':').map(Number); return h * 60 + m }
 
@@ -220,17 +221,28 @@ export async function POST(req: NextRequest) {
   }
 
   const bookingDate = new Date(date)
+  const normalizedName = String(contactName).toUpperCase().trim()
+  const normalizedNotes = isHold ? 'SPACE HOLD' : (notes || null)
+  // Best-effort customer link (#119): room holds are skipped inside the helper
+  // and a resolver failure can never block the booking save.
+  const customerId = await resolveBookingCustomerId(scopedVenueId, {
+    contactName: normalizedName,
+    contactPhone: contactPhone || null,
+    contactEmail: contactEmail || null,
+    notes: normalizedNotes,
+  })
   const bookingData: any = {
     venueId: scopedVenueId,
     date: bookingDate,
     startTime, endTime,
     partySize: parseInt(String(partySize)),
-    contactName: String(contactName).toUpperCase().trim(),
+    contactName: normalizedName,
     contactPhone: contactPhone || null,
     contactEmail: contactEmail || null,
+    customerId,
     source: isHold ? 'PHONE' : (source || 'PHONE'),
     status: 'CONFIRMED',
-    notes: isHold ? 'SPACE HOLD' : (notes || null),
+    notes: normalizedNotes,
     floorPlanSlug: floorPlanSlug || null,
     areaId: resolvedAreaId,
     serviceId: serviceId || null,
@@ -269,7 +281,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'One or more selected tables are already booked for this time' }, { status: 409 })
     }
 
-    const eventTitle = `${contactName.toUpperCase().trim()} — ${partySize} PAX`
+    const eventTitle = `${normalizedName} — ${partySize} PAX`
     const calEvent = await prisma.calendarEvent.create({
       data: {
         venueId: scopedVenueId,
@@ -349,7 +361,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: message }, { status: 409 })
     }
 
-    const eventTitle = `${contactName.toUpperCase().trim()} — ${partySize} PAX`
+    const eventTitle = `${normalizedName} — ${partySize} PAX`
     const calEvent = await prisma.calendarEvent.create({
       data: {
         venueId: scopedVenueId,
@@ -383,7 +395,7 @@ export async function POST(req: NextRequest) {
     })
 
     if (seat.ok) {
-      const eventTitle = `${contactName.toUpperCase().trim()} — ${partySize} PAX`
+      const eventTitle = `${normalizedName} — ${partySize} PAX`
       const calEvent = await prisma.calendarEvent.create({
         data: {
           venueId: scopedVenueId,

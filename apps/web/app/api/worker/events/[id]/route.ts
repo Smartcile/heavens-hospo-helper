@@ -7,6 +7,7 @@ import { areaVisibleToVenue } from '@/lib/area-scope.server'
 import { findSetupForVenue } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy } from '@/lib/room-occupancy.server'
+import { resolveChangedEventCustomer } from '@/lib/customer-link.server'
 
 type Params = { params: { id: string } }
 
@@ -44,6 +45,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
       startTime: true,
       endTime: true,
       bookingId: true,
+      contactName: true,
+      contactEmail: true,
+      contactPhone: true,
+      customerId: true,
       setup: { select: { areaId: true } },
     },
   })
@@ -52,6 +57,27 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const { data, error } = buildEventData(body)
   if (error) return NextResponse.json({ error }, { status: 400 })
+
+  // Customer link (#119): an explicit id must belong to this venue and skips
+  // resolution; otherwise only a genuine contact change re-resolves, so a
+  // post-UNLINK / unchanged save never relinks and a resolver failure keeps
+  // the existing link.
+  if (body.customerId !== undefined) {
+    if (typeof data.customerId === 'string' && data.customerId) {
+      const customer = await prisma.customer.findFirst({
+        where: { id: data.customerId, venueId: existing.venueId, deletedAt: null },
+        select: { id: true },
+      })
+      if (!customer) return NextResponse.json({ error: 'UNKNOWN CUSTOMER' }, { status: 404 })
+    }
+  } else {
+    const link = await resolveChangedEventCustomer(existing.venueId, existing, {
+      contactName: data.contactName !== undefined ? (data.contactName as string | null) : undefined,
+      contactEmail: data.contactEmail !== undefined ? (data.contactEmail as string | null) : undefined,
+      contactPhone: data.contactPhone !== undefined ? (data.contactPhone as string | null) : undefined,
+    })
+    if (link.customerId !== undefined) data.customerId = link.customerId
+  }
 
   if (typeof data.areaId === 'string' && data.areaId) {
     if (!(await areaVisibleToVenue(data.areaId, existing.venueId))) {

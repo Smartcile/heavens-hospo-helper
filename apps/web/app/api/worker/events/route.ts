@@ -7,6 +7,7 @@ import { areaVisibleToVenue } from '@/lib/area-scope.server'
 import { findSetupForVenue, type VenueSetup } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy } from '@/lib/room-occupancy.server'
+import { resolveEventCustomerId } from '@/lib/customer-link.server'
 
 // ── Worker event management ──────────────────────────────────────────────
 // Managers / granted floor staff can create and edit BEOs from the phone. The
@@ -82,6 +83,25 @@ export async function POST(req: NextRequest) {
       allowOverride: false,
     })
     if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+  }
+
+  // Customer link (#119): an explicit id must belong to this venue and skips
+  // resolution; otherwise resolve best-effort from the event's contact fields.
+  if (body.customerId !== undefined) {
+    if (typeof data.customerId === 'string' && data.customerId) {
+      const customer = await prisma.customer.findFirst({
+        where: { id: data.customerId, venueId: session!.venueId, deletedAt: null },
+        select: { id: true },
+      })
+      if (!customer) return NextResponse.json({ error: 'UNKNOWN CUSTOMER' }, { status: 404 })
+    }
+  } else {
+    const customerId = await resolveEventCustomerId(session!.venueId, {
+      contactName: typeof data.contactName === 'string' ? data.contactName : null,
+      contactEmail: typeof data.contactEmail === 'string' ? data.contactEmail : null,
+      contactPhone: typeof data.contactPhone === 'string' ? data.contactPhone : null,
+    })
+    data.customerId = customerId
   }
 
   const event = await prisma.event.create({

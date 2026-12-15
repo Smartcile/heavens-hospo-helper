@@ -6,6 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { setupItemsUsableByVenue } from '@/lib/floorplan-scope.server'
 import { isBookingOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
+import { resolveBookingCustomerId } from '@/lib/customer-link.server'
 
 function timeToMins(t: string) { const [h, m] = t.split(':').map(Number); return h * 60 + m }
 
@@ -36,6 +37,11 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       status: true,
       deletedAt: true,
       calendarEventId: true,
+      contactName: true,
+      contactPhone: true,
+      contactEmail: true,
+      notes: true,
+      customerId: true,
       events: { select: { id: true } },
     },
   })
@@ -124,10 +130,26 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     }
   }
 
+  // Legacy soft-deleted bookings with no customer link get linked on restore
+  // (#119); an existing link (or a hold) is left alone.
+  let customerId: string | null = booking.customerId ?? null
+  if (!customerId) {
+    customerId = await resolveBookingCustomerId(booking.venueId, {
+      contactName: booking.contactName ?? null,
+      contactPhone: booking.contactPhone ?? null,
+      contactEmail: booking.contactEmail ?? null,
+      notes: booking.notes ?? null,
+    })
+  }
+
   await prisma.$transaction([
     prisma.booking.update({
       where: { id: params.id },
-      data: { deletedAt: null, ...(occupancyStamps ?? {}) },
+      data: {
+        deletedAt: null,
+        ...(occupancyStamps ?? {}),
+        ...(customerId && !booking.customerId ? { customerId } : {}),
+      },
     }),
     // Restore puts the booking's calendar entry back. The conditional
     // `deletedAt: { not: null }` leaves a live event untouched, and the event

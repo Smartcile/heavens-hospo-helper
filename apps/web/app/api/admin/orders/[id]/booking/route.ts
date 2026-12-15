@@ -7,6 +7,7 @@ import { slotEndForTime, addMinutesHHMM, type ServiceScheduleInput } from '@/lib
 import { serviceWindowsForDate } from '@/lib/service-windows'
 import { guardAccess } from '@/lib/permissions'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
+import { resolveBookingCustomerId } from '@/lib/customer-link.server'
 
 /*
  * Create the table reservation for a dine-in order from the order detail
@@ -105,6 +106,17 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     }
   }
 
+  // Carry the order's customer record onto its booking (#119); a legacy order
+  // with no customerId resolves from its contact fields.
+  const customerId =
+    order.customerId ??
+    (await resolveBookingCustomerId(order.venueId, {
+      contactName: order.customerName ?? 'WOO ORDER',
+      contactPhone: order.customerPhone,
+      contactEmail: order.customerEmail,
+      notes: null,
+    }))
+
   const bookingData: Record<string, unknown> = {
     venueId: order.venueId,
     date: serviceDate,
@@ -114,6 +126,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     contactName: order.customerName ?? 'WOO ORDER',
     contactPhone: order.customerPhone,
     contactEmail: order.customerEmail,
+    customerId,
     source: order.source === 'WOO' ? 'WOOCOMMERCE' : 'PHONE',
     status: 'CONFIRMED',
     serviceId,

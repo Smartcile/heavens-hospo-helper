@@ -8,6 +8,7 @@ import { isGiftCardLine, categoryIdsFromString } from '@/lib/gift-cards-woo'
 import { logGiftCardEvent, logOrderEvent } from '@/lib/gift-card-history'
 import { resolveOrderMeta, type ResolvedOrderMeta } from '@/lib/woo-meta-map'
 import { resolveCustomer } from '@/lib/customer-match'
+import { resolveBookingCustomerId } from '@/lib/customer-link.server'
 import { autoLinkBooking } from '@/lib/order-booking-link'
 import { formatDateKey } from '@/lib/scheduling'
 import { addMinutesHHMM, slotEndForTime, type ServiceScheduleInput } from '@/lib/service-schedule'
@@ -560,7 +561,13 @@ export async function runOrderPull(venueId?: string): Promise<OrderPullResult[]>
  * must not both read an empty occupancy set and seat the same table.
  */
 async function bookTableForOrder(
-  order: { id: string; customerName: string | null; customerEmail: string | null; customerPhone: string | null },
+  order: {
+    id: string
+    customerId?: string | null
+    customerName: string | null
+    customerEmail: string | null
+    customerPhone: string | null
+  },
   venueId: string,
   meta: ResolvedOrderMeta,
   service: { id: string } | null,
@@ -604,6 +611,17 @@ async function bookTableForOrder(
       }
     }
 
+    // Carry the order's customer record onto its booking (#119); a legacy order
+    // with no customerId resolves from its contact fields.
+    const bookingCustomerId =
+      order.customerId ??
+      (await resolveBookingCustomerId(venueId, {
+        contactName: order.customerName ?? 'WOO ORDER',
+        contactPhone: order.customerPhone,
+        contactEmail: order.customerEmail,
+        notes: null,
+      }))
+
     const bookingData: any = {
       venueId,
       date: serviceDate,
@@ -613,6 +631,7 @@ async function bookTableForOrder(
       contactName: order.customerName ?? 'WOO ORDER',
       contactPhone: order.customerPhone,
       contactEmail: order.customerEmail,
+      customerId: bookingCustomerId,
       source: 'WOOCOMMERCE',
       status: 'CONFIRMED',
       serviceId: service?.id ?? null,

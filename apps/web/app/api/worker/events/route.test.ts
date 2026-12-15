@@ -3,7 +3,11 @@ import { NextRequest } from 'next/server'
 
 const { prisma, getWorkerSession, workerMayManageEvents, areaVisible, guardRoomOccupancy, findSetupForVenue } =
   vi.hoisted(() => ({
-    prisma: { event: { create: vi.fn() }, floorPlanSetup: { findFirst: vi.fn() } },
+    prisma: {
+      event: { create: vi.fn() },
+      floorPlanSetup: { findFirst: vi.fn() },
+      customer: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
+    },
     getWorkerSession: vi.fn(),
     workerMayManageEvents: vi.fn(),
     areaVisible: vi.fn(),
@@ -27,6 +31,10 @@ vi.mock('@/lib/events.server', () => ({
       ...(body.endTime !== undefined ? { endTime: body.endTime } : {}),
       ...(body.areaId !== undefined ? { areaId: body.areaId } : {}),
       ...(body.setupId !== undefined ? { setupId: body.setupId } : {}),
+      ...(body.contactName !== undefined ? { contactName: body.contactName } : {}),
+      ...(body.contactEmail !== undefined ? { contactEmail: body.contactEmail } : {}),
+      ...(body.contactPhone !== undefined ? { contactPhone: body.contactPhone } : {}),
+      ...(body.customerId !== undefined ? { customerId: body.customerId } : {}),
     },
   }),
   eventInclude: {},
@@ -55,6 +63,10 @@ beforeEach(() => {
     floorPlan: { slug: 'main', name: 'MAIN' },
   })
   prisma.event.create.mockImplementation(async ({ data }: { data: unknown }) => ({ id: 'e1', ...(data as object) }))
+  prisma.customer.findFirst.mockResolvedValue(null)
+  prisma.customer.findMany.mockResolvedValue([])
+  prisma.customer.create.mockResolvedValue({ id: 'c-new' })
+  prisma.customer.update.mockResolvedValue({})
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
 })
 
@@ -63,6 +75,52 @@ describe('POST /api/worker/events — room scope (#189)', () => {
     const res = await POST(request({ name: 'WEDDING', eventDate: '2026-11-26', areaId: 'other-tenant-area' }))
     expect(res.status).toBe(400)
     expect(areaVisible).toHaveBeenCalledWith('other-tenant-area', 'v1')
+    expect(prisma.event.create).not.toHaveBeenCalled()
+  })
+
+  it('links an event to a customer from its contact fields (#119)', async () => {
+    prisma.customer.findMany.mockResolvedValue([
+      { id: 'c-ada', name: 'ADA', emailKey: 'ada@example.com', phoneKey: null },
+    ])
+    const res = await POST(
+      request({
+        name: 'WEDDING',
+        eventDate: '2026-11-26',
+        contactName: 'ADA',
+        contactEmail: 'ADA@example.com',
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.event.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ customerId: 'c-ada', venueId: 'v1' }),
+      include: {},
+    })
+  })
+
+  it('validates an explicit customerId belongs to the worker venue (#119)', async () => {
+    prisma.customer.findFirst.mockResolvedValue({ id: 'c-explicit' })
+    const res = await POST(
+      request({ name: 'WEDDING', eventDate: '2026-11-26', contactEmail: 'changed@example.com', customerId: 'c-explicit' }),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.customer.findFirst).toHaveBeenCalledWith({
+      where: { id: 'c-explicit', venueId: 'v1', deletedAt: null },
+      select: { id: true },
+    })
+    expect(prisma.customer.findMany).not.toHaveBeenCalled()
+    expect(prisma.event.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ customerId: 'c-explicit' }),
+      include: {},
+    })
+  })
+
+  it('404s an explicit customer id outside the worker venue', async () => {
+    prisma.customer.findFirst.mockResolvedValue(null)
+    const res = await POST(
+      request({ name: 'WEDDING', eventDate: '2026-11-26', customerId: 'c-other-venue' }),
+    )
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'UNKNOWN CUSTOMER' })
     expect(prisma.event.create).not.toHaveBeenCalled()
   })
 

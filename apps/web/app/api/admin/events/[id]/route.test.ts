@@ -6,6 +6,7 @@ const { prisma, getServerSession, guardAccess, areaVisible, guardRoomOccupancy, 
     prisma: {
       event: { findFirst: vi.fn(), update: vi.fn() },
       floorPlanSetup: { findFirst: vi.fn() },
+      customer: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     },
     getServerSession: vi.fn(),
     guardAccess: vi.fn(),
@@ -68,6 +69,10 @@ beforeEach(() => {
   areaVisible.mockResolvedValue(true)
   prisma.event.findFirst.mockResolvedValue(EXISTING)
   prisma.event.update.mockResolvedValue({ id: 'e1' })
+  prisma.customer.findFirst.mockResolvedValue(null)
+  prisma.customer.findMany.mockResolvedValue([])
+  prisma.customer.create.mockResolvedValue({ id: 'c-new' })
+  prisma.customer.update.mockResolvedValue({})
   prisma.floorPlanSetup.findFirst.mockResolvedValue({ areaId: 'a2' })
   findSetupForVenue.mockResolvedValue({
     id: 's1',
@@ -207,5 +212,98 @@ describe('PUT /api/admin/events/[id] — layout scope (#318)', () => {
       data: expect.objectContaining({ setupId: null }),
       include: expect.anything(),
     })
+  })
+})
+
+describe('PUT /api/admin/events/[id] - customer link (#119)', () => {
+  const CONTACT_EVENT = {
+    ...EXISTING,
+    contactName: 'ADA',
+    contactEmail: 'ada@example.com',
+    contactPhone: null,
+    customerId: 'c-old',
+  }
+
+  it('unchanged full-field contact save does not resolve or write customerId', async () => {
+    prisma.event.findFirst.mockResolvedValue(CONTACT_EVENT)
+    const res = await PUT(
+      request({ contactName: 'ADA', contactEmail: 'ada@example.com', contactPhone: null }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.customer.findMany).not.toHaveBeenCalled()
+    expect(prisma.event.update.mock.calls[0][0].data).not.toHaveProperty('customerId')
+  })
+
+  it('post-UNLINK save (customerId null) keeps it null and does not re-resolve', async () => {
+    prisma.event.findFirst.mockResolvedValue({ ...CONTACT_EVENT, customerId: null })
+    const res = await PUT(
+      request({ contactName: 'ADA', contactEmail: 'ada@example.com', contactPhone: null }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.customer.findMany).not.toHaveBeenCalled()
+    expect(prisma.event.update.mock.calls[0][0].data).not.toHaveProperty('customerId')
+  })
+
+  it('contact change resolves and links', async () => {
+    prisma.event.findFirst.mockResolvedValue(CONTACT_EVENT)
+    prisma.customer.findMany.mockResolvedValue([
+      { id: 'c-new', name: 'ADA', emailKey: 'new@example.com', phoneKey: null },
+    ])
+    const res = await PUT(
+      request({ contactName: 'ADA', contactEmail: 'new@example.com', contactPhone: null }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.customer.findMany).toHaveBeenCalled()
+    expect(prisma.event.update.mock.calls[0][0].data.customerId).toBe('c-new')
+  })
+
+  it('resolver failure keeps the existing link instead of wiping it', async () => {
+    prisma.event.findFirst.mockResolvedValue(CONTACT_EVENT)
+    prisma.customer.findMany.mockRejectedValue(new Error('DB DOWN'))
+    const res = await PUT(
+      request({ contactName: 'ADA', contactEmail: 'new@example.com', contactPhone: null }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.event.update.mock.calls[0][0].data).not.toHaveProperty('customerId')
+  })
+
+  it('clearing all contact fields clears customerId without resolving', async () => {
+    prisma.event.findFirst.mockResolvedValue(CONTACT_EVENT)
+    const res = await PUT(
+      request({ contactName: null, contactEmail: null, contactPhone: null }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.customer.findMany).not.toHaveBeenCalled()
+    expect(prisma.event.update.mock.calls[0][0].data.customerId).toBeNull()
+  })
+
+  it('explicit body.customerId skips resolution and validates the venue', async () => {
+    prisma.event.findFirst.mockResolvedValue(CONTACT_EVENT)
+    prisma.customer.findFirst.mockResolvedValue({ id: 'c-explicit' })
+    const res = await PUT(
+      request({ contactEmail: 'changed@example.com', customerId: 'c-explicit' }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(prisma.customer.findFirst).toHaveBeenCalledWith({
+      where: { id: 'c-explicit', venueId: 'v1', deletedAt: null },
+      select: { id: true },
+    })
+    expect(prisma.customer.findMany).not.toHaveBeenCalled()
+    expect(prisma.event.update.mock.calls[0][0].data.customerId).toBe('c-explicit')
+  })
+
+  it('404s an explicit customer id outside the event venue and writes nothing', async () => {
+    prisma.event.findFirst.mockResolvedValue(CONTACT_EVENT)
+    prisma.customer.findFirst.mockResolvedValue(null)
+    const res = await PUT(request({ customerId: 'c-other-venue' }), params)
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'UNKNOWN CUSTOMER' })
+    expect(prisma.event.update).not.toHaveBeenCalled()
   })
 })

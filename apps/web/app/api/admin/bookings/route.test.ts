@@ -10,6 +10,7 @@ const { prisma, getServerSession, guardAccess, guardRoomOccupancy, findSetupForV
     floorPlanSetup: { findFirst: vi.fn() },
     booking: { create: vi.fn(), findMany: vi.fn() },
     calendarEvent: { create: vi.fn(), update: vi.fn() },
+    customer: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -66,6 +67,9 @@ beforeEach(() => {
   prisma.booking.create.mockImplementation(async ({ data }: { data: unknown }) => ({ id: 'b1', ...(data as object) }))
   prisma.booking.findMany.mockResolvedValue([])
   prisma.calendarEvent.create.mockResolvedValue({ id: 'ce1' })
+  prisma.customer.findMany.mockResolvedValue([])
+  prisma.customer.create.mockResolvedValue({ id: 'c-new' })
+  prisma.customer.update.mockResolvedValue({})
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
   findSetupForVenue.mockResolvedValue(null)
   floorPlanSetupWhereForVenue.mockResolvedValue({ deletedAt: null, OR: [] })
@@ -368,5 +372,68 @@ describe('POST /api/admin/bookings — layout scope (#318)', () => {
     expect(await res.json()).toEqual({ error: 'UNKNOWN LAYOUT' })
     expect(setupItemsUsableByVenue).not.toHaveBeenCalled()
     expect(prisma.booking.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/admin/bookings — customer link (#119)', () => {
+  function normalRequest(extra: Record<string, unknown> = {}) {
+    return new NextRequest('http://localhost/api/admin/bookings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        date: '2026-11-26',
+        startTime: '18:00',
+        endTime: '20:00',
+        partySize: 4,
+        contactName: 'ada lovelace',
+        contactPhone: '+64 21 555 1234',
+        serviceId: 'svc1',
+        ...extra,
+      }),
+    })
+  }
+
+  beforeEach(() => {
+    prisma.service.findFirst.mockResolvedValue({
+      slots: [{ dayOfWeek: 4, startTime: '06:00', endTime: '23:00' }],
+      exceptions: [],
+      bookingIntervalMinutes: 60,
+      bookableTimes: null,
+      tablePlanSetupId: null,
+    })
+  })
+
+  it('links a normal booking to the matching customer', async () => {
+    prisma.customer.findMany.mockResolvedValue([
+      { id: 'c-match', name: 'ADA LOVELACE', emailKey: null, phoneKey: '0215551234' },
+    ])
+    const res = await POST(normalRequest())
+    expect(res.status).toBe(201)
+    expect(prisma.booking.create.mock.calls[0][0].data.customerId).toBe('c-match')
+  })
+
+  it('creates a customer when no match exists', async () => {
+    prisma.customer.findMany.mockResolvedValue([])
+    prisma.customer.create.mockResolvedValue({ id: 'c-new' })
+    const res = await POST(normalRequest({ contactName: 'NEW PERSON', contactPhone: null, contactEmail: 'new@example.com' }))
+    expect(res.status).toBe(201)
+    expect(prisma.customer.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ venueId: 'v1', name: 'NEW PERSON', emailKey: 'new@example.com' }),
+    })
+    expect(prisma.booking.create.mock.calls[0][0].data.customerId).toBe('c-new')
+  })
+
+  it('skips room holds entirely (no customer match)', async () => {
+    const res = await POST(holdRequest(null, undefined, { contactPhone: '021 555 1234' }))
+    expect(res.status).toBe(201)
+    expect(prisma.customer.findMany).not.toHaveBeenCalled()
+    expect(prisma.booking.create.mock.calls[0][0].data.customerId).toBeNull()
+  })
+
+  it('still saves the booking when the customer resolver throws', async () => {
+    prisma.customer.findMany.mockRejectedValue(new Error('DB DOWN'))
+    const res = await POST(normalRequest())
+    expect(res.status).toBe(201)
+    expect(prisma.booking.create.mock.calls[0][0].data.customerId).toBeNull()
   })
 })

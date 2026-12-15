@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { findBookingForOrder, type BookingCandidate } from '@/lib/order-booking-link'
+import { describe, it, expect, vi } from 'vitest'
+import { autoLinkBooking, findBookingForOrder, type BookingCandidate } from '@/lib/order-booking-link'
 
 function booking(over: Partial<BookingCandidate> = {}): BookingCandidate {
   return {
@@ -84,5 +84,33 @@ describe('findBookingForOrder', () => {
   it('does not treat a junk email as a match key', () => {
     const bookings = [booking({ contactEmail: 'n/a', contactPhone: null })]
     expect(findBookingForOrder({ customerEmail: 'n/a' }, bookings)).toBeNull()
+  })
+})
+
+describe('autoLinkBooking — customer match (#119)', () => {
+  it('selects customerId so the strongest CUSTOMER match rank can fire', async () => {
+    const findMany = vi.fn().mockResolvedValue([
+      booking({ id: 'b-customer', customerId: 'c1', contactEmail: null, contactPhone: null }),
+    ])
+    const update = vi.fn().mockResolvedValue({})
+
+    const linked = await autoLinkBooking(
+      { booking: { findMany }, wooOrder: { update } },
+      'o1',
+      'v1',
+      new Date('2026-11-12T00:00:00Z'),
+      { customerId: 'c1' },
+    )
+
+    expect(linked).toBe('b-customer')
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ customerId: true }),
+      }),
+    )
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'o1' },
+      data: { bookingId: 'b-customer' },
+    })
   })
 })

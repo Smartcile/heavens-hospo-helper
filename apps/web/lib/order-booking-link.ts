@@ -128,7 +128,7 @@ export async function autoLinkBooking(
   const bookings = await client.booking.findMany({
     where: { venueId, date: serviceDate, deletedAt: null },
     select: {
-      id: true, contactPhone: true, contactEmail: true, contactName: true,
+      id: true, customerId: true, contactPhone: true, contactEmail: true, contactName: true,
       startTime: true, partySize: true, status: true,
     },
   })

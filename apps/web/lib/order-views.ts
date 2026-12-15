@@ -35,6 +35,8 @@ export interface OrderView {
   customerName: string | null
   customerPhone: string | null
   customerEmail: string | null
+  /** Deduped Customer record id (#119), passed to the customer drawer. */
+  customerId?: string | null
   serviceTime: string | null
   /** YYYY-MM-DD venue-local service date, or null when the order is undated. */
   serviceDate?: string | null
