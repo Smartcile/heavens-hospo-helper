@@ -585,7 +585,11 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   fact (counter and takeaway receipts carry none); null ratios show as `—`.
 - **STAFF SYNC** — pull the POS clerks and LINK them to staff (setting
   `Staff.swiftPosId`, and the worker PIN from the clerk id when the staff has no
-  PIN) or CREATE a floor profile (clerk number as the PIN).
+  PIN) or CREATE a floor profile (clerk number as the PIN). A daily 07:00
+  snapshot records NEW / RENAMED / NO LONGER LISTED clerks (it never links or
+  unlinks anyone), and suggestions use email, employee number (when the POS
+  supplies it) or an exact name. Bulk link confirms up to 20 pairs and every
+  manual change is audited.
 - **MENU LINKS** — map each SwiftPOS product to the local product carrying its
   code; orphans and duplicate codes are flagged.
 - **Kitchen dockets** — **Ops → Orders → DOCKETS** shows live open sales,
@@ -814,7 +818,7 @@ for plain compose). Everything else is derived automatically.
 | `DB_DATA` | No | `postgres_data` | Where PostgreSQL stores its data. Default is a named Docker volume (auto-scoped per stack). Set to a host path (e.g. `/mnt/data/db`) for a bind mount |
 | `UPLOADS_DATA` | No | `uploads_data` | Where task photos / uploads are stored. Default is a named Docker volume (auto-scoped per stack). Set to a host path (e.g. `/mnt/data/uploads`) for a bind mount |
 | `WORKER_SESSION_EXPIRY_MINUTES` | No | `15` | Fallback worker idle timeout when a venue leaves its WORKER SESSION setting blank/0 |
-| `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, daily iVvy sync at 06:00, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather`, `/api/cron/ivvy` cover weather and iVvy) |
+| `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, daily iVvy sync at 06:00, daily SwiftPOS staff snapshot at 07:00, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather`, `/api/cron/ivvy` and `/api/cron/swiftpos-staff` cover weather, iVvy and the clerk snapshot) |
 | `CRON_SECRET` | No | — | Bearer token for the `/api/cron/*` endpoints — only needed for external schedulers or manual triggers |
 | `AUTOMATION_SECRET_BROKER` | No | `none` | `none` disables the supplier-document automation secret broker. `vaultwarden` resolves portal logins from the optional Vaultwarden stack (`docker-compose.vaultwarden.yml`). Fails closed |
 | `VAULTWARDEN_URL` | No | — | URL the app uses to reach the Vaultwarden vault (private TLS hostname or `http://<instance>-vaultwarden:80`). Must be http(s) |

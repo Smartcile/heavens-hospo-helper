@@ -48,7 +48,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
       outcomeReasonPolicy: true,
       minHoursPerWeek: true, wantedHoursPerWeek: true, targetHoursPerWeek: true,
       taxCode: true, kiwiSaverRate: true, studentLoan: true,
-      swiftPosId: true, myHrId: true, loadedReportsId: true,
+      swiftPosId: true, employeeNumber: true, myHrId: true, loadedReportsId: true,
       pin: true,
       sections: { select: { sectionId: true } },
       sectionWorkReviews: {
@@ -93,6 +93,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     employmentType,
     defaultVenueId,
     swiftPosId,
+    employeeNumber,
     myHrId,
     loadedReportsId,
     venueIds,
@@ -164,6 +165,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
   if (defaultVenueId !== undefined) updates.defaultVenueId = defaultVenueId || null
   if (swiftPosId !== undefined) updates.swiftPosId = swiftPosId?.trim() || null
+  if (employeeNumber !== undefined) updates.employeeNumber = employeeNumber?.trim() || null
   if (myHrId !== undefined) updates.myHrId = myHrId?.trim() || null
   if (loadedReportsId !== undefined) updates.loadedReportsId = loadedReportsId?.trim() || null
 
@@ -255,6 +257,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       profilePhotoUrl: true,
       isActive: true,
       swiftPosId: true,
+      employeeNumber: true,
       myHrId: true,
       loadedReportsId: true,
       hourlyRate: true,

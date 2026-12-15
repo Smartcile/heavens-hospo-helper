@@ -589,6 +589,8 @@ model Venue {
   automationChanges       AutomationChange[]
   automationAuditEvents   AutomationAuditEvent[]
   automationRecordClaims  AutomationRecordClaim[]
+  swiftPosStaffSyncRuns   SwiftPosStaffSyncRun[]
+  swiftPosStaffLinkEvents SwiftPosStaffLinkEvent[]
 }
 
 // One read-only iVvy connection per HHH venue (#233). HHH only ever reads
@@ -712,6 +714,10 @@ model Staff {
   // --- External system links (one profile, many systems). Sync is "coming soon";
   //     these IDs let an admin link a person across systems now. ---
   swiftPosId      String? // SwiftPOS staff id
+  // Employee number as printed on the POS / payroll system (#311). Some
+  // SwiftDOSnet lookups expose it; the staff-sync suggestion ladder only uses it
+  // when the vendor supplies one. Not unique (two systems may reuse a number).
+  employeeNumber  String?
   myHrId          String? // MyHR id
   loadedReportsId String? // LoadedReports id
   hourlyRate      Float? // pay rate per hour
@@ -6583,5 +6589,62 @@ model StockBalance {
   inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id])
 
   @@index([updatedAt])
+}
+
+// --- SWIFTPOS STAFF SYNC AUTOMATION (#311) ---
+// One row per clerk-list refresh (manual SYNC NOW or the daily 07:00 cron). The
+// latest OK run's `clerks` snapshot is the baseline the next run diffs against;
+// a FAILED run keeps `clerks` null so it can never wipe that baseline. Counts
+// are denormalised for the UI; `changes` holds the added/renamed/missing rows.
+model SwiftPosStaffSyncRun {
+  id           String    @id @default(uuid())
+  venueId      String
+  source       String // MANUAL | CRON
+  status       String // OK | FAILED
+  actorId      String? // attribution only (a plain Staff id)
+  clerkCount   Int       @default(0)
+  newCount     Int       @default(0)
+  renamedCount Int       @default(0)
+  missingCount Int       @default(0)
+  error        String?
+  clerks       Json? // last OK clerk snapshot (never a secret)
+  changes      Json? // { added, renamed, missing } since the previous OK run
+  startedAt    DateTime  @default(now())
+  finishedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId, startedAt])
+}
+
+// Append-only audit of every manual staff link change (LINK | UNLINK | CREATE),
+// written in the same transaction as the Staff write. Ids/names are attribution
+// snapshots (no FK) so a soft-deleted person still resolves; the PIN is only
+// ever recorded as `pinSet` — never a hash or plaintext.
+model SwiftPosStaffLinkEvent {
+  id         String    @id @default(uuid())
+  venueId    String
+  staffId    String? // attribution only (a plain Staff id)
+  staffName  String?
+  clerkId    String?
+  clerkName  String?
+  action     String // LINK | UNLINK | CREATE
+  actorId    String? // attribution only (a plain Staff id)
+  actorName  String?
+  pinSet     Boolean   @default(false)
+  note       String?
+  beforeJson Json?
+  afterJson  Json?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  deletedAt  DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId, createdAt])
+  @@index([staffId, createdAt])
 }
 

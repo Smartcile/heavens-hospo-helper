@@ -19,7 +19,8 @@ interface StaffData {
   outcomeReasonPolicy?: string | null
   minHoursPerWeek: number | null; wantedHoursPerWeek: number | null; targetHoursPerWeek: number | null
   taxCode: string | null; kiwiSaverRate: number | null; studentLoan: boolean
-  swiftPosId: string | null; myHrId: string | null; loadedReportsId: string | null
+  swiftPosId: string | null; employeeNumber: string | null
+  myHrId: string | null; loadedReportsId: string | null
   sections: { sectionId: string }[]
   sectionWorkReviews?: { sectionId: string }[]
   positions?: { positionId: string; hourlyRate: number | null }[]
@@ -156,7 +157,8 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
       outcomeReasonPolicy: staff.outcomeReasonPolicy ?? 'INHERIT',
       minHoursPerWeek: staff.minHoursPerWeek, wantedHoursPerWeek: staff.wantedHoursPerWeek, targetHoursPerWeek: staff.targetHoursPerWeek,
       taxCode: staff.taxCode || null, kiwiSaverRate: staff.kiwiSaverRate, studentLoan: staff.studentLoan,
-      swiftPosId: staff.swiftPosId || null, myHrId: staff.myHrId || null, loadedReportsId: staff.loadedReportsId || null,
+      swiftPosId: staff.swiftPosId || null, employeeNumber: staff.employeeNumber || null,
+      myHrId: staff.myHrId || null, loadedReportsId: staff.loadedReportsId || null,
       sectionIds,
       positions: positionIds.map((positionId) => ({
         positionId,
@@ -384,6 +386,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
           <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
             <p className="font-mono text-xs uppercase tracking-wider text-grey-light">STAFF SYNC IDS</p>
             <Input label="SwiftPOS ID" value={staff.swiftPosId ?? ''} onChange={(e) => patch({ swiftPosId: e.target.value })} placeholder="SWIFTPOS STAFF ID" />
+            <Input label="Employee Number" value={staff.employeeNumber ?? ''} onChange={(e) => patch({ employeeNumber: e.target.value })} placeholder="EMPLOYEE NUMBER" />
             <Input label="MyHR ID" value={staff.myHrId ?? ''} onChange={(e) => patch({ myHrId: e.target.value })} placeholder="MYHR ID" />
             <Input label="LoadedReports ID" value={staff.loadedReportsId ?? ''} onChange={(e) => patch({ loadedReportsId: e.target.value })} placeholder="LOADEDREPORTS ID" />
           </div>

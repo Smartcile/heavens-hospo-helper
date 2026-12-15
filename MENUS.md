@@ -320,23 +320,44 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   the **stock drawdown** vs on-hand (negative variance in red) + expansion
   problems. Read-only.
 
-### Built (staff sync, 2026-10-22; PIN-on-link 2026-10-29)
+### Built (staff sync, 2026-10-22; PIN-on-link 2026-10-29; automation #311 2026-12)
 
 - **Settings → SWIFT POS → STAFF SYNC** (`SwiftPosStaffSync`): pulls clerks from
   SwiftDOSnet `GET /api/lookups` and links them to `Staff.swiftPosId`. Each clerk
-  is LINKED (exact code), SUGGESTED (one unlinked staff member with the same name
-  tokens) or NEW. LINK/UNLINK update the staff row; CREATE makes a floor `STAFF`
-  profile using the clerk number as the 1–4 digit worker PIN (bcrypt-hashed,
-  collision-checked at the venue). LINK also sets the PIN from the clerk id (or
-  the typed override) when the staff has **no** PIN; an existing PIN is never
-  overwritten — the response reports `PIN ALREADY SET FROM CLERK ID` /
-  `EXISTING PIN KEPT`, and a PIN clash links without changing it. Pure rules in
-  `lib/swiftpos-staff.ts` (`parseClerks`, `splitClerkName`, `buildClerkRows`,
-  `validClerkPin`).
-  Routes: `GET /api/admin/swiftpos/staff` (`team.staff.view`),
-  `POST /api/admin/swiftpos/staff` (`team.staff.edit` for LINK/UNLINK,
-  `team.staff.create` for CREATE). Server-side only — SwiftDOSnet is never
-  called from the browser.
+  is LINKED (exact code), SUGGESTED or NEW.
+- **Suggestion ladder:** EMAIL (HIGH) → EMPLOYEE NUMBER (HIGH, only when the
+  vendor lookup supplies one) → EXACT NAME (MEDIUM). Only active, unlinked staff
+  are suggested; ambiguity is reported (`AMBIGUOUS — n STAFF MATCH`) rather than
+  guessed, and one staff member is suggested to only one clerk. `Staff` gained an
+  optional `employeeNumber` column (exposed in the staff form STAFF SYNC IDS),
+  never auto-filled from a clerk list.
+- **Runs + audit:** `SwiftPosStaffSyncRun` persists each refresh (MANUAL/CRON,
+  OK/FAILED, clerk/new/renamed/missing counts, the last OK clerk snapshot and
+  the diff). The first OK run saves the baseline; a failed run never wipes it.
+  The internal cron runs a clerk snapshot daily at 07:00 (venue-local day
+  dedupe) and **never links, creates or unlinks staff**. `SwiftPosStaffLinkEvent`
+  audits every manual LINK/UNLINK/CREATE (actor, before/after, `pinSet` and the
+  plain-English warning — never a PIN hash).
+- **Bulk link:** `LINK ALL SUGGESTED (n)` confirms the pair list + a PIN
+  forecast, then posts `clerkIds` (cap 20). The server re-resolves suggestions
+  from a fresh lookup, so stale/ambiguous/already-linked rows are skipped and
+  reported instead of linking the wrong person.
+- LINK/UNLINK update the staff row; CREATE makes a floor `STAFF` profile using
+  the clerk number as the 1–4 digit worker PIN (bcrypt-hashed, collision-checked
+  at the venue). LINK also sets the PIN from the clerk id (or the typed override)
+  when the staff has **no** PIN; an existing PIN is never overwritten — the
+  response reports `PIN ALREADY SET FROM CLERK ID` / `EXISTING PIN KEPT`, and a
+  PIN clash links without changing it. A clerk missing from the feed is never
+  auto-unlinked. Pure rules in `lib/swiftpos-staff.ts` (`parseClerks`,
+  `splitClerkName`, `buildClerkRows`, `diffClerks`, `planBulkLinkPairs`,
+  `forecastLinkPin`, `validClerkPin`); server half in
+  `lib/swiftpos-staff.server.ts`.
+- Routes: `GET /api/admin/swiftpos/staff` (`team.staff.view`; adds `hasPin`,
+  `lastRun`, `runs`, `recentEvents`), `POST /api/admin/swiftpos/staff`
+  (`team.staff.view` for REFRESH, `team.staff.edit` for LINK/UNLINK/BULK_LINK,
+  `team.staff.create` for CREATE) and `GET/POST /api/cron/swiftpos-staff`
+  (`CRON_SECRET`, `?force=1`). Server-side only — SwiftDOSnet is never called
+  from the browser.
 
 ### Built (menu-item linking, 2026-10-27)
 

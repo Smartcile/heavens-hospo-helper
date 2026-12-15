@@ -1,36 +1,121 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { SwiftPosStaffSync } from '@/components/admin/SwiftPosStaffSync'
+import { pushToast } from '@/components/ui/Toast'
 
 vi.mock('@/components/ui/Toast', () => ({ pushToast: vi.fn() }))
+
+const RUN = {
+  id: 'r1',
+  source: 'MANUAL',
+  status: 'OK',
+  actorId: 'u1',
+  clerkCount: 3,
+  newCount: 1,
+  renamedCount: 0,
+  missingCount: 1,
+  error: null,
+  changes: {
+    added: [{ clerkId: '3', name: 'ALICE BROWN' }],
+    renamed: [],
+    missing: [{ clerkId: '9', name: 'GONE PERSON' }],
+  },
+  startedAt: '2026-12-15T18:00:00.000Z',
+  finishedAt: '2026-12-15T18:00:01.000Z',
+}
 
 const PAYLOAD = {
   venueName: 'DEMO',
   baseUrl: 'http://swift:5080',
   rows: [
-    { clerkId: '1', name: 'Jane Doe', status: 'LINKED', staffId: 's1', staffName: 'JANE DOE', suggestedStaffId: null },
-    { clerkId: '2', name: 'John Smith', status: 'SUGGESTED', staffId: null, staffName: null, suggestedStaffId: 's2' },
-    { clerkId: '3', name: 'Alice Brown', status: 'NEW', staffId: null, staffName: null, suggestedStaffId: null },
+    {
+      clerkId: '1',
+      name: 'Jane Doe',
+      status: 'LINKED',
+      staffId: 's1',
+      staffName: 'JANE DOE',
+      suggestedStaffId: null,
+      suggestedStaffName: null,
+      suggestConfidence: null,
+      suggestReason: null,
+      suggestNote: null,
+    },
+    {
+      clerkId: '2',
+      name: 'John Smith',
+      status: 'SUGGESTED',
+      staffId: null,
+      staffName: null,
+      suggestedStaffId: 's2',
+      suggestedStaffName: 'JOHN SMITH',
+      suggestConfidence: 'HIGH',
+      suggestReason: 'EMAIL MATCH',
+      suggestNote: null,
+    },
+    {
+      clerkId: '3',
+      name: 'Alice Brown',
+      status: 'NEW',
+      staffId: null,
+      staffName: null,
+      suggestedStaffId: null,
+      suggestedStaffName: null,
+      suggestConfidence: null,
+      suggestReason: null,
+      suggestNote: null,
+    },
   ],
   staff: [
-    { id: 's1', firstName: 'JANE', lastName: 'DOE', swiftPosId: '1', isActive: true },
-    { id: 's2', firstName: 'JOHN', lastName: 'SMITH', swiftPosId: null, isActive: true },
-    { id: 's3', firstName: 'ALICE', lastName: 'BROWN', swiftPosId: null, isActive: true },
+    { id: 's1', firstName: 'JANE', lastName: 'DOE', swiftPosId: '1', isActive: true, hasPin: true },
+    { id: 's2', firstName: 'JOHN', lastName: 'SMITH', swiftPosId: null, isActive: true, hasPin: false },
+    { id: 's3', firstName: 'ALICE', lastName: 'BROWN', swiftPosId: null, isActive: true, hasPin: true },
+  ],
+  lastRun: RUN,
+  runs: [RUN],
+  recentEvents: [
+    {
+      id: 'e1',
+      action: 'LINK',
+      staffId: 's1',
+      staffName: 'BEA HORAN',
+      clerkId: '15',
+      clerkName: 'BEA HORAN',
+      actorId: 'u1',
+      actorName: 'ADMIN ONE',
+      pinSet: true,
+      note: null,
+      createdAt: '2026-12-15T18:05:00.000Z',
+    },
   ],
 }
 
 let posts: Record<string, unknown>[] = []
 
-function mockFetch() {
+function mockFetch(overrides: { payload?: unknown; postResponse?: unknown } = {}) {
   return vi.fn((url: string, init?: RequestInit) => {
     const u = String(url)
     const json = (d: unknown, status = 200) =>
       Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(d) })
     if (u.startsWith('/api/admin/swiftpos/staff') && init?.method === 'POST') {
-      posts.push(JSON.parse(String(init.body)))
-      return json({ ok: true, staff: PAYLOAD.staff[0] }, 201)
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>
+      posts.push(body)
+      if (body.action === 'REFRESH') return json({ ok: true, run: RUN })
+      if (body.action === 'BULK_LINK') {
+        return json(
+          overrides.postResponse ?? {
+            ok: true,
+            linked: 1,
+            skipped: 1,
+            results: [
+              { clerkId: '2', status: 'LINKED', pinSet: true },
+              { clerkId: '3', status: 'SKIPPED', reason: 'NO SUGGESTION' },
+            ],
+          },
+        )
+      }
+      return json({ ok: true, staff: PAYLOAD.staff[0], pinSet: true }, 201)
     }
-    if (u.startsWith('/api/admin/swiftpos/staff')) return json(PAYLOAD)
+    if (u.startsWith('/api/admin/swiftpos/staff')) return json(overrides.payload ?? PAYLOAD)
     return json(null)
   }) as unknown as typeof fetch
 }
@@ -38,9 +123,12 @@ function mockFetch() {
 describe('SwiftPosStaffSync', () => {
   beforeEach(() => {
     posts = []
+    vi.clearAllMocks()
     globalThis.fetch = mockFetch()
   })
-  afterEach(() => { vi.restoreAllMocks() })
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
 
   it('shows clerks, links a suggested staff member and creates a new profile', async () => {
     render(<SwiftPosStaffSync venueId="v1" />)
@@ -65,12 +153,100 @@ describe('SwiftPosStaffSync', () => {
     expect(posts[2]).toMatchObject({ action: 'UNLINK', clerkId: '1', staffId: 's1', venueId: 'v1' })
   })
 
+  it('shows the last sync counts, expands the change lists and shows the suggestion chip', async () => {
+    render(<SwiftPosStaffSync venueId="v1" />)
+
+    await waitFor(() =>
+      expect(screen.getByText('NEW 1 · RENAMED 0 · NO LONGER LISTED 1')).toBeTruthy(),
+    )
+    expect(screen.getByText('HIGH · EMAIL MATCH')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('SHOW DETAILS'))
+    expect(screen.getByText('3 · ALICE BROWN')).toBeTruthy()
+    expect(screen.getByText('9 · GONE PERSON')).toBeTruthy()
+  })
+
+  it('shows a failed run error while keeping the staff list visible', async () => {
+    globalThis.fetch = mockFetch({
+      payload: {
+        ...PAYLOAD,
+        lastRun: { ...RUN, status: 'FAILED', error: 'COULD NOT REACH SWIFTDOSNET', changes: null },
+      },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('COULD NOT REACH SWIFTDOSNET')).toBeTruthy())
+    expect(screen.getByText('SUGGESTED')).toBeTruthy()
+  })
+
+  it('shows BASELINE SAVED for the first successful run', async () => {
+    globalThis.fetch = mockFetch({
+      payload: { ...PAYLOAD, lastRun: { ...RUN, newCount: 0, missingCount: 0, changes: null } },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText(/BASELINE SAVED/)).toBeTruthy())
+  })
+
+  it('refreshes clerks through a persisted REFRESH action', async () => {
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SWIFTPOS STAFF')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: /REFRESH NOW/ }))
+    await waitFor(() => expect(posts.some((p) => p.action === 'REFRESH')).toBe(true))
+    expect(posts.find((p) => p.action === 'REFRESH')).toMatchObject({ venueId: 'v1' })
+    await waitFor(() => expect(pushToast).toHaveBeenCalledWith('CLERKS REFRESHED', 'success'))
+  })
+
+  it('confirms bulk suggested links with a PIN forecast and reports per-row skips', async () => {
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SWIFTPOS STAFF')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'LINK ALL SUGGESTED (1)' }))
+    expect(screen.getByText('LINK SUGGESTED PAIRS')).toBeTruthy()
+    expect(screen.getAllByText('HIGH · EMAIL MATCH').length).toBeGreaterThan(0)
+    expect(screen.getByText('PIN SET FROM CLERK ID')).toBeTruthy()
+    expect(screen.getByText('CLERK 2 · John Smith')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('APPLY'))
+    await waitFor(() => expect(posts.some((p) => p.action === 'BULK_LINK')).toBe(true))
+    expect(posts.find((p) => p.action === 'BULK_LINK')).toMatchObject({
+      venueId: 'v1',
+      clerkIds: ['2'],
+    })
+    await waitFor(() =>
+      expect(pushToast).toHaveBeenCalledWith('CLERK 3 SKIPPED — NO SUGGESTION', 'info'),
+    )
+  })
+
+  it('shows an explicit unknown PIN forecast when the staff row is missing', async () => {
+    globalThis.fetch = mockFetch({
+      payload: { ...PAYLOAD, staff: PAYLOAD.staff.filter((staff) => staff.id !== 's2') },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SWIFTPOS STAFF')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'LINK ALL SUGGESTED (1)' }))
+    expect(screen.getByText('PIN OUTCOME UNKNOWN — STAFF MISSING')).toBeTruthy()
+  })
+
+  it('lists recent link changes with the actor', async () => {
+    render(<SwiftPosStaffSync venueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('RECENT CHANGES')).toBeTruthy())
+    expect(screen.getByText('BEA HORAN')).toBeTruthy()
+    expect(screen.getByText(/ADMIN ONE/)).toBeTruthy()
+  })
+
   it('shows the server error when SwiftDOSnet is not configured', async () => {
-    globalThis.fetch = vi.fn(() => Promise.resolve({
-      ok: false,
-      status: 400,
-      json: () => Promise.resolve({ error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' }),
-    })) as unknown as typeof fetch
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve({
+        ok: false,
+        status: 400,
+        json: () =>
+          Promise.resolve({ error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' }),
+      }),
+    ) as unknown as typeof fetch
 
     render(<SwiftPosStaffSync venueId="v1" />)
     await waitFor(() => expect(screen.getByText(/SWIFTPOS NOT CONNECTED/)).toBeTruthy())
