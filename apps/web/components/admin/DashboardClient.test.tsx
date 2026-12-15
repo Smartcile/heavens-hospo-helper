@@ -623,8 +623,9 @@ describe('DashboardClient — refresh coordinator (#374)', () => {
     const { unmount } = render(<DashboardClient role="ADMIN" />)
     await flush()
     // The dockets source waits for the widgets payload's SwiftPOS config before
-    // fetching, and the widgets request never settles in this test.
-    expect(liveSignals).toHaveLength(3)
+    // fetching, and the widgets request never settles in this test. The live
+    // staff source (#369) is non-blocking and launches immediately.
+    expect(liveSignals).toHaveLength(4)
     expect(liveSignals.every((signal) => !signal.aborted)).toBe(true)
 
     unmount()
@@ -841,5 +842,145 @@ describe('DashboardClient — live dockets source logic (#372)', () => {
     ).toBe(2)
     expect(docketsUrls).toHaveLength(1)
     unmount()
+  })
+})
+
+describe('DashboardClient — live staff widget source (#369)', () => {
+  function setVisibility(value: 'visible' | 'hidden') {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+  }
+
+  const LIVE_STAFF_VIEW = {
+    venueId: 'v1',
+    venueName: 'TEST VENUE',
+    date: '2026-12-15',
+    timezone: 'UTC',
+    generatedAt: '2026-12-15T10:00:00.000Z',
+    fetchedAt: null,
+    posStatus: 'NOT_CONNECTED',
+    access: { clocks: true, roster: true, wages: false, pos: false, staff: false },
+    clockedIn: [
+      {
+        id: 'c1',
+        staffId: 's1',
+        name: 'JANE DOE',
+        role: 'BARISTA',
+        clockInAt: '2026-12-15T08:00:00.000Z',
+        clockInLocal: '08:00',
+        elapsedHours: 2,
+        paidHours: 2,
+        flags: [],
+      },
+    ],
+    roster: [],
+    totals: { actualHours: 2 },
+    sales: null,
+  }
+
+  function liveStaffFetch(layoutOrder: string[]) {
+    const canonical = layoutOrder.map((id) => (id === 'LIVE_FLOOR' ? 'LIVE_STAFF' : id))
+    const hidden = DASHBOARD_WIDGETS.filter((w) => !canonical.includes(w.id)).map((w) => w.id)
+    const liveStaffUrls: string[] = []
+    const fn = vi.fn((url: string) => {
+      const u = String(url)
+      const respond = (body: unknown) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(body),
+        })
+      if (u.includes('/api/admin/dashboard/layout')) {
+        return respond({ order: layoutOrder, hidden })
+      }
+      if (u.includes('/api/admin/dashboard/live-staff')) {
+        liveStaffUrls.push(u)
+        return respond(LIVE_STAFF_VIEW)
+      }
+      if (u.includes('/api/admin/dashboard/widgets')) return respond({ swiftPosHealth: null })
+      if (u.includes('/api/admin/overdue')) return respond(OVERDUE)
+      if (u.endsWith('/api/admin/dashboard')) return respond(STATS)
+      return respond(null)
+    })
+    return { fn, liveStaffUrls }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 15, 9, 5, 0))
+    setVisibility('visible')
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    setVisibility('visible')
+  })
+
+  it('renders LIVE_STAFF through the coordinator and maps a legacy LIVE_FLOOR layout id', async () => {
+    const { fn, liveStaffUrls } = liveStaffFetch(['LIVE_FLOOR'])
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(screen.getByText('LIVE STAFF')).toBeTruthy()
+    expect(screen.getByText('BARISTA · IN 08:00')).toBeTruthy()
+    expect(liveStaffUrls).toEqual(['/api/admin/dashboard/live-staff'])
+  })
+
+  it('polls at the coordinator cadence, pauses hidden, and forces refresh=1 on manual REFRESH', async () => {
+    const { fn, liveStaffUrls } = liveStaffFetch(['LIVE_STAFF'])
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(liveStaffUrls).toHaveLength(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(liveStaffUrls).toHaveLength(2)
+    expect(liveStaffUrls[1]).toBe('/api/admin/dashboard/live-staff')
+
+    setVisibility('hidden')
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180_000)
+    })
+    expect(liveStaffUrls).toHaveLength(2)
+
+    setVisibility('visible')
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(liveStaffUrls).toHaveLength(3)
+
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole('button', { name: /REFRESH/ })[0])
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(liveStaffUrls).toHaveLength(4)
+    expect(liveStaffUrls[3]).toBe('/api/admin/dashboard/live-staff?refresh=1')
+  })
+
+  it('lists LIVE STAFF (not LIVE FLOOR) in CUSTOMIZE', async () => {
+    const { fn } = liveStaffFetch(['ATTENTION'])
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    expect(screen.getByRole('button', { name: /LIVE STAFF/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /LIVE FLOOR/ })).toBeNull()
   })
 })

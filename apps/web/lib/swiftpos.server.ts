@@ -2,7 +2,13 @@
 // matching is pure (lib/swiftpos*.ts) so it unit-tests without a network.
 // Prisma/network — never import from a client component.
 
-import { parseSalesReportEnvelope, type SwiftPosSale } from '@/lib/swiftpos'
+import {
+  parseClerkSalesReport,
+  parseSalesReportEnvelope,
+  type SwiftPosClerkSale,
+  type SwiftPosClerkSalesTotals,
+  type SwiftPosSale,
+} from '@/lib/swiftpos'
 import { parseProducts, type SwiftPosProduct } from '@/lib/swiftpos-products'
 import { parseKitchenDockets, type KitchenDocket } from '@/lib/swiftpos-dockets'
 import {
@@ -270,6 +276,43 @@ export async function fetchKitchenDockets(
     `/api/table-tracking/kitchen-dockets${query ? `?${query}` : ''}`,
   )
   return parseKitchenDockets(raw)
+}
+
+export interface ClerkSalesFetch {
+  rows: SwiftPosClerkSale[]
+  /** Vendor full-set totals when present (never reconciled against capped rows). */
+  totals: SwiftPosClerkSalesTotals | null
+  /** The vendor's 1,000-row cap was reached (declared or inferred). */
+  truncated: boolean
+}
+
+/**
+ * Pull per-clerk sales for a date range from SwiftDOSnet (#369):
+ * GET {base}/api/analytics/sales?groupBy=clerk&from=&to=.
+ * Defaults to ALL locations/terminals; accepts the same filter shape as
+ * `fetchProductSales` for later. Throws `SwiftPosHttpError` so auth (401/403)
+ * stays distinguishable from an outage.
+ */
+export async function fetchClerkSales(
+  value: SwiftPosConnection | string,
+  from: string,
+  to: string,
+  filter: SwiftPosSalesFilter = {},
+): Promise<ClerkSalesFetch> {
+  const connection = asSwiftPosConnection(value)
+  const params = new URLSearchParams()
+  params.set('groupBy', 'clerk')
+  params.set('from', from)
+  params.set('to', to)
+  if (filter.locations && filter.locations.length > 0) {
+    for (const location of filter.locations) params.append('location', String(location))
+  } else if (filter.location != null) {
+    params.set('location', String(filter.location))
+  }
+  if (filter.terminal != null) params.set('terminal', String(filter.terminal))
+  const raw = await getJson(connection, `/api/analytics/sales?${params.toString()}`)
+  const parsed = parseClerkSalesReport(raw)
+  return { rows: parsed.rows, totals: parsed.totals, truncated: parsed.truncated }
 }
 
 /**

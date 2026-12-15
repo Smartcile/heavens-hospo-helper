@@ -14,6 +14,8 @@ export const SWIFTPOS_SALES_CACHE_TTL_MS = 60_000
 /** Guest covers stay stable for about a minute; repeated Settings/Metrics reads share one call. */
 export const SWIFTPOS_COVERS_CACHE_TTL_MS = 60_000
 export const SWIFTPOS_DOCKETS_CACHE_TTL_MS = 4_000
+/** Live staff widget POS pull (clerk sales + lookups) — shares the ~60 s cadence (#369). */
+export const SWIFTPOS_LIVE_STAFF_CACHE_TTL_MS = 60_000
 /**
  * Best-effort `/api/health` probe cached just behind the dockets read (#312).
  * 10 s keeps several 5 s-polling browsers from multiplying the probe while the
@@ -25,6 +27,7 @@ export const swiftPosSalesCache = createTtlCache()
 export const swiftPosCoversCache = createTtlCache()
 export const swiftPosDocketsCache = createTtlCache()
 export const swiftPosDocketsHealthCache = createTtlCache()
+export const swiftPosLiveStaffCache = createTtlCache()
 
 /** Test helper — module-level caches must not leak between route tests. */
 export function resetSwiftPosRouteCaches(): void {
@@ -32,4 +35,5 @@ export function resetSwiftPosRouteCaches(): void {
   swiftPosCoversCache.clear()
   swiftPosDocketsCache.clear()
   swiftPosDocketsHealthCache.clear()
+  swiftPosLiveStaffCache.clear()
 }

@@ -1,0 +1,372 @@
+// Server loader for the live staff-on-floor dashboard widget (#369).
+//
+// Batched DB reads (venue + active/today clocks + today's PUBLISHED roster +
+// staff rates/swiftPosId) and a guarded, short-cached SwiftPOS read:
+//   - clerk sales (`GET /api/analytics/sales?groupBy=clerk&from=day&to=day`)
+//   - clerks from `GET /api/lookups` for the unlinked count (team.staff.view)
+// The POS pull is cached ~60 s in the shared #374 route cache keyed by resolved
+// venue + local day + non-secret connection fingerprint (success-only,
+// `refresh=1` bypass, original fetchedAt preserved). Vendor failures become a
+// widget status — never a throw that breaks the dashboard.
+//
+// Permissions are resolved at the RETURNED venue with `canAccessAtVenue` and
+// wage/POS/clock/roster/staff fields are stripped server-side before the
+// route responds. Prisma/network — never import from a client component.
+
+import { prisma } from '@hospo-ops/db'
+import type { Session } from 'next-auth'
+import { canAccessAtVenue } from '@/lib/permissions'
+import { localDateKey, zonedTimeToUtc } from '@/lib/weather'
+import {
+  buildLiveStaffView,
+  stripLiveStaffView,
+  type LiveStaffAccess,
+  type LiveStaffClerkInput,
+  type LiveStaffPerson,
+  type LiveStaffPosStatus,
+  type LiveStaffSalesInput,
+  type LiveStaffView,
+} from '@/lib/live-staff'
+import {
+  swiftPosConnectionFingerprint,
+  swiftPosConnectionFromVenue,
+} from '@/lib/swiftpos-auth.server'
+import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import {
+  fetchClerkSales,
+  fetchLookups,
+  isSwiftPosAuthFailure,
+  swiftPosFailureResponse,
+} from '@/lib/swiftpos.server'
+import { SWIFTPOS_AUTH_FAILED_MESSAGE } from '@/lib/swiftpos-connection'
+import { parseClerks } from '@/lib/swiftpos-staff'
+import { buildCacheKey } from '@/lib/server-ttl-cache'
+import {
+  SWIFTPOS_LIVE_STAFF_CACHE_TTL_MS,
+  swiftPosLiveStaffCache,
+} from '@/lib/swiftpos-route-cache.server'
+
+export interface LoadLiveStaffInput {
+  session: Session | null
+  venueId: string
+  /** Manual REFRESH — bypass the POS cache (still single-flight). */
+  refresh?: boolean
+  /** Injectable clock for tests. */
+  now?: Date
+}
+
+/** The permission set resolved at the venue whose data is returned. */
+export async function getLiveStaffAccess(
+  session: Session | null,
+  venueId: string,
+): Promise<LiveStaffAccess> {
+  const [clocks, roster, wages, pos, staff] = await Promise.all([
+    canAccessAtVenue(session, venueId, 'team.clocks.view'),
+    canAccessAtVenue(session, venueId, 'team.roster.view'),
+    canAccessAtVenue(session, venueId, 'team.payroll.view'),
+    canAccessAtVenue(session, venueId, 'ops.inventory.view'),
+    canAccessAtVenue(session, venueId, 'team.staff.view'),
+  ])
+  return { clocks, roster, wages, pos, staff }
+}
+
+function nextDateKey(dayKey: string): string {
+  const [year, month, day] = dayKey.split('-').map(Number)
+  return new Date(Date.UTC(year, (month || 1) - 1, (day || 1) + 1)).toISOString().slice(0, 10)
+}
+
+function loadClockRows(venueId: string, dayStart: Date, dayEnd: Date) {
+  return prisma.timeClock.findMany({
+    where: {
+      venueId,
+      deletedAt: null,
+      clockIn: { lt: dayEnd },
+      OR: [{ clockOut: null }, { clockOut: { gt: dayStart } }],
+    },
+    select: {
+      id: true,
+      staffId: true,
+      positionId: true,
+      clockIn: true,
+      clockOut: true,
+      isActive: true,
+      breaksMinutes: true,
+      staff: { select: { id: true, firstName: true, lastName: true } },
+      position: { select: { name: true, hourlyRate: true } },
+    },
+    orderBy: { clockIn: 'asc' },
+  })
+}
+
+function loadShiftRows(venueId: string, todayDate: Date) {
+  return prisma.shift.findMany({
+    where: { venueId, deletedAt: null, date: todayDate, status: 'PUBLISHED' },
+    select: {
+      id: true,
+      staffId: true,
+      positionId: true,
+      startTime: true,
+      endTime: true,
+      breakMinutes: true,
+      status: true,
+      staff: { select: { id: true, firstName: true, lastName: true } },
+      position: { select: { name: true, hourlyRate: true } },
+    },
+    orderBy: { startTime: 'asc' },
+  })
+}
+
+function loadStaffRows(venueId: string) {
+  return prisma.staff.findMany({
+    where: { venueId, deletedAt: null },
+    select: {
+      id: true,
+      firstName: true,
+      lastName: true,
+      hourlyRate: true,
+      swiftPosId: true,
+      positions: {
+        select: {
+          positionId: true,
+          hourlyRate: true,
+          position: { select: { hourlyRate: true, name: true } },
+        },
+      },
+    },
+  })
+}
+
+interface PosVenue {
+  id: string
+  swiftPosBaseUrl: string | null
+  swiftPosAuthMode?: string | null
+  swiftPosAuthToken?: string | null
+}
+
+interface LiveStaffPosValue {
+  posStatus: LiveStaffPosStatus
+  posMessage: string | null
+  sales: LiveStaffSalesInput | null
+  lookups: LiveStaffClerkInput[] | null
+  fetchedAt: string | null
+}
+
+async function loadLiveStaffPos(args: {
+  venue: PosVenue
+  dayKey: string
+  access: LiveStaffAccess
+  refresh: boolean
+}): Promise<LiveStaffPosValue> {
+  const { venue, dayKey, access, refresh } = args
+  const empty = (
+    posStatus: LiveStaffPosStatus,
+    posMessage: string | null = null,
+  ): LiveStaffPosValue => ({
+    posStatus,
+    posMessage,
+    sales: null,
+    lookups: null,
+    fetchedAt: null,
+  })
+
+  const needsSales = access.pos
+  const needsLookups = access.staff
+  if (!needsSales && !needsLookups) return empty('NO_ACCESS')
+
+  const linked = swiftPosConnectionFromVenue(venue)
+  if (!linked) return empty(needsSales ? 'NOT_CONNECTED' : 'NO_ACCESS')
+
+  // Identity guard runs before the cache on every request (the identity handshake
+  // has its own short cache), so a MISMATCH / missing token is never hidden by a
+  // cached POS read.
+  const identity = await resolveSwiftPosIdentity(linked.connection)
+  if (!identity.canProceed) {
+    if (!needsSales) return empty('NO_ACCESS')
+    return empty(identity.status === 'AUTH_REQUIRED' ? 'AUTH_FAILED' : 'IDENTITY_BLOCKED', identity.message)
+  }
+
+  const cacheKey = buildCacheKey({
+    scope: 'swiftpos:live-staff',
+    venueId: venue.id,
+    query: {
+      day: dayKey,
+      lookups: needsLookups ? '1' : '0',
+      sales: needsSales ? '1' : '0',
+    },
+    fingerprint: swiftPosConnectionFingerprint(venue),
+  })
+  const loaded = await swiftPosLiveStaffCache.getOrLoad(
+    cacheKey,
+    SWIFTPOS_LIVE_STAFF_CACHE_TTL_MS,
+    async (): Promise<LiveStaffPosValue> => {
+      try {
+        let sales: LiveStaffSalesInput | null = null
+        let fetchedAt: string | null = null
+        if (needsSales) {
+          const report = await fetchClerkSales(linked.connection, dayKey, dayKey)
+          fetchedAt = new Date().toISOString()
+          sales = {
+            rows: report.rows,
+            totals: report.totals,
+            truncated: report.truncated,
+            fetchedAt,
+          }
+        }
+        // Clerks are fetched whenever the viewer may see the unlinked count —
+        // independent of POS sales access; a lookup failure never fails the
+        // sales read.
+        let lookups: LiveStaffClerkInput[] | null = null
+        if (needsLookups) {
+          try {
+            lookups = parseClerks(await fetchLookups(linked.connection))
+          } catch {
+            lookups = null
+          }
+        }
+        return {
+          posStatus: needsSales ? 'OK' : 'NO_ACCESS',
+          posMessage: null,
+          sales,
+          lookups,
+          fetchedAt,
+        }
+      } catch (error) {
+        if (isSwiftPosAuthFailure(error)) {
+          const failure = swiftPosFailureResponse(error)
+          const raw = failure.body.error
+          return empty(
+            'AUTH_FAILED',
+            typeof raw === 'string' && raw.trim() ? raw.trim() : SWIFTPOS_AUTH_FAILED_MESSAGE,
+          )
+        }
+        const failure = swiftPosFailureResponse(error)
+        const raw = failure.body.error
+        return empty(
+          'UNAVAILABLE',
+          typeof raw === 'string' && raw.trim() ? raw.trim() : 'COULD NOT REACH SWIFTDOSNET',
+        )
+      }
+    },
+    {
+      force: refresh,
+      cacheIf: (entry) => (needsSales ? entry.posStatus === 'OK' : entry.lookups !== null),
+    },
+  )
+  return loaded.value
+}
+
+/**
+ * Load the live staff view for one resolved venue. Returns `null` when the
+ * venue does not exist. Permission stripping happens here, server-side, at the
+ * returned venue.
+ */
+export async function loadLiveStaffDashboard(
+  input: LoadLiveStaffInput,
+): Promise<LiveStaffView | null> {
+  const venue = await prisma.venue.findUnique({
+    where: { id: input.venueId },
+    select: {
+      id: true,
+      name: true,
+      timezone: true,
+      swiftPosBaseUrl: true,
+      swiftPosAuthMode: true,
+      swiftPosAuthToken: true,
+    },
+  })
+  if (!venue) return null
+
+  const access = await getLiveStaffAccess(input.session, venue.id)
+  const timezone = venue.timezone?.trim() || 'Pacific/Auckland'
+  const now = input.now ?? new Date()
+  const dayKey = localDateKey(now, timezone)
+  const todayDate = new Date(`${dayKey}T00:00:00.000Z`)
+  const dayStart = zonedTimeToUtc(dayKey, '00:00', timezone)
+  const dayEnd = zonedTimeToUtc(nextDateKey(dayKey), '00:00', timezone)
+
+  const needClocks = access.clocks || access.wages || access.pos
+  const needRoster = access.roster
+  const needStaff = access.wages || access.pos || access.staff
+
+  const [clockRows, shiftRows, staffRows, pos] = await Promise.all([
+    needClocks ? loadClockRows(venue.id, dayStart, dayEnd) : Promise.resolve(null),
+    needRoster ? loadShiftRows(venue.id, todayDate) : Promise.resolve(null),
+    needStaff ? loadStaffRows(venue.id) : Promise.resolve(null),
+    loadLiveStaffPos({ venue, dayKey, access, refresh: input.refresh === true }),
+  ])
+
+  const staffPeople: LiveStaffPerson[] = (staffRows ?? []).map((person) => ({
+    id: person.id,
+    firstName: person.firstName,
+    lastName: person.lastName,
+    hourlyRate: person.hourlyRate,
+    swiftPosId: person.swiftPosId,
+    positions: person.positions.map((sp) => ({
+      positionId: sp.positionId,
+      hourlyRate: sp.hourlyRate,
+      positionRate: sp.position?.hourlyRate ?? null,
+      positionName: sp.position?.name ?? null,
+    })),
+  }))
+
+  const clocks = (clockRows ?? []).map((clock) => ({
+    id: clock.id,
+    staffId: clock.staffId,
+    positionId: clock.positionId,
+    clockIn: clock.clockIn,
+    clockOut: clock.clockOut,
+    isActive: clock.isActive,
+    breaksMinutes: clock.breaksMinutes,
+    staff: clock.staff
+      ? {
+          id: clock.staff.id,
+          firstName: clock.staff.firstName,
+          lastName: clock.staff.lastName,
+        }
+      : null,
+    position: clock.position
+      ? { name: clock.position.name, hourlyRate: clock.position.hourlyRate }
+      : null,
+  }))
+
+  const shifts = (shiftRows ?? []).map((shift) => ({
+    id: shift.id,
+    staffId: shift.staffId,
+    positionId: shift.positionId,
+    startTime: shift.startTime,
+    endTime: shift.endTime,
+    breakMinutes: shift.breakMinutes,
+    status: shift.status,
+    staff: shift.staff
+      ? {
+          id: shift.staff.id,
+          firstName: shift.staff.firstName,
+          lastName: shift.staff.lastName,
+        }
+      : null,
+    position: shift.position
+      ? { name: shift.position.name, hourlyRate: shift.position.hourlyRate }
+      : null,
+  }))
+
+  const built = buildLiveStaffView({
+    venueId: venue.id,
+    venueName: venue.name,
+    now,
+    timezone,
+    clocks,
+    shifts,
+    staff: staffPeople,
+    sales: access.pos ? pos.sales : null,
+    lookups: access.staff ? pos.lookups : null,
+    access,
+  })
+  const stripped = stripLiveStaffView(built, access)
+  const result: LiveStaffView = {
+    ...stripped,
+    posStatus: access.pos ? pos.posStatus : 'NO_ACCESS',
+    fetchedAt: access.pos ? pos.fetchedAt : null,
+  }
+  if (access.pos && pos.posMessage) result.posMessage = pos.posMessage
+  return result
+}

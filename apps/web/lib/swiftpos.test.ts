@@ -5,6 +5,7 @@ import {
   findDuplicateSwiftPosCodes,
   isSalesDateKey,
   matchSalesToItems,
+  parseClerkSalesReport,
   parseSalesReport,
   parseSalesReportEnvelope,
   salesDateRangeError,
@@ -178,5 +179,51 @@ describe('sales date range', () => {
     expect(warning).toContain('WIDE RANGE — 32 DAYS')
     expect(warning).toContain('1,000 ROWS')
     expect(salesRangeWarning('2026-12-02', '2026-11-01')).toBeNull()
+  })
+})
+
+describe('parseClerkSalesReport', () => {
+  it('reads camelCase rows, totals and truncation', () => {
+    const report = parseClerkSalesReport({
+      groupBy: 'clerk',
+      rows: [
+        { key: '1', label: 'Jane Doe', gross: 168, net: 146.09, receipts: 12 },
+        { key: 2, label: 'Bob Smith', gross: '30.5', net: '26.52', receipts: '3' },
+      ],
+      totals: { gross: 198.5, net: 172.61, receipts: 15 },
+      truncated: true,
+    })
+    expect(report).toEqual({
+      rows: [
+        { clerkId: '1', label: 'Jane Doe', gross: 168, net: 146.09, receipts: 12 },
+        { clerkId: '2', label: 'Bob Smith', gross: 30.5, net: 26.52, receipts: 3 },
+      ],
+      totals: { gross: 198.5, net: 172.61, receipts: 15 },
+      truncated: true,
+    })
+  })
+
+  it('tolerates PascalCase and a bare rows array, dropping rows with no clerk key', () => {
+    const report = parseClerkSalesReport([
+      { Key: '7', Label: 'Jane', Gross: '10', Net: '8.7', Receipts: 1 },
+      { Label: 'no key' },
+      null,
+    ])
+    expect(report.rows).toEqual([
+      { clerkId: '7', label: 'Jane', gross: 10, net: 8.7, receipts: 1 },
+    ])
+    expect(report.totals).toBeNull()
+    expect(report.truncated).toBe(false)
+  })
+
+  it('infers truncation from the raw 1,000-row cap only when the flag is absent', () => {
+    const page = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ key: String(i), gross: 1 }))
+    expect(parseClerkSalesReport({ rows: page(SWIFTPOS_SALES_ROW_CAP) }).truncated).toBe(true)
+    expect(
+      parseClerkSalesReport({ rows: page(SWIFTPOS_SALES_ROW_CAP), truncated: false }).truncated,
+    ).toBe(false)
+    expect(parseClerkSalesReport({ rows: page(10) }).truncated).toBe(false)
+    expect(parseClerkSalesReport(null)).toEqual({ rows: [], totals: null, truncated: false })
   })
 })

@@ -22,7 +22,7 @@ export const DASHBOARD_WIDGETS: WidgetDef[] = [
   { id: 'TIPS', label: 'TIPS — STATUS', span: 'half' },
   { id: 'STOCK', label: 'PAR / STOCK ALERTS', span: 'half' },
   { id: 'FOOD_SAFETY', label: 'FOOD SAFETY ALERTS', span: 'half' },
-  { id: 'LIVE_FLOOR', label: 'LIVE FLOOR', span: 'half' },
+  { id: 'LIVE_STAFF', label: 'LIVE STAFF', span: 'full' },
   { id: 'MISSED', label: 'MISSED TASKS — 7 DAYS', span: 'half' },
   { id: 'RECENT', label: 'RECENT ACTIVITY', span: 'half' },
   { id: 'BY_DEPARTMENT', label: 'BY DEPARTMENT', span: 'full' },
@@ -37,9 +37,20 @@ export interface DashboardLayout {
 
 const VALID = new Set(DEFAULT_WIDGET_ORDER)
 
+// Renamed widgets keep their saved layout position/visibility (#369 replaced
+// LIVE_FLOOR with LIVE_STAFF). Applied before validating ids.
+const LEGACY_WIDGET_IDS: Record<string, string> = {
+  LIVE_FLOOR: 'LIVE_STAFF',
+}
+
+export function canonicalWidgetId(id: string): string {
+  return LEGACY_WIDGET_IDS[id] ?? id
+}
+
 /**
- * Normalise a stored layout: unknown ids dropped, missing ids appended in the
- * default order, so a widget added in a later release still shows up.
+ * Normalise a stored layout: legacy ids mapped to their replacements, unknown
+ * ids dropped, missing ids appended in the default order, so a widget added in
+ * a later release still shows up.
  */
 export function parseDashboardLayout(raw: unknown): DashboardLayout {
   const stored = raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -48,7 +59,9 @@ export function parseDashboardLayout(raw: unknown): DashboardLayout {
   const order: string[] = []
   if (Array.isArray(stored.order)) {
     for (const id of stored.order) {
-      if (typeof id === 'string' && VALID.has(id) && !order.includes(id)) order.push(id)
+      if (typeof id !== 'string') continue
+      const mapped = canonicalWidgetId(id)
+      if (VALID.has(mapped) && !order.includes(mapped)) order.push(mapped)
     }
   }
   for (const id of DEFAULT_WIDGET_ORDER) {
@@ -57,7 +70,9 @@ export function parseDashboardLayout(raw: unknown): DashboardLayout {
   const hidden: string[] = []
   if (Array.isArray(stored.hidden)) {
     for (const id of stored.hidden) {
-      if (typeof id === 'string' && VALID.has(id) && !hidden.includes(id)) hidden.push(id)
+      if (typeof id !== 'string') continue
+      const mapped = canonicalWidgetId(id)
+      if (VALID.has(mapped) && !hidden.includes(mapped)) hidden.push(mapped)
     }
   }
   return { order, hidden }
