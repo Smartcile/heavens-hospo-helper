@@ -237,3 +237,78 @@ export function salesRangeWarning(from: string, to: string): string | null {
   const cap = String(SWIFTPOS_SALES_ROW_CAP).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
   return `WIDE RANGE — ${days} DAYS. THE POS RETURNS AT MOST ${cap} ROWS PER CALL, SO A TOTAL CAN BE INCOMPLETE — NARROW THE RANGE OR THE LOCATION.`
 }
+
+// ── Clerk sales (`groupBy=clerk`) — live staff widget (#369) ─────────────────
+
+export interface SwiftPosClerkSale {
+  /** SwiftPOS `Clerk_Number` (a string code). */
+  clerkId: string
+  label: string
+  gross: number
+  net: number
+  receipts: number
+}
+
+export interface SwiftPosClerkSalesTotals {
+  gross: number
+  net: number
+  receipts: number
+}
+
+export interface ClerkSalesReportEnvelope {
+  rows: SwiftPosClerkSale[]
+  /** Vendor full-set totals (uncapped even when `rows` is truncated). */
+  totals: SwiftPosClerkSalesTotals | null
+  truncated: boolean
+}
+
+function parseClerkTotals(raw: unknown): SwiftPosClerkSalesTotals | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const t = raw as Record<string, unknown>
+  return {
+    gross: num(pick(t, 'gross', 'Gross')),
+    net: num(pick(t, 'net', 'Net')),
+    receipts: num(pick(t, 'receipts', 'Receipts')),
+  }
+}
+
+/**
+ * Parse the body of GET /api/analytics/sales?groupBy=clerk. Tolerant of
+ * camelCase/PascalCase, `{ rows, totals }` and a bare rows array. Rows with no
+ * clerk code are dropped; `truncated` follows `parseSalesReportEnvelope`'s
+ * declared-flag-wins / 1,000-row-cap rule so a capped page is never complete.
+ */
+export function parseClerkSalesReport(raw: unknown): ClerkSalesReportEnvelope {
+  const o =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  const rawRows = Array.isArray(raw) ? raw : pick(o, 'rows', 'Rows')
+  const rows: SwiftPosClerkSale[] = []
+  if (Array.isArray(rawRows)) {
+    for (const entry of rawRows) {
+      if (!entry || typeof entry !== 'object') continue
+      const r = entry as Record<string, unknown>
+      const clerkId = String(pick(r, 'key', 'Key') ?? '').trim()
+      if (!clerkId) continue
+      rows.push({
+        clerkId,
+        label: String(pick(r, 'label', 'Label') ?? '').trim(),
+        gross: num(pick(r, 'gross', 'Gross')),
+        net: num(pick(r, 'net', 'Net')),
+        receipts: num(pick(r, 'receipts', 'Receipts')),
+      })
+    }
+  }
+  const totals = parseClerkTotals(pick(o, 'totals', 'Totals'))
+  const declared = pick(o, 'truncated', 'Truncated')
+  let truncated: boolean
+  if (declared === true || declared === false) {
+    truncated = declared
+  } else if (String(declared).toLowerCase() === 'true') {
+    truncated = true
+  } else if (String(declared).toLowerCase() === 'false') {
+    truncated = false
+  } else {
+    truncated = Array.isArray(rawRows) && rawRows.length >= SWIFTPOS_SALES_ROW_CAP
+  }
+  return { rows, totals, truncated }
+}

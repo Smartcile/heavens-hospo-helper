@@ -1,0 +1,680 @@
+import { describe, it, expect } from 'vitest'
+import {
+  LIVE_STAFF_LATE_GRACE_MINUTES,
+  buildLiveStaffView,
+  parseLiveStaffResponse,
+  stripLiveStaffView,
+  type LiveStaffAccess,
+  type LiveStaffPerson,
+} from './live-staff'
+
+const NOW = new Date('2026-12-15T10:00:00.000Z')
+
+const JANE: LiveStaffPerson = {
+  id: 's1',
+  firstName: 'JANE',
+  lastName: 'DOE',
+  hourlyRate: 20,
+  swiftPosId: 'CL1',
+  positions: [
+    { positionId: 'p1', hourlyRate: 25, positionRate: 30, positionName: 'BARISTA' },
+    { positionId: 'p2', positionRate: 28, positionName: 'DUTY MANAGER' },
+  ],
+}
+
+const BOB: LiveStaffPerson = {
+  id: 's2',
+  firstName: 'BOB',
+  lastName: 'SMITH',
+  hourlyRate: 20,
+  swiftPosId: 'cl2',
+  positions: [{ positionId: 'p2', positionRate: 28, positionName: 'DUTY MANAGER' }],
+}
+
+function base(overrides: Record<string, unknown> = {}) {
+  return buildLiveStaffView({
+    venueId: 'v1',
+    venueName: 'TEST VENUE',
+    now: NOW,
+    timezone: 'UTC',
+    staff: [JANE, BOB],
+    clocks: [],
+    shifts: [],
+    ...overrides,
+  })
+}
+
+describe('buildLiveStaffView — clocked-in rows and rates', () => {
+  it('computes elapsed/paid hours, venue-local clock-in and estimated cost via rate precedence', () => {
+    const view = base({
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          positionId: 'p1',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+          breaksMinutes: 30,
+          position: { name: 'BARISTA' },
+        },
+        {
+          id: 'c2',
+          staffId: 's2',
+          positionId: 'p2',
+          clockIn: '2026-12-15T09:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+          breaksMinutes: 0,
+          position: { name: 'DUTY MANAGER', hourlyRate: 18 },
+        },
+      ],
+      shifts: [{ id: 'sh1', staffId: 's1', positionId: 'p1', startTime: '08:00', endTime: '16:00' }],
+    })
+
+    expect(view.clockedIn).toHaveLength(2)
+    const jane = view.clockedIn.find((r) => r.staffId === 's1')!
+    // StaffPosition override 25 wins over Position 30 / Staff 20.
+    expect(jane).toMatchObject({
+      name: 'JANE DOE',
+      role: 'BARISTA',
+      clockInLocal: '08:00',
+      elapsedHours: 2,
+      paidHours: 1.5,
+      hourlyRate: 25,
+      estimatedCost: 37.5,
+      flags: [],
+    })
+    const bob = view.clockedIn.find((r) => r.staffId === 's2')!
+    // No StaffPosition override → Position rate 28 wins over Staff 20 (inline
+    // relation rate 18 is not used because the staff role has the Position row).
+    expect(bob).toMatchObject({ elapsedHours: 1, paidHours: 1, hourlyRate: 28, estimatedCost: 28 })
+    // Outside roster: Bob has no publication shift today.
+    expect(bob.flags).toEqual(['OUTSIDE_ROSTER'])
+  })
+
+  it('clamps paid hours at 0 when breaks exceed elapsed and future clock-ins at 0', () => {
+    const view = base({
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          clockIn: '2026-12-15T09:45:00.000Z',
+          clockOut: null,
+          isActive: true,
+          breaksMinutes: 60,
+        },
+        {
+          id: 'c2',
+          staffId: 's2',
+          clockIn: '2026-12-15T11:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+          breaksMinutes: 0,
+        },
+      ],
+    })
+    const first = view.clockedIn.find((r) => r.staffId === 's1')!
+    expect(first.elapsedHours).toBe(0.25)
+    expect(first.paidHours).toBe(0)
+    expect(first.estimatedCost).toBe(0)
+    const second = view.clockedIn.find((r) => r.staffId === 's2')!
+    expect(second.elapsedHours).toBe(0)
+    expect(second.paidHours).toBe(0)
+  })
+
+  it('ignores completed or inactive clocks in the live list but uses fallback rate layers', () => {
+    const view = base({
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          positionId: 'p3',
+          clockIn: '2026-12-15T09:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+          breaksMinutes: 0,
+          position: { name: 'FLOOR', hourlyRate: 22 },
+        },
+        {
+          id: 'c2',
+          staffId: 's2',
+          clockIn: '2026-12-15T07:00:00.000Z',
+          clockOut: '2026-12-15T08:00:00.000Z',
+          isActive: false,
+          breaksMinutes: 0,
+        },
+      ],
+    })
+    expect(view.clockedIn.map((r) => r.id)).toEqual(['c1'])
+    // No StaffPosition/Position row for p3 → inline Position rate 22 over Staff 20.
+    expect(view.clockedIn[0].hourlyRate).toBe(22)
+    expect(view.clockedIn[0].role).toBe('FLOOR')
+  })
+
+  it('formats clock-in in the venue timezone', () => {
+    const view = base({
+      timezone: 'Pacific/Auckland',
+      now: new Date('2026-12-15T00:30:00.000Z'),
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          clockIn: '2026-12-15T00:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+        },
+      ],
+      shifts: [{ id: 'sh1', staffId: 's1', startTime: '12:00', endTime: '20:00' }],
+    })
+    expect(view.date).toBe('2026-12-15')
+    expect(view.clockedIn[0].clockInLocal).toBe('13:00')
+  })
+})
+
+describe('buildLiveStaffView — midnight split and totals', () => {
+  it('clips a session crossing venue-local midnight to today only and allocates breaks proportionally', () => {
+    const view = base({
+      now: new Date('2026-12-15T01:00:00.000Z'),
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          clockIn: '2026-12-14T23:00:00.000Z',
+          clockOut: '2026-12-15T01:00:00.000Z',
+          isActive: false,
+          breaksMinutes: 60,
+        },
+      ],
+    })
+    // 2h session crosses midnight with a 60m break → today's clipped 1h carries
+    // half the break (30m) → 0.5h actual at the $20 base rate.
+    expect(view.totals.actualHours).toBe(0.5)
+    expect(view.totals.actualCost).toBe(10)
+  })
+
+  it('computes rostered vs actual totals, variance and labour % of total sales', () => {
+    const view = base({
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          positionId: 'p1',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+          breaksMinutes: 0,
+        },
+      ],
+      shifts: [
+        {
+          id: 'sh1',
+          staffId: 's1',
+          positionId: 'p1',
+          startTime: '08:00',
+          endTime: '16:00',
+          breakMinutes: 30,
+        },
+      ],
+      sales: {
+        rows: [{ clerkId: 'CL1', label: 'Jane', gross: 200, net: 173.91, receipts: 4 }],
+        totals: { gross: 250, net: 217.39, receipts: 5 },
+      },
+    })
+    expect(view.roster[0]).toMatchObject({
+      paidHours: 7.5,
+      hourlyRate: 25,
+      plannedCost: 187.5,
+      flags: [],
+    })
+    expect(view.totals).toEqual({
+      rosteredHours: 7.5,
+      rosteredCost: 187.5,
+      actualHours: 2,
+      actualCost: 50,
+      varianceHours: -5.5,
+      varianceCost: -137.5,
+      // 50 / 250 total sales × 100
+      labourPercent: 20,
+    })
+  })
+
+  it('handles no roster and no sales without fabricating flags or percentages', () => {
+    const view = base({
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+          breaksMinutes: 0,
+        },
+      ],
+    })
+    expect(view.roster).toEqual([])
+    expect(view.sales).toBeNull()
+    expect(view.totals.rosteredHours).toBe(0)
+    expect(view.totals.labourPercent).toBeNull()
+    expect(view.clockedIn[0].flags).toEqual(['OUTSIDE_ROSTER'])
+    expect(view.unlinkedClerks).toBeUndefined()
+  })
+})
+
+describe('buildLiveStaffView — LATE / NO_SHOW / OUTSIDE ROSTER flags', () => {
+  it('flags LATE after start + grace, NO_SHOW when grace passed with no overlap, and none before grace', () => {
+    const view = base({
+      staff: [
+        JANE,
+        BOB,
+        { id: 's3', firstName: 'AMY', lastName: 'LEE' },
+        { id: 's4', firstName: 'DAN', lastName: 'FOX' },
+      ],
+      shifts: [
+        { id: 'sh1', staffId: 's1', startTime: '08:00', endTime: '12:00' },
+        { id: 'sh2', staffId: 's2', startTime: '08:00', endTime: '12:00' },
+        { id: 'sh3', staffId: 's3', startTime: '10:00', endTime: '12:00' },
+        { id: 'sh4', staffId: 's4', startTime: '07:00', endTime: '08:00' },
+      ],
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          clockIn: new Date(NOW.getTime() - 20 * 60_000),
+          clockOut: null,
+          isActive: true,
+        },
+        {
+          id: 'c4',
+          staffId: 's4',
+          clockIn: '2026-12-15T09:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+        },
+      ],
+    })
+    const byId = new Map(view.roster.map((row) => [row.id, row]))
+    expect(byId.get('sh1')?.flags).toEqual(['LATE'])
+    expect(byId.get('sh2')?.flags).toEqual(['NO_SHOW'])
+    // 10:00 start + 10m grace is not passed at 10:00.
+    expect(byId.get('sh3')?.flags).toEqual([])
+    // Session exists later but does not overlap the 07:00–08:00 shift.
+    expect(byId.get('sh4')?.flags).toEqual(['NO_SHOW'])
+    const dan = view.clockedIn.find((r) => r.staffId === 's4')!
+    expect(dan.flags).toEqual(['OUTSIDE_ROSTER'])
+  })
+
+  it('uses half-open overlap and does not mark a clock-in at exactly start + grace as late', () => {
+    const graceMs = LIVE_STAFF_LATE_GRACE_MINUTES * 60_000
+    const view = base({
+      staff: [JANE, BOB],
+      shifts: [
+        { id: 'sh1', staffId: 's1', startTime: '08:00', endTime: '09:00' },
+        { id: 'sh2', staffId: 's2', startTime: '08:00', endTime: '12:00' },
+      ],
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          clockIn: '2026-12-15T09:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+        },
+        {
+          id: 'c2',
+          staffId: 's2',
+          clockIn: new Date(new Date('2026-12-15T08:00:00.000Z').getTime() + graceMs),
+          clockOut: null,
+          isActive: true,
+        },
+      ],
+    })
+    const byId = new Map(view.roster.map((row) => [row.id, row]))
+    // [09:00, 10:00) does not overlap [08:00, 09:00) → no-show + outside roster.
+    expect(byId.get('sh1')?.flags).toEqual(['NO_SHOW'])
+    expect(view.clockedIn.find((r) => r.staffId === 's1')?.flags).toEqual(['OUTSIDE_ROSTER'])
+    // Exactly at start + grace is not LATE.
+    expect(byId.get('sh2')?.flags).toEqual([])
+  })
+
+  it('supports multiple shifts and sessions for one person (earliest overlapping clock-in decides LATE)', () => {
+    const view = base({
+      staff: [JANE],
+      shifts: [
+        { id: 'sh1', staffId: 's1', startTime: '08:00', endTime: '12:00' },
+        { id: 'sh2', staffId: 's1', startTime: '12:00', endTime: '16:00' },
+      ],
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          clockIn: '2026-12-15T08:05:00.000Z',
+          clockOut: '2026-12-15T08:15:00.000Z',
+          isActive: false,
+        },
+        {
+          id: 'c2',
+          staffId: 's1',
+          clockIn: '2026-12-15T09:30:00.000Z',
+          clockOut: null,
+          isActive: true,
+        },
+      ],
+    })
+    const byId = new Map(view.roster.map((row) => [row.id, row]))
+    // The first session started within grace; the later one must not make it LATE.
+    expect(byId.get('sh1')?.flags).toEqual([])
+    // No session overlaps the 12:00–16:00 shift (now is 10:00, grace passed? start 12:00 is future → no flag).
+    expect(byId.get('sh2')?.flags).toEqual([])
+  })
+})
+
+describe('buildLiveStaffView — clerk sales, SPLH and unlinked clerks', () => {
+  it('matches clerks case-insensitively, reports attributed sales, SPLH and unlinked count', () => {
+    const view = base({
+      staff: [
+        JANE,
+        BOB,
+        { id: 's3', firstName: 'UNLINKED', lastName: 'STAFF' },
+        { id: 's4', firstName: 'DUP', lastName: 'ONE', swiftPosId: 'DUP' },
+        { id: 's5', firstName: 'DUP', lastName: 'TWO', swiftPosId: 'dup' },
+      ],
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+          breaksMinutes: 0,
+        },
+        {
+          id: 'c2',
+          staffId: 's2',
+          clockIn: '2026-12-15T09:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+          breaksMinutes: 0,
+        },
+      ],
+      sales: {
+        rows: [
+          { clerkId: 'cl1', label: 'Jane', gross: 100, net: 86.96, receipts: 5 },
+          { clerkId: 'CL2', label: 'Bob', gross: 60, net: 52.17, receipts: 2 },
+          { clerkId: 'cl3', label: 'Unlinked', gross: 40, net: 34.78, receipts: 1 },
+          { clerkId: 'dup', label: 'Duplicate', gross: 10, net: 8.7, receipts: 1 },
+        ],
+        totals: { gross: 210, net: 182.61, receipts: 9 },
+        truncated: true,
+        fetchedAt: '2026-12-15T09:59:00.000Z',
+      },
+      lookups: [
+        { clerkId: 'CL1', name: 'Jane' },
+        { clerkId: 'cl2', name: 'Bob' },
+        { clerkId: 'CL3', name: 'Unlinked' },
+        { clerkId: 'DUP', name: 'Duplicate' },
+      ],
+    })
+
+    expect(view.sales).toMatchObject({
+      gross: 210,
+      net: 182.61,
+      receipts: 9,
+      attributedGross: 160,
+      truncated: true,
+      fetchedAt: '2026-12-15T09:59:00.000Z',
+      // 160 attributed / 3 actual paid hours
+      splh: 53.33,
+    })
+    expect(view.sales?.rows).toEqual([
+      {
+        clerkId: 'cl1',
+        label: 'Jane',
+        staffId: 's1',
+        staffName: 'JANE DOE',
+        gross: 100,
+        net: 86.96,
+        receipts: 5,
+        splh: 50,
+      },
+      {
+        clerkId: 'CL2',
+        label: 'Bob',
+        staffId: 's2',
+        staffName: 'BOB SMITH',
+        gross: 60,
+        net: 52.17,
+        receipts: 2,
+        splh: 60,
+      },
+    ])
+    // CL3 is not linked to any staff swiftPosId.
+    expect(view.unlinkedClerks).toBe(1)
+    // Labour % uses total sales (60 / 210).
+    expect(view.totals.labourPercent).toBe(28.57)
+  })
+
+  it('returns null SPLH when actual hours are zero and falls back to summed totals when absent', () => {
+    const view = base({
+      sales: {
+        rows: [{ clerkId: 'CL1', label: 'Jane', gross: '25', net: '20', receipts: 2 } as never],
+      },
+    })
+    expect(view.sales).toMatchObject({ gross: 25, net: 20, receipts: 2, splh: null })
+    expect(view.sales?.rows[0].splh).toBeNull()
+    // Actual cost is 0 with no clocks, so labour % is 0% of the known sales.
+    expect(view.totals.labourPercent).toBe(0)
+  })
+})
+
+describe('stripLiveStaffView — server-side permission stripping', () => {
+  const full = base({
+    clocks: [
+      {
+        id: 'c1',
+        staffId: 's1',
+        positionId: 'p1',
+        clockIn: '2026-12-15T08:00:00.000Z',
+        clockOut: null,
+        isActive: true,
+        breaksMinutes: 0,
+      },
+    ],
+    shifts: [
+      { id: 'sh1', staffId: 's1', positionId: 'p1', startTime: '08:00', endTime: '16:00' },
+    ],
+    sales: {
+      rows: [{ clerkId: 'CL1', label: 'Jane', gross: 100, net: 86.96, receipts: 3 }],
+      totals: { gross: 100, net: 86.96, receipts: 3 },
+    },
+    lookups: [{ clerkId: 'CL1', name: 'Jane' }],
+  })
+
+  function keys(value: unknown, out: string[] = []): string[] {
+    if (!value || typeof value !== 'object') return out
+    if (Array.isArray(value)) {
+      for (const item of value) keys(item, out)
+      return out
+    }
+    for (const [key, child] of Object.entries(value)) {
+      out.push(key)
+      keys(child, out)
+    }
+    return out
+  }
+
+  it('removes every wage field and labour % without team.payroll.view', () => {
+    const access: LiveStaffAccess = {
+      clocks: true,
+      roster: true,
+      wages: false,
+      pos: true,
+      staff: false,
+    }
+    const stripped = stripLiveStaffView(full, access)
+    const allKeys = keys(stripped)
+    for (const forbidden of [
+      'hourlyRate',
+      'estimatedCost',
+      'plannedCost',
+      'rosteredCost',
+      'actualCost',
+      'varianceCost',
+      'labourPercent',
+    ]) {
+      expect(allKeys).not.toContain(forbidden)
+    }
+    expect(stripped.clockedIn).toHaveLength(1)
+    expect(stripped.roster).toHaveLength(1)
+    expect(stripped.totals.rosteredHours).toBe(8)
+    expect(stripped.totals.actualHours).toBe(2)
+    expect(stripped.totals.varianceHours).toBe(-6)
+    expect(stripped.sales?.rows).toHaveLength(1)
+    // No team.staff.view → unlinked count is absent.
+    expect(stripped.unlinkedClerks).toBeUndefined()
+    expect('unlinkedClerks' in stripped).toBe(false)
+  })
+
+  it('omits clock and roster sections and fields without their grants', () => {
+    const stripped = stripLiveStaffView(full, {
+      clocks: false,
+      roster: false,
+      wages: false,
+      pos: false,
+      staff: false,
+    })
+    expect(stripped.clockedIn).toEqual([])
+    expect(stripped.roster).toEqual([])
+    expect(stripped.totals).toEqual({})
+    expect(stripped.sales).toBeNull()
+    expect(stripped.posStatus).toBe('NO_ACCESS')
+    expect(stripped.unlinkedClerks).toBeUndefined()
+    expect(stripped.access).toEqual({
+      clocks: false,
+      roster: false,
+      wages: false,
+      pos: false,
+      staff: false,
+    })
+  })
+
+  it('removes POS sales without ops.inventory.view but keeps permitted clock/roster data', () => {
+    const stripped = stripLiveStaffView(full, {
+      clocks: true,
+      roster: false,
+      wages: false,
+      pos: false,
+      staff: true,
+    })
+    expect(stripped.sales).toBeNull()
+    expect(stripped.roster).toEqual([])
+    expect(stripped.clockedIn).toHaveLength(1)
+    expect(stripped.totals.actualHours).toBe(2)
+    expect(stripped.totals.rosteredHours).toBeUndefined()
+    expect(stripped.unlinkedClerks).toBe(0)
+  })
+
+  it('omits labour % without ops.inventory.view even when wages and clocks are granted', () => {
+    const stripped = stripLiveStaffView(full, {
+      clocks: true,
+      roster: false,
+      wages: true,
+      pos: false,
+      staff: false,
+    })
+    expect(stripped.sales).toBeNull()
+    expect('labourPercent' in stripped.totals).toBe(false)
+    // Other permitted wage fields remain visible.
+    expect(stripped.totals.actualCost).toBe(50)
+    expect(stripped.clockedIn[0].estimatedCost).toBe(50)
+  })
+
+  it('omits labour % when no sales are available even with every permission', () => {
+    const noSales = base({
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          positionId: 'p1',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+          breaksMinutes: 0,
+        },
+      ],
+    })
+    const stripped = stripLiveStaffView(noSales, {
+      clocks: true,
+      roster: true,
+      wages: true,
+      pos: true,
+      staff: true,
+    })
+    expect(stripped.sales).toBeNull()
+    expect('labourPercent' in stripped.totals).toBe(false)
+    expect(stripped.totals.actualCost).toBe(50)
+  })
+})
+
+describe('parseLiveStaffResponse', () => {
+  it('parses an OK view and preserves permitted/omitted fields', () => {
+    const result = parseLiveStaffResponse(200, {
+      venueId: 'v1',
+      venueName: 'TEST VENUE',
+      date: '2026-12-15',
+      timezone: 'UTC',
+      generatedAt: '2026-12-15T10:00:00.000Z',
+      fetchedAt: '2026-12-15T09:59:00.000Z',
+      posStatus: 'OK',
+      access: { clocks: true, roster: true, wages: false, pos: true, staff: true },
+      clockedIn: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          name: 'JANE DOE',
+          role: 'BARISTA',
+          clockInAt: '2026-12-15T08:00:00.000Z',
+          clockInLocal: '08:00',
+          elapsedHours: 2,
+          paidHours: 2,
+          flags: [],
+        },
+      ],
+      roster: [],
+      totals: { rosteredHours: 0, actualHours: 2, varianceHours: 2 },
+      sales: null,
+      unlinkedClerks: 2,
+    })
+    expect(result.status).toBe('OK')
+    if (result.status === 'OK') {
+      expect(result.view.clockedIn[0]).toMatchObject({ name: 'JANE DOE', elapsedHours: 2 })
+      expect(result.view.access.wages).toBe(false)
+      expect(result.view.unlinkedClerks).toBe(2)
+      expect(result.view.posStatus).toBe('OK')
+    }
+  })
+
+  it('maps needsVenue / VENUE_REQUIRED, auth errors and failures', () => {
+    expect(
+      parseLiveStaffResponse(200, {
+        needsVenue: true,
+        code: 'VENUE_REQUIRED',
+        error: 'SELECT A VENUE IN THE LEFT PANEL',
+      }),
+    ).toEqual({ status: 'NEEDS_VENUE', message: 'SELECT A VENUE IN THE LEFT PANEL' })
+    expect(parseLiveStaffResponse(400, { code: 'VENUE_REQUIRED' })).toEqual({
+      status: 'NEEDS_VENUE',
+      message: 'SELECT A VENUE IN THE LEFT PANEL',
+    })
+    expect(parseLiveStaffResponse(401, { error: 'Unauthorized' })).toEqual({ status: 'NO_ACCESS' })
+    expect(parseLiveStaffResponse(403, { error: 'Forbidden' })).toEqual({ status: 'NO_ACCESS' })
+    expect(parseLiveStaffResponse(500, { error: 'COULD NOT LOAD LIVE STAFF' })).toEqual({
+      status: 'ERROR',
+      message: 'COULD NOT LOAD LIVE STAFF',
+    })
+    expect(parseLiveStaffResponse(200, null)).toEqual({
+      status: 'ERROR',
+      message: 'COULD NOT LOAD LIVE STAFF',
+    })
+  })
+})

@@ -1,0 +1,626 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import type { NextRequest } from 'next/server'
+import { SwiftPosHttpError } from '@/lib/swiftpos.server'
+import { resetSwiftPosRouteCaches } from '@/lib/swiftpos-route-cache.server'
+import { encryptSecret } from '@/lib/secret-encryption.server'
+
+const mocks = vi.hoisted(() => ({
+  getServerSession: vi.fn(),
+  canAccessAtVenue: vi.fn(),
+  fetchClerkSales: vi.fn(),
+  fetchLookups: vi.fn(),
+  resolveSwiftPosIdentity: vi.fn(),
+  prisma: {
+    venue: { findUnique: vi.fn() },
+    timeClock: { findMany: vi.fn() },
+    shift: { findMany: vi.fn() },
+    staff: { findMany: vi.fn() },
+  },
+}))
+
+vi.mock('next-auth', () => ({ getServerSession: mocks.getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
+vi.mock('@/lib/permissions', () => ({ canAccessAtVenue: mocks.canAccessAtVenue }))
+vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/swiftpos.server')>()
+  return {
+    ...actual,
+    fetchClerkSales: mocks.fetchClerkSales,
+    fetchLookups: mocks.fetchLookups,
+  }
+})
+vi.mock('@/lib/swiftpos-identity.server', () => ({
+  resolveSwiftPosIdentity: mocks.resolveSwiftPosIdentity,
+}))
+
+import { GET } from './route'
+
+const ALL_KEYS = [
+  'team.clocks.view',
+  'team.roster.view',
+  'team.payroll.view',
+  'ops.inventory.view',
+  'team.staff.view',
+]
+
+let allowedKeys: Set<string>
+
+function session(role: 'ADMIN' | 'MANAGER' | 'STAFF', homeVenueId: string, availableVenueIds: string[]) {
+  return {
+    user: {
+      id: 'staff-1',
+      role,
+      venueId: homeVenueId,
+      availableVenueIds,
+    },
+  }
+}
+
+function request(path: string, cookies?: Record<string, string>): NextRequest {
+  return {
+    nextUrl: new URL(`http://localhost${path}`),
+    cookies: {
+      get: (name: string) => (cookies?.[name] ? { value: cookies[name] } : undefined),
+    },
+    json: async () => null,
+  } as unknown as NextRequest
+}
+
+const venue = (id: string, overrides: Record<string, unknown> = {}) => ({
+  id,
+  name: `VENUE ${id}`,
+  timezone: 'UTC',
+  swiftPosBaseUrl: `http://swift-${id.toLowerCase()}:5080`,
+  swiftPosAuthMode: 'NONE',
+  swiftPosAuthToken: null,
+  ...overrides,
+})
+
+const IDENTITY_OK = {
+  status: 'OK',
+  service: 'SwiftDOSNet',
+  apiVersion: '1',
+  authMode: 'none',
+  message: 'SWIFTDOSNET — API 1 — AUTH NONE',
+  canProceed: true,
+}
+
+const CLOCK_ROW = {
+  id: 'c1',
+  staffId: 's1',
+  positionId: 'p1',
+  clockIn: new Date('2026-12-15T08:00:00.000Z'),
+  clockOut: null,
+  isActive: true,
+  breaksMinutes: 30,
+  staff: { id: 's1', firstName: 'JANE', lastName: 'DOE' },
+  position: { name: 'BARISTA', hourlyRate: 30 },
+}
+
+const SHIFT_ROW = {
+  id: 'sh1',
+  staffId: 's1',
+  positionId: 'p1',
+  startTime: '08:00',
+  endTime: '16:00',
+  breakMinutes: 30,
+  status: 'PUBLISHED',
+  staff: { id: 's1', firstName: 'JANE', lastName: 'DOE' },
+  position: { name: 'BARISTA', hourlyRate: 30 },
+}
+
+const STAFF_ROWS = [
+  {
+    id: 's1',
+    firstName: 'JANE',
+    lastName: 'DOE',
+    hourlyRate: 20,
+    swiftPosId: 'CL1',
+    positions: [
+      { positionId: 'p1', hourlyRate: 25, position: { hourlyRate: 30, name: 'BARISTA' } },
+    ],
+  },
+  {
+    id: 's2',
+    firstName: 'BOB',
+    lastName: 'SMITH',
+    hourlyRate: 20,
+    swiftPosId: null,
+    positions: [],
+  },
+]
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  resetSwiftPosRouteCaches()
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-15T10:00:00.000Z'))
+  allowedKeys = new Set(ALL_KEYS)
+  mocks.canAccessAtVenue.mockImplementation((_session: unknown, _venueId: unknown, key: string) =>
+    Promise.resolve(allowedKeys.has(key)),
+  )
+  mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+  mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
+    Promise.resolve(venue(where.id)),
+  )
+  mocks.prisma.timeClock.findMany.mockResolvedValue([])
+  mocks.prisma.shift.findMany.mockResolvedValue([])
+  mocks.prisma.staff.findMany.mockResolvedValue([])
+  mocks.resolveSwiftPosIdentity.mockResolvedValue(IDENTITY_OK)
+  mocks.fetchClerkSales.mockResolvedValue({ rows: [], totals: null, truncated: false })
+  mocks.fetchLookups.mockResolvedValue({ clerks: [] })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+function allKeys(value: unknown, keys: string[] = []): string[] {
+  if (!value || typeof value !== 'object') return keys
+  if (Array.isArray(value)) {
+    for (const item of value) allKeys(item, keys)
+    return keys
+  }
+  for (const [key, child] of Object.entries(value)) {
+    keys.push(key)
+    allKeys(child, keys)
+  }
+  return keys
+}
+
+describe('GET /api/admin/dashboard/live-staff auth + venue scoping', () => {
+  it('returns 401 without a session and 403 for a floor STAFF session', async () => {
+    mocks.getServerSession.mockResolvedValueOnce(null)
+    expect((await GET(request('/api/admin/dashboard/live-staff'))).status).toBe(401)
+
+    mocks.getServerSession.mockResolvedValue(session('STAFF', 'A', ['A']))
+    expect((await GET(request('/api/admin/dashboard/live-staff'))).status).toBe(403)
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+  })
+
+  it('locks a manager to the active-venue cookie and refuses another venue', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+
+    const ok = await GET(
+      request('/api/admin/dashboard/live-staff', { 'admin-active-venue': 'B' }),
+    )
+    expect(ok.status).toBe(200)
+    expect((await ok.json()).venueId).toBe('B')
+    expect(mocks.prisma.venue.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'B' } }),
+    )
+    // Permission stripping is resolved at the RETURNED venue (active cookie B),
+    // not the manager's home venue A.
+    expect(mocks.canAccessAtVenue).toHaveBeenCalledWith(expect.anything(), 'B', 'team.payroll.view')
+    expect(mocks.canAccessAtVenue.mock.calls.every((call) => call[1] === 'B')).toBe(true)
+
+    mocks.prisma.venue.findUnique.mockClear()
+    const forbidden = await GET(
+      request('/api/admin/dashboard/live-staff?venueId=A', { 'admin-active-venue': 'B' }),
+    )
+    expect(forbidden.status).toBe(403)
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+  })
+
+  it('lets an admin name an accessible venue and refuses an inaccessible one', async () => {
+    const ok = await GET(request('/api/admin/dashboard/live-staff?venueId=B'))
+    expect(ok.status).toBe(200)
+    expect((await ok.json()).venueId).toBe('B')
+
+    mocks.prisma.venue.findUnique.mockClear()
+    const forbidden = await GET(request('/api/admin/dashboard/live-staff?venueId=C'))
+    expect(forbidden.status).toBe(403)
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+  })
+
+  it('returns needsVenue under ALL VENUES instead of falling back to the home venue', async () => {
+    const res = await GET(
+      request('/api/admin/dashboard/live-staff', { 'admin-active-venue': 'all' }),
+    )
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toContain('no-store')
+    expect(body).toMatchObject({
+      needsVenue: true,
+      code: 'VENUE_REQUIRED',
+      error: 'SELECT A VENUE IN THE LEFT PANEL',
+    })
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+    expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
+  })
+
+  it('404s when the resolved venue row is missing', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(null)
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    expect(res.status).toBe(404)
+  })
+})
+
+describe('GET /api/admin/dashboard/live-staff data + permissions', () => {
+  function loadFullData() {
+    mocks.prisma.timeClock.findMany.mockResolvedValue([CLOCK_ROW])
+    mocks.prisma.shift.findMany.mockResolvedValue([SHIFT_ROW])
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF_ROWS)
+    mocks.fetchClerkSales.mockResolvedValue({
+      rows: [
+        { clerkId: 'cl1', label: 'Jane', gross: 100, net: 86.96, receipts: 3 },
+        { clerkId: '99', label: 'Unlinked', gross: 20, net: 17.39, receipts: 1 },
+      ],
+      totals: { gross: 120, net: 104.35, receipts: 4 },
+      truncated: false,
+    })
+    mocks.fetchLookups.mockResolvedValue({
+      clerks: [
+        { value: 'CL1', text: 'Jane Doe' },
+        { value: '99', text: 'Unlinked' },
+      ],
+    })
+  }
+
+  it('returns clocked-in, roster, totals, clerk sales/SPLH and unlinked count without secrets', async () => {
+    loadFullData()
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toContain('no-store')
+    expect(body).toMatchObject({
+      venueId: 'A',
+      date: '2026-12-15',
+      timezone: 'UTC',
+      generatedAt: '2026-12-15T10:00:00.000Z',
+      fetchedAt: '2026-12-15T10:00:00.000Z',
+      posStatus: 'OK',
+      access: { clocks: true, roster: true, wages: true, pos: true, staff: true },
+      unlinkedClerks: 1,
+    })
+    expect(body.clockedIn[0]).toMatchObject({
+      name: 'JANE DOE',
+      role: 'BARISTA',
+      clockInLocal: '08:00',
+      elapsedHours: 2,
+      paidHours: 1.5,
+      hourlyRate: 25,
+      estimatedCost: 37.5,
+      flags: [],
+    })
+    expect(body.roster[0]).toMatchObject({
+      paidHours: 7.5,
+      hourlyRate: 25,
+      plannedCost: 187.5,
+      flags: [],
+    })
+    expect(body.totals).toMatchObject({
+      rosteredHours: 7.5,
+      actualHours: 1.5,
+      actualCost: 37.5,
+      varianceHours: -6,
+      varianceCost: -150,
+      // 37.5 / 120 total sales × 100
+      labourPercent: 31.25,
+    })
+    expect(body.sales).toMatchObject({
+      gross: 120,
+      attributedGross: 100,
+      splh: 66.67,
+      truncated: false,
+    })
+    expect(body.sales.rows).toHaveLength(1)
+    expect(body.sales.rows[0]).toMatchObject({ clerkId: 'cl1', staffName: 'JANE DOE', splh: 66.67 })
+
+    expect(mocks.fetchClerkSales).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
+      '2026-12-15',
+      '2026-12-15',
+    )
+    expect(mocks.fetchLookups).toHaveBeenCalledTimes(1)
+    const serialised = JSON.stringify(body)
+    expect(serialised).not.toContain('swift-a')
+    expect(serialised).not.toContain('http://')
+  })
+
+  it('strips all wage fields, sales and lookups for a viewer without payroll/POS/staff grants', async () => {
+    loadFullData()
+    allowedKeys = new Set(['team.clocks.view', 'team.roster.view'])
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.access).toEqual({
+      clocks: true,
+      roster: true,
+      wages: false,
+      pos: false,
+      staff: false,
+    })
+    const keys = allKeys(body)
+    for (const forbidden of [
+      'hourlyRate',
+      'estimatedCost',
+      'plannedCost',
+      'rosteredCost',
+      'actualCost',
+      'varianceCost',
+      'labourPercent',
+    ]) {
+      expect(keys).not.toContain(forbidden)
+    }
+    expect(body.clockedIn[0]).toMatchObject({ name: 'JANE DOE', elapsedHours: 2 })
+    expect(body.roster[0]).toMatchObject({ paidHours: 7.5 })
+    expect(body.totals).toMatchObject({ rosteredHours: 7.5, actualHours: 1.5, varianceHours: -6 })
+    expect(body.sales).toBeNull()
+    expect(body.posStatus).toBe('NO_ACCESS')
+    expect('unlinkedClerks' in body).toBe(false)
+    expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
+    expect(mocks.fetchLookups).not.toHaveBeenCalled()
+    // No wage/staff/POS grant → staff rate query skipped, clock + roster still loaded.
+    expect(mocks.prisma.staff.findMany).not.toHaveBeenCalled()
+    expect(mocks.prisma.timeClock.findMany).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.shift.findMany).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips clock/roster queries entirely when the viewer has no grants', async () => {
+    loadFullData()
+    allowedKeys = new Set()
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.access).toEqual({
+      clocks: false,
+      roster: false,
+      wages: false,
+      pos: false,
+      staff: false,
+    })
+    expect(body.clockedIn).toEqual([])
+    expect(body.roster).toEqual([])
+    expect(body.totals).toEqual({})
+    expect(body.sales).toBeNull()
+    expect(mocks.prisma.timeClock.findMany).not.toHaveBeenCalled()
+    expect(mocks.prisma.shift.findMany).not.toHaveBeenCalled()
+    expect(mocks.prisma.staff.findMany).not.toHaveBeenCalled()
+    expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
+    expect(mocks.fetchLookups).not.toHaveBeenCalled()
+  })
+
+  it('does not fetch lookups without team.staff.view but still returns POS sales/SPLH', async () => {
+    loadFullData()
+    allowedKeys = new Set(['ops.inventory.view', 'team.clocks.view'])
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.sales).toMatchObject({ gross: 120, attributedGross: 100, splh: 66.67 })
+    expect(body.posStatus).toBe('OK')
+    expect('unlinkedClerks' in body).toBe(false)
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchLookups).not.toHaveBeenCalled()
+    // No roster permission → roster query skipped.
+    expect(mocks.prisma.shift.findMany).not.toHaveBeenCalled()
+  })
+
+  it('fetches unlinked-clerk lookups for team.staff.view even without ops.inventory.view', async () => {
+    loadFullData()
+    allowedKeys = new Set(['team.staff.view'])
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.access).toEqual({
+      clocks: false,
+      roster: false,
+      wages: false,
+      pos: false,
+      staff: true,
+    })
+    expect(body.sales).toBeNull()
+    expect(body.posStatus).toBe('NO_ACCESS')
+    expect(body.fetchedAt).toBeNull()
+    expect(body.unlinkedClerks).toBe(1)
+    expect(mocks.fetchLookups).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
+    // Staff-only viewer skips clock/roster queries.
+    expect(mocks.prisma.timeClock.findMany).not.toHaveBeenCalled()
+    expect(mocks.prisma.shift.findMany).not.toHaveBeenCalled()
+  })
+
+  it('passes the decrypted Bearer token server-side and never returns it or the base URL', async () => {
+    loadFullData()
+    const token = 'sdos_LiveStaffSecretToken1234'
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(token) }),
+    )
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(mocks.fetchClerkSales).toHaveBeenCalledWith(
+      expect.objectContaining({ authMode: 'TOKEN', authToken: token }),
+      '2026-12-15',
+      '2026-12-15',
+    )
+    const serialised = JSON.stringify(body)
+    expect(serialised).not.toContain(token)
+    expect(serialised).not.toContain('swift-a')
+    expect(serialised).not.toContain('http://')
+    expect(serialised).not.toContain('authToken')
+  })
+})
+
+describe('GET /api/admin/dashboard/live-staff SwiftPOS states + cache', () => {
+  function withData() {
+    mocks.prisma.timeClock.findMany.mockResolvedValue([CLOCK_ROW])
+    mocks.prisma.shift.findMany.mockResolvedValue([SHIFT_ROW])
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF_ROWS)
+  }
+
+  it('reports NOT_CONNECTED with no URL without calling the vendor', async () => {
+    withData()
+    mocks.prisma.venue.findUnique.mockResolvedValue(venue('A', { swiftPosBaseUrl: null }))
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('NOT_CONNECTED')
+    expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
+    expect(mocks.fetchLookups).not.toHaveBeenCalled()
+    // Local clock/roster data still renders.
+    expect(body.clockedIn).toHaveLength(1)
+  })
+
+  it('reports IDENTITY_BLOCKED / AUTH_FAILED from the identity guard without calling the vendor', async () => {
+    withData()
+    mocks.resolveSwiftPosIdentity.mockResolvedValueOnce({
+      status: 'MISMATCH',
+      service: 'OtherPOS',
+      apiVersion: '1',
+      authMode: 'none',
+      message: 'NOT A SWIFTDOSNET ENDPOINT',
+      canProceed: false,
+    })
+    let res = await GET(request('/api/admin/dashboard/live-staff'))
+    let body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('IDENTITY_BLOCKED')
+    expect(body.posMessage).toBe('NOT A SWIFTDOSNET ENDPOINT')
+    expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
+
+    mocks.resolveSwiftPosIdentity.mockResolvedValueOnce({
+      status: 'AUTH_REQUIRED',
+      service: 'SwiftDOSNet',
+      apiVersion: '1',
+      authMode: 'token',
+      message: 'AUTH REQUIRED — TOKEN NOT CONFIGURED',
+      canProceed: false,
+    })
+    res = await GET(request('/api/admin/dashboard/live-staff'))
+    body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('AUTH_FAILED')
+    expect(body.posMessage).toBe('AUTH REQUIRED — TOKEN NOT CONFIGURED')
+    expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
+  })
+
+  it('maps a vendor 401 to AUTH_FAILED without leaking vendor text and retries next poll', async () => {
+    withData()
+    mocks.fetchClerkSales.mockRejectedValueOnce(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_INVALID'),
+    )
+    let res = await GET(request('/api/admin/dashboard/live-staff'))
+    let body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('AUTH_FAILED')
+    expect(body.posMessage).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(body.sales).toBeNull()
+    expect(JSON.stringify(body)).not.toContain('Unauthorized')
+    expect(body.clockedIn).toHaveLength(1)
+
+    // Auth failures are not cached: the next poll calls the vendor again.
+    mocks.fetchClerkSales.mockResolvedValueOnce({ rows: [], totals: null, truncated: false })
+    mocks.fetchLookups.mockResolvedValueOnce({ clerks: [] })
+    res = await GET(request('/api/admin/dashboard/live-staff'))
+    body = await res.json()
+    expect(body.posStatus).toBe('OK')
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(2)
+  })
+
+  it('maps a vendor outage to UNAVAILABLE and keeps the rest of the widget', async () => {
+    withData()
+    mocks.fetchClerkSales.mockRejectedValueOnce(new Error('connection refused'))
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('UNAVAILABLE')
+    expect(body.posMessage).toContain('COULD NOT REACH SWIFTDOSNET')
+    expect(body.sales).toBeNull()
+    expect(body.roster[0].paidHours).toBe(7.5)
+  })
+
+  it('keeps sales when the lookups call fails (unlinked count omitted)', async () => {
+    withData()
+    mocks.fetchClerkSales.mockResolvedValueOnce({
+      rows: [{ clerkId: 'CL1', label: 'Jane', gross: 50, net: 43.48, receipts: 1 }],
+      totals: { gross: 50, net: 43.48, receipts: 1 },
+      truncated: false,
+    })
+    mocks.fetchLookups.mockRejectedValueOnce(new Error('lookups down'))
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('OK')
+    expect(body.sales.rows).toHaveLength(1)
+    expect('unlinkedClerks' in body).toBe(false)
+  })
+
+  it('serves a repeated read from the ~60 s cache with the original fetchedAt, and refresh=1 bypasses it', async () => {
+    withData()
+    const url = '/api/admin/dashboard/live-staff'
+    const first = await GET(request(url))
+    const firstBody = await first.json()
+    expect(firstBody.fetchedAt).toBe('2026-12-15T10:00:00.000Z')
+
+    vi.setSystemTime(new Date('2026-12-15T10:00:10.000Z'))
+    const second = await GET(request(url))
+    const secondBody = await second.json()
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchLookups).toHaveBeenCalledTimes(1)
+    expect(secondBody.fetchedAt).toBe('2026-12-15T10:00:00.000Z')
+    expect(secondBody.generatedAt).toBe('2026-12-15T10:00:10.000Z')
+
+    vi.setSystemTime(new Date('2026-12-15T10:00:20.000Z'))
+    const forced = await GET(request(`${url}?refresh=1`))
+    const forcedBody = await forced.json()
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(2)
+    expect(forcedBody.fetchedAt).toBe('2026-12-15T10:00:20.000Z')
+
+    // TTL is ~60 s: after 61 s the cache misses again.
+    vi.setSystemTime(new Date('2026-12-15T10:01:21.000Z'))
+    await GET(request(url))
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(3)
+  })
+
+  it('misses the cache for another venue, another credential fingerprint or another day', async () => {
+    withData()
+    await GET(request('/api/admin/dashboard/live-staff?venueId=A'))
+    await GET(request('/api/admin/dashboard/live-staff?venueId=B'))
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(2)
+
+    // Same venue/day, changed token → fingerprint changes and misses.
+    const tokenA = 'sdos_LiveStaffCacheAAAA'
+    const tokenB = 'sdos_LiveStaffCacheBBBB'
+    mocks.prisma.venue.findUnique.mockResolvedValueOnce(
+      venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(tokenA) }),
+    )
+    await GET(request('/api/admin/dashboard/live-staff?venueId=A'))
+    mocks.prisma.venue.findUnique.mockResolvedValueOnce(
+      venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(tokenB) }),
+    )
+    await GET(request('/api/admin/dashboard/live-staff?venueId=A'))
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(4)
+
+    // Another local day misses (clock jumps past midnight UTC).
+    vi.setSystemTime(new Date('2026-12-16T00:00:01.000Z'))
+    await GET(request('/api/admin/dashboard/live-staff?venueId=A'))
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(5)
+    expect(mocks.fetchClerkSales).toHaveBeenLastCalledWith(
+      expect.anything(),
+      '2026-12-16',
+      '2026-12-16',
+    )
+  })
+
+  it('does not cache a vendor failure', async () => {
+    withData()
+    mocks.fetchClerkSales.mockRejectedValueOnce(new Error('connection refused'))
+    const first = await GET(request('/api/admin/dashboard/live-staff'))
+    expect((await first.json()).posStatus).toBe('UNAVAILABLE')
+
+    mocks.fetchClerkSales.mockResolvedValueOnce({ rows: [], totals: null, truncated: false })
+    mocks.fetchLookups.mockResolvedValueOnce({ clerks: [] })
+    const second = await GET(request('/api/admin/dashboard/live-staff'))
+    expect((await second.json()).posStatus).toBe('OK')
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(2)
+  })
+})

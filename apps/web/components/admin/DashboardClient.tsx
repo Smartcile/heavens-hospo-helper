@@ -14,7 +14,9 @@ import { RoomClashesWidget } from '@/components/admin/RoomClashesWidget'
 import type { RoomClashWidget } from '@/lib/room-clashes'
 import { DataHealthWidget } from '@/components/admin/DataHealthWidget'
 import { LiveDocketsWidget } from '@/components/admin/LiveDocketsWidget'
+import { LiveStaffWidget } from '@/components/admin/LiveStaffWidget'
 import type { DataHealthView } from '@/lib/data-health'
+import { parseLiveStaffResponse, type LiveStaffFeedResult } from '@/lib/live-staff'
 import {
   DOCKETS_AUTH_PAUSED_MESSAGE,
   parseDocketsResponse,
@@ -173,6 +175,21 @@ async function fetchDashboardJson<T>(url: string, signal: AbortSignal): Promise<
   return (await res.json()) as T
 }
 
+async function fetchLiveStaffResult(
+  url: string,
+  signal: AbortSignal,
+): Promise<LiveStaffFeedResult> {
+  try {
+    const res = await fetch(url, { signal })
+    const body = await res.json().catch(() => null)
+    const status = typeof res.status === 'number' ? res.status : res.ok ? 200 : 500
+    return parseLiveStaffResponse(status, body)
+  } catch (error) {
+    if (isAbortError(error)) throw error
+    return { status: 'ERROR', message: 'COULD NOT REACH THE SERVER' }
+  }
+}
+
 // Registered once so the coordinator sees stable source definitions. The layout
 // is one-shot (intervalMs: null): it loads once on mount and is never polled or
 // included in a manual REFRESH.
@@ -188,6 +205,20 @@ const DASHBOARD_SOURCES = {
   widgets: {
     intervalMs: LOCAL_REFRESH_INTERVAL_MS,
     load: (signal: AbortSignal) => fetchDashboardJson<WidgetExtra>('/api/admin/dashboard/widgets', signal),
+  },
+  // Live staff-on-floor widget (#369): local DB + short-cached POS read on the
+  // coordinator's 60 s cadence; non-blocking so a slow vendor cannot hold the
+  // first paint. Manual REFRESH passes `?refresh=1` to bypass the POS cache.
+  liveStaff: {
+    intervalMs: LOCAL_REFRESH_INTERVAL_MS,
+    blockInitialPaint: false as const,
+    load: (signal: AbortSignal, context: { force: boolean }) =>
+      fetchLiveStaffResult(
+        context.force
+          ? '/api/admin/dashboard/live-staff?refresh=1'
+          : '/api/admin/dashboard/live-staff',
+        signal,
+      ),
   },
   layout: {
     intervalMs: null,
@@ -701,17 +732,8 @@ export function DashboardClient({ role }: { role: string }) {
         )
       }
 
-      case 'LIVE_FLOOR': {
-        if (!extra) return <UnavailablePanel label="LIVE FLOOR" />
-        return (
-          <Link href="/admin/team?tab=clocks" className="block h-full">
-            <Panel padding="lg" className="h-full hover:border-white transition-colors">
-              <span className="font-mono text-xs uppercase tracking-wider text-grey-light">LIVE FLOOR</span>
-              <div className="font-mono text-3xl font-bold text-white mt-2">{extra.clockedIn}</div>
-              <p className="font-mono text-xs text-grey-light mt-1">CLOCKED IN RIGHT NOW.</p>
-            </Panel>
-          </Link>
-        )
+      case 'LIVE_STAFF': {
+        return <LiveStaffWidget result={sources.liveStaff.data} onRefresh={refreshAll} />
       }
 
       case 'MISSED': {
