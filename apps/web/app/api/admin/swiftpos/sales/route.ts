@@ -13,7 +13,8 @@ import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
 import { SWIFTPOS_SALES_CACHE_TTL_MS, swiftPosSalesCache } from '@/lib/swiftpos-route-cache.server'
-import { swiftPosConnectionFingerprint } from '@/lib/swiftpos-auth.server'
+import { swiftPosConnectionFingerprint, swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
+import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 
 // What the POS sold for a date range, matched to products — the input to stock
 // consumption. Reads SwiftDOSnet's /api/analytics/sales (groupBy=product) and
@@ -83,12 +84,28 @@ export async function GET(req: NextRequest) {
     )
   }
 
+  // Identity is checked BEFORE the cache (mirrors dockets): a cached report
+  // must never skip a MISMATCH / AUTH_REQUIRED 409. The identity cache makes
+  // this cheap, and runSwiftPosSalesReport keeps its internal check.
+  const linked = swiftPosConnectionFromVenue(venue)
+  if (!linked) {
+    return NextResponse.json(
+      { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
+      { status: 400 },
+    )
+  }
+  const identity = await resolveSwiftPosIdentity(linked.connection)
+  if (!identity.canProceed) {
+    return NextResponse.json({ error: identity.message, identity }, { status: 409 })
+  }
+
   const useDrawdown = req.nextUrl.searchParams.get('drawdown') === '1'
   const force = req.nextUrl.searchParams.get('refresh') === '1'
 
   // Short shared cache around the vendor read only — after every auth, grant,
-  // venue and validation guard. Local product matching below is cheap and
-  // always recomputed; the response keeps the original vendor fetch time.
+  // venue, identity and validation guard. Local product matching below is
+  // cheap and always recomputed; the response keeps the original vendor fetch
+  // time. `drawdown` only affects local post-processing, so it is not keyed.
   const cacheKey = buildCacheKey({
     scope: 'swiftpos:sales',
     venueId,
@@ -97,7 +114,6 @@ export async function GET(req: NextRequest) {
       to,
       location: locations.ids,
       terminal: terminals.ids,
-      drawdown: useDrawdown ? '1' : '0',
     },
     fingerprint: swiftPosConnectionFingerprint(venue),
   })

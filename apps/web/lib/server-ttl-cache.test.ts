@@ -194,4 +194,27 @@ describe('createTtlCache', () => {
     cache.clear()
     expect(cache.size()).toBe(0)
   })
+
+  it('clear() stops an in-flight pre-clear load from repopulating the cache', async () => {
+    const cache = createTtlCache({ now: () => 100 })
+    const pending = deferred<string>()
+    const loader = vi.fn(() => pending.promise)
+
+    const load = cache.getOrLoad('k', 1_000, loader)
+    cache.clear()
+    pending.resolve('stale')
+    expect((await load).value).toBe('stale')
+    expect(cache.size()).toBe(0)
+
+    const fresh = vi.fn(async () => 'fresh')
+    expect((await cache.getOrLoad('k', 1_000, fresh)).value).toBe('fresh')
+    expect(fresh).toHaveBeenCalledTimes(1)
+    expect(cache.size()).toBe(1)
+  })
+
+  it('sorts cache key pairs by code point, not locale', () => {
+    // Values keep their case; code point puts 'B' (66) before 'a' (97),
+    // whereas localeCompare would order them differently.
+    expect(normaliseCacheQuery({ x: ['a', 'B'] })).toBe('x=B&x=a')
+  })
 })

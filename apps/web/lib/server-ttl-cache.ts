@@ -54,7 +54,13 @@ export function normaliseCacheQuery(input: CacheQueryInput | undefined): string 
     }
   }
 
-  pairs.sort(([ka, va], [kb, vb]) => (ka === kb ? va.localeCompare(vb) : ka.localeCompare(kb)))
+  // Code-point comparison (not localeCompare) so the key is deterministic
+  // regardless of the server's locale.
+  pairs.sort(([ka, va], [kb, vb]) => {
+    if (ka !== kb) return ka < kb ? -1 : 1
+    if (va === vb) return 0
+    return va < vb ? -1 : 1
+  })
   return pairs
     .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
     .join('&')
@@ -120,6 +126,8 @@ export function createTtlCache(options: TtlCacheOptions = {}): TtlCache {
   const clock = options.now ?? Date.now
   const entries = new Map<string, CacheEntry>()
   const inFlight = new Map<string, Promise<unknown>>()
+  // Bumped by clear() so a pre-clear in-flight load cannot repopulate the cache.
+  let generation = 0
 
   function prune(now: number) {
     for (const [key, entry] of entries) {
@@ -164,10 +172,11 @@ export function createTtlCache(options: TtlCacheOptions = {}): TtlCache {
         return { value, cached: false }
       }
 
+      const startedAtGeneration = generation
       const promise = (async () => {
         const value = await loader()
         const cacheable = loadOptions.cacheIf ? loadOptions.cacheIf(value) : true
-        if (cacheable) store(key, value, ttlMs, clock())
+        if (cacheable && generation === startedAtGeneration) store(key, value, ttlMs, clock())
         return value
       })()
       inFlight.set(key, promise)
@@ -184,6 +193,7 @@ export function createTtlCache(options: TtlCacheOptions = {}): TtlCache {
     },
 
     clear() {
+      generation += 1
       entries.clear()
       inFlight.clear()
     },

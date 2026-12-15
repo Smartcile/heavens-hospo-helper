@@ -156,34 +156,44 @@ export function useDashboardRefresh<M extends Record<string, UnknownSourceDef>>(
   useEffect(() => {
     mountedRef.current = true
     let active = true
+    let initialDone = false
     const inFlight = inFlightRef.current
     const live = liveSourcesOf(sourcesRef.current)
     const tickMs = live.length > 0 ? Math.min(...live.map((source) => source.intervalMs as number)) : null
-    let timer: ReturnType<typeof setInterval> | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
 
     const isVisible = () => shouldPoll(document.visibilityState, true)
 
     const stopTimer = () => {
       if (timer !== null) {
-        clearInterval(timer)
+        clearTimeout(timer)
         timer = null
       }
     }
 
-    const startTimer = () => {
-      if (timer !== null || tickMs === null || !isVisible()) return
-      timer = setInterval(() => {
-        if (isVisible()) void runDue(false)
+    // Recursive setTimeout re-armed only after the tick work settles, so the
+    // next tick lands tickMs after the last applied stamp. A mount-anchored
+    // setInterval skips a tick whenever a fetch takes any time, drifting to
+    // ~2x the interval.
+    const armTimer = () => {
+      if (!active || !initialDone || timer !== null || tickMs === null || !isVisible()) return
+      timer = setTimeout(() => {
+        timer = null
+        if (!active || !isVisible()) return
+        void runDue(false).finally(() => {
+          if (active && isVisible()) armTimer()
+        })
       }, tickMs)
     }
 
     const onVisibility = () => {
-      if (isVisible()) {
-        void runDue(false)
-        startTimer()
-      } else {
+      if (!isVisible()) {
         stopTimer()
+        return
       }
+      void runDue(false).finally(() => {
+        if (active && isVisible()) armTimer()
+      })
     }
 
     const onFocus = () => {
@@ -192,12 +202,14 @@ export function useDashboardRefresh<M extends Record<string, UnknownSourceDef>>(
 
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('focus', onFocus)
-    startTimer()
 
     // Initial pass: every source once, including one-shot sources.
     const initialKeys = Object.keys(sourcesRef.current)
     void Promise.allSettled(initialKeys.map((key) => runSource(key, false))).then(() => {
-      if (active) setInitializing(false)
+      if (!active) return
+      initialDone = true
+      setInitializing(false)
+      armTimer()
     })
 
     return () => {

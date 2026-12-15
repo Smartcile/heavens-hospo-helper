@@ -91,6 +91,52 @@ describe('useDashboardRefresh', () => {
     expect(layout).toHaveBeenCalledTimes(1)
   })
 
+  it('re-arms after the tick work settles, so fetch latency does not double the cadence', async () => {
+    const pending: Array<ReturnType<typeof deferred<string>>> = []
+    const loader = vi.fn(() => {
+      const d = deferred<string>()
+      pending.push(d)
+      return d.promise
+    })
+    const sources: Record<string, DashboardSourceDef<string>> = {
+      live: { intervalMs: 1_000, load: loader },
+    }
+    const { result } = renderHook(() => useDashboardRefresh(sources))
+
+    // Initial load resolves after 500 ms of latency.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500)
+    })
+    await act(async () => {
+      pending[0].resolve('first')
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(loader).toHaveBeenCalledTimes(1)
+    const firstAt = result.current.sources.live.lastUpdatedAt
+    expect(firstAt).toBe(Date.now())
+
+    // Next refresh is due exactly tickMs after the applied stamp, not at the
+    // next mount-anchored grid point (which would skip and wait 2x).
+    await advance(999)
+    expect(loader).toHaveBeenCalledTimes(1)
+    await advance(1)
+    expect(loader).toHaveBeenCalledTimes(2)
+    expect(pending).toHaveLength(2)
+
+    // Second load also takes 500 ms; the next refresh again lands tickMs
+    // after the apply time, not 1000 ms after the previous tick grid.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500)
+      pending[1].resolve('second')
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current.sources.live.data).toBe('second')
+    await advance(999)
+    expect(loader).toHaveBeenCalledTimes(2)
+    await advance(1)
+    expect(loader).toHaveBeenCalledTimes(3)
+  })
+
   it('pauses while the tab is hidden and refreshes due sources when visible again', async () => {
     const live = vi.fn(async () => 'live')
     const sources: Record<string, DashboardSourceDef<unknown>> = {

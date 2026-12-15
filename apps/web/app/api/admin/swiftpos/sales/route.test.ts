@@ -507,4 +507,24 @@ describe('GET /api/admin/swiftpos/sales vendor cache (#374)', () => {
     expect(second.status).toBe(200)
     expect(mocks.fetchProductSales).toHaveBeenCalledTimes(2)
   })
+
+  it('re-checks identity before a cached hit: MISMATCH returns 409 with no second vendor call', async () => {
+    mocks.fetchProductSales.mockResolvedValue({ sales: [sale('BTL HEINEKEN', 2)], truncated: false })
+    const first = await GET(request(url))
+    expect(first.status).toBe(200)
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(1)
+
+    mocks.resolveSwiftPosIdentity.mockResolvedValue({
+      status: 'MISMATCH',
+      service: 'OtherPOS',
+      apiVersion: '1',
+      authMode: 'none',
+      message: 'NOT A SWIFTDOSNET ENDPOINT',
+      canProceed: false,
+    })
+    const second = await GET(request(url))
+    expect(second.status).toBe(409)
+    expect((await second.json()).error).toBe('NOT A SWIFTDOSNET ENDPOINT')
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(1)
+  })
 })
