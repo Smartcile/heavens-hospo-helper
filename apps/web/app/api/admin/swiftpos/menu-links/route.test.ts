@@ -11,6 +11,9 @@ const mocks = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn() },
     menuItem: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+    recipe: { findMany: vi.fn() },
+    inventoryItem: { findMany: vi.fn() },
+    inventoryCategory: { findMany: vi.fn(), create: vi.fn() },
     staff: { findUnique: vi.fn() },
     staffPermission: { findUnique: vi.fn() },
   },
@@ -75,6 +78,10 @@ beforeEach(() => {
   mocks.prisma.staff.findUnique.mockResolvedValue({ restricted: true })
   mocks.prisma.staffPermission.findUnique.mockResolvedValue({ id: 'grant' })
   mocks.prisma.menuItem.findMany.mockResolvedValue([])
+  mocks.prisma.recipe.findMany.mockResolvedValue([])
+  mocks.prisma.inventoryItem.findMany.mockResolvedValue([])
+  mocks.prisma.inventoryCategory.findMany.mockResolvedValue([])
+  mocks.prisma.inventoryCategory.create.mockResolvedValue({ id: 'new-category' })
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
     Promise.resolve(venue(where.id)),
   )
@@ -186,6 +193,82 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
     expect(mocks.fetchProducts).toHaveBeenCalledWith(
       expect.objectContaining({ authMode: 'TOKEN', authToken: token }),
     )
+  })
+
+  it('returns additive import context for an admin', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A']))
+    mocks.prisma.recipe.findMany.mockResolvedValue([{ id: 'r1', name: 'HOUSE SAUCE' }])
+    mocks.prisma.inventoryItem.findMany.mockResolvedValue([{ id: 'i1', name: 'NAPKINS' }])
+    mocks.prisma.inventoryCategory.findMany.mockResolvedValue([
+      { id: 'cat-beer', name: 'BEER', isActive: true },
+    ])
+
+    const res = await GET(request('/api/admin/swiftpos/menu-links'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.import).toEqual({
+      canCreateRecipe: true,
+      canCreateStock: true,
+      recipes: [{ id: 'r1', name: 'HOUSE SAUCE' }],
+      inventoryItems: [{ id: 'i1', name: 'NAPKINS' }],
+      categories: [{ id: 'cat-beer', name: 'BEER', isActive: true }],
+    })
+    expect(mocks.prisma.recipe.findMany).toHaveBeenCalledWith({
+      where: { venueId: 'A', deletedAt: null },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    })
+    expect(mocks.prisma.inventoryItem.findMany).toHaveBeenCalledWith({
+      where: { venueId: 'A', deletedAt: null },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    })
+    expect(mocks.prisma.inventoryCategory.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          deletedAt: null,
+          isActive: true,
+          OR: [{ venueId: null, isBuiltIn: true }, { venueId: 'A' }],
+        },
+      }),
+    )
+  })
+
+  it('gates the import flags per venue grant for a restricted manager', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+    const granted = new Set([
+      'ops.menus.view',
+      'ops.menus.create',
+      'ops.recipes.create',
+    ])
+    mocks.prisma.staffPermission.findUnique.mockImplementation(
+      async ({
+        where,
+      }: {
+        where: {
+          staffId_venueId_permissionKey: {
+            venueId: string
+            permissionKey: string
+          }
+        }
+      }) => {
+        const key = where.staffId_venueId_permissionKey
+        return key.venueId === 'B' && granted.has(key.permissionKey) ? { id: 'grant' } : null
+      },
+    )
+
+    const res = await GET(
+      request('/api/admin/swiftpos/menu-links?venueId=A', {
+        cookies: { 'admin-active-venue': 'B' },
+      }),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.venueId).toBe('B')
+    expect(body.import.canCreateRecipe).toBe(true)
+    expect(body.import.canCreateStock).toBe(false)
   })
 })
 

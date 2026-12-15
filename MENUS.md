@@ -386,7 +386,7 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   (`READY | REPLACE | NOOP | CONFLICT` + `CODE_TAKEN` / `CODE_REPEATED` /
   `ITEM_REPEATED` / `UNKNOWN_ITEM` / `BLANK_CODE`), `suggestProductLinks`,
   `unmatchedProductsCsv`, `orphanCodesCsv`, `menuLinkCsvFilename` and
-  `MAX_BULK_LINKS = 200`. Reused by the bulk route and future product import.
+  `MAX_BULK_LINKS = 200`. Reused by the bulk route and product import (#379).
 - `fetchProducts(baseUrl)` pages `/api/products` at 100/page up to 2,000 rows
   and reports `truncated`; the fetch helper surfaces SwiftDOSnet problem
   `title`/`detail` text.
@@ -405,6 +405,80 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   change): concurrent writers can still create a duplicate, and the DUPLICATE
   report is the safety net. The product-info popup on a menu line also edits the
   code through the same single PUT route.
+
+### Built (import from SwiftPOS, 2026-12 — #379)
+
+- **Settings → SWIFT POS → MENU LINKS → `IMPORT`** (`SwiftPosImportModal`):
+  opens for the unlinked SwiftPOS rows matching the screen's current search +
+  category filters. Tick rows and pick **CREATE RECIPE** or **CREATE STOCK
+  ITEM** per row (or `ALL RECIPES` / `ALL STOCK ITEMS`); discontinued products
+  are hidden behind a `SHOW DISCONTINUED` toggle, and `active === false` shows
+  an `INACTIVE` warning chip. Both stay selectable with a warning and are never
+  server-blocked. Preview shows the proposed UPPERCASE local name, live
+  `N READY · M CONFLICT` counts, conflict messages (with a `LINK IT INSTEAD`
+  hint when a local product already has the name), and disables APPLY while
+  any row conflicts or a required inventory category is missing. A 409 lists
+  the server conflicts inline; success toasts + reloads.
+- **What each row creates:**
+  - **CREATE RECIPE** — `Recipe { venueId, name, yieldQty: 1, yieldUnitId: EACH,
+    instructions: null, prepTime: null }` (no lines) + `MenuItem { venueId,
+    name, price, recipeId, swiftPosId = inventoryCode, wooProductId: null }`.
+  - **CREATE STOCK ITEM** — `InventoryItem { venueId, name, categoryId, unit:
+    'EA', defaultParLevel: 0, totalQty: 0 }` + `MenuItem { venueId, name, price,
+    recipeId: null, swiftPosId = inventoryCode, wooProductId: null }`. No
+    `MenuItemServe`, `MenuItemInventoryItem`, menu membership, Woo push or
+    notice is created; the modal notes that a serve is added from the product
+    later.
+  - Names are `(description || inventoryCode)`, whitespace-collapsed and
+    UPPERCASE; the POS price is copied as-is when finite and ≥ 0, else 0.
+    `MenuItem` is active and on no menu.
+- **Inventory category (stock rows):** the modal shows a required single
+  category selector when any selected row is STOCK — no silent default. It is
+  prefilled with the most common exact case-insensitive match between the
+  selected POS rows' `category` / `masterGroupName` / `printGroupName` and the
+  venue's + built-in categories, otherwise blank; APPLY is blocked until
+  chosen. The server validates the category is a live venue-owned or built-in
+  category (`deletedAt: null`, `isActive: true`).
+- **Built-ins shared:** `lib/inventory-category-defaults.server.ts`
+  (`BUILT_IN_INVENTORY_CATEGORIES`, `ensureBuiltInInventoryCategories`) and
+  `lib/uom-builtins.server.ts` (`BUILT_IN_UOMS`, `ensureBuiltInUoms`,
+  `resolveYieldUnit`) — shared with the existing category/UOM GETs. The import
+  transaction ensures built-in categories and, when any RECIPE row exists,
+  resolves/ensures the `EACH` (COUNT, baseUnit `ea`) yield unit (preferring a
+  venue-scoped EACH, else the global built-in, creating built-ins if missing)
+  so a fresh venue works.
+- **Conflicts — blocking + skip/report (no reuse, no copy):**
+  `BLANK_CODE`, `CODE_TAKEN` (a live `MenuItem` already holds the code,
+  case-insensitive via shared `codeKey`/`findCodeHolder`), `CODE_REPEATED`,
+  `NAME_REPEATED`, `RECIPE_NAME_EXISTS`, `INVENTORY_NAME_EXISTS`,
+  `MENU_ITEM_NAME_EXISTS`, `CATEGORY_REQUIRED`, `UNKNOWN_CATEGORY`. Soft-deleted
+  rows are ignored. Nothing is written while any selected row conflicts; the
+  conflict row must be unticked to proceed (mirroring bulk link).
+- **Pure planner** — `lib/swiftpos-import-planner.ts` (client-safe):
+  `suggestLocalName`, `normaliseImportPrice`, `suggestInventoryCategoryId`,
+  `planProductImports` (per-row `READY | CONFLICT`, conflicts, `DISCONTINUED` /
+  `INACTIVE` warnings, counts, `canApply`) and `MAX_BULK_LINKS` reuse. 17 tests.
+- **Route `POST /api/admin/swiftpos/menu-links/import`** (new): 401; guards
+  `ops.menus.create` always, plus `ops.recipes.create` when any RECIPE row and
+  `ops.inventory.create` when any STOCK row (403 on the first failure); strict
+  venue gate `requireScopedVenueId` (MANAGER active venue locked, ADMIN ALL
+  VENUES is 400 `SELECT A VENUE IN THE LEFT PANEL`); 422 on malformed/empty
+  rows, over `MAX_BULK_LINKS` (200), blank code, invalid target, or STOCK
+  without `categoryId`. One `$transaction`: ensure built-in categories, fresh
+  read of live MenuItems/Recipes/InventoryItems/Categories, re-run
+  `planProductImports`; any conflict returns **409 `{ error: 'IMPORT
+  CONFLICTS', conflicts }` with zero writes** (all-or-nothing), otherwise
+  creates the rows and returns `{ ok: true, created: { recipes, inventoryItems,
+  menuItems }, rows }`. Replaying the same import hits `CODE_TAKEN`. No
+  SwiftDOSnet call, no Woo push, no schema change (`recipe`/`inventoryItem`/
+  `menuItem` names and `MenuItem.swiftPosId` stay non-unique; the transaction
+  re-read narrows the race and the DUPLICATE report remains the safety net).
+- **Additive GET context:** `GET /api/admin/swiftpos/menu-links` now includes
+  `import: { canCreateRecipe, canCreateStock, recipes, inventoryItems,
+  categories }` (flags via `canAccessAtVenue` at the resolved venue:
+  `menus.create && recipes.create` / `menus.create && inventory.create`; live
+  venue lists + seeded live venue/built-in categories) so the modal preview
+  needs no extra call. Existing payload keys are unchanged.
 
 ### Built (kitchen dockets, 2026-10-27)
 

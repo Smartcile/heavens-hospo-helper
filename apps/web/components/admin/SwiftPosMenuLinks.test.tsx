@@ -39,6 +39,16 @@ const PAYLOAD = {
     { id: 'm4', name: 'DUP ONE', swiftPosId: 'DUP' },
     { id: 'm5', name: 'DUP TWO', swiftPosId: 'DUP' },
   ],
+  import: {
+    canCreateRecipe: true,
+    canCreateStock: true,
+    recipes: [],
+    inventoryItems: [],
+    categories: [
+      { id: 'cat-beer', name: 'BEER', isActive: true },
+      { id: 'cat-wine', name: 'WINE', isActive: true },
+    ],
+  },
 }
 
 let puts: Record<string, unknown>[] = []
@@ -217,5 +227,37 @@ describe('SwiftPosMenuLinks', () => {
     const button = screen.getByLabelText('DOWNLOAD ORPHAN CODES CSV') as HTMLButtonElement
     expect(button.disabled).toBe(true)
     expect(button.title).toMatch(/TRUNCATED/)
+  })
+
+  it('opens the import modal for the currently filtered unlinked rows', async () => {
+    render(<SwiftPosMenuLinks venueId="v1" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'IMPORT' })).toBeTruthy())
+
+    fireEvent.change(screen.getByLabelText('SEARCH SWIFTPOS PRODUCTS'), {
+      target: { value: 'HEINEKEN' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'IMPORT' }))
+
+    expect(screen.getByRole('heading', { name: 'IMPORT SWIFTPOS PRODUCTS' })).toBeTruthy()
+    expect(screen.getByLabelText('SELECT BTL HEINEKEN')).toBeTruthy()
+    expect(screen.queryByLabelText('SELECT UNMAPPED')).toBeNull()
+    expect(screen.queryByLabelText('SELECT TAP ASAHI')).toBeNull()
+  })
+
+  it('disables IMPORT when the user cannot create recipes or stock items', async () => {
+    globalThis.fetch = vi.fn(() => Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({
+        ...PAYLOAD,
+        import: { ...PAYLOAD.import, canCreateRecipe: false, canCreateStock: false },
+      }),
+    })) as unknown as typeof fetch
+
+    render(<SwiftPosMenuLinks venueId="v1" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'IMPORT' })).toBeTruthy())
+    expect((screen.getByRole('button', { name: 'IMPORT' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
   })
 })

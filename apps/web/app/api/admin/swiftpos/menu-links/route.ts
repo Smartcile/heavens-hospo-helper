@@ -2,13 +2,14 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { fetchProducts, swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import { swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import { buildProductLinks } from '@/lib/swiftpos-products'
 import { codeConflictMessage, findCodeHolder } from '@/lib/swiftpos-link-planner'
+import { ensureBuiltInInventoryCategories } from '@/lib/inventory-category-defaults.server'
 
 // The SwiftPOS ↔ product mapping view. Reads the SwiftDOSnet product master and
 // joins each `InventoryCode` to a local product via `MenuItem.swiftPosId`.
@@ -64,6 +65,35 @@ export async function GET(req: NextRequest) {
     orderBy: { name: 'asc' },
   })
 
+  // Additive product-import context (#379): fresh built-in categories plus the
+  // venue's live recipes / inventory items for conflict preview, and whether
+  // this session may create each target kind at this venue.
+  await ensureBuiltInInventoryCategories(prisma)
+  const recipes = await prisma.recipe.findMany({
+    where: { venueId, deletedAt: null },
+    select: { id: true, name: true },
+    orderBy: { name: 'asc' },
+  })
+  const inventoryItems = await prisma.inventoryItem.findMany({
+    where: { venueId, deletedAt: null },
+    select: { id: true, name: true },
+    orderBy: { name: 'asc' },
+  })
+  const categories = await prisma.inventoryCategory.findMany({
+    where: {
+      deletedAt: null,
+      isActive: true,
+      OR: [{ venueId: null, isBuiltIn: true }, { venueId }],
+    },
+    select: { id: true, name: true, isActive: true },
+    orderBy: [{ isBuiltIn: 'desc' }, { name: 'asc' }],
+  })
+  const [canMenusCreate, canRecipesCreate, canInventoryCreate] = await Promise.all([
+    canAccessAtVenue(session, venueId, 'ops.menus.create'),
+    canAccessAtVenue(session, venueId, 'ops.recipes.create'),
+    canAccessAtVenue(session, venueId, 'ops.inventory.create'),
+  ])
+
   return NextResponse.json({
     venueId,
     venueName: venue.name,
@@ -72,6 +102,13 @@ export async function GET(req: NextRequest) {
     truncated: products.truncated,
     menuItems,
     ...buildProductLinks(products.rows, menuItems, { truncated: products.truncated }),
+    import: {
+      canCreateRecipe: canMenusCreate && canRecipesCreate,
+      canCreateStock: canMenusCreate && canInventoryCreate,
+      recipes,
+      inventoryItems,
+      categories,
+    },
   })
 }
 
