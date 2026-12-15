@@ -211,6 +211,37 @@ counts, the health line, `LAST CHECKED <age>` and the effective URL, plus
   last check failed or is older than **36 hours**. A venue with no URL never
   warns.
 
+### Staff sync automation (#311)
+
+- **Settings → SWIFT POS → STAFF SYNC** keeps the manual LINK/UNLINK/CREATE
+  actions and adds a persisted clerk refresh. The internal cron runs the same
+  snapshot daily at **07:00** (`SWIFTPOS_STAFF_SYNC_HOUR`), once per
+  **venue-local** day; `GET/POST /api/cron/swiftpos-staff` (`CRON_SECRET`,
+  `?force=1`) is the external-scheduler fallback. The scheduled run **never
+  links, creates or unlinks staff** — it only stores the clerk snapshot and a
+  change diff for the next run. A venue already refreshed today is skipped
+  unless forced, and one venue's failure never aborts the rest.
+- `SwiftPosStaffSyncRun` holds source (`MANUAL` / `CRON`), status (`OK` /
+  `FAILED`), counts (`NEW` / `RENAMED` / `NO LONGER LISTED`), the last OK clerk
+  snapshot and the stored diff. The first OK run is the baseline; a failed run
+  writes the error and never touches the baseline. A clerk missing from the
+  feed is reported, never auto-unlinked.
+- Suggestions follow **EMAIL → EMPLOYEE NUMBER → EXACT NAME** with a
+  confidence/reason chip. Only active, unlinked staff are considered; an
+  ambiguous signal shows `AMBIGUOUS — n STAFF MATCH` and one person is suggested
+  to only one clerk. The employee-number rung exists only when the vendor lookup
+  actually supplies that field.
+- **Bulk link** (`LINK ALL SUGGESTED`) confirms up to **20** pairs and posts
+  only their `clerkIds`; the server re-resolves suggestions from a fresh lookup,
+  so a stale page skips instead of linking the wrong person.
+- Every manual LINK/UNLINK/CREATE writes `SwiftPosStaffLinkEvent` in the same
+  transaction as the staff write (actor, clerks/staff snapshots, before/after,
+  `pinSet`, plain-English note). The bcrypt hash, encrypted copy and token are
+  never returned or audited.
+- **PIN policy is unchanged:** LINK sets the clerk id as the worker PIN only
+  when the person has no PIN; an existing PIN is never overwritten; a PIN clash
+  (or a clerk number that is not 1–4 digits) links without a PIN and says so.
+
 Example snapshot health lines:
 
 ```

@@ -13,7 +13,7 @@ function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; ou
         id: 's1', firstName: 'JANE', lastName: 'SMITH', email: null, role: 'STAFF', venueId: 'v1',
         departmentId: null, isActive: true, hourlyRate: null, employmentType: null,
         outcomeReasonPolicy: overrides.outcomeReasonPolicy ?? 'INHERIT',
-        swiftPosId: null, myHrId: null, loadedReportsId: null, sections: [],
+        swiftPosId: null, employeeNumber: 'E4102', myHrId: null, loadedReportsId: null, sections: [],
         sectionWorkReviews: overrides.sectionWorkReviews ?? [],
         positions: [{ positionId: 'p1', hourlyRate: 30 }],
         pinSet: true,
@@ -77,6 +77,21 @@ describe('StaffEditModal', () => {
       const body = JSON.parse((put![1] as RequestInit).body as string)
       expect(body.positions).toEqual([{ positionId: 'p1', hourlyRate: 30 }])
       expect(body.positionIds).toBeUndefined()
+    })
+  })
+
+  it('shows and saves the employee number from the STAFF SYNC IDS block', async () => {
+    const spy = mockFetch()
+    const { getByText, getByDisplayValue } = render(
+      <StaffEditModal staffId="s1" role="ADMIN" onClose={() => {}} onSaved={() => {}} />,
+    )
+
+    await waitFor(() => expect(getByDisplayValue('E4102')).toBeTruthy())
+    fireEvent.click(getByText('SAVE'))
+    await waitFor(() => {
+      const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
+      const body = JSON.parse((put![1] as RequestInit).body as string)
+      expect(body.employeeNumber).toBe('E4102')
     })
   })
 

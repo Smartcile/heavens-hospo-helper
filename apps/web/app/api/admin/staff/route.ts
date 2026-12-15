@@ -28,6 +28,7 @@ const STAFF_SELECT = {
   wantedHoursPerWeek: true,
   targetHoursPerWeek: true,
   swiftPosId: true,
+  employeeNumber: true,
   myHrId: true,
   loadedReportsId: true,
   createdAt: true,
@@ -102,6 +103,7 @@ export async function POST(req: NextRequest) {
     wantedHoursPerWeek,
     targetHoursPerWeek,
     swiftPosId,
+    employeeNumber,
     myHrId,
     loadedReportsId,
     sectionIds,
@@ -224,6 +226,7 @@ export async function POST(req: NextRequest) {
       wantedHoursPerWeek: wantedHours.value,
       targetHoursPerWeek: targetHours.value,
       swiftPosId: swiftPosId?.trim() || null,
+      employeeNumber: employeeNumber?.trim() || null,
       myHrId: myHrId?.trim() || null,
       loadedReportsId: loadedReportsId?.trim() || null,
       sections: Array.isArray(sectionIds) && sectionIds.length

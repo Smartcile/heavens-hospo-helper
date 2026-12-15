@@ -1,0 +1,414 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const {
+  prisma,
+  bcrypt,
+  fetchLookups,
+  resolveSwiftPosIdentity,
+  encryptSecret,
+  decryptSecret,
+} = vi.hoisted(() => ({
+  prisma: {
+    venue: { findUnique: vi.fn(), findMany: vi.fn() },
+    staff: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
+    swiftPosStaffSyncRun: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
+    swiftPosStaffLinkEvent: { findMany: vi.fn(), create: vi.fn() },
+    $transaction: vi.fn(),
+  },
+  bcrypt: { hash: vi.fn(), compare: vi.fn() },
+  fetchLookups: vi.fn(),
+  resolveSwiftPosIdentity: vi.fn(),
+  encryptSecret: vi.fn(() => 'v1:encrypted'),
+  decryptSecret: vi.fn((_value: string | null | undefined): string | null => null),
+}))
+
+vi.mock('@hospo-ops/db', () => ({ prisma }))
+vi.mock('bcryptjs', () => ({ default: bcrypt }))
+vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret, decryptSecret }))
+vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/swiftpos.server')>()
+  return { ...actual, fetchLookups }
+})
+vi.mock('@/lib/swiftpos-identity.server', () => ({ resolveSwiftPosIdentity }))
+
+import {
+  createStaffFromClerk,
+  linkClerkToStaff,
+  recordStaffSyncRun,
+  runSwiftPosStaffSyncAll,
+  runVenueStaffSync,
+  unlinkStaff,
+} from './swiftpos-staff.server'
+
+const VENUE = {
+  id: 'v1',
+  name: 'VENUE',
+  timezone: 'Pacific/Auckland',
+  swiftPosBaseUrl: 'http://swift:5080',
+  swiftPosAuthMode: 'NONE',
+  swiftPosAuthToken: null,
+}
+
+const staffRow = (over: Record<string, unknown> = {}) => ({
+  id: 's1',
+  firstName: 'BEA',
+  lastName: 'HORAN',
+  swiftPosId: null,
+  email: null,
+  employeeNumber: null,
+  isActive: true,
+  pin: null,
+  pinEncrypted: null,
+  ...over,
+})
+
+const RUN_ROW = {
+  id: 'run1',
+  source: 'CRON',
+  status: 'OK',
+  actorId: null,
+  clerkCount: 0,
+  newCount: 0,
+  renamedCount: 0,
+  missingCount: 0,
+  error: null,
+  changes: null,
+  startedAt: new Date('2026-12-15T18:00:00.000Z'),
+  finishedAt: new Date('2026-12-15T18:00:01.000Z'),
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  prisma.venue.findUnique.mockResolvedValue(VENUE)
+  prisma.venue.findMany.mockResolvedValue([])
+  prisma.staff.findMany.mockResolvedValue([staffRow()])
+  prisma.staff.findFirst.mockResolvedValue(staffRow())
+  prisma.staff.update.mockImplementation(
+    async ({ data }: { data: Record<string, unknown> }) => ({ ...staffRow(), ...data }),
+  )
+  prisma.staff.create.mockImplementation(
+    async ({ data }: { data: Record<string, unknown> }) => ({ ...staffRow(), ...data }),
+  )
+  prisma.swiftPosStaffSyncRun.findFirst.mockResolvedValue(null)
+  prisma.swiftPosStaffSyncRun.findMany.mockResolvedValue([])
+  prisma.swiftPosStaffSyncRun.create.mockImplementation(
+    async ({ data }: { data: Record<string, unknown> }) => ({
+      ...RUN_ROW,
+      ...data,
+      id: 'run1',
+      startedAt: (data.startedAt as Date | undefined) ?? RUN_ROW.startedAt,
+      finishedAt: (data.finishedAt as Date | undefined) ?? RUN_ROW.finishedAt,
+    }),
+  )
+  prisma.swiftPosStaffLinkEvent.findMany.mockResolvedValue([])
+  prisma.swiftPosStaffLinkEvent.create.mockResolvedValue({ id: 'event1' })
+  prisma.$transaction.mockImplementation(async (handler: unknown) => {
+    if (typeof handler === 'function') {
+      return (handler as (tx: typeof prisma) => Promise<unknown>)(prisma)
+    }
+    return handler
+  })
+  bcrypt.hash.mockResolvedValue('hashed-pin')
+  bcrypt.compare.mockResolvedValue(false)
+  fetchLookups.mockResolvedValue({ clerks: [] })
+  resolveSwiftPosIdentity.mockResolvedValue({
+    status: 'OK',
+    service: 'SwiftDOSNet',
+    apiVersion: '1',
+    authMode: 'none',
+    message: 'SWIFTDOSNET — API 1 — AUTH NONE',
+    canProceed: true,
+  })
+  decryptSecret.mockReturnValue(null)
+})
+
+describe('recordStaffSyncRun', () => {
+  it('saves the first OK run as a baseline with no follow-up changes', async () => {
+    await recordStaffSyncRun({
+      venueId: 'v1',
+      source: 'CRON',
+      clerks: [
+        { clerkId: '1', name: 'Jane Doe' },
+        { clerkId: '2', name: 'John Smith' },
+      ],
+      now: new Date('2026-12-15T18:00:00.000Z'),
+    })
+
+    const data = prisma.swiftPosStaffSyncRun.create.mock.calls[0][0].data
+    expect(data).toMatchObject({ status: 'OK', clerkCount: 2, newCount: 0, renamedCount: 0, missingCount: 0 })
+    expect(data.clerks).toEqual([
+      { clerkId: '1', name: 'Jane Doe' },
+      { clerkId: '2', name: 'John Smith' },
+    ])
+    expect(data.changes).toBeUndefined()
+  })
+
+  it('diffs against the latest OK snapshot and stores added/renamed/missing', async () => {
+    prisma.swiftPosStaffSyncRun.findFirst.mockResolvedValue({
+      clerks: [
+        { clerkId: '1', name: 'Jane Doe' },
+        { clerkId: '2', name: 'Old Name' },
+      ],
+    })
+
+    await recordStaffSyncRun({
+      venueId: 'v1',
+      source: 'MANUAL',
+      clerks: [
+        { clerkId: '1', name: 'Jane Doe' },
+        { clerkId: '2', name: 'New Name' },
+        { clerkId: '3', name: 'Alice Brown' },
+      ],
+    })
+
+    const data = prisma.swiftPosStaffSyncRun.create.mock.calls[0][0].data
+    expect(data).toMatchObject({ status: 'OK', clerkCount: 3, newCount: 1, renamedCount: 1, missingCount: 0 })
+    expect(data.changes).toEqual({
+      added: [{ clerkId: '3', name: 'Alice Brown' }],
+      renamed: [{ clerkId: '2', name: 'New Name', previousName: 'Old Name' }],
+      missing: [],
+    })
+  })
+
+  it('records a FAILED run without touching the stored baseline snapshot', async () => {
+    await recordStaffSyncRun({
+      venueId: 'v1',
+      source: 'MANUAL',
+      error: 'COULD NOT REACH SWIFTDOSNET',
+    })
+
+    expect(prisma.swiftPosStaffSyncRun.findFirst).not.toHaveBeenCalled()
+    const data = prisma.swiftPosStaffSyncRun.create.mock.calls[0][0].data
+    expect(data).toMatchObject({
+      status: 'FAILED',
+      error: 'COULD NOT REACH SWIFTDOSNET',
+    })
+    expect(data.clerks).toBeUndefined()
+    expect(data.changes).toBeUndefined()
+  })
+})
+
+describe('runVenueStaffSync', () => {
+  it('skips a venue already run on the same venue-local day when not forced', async () => {
+    prisma.swiftPosStaffSyncRun.findFirst.mockResolvedValue({
+      startedAt: new Date('2026-12-15T17:00:00.000Z'), // 06:00 on the 16th in NZDT
+    })
+
+    const result = await runVenueStaffSync('v1', {
+      source: 'CRON',
+      force: false,
+      now: new Date('2026-12-15T18:00:00.000Z'), // 07:00 on the 16th in NZDT
+    })
+
+    expect(result).toMatchObject({ status: 'SKIPPED', reason: 'ALREADY RAN TODAY' })
+    expect(fetchLookups).not.toHaveBeenCalled()
+    expect(prisma.swiftPosStaffSyncRun.create).not.toHaveBeenCalled()
+  })
+
+  it('records a FAILED run on a vendor failure but returns the refreshed status', async () => {
+    fetchLookups.mockRejectedValue(new Error('connection refused'))
+
+    const result = await runVenueStaffSync('v1', {
+      source: 'MANUAL',
+      force: true,
+      now: new Date('2026-12-15T18:00:00.000Z'),
+    })
+
+    expect(result).toMatchObject({
+      status: 'FAILED',
+      httpStatus: 502,
+      error: expect.stringContaining('COULD NOT REACH SWIFTDOSNET'),
+    })
+    expect(prisma.swiftPosStaffSyncRun.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'FAILED', source: 'MANUAL' }),
+      }),
+    )
+  })
+
+  it('records an OK run and returns the fresh clerks', async () => {
+    fetchLookups.mockResolvedValue({ clerks: [{ value: '1', text: 'Jane Doe' }] })
+
+    const result = await runVenueStaffSync('v1', {
+      source: 'MANUAL',
+      force: true,
+      now: new Date('2026-12-15T18:00:00.000Z'),
+    })
+
+    expect(result).toMatchObject({ status: 'OK', venueName: 'VENUE' })
+    if (result.status === 'OK') {
+      expect(result.clerks).toEqual([{ clerkId: '1', name: 'Jane Doe' }])
+      expect(result.run).toMatchObject({ source: 'MANUAL', status: 'OK', clerkCount: 1 })
+    }
+  })
+})
+
+describe('runSwiftPosStaffSyncAll', () => {
+  it('makes no network calls when no venue is configured', async () => {
+    prisma.venue.findMany.mockResolvedValue([])
+
+    const rows = await runSwiftPosStaffSyncAll({ now: new Date('2026-12-15T18:00:00.000Z') })
+
+    expect(rows).toEqual([])
+    expect(prisma.venue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          swiftPosBaseUrl: { not: null },
+          isActive: true,
+          isDemo: false,
+          deletedAt: null,
+        }),
+      }),
+    )
+    expect(fetchLookups).not.toHaveBeenCalled()
+  })
+
+  it('continues the other venues when one fails', async () => {
+    prisma.venue.findMany.mockResolvedValue([
+      VENUE,
+      { ...VENUE, id: 'v2', name: 'VENUE TWO' },
+    ])
+    fetchLookups
+      .mockRejectedValueOnce(new Error('connection refused'))
+      .mockResolvedValueOnce({ clerks: [{ value: '1', text: 'Jane Doe' }] })
+
+    const rows = await runSwiftPosStaffSyncAll({
+      force: true,
+      now: new Date('2026-12-15T18:00:00.000Z'),
+    })
+
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({ venueId: 'v1', result: { status: 'FAILED' } })
+    expect(rows[1]).toMatchObject({ venueId: 'v2', result: { status: 'OK' } })
+    expect(fetchLookups).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('audited link / unlink / create helpers', () => {
+  it('links with the clerk PIN, audits before/after and never stores the PIN', async () => {
+    const result = await linkClerkToStaff({
+      venueId: 'v1',
+      clerkId: '15',
+      clerkName: 'BEA HORAN',
+      staffId: 's1',
+      actorId: 'u1',
+      actorName: 'ADMIN ONE',
+    })
+
+    expect(result).toMatchObject({ ok: true, pinSet: true })
+    expect(prisma.staff.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { swiftPosId: '15', pin: 'hashed-pin', pinEncrypted: 'v1:encrypted' },
+      }),
+    )
+    const event = prisma.swiftPosStaffLinkEvent.create.mock.calls[0][0].data
+    expect(event).toMatchObject({
+      action: 'LINK',
+      actorId: 'u1',
+      actorName: 'ADMIN ONE',
+      pinSet: true,
+      beforeJson: { swiftPosId: null },
+      afterJson: { swiftPosId: '15' },
+    })
+    expect(JSON.stringify(event)).not.toContain('hashed-pin')
+    expect(JSON.stringify(event)).not.toContain('v1:encrypted')
+  })
+
+  it('keeps an existing PIN and audits the warning note', async () => {
+    prisma.staff.findMany.mockResolvedValue([staffRow({ pin: 'existing-hash' })])
+    bcrypt.compare.mockResolvedValue(false)
+
+    const result = await linkClerkToStaff({
+      venueId: 'v1',
+      clerkId: '15',
+      staffId: 's1',
+    })
+
+    expect(result).toMatchObject({ ok: true, pinSet: false, pinWarning: 'EXISTING PIN KEPT' })
+    expect(prisma.staff.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { swiftPosId: '15' } }),
+    )
+    expect(prisma.swiftPosStaffLinkEvent.create.mock.calls[0][0].data).toMatchObject({
+      pinSet: false,
+      note: 'EXISTING PIN KEPT',
+    })
+  })
+
+  it('uses the encrypted PIN fast path for a clash', async () => {
+    prisma.staff.findMany.mockResolvedValue([
+      staffRow(),
+      staffRow({ id: 's2', firstName: 'SAM', lastName: 'WILSON', pin: 'other-hash', pinEncrypted: 'v1:other' }),
+    ])
+    decryptSecret.mockImplementation((value) => (value === 'v1:other' ? '15' : null))
+
+    const result = await linkClerkToStaff({
+      venueId: 'v1',
+      clerkId: '15',
+      staffId: 's1',
+    })
+
+    expect(result).toMatchObject({
+      ok: true,
+      pinSet: false,
+      pinWarning: 'NO PIN SET — PIN 15 IS ALREADY IN USE BY SAM WILSON',
+    })
+    expect(bcrypt.compare).not.toHaveBeenCalled()
+    expect(prisma.staff.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { swiftPosId: '15' } }),
+    )
+    // The response can name the PIN; the audit note must mask it.
+    expect(prisma.swiftPosStaffLinkEvent.create.mock.calls[0][0].data.note).toBe(
+      'NO PIN SET — PIN **** IS ALREADY IN USE BY SAM WILSON',
+    )
+  })
+
+  it('unlinks and audits the previous clerk id', async () => {
+    prisma.staff.findFirst.mockResolvedValue(staffRow({ swiftPosId: '15' }))
+
+    const result = await unlinkStaff({ venueId: 'v1', staffId: 's1', actorId: 'u1' })
+
+    expect(result).toMatchObject({ ok: true })
+    expect(prisma.staff.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { swiftPosId: null } }),
+    )
+    expect(prisma.swiftPosStaffLinkEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'UNLINK',
+          clerkId: '15',
+          beforeJson: { swiftPosId: '15' },
+          afterJson: { swiftPosId: null },
+        }),
+      }),
+    )
+  })
+
+  it('creates a floor profile with the clerk PIN and audits it', async () => {
+    prisma.staff.findMany.mockResolvedValue([])
+
+    const result = await createStaffFromClerk({
+      venueId: 'v1',
+      clerkId: '15',
+      clerkName: 'NEW PERSON',
+      actorId: 'u1',
+    })
+
+    expect(result).toMatchObject({ ok: true })
+    expect(prisma.staff.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          firstName: 'NEW',
+          lastName: 'PERSON',
+          swiftPosId: '15',
+          pin: 'hashed-pin',
+          pinEncrypted: 'v1:encrypted',
+        }),
+      }),
+    )
+    expect(prisma.swiftPosStaffLinkEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: 'CREATE', clerkId: '15', pinSet: true }),
+      }),
+    )
+  })
+})

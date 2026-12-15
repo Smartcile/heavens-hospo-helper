@@ -11,6 +11,8 @@
 //   WEATHER SYNC    — hourly (venue-local), enabled venues only (#234)
 //   IVVY SYNC       — daily at 06:00, once per venue-local day (#233; iVvy bills
 //                     per call, so it must never run more often than daily)
+//   SWIFTPOS STAFF  — daily at 07:00, once per venue-local day (#311; snapshots
+//                     clerks only — it never links, creates or unlinks staff)
 //   BACKUP          — daily at the admin-set time (02:00 default), global
 //                     schedule persisted in BackupSettings (#296 Phase 2)
 //
@@ -23,6 +25,7 @@ export const EXPIRY_SCAN_HOUR = 3
 export const SWIFTPOS_HEALTH_HOUR = 4
 export const PARKING_HEALTH_HOUR = 5
 export const IVVY_SYNC_HOUR = 6
+export const SWIFTPOS_STAFF_SYNC_HOUR = 7
 /** The FTP claim-pipeline probe runs once per bucket of this many minutes. */
 export const CLAIM_PIPELINE_INTERVAL_MINUTES = 5
 
@@ -36,6 +39,8 @@ export interface CronState {
   lastWeatherSyncHour: string | null
   /** `YYYY-MM-DD` in DEFAULT_TIMEZONE — the once-a-day iVvy sync marker. */
   lastIvvySyncDate: string | null
+  /** `YYYY-MM-DD` in DEFAULT_TIMEZONE — the once-a-day SwiftPOS staff sync marker. */
+  lastSwiftPosStaffSyncDate: string | null
 }
 
 export interface DueJobs {
@@ -45,6 +50,7 @@ export interface DueJobs {
   claimPipeline: boolean
   weatherSync: boolean
   ivvySync: boolean
+  swiftPosStaffSync: boolean
 }
 
 // Local calendar date key, hour and minute for a timezone,
@@ -91,6 +97,8 @@ export function dueJobs(state: CronState, now: Date, timezone: string): DueJobs 
   const hourKey = `${dateKey}-${String(hour).padStart(2, '0')}`
   const weatherSync = state.lastWeatherSyncHour !== hourKey
   const ivvySync = hour >= IVVY_SYNC_HOUR && state.lastIvvySyncDate !== dateKey
+  const swiftPosStaffSync =
+    hour >= SWIFTPOS_STAFF_SYNC_HOUR && state.lastSwiftPosStaffSyncDate !== dateKey
 
   return {
     expiryScan,
@@ -99,6 +107,7 @@ export function dueJobs(state: CronState, now: Date, timezone: string): DueJobs 
     claimPipeline,
     weatherSync,
     ivvySync,
+    swiftPosStaffSync,
   }
 }
 
@@ -217,6 +226,24 @@ async function tick(state: CronState) {
     }
   }
 
+  if (due.swiftPosStaffSync) {
+    // Once per venue-local day; the persisted runs also dedupe a restart. It
+    // snapshots clerks only — it never links, creates or unlinks staff.
+    state.lastSwiftPosStaffSyncDate = localParts(now, timezone).dateKey
+    try {
+      const { runSwiftPosStaffSyncAll } = await import('@/lib/swiftpos-staff.server')
+      const results = await runSwiftPosStaffSyncAll({ now })
+      const statuses = results.map((row) =>
+        'result' in row ? row.result.status : ('FAILED' as const),
+      )
+      console.log(
+        `[internal-cron] swiftpos staff sync: ${statuses.filter((s) => s === 'OK').length} synced, ${statuses.filter((s) => s === 'FAILED').length} failed, ${statuses.filter((s) => s === 'SKIPPED').length} skipped`,
+      )
+    } catch (e) {
+      console.error('[internal-cron] swiftpos staff sync failed:', e)
+    }
+  }
+
   // Scheduled backups (#296 Phase 2). The due check reads the persisted
   // `BackupSettings.lastRunAt`, so every minute is safe and a restart never
   // repeats the day. A run already in progress is reported as BUSY, not thrown.
@@ -252,11 +279,12 @@ export function startInternalCron() {
     lastClaimPipelineSlot: null,
     lastWeatherSyncHour: null,
     lastIvvySyncDate: null,
+    lastSwiftPosStaffSyncDate: null,
   }
   globalThis.__hospoInternalCron = { started: true, state }
 
   console.log(
-    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, weather hourly, FTP claim pipeline every 5 minutes, scheduled backup per BackupSettings',
+    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, SwiftPOS staff sync 07:00, weather hourly, FTP claim pipeline every 5 minutes, scheduled backup per BackupSettings',
   )
   setInterval(() => {
     tick(state).catch((e) => console.error('[internal-cron] tick failed:', e))
