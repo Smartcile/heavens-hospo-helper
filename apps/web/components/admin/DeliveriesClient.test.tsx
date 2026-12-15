@@ -53,7 +53,7 @@ describe('DeliveriesClient', () => {
     render(<DeliveriesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
 
     expect(await screen.findByText('DELIVERIES')).toBeDefined()
-    expect(screen.getByText('BIDFOOD')).toBeDefined()
+    expect(await screen.findByText('BIDFOOD')).toBeDefined()
     expect(screen.getAllByText('PASS').length).toBeGreaterThan(0)
     expect(screen.getAllByText('FAIL').length).toBeGreaterThan(0)
     expect(screen.getByText(/1 FAILED LINE/)).toBeDefined() // failed-line alert link
@@ -67,6 +67,7 @@ describe('DeliveriesClient', () => {
     render(<DeliveriesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
 
     await screen.findByText('DELIVERIES')
+    expect(await screen.findByText('BIDFOOD')).toBeDefined()
     fireEvent.click(screen.getByText('+ NEW DELIVERY'))
 
     // Supplier + vehicle temp
