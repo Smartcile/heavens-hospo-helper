@@ -71,8 +71,8 @@ an unreachable target until it is re-saved.
 | Auth errors | `401 { error: "AUTH_REQUIRED" \| "AUTH_INVALID" }`, `403 { error: "SCOPE_DENIED" }` |
 
 Endpoints HHH consumes: `/api/version`, `/api/lookups`, `/api/products`,
-`/api/analytics/sales`, `/api/table-tracking/kitchen-dockets`. The connection
-check additionally probes **`/api/health`** (the vendor's own per-source
+`/api/analytics/sales`, `/api/analytics/covers`, `/api/table-tracking/kitchen-dockets`.
+The connection check additionally probes **`/api/health`** (the vendor's own per-source
 freshness verdict) with **`/api/status`** (`lastSyncAt`) as the fallback.
 `/api/diagnostics` is **not** part of the HHH contract and is never called.
 
@@ -162,7 +162,7 @@ The result is cached on the venue:
 | `swiftPosLastCheck` | JSON snapshot (`message`, `identity`, `counts`, `options`, `health`, `latencyMs`, `checkedAt`, `baseUrl`) |
 
 The snapshot also caches the **location and terminal lists** from
-`/api/lookups` (`options`), so the sales filter picker needs no extra POS call.
+`/api/lookups` (`options`), so the sales/covers filter pickers need no extra POS call.
 A snapshot cached before PR 3 has no `options` key — the picker then says
 `LOCATION/TERMINAL LIST NOT LOADED` until TEST CONNECTION (or the daily check)
 refreshes it.
@@ -286,8 +286,8 @@ writes; no token is revealed or managed from HHH.
 ### Auth errors
 
 Every call surfaces a vendor `401 { error: "AUTH_REQUIRED" | "AUTH_INVALID" }`
-or `403 { error: "SCOPE_DENIED" }` as a typed failure. The five admin surfaces
-(health, sales, staff, menu-links, dockets) return **502**
+or `403 { error: "SCOPE_DENIED" }` as a typed failure. The six admin surfaces
+(health, sales, covers, staff, menu-links, dockets) return **502**
 `AUTH FAILED — CHECK THE SWIFTPOS TOKEN` with `authFailed: true` (and
 `vendorCode`), never a generic reachability error and never the vendor body.
 DOCKETS stops its auto-refresh (default 5 s; venue setting 5–60 s) on an auth
@@ -374,14 +374,52 @@ COMPLETE`, a **BY LOCATION / TERMINAL** table, and the `PARTIAL` / `TRUNCATED`
 banners. The read-only drawdown runs on the merged set. The connection strip
 stays mounted above the section tabs.
 
+### Guest covers report (#310)
+
+`GET /api/admin/swiftpos/covers` (guard `ops.inventory.view`, venue via
+`resolveScopedVenueId`, identity/token guard before the cache) proxies
+SwiftDOSnet's `GET /api/analytics/covers`.
+
+- **Query:** `from`, `to` (`YYYY-MM-DD`; blank defaults to venue-local today;
+  date-only `to` includes the whole end day), single scalar filters `location`
+  (short 1–32767), `terminal`, `clerk` (int 1–2147483647), `table` (int
+  0–2147483647; 0 = counter/straight sale), `groupBy` (`day` default, `month`,
+  `dow`, `hour`, `location`, `terminal`, `clerk`) and an optional explicit
+  `compareFrom`/`compareTo` pair. Strict 400s: unsupported
+  `media`/`category`/`product` filters, unknown `groupBy`, repeated or comma
+  filters, invalid dates, and a lone, reversed, overlapping or unbounded
+  comparison. Validation runs before any vendor call.
+- **Response:** `{ groupBy, rows, totals, comparison, truncated }`. Rows carry
+  `key, label, adultCovers, childCovers, covers, receipts, coversPerReceipt,
+  gross, avgSpendPerCover`; ratios are `null` (rendered `—`) at a zero
+  denominator, never 0/NaN. `totals` covers the full filtered set independent of
+  the row cap. `truncated` applies only to location/terminal/clerk (cap 1,000,
+  covers-desc); temporal buckets are uncapped. `comparison` is derived by the
+  vendor from the previous window unless an explicit pair is supplied; match
+  rows by `key`.
+- **Covers semantics:** covers are a receipt-header fact. Counter and takeaway
+  receipts carry none, so never invent a head-count. Day/month/dow buckets use
+  the 05:00 trading window; `hour` is the receipt's local hour.
+- **Errors:** vendor 400 `{ error }` passes through as 400; 404 → 502
+  `COVERS REPORT NOT AVAILABLE ON THIS SWIFTDOSNET BUILD`; 500/502/network →
+  502 unavailable (never an empty report); 401/403 → the shared auth mapping.
+- **UI:** Settings → SWIFT POS → COVERS (`SwiftPosCoversPanel`) — date range,
+  groupBy, location/terminal selects from cached lookups, clerk/table inputs,
+  optional compare dates, RUN/REFRESH, summary, comparison block, rows table
+  with previous/delta columns, empty state, truncated warning, LAST UPDATED and
+  inline validation errors. Read-only; no new token.
+
 ### Shared vendor response cache (#374)
 
-Both vendor data routes wrap only the SwiftDOSnet read in a short in-process TTL
+The vendor data routes wrap only the SwiftDOSnet read in a short in-process TTL
 cache (`lib/server-ttl-cache.ts`, `lib/swiftpos-route-cache.server.ts`):
 
 - **Sales** (`GET /api/admin/swiftpos/sales`): **~60 s**. Partial/truncated
   reports are cached too so repeated polls do not hammer a degraded POS; their
   `partial`/`truncated` flags and the original fetch time are preserved.
+- **Covers** (`GET /api/admin/swiftpos/covers`): **~60 s**. Only successful
+  reads are cached (vendor 400/404/502 failures are never stored); `truncated`
+  reports are preserved with the original `fetchedAt` and a `cached` flag.
 - **Dockets** (`GET /api/admin/swiftpos/dockets`): **~4 s**; the cached payload
   keeps its original `from`/`to`/`generatedAt`/`fetchedAt` and its
   `freshness` marker. The best-effort `/api/health` probe behind `freshness` is
@@ -454,7 +492,7 @@ shared cache keeps several browsers to roughly one vendor read per window.
    identity, the lookups counts and the health line. `LAST CHECKED` should say
    `JUST NOW`; the daily 04:00 check keeps it fresh afterwards. This also loads
    the location/terminal filter list.
-5. SALES / STAFF SYNC / MENU LINKS / DOCKETS work as before. Optionally set
+5. SALES / COVERS / STAFF SYNC / MENU LINKS / DOCKETS work as before. Optionally set
    **DOCKET REFRESH (S)** (default 5, range 5–60) for the kitchen dockets poll.
 6. Rotation: use the **TOKEN ROTATION** panel and follow §5.
 
@@ -590,7 +628,10 @@ On the HHH node and on the venue NUC:
   With a stale/unknown `/api/health` source (or only some sources unreadable)
   the strip is amber `ATTENTION`, never green; every expected source unreadable
   is red `DATA UNAVAILABLE`.
-- Lookups counts render; STAFF SYNC, MENU LINKS, DOCKETS and SALES all answer.
+- Lookups counts render; STAFF SYNC, MENU LINKS, DOCKETS, SALES and COVERS all
+  answer. COVERS on a short range renders rows/totals with null ratios as `—`;
+  an overlapping compare window is a 400; a missing `/api/analytics/covers`
+  endpoint answers 502 `COVERS REPORT NOT AVAILABLE ON THIS SWIFTDOSNET BUILD`.
   A negative-quantity docket line (a vendor reversal) is never rendered as an
   ordered item — the card reports `N REVERSALS HIDDEN`, and a docket with only
   reversals does not appear. DOCKETS auto-refreshes every 5 s (or the saved
@@ -623,7 +664,7 @@ On the HHH node and on the venue NUC:
   close-out only.
 - Evidence (2026-12-09 #221 smoke test): identity `OK` with `AUTH TOKEN`;
   `/api/version`; no-token `401`; read-token scope — `200` on `/api/lookups`,
-  `403` on `/api/settings`; `/api/health` fresh; sales/staff/menu-links/dockets
+  `403` on `/api/settings`; `/api/health` fresh; sales/covers/staff/menu-links/dockets
   all answer through the token; `/` returns `404` through the filter;
   failure/recovery (filter stopped → `UNREACHABLE`/red, restarted → green);
   rotation (`hhh-b` saved before `hhh-a` removed, no outage).
@@ -650,9 +691,11 @@ no live venue data leaves the site.
 - Tailscale payloads are end-to-end encrypted between the two nodes; the
   coordination service sees metadata only. Use self-hosted Headscale for the
   no-third-party option.
-- Sales/docket dates follow SwiftDOSnet's wall clock; the app assumes it matches
+- Sales/docket/covers dates follow SwiftDOSnet's wall clock; the app assumes it matches
   the venue timezone. Docket freshness is the vendor `tabletracking` mirror
-  state, not per-call provenance (see §6).
+  state, not per-call provenance (see §6). Covers are a receipt-header fact —
+  counter and takeaway receipts carry none; day/month/dow buckets use the
+  vendor's 05:00 trading window.
 - A multi-location report is capped (16 calls, 4 at a time) and partial-aware.
   The vendor has no rate limiting in v1, so HHH keeps its own discipline.
 - The dashboard **LIVE STAFF** widget (#369) reads clerk sales

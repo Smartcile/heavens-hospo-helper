@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   PRODUCT_MAX_PAGES,
   fetchClerkSales,
+  fetchCoversReport,
   fetchKitchenDockets,
   fetchLookups,
   fetchProductSales,
@@ -12,6 +13,7 @@ import {
   SwiftPosHttpError,
 } from '@/lib/swiftpos.server'
 import { SWIFTPOS_AUTH_FAILED_MESSAGE } from '@/lib/swiftpos-connection'
+import type { CoversQuery } from '@/lib/swiftpos-covers'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -408,5 +410,123 @@ describe('fetchClerkSales', () => {
     )
     expect(isSwiftPosAuthFailure(outage)).toBe(false)
     expect((outage as Error).message).toContain('SQL is down')
+  })
+})
+
+describe('fetchCoversReport', () => {
+  const TOKEN = 'sdos_CoversBearerToken1234'
+  const CONNECTION = {
+    baseUrl: 'http://swift:5080',
+    authMode: 'TOKEN' as const,
+    authToken: TOKEN,
+  }
+  const QUERY: CoversQuery = {
+    from: '2026-11-01',
+    to: '2026-11-30',
+    groupBy: 'location',
+    location: 1,
+    terminal: 5,
+    clerk: 2,
+    table: 0,
+    compareFrom: '2026-10-01',
+    compareTo: '2026-10-31',
+  }
+
+  it('calls /api/analytics/covers with the shared query params, Bearer header and parsed report', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      return Promise.resolve(
+        jsonResponse({
+          groupBy: 'location',
+          rows: [
+            {
+              key: '1',
+              label: 'MAIN BAR',
+              adultCovers: 10,
+              childCovers: 2,
+              covers: 12,
+              receipts: 5,
+              coversPerReceipt: 2.4,
+              gross: 240,
+              avgSpendPerCover: 20,
+            },
+            {
+              key: '2',
+              label: 'UPSTAIRS',
+              adultCovers: 0,
+              childCovers: 0,
+              covers: 0,
+              receipts: 0,
+              coversPerReceipt: null,
+              gross: 0,
+              avgSpendPerCover: null,
+            },
+          ],
+          totals: {
+            key: 'TOTAL',
+            label: 'Total',
+            adultCovers: 10,
+            childCovers: 2,
+            covers: 12,
+            receipts: 5,
+            coversPerReceipt: 2.4,
+            gross: 240,
+            avgSpendPerCover: 20,
+          },
+          comparison: null,
+          truncated: true,
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const report = await fetchCoversReport(CONNECTION, QUERY)
+
+    expect(calls).toHaveLength(1)
+    const url = new URL(calls[0].url)
+    expect(url.pathname).toBe('/api/analytics/covers')
+    expect(url.searchParams.get('groupBy')).toBe('location')
+    expect(url.searchParams.get('from')).toBe('2026-11-01')
+    expect(url.searchParams.get('to')).toBe('2026-11-30')
+    expect(url.searchParams.get('location')).toBe('1')
+    expect(url.searchParams.get('terminal')).toBe('5')
+    expect(url.searchParams.get('clerk')).toBe('2')
+    expect(url.searchParams.get('table')).toBe('0')
+    expect(url.searchParams.get('compareFrom')).toBe('2026-10-01')
+    expect(url.searchParams.get('compareTo')).toBe('2026-10-31')
+    expect(calls[0].url).not.toContain(TOKEN)
+    const headers = (calls[0].init?.headers ?? {}) as Record<string, string>
+    expect(headers.Authorization).toBe(`Bearer ${TOKEN}`)
+    expect(report.groupBy).toBe('location')
+    expect(report.truncated).toBe(true)
+    expect(report.rows).toHaveLength(2)
+    expect(report.rows[1].coversPerReceipt).toBeNull()
+    expect(report.rows[1].avgSpendPerCover).toBeNull()
+    expect(report.comparison).toBeNull()
+  })
+
+  it('surfaces the vendor 400 { error } detail on the typed error', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ error: 'media is not supported for covers' }, 400)),
+    ) as unknown as typeof fetch
+
+    const failure = await fetchCoversReport(CONNECTION, QUERY).catch((e: unknown) => e)
+    expect(failure).toBeInstanceOf(SwiftPosHttpError)
+    expect((failure as SwiftPosHttpError).status).toBe(400)
+    expect(isSwiftPosAuthFailure(failure)).toBe(false)
+    expect((failure as Error).message).toContain('media is not supported for covers')
+  })
+
+  it('maps a 401 to a typed auth error without echoing the vendor body', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ error: 'AUTH_INVALID', detail: 'secret detail' }, 401)),
+    ) as unknown as typeof fetch
+
+    const failure = await fetchCoversReport(CONNECTION, QUERY).catch((e: unknown) => e)
+    expect(failure).toBeInstanceOf(SwiftPosHttpError)
+    expect((failure as SwiftPosHttpError).authCode).toBe('AUTH_INVALID')
+    expect(isSwiftPosAuthFailure(failure)).toBe(true)
+    expect((failure as Error).message).not.toContain('secret detail')
+    expect((failure as Error).message).not.toContain('AUTH_INVALID')
   })
 })

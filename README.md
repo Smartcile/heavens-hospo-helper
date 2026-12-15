@@ -568,8 +568,8 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   or `TOKEN`; saving a new token overwrites the old one, leaving the field blank
   keeps it, and **CLEAR TOKEN** removes it. Every call carries
   `Authorization: Bearer <token>`; a rejected token shows
-  `AUTH FAILED — CHECK THE SWIFTPOS TOKEN` on health, sales, staff, menu links
-  and dockets (dockets pause their 30 s refresh). Rotation uses two vendor
+  `AUTH FAILED — CHECK THE SWIFTPOS TOKEN` on health, sales, covers, staff, menu
+  links and dockets (dockets pause their 30 s refresh). Rotation uses two vendor
   tokens (`hhh-a` / `hhh-b`) — see [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md) §5.
 - **SALES** — pull a date range and see matched/unmatched products plus the
   stock drawdown. Read-only; nothing is deducted. **Locations & terminals** can
@@ -578,6 +578,11 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   table. A failed combination is shown as partial and left out of the totals, and
   a report that hits the POS 1,000-row cap or a range wider than 31 days is never
   presented as complete.
+- **COVERS** — guest covers from SwiftDOSnet `/api/analytics/covers` for a
+  date range, grouped by day / month / day of week / hour / location / terminal /
+  clerk, with optional location/terminal/clerk/table filters, an optional
+  comparison window and a previous/delta table. Covers are a receipt-header
+  fact (counter and takeaway receipts carry none); null ratios show as `—`.
 - **STAFF SYNC** — pull the POS clerks and LINK them to staff (setting
   `Staff.swiftPosId`, and the worker PIN from the clerk id when the staff has no
   PIN) or CREATE a floor profile (clerk number as the PIN).

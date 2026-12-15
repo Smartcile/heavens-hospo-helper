@@ -1025,4 +1025,28 @@ describe('SwiftPosSalesClient', () => {
     )
     await waitFor(() => expect(input.value).toBe('30'))
   })
+
+  it('opens the COVERS tab with the cached lookup options and hides SALES', async () => {
+    useFetch({ health: { snapshot: snapshot('OK') } })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('● CONNECTED')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'COVERS' }))
+
+    await waitFor(() => expect(screen.getByText('↻ RUN COVERS')).toBeTruthy())
+    expect(screen.queryByText('↻ RUN — PULL + DRAWDOWN')).toBeNull()
+    expect(screen.getByText('MAIN BAR (1)')).toBeTruthy()
+    expect(screen.getByText('TILL 5 (5)')).toBeTruthy()
+  })
+
+  it('hides the COVERS panel under ALL VENUES', async () => {
+    useFetch({ health: { snapshot: snapshot('OK') } })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)
+    await waitFor(() => expect(screen.getByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'COVERS' }))
+    await waitFor(() => expect(screen.queryByText('↻ RUN COVERS')).toBeNull())
+  })
 })
