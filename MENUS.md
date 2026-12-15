@@ -783,6 +783,46 @@ yet**:
   A transient failure keeps the last good data and shows `REFRESH FAILED —
   SHOWING HH:mm DATA`; the header shows `LAST UPDATED HH:mm`.
 
+### Built (trading day + scheduled morning pull, 2026-12 — #123)
+
+- **Per-venue settings.** `Venue.swiftPosTradingDayStart` (`HH:mm`, default
+  `06:00`) and `Venue.swiftPosSalesPullTime` (`HH:mm`, default `06:05`),
+  editable in **Settings → SWIFT POS → SALES** (HH:mm validated, blank → default,
+  malformed → 422). A saved SwiftDOSnet URL is the opt-in (no enable toggle).
+- **Trading-day range.** Blank `from`/`to` on `GET /api/admin/swiftpos/sales`
+  default to the venue's current trading day (`TRADING DAY <date> · 06:00–06:00`)
+  instead of calendar today; explicit dates are unchanged. Pure helpers in
+  `lib/swiftpos-trading-day.ts` (venue-local clock via `Intl`, DST/month/year
+  rollovers, `tradingDayKey`, `lastCompletedTradingDayKey`, `isSalesPullDue`,
+  caption + time normalisers). The vendor `from`/`to` stay date-only, so HHH
+  picks the day key but cannot re-bucket 00:00–06:00 lines — verify against
+  SwiftPOS's 06:00 day-end report in the #221 smoke test.
+- **Run log + cache.** Additive `SwiftPosSalesRun` (`RUNNING | COMPLETE |
+  PARTIAL | FAILED`, unique `[venueId, tradingDay]`, soft delete, attempts,
+  duration/calls/warnings/error, `triggeredBy CRON|MANUAL`, actor, shaped
+  `report` JSON). One row per day is the idempotency claim (unique insert or
+  conditional `updateMany` reclaim of a stale `RUNNING` row older than 30 min,
+  max 2 attempts). Manual RETRY re-runs `FAILED`/`PARTIAL` in place and keeps
+  the last good report; `COMPLETE` returns **409 `ALREADY PULLED`**. `FAILED`
+  is never auto-retried.
+- **Scheduler.** Internal cron every tick (self-gated from the DB per venue):
+  due at the venue-local pull time, pulls the just-closed trading day
+  (`from = to = lastCompletedTradingDayKey`), catches up one missing day per
+  tick within 7 days, skips demo/inactive/no-URL venues, isolates failures,
+  makes no calls when none are configured. External fallback:
+  `GET/POST /api/cron/swiftpos-sales` (`CRON_SECRET`, `?force=1` bypasses the
+  pull-time gate only). Routes: `GET/POST /api/admin/swiftpos/sales/runs`
+  (`ops.inventory.view`, MANAGER venue-locked) for history/state + manual RETRY.
+- **UI + dashboard.** SALES shows the TRADING DAY / SALES PULL TIME editor, a
+  LAST PULL strip (status, trading day, finished age, calls, duration, warnings,
+  error, RETRY) and the stored morning report on open with an `AS PULLED <time>`
+  badge. Dashboard ATTENTION adds `SWIFT POS SALES — <error>` (red for FAILED,
+  amber for PARTIAL/TRUNCATED or a missing day once the venue has history;
+  suppressed while `SWIFT POS LINK` is showing; quiet on a never-run venue).
+- **Shared builder.** `buildSalesReportPayload()` in `lib/swiftpos-sales.server.ts`
+  shapes the manual route and scheduled pull from the same code; nothing is
+  written to SwiftDOSnet or stock. Deploy: additive `db push` only, no backfill.
+
 ### Still to do
 
 1. **Tailscale onboarding + API-only filter** documented (§8 of
@@ -792,11 +832,12 @@ yet**:
    are built; day-close posting, reversal, the ON HAND column and the
    `ops.inventory.movements` / `ops.inventory.adjust` grants are not. Nothing
    mutates `totalQty` (it stays the physical count).
-3. **Trading-day window** — SwiftPOS uses a 06:00 start-of-day; the pull
-   currently uses calendar dates from/to (#123).
-4. **Schedule the pull** (internal cron) so drawdown is ready each morning
-   (#123). The 04:00 job is a connection check only, not a sales pull.
-5. **Repeatable `location`** — flip `REPEATABLE_LOCATION` in the sales route once
+3. **Vendor day boundary** — the trading-day setting and pull are built (#123),
+   but SwiftDOSnet's `from`/`to` are date-only, so HHH cannot re-bucket
+   00:00–06:00 lines. The 06:00 day-boundary check remains a #221 smoke-test
+   follow-up; if the vendor is calendar-date only, raise a paired SwiftDOSnet
+   issue for a trading-day offset / time params.
+4. **Repeatable `location`** — flip `REPEATABLE_LOCATION` in the sales route once
    the vendor ships `?location=1&location=2`, so a multi-location report is one
    call per terminal instead of one per combination.
 

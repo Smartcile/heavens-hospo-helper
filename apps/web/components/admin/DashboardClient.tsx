@@ -79,6 +79,15 @@ interface WidgetExtra {
   training: { summary: { green: number; yellow: number; red: number }; onShiftActionNeeded: number } | null
   parkingHealth: { ok: boolean; stale: boolean; message: string } | null
   swiftPosHealth: { ok: boolean; stale: boolean; message: string } | null
+  /** Morning SwiftPOS sales pull state (#123); omitted when nothing is wrong. */
+  swiftPosSalesHealth?: {
+    tone: 'DANGER' | 'WARN'
+    message: string
+    tradingDay: string | null
+    lastRunStatus: string | null
+    lastRunAt: string | null
+    lastError: string | null
+  } | null
   backupHealth: {
     enabled: boolean
     lastRunAt: string | null
@@ -394,6 +403,11 @@ export function DashboardClient({ role }: { role: string }) {
         // into `ok: false`, so this never warns on a never-configured venue.
         const swiftPosWarning =
           extra?.swiftPosHealth && !extra.swiftPosHealth.ok ? extra.swiftPosHealth : null
+        // Morning SwiftPOS sales pull (#123): red for FAILED, amber for
+        // PARTIAL/TRUNCATED or a missing day once the venue has run history.
+        // Suppressed while the SWIFT POS LINK warning already explains it.
+        const swiftPosSalesWarning =
+          !swiftPosWarning && extra?.swiftPosSalesHealth ? extra.swiftPosSalesHealth : null
         // Scheduled backups (#296 Phase 2): only present for ADMIN sessions.
         // A failure is red only while the schedule is enabled or the last run
         // is recent — a stale failure on a disabled schedule must not stick
@@ -434,6 +448,7 @@ export function DashboardClient({ role }: { role: string }) {
           pending === 0 &&
           !parkingWarning &&
           !swiftPosWarning &&
+          !swiftPosSalesWarning &&
           !backupFailure &&
           !backupWarning &&
           roomClashCount === 0 &&
@@ -455,7 +470,7 @@ export function DashboardClient({ role }: { role: string }) {
             </Panel>
           )
         }
-        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || Boolean(backupFailure) || roomClashCount > 0 || licenceExpired > 0 || weatherBad.length > 0
+        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || swiftPosSalesWarning?.tone === 'DANGER' || Boolean(backupFailure) || roomClashCount > 0 || licenceExpired > 0 || weatherBad.length > 0
         return (
           <Panel padding="lg" className={`${danger ? 'status-bar-danger' : 'status-bar-warning'} h-full`}>
             <p className={`font-mono text-sm uppercase tracking-wider ${danger ? 'text-danger' : 'text-warning'}`}>
@@ -484,6 +499,15 @@ export function DashboardClient({ role }: { role: string }) {
             {swiftPosWarning && (
               <p className="font-mono text-xs text-danger mt-1">
                 SWIFT POS LINK — {swiftPosWarning.message}
+              </p>
+            )}
+            {swiftPosSalesWarning && (
+              <p
+                className={`font-mono text-xs mt-1 ${
+                  swiftPosSalesWarning.tone === 'DANGER' ? 'text-danger' : 'text-warning'
+                }`}
+              >
+                SWIFT POS SALES — {swiftPosSalesWarning.message}
               </p>
             )}
             {backupFailure && (

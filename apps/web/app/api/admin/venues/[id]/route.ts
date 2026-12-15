@@ -6,6 +6,10 @@ import { resolveAvailabilityPresets, parseAvailabilityCutoff } from '@/lib/avail
 import { parseVenueWorkerSessionMinutes } from '@/lib/worker-session-timeout'
 import { normaliseSwiftPosBaseUrl, normaliseSwiftPosAuthMode, normaliseSwiftPosToken } from '@/lib/swiftpos-connection'
 import { parseDocketRefreshSeconds } from '@/lib/swiftpos-dockets'
+import {
+  normaliseSwiftPosSalesPullTime,
+  normaliseSwiftPosTradingDayStart,
+} from '@/lib/swiftpos-trading-day'
 import { encryptSecret } from '@/lib/secret-encryption.server'
 import { publicSwiftPosVenue } from '@/lib/swiftpos-auth.server'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
@@ -30,7 +34,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   const body = await req.json()
-  const { name, address, timezone, isActive, loadedRosterUrl, googleCalendarUrl, icalFeedUrl, calendarImportEnabled, swiftPosBaseUrl, swiftPosAuthMode, swiftPosAuthToken, clearSwiftPosAuthToken, swiftPosDocketRefreshSeconds, externalRefreshMinutes, availabilityLockDays, availabilityCutoff, availabilityPresets, staffCanDeleteAvailabilityComments, workerSessionTimeoutMinutes, sharingEnabled, sharedWooVenueId, sharedIvvyVenueId, latitude, longitude, locationLabel, weatherEnabled } = body
+  const { name, address, timezone, isActive, loadedRosterUrl, googleCalendarUrl, icalFeedUrl, calendarImportEnabled, swiftPosBaseUrl, swiftPosAuthMode, swiftPosAuthToken, clearSwiftPosAuthToken, swiftPosDocketRefreshSeconds, swiftPosTradingDayStart, swiftPosSalesPullTime, externalRefreshMinutes, availabilityLockDays, availabilityCutoff, availabilityPresets, staffCanDeleteAvailabilityComments, workerSessionTimeoutMinutes, sharingEnabled, sharedWooVenueId, sharedIvvyVenueId, latitude, longitude, locationLabel, weatherEnabled } = body
 
   const data: Record<string, unknown> = {}
   // Integration settings — editable by an admin or the venue's own manager.
@@ -117,6 +121,28 @@ export async function PUT(req: NextRequest, { params }: Params) {
     const parsed = parseDocketRefreshSeconds(swiftPosDocketRefreshSeconds)
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
     data.swiftPosDocketRefreshSeconds = parsed.seconds
+  }
+  // Trading day + scheduled sales pull (#123): strict HH:mm; blank falls back
+  // to the defaults (06:00 / 06:05), malformed input is a 422 with no write.
+  if (swiftPosTradingDayStart !== undefined) {
+    const parsed = normaliseSwiftPosTradingDayStart(swiftPosTradingDayStart)
+    if (parsed === null) {
+      return NextResponse.json(
+        { error: 'TRADING DAY START MUST BE HH:MM (00:00–23:59)' },
+        { status: 422 },
+      )
+    }
+    data.swiftPosTradingDayStart = parsed
+  }
+  if (swiftPosSalesPullTime !== undefined) {
+    const parsed = normaliseSwiftPosSalesPullTime(swiftPosSalesPullTime)
+    if (parsed === null) {
+      return NextResponse.json(
+        { error: 'SALES PULL TIME MUST BE HH:MM (00:00–23:59)' },
+        { status: 422 },
+      )
+    }
+    data.swiftPosSalesPullTime = parsed
   }
   if (externalRefreshMinutes !== undefined) data.externalRefreshMinutes = Number(externalRefreshMinutes) || 0
 

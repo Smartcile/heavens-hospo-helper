@@ -11,6 +11,9 @@ import { prisma } from '@hospo-ops/db'
 import { fetchProductSales, isSwiftPosAuthFailure, swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import { swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
+import { matchSalesToItems, salesRangeWarning } from '@/lib/swiftpos'
+import { computeSwiftPosConsumption } from '@/lib/swiftpos-consumption.server'
+import { summariseServes } from '@/lib/menu-serves'
 import {
   SWIFTPOS_REPEATABLE_LOCATION,
   SWIFTPOS_REPORT_CONCURRENCY,
@@ -180,5 +183,118 @@ export async function runSwiftPosSalesReport(options: {
     results,
     combined,
     durationMs,
+  }
+}
+
+/**
+ * Shape a successful vendor report into the admin JSON payload (local product
+ * matching, per-call group rows, warnings and optional best-effort drawdown).
+ * Shared by the manual sales route and the scheduled pull (#123) so both
+ * produce the exact same report structure and never drift.
+ */
+export async function buildSalesReportPayload(options: {
+  venueId: string
+  from: string
+  to: string
+  report: SwiftPosSalesReportSuccess
+  locations?: readonly number[]
+  terminals?: readonly number[]
+  drawdown?: boolean
+  /** Vendor read time in epoch ms; defaults to now. */
+  fetchedAt?: number
+}) {
+  const { venueId, from, to, report } = options
+  const { combined, durationMs } = report
+
+  const items = await prisma.menuItem.findMany({
+    where: { venueId, deletedAt: null },
+    select: {
+      id: true,
+      name: true,
+      swiftPosId: true,
+      serves: {
+        where: { deletedAt: null },
+        orderBy: { sortOrder: 'asc' },
+        select: {
+          method: true,
+          label: true,
+          qty: true,
+          uom: { select: { name: true } },
+          recipe: { select: { name: true } },
+          inventoryItem: { select: { name: true } },
+        },
+      },
+    },
+  })
+
+  const match = matchSalesToItems(combined.sales, items)
+  const servesById = new Map(items.map((i) => [i.id, summariseServes(i.serves)]))
+
+  // Per-call rows stay separate for the UI; only the merged set feeds the match
+  // and the drawdown, so a sold-everywhere product is never double-counted.
+  const groups = combined.groups.map((group) => {
+    const groupMatch = matchSalesToItems(group.sales, items)
+    return {
+      label: group.label,
+      locationId: group.locationId,
+      locationName: group.locationName,
+      terminalId: group.terminalId,
+      terminalName: group.terminalName,
+      ok: group.ok,
+      error: group.error,
+      truncated: group.truncated,
+      totalQty: group.totalQty,
+      matchedQty: groupMatch.matchedQty,
+      matchedCount: groupMatch.matched.length,
+      unmatchedCount: groupMatch.unmatched.length,
+      rows: group.rowCount,
+    }
+  })
+
+  const warnings = [salesRangeWarning(from, to)].filter((w): w is string => Boolean(w))
+
+  // ?drawdown=1 (and the scheduled morning pull) expands every matched sale
+  // through its serves into the stock it would consume. Best-effort: a
+  // consumption failure must not lose the sales report itself.
+  let consumption: Awaited<ReturnType<typeof computeSwiftPosConsumption>> | null = null
+  if (options.drawdown) {
+    try {
+      consumption = await computeSwiftPosConsumption(venueId, combined.sales)
+    } catch {
+      consumption = null
+    }
+  }
+
+  const locations = [...(options.locations ?? [])]
+  const terminals = [...(options.terminals ?? [])]
+  return {
+    from,
+    to,
+    fetchedAt: new Date(options.fetchedAt ?? Date.now()).toISOString(),
+    products: items.length,
+    mapped: items.filter((i) => i.swiftPosId).length,
+    totalQty: match.totalQty,
+    matchedQty: match.matchedQty,
+    matched: match.matched.map((m) => ({
+      ...m,
+      serveSummary: m.itemId ? servesById.get(m.itemId) ?? null : null,
+    })),
+    unmatched: match.unmatched,
+    // A SwiftPOS code carried by several local products is surfaced, never
+    // resolved by silently picking one (the MENU LINKS rule).
+    duplicates: match.duplicates,
+    ambiguous: match.ambiguous,
+    // Multi-location detail (PR 3). `complete` is false whenever a combination
+    // failed or a call was truncated, so the total is never presented as whole.
+    filter: { locations, terminals },
+    calls: combined.calls,
+    durationMs,
+    partial: combined.partial,
+    truncated: combined.truncated,
+    complete: combined.complete,
+    groups,
+    failures: groups.filter((group) => !group.ok),
+    warnings,
+    ...(consumption ? { consumption } : {}),
   }
 }

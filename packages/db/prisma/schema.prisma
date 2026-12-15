@@ -434,6 +434,10 @@ model Venue {
   swiftPosLastCheckAt    DateTime?
   swiftPosLastCheckOk    Boolean?
   swiftPosLastCheck      Json?
+  // Trading day + scheduled sales pull (#123). Additive: legacy/blank values
+  // resolve to the defaults on read; HH:mm validated on PUT /api/admin/venues/[id].
+  swiftPosTradingDayStart String  @default("06:00")
+  swiftPosSalesPullTime   String  @default("06:05")
   externalRefreshMinutes Int       @default(0) // 0 = manual refresh only
   lastExternalSyncAt     DateTime? // last successful calendar import
   // Roster availability cut-off: staff cannot add/edit availability on dates
@@ -591,6 +595,7 @@ model Venue {
   automationRecordClaims  AutomationRecordClaim[]
   swiftPosStaffSyncRuns   SwiftPosStaffSyncRun[]
   swiftPosStaffLinkEvents SwiftPosStaffLinkEvent[]
+  swiftPosSalesRuns       SwiftPosSalesRun[]
 }
 
 // One read-only iVvy connection per HHH venue (#233). HHH only ever reads
@@ -6617,6 +6622,48 @@ model SwiftPosStaffSyncRun {
 
   venue Venue @relation(fields: [venueId], references: [id])
 
+  @@index([venueId, startedAt])
+}
+
+// --- SWIFTPOS SALES PULL + TRADING DAY (#123) ---
+// One row per venue per trading day: the morning sales pull's idempotency
+// claim and report cache. `status` RUNNING | COMPLETE | PARTIAL | FAILED;
+// `report` holds the exact sales payload from `buildSalesReportPayload` (null
+// until a run succeeds; a failed retry never clears a previous good report).
+// `@@unique([venueId, tradingDay])` spans soft-deleted rows, so a soft-deleted
+// row is revived in place rather than duplicated.
+enum SwiftPosSalesRunStatus {
+  RUNNING
+  COMPLETE
+  PARTIAL
+  FAILED
+}
+
+model SwiftPosSalesRun {
+  id            String   @id @default(uuid())
+  venueId       String
+  tradingDay    DateTime @db.Date
+  status        SwiftPosSalesRunStatus
+  attempts      Int      @default(1)
+  startedAt     DateTime @default(now())
+  finishedAt    DateTime?
+  durationMs    Int?
+  calls         Int?
+  complete      Boolean  @default(false)
+  partial       Boolean  @default(false)
+  truncated     Boolean  @default(false)
+  warnings      String[] @default([])
+  error         String?
+  triggeredBy   String // CRON | MANUAL
+  triggeredById String? // attribution only (a plain Staff id)
+  report        Json?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  deletedAt     DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, tradingDay])
   @@index([venueId, startedAt])
 }
 

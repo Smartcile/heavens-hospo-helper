@@ -577,7 +577,15 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   4 at a time) merged by product code, with combined totals plus a per-call
   table. A failed combination is shown as partial and left out of the totals, and
   a report that hits the POS 1,000-row cap or a range wider than 31 days is never
-  presented as complete.
+  presented as complete. The venue sets its **trading-day start** (default 06:00)
+  and **sales pull time** (default 06:05) per venue: blank dates use the current
+  trading day instead of calendar today, and a scheduled morning pull fetches the
+  just-closed trading day into `SwiftPosSalesRun` (one row per venue + day, the
+  cached report and idempotency claim). A failed pull shows in dashboard
+  ATTENTION and the SALES **LAST PULL** strip with a manual **RETRY** (no
+  auto-retry; a crashed `RUNNING` row is reclaimed once). Vendor `from`/`to` are
+  date-only, so HHH picks the day but cannot re-bucket 00:00–06:00 lines (see
+  [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md) §6).
 - **COVERS** — guest covers from SwiftDOSnet `/api/analytics/covers` for a
   date range, grouped by day / month / day of week / hour / location / terminal /
   clerk, with optional location/terminal/clerk/table filters, an optional
@@ -818,7 +826,7 @@ for plain compose). Everything else is derived automatically.
 | `DB_DATA` | No | `postgres_data` | Where PostgreSQL stores its data. Default is a named Docker volume (auto-scoped per stack). Set to a host path (e.g. `/mnt/data/db`) for a bind mount |
 | `UPLOADS_DATA` | No | `uploads_data` | Where task photos / uploads are stored. Default is a named Docker volume (auto-scoped per stack). Set to a host path (e.g. `/mnt/data/uploads`) for a bind mount |
 | `WORKER_SESSION_EXPIRY_MINUTES` | No | `15` | Fallback worker idle timeout when a venue leaves its WORKER SESSION setting blank/0 |
-| `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, daily iVvy sync at 06:00, daily SwiftPOS staff snapshot at 07:00, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather`, `/api/cron/ivvy` and `/api/cron/swiftpos-staff` cover weather, iVvy and the clerk snapshot) |
+| `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, daily iVvy sync at 06:00, daily SwiftPOS staff snapshot at 07:00, per-venue SwiftPOS sales pull at each venue's pull time, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather`, `/api/cron/ivvy`, `/api/cron/swiftpos-staff` and `/api/cron/swiftpos-sales` cover weather, iVvy, the clerk snapshot and the sales pull) |
 | `CRON_SECRET` | No | — | Bearer token for the `/api/cron/*` endpoints — only needed for external schedulers or manual triggers |
 | `AUTOMATION_SECRET_BROKER` | No | `none` | `none` disables the supplier-document automation secret broker. `vaultwarden` resolves portal logins from the optional Vaultwarden stack (`docker-compose.vaultwarden.yml`). Fails closed |
 | `VAULTWARDEN_URL` | No | — | URL the app uses to reach the Vaultwarden vault (private TLS hostname or `http://<instance>-vaultwarden:80`). Must be http(s) |

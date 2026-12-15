@@ -13,6 +13,8 @@
 //                     per call, so it must never run more often than daily)
 //   SWIFTPOS STAFF  — daily at 07:00, once per venue-local day (#311; snapshots
 //                     clerks only — it never links, creates or unlinks staff)
+//   SWIFTPOS SALES  — every tick, self-gated per venue from the DB (#123; at
+//                     the venue's swiftPosSalesPullTime, just-closed trading day)
 //   BACKUP          — daily at the admin-set time (02:00 default), global
 //                     schedule persisted in BackupSettings (#296 Phase 2)
 //
@@ -244,6 +246,24 @@ async function tick(state: CronState) {
     }
   }
 
+  // Scheduled SwiftPOS sales pull (#123). Self-gated per venue from the DB
+  // (venue-local pull time + the trading-day row), so every minute is safe and
+  // restarts/second instances never double-pull. No network calls when no venue
+  // is configured; one venue failing never stops the rest.
+  try {
+    const { runScheduledSalesPulls } = await import('@/lib/swiftpos-sales-pull.server')
+    const results = await runScheduledSalesPulls({ now })
+    const pulled = results.filter((r) => r.status === 'COMPLETE' || r.status === 'PARTIAL')
+    const failed = results.filter((r) => r.status === 'FAILED' || r.status === 'ERROR')
+    if (pulled.length > 0 || failed.length > 0) {
+      console.log(
+        `[internal-cron] swiftpos sales: ${pulled.length} pulled, ${failed.length} failed, ${results.length - pulled.length - failed.length} skipped`,
+      )
+    }
+  } catch (e) {
+    console.error('[internal-cron] swiftpos sales pull failed:', e)
+  }
+
   // Scheduled backups (#296 Phase 2). The due check reads the persisted
   // `BackupSettings.lastRunAt`, so every minute is safe and a restart never
   // repeats the day. A run already in progress is reported as BUSY, not thrown.
@@ -284,7 +304,7 @@ export function startInternalCron() {
   globalThis.__hospoInternalCron = { started: true, state }
 
   console.log(
-    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, SwiftPOS staff sync 07:00, weather hourly, FTP claim pipeline every 5 minutes, scheduled backup per BackupSettings',
+    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, SwiftPOS staff sync 07:00, SwiftPOS sales pull per venue pull time, weather hourly, FTP claim pipeline every 5 minutes, scheduled backup per BackupSettings',
   )
   setInterval(() => {
     tick(state).catch((e) => console.error('[internal-cron] tick failed:', e))
