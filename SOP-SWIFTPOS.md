@@ -433,8 +433,10 @@ On the HHH node and on the venue NUC:
 - Keep the SwiftDOSnet GUI bound to **loopback**; **never** enable
   `ALLOW_LAN_CONTROL` (leave it at `0`). Do not expose the web port (5080)
   publicly or on the tailnet.
-- Create the HHH token(s) vendor-side: a **read** token labelled `hhh-a` (and
-  `hhh-b` for rotation) with the venue admin scope — see §5 for rotation.
+- Create the HHH token(s) vendor-side: a **read-scoped (least-privilege)**
+  token labelled `hhh-a` (and `hhh-b` for rotation) — enough for the API reads
+  HHH uses, and explicitly **403 on `/api/settings`** (see §8.5). See §5 for
+  rotation.
 - Run an **API-only nginx filter** container bound to
   `<venue-tailnet-ip>:<api-filter-port>` (the verified setup used `:8081`) that
   proxies **only `^/api/`** to SwiftDOSnet and answers **404 for `/` and
@@ -443,7 +445,8 @@ On the HHH node and on the venue NUC:
   release files** so a kit/release upgrade does not remove them. A kit upgrade
   or wizard restart can leave the filter container stopped — check it is
   running after any upgrade (vendor wizard/self-test:
-  `Smartcile/SwiftDOSnet#61`).
+  `Smartcile/SwiftDOSnet#61`). The auth-capable USB kit rebuild/verification is
+  tracked at `Smartcile/SwiftDOSnet#42` (with `#61` for the wizard/self-test).
 
 ### 3. Windows Firewall (venue node)
 
@@ -453,8 +456,9 @@ On the HHH node and on the venue NUC:
 - **Optional:** allow inbound **UDP 41641** to improve direct peer-to-peer
   paths. Without it Tailscale relays via DERP (still encrypted) — this is a
   path-quality hole, not a requirement.
-- Do **not** add a broad inbound rule for the SwiftDOSnet web port (5080) or the
-  filter port; never publish either publicly. No public inbound.
+- Do **not** add an any-source (broad) inbound rule for the filter port — scope
+  it to `100.64.0.0/10` — and add no inbound rule for the SwiftDOSnet web port
+  (5080); never publish either publicly. No public inbound.
 
 ### 4. HHH node
 
@@ -529,8 +533,9 @@ On the HHH node and on the venue NUC:
 
 **Stage 2 — production, AUTH ON over the Tailscale API filter.**
 - Requires the SwiftDOSnet auth build, `authMode: token`, a valid Bearer token
-  and the Tailscale API-only filter path (no public hostname). The issue closes
-  only after this stage passes.
+  and the Tailscale API-only filter path (no public hostname). This stage
+  **passed** on 2026-12-09 (#221 smoke test); #221 remains open for its own
+  close-out only.
 - Evidence (2026-12-09 #221 smoke test): identity `OK` with `AUTH TOKEN`;
   `/api/version`; no-token `401`; read-token scope — `200` on `/api/lookups`,
   `403` on `/api/settings`; `/api/health` fresh; sales/staff/menu-links/dockets
