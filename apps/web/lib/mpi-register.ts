@@ -108,7 +108,8 @@ function parseAttributes(tag: string): Record<string, string> {
  * Extract the Visualforce form inputs from the register GET page. Prefers
  * `<form id="j_id0:j_id2">`, falling back to the first form that contains a
  * keyword field. Submit inputs are deliberately kept (they must be present by
- * name in the POST).
+ * name in the POST), and hidden ViewState* inputs outside the form are added
+ * when the form doesn't already supply them.
  */
 export function extractRegisterForm(html: string): RegisterForm {
   const formRe = /<form\b[^>]*>[\s\S]*?<\/form>/gi
@@ -162,6 +163,23 @@ export function extractRegisterForm(html: string): RegisterForm {
       }
     }
     inputs.push({ name, value: selectedValue ?? firstValue ?? '' })
+  }
+
+  // Visualforce keeps the required ViewState hidden inputs outside the form
+  // (in `<span id="ajax-view-state">`), and a POST without them returns zero
+  // rows. Collect any page-level hidden ViewState* inputs that aren't already
+  // present, keeping the in-form value on a name collision.
+  const seenNames = new Set(inputs.map((input) => input.name))
+  const pageInputRe = /<input\b[^>]*>/gi
+  let pageInputMatch: RegExpExecArray | null
+  while ((pageInputMatch = pageInputRe.exec(html))) {
+    const attrs = parseAttributes(pageInputMatch[0])
+    const name = (attrs.name ?? '').trim()
+    if (!name || !/viewstate/i.test(name)) continue
+    if ((attrs.type ?? '').trim().toLowerCase() !== 'hidden') continue
+    if (seenNames.has(name)) continue
+    seenNames.add(name)
+    inputs.push({ name, value: attrs.value ?? '' })
   }
 
   return { action, inputs }

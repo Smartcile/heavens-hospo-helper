@@ -29,6 +29,36 @@ const FORM_HTML = `
 </form>
 </body></html>`
 
+// Live Visualforce pages keep ViewState* hidden inputs outside the form in
+// <span id="ajax-view-state">; a POST without them returns zero dataRows.
+const OUTSIDE_VIEWSTATE_HTML = `
+<html><body>
+<span id="ajax-view-state">
+  <input type="hidden" name="com.salesforce.visualforce.ViewState" value="STATE&amp;OUTSIDE" />
+  <input type="hidden" name="com.salesforce.visualforce.ViewStateVersion" value="ver-1" />
+  <input type="hidden" name="com.salesforce.visualforce.ViewStateMAC" value="mac%2B1" />
+  <input type="hidden" name="unrelatedField" value="ignore-me" />
+</span>
+<form id="j_id0:j_id2" action="/publicregister/FoodImporterSearch" method="post">
+  <input type="text" name="j_id0:j_id2:searchParams:searchcriteria:j_id10:keyword" value="" />
+  <input type="submit" name="j_id0:j_id2:searchParams:searchcriteria:j_id20" value="Search" />
+</form>
+<div><input type="text" name="otherPageSearch" value="nope" /></div>
+</body></html>`
+
+const DUPLICATE_VIEWSTATE_HTML = `
+<html><body>
+<span id="ajax-view-state">
+  <input type="hidden" name="com.salesforce.visualforce.ViewState" value="OUTSIDE" />
+  <input type="hidden" name="com.salesforce.visualforce.ViewStateVersion" value="OUT-V" />
+  <input type="hidden" name="com.salesforce.visualforce.ViewStateMAC" value="OUT-M" />
+</span>
+<form id="j_id0:j_id2" action="/publicregister/FoodImporterSearch" method="post">
+  <input type="hidden" name="com.salesforce.visualforce.ViewState" value="IN-FORM" />
+  <input type="text" name="j_id0:j_id2:searchParams:searchcriteria:j_id10:keyword" value="" />
+</form>
+</body></html>`
+
 const IMPORTER_HTML = `
 <table>
 <tr class="dataRow even"><td class="dataCell"><a href="/x">//FIMP000345</a></td><td class="dataCell">Registered</td><td class="dataCell">02/08/2027</td><td class="dataCell">Tasti Products Limited</td><td class="dataCell">Tasti &amp; Co</td><td class="dataCell">9421000000000</td><td class="dataCell">12 Rosebank Road, Avondale</td><td class="dataCell">Auckland</td><td class="dataCell">-</td></tr>
@@ -53,6 +83,44 @@ describe('MPI register form extraction', () => {
     expect(form.inputs.find((i) => i.name === 'com.salesforce.visualforce.ViewState')?.value).toBe('VIEWSTATE&1')
     expect(form.inputs.find((i) => i.name.endsWith(':status'))?.value).toBe('Registered')
     expect(findKeywordInputName(form.inputs)).toBe('j_id0:j_id2:searchParams:searchcriteria:j_id10:keyword')
+  })
+
+  it('collects ViewState hidden inputs from outside the form in span#ajax-view-state', () => {
+    const form = extractRegisterForm(OUTSIDE_VIEWSTATE_HTML)
+    const byName = Object.fromEntries(form.inputs.map((i) => [i.name, i.value]))
+    expect(byName['com.salesforce.visualforce.ViewState']).toBe('STATE&OUTSIDE')
+    expect(byName['com.salesforce.visualforce.ViewStateVersion']).toBe('ver-1')
+    expect(byName['com.salesforce.visualforce.ViewStateMAC']).toBe('mac%2B1')
+    // Only ViewState* hidden inputs are pulled from the page.
+    expect(byName['unrelatedField']).toBeUndefined()
+    expect(byName['otherPageSearch']).toBeUndefined()
+
+    const keywordName = findKeywordInputName(form.inputs)!
+    const pairs = buildRegisterPostPairs(form.inputs, keywordName, 'Tasti')
+    const map = Object.fromEntries(pairs)
+    expect(map[keywordName]).toBe('Tasti')
+    expect(map['AJAXREQUEST']).toBe('_viewRoot')
+    expect(map['com.salesforce.visualforce.ViewState']).toBe('STATE&OUTSIDE')
+    expect(map['com.salesforce.visualforce.ViewStateVersion']).toBe('ver-1')
+    expect(map['com.salesforce.visualforce.ViewStateMAC']).toBe('mac%2B1')
+    expect(map['j_id0:j_id2:searchParams:searchcriteria:j_id20']).toBe('Search')
+    const body = registerPostBody(pairs)
+    expect(body).toContain('com.salesforce.visualforce.ViewState=STATE%26OUTSIDE')
+    expect(body).toContain('com.salesforce.visualforce.ViewStateVersion=ver-1')
+    expect(body).toContain('com.salesforce.visualforce.ViewStateMAC=mac%252B1')
+    expect(body).toContain('AJAXREQUEST=_viewRoot')
+    expect(body).toContain('j_id0%3Aj_id2%3AsearchParams%3Asearchcriteria%3Aj_id10%3Akeyword=Tasti')
+    expect(pairs.filter(([k]) => k === 'com.salesforce.visualforce.ViewState')).toHaveLength(1)
+  })
+
+  it('keeps the in-form ViewState value when a page-level duplicate exists', () => {
+    const form = extractRegisterForm(DUPLICATE_VIEWSTATE_HTML)
+    const viewStates = form.inputs.filter((i) => i.name === 'com.salesforce.visualforce.ViewState')
+    expect(viewStates).toEqual([{ name: 'com.salesforce.visualforce.ViewState', value: 'IN-FORM' }])
+    const names = form.inputs.map((i) => i.name)
+    expect(names).toContain('com.salesforce.visualforce.ViewStateVersion')
+    expect(names).toContain('com.salesforce.visualforce.ViewStateMAC')
+    expect(new Set(names).size).toBe(names.length)
   })
 
   it('returns empty for HTML with no form and null keyword input', () => {
