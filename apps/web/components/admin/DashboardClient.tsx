@@ -17,7 +17,12 @@ import { LiveDocketsWidget } from '@/components/admin/LiveDocketsWidget'
 import { LiveStaffWidget } from '@/components/admin/LiveStaffWidget'
 import { SwiftPosSalesWidget } from '@/components/admin/SwiftPosSalesWidget'
 import { SalesPaceWidget } from '@/components/admin/SalesPaceWidget'
+import { CoversWidget } from '@/components/admin/CoversWidget'
 import type { DataHealthView } from '@/lib/data-health'
+import {
+  parseCoversResponse,
+  type CoversVsBookingsResult,
+} from '@/lib/covers-vs-bookings'
 import { parseLiveStaffResponse, type LiveStaffFeedResult } from '@/lib/live-staff'
 import {
   parseSalesSummaryResponse,
@@ -132,7 +137,7 @@ interface WidgetExtra {
   dataHealth?: DataHealthView | null
 }
 
-const SWIFTPOS_WIDGET_IDS = new Set(['LIVE_DOCKETS', 'DATA_HEALTH'])
+const SWIFTPOS_WIDGET_IDS = new Set(['LIVE_DOCKETS', 'DATA_HEALTH', 'COVERS'])
 // Same cadence as the other live dashboard sources so the #374 coordinator's
 // tick behaviour is unchanged. #312's per-venue `refreshSeconds` (5–60 s) is
 // not wired into the coordinator yet — no second timer; the 4 s server cache
@@ -233,6 +238,21 @@ async function fetchSalesSummaryResult(
     const body = await res.json().catch(() => null)
     const status = typeof res.status === 'number' ? res.status : res.ok ? 200 : 500
     return parseSalesSummaryResponse(status, body)
+  } catch (error) {
+    if (isAbortError(error)) throw error
+    return { status: 'ERROR', message: 'COULD NOT REACH THE SERVER' }
+  }
+}
+
+async function fetchCoversResult(
+  url: string,
+  signal: AbortSignal,
+): Promise<CoversVsBookingsResult> {
+  try {
+    const res = await fetch(url, { signal })
+    const body = await res.json().catch(() => null)
+    const status = typeof res.status === 'number' ? res.status : res.ok ? 200 : 500
+    return parseCoversResponse(status, body)
   } catch (error) {
     if (isAbortError(error)) throw error
     return { status: 'ERROR', message: 'COULD NOT REACH THE SERVER' }
@@ -415,14 +435,71 @@ export function DashboardClient({
     }
   }
   const paceSource = paceSourceRef.current as DashboardSourceDef<SwiftPosSalesSummaryResult>
+  // Dashboard COVERS vs BOOKINGS widget (#371): same coordinator pattern as
+  // SALES_PACE. Non-blocking; hidden → no vendor polling; manual REFRESH sends
+  // `?refresh=1`; the cadence follows the venue refreshMinutes from the view.
+  const coversUnavailableRef = useRef(unavailableWidgetIds.includes('COVERS'))
+  coversUnavailableRef.current = unavailableWidgetIds.includes('COVERS')
+  const coversHiddenRef = useRef(false)
+  const coversLayoutGateRef = useRef<LayoutHiddenGate | null>(null)
+  if (coversLayoutGateRef.current === null) {
+    coversLayoutGateRef.current = createLayoutHiddenGate()
+  }
+  const coversLayoutGate = coversLayoutGateRef.current
+  const coversSourceRef = useRef<DashboardSourceDef<CoversVsBookingsResult> | null>(null)
+  if (coversSourceRef.current === null) {
+    coversSourceRef.current = {
+      intervalMs: swiftPosRefreshIntervalMs(),
+      blockInitialPaint: false as const,
+      load: async (signal: AbortSignal, context: { force: boolean }) => {
+        if (coversUnavailableRef.current) return { status: 'NO_ACCESS' as const }
+        // Mirror the dockets config gate: an unconfigured venue never polls the
+        // covers route (no 400 every cadence). The gate resolves once the
+        // widgets payload settles; a widgets failure allows one normal fetch.
+        if (!docketsGate.settled) {
+          const configured = await docketsGate.promise
+          if (configured === false) {
+            return {
+              status: 'NOT_CONFIGURED' as const,
+              message: 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS',
+            }
+          }
+        }
+        if (docketsDisabled.current) {
+          return {
+            status: 'NOT_CONFIGURED' as const,
+            message: 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS',
+          }
+        }
+        if (!coversLayoutGate.settled) await coversLayoutGate.promise
+        // Hidden in CUSTOMIZE → never fetch the vendor route, even on a manual
+        // REFRESH. Un-hiding resets this flag before refreshAll().
+        if (coversHiddenRef.current) {
+          return { status: 'NO_ACCESS' as const }
+        }
+        const result = await fetchCoversResult(
+          context.force ? '/api/admin/dashboard/covers?refresh=1' : '/api/admin/dashboard/covers',
+          signal,
+        )
+        if (result.status === 'ERROR') throw new Error(result.message)
+        if (result.status === 'OK') {
+          const source = coversSourceRef.current
+          if (source) source.intervalMs = swiftPosRefreshIntervalMs(result.view.refreshMinutes)
+        }
+        return result
+      },
+    }
+  }
+  const coversSource = coversSourceRef.current as DashboardSourceDef<CoversVsBookingsResult>
   const sourcesDef = useMemo(
     () => ({
       ...DASHBOARD_SOURCES,
       dockets: docketsIntervalDef,
       swiftPosSales: salesSource,
       salesPace: paceSource,
+      covers: coversSource,
     }),
-    [docketsIntervalDef, salesSource, paceSource],
+    [docketsIntervalDef, salesSource, paceSource, coversSource],
   )
   const { sources, lastUpdatedAt, hasError, initializing, refreshAll } = useDashboardRefresh(sourcesDef)
   const stats = sources.dashboard.data
@@ -431,6 +508,7 @@ export function DashboardClient({
   const widgetsError = sources.widgets.error
   const salesSnapshot = sources.swiftPosSales
   const paceSnapshot = sources.salesPace
+  const coversSnapshot = sources.covers
 
   useEffect(() => {
     docketsDisabled.current = extra?.swiftPosHealth === null
@@ -452,6 +530,7 @@ export function DashboardClient({
   const layout = layoutOverride ?? sources.layout.data ?? DEFAULT_DASHBOARD_LAYOUT
   salesHiddenRef.current = layout.hidden.includes('SWIFTPOS_SALES')
   paceHiddenRef.current = layout.hidden.includes('SALES_PACE')
+  coversHiddenRef.current = layout.hidden.includes('COVERS')
   // Resolve the layout gates once the one-shot layout source settles so the
   // sales sources can skip the vendor route when the widget is hidden.
   useEffect(() => {
@@ -482,6 +561,20 @@ export function DashboardClient({
       paceLayoutGate.resolve(false)
     }
   }, [paceLayoutGate, sources.layout.data, sources.layout.error])
+  useEffect(() => {
+    if (coversLayoutGate.settled) return
+    if (sources.layout.data !== null) {
+      const hidden = sources.layout.data.hidden.includes('COVERS')
+      coversLayoutGate.settled = true
+      coversLayoutGate.hidden = hidden
+      coversHiddenRef.current = hidden
+      coversLayoutGate.resolve(hidden)
+    } else if (sources.layout.error !== null) {
+      coversLayoutGate.settled = true
+      coversLayoutGate.hidden = false
+      coversLayoutGate.resolve(false)
+    }
+  }, [coversLayoutGate, sources.layout.data, sources.layout.error])
   const [customizing, setCustomizing] = useState(false)
   const dragId = useRef<string | null>(null)
 
@@ -500,8 +593,9 @@ export function DashboardClient({
       ? layout.hidden.filter((h) => h !== id)
       : [...layout.hidden, id]
     saveLayout({ ...layout, hidden })
-    if ((id === 'SWIFTPOS_SALES' || id === 'SALES_PACE') && wasHidden) {
+    if ((id === 'SWIFTPOS_SALES' || id === 'SALES_PACE' || id === 'COVERS') && wasHidden) {
       if (id === 'SALES_PACE') paceHiddenRef.current = false
+      if (id === 'COVERS') coversHiddenRef.current = false
       // Fetch immediately rather than waiting for the venue refresh cadence.
       refreshAll()
     }
@@ -511,6 +605,7 @@ export function DashboardClient({
     const hadHidden = layout.hidden.length > 0
     if (layout.hidden.includes('SWIFTPOS_SALES')) salesHiddenRef.current = false
     if (layout.hidden.includes('SALES_PACE')) paceHiddenRef.current = false
+    if (layout.hidden.includes('COVERS')) coversHiddenRef.current = false
     saveLayout(parseDashboardLayout(null))
     // Restoring a previously hidden source should fetch it immediately instead
     // of leaving its hidden NO_ACCESS snapshot on screen until the next tick.
@@ -838,6 +933,16 @@ export function DashboardClient({
             result={paceSnapshot.data}
             error={paceSnapshot.error}
             lastUpdatedAt={paceSnapshot.lastUpdatedAt}
+          />
+        )
+      }
+
+      case 'COVERS': {
+        return (
+          <CoversWidget
+            result={coversSnapshot.data}
+            error={coversSnapshot.error}
+            lastUpdatedAt={coversSnapshot.lastUpdatedAt}
           />
         )
       }

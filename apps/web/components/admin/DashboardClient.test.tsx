@@ -699,11 +699,11 @@ describe('DashboardClient — refresh coordinator (#374)', () => {
 
     const { unmount } = render(<DashboardClient role="ADMIN" />)
     await flush()
-    // The dockets source waits for the widgets payload's SwiftPOS config before
-    // fetching, and the widgets request never settles in this test. The live
-    // staff (#369), sales summary (#315) and sales pace (#370) sources are
-    // non-blocking and launch immediately alongside the three blocking live
-    // sources.
+    // The dockets and covers sources wait for the widgets payload's SwiftPOS
+    // config before fetching, and the widgets request never settles in this
+    // test. The live staff (#369), sales summary (#315) and sales pace (#370)
+    // sources are non-blocking and launch immediately alongside the three
+    // blocking live sources.
     expect(liveSignals).toHaveLength(6)
     expect(liveSignals.every((signal) => !signal.aborted)).toBe(true)
 
@@ -1587,5 +1587,338 @@ describe('DashboardClient — sales vs budget pace widget source (#370)', () => 
     expect(screen.getByText('$5000.00')).toBeTruthy()
     expect(screen.getAllByText('REFRESH FAILED — SHOWING 09:05 DATA').length).toBeGreaterThan(0)
     expect(screen.queryByText('LOADING')).toBeNull()
+  })
+})
+
+describe('DashboardClient — covers vs bookings widget source (#371)', () => {
+  function setVisibility(value: 'visible' | 'hidden') {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+  }
+
+  const COVERS_VIEW = {
+    venueId: 'v1',
+    venueName: 'TEST VENUE',
+    date: '2026-12-15',
+    timezone: 'UTC',
+    tradingDay: {
+      date: '2026-12-15',
+      start: '06:00',
+      label: 'TRADING DAY 2026-12-15 · 06:00–06:00',
+    },
+    fetchedAt: '2026-12-15T09:05:00.000Z',
+    cached: false,
+    refreshMinutes: 5,
+    bookedPax: 30,
+    posCovers: 42,
+    adultCovers: 40,
+    childCovers: 2,
+    receipts: 18,
+    gross: 510.5,
+    coversPerReceipt: 2.33,
+    spendPerCover: 12.15,
+    walkIns: 12,
+    counterOnly: false,
+    partial: false,
+    truncated: false,
+    complete: true,
+  }
+
+  function coversFetch(options: {
+    order: string[]
+    hiddenOverride?: string[]
+    swiftPosConfigured?: boolean
+    covers: () => { status: number; body: unknown }
+  }) {
+    const hidden =
+      options.hiddenOverride ??
+      DASHBOARD_WIDGETS.filter((w) => !options.order.includes(w.id)).map((w) => w.id)
+    const coversUrls: string[] = []
+    const fn = vi.fn((url: string) => {
+      const u = String(url)
+      const respond = (status: number, body: unknown) =>
+        Promise.resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          json: () => Promise.resolve(body),
+        })
+      if (u.includes('/api/admin/dashboard/layout')) {
+        return respond(200, { order: options.order, hidden })
+      }
+      if (u.includes('/api/admin/dashboard/covers')) {
+        coversUrls.push(u)
+        const next = options.covers()
+        return respond(next.status, next.body)
+      }
+      if (u.includes('/api/admin/dashboard/widgets')) {
+        return respond(200, {
+          swiftPosHealth:
+            options.swiftPosConfigured === false
+              ? null
+              : { ok: true, stale: false, message: 'CONNECTED' },
+          bookings: { count: 0, next: [] },
+          orders: { count: 0, total: 0, next: [] },
+          events: [],
+          hsAlertsOpen: 0,
+          clockedIn: 0,
+          training: null,
+          parkingHealth: null,
+          swiftPosSalesHealth: null,
+          backupHealth: null,
+          weather: null,
+          tips: null,
+          licenceWarnings: null,
+          roomClashes: null,
+          dataHealth: null,
+        })
+      }
+      if (u.includes('/api/admin/swiftpos/sales/summary')) return respond(200, SUMMARY_NOT_CONFIGURED)
+      if (u.includes('/api/admin/dashboard/live-staff')) return respond(403, {})
+      if (u.includes('/api/admin/overdue')) return respond(200, OVERDUE)
+      if (u.endsWith('/api/admin/dashboard')) return respond(200, STATS)
+      return respond(200, null)
+    })
+    return { fn, coversUrls }
+  }
+
+  async function flush() {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  }
+
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 15, 9, 5, 0))
+    setVisibility('visible')
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    setVisibility('visible')
+  })
+
+  it('renders the covers widget, polls on its cadence and forces refresh=1 on manual REFRESH', async () => {
+    const { fn, coversUrls } = coversFetch({
+      order: ['COVERS'],
+      covers: () => ({ status: 200, body: { state: 'OK', ...COVERS_VIEW, refreshMinutes: 2 } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    expect(screen.getByText('COVERS VS BOOKINGS')).toBeTruthy()
+    expect(screen.getByText('30')).toBeTruthy()
+    expect(screen.getByText('42')).toBeTruthy()
+    expect(screen.getByText('+12')).toBeTruthy()
+    expect(screen.getByText('$12.15')).toBeTruthy()
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+    expect(coversUrls).toEqual(['/api/admin/dashboard/covers'])
+
+    // The covers source honours the venue refreshMinutes (2 min here).
+    await advance(60_000)
+    expect(coversUrls).toHaveLength(1)
+    await advance(60_000)
+    expect(coversUrls).toHaveLength(2)
+    expect(coversUrls[1]).toBe('/api/admin/dashboard/covers')
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /REFRESH/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(coversUrls).toHaveLength(3)
+    expect(coversUrls[2]).toBe('/api/admin/dashboard/covers?refresh=1')
+  })
+
+  it('hides the covers widget from the grid and CUSTOMIZE without ops.inventory.view and never fetches it', async () => {
+    const { fn, coversUrls } = coversFetch({
+      order: ['ATTENTION', 'COVERS'],
+      covers: () => ({ status: 200, body: { state: 'OK', ...COVERS_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" unavailableWidgetIds={['COVERS']} />)
+    await flush()
+
+    expect(screen.queryByText('COVERS VS BOOKINGS')).toBeNull()
+    expect(coversUrls).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    expect(screen.queryByRole('button', { name: /COVERS VS BOOKINGS/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /ATTENTION NEEDED/ })).toBeTruthy()
+  })
+
+  it('lists COVERS VS BOOKINGS in CUSTOMIZE when available', async () => {
+    const { fn } = coversFetch({
+      order: ['ATTENTION'],
+      covers: () => ({ status: 200, body: { state: 'OK', ...COVERS_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    expect(screen.getByRole('button', { name: /COVERS VS BOOKINGS/ })).toBeTruthy()
+  })
+
+  it('skips polling the covers route while the widget is hidden in CUSTOMIZE', async () => {
+    const { fn, coversUrls } = coversFetch({
+      order: ['ATTENTION', 'COVERS'],
+      hiddenOverride: DASHBOARD_WIDGETS.filter((w) => w.id !== 'ATTENTION').map((w) => w.id),
+      covers: () => ({ status: 200, body: { state: 'OK', ...COVERS_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    await flush()
+    expect(coversUrls).toHaveLength(0)
+    expect(screen.queryByText('COVERS VS BOOKINGS')).toBeNull()
+
+    await advance(300_000)
+    expect(coversUrls).toHaveLength(0)
+  })
+
+  it('refreshes a previously hidden covers source when RESET restores the default layout', async () => {
+    const hidden = DASHBOARD_WIDGETS.filter((w) => w.id !== 'ATTENTION').map((w) => w.id)
+    const { fn, coversUrls } = coversFetch({
+      order: ['ATTENTION'],
+      hiddenOverride: hidden,
+      covers: () => ({ status: 200, body: { state: 'OK', ...COVERS_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    expect(coversUrls).toHaveLength(0)
+    expect(screen.queryByText('COVERS VS BOOKINGS')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /RESET/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(coversUrls).toHaveLength(1)
+    expect(coversUrls[0]).toBe('/api/admin/dashboard/covers?refresh=1')
+    expect(screen.getByText('COVERS VS BOOKINGS')).toBeTruthy()
+    expect(screen.getByText('+12')).toBeTruthy()
+  })
+
+  it('keeps the last good covers data and shows a warning after a failed refresh', async () => {
+    let fail = false
+    const { fn, coversUrls } = coversFetch({
+      order: ['COVERS'],
+      covers: () =>
+        fail
+          ? { status: 502, body: { state: 'ERROR', error: 'COULD NOT REACH SWIFTDOSNET' } }
+          : { status: 200, body: { state: 'OK', ...COVERS_VIEW } },
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    expect(screen.getByText('+12')).toBeTruthy()
+
+    fail = true
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /REFRESH/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(coversUrls).toHaveLength(2)
+    expect(coversUrls[1]).toBe('/api/admin/dashboard/covers?refresh=1')
+    expect(screen.getByText('+12')).toBeTruthy()
+    expect(screen.getAllByText('REFRESH FAILED — SHOWING 09:05 DATA').length).toBeGreaterThan(0)
+    expect(screen.queryByText('LOADING')).toBeNull()
+  })
+
+  it('shows the vendor error state when the first covers load fails', async () => {
+    const { fn } = coversFetch({
+      order: ['COVERS'],
+      covers: () => ({ status: 502, body: { state: 'ERROR', error: 'COULD NOT REACH SWIFTDOSNET' } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    expect(
+      screen.getByText('COULD NOT LOAD COVERS VS BOOKINGS — COULD NOT REACH SWIFTDOSNET')
+    ).toBeTruthy()
+  })
+
+  it('renders SELECT A VENUE under ALL VENUES', async () => {
+    const { fn } = coversFetch({
+      order: ['COVERS'],
+      covers: () => ({
+        status: 200,
+        body: {
+          state: 'SELECT_VENUE',
+          needsVenue: true,
+          code: 'VENUE_REQUIRED',
+          error: 'SELECT A VENUE IN THE LEFT PANEL',
+        },
+      }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    expect(screen.getByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy()
+  })
+
+  it('hides the covers widget when SwiftPOS is not connected and never fetches the route', async () => {
+    const { fn, coversUrls } = coversFetch({
+      order: ['ATTENTION', 'COVERS'],
+      swiftPosConfigured: false,
+      covers: () => ({ status: 200, body: { state: 'OK', ...COVERS_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    await flush()
+
+    expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy()
+    expect(screen.queryByText('COVERS VS BOOKINGS')).toBeNull()
+    expect(coversUrls).toHaveLength(0)
+
+    await advance(300_000)
+    expect(coversUrls).toHaveLength(0)
+  })
+
+  it('stops polling the covers route after hiding the widget via CUSTOMIZE', async () => {
+    const { fn, coversUrls } = coversFetch({
+      order: ['COVERS'],
+      covers: () => ({ status: 200, body: { state: 'OK', ...COVERS_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    expect(coversUrls).toHaveLength(1)
+    expect(screen.getByText('BOOKED PAX')).toBeTruthy()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /COVERS VS BOOKINGS/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.queryByText('BOOKED PAX')).toBeNull()
+
+    await advance(300_000)
+    expect(coversUrls).toHaveLength(1)
   })
 })

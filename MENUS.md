@@ -651,6 +651,58 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   REFRESH sends `?pace=1&refresh=1`, last-good data retained on failure) and
   hidden in the grid and CUSTOMIZE without `ops.inventory.view`.
 
+### Built (dashboard covers vs bookings, 2026-12 — #371)
+
+- **Dashboard → COVERS VS BOOKINGS** (`COVERS`, half-width, after SALES VS
+  BUDGET): today's SwiftPOS guest covers against local booked pax from
+  `GET /api/admin/dashboard/covers`. Shows **booked pax**, **POS covers**,
+  **walk-ins** (signed POS covers − booked pax, never clamped — negative shows
+  as a warning), **receipts** and **spend per cover** (`gross ÷ covers`, `—`
+  at zero covers) plus adult/child when present. Covers are a receipt-header
+  fact: counter/takeaway receipts carry none, so zero covers with receipts
+  shows a counter/takeaway note and never invents heads. `COMPLETE` /
+  `PARTIAL` / `TRUNCATED` + `LAST UPDATED HH:mm` use the shared #373
+  `DataFreshness`/`describeCompleteness` primitive; PARTIAL means the local
+  booked-pax half was unreadable (walk-ins null). Hidden when SwiftPOS is not
+  connected and in the grid/CUSTOMIZE without `ops.inventory.view` (restricted
+  managers need `ops.inventory.view` at the venue — 403 otherwise); ADMIN on
+  ALL VENUES sees SELECT A VENUE.
+  No URL, identity blocked (`AUTH_FAILED`), vendor error (502 `ERROR`, last
+  good data retained) and empty states are handled without fake numbers. The
+  #374 coordinator runs it as a non-blocking source on the venue's
+  `swiftPosSalesRefreshMinutes` cadence, paused when hidden; manual REFRESH
+  sends `?refresh=1`.
+- **Booked pax rules.** Local `Booking.partySize` for the venue + trading-day
+  date, excluding `CANCELLED` / `NO_SHOW` and `source = EVENT` (a BEO pushed
+  into bookings duplicates `Event.guestCount`), plus `Event.guestCount` for
+  `CONFIRMED` / `IN_PROGRESS` / `COMPLETED` only. Soft-deleted rows excluded. A
+  booked-pax read failure degrades to PARTIAL with the POS half still shown.
+- **Trading-day assumption.** "Today" is the venue-local trading day from
+  `Venue.swiftPosTradingDayStart` (default 06:00) via `lib/swiftpos-trading-day`;
+  the vendor covers query is `from=to=<trading-day>&groupBy=day` and local
+  bookings/events match that same date key. The card states the trading day and
+  the receipt-header caveat. The vendor day buckets use its 05:00 window, so
+  the one-hour edge is the documented boundary assumption.
+- **Route `GET /api/admin/dashboard/covers`**: session → `guardAccess`
+  (`ops.inventory.view`) → strict `requireScopedVenueId` (MANAGER venue-locked;
+  ADMIN ALL VENUES → 200 `{ state: 'SELECT_VENUE' }`, never the home venue) →
+  `canAccessAtVenue` at the resolved venue → venue/trading day → identity guard
+  BEFORE the cache. Reuses the #310 `runSwiftPosCoversReport` helper/parser and
+  the SAME `swiftPosCoversCache` (~60 s, success-only, single-flight, key =
+  `swiftpos:covers` + venue + the same today query + non-secret connection
+  fingerprint, `?refresh=1` bypass, original `fetchedAt`/`cached`), so a
+  dashboard read and a Settings COVERS read of the same day share one vendor
+  call. Expected 200 states: `OK`, `NOT_CONFIGURED`, `SELECT_VENUE`,
+  `AUTH_FAILED`, `ERROR`; vendor failures are 502 `{ state: 'ERROR' }` (never a
+  fake empty report). Token/base URL never leave the server; read-only, no
+  schema change or SwiftPOS writes.
+- **`lib/covers-vs-bookings.ts`** (pure, client-safe): `buildCoversOverview`
+  (walk-ins, spend per cover, zero-denominator nulls, counter-only flag,
+  partial/truncated/complete), `spendPerCover`, `walkInDifference`,
+  `bookedPaxBookingWhere` / `bookedPaxEventWhere` / `sumBookedPax`, and
+  `parseCoversResponse`. Tests: `covers-vs-bookings`, dashboard covers route,
+  `CoversWidget`, `DashboardClient`, `dashboard-widgets`, admin dashboard page.
+
 ### Live smoke test (2026-10-29)
 
 SwiftDOSnet (`swiftdosnet-web` + `swiftdosnet-postgres` + `swiftpos-sql`) was

@@ -512,9 +512,12 @@ cache (`lib/server-ttl-cache.ts`, `lib/swiftpos-route-cache.server.ts`):
 - **Sales** (`GET /api/admin/swiftpos/sales`): **~60 s**. Partial/truncated
   reports are cached too so repeated polls do not hammer a degraded POS; their
   `partial`/`truncated` flags and the original fetch time are preserved.
-- **Covers** (`GET /api/admin/swiftpos/covers`): **~60 s**. Only successful
-  reads are cached (vendor 400/404/502 failures are never stored); `truncated`
-  reports are preserved with the original `fetchedAt` and a `cached` flag.
+- **Covers** (`GET /api/admin/swiftpos/covers` and the dashboard
+  `GET /api/admin/dashboard/covers` reader — same `swiftpos:covers` key scope,
+  so a dashboard read and a Settings read of the same venue/day share one entry):
+  **~60 s**. Only successful reads are cached (vendor 400/404/502 failures are
+  never stored); `truncated` reports are preserved with the original `fetchedAt`
+  and a `cached` flag.
 - **Dockets** (`GET /api/admin/swiftpos/dockets`): **~4 s**; the cached payload
   keeps its original `from`/`to`/`generatedAt`/`fetchedAt` and its
   `freshness` marker. The best-effort `/api/health` probe behind `freshness` is
@@ -640,6 +643,48 @@ kept on failure). Hidden in the grid and CUSTOMIZE without
 `ops.inventory.view`; ADMIN ALL VENUES sees SELECT A VENUE. Read-only: no
 schema change, no SwiftPOS writes. Same-weekday-last-week hourly comparison is
 deferred (it would add a third vendor call).
+
+### Dashboard covers vs bookings (#371)
+
+`GET /api/admin/dashboard/covers` is the read-only feed for the dashboard
+**COVERS VS BOOKINGS** widget (`COVERS`, half-width). It reuses the #310
+`runSwiftPosCoversReport` helper/parser and the **same** `swiftPosCoversCache`
+(~60 s, success-only, single-flight, `swiftpos:covers` key scope + venue +
+today's `{ from, to, groupBy: 'day' }` query + non-secret connection
+fingerprint, `?refresh=1` bypass) — no second covers contract and no second
+cache. Guards: session → `ops.inventory.view` → strict `requireScopedVenueId`
+(MANAGER locked to the active venue; ADMIN on ALL VENUES gets
+`state: 'SELECT_VENUE'`, never the home venue) → `canAccessAtVenue` at the
+resolved venue → venue/trading day → identity check BEFORE the cache.
+
+- **Trading day:** "today" is the venue-local trading day from
+  `Venue.swiftPosTradingDayStart` (default 06:00) via
+  `lib/swiftpos-trading-day`; the vendor query is `from=to=<trading-day>` and
+  local bookings/events match that same date key. (The vendor's day buckets use
+  its 05:00 window — the one-hour boundary difference is acknowledged and
+  stated on the card.) `Venue.swiftPosSalesRefreshMinutes` sets the widget poll
+  cadence through the #374 coordinator (paused when hidden; manual REFRESH
+  sends `?refresh=1`).
+- **Booked pax:** live `Booking.partySize` for the venue + trading-day date,
+  excluding `CANCELLED` / `NO_SHOW` and `source = EVENT` (a BEO pushed into
+  bookings duplicates `Event.guestCount`), plus `Event.guestCount` for
+  `CONFIRMED` / `IN_PROGRESS` / `COMPLETED` only. Soft-deleted rows excluded.
+  If the local read fails the route still returns the POS half as
+  `partial: true` with `bookedPax: null` / `walkIns: null`.
+- **Math (`lib/covers-vs-bookings.ts`):** walk-ins = POS covers − booked pax
+  (signed, never clamped; negative flagged in the UI); spend per cover =
+  gross ÷ covers (`null`/`—` at zero covers); covers are a receipt-header fact
+  so counter/takeaway receipts carry none — a receipts > 0 / covers = 0 day is
+  flagged counter/takeaway-only and never invents heads; truncated reports keep
+  their flag and are not complete. `COMPLETE` / `PARTIAL` / `TRUNCATED` +
+  `LAST UPDATED` use the shared #373 completeness primitive.
+- **States:** expected 200 `{ state }`: `OK`, `NOT_CONFIGURED` (no URL),
+  `SELECT_VENUE`, `AUTH_FAILED` (identity blocked or vendor 401/403), `ERROR`;
+  vendor 400/404/5xx/network failures are **502** `{ state: 'ERROR' }` — never
+  an empty OK report. Token/base URL never leave the server; read-only, no
+  schema change and no SwiftPOS writes. The widget is hidden when SwiftPOS is
+  not connected and without `ops.inventory.view`; failures retain the last good
+  payload with a refresh warning.
 
 ---
 
