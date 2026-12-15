@@ -21,6 +21,13 @@ import { DateInput } from '@/components/ui/DateInput'
 import { pushToast } from '@/components/ui/Toast'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { formatDateDMY, localDayKey } from '@/lib/date-nav'
+import {
+  SWIFTPOS_DEFAULT_REFRESH_MINUTES,
+  SWIFTPOS_MAX_REFRESH_MINUTES,
+  SWIFTPOS_MIN_REFRESH_MINUTES,
+  clampSwiftPosRefreshMinutes,
+  parseSwiftPosRefreshMinutes,
+} from '@/lib/dashboard-refresh'
 import { salesRangeWarning } from '@/lib/swiftpos'
 import {
   DOCKET_REFRESH_MAX_SECONDS,
@@ -64,6 +71,7 @@ interface VenueRow {
   authHint?: string | null
   tokenUpdatedAt?: string | null
   swiftPosDocketRefreshSeconds?: number | null
+  swiftPosSalesRefreshMinutes?: number | null
   swiftPosTradingDayStart?: string | null
   swiftPosSalesPullTime?: string | null
 }
@@ -269,6 +277,8 @@ export function SwiftPosSalesClient({
   const [savingAuth, setSavingAuth] = useState(false)
   const [docketRefresh, setDocketRefresh] = useState('5')
   const [savingDocketRefresh, setSavingDocketRefresh] = useState(false)
+  const [salesRefresh, setSalesRefresh] = useState(String(SWIFTPOS_DEFAULT_REFRESH_MINUTES))
+  const [savingSalesRefresh, setSavingSalesRefresh] = useState(false)
   const [tradingDayStart, setTradingDayStart] = useState(DEFAULT_SWIFTPOS_TRADING_DAY_START)
   const [salesPullTime, setSalesPullTime] = useState(DEFAULT_SWIFTPOS_SALES_PULL_TIME)
   const [savingSchedule, setSavingSchedule] = useState(false)
@@ -300,6 +310,7 @@ export function SwiftPosSalesClient({
       setAuthHint(null)
       setTokenUpdatedAt(null)
       setDocketRefresh('5')
+      setSalesRefresh(String(SWIFTPOS_DEFAULT_REFRESH_MINUTES))
       setTradingDayStart(DEFAULT_SWIFTPOS_TRADING_DAY_START)
       setSalesPullTime(DEFAULT_SWIFTPOS_SALES_PULL_TIME)
       setRunsState(null)
@@ -317,6 +328,7 @@ export function SwiftPosSalesClient({
         if (row && 'tokenUpdatedAt' in row) setTokenUpdatedAt(row.tokenUpdatedAt ?? null)
         else if (!row) setTokenUpdatedAt(null)
         setDocketRefresh(String(clampDocketRefreshSeconds(row?.swiftPosDocketRefreshSeconds)))
+        setSalesRefresh(String(clampSwiftPosRefreshMinutes(row?.swiftPosSalesRefreshMinutes)))
         setTradingDayStart(row?.swiftPosTradingDayStart || DEFAULT_SWIFTPOS_TRADING_DAY_START)
         setSalesPullTime(row?.swiftPosSalesPullTime || DEFAULT_SWIFTPOS_SALES_PULL_TIME)
         setLoaded(true)
@@ -567,6 +579,42 @@ export function SwiftPosSalesClient({
       pushToast('COULD NOT REACH THE SERVER', 'error')
     } finally {
       setSavingDocketRefresh(false)
+    }
+  }
+
+  /** Save the dashboard sales-by-location refresh cadence (1-60 min) (#315). */
+  async function saveSalesRefresh() {
+    if (!venueId) {
+      pushToast('SELECT A VENUE IN THE LEFT PANEL', 'error')
+      return
+    }
+    const parsed = parseSwiftPosRefreshMinutes(salesRefresh)
+    if (!parsed.ok) {
+      pushToast(parsed.error, 'error')
+      return
+    }
+    setSavingSalesRefresh(true)
+    try {
+      const r = await fetch(`/api/admin/venues/${venueId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ swiftPosSalesRefreshMinutes: parsed.minutes }),
+      })
+      const body = (await r.json().catch(() => null)) as
+        | (VenueRow & { error?: string })
+        | null
+      if (!r.ok) {
+        pushToast(String(body?.error ?? 'SAVE FAILED'), 'error')
+        return
+      }
+      setSalesRefresh(
+        String(clampSwiftPosRefreshMinutes(body?.swiftPosSalesRefreshMinutes ?? parsed.minutes)),
+      )
+      pushToast('SALES REFRESH SAVED', 'success')
+    } catch {
+      pushToast('COULD NOT REACH THE SERVER', 'error')
+    } finally {
+      setSavingSalesRefresh(false)
     }
   }
 
@@ -907,6 +955,38 @@ export function SwiftPosSalesClient({
         <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
           HOW OFTEN THE KITCHEN DOCKETS TAB POLLS WHILE VISIBLE. THE SERVER SHARES A ~4 S CACHE SO
           SEVERAL BROWSERS DO NOT MULTIPLY SWIFTDOSNET CALLS.
+        </p>
+      </div>
+
+      {/* Dashboard sales widget refresh (#315) */}
+      <div className="border border-grey-mid p-3 space-y-2">
+        <div className="flex flex-wrap items-end gap-2">
+          <Input
+            label="SALES REFRESH (MIN)"
+            type="number"
+            min={SWIFTPOS_MIN_REFRESH_MINUTES}
+            max={SWIFTPOS_MAX_REFRESH_MINUTES}
+            value={salesRefresh}
+            onChange={(e) => setSalesRefresh(e.target.value)}
+            className="w-40"
+            disabled={noVenue}
+          />
+          <Button
+            size="sm"
+            onClick={saveSalesRefresh}
+            loading={savingSalesRefresh}
+            disabled={noVenue}
+          >
+            SAVE SALES REFRESH
+          </Button>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            WHOLE MINUTES, {SWIFTPOS_MIN_REFRESH_MINUTES}–{SWIFTPOS_MAX_REFRESH_MINUTES} · DEFAULT{' '}
+            {SWIFTPOS_DEFAULT_REFRESH_MINUTES}
+          </span>
+        </div>
+        <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+          HOW OFTEN THE DASHBOARD SALES TODAY — BY LOCATION WIDGET REFRESHES WHILE VISIBLE. THE
+          SERVER SHARES A ~60 S CACHE SO SEVERAL MANAGERS DO NOT MULTIPLY SWIFTDOSNET CALLS.
         </p>
       </div>
 

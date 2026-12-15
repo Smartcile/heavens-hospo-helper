@@ -1340,4 +1340,67 @@ describe('SwiftPosSalesClient', () => {
     fireEvent.click(screen.getByRole('button', { name: 'COVERS' }))
     await waitFor(() => expect(screen.queryByText('↻ RUN COVERS')).toBeNull())
   })
+
+  it('loads and saves SALES REFRESH (MIN) with a 1-60 validation (#315)', async () => {
+    const fetchMock = useFetch({
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosSalesRefreshMinutes: 15,
+        },
+      ],
+      putResponses: [{ id: 'v1', swiftPosSalesRefreshMinutes: 10 }],
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('15')).toBeTruthy())
+    expect(screen.getByText('SALES REFRESH (MIN)')).toBeTruthy()
+
+    const input = screen.getByText('SALES REFRESH (MIN)').nextElementSibling as HTMLInputElement
+    fireEvent.change(input, { target: { value: '10' } })
+    fireEvent.click(screen.getByText('SAVE SALES REFRESH'))
+
+    await waitFor(() => expect(pushToast).toHaveBeenCalledWith('SALES REFRESH SAVED', 'success'))
+    const put = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).startsWith('/api/admin/venues') &&
+        (init as RequestInit | undefined)?.method === 'PUT',
+    )
+    expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+      swiftPosSalesRefreshMinutes: 10,
+    })
+  })
+
+  it('rejects an out-of-range SALES REFRESH value before any PUT', async () => {
+    const fetchMock = useFetch()
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SALES REFRESH (MIN)')).toBeTruthy())
+    const input = screen.getByText('SALES REFRESH (MIN)').nextElementSibling as HTMLInputElement
+    expect(input.value).toBe('5')
+
+    fireEvent.change(input, { target: { value: '61' } })
+    fireEvent.click(screen.getByText('SAVE SALES REFRESH'))
+
+    await waitFor(() =>
+      expect(pushToast).toHaveBeenCalledWith(expect.stringContaining('1 TO 60 MINUTES'), 'error'),
+    )
+    const putCalls = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url).startsWith('/api/admin/venues') &&
+        (init as RequestInit | undefined)?.method === 'PUT',
+    )
+    expect(putCalls).toHaveLength(0)
+  })
+
+  it('disables SALES REFRESH under ALL VENUES', async () => {
+    useFetch()
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)
+    await waitFor(() => expect(screen.getByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy())
+    const input = screen.getByText('SALES REFRESH (MIN)').nextElementSibling as HTMLInputElement
+    expect(input.disabled).toBe(true)
+    expect((screen.getByText('SAVE SALES REFRESH') as HTMLButtonElement).disabled).toBe(true)
+  })
 })

@@ -1,6 +1,6 @@
 // Dashboard widget registry + layout maths. Pure and Prisma-free: the admin
 // dashboard imports this in the browser; the layout is saved as
-// `Staff.dashboardLayout` = { order, hidden }.
+// `Staff.dashboardLayout` = { order, hidden, settings }.
 
 export interface WidgetDef {
   id: string
@@ -16,6 +16,7 @@ export const DASHBOARD_WIDGETS: WidgetDef[] = [
   { id: 'PROGRESS', label: 'OVERALL PROGRESS', span: 'half' },
   { id: 'BOOKINGS', label: "TODAY'S BOOKINGS", span: 'half' },
   { id: 'ORDERS', label: "TODAY'S ORDERS", span: 'half' },
+  { id: 'SWIFTPOS_SALES', label: 'SALES TODAY — BY LOCATION', span: 'half' },
   { id: 'LIVE_DOCKETS', label: 'LIVE KITCHEN DOCKETS', span: 'half' },
   { id: 'EVENTS', label: 'UPCOMING EVENTS', span: 'half' },
   { id: 'TRAINING', label: 'TRAINING STATUS', span: 'half' },
@@ -30,9 +31,62 @@ export const DASHBOARD_WIDGETS: WidgetDef[] = [
 
 export const DEFAULT_WIDGET_ORDER: string[] = DASHBOARD_WIDGETS.map((w) => w.id)
 
+export interface SwiftPosSalesWidgetSettings {
+  /** Numeric POS location ids as strings; empty = all locations. */
+  locations: string[]
+}
+
+export interface DashboardLayoutSettings {
+  swiftposSales: SwiftPosSalesWidgetSettings
+}
+
 export interface DashboardLayout {
   order: string[]
   hidden: string[]
+  settings: DashboardLayoutSettings
+}
+
+export function defaultDashboardSettings(): DashboardLayoutSettings {
+  return { swiftposSales: { locations: [] } }
+}
+
+function parseLocationFilterIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string' && typeof entry !== 'number') continue
+    const id = String(entry).trim()
+    if (!/^\d+$/.test(id) || out.includes(id)) continue
+    out.push(id)
+  }
+  return out
+}
+
+/** Known widget settings only; unknown keys are dropped. */
+export function parseDashboardSettings(raw: unknown): DashboardLayoutSettings {
+  const stored = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {}
+  const sales = stored.swiftposSales && typeof stored.swiftposSales === 'object' && !Array.isArray(stored.swiftposSales)
+    ? (stored.swiftposSales as Record<string, unknown>)
+    : {}
+  return {
+    swiftposSales: {
+      locations: parseLocationFilterIds(sales.locations),
+    },
+  }
+}
+
+/**
+ * True when the layout is exactly the default (order, visibility and widget
+ * settings). The layout PUT stores `null` only for a default layout so a
+ * settings-only save (e.g. a location filter) is never dropped.
+ */
+export function isDefaultDashboardLayout(layout: DashboardLayout): boolean {
+  if (layout.hidden.length > 0) return false
+  if (layout.order.length !== DEFAULT_WIDGET_ORDER.length) return false
+  if (!layout.order.every((id, i) => id === DEFAULT_WIDGET_ORDER[i])) return false
+  return layout.settings.swiftposSales.locations.length === 0
 }
 
 const VALID = new Set(DEFAULT_WIDGET_ORDER)
@@ -54,7 +108,7 @@ export function canonicalWidgetId(id: string): string {
  */
 export function parseDashboardLayout(raw: unknown): DashboardLayout {
   const stored = raw && typeof raw === 'object' && !Array.isArray(raw)
-    ? (raw as { order?: unknown; hidden?: unknown })
+    ? (raw as { order?: unknown; hidden?: unknown; settings?: unknown })
     : {}
   const order: string[] = []
   if (Array.isArray(stored.order)) {
@@ -75,7 +129,7 @@ export function parseDashboardLayout(raw: unknown): DashboardLayout {
       if (VALID.has(mapped) && !hidden.includes(mapped)) hidden.push(mapped)
     }
   }
-  return { order, hidden }
+  return { order, hidden, settings: parseDashboardSettings(stored.settings) }
 }
 
 /** Move a widget to a new index (clamped). Returns a new array. */
@@ -89,12 +143,16 @@ export function moveWidget(order: string[], id: string, toIndex: number): string
   return next
 }
 
-/** The visible widgets, in layout order. */
-export function visibleWidgets(layout: DashboardLayout): WidgetDef[] {
+/** The visible widgets, in layout order. Unavailable widgets (no grant) are omitted. */
+export function visibleWidgets(
+  layout: DashboardLayout,
+  unavailableIds: readonly string[] = [],
+): WidgetDef[] {
   const hidden = new Set(layout.hidden)
+  const unavailable = new Set(unavailableIds)
   const byId = new Map(DASHBOARD_WIDGETS.map((w) => [w.id, w]))
   return layout.order
-    .filter((id) => !hidden.has(id))
+    .filter((id) => !hidden.has(id) && !unavailable.has(id))
     .map((id) => byId.get(id))
     .filter((w): w is WidgetDef => !!w)
 }

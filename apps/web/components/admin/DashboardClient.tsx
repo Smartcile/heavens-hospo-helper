@@ -15,8 +15,13 @@ import type { RoomClashWidget } from '@/lib/room-clashes'
 import { DataHealthWidget } from '@/components/admin/DataHealthWidget'
 import { LiveDocketsWidget } from '@/components/admin/LiveDocketsWidget'
 import { LiveStaffWidget } from '@/components/admin/LiveStaffWidget'
+import { SwiftPosSalesWidget } from '@/components/admin/SwiftPosSalesWidget'
 import type { DataHealthView } from '@/lib/data-health'
 import { parseLiveStaffResponse, type LiveStaffFeedResult } from '@/lib/live-staff'
+import {
+  parseSalesSummaryResponse,
+  type SwiftPosSalesSummaryResult,
+} from '@/lib/swiftpos-sales-summary'
 import {
   DOCKETS_AUTH_PAUSED_MESSAGE,
   parseDocketsResponse,
@@ -34,8 +39,12 @@ import {
   LOCAL_REFRESH_INTERVAL_MS,
   formatLastUpdated,
   formatRefreshFailed,
+  swiftPosRefreshIntervalMs,
 } from '@/lib/dashboard-refresh'
-import { useDashboardRefresh } from '@/lib/use-dashboard-refresh'
+import {
+  useDashboardRefresh,
+  type DashboardSourceDef,
+} from '@/lib/use-dashboard-refresh'
 import type { DashboardStats } from '@hospo-ops/types'
 
 interface MissedItem {
@@ -199,6 +208,21 @@ async function fetchLiveStaffResult(
   }
 }
 
+async function fetchSalesSummaryResult(
+  url: string,
+  signal: AbortSignal,
+): Promise<SwiftPosSalesSummaryResult> {
+  try {
+    const res = await fetch(url, { signal })
+    const body = await res.json().catch(() => null)
+    const status = typeof res.status === 'number' ? res.status : res.ok ? 200 : 500
+    return parseSalesSummaryResponse(status, body)
+  } catch (error) {
+    if (isAbortError(error)) throw error
+    return { status: 'ERROR', message: 'COULD NOT REACH THE SERVER' }
+  }
+}
+
 // Registered once so the coordinator sees stable source definitions. The layout
 // is one-shot (intervalMs: null): it loads once on mount and is never polled or
 // included in a manual REFRESH.
@@ -247,7 +271,14 @@ function UnavailablePanel({ label }: { label: string }) {
   )
 }
 
-export function DashboardClient({ role }: { role: string }) {
+export function DashboardClient({
+  role,
+  unavailableWidgetIds = [],
+}: {
+  role: string
+  /** Widgets this session must not see (computed server-side, route is authoritative). */
+  unavailableWidgetIds?: string[]
+}) {
   // Per-instance auth-pause state for the dockets source. The source object is
   // stable for the mount so the #374 coordinator effect does not restart.
   const docketsAuthPaused = useRef(false)
@@ -286,18 +317,50 @@ export function DashboardClient({ role }: { role: string }) {
     }),
     [docketsGate],
   )
+  // SwiftPOS sales-by-location widget (#315): non-blocking like live staff so
+  // a slow vendor cannot hold first paint. The cadence starts at the 5-minute
+  // default and is updated in place from the payload's venue refreshMinutes;
+  // the coordinator reads the source's intervalMs on every tick, so no effect
+  // restart (and no full refetch) is needed.
+  const salesUnavailableRef = useRef(unavailableWidgetIds.includes('SWIFTPOS_SALES'))
+  salesUnavailableRef.current = unavailableWidgetIds.includes('SWIFTPOS_SALES')
+  const salesSourceRef = useRef<DashboardSourceDef<SwiftPosSalesSummaryResult> | null>(null)
+  if (salesSourceRef.current === null) {
+    salesSourceRef.current = {
+      intervalMs: swiftPosRefreshIntervalMs(),
+      blockInitialPaint: false as const,
+      load: async (signal: AbortSignal, context: { force: boolean }) => {
+        if (salesUnavailableRef.current) return { status: 'NO_ACCESS' as const }
+        const result = await fetchSalesSummaryResult(
+          context.force
+            ? '/api/admin/swiftpos/sales/summary?refresh=1'
+            : '/api/admin/swiftpos/sales/summary',
+          signal,
+        )
+        if (result.status === 'ERROR') throw new Error(result.message)
+        if (result.status === 'OK') {
+          const source = salesSourceRef.current
+          if (source) source.intervalMs = swiftPosRefreshIntervalMs(result.view.refreshMinutes)
+        }
+        return result
+      },
+    }
+  }
+  const salesSource = salesSourceRef.current as DashboardSourceDef<SwiftPosSalesSummaryResult>
   const sourcesDef = useMemo(
     () => ({
       ...DASHBOARD_SOURCES,
       dockets: docketsIntervalDef,
+      swiftPosSales: salesSource,
     }),
-    [docketsIntervalDef],
+    [docketsIntervalDef, salesSource],
   )
   const { sources, lastUpdatedAt, hasError, initializing, refreshAll } = useDashboardRefresh(sourcesDef)
   const stats = sources.dashboard.data
   const overdue = sources.overdue.data
   const extra = sources.widgets.data
   const widgetsError = sources.widgets.error
+  const salesSnapshot = sources.swiftPosSales
 
   useEffect(() => {
     docketsDisabled.current = extra?.swiftPosHealth === null
@@ -359,7 +422,8 @@ export function DashboardClient({ role }: { role: string }) {
 
   const overallPercent = stats?.completionPercent ?? 0
   const swiftPosUnconfigured = extra?.swiftPosHealth === null
-  const widgets = visibleWidgets(layout).filter(
+  const unavailableWidgets = new Set(unavailableWidgetIds)
+  const widgets = visibleWidgets(layout, unavailableWidgetIds).filter(
     (w) => !(swiftPosUnconfigured && SWIFTPOS_WIDGET_IDS.has(w.id)),
   )
 
@@ -631,6 +695,26 @@ export function DashboardClient({ role }: { role: string }) {
               )}
             </Panel>
           </Link>
+        )
+      }
+
+      case 'SWIFTPOS_SALES': {
+        return (
+          <SwiftPosSalesWidget
+            result={salesSnapshot.data}
+            error={salesSnapshot.error}
+            lastUpdatedAt={salesSnapshot.lastUpdatedAt}
+            selectedLocations={layout.settings.swiftposSales.locations}
+            onLocationsChange={(locations) =>
+              saveLayout({
+                ...layout,
+                settings: {
+                  ...layout.settings,
+                  swiftposSales: { ...layout.settings.swiftposSales, locations },
+                },
+              })
+            }
+          />
         )
       }
 
@@ -914,7 +998,7 @@ export function DashboardClient({ role }: { role: string }) {
             BLOCKS — UNTICK TO HIDE · DRAG THE ⠿ HANDLE TO REORDER
           </p>
           <div className="flex flex-wrap gap-2">
-            {DASHBOARD_WIDGETS.map((w) => {
+            {DASHBOARD_WIDGETS.filter((w) => !unavailableWidgets.has(w.id)).map((w) => {
               const hidden = layout.hidden.includes(w.id)
               return (
                 <button

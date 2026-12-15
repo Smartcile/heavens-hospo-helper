@@ -2,15 +2,79 @@ import { describe, it, expect } from 'vitest'
 import {
   DEFAULT_WIDGET_ORDER,
   DASHBOARD_WIDGETS,
+  isDefaultDashboardLayout,
   parseDashboardLayout,
   moveWidget,
   visibleWidgets,
 } from './dashboard-widgets'
 
+const DEFAULT_SETTINGS = { swiftposSales: { locations: [] } }
+
 describe('parseDashboardLayout', () => {
   it('returns the default order for junk input', () => {
-    expect(parseDashboardLayout(null)).toEqual({ order: DEFAULT_WIDGET_ORDER, hidden: [] })
-    expect(parseDashboardLayout('nope')).toEqual({ order: DEFAULT_WIDGET_ORDER, hidden: [] })
+    expect(parseDashboardLayout(null)).toEqual({
+      order: DEFAULT_WIDGET_ORDER,
+      hidden: [],
+      settings: DEFAULT_SETTINGS,
+    })
+    expect(parseDashboardLayout('nope')).toEqual({
+      order: DEFAULT_WIDGET_ORDER,
+      hidden: [],
+      settings: DEFAULT_SETTINGS,
+    })
+  })
+
+  it('keeps a legacy { order, hidden } layout without settings backward compatible', () => {
+    const layout = parseDashboardLayout({ order: DEFAULT_WIDGET_ORDER, hidden: [] })
+    expect(layout.settings).toEqual(DEFAULT_SETTINGS)
+    expect(isDefaultDashboardLayout(layout)).toBe(true)
+  })
+
+  it('parses persisted swiftposSales location settings, dedupes and drops unknown values', () => {
+    const layout = parseDashboardLayout({
+      order: DEFAULT_WIDGET_ORDER,
+      hidden: [],
+      settings: {
+        swiftposSales: { locations: ['1', 2, '1', ' ', 'abc', null, '3', '02'] },
+        unknownWidget: { foo: true },
+      },
+    })
+    expect(layout.settings.swiftposSales.locations).toEqual(['1', '2', '3', '02'])
+    expect(layout.settings).not.toHaveProperty('unknownWidget')
+    expect(isDefaultDashboardLayout(layout)).toBe(false)
+  })
+
+  it('drops malformed settings and treats missing settings as default', () => {
+    expect(parseDashboardLayout({ settings: 'nope' }).settings).toEqual(DEFAULT_SETTINGS)
+    expect(parseDashboardLayout({ settings: { swiftposSales: 'nope' } }).settings).toEqual(
+      DEFAULT_SETTINGS,
+    )
+    expect(parseDashboardLayout({ settings: { swiftposSales: { locations: '1' } } }).settings).toEqual(
+      DEFAULT_SETTINGS,
+    )
+  })
+
+  it('isDefaultDashboardLayout checks order, visibility and settings', () => {
+    expect(isDefaultDashboardLayout(parseDashboardLayout(null))).toBe(true)
+    expect(
+      isDefaultDashboardLayout(
+        parseDashboardLayout({ order: DEFAULT_WIDGET_ORDER, hidden: ['STOCK'] }),
+      ),
+    ).toBe(false)
+    expect(
+      isDefaultDashboardLayout(
+        parseDashboardLayout({ order: ['MISSED', 'SUMMARY'], hidden: [] }),
+      ),
+    ).toBe(false)
+    expect(
+      isDefaultDashboardLayout(
+        parseDashboardLayout({
+          order: DEFAULT_WIDGET_ORDER,
+          hidden: [],
+          settings: { swiftposSales: { locations: ['1'] } },
+        }),
+      ),
+    ).toBe(false)
   })
 
   it('keeps a valid stored order and appends widgets added later', () => {
@@ -64,6 +128,13 @@ describe('visibleWidgets', () => {
     expect(visible.map((w) => w.id)).not.toContain('SUMMARY')
     expect(visible.map((w) => w.id)).toEqual(layout.order.filter((id) => id !== 'SUMMARY'))
   })
+
+  it('omits widgets the viewer is not permitted to see', () => {
+    const layout = parseDashboardLayout(null)
+    const visible = visibleWidgets(layout, ['SWIFTPOS_SALES'])
+    expect(visible.map((w) => w.id)).not.toContain('SWIFTPOS_SALES')
+    expect(visible.map((w) => w.id)).toContain('ORDERS')
+  })
 })
 
 describe('widget registry', () => {
@@ -97,6 +168,18 @@ describe('widget registry', () => {
       span: 'half',
     })
     expect(DEFAULT_WIDGET_ORDER).toContain('LIVE_DOCKETS')
+  })
+
+  it('includes the half-width SWIFTPOS_SALES widget after ORDERS (#315)', () => {
+    const sales = DASHBOARD_WIDGETS.find((w) => w.id === 'SWIFTPOS_SALES')
+    expect(sales).toEqual({
+      id: 'SWIFTPOS_SALES',
+      label: 'SALES TODAY — BY LOCATION',
+      span: 'half',
+    })
+    const ids = DASHBOARD_WIDGETS.map((w) => w.id)
+    expect(ids.indexOf('SWIFTPOS_SALES')).toBe(ids.indexOf('ORDERS') + 1)
+    expect(DEFAULT_WIDGET_ORDER).toContain('SWIFTPOS_SALES')
   })
 
   it('replaces LIVE_FLOOR with the full-width LIVE_STAFF widget (#369)', () => {

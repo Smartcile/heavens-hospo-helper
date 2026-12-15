@@ -496,6 +496,68 @@ describe('PUT /api/admin/venues/[id] — SwiftDOSnet URL validation', () => {
   })
 })
 
+describe('PUT /api/admin/venues/[id] — SwiftPOS sales refresh minutes (#315)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('saves a valid whole minute value from 1 to 60', async () => {
+    for (const minutes of [1, 5, 60]) {
+      const res = await PUT(request({ swiftPosSalesRefreshMinutes: minutes }), params)
+      expect(res.status).toBe(200)
+      expect(lastData()).toEqual({ swiftPosSalesRefreshMinutes: minutes })
+    }
+  })
+
+  it('blank/null falls back to the 5-minute default', async () => {
+    for (const value of [null, '', '  ']) {
+      const res = await PUT(request({ swiftPosSalesRefreshMinutes: value }), params)
+      expect(res.status).toBe(200)
+      expect(lastData()).toEqual({ swiftPosSalesRefreshMinutes: 5 })
+    }
+  })
+
+  it('rejects 0, 61, fractional, non-numeric and boolean values with 422 and writes nothing', async () => {
+    for (const invalid of [0, 61, -1, 5.5, 'abc', true]) {
+      const res = await PUT(request({ swiftPosSalesRefreshMinutes: invalid }), params)
+      expect(res.status).toBe(422)
+      expect((await res.json()).error).toContain('1 TO 60 MINUTES')
+    }
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it("lets the venue's own manager save it", async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+    })
+    const res = await PUT(request({ swiftPosSalesRefreshMinutes: 10 }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ swiftPosSalesRefreshMinutes: 10 })
+  })
+
+  it('is 403 for a manager of another venue and writes nothing', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-2', availableVenueIds: ['venue-2'] },
+    })
+    const res = await PUT(request({ swiftPosSalesRefreshMinutes: 10 }), params)
+    expect(res.status).toBe(403)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('exposes the value in the public venue response', async () => {
+    mocks.venueUpdate.mockResolvedValue({
+      id: 'venue-1',
+      swiftPosSalesRefreshMinutes: 10,
+      swiftPosAuthToken: 'encrypted-secret',
+    })
+    const res = await PUT(request({ swiftPosSalesRefreshMinutes: 10 }), params)
+    const body = await res.json()
+    expect(body.swiftPosSalesRefreshMinutes).toBe(10)
+    expect(body.swiftPosAuthToken).toBeUndefined()
+  })
+})
+
 describe('PUT /api/admin/venues/[id] — SwiftPOS trading day + sales pull time (#123)', () => {
   function lastData(): Record<string, unknown> {
     const calls = mocks.venueUpdate.mock.calls
