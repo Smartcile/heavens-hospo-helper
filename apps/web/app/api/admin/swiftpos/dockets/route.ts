@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
@@ -10,14 +10,20 @@ import { swiftPosConnectionFingerprint, swiftPosConnectionFromVenue } from '@/li
 import { clampDocketRefreshSeconds, normaliseDocketMinutes } from '@/lib/swiftpos-dockets'
 import { loadKitchenDockets } from '@/lib/swiftpos-dockets.server'
 
-// Live kitchen dockets — the open sales SwiftDOSnet reads straight from the POS.
-// Proxied server-side with the venue's stored Bearer token when auth is
-// configured (the browser never calls SwiftDOSnet directly). Default window is
-// the last 60 minutes; `?minutes=0` returns every line on the open sales.
-// The shared ~4 s vendor cache (lib/swiftpos-dockets.server.ts) plus the
-// additive `freshness` marker (vendor /api/health `tabletracking` source) make
-// a 5 s client poll safe. `?refresh=1` bypasses the cache. See MENUS.md §8 and
-// SOP-SWIFTPOS.md §6.
+// Live kitchen dockets — the open-table sales PLUS straight / table-0 sales
+// (paid-dockets) SwiftDOSnet reads straight from the POS. Proxied server-side
+// with the venue's stored Bearer token when auth is configured (the browser
+// never calls SwiftDOSnet directly). Default window is the last 60 minutes;
+// `?minutes=0` returns every line on the open sales and the last 24 h of paid
+// receipts. `dockets` stays the open-table list (backward compatible) and
+// `straightDockets` adds the table-0 tickets; `straight` reports the paid
+// source's availability/truncation/cleared cutoff, `dietary` maps normalised
+// inventory codes to local menu allergens, and each line carries its HHH-local
+// KVS status/statusAt/who. The shared ~4 s vendor cache
+// (lib/swiftpos-dockets.server.ts) plus the additive `freshness` marker
+// (vendor /api/health `tabletracking` source) make a 5 s client poll safe;
+// line states are merged AFTER the cache. `?refresh=1` bypasses the cache.
+// See MENUS.md §8 and SOP-SWIFTPOS.md §6.
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -76,6 +82,13 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(failure.body, { status: failure.status })
   }
 
+  let canUpdate = false
+  try {
+    canUpdate = await canAccessAtVenue(session, venueId, 'orders.orders.status')
+  } catch {
+    canUpdate = false
+  }
+
   const fetchedAtIso = new Date(loaded.fetchedAt).toISOString()
   return NextResponse.json(
     {
@@ -90,7 +103,11 @@ export async function GET(req: NextRequest) {
       fetchedAt: fetchedAtIso,
       freshness: loaded.freshness,
       cached: loaded.cached,
+      canUpdate,
       dockets: loaded.dockets,
+      straightDockets: loaded.straightDockets,
+      straight: loaded.straight,
+      dietary: loaded.dietary,
     },
     { headers: { 'Cache-Control': 'no-store' } },
   )

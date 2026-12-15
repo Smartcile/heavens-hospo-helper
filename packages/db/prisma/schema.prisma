@@ -601,6 +601,7 @@ model Venue {
   swiftPosStaffSyncRuns   SwiftPosStaffSyncRun[]
   swiftPosStaffLinkEvents SwiftPosStaffLinkEvent[]
   swiftPosSalesRuns       SwiftPosSalesRun[]
+  swiftPosDocketLineStates SwiftPosDocketLineState[]
 }
 
 // One read-only iVvy connection per HHH venue (#233). HHH only ever reads
@@ -6737,5 +6738,32 @@ model SwiftPosStaffLinkEvent {
 
   @@index([venueId, createdAt])
   @@index([staffId, createdAt])
+}
+
+// --- SWIFTPOS KVS DOCKET LINE STATES (#396) ---
+// HHH-local per-dish kitchen state for the live SwiftDOSnet dockets. SwiftDOSnet
+// has no KVS ticket data; nothing is ever posted back to the POS. `source` is
+// OPEN_TABLE | STRAIGHT, `transactionId` / `lineKey` are strings (vendor
+// Transaction_Number is 64-bit; lineKey is detailId for open tables or
+// lineCounter for paid receipts). The unique key spans soft-deleted rows, so a
+// status set again (or an undo then re-confirm) revives the row in place.
+model SwiftPosDocketLineState {
+  id            String        @id @default(uuid())
+  venueId       String
+  source        String // OPEN_TABLE | STRAIGHT
+  transactionId String
+  lineKey       String
+  status        KitchenStatus @default(PENDING)
+  statusAt      DateTime?
+  statusById    String? // attribution only (a plain Staff id)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  deletedAt     DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, source, transactionId, lineKey])
+  @@index([venueId, source, transactionId])
+  @@index([venueId, updatedAt])
 }
 

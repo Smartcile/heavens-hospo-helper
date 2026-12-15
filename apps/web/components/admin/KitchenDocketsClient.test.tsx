@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react'
 import { KitchenDocketsClient } from '@/components/admin/KitchenDocketsClient'
 import { getActiveVenueId } from '@/lib/active-venue'
 import type { DocketFreshness } from '@/lib/swiftpos-dockets'
@@ -339,5 +339,348 @@ describe('KitchenDocketsClient', () => {
     await waitFor(() =>
       expect(screen.getByText(`UPDATED ${expectedClock(fetchedAt)}`)).toBeTruthy(),
     )
+  })
+})
+
+function straightTicket(overrides: Record<string, unknown> = {}) {
+  return {
+    transactionId: 501,
+    transactionKey: '501',
+    source: 'STRAIGHT',
+    tableNumber: 0,
+    tableName: '',
+    booking: '',
+    covers: 0,
+    clerk: 'JANE',
+    terminal: 'REG 1',
+    opened: '2026-10-27 17:55:00',
+    saleCompleted: '2026-10-27 17:58:00',
+    receiptNumber: 12,
+    lines: [
+      {
+        detailId: 1,
+        lineKey: '1',
+        addedAt: '2026-10-27 17:55:00',
+        inventoryCode: 'COFFEE',
+        description: 'FLAT WHITE',
+        quantity: 1,
+        value: 6,
+        seat: null,
+        clerk: 3,
+        printGroup: 'DRINKS',
+        pluText: '',
+        system: false,
+        instruction: false,
+        status: 'PENDING',
+        statusAt: null,
+        statusById: null,
+        statusByName: null,
+      },
+    ],
+    ...overrides,
+  }
+}
+
+function straightPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    ...PAYLOAD,
+    straightDockets: [straightTicket()],
+    straight: {
+      available: true,
+      error: null,
+      truncated: false,
+      clearedBefore: null,
+      from: '2026-10-27 17:00',
+      to: '2026-10-27 18:00',
+    },
+    dietary: { COFFEE: ['MILK'] },
+    canUpdate: true,
+    ...overrides,
+  }
+}
+
+function mockGetAndPatch(
+  payload: unknown,
+  patchResponse: (body: Record<string, unknown>) => Promise<Response> | Response,
+  onPatch?: (body: Record<string, unknown>) => void,
+) {
+  return vi.fn((url: string, init?: RequestInit) => {
+    if (String(url).startsWith('/api/admin/swiftpos/dockets/status')) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      onPatch?.(body)
+      return Promise.resolve(patchResponse(body))
+    }
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) } as Response)
+  }) as unknown as typeof fetch
+}
+
+describe('KitchenDocketsClient KVS (#396)', () => {
+  beforeEach(() => {
+    calls = 0
+    requestedUrls = []
+    setVisibility('visible')
+    vi.mocked(getActiveVenueId).mockReturnValue('v1')
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    setVisibility('visible')
+    vi.restoreAllMocks()
+  })
+
+  it('renders open-table and COUNTER / TAKEAWAY tickets with dietary badges and no instruction buttons', async () => {
+    globalThis.fetch = mockFetch(straightPayload())
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('COUNTER / TAKEAWAY')).toBeTruthy())
+    expect(screen.getByText('SMITH')).toBeTruthy()
+    expect(screen.getByText('FLAT WHITE')).toBeTruthy()
+    expect(screen.getByText(/RECEIPT 12/)).toBeTruthy()
+    expect(screen.getByText('MILK')).toBeTruthy()
+    // Every dish line has the three KVS buttons; the instruction line does not.
+    expect(screen.getAllByRole('button', { name: 'COOK' })).toHaveLength(3)
+    expect(screen.getAllByRole('button', { name: 'READY' })).toHaveLength(3)
+    expect(screen.getAllByRole('button', { name: 'SERVED' })).toHaveLength(3)
+  })
+
+  it('writes COOK optimistically with the exact payload and shows who/when/waiting age', async () => {
+    let patchBody: Record<string, unknown> | null = null
+    globalThis.fetch = mockGetAndPatch(
+      straightPayload(),
+      () => ({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({
+            source: 'STRAIGHT',
+            transactionId: '501',
+            lineKey: '1',
+            status: 'COOKING',
+            statusAt: '2026-10-27T05:00:00.000Z',
+            byName: 'JANE',
+          }),
+      } as unknown as Response),
+      (body) => {
+        patchBody = body
+      },
+    )
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FLAT WHITE')).toBeTruthy())
+    const group = screen.getByRole('group', { name: 'STATUS FLAT WHITE' })
+    fireEvent.click(within(group).getByRole('button', { name: 'COOK' }))
+
+    await waitFor(() => expect(screen.getByText('BY JANE')).toBeTruthy())
+    expect(patchBody).toEqual({
+      venueId: 'v1',
+      source: 'STRAIGHT',
+      transactionId: '501',
+      lineKey: '1',
+      status: 'COOKING',
+    })
+    expect(within(group).getByRole('button', { name: 'COOK' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText(/WAITING \d+M/)).toBeTruthy()
+  })
+
+  it('shows an optimistic press, then rolls back and reports an error when the PATCH fails', async () => {
+    let resolvePatch!: (value: Response) => void
+    const pending = new Promise<Response>((resolve) => {
+      resolvePatch = resolve
+    })
+    globalThis.fetch = mockGetAndPatch(straightPayload(), () => pending)
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FLAT WHITE')).toBeTruthy())
+    const group = screen.getByRole('group', { name: 'STATUS FLAT WHITE' })
+    const readyButton = within(group).getByRole('button', { name: 'READY' })
+    fireEvent.click(readyButton)
+    await waitFor(() => expect(readyButton.getAttribute('aria-pressed')).toBe('true'))
+
+    await act(async () => {
+      resolvePatch({
+        ok: false,
+        status: 500,
+        json: () => Promise.resolve({ error: 'SAVE FAILED' }),
+      } as Response)
+      await pending
+    })
+
+    await waitFor(() => expect(screen.getByText('SAVE FAILED')).toBeTruthy())
+    expect(readyButton.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByText(/^BY /)).toBeNull()
+  })
+
+  it('hides a straight ticket as soon as its last dish line is SERVED', async () => {
+    const ticket = straightTicket({
+      lines: [
+        {
+          detailId: 1,
+          lineKey: '1',
+          addedAt: '2026-10-27 17:55:00',
+          inventoryCode: 'COFFEE',
+          description: 'FLAT WHITE',
+          quantity: 1,
+          value: 6,
+          seat: null,
+          clerk: 3,
+          printGroup: 'DRINKS',
+          pluText: '',
+          system: false,
+          instruction: false,
+          status: 'SERVED',
+          statusAt: '2026-10-27T05:00:00.000Z',
+          statusById: null,
+          statusByName: null,
+        },
+        {
+          detailId: 2,
+          lineKey: '2',
+          addedAt: '2026-10-27 17:56:00',
+          inventoryCode: 'TEA',
+          description: 'TEA',
+          quantity: 1,
+          value: 5,
+          seat: null,
+          clerk: 3,
+          printGroup: 'DRINKS',
+          pluText: '',
+          system: false,
+          instruction: false,
+          status: 'PENDING',
+          statusAt: null,
+          statusById: null,
+          statusByName: null,
+        },
+      ],
+    })
+    globalThis.fetch = mockGetAndPatch(
+      straightPayload({ straightDockets: [ticket] }),
+      () => ({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({
+            source: 'STRAIGHT',
+            transactionId: '501',
+            lineKey: '2',
+            status: 'SERVED',
+            statusAt: '2026-10-27T05:05:00.000Z',
+            byName: 'JANE',
+          }),
+      } as unknown as Response),
+    )
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('TEA')).toBeTruthy())
+    const group = screen.getByRole('group', { name: 'STATUS TEA' })
+    fireEvent.click(within(group).getByRole('button', { name: 'SERVED' }))
+
+    await waitFor(() => expect(screen.queryByText('COUNTER / TAKEAWAY')).toBeNull())
+    expect(screen.getByText('SMITH')).toBeTruthy()
+  })
+
+  it('filters tickets by station and by ALL / OPEN / DONE', async () => {
+    const doneOpen = {
+      transactionId: 9003,
+      tableNumber: 5,
+      tableName: 'Table 5',
+      booking: 'DONE GUEST',
+      covers: 2,
+      clerk: '4',
+      terminal: 'FOH',
+      opened: '2026-10-27 17:30:00',
+      source: 'OPEN_TABLE',
+      lines: [
+        {
+          detailId: 9,
+          lineKey: '9',
+          addedAt: '2026-10-27 17:31:00',
+          inventoryCode: 'STEAK',
+          description: 'STEAK',
+          quantity: 1,
+          value: 30,
+          seat: null,
+          clerk: 4,
+          printGroup: 'GRILL',
+          pluText: '',
+          system: false,
+          instruction: false,
+          status: 'SERVED',
+          statusAt: '2026-10-27T04:00:00.000Z',
+          statusById: null,
+          statusByName: null,
+        },
+      ],
+    }
+    const payload = straightPayload({
+      dockets: [...PAYLOAD.dockets, doneOpen],
+    })
+    globalThis.fetch = mockFetch(payload)
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('DONE GUEST')).toBeTruthy())
+
+    // Station filter keeps only tickets with a line in that station.
+    fireEvent.change(screen.getByLabelText('STATION'), { target: { value: 'GRILL' } })
+    expect(screen.getByText('SMITH')).toBeTruthy()
+    expect(screen.getByText('DONE GUEST')).toBeTruthy()
+    expect(screen.queryByText('COUNTER / TAKEAWAY')).toBeNull()
+    expect(screen.queryByText('LAGER')).toBeNull()
+    fireEvent.change(screen.getByLabelText('STATION'), { target: { value: '__ALL__' } })
+
+    // DONE shows only fully SERVED tickets; OPEN hides them.
+    fireEvent.click(screen.getByRole('button', { name: 'DONE' }))
+    expect(screen.getByText('DONE GUEST')).toBeTruthy()
+    expect(screen.queryByText('SMITH')).toBeNull()
+    expect(screen.queryByText('COUNTER / TAKEAWAY')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'OPEN' }))
+    expect(screen.getByText('SMITH')).toBeTruthy()
+    expect(screen.getByText('COUNTER / TAKEAWAY')).toBeTruthy()
+    expect(screen.queryByText('DONE GUEST')).toBeNull()
+  })
+
+  it('shows STRAIGHT SALES UNAVAILABLE and still renders the open dockets', async () => {
+    globalThis.fetch = mockFetch(
+      straightPayload({
+        straightDockets: [],
+        straight: {
+          available: false,
+          error: 'paid source exploded',
+          truncated: false,
+          clearedBefore: null,
+          from: null,
+          to: null,
+        },
+      }),
+    )
+
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('STRAIGHT SALES UNAVAILABLE')).toBeTruthy())
+    expect(screen.getByText('paid source exploded')).toBeTruthy()
+    expect(screen.getByText('SMITH')).toBeTruthy()
+    expect(screen.queryByText(/AUTO-REFRESH PAUSED/)).toBeNull()
+  })
+
+  it('labels a truncated straight feed and handles an empty board', async () => {
+    globalThis.fetch = mockFetch(
+      straightPayload({
+        straight: { available: true, error: null, truncated: true, clearedBefore: null, from: null, to: null },
+      }),
+    )
+    const { unmount } = render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText(/STRAIGHT SALES TRUNCATED/)).toBeTruthy())
+    unmount()
+
+    globalThis.fetch = mockFetch({ ...straightPayload({ straightDockets: [] }), dockets: [] })
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText(/NO OPEN KITCHEN DOCKETS/)).toBeTruthy())
+  })
+
+  it('hides status buttons when canUpdate is false', async () => {
+    globalThis.fetch = mockFetch(straightPayload({ canUpdate: false }))
+    render(<KitchenDocketsClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FLAT WHITE')).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'COOK' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'READY' })).toBeNull()
   })
 })

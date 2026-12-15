@@ -1,9 +1,16 @@
-// Server-side loader for the live kitchen dockets (#312, extending the shared
-// route cache from #374).
+// Server-side loader for the live kitchen dockets (#312, dual-feed #396).
 //
-// - The dockets read is shared for ~4 s in `swiftPosDocketsCache` with
+// - Open-table dockets come from `GET /api/table-tracking/kitchen-dockets`;
+//   straight / table-0 sales come from `GET /api/table-tracking/paid-dockets`
+//   (read-only GETs, never `/clear` or `/restore`). The paid source fails soft:
+//   a 404/500 still returns the open dockets plus a clear unavailable marker.
+// - The vendor reads are shared for ~4 s in `swiftPosDocketsCache` with
 //   single-flight de-duplication, so several 5 s-polling browsers do not
-//   multiply vendor calls. A thrown vendor error is never cached.
+//   multiply vendor calls. A thrown open-dockets error is never cached.
+// - HHH-local KVS line states (`SwiftPosDocketLineState`) and the local dietary
+//   map are merged AFTER the vendor cache on every call, so a status bump is
+//   visible on the next poll. Completed straight tickets (all dish lines
+//   SERVED) are hidden here.
 // - The best-effort `/api/health` probe that supplies the `tabletracking`
 //   freshness marker is cached separately (~10 s) and never fails the dockets
 //   read: a missing endpoint/timeout simply yields UNKNOWN.
@@ -21,8 +28,14 @@ import {
 } from '@/lib/swiftpos-connection'
 import {
   docketFreshness,
+  docketLineKey,
+  docketStateKey,
+  docketTransactionKey,
   docketWindow,
+  paidDocketWindow,
+  shouldHideStraightDocket,
   type DocketFreshness,
+  type DocketSource,
   type KitchenDocket,
 } from '@/lib/swiftpos-dockets'
 import {
@@ -32,7 +45,18 @@ import {
   swiftPosDocketsHealthCache,
 } from '@/lib/swiftpos-route-cache.server'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
-import { fetchKitchenDockets, fetchSwiftPosProbe } from '@/lib/swiftpos.server'
+import {
+  fetchKitchenDockets,
+  fetchPaidDockets,
+  fetchSwiftPosProbe,
+  isSwiftPosAuthFailure,
+} from '@/lib/swiftpos.server'
+import type { DocketDietaryMap } from '@/lib/docket-dietary'
+import { loadDocketDietaryMap } from '@/lib/docket-dietary.server'
+import {
+  loadDocketLineStates,
+  type DocketLineStateView,
+} from '@/lib/docket-kvs.server'
 
 export interface LoadKitchenDocketsInput {
   connection: SwiftPosConnection
@@ -47,14 +71,71 @@ export interface LoadKitchenDocketsInput {
   now?: () => number
 }
 
+export interface StraightDocketsInfo {
+  available: boolean
+  error: string | null
+  truncated: boolean
+  clearedBefore: string | null
+  from: string | null
+  to: string | null
+}
+
 export interface KitchenDocketsResult {
+  /** Open-table dockets (backward-compatible `dockets` key). */
   dockets: KitchenDocket[]
+  /** Straight / table-0 receipts (additive), completed tickets hidden. */
+  straightDockets: KitchenDocket[]
+  straight: StraightDocketsInfo
+  /** Normalised inventory code -> local menu allergens (additive). */
+  dietary: DocketDietaryMap
   from: string | null
   to: string
   /** The original vendor fetch time (ms since epoch) — preserved across hits. */
   fetchedAt: number
   freshness: DocketFreshness
   cached: boolean
+}
+
+interface CachedKitchenDockets {
+  openDockets: KitchenDocket[]
+  straightDockets: KitchenDocket[]
+  straightAvailable: boolean
+  straightError: string | null
+  straightTruncated: boolean
+  clearedBefore: string | null
+  from: string | null
+  to: string
+  paidFrom: string
+  paidTo: string
+  fetchedAt: number
+  freshness: DocketFreshness
+}
+
+function straightFailureMessage(error: unknown): string {
+  if (isSwiftPosAuthFailure(error)) return 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN'
+  return error instanceof Error ? error.message : String(error)
+}
+
+function decorateDocket(
+  docket: KitchenDocket,
+  source: DocketSource,
+  states: Map<string, DocketLineStateView>,
+): KitchenDocket {
+  const transactionKey = docketTransactionKey(docket)
+  const rawLines = Array.isArray(docket.lines) ? docket.lines : []
+  const lines = rawLines.map((line, index) => {
+    const lineKey = docketLineKey(line, index)
+    const state = states.get(docketStateKey(source, transactionKey, lineKey))
+    return {
+      ...line,
+      lineKey,
+      status: state?.status ?? 'PENDING',
+      statusAt: state?.statusAt ?? null,
+      statusById: state?.statusById ?? null,
+      statusByName: state?.statusByName ?? null,
+    }
+  })
+  return { ...docket, source, transactionKey, lines }
 }
 
 /** Load dockets + freshness, sharing the ~4 s vendor cache across managers. */
@@ -78,8 +159,32 @@ export async function loadKitchenDockets(
     key,
     SWIFTPOS_DOCKETS_CACHE_TTL_MS,
     async () => {
-      const window = docketWindow(clock(), input.timezone, input.minutes)
-      const dockets = await fetchKitchenDockets(input.connection, window.from, window.to)
+      const nowMs = clock()
+      const window = docketWindow(nowMs, input.timezone, input.minutes)
+      const paid = paidDocketWindow(nowMs, input.timezone, input.minutes)
+      const openDockets = await fetchKitchenDockets(
+        input.connection,
+        window.from,
+        window.to,
+      )
+
+      // Paid / table-0 sales are additive: an older SwiftDOSnet build (404) or
+      // a broken paid handler (500) must never blank the open-table board.
+      let straightDockets: KitchenDocket[] = []
+      let straightAvailable = true
+      let straightError: string | null = null
+      let straightTruncated = false
+      let clearedBefore: string | null = null
+      try {
+        const paidResult = await fetchPaidDockets(input.connection, paid.from, paid.to)
+        straightDockets = paidResult.rows
+        clearedBefore = paidResult.clearedBefore
+        straightTruncated = paidResult.truncated
+      } catch (e) {
+        straightAvailable = false
+        straightError = straightFailureMessage(e)
+      }
+
       const fetchedAt = clock()
 
       // Best-effort freshness probe: probe failures/timeouts resolve to an
@@ -99,9 +204,16 @@ export async function loadKitchenDockets(
       }
 
       return {
-        dockets,
+        openDockets,
+        straightDockets,
+        straightAvailable,
+        straightError,
+        straightTruncated,
+        clearedBefore,
         from: window.from,
         to: window.to,
+        paidFrom: paid.from,
+        paidTo: paid.to,
         fetchedAt,
         freshness: docketFreshness(healthBody, new Date(fetchedAt)),
       }
@@ -109,7 +221,59 @@ export async function loadKitchenDockets(
     { force: input.force === true },
   )
 
-  return { ...loaded.value, cached: loaded.cached }
+  const value = loaded.value
+
+  // Post-cache local joins: always fresh, never cached with the vendor read.
+  // Both are best-effort — a local DB hiccup must not blank the live pass.
+  let states = new Map<string, DocketLineStateView>()
+  try {
+    states = await loadDocketLineStates(input.venueId, {
+      openTableTransactionIds: value.openDockets.map((docket) =>
+        docketTransactionKey(docket),
+      ),
+      straightTransactionIds: value.straightDockets.map((docket) =>
+        docketTransactionKey(docket),
+      ),
+    })
+  } catch {
+    states = new Map()
+  }
+
+  const dockets = value.openDockets.map((docket) =>
+    decorateDocket(docket, 'OPEN_TABLE', states),
+  )
+  const straightDockets = value.straightDockets
+    .map((docket) => decorateDocket(docket, 'STRAIGHT', states))
+    .filter((docket) => !shouldHideStraightDocket(docket))
+
+  let dietary: DocketDietaryMap = {}
+  try {
+    const codes = [...dockets, ...straightDockets].flatMap((docket) =>
+      (docket.lines ?? []).map((line) => line.inventoryCode),
+    )
+    dietary = await loadDocketDietaryMap(input.venueId, codes)
+  } catch {
+    dietary = {}
+  }
+
+  return {
+    dockets,
+    straightDockets,
+    straight: {
+      available: value.straightAvailable,
+      error: value.straightError,
+      truncated: value.straightTruncated,
+      clearedBefore: value.clearedBefore,
+      from: value.paidFrom,
+      to: value.paidTo,
+    },
+    dietary,
+    from: value.from,
+    to: value.to,
+    fetchedAt: value.fetchedAt,
+    freshness: value.freshness,
+    cached: loaded.cached,
+  }
 }
 
 /** Test helper — the module shares caches with the route-cache module. */
