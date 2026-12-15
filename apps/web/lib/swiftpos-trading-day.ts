@@ -176,14 +176,22 @@ export function isSalesPullOverdue(
   timezone: string,
   pullTime: string = DEFAULT_SWIFTPOS_SALES_PULL_TIME,
   graceMinutes: number = SWIFTPOS_SALES_PULL_ALERT_GRACE_MINUTES,
+  start: string = DEFAULT_SWIFTPOS_TRADING_DAY_START,
 ): boolean {
   const target = swiftPosTimeToMinutes(resolveSwiftPosSalesPullTime(pullTime)) ?? 6 * 60 + 5
+  const startMinutes = swiftPosTimeToMinutes(resolveSwiftPosTradingDayStart(start)) ?? 6 * 60
   const grace = Math.max(0, Math.floor(graceMinutes))
-  const cutoff = target + grace
+  // Measure elapsed minutes relative to the trading-day start (00:00 at the
+  // day close) so a pull time in the last minutes before midnight does not
+  // wrap wall-clock comparisons and wrongly report overdue all day.
+  const pullElapsed = target >= startMinutes ? target - startMinutes : 0
+  const cutoffElapsed = pullElapsed + grace
+  // Grace spilling past the next trading-day start: `lastCompleted` advances
+  // there, and the previous day is handled by the health-window fallback.
+  if (cutoffElapsed >= 1440) return false
   const minutes = venueLocalClock(now, timezone).minutes
-  if (cutoff < 1440) return minutes >= cutoff
-  // Pull time near midnight: the grace window crosses into the next day.
-  return minutes >= cutoff - 1440 && minutes < target
+  const elapsed = (((minutes - startMinutes) % 1440) + 1440) % 1440
+  return elapsed >= cutoffElapsed
 }
 
 export interface SalesPullHealthWindow {
@@ -212,8 +220,13 @@ export function salesPullHealthWindow(
   graceMinutes: number = SWIFTPOS_SALES_PULL_ALERT_GRACE_MINUTES,
 ): SalesPullHealthWindow {
   const lastCompletedDay = lastCompletedTradingDayKey(now, timezone, start)
-  const due = isSalesPullDue(now, timezone, pullTime)
-  const overdue = isSalesPullOverdue(now, timezone, pullTime, graceMinutes)
+  const startMinutes = swiftPosTimeToMinutes(resolveSwiftPosTradingDayStart(start)) ?? 6 * 60
+  const pullMinutes = swiftPosTimeToMinutes(resolveSwiftPosSalesPullTime(pullTime)) ?? 6 * 60 + 5
+  const pullElapsed = pullMinutes >= startMinutes ? pullMinutes - startMinutes : 0
+  const minutes = venueLocalClock(now, timezone).minutes
+  const elapsed = (((minutes - startMinutes) % 1440) + 1440) % 1440
+  const due = elapsed >= pullElapsed
+  const overdue = isSalesPullOverdue(now, timezone, pullTime, graceMinutes, start)
   return {
     lastCompletedDay,
     evaluatedDay: overdue ? lastCompletedDay : addTradingDays(lastCompletedDay, -1),

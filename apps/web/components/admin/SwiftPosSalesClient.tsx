@@ -1058,8 +1058,9 @@ export function SwiftPosSalesClient({
           {!primaryRun ? (
             <>
               <p className="font-mono text-2xs uppercase text-grey-light">
-                NO SALES PULL YET — FIRST AUTO PULL AT {pullDueLabel} (TRADING DAY{' '}
-                {runsState.tradingDayStart}–{runsState.tradingDayStart}).
+                {lastRun
+                  ? `NO SALES PULL FOR TRADING DAY ${runsState.lastCompletedTradingDay} YET — EXPECTED AUTO PULL AT ${pullDueLabel}.`
+                  : `NO SALES PULL YET — FIRST AUTO PULL AT ${pullDueLabel} (TRADING DAY ${runsState.tradingDayStart}–${runsState.tradingDayStart}).`}
               </p>
               {lastRun && (
                 <p className="font-mono text-2xs uppercase text-grey-light">

@@ -132,6 +132,38 @@ describe('pull-time alert gate', () => {
     expect(isSalesPullOverdue(new Date('2026-12-15T17:20:00Z'), TZ, '06:05')).toBe(true)
   })
 
+  it('handles a late pull time without wrapping across midnight', () => {
+    // Pull 23:50 + 15-min grace ends at 00:05 the next local day.
+    // 23:55 local on the 15th (10:55Z): after the pull, still inside grace.
+    expect(isSalesPullOverdue(new Date('2026-12-15T10:55:00Z'), TZ, '23:50')).toBe(false)
+    // 12:00 local on the 16th (23:00Z on the 15th): nowhere near overdue.
+    expect(isSalesPullOverdue(new Date('2026-12-15T23:00:00Z'), TZ, '23:50')).toBe(false)
+    // 00:04 local on the 16th (11:04Z): final minute of grace.
+    expect(isSalesPullOverdue(new Date('2026-12-15T11:04:00Z'), TZ, '23:50')).toBe(false)
+    // 00:05 local on the 16th (11:05Z): grace reached (inclusive boundary).
+    expect(isSalesPullOverdue(new Date('2026-12-15T11:05:00Z'), TZ, '23:50')).toBe(true)
+    // Just after due.
+    expect(isSalesPullOverdue(new Date('2026-12-15T11:06:00Z'), TZ, '23:50')).toBe(true)
+  })
+
+  it('keeps the evaluated day correct between midnight and the trading-day start', () => {
+    // 00:05 local on the 16th (11:05Z): the last completed trading day is the
+    // 14th (the 15th is still trading until 06:00) and its 06:05 pull is
+    // already overdue — must not regress to the 13th.
+    expect(salesPullHealthWindow(new Date('2026-12-15T11:05:00Z'), TZ, '06:00', '06:05')).toMatchObject({
+      lastCompletedDay: '2026-12-14',
+      evaluatedDay: '2026-12-14',
+      overdue: true,
+      due: true,
+    })
+    // 05:59 local on the 16th (16:59Z): same day, still overdue.
+    expect(salesPullHealthWindow(new Date('2026-12-15T16:59:00Z'), TZ, '06:00', '06:05')).toMatchObject({
+      lastCompletedDay: '2026-12-14',
+      evaluatedDay: '2026-12-14',
+      overdue: true,
+    })
+  })
+
   it('evaluates the previous day until the just-closed day pull is overdue', () => {
     // 06:02 local on the 16th: the 15th just closed at 06:00 but its 06:05
     // pull is not due yet — judge the 14th (already overdue).

@@ -1256,7 +1256,9 @@ describe('SwiftPosSalesClient', () => {
 
     render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
 
-    await waitFor(() => expect(screen.getByText(/NO SALES PULL YET/)).toBeTruthy())
+    await waitFor(() =>
+      expect(screen.getByText(/NO SALES PULL FOR TRADING DAY 2026-12-15 YET/)).toBeTruthy(),
+    )
     expect(document.body.textContent).toContain('DUE AT 06:05')
     expect(document.body.textContent).toContain(
       'LATEST RUN: TRADING DAY 2026-12-14 — COMPLETE',
