@@ -5,6 +5,9 @@ import { COMPLIANCE_TABS, resolveTab, hubUrl } from '@/lib/hub-tabs'
 import { LineTabs } from '@/components/admin/LineTabs'
 import { ComplianceTasksClient } from '@/components/admin/ComplianceTasksClient'
 import { DeliveriesClient } from '@/components/admin/DeliveriesClient'
+import { FoodSafetyRecordsClient } from '@/components/admin/FoodSafetyRecordsClient'
+import { ProvenMethodsClient } from '@/components/admin/ProvenMethodsClient'
+import { SupplierCertificatesClient } from '@/components/admin/SupplierCertificatesClient'
 import { AlertsClient } from '@/components/admin/AlertsClient'
 import { LoggersClient } from '@/components/admin/LoggersClient'
 import { VenueScopeNotice } from '@/components/admin/VenueScopeNotice'
@@ -38,6 +41,9 @@ export function ComplianceClient({ role, sessionVenueId, defaultVenueId }: Compl
       <div className="flex-1 p-4 md:p-6">
         {tab === 'tasks' && <ComplianceTasksClient {...venueProps} />}
         {tab === 'deliveries' && <DeliveriesClient {...venueProps} />}
+        {tab === 'records' && <FoodSafetyRecordsClient {...venueProps} />}
+        {tab === 'methods' && <ProvenMethodsClient {...venueProps} />}
+        {tab === 'certificates' && <SupplierCertificatesClient {...venueProps} />}
         {tab === 'alerts' && <AlertsClient {...venueProps} />}
         {tab === 'loggers' && <LoggersClient {...venueProps} />}
       </div>

@@ -8,6 +8,7 @@ import { Select } from '@/components/ui/Select'
 import { DateInput } from '@/components/ui/DateInput'
 import { deliveryLineVerdict, vehicleVerdict, verdictLabel, type Verdict } from '@/lib/food-safety'
 import { deliveryCapturePhotoUrl, deliveryEvidencePhotoUrl } from '@/lib/delivery-captures'
+import { FoodSafetyRecordFormModal } from '@/components/admin/FoodSafetyRecordFormModal'
 import { cn } from '@/lib/utils'
 
 interface DeliveriesClientProps {
@@ -69,6 +70,7 @@ interface DeliveryData {
   catalog: CatalogItem[]
   suppliers: { id: string; name: string }[]
   captures?: CaptureRow[]
+  todayKey?: string
 }
 
 interface LineForm {
@@ -125,6 +127,7 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
   // A PENDING photo capture being completed into a real delivery (#316).
   const [fromCapture, setFromCapture] = useState<CaptureRow | null>(null)
   const [captureError, setCaptureError] = useState('')
+  const [noteOpen, setNoteOpen] = useState(false)
 
   const load = useCallback(async () => {
     if (!venueId) return
@@ -300,6 +303,7 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
           {dateFilter && (
             <Button size="sm" variant="ghost" onClick={() => setDateFilter('')}>ALL DATES</Button>
           )}
+          <Button size="sm" variant="ghost" onClick={() => setNoteOpen(true)} disabled={!venueId}>MANUAL NOTE</Button>
           <Button size="sm" onClick={openNew}>+ NEW DELIVERY</Button>
         </div>
       </div>
@@ -594,6 +598,18 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
             </div>
           </div>
         </div>
+      )}
+
+      {noteOpen && (
+        <FoodSafetyRecordFormModal
+          venueId={venueId}
+          defaultType="DELIVERY_NOTE"
+          lockType
+          options={{ suppliers: data?.suppliers ?? [] }}
+          today={data?.todayKey}
+          onClose={() => setNoteOpen(false)}
+          onSaved={() => {}}
+        />
       )}
     </div>
   )

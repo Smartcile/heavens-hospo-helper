@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { SupplierPurchasingPanel } from '@/components/admin/SupplierPurchasingPanel'
+import { SupplierCertificatesPanel } from '@/components/admin/SupplierCertificatesPanel'
 
 interface SupplierDropOffGuide {
   id: string; title: string; status: string; guideType: string | null
@@ -219,6 +220,14 @@ export function SuppliersClient() {
                   {!isCreating && <Button variant="danger" size="sm" onClick={handleDelete}>DELETE</Button>}
                   <Button variant="ghost" size="sm" onClick={() => { setSelectedId(null); setIsCreating(false); resetForm() }}>CANCEL</Button>
                 </div>
+                {!isCreating && selectedId && (
+                  <SupplierCertificatesPanel
+                    key={`certs-${selectedId}`}
+                    venueId={suppliers.find((s) => s.id === selectedId)?.venueId ?? null}
+                    fixedSupplierId={selectedId}
+                    fixedSupplierName={selectedSupplier?.name ?? ''}
+                  />
+                )}
                 {!isCreating && selectedId && (
                   <SupplierPurchasingPanel
                     key={selectedId}

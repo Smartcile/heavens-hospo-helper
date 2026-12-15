@@ -175,6 +175,63 @@ describe('staff breaches', () => {
   })
 })
 
+describe('food safety records', () => {
+  it('has its own compliance sub-area with view/create/edit/delete', () => {
+    for (const key of [
+      'compliance.records.view',
+      'compliance.records.create',
+      'compliance.records.edit',
+      'compliance.records.delete',
+    ]) {
+      expect(allPermissionKeys()).toContain(key)
+    }
+  })
+
+  it('grants owner all, kitchen view+create+edit, H&S all four, FOH/BAR view only', () => {
+    const preset = (key: string) => PERMISSION_PRESETS.find((p) => p.key === key)
+    const owner = preset('owner')!
+    expect(owner.keys).toEqual(expect.arrayContaining([
+      'compliance.records.view',
+      'compliance.records.create',
+      'compliance.records.edit',
+      'compliance.records.delete',
+    ]))
+
+    const kitchen = preset('kitchen')!
+    expect(kitchen.keys).toEqual(expect.arrayContaining([
+      'compliance.records.view',
+      'compliance.records.create',
+      'compliance.records.edit',
+    ]))
+    expect(kitchen.keys).not.toContain('compliance.records.delete')
+
+    const hs = preset('hs')!
+    for (const key of [
+      'compliance.records.view',
+      'compliance.records.create',
+      'compliance.records.edit',
+      'compliance.records.delete',
+    ]) {
+      expect(hs.keys).toContain(key)
+    }
+
+    for (const key of ['foh', 'bar']) {
+      const p = preset(key)!
+      expect(p.keys).toContain('compliance.records.view')
+      expect(p.keys).not.toContain('compliance.records.create')
+      expect(p.keys).not.toContain('compliance.records.edit')
+      expect(p.keys).not.toContain('compliance.records.delete')
+    }
+  })
+
+  it('implies view when create/edit/delete is granted', () => {
+    expect(completeGrantSet(['compliance.records.create'])).toContain('compliance.records.view')
+    expect(completeGrantSet(['compliance.records.edit'])).toContain('compliance.records.view')
+    expect(completeGrantSet(['compliance.records.delete'])).toContain('compliance.records.view')
+    expect(registryErrors()).toEqual([])
+  })
+})
+
 describe('staff licences', () => {
   it('has its own Team sub-area with view/edit', () => {
     expect(allPermissionKeys()).toContain('team.licences.view')

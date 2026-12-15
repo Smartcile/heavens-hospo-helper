@@ -136,6 +136,9 @@ export const SETTINGS_TABS: TabDef[] = [
 export const COMPLIANCE_TABS: TabDef[] = [
   { id: 'tasks', label: 'TASKS' },
   { id: 'deliveries', label: 'DELIVERIES' },
+  { id: 'records', label: 'RECORDS' },
+  { id: 'methods', label: 'PROVEN METHODS' },
+  { id: 'certificates', label: 'SUPPLIER CERTS' },
   { id: 'alerts', label: 'ALERTS' },
   { id: 'loggers', label: 'LOGGERS' },
 ]

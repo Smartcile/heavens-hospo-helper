@@ -416,6 +416,19 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'resolve', label: 'RESOLVE' },
         ],
       },
+      {
+        // NZ MPI SSS food-safety records, proven methods, reports and the
+        // food-safety import (#398). Supplier certificates stay on the
+        // inventory grants because they live with the supplier.
+        key: 'records',
+        label: 'FOOD SAFETY RECORDS',
+        functions: [
+          { key: 'view', label: 'VIEW RECORDS, METHODS & REPORTS' },
+          { key: 'create', label: 'CREATE RECORDS, METHODS & IMPORT' },
+          { key: 'edit', label: 'EDIT RECORDS, METHODS & MPI LOOKUP' },
+          { key: 'delete', label: 'DELETE RECORDS' },
+        ],
+      },
     ],
   },
   {
@@ -542,6 +555,7 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('team', 'staffbreaches', 'create'),
       keyFor('compliance', 'tasks', 'view'),
       keyFor('compliance', 'alerts', 'view'),
+      keyFor('compliance', 'records', 'view'),
       keyFor('floorplans', 'plans', 'view'),
       keyFor('notices', 'notices', 'view'),
       keyFor('notices', 'notices', 'post'),
@@ -579,6 +593,9 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('compliance', 'deliveries', 'create'),
       keyFor('compliance', 'alerts', 'view'),
       keyFor('compliance', 'alerts', 'resolve'),
+      keyFor('compliance', 'records', 'view'),
+      keyFor('compliance', 'records', 'create'),
+      keyFor('compliance', 'records', 'edit'),
       keyFor('floorplans', 'plans', 'view'),
       keyFor('notices', 'notices', 'view'),
     ],
@@ -616,6 +633,7 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('team', 'staffbreaches', 'create'),
       keyFor('team', 'licences', 'view'),
       keyFor('team', 'licences', 'edit'),
+      keyFor('compliance', 'records', 'view'),
       keyFor('floorplans', 'plans', 'view'),
       keyFor('performance', 'tips', 'view'),
       keyFor('performance', 'tips', 'create'),
@@ -639,6 +657,10 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('compliance', 'alerts', 'view'),
       keyFor('compliance', 'alerts', 'raise'),
       keyFor('compliance', 'alerts', 'resolve'),
+      keyFor('compliance', 'records', 'view'),
+      keyFor('compliance', 'records', 'create'),
+      keyFor('compliance', 'records', 'edit'),
+      keyFor('compliance', 'records', 'delete'),
       keyFor('team', 'licences', 'view'),
       keyFor('ops', 'inventory', 'view'),
       keyFor('notices', 'notices', 'view'),
