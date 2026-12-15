@@ -426,7 +426,7 @@ model Venue {
   // and after CLEAR TOKEN; stamped only when a non-blank token is saved.
   swiftPosTokenUpdatedAt DateTime?
   // Live kitchen dockets client poll interval in seconds (#312). Additive; a
-  // hand-edited DB value is clamped to 5-60 on read and validated on write.
+  // hand-edited DB value is clamped to 5–60 on read and validated on write.
   swiftPosDocketRefreshSeconds Int     @default(5)
   // Dashboard SwiftPOS sales-by-location widget refresh cadence in minutes
   // (#315). 1-60, default 5; validated on PUT /api/admin/venues/[id] and

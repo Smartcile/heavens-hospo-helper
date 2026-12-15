@@ -621,8 +621,9 @@ all), including on a settings-only layout save.
    `JUST NOW`; the daily 04:00 check keeps it fresh afterwards. This also loads
    the location/terminal filter list.
 5. SALES / COVERS / STAFF SYNC / MENU LINKS / DOCKETS work as before. Optionally set
-   **DOCKET REFRESH (S)** (default 5, range 5-60) for the kitchen dockets poll and
-   **SALES REFRESH (MIN)** (default 5, range 1-60) for the dashboard sales-by-location widget.
+   **DOCKET REFRESH (S)** (default 5, range 5–60) for the kitchen dockets poll.
+   Optionally set **SALES REFRESH (MIN)** (default 5, range 1–60) for the dashboard
+   sales-by-location widget.
 6. Rotation: use the **TOKEN ROTATION** panel and follow §5.
 
 There is **no public hostname**. The base URL is the API-only filter endpoint on

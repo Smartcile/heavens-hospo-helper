@@ -171,6 +171,25 @@ describe('parseGroupedSales', () => {
     expect(report.truncated).toBe(false)
     expect(report.groupByMismatch).toBe(true)
   })
+
+  it('treats an empty or non-numeric totals object as absent so row sums are used', () => {
+    const base = {
+      groupBy: 'location',
+      rows: [{ key: '1', gross: 10, net: 8.7, receipts: 2, qty: 2 }],
+    }
+    const empty = parseGroupedSales({ ...base, totals: {} }, 'location')
+    expect(empty.totals).toBeNull()
+    const summary = summariseGroupedSales(empty)
+    expect(summary.totals.gross).toBe(10)
+    expect(summary.totalsSource).toBe('ROWS')
+
+    expect(
+      parseGroupedSales(
+        { ...base, totals: { Gross: null, Net: '', Avg: 'nope' } },
+        'location',
+      ).totals,
+    ).toBeNull()
+  })
 })
 
 describe('summariseGroupedSales', () => {

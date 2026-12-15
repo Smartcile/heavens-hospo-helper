@@ -204,6 +204,14 @@ export function SwiftPosSalesWidget({
       : '—'
   const avg = averagePerReceipt(selection.totals)
   const selectedSet = new Set(selectedLocations.map((id) => id.trim()).filter(Boolean))
+  const optionIds = new Set(view.locationOptions.map((option) => option.id))
+  const chipOptions = [
+    ...view.locationOptions,
+    ...Array.from(selectedSet)
+      .filter((id) => !optionIds.has(id))
+      .map((id) => ({ id, name: '' })),
+  ]
+  const showChips = chipOptions.length > 0 || selectedSet.size > 0
 
   return (
     <Panel padding="lg" className="h-full space-y-4">
@@ -246,7 +254,7 @@ export function SwiftPosSalesWidget({
         </div>
       </div>
 
-      {view.locationOptions.length > 0 && (
+      {showChips && (
         <div className="flex flex-wrap gap-1">
           <button
             type="button"
@@ -260,7 +268,7 @@ export function SwiftPosSalesWidget({
           >
             ALL
           </button>
-          {view.locationOptions.map((option) => {
+          {chipOptions.map((option) => {
             const active = selectedSet.has(option.id)
             return (
               <button

@@ -46,10 +46,6 @@ export interface DashboardLayout {
   settings: DashboardLayoutSettings
 }
 
-export function defaultDashboardSettings(): DashboardLayoutSettings {
-  return { swiftposSales: { locations: [] } }
-}
-
 function parseLocationFilterIds(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
   const out: string[] = []

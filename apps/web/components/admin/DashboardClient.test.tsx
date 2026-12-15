@@ -1132,9 +1132,12 @@ describe('DashboardClient — SwiftPOS sales-by-location widget source (#315)', 
   function salesFetch(options: {
     order: string[]
     settings?: unknown
+    hiddenOverride?: string[]
     summary: () => { status: number; body: unknown }
   }) {
-    const hidden = DASHBOARD_WIDGETS.filter((w) => !options.order.includes(w.id)).map((w) => w.id)
+    const hidden =
+      options.hiddenOverride ??
+      DASHBOARD_WIDGETS.filter((w) => !options.order.includes(w.id)).map((w) => w.id)
     const summaryUrls: string[] = []
     const layoutPuts: unknown[] = []
     const fn = vi.fn((url: string, init?: { method?: string; body?: string }) => {
@@ -1242,6 +1245,24 @@ describe('DashboardClient — SwiftPOS sales-by-location widget source (#315)', 
     fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
     expect(screen.queryByRole('button', { name: /SALES TODAY — BY LOCATION/ })).toBeNull()
     expect(screen.getByRole('button', { name: /ATTENTION NEEDED/ })).toBeTruthy()
+  })
+
+  it('skips polling the summary route while the widget is hidden in CUSTOMIZE', async () => {
+    const { fn, summaryUrls } = salesFetch({
+      order: ['ATTENTION', 'SWIFTPOS_SALES'],
+      hiddenOverride: DASHBOARD_WIDGETS.filter((w) => w.id !== 'ATTENTION').map((w) => w.id),
+      summary: () => ({ status: 200, body: { state: 'OK', ...SALES_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    await flush()
+    expect(summaryUrls).toHaveLength(0)
+    expect(screen.queryByText('SALES TODAY — BY LOCATION')).toBeNull()
+
+    await advance(300_000)
+    expect(summaryUrls).toHaveLength(0)
   })
 
   it('persists location chips in the layout settings (settings-only save)', async () => {

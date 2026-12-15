@@ -89,6 +89,20 @@ describe('SwiftPosSalesWidget — OK state', () => {
     expect(screen.getByText(/\$400\.00 gross/)).toBeTruthy()
   })
 
+  it('keeps a saved location filter visible and clearable when cached location options are missing', () => {
+    const onChange = vi.fn()
+    renderOk({ locationOptions: [] }, { selectedLocations: ['2'], onLocationsChange: onChange })
+
+    expect(screen.getByRole('button', { name: 'ALL' })).toBeTruthy()
+    const savedChip = screen.getByRole('button', { name: 'LOCATION 2' })
+    expect(savedChip.getAttribute('aria-pressed')).toBe('true')
+    // The saved selection still filters rows and sums from the selected rows.
+    expect(screen.queryByText(/\$600\.00/)).toBeNull()
+    expect(screen.getAllByText(/\$400\.00/).length).toBe(2)
+    fireEvent.click(screen.getByRole('button', { name: 'ALL' }))
+    expect(onChange).toHaveBeenLastCalledWith([])
+  })
+
   it('toggles location chips through onLocationsChange', () => {
     const onChange = vi.fn()
     renderOk({}, { selectedLocations: [], onLocationsChange: onChange })

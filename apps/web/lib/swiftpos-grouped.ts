@@ -99,9 +99,25 @@ function parseGroupedRow(raw: unknown): SwiftPosGroupedSalesRow | null {
   }
 }
 
+const GROUPED_TOTAL_FIELDS: ReadonlyArray<readonly [string, string]> = [
+  ['gross', 'Gross'],
+  ['net', 'Net'],
+  ['gst', 'Gst'],
+  ['receipts', 'Receipts'],
+  ['qty', 'Qty'],
+  ['avg', 'Avg'],
+]
+
 function parseGroupedTotals(raw: unknown): SwiftPosGroupedSalesTotals | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
+  const hasRecognisedNumber = GROUPED_TOTAL_FIELDS.some((keys) => {
+    const v = pick(o, ...keys)
+    if (typeof v === 'number') return Number.isFinite(v)
+    if (typeof v === 'string' && v.trim() !== '') return Number.isFinite(Number(v.trim()))
+    return false
+  })
+  if (!hasRecognisedNumber) return null
   const avg = ratio(pick(o, 'avg', 'Avg'))
   return {
     gross: num(pick(o, 'gross', 'Gross')),

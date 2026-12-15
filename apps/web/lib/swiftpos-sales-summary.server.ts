@@ -12,6 +12,7 @@ import {
 } from '@/lib/swiftpos.server'
 import {
   summariseGroupedSales,
+  type SwiftPosGroupedSalesReport,
   type SwiftPosGroupedSalesRow,
   type SwiftPosGroupedSalesTotals,
 } from '@/lib/swiftpos-grouped'
@@ -53,7 +54,7 @@ export async function runSwiftPosLocationSales(options: {
   date: string
 }): Promise<SwiftPosLocationSalesResult> {
   const startedAt = Date.now()
-  let parsed
+  let parsed: SwiftPosGroupedSalesReport
   try {
     parsed = await fetchGroupedSales(options.connection, {
       groupBy: 'location',

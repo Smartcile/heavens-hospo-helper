@@ -163,6 +163,21 @@ function createDocketsConfigGate(): DocketsConfigGate {
   return { settled: false, promise, resolve }
 }
 
+interface LayoutHiddenGate {
+  settled: boolean
+  hidden: boolean
+  promise: Promise<boolean>
+  resolve: (hidden: boolean) => void
+}
+
+function createLayoutHiddenGate(): LayoutHiddenGate {
+  let resolve!: (hidden: boolean) => void
+  const promise = new Promise<boolean>((res) => {
+    resolve = res
+  })
+  return { settled: false, hidden: false, promise, resolve }
+}
+
 function isAbortError(error: unknown): boolean {
   return (
     typeof error === 'object' &&
@@ -324,6 +339,12 @@ export function DashboardClient({
   // restart (and no full refetch) is needed.
   const salesUnavailableRef = useRef(unavailableWidgetIds.includes('SWIFTPOS_SALES'))
   salesUnavailableRef.current = unavailableWidgetIds.includes('SWIFTPOS_SALES')
+  const salesHiddenRef = useRef(false)
+  const salesLayoutGateRef = useRef<LayoutHiddenGate | null>(null)
+  if (salesLayoutGateRef.current === null) {
+    salesLayoutGateRef.current = createLayoutHiddenGate()
+  }
+  const salesLayoutGate = salesLayoutGateRef.current
   const salesSourceRef = useRef<DashboardSourceDef<SwiftPosSalesSummaryResult> | null>(null)
   if (salesSourceRef.current === null) {
     salesSourceRef.current = {
@@ -331,6 +352,12 @@ export function DashboardClient({
       blockInitialPaint: false as const,
       load: async (signal: AbortSignal, context: { force: boolean }) => {
         if (salesUnavailableRef.current) return { status: 'NO_ACCESS' as const }
+        if (!salesLayoutGate.settled) await salesLayoutGate.promise
+        // Hidden in CUSTOMIZE → no vendor polling. A forced manual REFRESH or
+        // un-hiding the widget resets/fetches it immediately.
+        if (salesHiddenRef.current && !context.force) {
+          return { status: 'NO_ACCESS' as const }
+        }
         const result = await fetchSalesSummaryResult(
           context.force
             ? '/api/admin/swiftpos/sales/summary?refresh=1'
@@ -380,6 +407,23 @@ export function DashboardClient({
 
   const [layoutOverride, setLayoutOverride] = useState<DashboardLayout | null>(null)
   const layout = layoutOverride ?? sources.layout.data ?? DEFAULT_DASHBOARD_LAYOUT
+  salesHiddenRef.current = layout.hidden.includes('SWIFTPOS_SALES')
+  // Resolve the layout gate once the one-shot layout source settles so the
+  // sales source can skip the vendor route when the widget is hidden.
+  useEffect(() => {
+    if (salesLayoutGate.settled) return
+    if (sources.layout.data !== null) {
+      const hidden = sources.layout.data.hidden.includes('SWIFTPOS_SALES')
+      salesLayoutGate.settled = true
+      salesLayoutGate.hidden = hidden
+      salesHiddenRef.current = hidden
+      salesLayoutGate.resolve(hidden)
+    } else if (sources.layout.error !== null) {
+      salesLayoutGate.settled = true
+      salesLayoutGate.hidden = false
+      salesLayoutGate.resolve(false)
+    }
+  }, [salesLayoutGate, sources.layout.data, sources.layout.error])
   const [customizing, setCustomizing] = useState(false)
   const dragId = useRef<string | null>(null)
 
@@ -393,10 +437,15 @@ export function DashboardClient({
   }
 
   function toggleHidden(id: string) {
-    const hidden = layout.hidden.includes(id)
+    const wasHidden = layout.hidden.includes(id)
+    const hidden = wasHidden
       ? layout.hidden.filter((h) => h !== id)
       : [...layout.hidden, id]
     saveLayout({ ...layout, hidden })
+    if (id === 'SWIFTPOS_SALES' && wasHidden) {
+      // Fetch immediately rather than waiting for the venue refresh cadence.
+      refreshAll()
+    }
   }
 
   function resetLayout() {
