@@ -9,7 +9,7 @@ import { Select } from '@/components/ui/Select'
 import { DateNav } from '@/components/admin/DateNav'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { moveItem } from '@/lib/array'
-import { keyOfDay, shiftDay, type DateRange } from '@/lib/date-nav'
+import { localDayKey, shiftDay, type DateRange } from '@/lib/date-nav'
 import { nearestIndex, type Rect } from '@/lib/reorder'
 import { collectPositions, groupByPosition as groupItemsByPosition, insertSubset } from '@/lib/staff-groups'
 import {
@@ -118,6 +118,7 @@ function normalisePosPayload(
     cached: data.cached === true,
     touch: data.touch ?? { state: 'unknown', note: null },
     live: Array.isArray(data.live) ? data.live : [],
+    liveTruncated: data.liveTruncated === true,
     unmatchedClerks: Array.isArray(data.unmatchedClerks) ? data.unmatchedClerks : [],
     import: {
       committed: importRaw?.committed ?? 0,
@@ -125,6 +126,7 @@ function normalisePosPayload(
       updated: importRaw?.updated ?? 0,
       unchanged: importRaw?.unchanged ?? 0,
       skipped: Array.isArray(importRaw?.skipped) ? importRaw.skipped : [],
+      pending: Array.isArray(importRaw?.pending) ? importRaw.pending : [],
       truncated: importRaw?.truncated === true,
     },
   }
@@ -142,7 +144,7 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
   const [staff, setStaff] = useState<StaffLite[]>([])
   const [positions, setPositions] = useState<{ id: string; name: string; colour: string | null }[]>([])
   const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
-  const [date, setDate] = useState(keyOfDay(new Date()))
+  const [date, setDate] = useState(() => localDayKey())
   const [showDeleted, setShowDeleted] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -617,9 +619,14 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
                 <h3 className="font-mono text-2xs uppercase tracking-wider text-grey-light">
                   ON SHIFT NOW (SWIFTPOS) — {posData.live.length}
                 </h3>
+                {posData.liveTruncated && (
+                  <p className="font-mono text-2xs uppercase text-warning">
+                    LIVE CLOCK LIST TRUNCATED — SOME OPEN CLOCKS MAY BE MISSING.
+                  </p>
+                )}
                 {posData.live.length === 0 ? (
                   <p className="font-mono text-xs uppercase text-grey-light mt-1">
-                    {posData.import.committed === 0
+                    {posData.import.committed === 0 && posData.import.pending.length === 0
                       ? SWIFTPOS_TIMECLOCK_NO_LIVE_MESSAGE
                       : 'NO ONE CLOCKED IN RIGHT NOW.'}
                   </p>
@@ -660,16 +667,19 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
                 )}
               </div>
 
-              {posData.live.length > 0 && posData.import.committed === 0 && (
+              {posData.live.length > 0 && posData.import.committed === 0 && posData.import.pending.length === 0 && (
                 <p className="font-mono text-2xs uppercase text-grey-light">
                   {SWIFTPOS_TIMECLOCK_NO_COMMITTED_MESSAGE}
                 </p>
               )}
-              {posData.import.committed > 0 && (
+              {(posData.import.committed > 0 || posData.import.pending.length > 0) && (
                 <p className="font-mono text-2xs uppercase text-grey-light">
                   IMPORT — {posData.import.created} NEW · {posData.import.updated} UPDATED · {posData.import.unchanged} UNCHANGED
                   {posData.import.skipped.length > 0
                     ? ` · ${posData.import.skipped.length} SKIPPED (${summariseSkipReasons(posData.import.skipped)})`
+                    : ''}
+                  {posData.import.pending.length > 0
+                    ? ` · ${posData.import.pending.length} AWAITING CLOCK-OFF`
                     : ''}
                   {posData.import.truncated ? ' · TRUNCATED' : ''}
                 </p>
@@ -682,6 +692,18 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
                       className="font-mono text-2xs uppercase text-grey-light"
                     >
                       SKIPPED {row.reason} — {row.staffName || row.clerkName || (row.clerk ? `CLERK #${row.clerk}` : 'UNKNOWN CLOCK')}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {posData.import.pending.length > 0 && (
+                <ul className="space-y-0.5">
+                  {posData.import.pending.map((row) => (
+                    <li
+                      key={row.swiftPosClockId}
+                      className="font-mono text-2xs uppercase text-grey-light"
+                    >
+                      AWAITING CLOCK-OFF — {row.staffName || row.clerkName || `CLERK #${row.clerk}`}
                     </li>
                   ))}
                 </ul>
@@ -701,12 +723,18 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
                     </Link>
                   </div>
                   <ul className="space-y-1">
-                    {posData.unmatchedClerks.map((row) => (
-                      <li key={row.clerk} className="font-mono text-2xs uppercase text-grey-light">
-                        CLERK #{row.clerk}{row.clerkName ? ` — ${row.clerkName}` : ''} ·{' '}
-                        {row.reason === 'AMBIGUOUS'
-                          ? `AMBIGUOUS — ${row.candidateCount} STAFF MATCH`
-                          : 'NOT LINKED TO A STAFF MEMBER'}{' '}
+                    {posData.unmatchedClerks.map((row, index) => (
+                      <li
+                        key={`${row.clerk}-${row.reason}-${index}`}
+                        className="font-mono text-2xs uppercase text-grey-light"
+                      >
+                        {row.reason === 'MISSING_CLERK'
+                          ? `MISSING CLERK NUMBER${row.clerkName ? ` — ${row.clerkName}` : ''}`
+                          : `CLERK #${row.clerk}${row.clerkName ? ` — ${row.clerkName}` : ''} · ${
+                              row.reason === 'AMBIGUOUS'
+                                ? `AMBIGUOUS — ${row.candidateCount} STAFF MATCH`
+                                : 'NOT LINKED TO A STAFF MEMBER'
+                            }`}{' '}
                         · {row.sources.join(' + ').toUpperCase()}
                       </li>
                     ))}

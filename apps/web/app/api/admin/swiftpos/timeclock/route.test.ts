@@ -310,6 +310,7 @@ describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () 
       timezone: 'Pacific/Auckland',
       cached: false,
       touch: { state: 'live', note: null },
+      liveTruncated: false,
     })
     expect(body.live).toHaveLength(1)
     expect(body.live[0]).toMatchObject({
@@ -389,6 +390,7 @@ describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () 
       created: 1,
       updated: 1,
       unchanged: 0,
+      pending: [],
       truncated: true,
     })
     expect(body.import.skipped).toEqual([
@@ -399,7 +401,7 @@ describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () 
     expect(body.import.skipped[0]).not.toHaveProperty('id')
   })
 
-  it('imports an open committed row as an active session and never stores a vendor id fallback in lieu of the GUID', async () => {
+  it('does not import a committed row still open — reports it as pending until ClockOff', async () => {
     mocks.fetchTimeClock.mockResolvedValue(
       parseTimeClockReport({
         committed: [
@@ -418,19 +420,168 @@ describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () 
     const body = await res.json()
 
     expect(res.status).toBe(200)
-    expect(mocks.prisma.timeClock.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        staffId: 's2',
-        clockOut: null,
-        isActive: true,
-        source: 'SWIFTPOS',
+    expect(mocks.prisma.timeClock.create).not.toHaveBeenCalled()
+    expect(mocks.prisma.timeClock.findMany).not.toHaveBeenCalled()
+    expect(body.import).toMatchObject({
+      committed: 0,
+      created: 0,
+      updated: 0,
+      unchanged: 0,
+      pending: [
+        {
+          swiftPosClockId: '9002',
+          clerk: '18',
+          clerkName: null,
+          staffName: 'JOHN SMITH',
+          clockIn: '2026-12-15T20:00:00.000Z',
+        },
+      ],
+    })
+  })
+
+  it('skips a manager-edited PENDING row instead of reverting the edit', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        committed: [
+          {
+            id: 9001,
+            clockingGuid: 'GUID-EDIT',
+            clerk: 17,
+            clockOn: '2026-12-16 08:00:00',
+            clockOff: '2026-12-16 16:30:00',
+            breaks: [],
+          },
+        ],
+      }),
+    )
+    mocks.prisma.timeClock.findMany.mockResolvedValue([
+      {
+        id: 'tc-edit',
+        swiftPosClockId: 'guid-edit',
         approvalStatus: 'PENDING',
-        swiftPosClockId: '9002',
+        deletedAt: null,
+        clockOut: new Date('2026-12-16T03:30:00.000Z'),
         breaksMinutes: 0,
         note: null,
+        isActive: false,
+        _count: { timeClockEdits: 1 },
+      },
+    ])
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(mocks.prisma.timeClock.update).not.toHaveBeenCalled()
+    expect(body.import).toMatchObject({ committed: 1, created: 0, updated: 0, unchanged: 0 })
+    expect(body.import.skipped).toEqual([
+      expect.objectContaining({ swiftPosClockId: 'guid-edit', reason: 'EDITED' }),
+    ])
+  })
+
+  it('tolerates a concurrent import race (P2002) without failing the request', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        committed: [
+          {
+            id: 9001,
+            clockingGuid: 'GUID-RACE',
+            clerk: 17,
+            clockOn: '2026-12-16 08:00:00',
+            clockOff: '2026-12-16 16:00:00',
+            breaks: [],
+          },
+        ],
       }),
-    })
-    expect(body.import).toMatchObject({ committed: 1, created: 1, updated: 0 })
+    )
+    mocks.prisma.timeClock.create.mockRejectedValueOnce(
+      Object.assign(new Error('Unique constraint failed on the fields: (`venueId`,`swiftPosClockId`)'), {
+        code: 'P2002',
+      }),
+    )
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.import).toMatchObject({ committed: 1, created: 0, updated: 0, unchanged: 1 })
+    expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('returns a generic 500 when the local import fails (never a vendor reachability error)', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        committed: [
+          {
+            id: 9001,
+            clockingGuid: 'GUID-DB',
+            clerk: 17,
+            clockOn: '2026-12-16 08:00:00',
+            clockOff: '2026-12-16 16:00:00',
+            breaks: [],
+          },
+        ],
+      }),
+    )
+    mocks.prisma.timeClock.create.mockRejectedValueOnce(
+      new Error('connect ECONNREFUSED postgres://secret@db:5432'),
+    )
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(500)
+    expect(body.error).toBe('COULD NOT IMPORT SWIFTPOS TIME CLOCKS — TRY AGAIN')
+    const text = JSON.stringify(body)
+    expect(text).not.toContain('ECONNREFUSED')
+    expect(text).not.toContain('secret')
+    expect(text).not.toContain('SWIFTDOSNET')
+  })
+
+  it('returns a friendly 502 when the vendor timeclock endpoint is missing (404)', async () => {
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(404, 'SwiftDOSnet returned 404 Not Found'),
+    )
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(502)
+    expect(body.error).toBe('SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD')
+    expect(JSON.stringify(body)).not.toContain('COULD NOT REACH')
+  })
+
+  it('surfaces live truncation and a live row with no clerk number', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'live' } },
+        live: [
+          {
+            id: 22,
+            clerkName: 'MYSTERY PERSON',
+            clockOn: '2026-12-16 08:00:00',
+            clockOff: null,
+          },
+        ],
+        truncated: { live: true, committed: false },
+      }),
+    )
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.liveTruncated).toBe(true)
+    expect(body.live).toEqual([])
+    expect(body.unmatchedClerks).toEqual([
+      {
+        clerk: '',
+        clerkName: 'MYSTERY PERSON',
+        sources: ['live'],
+        reason: 'MISSING_CLERK',
+        candidateCount: 0,
+      },
+    ])
   })
 
   it('does not rewrite a re-synced row that is already current (no duplicate, no update)', async () => {
@@ -471,7 +622,7 @@ describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () 
     expect(secondBody.import).toMatchObject({ created: 0, updated: 0, unchanged: 1 })
     expect(mocks.prisma.timeClock.create).toHaveBeenCalledTimes(1)
     expect(mocks.prisma.timeClock.update).not.toHaveBeenCalled()
-    expect(mocks.prisma.$transaction).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
   })
 })
 

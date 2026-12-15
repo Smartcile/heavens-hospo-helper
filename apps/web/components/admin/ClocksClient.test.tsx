@@ -6,6 +6,7 @@ vi.mock('next/navigation', () => ({
 }))
 
 import { ClocksClient } from '@/components/admin/ClocksClient'
+import { localDayKey } from '@/lib/date-nav'
 import type { SwiftPosTimeClockResponse } from '@/lib/swiftpos-timeclock'
 
 const row = {
@@ -39,8 +40,17 @@ const EMPTY_SWIFTPOS: SwiftPosTimeClockResponse = {
   cached: false,
   touch: { state: 'live', note: null },
   live: [],
+  liveTruncated: false,
   unmatchedClerks: [],
-  import: { committed: 0, created: 0, updated: 0, unchanged: 0, skipped: [], truncated: false },
+  import: {
+    committed: 0,
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    skipped: [],
+    pending: [],
+    truncated: false,
+  },
 }
 
 type MockReply = { __reply: true; status: number; body: unknown }
@@ -355,6 +365,7 @@ describe('ClocksClient', () => {
             reason: 'APPROVED',
           },
         ],
+        pending: [],
         truncated: false,
       },
     }
@@ -373,5 +384,81 @@ describe('ClocksClient', () => {
       )
       expect(localCalls.length).toBeGreaterThanOrEqual(2)
     })
+  })
+
+  it('opens on the local calendar day, not the UTC day', async () => {
+    const fetchSpy = mockFetch(routes([]))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await waitFor(() => {
+      const call = fetchSpy.mock.calls
+        .map(([url]) => String(url))
+        .find((url) => url.includes('/api/admin/timeclock?'))
+      expect(call).toBeDefined()
+      const parsed = new URL(`http://localhost${call}`)
+      expect(parsed.searchParams.get('from')).toBe(localDayKey())
+      expect(parsed.searchParams.get('to')).toBe(localDayKey())
+    })
+  })
+
+  it('shows a note when the live clock list is truncated', async () => {
+    mockFetch(routes([], [], { ...EMPTY_SWIFTPOS, liveTruncated: true }))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/LIVE CLOCK LIST TRUNCATED/)).toBeDefined()
+  })
+
+  it('reports committed rows still awaiting ClockOff as pending', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      import: {
+        committed: 0,
+        created: 0,
+        updated: 0,
+        unchanged: 0,
+        skipped: [],
+        pending: [
+          {
+            swiftPosClockId: 'guid-p',
+            clerk: '18',
+            clerkName: 'JOHN SMITH',
+            staffName: 'JOHN SMITH',
+            clockIn: '2026-12-15T20:00:00.000Z',
+          },
+        ],
+        truncated: false,
+      },
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/1 AWAITING CLOCK-OFF/)).toBeDefined()
+    expect(screen.getByText(/AWAITING CLOCK-OFF — JOHN SMITH/)).toBeDefined()
+    // Pending rows are not the empty-committed state.
+    expect(screen.queryByText('NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)')).toBeNull()
+  })
+
+  it('shows a live row with no clerk number as a missing-clerk entry', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      unmatchedClerks: [
+        {
+          clerk: '',
+          clerkName: 'MYSTERY PERSON',
+          sources: ['live'],
+          reason: 'MISSING_CLERK',
+          candidateCount: 0,
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/UNMATCHED CLERKS — 1/)).toBeDefined()
+    expect(screen.getByText(/MISSING CLERK NUMBER — MYSTERY PERSON/)).toBeDefined()
   })
 })

@@ -8,8 +8,11 @@ import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
 import { swiftPosConnectionFingerprint, swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
-import { swiftPosFailureResponse } from '@/lib/swiftpos.server'
-import { loadSwiftPosTimeClock } from '@/lib/swiftpos-timeclock.server'
+import { SwiftPosHttpError, swiftPosFailureResponse } from '@/lib/swiftpos.server'
+import {
+  loadSwiftPosTimeClock,
+  SwiftPosTimeClockImportError,
+} from '@/lib/swiftpos-timeclock.server'
 import {
   validateTimeClockRange,
   type SwiftPosTimeClockResponse,
@@ -86,6 +89,22 @@ export async function GET(req: NextRequest) {
       force: req.nextUrl.searchParams.get('refresh') === '1',
     })
   } catch (e) {
+    // Local DB / import failures are not a vendor reachability problem — return
+    // a generic 500 without leaking internals.
+    if (e instanceof SwiftPosTimeClockImportError) {
+      return NextResponse.json(
+        { error: 'COULD NOT IMPORT SWIFTPOS TIME CLOCKS — TRY AGAIN' },
+        { status: 500, headers: { 'Cache-Control': 'no-store' } },
+      )
+    }
+    // An older SwiftDOSnet build without `GET /api/timeclock` (404) — a clear
+    // soft-fail message instead of a generic reachability error.
+    if (e instanceof SwiftPosHttpError && e.status === 404) {
+      return NextResponse.json(
+        { error: 'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD' },
+        { status: 502, headers: { 'Cache-Control': 'no-store' } },
+      )
+    }
     const failure = swiftPosFailureResponse(e)
     return NextResponse.json(failure.body, { status: failure.status })
   }
@@ -100,6 +119,7 @@ export async function GET(req: NextRequest) {
     cached: loaded.cached,
     touch: loaded.touch,
     live: loaded.live,
+    liveTruncated: loaded.liveTruncated,
     unmatchedClerks: loaded.unmatchedClerks,
     import: loaded.importSummary,
   }

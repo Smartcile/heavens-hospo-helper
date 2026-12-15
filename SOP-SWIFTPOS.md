@@ -635,25 +635,38 @@ status notice while local clocks still work):
   live data. Live clocks are not date-clipped (an overnight open shift from
   yesterday still shows).
 - **Committed clocks = idempotent import into HOSPO `TimeClock`.** Matched
-  main-DB rows in the inclusive venue-local range are upserted keyed on
+  closed main-DB rows in the inclusive venue-local range are imported keyed on
   `TimeClock.swiftPosClockId` = `ClockingGUID` (fallback vendor `ID` when the
   GUID is absent/empty). New rows are `source: SWIFTPOS`, `approvalStatus:
-  PENDING` (the existing manager approval still gates payroll), `clockOut: null`
-  + `isActive: true` when the committed row is open, `breaksMinutes` from the
-  three break pairs (complete pairs only), `note` from `ShiftNotes`, and the
-  paid role resolved from the day's roster. Existing **PENDING** rows update
-  `clockOut` / breaks / note in place only when they changed; existing
-  **APPROVED** / **REJECTED** / soft-deleted rows are skipped and reported.
-  A re-sync never duplicates. Completed SwiftPOS rows appear in the Clocks table
-  from local `TimeClock` with a `SWIFTPOS` source badge and remain editable /
-  approvable like any other clock (ALL / HOSPO / SWIFTPOS source filter).
+  PENDING` (the existing manager approval still gates payroll), `breaksMinutes`
+  from the three break pairs (complete pairs only), `note` from `ShiftNotes`,
+  and the paid role resolved from the day's roster. Existing **PENDING** rows
+  update `clockOut` / breaks / note in place only when they changed; existing
+  **APPROVED** / **REJECTED** / soft-deleted rows and rows with a manager edit
+  (`TimeClockEdit`) are skipped and reported (`EDITED`). A committed row with no
+  `ClockOff` yet is **not** imported as an active session — it is reported as
+  pending / awaiting clock-off and imports once the vendor row closes (the live
+  strip covers it meanwhile). Creates tolerate a concurrent unique-key race
+  (`P2002`) without failing the request. A re-sync never duplicates. Completed
+  SwiftPOS rows appear in the Clocks table from local `TimeClock` with a
+  `SWIFTPOS` source badge and remain editable / approvable like any other clock
+  (ALL / HOSPO / SWIFTPOS source filter). The Clocks tab filters the selected
+  day in the **venue timezone** (`GET /api/admin/timeclock?from=&to=` resolves
+  day bounds via `zonedTimeToUtc`, and the client opens on `localDayKey()`), so
+  an 08:00 NZDT imported clock lands under its venue-local day rather than the
+  previous UTC day. Reads are capped to a 366-day inclusive range.
 - **Unmatched clerks** (live or committed) cannot import; they are returned and
   shown in an **UNMATCHED CLERKS** strip with clerk number/name and a shortcut
-  to `/admin/settings?tab=swiftpos` (Settings → SWIFT POS → STAFF SYNC).
+  to `/admin/settings?tab=swiftpos` (Settings → SWIFT POS → STAFF SYNC). A live
+  row with no clerk number is reported as `MISSING CLERK NUMBER` rather than
+  dropped. `truncated.live` is surfaced (`liveTruncated`) with a truncation note.
 - **Empty / error states.** The route returns the usual friendly 400 (not
   connected), 409 (identity blocked) and 502 (`swiftPosFailureResponse`, auth
-  message); the UI shows `NOT CONNECTED` / `AUTH FAILED` / `UNAVAILABLE` without
-  breaking local clocks. Empty committed data shows
+  message); a vendor 404 (older build without `/api/timeclock`) returns 502
+  `SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD`, and a local
+  DB/import failure returns a generic 500 (never labelled as a SwiftDOSnet
+  reachability error). The UI shows `NOT CONNECTED` / `AUTH FAILED` /
+  `UNAVAILABLE` without breaking local clocks. Empty committed data shows
   `NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)` (Touch commit is POS key
   #145 + the Sales Processing Service run).
 - **Schema (additive):** `ClockSource` gains `SWIFTPOS`;

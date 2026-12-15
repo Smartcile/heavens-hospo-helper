@@ -426,7 +426,7 @@ export interface SwiftPosUnmatchedClerk {
   clerk: string
   clerkName: string | null
   sources: ('live' | 'committed')[]
-  reason: 'UNMATCHED' | 'AMBIGUOUS'
+  reason: 'UNMATCHED' | 'AMBIGUOUS' | 'MISSING_CLERK'
   /** Number of staff carrying the same `swiftPosId` when AMBIGUOUS. */
   candidateCount: number
 }
@@ -445,6 +445,15 @@ export interface SwiftPosCommittedClockCandidate {
   note: string | null
 }
 
+/** A matched committed row still open at the POS — waits for ClockOff before import. */
+export interface SwiftPosPendingImportRow {
+  swiftPosClockId: string
+  clerk: string
+  clerkName: string | null
+  staffName: string
+  clockIn: string
+}
+
 export type SwiftPosInvalidCommittedReason =
   | 'MISSING_ID'
   | 'MISSING_CLERK'
@@ -460,7 +469,10 @@ export interface SwiftPosInvalidCommittedRow {
 
 export interface SwiftPosTimeClockClassification {
   live: SwiftPosLiveClock[]
+  /** Closed committed rows ready to import. */
   committed: SwiftPosCommittedClockCandidate[]
+  /** Matched committed rows with no ClockOff yet — reported, not imported. */
+  pendingCommitted: SwiftPosPendingImportRow[]
   unmatchedClerks: SwiftPosUnmatchedClerk[]
   invalidCommitted: SwiftPosInvalidCommittedRow[]
   duplicatesDropped: number
@@ -537,13 +549,28 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
     }
   }
 
+  const recordMissingClerk = (row: SwiftPosTimeClockRow, kind: 'live' | 'committed') => {
+    const identity =
+      row.id ?? row.clockingGuid ?? row.clockOn ?? row.clerkName ?? String(unmatched.size)
+    const key = `${kind}:missing:${identity}`
+    if (unmatched.has(key)) return
+    unmatched.set(key, {
+      clerk: '',
+      clerkName: row.clerkName,
+      sources: [kind],
+      reason: 'MISSING_CLERK',
+      candidateCount: 0,
+    })
+  }
+
   // Live open clocks (Touch / snapshot): read-only, no date clip.
   const live: SwiftPosLiveClock[] = []
   for (const row of report.live) {
     if (row.clockOff) continue // tolerate a closed row leaking into `live`
     const match = matchClerkCode(index, row.clerk)
     if (match.status !== 'MATCHED') {
-      recordUnmatched(row, 'live', match)
+      if (match.status === 'NO_CLERK') recordMissingClerk(row, 'live')
+      else recordUnmatched(row, 'live', match)
       continue
     }
     const clockOn = parseWallClockInstant(row.clockOn, timezone)
@@ -587,6 +614,7 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
   }
 
   const committed: SwiftPosCommittedClockCandidate[] = []
+  const pendingCommitted: SwiftPosPendingImportRow[] = []
   const invalidCommitted: SwiftPosInvalidCommittedRow[] = []
   let rowsOutsideRange = 0
 
@@ -651,6 +679,20 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
       }
     }
 
+    // A still-open committed row must NOT import as an active HOSPO session
+    // (that would block the worker clock-in and look "clocked in" on costs).
+    // The live ON SHIFT NOW strip covers open clocks; import waits for ClockOff.
+    if (!clockOut) {
+      pendingCommitted.push({
+        swiftPosClockId: key,
+        clerk: row.clerk.trim(),
+        clerkName: row.clerkName,
+        staffName: staffDisplayName(match.staff),
+        clockIn: clockIn.toISOString(),
+      })
+      continue
+    }
+
     const breaksMinutes = breakMinutesFromPairs(row.breaks, timezone)
     committed.push({
       swiftPosClockId: key,
@@ -672,6 +714,7 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
   return {
     live,
     committed,
+    pendingCommitted,
     unmatchedClerks,
     invalidCommitted,
     duplicatesDropped,
@@ -692,9 +735,11 @@ export interface ExistingTimeClockImportRow {
   breaksMinutes: number
   note: string | null
   isActive: boolean
+  /** A manager edit exists (TimeClockEdit row) — never overwrite it on re-sync. */
+  edited?: boolean
 }
 
-export type SwiftPosImportSkipReason = 'APPROVED' | 'REJECTED' | 'DELETED' | 'INVALID'
+export type SwiftPosImportSkipReason = 'APPROVED' | 'REJECTED' | 'DELETED' | 'EDITED' | 'INVALID'
 
 export interface SwiftPosImportSkippedRow {
   swiftPosClockId: string | null
@@ -727,8 +772,8 @@ export interface SwiftPosTimeClockImportPlan {
  * - new key → create (`source: SWIFTPOS`, `approvalStatus: PENDING`)
  * - existing PENDING → update clockOut / breaks / note (isActive follows
  *   clockOut) in place only when something changed
- * - existing APPROVED / REJECTED / soft-deleted → skip and report, never
- *   overwrite silently.
+ * - existing APPROVED / REJECTED / soft-deleted / manager-edited → skip and
+ *   report, never overwrite silently.
  */
 export function planTimeClockImport(
   candidates: readonly SwiftPosCommittedClockCandidate[],
@@ -775,6 +820,16 @@ export function planTimeClockImport(
       })
       continue
     }
+    if (existing.edited) {
+      skipped.push({
+        swiftPosClockId: candidate.swiftPosClockId,
+        clerk: candidate.clerk,
+        clerkName: candidate.clerkName,
+        staffName: candidate.staffName,
+        reason: 'EDITED',
+      })
+      continue
+    }
     const next = {
       clockOut: candidate.clockOut,
       isActive: candidate.clockOut === null,
@@ -807,6 +862,8 @@ export type TimeClockRangeResult =
   | { ok: false; error: string }
 
 const DATE_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+/** Inclusive day-range cap for one SwiftDOSnet time-clock read. */
+export const SWIFTPOS_TIMECLOCK_MAX_RANGE_DAYS = 366
 
 function isValidDateKey(value: string): boolean {
   const match = DATE_KEY_RE.exec(value)
@@ -834,6 +891,15 @@ export function validateTimeClockRange(
     return { ok: false, error: 'FROM AND TO MUST BE YYYY-MM-DD DATES' }
   }
   if (from > to) return { ok: false, error: 'FROM MUST NOT BE AFTER TO' }
+  const fromMs = Date.parse(`${from}T00:00:00.000Z`)
+  const toMs = Date.parse(`${to}T00:00:00.000Z`)
+  const inclusiveDays = Math.round((toMs - fromMs) / 86_400_000) + 1
+  if (inclusiveDays > SWIFTPOS_TIMECLOCK_MAX_RANGE_DAYS) {
+    return {
+      ok: false,
+      error: `DATE RANGE TOO WIDE — MAX ${SWIFTPOS_TIMECLOCK_MAX_RANGE_DAYS} DAYS`,
+    }
+  }
   return { ok: true, from, to }
 }
 
@@ -843,6 +909,8 @@ export interface SwiftPosTimeClockImportSummary {
   updated: number
   unchanged: number
   skipped: SwiftPosImportSkippedRow[]
+  /** Matched committed rows still awaiting ClockOff at the POS (not imported). */
+  pending: SwiftPosPendingImportRow[]
   truncated: boolean
 }
 
@@ -856,6 +924,7 @@ export interface SwiftPosTimeClockResponse {
   cached: boolean
   touch: { state: SwiftPosTouchState; note: string | null }
   live: SwiftPosLiveClock[]
+  liveTruncated: boolean
   unmatchedClerks: SwiftPosUnmatchedClerk[]
   import: SwiftPosTimeClockImportSummary
 }

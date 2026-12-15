@@ -345,7 +345,7 @@ describe('classifyTimeClockReport', () => {
     ])
   })
 
-  it('builds committed import candidates in range and ignores rows outside the local day', () => {
+  it('builds committed import candidates in range, keeps open rows pending, and ignores rows outside the local day', () => {
     const report = parseTimeClockReport({
       committed: [
         {
@@ -362,9 +362,10 @@ describe('classifyTimeClockReport', () => {
           shiftNotes: '  note here  ',
         },
         {
-          // No GUID → fallback to vendor ID.
+          // No GUID → fallback to vendor ID. Still open → pending, not imported.
           id: 9002,
           clerk: 18,
+          clerkName: 'John Smith',
           clockOn: '2026-12-16 09:00:00',
           clockOff: null,
           breaks: [],
@@ -381,7 +382,7 @@ describe('classifyTimeClockReport', () => {
     })
 
     const out = classifyTimeClockReport({ report, ...baseArgs })
-    expect(out.committed).toHaveLength(2)
+    expect(out.committed).toHaveLength(1)
     expect(out.committed[0]).toMatchObject({
       swiftPosClockId: 'guid-1',
       staffId: 's1',
@@ -390,15 +391,40 @@ describe('classifyTimeClockReport', () => {
     })
     expect(out.committed[0].clockIn.toISOString()).toBe('2026-12-15T19:00:00.000Z')
     expect(out.committed[0].clockOut?.toISOString()).toBe('2026-12-16T03:30:00.000Z')
-    expect(out.committed[1]).toMatchObject({
-      swiftPosClockId: '9002',
-      clockingGuid: null,
-      staffId: 's2',
-      clockOut: null,
-      breaksMinutes: 0,
-      note: null,
-    })
+    expect(out.pendingCommitted).toEqual([
+      {
+        swiftPosClockId: '9002',
+        clerk: '18',
+        clerkName: 'John Smith',
+        staffName: 'JOHN SMITH',
+        clockIn: '2026-12-15T20:00:00.000Z',
+      },
+    ])
     expect(out.rowsOutsideRange).toBe(1)
+  })
+
+  it('reports a live row with no clerk number instead of dropping it', () => {
+    const report = parseTimeClockReport({
+      live: [
+        {
+          id: 21,
+          clerkName: 'MYSTERY PERSON',
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: null,
+        },
+      ],
+    })
+    const out = classifyTimeClockReport({ report, ...baseArgs })
+    expect(out.live).toEqual([])
+    expect(out.unmatchedClerks).toEqual([
+      {
+        clerk: '',
+        clerkName: 'MYSTERY PERSON',
+        sources: ['live'],
+        reason: 'MISSING_CLERK',
+        candidateCount: 0,
+      },
+    ])
   })
 
   it('reports unmatched committed clerks, merges sources, and flags invalid rows', () => {
@@ -532,6 +558,24 @@ describe('planTimeClockImport', () => {
     const plan = planTimeClockImport([committedCandidate(), committedCandidate()], [])
     expect(plan.creates).toHaveLength(1)
   })
+
+  it('skips manager-edited PENDING rows instead of reverting the edit', () => {
+    const plan = planTimeClockImport(
+      [committedCandidate({ note: 'VENDOR NOTE', breaksMinutes: 60 })],
+      [existing({ edited: true })],
+    )
+    expect(plan.updates).toEqual([])
+    expect(plan.unchanged).toBe(0)
+    expect(plan.skipped).toEqual([
+      {
+        swiftPosClockId: 'guid-1',
+        clerk: '17',
+        clerkName: 'JANE DOE',
+        staffName: 'JANE DOE',
+        reason: 'EDITED',
+      },
+    ])
+  })
 })
 
 describe('validateTimeClockRange', () => {
@@ -550,6 +594,14 @@ describe('validateTimeClockRange', () => {
     expect(validateTimeClockRange('2026-12-17', '2026-12-16', '2026-12-16')).toEqual({
       ok: false,
       error: 'FROM MUST NOT BE AFTER TO',
+    })
+  })
+
+  it('caps the range at 366 inclusive days', () => {
+    expect(validateTimeClockRange('2026-01-01', '2027-01-01', '2026-12-16').ok).toBe(true)
+    expect(validateTimeClockRange('2026-01-01', '2027-01-02', '2026-12-16')).toEqual({
+      ok: false,
+      error: 'DATE RANGE TOO WIDE — MAX 366 DAYS',
     })
   })
 })
