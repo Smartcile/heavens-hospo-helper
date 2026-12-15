@@ -403,6 +403,94 @@ describe('ivvy server — sync engine', () => {
     expect(sweeps).toContain('ivvy-blockout-')
   })
 
+  it('imports both rooms of a two-room booking as separate rows (#376)', async () => {
+    prisma.area.findMany.mockResolvedValue([
+      { id: 'a7', name: 'BALLROOM', ivvySpaceId: 7 },
+      { id: 'a9', name: 'TERRACE', ivvySpaceId: 9 },
+    ])
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
+    vi.mocked(client.getBookingSessionList).mockResolvedValue(
+      page([
+        SESSION,
+        {
+          ...SESSION,
+          id: 901,
+          spaceId: 9,
+          startTime: '19:00:00',
+          endTime: '22:00:00',
+          expectedAttendees: 60,
+        },
+      ]),
+    )
+    vi.mocked(client.getFunctionSpaceList).mockResolvedValue(
+      page([
+        { id: 7, name: 'Ballroom' },
+        { id: 9, name: 'Terrace' },
+      ]),
+    )
+
+    const result = await syncIvvyVenue('v1', { client, now: NOW })
+
+    expect(result.ok).toBe(true)
+    expect(result.imported).toBe(2)
+    expect(result.sessions).toBe(2)
+    expect(result.duplicateSessions).toBe(0)
+    const creates = prisma.calendarEvent.upsert.mock.calls.map((c) => c[0].create)
+    expect(creates).toHaveLength(2)
+    expect(creates[0]).toMatchObject({
+      uid: 'ivvy-session-55-900',
+      areaId: 'a7',
+      location: 'Ballroom',
+    })
+    expect(creates[0].startsAt.toISOString()).toBe('2026-12-12T18:00:00.000Z')
+    expect(creates[0].endsAt.toISOString()).toBe('2026-12-12T23:00:00.000Z')
+    expect(creates[1]).toMatchObject({
+      uid: 'ivvy-session-55-901',
+      areaId: 'a9',
+      location: 'Terrace',
+      pax: 60,
+    })
+    expect(creates[1].startsAt.toISOString()).toBe('2026-12-12T19:00:00.000Z')
+    expect(creates[1].endsAt.toISOString()).toBe('2026-12-12T22:00:00.000Z')
+
+    // The sweep seen set still carries both session uids.
+    const sessionSweep = prisma.calendarEvent.updateMany.mock.calls.find(
+      (c) => c[0].where.uid.startsWith === 'ivvy-session-',
+    )
+    expect(sessionSweep?.[0].where.uid.notIn).toEqual(
+      expect.arrayContaining(['ivvy-session-55-900', 'ivvy-session-55-901']),
+    )
+  })
+
+  it('collapses exact duplicate sessions and keeps the dropped uid out of the seen set (#376)', async () => {
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
+    vi.mocked(client.getBookingSessionList).mockResolvedValue(
+      page([
+        { ...SESSION, id: 900 },
+        { ...SESSION, id: 899 },
+      ]),
+    )
+
+    const result = await syncIvvyVenue('v1', { client, now: NOW })
+
+    expect(result.ok).toBe(true)
+    expect(result.imported).toBe(1)
+    expect(result.sessions).toBe(1)
+    expect(result.duplicateSessions).toBe(1)
+    const creates = prisma.calendarEvent.upsert.mock.calls.map((c) => c[0].create)
+    expect(creates).toHaveLength(1)
+    expect(creates[0].uid).toBe('ivvy-session-55-899')
+
+    // Only the kept uid is in the sweep's seen set — the dropped duplicate is
+    // eligible to be soft-deleted by the clean-fetch sweep.
+    const sessionSweep = prisma.calendarEvent.updateMany.mock.calls.find(
+      (c) => c[0].where.uid.startsWith === 'ivvy-session-',
+    )
+    expect(sessionSweep?.[0].where.uid.notIn).toEqual(['ivvy-session-55-899'])
+  })
+
   it('filters the sync reads by dateEventStart and startDate', async () => {
     const client = emptyClient()
     vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
@@ -596,6 +684,7 @@ describe('ivvy server — sync engine', () => {
     )
     const result = await syncIvvyVenue('v1', { client, now: NOW })
     expect(result.blockouts).toBe(2)
+    expect(result.duplicateSessions).toBe(0)
 
     const timed = prisma.calendarEvent.upsert.mock.calls[0][0].create
     expect(timed.uid).toBe('ivvy-blockout-3')
@@ -1034,5 +1123,25 @@ describe('ivvy server — BEO panel', () => {
     })
     expect(panel?.beos[0]).toMatchObject({ beoNumber: 'BEO-001', statusLabel: 'SENT' })
     expect(panel?.importedEventId).toBe('e1')
+  })
+
+  it('lists every distinct room when the booking spans multiple rooms (#376)', async () => {
+    const sessionRow = (uid: string, room: string, start: string, end: string) => ({
+      uid,
+      title: 'SMITH WEDDING',
+      description: 'BOOKING: ABC123\nSTATUS: CONFIRMED',
+      startsAt: new Date(start),
+      endsAt: new Date(end),
+      pax: 80,
+      area: { name: room },
+    })
+    prisma.calendarEvent.findMany.mockResolvedValue([
+      sessionRow('ivvy-session-55-900', 'BALLROOM', '2026-12-12T18:00:00Z', '2026-12-12T23:00:00Z'),
+      sessionRow('ivvy-session-55-901', 'TERRACE', '2026-12-12T19:00:00Z', '2026-12-12T22:00:00Z'),
+      sessionRow('ivvy-session-55-902', 'BALLROOM', '2026-12-12T20:00:00Z', '2026-12-12T21:00:00Z'),
+    ])
+
+    const panel = await ivvyBookingPanel('v1', 55)
+    expect(panel?.booking.areaName).toBe('BALLROOM + TERRACE')
   })
 })

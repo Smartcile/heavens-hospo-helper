@@ -459,6 +459,100 @@ describe('RosterClient', () => {
     expect(screen.getByText('EDIT EVENT')).toBeDefined()
   })
 
+  it('groups two rooms of one iVvy booking into one EVENTS chip and keeps a blockout separate (#376)', async () => {
+    const eventRow = (overrides: Record<string, unknown>) => ({
+      id: 'ev',
+      areaId: 'ar1',
+      feedId: null,
+      title: 'SMITH WEDDING',
+      description: null,
+      location: 'BALLROOM',
+      source: 'IVVY',
+      uid: 'ivvy-session-55-900',
+      ivvyBookingId: 55,
+      blockout: false,
+      startsAt: `${monday}T18:00:00.000Z`,
+      endsAt: `${monday}T23:00:00.000Z`,
+      allDay: false,
+      pax: 80,
+      pdfPath: null,
+      pdfUrl: null,
+      floorPlanSlug: null,
+      floorPlanName: null,
+      staffing: [],
+      openShifts: [],
+      shifts: [],
+      ...overrides,
+    })
+    const eventData = {
+      areas: [
+        { id: 'ar1', name: 'BALLROOM', colour: '#60A5FA', capacity: 100, floorPlanSlug: null, floorPlanName: null },
+        { id: 'ar2', name: 'TERRACE', colour: null, capacity: 40, floorPlanSlug: null, floorPlanName: null },
+      ],
+      events: [
+        // Later room first in the payload; the chip still shows the earliest first.
+        eventRow({
+          id: 'ev-terrace',
+          areaId: 'ar2',
+          location: 'TERRACE',
+          uid: 'ivvy-session-55-901',
+          startsAt: `${monday}T19:00:00.000Z`,
+          endsAt: `${monday}T22:00:00.000Z`,
+          description: 'TERRACE SESSION DETAIL',
+          pax: 60,
+        }),
+        eventRow({
+          id: 'ev-ballroom',
+          description: 'PRIMARY SESSION DETAIL',
+        }),
+        eventRow({
+          id: 'ev-blockout',
+          title: 'BLOCKED — MAINTENANCE',
+          uid: 'ivvy-blockout-9',
+          ivvyBookingId: 55,
+          blockout: true,
+          startsAt: `${monday}T12:00:00.000Z`,
+          endsAt: `${monday}T13:00:00.000Z`,
+        }),
+      ],
+      queue: [],
+      positions: [],
+      lastSyncedAt: null,
+    }
+    vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown) => {
+      const u = String(url)
+      if (u.includes('/api/admin/event-roster')) {
+        return { ok: true, json: async () => eventData } as Response
+      }
+      if (u.includes('/api/admin/venues') || u.includes('/api/admin/positions')) {
+        return { ok: true, json: async () => [] } as Response
+      }
+      return { ok: true, json: async () => data } as Response
+    })
+
+    render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText(/LIAM HEAVEN/)
+    fireEvent.click(screen.getByText('EVENTS'))
+
+    const chipLine = await screen.findByText('18:00 SMITH WEDDING')
+    // One chip for the booking, naming both rooms and their times.
+    expect(screen.getAllByText(/SMITH WEDDING/)).toHaveLength(1)
+    expect(screen.queryByText('19:00 SMITH WEDDING')).toBeNull()
+    expect(screen.getByText('BALLROOM 18:00 · TERRACE 19:00')).toBeDefined()
+    expect(chipLine.closest('button')?.getAttribute('title')).toBe(
+      'SMITH WEDDING · BALLROOM 18:00 · TERRACE 19:00',
+    )
+    // The blockout is never folded into the booking chip.
+    expect(screen.getByText('12:00 BLOCKED — MAINTENANCE')).toBeDefined()
+
+    // Clicking the grouped chip opens the existing staffing modal for the
+    // earliest session.
+    fireEvent.click(chipLine)
+    expect(await screen.findByText('REQUIRED STAFF')).toBeDefined()
+    expect(screen.getByText('PRIMARY SESSION DETAIL')).toBeDefined()
+    expect(screen.queryByText('TERRACE SESSION DETAIL')).toBeNull()
+  })
+
   it('shows weekly hour targets and an under-minimum warning', async () => {
     const targeted = {
       ...data,

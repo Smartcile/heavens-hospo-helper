@@ -84,6 +84,32 @@ const CLASHING_EVENT = {
   clash: true,
 }
 
+const TWO_ROOM_TERRACE = {
+  ...CLASHING_EVENT,
+  id: 'ce2',
+  areaId: 'a2',
+  areaName: 'TERRACE',
+  areaColour: '#60A5FA',
+  time: '19:00',
+  pax: 60,
+  startsAt: '2026-11-12T19:00:00.000Z',
+  endsAt: '2026-11-12T22:00:00.000Z',
+  clash: false,
+}
+
+const TWO_ROOM_BALLROOM = {
+  ...CLASHING_EVENT,
+  id: 'ce1',
+  areaId: 'a1',
+  areaName: 'BALLROOM',
+  areaColour: null,
+  time: '18:00',
+  pax: 80,
+  startsAt: '2026-11-12T18:00:00.000Z',
+  endsAt: '2026-11-12T23:00:00.000Z',
+  clash: true,
+}
+
 describe('CalendarClient', () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] })
@@ -145,6 +171,50 @@ describe('CalendarClient', () => {
     expect(chip.textContent).toContain('⚠')
     fireEvent.click(chip)
     expect(await screen.findByText('CLASH')).toBeInTheDocument()
+  })
+
+  it('renders a two-room iVvy booking as one month entry and one day-modal card (#376)', async () => {
+    // Deliberately reversed input order — the group lists the earliest room first.
+    mockCalendar([], [], [TWO_ROOM_TERRACE, TWO_ROOM_BALLROOM])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+
+    const chip = await screen.findByText(/18:00 SMITH WEDDING/)
+    expect(chip.textContent).toContain('⚠')
+    // One month line for the booking, with the compact room/time sub-line.
+    expect(screen.getAllByText(/SMITH WEDDING/)).toHaveLength(1)
+    expect(screen.getByText('BALLROOM 18:00 · TERRACE 19:00')).toBeInTheDocument()
+    expect(screen.queryByText(/19:00 SMITH WEDDING/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/\+1 EVENT/)).not.toBeInTheDocument()
+
+    fireEvent.click(chip)
+    expect(await screen.findByText('CLASH')).toBeInTheDocument()
+    expect(screen.getAllByTestId('event-group-session')).toHaveLength(2)
+    expect(screen.getByText('BALLROOM')).toBeInTheDocument()
+    expect(screen.getByText('TERRACE')).toBeInTheDocument()
+    expect(screen.getByText('18:00–23:00')).toBeInTheDocument()
+    expect(screen.getByText('19:00–22:00')).toBeInTheDocument()
+    // PAX stays per room — never summed.
+    expect(screen.getByText('80 PAX')).toBeInTheDocument()
+    expect(screen.getByText('60 PAX')).toBeInTheDocument()
+    expect(screen.queryByText('140 PAX')).not.toBeInTheDocument()
+    expect(screen.getAllByTitle('ROOM CLASH')).toHaveLength(1)
+    // One BEO action for the whole booking.
+    expect(screen.getAllByText('📄 BEO')).toHaveLength(1)
+  })
+
+  it('leaves a single-room iVvy booking rendering as before with no grouped rows (#376)', async () => {
+    mockCalendar([], [], [CLASHING_EVENT])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+
+    const chip = await screen.findByText(/18:00 SMITH WEDDING/)
+    expect(chip.textContent).toContain('⚠')
+    expect(screen.queryByText(/RESTAURANT 18:00/)).not.toBeInTheDocument()
+    fireEvent.click(chip)
+    expect(await screen.findByText('CLASH')).toBeInTheDocument()
+    expect(screen.queryAllByTestId('event-group-session')).toHaveLength(0)
+    expect(screen.getByText('RESTAURANT')).toBeInTheDocument()
+    expect(screen.getByText('80 PAX')).toBeInTheDocument()
+    expect(screen.getAllByText('📄 BEO')).toHaveLength(1)
   })
 
   it('opens the day modal from the ?day= deep link (#306)', async () => {

@@ -31,6 +31,7 @@ import {
   beoStorageFilename,
   bookingIncluded,
   buildIvvyRequest,
+  dedupeIvvySessions,
   IVVY_DEFAULT_INCLUDE_STATUSES,
   ivvyDateRangeFilter,
   ivvyNextStart,
@@ -413,6 +414,8 @@ export interface IvvySyncResult {
   sessions: number
   /** Sessions fetched but skipped because their booking was not in this run. */
   skippedSessions: number
+  /** Exact same booking+space+window duplicates collapsed before upsert (#376). */
+  duplicateSessions: number
   blockouts: number
   beosDownloaded: number
   beosSkipped: number
@@ -435,6 +438,7 @@ function failure(venueId: string, sourceVenueId: string, error: string): IvvySyn
     bookings: 0,
     sessions: 0,
     skippedSessions: 0,
+    duplicateSessions: 0,
     blockouts: 0,
     beosDownloaded: 0,
     beosSkipped: 0,
@@ -682,6 +686,7 @@ export async function syncIvvyVenue(
   let sessionsClean = false
   let blockoutsClean = false
   let sessionsSkippedUnknownBooking = 0
+  let duplicateSessions = 0
   let beosDownloaded = 0
   let beosSkipped = 0
 
@@ -805,6 +810,15 @@ export async function syncIvvyVenue(
     }
   }
 
+  interface MappedSessionCandidate {
+    bookingId: number
+    sessionId: number
+    spaceId: number | null
+    startsAt: Date
+    endsAt: Date | null
+    fields: NonNullable<ReturnType<typeof mapIvvySessionToEvent>>
+  }
+  const sessionCandidates: MappedSessionCandidate[] = []
   for (const session of sessions) {
     const start = sessionDate(session.dateStart, session.startTime)
     if (!start || !withinWindow(start, window)) continue
@@ -832,12 +846,30 @@ export async function syncIvvyVenue(
       beoNumbers: beoNumbers.get(booking.id) ?? [],
     })
     if (!fields) continue
+    sessionCandidates.push({
+      bookingId: booking.id,
+      sessionId: session.id,
+      spaceId: session.spaceId,
+      startsAt: fields.startsAt,
+      endsAt: fields.endsAt,
+      fields,
+    })
+  }
+
+  // Safety net (#376): vendor-returned exact duplicates (same booking + space +
+  // identical window) collapse to the lowest session id before any upsert.
+  // Dropped uids stay out of `seenSessions`, so a clean sweep removes a
+  // previously imported duplicate row.
+  const dedupedSessions = dedupeIvvySessions(sessionCandidates)
+  duplicateSessions = dedupedSessions.duplicateSessions
+  for (const candidate of dedupedSessions.kept) {
+    const fields = candidate.fields
     try {
       await upsertIvvyEvent(targetId, fields)
       seenSessions.add(fields.uid)
       imported++
     } catch (e) {
-      errors.push(`SESSION ${session.id}: ${errorMessage(e)}`)
+      errors.push(`SESSION ${candidate.sessionId}: ${errorMessage(e)}`)
     }
   }
 
@@ -937,6 +969,7 @@ export async function syncIvvyVenue(
     bookings: includedBookings.length,
     sessions: seenSessions.size,
     skippedSessions: sessionsSkippedUnknownBooking,
+    duplicateSessions,
     blockouts: seenBlockouts.size,
     beosDownloaded,
     beosSkipped,
@@ -1068,6 +1101,12 @@ export async function ivvyBookingPanel(
   const first = sessions[0]
   const last = sessions[sessions.length - 1]
   const info = parseIvvyBookingDescription(first.description)
+  // A booking can span several rooms (#376) — name every distinct room.
+  const roomNames: string[] = []
+  for (const session of sessions) {
+    const name = session.area?.name?.trim()
+    if (name && !roomNames.includes(name)) roomNames.push(name)
+  }
 
   const beos = await prisma.ivvyBeo.findMany({
     where: { ivvyBookingId: bookingId, deletedAt: null },
@@ -1089,7 +1128,7 @@ export async function ivvyBookingPanel(
       date: wallClockDateKey(first.startsAt),
       startTime: wallClockTime(first.startsAt),
       endTime: last.endsAt ? wallClockTime(last.endsAt) : null,
-      areaName: first.area?.name ?? null,
+      areaName: roomNames.length ? roomNames.join(' + ') : null,
       beoNumbers: info.beoNumbers,
     },
     beos: beos.map(beoView),

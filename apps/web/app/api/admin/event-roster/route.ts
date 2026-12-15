@@ -7,6 +7,7 @@ import { getManagerVenueId } from '@/lib/venue-scope'
 import { formatDateKey } from '@/lib/scheduling'
 import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
 import { redactSharedRoomEvent } from '@/lib/room-sharing'
+import { bookingIdFromUid, IVVY_SESSION_UID_PREFIX } from '@/lib/ivvy'
 
 // The event roster week payload: the venue's areas, the week's events with
 // their required staff + listed (open) shifts + linked roster shifts, the
@@ -134,6 +135,13 @@ export async function GET(req: NextRequest) {
         location: e.location,
         source: e.source,
         uid: e.uid,
+        // The booking id is derived here (never parsed in components). It sits
+        // before the shared-room redaction below, which strips it for a room
+        // owned by another venue (#376).
+        ivvyBookingId:
+          e.source === 'IVVY' && e.uid.startsWith(IVVY_SESSION_UID_PREFIX)
+            ? bookingIdFromUid(e.uid)
+            : null,
         blockout: e.source === 'IVVY' && e.uid.startsWith('ivvy-blockout-'),
         startsAt: e.startsAt.toISOString(),
         endsAt: e.endsAt ? e.endsAt.toISOString() : null,

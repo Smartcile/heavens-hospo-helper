@@ -43,6 +43,8 @@ interface SyncResult {
   removed: number
   bookings: number
   sessions: number
+  /** Additive — optional so older sync payloads still type-check (#376). */
+  duplicateSessions?: number
   blockouts: number
   beosDownloaded: number
   beosSkipped: number
@@ -555,6 +557,12 @@ export function IvvySettingsClient({
               {syncResult.warning}
             </p>
           )}
+          {syncResult.duplicateSessions ? (
+            <p className="border border-warning p-2 font-mono text-xs uppercase text-warning">
+              {syncResult.duplicateSessions} DUPLICATE SESSION
+              {syncResult.duplicateSessions === 1 ? '' : 'S'} DROPPED
+            </p>
+          ) : null}
           {syncResult.unmappedSpaces.length > 0 && (
             <div>
               <div className="font-mono text-xs uppercase text-grey-light">

@@ -693,6 +693,52 @@ export function bookingIdFromUid(uid: string): number | null {
   return match ? Number(match[1]) : null
 }
 
+export interface IvvySessionDedupeKey {
+  bookingId: number
+  spaceId: number | null
+  sessionId: number
+  startsAt: Date
+  endsAt: Date | null
+}
+
+export interface IvvySessionDedupeResult<T> {
+  kept: T[]
+  dropped: T[]
+  duplicateSessions: number
+}
+
+/**
+ * Collapse vendor-returned duplicate sessions for the same booking + space +
+ * identical start/end, keeping the lowest session id. Sessions in different
+ * rooms or at different times all stay. Pure and deterministic.
+ */
+export function dedupeIvvySessions<T extends IvvySessionDedupeKey>(
+  sessions: T[],
+): IvvySessionDedupeResult<T> {
+  const keyOf = (session: T): string => {
+    const end = session.endsAt ? session.endsAt.getTime() : 'null'
+    return `${session.bookingId}:${session.spaceId ?? 'null'}:${session.startsAt.getTime()}:${end}`
+  }
+  const chosenByKey = new Map<string, number>()
+  sessions.forEach((session, index) => {
+    const key = keyOf(session)
+    const existing = chosenByKey.get(key)
+    if (existing === undefined) {
+      chosenByKey.set(key, index)
+    } else if (session.sessionId < sessions[existing].sessionId) {
+      chosenByKey.set(key, index)
+    }
+  })
+  const keep = new Set(chosenByKey.values())
+  const kept: T[] = []
+  const dropped: T[] = []
+  sessions.forEach((session, index) => {
+    if (keep.has(index)) kept.push(session)
+    else dropped.push(session)
+  })
+  return { kept, dropped, duplicateSessions: dropped.length }
+}
+
 /** Session start: dateStart (with time) or the date plus `startTime`. */
 export function sessionDate(date: string | null, time: string | null): Date | null {
   const parsed = parseIvvyWallClock(date)

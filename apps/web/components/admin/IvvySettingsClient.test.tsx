@@ -161,6 +161,35 @@ describe('IvvySettingsClient', () => {
     expect(screen.getByText('2 OPEN · +1 / -1')).toBeTruthy()
   })
 
+  it('reports duplicate sessions dropped when the sync count is above zero (#376)', async () => {
+    setup((call) => {
+      if (call.url === '/api/admin/ivvy/sync') {
+        return {
+          body: {
+            ok: true,
+            imported: 2,
+            removed: 0,
+            bookings: 1,
+            sessions: 2,
+            duplicateSessions: 2,
+            blockouts: 0,
+            beosDownloaded: 0,
+            beosSkipped: 0,
+            roomsMapped: true,
+            unmappedSpaces: [],
+            errors: [],
+          },
+        }
+      }
+      return defaults(call)
+    })
+    render(<IvvySettingsClient role="ADMIN" venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SYNC NOW')).toBeTruthy())
+    fireEvent.click(screen.getByText('SYNC NOW'))
+    await waitFor(() => expect(screen.getByText('SYNC RESULT')).toBeTruthy())
+    expect(screen.getByText('2 DUPLICATE SESSIONS DROPPED')).toBeTruthy()
+  })
+
   it('loads iVvy spaces and saves the room map with APPLY ALL', async () => {
     const calls = setup((call) => {
       if (call.url.startsWith('/api/admin/ivvy/rooms') && call.method === 'PUT') {

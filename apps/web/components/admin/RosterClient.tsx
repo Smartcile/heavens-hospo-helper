@@ -17,9 +17,10 @@ import { getActiveVenueId } from '@/lib/active-venue'
 import { moveItem } from '@/lib/array'
 import { fillRect, fillTargets, inFillRect, type FillCell } from '@/lib/cell-fill'
 import { formatDateLong, keyOfDay, mondayOf, parseDay, shiftDay, weekKeys, type DateRange } from '@/lib/date-nav'
-import { eventsByDay, formatEventTime } from '@/lib/event-roster'
+import { eventsByDay, formatEventTime, type RosterAreaLike } from '@/lib/event-roster'
+import { groupEventsByBooking, type EventGroup } from '@/lib/event-groups'
 import { seatFillStatus } from '@/lib/open-shifts'
-import { useEventRoster } from '@/lib/use-event-roster'
+import { useEventRoster, type EventRosterEvent } from '@/lib/use-event-roster'
 import { nearestIndex, type Rect } from '@/lib/reorder'
 import { useScrollRestore } from '@/lib/use-scroll-restore'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
@@ -83,6 +84,8 @@ interface RosterData {
 }
 
 interface Venue { id: string; name: string }
+
+type RosterDayEvent = EventRosterEvent & { area: RosterAreaLike | null }
 
 const WEEKDAY = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
 
@@ -184,10 +187,17 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
 
   // Events data loads only on the EVENTS tab (chips overlay the staff grid).
   const eventRoster = useEventRoster(venueId, weekStart, rangeEnd, tab === 'events')
-  const eventCells = useMemo(
-    () => (eventRoster.data ? eventsByDay(eventRoster.data.events, eventRoster.data.areas, weekStart, rangeEnd) : {}),
-    [eventRoster.data, weekStart, rangeEnd],
-  )
+  const eventCells = useMemo(() => {
+    if (!eventRoster.data) return {} as Record<string, EventGroup<RosterDayEvent>[]>
+    const byDay = eventsByDay(eventRoster.data.events, eventRoster.data.areas, weekStart, rangeEnd)
+    const grouped: Record<string, EventGroup<RosterDayEvent>[]> = {}
+    for (const [day, entries] of Object.entries(byDay)) {
+      grouped[day] = groupEventsByBooking(
+        entries.map(({ event, area }) => ({ ...event, area })),
+      )
+    }
+    return grouped
+  }, [eventRoster.data, weekStart, rangeEnd])
   const openEvent = openEventId ? eventRoster.data?.events.find((e) => e.id === openEventId) ?? null : null
   const listedSeats = useMemo(
     () =>
@@ -964,26 +974,55 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
                 </button>
                 {tab === 'events' && (eventCells[d] ?? []).length > 0 && (
                   <div className="mt-1 space-y-0.5">
-                    {(eventCells[d] ?? []).map(({ event, area }) => {
-                      const fill = seatFillStatus(event.openShifts)
-                      const blocked =
-                        event.blockout === true ||
-                        (event.source === 'IVVY' && (event.uid ?? '').startsWith('ivvy-blockout-'))
+                    {(eventCells[d] ?? []).map((group) => {
+                      if (group.members.length === 1) {
+                        const event = group.members[0]
+                        const area = event.area
+                        const fill = seatFillStatus(event.openShifts)
+                        const blocked =
+                          event.blockout === true ||
+                          (event.source === 'IVVY' && (event.uid ?? '').startsWith('ivvy-blockout-'))
+                        return (
+                          <button
+                            key={event.id}
+                            onClick={() => setOpenEventId(event.id)}
+                            title={[event.title, area?.name, typeof event.pax === 'number' ? `${event.pax} PAX` : null].filter(Boolean).join(' · ')}
+                            className={`block w-full text-left border bg-black/40 hover:border-white px-1 py-0.5 transition-colors ${blocked ? 'border-dashed border-grey-mid' : 'border-grey-mid'}`}
+                            style={area?.colour ? { borderLeft: `3px solid ${area.colour}` } : undefined}
+                          >
+                            <div className={`font-mono text-2xs font-bold truncate leading-tight ${blocked ? 'text-grey-light' : 'text-white'}`}>
+                              {formatEventTime(event)} {event.title}
+                            </div>
+                            <div className="font-mono text-2xs text-grey-light truncate leading-tight">
+                              {area?.name ?? 'OTHER'}
+                              {typeof event.pax === 'number' ? ` · ${event.pax} PAX` : ''}
+                              {fill.total > 0 ? ` · ${fill.filled}/${fill.total}` : ''}
+                            </div>
+                          </button>
+                        )
+                      }
+                      // One chip per iVvy booking (#376) — names every room and
+                      // opens the staffing modal for the earliest session.
+                      const primary = group.members[0]
+                      const roomTimes = group.members
+                        .map((member) => {
+                          const room = member.area?.name ?? member.location?.trim() ?? 'OTHER'
+                          return `${room} ${formatEventTime(member)}`
+                        })
+                        .join(' · ')
                       return (
                         <button
-                          key={event.id}
-                          onClick={() => setOpenEventId(event.id)}
-                          title={[event.title, area?.name, typeof event.pax === 'number' ? `${event.pax} PAX` : null].filter(Boolean).join(' · ')}
-                          className={`block w-full text-left border bg-black/40 hover:border-white px-1 py-0.5 transition-colors ${blocked ? 'border-dashed border-grey-mid' : 'border-grey-mid'}`}
-                          style={area?.colour ? { borderLeft: `3px solid ${area.colour}` } : undefined}
+                          key={group.key}
+                          onClick={() => setOpenEventId(primary.id)}
+                          title={[primary.title, roomTimes].filter(Boolean).join(' · ')}
+                          className="block w-full text-left border bg-black/40 hover:border-white px-1 py-0.5 transition-colors border-grey-mid"
+                          style={primary.area?.colour ? { borderLeft: `3px solid ${primary.area.colour}` } : undefined}
                         >
-                          <div className={`font-mono text-2xs font-bold truncate leading-tight ${blocked ? 'text-grey-light' : 'text-white'}`}>
-                            {formatEventTime(event)} {event.title}
+                          <div className="font-mono text-2xs font-bold truncate leading-tight text-white">
+                            {formatEventTime(primary)} {primary.title}
                           </div>
                           <div className="font-mono text-2xs text-grey-light truncate leading-tight">
-                            {area?.name ?? 'OTHER'}
-                            {typeof event.pax === 'number' ? ` · ${event.pax} PAX` : ''}
-                            {fill.total > 0 ? ` · ${fill.filled}/${fill.total}` : ''}
+                            {roomTimes}
                           </div>
                         </button>
                       )

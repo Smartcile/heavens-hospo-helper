@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
@@ -19,6 +19,7 @@ import { formatBreaks } from '@/lib/breaks'
 import { calendarNotificationKind, describeNotificationRecurrence } from '@/lib/calendar-notifications'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { formatDateDMY, localDayKey } from '@/lib/date-nav'
+import { groupEventsByBooking, type EventGroup } from '@/lib/event-groups'
 import { WeatherDayIcon, WeatherStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
 
 interface ShiftItem { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }
@@ -111,6 +112,25 @@ function describeRecurrenceLabel(n: { startsAt: string; recurrenceRule: string |
     startsAt: new Date(n.startsAt),
     recurrenceRule: n.recurrenceRule,
   }) ?? 'REPEATS'
+}
+
+/** Venue wall-clock end `HH:mm` for an event row (UTC parts, same as `time`). */
+function eventEndClock(ev: EventItem): string | null {
+  if (ev.allDay || !ev.endsAt) return null
+  const d = new Date(ev.endsAt)
+  if (Number.isNaN(d.getTime())) return null
+  return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
+}
+
+function eventRoomLabel(ev: EventItem): string {
+  return ev.areaName?.trim() || ev.location?.trim() || 'OTHER'
+}
+
+function eventTimeRange(ev: EventItem): string {
+  if (ev.allDay) return 'ALL DAY'
+  const end = eventEndClock(ev)
+  if (ev.time && end && end !== ev.time) return `${ev.time}–${end}`
+  return ev.time ?? end ?? ''
 }
 
 export function CalendarClient({
@@ -378,6 +398,16 @@ export function CalendarClient({
     }
   }, [days, loading, queryReady])
 
+  // Group each day's iVvy sessions by booking for the month cell and day modal
+  // (#376). Storage rows stay per session; cross-day sessions group per day.
+  const groupedEventsByDay = useMemo(() => {
+    const out: Record<string, EventGroup<EventItem>[]> = {}
+    for (const [dayKey, day] of Object.entries(days)) {
+      out[dayKey] = groupEventsByBooking(day.events)
+    }
+    return out
+  }, [days])
+
   const daysInMonth = new Date(year, month, 0).getDate()
   const firstDow = new Date(year, month - 1, 1).getDay()
   const cells: (number | null)[] = [...Array(firstDow).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)]
@@ -394,6 +424,178 @@ export function CalendarClient({
   const embedVenue = venues.find((v) => v.id === (venueId || (role === 'MANAGER' ? venueId : ''))) ?? (venues.length === 1 ? venues[0] : undefined)
   const refreshMins = embedVenue?.externalRefreshMinutes ?? 0
   const embedUrl = view === 'loaded' ? embedVenue?.loadedRosterUrl : view === 'events' ? embedVenue?.googleCalendarUrl : null
+
+  // Single events (including single-room iVvy bookings) render exactly as
+  // before — grouping only changes the JSX when a booking has 2+ sessions.
+  function renderEventCard(ev: EventItem, key: string) {
+    const manual = ev.source === 'MANUAL'
+    const ivvy = ev.source === 'IVVY'
+    return (
+      <div
+        key={key}
+        className={`border p-2 space-y-1 ${ev.blockout ? 'border-dashed border-grey-mid' : 'border-grey-mid'}`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div
+            className={`font-mono text-xs truncate ${ev.blockout ? 'text-grey-light' : ev.clash ? 'text-danger' : 'text-accent'}`}
+          >
+            {ev.blockout ? '⛔' : '◆'} {ev.allDay ? 'ALL DAY' : ev.time} · {ev.title}
+          </div>
+          {manual ? (
+            <div className="flex items-center gap-2 shrink-0">
+              <button onClick={() => { setEditEventId(ev.id); setOpenDay(null) }} className="font-mono text-2xs uppercase text-grey-light hover:text-white transition-colors">EDIT</button>
+              <button onClick={() => deleteEvent(ev.id)} className="font-mono text-2xs uppercase text-grey-light hover:text-danger transition-colors">DEL</button>
+            </div>
+          ) : (
+            <span className={`font-mono text-2xs uppercase shrink-0 ${ev.blockout ? 'text-warning' : 'text-grey-light'}`}>
+              {ivvy ? (ev.blockout ? 'IVVY · BLOCKOUT' : 'IVVY') : ev.source === 'GOOGLE' ? 'GOOGLE' : 'ICAL'}
+              {ev.clash && (
+                <span className="ml-1 border border-danger px-1 text-danger">CLASH</span>
+              )}
+            </span>
+          )}
+        </div>
+        {(ev.areaName || ev.location) && (
+          <div className="font-mono text-xs text-grey-light">
+            {ev.areaName && <span style={ev.areaColour ? { color: ev.areaColour } : undefined}>{ev.areaName}</span>}
+            {ev.areaName && ev.location && ev.location !== ev.areaName ? ' · ' : ''}
+            {ev.location && ev.location !== ev.areaName ? ev.location : ''}
+          </div>
+        )}
+        {(typeof ev.pax === 'number' || ev.pdfPath || ev.pdfUrl || ev.ivvyBookingId != null) && (
+          <div className="flex items-center gap-3 flex-wrap">
+            {typeof ev.pax === 'number' && (
+              <span className="font-mono text-2xs uppercase text-grey-light">{ev.pax} PAX</span>
+            )}
+            {ev.ivvyBookingId != null && (
+              <button
+                type="button"
+                onClick={() => setBeoBookingId(ev.ivvyBookingId as number)}
+                className="font-mono text-2xs uppercase text-accent hover:text-white"
+              >
+                📄 BEO
+              </button>
+            )}
+            {ev.pdfPath ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const downloadUrl = ev.pdfPath as string
+                  setPdfTarget({
+                    url: inlinePdfUrl(downloadUrl),
+                    downloadUrl,
+                    filename: `${ev.title}.pdf`,
+                    title: ev.title,
+                  })
+                }}
+                className="font-mono text-2xs uppercase text-accent hover:text-white"
+              >
+                📄 PDF
+              </button>
+            ) : ev.pdfUrl ? (
+              // pdf-download-ok: external PDF URL
+              <a
+                href={ev.pdfUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-2xs uppercase text-accent hover:text-white"
+              >
+                📄 PDF ↗
+              </a>
+            ) : null}
+          </div>
+        )}
+        {ev.description && <p className="font-mono text-2xs text-grey-light whitespace-pre-line">{ev.description}</p>}
+        {!manual && !ev.blockout && (
+          <div className="flex items-center gap-2">
+            <select value={ev.floorPlanSlug ?? ''}
+              onChange={(e) => {
+                const fp = floorPlans.find((f) => f.slug === e.target.value)
+                linkEventToPlan(ev.id, e.target.value, fp?.name ?? '')
+              }}
+              className="bg-grey-dark border border-grey-mid text-white font-mono text-xs p-1 flex-1">
+              <option value="">NO FLOOR PLAN</option>
+              {floorPlans.map((fp) => (
+                <option key={fp.slug} value={fp.slug}>{fp.name}</option>
+              ))}
+            </select>
+            {ev.floorPlanSlug && <span className="font-mono text-xs text-success uppercase">LINKED</span>}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // One card per iVvy booking whose sessions span 2+ rooms (#376): a single
+  // BEO button and group-level clash (OR of members), with the rooms inline.
+  function renderGroupedEventCard(group: EventGroup<EventItem>) {
+    const primary = group.members[0]
+    const clash = group.members.some((member) => member.clash)
+    return (
+      <div key={group.key} className="border border-grey-mid p-2 space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <div className={`font-mono text-xs truncate ${clash ? 'text-danger' : 'text-accent'}`}>
+            ◆ {primary.allDay ? 'ALL DAY' : primary.time} · {primary.title}
+          </div>
+          <span className="font-mono text-2xs uppercase shrink-0 text-grey-light">
+            IVVY
+            {clash && (
+              <span className="ml-1 border border-danger px-1 text-danger">CLASH</span>
+            )}
+          </span>
+        </div>
+        {group.bookingId != null && (
+          <div className="flex items-center gap-3 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setBeoBookingId(group.bookingId as number)}
+              className="font-mono text-2xs uppercase text-accent hover:text-white"
+            >
+              📄 BEO
+            </button>
+          </div>
+        )}
+        <div className="space-y-1 border-t border-grey-mid pt-1">
+          {group.members.map((member) => {
+            const range = eventTimeRange(member)
+            return (
+              <div key={member.id} data-testid="event-group-session" className="space-y-0.5">
+                <div className="flex items-center gap-2 flex-wrap font-mono text-2xs uppercase">
+                  <span
+                    className="text-white"
+                    style={member.areaColour ? { color: member.areaColour } : undefined}
+                  >
+                    {eventRoomLabel(member)}
+                  </span>
+                  {range && <span className="text-grey-light">{range}</span>}
+                  {typeof member.pax === 'number' && (
+                    <span className="text-grey-light">{member.pax} PAX</span>
+                  )}
+                  {member.clash && (
+                    <span className="text-danger" title="ROOM CLASH" aria-label="ROOM CLASH">⚠</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <select value={member.floorPlanSlug ?? ''}
+                    onChange={(e) => {
+                      const fp = floorPlans.find((f) => f.slug === e.target.value)
+                      linkEventToPlan(member.id, e.target.value, fp?.name ?? '')
+                    }}
+                    className="bg-grey-dark border border-grey-mid text-white font-mono text-xs p-1 flex-1">
+                    <option value="">NO FLOOR PLAN</option>
+                    {floorPlans.map((fp) => (
+                      <option key={fp.slug} value={fp.slug}>{fp.name}</option>
+                    ))}
+                  </select>
+                  {member.floorPlanSlug && <span className="font-mono text-xs text-success uppercase">LINKED</span>}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="p-6 space-y-4">
@@ -542,6 +744,7 @@ export function CalendarClient({
               if (day === null) return <div key={i} className="min-h-24 border-b border-r border-grey-mid bg-black/20" />
               const k = keyOf(year, month, day)
               const data = days[k]
+              const dayEventGroups = groupedEventsByDay[k] ?? []
               return (
                 <button
                   key={i}
@@ -568,13 +771,36 @@ export function CalendarClient({
                       OFF {t.staffName.split(' ')[0]}{t.status === 'PENDING' ? '?' : ''}
                     </div>
                   ))}
-                  {data?.events.slice(0, 2).map((ev) => (
-                    <div key={ev.id} className={`font-mono text-xs truncate leading-tight ${ev.clash ? 'text-danger' : 'text-accent'}`}>
-                      {ev.clash ? '⚠' : '◆'} {ev.time ? `${ev.time} ` : ''}{ev.title}
-                    </div>
-                  ))}
-                  {data && data.events.length > 2 && (
-                    <div className="font-mono text-xs text-accent">+{data.events.length - 2} EVENT{data.events.length - 2 > 1 ? 'S' : ''}</div>
+                  {dayEventGroups.slice(0, 2).map((group) => {
+                    if (group.members.length === 1) {
+                      const ev = group.members[0]
+                      return (
+                        <div key={ev.id} className={`font-mono text-xs truncate leading-tight ${ev.clash ? 'text-danger' : 'text-accent'}`}>
+                          {ev.clash ? '⚠' : '◆'} {ev.time ? `${ev.time} ` : ''}{ev.title}
+                        </div>
+                      )
+                    }
+                    const primary = group.members[0]
+                    const clash = group.members.some((member) => member.clash)
+                    const roomTimes = group.members
+                      .map((member) => {
+                        const label = member.allDay ? 'ALL DAY' : member.time ?? ''
+                        return `${eventRoomLabel(member)}${label ? ` ${label}` : ''}`
+                      })
+                      .join(' · ')
+                    return (
+                      <div key={group.key} className="min-w-0 leading-tight">
+                        <div className={`font-mono text-xs truncate ${clash ? 'text-danger' : 'text-accent'}`}>
+                          {clash ? '⚠' : '◆'} {primary.time ? `${primary.time} ` : ''}{primary.title}
+                        </div>
+                        <div className={`font-mono text-2xs truncate ${clash ? 'text-danger' : 'text-grey-light'}`}>
+                          {roomTimes}
+                        </div>
+                      </div>
+                    )
+                  })}
+                  {dayEventGroups.length > 2 && (
+                    <div className="font-mono text-xs text-accent">+{dayEventGroups.length - 2} EVENT{dayEventGroups.length - 2 > 1 ? 'S' : ''}</div>
                   )}
                   {data?.staffEvents.slice(0, 2).map((ev) => (
                     <div key={ev.id} className="font-mono text-xs text-warning truncate leading-tight">
@@ -766,104 +992,11 @@ export function CalendarClient({
                 <p className="font-mono text-xs text-grey-light">NO EVENTS.</p>
               ) : (
                 <div className="space-y-1">
-                  {openDayData.events.map((ev) => {
-                    const manual = ev.source === 'MANUAL'
-                    const ivvy = ev.source === 'IVVY'
-                    return (
-                      <div
-                        key={ev.id}
-                        className={`border p-2 space-y-1 ${ev.blockout ? 'border-dashed border-grey-mid' : 'border-grey-mid'}`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div
-                            className={`font-mono text-xs truncate ${ev.blockout ? 'text-grey-light' : ev.clash ? 'text-danger' : 'text-accent'}`}
-                          >
-                            {ev.blockout ? '⛔' : '◆'} {ev.allDay ? 'ALL DAY' : ev.time} · {ev.title}
-                          </div>
-                          {manual ? (
-                            <div className="flex items-center gap-2 shrink-0">
-                              <button onClick={() => { setEditEventId(ev.id); setOpenDay(null) }} className="font-mono text-2xs uppercase text-grey-light hover:text-white transition-colors">EDIT</button>
-                              <button onClick={() => deleteEvent(ev.id)} className="font-mono text-2xs uppercase text-grey-light hover:text-danger transition-colors">DEL</button>
-                            </div>
-                          ) : (
-                            <span className={`font-mono text-2xs uppercase shrink-0 ${ev.blockout ? 'text-warning' : 'text-grey-light'}`}>
-                              {ivvy ? (ev.blockout ? 'IVVY · BLOCKOUT' : 'IVVY') : ev.source === 'GOOGLE' ? 'GOOGLE' : 'ICAL'}
-                              {ev.clash && (
-                                <span className="ml-1 border border-danger px-1 text-danger">CLASH</span>
-                              )}
-                            </span>
-                          )}
-                        </div>
-                        {(ev.areaName || ev.location) && (
-                          <div className="font-mono text-xs text-grey-light">
-                            {ev.areaName && <span style={ev.areaColour ? { color: ev.areaColour } : undefined}>{ev.areaName}</span>}
-                            {ev.areaName && ev.location && ev.location !== ev.areaName ? ' · ' : ''}
-                            {ev.location && ev.location !== ev.areaName ? ev.location : ''}
-                          </div>
-                        )}
-                        {(typeof ev.pax === 'number' || ev.pdfPath || ev.pdfUrl || ev.ivvyBookingId != null) && (
-                          <div className="flex items-center gap-3 flex-wrap">
-                            {typeof ev.pax === 'number' && (
-                              <span className="font-mono text-2xs uppercase text-grey-light">{ev.pax} PAX</span>
-                            )}
-                            {ev.ivvyBookingId != null && (
-                              <button
-                                type="button"
-                                onClick={() => setBeoBookingId(ev.ivvyBookingId as number)}
-                                className="font-mono text-2xs uppercase text-accent hover:text-white"
-                              >
-                                📄 BEO
-                              </button>
-                            )}
-                            {ev.pdfPath ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const downloadUrl = ev.pdfPath as string
-                                  setPdfTarget({
-                                    url: inlinePdfUrl(downloadUrl),
-                                    downloadUrl,
-                                    filename: `${ev.title}.pdf`,
-                                    title: ev.title,
-                                  })
-                                }}
-                                className="font-mono text-2xs uppercase text-accent hover:text-white"
-                              >
-                                📄 PDF
-                              </button>
-                            ) : ev.pdfUrl ? (
-                              // pdf-download-ok: external PDF URL
-                              <a
-                                href={ev.pdfUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="font-mono text-2xs uppercase text-accent hover:text-white"
-                              >
-                                📄 PDF ↗
-                              </a>
-                            ) : null}
-                          </div>
-                        )}
-                        {ev.description && <p className="font-mono text-2xs text-grey-light whitespace-pre-line">{ev.description}</p>}
-                        {!manual && !ev.blockout && (
-                          <div className="flex items-center gap-2">
-                            <select value={ev.floorPlanSlug ?? ''}
-                              onChange={(e) => {
-                                const fp = floorPlans.find((f) => f.slug === e.target.value)
-                                linkEventToPlan(ev.id, e.target.value, fp?.name ?? '')
-                              }}
-                              className="bg-grey-dark border border-grey-mid text-white font-mono text-xs p-1 flex-1">
-                              <option value="">NO FLOOR PLAN</option>
-                              {floorPlans.map((fp) => (
-                                <option key={fp.slug} value={fp.slug}>{fp.name}</option>
-                              ))}
-                            </select>
-                            {ev.floorPlanSlug && <span className="font-mono text-xs text-success uppercase">LINKED</span>}
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
+                  {(groupedEventsByDay[openDay] ?? []).map((group) =>
+                    group.members.length === 1
+                      ? renderEventCard(group.members[0], group.members[0].id)
+                      : renderGroupedEventCard(group),
+                  )}
                 </div>
               )}
             </div>

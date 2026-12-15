@@ -9,6 +9,7 @@ import {
   bookingIncluded,
   bookingStatusLabel,
   buildIvvyRequest,
+  dedupeIvvySessions,
   hasTimeComponent,
   hmacSha1Hex,
   ivvyCanonicalString,
@@ -484,6 +485,71 @@ describe('ivvy — record parsing + mapping', () => {
   it('parses spaces', () => {
     expect(parseIvvySpace({ id: 7, name: 'Ballroom' })).toEqual({ id: 7, name: 'Ballroom' })
     expect(parseIvvySpace({ name: 'no id' })).toBeNull()
+  })
+})
+
+describe('ivvy — duplicate session collapse (#376)', () => {
+  const window = {
+    startsAt: new Date('2026-12-12T18:00:00Z'),
+    endsAt: new Date('2026-12-12T23:00:00Z'),
+  }
+  const candidate = (overrides: Partial<{
+    bookingId: number
+    spaceId: number | null
+    sessionId: number
+    startsAt: Date
+    endsAt: Date | null
+  }> = {}) => ({
+    bookingId: 55,
+    spaceId: 7,
+    sessionId: 900,
+    ...window,
+    ...overrides,
+  })
+
+  it('keeps one exact same booking+space+window duplicate with the lowest session id', () => {
+    const lower = candidate({ sessionId: 899 })
+    const higher = candidate({ sessionId: 900 })
+    const result = dedupeIvvySessions([higher, lower])
+    expect(result.kept).toEqual([lower])
+    expect(result.dropped).toEqual([higher])
+    expect(result.duplicateSessions).toBe(1)
+  })
+
+  it('keeps duplicates in different rooms, at different times, or on different bookings', () => {
+    const items = [
+      candidate({ sessionId: 900 }),
+      candidate({ sessionId: 901, spaceId: 9 }),
+      candidate({ sessionId: 902, startsAt: new Date('2026-12-12T19:00:00Z') }),
+      candidate({ sessionId: 903, endsAt: new Date('2026-12-12T22:00:00Z') }),
+      candidate({ sessionId: 904, bookingId: 56 }),
+    ]
+    const result = dedupeIvvySessions(items)
+    expect(result.kept).toHaveLength(5)
+    expect(result.dropped).toEqual([])
+    expect(result.duplicateSessions).toBe(0)
+  })
+
+  it('keys a null space separately and keeps the lowest id deterministically', () => {
+    const nullSpace = candidate({ sessionId: 905, spaceId: null })
+    const nullSpaceDuplicate = candidate({ sessionId: 904, spaceId: null })
+    const mappedSpace = candidate({ sessionId: 906, spaceId: 7 })
+    const result = dedupeIvvySessions([nullSpace, mappedSpace, nullSpaceDuplicate])
+    expect(result.kept.map((item) => item.sessionId).sort((a, b) => a - b)).toEqual([904, 906])
+    expect(result.dropped.map((item) => item.sessionId)).toEqual([905])
+    expect(result.duplicateSessions).toBe(1)
+  })
+
+  it('handles multiple duplicate groups independently', () => {
+    const result = dedupeIvvySessions([
+      candidate({ sessionId: 910 }),
+      candidate({ sessionId: 908 }),
+      candidate({ sessionId: 920, spaceId: 9 }),
+      candidate({ sessionId: 921, spaceId: 9 }),
+    ])
+    expect(result.kept.map((item) => item.sessionId)).toEqual([908, 920])
+    expect(result.dropped.map((item) => item.sessionId)).toEqual([910, 921])
+    expect(result.duplicateSessions).toBe(2)
   })
 })
 
