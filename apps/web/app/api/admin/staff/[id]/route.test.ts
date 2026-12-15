@@ -251,6 +251,36 @@ describe('GET /api/admin/staff/[id]', () => {
   })
 })
 
+describe('shared staff write protection (#423)', () => {
+  it('blocks a receiving-venue manager editing shared staff, allows the home venue and ADMIN', async () => {
+    getServerSession.mockResolvedValue(manager(['v1', 'v2']))
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, venueId: 'v2' })
+
+    const blocked = await PUT(request('PUT', { firstName: 'JANE' }), params)
+    expect(blocked.status).toBe(403)
+    expect((await blocked.json()).error).toContain('HOME VENUE')
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+
+    getServerSession.mockResolvedValue(admin(['v1', 'v2']))
+    const allowed = await PUT(request('PUT', { firstName: 'JANE' }), params)
+    expect(allowed.status).toBe(200)
+    expect(prisma.staff.update).toHaveBeenCalled()
+  })
+
+  it('blocks a receiving-venue manager deleting shared staff, allows ADMIN', async () => {
+    getServerSession.mockResolvedValue(manager(['v1', 'v2']))
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, venueId: 'v2' })
+
+    const blocked = await DELETE(request('DELETE'), params)
+    expect(blocked.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+
+    getServerSession.mockResolvedValue(admin(['v1', 'v2']))
+    const allowed = await DELETE(request('DELETE'), params)
+    expect(allowed.status).toBe(200)
+  })
+})
+
 describe('DELETE /api/admin/staff/[id]', () => {
   it('soft-deletes a staff member in the manager venue', async () => {
     const res = await DELETE(request('DELETE'), params)

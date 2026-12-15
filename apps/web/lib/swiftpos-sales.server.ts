@@ -10,7 +10,11 @@
 import { prisma } from '@hospo-ops/db'
 import { fetchProductSales, isSwiftPosAuthFailure, swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
-import { swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from '@/lib/swiftpos-source.server'
 import { matchSalesToItems, salesRangeWarning } from '@/lib/swiftpos'
 import { computeSwiftPosConsumption } from '@/lib/swiftpos-consumption.server'
 import { summariseServes } from '@/lib/menu-serves'
@@ -37,11 +41,21 @@ export function cachedLookupOptions(cached: unknown): SwiftPosLookupOptions {
 
 export interface SwiftPosSalesVenue {
   id: string
+  name?: string | null
   swiftPosBaseUrl: string | null
   timezone: string
   swiftPosLastCheck: unknown
   swiftPosAuthMode?: string | null
   swiftPosAuthToken?: string | null
+  sharingEnabled?: boolean | null
+  sharingScopes?: unknown
+  sharedSwiftPosVenueId?: string | null
+  sharedSwiftPosVenue?: unknown
+  swiftPosTokenUpdatedAt?: Date | string | null
+  swiftPosTradingDayStart?: string | null
+  swiftPosSalesPullTime?: string | null
+  swiftPosSalesRefreshMinutes?: number | null
+  swiftPosDocketRefreshSeconds?: number | null
 }
 
 export interface SwiftPosSalesReportSuccess {
@@ -83,16 +97,21 @@ export async function runSwiftPosSalesReport(options: {
   const venue = options.venue ?? await prisma.venue.findUnique({
     where: { id: options.venueId },
     select: {
-      id: true,
-      swiftPosBaseUrl: true,
-      timezone: true,
+      ...SWIFTPOS_CONSUMER_SELECT,
       swiftPosLastCheck: true,
-      swiftPosAuthMode: true,
-      swiftPosAuthToken: true,
     },
   })
   if (!venue) return { ok: false, status: 404, body: { error: 'Venue not found' } }
-  if (!venue.swiftPosBaseUrl) {
+
+  // Resolve the effective source (#423): own connection or a live shared one.
+  // A broken share fails closed — never silently falls back to a local URL.
+  const resolved = await resolveSwiftPosVenue(options.venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok) {
+    return { ok: false, status: resolved.status, body: { error: resolved.error } }
+  }
+  if (!resolved.context.connection || !resolved.context.baseUrl) {
     return {
       ok: false,
       status: 400,
@@ -109,21 +128,13 @@ export async function runSwiftPosSalesReport(options: {
   // and UNREACHABLE proceed; a wrong service, a version mismatch or a vendor
   // AUTH REQUIRED mode (with no HHH token) fails closed instead of firing
   // doomed requests. The connection carries the token for every call.
-  const linked = swiftPosConnectionFromVenue(venue)
-  if (!linked) {
-    return {
-      ok: false,
-      status: 400,
-      body: { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
-    }
-  }
-  const connection = linked.connection
+  const connection = resolved.context.connection
   const identity = await resolveSwiftPosIdentity(connection)
   if (!identity.canProceed) {
     return { ok: false, status: 409, body: { error: identity.message, identity } }
   }
 
-  const baseUrl = linked.baseUrl
+  const baseUrl = resolved.context.baseUrl
   const startedAt = Date.now()
   let results: SwiftPosGroupOutcome[]
   try {

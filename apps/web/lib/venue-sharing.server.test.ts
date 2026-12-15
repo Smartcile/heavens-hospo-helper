@@ -8,10 +8,11 @@ const { prisma } = vi.hoisted(() => ({
     areaVenue: { findMany: vi.fn(), updateMany: vi.fn() },
     staffVenue: { updateMany: vi.fn(), findMany: vi.fn() },
     venueShareEvent: { create: vi.fn(), findMany: vi.fn() },
+    weatherCache: { updateMany: vi.fn() },
   },
 }))
 
-vi.mock('@hospo-ops/db', () => ({ prisma }))
+vi.mock('@hospo-ops/db', () => ({ prisma, Prisma: { DbNull: 'DbNull' } }))
 
 import {
   applyVenueShareAction,
@@ -37,6 +38,8 @@ function venueRow(overrides: Record<string, unknown> = {}) {
     sharingScopes: null,
     sharedWooVenueId: null,
     sharedIvvyVenueId: null,
+    sharedSwiftPosVenueId: null,
+    sharedLocationVenueId: null,
     ...overrides,
   }
 }
@@ -55,6 +58,7 @@ beforeEach(() => {
   prisma.venue.updateMany.mockResolvedValue({ count: 1 })
   prisma.venueShareEvent.create.mockResolvedValue({})
   prisma.venueShareEvent.findMany.mockResolvedValue([])
+  prisma.weatherCache.updateMany.mockResolvedValue({ count: 1 })
 })
 
 describe('validateProductShareTargets', () => {
@@ -246,6 +250,53 @@ describe('buildVenueShareSummary', () => {
       venueId: 'v4',
       status: 'MUTED',
       activeCount: 0,
+    })
+  })
+
+  it('reports SWIFTPOS and LOCATION outgoing/incoming rows (#423)', async () => {
+    prisma.venue.findFirst.mockResolvedValue(
+      venueRow({
+        id: 'v1',
+        name: 'ONE',
+        sharedSwiftPosVenueId: 'v3',
+        sharedLocationVenueId: 'v4',
+      }),
+    )
+    prisma.venue.findMany.mockImplementation(
+      async ({ where }: { where?: Record<string, unknown> }) => {
+        if (where?.sharedSwiftPosVenueId === 'v1') return [{ id: 'v2' }]
+        if (where?.sharedLocationVenueId === 'v1') return [{ id: 'v2' }]
+        if (where?.id && typeof where.id === 'object' && 'in' in where.id) {
+          return [
+            venueRow({ id: 'v2', name: 'TWO' }),
+            venueRow({ id: 'v3', name: 'THREE' }),
+            venueRow({ id: 'v4', name: 'FOUR' }),
+          ]
+        }
+        return []
+      },
+    )
+    // venue.findFirst is also used by loadSharingVenue/involved queries? Here
+    // only the summary load uses findFirst; link queries use findMany.
+    const summary = await buildVenueShareSummary('v1')
+    expect(summary.outgoing.find((r) => r.scope === 'SWIFTPOS')).toMatchObject({
+      venueId: 'v2',
+      itemCount: 1,
+      activeCount: 1,
+    })
+    expect(summary.outgoing.find((r) => r.scope === 'LOCATION')).toMatchObject({
+      venueId: 'v2',
+      itemCount: 1,
+    })
+    expect(summary.incoming.find((r) => r.scope === 'SWIFTPOS')).toMatchObject({
+      venueId: 'v3',
+      venueName: 'THREE',
+      itemCount: 1,
+    })
+    expect(summary.incoming.find((r) => r.scope === 'LOCATION')).toMatchObject({
+      venueId: 'v4',
+      venueName: 'FOUR',
+      itemCount: 1,
     })
   })
 
@@ -515,6 +566,84 @@ describe('applyVenueShareAction', () => {
     expect(prisma.venue.updateMany).toHaveBeenCalledWith({
       where: { id: 'v1', sharedWooVenueId: 'v2' },
       data: { sharedWooVenueId: null },
+    })
+  })
+
+  it('detaches an incoming SWIFTPOS share and clears the receiver pointer (#423)', async () => {
+    venueFindById({
+      v1: venueRow({ id: 'v1', sharedSwiftPosVenueId: 'v2' }),
+      v2: venueRow({ id: 'v2' }),
+    })
+    const result = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'INCOMING',
+      scope: 'SWIFTPOS',
+      otherVenueId: 'v2',
+      action: 'REVOKE',
+    })
+    expect(result).toMatchObject({ ok: true, action: 'REVOKE', scope: 'SWIFTPOS', itemCount: 1 })
+    expect(prisma.venue.updateMany).toHaveBeenCalledWith({
+      where: { id: 'v1', sharedSwiftPosVenueId: 'v2' },
+      data: {
+        sharedSwiftPosVenueId: null,
+        swiftPosLastCheckAt: null,
+        swiftPosLastCheckOk: null,
+        swiftPosLastCheck: 'DbNull',
+      },
+    })
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        sourceVenueId: 'v2',
+        targetVenueId: 'v1',
+        scope: 'SWIFTPOS',
+        action: 'REVOKE',
+      }),
+    })
+  })
+
+  it('refuses to MUTE an incoming SWIFTPOS share — it is detached, not muted (#423)', async () => {
+    venueFindById({ v1: venueRow({ id: 'v1' }), v2: venueRow({ id: 'v2' }) })
+    const result = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'INCOMING',
+      scope: 'SWIFTPOS',
+      otherVenueId: 'v2',
+      action: 'MUTE',
+    })
+    expect(result).toMatchObject({ ok: false, status: 422 })
+  })
+
+  it('revokes a LOCATION share, clears the pointer and invalidates the cached forecast (#423)', async () => {
+    venueFindById({
+      v1: venueRow({ id: 'v1' }),
+      v2: venueRow({ id: 'v2', sharedLocationVenueId: 'v1' }),
+    })
+    const result = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'OUTGOING',
+      scope: 'LOCATION',
+      otherVenueId: 'v2',
+      action: 'REVOKE',
+    })
+    expect(result).toMatchObject({ ok: true, scope: 'LOCATION', itemCount: 1 })
+    expect(prisma.venue.updateMany).toHaveBeenCalledWith({
+      where: { id: 'v2', sharedLocationVenueId: 'v1' },
+      data: { sharedLocationVenueId: null, weatherLastFetchedAt: null },
+    })
+    expect(prisma.weatherCache.updateMany).toHaveBeenCalledWith({
+      where: { venueId: 'v2', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    })
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        sourceVenueId: 'v1',
+        targetVenueId: 'v2',
+        scope: 'LOCATION',
+        action: 'REVOKE',
+      }),
     })
   })
 

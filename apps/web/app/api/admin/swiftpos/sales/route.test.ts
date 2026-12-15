@@ -591,3 +591,69 @@ describe('GET /api/admin/swiftpos/sales vendor cache (#374)', () => {
     expect(mocks.fetchProductSales).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('GET /api/admin/swiftpos/sales — shared SwiftPOS source (#423)', () => {
+  const SHARED_SOURCE = {
+    id: 'SRC',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://swift-source:5080',
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '07:00',
+    swiftPosSalesPullTime: '07:15',
+    swiftPosSalesRefreshMinutes: 10,
+    swiftPosDocketRefreshSeconds: 15,
+  }
+  const sharedVenue = (overrides: Record<string, unknown> = {}) =>
+    venue('A', {
+      timezone: 'Pacific/Auckland',
+      swiftPosBaseUrl: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: 'SRC',
+      sharedSwiftPosVenue: SHARED_SOURCE,
+      ...overrides,
+    })
+
+  it('uses the source connection and shared trading-day config, never the consumer URL', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(sharedVenue())
+    mocks.fetchProductSales.mockResolvedValue({ sales: [sale('BTL HEINEKEN', 2)], truncated: false })
+
+    const res = await GET(request('/api/admin/swiftpos/sales'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(mocks.fetchProductSales).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-source:5080' }),
+      expect.any(String),
+      expect.any(String),
+      expect.any(Object),
+    )
+    expect(body.tradingDay.start).toBe('07:00')
+    expect(body.matchedQty).toBe(2)
+  })
+
+  it('fails closed with 409 when the source has not enabled SWIFTPOS (legacy null scopes default OFF)', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      sharedVenue({ sharedSwiftPosVenue: { ...SHARED_SOURCE, sharingScopes: null } }),
+    )
+    const res = await GET(request('/api/admin/swiftpos/sales'))
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('NOT SHARING SWIFTPOS')
+    expect(mocks.fetchProductSales).not.toHaveBeenCalled()
+  })
+
+  it('fails closed when the consumer sharing master gate is off', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(sharedVenue({ sharingEnabled: false }))
+    const res = await GET(request('/api/admin/swiftpos/sales'))
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('SHARING IS OFF')
+    expect(mocks.fetchProductSales).not.toHaveBeenCalled()
+  })
+})

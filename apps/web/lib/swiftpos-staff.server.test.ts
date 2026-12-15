@@ -311,7 +311,6 @@ describe('runSwiftPosStaffSyncAll', () => {
     expect(prisma.venue.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          swiftPosBaseUrl: { not: null },
           isActive: true,
           isDemo: false,
           deletedAt: null,
@@ -468,5 +467,94 @@ describe('audited link / unlink / create helpers', () => {
         data: expect.objectContaining({ action: 'CREATE', clerkId: '15', pinSet: true }),
       }),
     )
+  })
+})
+
+describe('shared SwiftPOS source + shared staff (#423)', () => {
+  const SOURCE = {
+    id: 'SRC',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://swift-source:5080',
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '06:00',
+    swiftPosSalesPullTime: '06:05',
+    swiftPosSalesRefreshMinutes: 5,
+    swiftPosDocketRefreshSeconds: 5,
+  }
+
+  it('cron includes venues with a shared SwiftPOS link and records a broken source as a FAILED run', async () => {
+    prisma.venue.findMany.mockResolvedValue([
+      {
+        ...VENUE,
+        id: 'v2',
+        name: 'RECEIVER',
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharingScopes: { swiftpos: true },
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null },
+      },
+    ])
+    const rows = await runSwiftPosStaffSyncAll({ force: true, now: new Date('2026-12-15T18:00:00.000Z') })
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ venueId: 'v2', result: { status: 'FAILED' } })
+    if ('result' in rows[0] && rows[0].result.status === 'FAILED') {
+      expect(rows[0].result.error).toContain('NOT SHARING SWIFTPOS')
+      expect(rows[0].result.run?.status).toBe('FAILED')
+    }
+    expect(fetchLookups).not.toHaveBeenCalled()
+  })
+
+  it('includes shared staff in clerk conflict checks, blocks receiver edits unless ADMIN, and still blocks different people sharing a code', async () => {
+    const sharedBea = staffRow({
+      id: 's1',
+      firstName: 'BEA',
+      lastName: 'HORAN',
+      venueId: 'HOME',
+      swiftPosId: '15',
+    })
+    prisma.staff.findMany.mockResolvedValue([sharedBea])
+
+    const blocked = await linkClerkToStaff({
+      venueId: 'v1',
+      clerkId: '16',
+      staffId: 's1',
+      actorId: 'm1',
+    })
+    expect(blocked).toMatchObject({ ok: false, status: 403 })
+    if (!blocked.ok) expect(blocked.error).toContain('HOME VENUE')
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+
+    // A shared person re-linking their own clerk code is not a conflict with themselves.
+    const allowed = await linkClerkToStaff({
+      venueId: 'v1',
+      clerkId: '15',
+      staffId: 's1',
+      actorId: 'a1',
+      allowSharedStaff: true,
+    })
+    expect(allowed.ok).toBe(true)
+    expect(prisma.staff.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 's1' }, data: expect.objectContaining({ swiftPosId: '15' }) }),
+    )
+
+    // A different person still cannot hold the same clerk code at the venue.
+    const localJane = staffRow({ id: 's2', firstName: 'JANE', lastName: 'DOE', venueId: 'v1', swiftPosId: null })
+    prisma.staff.findMany.mockResolvedValue([sharedBea, localJane])
+    const clash = await linkClerkToStaff({
+      venueId: 'v1',
+      clerkId: '15',
+      staffId: 's2',
+      actorId: 'u1',
+    })
+    expect(clash).toMatchObject({ ok: false, status: 409 })
+    expect(clash.ok ? '' : clash.error).toContain('BEA HORAN')
   })
 })

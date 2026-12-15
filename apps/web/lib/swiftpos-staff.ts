@@ -27,6 +27,8 @@ export interface SwiftPosStaffRef {
 }
 
 export interface VenueStaffRow extends SwiftPosStaffRef {
+  /** Home venue of the staff member (used to tell local from shared staff). */
+  venueId?: string | null
   isActive: boolean
   pin: string | null
   /**

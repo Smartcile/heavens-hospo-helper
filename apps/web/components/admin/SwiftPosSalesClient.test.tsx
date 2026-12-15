@@ -1403,4 +1403,57 @@ describe('SwiftPosSalesClient', () => {
     expect(input.disabled).toBe(true)
     expect((screen.getByText('SAVE SALES REFRESH') as HTMLButtonElement).disabled).toBe(true)
   })
+
+  it('shows the SHARED FROM banner with synced editable settings and no source token state (#423)', async () => {
+    const fetchMock = useFetch({
+      venues: [
+        {
+          id: 'v1',
+          name: 'RECEIVER',
+          swiftPosBaseUrl: 'http://swift-source:5080',
+          swiftPosAuthMode: 'NONE',
+          authConfigured: false,
+          authHint: null,
+          swiftPosTradingDayStart: '07:00',
+          swiftPosSalesPullTime: '07:15',
+          swiftPosSalesRefreshMinutes: 10,
+          swiftPosDocketRefreshSeconds: 15,
+          sharedSwiftPosVenueId: 'SRC',
+          sharedSwiftPosVenueName: 'SOURCE VENUE',
+          swiftPosShared: true,
+        },
+      ],
+      health: {
+        venueId: 'v1',
+        venueName: 'RECEIVER',
+        baseUrl: 'http://swift-source:5080',
+        authConfigured: false,
+        authHint: null,
+        shared: true,
+        sharedFrom: 'SOURCE VENUE',
+        snapshot: null,
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    expect(await screen.findByText(/SHARED FROM SOURCE VENUE — CHANGES APPLY TO ALL SHARED VENUES/)).toBeTruthy()
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift-source:5080')).toBeTruthy())
+
+    // Decision (#423): edits are allowed from a receiver and synchronise to the shared source.
+    fireEvent.change(screen.getByDisplayValue('http://swift-source:5080'), {
+      target: { value: 'http://swift-source-new:5080' },
+    })
+    fireEvent.click(screen.getByText('SAVE URL'))
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url).startsWith('/api/admin/venues/v1') &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String((put![1] as RequestInit).body))).toEqual({
+        swiftPosBaseUrl: 'http://swift-source-new:5080',
+      })
+    })
+  })
 })

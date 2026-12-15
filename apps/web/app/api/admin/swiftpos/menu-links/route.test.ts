@@ -387,3 +387,51 @@ describe('PUT /api/admin/swiftpos/menu-links conflicts', () => {
     )
   })
 })
+
+describe('GET /api/admin/swiftpos/menu-links — shared SwiftPOS source (#423)', () => {
+  const SOURCE = {
+    id: 'SRC',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://swift-source:5080',
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '06:00',
+    swiftPosSalesPullTime: '06:05',
+    swiftPosSalesRefreshMinutes: 5,
+    swiftPosDocketRefreshSeconds: 5,
+  }
+  it('fetches the product master from the shared source and fails closed when scope is off', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharingScopes: { swiftpos: true },
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: SOURCE,
+      }),
+    )
+    const res = await GET(request('/api/admin/swiftpos/menu-links'))
+    expect(res.status).toBe(200)
+    expect(mocks.fetchProducts).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-source:5080' }),
+    )
+
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null },
+      }),
+    )
+    const blocked = await GET(request('/api/admin/swiftpos/menu-links'))
+    expect(blocked.status).toBe(409)
+    expect(mocks.fetchProducts).toHaveBeenCalledTimes(1)
+  })
+})

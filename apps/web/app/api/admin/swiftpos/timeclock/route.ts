@@ -6,8 +6,12 @@ import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
-import { swiftPosConnectionFingerprint, swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from '@/lib/swiftpos-source.server'
 import { SwiftPosHttpError, swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import {
   loadSwiftPosTimeClock,
@@ -45,14 +49,7 @@ export async function GET(req: NextRequest) {
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: {
-      id: true,
-      name: true,
-      timezone: true,
-      swiftPosBaseUrl: true,
-      swiftPosAuthMode: true,
-      swiftPosAuthToken: true,
-    },
+    select: SWIFTPOS_CONSUMER_SELECT,
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
 
@@ -64,15 +61,20 @@ export async function GET(req: NextRequest) {
   )
   if (!range.ok) return NextResponse.json({ error: range.error }, { status: 400 })
 
-  const linked = swiftPosConnectionFromVenue(venue)
-  if (!linked) {
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok) {
+    return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  }
+  if (!resolved.context.connection) {
     return NextResponse.json(
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
     )
   }
 
-  const identity = await resolveSwiftPosIdentity(linked.connection)
+  const identity = await resolveSwiftPosIdentity(resolved.context.connection)
   if (!identity.canProceed) {
     return NextResponse.json({ error: identity.message, identity }, { status: 409 })
   }
@@ -81,8 +83,8 @@ export async function GET(req: NextRequest) {
   try {
     loaded = await loadSwiftPosTimeClock({
       venueId,
-      connection: linked.connection,
-      fingerprint: swiftPosConnectionFingerprint(venue),
+      connection: resolved.context.connection,
+      fingerprint: resolved.context.fingerprint,
       from: range.from,
       to: range.to,
       timezone: venue.timezone,

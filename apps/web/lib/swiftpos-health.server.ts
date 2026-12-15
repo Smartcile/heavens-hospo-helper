@@ -16,7 +16,11 @@ import { prisma } from '@hospo-ops/db'
 import type { Prisma } from '@hospo-ops/db'
 import { fetchLookups, fetchSwiftPosProbe, swiftPosFailureResponse } from './swiftpos.server'
 import { resolveSwiftPosIdentity } from './swiftpos-identity.server'
-import { swiftPosConnectionFromVenue } from './swiftpos-auth.server'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from './swiftpos-source.server'
 import {
   SWIFTPOS_HEALTH_PATH,
   SWIFTPOS_STATUS_PATH,
@@ -37,14 +41,12 @@ import {
 
 const EMPTY_COUNTS: SwiftPosLookupCounts = { locations: 0, terminals: 0, clerks: 0 }
 
-/** The venue fields the check needs (a subset of the `Venue` row). */
-export interface SwiftPosHealthVenue {
+/** The venue fields the check needs (a subset of the `Venue` row, incl. sharing). */
+export interface SwiftPosHealthVenue extends SwiftPosConsumerVenueRow {
   id: string
-  swiftPosBaseUrl: string
+  swiftPosBaseUrl?: string | null
   timezone?: string | null
   swiftPosLastCheckAt?: Date | null
-  swiftPosAuthMode?: string | null
-  swiftPosAuthToken?: string | null
 }
 
 export interface SwiftPosCheckResult {
@@ -121,14 +123,39 @@ export async function checkSwiftPosVenue(
   options: { now?: Date; force?: boolean } = {},
 ): Promise<SwiftPosCheckResult> {
   const now = options.now ?? new Date()
-  const baseUrl = venue.swiftPosBaseUrl
+  const ownBaseUrl = venue.swiftPosBaseUrl ?? ''
   const startedAt = Date.now()
   const checkedAt = now.toISOString()
+
+  const resolved = await resolveSwiftPosVenue(venue.id, { venue })
+  if (!resolved.ok) {
+    // Fail closed: a broken shared source never falls back to the consumer's
+    // own/blank connection, and the cached snapshot records the real reason.
+    const identity = unreachableSwiftPosIdentity(resolved.error)
+    const snapshot = buildSwiftPosHealthSnapshot({
+      checkedAt,
+      baseUrl: ownBaseUrl,
+      identity,
+      counts: EMPTY_COUNTS,
+      latencyMs: 0,
+      error: resolved.error,
+    })
+    await cacheSnapshot(venue.id, snapshot)
+    return {
+      venueId: venue.id,
+      httpStatus: resolved.status,
+      ok: false,
+      error: resolved.error,
+      authFailed: false,
+      snapshot,
+    }
+  }
+  const baseUrl = resolved.context.baseUrl ?? ownBaseUrl
 
   // A blank/whitespace-only URL must fail cleanly instead of building a
   // connection with an empty base URL (which would surface as a generic fetch
   // failure). This is a configuration problem, not an auth failure.
-  const linked = swiftPosConnectionFromVenue(venue)
+  const linked = resolved.context.connection
   if (!linked) {
     const identity = unreachableSwiftPosIdentity('URL NOT CONFIGURED')
     const snapshot = buildSwiftPosHealthSnapshot({
@@ -149,7 +176,7 @@ export async function checkSwiftPosVenue(
       snapshot,
     }
   }
-  const connection = linked.connection
+  const connection = linked
 
   const identity = await resolveSwiftPosIdentity(connection, { force: options.force ?? true })
 
@@ -232,23 +259,21 @@ export async function runSwiftPosHealthChecks(args: {
   const now = args.now ?? new Date()
   const venues = await prisma.venue.findMany({
     where: {
-      swiftPosBaseUrl: { not: null },
       isActive: true,
       isDemo: false,
       deletedAt: null,
     },
     select: {
-      id: true,
-      swiftPosBaseUrl: true,
-      timezone: true,
+      ...SWIFTPOS_CONSUMER_SELECT,
       swiftPosLastCheckAt: true,
-      swiftPosAuthMode: true,
-      swiftPosAuthToken: true,
     },
   })
 
+  // A venue is in scope when it owns a URL OR has a shared SwiftPOS link. A
+  // broken shared source is still processed so the failure is recorded on its
+  // snapshot rather than silently skipped.
   const configured = venues.filter(
-    (v): v is typeof v & { swiftPosBaseUrl: string } => Boolean(v.swiftPosBaseUrl),
+    (v) => Boolean(v.swiftPosBaseUrl?.trim()) || Boolean(v.sharedSwiftPosVenueId),
   )
   if (configured.length === 0) return []
 
@@ -284,13 +309,18 @@ export async function swiftPosHealthForVenue(
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
     select: {
-      swiftPosBaseUrl: true,
+      ...SWIFTPOS_CONSUMER_SELECT,
       swiftPosLastCheckAt: true,
       swiftPosLastCheckOk: true,
       swiftPosLastCheck: true,
     },
   })
-  if (!venue || !venue.swiftPosBaseUrl) return null
+  if (!venue) return null
+  const resolved = await resolveSwiftPosVenue(venueId, { venue })
+  if (!resolved.ok) {
+    return { ok: false, stale: false, message: resolved.error }
+  }
+  if (!resolved.context.connection) return null
 
   const cached = venue.swiftPosLastCheck
   const message =

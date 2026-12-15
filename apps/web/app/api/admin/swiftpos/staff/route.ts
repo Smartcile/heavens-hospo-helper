@@ -101,6 +101,8 @@ export async function POST(req: NextRequest) {
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const venueId = scoped.venueId
   const { actorId, actorName } = actorOf(session)
+  // Receiving-venue edits to shared staff are read-only unless ADMIN (#423).
+  const allowSharedStaff = session.user.role === 'ADMIN'
 
   if (action === 'REFRESH') {
     const result = await runVenueStaffSync(venueId, {
@@ -158,7 +160,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'CLERK IDS REQUIRED' }, { status: 400 })
     }
     const clerkIds = body.clerkIds.filter((id): id is string => typeof id === 'string')
-    const result = await bulkLinkSuggested({ venueId, clerkIds, actorId, actorName })
+    const result = await bulkLinkSuggested({
+      venueId,
+      clerkIds,
+      actorId,
+      actorName,
+      allowSharedStaff,
+    })
     if (!result.ok) {
       return NextResponse.json(
         {
@@ -178,6 +186,7 @@ export async function POST(req: NextRequest) {
       staffId: String(body?.staffId ?? ''),
       actorId,
       actorName,
+      allowSharedStaff,
     })
     if (!result.ok) {
       return NextResponse.json(
@@ -201,6 +210,7 @@ export async function POST(req: NextRequest) {
       pin: body?.pin,
       actorId,
       actorName,
+      allowSharedStaff,
     })
     if (!result.ok) {
       return NextResponse.json(

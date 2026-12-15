@@ -820,6 +820,44 @@ path-filtered reverse proxy or the API host/port). `localhost` inside the app
 container is the container itself — use `host.docker.internal` (local Stage 0)
 or the venue's tailnet IP.
 
+### Sharing the SwiftPOS connection between venues (#423)
+
+Two venues that use the same SwiftDOSnet database (for example one site with
+two HOSPO OPS venues) can share **one** connection instead of entering the URL
+and token twice.
+
+1. On the **source venue** (the one that owns the connection): **Settings →
+   SHARING**, turn **SHARING ENABLED** on and switch the **SWIFTPOS** scope on
+   (the SWIFTPOS and LOCATION scopes default OFF, including on venues upgraded
+   with legacy all-on scope settings).
+2. On the **receiving venue**: **Settings → SHARING → SWIFTPOS SOURCE**, pick
+   the source venue and save. The source must be active and share the SWIFTPOS
+   scope.
+3. The receiving venue's **Settings → SWIFT POS** now shows a **SHARED FROM
+   &lt;venue&gt;** banner. Every consumer (health, sales, covers, dockets, menu
+   links, staff sync, SwiftPOS clocks, live staff, sales pull, dashboard
+   widgets) resolves the source connection and the shared settings — base URL,
+   auth mode and decrypted token (server-side only; the receiver never sees the
+   token or its masked hint), trading-day start, sales pull time, sales refresh
+   and docket refresh. Editing a shared setting from either venue writes the
+   single source record, so every shared venue sees the change.
+4. **Local per venue:** menu links (`MenuItem.swiftPosId`), staff clerk links
+   (`Staff.swiftPosId`), staff-sync runs/events, sales runs, docket line states,
+   the docket dietary map, SwiftPOS timeclock imports and the health snapshot
+   (`swiftPosLastCheck*`) stay on each venue. Cron runs per venue, so a source
+   and its receivers each pull sales / clerk snapshots into their own rows.
+5. **Shared staff clerks:** a shared staff member (home venue shares the STAFF
+   scope) keeps one `Staff.swiftPosId`, and SwiftPOS clerk matching, clocks and
+   live staff recognise that code at the receiving venue too. Two different
+   people still cannot hold the same clerk code at one venue.
+6. **Fail closed:** if the source disables sharing, switches SWIFTPOS off, is
+   deactivated or is deleted, or if the pointer is a self-link / chain, every
+   consumer returns a clear 409 `… IS NOT SHARING SWIFTPOS …` (or a failed cron
+   run / `UNAVAILABLE` status on dashboard widgets) — never a silent fallback to
+   the receiver's own/blank connection. Clearing **SWIFTPOS SOURCE** (or
+   revoking from either side) is always allowed and clears the receiver's cached
+   health snapshot.
+
 ---
 
 ## 8 · Networking — Tailscale onboarding

@@ -216,6 +216,67 @@ describe('GET /api/admin/swiftpos/health', () => {
   })
 })
 
+describe('GET /api/admin/swiftpos/health — shared SwiftPOS source (#423)', () => {
+  const SOURCE = {
+    id: 'SRC',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://swift-source:5080',
+    swiftPosAuthMode: 'TOKEN',
+    swiftPosAuthToken: encryptSecret('sdos_SourceSecret1234'),
+    swiftPosTokenUpdatedAt: new Date('2026-12-01T00:00:00.000Z'),
+    swiftPosTradingDayStart: '06:00',
+    swiftPosSalesPullTime: '06:05',
+    swiftPosSalesRefreshMinutes: 5,
+    swiftPosDocketRefreshSeconds: 5,
+  }
+  it('shows the shared source connection but NEVER its token hint or stamp', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venueRow('A', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharingScopes: { swiftpos: true },
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: SOURCE,
+      }),
+    )
+    const res = await GET(request('/api/admin/swiftpos/health'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body).toMatchObject({
+      venueId: 'A',
+      venueName: 'VENUE A',
+      baseUrl: 'http://swift-source:5080',
+      authConfigured: true,
+      authHint: null,
+      tokenUpdatedAt: null,
+      shared: true,
+      sharedFrom: 'SOURCE VENUE',
+    })
+    const text = JSON.stringify(body)
+    expect(text).not.toContain('sdos_SourceSecret1234')
+    expect(text).not.toContain('****1234')
+  })
+
+  it('fails closed with 409 when the shared source is not sharing SWIFTPOS', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venueRow('A', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null },
+      }),
+    )
+    const res = await GET(request('/api/admin/swiftpos/health'))
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('NOT SHARING SWIFTPOS')
+  })
+})
+
 describe('POST /api/admin/swiftpos/health', () => {
   it('checks identity + lookups, caches success and reports the counts', async () => {
     const res = await POST(request('/api/admin/swiftpos/health'))

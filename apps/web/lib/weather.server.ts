@@ -10,6 +10,12 @@
 import { prisma } from '@hospo-ops/db'
 import type { Prisma } from '@hospo-ops/db'
 import {
+  LOCATION_SOURCE_NESTED_SELECT,
+  resolveVenueLocationSource,
+  type LocationSourceVenueRow,
+  type VenueLocationSourceContext,
+} from '@/lib/location-source.server'
+import {
   MAX_FORECAST_DAYS,
   WEATHER_CACHE_MINUTES,
   clampForecastDays,
@@ -319,6 +325,10 @@ export interface VenueWeatherVenue {
   latitude: number | null
   longitude: number | null
   weatherEnabled: boolean
+  /** #423: coordinates/label inherited from a shared source venue. */
+  sharedLocation?: boolean
+  sharedLocationVenueId?: string | null
+  sharedLocationVenueName?: string | null
 }
 
 export interface VenueWeatherResult {
@@ -344,25 +354,44 @@ const VENUE_SELECT = {
   weatherEnabled: true,
   weatherLastFetchedAt: true,
   weatherLastError: true,
+  isActive: true,
+  deletedAt: true,
+  sharingEnabled: true,
+  sharingScopes: true,
+  sharedLocationVenueId: true,
+  sharedLocationVenue: { select: LOCATION_SOURCE_NESTED_SELECT },
 } as const
 
-function venueWeatherVenue(venue: {
-  id: string
-  name: string
-  timezone: string
-  locationLabel: string | null
-  latitude: number | null
-  longitude: number | null
-  weatherEnabled: boolean
-}): VenueWeatherVenue {
+function venueWeatherVenue(
+  venue: {
+    id: string
+    name: string
+    timezone: string
+    locationLabel: string | null
+    latitude: number | null
+    longitude: number | null
+    weatherEnabled: boolean
+  },
+  location?: VenueLocationSourceContext,
+): VenueWeatherVenue {
+  const shared = location?.shared === true
   return {
     id: venue.id,
     name: venue.name,
     timezone: venue.timezone,
-    locationLabel: venue.locationLabel,
-    latitude: venue.latitude,
-    longitude: venue.longitude,
+    // #423: shared location = source latitude/longitude/locationLabel only;
+    // timezone stays the consumer venue's and weatherEnabled stays local.
+    locationLabel: location ? (shared ? location.locationLabel : venue.locationLabel) : venue.locationLabel,
+    latitude: location ? (shared ? location.latitude : venue.latitude) : venue.latitude,
+    longitude: location ? (shared ? location.longitude : venue.longitude) : venue.longitude,
     weatherEnabled: venue.weatherEnabled,
+    ...(shared && location
+      ? {
+          sharedLocation: true,
+          sharedLocationVenueId: location.sourceVenueId,
+          sharedLocationVenueName: location.sourceVenueName,
+        }
+      : {}),
   }
 }
 
@@ -415,8 +444,36 @@ export async function getVenueWeather(
     throw new WeatherError('VENUE_NOT_FOUND', 'VENUE NOT FOUND')
   }
 
-  const info = venueWeatherVenue(venue)
-  if (!weatherModuleVisible(venue)) {
+  // Resolve the effective location (#423): own coordinates or a live shared
+  // source. A broken share fails closed — configured:false with the reason,
+  // never the receiver's stale own coordinates or cached forecast.
+  const resolvedLocation = await resolveVenueLocationSource(venueId, {
+    venue: venue as unknown as LocationSourceVenueRow,
+  })
+  if (!resolvedLocation.ok) {
+    return {
+      configured: false,
+      venue: venueWeatherVenue({ ...venue, latitude: null, longitude: null, locationLabel: null }),
+      fetchedAt: null,
+      expiresAt: null,
+      stale: false,
+      error: resolvedLocation.error,
+      current: null,
+      days: [],
+      rules: [],
+    }
+  }
+  const location = resolvedLocation.context
+  const effectiveLat = location.shared ? location.latitude : venue.latitude
+  const effectiveLon = location.shared ? location.longitude : venue.longitude
+  const info = venueWeatherVenue(venue, location)
+  if (
+    !weatherModuleVisible({
+      weatherEnabled: venue.weatherEnabled,
+      latitude: effectiveLat,
+      longitude: effectiveLon,
+    })
+  ) {
     return {
       configured: false,
       venue: info,
@@ -457,7 +514,7 @@ export async function getVenueWeather(
   }
 
   try {
-    const payload = await fetchForecast(venue.latitude!, venue.longitude!, venue.timezone, MAX_FORECAST_DAYS, {
+    const payload = await fetchForecast(effectiveLat!, effectiveLon!, venue.timezone, MAX_FORECAST_DAYS, {
       fetchImpl: options.fetchImpl,
       now,
       timeoutMs: options.timeoutMs,
@@ -578,9 +635,11 @@ export async function syncVenueWeather(
   if (!result.configured) {
     return {
       venueId,
-      configured: false,
+      // A fail-closed shared-source error is a failed check, not a quiet
+      // "not configured" skip (cron counts configured+error as failed).
+      configured: Boolean(result.error),
       stale: false,
-      error: null,
+      error: result.error,
       daysEvaluated: 0,
       alertsCreated: 0,
       alertsSkipped: 0,
@@ -735,8 +794,12 @@ export async function runWeatherSync(
     where: {
       deletedAt: null,
       weatherEnabled: true,
-      latitude: { not: null },
-      longitude: { not: null },
+      OR: [
+        { latitude: { not: null }, longitude: { not: null } },
+        // Receivers with a shared LOCATION source are resolved inside
+        // getVenueWeather (fail closed); own-coordinate venues stay unchanged.
+        { sharedLocationVenueId: { not: null } },
+      ],
     },
     select: { id: true },
   })

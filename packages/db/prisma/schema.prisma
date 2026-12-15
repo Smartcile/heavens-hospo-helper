@@ -449,8 +449,9 @@ model Venue {
   isActive               Boolean   @default(true)
   isDemo                 Boolean   @default(false) // seeded demo venue — read-only for non-admins, excluded from syncs
   sharingEnabled         Boolean   @default(false) // master gate for sharing this venue's data (#322)
-  // Per-scope outgoing switches (#322): { staff, products, rooms, woo, ivvy }.
-  // Null = every scope on while `sharingEnabled` is true (legacy behaviour).
+  // Per-scope outgoing switches (#322/#423): { staff, products, rooms, woo, ivvy,
+  // swiftpos, location }. Null = the legacy five scopes on while `sharingEnabled`
+  // is true; the two newer scopes (swiftpos, location) default OFF when absent.
   sharingScopes          Json?
   sharedWooVenueId       String? // source venue for WooCommerce sync (source-venue model)
   sharedWooVenue         Venue?    @relation("SharedWooVenue", fields: [sharedWooVenueId], references: [id])
@@ -462,6 +463,18 @@ model Venue {
   sharedIvvyVenueId      String?
   sharedIvvyVenue        Venue?    @relation("SharedIvvyVenue", fields: [sharedIvvyVenueId], references: [id])
   ivvySourceFor          Venue[]   @relation("SharedIvvyVenue")
+  // Shared SwiftPOS connection (#423). Null = this venue owns its own
+  // SwiftDOSnet connection/config; otherwise every SwiftPOS consumer resolves
+  // the live source venue (single hop, fail closed when the source stops
+  // sharing). The decrypted token never leaves the server.
+  sharedSwiftPosVenueId  String?
+  sharedSwiftPosVenue    Venue?    @relation("SharedSwiftPosVenue", fields: [sharedSwiftPosVenueId], references: [id])
+  swiftPosSourceFor      Venue[]   @relation("SharedSwiftPosVenue")
+  // Shared weather location (#423). Shares latitude / longitude / locationLabel
+  // only; weatherEnabled, rules, timezone and alerts stay local.
+  sharedLocationVenueId  String?
+  sharedLocationVenue    Venue?    @relation("SharedLocationVenue", fields: [sharedLocationVenueId], references: [id])
+  locationSourceFor      Venue[]   @relation("SharedLocationVenue")
   ivvyIntegration        IvvyIntegration?
   autoSeat               Boolean   @default(false) // Woo order auto-seating (off by default — seat manually)
   // The WooCommerce category that holds this venue's gift card products.

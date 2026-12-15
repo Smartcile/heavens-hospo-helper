@@ -20,6 +20,7 @@
 
 import { prisma } from '@hospo-ops/db'
 import { resolveClockPosition } from '@/lib/clock-position.server'
+import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
 import type {
   LiveStaffSwiftPosClockInput,
@@ -303,8 +304,15 @@ export async function loadSwiftPosTimeClock(
   })
 
   try {
+    // Match clerks against home-venue staff AND live shared staff (#423): a
+    // shared person keeps one clerk code across venues. Imported rows are still
+    // stamped with the consumer venue.
+    const sourceVenueIds = await staffShareSourceVenueIds()
     const staff: SwiftPosClockStaffRef[] = await prisma.staff.findMany({
-      where: { venueId: input.venueId, deletedAt: null },
+      where: {
+        deletedAt: null,
+        ...staffVenueAccessWhere([input.venueId], sourceVenueIds),
+      },
       select: { id: true, firstName: true, lastName: true, swiftPosId: true },
     })
 

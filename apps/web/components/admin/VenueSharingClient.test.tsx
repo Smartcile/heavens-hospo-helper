@@ -7,7 +7,7 @@ const SUMMARY = {
   venueName: 'ONE',
   status: 'ACTIVE',
   sharingEnabled: true,
-  scopes: { staff: true, products: false, rooms: true, woo: true, ivvy: true },
+  scopes: { staff: true, products: false, rooms: true, woo: true, ivvy: true, swiftpos: false, location: false },
   outgoing: [
     {
       direction: 'OUTGOING',
@@ -158,5 +158,89 @@ describe('VenueSharingClient', () => {
     await screen.findByText('SHARING')
     expect(screen.getAllByRole('button', { name: 'REVOKE' }).length).toBeGreaterThanOrEqual(2)
     expect(screen.getByRole('button', { name: 'DETACH' })).toBeTruthy()
+  })
+
+  it('shows SWIFTPOS and LOCATION toggles (default OFF) and saves them (#423)', async () => {
+    render(<VenueSharingClient venueId="v1" />)
+    await screen.findByText('SHARING')
+    expect(screen.getByRole('button', { name: /SWIFTPOS OFF/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /LOCATION OFF/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /SWIFTPOS OFF/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE SHARING' }))
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find((call) => call[1]?.method === 'PUT')
+      const body = JSON.parse((put as [string, { body: string }])[1].body)
+      expect(body).toMatchObject({
+        venueId: 'v1',
+        scopes: { swiftpos: true, location: false },
+      })
+    })
+  })
+
+  it('saves SWIFTPOS and LOCATION source pointers through the venue PUT (#423)', async () => {
+    render(<VenueSharingClient venueId="v1" />)
+    await screen.findByText('SHARING')
+    const comboboxes = screen.getAllByRole('combobox')
+    // Source selectors render WOO, IVVY, SWIFTPOS, LOCATION in order.
+    fireEvent.change(comboboxes[2], { target: { value: 'v2' } })
+    fireEvent.change(comboboxes[3], { target: { value: 'v2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE SWIFTPOS SOURCE' }))
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        (call) => call[1]?.method === 'PUT' && String(call[0]).includes('/api/admin/venues/v1'),
+      )
+      expect(put).toBeTruthy()
+      const body = JSON.parse((put as [string, { body: string }])[1].body)
+      expect(body).toEqual({ sharedSwiftPosVenueId: 'v2' })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE LOCATION SOURCE' }))
+    await waitFor(() => {
+      const puts = fetchMock.mock.calls.filter(
+        (call) => call[1]?.method === 'PUT' && String(call[0]).includes('/api/admin/venues/v1'),
+      )
+      const body = JSON.parse((puts[puts.length - 1] as [string, { body: string }])[1].body)
+      expect(body).toEqual({ sharedLocationVenueId: 'v2' })
+    })
+  })
+
+  it('labels incoming SWIFTPOS and LOCATION shares as DETACH (#423)', async () => {
+    const withNew = {
+      ...SUMMARY,
+      incoming: [
+        ...SUMMARY.incoming,
+        {
+          direction: 'INCOMING',
+          scope: 'SWIFTPOS',
+          venueId: 'v5',
+          venueName: 'FIVE',
+          itemCount: 1,
+          activeCount: 1,
+          status: 'ACTIVE',
+          lastAction: 'GRANT',
+          lastActionAt: '2026-12-10T13:00:00.000Z',
+          lastActorName: 'ADMIN',
+        },
+        {
+          direction: 'INCOMING',
+          scope: 'LOCATION',
+          venueId: 'v6',
+          venueName: 'SIX',
+          itemCount: 1,
+          activeCount: 1,
+          status: 'ACTIVE',
+          lastAction: 'GRANT',
+          lastActionAt: '2026-12-10T14:00:00.000Z',
+          lastActorName: 'ADMIN',
+        },
+      ],
+    }
+    fetchMock.mockImplementation((url: string) => {
+      if (url.startsWith('/api/admin/venue-shares?')) return jsonResponse(withNew)
+      if (url === '/api/admin/venues') return jsonResponse(VENUES)
+      return jsonResponse(withNew)
+    })
+    render(<VenueSharingClient venueId="v1" />)
+    await screen.findByText('SHARING')
+    expect(screen.getAllByRole('button', { name: 'DETACH' }).length).toBe(3)
   })
 })

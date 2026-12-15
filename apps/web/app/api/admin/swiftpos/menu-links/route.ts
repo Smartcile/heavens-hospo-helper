@@ -6,7 +6,11 @@ import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { fetchProducts, swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
-import { swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from '@/lib/swiftpos-source.server'
 import { buildProductLinks } from '@/lib/swiftpos-products'
 import { codeConflictMessage, findCodeHolder } from '@/lib/swiftpos-link-planner'
 import { ensureBuiltInInventoryCategories } from '@/lib/inventory-category-defaults.server'
@@ -29,31 +33,30 @@ export async function GET(req: NextRequest) {
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: {
-      id: true,
-      name: true,
-      swiftPosBaseUrl: true,
-      swiftPosAuthMode: true,
-      swiftPosAuthToken: true,
-    },
+    select: SWIFTPOS_CONSUMER_SELECT,
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
-  const linked = swiftPosConnectionFromVenue(venue)
-  if (!linked) {
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok) {
+    return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  }
+  if (!resolved.context.connection || !resolved.context.baseUrl) {
     return NextResponse.json(
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
     )
   }
 
-  const identity = await resolveSwiftPosIdentity(linked.connection)
+  const identity = await resolveSwiftPosIdentity(resolved.context.connection)
   if (!identity.canProceed) {
     return NextResponse.json({ error: identity.message, identity }, { status: 409 })
   }
 
   let products
   try {
-    products = await fetchProducts(linked.connection)
+    products = await fetchProducts(resolved.context.connection)
   } catch (e) {
     const failure = swiftPosFailureResponse(e)
     return NextResponse.json(failure.body, { status: failure.status })
@@ -97,7 +100,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     venueId,
     venueName: venue.name,
-    baseUrl: linked.baseUrl,
+    baseUrl: resolved.context.baseUrl,
     total: products.total,
     truncated: products.truncated,
     menuItems,

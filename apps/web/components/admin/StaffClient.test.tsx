@@ -64,4 +64,33 @@ describe('StaffClient — generated floor PIN', () => {
     // The input stays masked, so the same value must be visible as text.
     expect(screen.getByText(/GENERATED PIN:/).textContent).toContain(input.value)
   })
+
+  it('labels shared staff with their home venue and keeps them read-only for a receiving manager (#423)', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/staff')) {
+        return jsonResponse([
+          {
+            ...STAFF,
+            id: 's2',
+            firstName: 'BEA',
+            lastName: 'HORAN',
+            venueId: 'v2',
+            venue: { id: 'v2', name: 'HOME VENUE' },
+            homeVenueId: 'v2',
+            shared: true,
+          },
+        ])
+      }
+      if (url.startsWith('/api/admin/venues')) return jsonResponse([{ id: 'v1', name: 'MAIN' }])
+      return jsonResponse([])
+    })
+
+    render(<StaffClient role="MANAGER" sessionVenueId="v1" />)
+    await screen.findByText('HORAN, BEA')
+    expect(screen.getByText('SHARED · HOME VENUE')).toBeTruthy()
+    expect(screen.getByText('EDIT AT HOME VENUE')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'EDIT' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'DELETE' })).toBeNull()
+  })
 })

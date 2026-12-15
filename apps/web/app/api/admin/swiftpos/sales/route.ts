@@ -8,13 +8,16 @@ import { salesDateRangeError } from '@/lib/swiftpos'
 import { parseLocationValues, parseTerminalValues } from '@/lib/swiftpos-multi'
 import { buildSalesReportPayload, runSwiftPosSalesReport } from '@/lib/swiftpos-sales.server'
 import {
-  resolveSwiftPosTradingDayStart,
   swiftPosTradingDayCaption,
   tradingDayKey,
 } from '@/lib/swiftpos-trading-day'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
 import { SWIFTPOS_SALES_CACHE_TTL_MS, swiftPosSalesCache } from '@/lib/swiftpos-route-cache.server'
-import { swiftPosConnectionFingerprint, swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from '@/lib/swiftpos-source.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 
 // What the POS sold for a date range, matched to products — the input to stock
@@ -51,24 +54,25 @@ export async function GET(req: NextRequest) {
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
     select: {
-      id: true,
-      swiftPosBaseUrl: true,
-      timezone: true,
+      ...SWIFTPOS_CONSUMER_SELECT,
       swiftPosLastCheck: true,
-      swiftPosAuthMode: true,
-      swiftPosAuthToken: true,
-      swiftPosTradingDayStart: true,
     },
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
-  if (!venue.swiftPosBaseUrl) {
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok) {
+    return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  }
+  if (!resolved.context.connection || !resolved.context.baseUrl) {
     return NextResponse.json(
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
     )
   }
 
-  const tradingDayStart = resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
+  const tradingDayStart = resolved.context.config.tradingDayStart
   const currentTradingDay = tradingDayKey(new Date(), venue.timezone, tradingDayStart)
   const fromParam = req.nextUrl.searchParams.get('from')
   const toParam = req.nextUrl.searchParams.get('to')
@@ -100,14 +104,7 @@ export async function GET(req: NextRequest) {
   // Identity is checked BEFORE the cache (mirrors dockets): a cached report
   // must never skip a MISMATCH / AUTH_REQUIRED 409. The identity cache makes
   // this cheap, and runSwiftPosSalesReport keeps its internal check.
-  const linked = swiftPosConnectionFromVenue(venue)
-  if (!linked) {
-    return NextResponse.json(
-      { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
-      { status: 400 },
-    )
-  }
-  const identity = await resolveSwiftPosIdentity(linked.connection)
+  const identity = await resolveSwiftPosIdentity(resolved.context.connection)
   if (!identity.canProceed) {
     return NextResponse.json({ error: identity.message, identity }, { status: 409 })
   }
@@ -128,7 +125,7 @@ export async function GET(req: NextRequest) {
       location: locations.ids,
       terminal: terminals.ids,
     },
-    fingerprint: swiftPosConnectionFingerprint(venue),
+    fingerprint: resolved.context.fingerprint,
   })
   const loaded = await swiftPosSalesCache.getOrLoad(
     cacheKey,

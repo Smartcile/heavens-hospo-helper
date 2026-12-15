@@ -50,6 +50,17 @@ interface VenueOption {
   name: string
   sharedWooVenueId?: string | null
   sharedIvvyVenueId?: string | null
+  sharedSwiftPosVenueId?: string | null
+  sharedLocationVenueId?: string | null
+}
+
+type SourceScope = 'WOO' | 'IVVY' | 'SWIFTPOS' | 'LOCATION'
+
+const SOURCE_FIELDS: Record<SourceScope, keyof VenueOption> = {
+  WOO: 'sharedWooVenueId',
+  IVVY: 'sharedIvvyVenueId',
+  SWIFTPOS: 'sharedSwiftPosVenueId',
+  LOCATION: 'sharedLocationVenueId',
 }
 
 const STATUS_TONE: Record<string, string> = {
@@ -94,9 +105,15 @@ export function VenueSharingClient({
     rooms: true,
     woo: true,
     ivvy: true,
+    swiftpos: false,
+    location: false,
   })
-  const [wooSource, setWooSource] = useState('')
-  const [ivvySource, setIvvySource] = useState('')
+  const [sources, setSources] = useState<Record<SourceScope, string>>({
+    WOO: '',
+    IVVY: '',
+    SWIFTPOS: '',
+    LOCATION: '',
+  })
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -131,9 +148,18 @@ export function VenueSharingClient({
   // The receiving venue's integration links live on its own Venue row.
   const self = venues.find((v) => v.id === venueId)
   useEffect(() => {
-    setWooSource(self?.sharedWooVenueId ?? '')
-    setIvvySource(self?.sharedIvvyVenueId ?? '')
-  }, [self?.sharedWooVenueId, self?.sharedIvvyVenueId])
+    setSources({
+      WOO: self?.sharedWooVenueId ?? '',
+      IVVY: self?.sharedIvvyVenueId ?? '',
+      SWIFTPOS: self?.sharedSwiftPosVenueId ?? '',
+      LOCATION: self?.sharedLocationVenueId ?? '',
+    })
+  }, [
+    self?.sharedWooVenueId,
+    self?.sharedIvvyVenueId,
+    self?.sharedSwiftPosVenueId,
+    self?.sharedLocationVenueId,
+  ])
 
   async function saveSettings() {
     if (!canEdit) return
@@ -189,13 +215,13 @@ export function VenueSharingClient({
     }
   }
 
-  async function saveIntegrationSource(scope: 'WOO' | 'IVVY', sourceId: string) {
+  async function saveIntegrationSource(scope: SourceScope, sourceId: string) {
     if (!canEdit) return
     setSaving(true)
     setMessage('')
     setError('')
     try {
-      const body = scope === 'WOO' ? { sharedWooVenueId: sourceId || null } : { sharedIvvyVenueId: sourceId || null }
+      const body = { [SOURCE_FIELDS[scope]]: sourceId || null }
       const res = await fetch(`/api/admin/venues/${venueId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -230,7 +256,10 @@ export function VenueSharingClient({
     ['ROOMS', 'rooms'],
     ['WOO', 'woo'],
     ['IVVY', 'ivvy'],
+    ['SWIFTPOS', 'swiftpos'],
+    ['LOCATION', 'location'],
   ]
+  const sourceScopes: SourceScope[] = ['WOO', 'IVVY', 'SWIFTPOS', 'LOCATION']
   const otherVenues = venues.filter((v) => v.id !== venueId)
 
   return (
@@ -321,20 +350,21 @@ export function VenueSharingClient({
           RECEIVE AN INTEGRATION CONNECTION
         </h2>
         <p className="font-mono text-2xs uppercase text-grey-light">
-          LINK THIS VENUE TO ANOTHER VENUE&apos;S WOOCOMMERCE OR IVVY CONNECTION. THE SOURCE MUST HAVE THE MATCHING
-          SCOPE SWITCHED ON.
+          LINK THIS VENUE TO ANOTHER VENUE&apos;S WOOCOMMERCE, IVVY, SWIFTPOS OR LOCATION. THE SOURCE MUST HAVE THE
+          MATCHING SCOPE SWITCHED ON. SWIFTPOS CREDENTIALS AND LOCATION COORDINATES DEFAULT OFF FOR LEGACY VENUES.
         </p>
         <div className="grid gap-4 md:grid-cols-2">
-          {(['WOO', 'IVVY'] as const).map((scope) => {
-            const value = scope === 'WOO' ? wooSource : ivvySource
+          {sourceScopes.map((scope) => {
+            const value = sources[scope]
+            const currentSource = (self?.[SOURCE_FIELDS[scope]] as string | null | undefined) ?? ''
             return (
               <div key={scope} className="space-y-2">
                 <div className="font-mono text-xs uppercase text-white">{SHARE_SCOPE_LABELS[scope]} SOURCE</div>
                 <Select
                   value={value}
-                  onChange={(e) => (scope === 'WOO' ? setWooSource(e.target.value) : setIvvySource(e.target.value))}
+                  onChange={(e) => setSources((s) => ({ ...s, [scope]: e.target.value }))}
                   options={[
-                    { value: '', label: `OWN ${SHARE_SCOPE_LABELS[scope]} CONNECTION` },
+                    { value: '', label: `OWN ${SHARE_SCOPE_LABELS[scope]}` },
                     ...otherVenues.map((v) => ({ value: v.id, label: v.name })),
                   ]}
                   disabled={!canEdit}
@@ -342,7 +372,7 @@ export function VenueSharingClient({
                 <Button
                   size="sm"
                   onClick={() => saveIntegrationSource(scope, value)}
-                  disabled={!canEdit || value === (scope === 'WOO' ? self?.sharedWooVenueId ?? '' : self?.sharedIvvyVenueId ?? '')}
+                  disabled={!canEdit || value === currentSource}
                 >
                   SAVE {scope} SOURCE
                 </Button>
@@ -431,7 +461,11 @@ function ShareTable({
               {rows.map((row) => {
                 const detach =
                   row.direction === 'INCOMING' &&
-                  (row.scope === 'STAFF' || row.scope === 'WOO' || row.scope === 'IVVY')
+                  (row.scope === 'STAFF' ||
+                    row.scope === 'WOO' ||
+                    row.scope === 'IVVY' ||
+                    row.scope === 'SWIFTPOS' ||
+                    row.scope === 'LOCATION')
                 const rowAction: 'REVOKE' | 'MUTE' = detach || row.direction === 'OUTGOING'
                   ? 'REVOKE'
                   : 'MUTE'

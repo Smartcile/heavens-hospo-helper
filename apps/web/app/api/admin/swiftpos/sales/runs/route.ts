@@ -12,6 +12,11 @@ import {
   lastCompletedTradingDayKey,
   resolveSwiftPosTradingDayStart,
 } from '@/lib/swiftpos-trading-day'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from '@/lib/swiftpos-source.server'
 
 // SwiftPOS scheduled sales pull log + manual RETRY (#123).
 //   GET  ?venueId=  recent runs + last-completed-trading-day state + stored report
@@ -20,14 +25,8 @@ import {
 // Nothing is written to SwiftDOSnet and no stock is posted.
 
 const VENUE_SELECT = {
-  id: true,
-  timezone: true,
-  swiftPosBaseUrl: true,
-  swiftPosAuthMode: true,
-  swiftPosAuthToken: true,
+  ...SWIFTPOS_CONSUMER_SELECT,
   swiftPosLastCheck: true,
-  swiftPosTradingDayStart: true,
-  swiftPosSalesPullTime: true,
 } as const
 
 export async function GET(req: NextRequest) {
@@ -45,6 +44,12 @@ export async function GET(req: NextRequest) {
     select: VENUE_SELECT,
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok) {
+    return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  }
 
   const history = await loadSwiftPosSalesRuns(venueId, { venue })
   if (!history) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
@@ -67,19 +72,26 @@ export async function POST(req: NextRequest) {
     select: VENUE_SELECT,
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
-  if (!venue.swiftPosBaseUrl || !venue.swiftPosBaseUrl.trim()) {
+  if (!venue.swiftPosBaseUrl?.trim() && !venue.sharedSwiftPosVenueId) {
     return NextResponse.json(
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
     )
   }
 
+  // A broken shared source falls through to runVenueSalesPull so the failure is
+  // recorded on the run row (visible in LAST PULL) instead of silently skipped.
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
   const now = new Date()
   const timezone = venue.timezone || 'Pacific/Auckland'
   const tradingDay = lastCompletedTradingDayKey(
     now,
     timezone,
-    resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart),
+    resolved.ok
+      ? resolved.context.config.tradingDayStart
+      : resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart),
   )
   const result = await runVenueSalesPull({
     venueId,

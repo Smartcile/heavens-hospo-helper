@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   resolveSwiftPosIdentity: vi.fn(),
   resolveClockPosition: vi.fn(),
   prisma: {
-    venue: { findUnique: vi.fn() },
+    venue: { findUnique: vi.fn(), findMany: vi.fn() },
     staff: { findMany: vi.fn() },
     timeClock: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     $transaction: vi.fn(),
@@ -94,6 +94,7 @@ beforeEach(() => {
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
     Promise.resolve(venue(where.id)),
   )
+  mocks.prisma.venue.findMany.mockResolvedValue([])
   mocks.prisma.staff.findMany.mockResolvedValue(STAFF)
   mocks.prisma.timeClock.findMany.mockResolvedValue([])
   mocks.prisma.timeClock.create.mockImplementation(
@@ -686,5 +687,70 @@ describe('GET /api/admin/swiftpos/timeclock vendor cache', () => {
     const second = await GET(request(URL_BASE))
     expect(second.status).toBe(200)
     expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('GET /api/admin/swiftpos/timeclock — shared SwiftPOS source + shared staff (#423)', () => {
+  const SOURCE = {
+    id: 'SRC',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://swift-source:5080',
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '06:00',
+    swiftPosSalesPullTime: '06:05',
+    swiftPosSalesRefreshMinutes: 5,
+    swiftPosDocketRefreshSeconds: 5,
+  }
+
+  it('reads SwiftPOS time clocks through the shared source, still importing into the consumer venue', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharingScopes: { swiftpos: true },
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: SOURCE,
+      }),
+    )
+    const res = await GET(request(URL_BASE))
+    expect(res.status).toBe(200)
+    expect(mocks.fetchTimeClock).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-source:5080' }),
+      '2026-12-16',
+      '2026-12-16',
+    )
+  })
+
+  it('fails closed when the shared source is not sharing SWIFTPOS', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null },
+      }),
+    )
+    const res = await GET(request(URL_BASE))
+    expect(res.status).toBe(409)
+    expect(mocks.fetchTimeClock).not.toHaveBeenCalled()
+  })
+
+  it('matches clerks against shared staff whose home venue shares STAFF', async () => {
+    mocks.prisma.venue.findMany.mockResolvedValueOnce([
+      { id: 'HOME', isActive: true, deletedAt: null, sharingEnabled: true, sharingScopes: { staff: true } },
+    ])
+    mocks.prisma.staff.findMany.mockResolvedValueOnce(STAFF)
+    const res = await GET(request(URL_BASE))
+    expect(res.status).toBe(200)
+    const where = mocks.prisma.staff.findMany.mock.calls.at(-1)?.[0]?.where
+    expect(JSON.stringify(where)).toContain('staffVenues')
+    expect(JSON.stringify(where)).toContain('HOME')
   })
 })

@@ -161,4 +161,46 @@ describe('swiftPosDataHealthForVenue', () => {
     expect(view?.configured).toBe(true)
     expect(view?.sources).toEqual([])
   })
+
+  it('resolves a shared SwiftPOS source and fails closed when the share is broken (#423)', async () => {
+    const SOURCE = {
+      id: 'SRC',
+      name: 'SOURCE VENUE',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: null,
+      swiftPosBaseUrl: 'http://swift-source:5080',
+      swiftPosAuthMode: 'TOKEN',
+      swiftPosAuthToken: encryptSecret('sdos_DataHealthShared1234'),
+      swiftPosTokenUpdatedAt: null,
+      swiftPosTradingDayStart: '06:00',
+      swiftPosSalesPullTime: '06:05',
+      swiftPosSalesRefreshMinutes: 5,
+      swiftPosDocketRefreshSeconds: 5,
+    }
+    venueMock.findUnique.mockResolvedValue(
+      venueRow({
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharingScopes: { swiftpos: true },
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: SOURCE,
+      }),
+    )
+    const view = await swiftPosDataHealthForVenue('v1', NOW)
+    expect(view).toMatchObject({ configured: true, authMode: 'TOKEN', authConfigured: true })
+    expect(JSON.stringify(view)).not.toContain('****1234')
+
+    venueMock.findUnique.mockResolvedValue(
+      venueRow({
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null },
+      }),
+    )
+    expect(await swiftPosDataHealthForVenue('v1', NOW)).toBeNull()
+  })
 })

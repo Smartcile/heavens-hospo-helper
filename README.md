@@ -154,16 +154,24 @@ evaluate the app immediately. On an existing install with real venues it is crea
 ### Venue sharing
 
 Venues can opt into sharing via **Settings → SHARING**. That page is the control surface: a master
-**SHARING ENABLED** gate plus per-scope switches (**STAFF / PRODUCTS / ROOMS / WOO / IVVY**), every
-outgoing and incoming share (venue, item count, status, last action) with **REVOKE** / **MUTE**,
-and an append-only audit of grants, revokes and mutes. When enabled:
+**SHARING ENABLED** gate plus per-scope switches (**STAFF / PRODUCTS / ROOMS / WOO / IVVY /
+SWIFTPOS / LOCATION**), every outgoing and incoming share (venue, item count, status, last action)
+with **REVOKE** / **MUTE**, and an append-only audit of grants, revokes and mutes. The **SWIFTPOS**
+and **LOCATION** scopes default **OFF** when a venue has never saved scope switches (the five
+original scopes keep the legacy default ON), so an upgraded venue never starts sharing its POS
+connection or coordinates by accident. When enabled:
 
-- **Staff** can be assigned to multiple venues (**Staff → Edit → SHARED VENUES**). Workers
-  can then clock in at any assigned venue and use the worker app (tasks, clocks) there.
-  Roster, availability, payroll and shift planning stay venue-scoped — a shared staff member
-  is **login / task / clock-in access only**, not a cross-venue roster record. Multi-venue
-  managers see a venue dropdown in the sidebar. A revoke is soft: the assignment disappears
-  and a later re-share revives it.
+- **Staff** can be assigned to multiple venues (**Team → STAFF → Edit → SHARED VENUES**; both
+  venues need the master gate on and the home venue must enable the **STAFF** scope). The shared
+  person can then sign in with their PIN at either venue, use the worker app (tasks, clocks) there,
+  and a manager with access to both venues sees them in the venue's staff list (marked shared with
+  their home venue). Roster, availability, payroll and shift planning stay venue-scoped — a shared
+  staff member is **login / task / clock-in access only**, not a cross-venue roster record.
+  Multi-venue managers see a venue dropdown in the sidebar. A receiving venue sees shared staff
+  read-only: changes and deletes are only allowed at the home venue (or by an ADMIN), and shared
+  staff are matched by their SwiftPOS clerk code at both venues (SwiftPOS staff sync, clocks and
+  live staff include them; two different people still cannot share a clerk code). A revoke is
+  soft: the assignment disappears and a later re-share revives it.
 - **Products (menu items)** can be shared to other venues with optional per-venue price
   overrides. The share list is edited on the product itself — **Menu Items → + ADD** to share on
   create, or open an existing product and tick/untick **SHARE TO VENUES** to change it later;
@@ -188,6 +196,24 @@ and an append-only audit of grants, revokes and mutes. When enabled:
 - **iVvy** follows the same source-venue link model, settable from **Settings → SHARING**.
   A venue using another venue's iVvy connection must map at least one of its own rooms before
   a sync, so a shared connection can never re-import every unmapped space a second time.
+- **SwiftPOS** uses the same **source-venue link model** (**Settings → SHARING → SWIFTPOS
+  SOURCE**). The receiving venue resolves the source's connection (base URL, auth mode and
+  decrypted token server-side only — the receiver never sees the source token or its masked
+  hint) plus the shared settings: trading-day start, sales-pull time, sales refresh and docket
+  refresh. Menu links, staff clerk links, sync runs, sales runs, docket line states, dietary
+  map, timeclock imports and the health snapshot stay local to each venue. The receiver's
+  SwiftPOS settings show a **SHARED FROM &lt;venue&gt;** banner, and an edit saved from either
+  venue writes the single shared source record so every shared venue sees it immediately.
+  A source that disables sharing, turns the SWIFTPOS scope off, is deactivated or is deleted
+  fails closed (409 / clear error, never a silent fallback), while clearing the link is always
+  allowed. Revoking from either side detaches the receiver and clears its cached health.
+- **Location** (for weather sync) shares only the source venue's **latitude, longitude and
+  location label** (**Settings → SHARING → LOCATION SOURCE**). `WEATHER ENABLED`, deck rules,
+  timezone and alerts stay per venue; the receiving venue's weather fetch uses the source
+  coordinates and label while still bucketing days in its own timezone. Changing the source
+  coordinates or linking/unlinking invalidates the receiving venue's cached forecast. The
+  receiving Location panel shows **LOCATION SHARED FROM &lt;venue&gt;** and edits there update
+  the shared source record, like SwiftPOS settings. Revoking or disabling fails closed.
 
 The legacy `CustomerVenue` model is **unused** (no API, no UI; kept in the schema only for
 backup/restore compatibility). Customer-directory sharing is not implemented.
@@ -600,6 +626,17 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   `AUTH FAILED — CHECK THE SWIFTPOS TOKEN` on health, sales, covers, staff, menu
   links and dockets (dockets pause their 30 s refresh). Rotation uses two vendor
   tokens (`hhh-a` / `hhh-b`) — see [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md) §5.
+- **Sharing the connection between venues** — **Settings → SHARING** enables the
+  **SWIFTPOS** scope on the source venue (OFF by default for existing venues) and the
+  receiving venue picks that source under **SWIFTPOS SOURCE**. Every SwiftPOS surface
+  (health, sales, covers, dockets, menu links, staff sync, clocks, live staff,
+  scheduled sales pull, dashboard widgets) then uses the source connection and its
+  shared trading-day / pull-time / refresh / docket-refresh settings. The receiver
+  never receives the source token or masked hint, and its local data (menu links,
+  clerk links, runs, docket states, timeclocks, health snapshot) stays local. Saving
+  shared settings from either venue updates the shared source record. A broken share
+  (source scope off, source inactive/deleted, sharing disabled, self-link or chained
+  source) fails closed with a clear error; clearing the link always works.
 - **SALES** — pull a date range and see matched/unmatched products plus the
   stock drawdown. Read-only; nothing is deducted. **Locations & terminals** can
   be multi-selected: each location/terminal combination is one POS call (max 16,

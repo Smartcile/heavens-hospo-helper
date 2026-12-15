@@ -4,6 +4,9 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { publicSwiftPosVenue } from '@/lib/swiftpos-auth.server'
+import { SWIFTPOS_SOURCE_FIELDS } from '@/lib/swiftpos-source.server'
+import { LOCATION_SOURCE_NESTED_SELECT } from '@/lib/location-source.server'
+import { serializeVenueForAdmin } from '@/lib/venue-admin-serialization.server'
 
 export async function GET() {
   const session = await getServerSession(authOptions)
@@ -19,12 +22,22 @@ export async function GET() {
 
   const venues = await prisma.venue.findMany({
     where,
-    include: { departments: { where: { deletedAt: null } } },
+    include: {
+      departments: { where: { deletedAt: null } },
+      // #423: needed to resolve effective shared SwiftPOS/location state in one
+      // pass; the serialiser strips the nested rows before responding.
+      sharedSwiftPosVenue: { select: SWIFTPOS_SOURCE_FIELDS },
+      sharedLocationVenue: { select: LOCATION_SOURCE_NESTED_SELECT },
+    },
     orderBy: { createdAt: 'asc' },
   })
 
   // Never serialise the write-only SwiftDOSnet token — only its derived state.
-  return NextResponse.json(venues.map((venue) => publicSwiftPosVenue(venue)))
+  const serialized = []
+  for (const venue of venues) {
+    serialized.push(await serializeVenueForAdmin(venue))
+  }
+  return NextResponse.json(serialized)
 }
 
 export async function POST(req: NextRequest) {
@@ -48,5 +61,5 @@ export async function POST(req: NextRequest) {
     },
   })
 
-  return NextResponse.json(publicSwiftPosVenue(venue), { status: 201 })
+  return NextResponse.json(await serializeVenueForAdmin(venue), { status: 201 })
 }

@@ -43,6 +43,9 @@ interface StaffMember {
     position: { id: string; name: string; hourlyRate: number | null }
   }[]
   pinSet?: boolean
+  /** Home venue for a shared staff member (#423). */
+  homeVenueId?: string | null
+  shared?: boolean
 }
 
 interface Venue { id: string; name: string }
@@ -406,7 +409,17 @@ export function StaffClient({
                 staff.map((s) => (
                   <tr key={s.id} className="hover:bg-black/20 transition-colors">
                     <td className="px-4 py-2.5 font-mono text-xs font-semibold text-white uppercase">
-                      {s.lastName}, {s.firstName}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{s.lastName}, {s.firstName}</span>
+                        {s.shared && (
+                          <span
+                            title={`SHARED FROM ${s.venue.name}`}
+                            className="font-mono text-2xs uppercase tracking-wider text-info border border-info px-1 py-0.5"
+                          >
+                            SHARED · {s.venue.name}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-2.5">
                       <Badge variant={s.role === 'ADMIN' ? 'warning' : 'default'}>{s.role}</Badge>
@@ -446,17 +459,29 @@ export function StaffClient({
                             LICENCES
                           </button>
                         )}
-                        {(isAdmin || s.role === 'STAFF') && (
+                        {(isAdmin || (!s.shared && s.role === 'STAFF')) && (
                           <button onClick={() => toggleActive(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
                             {s.isActive ? 'DEACTIVATE' : 'ACTIVATE'}
                           </button>
                         )}
-                        <button onClick={() => openEdit(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
-                          EDIT
-                        </button>
-                        <button onClick={() => handleDelete(s.id)} className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors">
-                          DELETE
-                        </button>
+                        {(isAdmin || !s.shared) && (
+                          <>
+                            <button onClick={() => openEdit(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
+                              EDIT
+                            </button>
+                            <button onClick={() => handleDelete(s.id)} className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors">
+                              DELETE
+                            </button>
+                          </>
+                        )}
+                        {!isAdmin && s.shared && (
+                          <span
+                            title={`SHARED FROM ${s.venue.name} - EDIT AT THE HOME VENUE`}
+                            className="font-mono text-xs uppercase text-grey-light"
+                          >
+                            EDIT AT HOME VENUE
+                          </span>
+                        )}
                       </div>
                     </td>
                   </tr>

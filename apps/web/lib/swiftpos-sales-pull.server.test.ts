@@ -465,7 +465,6 @@ describe('runScheduledSalesPulls — claim and idempotency', () => {
     expect(mocks.prisma.venue.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
-          swiftPosBaseUrl: { not: null },
           isActive: true,
           isDemo: false,
           deletedAt: null,

@@ -5,7 +5,7 @@
 // the effective price (`priceOverride ?? price`) the only price the callers see.
 // Routes call these so the checks cannot drift.
 
-import { prisma } from '@hospo-ops/db'
+import { prisma, Prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import {
   areaWhereForSharing,
@@ -41,6 +41,8 @@ export const SHARING_VENUE_SELECT = {
   sharingScopes: true,
   sharedWooVenueId: true,
   sharedIvvyVenueId: true,
+  sharedSwiftPosVenueId: true,
+  sharedLocationVenueId: true,
 } as const
 
 export type SharingVenueRow = {
@@ -52,7 +54,10 @@ export type SharingVenueRow = {
   sharingScopes: unknown
   sharedWooVenueId: string | null
   sharedIvvyVenueId: string | null
+  sharedSwiftPosVenueId: string | null
+  sharedLocationVenueId: string | null
 }
+
 
 export async function loadSharingVenue(venueId: string): Promise<SharingVenueRow | null> {
   return prisma.venue.findFirst({
@@ -432,8 +437,19 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
   if (!venue) throw new Error('VENUE NOT FOUND')
   const scopes = resolveSharingScopes(venue.sharingScopes)
 
-  const [outStaff, inStaff, outProducts, inProducts, outRooms, inRooms, wooLinks, ivvyLinks, events] =
-    await Promise.all([
+  const [
+    outStaff,
+    inStaff,
+    outProducts,
+    inProducts,
+    outRooms,
+    inRooms,
+    wooLinks,
+    ivvyLinks,
+    swiftPosLinks,
+    locationLinks,
+    events,
+  ] = await Promise.all([
       prisma.staffVenue.findMany({
         where: { deletedAt: null, venueId: { not: venueId }, staff: { venueId, deletedAt: null } },
         select: { venueId: true },
@@ -473,6 +489,14 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
       }),
       prisma.venue.findMany({
         where: { deletedAt: null, sharedIvvyVenueId: venueId },
+        select: { id: true },
+      }),
+      prisma.venue.findMany({
+        where: { deletedAt: null, sharedSwiftPosVenueId: venueId },
+        select: { id: true },
+      }),
+      prisma.venue.findMany({
+        where: { deletedAt: null, sharedLocationVenueId: venueId },
         select: { id: true },
       }),
       prisma.venueShareEvent.findMany({
@@ -515,8 +539,16 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
   }
   for (const row of wooLinks) addCount(bucket(outCounts, 'WOO', row.id), row.id, true)
   for (const row of ivvyLinks) addCount(bucket(outCounts, 'IVVY', row.id), row.id, true)
+  for (const row of swiftPosLinks) addCount(bucket(outCounts, 'SWIFTPOS', row.id), row.id, true)
+  for (const row of locationLinks) addCount(bucket(outCounts, 'LOCATION', row.id), row.id, true)
   if (venue.sharedWooVenueId) addCount(bucket(inCounts, 'WOO', venue.sharedWooVenueId), venue.sharedWooVenueId, true)
   if (venue.sharedIvvyVenueId) addCount(bucket(inCounts, 'IVVY', venue.sharedIvvyVenueId), venue.sharedIvvyVenueId, true)
+  if (venue.sharedSwiftPosVenueId) {
+    addCount(bucket(inCounts, 'SWIFTPOS', venue.sharedSwiftPosVenueId), venue.sharedSwiftPosVenueId, true)
+  }
+  if (venue.sharedLocationVenueId) {
+    addCount(bucket(inCounts, 'LOCATION', venue.sharedLocationVenueId), venue.sharedLocationVenueId, true)
+  }
 
   const involvedVenueIds = new Set<string>()
   for (const map of [...outCounts.values(), ...inCounts.values()]) {
@@ -571,7 +603,9 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
       }),
     )
 
-  const scopeOrder = new Map(['STAFF', 'PRODUCTS', 'ROOMS', 'WOO', 'IVVY'].map((scope, i) => [scope, i]))
+  const scopeOrder = new Map(
+    ['STAFF', 'PRODUCTS', 'ROOMS', 'WOO', 'IVVY', 'SWIFTPOS', 'LOCATION'].map((scope, i) => [scope, i]),
+  )
   const sortRows = (a: VenueShareSummaryRow, b: VenueShareSummaryRow) =>
     (scopeOrder.get(a.scope) ?? 99) - (scopeOrder.get(b.scope) ?? 99) ||
     a.venueName.localeCompare(b.venueName)
@@ -670,7 +704,13 @@ export async function applyVenueShareAction(args: {
   // access, not a mute) and WOO/IVVY are detached. Only PRODUCTS/ROOMS support
   // mute/unmute. Revoke never needs the source scope to be on — it is cleanup.
   if (direction === 'INCOMING') {
-    if (scope === 'STAFF' || scope === 'WOO' || scope === 'IVVY') {
+    if (
+      scope === 'STAFF' ||
+      scope === 'WOO' ||
+      scope === 'IVVY' ||
+      scope === 'SWIFTPOS' ||
+      scope === 'LOCATION'
+    ) {
       if (action !== 'REVOKE') {
         return { ok: false, status: 422, error: `${scope} SHARES ARE REMOVED, NOT MUTED` }
       }
@@ -749,12 +789,24 @@ export async function applyVenueShareAction(args: {
       return
     }
 
-    // WOO / IVVY are a single link on the receiving venue; revoke (source
-    // side) and mute (receiver side) both clear it.
-    const field = scope === 'WOO' ? 'sharedWooVenueId' : 'sharedIvvyVenueId'
-    const linkedToSource = field === 'sharedWooVenueId'
-      ? target.sharedWooVenueId === sourceVenueId
-      : target.sharedIvvyVenueId === sourceVenueId
+    // WOO / IVVY / SWIFTPOS / LOCATION are a single link on the receiving
+    // venue; revoke (source side) and detach (receiver side) both clear it.
+    const field =
+      scope === 'WOO'
+        ? 'sharedWooVenueId'
+        : scope === 'IVVY'
+          ? 'sharedIvvyVenueId'
+          : scope === 'SWIFTPOS'
+            ? 'sharedSwiftPosVenueId'
+            : 'sharedLocationVenueId'
+    const linkedToSource =
+      scope === 'WOO'
+        ? target.sharedWooVenueId === sourceVenueId
+        : scope === 'IVVY'
+          ? target.sharedIvvyVenueId === sourceVenueId
+          : scope === 'SWIFTPOS'
+            ? target.sharedSwiftPosVenueId === sourceVenueId
+            : target.sharedLocationVenueId === sourceVenueId
     if (action === 'UNMUTE') {
       itemCount = linkedToSource ? 1 : 0
       return
@@ -762,9 +814,28 @@ export async function applyVenueShareAction(args: {
     if (linkedToSource) {
       const result = await prisma.venue.updateMany({
         where: { id: targetVenueId, [field]: sourceVenueId },
-        data: { [field]: null },
+        data:
+          scope === 'LOCATION'
+            ? ({ [field]: null, weatherLastFetchedAt: null } as Record<string, unknown>)
+            : scope === 'SWIFTPOS'
+              ? ({
+                  [field]: null,
+                  swiftPosLastCheckAt: null,
+                  swiftPosLastCheckOk: null,
+                  swiftPosLastCheck: Prisma.DbNull,
+                } as Record<string, unknown>)
+              : { [field]: null },
       })
       itemCount = result.count
+      if (scope === 'LOCATION' && result.count > 0) {
+        // The receiver's cached forecast belongs to the old (shared) point.
+        await prisma.weatherCache
+          .updateMany({
+            where: { venueId: targetVenueId, deletedAt: null },
+            data: { deletedAt: now },
+          })
+          .catch(() => undefined)
+      }
     }
   }
 

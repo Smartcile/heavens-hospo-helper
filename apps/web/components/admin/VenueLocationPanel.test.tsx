@@ -111,4 +111,37 @@ describe('VenueLocationPanel', () => {
     expect(await screen.findByText(/SET LATITUDE AND LONGITUDE BEFORE ENABLING WEATHER/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'SAVE LOCATION' })).toBeDisabled()
   })
+
+  it('shows the shared-from banner with effective coordinates and saves edits through the shared record (#423)', async () => {
+    install({
+      venue: {
+        latitude: -36.827,
+        longitude: 174.795,
+        locationLabel: 'DEVONPORT · AUCKLAND',
+        sharedLocationVenueId: 'v2',
+        sharedLocationVenueName: 'SOURCE VENUE',
+        locationShared: true,
+      },
+    })
+    render(<VenueLocationPanel role="ADMIN" venueId="v1" />)
+    expect(
+      await screen.findByText(/LOCATION SHARED FROM SOURCE VENUE — CHANGES APPLY TO ALL SHARED VENUES/),
+    ).toBeInTheDocument()
+    expect(screen.getByDisplayValue('-36.827')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('DEVONPORT · AUCKLAND')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE LOCATION' }))
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) => String(url) === '/api/admin/venues/v1' && (init as RequestInit)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      const body = JSON.parse(String((put![1] as RequestInit).body))
+      expect(body).toMatchObject({
+        latitude: -36.827,
+        longitude: 174.795,
+        locationLabel: 'DEVONPORT · AUCKLAND',
+      })
+    })
+  })
 })

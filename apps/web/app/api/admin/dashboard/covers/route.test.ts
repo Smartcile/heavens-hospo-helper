@@ -575,3 +575,53 @@ describe('GET /api/admin/dashboard/covers cache (#374)', () => {
     }
   })
 })
+
+describe('GET /api/admin/dashboard/covers — shared SwiftPOS source (#423)', () => {
+  const SOURCE = {
+    id: 'SRC',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { swiftpos: true },
+    sharedSwiftPosVenueId: null,
+    swiftPosBaseUrl: 'http://swift-source:5080',
+    swiftPosAuthMode: 'NONE',
+    swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
+    swiftPosTradingDayStart: '07:00',
+    swiftPosSalesPullTime: '07:15',
+    swiftPosSalesRefreshMinutes: 10,
+    swiftPosDocketRefreshSeconds: 15,
+  }
+  it('reads covers through the shared source and fails closed when its scope is off', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharingScopes: { swiftpos: true },
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: SOURCE,
+      }),
+    )
+    const ok = await GET(request('/api/admin/dashboard/covers'))
+    expect(ok.status).toBe(200)
+    expect((await ok.json()).state).toBe('OK')
+    expect(mocks.fetchCoversReport).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-source:5080' }),
+      expect.any(Object),
+    )
+
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', {
+        swiftPosBaseUrl: null,
+        sharingEnabled: true,
+        sharedSwiftPosVenueId: 'SRC',
+        sharedSwiftPosVenue: { ...SOURCE, sharingScopes: null },
+      }),
+    )
+    const blocked = await GET(request('/api/admin/dashboard/covers'))
+    expect(blocked.status).toBe(409)
+    expect((await blocked.json()).state).toBe('ERROR')
+  })
+})

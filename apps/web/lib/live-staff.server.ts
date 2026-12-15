@@ -27,11 +27,13 @@ import {
   type LiveStaffSalesInput,
   type LiveStaffView,
 } from '@/lib/live-staff'
-import {
-  swiftPosConnectionFingerprint,
-  swiftPosConnectionFromVenue,
-} from '@/lib/swiftpos-auth.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from '@/lib/swiftpos-source.server'
+import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 import {
   loadSwiftPosLiveStaffClocks,
   type SwiftPosLiveStaffClocks,
@@ -120,9 +122,13 @@ function loadShiftRows(venueId: string, todayDate: Date) {
   })
 }
 
-function loadStaffRows(venueId: string) {
+async function loadStaffRows(venueId: string) {
+  // Shared staff are part of the floor at a receiving venue too (#423): SwiftPOS
+  // clerk and clock matching needs their `swiftPosId`. Roster/availability are
+  // separate surfaces and stay home-venue.
+  const sourceVenueIds = await staffShareSourceVenueIds()
   return prisma.staff.findMany({
-    where: { venueId, deletedAt: null },
+    where: { deletedAt: null, ...staffVenueAccessWhere([venueId], sourceVenueIds) },
     select: {
       id: true,
       firstName: true,
@@ -145,7 +151,19 @@ interface PosVenue {
   swiftPosBaseUrl: string | null
   swiftPosAuthMode?: string | null
   swiftPosAuthToken?: string | null
+  timezone?: string | null
+  sharingEnabled?: boolean | null
+  sharingScopes?: unknown
+  sharedSwiftPosVenueId?: string | null
+  sharedSwiftPosVenue?: unknown
+  swiftPosTokenUpdatedAt?: Date | string | null
+  swiftPosTradingDayStart?: string | null
+  swiftPosSalesPullTime?: string | null
+  swiftPosSalesRefreshMinutes?: number | null
+  swiftPosDocketRefreshSeconds?: number | null
 }
+
+type ResolvedSwiftPosVenue = Awaited<ReturnType<typeof resolveSwiftPosVenue>>
 
 interface LiveStaffPosValue {
   posStatus: LiveStaffPosStatus
@@ -157,6 +175,7 @@ interface LiveStaffPosValue {
 
 async function loadLiveStaffPos(args: {
   venue: PosVenue
+  resolved: ResolvedSwiftPosVenue
   dayKey: string
   access: LiveStaffAccess
   refresh: boolean
@@ -177,13 +196,16 @@ async function loadLiveStaffPos(args: {
   const needsLookups = access.staff
   if (!needsSales && !needsLookups) return empty('NO_ACCESS')
 
-  const linked = swiftPosConnectionFromVenue(venue)
+  if (!args.resolved.ok) {
+    return needsSales ? empty('UNAVAILABLE', args.resolved.error) : empty('NO_ACCESS')
+  }
+  const linked = args.resolved.context.connection
   if (!linked) return empty(needsSales ? 'NOT_CONNECTED' : 'NO_ACCESS')
 
   // Identity guard runs before the cache on every request (the identity handshake
   // has its own short cache), so a MISMATCH / missing token is never hidden by a
   // cached POS read.
-  const identity = await resolveSwiftPosIdentity(linked.connection)
+  const identity = await resolveSwiftPosIdentity(linked)
   if (!identity.canProceed) {
     if (!needsSales) return empty('NO_ACCESS')
     return empty(identity.status === 'AUTH_REQUIRED' ? 'AUTH_FAILED' : 'IDENTITY_BLOCKED', identity.message)
@@ -197,7 +219,7 @@ async function loadLiveStaffPos(args: {
       lookups: needsLookups ? '1' : '0',
       sales: needsSales ? '1' : '0',
     },
-    fingerprint: swiftPosConnectionFingerprint(venue),
+    fingerprint: args.resolved.context.fingerprint,
   })
   const loaded = await swiftPosLiveStaffCache.getOrLoad(
     cacheKey,
@@ -207,7 +229,7 @@ async function loadLiveStaffPos(args: {
         let sales: LiveStaffSalesInput | null = null
         let fetchedAt: string | null = null
         if (needsSales) {
-          const report = await fetchClerkSales(linked.connection, dayKey, dayKey)
+          const report = await fetchClerkSales(linked, dayKey, dayKey)
           fetchedAt = new Date().toISOString()
           sales = {
             rows: report.rows,
@@ -222,7 +244,7 @@ async function loadLiveStaffPos(args: {
         let lookups: LiveStaffClerkInput[] | null = null
         if (needsLookups) {
           try {
-            lookups = parseClerks(await fetchLookups(linked.connection))
+            lookups = parseClerks(await fetchLookups(linked))
           } catch {
             lookups = null
           }
@@ -268,17 +290,24 @@ interface LiveStaffClockStaffRow {
 
 async function loadLiveStaffTimeClock(args: {
   venue: PosVenue
+  resolved: ResolvedSwiftPosVenue
   dayKey: string
   timezone: string
   refresh: boolean
   now: Date
   staff: readonly LiveStaffClockStaffRow[]
 }): Promise<SwiftPosLiveStaffClocks> {
-  const linked = swiftPosConnectionFromVenue(args.venue)
+  if (!args.resolved.ok) {
+    return {
+      clocks: [],
+      timeClock: { status: 'UNAVAILABLE', message: args.resolved.error },
+    }
+  }
+  const linked = args.resolved.context.connection
   return loadSwiftPosLiveStaffClocks({
     venueId: args.venue.id,
-    connection: linked?.connection ?? null,
-    fingerprint: linked ? swiftPosConnectionFingerprint(args.venue) : '',
+    connection: linked,
+    fingerprint: linked ? args.resolved.context.fingerprint : '',
     timezone: args.timezone,
     dayKey: args.dayKey,
     staff: args.staff.map((person) => ({
@@ -302,18 +331,14 @@ export async function loadLiveStaffDashboard(
 ): Promise<LiveStaffView | null> {
   const venue = await prisma.venue.findUnique({
     where: { id: input.venueId },
-    select: {
-      id: true,
-      name: true,
-      timezone: true,
-      swiftPosBaseUrl: true,
-      swiftPosAuthMode: true,
-      swiftPosAuthToken: true,
-    },
+    select: SWIFTPOS_CONSUMER_SELECT,
   })
   if (!venue) return null
 
   const access = await getLiveStaffAccess(input.session, venue.id)
+  const resolved = await resolveSwiftPosVenue(venue.id, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
   const timezone = venue.timezone?.trim() || 'Pacific/Auckland'
   const now = input.now ?? new Date()
   const dayKey = localDateKey(now, timezone)
@@ -332,7 +357,7 @@ export async function loadLiveStaffDashboard(
     needClocks ? loadClockRows(venue.id, dayStart, dayEnd) : Promise.resolve(null),
     needRoster ? loadShiftRows(venue.id, todayDate) : Promise.resolve(null),
     staffRowsPromise,
-    loadLiveStaffPos({ venue, dayKey, access, refresh: input.refresh === true }),
+    loadLiveStaffPos({ venue, resolved, dayKey, access, refresh: input.refresh === true }),
     // SwiftPOS clocks are read-only and fetched only for team.clocks.view
     // viewers; the read is independent of the sales/lookups call so either
     // failure leaves the other intact (#419).
@@ -340,6 +365,7 @@ export async function loadLiveStaffDashboard(
       ? staffRowsPromise.then((rows) =>
           loadLiveStaffTimeClock({
             venue,
+            resolved,
             dayKey,
             timezone,
             refresh: input.refresh === true,
