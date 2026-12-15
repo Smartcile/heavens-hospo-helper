@@ -33,6 +33,10 @@ import {
 } from '@/lib/swiftpos-auth.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import {
+  loadSwiftPosLiveStaffClocks,
+  type SwiftPosLiveStaffClocks,
+} from '@/lib/swiftpos-timeclock.server'
+import {
   fetchClerkSales,
   fetchLookups,
   isSwiftPosAuthFailure,
@@ -255,6 +259,39 @@ async function loadLiveStaffPos(args: {
   return loaded.value
 }
 
+interface LiveStaffClockStaffRow {
+  id: string
+  firstName: string
+  lastName: string
+  swiftPosId: string | null
+}
+
+async function loadLiveStaffTimeClock(args: {
+  venue: PosVenue
+  dayKey: string
+  timezone: string
+  refresh: boolean
+  now: Date
+  staff: readonly LiveStaffClockStaffRow[]
+}): Promise<SwiftPosLiveStaffClocks> {
+  const linked = swiftPosConnectionFromVenue(args.venue)
+  return loadSwiftPosLiveStaffClocks({
+    venueId: args.venue.id,
+    connection: linked?.connection ?? null,
+    fingerprint: linked ? swiftPosConnectionFingerprint(args.venue) : '',
+    timezone: args.timezone,
+    dayKey: args.dayKey,
+    staff: args.staff.map((person) => ({
+      id: person.id,
+      firstName: person.firstName,
+      lastName: person.lastName,
+      swiftPosId: person.swiftPosId,
+    })),
+    force: args.refresh,
+    now: args.now,
+  })
+}
+
 /**
  * Load the live staff view for one resolved venue. Returns `null` when the
  * venue does not exist. Permission stripping happens here, server-side, at the
@@ -286,13 +323,31 @@ export async function loadLiveStaffDashboard(
 
   const needClocks = access.clocks || access.wages || access.pos
   const needRoster = access.roster
-  const needStaff = access.wages || access.pos || access.staff
+  // team.clocks.view also needs staff rows now: SwiftPOS clocks match clerks on
+  // `Staff.swiftPosId` and resolve the HOSPO rate server-side (#419).
+  const needStaff = access.wages || access.pos || access.staff || access.clocks
 
-  const [clockRows, shiftRows, staffRows, pos] = await Promise.all([
+  const staffRowsPromise = needStaff ? loadStaffRows(venue.id) : Promise.resolve(null)
+  const [clockRows, shiftRows, staffRows, pos, timeClockRead] = await Promise.all([
     needClocks ? loadClockRows(venue.id, dayStart, dayEnd) : Promise.resolve(null),
     needRoster ? loadShiftRows(venue.id, todayDate) : Promise.resolve(null),
-    needStaff ? loadStaffRows(venue.id) : Promise.resolve(null),
+    staffRowsPromise,
     loadLiveStaffPos({ venue, dayKey, access, refresh: input.refresh === true }),
+    // SwiftPOS clocks are read-only and fetched only for team.clocks.view
+    // viewers; the read is independent of the sales/lookups call so either
+    // failure leaves the other intact (#419).
+    access.clocks
+      ? staffRowsPromise.then((rows) =>
+          loadLiveStaffTimeClock({
+            venue,
+            dayKey,
+            timezone,
+            refresh: input.refresh === true,
+            now,
+            staff: rows ?? [],
+          }),
+        )
+      : Promise.resolve(null),
   ])
 
   const staffPeople: LiveStaffPerson[] = (staffRows ?? []).map((person) => ({
@@ -360,6 +415,8 @@ export async function loadLiveStaffDashboard(
     sales: access.pos ? pos.sales : null,
     lookups: access.staff ? pos.lookups : null,
     access,
+    swiftPosClocks: access.clocks ? (timeClockRead?.clocks ?? []) : [],
+    timeClock: access.clocks ? (timeClockRead?.timeClock ?? null) : null,
   })
   const stripped = stripLiveStaffView(built, access)
   const result: LiveStaffView = {
@@ -368,5 +425,6 @@ export async function loadLiveStaffDashboard(
     fetchedAt: access.pos ? pos.fetchedAt : null,
   }
   if (access.pos && pos.posMessage) result.posMessage = pos.posMessage
+  if (access.clocks && timeClockRead) result.timeClock = timeClockRead.timeClock
   return result
 }

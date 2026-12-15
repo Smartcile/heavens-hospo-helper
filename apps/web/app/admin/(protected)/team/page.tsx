@@ -4,6 +4,8 @@ import { cookies } from 'next/headers'
 import { prisma } from '@hospo-ops/db'
 import { resolveAccess } from '@/lib/permissions'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
+import { getTodayDate } from '@/lib/utils'
+import { formatDateKey } from '@/lib/scheduling'
 import { TeamClient } from '@/components/admin/TeamClient'
 
 export default async function TeamPage() {
@@ -33,11 +35,23 @@ export default async function TeamPage() {
     grants: grants.map((g) => g.permissionKey),
   }
 
+  // Venue-local today for the Clocks tab (#419). Absent under ALL VENUES so the
+  // client falls back to the device-local day.
+  let venueToday: string | undefined
+  if (pageVenueId) {
+    const venue = await prisma.venue.findUnique({
+      where: { id: pageVenueId },
+      select: { timezone: true },
+    })
+    venueToday = formatDateKey(getTodayDate(venue?.timezone ?? undefined))
+  }
+
   return (
     <TeamClient
       role={session.user.role}
       sessionVenueId={session.user.venueId}
       defaultVenueId={pageVenueId}
+      venueToday={venueToday}
       canEditAvailability={canEditAvailability}
       canViewStaffBreaches={resolveAccess(access, 'team.staffbreaches.view')}
       canCreateStaffBreaches={resolveAccess(access, 'team.staffbreaches.create')}

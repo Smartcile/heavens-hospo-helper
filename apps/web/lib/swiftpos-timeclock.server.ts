@@ -21,14 +21,27 @@
 import { prisma } from '@hospo-ops/db'
 import { resolveClockPosition } from '@/lib/clock-position.server'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
-import type { SwiftPosConnection } from '@/lib/swiftpos-connection'
+import type {
+  LiveStaffSwiftPosClockInput,
+  LiveStaffTimeClockState,
+} from '@/lib/live-staff'
+import {
+  SWIFTPOS_AUTH_FAILED_MESSAGE,
+  type SwiftPosConnection,
+} from '@/lib/swiftpos-connection'
+import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import {
   SWIFTPOS_TIMECLOCK_CACHE_TTL_MS,
   swiftPosTimeClockCache,
 } from '@/lib/swiftpos-route-cache.server'
-import { fetchTimeClock } from '@/lib/swiftpos.server'
+import {
+  SwiftPosHttpError,
+  fetchTimeClock,
+  isSwiftPosAuthFailure,
+} from '@/lib/swiftpos.server'
 import {
   classifyTimeClockReport,
+  clockingKey,
   planTimeClockImport,
   type ExistingTimeClockImportRow,
   type SwiftPosClockStaffRef,
@@ -84,19 +97,31 @@ interface CachedTimeClockRead {
   fetchedAt: number
 }
 
+export interface FetchSwiftPosTimeClockReportInput {
+  venueId: string
+  connection: SwiftPosConnection
+  fingerprint: string
+  from: string
+  to: string
+  /** Manual refresh — bypass the vendor cache (still single-flight). */
+  force?: boolean
+}
+
+export interface SwiftPosTimeClockReportRead {
+  report: SwiftPosTimeClockReport
+  fetchedAt: number
+  cached: boolean
+}
+
 /**
- * Load live Touch clocks (read-only) and idempotently import committed rows.
- * Guards (session, permission, venue scope, identity) run in the route BEFORE
- * this loader, so a cache hit can never skip them.
- *
- * Vendor fetch/network errors propagate as-is (the route maps them through
- * `swiftPosFailureResponse`). Local DB/import failures throw
- * `SwiftPosTimeClockImportError` so the route returns a generic 500 instead of
- * mislabelling them as SwiftDOSnet reachability errors.
+ * Shared cached read of SwiftDOSnet `GET /api/timeclock` (#397/#419) — one
+ * 15 s fingerprint-keyed cache entry (`swiftpos:timeclock`) shared by the
+ * Clocks tab import and the LIVE_STAFF widget's read-only lookup. Failures are
+ * never cached; `force` bypasses a hit but still stores the fresh result.
  */
-export async function loadSwiftPosTimeClock(
-  input: LoadSwiftPosTimeClockInput,
-): Promise<LoadedSwiftPosTimeClock> {
+export async function fetchSwiftPosTimeClockReport(
+  input: FetchSwiftPosTimeClockReportInput,
+): Promise<SwiftPosTimeClockReportRead> {
   const cacheKey = buildCacheKey({
     scope: 'swiftpos:timeclock',
     venueId: input.venueId,
@@ -112,7 +137,170 @@ export async function loadSwiftPosTimeClock(
     },
     { force: input.force === true },
   )
-  const { report, fetchedAt } = loaded.value
+  return {
+    report: loaded.value.report,
+    fetchedAt: loaded.value.fetchedAt,
+    cached: loaded.cached,
+  }
+}
+
+export const SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE =
+  'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD'
+
+export interface LoadSwiftPosLiveStaffClocksInput {
+  venueId: string
+  /** Null when the venue has no SwiftDOSnet URL configured. */
+  connection: SwiftPosConnection | null
+  fingerprint: string
+  timezone: string
+  /** Venue-local YYYY-MM-DD — both `from` and `to` are this day (#419 decision). */
+  dayKey: string
+  /** Already-loaded venue staff rows (matched by `Staff.swiftPosId`). */
+  staff: readonly SwiftPosClockStaffRef[]
+  force?: boolean
+  now?: Date
+}
+
+export interface SwiftPosLiveStaffClocks {
+  clocks: LiveStaffSwiftPosClockInput[]
+  timeClock: LiveStaffTimeClockState
+}
+
+/**
+ * Read-only SwiftPOS clocks for the LIVE_STAFF widget (#419).
+ *
+ * Runs the identity guard, then one cached `GET /api/timeclock?from=day&to=day`
+ * read, and maps matched live Touch clocks + matched open committed rows into
+ * the widget's clock inputs. It NEVER imports rows, resolves positions or
+ * writes `TimeClock` (no local mutations at all). Failures become a widget
+ * status — never a throw — and never include tokens or base URLs.
+ *
+ * Open committed rows are fetched for the venue-local today only: an open
+ * committed shift that started before local midnight is not included (live
+ * Touch clocks are not date-clipped).
+ */
+export async function loadSwiftPosLiveStaffClocks(
+  input: LoadSwiftPosLiveStaffClocksInput,
+): Promise<SwiftPosLiveStaffClocks> {
+  if (!input.connection) {
+    return { clocks: [], timeClock: { status: 'NOT_CONNECTED', message: null } }
+  }
+  try {
+    const identity = await resolveSwiftPosIdentity(input.connection)
+    if (!identity.canProceed) {
+      return {
+        clocks: [],
+        timeClock: {
+          status: identity.status === 'AUTH_REQUIRED' ? 'AUTH_FAILED' : 'IDENTITY_BLOCKED',
+          message: identity.message,
+        },
+      }
+    }
+
+    const { report, fetchedAt } = await fetchSwiftPosTimeClockReport({
+      venueId: input.venueId,
+      connection: input.connection,
+      fingerprint: input.fingerprint,
+      from: input.dayKey,
+      to: input.dayKey,
+      force: input.force === true,
+    })
+    const now = input.now ?? new Date()
+    const classification = classifyTimeClockReport({
+      report,
+      staff: input.staff,
+      timezone: input.timezone,
+      from: input.dayKey,
+      to: input.dayKey,
+      now,
+    })
+
+    const clocks: LiveStaffSwiftPosClockInput[] = []
+    for (const row of classification.live) {
+      clocks.push({
+        key: clockingKey(row) ?? `${row.clerk}:${row.clockOn}`,
+        staffId: row.staffId,
+        source: row.source === 'snapshot' ? 'SNAPSHOT' : 'LIVE',
+        clockIn: row.clockOn,
+        breaksMinutes: row.breaksMinutes,
+        breakState: row.breakState === 'ON_BREAK' ? 'ON_BREAK' : 'WORKING',
+        breakSinceLocal: row.breakSinceLocal,
+        role: row.role,
+        locationName: row.locationName,
+        payRate: row.payRate,
+      })
+    }
+    for (const row of classification.pendingCommitted) {
+      clocks.push({
+        key: row.swiftPosClockId,
+        staffId: row.staffId,
+        source: 'COMMITTED',
+        clockIn: row.clockIn,
+        breaksMinutes: row.breaksMinutes,
+        breakState: row.breakState,
+        breakSinceLocal: row.breakSinceLocal,
+        role: row.role,
+        locationName: row.locationName,
+        payRate: row.payRate ?? null,
+      })
+    }
+
+    return {
+      clocks,
+      timeClock: {
+        status: 'OK',
+        message: null,
+        touchState: report.touchState,
+        touchNote: report.touchNote,
+        fetchedAt: new Date(fetchedAt).toISOString(),
+        liveCount: classification.live.length,
+        committedOpenCount: classification.pendingCommitted.length,
+        matchedCount: clocks.length,
+        truncatedLive: report.truncated.live,
+        unmatchedClerks: classification.unmatchedClerks,
+      },
+    }
+  } catch (error) {
+    if (error instanceof SwiftPosHttpError && error.status === 404) {
+      return {
+        clocks: [],
+        timeClock: { status: 'NOT_AVAILABLE', message: SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE },
+      }
+    }
+    if (isSwiftPosAuthFailure(error)) {
+      return {
+        clocks: [],
+        timeClock: { status: 'AUTH_FAILED', message: SWIFTPOS_AUTH_FAILED_MESSAGE },
+      }
+    }
+    return {
+      clocks: [],
+      timeClock: { status: 'UNAVAILABLE', message: 'COULD NOT REACH SWIFTDOSNET' },
+    }
+  }
+}
+
+/**
+ * Load live Touch clocks (read-only) and idempotently import committed rows.
+ * Guards (session, permission, venue scope, identity) run in the route BEFORE
+ * this loader, so a cache hit can never skip them.
+ *
+ * Vendor fetch/network errors propagate as-is (the route maps them through
+ * `swiftPosFailureResponse`). Local DB/import failures throw
+ * `SwiftPosTimeClockImportError` so the route returns a generic 500 instead of
+ * mislabelling them as SwiftDOSnet reachability errors.
+ */
+export async function loadSwiftPosTimeClock(
+  input: LoadSwiftPosTimeClockInput,
+): Promise<LoadedSwiftPosTimeClock> {
+  const { report, fetchedAt, cached } = await fetchSwiftPosTimeClockReport({
+    venueId: input.venueId,
+    connection: input.connection,
+    fingerprint: input.fingerprint,
+    from: input.from,
+    to: input.to,
+    force: input.force === true,
+  })
 
   try {
     const staff: SwiftPosClockStaffRef[] = await prisma.staff.findMany({
@@ -223,7 +411,7 @@ export async function loadSwiftPosTimeClock(
 
     return {
       fetchedAt,
-      cached: loaded.cached,
+      cached,
       touch: { state: report.touchState, note: report.touchNote },
       live: classification.live,
       liveTruncated: report.truncated.live,

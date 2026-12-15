@@ -32,6 +32,42 @@ export type LiveStaffPosStatus =
   | 'AUTH_FAILED'
   | 'UNAVAILABLE'
 
+export type LiveStaffClockSource = 'HOSPO' | 'SWIFTPOS'
+export type LiveStaffSwiftPosClockSource = 'LIVE' | 'SNAPSHOT' | 'COMMITTED'
+export type LiveStaffBreakState = 'WORKING' | 'ON_BREAK'
+
+export type LiveStaffTimeClockStatus =
+  | 'OK'
+  | 'NOT_CONNECTED'
+  | 'IDENTITY_BLOCKED'
+  | 'AUTH_FAILED'
+  | 'UNAVAILABLE'
+  | 'NOT_AVAILABLE'
+
+export type LiveStaffTouchState = 'live' | 'snapshot' | 'unavailable' | 'unknown'
+
+export interface LiveStaffTimeClockUnmatchedClerk {
+  clerk: string
+  clerkName: string | null
+  sources: ('live' | 'committed')[]
+  reason: 'UNMATCHED' | 'AMBIGUOUS' | 'MISSING_CLERK'
+  candidateCount: number
+}
+
+/** SwiftPOS timeclock read status surfaced on the widget (#419, clocks grant only). */
+export interface LiveStaffTimeClockState {
+  status: LiveStaffTimeClockStatus
+  message?: string | null
+  touchState?: LiveStaffTouchState | null
+  touchNote?: string | null
+  fetchedAt?: string | null
+  liveCount?: number
+  committedOpenCount?: number
+  matchedCount?: number
+  truncatedLive?: boolean
+  unmatchedClerks?: LiveStaffTimeClockUnmatchedClerk[]
+}
+
 export interface LiveStaffAccess {
   clocks: boolean
   roster: boolean
@@ -67,6 +103,13 @@ export interface LiveStaffClockedRow {
   clockInLocal: string
   elapsedHours: number
   paidHours: number
+  /** Which clock system the row came from (#419). */
+  source: LiveStaffClockSource
+  /** SwiftPOS Touch/committed source marker when `source === 'SWIFTPOS'`. */
+  posSource?: LiveStaffSwiftPosClockSource | null
+  breakState?: LiveStaffBreakState | null
+  breakSinceLocal?: string | null
+  locationName?: string | null
   /** Wage fields — omitted by `stripLiveStaffView` without team.payroll.view. */
   hourlyRate?: number | null
   estimatedCost?: number | null
@@ -139,6 +182,8 @@ export interface LiveStaffView {
   totals: LiveStaffTotals
   sales: LiveStaffSales | null
   unlinkedClerks?: number
+  /** SwiftPOS timeclock read state — present only with team.clocks.view (#419). */
+  timeClock?: LiveStaffTimeClockState | null
 }
 
 export interface LiveStaffPositionRef {
@@ -206,6 +251,21 @@ export interface LiveStaffClerkInput {
   name: string
 }
 
+/** SwiftPOS live / open-committed clock fed into the live-staff view (#419). */
+export interface LiveStaffSwiftPosClockInput {
+  id?: string | null
+  key?: string | null
+  staffId: string
+  source: LiveStaffSwiftPosClockSource
+  clockIn: Date | string | number
+  breaksMinutes?: number | null
+  breakState?: LiveStaffBreakState | null
+  breakSinceLocal?: string | null
+  role?: string | null
+  locationName?: string | null
+  payRate?: number | null
+}
+
 export interface BuildLiveStaffInput {
   venueId: string
   venueName: string
@@ -217,6 +277,8 @@ export interface BuildLiveStaffInput {
   sales?: LiveStaffSalesInput | null
   lookups?: LiveStaffClerkInput[] | null
   access?: LiveStaffAccess
+  swiftPosClocks?: LiveStaffSwiftPosClockInput[]
+  timeClock?: LiveStaffTimeClockState | null
 }
 
 function round2(value: number): number {
@@ -362,6 +424,99 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
   for (const clock of input.clocks ?? []) mergeStaff(clock.staff)
   for (const shift of input.shifts ?? []) mergeStaff(shift.staff)
 
+  const SOURCE_PRIORITY: Record<LiveStaffSwiftPosClockSource, number> = {
+    LIVE: 3,
+    SNAPSHOT: 2,
+    COMMITTED: 1,
+  }
+  const isSwiftPosSource = (value: unknown): value is LiveStaffSwiftPosClockSource =>
+    value === 'LIVE' || value === 'SNAPSHOT' || value === 'COMMITTED'
+  const isActiveLocalClock = (clock: LiveStaffClockInput): boolean => {
+    const clockOut = toDate(clock.clockOut)
+    return (
+      clockOut === null &&
+      (clock.isActive === undefined || clock.isActive === null || clock.isActive === true)
+    )
+  }
+  // SwiftPOS clocks carry no HOSPO position id; when the vendor role name
+  // matches exactly one HOSPO position, resolve the full StaffPosition →
+  // Position → Staff ladder for that position, else use the person's base Staff
+  // rate. The vendor payRate is only a fallback when this resolves null.
+  const hospoRateForSwiftPos = (
+    staff: LiveStaffPerson | undefined,
+    vendorRole: string | null | undefined,
+  ): number | null => {
+    const roleKey = vendorRole?.trim().toUpperCase()
+    if (roleKey) {
+      const matches = (staff?.positions ?? []).filter(
+        (position) => position.positionName?.trim().toUpperCase() === roleKey,
+      )
+      if (matches.length === 1) return rateForStaff(staff, matches[0].positionId, null)
+    }
+    return rateForStaff(staff, null, null)
+  }
+
+  // SwiftPOS clocks (#419): a local active HOSPO clock always wins for the
+  // same person; duplicate vendor keys collapse preferring LIVE/SNAPSHOT over
+  // COMMITTED; at most one SwiftPOS row per staff member survives.
+  const localActiveStaffIds = new Set<string>()
+  for (const clock of input.clocks ?? []) {
+    if (isActiveLocalClock(clock)) localActiveStaffIds.add(clock.staffId)
+  }
+
+  interface PreparedSwiftPosClock {
+    row: LiveStaffSwiftPosClockInput
+    staffId: string
+    source: LiveStaffSwiftPosClockSource
+    start: Date
+    id: string
+    key: string
+  }
+  const preferSwiftPos = (
+    candidate: PreparedSwiftPosClock,
+    existing: PreparedSwiftPosClock,
+  ): boolean => {
+    const priority = SOURCE_PRIORITY[candidate.source] - SOURCE_PRIORITY[existing.source]
+    if (priority !== 0) return priority > 0
+    const startDelta = candidate.start.getTime() - existing.start.getTime()
+    if (startDelta !== 0) return startDelta < 0
+    return candidate.id < existing.id
+  }
+  const swiftPosByKey = new Map<string, PreparedSwiftPosClock>()
+  for (const row of input.swiftPosClocks ?? []) {
+    const staffId = String(row.staffId ?? '').trim()
+    if (!staffId) continue
+    if (localActiveStaffIds.has(staffId)) continue
+    if (!isSwiftPosSource(row.source)) continue
+    const start = toDate(row.clockIn)
+    if (!start) continue
+    const vendorKey = String(row.key ?? row.id ?? '').trim()
+    const key = vendorKey || `${staffId}:${start.toISOString()}`
+    const prefix = row.source === 'COMMITTED' ? 'swiftpos:committed' : 'swiftpos:live'
+    const candidate: PreparedSwiftPosClock = {
+      row,
+      staffId,
+      source: row.source,
+      start,
+      id: `${prefix}:${key}`,
+      key,
+    }
+    const existing = swiftPosByKey.get(key)
+    if (!existing || preferSwiftPos(candidate, existing)) swiftPosByKey.set(key, candidate)
+  }
+  const swiftPosByStaff = new Map<string, PreparedSwiftPosClock>()
+  for (const candidate of swiftPosByKey.values()) {
+    const existing = swiftPosByStaff.get(candidate.staffId)
+    if (!existing || preferSwiftPos(candidate, existing)) {
+      swiftPosByStaff.set(candidate.staffId, candidate)
+    }
+  }
+  const swiftPosSurvivors = [...swiftPosByStaff.values()].sort(
+    (a, b) =>
+      a.start.getTime() - b.start.getTime() ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  )
+
   interface SessionInfo {
     clock: LiveStaffClockInput
     staffId: string
@@ -373,6 +528,12 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     breaksMinutes: number
     rate: number | null
     paidMsInDay: number
+    source: LiveStaffClockSource
+    posSource: LiveStaffSwiftPosClockSource | null
+    breakState: LiveStaffBreakState | null
+    breakSinceLocal: string | null
+    locationName: string | null
+    roleOverride: string | null
   }
 
   const sessions: SessionInfo[] = []
@@ -400,8 +561,59 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
       breaksMinutes,
       rate,
       paidMsInDay,
+      source: 'HOSPO',
+      posSource: null,
+      breakState: null,
+      breakSinceLocal: null,
+      locationName: null,
+      roleOverride: null,
     })
     staffActualMs.set(clock.staffId, (staffActualMs.get(clock.staffId) ?? 0) + paidMsInDay)
+  }
+
+  // SwiftPOS clocks feed the same session pipeline (active, clockOut null,
+  // clipped to today with completed breaks deducted). The HOSPO rate wins;
+  // the vendor payRate is a fallback only when HOSPO resolves null.
+  for (const candidate of swiftPosSurvivors) {
+    const row = candidate.row
+    const startMs = candidate.start.getTime()
+    const breaksMinutes = Math.max(0, safeNumber(row.breaksMinutes))
+    const staff = staffById.get(candidate.staffId)
+    const hospoRate = hospoRateForSwiftPos(staff, row.role)
+    const vendorRate =
+      typeof row.payRate === 'number' && Number.isFinite(row.payRate) ? row.payRate : null
+    const rate = hospoRate ?? vendorRate
+    const paidMsInDay = paidMsInWindow(startMs, nowMs, breaksMinutes, dayStartMs, dayEndMs)
+    const clock: LiveStaffClockInput = {
+      id: candidate.id,
+      staffId: candidate.staffId,
+      clockIn: candidate.start,
+      clockOut: null,
+      isActive: true,
+      breaksMinutes,
+    }
+    sessions.push({
+      clock,
+      staffId: candidate.staffId,
+      staff,
+      start: candidate.start,
+      startMs,
+      endMs: nowMs,
+      active: true,
+      breaksMinutes,
+      rate,
+      paidMsInDay,
+      source: 'SWIFTPOS',
+      posSource: candidate.source,
+      breakState: row.breakState ?? null,
+      breakSinceLocal: row.breakSinceLocal ?? null,
+      locationName: row.locationName?.trim() || null,
+      roleOverride: row.role?.trim() || null,
+    })
+    staffActualMs.set(
+      candidate.staffId,
+      (staffActualMs.get(candidate.staffId) ?? 0) + paidMsInDay,
+    )
   }
 
   const sessionsByStaff = new Map<string, SessionInfo[]>()
@@ -496,8 +708,11 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
         overlaps(session.startMs, nowMs, info.startMs, info.endMs),
       )
       const flags: LiveStaffClockFlag[] = overlapsAny ? [] : ['OUTSIDE_ROSTER']
-      const role = roleNameFor(staff, session.clock.positionId, session.clock.position?.name)
-      return {
+      const role =
+        session.source === 'SWIFTPOS'
+          ? roleNameFor(staff, null, session.roleOverride)
+          : roleNameFor(staff, session.clock.positionId, session.clock.position?.name)
+      const row: LiveStaffClockedRow = {
         id: session.clock.id,
         staffId: session.staffId,
         name: fullName(staff) || 'UNKNOWN',
@@ -506,10 +721,18 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
         clockInLocal: formatLocalClock(session.startMs, timezone),
         elapsedHours: round2(elapsedMs / HOUR_MS),
         paidHours: round2(paidMs / HOUR_MS),
+        source: session.source,
+        flags,
         hourlyRate: session.rate,
         estimatedCost: session.rate === null ? null : round2((paidMs / HOUR_MS) * session.rate),
-        flags,
       }
+      if (session.source === 'SWIFTPOS') {
+        row.posSource = session.posSource
+        row.breakState = session.breakState
+        row.breakSinceLocal = session.breakSinceLocal
+        row.locationName = session.locationName
+      }
+      return row
     })
 
   const rosteredHoursRaw = shiftInfos.reduce((sum, info) => sum + info.paidHours, 0)
@@ -619,7 +842,30 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     sales,
   }
   if (unlinkedClerks !== undefined) view.unlinkedClerks = unlinkedClerks
+  if (input.timeClock) view.timeClock = copyTimeClockState(input.timeClock)
   return view
+}
+
+function copyTimeClockState(state: LiveStaffTimeClockState): LiveStaffTimeClockState {
+  const out: LiveStaffTimeClockState = { status: state.status }
+  if (state.message !== undefined) out.message = state.message ?? null
+  if (state.touchState !== undefined) out.touchState = state.touchState ?? null
+  if (state.touchNote !== undefined) out.touchNote = state.touchNote ?? null
+  if (state.fetchedAt !== undefined) out.fetchedAt = state.fetchedAt ?? null
+  if (state.liveCount !== undefined) out.liveCount = state.liveCount
+  if (state.committedOpenCount !== undefined) out.committedOpenCount = state.committedOpenCount
+  if (state.matchedCount !== undefined) out.matchedCount = state.matchedCount
+  if (state.truncatedLive !== undefined) out.truncatedLive = state.truncatedLive
+  if (state.unmatchedClerks !== undefined) {
+    out.unmatchedClerks = state.unmatchedClerks.map((clerk) => ({
+      clerk: clerk.clerk,
+      clerkName: clerk.clerkName,
+      sources: [...clerk.sources],
+      reason: clerk.reason,
+      candidateCount: clerk.candidateCount,
+    }))
+  }
+  return out
 }
 
 /**
@@ -646,8 +892,13 @@ export function stripLiveStaffView(view: LiveStaffView, access: LiveStaffAccess)
           clockInLocal: row.clockInLocal,
           elapsedHours: row.elapsedHours,
           paidHours: row.paidHours,
+          source: row.source === 'SWIFTPOS' ? 'SWIFTPOS' : 'HOSPO',
           flags: [...row.flags],
         }
+        if ('posSource' in row) base.posSource = row.posSource ?? null
+        if ('breakState' in row) base.breakState = row.breakState ?? null
+        if ('breakSinceLocal' in row) base.breakSinceLocal = row.breakSinceLocal ?? null
+        if ('locationName' in row) base.locationName = row.locationName ?? null
         if (access.wages) {
           base.hourlyRate = row.hourlyRate ?? null
           base.estimatedCost = row.estimatedCost ?? null
@@ -730,6 +981,7 @@ export function stripLiveStaffView(view: LiveStaffView, access: LiveStaffAccess)
   if (access.staff && typeof view.unlinkedClerks === 'number') {
     out.unlinkedClerks = view.unlinkedClerks
   }
+  if (access.clocks && view.timeClock) out.timeClock = copyTimeClockState(view.timeClock)
   return out
 }
 
@@ -798,6 +1050,73 @@ function normaliseSales(raw: unknown): LiveStaffSales | null {
   }
 }
 
+function normaliseTimeClockState(raw: unknown): LiveStaffTimeClockState | null {
+  if (!isRecord(raw)) return null
+  const statusRaw = text(raw.status).toUpperCase()
+  const status: LiveStaffTimeClockStatus =
+    statusRaw === 'OK' ||
+    statusRaw === 'NOT_CONNECTED' ||
+    statusRaw === 'IDENTITY_BLOCKED' ||
+    statusRaw === 'AUTH_FAILED' ||
+    statusRaw === 'UNAVAILABLE' ||
+    statusRaw === 'NOT_AVAILABLE'
+      ? statusRaw
+      : 'UNAVAILABLE'
+  const state: LiveStaffTimeClockState = { status }
+  if ('message' in raw) {
+    state.message =
+      typeof raw.message === 'string' && raw.message.trim() ? raw.message.trim() : null
+  }
+  if ('touchState' in raw) {
+    const touchRaw = text(raw.touchState).toLowerCase()
+    state.touchState =
+      touchRaw === 'live' ||
+      touchRaw === 'snapshot' ||
+      touchRaw === 'unavailable' ||
+      touchRaw === 'unknown'
+        ? touchRaw
+        : null
+  }
+  if ('touchNote' in raw) {
+    state.touchNote =
+      typeof raw.touchNote === 'string' && raw.touchNote.trim() ? raw.touchNote.trim() : null
+  }
+  if ('fetchedAt' in raw) {
+    state.fetchedAt =
+      typeof raw.fetchedAt === 'string' && raw.fetchedAt.trim() ? raw.fetchedAt.trim() : null
+  }
+  if ('liveCount' in raw) state.liveCount = num(raw.liveCount)
+  if ('committedOpenCount' in raw) state.committedOpenCount = num(raw.committedOpenCount)
+  if ('matchedCount' in raw) state.matchedCount = num(raw.matchedCount)
+  if ('truncatedLive' in raw) state.truncatedLive = raw.truncatedLive === true
+  if (Array.isArray(raw.unmatchedClerks)) {
+    state.unmatchedClerks = raw.unmatchedClerks.flatMap((entry) => {
+      if (!isRecord(entry)) return []
+      const reasonRaw = text(entry.reason).toUpperCase()
+      const reason: LiveStaffTimeClockUnmatchedClerk['reason'] =
+        reasonRaw === 'AMBIGUOUS' || reasonRaw === 'MISSING_CLERK' ? reasonRaw : 'UNMATCHED'
+      const sources = Array.isArray(entry.sources)
+        ? entry.sources.filter((source): source is 'live' | 'committed' =>
+            source === 'live' || source === 'committed',
+          )
+        : []
+      return [
+        {
+          clerk: text(entry.clerk),
+          clerkName:
+            typeof entry.clerkName === 'string' && entry.clerkName.trim()
+              ? entry.clerkName.trim()
+              : null,
+          sources,
+          reason,
+          candidateCount: num(entry.candidateCount),
+        },
+      ]
+    })
+  }
+  return state
+}
+
 function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
   const accessRaw = isRecord(o.access) ? o.access : {}
   const access: LiveStaffAccess = {
@@ -819,9 +1138,34 @@ function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
           clockInLocal: text(entry.clockInLocal),
           elapsedHours: num(entry.elapsedHours),
           paidHours: num(entry.paidHours),
+          source: text(entry.source).toUpperCase() === 'SWIFTPOS' ? 'SWIFTPOS' : 'HOSPO',
           flags: Array.isArray(entry.flags)
             ? entry.flags.filter((flag): flag is LiveStaffClockFlag => flag === 'OUTSIDE_ROSTER')
             : [],
+        }
+        if ('posSource' in entry) {
+          const posSource = text(entry.posSource).toUpperCase()
+          row.posSource =
+            posSource === 'LIVE' || posSource === 'SNAPSHOT' || posSource === 'COMMITTED'
+              ? posSource
+              : null
+        }
+        if ('breakState' in entry) {
+          const breakState = text(entry.breakState).toUpperCase()
+          row.breakState =
+            breakState === 'WORKING' || breakState === 'ON_BREAK' ? breakState : null
+        }
+        if ('breakSinceLocal' in entry) {
+          row.breakSinceLocal =
+            typeof entry.breakSinceLocal === 'string' && entry.breakSinceLocal.trim()
+              ? entry.breakSinceLocal.trim()
+              : null
+        }
+        if ('locationName' in entry) {
+          row.locationName =
+            typeof entry.locationName === 'string' && entry.locationName.trim()
+              ? entry.locationName.trim()
+              : null
         }
         if ('hourlyRate' in entry) row.hourlyRate = numOrNull(entry.hourlyRate)
         if ('estimatedCost' in entry) row.estimatedCost = numOrNull(entry.estimatedCost)
@@ -889,6 +1233,8 @@ function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
   if (typeof o.unlinkedClerks === 'number' && Number.isFinite(o.unlinkedClerks)) {
     view.unlinkedClerks = o.unlinkedClerks
   }
+  const timeClock = normaliseTimeClockState(o.timeClock)
+  if (timeClock) view.timeClock = timeClock
   return view
 }
 
