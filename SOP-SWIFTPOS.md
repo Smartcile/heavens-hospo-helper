@@ -4,9 +4,10 @@
 > health strip, `/api/health` → `/api/status` fallback, daily 04:00 check,
 > dashboard ATTENTION), PR 3 (multi-location / multi-terminal sales reports) and
 > PR 5 (Bearer auth client — token storage, header injection, 401/403 mapping,
-> rotation) are built. The networking runbook (PR 4) is parked pending the
-> owner's connectivity design. This file is the HHH half of the integration
-> contract — see **Ownership** below.
+> rotation) are built. **Tailscale (WireGuard-based) is the chosen private
+> transport**; PR 4's WireGuard/SSH design is superseded by the onboarding in
+> §8. #221 stays open only for its own Stage 2 close-out. This file is the HHH
+> half of the integration contract — see **Ownership** below.
 
 ---
 
@@ -29,8 +30,9 @@ The integration has two halves, and neither repository commits to the other.
 - No shared files, env, credentials or database. The only shared secret is the
   HHH token: created/validated in SwiftDOSnet, stored **encrypted** in HHH.
 - HHH agents never edit the SwiftDOSnet checkout, and vice versa.
-- **TODO:** record the contract URL here once the SwiftDOSnet
-  `docs/hhh-integration.md` PR opens.
+- **Contract URL:** `https://github.com/Smartcile/SwiftDOSnet/blob/main/docs/hhh-integration.md`
+  (private repo — access required). The canonical copy still lives only in the
+  SwiftDOSnet repo; this link is a pointer, never a mirror.
 
 ---
 
@@ -285,10 +287,16 @@ HHH is an **API-only** consumer:
 
 - never point the base URL at the SwiftDOSnet GUI (`/`) — it exposes Docker
   controls;
-- never put a Cloudflare Tunnel / Cloudflare sidecar in front of this link. The
-  approved private paths are a WireGuard peer, the SSH reverse tunnel + HHH-side
-  API-only proxy, or the relay-VPS fallback (packets only). A third-party edge
-  would terminate plain HTTP and see the bearer token;
+- never put a Cloudflare Tunnel / Cloudflare sidecar in front of this link.
+  Cloudflare terminates TLS at its edge, so it can see the bearer token and the
+  payload. **Tailscale is the chosen private transport** (WireGuard-based): the
+  payload stays end-to-end encrypted between the two nodes, and the coordination
+  service sees metadata only — run **Headscale** for self-hosted coordination if
+  a third party must not see that metadata. Alternative private paths remain
+  the SSH reverse tunnel + HHH-side API-only proxy or the relay-VPS fallback
+  (packets only);
+- the bearer token remains the credential and the **API-only filter remains
+  mandatory** on every path;
 - the token never goes in a query string, a URL, a log line or an error body.
 
 ---
@@ -359,9 +367,11 @@ stays mounted above the section tabs.
 ## 7 · HHH setup
 
 1. **Settings → SWIFT POS** (ADMIN or the venue's own manager).
-2. Enter the SwiftDOSnet **API-only** base URL, e.g.
-   `http://host.docker.internal:5080` (local Docker) or `http://10.88.0.2:5080`
-   (private WireGuard peer). Save.
+2. Enter the SwiftDOSnet **API-only** base URL:
+   `http://<venue-tailnet-ip>:<api-filter-port>` over the Tailscale tailnet
+   (the verified setup used `:8081`). Use
+   `http://host.docker.internal:5080` **only** for the local Docker Stage 0
+   path. Save.
 3. If SwiftDOSnet requires auth (`authMode: token`), set **AUTH MODE** to
    `TOKEN (BEARER)`, paste the `sdos_…` token and press **SAVE AUTH**. See §5.
 4. Press **TEST CONNECTION** in the status strip and confirm the target
@@ -370,33 +380,122 @@ stays mounted above the section tabs.
    the location/terminal filter list.
 5. SALES / STAFF SYNC / MENU LINKS / DOCKETS work as before.
 
+There is **no public hostname**. The base URL is the API-only filter endpoint on
+the tailnet; the SwiftDOSnet GUI is never reachable (loopback only,
+`ALLOW_LAN_CONTROL=0`) and the bearer token is the credential.
+
 **Never point HHH at the SwiftDOSnet GUI (`/`).** The GUI exposes
 Docker-socket controls; the base URL must be the API-only endpoint (a
 path-filtered reverse proxy or the API host/port). `localhost` inside the app
-container is the container itself — use `host.docker.internal` or the LAN/WG IP.
+container is the container itself — use `host.docker.internal` (local Stage 0)
+or the venue's tailnet IP.
 
 ---
 
-## 8 · Networking (PR 4 — parked)
+## 8 · Networking — Tailscale onboarding
 
-> PR 4 is parked pending the owner's connectivity research (the SwiftDOSnet host
-> is a Windows Docker Desktop NUC on the work network). Do **not** change
-> networking or SwiftDOSnet ports as part of the auth work. Existing constraints:
+**Tailscale (WireGuard-based) is the deployed private transport.** The link was
+smoke-tested over Tailscale on 2026-12-09 (#221): Tailscale (direct on the LAN)
+→ venue-side API-only nginx filter → SwiftDOSnet with `authMode: token`. There
+is **no public inbound** and no Cloudflare in front of the link.
 
-- Production must be private: WireGuard hub on the HHH host, spoke on the
-  SwiftDOSnet host (outbound only). No public/LAN exposure of SwiftDOSnet.
-- Do not add or remap a SwiftDOSnet port. If its compose keeps publishing
-  `0.0.0.0:5080`, the API-only guarantee lives on the HHH side (a path-filtered
-  reverse proxy) or in the SSH/tunnel design chosen by PR 4.
-- The hub needs the Docker-subnet `MASQUERADE` so the peer can reply to the
-  container's private source.
-- Relay fallback: a small VPS may be the WG hub; it forwards **packets only**
-  (never HTTP termination) and can see plain HTTP inside the tunnel — the
-  Bearer token mitigates, but direct is preferred.
-- Reachability gate before a live smoke test: `wg show` (handshake < 2 min),
-  ping the peer, then from the app container:
-  `wget -qO- --timeout=5 http://10.88.0.2:5080/api/version`.
-- Until the tunnel is proven, record the blocker rather than claiming a pass.
+### Topology and prerequisites
+
+- The HHH node and the venue SwiftDOSnet node (the Windows NUC) join one
+  **dedicated venue tailnet** — not a personal tailnet — so personal devices are
+  never on the POS network.
+- Tailnet traffic prefers a **direct** peer-to-peer path; when a direct path
+  cannot be established, Tailscale relays through **DERP**, which is still
+  end-to-end encrypted between the nodes. `tailscale status` and
+  `tailscale ping` show which path is in use.
+- **Coordination metadata caveat:** Tailscale's coordination service sees
+  connection metadata (node names, IPs, ports, when peers connect), not the
+  payload. For a no-third-party option, run **Headscale** (self-hosted
+  coordination) with the same ACLs.
+- Both nodes need Tailscale installed and **outbound** internet access to join
+  the tailnet. No public inbound is opened on the venue firewall.
+
+### 1. Install and join the tailnet (both nodes)
+
+On the HHH node and on the venue NUC:
+
+1. Install Tailscale and run `tailscale up`.
+2. Read each node's tailnet address with `tailscale ip -4` — a `100.64.0.0/10`
+   address. The venue's address is `<venue-tailnet-ip>`.
+3. Tag the nodes (or join with a **tagged auth key**): `tag:hhh` for the HHH
+   node and `tag:venue-swiftdosnet` for the venue node.
+4. In the tailnet ACL policy, grant HHH → venue **on the API-filter port only**
+   (`tag:hhh` → `tag:venue-swiftdosnet` TCP `<api-filter-port>`). No venue → HHH
+   grant is needed — SwiftDOSnet never connects back to HHH.
+
+### 2. Venue node (SwiftDOSnet + API-only filter)
+
+- Keep the SwiftDOSnet GUI bound to **loopback**; **never** enable
+  `ALLOW_LAN_CONTROL` (leave it at `0`). Do not expose the web port (5080)
+  publicly or on the tailnet.
+- Create the HHH token(s) vendor-side: a **read-scoped (least-privilege)**
+  token labelled `hhh-a` (and `hhh-b` for rotation) — enough for the API reads
+  HHH uses, and explicitly **403 on `/api/settings`** (see §8.5). See §5 for
+  rotation.
+- Run an **API-only nginx filter** container bound to
+  `<venue-tailnet-ip>:<api-filter-port>` (the verified setup used `:8081`) that
+  proxies **only `^/api/`** to SwiftDOSnet and answers **404 for `/` and
+  everything else**. The GUI is never reachable through the filter.
+- Keep the filter's files and compose override **outside the SwiftDOSnet
+  release files** so a kit/release upgrade does not remove them. A kit upgrade
+  or wizard restart can leave the filter container stopped — check it is
+  running after any upgrade (vendor wizard/self-test:
+  `Smartcile/SwiftDOSnet#61`). The auth-capable USB kit rebuild/verification is
+  tracked at `Smartcile/SwiftDOSnet#42` (with `#61` for the wizard/self-test).
+
+### 3. Windows Firewall (venue node)
+
+- **Required** for the verified setup: allow **inbound TCP `<api-filter-port>`**
+  from `100.64.0.0/10` (the Tailscale range) so the HHH node can reach the
+  filter. Do not publish the filter port beyond the tailnet range.
+- **Optional:** allow inbound **UDP 41641** to improve direct peer-to-peer
+  paths. Without it Tailscale relays via DERP (still encrypted) — this is a
+  path-quality hole, not a requirement.
+- Do **not** add an any-source (broad) inbound rule for the filter port — scope
+  it to `100.64.0.0/10` — and add no inbound rule for the SwiftDOSnet web port
+  (5080); never publish either publicly. No public inbound.
+
+### 4. HHH node
+
+- In **Settings → SWIFT POS**, set the base URL to
+  `http://<venue-tailnet-ip>:<api-filter-port>`, `AUTH MODE` to `TOKEN`, paste
+  the `hhh-a` token and **SAVE AUTH**, then **TEST CONNECTION**.
+- Expected on the test venue: identity `OK` with `AUTH TOKEN`; lookups
+  `2 LOCATIONS — 12 TERMINALS — 136 CLERKS`; `HEALTH: OK` (fresh sources); and
+  `GET /` through the filter → **404**. Counts vary by venue; the states are
+  what matter.
+
+### 5. Verification
+
+- From the HHH app container:
+  `wget -qO- --timeout=5 http://<venue-tailnet-ip>:<api-filter-port>/api/version`
+  answers the SwiftDOSnet identity JSON.
+- Through the filter: **no token** → **401** on `/api/lookups`; the **read
+  token** → **200** on `/api/lookups` and **403** on `/api/settings`; `/` →
+  **404**.
+- `/api/health` is fresh and the Settings strip is green / `AUTH TOKEN`.
+- **Failure/recovery:** stop the API-only filter container → TEST CONNECTION
+  shows `UNREACHABLE` and the strip goes red; restart it (or bring Tailscale
+  back up) → the strip returns to green. Tailscale down is also `UNREACHABLE`,
+  never a false `CONNECTED`.
+- **Token rotation:** follow §5 (`hhh-a` / `hhh-b`, save the new token before
+  removing the old one) — the strip stays green throughout.
+
+### Alternatives (fallbacks, not the deployed design)
+
+- **SSH reverse tunnel + HHH-side API-only proxy** — needs an SSH account and
+  host key on the NUC plus a separate HHH-side proxy.
+- **WireGuard hub/spoke** (the original PR 4 sketch) — hand-managed keys and hub
+  routing; superseded by Tailscale's onboarding, NAT traversal and ACLs.
+- **Relay VPS** (packets only, never HTTP termination) — fallback when no direct
+  path is possible.
+- **Cloudflare remains prohibited** (see §5): it terminates TLS at its edge and
+  would see the bearer token and payload.
 
 ---
 
@@ -426,22 +525,28 @@ container is the container itself — use `host.docker.internal` or the LAN/WG I
 - Break the link (stop SwiftDOSnet) and press TEST CONNECTION → red strip and,
   after the next dashboard load, a `SWIFT POS LINK — …` ATTENTION row.
 
-**Stage 1 — WireGuard, AUTH NONE.**
-- URL `http://10.88.0.2:5080`; repeat Stage 0; capture `wg show` and the
-  in-container `wget`.
+**Stage 1 — Tailscale, AUTH NONE.**
+- HHH points at `http://<venue-tailnet-ip>:<api-filter-port>` (API-only filter);
+  `tailscale ping` shows the path and `tailscale status` the peers. Repeat Stage
+  0; capture the in-container `wget` to `/api/version`, `/` → 404 and the
+  no-token 401.
 
-**Stage 2 — production, AUTH ON (PR 5 client built; blocked on vendor auth + the private path).**
+**Stage 2 — production, AUTH ON over the Tailscale API filter.**
 - Requires the SwiftDOSnet auth build, `authMode: token`, a valid Bearer token
-  and the chosen private path. The issue closes only after this stage passes.
-- Identity `OK`, the strip shows `AUTH TOKEN`, every surface answers; lookups,
-  sales, staff, menu-links and dockets use the token.
+  and the Tailscale API-only filter path (no public hostname). This stage
+  **passed** on 2026-12-09 (#221 smoke test); #221 remains open for its own
+  close-out only.
+- Evidence (2026-12-09 #221 smoke test): identity `OK` with `AUTH TOKEN`;
+  `/api/version`; no-token `401`; read-token scope — `200` on `/api/lookups`,
+  `403` on `/api/settings`; `/api/health` fresh; sales/staff/menu-links/dockets
+  all answer through the token; `/` returns `404` through the filter;
+  failure/recovery (filter stopped → `UNREACHABLE`/red, restarted → green);
+  rotation (`hhh-b` saved before `hhh-a` removed, no outage).
 - Prove the failure path with a wrong token: every surface returns
   `AUTH FAILED — CHECK THE SWIFTPOS TOKEN` (dockets pauses auto-refresh), not a
   generic 502 and not the vendor body.
-- Prove rotation: create `hhh-b`, save it in HHH (no outage), then remove
-  `hhh-a`; the strip stays green and the data routes keep answering.
-- Confirm the base URL is the API-only endpoint (never the GUI) and that no
-  Cloudflare sidecar fronts this link.
+- Confirm there is **no Cloudflare** in front of this link and the only path is
+  the tailnet API-only filter (no public inbound, GUI not reachable).
 
 Evidence: health JSON, request status codes, and screenshots. Test data only;
 no live venue data leaves the site.
@@ -453,8 +558,13 @@ no live venue data leaves the site.
 - Every POS call is **read-only**. Nothing writes to SwiftPOS or SwiftDOSnet;
   stock drawdown is a report, never a deduction (#116).
 - HHH supports `AUTH NONE` and `AUTH TOKEN`; production requires `AUTH TOKEN`
-  and the vendor's auth build. Keep the link private and never expose port 5080
-  publicly.
+  and the vendor's auth build. Keep the link private: Tailscale is the chosen
+  transport, the API-only filter is mandatory, and never expose SwiftDOSnet's
+  web port (5080) or GUI publicly. The token never goes in a query string, URL,
+  log or error body.
+- Tailscale payloads are end-to-end encrypted between the two nodes; the
+  coordination service sees metadata only. Use self-hosted Headscale for the
+  no-third-party option.
 - Sales/docket dates follow SwiftDOSnet's wall clock; the app assumes it matches
   the venue timezone.
 - A multi-location report is capped (16 calls, 4 at a time) and partial-aware.

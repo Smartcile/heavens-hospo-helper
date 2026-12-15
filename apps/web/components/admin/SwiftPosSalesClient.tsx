@@ -601,6 +601,16 @@ export function SwiftPosSalesClient({
           <span className="text-white"> /API/ANALYTICS/SALES </span> ENDPOINT. A POS SALE LINE MATCHES A PRODUCT VIA ITS
           <span className="text-white"> SWIFTPOS ID </span> (SET ON EACH PRODUCT&apos;S MENU-ITEM).
         </p>
+        <p className="font-mono text-2xs uppercase leading-tight">
+          <a
+            href="https://github.com/Smartcile/heavens-hospo-helper/blob/develop/SOP-SWIFTPOS.md"
+            target="_blank"
+            rel="noreferrer"
+            className="text-accent underline hover:text-white transition-colors"
+          >
+            TAILSCALE ONBOARDING + API-ONLY FILTER - SEE SOP-SWIFTPOS.MD SECTION 8
+          </a>
+        </p>
       </div>
 
       {/* Auth — the token is write-only; only the masked hint comes back. */}

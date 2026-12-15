@@ -69,7 +69,7 @@ Every triaged issue gets a clean title:
 [AREA] Short imperative description
 ```
 
-Areas: `[AVAILABILITY]`, `[ROSTER]`, `[TASKS]`, `[GUIDES]`, `[BOOKINGS]`, `[ORDERS]`, `[INVENTORY]`, `[EVENTS]`, `[SWIFTPOS]`, `[UI]`, `[OTHER]`.
+Areas: `[AVAILABILITY]`, `[ROSTER]`, `[TASKS]`, `[GUIDES]`, `[BOOKINGS]`, `[ORDERS]`, `[INVENTORY]`, `[EVENTS]`, `[SWIFTPOS]`, `[DASHBOARD]`, `[UI]`, `[OTHER]`.
 
 Keep it under 72 characters, sentence case, no full stop. For a group, every issue uses the same area prefix.
 
