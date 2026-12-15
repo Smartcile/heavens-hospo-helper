@@ -39,11 +39,12 @@ describe('StaffAccessDrawer', () => {
     render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={VENUES} activeVenueId="v1" onClose={() => {}} />)
     fireEvent.click(await screen.findByText('H&S OFFICER'))
 
-    // H&S OFFICER grants 9 compliance keys: tasks view/create/edit,
-    // deliveries view/create/edit, alerts view/raise/resolve.
+    // H&S OFFICER grants 13 compliance keys: tasks view/create/edit,
+    // deliveries view/create/edit, alerts view/raise/resolve and the four
+    // compliance.records keys (#398).
     const areaBlock = screen.getByText('COMPLIANCE').closest('div') as HTMLElement
     const checked = areaBlock.querySelectorAll('input[type="checkbox"]:checked')
-    expect(checked.length).toBe(9)
+    expect(checked.length).toBe(13)
   })
 
   it('saves the restricted flag and grants per venue', async () => {

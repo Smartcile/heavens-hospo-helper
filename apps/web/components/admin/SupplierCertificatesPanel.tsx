@@ -274,6 +274,7 @@ export function SupplierCertificatesPanel({ venueId, fixedSupplierId, fixedSuppl
               <Button size="sm" variant="ghost" onClick={() => setLookupOpen(true)} disabled={!venueId}>MPI LOOKUP</Button>
               <a
                 href={`/api/admin/food-safety/report/pdf?scope=suppliers&venueId=${encodeURIComponent(venueId ?? '')}`}
+                download
                 className="font-mono text-xs font-semibold uppercase tracking-wider border border-white bg-white text-black px-3 py-1.5 hover:bg-grey-light"
               >
                 ⬇ PDF

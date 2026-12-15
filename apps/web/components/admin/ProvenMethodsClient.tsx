@@ -169,6 +169,7 @@ export function ProvenMethodsClient({ role, sessionVenueId, defaultVenueId }: Pr
           <Button size="sm" onClick={openNew} disabled={!data?.canEdit || !venueId}>+ ADD METHOD</Button>
           <a
             href={`/api/admin/food-safety/report/pdf?scope=methods&venueId=${encodeURIComponent(venueId ?? '')}`}
+            download
             className="font-mono text-xs font-semibold uppercase tracking-wider border border-white bg-white text-black px-3 py-1.5 hover:bg-grey-light"
           >
             ⬇ PDF

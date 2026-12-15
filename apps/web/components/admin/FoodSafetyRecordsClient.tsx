@@ -158,6 +158,7 @@ export function FoodSafetyRecordsClient({ role, sessionVenueId, defaultVenueId }
           <Button size="sm" variant="ghost" onClick={openImport} disabled={!data?.canCreate || !venueId}>⬆ IMPORT</Button>
           <a
             href={`/api/admin/food-safety/report/pdf?scope=full&${periodQuery}`}
+            download
             className="font-mono text-xs font-semibold uppercase tracking-wider border border-white bg-white text-black px-3 py-1.5 hover:bg-grey-light"
           >
             ⬇ FULL REPORT
@@ -227,6 +228,7 @@ export function FoodSafetyRecordsClient({ role, sessionVenueId, defaultVenueId }
             <a
               key={c.id}
               href={`/api/admin/food-safety/report/pdf?scope=category&category=${c.id}&${periodQuery}`}
+              download
               className="font-mono text-2xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white transition-colors"
             >
               ⬇ {c.label}
