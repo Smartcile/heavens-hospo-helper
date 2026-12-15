@@ -655,6 +655,13 @@ no live venue data leaves the site.
   state, not per-call provenance (see §6).
 - A multi-location report is capped (16 calls, 4 at a time) and partial-aware.
   The vendor has no rate limiting in v1, so HHH keeps its own discipline.
+- The dashboard **LIVE STAFF** widget (#369) reads clerk sales
+  (`GET /api/analytics/sales?groupBy=clerk&from=<today>&to=<today>`, default ALL
+  locations/terminals) and `/api/lookups` clerks through
+  `GET /api/admin/dashboard/live-staff`. The vendor pull is cached ~60 s in the
+  shared #374 route cache (venue + local day + non-secret fingerprint,
+  success-only, `?refresh=1` bypass); the token/base URL stay server-side and
+  wage fields are stripped without `team.payroll.view`. No vendor writes.
 - The manager-editable URL is an SSRF surface: validation narrows it (http/
   https only, no SQL ports), but does not stop an internal address. A network
   allowlist is out of scope and should be named in reviews.

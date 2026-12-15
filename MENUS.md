@@ -374,6 +374,36 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   default 60) proxies the feed, 400s when the venue has no base URL and 502s
   with the SwiftDOSnet problem detail.
 
+### Built (live staff widget, #369)
+
+- **Dashboard → LIVE STAFF** (replaces `LIVE_FLOOR`; legacy saved layouts map
+  `LIVE_FLOOR` → `LIVE_STAFF`): who is clocked in right now (name, role,
+  venue-local clock-in, elapsed/paid hours, estimated wage cost), today's
+  PUBLISHED roster (LATE / NO SHOW / OUTSIDE ROSTER flags), rostered vs actual
+  hours/cost + variance + labour % of sales, linked SwiftPOS clerk sales/SPLH
+  and the unlinked-clerk count with a Settings → SWIFT POS → STAFF SYNC
+  shortcut.
+- `lib/live-staff.ts` (pure): clock/roster shaping, rate precedence
+  (`StaffPosition → Position → Staff`), midnight-clipped actual totals,
+  case-insensitive `Staff.swiftPosId` clerk matching, SPLH = attributed sales ÷
+  actual paid hours (null at 0 hours), labour % = actual cost ÷ total sales,
+  unlinked clerk count, and server-side permission stripping (`stripLiveStaffView`).
+- `lib/swiftpos.ts` `parseClerkSalesReport` + `lib/swiftpos.server.ts`
+  `fetchClerkSales` call `GET /api/analytics/sales?groupBy=clerk&from=day&to=day`
+  (default ALL locations/terminals; 1,000-row cap + `truncated`; vendor `totals`
+  kept as the full-set total and never reconciled against a capped page).
+- Route `GET /api/admin/dashboard/live-staff` (`no-store`, session auth;
+  `requireScopedVenueId` — ADMIN on ALL VENUES gets `needsVenue`/`VENUE_REQUIRED`
+  instead of the home venue). The POS pull (clerk sales + `/api/lookups` clerks)
+  uses the shared #374 ~60 s route cache keyed by venue + local day + non-secret
+  connection fingerprint, success-only, `refresh=1` bypass, original
+  `fetchedAt` preserved. Permission stripping at the resolved venue via
+  `canAccessAtVenue`: `team.payroll.view` for all wage/dollar fields and labour
+  %, `team.clocks.view` for clock detail, `team.roster.view` for roster detail,
+  `ops.inventory.view` for POS sales/SPLH, `team.staff.view` for unlinked
+  clerks. Vendor failures (no URL, identity blocked, auth failed, unreachable)
+  become widget statuses; no vendor writes and no schema change.
+
 ### Live smoke test (2026-10-29)
 
 SwiftDOSnet (`swiftdosnet-web` + `swiftdosnet-postgres` + `swiftpos-sql`) was

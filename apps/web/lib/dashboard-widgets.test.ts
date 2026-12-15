@@ -28,6 +28,21 @@ describe('parseDashboardLayout', () => {
     expect(layout.order).not.toContain('NOPE')
     expect(layout.hidden).toEqual([])
   })
+
+  it('maps the legacy LIVE_FLOOR id to LIVE_STAFF in order and hidden', () => {
+    const layout = parseDashboardLayout({
+      order: ['SUMMARY', 'LIVE_FLOOR', 'MISSED'],
+      hidden: ['LIVE_FLOOR'],
+    })
+    expect(layout.order.slice(0, 3)).toEqual(['SUMMARY', 'LIVE_STAFF', 'MISSED'])
+    expect(layout.order).not.toContain('LIVE_FLOOR')
+    expect(layout.order.filter((id) => id === 'LIVE_STAFF')).toHaveLength(1)
+    expect(layout.hidden).toEqual(['LIVE_STAFF'])
+
+    // A duplicate legacy + new id collapses to one.
+    const dup = parseDashboardLayout({ order: ['LIVE_FLOOR', 'LIVE_STAFF'], hidden: [] })
+    expect(dup.order.filter((id) => id === 'LIVE_STAFF')).toHaveLength(1)
+  })
 })
 
 describe('moveWidget', () => {
@@ -82,5 +97,13 @@ describe('widget registry', () => {
       span: 'half',
     })
     expect(DEFAULT_WIDGET_ORDER).toContain('LIVE_DOCKETS')
+  })
+
+  it('replaces LIVE_FLOOR with the full-width LIVE_STAFF widget (#369)', () => {
+    const liveStaff = DASHBOARD_WIDGETS.find((w) => w.id === 'LIVE_STAFF')
+    expect(liveStaff).toEqual({ id: 'LIVE_STAFF', label: 'LIVE STAFF', span: 'full' })
+    expect(DEFAULT_WIDGET_ORDER).toContain('LIVE_STAFF')
+    expect(DASHBOARD_WIDGETS.find((w) => w.id === 'LIVE_FLOOR')).toBeUndefined()
+    expect(DEFAULT_WIDGET_ORDER).not.toContain('LIVE_FLOOR')
   })
 })

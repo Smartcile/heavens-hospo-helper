@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   PRODUCT_MAX_PAGES,
+  fetchClerkSales,
   fetchKitchenDockets,
   fetchLookups,
   fetchProductSales,
@@ -328,5 +329,84 @@ describe('SwiftPosConnection auth', () => {
       status: 502,
       body: { error: `COULD NOT REACH SWIFTDOSNET: ${(failure as Error).message}` },
     })
+  })
+})
+
+describe('fetchClerkSales', () => {
+  const CONNECTION = {
+    baseUrl: 'http://swift:5080',
+    authMode: 'TOKEN' as const,
+    authToken: 'test-token',
+  }
+
+  it('requests groupBy=clerk for the inclusive day range and parses rows/totals', async () => {
+    const calls: { url: string; init?: RequestInit }[] = []
+    globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      return Promise.resolve(
+        jsonResponse({
+          groupBy: 'clerk',
+          rows: [{ Key: '1', Label: 'Jane', Gross: 100, Net: 86.96, Receipts: 4 }],
+          totals: { gross: 100, net: 86.96, receipts: 4 },
+          truncated: false,
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const result = await fetchClerkSales(CONNECTION, '2026-12-15', '2026-12-15')
+
+    expect(result).toEqual({
+      rows: [{ clerkId: '1', label: 'Jane', gross: 100, net: 86.96, receipts: 4 }],
+      totals: { gross: 100, net: 86.96, receipts: 4 },
+      truncated: false,
+    })
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url.startsWith('http://swift:5080/api/analytics/sales?')).toBe(true)
+    const params = new URL(calls[0].url).searchParams
+    expect(params.get('groupBy')).toBe('clerk')
+    expect(params.get('from')).toBe('2026-12-15')
+    expect(params.get('to')).toBe('2026-12-15')
+    expect(params.get('location')).toBeNull()
+    expect(params.get('terminal')).toBeNull()
+    const headers = (calls[0].init?.headers ?? {}) as Record<string, string>
+    expect(headers.Authorization).toBe('Bearer test-token')
+  })
+
+  it('accepts location/terminal filters and reports the declared truncation flag', async () => {
+    const calls: string[] = []
+    globalThis.fetch = vi.fn((url: string) => {
+      calls.push(String(url))
+      return Promise.resolve(jsonResponse({ rows: [], truncated: true }))
+    }) as unknown as typeof fetch
+
+    const result = await fetchClerkSales(CONNECTION, '2026-12-15', '2026-12-15', {
+      location: 3,
+      terminal: 7,
+    })
+    const params = new URL(calls[0]).searchParams
+    expect(params.get('location')).toBe('3')
+    expect(params.get('terminal')).toBe('7')
+    expect(result.truncated).toBe(true)
+    expect(result.totals).toBeNull()
+  })
+
+  it('maps 401 to a typed auth failure and other errors to reachability detail', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ error: 'AUTH_INVALID' }, 401)),
+    ) as unknown as typeof fetch
+    const authFailure = await fetchClerkSales(CONNECTION, '2026-12-15', '2026-12-15').catch(
+      (e: unknown) => e,
+    )
+    expect(authFailure).toBeInstanceOf(SwiftPosHttpError)
+    expect(isSwiftPosAuthFailure(authFailure)).toBe(true)
+
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ title: 'Clerk report unavailable', detail: 'SQL is down' }, 503)),
+    ) as unknown as typeof fetch
+    const outage = await fetchClerkSales(CONNECTION, '2026-12-15', '2026-12-15').catch(
+      (e: unknown) => e,
+    )
+    expect(isSwiftPosAuthFailure(outage)).toBe(false)
+    expect((outage as Error).message).toContain('SQL is down')
   })
 })
