@@ -11,6 +11,10 @@ import { computeSwiftPosConsumption } from '@/lib/swiftpos-consumption.server'
 import { summariseServes } from '@/lib/menu-serves'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
+import { buildCacheKey } from '@/lib/server-ttl-cache'
+import { SWIFTPOS_SALES_CACHE_TTL_MS, swiftPosSalesCache } from '@/lib/swiftpos-route-cache.server'
+import { swiftPosConnectionFingerprint, swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
+import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 
 // What the POS sold for a date range, matched to products — the input to stock
 // consumption. Reads SwiftDOSnet's /api/analytics/sales (groupBy=product) and
@@ -80,14 +84,56 @@ export async function GET(req: NextRequest) {
     )
   }
 
-  const report = await runSwiftPosSalesReport({
+  // Identity is checked BEFORE the cache (mirrors dockets): a cached report
+  // must never skip a MISMATCH / AUTH_REQUIRED 409. The identity cache makes
+  // this cheap, and runSwiftPosSalesReport keeps its internal check.
+  const linked = swiftPosConnectionFromVenue(venue)
+  if (!linked) {
+    return NextResponse.json(
+      { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
+      { status: 400 },
+    )
+  }
+  const identity = await resolveSwiftPosIdentity(linked.connection)
+  if (!identity.canProceed) {
+    return NextResponse.json({ error: identity.message, identity }, { status: 409 })
+  }
+
+  const useDrawdown = req.nextUrl.searchParams.get('drawdown') === '1'
+  const force = req.nextUrl.searchParams.get('refresh') === '1'
+
+  // Short shared cache around the vendor read only — after every auth, grant,
+  // venue, identity and validation guard. Local product matching below is
+  // cheap and always recomputed; the response keeps the original vendor fetch
+  // time. `drawdown` only affects local post-processing, so it is not keyed.
+  const cacheKey = buildCacheKey({
+    scope: 'swiftpos:sales',
     venueId,
-    from,
-    to,
-    locations: locations.ids,
-    terminals: terminals.ids,
-    venue,
+    query: {
+      from,
+      to,
+      location: locations.ids,
+      terminal: terminals.ids,
+    },
+    fingerprint: swiftPosConnectionFingerprint(venue),
   })
+  const loaded = await swiftPosSalesCache.getOrLoad(
+    cacheKey,
+    SWIFTPOS_SALES_CACHE_TTL_MS,
+    async () => {
+      const report = await runSwiftPosSalesReport({
+        venueId,
+        from,
+        to,
+        locations: locations.ids,
+        terminals: terminals.ids,
+        venue,
+      })
+      return { report, fetchedAt: Date.now() }
+    },
+    { force, cacheIf: (entry) => entry.report.ok },
+  )
+  const { report, fetchedAt } = loaded.value
   if (!report.ok) {
     return NextResponse.json(report.body, { status: report.status })
   }
@@ -142,14 +188,14 @@ export async function GET(req: NextRequest) {
 
   // ?drawdown=1 also expands every matched sale through its serves into the
   // stock it would consume (the consumption report).
-  const consumption =
-    req.nextUrl.searchParams.get('drawdown') === '1'
-      ? await computeSwiftPosConsumption(venueId, combined.sales)
-      : null
+  const consumption = useDrawdown
+    ? await computeSwiftPosConsumption(venueId, combined.sales)
+    : null
 
   return NextResponse.json({
     from,
     to,
+    fetchedAt: new Date(fetchedAt).toISOString(),
     products: items.length,
     mapped: items.filter((i) => i.swiftPosId).length,
     totalQty: match.totalQty,

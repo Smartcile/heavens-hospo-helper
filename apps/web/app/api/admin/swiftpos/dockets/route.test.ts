@@ -3,6 +3,7 @@ import type { NextRequest } from 'next/server'
 import { GET } from '@/app/api/admin/swiftpos/dockets/route'
 import { SwiftPosHttpError } from '@/lib/swiftpos.server'
 import { encryptSecret } from '@/lib/secret-encryption.server'
+import { resetSwiftPosRouteCaches } from '@/lib/swiftpos-route-cache.server'
 
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
@@ -59,6 +60,7 @@ const venue = (id: string, overrides: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetSwiftPosRouteCaches()
   mocks.fetchKitchenDockets.mockResolvedValue([])
   mocks.resolveSwiftPosIdentity.mockResolvedValue({
     status: 'OK',
@@ -197,5 +199,71 @@ describe('GET /api/admin/swiftpos/dockets venue scoping', () => {
       expect.any(String),
       expect.any(String),
     )
+  })
+})
+
+describe('GET /api/admin/swiftpos/dockets vendor cache (#374)', () => {
+  const url = '/api/admin/swiftpos/dockets?venueId=A&minutes=30'
+
+  it('serves a repeated docket read from cache, keeps generatedAt and still runs guards', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.fetchKitchenDockets.mockResolvedValue([{ id: 'd1' }])
+
+    const first = await GET(request(url))
+    const firstBody = await first.json()
+    const second = await GET(request(url))
+    const secondBody = await second.json()
+
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+    expect(mocks.getServerSession).toHaveBeenCalledTimes(2)
+    expect(mocks.prisma.venue.findUnique).toHaveBeenCalledTimes(2)
+    expect(mocks.resolveSwiftPosIdentity).toHaveBeenCalledTimes(2)
+    expect(secondBody.generatedAt).toBe(firstBody.generatedAt)
+    expect(secondBody.from).toBe(firstBody.from)
+    expect(secondBody.dockets).toEqual([{ id: 'd1' }])
+  })
+
+  it('?refresh=1 bypasses the cache', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    await GET(request(url))
+    await GET(request(url))
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+
+    await GET(request(`${url}&refresh=1`))
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(2)
+  })
+
+  it('misses for a different venue, minutes window or credential fingerprint', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    await GET(request(url))
+    await GET(request('/api/admin/swiftpos/dockets?venueId=A&minutes=60'))
+    await GET(request('/api/admin/swiftpos/dockets?venueId=B&minutes=30'))
+
+    const tokenA = 'sdos_DocketsCacheAAAA'
+    const tokenB = 'sdos_DocketsCacheBBBB'
+    mocks.prisma.venue.findUnique.mockResolvedValueOnce(
+      venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(tokenA) }),
+    )
+    await GET(request('/api/admin/swiftpos/dockets?venueId=A&minutes=120'))
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(tokenB) }),
+    )
+    await GET(request('/api/admin/swiftpos/dockets?venueId=A&minutes=120'))
+
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(5)
+  })
+
+  it('does not cache a vendor failure', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.fetchKitchenDockets.mockRejectedValueOnce(new Error('connection refused'))
+    const failed = await GET(request(url))
+    expect(failed.status).toBe(502)
+
+    mocks.fetchKitchenDockets.mockResolvedValue([])
+    const second = await GET(request(url))
+    expect(second.status).toBe(200)
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(2)
   })
 })

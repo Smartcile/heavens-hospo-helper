@@ -362,6 +362,33 @@ COMPLETE`, a **BY LOCATION / TERMINAL** table, and the `PARTIAL` / `TRUNCATED`
 banners. The read-only drawdown runs on the merged set. The connection strip
 stays mounted above the section tabs.
 
+### Shared vendor response cache (#374)
+
+Both vendor data routes wrap only the SwiftDOSnet read in a short in-process TTL
+cache (`lib/server-ttl-cache.ts`, `lib/swiftpos-route-cache.server.ts`):
+
+- **Sales** (`GET /api/admin/swiftpos/sales`): **~60 s**. Partial/truncated
+  reports are cached too so repeated polls do not hammer a degraded POS; their
+  `partial`/`truncated` flags and the original fetch time are preserved.
+- **Dockets** (`GET /api/admin/swiftpos/dockets`): **~4 s**; the cached payload
+  keeps its original `from`/`to`/`generatedAt`.
+- **Key and de-duplication.** Keyed by resolved venue + normalised query
+  (`refresh` is ignored) + a non-secret connection fingerprint (normalised base
+  URL + auth mode + a truncated SHA-256 of the token; the raw token never
+  appears in a key). Concurrent misses for the same key single-flight one
+  vendor call. Only successful vendor reads are cached — exceptions and
+  `ok: false` / 4xx results are never stored.
+- **Guards still run.** Auth, permission, venue scoping and the
+  `resolveSwiftPosIdentity` check (`MISMATCH` / `AUTH_REQUIRED` → **409**) run
+  before the cache on every request, including cache hits.
+- **Bypass and timestamps.** `?refresh=1` bypasses the cache for a manual
+  refresh. Responses carry the original vendor read time — sales has additive
+  `fetchedAt`; dockets keeps `generatedAt` (plus `from`/`to`) from the cached
+  read so a cache hit is not presented as a brand-new vendor fetch.
+- **Scope.** In-process only (one cache per app instance; no Redis / new table).
+  Health (`GET /api/admin/swiftpos/health`) is already DB-cache-only and is not
+  double-wrapped.
+
 ---
 
 ## 7 · HHH setup

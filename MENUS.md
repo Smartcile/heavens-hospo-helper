@@ -525,6 +525,32 @@ yet**:
   POST/APPLY button; P1 adds manager-approved day-close posting, reversal and
   the ON HAND column.
 
+### Built (shared vendor response cache, 2026-12 — #374)
+
+- **Server-side short cache** (`lib/server-ttl-cache.ts`,
+  `lib/swiftpos-route-cache.server.ts`) wraps only the SwiftPOS vendor reads in
+  `GET /api/admin/swiftpos/sales` (**~60 s**) and
+  `GET /api/admin/swiftpos/dockets` (**~4 s**). It is keyed by resolved venue +
+  normalised query + a non-secret connection fingerprint (base URL + auth mode +
+  a truncated token hash — the raw token is never in a key), uses single-flight
+  de-duplication so concurrent managers share one vendor call, and caches only
+  successful reads (a thrown loader or `ok: false` report is never stored).
+  In-process only (one cache per app instance; no Redis / new table).
+- **Guards and metadata.** Auth, grant, venue scoping and the identity handshake
+  (`MISMATCH` / `AUTH_REQUIRED` → 409) run **before** the cache on both routes,
+  so a cached hit can never skip them. `?refresh=1` bypasses the cache for a
+  manual refresh. Responses keep the original vendor read time — sales adds
+  `fetchedAt`, dockets keeps `generatedAt`/`from`/`to` from the cached fetch.
+  `drawdown` is local post-processing and does not split the sales cache.
+- **Dashboard coordinator (#374).** `DashboardClient` registers its live sources
+  (`/dashboard`, `/overdue`, `/dashboard/widgets`) on one shared refresh
+  coordinator (`lib/use-dashboard-refresh.ts`): ~60 s cadence re-armed after the
+  tick work settles, paused while the tab is hidden, due-source refresh on
+  focus/visibility-change, manual **REFRESH** (future vendor sources pass the
+  cache-bypass flag), per-source abort/stale guard and a one-shot layout fetch.
+  A transient failure keeps the last good data and shows `REFRESH FAILED —
+  SHOWING HH:mm DATA`; the header shows `LAST UPDATED HH:mm`.
+
 ### Still to do
 
 1. **Tailscale onboarding + API-only filter** documented (§8 of

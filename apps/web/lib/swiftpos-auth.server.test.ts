@@ -4,6 +4,7 @@ import {
   publicSwiftPosVenue,
   swiftPosAuthStatus,
   swiftPosAuthTokenFromVenue,
+  swiftPosConnectionFingerprint,
   swiftPosConnectionFromVenue,
 } from './swiftpos-auth.server'
 
@@ -57,6 +58,67 @@ describe('swiftPosConnectionFromVenue', () => {
   it('is null when the venue has no base URL', () => {
     expect(swiftPosConnectionFromVenue({ swiftPosBaseUrl: null })).toBeNull()
     expect(swiftPosConnectionFromVenue({ swiftPosBaseUrl: '   ' })).toBeNull()
+  })
+})
+
+describe('swiftPosConnectionFingerprint', () => {
+  it('hashes the token into mode:16-hex and never leaks the raw token', () => {
+    const fp = swiftPosConnectionFingerprint({
+      swiftPosBaseUrl: 'https://swift.example.com',
+      swiftPosAuthMode: 'TOKEN',
+      swiftPosAuthToken: encryptSecret(TOKEN),
+    })
+    expect(fp).toMatch(/^https:\/\/swift\.example\.com\|TOKEN:[0-9a-f]{16}$/)
+    expect(fp).not.toContain(TOKEN)
+    expect(fp).not.toContain('sdos_')
+  })
+
+  it('normalises trailing slashes on the base URL', () => {
+    const noSlash = swiftPosConnectionFingerprint({
+      swiftPosBaseUrl: 'http://swift:5080',
+      swiftPosAuthMode: 'NONE',
+    })
+    expect(
+      swiftPosConnectionFingerprint({
+        swiftPosBaseUrl: 'http://swift:5080/',
+        swiftPosAuthMode: 'NONE',
+      }),
+    ).toBe(noSlash)
+    expect(swiftPosConnectionFingerprint({ swiftPosBaseUrl: 'http://swift:5080///' })).toBe(
+      'http://swift:5080|NONE',
+    )
+  })
+
+  it('changes when the URL, auth mode or token changes', () => {
+    const base = { swiftPosBaseUrl: 'http://swift:5080', swiftPosAuthMode: 'NONE' }
+    const none = swiftPosConnectionFingerprint(base)
+    const tokenA = swiftPosConnectionFingerprint({
+      ...base,
+      swiftPosAuthMode: 'TOKEN',
+      swiftPosAuthToken: encryptSecret(TOKEN),
+    })
+    const tokenB = swiftPosConnectionFingerprint({
+      ...base,
+      swiftPosAuthMode: 'TOKEN',
+      swiftPosAuthToken: encryptSecret('sdos_OtherToken9999'),
+    })
+    const otherUrl = swiftPosConnectionFingerprint({ ...base, swiftPosBaseUrl: 'http://swift-b:5080' })
+    expect(new Set([none, tokenA, tokenB, otherUrl]).size).toBe(4)
+
+    // The identity-cache pattern: a token saved while mode is still NONE
+    // still changes the fingerprint.
+    const noneWithToken = swiftPosConnectionFingerprint({
+      ...base,
+      swiftPosAuthToken: encryptSecret(TOKEN),
+    })
+    expect(noneWithToken).not.toBe(none)
+    expect(noneWithToken).toMatch(/\|NONE:[0-9a-f]{16}$/)
+  })
+
+  it("returns 'unlinked' when the venue has no base URL", () => {
+    expect(swiftPosConnectionFingerprint({})).toBe('unlinked')
+    expect(swiftPosConnectionFingerprint({ swiftPosBaseUrl: null })).toBe('unlinked')
+    expect(swiftPosConnectionFingerprint({ swiftPosBaseUrl: '   ' })).toBe('unlinked')
   })
 })
 

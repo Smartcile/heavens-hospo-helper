@@ -6,8 +6,10 @@ import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { fetchKitchenDockets, swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
-import { swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
+import { swiftPosConnectionFingerprint, swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import { docketWindow, normaliseDocketMinutes } from '@/lib/swiftpos-dockets'
+import { buildCacheKey } from '@/lib/server-ttl-cache'
+import { SWIFTPOS_DOCKETS_CACHE_TTL_MS, swiftPosDocketsCache } from '@/lib/swiftpos-route-cache.server'
 
 // Live kitchen dockets — the open sales SwiftDOSnet reads straight from the POS.
 // Proxied server-side with the venue's stored Bearer token when auth is
@@ -51,15 +53,36 @@ export async function GET(req: NextRequest) {
   }
 
   const minutes = normaliseDocketMinutes(req.nextUrl.searchParams.get('minutes'))
-  const { from, to } = docketWindow(Date.now(), venue.timezone, minutes)
+  const force = req.nextUrl.searchParams.get('refresh') === '1'
 
-  let dockets
+  // ~4 s shared cache around the vendor read only — after every auth, grant,
+  // scope and identity guard. The relative window is computed inside the loader
+  // and the cached response keeps the original generatedAt/from/to metadata.
+  const cacheKey = buildCacheKey({
+    scope: 'swiftpos:dockets',
+    venueId,
+    query: { minutes },
+    fingerprint: swiftPosConnectionFingerprint(venue),
+  })
+
+  let loaded
   try {
-    dockets = await fetchKitchenDockets(linked.connection, from, to)
+    loaded = await swiftPosDocketsCache.getOrLoad(
+      cacheKey,
+      SWIFTPOS_DOCKETS_CACHE_TTL_MS,
+      async () => {
+        const window = docketWindow(Date.now(), venue.timezone, minutes)
+        const dockets = await fetchKitchenDockets(linked.connection, window.from, window.to)
+        return { dockets, from: window.from, to: window.to, fetchedAt: Date.now() }
+      },
+      { force },
+    )
   } catch (e) {
     const failure = swiftPosFailureResponse(e)
     return NextResponse.json(failure.body, { status: failure.status })
   }
+
+  const { dockets, from, to, fetchedAt } = loaded.value
 
   return NextResponse.json({
     venueId,
@@ -67,7 +90,7 @@ export async function GET(req: NextRequest) {
     minutes,
     from,
     to,
-    generatedAt: new Date().toISOString(),
+    generatedAt: new Date(fetchedAt).toISOString(),
     dockets,
   })
 }

@@ -4,7 +4,7 @@
 // reorder and hidden/shown in CUSTOMIZE mode. The layout is saved per staff
 // member (`Staff.dashboardLayout`) via /api/admin/dashboard/layout.
 
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import Link from 'next/link'
 import { ProgressBar } from '@/components/ui/ProgressBar'
 import { Badge } from '@/components/ui/Badge'
@@ -20,6 +20,12 @@ import {
   type DashboardLayout,
 } from '@/lib/dashboard-widgets'
 import { BACKUP_STALE_MS } from '@/lib/backup-schedule'
+import {
+  LOCAL_REFRESH_INTERVAL_MS,
+  formatLastUpdated,
+  formatRefreshFailed,
+} from '@/lib/dashboard-refresh'
+import { useDashboardRefresh } from '@/lib/use-dashboard-refresh'
 import type { DashboardStats } from '@hospo-ops/types'
 
 interface MissedItem {
@@ -95,34 +101,58 @@ interface WidgetExtra {
   roomClashes: RoomClashWidget | null
 }
 
+async function fetchDashboardJson<T>(url: string, signal: AbortSignal): Promise<T> {
+  const res = await fetch(url, { signal })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return (await res.json()) as T
+}
+
+// Registered once so the coordinator sees stable source definitions. The layout
+// is one-shot (intervalMs: null): it loads once on mount and is never polled or
+// included in a manual REFRESH.
+const DASHBOARD_SOURCES = {
+  dashboard: {
+    intervalMs: LOCAL_REFRESH_INTERVAL_MS,
+    load: (signal: AbortSignal) => fetchDashboardJson<DashboardStats>('/api/admin/dashboard', signal),
+  },
+  overdue: {
+    intervalMs: LOCAL_REFRESH_INTERVAL_MS,
+    load: (signal: AbortSignal) => fetchDashboardJson<OverdueData>('/api/admin/overdue?days=7', signal),
+  },
+  widgets: {
+    intervalMs: LOCAL_REFRESH_INTERVAL_MS,
+    load: (signal: AbortSignal) => fetchDashboardJson<WidgetExtra>('/api/admin/dashboard/widgets', signal),
+  },
+  layout: {
+    intervalMs: null,
+    load: async (signal: AbortSignal) =>
+      parseDashboardLayout(await fetchDashboardJson<unknown>('/api/admin/dashboard/layout', signal)),
+  },
+}
+
+const DEFAULT_DASHBOARD_LAYOUT = parseDashboardLayout(null)
+
+function UnavailablePanel({ label }: { label: string }) {
+  return (
+    <Panel padding="lg" className="h-full">
+      <span className="font-mono text-xs uppercase tracking-wider text-grey-light">{label}</span>
+      <p className="font-mono text-xs text-warning mt-2 uppercase">DATA UNAVAILABLE — PRESS REFRESH TO RETRY.</p>
+    </Panel>
+  )
+}
+
 export function DashboardClient({ role }: { role: string }) {
-  const [stats, setStats] = useState<DashboardStats | null>(null)
-  const [overdue, setOverdue] = useState<OverdueData | null>(null)
-  const [extra, setExtra] = useState<WidgetExtra | null>(null)
-  const [layout, setLayout] = useState<DashboardLayout>(() => parseDashboardLayout(null))
-  const [loading, setLoading] = useState(true)
+  const { sources, lastUpdatedAt, hasError, initializing, refreshAll } = useDashboardRefresh(DASHBOARD_SOURCES)
+  const stats = sources.dashboard.data
+  const overdue = sources.overdue.data
+  const extra = sources.widgets.data
+  const [layoutOverride, setLayoutOverride] = useState<DashboardLayout | null>(null)
+  const layout = layoutOverride ?? sources.layout.data ?? DEFAULT_DASHBOARD_LAYOUT
   const [customizing, setCustomizing] = useState(false)
   const dragId = useRef<string | null>(null)
 
-  useEffect(() => {
-    Promise.all([
-      fetch('/api/admin/dashboard').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/admin/overdue?days=7').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/admin/dashboard/widgets').then((r) => (r.ok ? r.json() : null)),
-      fetch('/api/admin/dashboard/layout').then((r) => (r.ok ? r.json() : null)),
-    ])
-      .then(([statsData, overdueData, extraData, layoutData]) => {
-        if (statsData) setStats(statsData)
-        if (overdueData) setOverdue(overdueData)
-        if (extraData) setExtra(extraData)
-        if (layoutData) setLayout(parseDashboardLayout(layoutData))
-        setLoading(false)
-      })
-      .catch(() => setLoading(false))
-  }, [])
-
   async function saveLayout(next: DashboardLayout) {
-    setLayout(next)
+    setLayoutOverride(next)
     await fetch('/api/admin/dashboard/layout', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -150,7 +180,7 @@ export function DashboardClient({ role }: { role: string }) {
     saveLayout({ ...layout, order: moveWidget(layout.order, id, targetIndex) })
   }
 
-  if (loading) {
+  if (initializing) {
     return (
       <div className="p-6">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest loading-cursor">LOADING</h1>
@@ -158,14 +188,13 @@ export function DashboardClient({ role }: { role: string }) {
     )
   }
 
-  if (!stats) return null
-
-  const overallPercent = stats.completionPercent
+  const overallPercent = stats?.completionPercent ?? 0
   const widgets = visibleWidgets(layout)
 
   const widgetBody = (id: string) => {
     switch (id) {
-      case 'SUMMARY':
+      case 'SUMMARY': {
+        if (!stats) return <UnavailablePanel label="TASKS SUMMARY" />
         return (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <Panel padding="lg">
@@ -190,9 +219,10 @@ export function DashboardClient({ role }: { role: string }) {
             </Panel>
           </div>
         )
+      }
 
       case 'ATTENTION': {
-        if (!overdue) return null
+        if (!stats || !overdue || !extra) return <UnavailablePanel label="ATTENTION NEEDED" />
         const missed = overdue.totalMissed
         const pending = stats.overdueCount
         const parkingWarning =
@@ -333,10 +363,13 @@ export function DashboardClient({ role }: { role: string }) {
         )
       }
 
-      case 'ROOM_CLASHES':
-        return <RoomClashesWidget data={extra?.roomClashes ?? null} />
+      case 'ROOM_CLASHES': {
+        if (!extra) return <UnavailablePanel label="ROOM CLASHES" />
+        return <RoomClashesWidget data={extra.roomClashes ?? null} />
+      }
 
-      case 'PROGRESS':
+      case 'PROGRESS': {
+        if (!stats) return <UnavailablePanel label="OVERALL PROGRESS" />
         return (
           <Panel padding="lg" className="h-full">
             <div className="flex items-center justify-between mb-2">
@@ -346,20 +379,22 @@ export function DashboardClient({ role }: { role: string }) {
             <ProgressBar value={stats.completedTasksToday} max={stats.totalTasksToday} />
           </Panel>
         )
+      }
 
-      case 'BOOKINGS':
+      case 'BOOKINGS': {
+        if (!extra) return <UnavailablePanel label="TODAY'S BOOKINGS" />
         return (
           <Link href="/admin/ops?tab=bookings" className="block h-full">
             <Panel padding="lg" className="h-full hover:border-white transition-colors">
               <div className="flex items-center justify-between mb-2">
                 <span className="font-mono text-xs uppercase tracking-wider text-grey-light">TODAY&apos;S BOOKINGS</span>
-                <span className="font-mono text-lg text-white font-bold">{extra?.bookings.count ?? 0}</span>
+                <span className="font-mono text-lg text-white font-bold">{extra.bookings.count}</span>
               </div>
-              {(extra?.bookings.next ?? []).length === 0 ? (
+              {extra.bookings.next.length === 0 ? (
                 <p className="font-mono text-xs text-grey-light">NOTHING BOOKED TODAY.</p>
               ) : (
                 <div className="space-y-1">
-                  {extra!.bookings.next.map((b) => (
+                  {extra.bookings.next.map((b) => (
                     <div key={b.id} className="flex items-center justify-between font-mono text-xs">
                       <span className="text-grey-light">{b.startTime} · {b.contactName}</span>
                       <span className="text-white">{b.partySize} PAX</span>
@@ -370,20 +405,22 @@ export function DashboardClient({ role }: { role: string }) {
             </Panel>
           </Link>
         )
+      }
 
-      case 'ORDERS':
+      case 'ORDERS': {
+        if (!extra) return <UnavailablePanel label="TODAY'S ORDERS" />
         return (
           <Link href="/admin/orders" className="block h-full">
             <Panel padding="lg" className="h-full hover:border-white transition-colors">
               <div className="flex items-center justify-between mb-2">
                 <span className="font-mono text-xs uppercase tracking-wider text-grey-light">TODAY&apos;S ORDERS</span>
-                <span className="font-mono text-lg text-white font-bold">{extra?.orders.count ?? 0}</span>
+                <span className="font-mono text-lg text-white font-bold">{extra.orders.count}</span>
               </div>
-              {(extra?.orders.next ?? []).length === 0 ? (
+              {extra.orders.next.length === 0 ? (
                 <p className="font-mono text-xs text-grey-light">NO ORDERS FOR TODAY.</p>
               ) : (
                 <div className="space-y-1">
-                  {extra!.orders.next.map((o) => (
+                  {extra.orders.next.map((o) => (
                     <div key={o.id} className="flex items-center justify-between font-mono text-xs">
                       <span className="text-grey-light">{o.serviceTime ?? '—'} · {o.customerName ?? o.orderNumber ?? 'ORDER'}</span>
                       <span className="text-white">{o.totalAmount != null ? `$${o.totalAmount.toFixed(2)}` : o.opStatus}</span>
@@ -391,23 +428,25 @@ export function DashboardClient({ role }: { role: string }) {
                   ))}
                 </div>
               )}
-              {(extra?.orders.total ?? 0) > 0 && (
-                <p className="mt-2 font-mono text-xs text-gold">${extra!.orders.total.toFixed(2)} TOTAL</p>
+              {extra.orders.total > 0 && (
+                <p className="mt-2 font-mono text-xs text-gold">${extra.orders.total.toFixed(2)} TOTAL</p>
               )}
             </Panel>
           </Link>
         )
+      }
 
-      case 'EVENTS':
+      case 'EVENTS': {
+        if (!extra) return <UnavailablePanel label="UPCOMING EVENTS" />
         return (
           <Link href="/admin/events" className="block h-full">
             <Panel padding="lg" className="h-full hover:border-white transition-colors">
               <span className="font-mono text-xs uppercase tracking-wider text-grey-light">UPCOMING EVENTS</span>
-              {(extra?.events ?? []).length === 0 ? (
+              {extra.events.length === 0 ? (
                 <p className="font-mono text-xs text-grey-light mt-2">NO UPCOMING EVENTS.</p>
               ) : (
                 <div className="space-y-1 mt-2">
-                  {extra!.events.map((e) => (
+                  {extra.events.map((e) => (
                     <div key={e.id} className="flex items-center justify-between font-mono text-xs">
                       <span className="text-white truncate">{e.name}</span>
                       <span className="text-grey-light shrink-0 ml-2">{e.eventDate} · {e.guestCount} PAX</span>
@@ -418,13 +457,15 @@ export function DashboardClient({ role }: { role: string }) {
             </Panel>
           </Link>
         )
+      }
 
-      case 'TRAINING':
+      case 'TRAINING': {
+        if (!extra) return <UnavailablePanel label="TRAINING STATUS" />
         return (
           <Link href="/admin/training?tab=status" className="block h-full">
             <Panel padding="lg" className="h-full hover:border-white transition-colors">
               <span className="font-mono text-xs uppercase tracking-wider text-grey-light">TRAINING STATUS</span>
-              {!extra?.training ? (
+              {!extra.training ? (
                 <p className="font-mono text-xs text-grey-light mt-2">NOT AVAILABLE.</p>
               ) : (
                 <>
@@ -443,13 +484,15 @@ export function DashboardClient({ role }: { role: string }) {
             </Panel>
           </Link>
         )
+      }
 
-      case 'TIPS':
+      case 'TIPS': {
+        if (!extra) return <UnavailablePanel label="TIPS — STATUS" />
         return (
           <Link href="/admin/tips" className="block h-full">
             <Panel padding="lg" className="h-full hover:border-white transition-colors">
               <span className="font-mono text-xs uppercase tracking-wider text-grey-light">TIPS — STATUS</span>
-              {!extra?.tips ? (
+              {!extra.tips ? (
                 <p className="font-mono text-xs text-grey-light mt-2">NO TIP PERIOD OR NO ACCESS.</p>
               ) : (
                 <>
@@ -470,8 +513,10 @@ export function DashboardClient({ role }: { role: string }) {
             </Panel>
           </Link>
         )
+      }
 
-      case 'STOCK':
+      case 'STOCK': {
+        if (!stats) return <UnavailablePanel label="PAR / STOCK ALERTS" />
         return (
           <Panel padding="lg" className={`h-full ${stats.parAlerts && stats.parAlerts.length > 0 ? 'border-danger/50' : ''}`}>
             <div className="flex items-center justify-between mb-2">
@@ -494,43 +539,49 @@ export function DashboardClient({ role }: { role: string }) {
             )}
           </Panel>
         )
+      }
 
-      case 'FOOD_SAFETY':
+      case 'FOOD_SAFETY': {
+        if (!extra) return <UnavailablePanel label="FOOD SAFETY ALERTS" />
         return (
           <Link href="/admin/compliance?tab=alerts" className="block h-full">
-            <Panel padding="lg" className={`h-full hover:border-white transition-colors ${(extra?.hsAlertsOpen ?? 0) > 0 ? 'border-danger/50' : ''}`}>
+            <Panel padding="lg" className={`h-full hover:border-white transition-colors ${extra.hsAlertsOpen > 0 ? 'border-danger/50' : ''}`}>
               <span className="font-mono text-xs uppercase tracking-wider text-grey-light">FOOD SAFETY ALERTS</span>
-              <div className={`font-mono text-3xl font-bold mt-2 ${(extra?.hsAlertsOpen ?? 0) > 0 ? 'text-danger' : 'text-success'}`}>
-                {extra?.hsAlertsOpen ?? 0}
+              <div className={`font-mono text-3xl font-bold mt-2 ${extra.hsAlertsOpen > 0 ? 'text-danger' : 'text-success'}`}>
+                {extra.hsAlertsOpen}
               </div>
               <p className="font-mono text-xs text-grey-light mt-1">
-                {(extra?.hsAlertsOpen ?? 0) > 0 ? 'OPEN — REVIEW THE ALERTS TAB.' : 'NO OPEN ALERTS.'}
+                {extra.hsAlertsOpen > 0 ? 'OPEN — REVIEW THE ALERTS TAB.' : 'NO OPEN ALERTS.'}
               </p>
             </Panel>
           </Link>
         )
+      }
 
-      case 'LIVE_FLOOR':
+      case 'LIVE_FLOOR': {
+        if (!extra) return <UnavailablePanel label="LIVE FLOOR" />
         return (
           <Link href="/admin/team?tab=clocks" className="block h-full">
             <Panel padding="lg" className="h-full hover:border-white transition-colors">
               <span className="font-mono text-xs uppercase tracking-wider text-grey-light">LIVE FLOOR</span>
-              <div className="font-mono text-3xl font-bold text-white mt-2">{extra?.clockedIn ?? 0}</div>
+              <div className="font-mono text-3xl font-bold text-white mt-2">{extra.clockedIn}</div>
               <p className="font-mono text-xs text-grey-light mt-1">CLOCKED IN RIGHT NOW.</p>
             </Panel>
           </Link>
         )
+      }
 
-      case 'MISSED':
+      case 'MISSED': {
+        if (!overdue) return <UnavailablePanel label="MISSED TASKS — 7 DAYS" />
         return (
           <Panel padding="none" className="overflow-hidden h-full">
             <div className="px-4 pt-3 flex items-center gap-2">
               <span className="font-mono text-xs uppercase tracking-wider text-grey-light">
-                MISSED — LAST {overdue?.days ?? 7} DAYS
+                MISSED — LAST {overdue.days} DAYS
               </span>
-              {(overdue?.totalMissed ?? 0) > 0 && <Badge variant="danger">{overdue!.totalMissed}</Badge>}
+              {overdue.totalMissed > 0 && <Badge variant="danger">{overdue.totalMissed}</Badge>}
             </div>
-            {!overdue || overdue.totalMissed === 0 ? (
+            {overdue.totalMissed === 0 ? (
               <div className="status-bar-success p-4 mt-2">
                 <p className="font-mono text-xs text-success">NO MISSED TASKS — GREAT WORK</p>
               </div>
@@ -554,8 +605,10 @@ export function DashboardClient({ role }: { role: string }) {
             )}
           </Panel>
         )
+      }
 
-      case 'RECENT':
+      case 'RECENT': {
+        if (!stats) return <UnavailablePanel label="RECENT ACTIVITY" />
         return (
           <Panel padding="none" className="overflow-hidden h-full">
             <div className="px-4 pt-3">
@@ -584,8 +637,10 @@ export function DashboardClient({ role }: { role: string }) {
             )}
           </Panel>
         )
+      }
 
-      case 'BY_DEPARTMENT':
+      case 'BY_DEPARTMENT': {
+        if (!stats) return <UnavailablePanel label="BY DEPARTMENT" />
         return (
           <div className="space-y-4">
             {stats.venueStats.map((venue) => (
@@ -617,6 +672,7 @@ export function DashboardClient({ role }: { role: string }) {
             ))}
           </div>
         )
+      }
 
       default:
         return null
@@ -631,8 +687,21 @@ export function DashboardClient({ role }: { role: string }) {
           <p className="font-mono text-xs text-grey-light mt-1 uppercase">
             TODAY&apos;S OVERVIEW — DRAG BLOCKS TO REORDER
           </p>
+          <p className="font-mono text-xs text-grey-light mt-1 uppercase">{formatLastUpdated(lastUpdatedAt)}</p>
+          {hasError && (
+            <p role="status" className="font-mono text-xs text-warning mt-1 uppercase">
+              {formatRefreshFailed(lastUpdatedAt)}
+            </p>
+          )}
         </div>
         <div className="flex gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={refreshAll}
+            className="btn btn-sm btn-ghost"
+          >
+            ↻ REFRESH
+          </button>
           <button
             onClick={() => setCustomizing((c) => !c)}
             className={`btn btn-sm ${customizing ? 'btn-primary' : 'btn-ghost'}`}

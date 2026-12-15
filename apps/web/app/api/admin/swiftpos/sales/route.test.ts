@@ -32,6 +32,7 @@ vi.mock('@/lib/swiftpos-consumption.server', () => ({
 import { SwiftPosHttpError } from '@/lib/swiftpos.server'
 import { GET } from './route'
 import { encryptSecret } from '@/lib/secret-encryption.server'
+import { resetSwiftPosRouteCaches } from '@/lib/swiftpos-route-cache.server'
 
 function session(role: 'ADMIN' | 'MANAGER', homeVenueId: string, availableVenueIds: string[]) {
   return {
@@ -83,6 +84,7 @@ const sale = (inventoryCode: string, qty: number) => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetSwiftPosRouteCaches()
   mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
   mocks.guardAccess.mockResolvedValue(null)
   mocks.resolveSwiftPosIdentity.mockResolvedValue(OK_IDENTITY)
@@ -435,5 +437,94 @@ describe('GET /api/admin/swiftpos/sales multi-location', () => {
   it('has no warning for a short range', async () => {
     const res = await GET(request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-30'))
     expect((await res.json()).warnings).toEqual([])
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales vendor cache (#374)', () => {
+  const url = '/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02'
+
+  it('serves a repeated report from cache without a second vendor call and keeps fetchedAt', async () => {
+    mocks.fetchProductSales.mockResolvedValue({ sales: [sale('BTL HEINEKEN', 2)], truncated: false })
+
+    const first = await GET(request(url))
+    const firstBody = await first.json()
+    const second = await GET(request(url))
+    const secondBody = await second.json()
+
+    expect(first.status).toBe(200)
+    expect(second.status).toBe(200)
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(1)
+    // Guards still run on a cached hit.
+    expect(mocks.getServerSession).toHaveBeenCalledTimes(2)
+    expect(mocks.guardAccess).toHaveBeenCalledTimes(2)
+    expect(secondBody.fetchedAt).toBe(firstBody.fetchedAt)
+    expect(secondBody.totalQty).toBe(2)
+  })
+
+  it('?refresh=1 bypasses the cache and updates the stored entry', async () => {
+    mocks.fetchProductSales.mockResolvedValue({ sales: [sale('BTL HEINEKEN', 2)], truncated: false })
+    await GET(request(url))
+    await GET(request(url))
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(1)
+
+    await GET(request(`${url}&refresh=1`))
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(2)
+
+    await GET(request(url))
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(2)
+  })
+
+  it('misses for a different query or venue', async () => {
+    await GET(request(url))
+    await GET(request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-03'))
+    await GET(request('/api/admin/swiftpos/sales?venueId=B&from=2026-11-01&to=2026-11-02'))
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(3)
+  })
+
+  it('misses when the stored credential changes (fingerprint never uses the raw token)', async () => {
+    const tokenA = 'sdos_CacheTokenAAAA'
+    const tokenB = 'sdos_CacheTokenBBBB'
+    mocks.prisma.venue.findUnique.mockResolvedValueOnce(
+      venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(tokenA) }),
+    )
+    await GET(request(url))
+
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(tokenB) }),
+    )
+    await GET(request(url))
+
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not cache a failed vendor read', async () => {
+    mocks.fetchProductSales.mockRejectedValueOnce(new Error('connection refused'))
+    const failed = await GET(request(url))
+    expect(failed.status).toBe(502)
+
+    mocks.fetchProductSales.mockResolvedValue({ sales: [sale('BTL HEINEKEN', 1)], truncated: false })
+    const second = await GET(request(url))
+    expect(second.status).toBe(200)
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(2)
+  })
+
+  it('re-checks identity before a cached hit: MISMATCH returns 409 with no second vendor call', async () => {
+    mocks.fetchProductSales.mockResolvedValue({ sales: [sale('BTL HEINEKEN', 2)], truncated: false })
+    const first = await GET(request(url))
+    expect(first.status).toBe(200)
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(1)
+
+    mocks.resolveSwiftPosIdentity.mockResolvedValue({
+      status: 'MISMATCH',
+      service: 'OtherPOS',
+      apiVersion: '1',
+      authMode: 'none',
+      message: 'NOT A SWIFTDOSNET ENDPOINT',
+      canProceed: false,
+    })
+    const second = await GET(request(url))
+    expect(second.status).toBe(409)
+    expect((await second.json()).error).toBe('NOT A SWIFTDOSNET ENDPOINT')
+    expect(mocks.fetchProductSales).toHaveBeenCalledTimes(1)
   })
 })
