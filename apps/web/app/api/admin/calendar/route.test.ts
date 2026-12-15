@@ -260,6 +260,56 @@ describe('GET /api/admin/calendar — room clash marker (#306)', () => {
     expect(prisma.roomClash.findMany).not.toHaveBeenCalled()
     expect(body.days['2026-11-12'].events).toEqual([])
   })
+
+  it('keeps one raw payload row per session with the shared booking id and per-session clash flags (#376)', async () => {
+    prisma.calendarEvent.findMany.mockResolvedValue([
+      {
+        ...IVVY,
+        id: 'ce-ballroom',
+        uid: 'ivvy-session-55-900',
+        startsAt: new Date('2026-11-12T18:00:00Z'),
+        endsAt: new Date('2026-11-12T23:00:00Z'),
+        area: { id: 'a1', name: 'BALLROOM', colour: null },
+      },
+      {
+        ...IVVY,
+        id: 'ce-terrace',
+        uid: 'ivvy-session-55-901',
+        startsAt: new Date('2026-11-12T19:00:00Z'),
+        endsAt: new Date('2026-11-12T22:00:00Z'),
+        area: { id: 'a2', name: 'TERRACE', colour: null },
+      },
+      {
+        ...IVVY,
+        id: 'ce-blockout',
+        uid: 'ivvy-blockout-9',
+        title: 'BLOCKED — MAINTENANCE',
+      },
+    ])
+    prisma.roomClash.findMany.mockResolvedValue([{ ivvyEventId: 'ce-terrace' }])
+
+    const body = await (await GET(req())).json()
+    const events = body.days['2026-11-12'].events as Array<Record<string, unknown>>
+    expect(events).toHaveLength(3)
+    const ballroom = events.find((event) => event.id === 'ce-ballroom')
+    const terrace = events.find((event) => event.id === 'ce-terrace')
+    const blockout = events.find((event) => event.id === 'ce-blockout')
+    expect(ballroom).toMatchObject({
+      ivvyBookingId: 55,
+      clash: false,
+      areaName: 'BALLROOM',
+      startsAt: '2026-11-12T18:00:00.000Z',
+      endsAt: '2026-11-12T23:00:00.000Z',
+    })
+    expect(terrace).toMatchObject({
+      ivvyBookingId: 55,
+      clash: true,
+      areaName: 'TERRACE',
+      startsAt: '2026-11-12T19:00:00.000Z',
+      endsAt: '2026-11-12T22:00:00.000Z',
+    })
+    expect(blockout).toMatchObject({ ivvyBookingId: null, blockout: true })
+  })
 })
 
 describe('GET /api/admin/calendar — licence expiries (#341)', () => {

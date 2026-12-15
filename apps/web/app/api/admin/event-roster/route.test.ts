@@ -110,4 +110,58 @@ describe('GET /api/admin/event-roster union read', () => {
       expect(event).not.toHaveProperty(key)
     }
   })
+
+  it('exposes ivvyBookingId on own IVVY sessions and strips it from shared-room rows (#376)', async () => {
+    const row = (overrides: Record<string, unknown>) => ({
+      id: 'e1',
+      venueId: 'v1',
+      feedId: null,
+      areaId: 'a1',
+      title: 'SMITH WEDDING',
+      description: null,
+      location: 'Ballroom',
+      source: 'IVVY',
+      uid: 'ivvy-session-55-900',
+      startsAt: new Date('2026-11-26T18:00:00Z'),
+      endsAt: new Date('2026-11-26T23:00:00Z'),
+      allDay: false,
+      pax: 80,
+      pdfPath: null,
+      pdfUrl: null,
+      floorPlanSlug: null,
+      floorPlanName: null,
+      feed: { areaId: 'a1' },
+      area: { venueId: 'v1' },
+      staffing: [],
+      openShifts: [],
+      shifts: [],
+      ...overrides,
+    })
+    prisma.area.findMany.mockResolvedValue([
+      { id: 'a1', name: 'BALLROOM', colour: null, capacity: 100, venueId: 'v1', floorPlan: null },
+      { id: 'a2', name: 'SHARED ROOM', colour: null, capacity: 40, venueId: 'v2', floorPlan: null },
+    ])
+    prisma.calendarEvent.findMany.mockResolvedValue([
+      row({ id: 'ce-own', uid: 'ivvy-session-55-900' }),
+      row({ id: 'ce-blockout', uid: 'ivvy-blockout-3', title: 'BLOCKED — MAINTENANCE' }),
+      row({
+        id: 'ce-foreign',
+        venueId: 'v2',
+        areaId: 'a2',
+        uid: 'ivvy-session-77-902',
+        feed: { areaId: 'a2' },
+        area: { venueId: 'v2' },
+      }),
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/event-roster?start=2026-11-26&end=2026-11-26'))
+    const body = await res.json()
+    const byId = Object.fromEntries(
+      (body.events as Array<{ id: string }>).map((event) => [event.id, event]),
+    )
+    expect(byId['ce-own']).toMatchObject({ ivvyBookingId: 55, blockout: false })
+    expect(byId['ce-blockout']).toMatchObject({ ivvyBookingId: null, blockout: true })
+    expect(byId['ce-foreign']).toMatchObject({ sharedRoom: true })
+    expect(byId['ce-foreign']).not.toHaveProperty('ivvyBookingId')
+  })
 })
