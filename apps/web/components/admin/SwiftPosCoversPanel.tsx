@@ -270,8 +270,8 @@ export function SwiftPosCoversPanel({
 
         {!lookupReady && (
           <p className="font-mono text-2xs uppercase text-grey-light">
-            LOCATION/TERMINAL LIST NOT LOADED — RUN TEST CONNECTION ABOVE TO LOAD THE SWIFTDOSNET LOOKUPS
-            (OR TYPE THE NUMBERS DIRECTLY).
+            LOCATION/TERMINAL LIST NOT LOADED — RUN TEST CONNECTION ABOVE TO LOAD THE SWIFTDOSNET
+            LOOKUPS; ONLY ALL IS AVAILABLE UNTIL THEN.
           </p>
         )}
 

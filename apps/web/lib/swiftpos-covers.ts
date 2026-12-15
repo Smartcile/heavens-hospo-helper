@@ -163,11 +163,20 @@ function parseCoversTotals(raw: unknown): CoversRow {
 function parseCoversComparison(raw: unknown): CoversComparison | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const o = raw as Record<string, unknown>
+  const from = pick(o, 'from', 'From')
+  const to = pick(o, 'to', 'To')
+  const rows = pick(o, 'rows', 'Rows')
+  const totals = pick(o, 'totals', 'Totals')
+  // An empty object (or one with none of the comparison fields) is no
+  // comparison — never fabricate a zero window.
+  if (from === undefined && to === undefined && rows === undefined && totals === undefined) {
+    return null
+  }
   return {
-    from: str(pick(o, 'from', 'From')),
-    to: str(pick(o, 'to', 'To')),
-    rows: parseCoversRows(pick(o, 'rows', 'Rows')),
-    totals: parseCoversTotals(pick(o, 'totals', 'Totals')),
+    from: str(from),
+    to: str(to),
+    rows: parseCoversRows(rows),
+    totals: parseCoversTotals(totals),
   }
 }
 
@@ -230,6 +239,23 @@ export function mergeCoversComparison(
       coversPct: previous.covers > 0 ? (coversDelta / previous.covers) * 100 : null,
     }
   })
+}
+
+/** Product-level filters the vendor rejects 400 for — covers are receipt-header only. */
+export const SWIFTPOS_COVERS_UNSUPPORTED_FILTERS = ['media', 'category', 'product'] as const
+
+/**
+ * The vendor rejects `media` / `category` / `product` on the covers endpoint
+ * with a 400. HHH refuses them explicitly too instead of silently dropping
+ * them from a report that can never be broken down that way.
+ */
+export function coversUnsupportedFilterError(params: URLSearchParams): string | null {
+  for (const key of SWIFTPOS_COVERS_UNSUPPORTED_FILTERS) {
+    if (params.has(key)) {
+      return `${key.toUpperCase()} FILTER IS NOT SUPPORTED FOR COVERS — COVERS ARE A RECEIPT-HEADER FACT`
+    }
+  }
+  return null
 }
 
 /** The normalized covers query. Null `from`/`to` means unbounded (all-time). */
@@ -345,9 +371,11 @@ function parseBoundedInt(
 
 /**
  * Parse and validate the admin route's query params. Strict by design:
- * unknown `groupBy`, repeated or comma-separated filters, invalid dates and a
- * bad/unbounded/overlapping comparison are 400s — never a silent first-value
- * pick. Blank `from`/`to` default to the caller's venue-local `today`.
+ * unsupported `media`/`category`/`product` filters, unknown `groupBy`, repeated
+ * or comma-separated filters, invalid dates and a bad/unbounded/overlapping
+ * comparison are 400s — never a silent first-value pick or silent drop. Blank
+ * `from`/`to` default to the caller's venue-local `today`; `venueId` and
+ * `refresh` are left for the route and never rejected here.
  */
 export function parseCoversQuery(
   params: URLSearchParams,
@@ -356,6 +384,9 @@ export function parseCoversQuery(
   if (!isSalesDateKey(options.today)) {
     return { ok: false, error: 'TODAY MUST BE A YYYY-MM-DD DATE' }
   }
+
+  const unsupported = coversUnsupportedFilterError(params)
+  if (unsupported) return { ok: false, error: unsupported }
 
   const fromRaw = readSingle(params, 'from', 'FROM')
   if (!fromRaw.ok) return fromRaw

@@ -387,9 +387,10 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   carry none — never invent a head-count.
 - `lib/swiftpos-covers.ts` (pure): `parseCoversReport` (camel/Pascal tolerant,
   preserves null ratios, `comparison` or null, zero totals fallback),
-  `parseCoversQuery` / `coversQueryError` (strict 400s: unknown `groupBy`,
-  repeated/comma filters, invalid dates and a bad/unbounded/overlapping
-  comparison), `buildCoversQueryParams` and `mergeCoversComparison` (by key).
+  `parseCoversQuery` / `coversQueryError` (strict 400s: unsupported
+  `media`/`category`/`product` filters, unknown `groupBy`, repeated/comma
+  filters, invalid dates and a bad/unbounded/overlapping comparison),
+  `buildCoversQueryParams` and `mergeCoversComparison` (by key).
 - `lib/swiftpos.server.ts` `fetchCoversReport` + reusable
   `lib/swiftpos-covers.server.ts` `runSwiftPosCoversReport` (venue/identity
   guards; vendor 400 pass-through; vendor 404 → 502 `COVERS REPORT NOT

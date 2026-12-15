@@ -385,8 +385,9 @@ SwiftDOSnet's `GET /api/analytics/covers`.
   (short 1–32767), `terminal`, `clerk` (int 1–2147483647), `table` (int
   0–2147483647; 0 = counter/straight sale), `groupBy` (`day` default, `month`,
   `dow`, `hour`, `location`, `terminal`, `clerk`) and an optional explicit
-  `compareFrom`/`compareTo` pair. Strict 400s: unknown `groupBy`, repeated or
-  comma filters, invalid dates, and a lone, reversed, overlapping or unbounded
+  `compareFrom`/`compareTo` pair. Strict 400s: unsupported
+  `media`/`category`/`product` filters, unknown `groupBy`, repeated or comma
+  filters, invalid dates, and a lone, reversed, overlapping or unbounded
   comparison. Validation runs before any vendor call.
 - **Response:** `{ groupBy, rows, totals, comparison, truncated }`. Rows carry
   `key, label, adultCovers, childCovers, covers, receipts, coversPerReceipt,

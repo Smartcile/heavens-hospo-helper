@@ -231,6 +231,18 @@ describe('GET /api/admin/swiftpos/covers query validation', () => {
         'from=2026-11-01&to=2026-11-30&compareFrom=2026-11-15&compareTo=2026-11-25',
         'COMPARE WINDOW MUST NOT OVERLAP THE CURRENT RANGE',
       ],
+      [
+        'venueId=A&refresh=1&media=1',
+        'MEDIA FILTER IS NOT SUPPORTED FOR COVERS — COVERS ARE A RECEIPT-HEADER FACT',
+      ],
+      [
+        'category=DRINKS',
+        'CATEGORY FILTER IS NOT SUPPORTED FOR COVERS — COVERS ARE A RECEIPT-HEADER FACT',
+      ],
+      [
+        'product=ABC',
+        'PRODUCT FILTER IS NOT SUPPORTED FOR COVERS — COVERS ARE A RECEIPT-HEADER FACT',
+      ],
     ]
     for (const [query, error] of cases) {
       const res = await GET(request(`/api/admin/swiftpos/covers?${query}`))
@@ -385,20 +397,37 @@ describe('GET /api/admin/swiftpos/covers vendor cache (#374)', () => {
     expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(3)
   })
 
-  it('misses when the stored credential changes (fingerprint never uses the raw token)', async () => {
+  it('misses when the stored credential changes and never echoes the token or base URL', async () => {
     const tokenA = 'sdos_CoversCacheAAAA'
     const tokenB = 'sdos_CoversCacheBBBB'
     mocks.prisma.venue.findUnique.mockResolvedValueOnce(
       venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(tokenA) }),
     )
-    await GET(request(url))
+    const first = await GET(request(url))
+    const firstText = JSON.stringify(await first.json())
 
     mocks.prisma.venue.findUnique.mockResolvedValue(
       venue('A', { swiftPosAuthMode: 'TOKEN', swiftPosAuthToken: encryptSecret(tokenB) }),
     )
-    await GET(request(url))
+    const second = await GET(request(url))
+    const secondText = JSON.stringify(await second.json())
 
     expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchCoversReport).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ authToken: tokenA }),
+      expect.any(Object),
+    )
+    expect(mocks.fetchCoversReport).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ authToken: tokenB }),
+      expect.any(Object),
+    )
+    for (const text of [firstText, secondText]) {
+      expect(text).not.toContain(tokenA)
+      expect(text).not.toContain(tokenB)
+      expect(text).not.toContain('http://swift-')
+    }
   })
 
   it('does not cache a failed vendor read', async () => {

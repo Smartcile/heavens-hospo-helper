@@ -186,6 +186,17 @@ describe('parseCoversReport', () => {
     expect(nullBody.totals).toEqual(zeroCoversRow('TOTAL', 'Total'))
   })
 
+  it('treats an empty comparison object as null instead of fabricating a zero window', () => {
+    const empty = parseCoversReport({ groupBy: 'day', rows: [], comparison: {} })
+    expect(empty.comparison).toBeNull()
+    const unrelated = parseCoversReport({ comparison: { note: 'nothing' } })
+    expect(unrelated.comparison).toBeNull()
+    const withRows = parseCoversReport({ comparison: { rows: [] } })
+    expect(withRows.comparison).not.toBeNull()
+    expect(withRows.comparison?.rows).toEqual([])
+    expect(withRows.comparison?.totals).toEqual(zeroCoversRow('TOTAL', 'Total'))
+  })
+
   it('drops malformed rows and backfills missing totals key/label', () => {
     const report = parseCoversReport({
       rows: [null, 'nope', { label: 'No key', covers: 2 }],
@@ -505,6 +516,40 @@ describe('parseCoversQuery', () => {
   it('rejects an invalid today option rather than defaulting to a bad date', () => {
     const parsed = parseCoversQuery(new URLSearchParams(''), { today: 'bad' })
     expect(parsed).toEqual({ ok: false, error: 'TODAY MUST BE A YYYY-MM-DD DATE' })
+  })
+
+  it('rejects media, category and product filters as unsupported (400)', () => {
+    const cases: Array<[string, string]> = [
+      ['media=1', 'MEDIA FILTER IS NOT SUPPORTED FOR COVERS — COVERS ARE A RECEIPT-HEADER FACT'],
+      ['category=DRINKS', 'CATEGORY FILTER IS NOT SUPPORTED FOR COVERS — COVERS ARE A RECEIPT-HEADER FACT'],
+      ['product=ABC', 'PRODUCT FILTER IS NOT SUPPORTED FOR COVERS — COVERS ARE A RECEIPT-HEADER FACT'],
+      ['media=1&category=2&product=3', 'MEDIA FILTER IS NOT SUPPORTED FOR COVERS — COVERS ARE A RECEIPT-HEADER FACT'],
+      ['media=', 'MEDIA FILTER IS NOT SUPPORTED FOR COVERS — COVERS ARE A RECEIPT-HEADER FACT'],
+    ]
+    for (const [query, error] of cases) {
+      const parsed = parseCoversQuery(new URLSearchParams(query), { today })
+      expect(parsed).toEqual({ ok: false, error })
+    }
+  })
+
+  it('preserves venueId and refresh route params while still rejecting unsupported filters', () => {
+    const accepted = parseCoversQuery(
+      new URLSearchParams('venueId=A&refresh=1&from=2026-11-01&to=2026-11-02'),
+      { today },
+    )
+    expect(accepted.ok).toBe(true)
+    if (accepted.ok) {
+      expect(accepted.query.from).toBe('2026-11-01')
+      expect(accepted.query.to).toBe('2026-11-02')
+    }
+    const rejected = parseCoversQuery(
+      new URLSearchParams('venueId=A&refresh=1&product=ABC'),
+      { today },
+    )
+    expect(rejected).toEqual({
+      ok: false,
+      error: 'PRODUCT FILTER IS NOT SUPPORTED FOR COVERS — COVERS ARE A RECEIPT-HEADER FACT',
+    })
   })
 })
 
