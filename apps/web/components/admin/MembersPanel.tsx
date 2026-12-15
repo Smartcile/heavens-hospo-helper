@@ -114,7 +114,7 @@ export function MembersPanel({ role, sessionVenueId, defaultVenueId }: Props) {
         <div>
           <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">CUSTOMER DATABASES</h1>
           <p className="font-mono text-xs uppercase text-grey-light">
-            BOOKING CUSTOMERS + IMPORTED MEMBERS · {members.length} SHOWN
+            CUSTOMERS + IMPORTED MEMBERS · {members.length} SHOWN
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

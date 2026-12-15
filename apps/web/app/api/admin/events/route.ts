@@ -128,8 +128,17 @@ export async function POST(req: NextRequest) {
     occupancyAreaName = guard.areaName
   }
 
-  // Best-effort customer link (#119) unless the caller named one explicitly.
-  if (body.customerId === undefined) {
+  // Customer link (#119): an explicit id must belong to this venue and skips
+  // resolution; otherwise resolve best-effort from the event's contact fields.
+  if (body.customerId !== undefined) {
+    if (typeof data.customerId === 'string' && data.customerId) {
+      const customer = await prisma.customer.findFirst({
+        where: { id: data.customerId, venueId: scopedVenueId, deletedAt: null },
+        select: { id: true },
+      })
+      if (!customer) return NextResponse.json({ error: 'UNKNOWN CUSTOMER' }, { status: 404 })
+    }
+  } else {
     const customerId = await resolveEventCustomerId(scopedVenueId, {
       contactName: typeof data.contactName === 'string' ? data.contactName : null,
       contactEmail: typeof data.contactEmail === 'string' ? data.contactEmail : null,

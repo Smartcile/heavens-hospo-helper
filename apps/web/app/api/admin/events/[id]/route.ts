@@ -8,7 +8,7 @@ import { areaVisibleToVenue } from '@/lib/area-scope.server'
 import { findSetupForVenue } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
-import { resolveEventCustomerId } from '@/lib/customer-link.server'
+import { resolveChangedEventCustomer } from '@/lib/customer-link.server'
 
 type Params = { params: { id: string } }
 
@@ -69,18 +69,25 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const { data, error } = buildEventData(body)
   if (error) return NextResponse.json({ error }, { status: 400 })
 
-  // Re-resolve the customer when the contact fields are part of the save and
-  // the caller did not name a customer explicitly (#119).
-  if (
-    body.customerId === undefined &&
-    (body.contactName !== undefined || body.contactEmail !== undefined || body.contactPhone !== undefined)
-  ) {
-    const customerId = await resolveEventCustomerId(existing.venueId, {
-      contactName: data.contactName !== undefined ? (data.contactName as string | null) : existing.contactName,
-      contactEmail: data.contactEmail !== undefined ? (data.contactEmail as string | null) : existing.contactEmail,
-      contactPhone: data.contactPhone !== undefined ? (data.contactPhone as string | null) : existing.contactPhone,
+  // Customer link (#119): an explicit id must belong to this venue and skips
+  // resolution; otherwise only a genuine contact change re-resolves, so a
+  // post-UNLINK / unchanged save never relinks and a resolver failure keeps
+  // the existing link.
+  if (body.customerId !== undefined) {
+    if (typeof data.customerId === 'string' && data.customerId) {
+      const customer = await prisma.customer.findFirst({
+        where: { id: data.customerId, venueId: existing.venueId, deletedAt: null },
+        select: { id: true },
+      })
+      if (!customer) return NextResponse.json({ error: 'UNKNOWN CUSTOMER' }, { status: 404 })
+    }
+  } else {
+    const link = await resolveChangedEventCustomer(existing.venueId, existing, {
+      contactName: data.contactName !== undefined ? (data.contactName as string | null) : undefined,
+      contactEmail: data.contactEmail !== undefined ? (data.contactEmail as string | null) : undefined,
+      contactPhone: data.contactPhone !== undefined ? (data.contactPhone as string | null) : undefined,
     })
-    data.customerId = customerId
+    if (link.customerId !== undefined) data.customerId = link.customerId
   }
 
   if (typeof data.areaId === 'string' && data.areaId) {

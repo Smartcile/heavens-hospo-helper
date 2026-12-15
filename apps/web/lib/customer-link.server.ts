@@ -34,3 +34,47 @@ export async function resolveEventCustomerId(
   if (!hasContactIdentity(identity)) return null
   return safeResolveCustomer(client, venueId, identity)
 }
+
+export interface StoredEventContact {
+  contactName: string | null
+  contactEmail: string | null
+  contactPhone: string | null
+  customerId: string | null
+}
+
+/**
+ * Decide whether an event save should rewrite `customerId` (#119).
+ *
+ * Builders send every contact field on every save, so presence alone must not
+ * trigger a re-resolve: that would undo a manager UNLINK on the next save and
+ * overwrite a manual link. Only a genuine contact change re-resolves:
+ *   • unchanged contact  -> `{}` (leave the stored link untouched)
+ *   • changed to empty   -> `{ customerId: null }`
+ *   • changed to contact -> resolved id, or `{}` when the best-effort resolver
+ *     fails (keep the existing link rather than wiping it).
+ */
+export async function resolveChangedEventCustomer(
+  venueId: string,
+  existing: StoredEventContact,
+  next: EventContactLike,
+  client: CustomerClient = prisma,
+): Promise<{ customerId?: string | null }> {
+  const effective: EventContactLike = {
+    contactName: next.contactName !== undefined ? next.contactName : existing.contactName,
+    contactEmail: next.contactEmail !== undefined ? next.contactEmail : existing.contactEmail,
+    contactPhone: next.contactPhone !== undefined ? next.contactPhone : existing.contactPhone,
+  }
+  const changed =
+    (effective.contactName ?? null) !== (existing.contactName ?? null) ||
+    (effective.contactEmail ?? null) !== (existing.contactEmail ?? null) ||
+    (effective.contactPhone ?? null) !== (existing.contactPhone ?? null)
+  if (!changed) return {}
+
+  if (!hasContactIdentity(eventContactIdentity(effective))) {
+    return { customerId: null }
+  }
+
+  const resolved = await resolveEventCustomerId(venueId, effective, client)
+  if (!resolved) return {}
+  return { customerId: resolved }
+}

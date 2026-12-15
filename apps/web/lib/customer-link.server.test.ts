@@ -3,7 +3,11 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@hospo-ops/db', () => ({ prisma: {} }))
 
 import { isSpaceHold, bookingContactIdentity, eventContactIdentity, hasContactIdentity } from '@/lib/customer-link'
-import { resolveBookingCustomerId, resolveEventCustomerId } from '@/lib/customer-link.server'
+import {
+  resolveBookingCustomerId,
+  resolveChangedEventCustomer,
+  resolveEventCustomerId,
+} from '@/lib/customer-link.server'
 
 function makeClient(existing: unknown[] = []) {
   return {
@@ -127,5 +131,61 @@ describe('resolveEventCustomerId', () => {
     client.customer.create.mockRejectedValue(new Error('P2002'))
     const id = await resolveEventCustomerId('v1', { contactEmail: 'ada@example.com' }, client)
     expect(id).toBeNull()
+  })
+})
+
+describe('resolveChangedEventCustomer', () => {
+  const existing = {
+    contactName: 'ADA',
+    contactEmail: 'ada@example.com',
+    contactPhone: null,
+    customerId: 'c-old',
+  }
+
+  it('returns an empty patch when the effective contact is unchanged', async () => {
+    const client = makeClient([])
+    const result = await resolveChangedEventCustomer(
+      'v1',
+      existing,
+      { contactName: 'ADA', contactEmail: 'ada@example.com', contactPhone: null },
+      client,
+    )
+    expect(result).toEqual({})
+    expect(client.customer.findMany).not.toHaveBeenCalled()
+  })
+
+  it('resolves and returns a new link when the contact changed', async () => {
+    const client = makeClient([{ id: 'c-new', name: 'ADA', emailKey: 'new@example.com', phoneKey: null }])
+    const result = await resolveChangedEventCustomer(
+      'v1',
+      existing,
+      { contactName: 'ADA', contactEmail: 'new@example.com', contactPhone: null },
+      client,
+    )
+    expect(result).toEqual({ customerId: 'c-new' })
+  })
+
+  it('keeps the existing link when the resolver fails on a changed contact', async () => {
+    const client = makeClient([])
+    client.customer.findMany.mockRejectedValue(new Error('DB DOWN'))
+    const result = await resolveChangedEventCustomer(
+      'v1',
+      existing,
+      { contactName: 'ADA', contactEmail: 'new@example.com', contactPhone: null },
+      client,
+    )
+    expect(result).toEqual({})
+  })
+
+  it('clears the link when the changed contact is genuinely empty', async () => {
+    const client = makeClient([])
+    const result = await resolveChangedEventCustomer(
+      'v1',
+      existing,
+      { contactName: null, contactEmail: null, contactPhone: null },
+      client,
+    )
+    expect(result).toEqual({ customerId: null })
+    expect(client.customer.findMany).not.toHaveBeenCalled()
   })
 })

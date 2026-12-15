@@ -507,8 +507,15 @@ export async function updateCustomerContact(
   })) as CustomerRow | null
   if (!existing) return failure(404, 'CUSTOMER NOT FOUND')
 
-  const name = input.name !== undefined ? String(input.name).trim().toUpperCase() : existing.name
-  if (!name) return failure(422, 'NAME IS REQUIRED')
+  let name = existing.name
+  if (input.name !== undefined) {
+    if (input.name === null || typeof input.name !== 'string') {
+      return failure(422, 'NAME IS REQUIRED')
+    }
+    const trimmed = input.name.trim()
+    if (!trimmed) return failure(422, 'NAME IS REQUIRED')
+    name = trimmed.toUpperCase()
+  }
   const email =
     input.email !== undefined ? (input.email ? String(input.email).trim() : null) : existing.email
   const phone =

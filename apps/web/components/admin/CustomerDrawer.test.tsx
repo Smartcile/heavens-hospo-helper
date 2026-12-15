@@ -91,10 +91,14 @@ function response(data: unknown, ok = true, status = ok ? 200 : 400) {
 }
 
 let mockDetail: typeof detail = detail
+let failUrlFragment: string | null = null
 
 function installFetch() {
   return vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
+    if (failUrlFragment && url.includes(failUrlFragment)) {
+      throw new Error('NETWORK DOWN')
+    }
     const method = init?.method ?? 'GET'
     if (url === '/api/admin/customers/c1' && method === 'GET') return response(mockDetail)
     if (url === '/api/admin/customers/c1' && method === 'PUT') return response({ customer: mockDetail.customer })
@@ -116,6 +120,7 @@ function installFetch() {
 beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   mockDetail = detail
+  failUrlFragment = null
   installFetch()
 })
 
@@ -239,6 +244,24 @@ describe('CustomerDrawer', () => {
       )
     })
     expect(onChanged).toHaveBeenCalled()
+  })
+
+  it('shows an inline error instead of an unhandled rejection when an action fetch fails', async () => {
+    render(<CustomerDrawer isOpen onClose={() => {}} customerId="c1" />)
+    await screen.findByText('SUE LANE')
+    failUrlFragment = '/links'
+
+    fireEvent.click(screen.getByLabelText('UNLINK BOOKING 2026-08-14'))
+    expect(await screen.findByText('COULD NOT UNLINK RECORD')).toBeTruthy()
+  })
+
+  it('shows an inline error when the merge lookup fetch fails', async () => {
+    render(<CustomerDrawer isOpen onClose={() => {}} customerId="c1" />)
+    await screen.findByText('SUE LANE')
+    failUrlFragment = '/api/admin/customers?venueId='
+
+    fireEvent.click(screen.getByText('MERGE INTO…'))
+    expect(await screen.findByText('COULD NOT LOAD CUSTOMERS')).toBeTruthy()
   })
 
   it('falls back to the contact search for an unlinked booking', async () => {

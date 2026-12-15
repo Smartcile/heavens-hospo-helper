@@ -124,6 +124,8 @@ export function CustomersClient({
       }
       pushToast(`LINKED ${body.linked ?? 0} BOOKING${body.linked === 1 ? '' : 'S'}`, 'success')
       await load()
+    } catch {
+      setError('COULD NOT LINK BOOKINGS')
     } finally {
       setBusyKey('')
     }

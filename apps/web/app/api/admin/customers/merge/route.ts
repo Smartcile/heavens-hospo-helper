@@ -62,6 +62,7 @@ export async function POST(req: NextRequest) {
   }
 
   const result = await mergeCustomers({
+    venueId: winner.venueId,
     winner,
     loser,
     actor: { id: session.user.id, name: session.user.name ?? null },

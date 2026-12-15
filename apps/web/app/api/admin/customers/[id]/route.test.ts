@@ -187,6 +187,14 @@ describe('PUT /api/admin/customers/[id]', () => {
     expect(res.status).toBe(422)
   })
 
+  it('422s a non-string or null name instead of storing "NULL"', async () => {
+    const numeric = await PUT(request('PUT', { name: 123 }), params)
+    expect(numeric.status).toBe(422)
+    const nulled = await PUT(request('PUT', { name: null }), params)
+    expect(nulled.status).toBe(422)
+    expect(prisma.customer.update).not.toHaveBeenCalled()
+  })
+
   it('requires edit permission', async () => {
     guardAccess.mockResolvedValue(new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 }))
     const res = await PUT(request('PUT', { name: 'ADA' }), params)

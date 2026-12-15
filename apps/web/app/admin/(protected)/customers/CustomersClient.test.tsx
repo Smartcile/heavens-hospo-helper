@@ -37,11 +37,13 @@ let payload: {
   truncated: boolean
   unlinkedTruncated: boolean
 }
+let failLink = false
 
 function installFetch() {
   return vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     if (url.startsWith('/api/admin/customers/link-bookings')) {
+      if (failLink) throw new Error('NETWORK DOWN')
       return jsonResponse({ ok: true, linked: 2, skipped: 0 })
     }
     if (url === '/api/admin/customers/c1') {
@@ -67,6 +69,7 @@ beforeEach(() => {
     truncated: false,
     unlinkedTruncated: false,
   }
+  failLink = false
   installFetch()
 })
 
@@ -116,6 +119,15 @@ describe('CustomersClient', () => {
         }),
       )
     })
+  })
+
+  it('shows an inline error when the link request fails', async () => {
+    failLink = true
+    render(<CustomersClient {...baseProps} />)
+    await screen.findByText('TOM JONES')
+
+    fireEvent.click(screen.getByText('LINK'))
+    expect(await screen.findByText('COULD NOT LINK BOOKINGS')).toBeTruthy()
   })
 
   it('CREATE forces a fresh customer for the unlinked group', async () => {

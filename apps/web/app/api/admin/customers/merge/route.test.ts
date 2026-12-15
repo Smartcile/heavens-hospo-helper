@@ -1,8 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
+type MockFn = ReturnType<typeof vi.fn>
+
+interface MergeTestPrisma {
+  customer: { findMany: MockFn; update: MockFn }
+  booking: { updateMany: MockFn }
+  wooOrder: { updateMany: MockFn }
+  event: { updateMany: MockFn }
+  customerMembership: { updateMany: MockFn }
+  customerVenue: { deleteMany: MockFn }
+  customerMergeEvent: { create: MockFn }
+  $transaction: MockFn
+}
+
 const { prisma, getServerSession, guardAccess } = vi.hoisted(() => {
-  const prisma: Record<string, any> = {
+  const prisma: MergeTestPrisma = {
     customer: { findMany: vi.fn(), update: vi.fn() },
     booking: { updateMany: vi.fn() },
     wooOrder: { updateMany: vi.fn() },

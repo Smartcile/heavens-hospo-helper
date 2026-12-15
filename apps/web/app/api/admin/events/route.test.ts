@@ -6,7 +6,7 @@ const { prisma, getServerSession, guardAccess, areaVisible, guardRoomOccupancy, 
     prisma: {
       event: { create: vi.fn() },
       floorPlanSetup: { findFirst: vi.fn() },
-      customer: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
+      customer: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     },
     getServerSession: vi.fn(),
     guardAccess: vi.fn(),
@@ -56,6 +56,7 @@ beforeEach(() => {
     floorPlan: { slug: 'main', name: 'MAIN' },
   })
   prisma.event.create.mockImplementation(async ({ data }: { data: unknown }) => ({ id: 'e1', ...(data as object) }))
+  prisma.customer.findFirst.mockResolvedValue(null)
   prisma.customer.findMany.mockResolvedValue([])
   prisma.customer.create.mockResolvedValue({ id: 'c-new' })
   prisma.customer.update.mockResolvedValue({})
@@ -126,6 +127,7 @@ describe('POST /api/admin/events - customer link (#119)', () => {
   })
 
   it('does not override an explicit customerId from the caller', async () => {
+    prisma.customer.findFirst.mockResolvedValue({ id: 'c-explicit' })
     const res = await POST(
       request({
         venueId: 'v1',
@@ -137,11 +139,31 @@ describe('POST /api/admin/events - customer link (#119)', () => {
       }),
     )
     expect(res.status).toBe(201)
+    expect(prisma.customer.findFirst).toHaveBeenCalledWith({
+      where: { id: 'c-explicit', venueId: 'v1', deletedAt: null },
+      select: { id: true },
+    })
     expect(prisma.customer.findMany).not.toHaveBeenCalled()
     expect(prisma.event.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ customerId: 'c-explicit' }),
       include: expect.anything(),
     })
+  })
+
+  it('404s an explicit customer id outside the event venue', async () => {
+    prisma.customer.findFirst.mockResolvedValue(null)
+    const res = await POST(
+      request({
+        venueId: 'v1',
+        name: 'WEDDING',
+        eventDate: '2026-12-12',
+        status: 'DRAFT',
+        customerId: 'c-other-venue',
+      }),
+    )
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'UNKNOWN CUSTOMER' })
+    expect(prisma.event.create).not.toHaveBeenCalled()
   })
 })
 

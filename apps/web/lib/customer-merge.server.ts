@@ -6,6 +6,8 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { customerMergeSnapshot, planCustomerMerge, type MergeCustomerLike } from './customer-merge'
 
 export interface MergeCustomersInput {
+  /** The shared venue of both customers — required so an audit row is never orphaned. */
+  venueId: string
   winner: MergeCustomerLike
   loser: MergeCustomerLike
   actor?: { id?: string | null; name?: string | null }
@@ -70,7 +72,7 @@ export async function mergeCustomers(
 
     const audit = await tx.customerMergeEvent.create({
       data: {
-        venueId: winner.venueId ?? '',
+        venueId: input.venueId,
         winnerId: winner.id,
         loserId: loser.id,
         actorId: input.actor?.id ?? null,

@@ -231,6 +231,8 @@ export function CustomerDrawer({
       setEditOpen(false)
       await reload()
       onChanged?.()
+    } catch {
+      setError('COULD NOT SAVE CUSTOMER')
     } finally {
       setSaving(false)
     }
@@ -254,6 +256,8 @@ export function CustomerDrawer({
       pushToast('UNLINKED', 'success')
       await reload()
       onChanged?.()
+    } catch {
+      setError('COULD NOT UNLINK RECORD')
     } finally {
       setBusy('')
     }
@@ -274,6 +278,8 @@ export function CustomerDrawer({
       setConfirmHide(false)
       onChanged?.()
       onClose()
+    } catch {
+      setError('COULD NOT HIDE CUSTOMER')
     } finally {
       setBusy('')
     }
@@ -293,6 +299,8 @@ export function CustomerDrawer({
       pushToast('CUSTOMER RESTORED', 'success')
       await reload()
       onChanged?.()
+    } catch {
+      setError('COULD NOT RESTORE CUSTOMER')
     } finally {
       setBusy('')
     }
@@ -310,6 +318,9 @@ export function CustomerDrawer({
       const body = await res.json().catch(() => ({}))
       const list: CustomerSummary[] = Array.isArray(body.customers) ? body.customers : []
       setMergeCandidates(list.filter((c) => c.id !== detail.customer.id && !c.hidden))
+    } catch {
+      setError('COULD NOT LOAD CUSTOMERS')
+      setMergeStep('idle')
     } finally {
       setMergeLoading(false)
     }
@@ -333,6 +344,8 @@ export function CustomerDrawer({
       pushToast('CUSTOMERS MERGED', 'success')
       onChanged?.()
       onClose()
+    } catch {
+      setError('COULD NOT MERGE CUSTOMERS')
     } finally {
       setBusy('')
     }
