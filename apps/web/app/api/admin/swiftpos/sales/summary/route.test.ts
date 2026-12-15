@@ -682,6 +682,45 @@ describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
     expect(body.pace.budget).toBeNull()
   })
 
+  it('degrades a budget permission-check rejection to a null budget without failing the route', async () => {
+    const original = mocks.canAccessAtVenue.getMockImplementation()
+    mocks.canAccessAtVenue.mockImplementation((_session: unknown, _venueId: string, key: string) => {
+      if (key === 'performance.budget.view') return Promise.reject(new Error('permission lookup failed'))
+      return Promise.resolve(true)
+    })
+    const res = await GET(request(`${url}?pace=1`))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.totals).toEqual(REPORT.totals)
+    expect(body.pace.budgetAccess).toBe(false)
+    expect(body.pace.budget).toBeNull()
+    expect(mocks.prisma.budgetDay.findFirst).not.toHaveBeenCalled()
+    if (original) mocks.canAccessAtVenue.mockImplementation(original)
+  })
+
+  it('folds hourly truncation into the top-level truncated + incomplete flags', async () => {
+    mocks.fetchGroupedSales.mockImplementation(
+      (_conn: unknown, query: { groupBy: string }) =>
+        Promise.resolve(
+          query.groupBy === 'hour'
+            ? { ...HOUR_REPORT, truncated: true }
+            : REPORT,
+        ),
+    )
+    const res = await GET(request(`${url}?pace=1`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.pace.hourTruncated).toBe(true)
+    expect(body.truncated).toBe(true)
+    expect(body.complete).toBe(false)
+    // Vendor totals still win and the hourly half is not "partial".
+    expect(body.totals).toEqual(REPORT.totals)
+    expect(body.partial).toBe(false)
+  })
+
   it('scopes budget + permission checks to the manager active venue', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
     mocks.prisma.budgetDay.findFirst.mockResolvedValue(BUDGET_DAY)

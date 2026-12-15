@@ -190,10 +190,23 @@ describe('SalesPaceWidget — OK state', () => {
     expect(screen.getByText(/DID NOT RETURN FULL TOTALS/)).toBeTruthy()
   })
 
-  it('keeps the last good data and shows a refresh-failed warning after a later error', () => {
+  it('keeps the last good data and shows one consolidated refresh-failed warning after a later error', () => {
     renderOk({}, { error: 'HTTP 502' })
     expect(screen.getByText('$5000.00')).toBeTruthy()
     expect(screen.getByText('REFRESH FAILED — SHOWING 01:05 DATA')).toBeTruthy()
+    expect(screen.getAllByText(/REFRESH FAILED/)).toHaveLength(1)
+    expect(screen.queryByText(/REFRESH FAILED — HTTP 502/)).toBeNull()
+  })
+
+  it('shows the detailed refresh error when there is no last-good timestamp', () => {
+    render(
+      <SalesPaceWidget
+        result={{ status: 'OK', view: view() }}
+        error="HTTP 502"
+      />,
+    )
+    expect(screen.getByText('REFRESH FAILED — HTTP 502')).toBeTruthy()
+    expect(screen.getAllByText(/REFRESH FAILED/)).toHaveLength(1)
   })
 
   it('renders totals without the pace blocks when pace is absent', () => {

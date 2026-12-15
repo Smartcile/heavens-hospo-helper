@@ -1395,7 +1395,25 @@ describe('DashboardClient — sales vs budget pace widget source (#370)', () => 
       if (u.includes('/api/admin/dashboard/layout')) {
         return respond(200, { order: options.order, hidden })
       }
-      if (u.includes('/api/admin/dashboard/widgets')) return respond(200, { swiftPosHealth: null })
+      if (u.includes('/api/admin/dashboard/widgets')) {
+        return respond(200, {
+          swiftPosHealth: null,
+          bookings: { count: 0, next: [] },
+          orders: { count: 0, total: 0, next: [] },
+          events: [],
+          hsAlertsOpen: 0,
+          clockedIn: 0,
+          training: null,
+          parkingHealth: null,
+          swiftPosSalesHealth: null,
+          backupHealth: null,
+          weather: null,
+          tips: null,
+          licenceWarnings: null,
+          roomClashes: null,
+          dataHealth: null,
+        })
+      }
       if (u.includes('/api/admin/swiftpos/sales/summary')) {
         if (u.includes('pace=1')) {
           paceUrls.push(u)
@@ -1516,6 +1534,32 @@ describe('DashboardClient — sales vs budget pace widget source (#370)', () => 
 
     await advance(300_000)
     expect(paceUrls).toHaveLength(0)
+  })
+
+  it('refreshes a previously hidden pace source when RESET restores the default layout', async () => {
+    const hidden = DASHBOARD_WIDGETS.filter((w) => w.id !== 'ATTENTION').map((w) => w.id)
+    const { fn, paceUrls } = paceFetch({
+      order: ['ATTENTION'],
+      hiddenOverride: hidden,
+      summary: () => ({ status: 200, body: { state: 'OK', ...PACE_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    expect(paceUrls).toHaveLength(0)
+    expect(screen.queryByText('SALES VS BUDGET')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /RESET/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(paceUrls).toHaveLength(1)
+    expect(paceUrls[0]).toBe('/api/admin/swiftpos/sales/summary?pace=1&refresh=1')
+    expect(screen.getByText('SALES VS BUDGET')).toBeTruthy()
+    expect(screen.getByText('$5000.00')).toBeTruthy()
   })
 
   it('keeps the last good pace data and shows a warning after a failed refresh', async () => {

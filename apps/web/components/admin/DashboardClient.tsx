@@ -508,7 +508,13 @@ export function DashboardClient({
   }
 
   function resetLayout() {
+    const hadHidden = layout.hidden.length > 0
+    if (layout.hidden.includes('SWIFTPOS_SALES')) salesHiddenRef.current = false
+    if (layout.hidden.includes('SALES_PACE')) paceHiddenRef.current = false
     saveLayout(parseDashboardLayout(null))
+    // Restoring a previously hidden source should fetch it immediately instead
+    // of leaving its hidden NO_ACCESS snapshot on screen until the next tick.
+    if (hadHidden) refreshAll()
   }
 
   function onDropWidget(targetId: string) {

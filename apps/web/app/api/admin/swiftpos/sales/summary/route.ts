@@ -118,7 +118,8 @@ export async function GET(req: NextRequest) {
 
   const timezone = venue.timezone?.trim() || 'Pacific/Auckland'
   const tradingDayStart = resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
-  const date = tradingDayKey(new Date(), timezone, tradingDayStart)
+  const now = new Date()
+  const date = tradingDayKey(now, timezone, tradingDayStart)
   const tradingDay = {
     date,
     start: tradingDayStart,
@@ -226,18 +227,19 @@ export async function GET(req: NextRequest) {
     { force, cacheIf: (entry) => entry.result.ok },
   )
   // Budget data is local DB only and gated separately at the resolved venue.
-  // A budget read failure never breaks the sales widget — it degrades to null.
-  const budgetLoad = canAccessAtVenue(session, venueId, 'performance.budget.view').then(
-    async (budgetAccess) => {
+  // A permission or budget read failure never breaks the sales widget — the
+  // whole gate degrades to a null budget.
+  const budgetLoad = (async () => {
+    let budgetAccess = false
+    try {
+      budgetAccess = await canAccessAtVenue(session, venueId, 'performance.budget.view')
       if (!budgetAccess) return { budgetAccess: false, budget: null }
-      try {
-        const budget = await loadSwiftPosBudgetRevenue(venueId, date)
-        return { budgetAccess: true, budget }
-      } catch {
-        return { budgetAccess: true, budget: null }
-      }
-    },
-  )
+      const budget = await loadSwiftPosBudgetRevenue(venueId, date)
+      return { budgetAccess: true, budget }
+    } catch {
+      return { budgetAccess, budget: null }
+    }
+  })()
 
   const [locLoaded, hrLoaded, budgetInfo] = await Promise.all([
     locationLoad,
@@ -289,6 +291,7 @@ export async function GET(req: NextRequest) {
   const hourOk = hrResult.ok
   const hourRows = hrResult.ok ? hrResult.rows : []
   const hourTruncated = hrResult.ok ? hrResult.truncated : false
+  truncated = truncated || hourTruncated
   const hourPartial = !hrResult.ok || hrResult.partial
   const partial = locationPartial || hourPartial
   const complete = locationComplete && hourOk && !partial && !truncated
@@ -296,10 +299,9 @@ export async function GET(req: NextRequest) {
     ? locLoaded.value.fetchedAt
     : hrResult.ok
       ? hrLoaded.value.fetchedAt
-      : Date.now()
+      : now.getTime()
   const cached = locResult.ok ? locLoaded.cached && hrLoaded.cached : hrLoaded.cached
 
-  const now = new Date()
   const clock = venueLocalClock(now, timezone)
   const nowClock = `${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`
 

@@ -33,6 +33,26 @@ describe('tradingDayElapsedFraction', () => {
     expect(tradingDayElapsedFraction(new Date('2026-12-15T05:00:00Z'), TZ, 'nonsense')).toBe(0.5)
   })
 
+  it('handles NZST (winter offset, UTC+12) and a 00:00 start boundary', () => {
+    // July is NZST (UTC+12): 00:00Z = 12:00 local → 6 h into a 06:00 trading day.
+    expect(tradingDayElapsedFraction(new Date('2026-07-15T00:00:00Z'), TZ, '06:00')).toBe(0.25)
+    // 06:00 local on 15 Jul NZST = 18:00Z on 14 Jul → start of the trading day.
+    expect(tradingDayElapsedFraction(new Date('2026-07-14T18:00:00Z'), TZ, '06:00')).toBe(0)
+    // 05:59 local next morning = 17:59Z on 14 Jul → end boundary.
+    expect(tradingDayElapsedFraction(new Date('2026-07-14T17:59:00Z'), TZ, '06:00')).toBeCloseTo(
+      1439 / 1440,
+      10,
+    )
+
+    // A 00:00 start: local midnight is elapsed 0, local noon is 0.5, 23:59 is 1439/1440.
+    expect(tradingDayElapsedFraction(new Date('2026-07-14T12:00:00Z'), TZ, '00:00')).toBe(0)
+    expect(tradingDayElapsedFraction(new Date('2026-07-15T00:00:00Z'), TZ, '00:00')).toBe(0.5)
+    expect(tradingDayElapsedFraction(new Date('2026-07-15T11:59:00Z'), TZ, '00:00')).toBeCloseTo(
+      1439 / 1440,
+      10,
+    )
+  })
+
   it('states the linear pace assumption', () => {
     expect(SALES_PACE_ASSUMPTION).toContain('LINEAR PACE')
   })

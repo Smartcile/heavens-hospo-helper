@@ -253,7 +253,9 @@ export function SalesPaceWidget({
 
       {error && (
         <p role="status" className="font-mono text-2xs uppercase text-warning">
-          {formatRefreshFailed(lastUpdatedAt)}
+          {lastUpdatedAt !== null && lastUpdatedAt !== undefined
+            ? formatRefreshFailed(lastUpdatedAt)
+            : `REFRESH FAILED — ${error}`}
         </p>
       )}
 
@@ -266,12 +268,6 @@ export function SalesPaceWidget({
             : ''}
         </p>
       </div>
-
-      {error && (
-        <p className="font-mono text-2xs uppercase text-warning">
-          REFRESH FAILED — {error}
-        </p>
-      )}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div>
