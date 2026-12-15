@@ -34,6 +34,12 @@ import {
   buildSalesReportPlan,
 } from '@/lib/swiftpos-multi'
 import {
+  DEFAULT_SWIFTPOS_SALES_PULL_TIME,
+  DEFAULT_SWIFTPOS_TRADING_DAY_START,
+  normaliseSwiftPosSalesPullTime,
+  normaliseSwiftPosTradingDayStart,
+} from '@/lib/swiftpos-trading-day'
+import {
   EMPTY_LOOKUP_OPTIONS,
   SWIFTPOS_TOKEN_ROTATION_DAYS,
   describeLookupCounts,
@@ -58,6 +64,38 @@ interface VenueRow {
   authHint?: string | null
   tokenUpdatedAt?: string | null
   swiftPosDocketRefreshSeconds?: number | null
+  swiftPosTradingDayStart?: string | null
+  swiftPosSalesPullTime?: string | null
+}
+
+/** One persisted scheduled/manual sales pull row (#123). */
+interface SalesRun {
+  id: string
+  tradingDay: string
+  status: 'RUNNING' | 'COMPLETE' | 'PARTIAL' | 'FAILED'
+  attempts: number
+  startedAt: string
+  finishedAt: string | null
+  durationMs: number | null
+  calls: number | null
+  complete: boolean
+  partial: boolean
+  truncated: boolean
+  warnings: string[]
+  error: string | null
+  triggeredBy: string
+  triggeredById: string | null
+  report?: Report | null
+}
+
+interface SalesRunsState {
+  venueId: string
+  tradingDayStart: string
+  salesPullTime: string
+  lastCompletedTradingDay: string
+  lastRun: SalesRun | null
+  lastCompletedRun: SalesRun | null
+  runs: SalesRun[]
 }
 
 interface HealthResponse {
@@ -149,6 +187,8 @@ interface Report {
   groups?: GroupRow[]
   failures?: GroupRow[]
   warnings?: string[]
+  /** Trading-day metadata added by the sales route / stored scheduled pull (#123). */
+  tradingDay?: { date: string; start: string; label: string; defaulted: boolean }
   consumption?: {
     matchedQty: number
     totalQty: number
@@ -159,6 +199,21 @@ interface Report {
 
 function fmt(n: number): string {
   return Number.isInteger(n) ? String(n) : n.toFixed(2)
+}
+
+function formatPulledAt(value: string | null | undefined): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  const hh = String(date.getHours()).padStart(2, '0')
+  const mm = String(date.getMinutes()).padStart(2, '0')
+  return `${formatDateDMY(localDayKey(date))} ${hh}:${mm}`
+}
+
+function salesRunTone(status: SalesRun['status']): string {
+  if (status === 'COMPLETE') return 'text-success'
+  if (status === 'FAILED') return 'text-danger'
+  return 'text-warning'
 }
 
 function toggleId(list: number[], id: number): number[] {
@@ -212,10 +267,16 @@ export function SwiftPosSalesClient({
   const [savingAuth, setSavingAuth] = useState(false)
   const [docketRefresh, setDocketRefresh] = useState('5')
   const [savingDocketRefresh, setSavingDocketRefresh] = useState(false)
+  const [tradingDayStart, setTradingDayStart] = useState(DEFAULT_SWIFTPOS_TRADING_DAY_START)
+  const [salesPullTime, setSalesPullTime] = useState(DEFAULT_SWIFTPOS_SALES_PULL_TIME)
+  const [savingSchedule, setSavingSchedule] = useState(false)
+  const [runsState, setRunsState] = useState<SalesRunsState | null>(null)
+  const [retrying, setRetrying] = useState(false)
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [running, setRunning] = useState(false)
   const [report, setReport] = useState<Report | null>(null)
+  const [reportAsPulledAt, setReportAsPulledAt] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [section, setSection] = useState<'sales' | 'covers' | 'staff' | 'menu' | 'members'>('sales')
   const [health, setHealth] = useState<HealthResponse | null>(null)
@@ -237,6 +298,9 @@ export function SwiftPosSalesClient({
       setAuthHint(null)
       setTokenUpdatedAt(null)
       setDocketRefresh('5')
+      setTradingDayStart(DEFAULT_SWIFTPOS_TRADING_DAY_START)
+      setSalesPullTime(DEFAULT_SWIFTPOS_SALES_PULL_TIME)
+      setRunsState(null)
       setLoaded(true)
       return
     }
@@ -251,9 +315,44 @@ export function SwiftPosSalesClient({
         if (row && 'tokenUpdatedAt' in row) setTokenUpdatedAt(row.tokenUpdatedAt ?? null)
         else if (!row) setTokenUpdatedAt(null)
         setDocketRefresh(String(clampDocketRefreshSeconds(row?.swiftPosDocketRefreshSeconds)))
+        setTradingDayStart(row?.swiftPosTradingDayStart || DEFAULT_SWIFTPOS_TRADING_DAY_START)
+        setSalesPullTime(row?.swiftPosSalesPullTime || DEFAULT_SWIFTPOS_SALES_PULL_TIME)
         setLoaded(true)
       })
       .catch(() => setLoaded(true))
+  }, [venueId, noVenue])
+
+  // Last pull state + stored morning report (#123). Best-effort; a failure
+  // never blocks the manual sales pull.
+  useEffect(() => {
+    if (noVenue) {
+      setRunsState(null)
+      return
+    }
+    let alive = true
+    fetch(`/api/admin/swiftpos/sales/runs?venueId=${encodeURIComponent(venueId)}`)
+      .then(async (r) => (r.ok ? ((await r.json().catch(() => null)) as SalesRunsState | null) : null))
+      .then((payload) => {
+        if (!alive || !payload) return
+        setRunsState(payload)
+        if (payload.tradingDayStart) setTradingDayStart(payload.tradingDayStart)
+        if (payload.salesPullTime) setSalesPullTime(payload.salesPullTime)
+        const stored = payload.lastCompletedRun?.report ?? null
+        if (stored) {
+          setReport((current) => current ?? stored)
+          setReportAsPulledAt(
+            (current) =>
+              current ??
+              (payload.lastCompletedRun?.finishedAt ?? payload.lastCompletedRun?.startedAt ?? null),
+          )
+        }
+      })
+      .catch(() => {
+        /* the runs strip is best-effort */
+      })
+    return () => {
+      alive = false
+    }
   }, [venueId, noVenue])
 
   /** Re-read the cached strip (never calls the POS). */
@@ -469,6 +568,85 @@ export function SwiftPosSalesClient({
     }
   }
 
+  /** Save the venue's trading-day start + scheduled pull time (#123). */
+  async function saveSchedule() {
+    if (!venueId) {
+      pushToast('SELECT A VENUE IN THE LEFT PANEL', 'error')
+      return
+    }
+    const start = normaliseSwiftPosTradingDayStart(tradingDayStart)
+    if (!start) {
+      pushToast('TRADING DAY START MUST BE HH:MM (00:00–23:59)', 'error')
+      return
+    }
+    const pull = normaliseSwiftPosSalesPullTime(salesPullTime)
+    if (!pull) {
+      pushToast('SALES PULL TIME MUST BE HH:MM (00:00–23:59)', 'error')
+      return
+    }
+    setSavingSchedule(true)
+    try {
+      const r = await fetch(`/api/admin/venues/${venueId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ swiftPosTradingDayStart: start, swiftPosSalesPullTime: pull }),
+      })
+      const body = (await r.json().catch(() => null)) as
+        | (VenueRow & { error?: string })
+        | null
+      if (!r.ok) {
+        pushToast(String(body?.error ?? 'SAVE FAILED'), 'error')
+        return
+      }
+      setTradingDayStart(body?.swiftPosTradingDayStart || start)
+      setSalesPullTime(body?.swiftPosSalesPullTime || pull)
+      pushToast('TRADING DAY SAVED', 'success')
+    } catch {
+      pushToast('COULD NOT REACH THE SERVER', 'error')
+    } finally {
+      setSavingSchedule(false)
+    }
+  }
+
+  /** Manual RETRY of the failed/missing last completed trading day (#123). */
+  async function retryLastPull() {
+    if (!venueId) {
+      pushToast('SELECT A VENUE IN THE LEFT PANEL', 'error')
+      return
+    }
+    setRetrying(true)
+    setError('')
+    try {
+      const r = await fetch(
+        `/api/admin/swiftpos/sales/runs?venueId=${encodeURIComponent(venueId)}`,
+        { method: 'POST' },
+      )
+      const body = (await r.json().catch(() => null)) as
+        | (SalesRunsState & { error?: string })
+        | null
+      if (!r.ok) {
+        if (body && 'lastCompletedTradingDay' in body) setRunsState(body)
+        setError(String(body?.error ?? 'RETRY FAILED'))
+        return
+      }
+      if (body) {
+        setRunsState(body)
+        const stored = body.lastCompletedRun?.report ?? null
+        if (stored) {
+          setReport(stored)
+          setReportAsPulledAt(
+            body.lastCompletedRun?.finishedAt ?? body.lastCompletedRun?.startedAt ?? null,
+          )
+        }
+      }
+      pushToast('SALES PULL RETRIED', 'success')
+    } catch {
+      setError('COULD NOT REACH THE SERVER')
+    } finally {
+      setRetrying(false)
+    }
+  }
+
   async function run() {
     const plan = buildSalesReportPlan(locations, terminals, { repeatableLocation })
     if (!plan.ok) {
@@ -478,6 +656,7 @@ export function SwiftPosSalesClient({
     setRunning(true)
     setError('')
     setReport(null)
+    setReportAsPulledAt(null)
     const params = new URLSearchParams({ drawdown: '1' })
     if (venueId) params.set('venueId', venueId)
     if (from) params.set('from', from)
@@ -492,6 +671,7 @@ export function SwiftPosSalesClient({
         return
       }
       setReport(d as Report)
+      setReportAsPulledAt(null)
     } catch {
       setError('COULD NOT REACH THE SERVER')
     } finally {
@@ -579,6 +759,13 @@ export function SwiftPosSalesClient({
   const failures = report?.failures ?? []
   const failedCalls = failures.length
   const okCalls = groups.length - failedCalls
+  const lastRun = runsState?.lastRun ?? null
+  const lastCompletedRun = runsState?.lastCompletedRun ?? null
+  const canRetry =
+    !noVenue &&
+    (!lastCompletedRun ||
+      lastCompletedRun.status === 'FAILED' ||
+      lastCompletedRun.status === 'PARTIAL')
 
   return (
     <div className="max-w-5xl space-y-4">
@@ -807,6 +994,118 @@ export function SwiftPosSalesClient({
 
       {section === 'sales' && (
         <>
+      {/* Trading day + scheduled morning pull (#123) */}
+      <div className="border border-grey-mid p-3 space-y-2">
+        <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">
+          Trading day &amp; auto pull
+        </h3>
+        <div className="flex flex-wrap items-end gap-3">
+          <Input
+            label="TRADING DAY START (HH:MM)"
+            type="time"
+            value={tradingDayStart}
+            onChange={(e) => setTradingDayStart(e.target.value)}
+            className="w-40"
+            disabled={noVenue}
+          />
+          <Input
+            label="SALES PULL TIME (HH:MM)"
+            type="time"
+            value={salesPullTime}
+            onChange={(e) => setSalesPullTime(e.target.value)}
+            className="w-40"
+            disabled={noVenue}
+          />
+          <Button size="sm" onClick={saveSchedule} loading={savingSchedule} disabled={noVenue}>
+            SAVE TRADING DAY
+          </Button>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {tradingDayStart || DEFAULT_SWIFTPOS_TRADING_DAY_START}–
+            {tradingDayStart || DEFAULT_SWIFTPOS_TRADING_DAY_START} · DAILY PULL AT{' '}
+            {salesPullTime || DEFAULT_SWIFTPOS_SALES_PULL_TIME}
+          </span>
+        </div>
+        <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+          VENUE LOCAL TIME. THE MORNING PULL COVERS THE TRADING DAY THAT JUST CLOSED AND STORES THE
+          REPORT BELOW. FAILED PULLS ALERT ON THE DASHBOARD — USE RETRY BELOW.
+        </p>
+      </div>
+
+      {/* LAST PULL strip (#123) */}
+      {!noVenue && runsState && (
+        <div
+          className={`border p-3 space-y-1.5 ${lastRun?.status === 'FAILED' ? 'border-danger' : 'border-grey-mid'}`}
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">Last pull</h3>
+            <span className="font-mono text-2xs uppercase text-grey-light">
+              EXPECTED TRADING DAY{' '}
+              <span className="text-white">{runsState.lastCompletedTradingDay}</span>
+            </span>
+          </div>
+          {!lastRun ? (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              NO SALES PULL YET — FIRST AUTO PULL AT{' '}
+              {runsState.salesPullTime || DEFAULT_SWIFTPOS_SALES_PULL_TIME} (TRADING DAY{' '}
+              {runsState.tradingDayStart}–{runsState.tradingDayStart}).
+            </p>
+          ) : (
+            <>
+              <p className={`font-mono text-xs uppercase ${salesRunTone(lastRun.status)}`}>
+                ● {lastRun.status === 'COMPLETE' ? 'COMPLETE' : lastRun.status} —{' '}
+                <span className="text-white">TRADING DAY {lastRun.tradingDay}</span>
+              </p>
+              <div className="grid gap-x-6 gap-y-1 font-mono text-2xs uppercase text-grey-light sm:grid-cols-2">
+                <span>
+                  FINISHED:{' '}
+                  <span className="text-white">
+                    {describeSwiftPosAge(lastRun.finishedAt ?? lastRun.startedAt, new Date()) ?? '—'}
+                  </span>
+                </span>
+                <span>
+                  CALLS: <span className="text-white">{lastRun.calls ?? '—'}</span>
+                </span>
+                <span>
+                  DURATION:{' '}
+                  <span className="text-white">
+                    {lastRun.durationMs != null
+                      ? `${(lastRun.durationMs / 1000).toFixed(1)}S`
+                      : '—'}
+                  </span>
+                </span>
+                <span>
+                  ATTEMPTS: <span className="text-white">{lastRun.attempts}</span>
+                </span>
+              </div>
+              {(lastRun.warnings.length > 0 || lastRun.truncated) && (
+                <div className="space-y-0.5">
+                  {lastRun.warnings.map((warning, i) => (
+                    <p key={i} className="font-mono text-2xs uppercase text-warning">
+                      {warning}
+                    </p>
+                  ))}
+                  {lastRun.truncated && (
+                    <p className="font-mono text-2xs uppercase text-warning">
+                      TRUNCATED — THE STORED REPORT IS NOT COMPLETE.
+                    </p>
+                  )}
+                </div>
+              )}
+              {lastRun.status === 'FAILED' && (
+                <p className="font-mono text-xs text-danger">
+                  SALES PULL FAILED — {lastRun.error ?? 'UNKNOWN ERROR'}
+                </p>
+              )}
+            </>
+          )}
+          {canRetry && (
+            <Button size="sm" variant="ghost" onClick={retryLastPull} loading={retrying}>
+              RETRY LAST TRADING DAY
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Range + run */}
       <div className="border border-grey-mid p-3 space-y-2">
         <div className="flex flex-wrap items-end gap-3">
@@ -821,7 +1120,7 @@ export function SwiftPosSalesClient({
           <Button size="sm" onClick={run} loading={running} disabled={noVenue || !plan.ok}>
             ↻ RUN — PULL + DRAWDOWN
           </Button>
-          <span className="font-mono text-2xs uppercase text-grey-light">BLANK DATES = TODAY (VENUE TIME)</span>
+          <span className="font-mono text-2xs uppercase text-grey-light">BLANK DATES = CURRENT TRADING DAY</span>
         </div>
         {rangeWarning && <p className="font-mono text-2xs uppercase text-warning">{rangeWarning}</p>}
         {running && (
@@ -884,12 +1183,22 @@ export function SwiftPosSalesClient({
         <>
           {/* Summary */}
           <div className="border border-grey-mid p-3">
+            {reportAsPulledAt && (
+              <p className="font-mono text-2xs uppercase text-grey-light mb-2">
+                AS PULLED <span className="text-white">{formatPulledAt(reportAsPulledAt)}</span>
+              </p>
+            )}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <Stat label="RANGE" value={`${report.from} → ${report.to}`} />
               <Stat label="PRODUCTS MAPPED" value={`${report.mapped} / ${report.products}`} />
               <Stat label="UNITS SOLD" value={fmt(report.totalQty)} />
               <Stat label="UNITS MATCHED" value={fmt(report.matchedQty)} />
             </div>
+            {report.tradingDay?.defaulted && (
+              <p className="font-mono text-2xs uppercase text-grey-light mt-2">
+                {report.tradingDay.label}
+              </p>
+            )}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3 pt-3 border-t border-grey-mid">
               <Stat label="SCOPE" value={scopeLabel(report.filter)} />
               <Stat label="CALLS" value={String(report.calls ?? 1)} />

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NextRequest } from 'next/server'
 
 const mocks = vi.hoisted(() => ({
@@ -437,6 +437,69 @@ describe('GET /api/admin/swiftpos/sales multi-location', () => {
   it('has no warning for a short range', async () => {
     const res = await GET(request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-30'))
     expect((await res.json()).warnings).toEqual([])
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales trading day (#123)', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('blank from/to defaults to the current trading day, not the calendar date', async () => {
+    vi.useFakeTimers()
+    // 05:30 on the 16th in Pacific/Auckland (NZDT) → still the 15th's trading day.
+    vi.setSystemTime(new Date('2026-12-15T16:30:00Z'))
+
+    const res = await GET(request('/api/admin/swiftpos/sales'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.from).toBe('2026-12-15')
+    expect(body.to).toBe('2026-12-15')
+    expect(mocks.fetchProductSales).toHaveBeenCalledWith(
+      expect.any(Object),
+      '2026-12-15',
+      '2026-12-15',
+      expect.any(Object),
+    )
+    expect(body.tradingDay).toEqual({
+      date: '2026-12-15',
+      start: '06:00',
+      label: 'TRADING DAY 2026-12-15 · 06:00–06:00',
+      defaulted: true,
+    })
+  })
+
+  it('after the trading-day start blank dates resolve to the new trading day', async () => {
+    vi.useFakeTimers()
+    // 06:05 on the 16th local.
+    vi.setSystemTime(new Date('2026-12-15T17:05:00Z'))
+
+    const res = await GET(request('/api/admin/swiftpos/sales'))
+    const body = await res.json()
+
+    expect(body.from).toBe('2026-12-16')
+    expect(body.to).toBe('2026-12-16')
+    expect(body.tradingDay.date).toBe('2026-12-16')
+  })
+
+  it('honours the venue trading-day start and keeps explicit from/to unchanged', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-15T17:05:00Z'))
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosTradingDayStart: '08:00' }),
+    )
+
+    const blank = await GET(request('/api/admin/swiftpos/sales'))
+    expect((await blank.json()).from).toBe('2026-12-15')
+
+    const explicit = await GET(
+      request('/api/admin/swiftpos/sales?from=2026-11-01&to=2026-11-02'),
+    )
+    const explicitBody = await explicit.json()
+    expect(explicitBody.from).toBe('2026-11-01')
+    expect(explicitBody.to).toBe('2026-11-02')
+    expect(explicitBody.tradingDay.defaulted).toBe(false)
   })
 })
 

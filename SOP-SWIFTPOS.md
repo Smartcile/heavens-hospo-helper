@@ -405,6 +405,70 @@ COMPLETE`, a **BY LOCATION / TERMINAL** table, and the `PARTIAL` / `TRUNCATED`
 banners. The read-only drawdown runs on the merged set. The connection strip
 stays mounted above the section tabs.
 
+### Trading day + scheduled pull (#123, built 2026-12)
+
+The venue trades a **06:00–06:00** day, not a calendar day, and pulls sales
+automatically each morning.
+
+- **Per-venue settings.** `Venue.swiftPosTradingDayStart` (`HH:mm`, default
+  `06:00`) and `Venue.swiftPosSalesPullTime` (`HH:mm`, default `06:05`) are
+  separate, editable per venue in **Settings → SWIFT POS → SALES** (venue PUT;
+  blank falls back to the default, malformed input is a 422 with no write).
+  A saved SwiftDOSnet URL is the opt-in — there is no separate enable toggle.
+- **Trading-day range.** Blank `from`/`to` on `GET /api/admin/swiftpos/sales`
+  resolve to the venue's **current** trading day (venue-local, from
+  `swiftPosTradingDayStart`) instead of the calendar date; explicit dates behave
+  exactly as before. The response adds `tradingDay { date, start, label,
+  defaulted }` and the UI captions it `TRADING DAY <date> · 06:00–06:00`. Pure
+  helpers (`lib/swiftpos-trading-day.ts`) resolve dates and the venue-local clock
+  through `Intl` (`Pacific/Auckland` in tests, clock always injected) so DST and
+  month/year rollovers are handled and the server timezone is never used.
+- **Run log + morning cache.** `SwiftPosSalesRun` (enum `RUNNING | COMPLETE |
+  PARTIAL | FAILED`, unique `[venueId, tradingDay]` spanning soft deletes) stores
+  the exact shaped sales report (`buildSalesReportPayload()` — the same builder
+  the manual route uses, including best-effort drawdown), summary flags,
+  warnings, error, attempts, duration, calls, trigger (`CRON | MANUAL`) and
+  actor. One row per venue + trading day is the idempotency claim: a unique
+  insert, or a conditional `updateMany` reclaim of a stale `RUNNING` row (older
+  than 30 min, fewer than 2 attempts). A manual RETRY re-runs `FAILED`/`PARTIAL`
+  in place and keeps the last good report if it fails again; `COMPLETE` is
+  refused with **409 `ALREADY PULLED`**.
+- **No auto-retry.** A `FAILED` run is never retried automatically. It is
+  recorded on the run row, alerts on the dashboard, and waits for a manager's
+  manual **RETRY** (`POST /api/admin/swiftpos/sales/runs`, guard
+  `ops.inventory.view`, MANAGER venue-locked, actor recorded). Only a crashed
+  `RUNNING` row is reclaimed (and after the attempt cap it is marked `FAILED`).
+- **Scheduler.** `runScheduledSalesPulls({ now })` runs from the internal cron
+  **every tick** (the backup pattern — self-gated per venue from the DB, so every
+  venue's timezone/pull time works). Due once venue-local now ≥
+  `swiftPosSalesPullTime`; it pulls the **just-closed trading day**
+  (`from = to = lastCompletedTradingDayKey`), catching up one missing day per
+  tick within a 7-day window. Active non-demo venues with a URL only; one
+  failure never stops the rest; no network calls when none are configured.
+  External fallback: `GET/POST /api/cron/swiftpos-sales` (`CRON_SECRET`,
+  `?force=1` bypasses only the pull-time gate — never duplicates a day, never
+  auto-retries a FAILED day). The 04:00 health job is unchanged.
+- **UI + dashboard.** The SALES tab shows a **TRADING DAY / SALES PULL TIME**
+  editor, a **LAST PULL** strip (status, trading day, finished age, calls,
+  duration, warnings, error, **RETRY LAST TRADING DAY**) and renders the stored
+  morning report on open with an `AS PULLED <time>` badge.
+  `GET /api/admin/swiftpos/sales/runs?venueId=` feeds it. Dashboard ATTENTION
+  adds one DB-only line: red `SWIFT POS SALES — <error>` for `FAILED`, amber
+  for `PARTIAL`/`TRUNCATED` or a missing expected day once the venue has run
+  history (never on a never-run venue), suppressed while `SWIFT POS LINK`
+  already explains the failure.
+- **Vendor day-boundary caveat.** SwiftDOSnet's `/api/analytics/sales` takes
+  **date-only** `from`/`to` and has no time parameter. HHH chooses which date
+  key to pull, but it **cannot re-bucket 00:00–06:00 lines** into a 06:00
+  trading day. Verify the vendor's boundary against SwiftPOS's 06:00 day-end
+  report as part of the #221 smoke test; if the vendor is calendar-date only,
+  raise a paired SwiftDOSnet issue for a trading-day offset / time params.
+  Until then the `TRADING DAY` label describes the selection only.
+- **No writes.** The run stores only the HHH cache row; nothing is written to
+  SwiftDOSnet and no stock is posted (#116 remains preview-only). Deploy:
+  additive `prisma db push` (`Venue` columns + `SwiftPosSalesRun` + enum), no
+  backfill.
+
 ### Guest covers report (#310)
 
 `GET /api/admin/swiftpos/covers` (guard `ops.inventory.view`, venue via
@@ -677,6 +741,13 @@ On the HHH node and on the venue NUC:
   TERMINAL`, merged totals, `CALLS` and `COMPLETE`. Pick a range wider than 31
   days → the `WIDE RANGE` warning. Select enough values to exceed 16
   combinations → **422** and no request is sent.
+- **Trading day + scheduled pull (#123):** blank dates label the current
+  trading day (`TRADING DAY <date> · 06:00–06:00`; 05:59 is the previous day);
+  the LAST PULL strip shows the stored morning report with `AS PULLED <time>`;
+  a forced failed run alerts in dashboard ATTENTION and its **RETRY** re-runs
+  in place (a complete day returns **409 `ALREADY PULLED`**). Verify SwiftPOS's
+  06:00 day boundary against its own day-end report (vendor `from`/`to` are
+  date-only — see §6).
 - Save `sqlserver://…` and `http://host:1433` → **422**; point at a dummy HTTP
   service → identity `MISMATCH` and data routes **409**.
 - Break the link (stop SwiftDOSnet) and press TEST CONNECTION → red strip and,

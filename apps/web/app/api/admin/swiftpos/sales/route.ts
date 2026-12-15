@@ -4,13 +4,14 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { matchSalesToItems, salesDateRangeError, salesRangeWarning } from '@/lib/swiftpos'
+import { salesDateRangeError } from '@/lib/swiftpos'
 import { parseLocationValues, parseTerminalValues } from '@/lib/swiftpos-multi'
-import { runSwiftPosSalesReport } from '@/lib/swiftpos-sales.server'
-import { computeSwiftPosConsumption } from '@/lib/swiftpos-consumption.server'
-import { summariseServes } from '@/lib/menu-serves'
-import { getTodayDate } from '@/lib/utils'
-import { formatDateKey } from '@/lib/scheduling'
+import { buildSalesReportPayload, runSwiftPosSalesReport } from '@/lib/swiftpos-sales.server'
+import {
+  resolveSwiftPosTradingDayStart,
+  swiftPosTradingDayCaption,
+  tradingDayKey,
+} from '@/lib/swiftpos-trading-day'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
 import { SWIFTPOS_SALES_CACHE_TTL_MS, swiftPosSalesCache } from '@/lib/swiftpos-route-cache.server'
 import { swiftPosConnectionFingerprint, swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
@@ -26,8 +27,15 @@ import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 // group and never folded into a "complete" total; a truncated page or a wide
 // range marks the report incomplete. See MENUS.md §8 and SOP-SWIFTPOS.md.
 //
+// #123: blank `from`/`to` default to the venue's CURRENT trading day (venue
+// local, from `Venue.swiftPosTradingDayStart`) rather than the calendar date.
+// Explicit dates behave exactly as before. The vendor takes date-only from/to,
+// so the trading-day start picks the day key but cannot re-bucket 00:00–06:00
+// lines — see SOP-SWIFTPOS.md §6.
+//
 // The plan/fan-out/merge lives in `lib/swiftpos-sales.server.ts` (Phase 0 of
-// #269) so meeting metrics can read the same report without copying it.
+// #269) so meeting metrics can read the same report without copying it; the
+// payload shaping is `buildSalesReportPayload` (shared with the scheduled pull).
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -49,6 +57,7 @@ export async function GET(req: NextRequest) {
       swiftPosLastCheck: true,
       swiftPosAuthMode: true,
       swiftPosAuthToken: true,
+      swiftPosTradingDayStart: true,
     },
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
@@ -59,9 +68,13 @@ export async function GET(req: NextRequest) {
     )
   }
 
-  const today = formatDateKey(getTodayDate(venue.timezone))
-  const from = req.nextUrl.searchParams.get('from') || today
-  const to = req.nextUrl.searchParams.get('to') || today
+  const tradingDayStart = resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
+  const currentTradingDay = tradingDayKey(new Date(), venue.timezone, tradingDayStart)
+  const fromParam = req.nextUrl.searchParams.get('from')
+  const toParam = req.nextUrl.searchParams.get('to')
+  const from = fromParam || currentTradingDay
+  const to = toParam || currentTradingDay
+  const defaulted = !fromParam || !toParam
 
   const dateError = salesDateRangeError(from, to)
   if (dateError) return NextResponse.json({ error: dateError }, { status: 400 })
@@ -138,88 +151,24 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(report.body, { status: report.status })
   }
 
-  const { combined, durationMs } = report
-  const items = await prisma.menuItem.findMany({
-    where: { venueId, deletedAt: null },
-    select: {
-      id: true,
-      name: true,
-      swiftPosId: true,
-      serves: {
-        where: { deletedAt: null },
-        orderBy: { sortOrder: 'asc' },
-        select: {
-          method: true,
-          label: true,
-          qty: true,
-          uom: { select: { name: true } },
-          recipe: { select: { name: true } },
-          inventoryItem: { select: { name: true } },
-        },
-      },
-    },
-  })
-
-  const match = matchSalesToItems(combined.sales, items)
-  const servesById = new Map(items.map((i) => [i.id, summariseServes(i.serves)]))
-
-  // Per-call rows stay separate for the UI; only the merged set feeds the match
-  // and the drawdown, so a sold-everywhere product is never double-counted.
-  const groups = combined.groups.map((group) => {
-    const groupMatch = matchSalesToItems(group.sales, items)
-    return {
-      label: group.label,
-      locationId: group.locationId,
-      locationName: group.locationName,
-      terminalId: group.terminalId,
-      terminalName: group.terminalName,
-      ok: group.ok,
-      error: group.error,
-      truncated: group.truncated,
-      totalQty: group.totalQty,
-      matchedQty: groupMatch.matchedQty,
-      matchedCount: groupMatch.matched.length,
-      unmatchedCount: groupMatch.unmatched.length,
-      rows: group.rowCount,
-    }
-  })
-
-  const warnings = [salesRangeWarning(from, to)].filter((w): w is string => Boolean(w))
-
-  // ?drawdown=1 also expands every matched sale through its serves into the
-  // stock it would consume (the consumption report).
-  const consumption = useDrawdown
-    ? await computeSwiftPosConsumption(venueId, combined.sales)
-    : null
-
-  return NextResponse.json({
+  const payload = await buildSalesReportPayload({
+    venueId,
     from,
     to,
-    fetchedAt: new Date(fetchedAt).toISOString(),
-    products: items.length,
-    mapped: items.filter((i) => i.swiftPosId).length,
-    totalQty: match.totalQty,
-    matchedQty: match.matchedQty,
-    matched: match.matched.map((m) => ({
-      ...m,
-      serveSummary: m.itemId ? servesById.get(m.itemId) ?? null : null,
-    })),
-    unmatched: match.unmatched,
-    // A SwiftPOS code carried by several local products is surfaced, never
-    // resolved by silently picking one (the MENU LINKS rule).
-    duplicates: match.duplicates,
-    ambiguous: match.ambiguous,
-    // Multi-location detail (PR 3). `complete` is false whenever a combination
-    // failed or a call was truncated, so the total is never presented as whole.
-    filter: { locations: locations.ids, terminals: terminals.ids },
-    calls: combined.calls,
-    durationMs,
-    partial: combined.partial,
-    truncated: combined.truncated,
-    complete: combined.complete,
-    groups,
-    failures: groups.filter((group) => !group.ok),
-    warnings,
-    ...(consumption ? { consumption } : {}),
+    report,
+    locations: locations.ids,
+    terminals: terminals.ids,
+    drawdown: useDrawdown,
+    fetchedAt,
+  })
+
+  return NextResponse.json({
+    ...payload,
+    tradingDay: {
+      date: currentTradingDay,
+      start: tradingDayStart,
+      label: swiftPosTradingDayCaption(currentTradingDay, tradingDayStart),
+      defaulted,
+    },
   })
 }

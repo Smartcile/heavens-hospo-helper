@@ -1,0 +1,165 @@
+import { describe, expect, it } from 'vitest'
+import {
+  DEFAULT_SWIFTPOS_SALES_PULL_TIME,
+  DEFAULT_SWIFTPOS_TRADING_DAY_START,
+  addTradingDays,
+  dateToTradingDayKey,
+  isSalesPullDue,
+  isTradingDayKey,
+  isValidSwiftPosTime,
+  lastCompletedTradingDayKey,
+  nextMissingTradingDay,
+  normaliseSwiftPosSalesPullTime,
+  normaliseSwiftPosTradingDayStart,
+  resolveSwiftPosSalesPullTime,
+  resolveSwiftPosTradingDayStart,
+  swiftPosTimeToMinutes,
+  swiftPosTradingDayCaption,
+  tradingDayKey,
+  tradingDayKeyToDate,
+  venueLocalClock,
+} from './swiftpos-trading-day'
+
+const TZ = 'Pacific/Auckland'
+
+describe('SwiftPOS trading-day time validation', () => {
+  it('accepts strict HH:mm values and rejects malformed ones', () => {
+    expect(isValidSwiftPosTime('00:00')).toBe(true)
+    expect(isValidSwiftPosTime('06:00')).toBe(true)
+    expect(isValidSwiftPosTime('23:59')).toBe(true)
+    expect(isValidSwiftPosTime('6:00')).toBe(false)
+    expect(isValidSwiftPosTime('24:00')).toBe(false)
+    expect(isValidSwiftPosTime('06:60')).toBe(false)
+    expect(isValidSwiftPosTime('abc')).toBe(false)
+    expect(isValidSwiftPosTime(600)).toBe(false)
+  })
+
+  it('defaults blank values and rejects malformed write values', () => {
+    expect(DEFAULT_SWIFTPOS_TRADING_DAY_START).toBe('06:00')
+    expect(DEFAULT_SWIFTPOS_SALES_PULL_TIME).toBe('06:05')
+    expect(normaliseSwiftPosTradingDayStart(null)).toBe('06:00')
+    expect(normaliseSwiftPosTradingDayStart(undefined)).toBe('06:00')
+    expect(normaliseSwiftPosTradingDayStart('   ')).toBe('06:00')
+    expect(normaliseSwiftPosTradingDayStart(' 04:30 ')).toBe('04:30')
+    expect(normaliseSwiftPosTradingDayStart('4:30')).toBeNull()
+    expect(normaliseSwiftPosTradingDayStart(430)).toBeNull()
+    expect(normaliseSwiftPosSalesPullTime('')).toBe('06:05')
+    expect(normaliseSwiftPosSalesPullTime('07:15')).toBe('07:15')
+    expect(normaliseSwiftPosSalesPullTime('25:00')).toBeNull()
+  })
+
+  it('read resolvers fall back to the defaults for legacy/corrupt values', () => {
+    expect(resolveSwiftPosTradingDayStart(null)).toBe('06:00')
+    expect(resolveSwiftPosTradingDayStart('nope')).toBe('06:00')
+    expect(resolveSwiftPosTradingDayStart('05:30')).toBe('05:30')
+    expect(resolveSwiftPosSalesPullTime(undefined)).toBe('06:05')
+    expect(resolveSwiftPosSalesPullTime('bad')).toBe('06:05')
+    expect(resolveSwiftPosSalesPullTime('06:45')).toBe('06:45')
+  })
+
+  it('converts HH:mm to minutes since midnight', () => {
+    expect(swiftPosTimeToMinutes('00:00')).toBe(0)
+    expect(swiftPosTimeToMinutes('06:05')).toBe(365)
+    expect(swiftPosTimeToMinutes('23:59')).toBe(1439)
+    expect(swiftPosTimeToMinutes('6:00')).toBeNull()
+  })
+})
+
+describe('tradingDayKey', () => {
+  it('treats 05:59 as the previous trading day and 06:00 as the new one (Pacific/Auckland)', () => {
+    // Dec is NZDT (UTC+13): 16:59Z = 05:59 on the 16th local, 17:00Z = 06:00.
+    expect(tradingDayKey(new Date('2026-12-15T16:59:00Z'), TZ, '06:00')).toBe('2026-12-15')
+    expect(tradingDayKey(new Date('2026-12-15T17:00:00Z'), TZ, '06:00')).toBe('2026-12-16')
+  })
+
+  it('honours a custom start time edge', () => {
+    // 05:59 local with a 04:00 start belongs to the current calendar day.
+    expect(tradingDayKey(new Date('2026-12-15T16:59:00Z'), TZ, '04:00')).toBe('2026-12-16')
+    // 03:59 local with a 04:00 start still belongs to the previous day.
+    expect(tradingDayKey(new Date('2026-12-15T14:59:00Z'), TZ, '04:00')).toBe('2026-12-15')
+  })
+
+  it('rolls back across a month and year boundary', () => {
+    // 2026-01-01 05:00 NZDT = 2025-12-31 16:00Z → trading day 2025-12-31.
+    expect(tradingDayKey(new Date('2025-12-31T16:00:00Z'), TZ, '06:00')).toBe('2025-12-31')
+    // 2026-03-01 05:00 NZDT = 2026-02-28 16:00Z → trading day 2026-02-28.
+    expect(tradingDayKey(new Date('2026-02-28T16:00:00Z'), TZ, '06:00')).toBe('2026-02-28')
+  })
+
+  it('handles a DST change day through Intl (NZ DST starts 2026-09-27)', () => {
+    // On 2026-09-27 Auckland is already NZDT (+13) by 06:00 local.
+    expect(tradingDayKey(new Date('2026-09-26T16:59:00Z'), TZ, '06:00')).toBe('2026-09-26')
+    expect(tradingDayKey(new Date('2026-09-26T17:00:00Z'), TZ, '06:00')).toBe('2026-09-27')
+    // The previous day (NZST +12) is still the 26th locally at 11:00Z = 23:00.
+    expect(tradingDayKey(new Date('2026-09-26T11:00:00Z'), TZ, '06:00')).toBe('2026-09-26')
+  })
+})
+
+describe('lastCompletedTradingDayKey + isSalesPullDue', () => {
+  it('at 06:05 returns the just-closed trading day', () => {
+    // 06:05 local on the 16th (17:05Z on the 15th) → trading day 16th in
+    // progress, so the just-closed one is the 15th.
+    expect(lastCompletedTradingDayKey(new Date('2026-12-15T17:05:00Z'), TZ, '06:00')).toBe('2026-12-15')
+  })
+
+  it('before the trading-day start still points at the day before the open day', () => {
+    // 05:00 local on the 16th (16:00Z on the 15th): current trading day is the
+    // 15th (still open until 06:00), so the last completed one is the 14th.
+    expect(lastCompletedTradingDayKey(new Date('2026-12-15T16:00:00Z'), TZ, '06:00')).toBe('2026-12-14')
+  })
+
+  it('isSalesPullDue uses the venue-local pull time', () => {
+    // 06:04 local on the 16th (17:04Z on the 15th)
+    expect(isSalesPullDue(new Date('2026-12-15T17:04:00Z'), TZ, '06:05')).toBe(false)
+    // 06:05 local
+    expect(isSalesPullDue(new Date('2026-12-15T17:05:00Z'), TZ, '06:05')).toBe(true)
+    // Custom pull time 04:00
+    expect(isSalesPullDue(new Date('2026-12-15T15:00:00Z'), TZ, '04:00')).toBe(true)
+    expect(isSalesPullDue(new Date('2026-12-15T14:59:00Z'), TZ, '04:00')).toBe(false)
+  })
+})
+
+describe('date key helpers', () => {
+  it('adds/subtracts calendar days across month and leap boundaries', () => {
+    expect(addTradingDays('2026-03-01', -1)).toBe('2026-02-28')
+    expect(addTradingDays('2028-03-01', -1)).toBe('2028-02-29')
+    expect(addTradingDays('2026-12-31', 1)).toBe('2027-01-01')
+  })
+
+  it('round-trips @db.Date values and validates keys', () => {
+    expect(tradingDayKeyToDate('2026-12-15').toISOString()).toBe('2026-12-15T00:00:00.000Z')
+    expect(dateToTradingDayKey(new Date('2026-12-15T00:00:00.000Z'))).toBe('2026-12-15')
+    expect(isTradingDayKey('2026-12-15')).toBe(true)
+    expect(isTradingDayKey('2026-02-30')).toBe(false)
+    expect(isTradingDayKey('not-a-date')).toBe(false)
+  })
+
+  it('reports the venue-local clock from Intl, independent of server timezone', () => {
+    const clock = venueLocalClock(new Date('2026-12-15T17:05:00Z'), TZ)
+    expect(clock).toMatchObject({ dateKey: '2026-12-16', hour: 6, minute: 5, minutes: 365 })
+  })
+})
+
+describe('caption + missing-day planner', () => {
+  it('builds the plain-English trading-day caption', () => {
+    expect(swiftPosTradingDayCaption('2026-12-15', '06:00')).toBe(
+      'TRADING DAY 2026-12-15 · 06:00–06:00',
+    )
+    expect(swiftPosTradingDayCaption('2026-12-15', '04:30')).toBe(
+      'TRADING DAY 2026-12-15 · 04:30–04:30',
+    )
+  })
+
+  it('picks the newest missing day within the 7-day catch-up window', () => {
+    const present = new Set(['2026-12-15', '2026-12-13'])
+    expect(nextMissingTradingDay('2026-12-15', present)).toBe('2026-12-14')
+
+    const complete = new Set([
+      '2026-12-15', '2026-12-14', '2026-12-13', '2026-12-12',
+      '2026-12-11', '2026-12-10', '2026-12-09',
+    ])
+    // Seven days covered → nothing older than 7 days is caught up.
+    expect(nextMissingTradingDay('2026-12-15', complete)).toBeNull()
+    expect(nextMissingTradingDay('2026-12-15', complete, 8)).toBe('2026-12-08')
+  })
+})

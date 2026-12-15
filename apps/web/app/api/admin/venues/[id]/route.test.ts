@@ -495,3 +495,46 @@ describe('PUT /api/admin/venues/[id] — SwiftDOSnet URL validation', () => {
     expect(mocks.venueUpdate).not.toHaveBeenCalled()
   })
 })
+
+describe('PUT /api/admin/venues/[id] — SwiftPOS trading day + sales pull time (#123)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('saves valid HH:mm trading-day start and pull time', async () => {
+    const res = await PUT(
+      request({ swiftPosTradingDayStart: '04:30', swiftPosSalesPullTime: '07:15' }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(lastData()).toMatchObject({
+      swiftPosTradingDayStart: '04:30',
+      swiftPosSalesPullTime: '07:15',
+    })
+  })
+
+  it('rejects malformed times with 422 and writes nothing', async () => {
+    const badStart = await PUT(request({ swiftPosTradingDayStart: '6:00' }), params)
+    expect(badStart.status).toBe(422)
+    expect((await badStart.json()).error).toContain('TRADING DAY START')
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+
+    const badPull = await PUT(request({ swiftPosSalesPullTime: '25:00' }), params)
+    expect(badPull.status).toBe(422)
+    expect((await badPull.json()).error).toContain('SALES PULL TIME')
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('blank values fall back to 06:00 and 06:05', async () => {
+    const res = await PUT(
+      request({ swiftPosTradingDayStart: '  ', swiftPosSalesPullTime: '' }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(lastData()).toMatchObject({
+      swiftPosTradingDayStart: '06:00',
+      swiftPosSalesPullTime: '06:05',
+    })
+  })
+})

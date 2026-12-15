@@ -100,6 +100,75 @@ describe('DashboardClient — ATTENTION widget', () => {
     expect(screen.queryByText(/SWIFT POS LINK/)).toBeNull()
   })
 
+  it('shows a red SWIFT POS SALES line for a FAILED morning pull (#123)', async () => {
+    globalThis.fetch = mockFetch({
+      swiftPosSalesHealth: {
+        tone: 'DANGER',
+        message: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+        tradingDay: '2026-12-15',
+        lastRunStatus: 'FAILED',
+        lastRunAt: '2026-12-15T17:05:00.000Z',
+        lastError: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+      },
+    })
+
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ATTENTION NEEDED')).toBeTruthy())
+    const line = screen.getByText('SWIFT POS SALES — AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(line.className).toContain('text-danger')
+  })
+
+  it('shows an amber SWIFT POS SALES line for PARTIAL/TRUNCATED or a missing day', async () => {
+    globalThis.fetch = mockFetch({
+      swiftPosSalesHealth: {
+        tone: 'WARN',
+        message: 'SALES PULL PARTIAL — TRADING DAY 2026-12-15',
+        tradingDay: '2026-12-15',
+        lastRunStatus: 'PARTIAL',
+        lastRunAt: '2026-12-15T17:05:00.000Z',
+        lastError: null,
+      },
+    })
+
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ATTENTION NEEDED')).toBeTruthy())
+    const line = screen.getByText('SWIFT POS SALES — SALES PULL PARTIAL — TRADING DAY 2026-12-15')
+    expect(line.className).toContain('text-warning')
+    expect(line.className).not.toContain('text-danger')
+  })
+
+  it('suppresses the sales line while the SWIFT POS LINK warning already explains it', async () => {
+    globalThis.fetch = mockFetch({
+      swiftPosHealth: { ok: false, stale: false, message: 'NOT CONNECTED — connection refused' },
+      swiftPosSalesHealth: {
+        tone: 'DANGER',
+        message: 'COULD NOT REACH SWIFTDOSNET: connection refused',
+        tradingDay: '2026-12-15',
+        lastRunStatus: 'FAILED',
+        lastRunAt: '2026-12-15T17:05:00.000Z',
+        lastError: 'COULD NOT REACH SWIFTDOSNET: connection refused',
+      },
+    })
+
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() =>
+      expect(screen.getByText('SWIFT POS LINK — NOT CONNECTED — connection refused')).toBeTruthy(),
+    )
+    expect(screen.queryByText(/SWIFT POS SALES —/)).toBeNull()
+  })
+
+  it('stays ALL CLEAR when the sales pull health field is quiet/absent', async () => {
+    globalThis.fetch = mockFetch({ swiftPosSalesHealth: null })
+
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
+    expect(screen.queryByText(/SWIFT POS SALES/)).toBeNull()
+  })
+
   it('shows BACKUP FAILED with the sanitised error', async () => {
     globalThis.fetch = mockFetch({
       backupHealth: {

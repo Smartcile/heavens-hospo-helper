@@ -73,6 +73,10 @@ function mockFetch(options: {
   venueSaveOk?: boolean
   putResponses?: unknown[]
   postResponses?: unknown[]
+  runs?: unknown
+  runsPost?: unknown
+  runsPostOk?: boolean
+  runsPostStatus?: number
 } = {}) {
   return vi.fn((url: string, init?: RequestInit) => {
     const u = String(url)
@@ -86,6 +90,16 @@ function mockFetch(options: {
         )
       }
       return healthResponse(options.health ?? null, options.healthOk ?? true, options.healthStatus ?? 200)
+    }
+    if (u.startsWith('/api/admin/swiftpos/sales/runs')) {
+      if (init?.method === 'POST') {
+        return healthResponse(
+          options.runsPost ?? null,
+          options.runsPostOk ?? true,
+          options.runsPostStatus ?? 200,
+        )
+      }
+      return healthResponse(options.runs ?? null)
     }
     if (u.startsWith('/api/admin/swiftpos/sales')) {
       return healthResponse(options.report ?? REPORT, options.reportOk ?? true, options.reportStatus ?? 200)
@@ -384,7 +398,7 @@ describe('SwiftPosSalesClient', () => {
     await waitFor(() => expect(screen.getByText('UNMATCHED SALES (1)')).toBeTruthy())
 
     const call = fetchMock.mock.calls.find(([url]) =>
-      String(url).startsWith('/api/admin/swiftpos/sales'),
+      String(url).startsWith('/api/admin/swiftpos/sales?'),
     )
     expect(call).toBeTruthy()
     const url = new URL(String(call?.[0]), 'http://localhost')
@@ -617,7 +631,7 @@ describe('SwiftPosSalesClient', () => {
 
     // The client sends the raw selection; the server collapses it into 4 calls.
     const call = fetchMock.mock.calls.find(([url]) =>
-      String(url).startsWith('/api/admin/swiftpos/sales'),
+      String(url).startsWith('/api/admin/swiftpos/sales?'),
     )
     const url = new URL(String(call?.[0]), 'http://localhost')
     expect(url.searchParams.getAll('location')).toEqual(['1', '2', '3', '4', '5'])
@@ -1024,6 +1038,188 @@ describe('SwiftPosSalesClient', () => {
       ).toBe(true),
     )
     await waitFor(() => expect(input.value).toBe('30'))
+  })
+
+  it('loads and saves the TRADING DAY start + SALES PULL time (HH:mm) via the venue PUT', async () => {
+    const fetchMock = useFetch({
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosTradingDayStart: '05:30',
+          swiftPosSalesPullTime: '07:00',
+        },
+      ],
+      putResponses: [{ id: 'v1', swiftPosTradingDayStart: '04:30', swiftPosSalesPullTime: '07:15' }],
+      health: { snapshot: snapshot('OK') },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+    const timeInputs = Array.from(
+      document.querySelectorAll<HTMLInputElement>('input[type="time"]'),
+    )
+    expect(timeInputs).toHaveLength(2)
+    await waitFor(() => expect(timeInputs[0].value).toBe('05:30'))
+    expect(timeInputs[1].value).toBe('07:00')
+
+    fireEvent.change(timeInputs[0], { target: { value: '04:30' } })
+    fireEvent.change(timeInputs[1], { target: { value: '07:15' } })
+    fireEvent.click(screen.getByText('SAVE TRADING DAY'))
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) =>
+            String(url).startsWith('/api/admin/venues') &&
+            (init as RequestInit | undefined)?.method === 'PUT' &&
+            String((init as RequestInit).body).includes('"swiftPosTradingDayStart":"04:30"') &&
+            String((init as RequestInit).body).includes('"swiftPosSalesPullTime":"07:15"'),
+        ),
+      ).toBe(true),
+    )
+    await waitFor(() => expect(timeInputs[0].value).toBe('04:30'))
+  })
+
+  it('renders the LAST PULL strip for a failed run and RETRY runs the manual retry', async () => {
+    const failedRun = {
+      id: 'r1',
+      tradingDay: '2026-12-15',
+      status: 'FAILED',
+      attempts: 1,
+      startedAt: '2026-12-15T17:05:00.000Z',
+      finishedAt: '2026-12-15T17:05:02.000Z',
+      durationMs: 1200,
+      calls: 2,
+      complete: false,
+      partial: false,
+      truncated: false,
+      warnings: [],
+      error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+      triggeredBy: 'CRON',
+      triggeredById: null,
+    }
+    const retriedRun = {
+      ...failedRun,
+      status: 'COMPLETE',
+      complete: true,
+      error: null,
+      attempts: 2,
+      triggeredBy: 'MANUAL',
+      report: REPORT,
+    }
+    const fetchMock = useFetch({
+      health: { snapshot: snapshot('OK') },
+      runs: {
+        venueId: 'v1',
+        tradingDayStart: '06:00',
+        salesPullTime: '06:05',
+        lastCompletedTradingDay: '2026-12-15',
+        lastRun: failedRun,
+        lastCompletedRun: failedRun,
+        runs: [failedRun],
+      },
+      runsPost: {
+        venueId: 'v1',
+        tradingDayStart: '06:00',
+        salesPullTime: '06:05',
+        lastCompletedTradingDay: '2026-12-15',
+        lastRun: retriedRun,
+        lastCompletedRun: retriedRun,
+        runs: [retriedRun],
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('SALES PULL FAILED — AUTH FAILED — CHECK THE SWIFTPOS TOKEN'),
+      ).toBeTruthy(),
+    )
+    expect(screen.getByText(/● FAILED/)).toBeTruthy()
+    expect(screen.getByText('TRADING DAY 2026-12-15')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'RETRY LAST TRADING DAY' }))
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) =>
+            String(url).startsWith('/api/admin/swiftpos/sales/runs') &&
+            (init as RequestInit | undefined)?.method === 'POST',
+        ),
+      ).toBe(true),
+    )
+    await waitFor(() => expect(screen.getByText(/AS PULLED/)).toBeTruthy())
+    expect(screen.getByText('ASAHI TAP')).toBeTruthy()
+  })
+
+  it('renders the stored morning report on open with an AS PULLED badge', async () => {
+    const storedRun = {
+      id: 'r1',
+      tradingDay: '2026-12-15',
+      status: 'COMPLETE',
+      attempts: 1,
+      startedAt: '2026-12-15T17:05:00.000Z',
+      finishedAt: '2026-12-15T17:05:01.000Z',
+      durationMs: 800,
+      calls: 1,
+      complete: true,
+      partial: false,
+      truncated: false,
+      warnings: [],
+      error: null,
+      triggeredBy: 'CRON',
+      triggeredById: null,
+      report: { ...REPORT, from: '2026-12-15', to: '2026-12-15' },
+    }
+    useFetch({
+      health: { snapshot: snapshot('OK') },
+      runs: {
+        venueId: 'v1',
+        tradingDayStart: '06:00',
+        salesPullTime: '06:05',
+        lastCompletedTradingDay: '2026-12-15',
+        lastRun: { ...storedRun, report: undefined },
+        lastCompletedRun: storedRun,
+        runs: [{ ...storedRun, report: null }],
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText(/AS PULLED/)).toBeTruthy())
+    expect(screen.getByText('ASAHI TAP')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'RETRY LAST TRADING DAY' })).toBeNull()
+  })
+
+  it('labels blank dates as the current trading day and shows the trading-day caption', async () => {
+    useFetch({
+      health: { snapshot: snapshot('OK') },
+      report: {
+        ...REPORT,
+        tradingDay: {
+          date: '2026-12-15',
+          start: '06:00',
+          label: 'TRADING DAY 2026-12-15 · 06:00–06:00',
+          defaulted: true,
+        },
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+    expect(screen.getByText('BLANK DATES = CURRENT TRADING DAY')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('↻ RUN — PULL + DRAWDOWN'))
+
+    await waitFor(() =>
+      expect(screen.getByText('TRADING DAY 2026-12-15 · 06:00–06:00')).toBeTruthy(),
+    )
   })
 
   it('opens the COVERS tab with the cached lookup options and hides SALES', async () => {

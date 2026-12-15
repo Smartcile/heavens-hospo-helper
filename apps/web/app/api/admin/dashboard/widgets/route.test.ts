@@ -14,6 +14,7 @@ const {
   getVenueWeather,
   listRoomClashes,
   swiftPosDataHealthForVenue,
+  swiftPosSalesHealthForVenue,
 } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn(), findMany: vi.fn() },
@@ -37,6 +38,7 @@ const {
   getVenueWeather: vi.fn(),
   listRoomClashes: vi.fn(),
   swiftPosDataHealthForVenue: vi.fn(),
+  swiftPosSalesHealthForVenue: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -49,6 +51,7 @@ vi.mock('@/lib/ftp-health-state.server', () => ({ ftpHealthForVenue, worstFtpHea
 vi.mock('@/lib/weather.server', () => ({ getVenueWeather }))
 vi.mock('@/lib/room-clashes.server', () => ({ listRoomClashes }))
 vi.mock('@/lib/data-health.server', () => ({ swiftPosDataHealthForVenue }))
+vi.mock('@/lib/swiftpos-sales-pull.server', () => ({ swiftPosSalesHealthForVenue }))
 
 import { GET } from './route'
 
@@ -118,6 +121,7 @@ beforeEach(() => {
     items: [],
   })
   swiftPosDataHealthForVenue.mockResolvedValue(null)
+  swiftPosSalesHealthForVenue.mockResolvedValue(null)
   prisma.tipsPeriod.findFirst.mockResolvedValue({
     label: 'FEBRUARY 2026',
     fromDate: new Date('2026-02-01T00:00:00.000Z'),
@@ -372,6 +376,36 @@ describe('GET /api/admin/dashboard/widgets SwiftPOS data health (#373)', () => {
     expect(serialised).not.toContain('baseUrl')
     expect(serialised).not.toContain('lastError')
     expect(serialised).not.toContain('swiftPosAuthToken')
+  })
+})
+
+describe('GET /api/admin/dashboard/widgets SwiftPOS sales pull health (#123)', () => {
+  const HEALTH = {
+    tone: 'DANGER' as const,
+    message: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+    tradingDay: '2026-12-15',
+    lastRunStatus: 'FAILED',
+    lastRunAt: '2026-12-15T17:05:00.000Z',
+    lastError: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+  }
+
+  it('returns the DB-only sales health state for the resolved venue', async () => {
+    swiftPosSalesHealthForVenue.mockResolvedValue(HEALTH)
+    const body = await (await GET(req())).json()
+    expect(body.swiftPosSalesHealth).toEqual(HEALTH)
+    expect(swiftPosSalesHealthForVenue).toHaveBeenCalledWith('v1')
+  })
+
+  it('omits the field when quiet and never breaks the dashboard on failure', async () => {
+    const quiet = await (await GET(req())).json()
+    expect(quiet).not.toHaveProperty('swiftPosSalesHealth')
+
+    swiftPosSalesHealthForVenue.mockRejectedValue(new Error('db down'))
+    const res = await GET(req())
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body).not.toHaveProperty('swiftPosSalesHealth')
+    expect(body.roomClashes).toBeDefined()
   })
 })
 
