@@ -140,6 +140,38 @@ describe('parseSalesSummaryResponse', () => {
     })
   })
 
+  it('parses the optional pace block only when present', () => {
+    const withoutPace = parseSalesSummaryResponse(200, { state: 'OK', ...VIEW })
+    expect(withoutPace.status).toBe('OK')
+    if (withoutPace.status === 'OK') expect(withoutPace.view.pace).toBeUndefined()
+
+    const withPace = parseSalesSummaryResponse(200, {
+      state: 'OK',
+      ...VIEW,
+      pace: {
+        hourly: [{ key: '12', label: '12', gross: 250, net: 217.39, gst: 32.61, receipts: 5, qty: 5, avg: 50 }],
+        hourTruncated: false,
+        hourPartial: false,
+        hourOk: true,
+        locationPartial: false,
+        currentHour: 12,
+        nowClock: '12:30',
+        elapsedFraction: 0.25,
+        tradingDayStart: '06:00',
+        budgetAccess: true,
+        budget: { date: '2026-12-15', amount: 4000 },
+      },
+    })
+    expect(withPace.status).toBe('OK')
+    if (withPace.status === 'OK') {
+      expect(withPace.view.pace?.hourly).toHaveLength(1)
+      expect(withPace.view.pace?.hourly[0].gross).toBe(250)
+      expect(withPace.view.pace?.budget).toEqual({ date: '2026-12-15', amount: 4000 })
+      expect(withPace.view.pace?.elapsedFraction).toBe(0.25)
+      expect(withPace.view.pace?.currentHour).toBe(12)
+    }
+  })
+
   it('classifies a non-2xx or malformed 200 as ERROR', () => {
     expect(parseSalesSummaryResponse(502, { state: 'ERROR', error: 'COULD NOT REACH' })).toEqual({
       status: 'ERROR',

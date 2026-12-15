@@ -9,13 +9,24 @@ import {
   resolveSwiftPosTradingDayStart,
   swiftPosTradingDayCaption,
   tradingDayKey,
+  venueLocalClock,
 } from '@/lib/swiftpos-trading-day'
+import { tradingDayElapsedFraction } from '@/lib/sales-pace'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
 import { SWIFTPOS_SALES_CACHE_TTL_MS, swiftPosSalesCache } from '@/lib/swiftpos-route-cache.server'
 import { swiftPosConnectionFingerprint, swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import { cachedLookupOptions } from '@/lib/swiftpos-sales.server'
-import { runSwiftPosLocationSales } from '@/lib/swiftpos-sales-summary.server'
+import {
+  loadSwiftPosBudgetRevenue,
+  runSwiftPosHourSales,
+  runSwiftPosLocationSales,
+  type SwiftPosLocationSalesFailure,
+} from '@/lib/swiftpos-sales-summary.server'
+import type {
+  SwiftPosGroupedSalesRow,
+  SwiftPosGroupedSalesTotals,
+} from '@/lib/swiftpos-grouped'
 
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
@@ -23,15 +34,45 @@ function json(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: NO_STORE })
 }
 
-// Today's SwiftPOS sales by location for the dashboard widget (#315).
-// Read-only: SwiftDOSnet GET /api/analytics/sales?groupBy=location&from=today&to=today
-// through the shared ~60 s route cache. Guards run in order: session →
-// ops.inventory.view → strict venue scope (ALL VENUES is SELECT_VENUE, never
-// the home venue) → grant at the resolved venue → venue locale trading day →
-// identity guard BEFORE the cache. Expected vendor states return 200 `{ state }`
-// (`OK`, `NOT_CONFIGURED`, `SELECT_VENUE`, `AUTH_FAILED`, `ERROR`); non-2xx only
-// for auth/scope failures and an unavailable vendor (502). The token/base URL
-// never leave the server. See SOP-SWIFTPOS.md and MENUS.md §8.
+function failureResponse(base: Record<string, unknown>, result: SwiftPosLocationSalesFailure) {
+  if (result.kind === 'AUTH_FAILED') {
+    return json({
+      state: 'AUTH_FAILED',
+      ...base,
+      error: String(result.body.error ?? 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN'),
+      authFailed: true,
+      ...(result.body.vendorCode ? { vendorCode: result.body.vendorCode } : {}),
+    })
+  }
+  if (result.kind === 'CONTRACT') {
+    return json({
+      state: 'ERROR',
+      ...base,
+      error: String(result.body.error ?? 'SWIFT POS SALES UNAVAILABLE'),
+    })
+  }
+  return json(
+    {
+      state: 'ERROR',
+      ...base,
+      error: String(result.body.error ?? 'COULD NOT REACH SWIFTDOSNET'),
+    },
+    result.status >= 400 ? result.status : 502,
+  )
+}
+
+// Today's SwiftPOS sales by location for the dashboard widget (#315), plus an
+// opt-in pace block (#370) when called with `?pace=1`: hourly sales
+// (`groupBy=hour`, separately cached through the same #374 route cache) and
+// today's budgeted REVENUE (local DB, gated by performance.budget.view at the
+// resolved venue). Read-only: SwiftDOSnet GET /api/analytics/sales only.
+// Guards run in order: session → ops.inventory.view → strict venue scope
+// (ALL VENUES is SELECT_VENUE, never the home venue) → grant at the resolved
+// venue → venue locale trading day → identity guard BEFORE the cache.
+// Expected vendor states return 200 `{ state }` (`OK`, `NOT_CONFIGURED`,
+// `SELECT_VENUE`, `AUTH_FAILED`, `ERROR`); non-2xx only for auth/scope failures
+// and an unavailable vendor (502). The token/base URL never leave the server.
+// See SOP-SWIFTPOS.md and MENUS.md §8.
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return json({ error: 'Unauthorized' }, 401)
@@ -77,7 +118,8 @@ export async function GET(req: NextRequest) {
 
   const timezone = venue.timezone?.trim() || 'Pacific/Auckland'
   const tradingDayStart = resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
-  const date = tradingDayKey(new Date(), timezone, tradingDayStart)
+  const now = new Date()
+  const date = tradingDayKey(now, timezone, tradingDayStart)
   const tradingDay = {
     date,
     start: tradingDayStart,
@@ -123,14 +165,20 @@ export async function GET(req: NextRequest) {
   }
 
   const force = req.nextUrl.searchParams.get('refresh') === '1'
-  const cacheKey = buildCacheKey({
+  const paceRequested = req.nextUrl.searchParams.get('pace') === '1'
+  const fingerprint = swiftPosConnectionFingerprint(venue)
+  const locationOptions = cachedLookupOptions(venue.swiftPosLastCheck).locations.map((option) => ({
+    id: option.id,
+    name: option.name,
+  }))
+  const locationKey = buildCacheKey({
     scope: 'swiftpos:sales-summary',
     venueId,
     query: { date, groupBy: 'location' },
-    fingerprint: swiftPosConnectionFingerprint(venue),
+    fingerprint,
   })
-  const loaded = await swiftPosSalesCache.getOrLoad(
-    cacheKey,
+  const locationLoad = swiftPosSalesCache.getOrLoad(
+    locationKey,
     SWIFTPOS_SALES_CACHE_TTL_MS,
     async () => {
       const result = await runSwiftPosLocationSales({
@@ -141,48 +189,145 @@ export async function GET(req: NextRequest) {
     },
     { force, cacheIf: (entry) => entry.result.ok },
   )
-  const { result, fetchedAt } = loaded.value
 
-  if (!result.ok) {
-    if (result.kind === 'AUTH_FAILED') {
-      return json({
-        state: 'AUTH_FAILED',
-        ...base,
-        error: String(result.body.error ?? 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN'),
-        authFailed: true,
-        ...(result.body.vendorCode ? { vendorCode: result.body.vendorCode } : {}),
-      })
-    }
-    if (result.kind === 'CONTRACT') {
-      return json({
-        state: 'ERROR',
-        ...base,
-        error: String(result.body.error ?? 'SWIFT POS SALES UNAVAILABLE'),
-      })
-    }
-    return json(
-      {
-        state: 'ERROR',
-        ...base,
-        error: String(result.body.error ?? 'COULD NOT REACH SWIFTDOSNET'),
-      },
-      result.status >= 400 ? result.status : 502,
-    )
+  if (!paceRequested) {
+    const loaded = await locationLoad
+    const { result, fetchedAt } = loaded.value
+    if (!result.ok) return failureResponse(base, result)
+    return json({
+      state: 'OK',
+      ...base,
+      fetchedAt: new Date(fetchedAt).toISOString(),
+      cached: loaded.cached,
+      rows: result.rows,
+      totals: result.totals,
+      locationOptions,
+      truncated: result.truncated,
+      partial: result.partial,
+      complete: result.complete,
+    })
   }
+
+  const hourKey = buildCacheKey({
+    scope: 'swiftpos:sales-summary',
+    venueId,
+    query: { date, groupBy: 'hour' },
+    fingerprint,
+  })
+  const hourLoad = swiftPosSalesCache.getOrLoad(
+    hourKey,
+    SWIFTPOS_SALES_CACHE_TTL_MS,
+    async () => {
+      const result = await runSwiftPosHourSales({
+        connection: linked.connection,
+        date,
+      })
+      return { result, fetchedAt: Date.now() }
+    },
+    { force, cacheIf: (entry) => entry.result.ok },
+  )
+  // Budget data is local DB only and gated separately at the resolved venue.
+  // A permission or budget read failure never breaks the sales widget — the
+  // whole gate degrades to a null budget.
+  const budgetLoad = (async () => {
+    let budgetAccess = false
+    try {
+      budgetAccess = await canAccessAtVenue(session, venueId, 'performance.budget.view')
+      if (!budgetAccess) return { budgetAccess: false, budget: null }
+      const budget = await loadSwiftPosBudgetRevenue(venueId, date)
+      return { budgetAccess: true, budget }
+    } catch {
+      return { budgetAccess, budget: null }
+    }
+  })()
+
+  const [locLoaded, hrLoaded, budgetInfo] = await Promise.all([
+    locationLoad,
+    hourLoad,
+    budgetLoad,
+  ])
+  const locResult = locLoaded.value.result
+  const hrResult = hrLoaded.value.result
+
+  if (!locResult.ok && !hrResult.ok) {
+    const primary =
+      locResult.kind === 'AUTH_FAILED'
+        ? locResult
+        : hrResult.kind === 'AUTH_FAILED'
+          ? hrResult
+          : locResult
+    return failureResponse(base, primary)
+  }
+
+  let rows: SwiftPosGroupedSalesRow[] = []
+  let totals: SwiftPosGroupedSalesTotals = {
+    gross: 0,
+    net: 0,
+    gst: 0,
+    receipts: 0,
+    qty: 0,
+    avg: null,
+  }
+  let truncated = false
+  let locationPartial = false
+  let locationComplete = true
+  if (locResult.ok) {
+    rows = locResult.rows
+    totals = locResult.totals
+    truncated = locResult.truncated
+    locationPartial = locResult.partial
+    locationComplete = locResult.complete
+  } else if (hrResult.ok) {
+    // One half unavailable → PARTIAL with the available half: hourly totals
+    // are the vendor full-set totals for the same day.
+    totals = hrResult.totals
+    truncated = hrResult.truncated
+    locationPartial = true
+    locationComplete = false
+  } else {
+    return failureResponse(base, locResult)
+  }
+
+  const hourOk = hrResult.ok
+  const hourRows = hrResult.ok ? hrResult.rows : []
+  const hourTruncated = hrResult.ok ? hrResult.truncated : false
+  truncated = truncated || hourTruncated
+  const hourPartial = !hrResult.ok || hrResult.partial
+  const partial = locationPartial || hourPartial
+  const complete = locationComplete && hourOk && !partial && !truncated
+  const fetchedAt = locResult.ok
+    ? locLoaded.value.fetchedAt
+    : hrResult.ok
+      ? hrLoaded.value.fetchedAt
+      : now.getTime()
+  const cached = locResult.ok ? locLoaded.cached && hrLoaded.cached : hrLoaded.cached
+
+  const clock = venueLocalClock(now, timezone)
+  const nowClock = `${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`
 
   return json({
     state: 'OK',
     ...base,
     fetchedAt: new Date(fetchedAt).toISOString(),
-    cached: loaded.cached,
-    rows: result.rows,
-    totals: result.totals,
-    locationOptions: cachedLookupOptions(venue.swiftPosLastCheck).locations.map((option) => ({
-      id: option.id,
-      name: option.name,
-    })),
-    truncated: result.truncated,
-    partial: result.partial,
-    complete: result.complete,
+    cached,
+    rows,
+    totals,
+    locationOptions,
+    truncated,
+    partial,
+    complete,
+    pace: {
+      hourly: hourRows,
+      hourTruncated,
+      hourPartial,
+      hourOk,
+      locationPartial,
+      currentHour: clock.hour,
+      nowClock,
+      elapsedFraction: tradingDayElapsedFraction(now, timezone, tradingDayStart),
+      tradingDayStart,
+      budgetAccess: budgetInfo.budgetAccess,
+      budget: budgetInfo.budget,
+    },
   })
 }

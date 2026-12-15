@@ -182,6 +182,14 @@ describe('widget registry', () => {
     expect(DEFAULT_WIDGET_ORDER).toContain('SWIFTPOS_SALES')
   })
 
+  it('includes the half-width SALES_PACE widget after SWIFTPOS_SALES (#370)', () => {
+    const pace = DASHBOARD_WIDGETS.find((w) => w.id === 'SALES_PACE')
+    expect(pace).toEqual({ id: 'SALES_PACE', label: 'SALES VS BUDGET', span: 'half' })
+    const ids = DASHBOARD_WIDGETS.map((w) => w.id)
+    expect(ids.indexOf('SALES_PACE')).toBe(ids.indexOf('SWIFTPOS_SALES') + 1)
+    expect(DEFAULT_WIDGET_ORDER).toContain('SALES_PACE')
+  })
+
   it('replaces LIVE_FLOOR with the full-width LIVE_STAFF widget (#369)', () => {
     const liveStaff = DASHBOARD_WIDGETS.find((w) => w.id === 'LIVE_STAFF')
     expect(liveStaff).toEqual({ id: 'LIVE_STAFF', label: 'LIVE STAFF', span: 'full' })

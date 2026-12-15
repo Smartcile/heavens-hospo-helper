@@ -1,10 +1,11 @@
-// Server half of the dashboard SwiftPOS sales-by-location summary (#315).
+// Server half of the dashboard SwiftPOS sales summaries (#315 + #370).
 //
 // The route owns session/auth/venue/identity guards and the ~60 s route cache;
-// this helper wraps only the read-only grouped vendor call, maps its error
-// contract and resolves totals honestly. Prisma/network — never import from a
-// client component.
+// this helper wraps only the read-only grouped vendor calls, maps their error
+// contract, resolves totals honestly and reads today's budgeted REVENUE for
+// the pace widget. Prisma/network — never import from a client component.
 
+import { prisma } from '@hospo-ops/db'
 import {
   fetchGroupedSales,
   isSwiftPosAuthFailure,
@@ -16,6 +17,7 @@ import {
   type SwiftPosGroupedSalesRow,
   type SwiftPosGroupedSalesTotals,
 } from '@/lib/swiftpos-grouped'
+import { tradingDayKeyToDate } from '@/lib/swiftpos-trading-day'
 import type { SwiftPosConnection } from '@/lib/swiftpos-connection'
 
 export interface SwiftPosLocationSalesSuccess {
@@ -42,22 +44,16 @@ export type SwiftPosLocationSalesResult =
   | SwiftPosLocationSalesSuccess
   | SwiftPosLocationSalesFailure
 
-/**
- * Read today's location-grouped sales for one venue through an already
- * identity-checked connection. The vendor `totals` always win (a truncated
- * row page is never summed into a complete total); contract drift (a response
- * `groupBy` that is not `location`) is refused rather than rendered as
- * locations. No vendor writes.
- */
-export async function runSwiftPosLocationSales(options: {
+async function runSwiftPosGroupedSales(options: {
   connection: SwiftPosConnection
   date: string
+  groupBy: 'location' | 'hour'
 }): Promise<SwiftPosLocationSalesResult> {
   const startedAt = Date.now()
   let parsed: SwiftPosGroupedSalesReport
   try {
     parsed = await fetchGroupedSales(options.connection, {
-      groupBy: 'location',
+      groupBy: options.groupBy,
       from: options.date,
       to: options.date,
     })
@@ -78,7 +74,7 @@ export async function runSwiftPosLocationSales(options: {
       kind: 'CONTRACT',
       status: 200,
       body: {
-        error: `SWIFTDOSNET RETURNED GROUPBY ${got} INSTEAD OF LOCATION — CHECK THE VENDOR CONTRACT`,
+        error: `SWIFTDOSNET RETURNED GROUPBY ${got} INSTEAD OF ${options.groupBy.toUpperCase()} — CHECK THE VENDOR CONTRACT`,
       },
     }
   }
@@ -94,4 +90,66 @@ export async function runSwiftPosLocationSales(options: {
     complete: summary.complete,
     durationMs,
   }
+}
+
+/**
+ * Read today's location-grouped sales for one venue through an already
+ * identity-checked connection. The vendor `totals` always win (a truncated
+ * row page is never summed into a complete total); contract drift (a response
+ * `groupBy` that is not `location`) is refused rather than rendered as
+ * locations. No vendor writes.
+ */
+export async function runSwiftPosLocationSales(options: {
+  connection: SwiftPosConnection
+  date: string
+}): Promise<SwiftPosLocationSalesResult> {
+  return runSwiftPosGroupedSales({ ...options, groupBy: 'location' })
+}
+
+/**
+ * Read today's hour-grouped sales for the same venue/connection (#370 pace
+ * widget). Same guards/error mapping as the location read; hourly rows are
+ * uncapped per the vendor contract, and a response whose `groupBy` is not
+ * `hour` is refused rather than charted as hours. No vendor writes.
+ */
+export async function runSwiftPosHourSales(options: {
+  connection: SwiftPosConnection
+  date: string
+}): Promise<SwiftPosLocationSalesResult> {
+  return runSwiftPosGroupedSales({ ...options, groupBy: 'hour' })
+}
+
+export interface SwiftPosBudgetRevenue {
+  date: string
+  amount: number
+}
+
+/**
+ * Today's budgeted REVENUE for one venue/date (#370). Always scoped to the
+ * venue's live BudgetPeriod (`period: { venueId, deletedAt: null }`) and live
+ * REVENUE categories — never the multi-venue unscoped query. Returns null when
+ * the venue has no BudgetDay for the date; a closed/zero day returns amount 0.
+ */
+export async function loadSwiftPosBudgetRevenue(
+  venueId: string,
+  dateKey: string,
+): Promise<SwiftPosBudgetRevenue | null> {
+  const day = await prisma.budgetDay.findFirst({
+    where: {
+      date: tradingDayKeyToDate(dateKey),
+      period: { venueId, deletedAt: null },
+    },
+    include: {
+      allocations: {
+        where: { category: { deletedAt: null } },
+        include: { category: { select: { name: true } } },
+      },
+    },
+  })
+  if (!day) return null
+  let amount = 0
+  for (const allocation of day.allocations) {
+    if (allocation.category.name.toUpperCase() === 'REVENUE') amount += allocation.amount
+  }
+  return { date: dateKey, amount: Math.round(amount * 100) / 100 }
 }

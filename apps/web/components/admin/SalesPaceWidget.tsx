@@ -1,0 +1,448 @@
+'use client'
+
+// Dashboard SALES VS BUDGET widget (#370). Purely presentational: the
+// DashboardClient #374 coordinator fetches
+// `GET /api/admin/swiftpos/sales/summary?pace=1` on the venue's configured
+// refresh cadence (paused when hidden; manual REFRESH sends `&refresh=1`),
+// keeps the last good payload on failure and passes its classified result here.
+//
+// Shows today's SwiftPOS gross/net/receipts/avg, the day's budgeted REVENUE
+// paced linearly across the venue trading day (assumption stated in the card),
+// the intraday hourly chart with the current venue-local hour highlighted, and
+// COMPLETE / PARTIAL / TRUNCATED + LAST UPDATED. The budget block renders only
+// when the server returns budget access (`performance.budget.view` at the
+// venue); the hourly block degrades to a PARTIAL note when the hourly read
+// failed.
+
+import type { ReactNode } from 'react'
+import Link from 'next/link'
+import { Panel } from '@/components/ui/Panel'
+import { formatVenueClock } from '@/lib/data-health'
+import { formatClockTime, formatRefreshFailed } from '@/lib/dashboard-refresh'
+import {
+  SALES_PACE_ASSUMPTION,
+  buildHourlySalesSeries,
+  computeSalesPace,
+  type SalesPaceStatus,
+} from '@/lib/sales-pace'
+import {
+  averagePerReceipt,
+  type SwiftPosSalesSummaryResult,
+  type SwiftPosSalesSummaryView,
+} from '@/lib/swiftpos-sales-summary'
+
+const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
+
+function money(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  return `$${value.toFixed(2)}`
+}
+
+function signedMoney(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  const sign = value > 0 ? '+' : value < 0 ? '-' : ''
+  return `${sign}$${Math.abs(value).toFixed(2)}`
+}
+
+function signedPercent(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  const sign = value > 0 ? '+' : value < 0 ? '-' : ''
+  return `${sign}${Math.abs(value).toFixed(1)}%`
+}
+
+function count(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  return Number.isInteger(value) ? String(value) : value.toFixed(2)
+}
+
+function SettingsLink({ label = 'SETTINGS → SWIFT POS' }: { label?: string }) {
+  return (
+    <Link
+      href={SETTINGS_HREF}
+      className="inline-block font-mono text-2xs uppercase text-white border border-grey-mid px-2 py-1 hover:border-white"
+    >
+      {label}
+    </Link>
+  )
+}
+
+type WidgetStatus = 'COMPLETE' | 'PARTIAL' | 'TRUNCATED'
+
+function Header({
+  updated,
+  status,
+}: {
+  updated?: string | null
+  status?: WidgetStatus
+}) {
+  const statusClass =
+    status === 'COMPLETE'
+      ? 'border-success text-success'
+      : status === 'PARTIAL'
+        ? 'border-warning text-warning'
+        : 'border-danger text-danger'
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div>
+        <h3 className="font-mono text-sm uppercase tracking-wider text-grey-light">
+          SALES VS BUDGET
+        </h3>
+        {updated && (
+          <p className="font-mono text-2xs uppercase mt-0.5 text-grey-light">LAST UPDATED {updated}</p>
+        )}
+      </div>
+      {status && (
+        <span className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${statusClass}`}>
+          {status}
+        </span>
+      )}
+    </div>
+  )
+}
+
+function StatePanel({
+  children,
+  tone = 'neutral',
+}: {
+  children: ReactNode
+  tone?: 'neutral' | 'warning' | 'danger'
+}) {
+  const className =
+    tone === 'danger'
+      ? 'status-bar-danger border-danger'
+      : tone === 'warning'
+        ? 'border-warning'
+        : 'border-grey-mid'
+  return (
+    <Panel padding="lg" className={`h-full border ${className} space-y-2`}>
+      <h3 className="font-mono text-sm uppercase tracking-wider text-grey-light">
+        SALES VS BUDGET
+      </h3>
+      {children}
+    </Panel>
+  )
+}
+
+function widgetStatus(view: SwiftPosSalesSummaryView): WidgetStatus {
+  const pace = view.pace
+  if (view.truncated || pace?.hourTruncated) return 'TRUNCATED'
+  if (
+    view.partial ||
+    !view.complete ||
+    pace?.hourPartial ||
+    pace?.locationPartial ||
+    (pace !== undefined && !pace.hourOk)
+  ) {
+    return 'PARTIAL'
+  }
+  return 'COMPLETE'
+}
+
+function paceBadgeClass(status: SalesPaceStatus): string {
+  if (status === 'AHEAD') return 'border-success text-success'
+  if (status === 'BEHIND') return 'border-danger text-danger'
+  return 'border-grey-mid text-grey-light'
+}
+
+function paceBadgeLabel(status: SalesPaceStatus): string {
+  return status === 'ON_TRACK' ? 'ON TRACK' : status === 'ZERO_BUDGET' ? 'ZERO BUDGET' : status === 'NO_BUDGET' ? 'NO BUDGET' : status
+}
+
+export function SalesPaceWidget({
+  result,
+  error,
+  lastUpdatedAt,
+}: {
+  result: SwiftPosSalesSummaryResult | null
+  /** Coordinator error message when the last refresh failed (data retained). */
+  error?: string | null
+  lastUpdatedAt?: number | null
+}) {
+  if (!result) {
+    if (error) {
+      return (
+        <StatePanel tone="danger">
+          <p className="font-mono text-xs uppercase text-danger">
+            COULD NOT LOAD SALES VS BUDGET — {error}
+          </p>
+          <SettingsLink />
+        </StatePanel>
+      )
+    }
+    return (
+      <Panel padding="lg" className="h-full space-y-2">
+        <Header />
+        <p className="font-mono text-xs text-grey-light uppercase loading-cursor">LOADING</p>
+      </Panel>
+    )
+  }
+
+  if (result.status === 'NO_ACCESS') {
+    return (
+      <StatePanel>
+        <p className="font-mono text-xs uppercase text-grey-light">NO ACCESS TO SWIFT POS SALES.</p>
+      </StatePanel>
+    )
+  }
+
+  if (result.status === 'SELECT_VENUE') {
+    return (
+      <StatePanel tone="warning">
+        <p className="font-mono text-xs uppercase text-warning">{result.message}</p>
+      </StatePanel>
+    )
+  }
+
+  if (result.status === 'NOT_CONFIGURED') {
+    return (
+      <StatePanel>
+        <p className="font-mono text-xs uppercase text-grey-light">
+          SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS.
+        </p>
+        <SettingsLink />
+      </StatePanel>
+    )
+  }
+
+  if (result.status === 'AUTH_FAILED') {
+    return (
+      <StatePanel tone="warning">
+        <p className="font-mono text-xs uppercase text-warning">{result.message}</p>
+        <SettingsLink />
+      </StatePanel>
+    )
+  }
+
+  if (result.status === 'ERROR') {
+    return (
+      <StatePanel tone="danger">
+        <p className="font-mono text-xs uppercase text-danger">
+          COULD NOT LOAD SALES VS BUDGET — {result.message}
+        </p>
+        <SettingsLink />
+      </StatePanel>
+    )
+  }
+
+  const view = result.view
+  const pace = view.pace
+  const status = widgetStatus(view)
+  const updated = view.fetchedAt
+    ? formatVenueClock(view.fetchedAt, view.timezone)
+    : lastUpdatedAt
+      ? formatClockTime(lastUpdatedAt)
+      : '—'
+  const avg = averagePerReceipt(view.totals)
+  const hourly = pace
+    ? buildHourlySalesSeries(pace.hourly, { currentHour: pace.currentHour })
+    : []
+  const maxHourlyGross = hourly.reduce((max, bucket) => Math.max(max, bucket.gross), 0)
+  const paceResult =
+    pace && pace.budgetAccess && pace.budget
+      ? computeSalesPace({
+          actualGross: view.totals.gross,
+          budgetAmount: pace.budget.amount,
+          elapsedFraction: pace.elapsedFraction,
+        })
+      : null
+  const elapsedPercent = pace ? Math.round(pace.elapsedFraction * 100) : 0
+
+  return (
+    <Panel padding="lg" className="h-full space-y-4">
+      <Header updated={updated} status={status} />
+
+      {error && (
+        <p role="status" className="font-mono text-2xs uppercase text-warning">
+          {lastUpdatedAt !== null && lastUpdatedAt !== undefined
+            ? formatRefreshFailed(lastUpdatedAt)
+            : `REFRESH FAILED — ${error}`}
+        </p>
+      )}
+
+      <div className="space-y-1">
+        <p className="font-mono text-2xs uppercase text-grey-light">{view.tradingDay.label}</p>
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          {SALES_PACE_ASSUMPTION}
+          {pace
+            ? ` — ${elapsedPercent}% ELAPSED AS OF ${pace.nowClock || '—'} (${pace.tradingDayStart} START)`
+            : ''}
+        </p>
+      </div>
+
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div>
+          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">GROSS (GST INCL)</div>
+          <div className="font-mono text-sm text-white font-bold">{money(view.totals.gross)}</div>
+        </div>
+        <div>
+          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">NET</div>
+          <div className="font-mono text-sm text-white font-bold">{money(view.totals.net)}</div>
+        </div>
+        <div>
+          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">RECEIPTS</div>
+          <div className="font-mono text-sm text-white font-bold">{count(view.totals.receipts)}</div>
+        </div>
+        <div>
+          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">AVG</div>
+          <div className="font-mono text-sm text-white font-bold">{money(avg)}</div>
+        </div>
+      </div>
+
+      {view.truncated && (
+        <p className="font-mono text-2xs uppercase text-warning">
+          {view.partial
+            ? 'TRUNCATED — THE POS RETURNED ITS ROW LIMIT AND DID NOT RETURN FULL TOTALS. THESE TOTALS ARE INCOMPLETE.'
+            : 'TRUNCATED — THE POS RETURNED ITS ROW LIMIT. TOTALS ARE FROM THE POS; ROWS MAY BE INCOMPLETE.'}
+        </p>
+      )}
+      {pace?.locationPartial && !view.truncated && (
+        <p className="font-mono text-2xs uppercase text-warning">
+          PARTIAL — LOCATION ROWS UNAVAILABLE; SALES TOTALS COME FROM THE HOURLY REPORT.
+        </p>
+      )}
+
+      {pace && (
+        <div className="border border-grey-mid p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+              BUDGET vs PACE
+            </span>
+            {paceResult && (
+              <span
+                className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${paceBadgeClass(paceResult.status)}`}
+              >
+                {paceBadgeLabel(paceResult.status)}
+              </span>
+            )}
+          </div>
+          {!pace.budgetAccess ? (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              NO BUDGET ACCESS — NEEDS THE BUDGET VIEW PERMISSION.
+            </p>
+          ) : !pace.budget || !paceResult ? (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              NO BUDGET SET FOR {pace.budget?.date || view.date}.
+            </p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div>
+                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">BUDGET</div>
+                  <div className="font-mono text-sm text-white font-bold">
+                    {money(paceResult.budget)}
+                  </div>
+                </div>
+                <div>
+                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">
+                    EXPECTED TO DATE
+                  </div>
+                  <div className="font-mono text-sm text-white font-bold">
+                    {money(paceResult.expectedToDate)}
+                  </div>
+                </div>
+                <div>
+                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">VARIANCE</div>
+                  <div
+                    className={`font-mono text-sm font-bold ${
+                      paceResult.status === 'AHEAD'
+                        ? 'text-success'
+                        : paceResult.status === 'BEHIND'
+                          ? 'text-danger'
+                          : 'text-white'
+                    }`}
+                  >
+                    {signedMoney(paceResult.variance)}
+                    {paceResult.variancePercent !== null
+                      ? ` (${signedPercent(paceResult.variancePercent)})`
+                      : ''}
+                  </div>
+                </div>
+                <div>
+                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">BUDGET USED</div>
+                  <div className="font-mono text-sm text-white font-bold">
+                    {paceResult.budgetUsedPercent !== null
+                      ? `${paceResult.budgetUsedPercent.toFixed(1)}%`
+                      : '—'}
+                  </div>
+                </div>
+              </div>
+              {paceResult.status === 'ZERO_BUDGET' && (
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  ZERO BUDGET FOR THIS DAY — NO PACE TO COMPARE.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {pace && (
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+              HOURLY SALES — GROSS
+            </span>
+            {pace.currentHour !== null && pace.hourOk && (
+              <span className="font-mono text-2xs uppercase text-gold">
+                NOW {String(pace.currentHour).padStart(2, '0')}:00
+              </span>
+            )}
+          </div>
+          {!pace.hourOk ? (
+            <p className="font-mono text-2xs uppercase text-warning">
+              PARTIAL — HOURLY TREND UNAVAILABLE.
+            </p>
+          ) : (
+            <>
+              <svg
+                role="img"
+                aria-label="HOURLY SALES"
+                viewBox="0 0 240 48"
+                className="w-full h-24 block"
+                preserveAspectRatio="none"
+              >
+                {hourly.map((bucket) => {
+                  const height = maxHourlyGross > 0 ? (bucket.gross / maxHourlyGross) * 44 : 0
+                  const drawnHeight = bucket.gross > 0 ? Math.max(1, height) : 0
+                  return (
+                    <rect
+                      key={bucket.hour}
+                      data-hour={bucket.hour}
+                      data-current={bucket.isCurrent ? 'true' : 'false'}
+                      x={bucket.hour * 10 + 1}
+                      y={46 - drawnHeight}
+                      width={8}
+                      height={drawnHeight}
+                      fill="currentColor"
+                      className={bucket.isCurrent ? 'text-gold' : 'text-white'}
+                    >
+                      <title>{`${bucket.label}:00 — ${money(bucket.gross)}`}</title>
+                    </rect>
+                  )
+                })}
+              </svg>
+              <div className="flex justify-between font-mono text-2xs uppercase text-grey-light">
+                <span>00:00</span>
+                <span>06:00</span>
+                <span>12:00</span>
+                <span>18:00</span>
+                <span>23:00</span>
+              </div>
+            </>
+          )}
+          {pace.hourTruncated && (
+            <p className="font-mono text-2xs uppercase text-warning">
+              HOURLY ROWS WERE TRUNCATED BY THE POS.
+            </p>
+          )}
+        </div>
+      )}
+
+      {!pace && (
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          PACE DATA MISSING — PRESS REFRESH TO RETRY.
+        </p>
+      )}
+    </Panel>
+  )
+}

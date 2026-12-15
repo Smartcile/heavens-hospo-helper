@@ -16,6 +16,7 @@ import { DataHealthWidget } from '@/components/admin/DataHealthWidget'
 import { LiveDocketsWidget } from '@/components/admin/LiveDocketsWidget'
 import { LiveStaffWidget } from '@/components/admin/LiveStaffWidget'
 import { SwiftPosSalesWidget } from '@/components/admin/SwiftPosSalesWidget'
+import { SalesPaceWidget } from '@/components/admin/SalesPaceWidget'
 import type { DataHealthView } from '@/lib/data-health'
 import { parseLiveStaffResponse, type LiveStaffFeedResult } from '@/lib/live-staff'
 import {
@@ -374,13 +375,54 @@ export function DashboardClient({
     }
   }
   const salesSource = salesSourceRef.current as DashboardSourceDef<SwiftPosSalesSummaryResult>
+  // SwiftPOS sales-vs-budget pace widget (#370): same coordinator pattern as
+  // SWIFTPOS_SALES, fetching the summary route with `?pace=1` (hourly read +
+  // today's budgeted REVENUE). Non-blocking; hidden → no vendor polling.
+  const paceUnavailableRef = useRef(unavailableWidgetIds.includes('SALES_PACE'))
+  paceUnavailableRef.current = unavailableWidgetIds.includes('SALES_PACE')
+  const paceHiddenRef = useRef(false)
+  const paceLayoutGateRef = useRef<LayoutHiddenGate | null>(null)
+  if (paceLayoutGateRef.current === null) {
+    paceLayoutGateRef.current = createLayoutHiddenGate()
+  }
+  const paceLayoutGate = paceLayoutGateRef.current
+  const paceSourceRef = useRef<DashboardSourceDef<SwiftPosSalesSummaryResult> | null>(null)
+  if (paceSourceRef.current === null) {
+    paceSourceRef.current = {
+      intervalMs: swiftPosRefreshIntervalMs(),
+      blockInitialPaint: false as const,
+      load: async (signal: AbortSignal, context: { force: boolean }) => {
+        if (paceUnavailableRef.current) return { status: 'NO_ACCESS' as const }
+        if (!paceLayoutGate.settled) await paceLayoutGate.promise
+        // Hidden in CUSTOMIZE → never fetch the vendor route, even on a manual
+        // REFRESH. Un-hiding resets this flag before refreshAll().
+        if (paceHiddenRef.current) {
+          return { status: 'NO_ACCESS' as const }
+        }
+        const result = await fetchSalesSummaryResult(
+          context.force
+            ? '/api/admin/swiftpos/sales/summary?pace=1&refresh=1'
+            : '/api/admin/swiftpos/sales/summary?pace=1',
+          signal,
+        )
+        if (result.status === 'ERROR') throw new Error(result.message)
+        if (result.status === 'OK') {
+          const source = paceSourceRef.current
+          if (source) source.intervalMs = swiftPosRefreshIntervalMs(result.view.refreshMinutes)
+        }
+        return result
+      },
+    }
+  }
+  const paceSource = paceSourceRef.current as DashboardSourceDef<SwiftPosSalesSummaryResult>
   const sourcesDef = useMemo(
     () => ({
       ...DASHBOARD_SOURCES,
       dockets: docketsIntervalDef,
       swiftPosSales: salesSource,
+      salesPace: paceSource,
     }),
-    [docketsIntervalDef, salesSource],
+    [docketsIntervalDef, salesSource, paceSource],
   )
   const { sources, lastUpdatedAt, hasError, initializing, refreshAll } = useDashboardRefresh(sourcesDef)
   const stats = sources.dashboard.data
@@ -388,6 +430,7 @@ export function DashboardClient({
   const extra = sources.widgets.data
   const widgetsError = sources.widgets.error
   const salesSnapshot = sources.swiftPosSales
+  const paceSnapshot = sources.salesPace
 
   useEffect(() => {
     docketsDisabled.current = extra?.swiftPosHealth === null
@@ -408,8 +451,9 @@ export function DashboardClient({
   const [layoutOverride, setLayoutOverride] = useState<DashboardLayout | null>(null)
   const layout = layoutOverride ?? sources.layout.data ?? DEFAULT_DASHBOARD_LAYOUT
   salesHiddenRef.current = layout.hidden.includes('SWIFTPOS_SALES')
-  // Resolve the layout gate once the one-shot layout source settles so the
-  // sales source can skip the vendor route when the widget is hidden.
+  paceHiddenRef.current = layout.hidden.includes('SALES_PACE')
+  // Resolve the layout gates once the one-shot layout source settles so the
+  // sales sources can skip the vendor route when the widget is hidden.
   useEffect(() => {
     if (salesLayoutGate.settled) return
     if (sources.layout.data !== null) {
@@ -424,6 +468,20 @@ export function DashboardClient({
       salesLayoutGate.resolve(false)
     }
   }, [salesLayoutGate, sources.layout.data, sources.layout.error])
+  useEffect(() => {
+    if (paceLayoutGate.settled) return
+    if (sources.layout.data !== null) {
+      const hidden = sources.layout.data.hidden.includes('SALES_PACE')
+      paceLayoutGate.settled = true
+      paceLayoutGate.hidden = hidden
+      paceHiddenRef.current = hidden
+      paceLayoutGate.resolve(hidden)
+    } else if (sources.layout.error !== null) {
+      paceLayoutGate.settled = true
+      paceLayoutGate.hidden = false
+      paceLayoutGate.resolve(false)
+    }
+  }, [paceLayoutGate, sources.layout.data, sources.layout.error])
   const [customizing, setCustomizing] = useState(false)
   const dragId = useRef<string | null>(null)
 
@@ -442,14 +500,21 @@ export function DashboardClient({
       ? layout.hidden.filter((h) => h !== id)
       : [...layout.hidden, id]
     saveLayout({ ...layout, hidden })
-    if (id === 'SWIFTPOS_SALES' && wasHidden) {
+    if ((id === 'SWIFTPOS_SALES' || id === 'SALES_PACE') && wasHidden) {
+      if (id === 'SALES_PACE') paceHiddenRef.current = false
       // Fetch immediately rather than waiting for the venue refresh cadence.
       refreshAll()
     }
   }
 
   function resetLayout() {
+    const hadHidden = layout.hidden.length > 0
+    if (layout.hidden.includes('SWIFTPOS_SALES')) salesHiddenRef.current = false
+    if (layout.hidden.includes('SALES_PACE')) paceHiddenRef.current = false
     saveLayout(parseDashboardLayout(null))
+    // Restoring a previously hidden source should fetch it immediately instead
+    // of leaving its hidden NO_ACCESS snapshot on screen until the next tick.
+    if (hadHidden) refreshAll()
   }
 
   function onDropWidget(targetId: string) {
@@ -763,6 +828,16 @@ export function DashboardClient({
                 },
               })
             }
+          />
+        )
+      }
+
+      case 'SALES_PACE': {
+        return (
+          <SalesPaceWidget
+            result={paceSnapshot.data}
+            error={paceSnapshot.error}
+            lastUpdatedAt={paceSnapshot.lastUpdatedAt}
           />
         )
       }

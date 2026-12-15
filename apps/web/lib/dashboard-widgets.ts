@@ -17,6 +17,7 @@ export const DASHBOARD_WIDGETS: WidgetDef[] = [
   { id: 'BOOKINGS', label: "TODAY'S BOOKINGS", span: 'half' },
   { id: 'ORDERS', label: "TODAY'S ORDERS", span: 'half' },
   { id: 'SWIFTPOS_SALES', label: 'SALES TODAY — BY LOCATION', span: 'half' },
+  { id: 'SALES_PACE', label: 'SALES VS BUDGET', span: 'half' },
   { id: 'LIVE_DOCKETS', label: 'LIVE KITCHEN DOCKETS', span: 'half' },
   { id: 'EVENTS', label: 'UPCOMING EVENTS', span: 'half' },
   { id: 'TRAINING', label: 'TRAINING STATUS', span: 'half' },

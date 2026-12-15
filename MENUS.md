@@ -609,6 +609,48 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   route, `SwiftPosSalesWidget`, `DashboardClient`, `SwiftPosSalesClient`,
   venues `[id]` PUT.
 
+### Built (dashboard sales vs budget pace, 2026-12 — #370)
+
+- **Dashboard → SALES VS BUDGET** (`SALES_PACE`, half-width, after SALES TODAY —
+  BY LOCATION): today's SwiftPOS gross/net/receipts/avg from the same summary
+  route with `?pace=1`, compared against the day's budgeted `REVENUE`
+  allocation (`BudgetDay` + `BudgetDayAllocation`) paced **linearly** across the
+  24 h venue trading day (`Venue.swiftPosTradingDayStart`, default 06:00). The
+  card states the assumption: expected-to-date = budget × elapsed fraction;
+  variance $ and %, AHEAD / BEHIND / ON TRACK (±5% band), a real zero budget is
+  `ZERO BUDGET`, a missing budget day shows `NO BUDGET SET`, and a viewer
+  without `performance.budget.view` sees `NO BUDGET ACCESS` with sales still
+  shown. Also renders the vendor `groupBy=hour` intraday series as 24 bars with
+  the current venue-local hour highlighted, plus COMPLETE / PARTIAL / TRUNCATED
+  and LAST UPDATED. The budget read is local DB only, scoped to
+  `period: { venueId, deletedAt: null }` and live `REVENUE` categories; no
+  schema change and no SwiftPOS writes.
+- **Route extension `GET /api/admin/swiftpos/sales/summary?pace=1`**: same
+  guards/identity-before-cache order as #315. The hourly read is a second
+  `GET /api/analytics/sales?groupBy=hour&from=<trading-day>&to=<trading-day>`
+  call cached separately (~60 s, keyed by venue + date + `groupBy=hour` +
+  non-secret connection fingerprint, success-only, `?refresh=1` bypasses both).
+  A plain summary request never makes the hourly call. One half failing (or
+  hourly `groupBy` contract drift) returns 200 `OK` with `partial: true` and
+  the available half — location failure falls back to hourly vendor totals with
+  empty location rows; only both failing maps to `AUTH_FAILED`/`ERROR`/502.
+  Response adds `pace: { hourly, hourTruncated, hourPartial, hourOk,
+  locationPartial, currentHour, nowClock, elapsedFraction, tradingDayStart,
+  budgetAccess, budget }`.
+- **`lib/sales-pace.ts`** (pure, Prisma-free, client-safe): `computeSalesPace`
+  (budget null/zero/ahead/behind/on-track, ±5% band, elapsed clamp),
+  `tradingDayElapsedFraction(now, tz, start)` (injectable clock),
+  `buildHourlySalesSeries` / `parseHourBucket` (24 buckets 00..23, tolerant
+  `6`/`06`/`06:00`/range keys, duplicate hours summed, current hour flagged)
+  and `parseSalesPacePayload`. `lib/swiftpos-sales-summary.ts` parses the
+  optional `pace` block; `lib/swiftpos-sales-summary.server.ts` adds
+  `runSwiftPosHourSales` and `loadSwiftPosBudgetRevenue` (venue-scoped budget
+  query, never the roster-metrics unscoped variant). `SalesPaceWidget` is
+  wired into the #374 coordinator as its own non-blocking source on the
+  venue's `swiftPosSalesRefreshMinutes` cadence (paused when hidden, manual
+  REFRESH sends `?pace=1&refresh=1`, last-good data retained on failure) and
+  hidden in the grid and CUSTOMIZE without `ops.inventory.view`.
+
 ### Live smoke test (2026-10-29)
 
 SwiftDOSnet (`swiftdosnet-web` + `swiftdosnet-postgres` + `swiftpos-sql`) was
