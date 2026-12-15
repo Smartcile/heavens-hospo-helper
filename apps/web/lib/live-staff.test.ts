@@ -573,6 +573,47 @@ describe('stripLiveStaffView — server-side permission stripping', () => {
     expect(stripped.totals.rosteredHours).toBeUndefined()
     expect(stripped.unlinkedClerks).toBe(0)
   })
+
+  it('omits labour % without ops.inventory.view even when wages and clocks are granted', () => {
+    const stripped = stripLiveStaffView(full, {
+      clocks: true,
+      roster: false,
+      wages: true,
+      pos: false,
+      staff: false,
+    })
+    expect(stripped.sales).toBeNull()
+    expect('labourPercent' in stripped.totals).toBe(false)
+    // Other permitted wage fields remain visible.
+    expect(stripped.totals.actualCost).toBe(50)
+    expect(stripped.clockedIn[0].estimatedCost).toBe(50)
+  })
+
+  it('omits labour % when no sales are available even with every permission', () => {
+    const noSales = base({
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          positionId: 'p1',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+          breaksMinutes: 0,
+        },
+      ],
+    })
+    const stripped = stripLiveStaffView(noSales, {
+      clocks: true,
+      roster: true,
+      wages: true,
+      pos: true,
+      staff: true,
+    })
+    expect(stripped.sales).toBeNull()
+    expect('labourPercent' in stripped.totals).toBe(false)
+    expect(stripped.totals.actualCost).toBe(50)
+  })
 })
 
 describe('parseLiveStaffResponse', () => {

@@ -169,22 +169,30 @@ async function loadLiveStaffPos(args: {
     fetchedAt: null,
   })
 
-  if (!access.pos) return empty('NO_ACCESS')
+  const needsSales = access.pos
+  const needsLookups = access.staff
+  if (!needsSales && !needsLookups) return empty('NO_ACCESS')
+
   const linked = swiftPosConnectionFromVenue(venue)
-  if (!linked) return empty('NOT_CONNECTED')
+  if (!linked) return empty(needsSales ? 'NOT_CONNECTED' : 'NO_ACCESS')
 
   // Identity guard runs before the cache on every request (the identity handshake
   // has its own short cache), so a MISMATCH / missing token is never hidden by a
   // cached POS read.
   const identity = await resolveSwiftPosIdentity(linked.connection)
   if (!identity.canProceed) {
+    if (!needsSales) return empty('NO_ACCESS')
     return empty(identity.status === 'AUTH_REQUIRED' ? 'AUTH_FAILED' : 'IDENTITY_BLOCKED', identity.message)
   }
 
   const cacheKey = buildCacheKey({
     scope: 'swiftpos:live-staff',
     venueId: venue.id,
-    query: { day: dayKey, lookups: access.staff ? '1' : '0' },
+    query: {
+      day: dayKey,
+      lookups: needsLookups ? '1' : '0',
+      sales: needsSales ? '1' : '0',
+    },
     fingerprint: swiftPosConnectionFingerprint(venue),
   })
   const loaded = await swiftPosLiveStaffCache.getOrLoad(
@@ -192,25 +200,36 @@ async function loadLiveStaffPos(args: {
     SWIFTPOS_LIVE_STAFF_CACHE_TTL_MS,
     async (): Promise<LiveStaffPosValue> => {
       try {
-        const report = await fetchClerkSales(linked.connection, dayKey, dayKey)
-        const fetchedAt = new Date().toISOString()
-        const sales: LiveStaffSalesInput = {
-          rows: report.rows,
-          totals: report.totals,
-          truncated: report.truncated,
-          fetchedAt,
+        let sales: LiveStaffSalesInput | null = null
+        let fetchedAt: string | null = null
+        if (needsSales) {
+          const report = await fetchClerkSales(linked.connection, dayKey, dayKey)
+          fetchedAt = new Date().toISOString()
+          sales = {
+            rows: report.rows,
+            totals: report.totals,
+            truncated: report.truncated,
+            fetchedAt,
+          }
         }
-        // Clerks are only fetched when the viewer may see the unlinked count;
-        // a lookup failure never fails the sales read.
+        // Clerks are fetched whenever the viewer may see the unlinked count —
+        // independent of POS sales access; a lookup failure never fails the
+        // sales read.
         let lookups: LiveStaffClerkInput[] | null = null
-        if (access.staff) {
+        if (needsLookups) {
           try {
             lookups = parseClerks(await fetchLookups(linked.connection))
           } catch {
             lookups = null
           }
         }
-        return { posStatus: 'OK', posMessage: null, sales, lookups, fetchedAt }
+        return {
+          posStatus: needsSales ? 'OK' : 'NO_ACCESS',
+          posMessage: null,
+          sales,
+          lookups,
+          fetchedAt,
+        }
       } catch (error) {
         if (isSwiftPosAuthFailure(error)) {
           const failure = swiftPosFailureResponse(error)
@@ -228,7 +247,10 @@ async function loadLiveStaffPos(args: {
         )
       }
     },
-    { force: refresh, cacheIf: (entry) => entry.posStatus === 'OK' },
+    {
+      force: refresh,
+      cacheIf: (entry) => (needsSales ? entry.posStatus === 'OK' : entry.lookups !== null),
+    },
   )
   return loaded.value
 }
@@ -335,16 +357,16 @@ export async function loadLiveStaffDashboard(
     clocks,
     shifts,
     staff: staffPeople,
-    sales: pos.sales,
-    lookups: pos.lookups,
+    sales: access.pos ? pos.sales : null,
+    lookups: access.staff ? pos.lookups : null,
     access,
   })
   const stripped = stripLiveStaffView(built, access)
   const result: LiveStaffView = {
     ...stripped,
-    posStatus: pos.posStatus,
-    fetchedAt: pos.fetchedAt,
+    posStatus: access.pos ? pos.posStatus : 'NO_ACCESS',
+    fetchedAt: access.pos ? pos.fetchedAt : null,
   }
-  if (pos.posMessage) result.posMessage = pos.posMessage
+  if (access.pos && pos.posMessage) result.posMessage = pos.posMessage
   return result
 }

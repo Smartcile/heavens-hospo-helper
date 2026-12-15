@@ -685,7 +685,7 @@ export function stripLiveStaffView(view: LiveStaffView, access: LiveStaffAccess)
   if (access.roster && access.clocks && access.wages) {
     totals.varianceCost = view.totals.varianceCost ?? null
   }
-  if (access.wages && access.clocks) {
+  if (access.wages && access.clocks && access.pos && view.sales !== null) {
     totals.labourPercent = view.totals.labourPercent ?? null
   }
 

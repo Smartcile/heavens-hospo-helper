@@ -191,6 +191,10 @@ describe('GET /api/admin/dashboard/live-staff auth + venue scoping', () => {
     expect(mocks.prisma.venue.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'B' } }),
     )
+    // Permission stripping is resolved at the RETURNED venue (active cookie B),
+    // not the manager's home venue A.
+    expect(mocks.canAccessAtVenue).toHaveBeenCalledWith(expect.anything(), 'B', 'team.payroll.view')
+    expect(mocks.canAccessAtVenue.mock.calls.every((call) => call[1] === 'B')).toBe(true)
 
     mocks.prisma.venue.findUnique.mockClear()
     const forbidden = await GET(
@@ -395,6 +399,31 @@ describe('GET /api/admin/dashboard/live-staff data + permissions', () => {
     expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(1)
     expect(mocks.fetchLookups).not.toHaveBeenCalled()
     // No roster permission → roster query skipped.
+    expect(mocks.prisma.shift.findMany).not.toHaveBeenCalled()
+  })
+
+  it('fetches unlinked-clerk lookups for team.staff.view even without ops.inventory.view', async () => {
+    loadFullData()
+    allowedKeys = new Set(['team.staff.view'])
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.access).toEqual({
+      clocks: false,
+      roster: false,
+      wages: false,
+      pos: false,
+      staff: true,
+    })
+    expect(body.sales).toBeNull()
+    expect(body.posStatus).toBe('NO_ACCESS')
+    expect(body.fetchedAt).toBeNull()
+    expect(body.unlinkedClerks).toBe(1)
+    expect(mocks.fetchLookups).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
+    // Staff-only viewer skips clock/roster queries.
+    expect(mocks.prisma.timeClock.findMany).not.toHaveBeenCalled()
     expect(mocks.prisma.shift.findMany).not.toHaveBeenCalled()
   })
 
