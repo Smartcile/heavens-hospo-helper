@@ -41,7 +41,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     file: { name: file.name, type: file.type, size: bytes.byteLength, bytes },
   })
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
-  return NextResponse.json({ filePath: result.filePath, fileName: result.fileName }, { status: 201 })
+  return NextResponse.json({ fileName: result.fileName }, { status: 201 })
 }
 
 export async function DELETE(req: NextRequest, { params }: { params: { id: string } }) {

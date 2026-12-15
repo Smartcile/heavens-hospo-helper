@@ -93,10 +93,7 @@ describe('POST /api/admin/supplier-certificates/[id]/attachment', () => {
       venueId: 'v1',
       file: expect.objectContaining({ name: 'cert.pdf', type: 'application/pdf' }),
     }))
-    expect(await pdfRes.json()).toEqual({
-      filePath: 'supplier-certificates/v1/c1/x.pdf',
-      fileName: 'cert.pdf',
-    })
+    expect(await pdfRes.json()).toEqual({ fileName: 'cert.pdf' })
     const pngRes = await POST(reqWith(formWith(new File(['x'], 'cert.png', { type: 'image/png' }))), params)
     expect(pngRes.status).toBe(201)
   })

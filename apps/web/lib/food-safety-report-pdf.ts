@@ -231,7 +231,7 @@ export function generateFoodSafetyReportPdf(model: FoodSafetyReportModel): jsPDF
     if (section.kind === 'alerts') {
       const alerts = section.alerts ?? { openWarning: 0, openCritical: 0, resolved: 0, openItems: [] }
       writeWrapped(
-        `OPEN CRITICAL: ${alerts.openCritical}  |  OPEN WARNING: ${alerts.openWarning}  |  RESOLVED IN PERIOD: ${alerts.resolved}`,
+        `OPEN CRITICAL: ${alerts.openCritical}  |  OPEN WARNING: ${alerts.openWarning}  |  RESOLVED (ALL TIME): ${alerts.resolved}`,
         { size: 8, style: 'bold' },
       )
       const items = alerts.openItems.slice(0, 20)

@@ -251,7 +251,7 @@ export async function updateSupplierCertificate(args: {
   today: string
 }): Promise<{ ok: true; certificate: SupplierCertificateRow } | CertificateFailure> {
   const existing = await prisma.supplierCertificate.findFirst({
-    where: { id: args.id, venueId: args.venueId, deletedAt: null },
+    where: { id: args.id, venueId: args.venueId, deletedAt: null, supplier: { deletedAt: null } },
     select: { id: true },
   })
   if (!existing) return { ok: false, status: 404, error: 'CERTIFICATE NOT FOUND' }
@@ -288,7 +288,7 @@ export async function softDeleteSupplierCertificate(args: {
   venueId: string
 }): Promise<{ ok: true } | CertificateFailure> {
   const result = await prisma.supplierCertificate.updateMany({
-    where: { id: args.id, venueId: args.venueId, deletedAt: null },
+    where: { id: args.id, venueId: args.venueId, deletedAt: null, supplier: { deletedAt: null } },
     data: { deletedAt: new Date() },
   })
   if (result.count === 0) return { ok: false, status: 404, error: 'CERTIFICATE NOT FOUND' }
@@ -306,7 +306,7 @@ export interface CertificateFileInput {
 
 async function ownCertificate(id: string, venueId: string) {
   return prisma.supplierCertificate.findFirst({
-    where: { id, venueId, deletedAt: null },
+    where: { id, venueId, deletedAt: null, supplier: { deletedAt: null } },
     select: { id: true, filePath: true },
   })
 }
@@ -373,7 +373,7 @@ export async function supplierCertificateFileForDownload(args: {
   venueId: string
 }): Promise<{ ok: true; absolutePath: string; fileName: string; contentType: string } | CertificateFailure> {
   const row = await prisma.supplierCertificate.findFirst({
-    where: { id: args.id, venueId: args.venueId, deletedAt: null },
+    where: { id: args.id, venueId: args.venueId, deletedAt: null, supplier: { deletedAt: null } },
     select: { id: true, filePath: true, fileName: true },
   })
   if (!row) return { ok: false, status: 404, error: 'CERTIFICATE NOT FOUND' }

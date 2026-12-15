@@ -15,6 +15,7 @@ import {
   buildRecordSummary,
   isFoodSafetyRecordType,
   isFoodSafetyTime,
+  normaliseRecordInput,
   normalizeRecordData,
   recordTypeLabel,
   type FoodSafetyRecordType,
@@ -840,6 +841,31 @@ export function resolveFoodSafetyImportRefs(
   })
 }
 
+/**
+ * Duplicate key shared by the import preview and the POST route: type + date +
+ * the summary that normaliseRecordInput will store (400-char cap / derived
+ * fallback). Keeping this in one place means preview SKIP matches commit SKIP.
+ */
+export function foodSafetyRecordDuplicateKey(
+  type: string,
+  recordDate: string | null | undefined,
+  summary: string | null | undefined,
+): string {
+  return `${normaliseImportKey(type)}|${normaliseImportKey(recordDate ?? '')}|${normaliseImportKey(summary ?? '')}`
+}
+
+function committedRecordSummary(values: FoodSafetyImportValues): string {
+  if (!values.recordType || !values.recordDate) return values.recordSummary ?? ''
+  const parsed = normaliseRecordInput({
+    type: values.recordType,
+    recordDate: values.recordDate,
+    recordTime: values.recordTime,
+    summary: values.recordSummary,
+    data: values.data,
+  })
+  return parsed.ok ? parsed.value.summary : values.recordSummary ?? ''
+}
+
 /** Convert loaded refs into the flat `ImportExisting[]` shape ImportModal wants. */
 export function foodSafetyRefsToExisting(refs: FoodSafetyImportRefsWithExisting): ImportExisting[] {
   return [
@@ -851,7 +877,7 @@ export function foodSafetyRefsToExisting(refs: FoodSafetyImportRefsWithExisting)
     })),
     ...refs.records.map((r) => ({
       id: `record:${r.id}`,
-      name: `${normaliseImportKey(r.type)}|${normaliseImportKey(r.recordDate)}|${normaliseImportKey(r.summary ?? '')}`,
+      name: foodSafetyRecordDuplicateKey(r.type, r.recordDate, r.summary),
     })),
   ]
 }
@@ -899,7 +925,11 @@ export function matchFoodSafetyImportRows(
         next.match = { status: 'NEW' }
       }
     } else if (v.kind === 'RECORD') {
-      const key = `${normaliseImportKey(v.recordType ?? '')}|${normaliseImportKey(v.recordDate ?? '')}|${normaliseImportKey(v.recordSummary ?? '')}`
+      const key = foodSafetyRecordDuplicateKey(
+        v.recordType ?? '',
+        v.recordDate,
+        committedRecordSummary(v),
+      )
       const existingId = recordIds.get(key)
       if (existingId && next.action !== 'SKIP') {
         next.match = { status: 'MATCH', targetId: existingId, label: v.recordSummary ?? v.recordType ?? '' }

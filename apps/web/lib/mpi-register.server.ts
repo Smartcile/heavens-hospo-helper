@@ -128,16 +128,20 @@ async function lookupOneRegister(
     }
 
     let actionUrl = registerUrl
-    if (form.action) {
-      try {
-        actionUrl = new URL(form.action, registerUrl).toString()
-      } catch {
-        actionUrl = registerUrl
-      }
-    }
     let origin = 'https://mpi.my.salesforce-sites.com'
     try {
-      origin = new URL(registerUrl).origin
+      const parsedRegisterUrl = new URL(registerUrl)
+      origin = parsedRegisterUrl.origin
+      if (form.action) {
+        try {
+          const resolved = new URL(form.action, registerUrl)
+          // Never POST credentials/keyword to another origin — fall back to the
+          // register URL itself when a form action points off-site.
+          actionUrl = resolved.origin === parsedRegisterUrl.origin ? resolved.toString() : registerUrl
+        } catch {
+          actionUrl = registerUrl
+        }
+      }
     } catch {
       // keep default origin
     }

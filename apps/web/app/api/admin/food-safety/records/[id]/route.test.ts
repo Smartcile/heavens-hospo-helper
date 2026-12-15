@@ -53,7 +53,7 @@ const RECORD = {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
+  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1', name: 'Admin User' } })
   guardAccess.mockResolvedValue(null)
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   getFoodSafetyRecord.mockResolvedValue({ ok: true, record: RECORD })
@@ -93,15 +93,24 @@ describe('PUT /api/admin/food-safety/records/[id]', () => {
     expect((await PUT({ json: async () => null } as unknown as NextRequest, params)).status).toBe(400)
   })
 
-  it('updates with the scoped venue and does not alert on a non-FAIL or unchanged FAIL', async () => {
-    const res = await PUT(putReq({ venueId: 'v1', type: 'FRIDGE_TEMP' }), params)
+  it('updates with the scoped venue and session actor (no body attribution, no today default), and does not alert on a non-FAIL or unchanged FAIL', async () => {
+    const res = await PUT(putReq({
+      venueId: 'v1',
+      type: 'FRIDGE_TEMP',
+      recordedById: 'spoofed-user',
+      recordedByName: 'SPOOFED NAME',
+    }), params)
     expect(res.status).toBe(200)
     expect(updateFoodSafetyRecord).toHaveBeenCalledWith(expect.objectContaining({
       id: 'r1',
       venueId: 'v1',
       actorId: 'u1',
-      defaultDate: '2026-12-15',
+      actorName: 'Admin User',
     }))
+    const call = updateFoodSafetyRecord.mock.calls[0][0] as { input: Record<string, unknown>; defaultDate?: string }
+    expect(call.input).not.toHaveProperty('recordedById')
+    expect(call.input).not.toHaveProperty('recordedByName')
+    expect(call.defaultDate).toBeUndefined()
     expect(prisma.hsAlert.create).not.toHaveBeenCalled()
 
     updateFoodSafetyRecord.mockResolvedValue({ ok: true, record: { ...RECORD, result: 'FAIL' }, previousResult: 'FAIL' })

@@ -5,7 +5,6 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import {
-  foodSafetyTodayForVenue,
   getFoodSafetyRecord,
   softDeleteFoodSafetyRecord,
   updateFoodSafetyRecord,
@@ -41,6 +40,19 @@ function requestedVenue(body: unknown): string | null {
   return typeof value === 'string' ? value : null
 }
 
+function actorNameOf(session: { user?: { name?: string | null } } | null): string | null {
+  const name = session?.user?.name
+  return typeof name === 'string' ? name : null
+}
+
+/** Attribution is always the session actor — never trusted from the request body. */
+function stripActorFields(body: Record<string, unknown>): Record<string, unknown> {
+  const next = { ...body }
+  delete next.recordedById
+  delete next.recordedByName
+  return next
+}
+
 /** GET /api/admin/food-safety/records/[id]?venueId= */
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -71,13 +83,12 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const scoped = resolveScopedVenueId(session, req, requestedVenue(body))
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-  const today = await foodSafetyTodayForVenue(scoped.venueId)
   const result = await updateFoodSafetyRecord({
     id: params.id,
     venueId: scoped.venueId,
-    input: body,
+    input: stripActorFields(body),
     actorId: session.user.id,
-    defaultDate: today,
+    actorName: actorNameOf(session),
   })
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
 

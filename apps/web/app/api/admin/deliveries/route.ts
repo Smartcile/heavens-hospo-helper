@@ -10,6 +10,8 @@ import {
 } from '@/lib/food-safety'
 import { guardAccess } from '@/lib/permissions'
 import { withEvidencePhotoCount } from '@/lib/delivery-captures'
+import { formatDateKey } from '@/lib/scheduling'
+import { getTodayDate } from '@/lib/utils'
 
 interface DeliveryLineInput {
   inventoryItemId: string
@@ -44,7 +46,7 @@ export async function GET(req: NextRequest) {
     where.deliveredAt = { gte: day, lt: next }
   }
 
-  const [deliveries, catalog, suppliers, captures] = await Promise.all([
+  const [deliveries, catalog, suppliers, captures, venue] = await Promise.all([
     prisma.delivery.findMany({
       where,
       include: {
@@ -75,6 +77,10 @@ export async function GET(req: NextRequest) {
       orderBy: { capturedAt: 'asc' },
       take: 100,
     }),
+    prisma.venue.findUnique({
+      where: { id: venueId },
+      select: { timezone: true },
+    }),
   ])
 
   // Storage paths stay server-side; the client addresses photos through the
@@ -97,6 +103,9 @@ export async function GET(req: NextRequest) {
     catalog,
     suppliers,
     captures: captureQueue,
+    // Venue-local today key so client forms (e.g. the manual delivery note)
+    // do not fall back to the device's own calendar day.
+    todayKey: formatDateKey(getTodayDate(venue?.timezone ?? 'Pacific/Auckland')),
   })
 }
 

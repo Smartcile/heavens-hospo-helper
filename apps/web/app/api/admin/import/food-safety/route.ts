@@ -21,7 +21,7 @@ import {
   SUPPLIER_CERTIFICATE_KINDS,
   normaliseSupplierCertificateInput,
 } from '@/lib/supplier-certificates'
-import type { FoodSafetyImportValues } from '@/lib/import/food-safety'
+import { foodSafetyRecordDuplicateKey, type FoodSafetyImportValues } from '@/lib/import/food-safety'
 import type { ImportRowAction, ImportSummary } from '@/lib/import/types'
 
 const MAX_ROWS = 500
@@ -255,7 +255,7 @@ export async function POST(req: NextRequest) {
         certRows.map((c) => `${c.supplierId}|${normaliseImportKey(c.title)}|${normaliseImportKey(c.reference ?? '')}`),
       )
       const recordKeys = new Set<string>(
-        recordRows.map((r) => `${normaliseImportKey(r.type)}|${normaliseImportKey(dateKey(r.recordDate))}|${normaliseImportKey(r.summary ?? '')}`),
+        recordRows.map((r) => foodSafetyRecordDuplicateKey(r.type, dateKey(r.recordDate), r.summary)),
       )
 
       for (const raw of body.rows ?? []) {
@@ -453,7 +453,7 @@ export async function POST(req: NextRequest) {
           })
           if (!parsed.ok) { skip(`RECORD SKIPPED - ${parsed.error}`); continue }
           const val = parsed.value
-          const key = `${normaliseImportKey(val.type)}|${normaliseImportKey(val.recordDate)}|${normaliseImportKey(val.summary ?? '')}`
+          const key = foodSafetyRecordDuplicateKey(val.type, val.recordDate, val.summary)
           if (recordKeys.has(key)) {
             skip(`RECORD ${val.type} ${val.recordDate} ALREADY EXISTS - SKIPPED`)
             continue

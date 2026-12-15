@@ -4,6 +4,7 @@
 import { prisma } from '@hospo-ops/db'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
+import { findVisibleMenuItem } from '@/lib/food-safety-records.server'
 import {
   normaliseMethodInput,
   resolveMethodProofState,
@@ -146,17 +147,7 @@ export function toFoodSafetyMethodRow(row: MethodWithRelations, proof: MethodPro
 }
 
 async function menuItemAtVenue(menuItemId: string, venueId: string): Promise<{ id: string; name: string } | null> {
-  return prisma.menuItem.findFirst({
-    where: {
-      id: menuItemId,
-      deletedAt: null,
-      OR: [
-        { venueId },
-        { venueShares: { some: { venueId, deletedAt: null, isActive: true } } },
-      ],
-    },
-    select: { id: true, name: true },
-  })
+  return findVisibleMenuItem(menuItemId, venueId)
 }
 
 async function recipeAtVenue(recipeId: string, venueId: string): Promise<{ id: string } | null> {

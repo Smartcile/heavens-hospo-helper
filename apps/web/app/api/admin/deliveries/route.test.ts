@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
+import { formatDateKey } from '@/lib/scheduling'
+import { getTodayDate } from '@/lib/utils'
 
 const { getServerSession, guardAccess, prisma } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
@@ -10,6 +12,7 @@ const { getServerSession, guardAccess, prisma } = vi.hoisted(() => ({
     deliveryCapture: { findFirst: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
     inventoryItem: { findMany: vi.fn() },
     supplier: { findMany: vi.fn(), findFirst: vi.fn() },
+    venue: { findUnique: vi.fn() },
     hsAlert: { createMany: vi.fn() },
   },
 }))
@@ -72,6 +75,7 @@ beforeEach(() => {
   prisma.deliveryItem.updateMany.mockResolvedValue({ count: 1 })
   prisma.deliveryCapture.findFirst.mockResolvedValue(null)
   prisma.deliveryCapture.updateMany.mockResolvedValue({ count: 1 })
+  prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
 })
 
 describe('GET /api/admin/deliveries', () => {
@@ -111,6 +115,11 @@ describe('GET /api/admin/deliveries', () => {
     expect(body.captures).toHaveLength(1)
     expect(body.captures[0].photoCount).toBe(2)
     expect(body.captures[0].photoUrls).toBeUndefined()
+    expect(body.todayKey).toBe(formatDateKey(getTodayDate('Pacific/Auckland')))
+    expect(prisma.venue.findUnique).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      select: { timezone: true },
+    })
     expect(prisma.deliveryCapture.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { venueId: 'v1', status: 'PENDING', deletedAt: null } }),
     )

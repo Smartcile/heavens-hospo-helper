@@ -31,6 +31,7 @@ const payload = {
     { id: 'i2', name: 'CHICKEN', storageType: 'FROZEN', unit: 'KG' },
   ],
   suppliers: [{ id: 's1', name: 'BIDFOOD' }],
+  todayKey: '2026-12-15',
 }
 
 function mockRoutes(routes: Record<string, unknown>) {
@@ -212,6 +213,7 @@ describe('DeliveriesClient', () => {
       const body = JSON.parse(post![1]!.body as string)
       expect(body.type).toBe('DELIVERY_NOTE')
       expect(body.venueId).toBe('v1')
+      expect(body.recordDate).toBe('2026-12-15')
       expect(body.data).toMatchObject({
         supplierName: 'BIDFOOD',
         foodType: 'MILK',

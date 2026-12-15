@@ -239,7 +239,7 @@ export function ProvenMethodsClient({ role, sessionVenueId, defaultVenueId }: Pr
                     <Button
                       size="sm"
                       onClick={() => setBatchFor(method)}
-                      disabled={!venueId}
+                      disabled={!data?.canEdit || !venueId}
                     >
                       + BATCH CHECK
                     </Button>

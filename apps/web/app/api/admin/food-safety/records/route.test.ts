@@ -116,8 +116,14 @@ describe('POST /api/admin/food-safety/records', () => {
     expect((await POST({ json: async () => null } as unknown as NextRequest)).status).toBe(400)
   })
 
-  it('creates the record with the session actor and default venue today', async () => {
-    const res = await POST(postReq({ venueId: 'v1', type: 'FRIDGE_TEMP', data: { fridgeName: 'F1', storageKind: 'CHILLED', temperatureC: 3 } }))
+  it('creates the record with the session actor and default venue today, ignoring spoofed attribution', async () => {
+    const res = await POST(postReq({
+      venueId: 'v1',
+      type: 'FRIDGE_TEMP',
+      recordedById: 'spoofed-user',
+      recordedByName: 'SPOOFED NAME',
+      data: { fridgeName: 'F1', storageKind: 'CHILLED', temperatureC: 3 },
+    }))
     expect(res.status).toBe(201)
     expect(createFoodSafetyRecord).toHaveBeenCalledWith(expect.objectContaining({
       venueId: 'v1',
@@ -125,6 +131,9 @@ describe('POST /api/admin/food-safety/records', () => {
       actorName: 'Admin User',
       defaultDate: '2026-12-15',
     }))
+    const call = createFoodSafetyRecord.mock.calls[0][0] as { input: Record<string, unknown> }
+    expect(call.input).not.toHaveProperty('recordedById')
+    expect(call.input).not.toHaveProperty('recordedByName')
     expect(prisma.hsAlert.create).not.toHaveBeenCalled()
   })
 

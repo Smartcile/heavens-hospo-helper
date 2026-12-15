@@ -5,6 +5,7 @@
 import { prisma, type Prisma } from '@hospo-ops/db'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
+import { venueSharesScope } from '@/lib/venue-sharing'
 import {
   normaliseRecordInput,
   parseRecordFilters,
@@ -120,7 +121,7 @@ export function toFoodSafetyRecordRow(row: RecordWithRelations): FoodSafetyRecor
 
 /** Live pickers for the record form / importer. */
 export async function loadFoodSafetyRecordOptions(venueId: string): Promise<FoodSafetyRecordOptions> {
-  const [suppliers, staff, menuItems, inventoryItems, methods] = await Promise.all([
+  const [suppliers, staff, menuItemsRaw, inventoryItems, methods] = await Promise.all([
     prisma.supplier.findMany({
       where: { venueId, deletedAt: null },
       select: { id: true, name: true },
@@ -142,7 +143,12 @@ export async function loadFoodSafetyRecordOptions(venueId: string): Promise<Food
           { venueShares: { some: { venueId, deletedAt: null, isActive: true } } },
         ],
       },
-      select: { id: true, name: true },
+      select: {
+        id: true,
+        name: true,
+        venueId: true,
+        venue: { select: { sharingEnabled: true, sharingScopes: true, isActive: true, deletedAt: true } },
+      },
       orderBy: { name: 'asc' },
       take: 1000,
     }),
@@ -159,6 +165,9 @@ export async function loadFoodSafetyRecordOptions(venueId: string): Promise<Food
       take: 1000,
     }),
   ])
+  const menuItems = menuItemsRaw
+    .filter((item) => item.venueId === venueId || venueSharesScope(item.venue, 'PRODUCTS'))
+    .map((item) => ({ id: item.id, name: item.name }))
   return {
     suppliers: suppliers.map((s) => ({ id: s.id, name: s.name })),
     staff: staff.map((p) => ({ id: p.id, name: personName(p) ?? '' })),
@@ -166,6 +175,37 @@ export async function loadFoodSafetyRecordOptions(venueId: string): Promise<Food
     inventoryItems,
     methods,
   }
+}
+
+/**
+ * A menu item visible at the acting venue: its own product, or a live shared
+ * product whose source venue still allows PRODUCTS sharing (#319 — fail closed
+ * on sharingEnabled, per-scope switches, source soft-delete/inactive and mute).
+ */
+export async function findVisibleMenuItem(
+  menuItemId: string,
+  venueId: string,
+): Promise<{ id: string; name: string } | null> {
+  const item = await prisma.menuItem.findFirst({
+    where: { id: menuItemId, deletedAt: null },
+    select: {
+      id: true,
+      name: true,
+      venueId: true,
+      isActive: true,
+      venue: { select: { sharingEnabled: true, sharingScopes: true, isActive: true, deletedAt: true } },
+      venueShares: {
+        where: { venueId, deletedAt: null, isActive: true },
+        select: { id: true },
+        take: 1,
+      },
+    },
+  })
+  if (!item) return null
+  if (item.venueId === venueId) return { id: item.id, name: item.name }
+  if (!item.isActive) return null
+  if ((item.venueShares?.length ?? 0) === 0) return null
+  return venueSharesScope(item.venue, 'PRODUCTS') ? { id: item.id, name: item.name } : null
 }
 
 async function venueCheck(
@@ -186,17 +226,7 @@ async function venueCheck(
     })
   }
   if (kind === 'menuItem') {
-    return prisma.menuItem.findFirst({
-      where: {
-        id,
-        deletedAt: null,
-        OR: [
-          { venueId },
-          { venueShares: { some: { venueId, deletedAt: null, isActive: true } } },
-        ],
-      },
-      select: { id: true, name: true },
-    })
+    return findVisibleMenuItem(id, venueId)
   }
   if (kind === 'inventoryItem') {
     return prisma.inventoryItem.findFirst({
@@ -323,8 +353,8 @@ export async function createFoodSafetyRecord(
       isProof: v.isProof,
       notes: v.notes,
       data: v.data as Prisma.InputJsonValue,
-      recordedById: v.recordedById ?? args.actorId,
-      recordedByName: v.recordedByName ?? actorName,
+      recordedById: args.actorId,
+      recordedByName: actorName,
       methodId: v.methodId,
       supplierId: v.supplierId,
       deliveryId: v.deliveryId,
@@ -343,7 +373,7 @@ export interface UpdateFoodSafetyRecordArgs {
   venueId: string
   input: FoodSafetyRecordInput
   actorId: string
-  defaultDate?: string
+  actorName?: string | null
 }
 
 export async function updateFoodSafetyRecord(
@@ -351,11 +381,12 @@ export async function updateFoodSafetyRecord(
 ): Promise<{ ok: true; record: FoodSafetyRecordRow; previousResult: FoodSafetyVerdict } | FoodSafetyFailure> {
   const existing = await prisma.foodSafetyRecord.findFirst({
     where: { id: args.id, venueId: args.venueId, deletedAt: null },
-    select: { id: true, result: true, recordedById: true, recordedByName: true, type: true, recordDate: true },
+    select: { id: true, result: true, type: true, recordDate: true },
   })
   if (!existing) return { ok: false, status: 404, error: 'RECORD NOT FOUND' }
 
-  const defaultDate = args.defaultDate ?? dateKey(existing.recordDate)
+  // An edit that omits the date keeps the record's existing date — never today.
+  const defaultDate = dateKey(existing.recordDate)
   const parsed = normaliseRecordInput(
     { ...args.input, type: args.input.type ?? existing.type, recordDate: args.input.recordDate ?? defaultDate },
     { defaultDate },
@@ -366,6 +397,7 @@ export async function updateFoodSafetyRecord(
   const linksOk = await validateRecordLinks(v, args.venueId)
   if (!linksOk.ok) return linksOk
 
+  const actorName = args.actorName?.trim() ? args.actorName.trim().toUpperCase() : null
   const updated = await prisma.foodSafetyRecord.update({
     where: { id: args.id },
     data: {
@@ -378,8 +410,8 @@ export async function updateFoodSafetyRecord(
       isProof: v.isProof,
       notes: v.notes,
       data: v.data as Prisma.InputJsonValue,
-      recordedById: v.recordedById ?? existing.recordedById,
-      recordedByName: v.recordedByName ?? existing.recordedByName,
+      recordedById: args.actorId,
+      recordedByName: actorName,
       methodId: v.methodId,
       supplierId: v.supplierId,
       deliveryId: v.deliveryId,

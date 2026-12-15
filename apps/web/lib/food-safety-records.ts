@@ -823,9 +823,6 @@ export function evaluateCool(data: CoolCheckData): FoodSafetyVerdict {
     sawReading = true
     if (thirdTemp > target) return 'FAIL'
   }
-  if (secondTemp == null && thirdTemp != null && !isFoodSafetyTime(data.secondTime) && thirdTemp > target) {
-    return 'FAIL'
-  }
   const startToSecond = isFoodSafetyTime(data.startTime) && isFoodSafetyTime(data.secondTime)
     ? minutesBetween(String(data.startTime), String(data.secondTime))
     : null

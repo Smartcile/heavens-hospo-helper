@@ -18,6 +18,14 @@ function actorNameOf(session: { user?: { name?: string | null } } | null): strin
   return typeof name === 'string' ? name : null
 }
 
+/** Attribution is always the session actor — never trusted from the request body. */
+function stripActorFields(body: Record<string, unknown>): Record<string, unknown> {
+  const next = { ...body }
+  delete next.recordedById
+  delete next.recordedByName
+  return next
+}
+
 async function raiseRecordFailAlert(record: FoodSafetyRecordRow): Promise<void> {
   if (record.result !== 'FAIL') return
   try {
@@ -89,7 +97,7 @@ export async function POST(req: NextRequest) {
   const today = await foodSafetyTodayForVenue(scoped.venueId)
   const result = await createFoodSafetyRecord({
     venueId: scoped.venueId,
-    input: body,
+    input: stripActorFields(body),
     actorId: session.user.id,
     actorName: actorNameOf(session),
     defaultDate: today,

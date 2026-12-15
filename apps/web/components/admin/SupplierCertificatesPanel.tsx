@@ -257,7 +257,9 @@ export function SupplierCertificatesPanel({ venueId, fixedSupplierId, fixedSuppl
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <Button size="sm" onClick={openNew} disabled={!data?.canEdit || !venueId}>+ ADD CERTIFICATE</Button>
-            <Button size="sm" variant="ghost" onClick={() => setLookupOpen(true)} disabled={!venueId}>MPI LOOKUP</Button>
+            {data?.canEdit && (
+              <Button size="sm" variant="ghost" onClick={() => setLookupOpen(true)} disabled={!venueId}>MPI LOOKUP</Button>
+            )}
           </div>
         </div>
       ) : (
@@ -271,7 +273,9 @@ export function SupplierCertificatesPanel({ venueId, fixedSupplierId, fixedSuppl
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <Button size="sm" onClick={openNew} disabled={!data?.canEdit || !venueId}>+ ADD CERTIFICATE</Button>
-              <Button size="sm" variant="ghost" onClick={() => setLookupOpen(true)} disabled={!venueId}>MPI LOOKUP</Button>
+              {data?.canEdit && (
+                <Button size="sm" variant="ghost" onClick={() => setLookupOpen(true)} disabled={!venueId}>MPI LOOKUP</Button>
+              )}
               <a
                 href={`/api/admin/food-safety/report/pdf?scope=suppliers&venueId=${encodeURIComponent(venueId ?? '')}`}
                 download

@@ -70,6 +70,7 @@ interface DeliveryData {
   catalog: CatalogItem[]
   suppliers: { id: string; name: string }[]
   captures?: CaptureRow[]
+  todayKey?: string
 }
 
 interface LineForm {
@@ -605,6 +606,7 @@ export function DeliveriesClient({ role, sessionVenueId, defaultVenueId }: Deliv
           defaultType="DELIVERY_NOTE"
           lockType
           options={{ suppliers: data?.suppliers ?? [] }}
+          today={data?.todayKey}
           onClose={() => setNoteOpen(false)}
           onSaved={() => {}}
         />
