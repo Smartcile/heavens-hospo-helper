@@ -309,6 +309,117 @@ describe('DashboardClient - licence expiries (#341)', () => {
   })
 })
 
+describe('DashboardClient — SwiftPOS data health (#373) and live dockets (#372)', () => {
+  const DATA_HEALTH = {
+    configured: true,
+    tone: 'OK',
+    identityStatus: 'OK',
+    authMode: 'TOKEN',
+    authConfigured: true,
+    lastCheckAt: '2026-11-12T15:55:00.000Z',
+    lastCheckClock: '04:55',
+    lastCheckAge: '5 MIN AGO',
+    stale: false,
+    failed: false,
+    neverChecked: false,
+    source: 'HEALTH',
+    sources: [{ name: 'RAW', state: 'FRESH', expected: true, ageLabel: '4 MIN AGO' }],
+    warehouseAge: '4 MIN AGO',
+    degraded: false,
+    unreadable: false,
+    warnings: [],
+  }
+
+  const DOCKETS_RESPONSE = {
+    venueName: 'TESTURANT',
+    minutes: 60,
+    from: '2026-12-15 17:10',
+    to: '2026-12-15 18:10',
+    generatedAt: '2026-12-15T08:05:00Z',
+    dockets: [
+      {
+        transactionId: 77,
+        tableNumber: 3,
+        tableName: 'Table 3',
+        booking: 'JONES',
+        covers: 2,
+        opened: '2026-12-15 17:50:00',
+        lines: [
+          {
+            detailId: 1,
+            addedAt: '2026-12-15 17:51:00',
+            inventoryCode: 'FRIES',
+            description: 'Fries',
+            quantity: 1,
+            printGroup: 'FRYER',
+          },
+        ],
+      },
+    ],
+  }
+
+  function swiftPosFetch(options: {
+    order: string[]
+    extra: Record<string, unknown>
+  }) {
+    const hidden = DASHBOARD_WIDGETS.filter((w) => !options.order.includes(w.id)).map((w) => w.id)
+    return vi.fn((url: string) => {
+      const u = String(url)
+      const json = (d: unknown) => Promise.resolve({ ok: true, json: () => Promise.resolve(d) })
+      if (u.includes('/api/admin/dashboard/layout')) return json({ order: options.order, hidden })
+      if (u.includes('/api/admin/dashboard/widgets')) return json(options.extra)
+      if (u.includes('/api/admin/swiftpos/dockets')) return json(DOCKETS_RESPONSE)
+      if (u.includes('/api/admin/overdue')) return json(OVERDUE)
+      if (u.includes('/api/admin/dashboard')) return json(STATS)
+      return json(null)
+    }) as unknown as typeof fetch
+  }
+
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('renders DATA_HEALTH and LIVE_DOCKETS when SwiftPOS is configured', async () => {
+    globalThis.fetch = swiftPosFetch({
+      order: ['DATA_HEALTH', 'LIVE_DOCKETS'],
+      extra: {
+        swiftPosHealth: { ok: true, stale: false, message: 'CONNECTED' },
+        dataHealth: DATA_HEALTH,
+      },
+    })
+    render(<DashboardClient role="ADMIN" />)
+
+    expect(await screen.findByText('SWIFTPOS DATA HEALTH')).toBeTruthy()
+    expect(await screen.findByText('LIVE KITCHEN DOCKETS')).toBeTruthy()
+    expect(screen.getByText('IDENTITY: OK')).toBeTruthy()
+    expect(screen.getByText(/LAST FETCHED \d{2}:\d{2}/)).toBeTruthy()
+    expect(screen.getByText('JONES')).toBeTruthy()
+  })
+
+  it('hides both widgets when no SwiftDOSNet URL is configured, while ATTENTION stays quiet', async () => {
+    globalThis.fetch = swiftPosFetch({
+      order: ['ATTENTION', 'DATA_HEALTH', 'LIVE_DOCKETS'],
+      extra: { swiftPosHealth: null, dataHealth: null },
+    })
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
+    expect(screen.queryByText('SWIFTPOS DATA HEALTH')).toBeNull()
+    expect(screen.queryByText('LIVE KITCHEN DOCKETS')).toBeNull()
+  })
+
+  it('lists both widgets in CUSTOMIZE', async () => {
+    globalThis.fetch = swiftPosFetch({
+      order: ['ATTENTION'],
+      extra: { swiftPosHealth: null },
+    })
+    render(<DashboardClient role="ADMIN" />)
+    await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    expect(screen.getByRole('button', { name: /SWIFTPOS DATA HEALTH/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /LIVE KITCHEN DOCKETS/ })).toBeTruthy()
+  })
+})
+
 describe('DashboardClient — refresh coordinator (#374)', () => {
   function setVisibility(value: 'visible' | 'hidden') {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value })
@@ -511,7 +622,7 @@ describe('DashboardClient — refresh coordinator (#374)', () => {
 
     const { unmount } = render(<DashboardClient role="ADMIN" />)
     await flush()
-    expect(liveSignals).toHaveLength(3)
+    expect(liveSignals).toHaveLength(4)
     expect(liveSignals.every((signal) => !signal.aborted)).toBe(true)
 
     unmount()

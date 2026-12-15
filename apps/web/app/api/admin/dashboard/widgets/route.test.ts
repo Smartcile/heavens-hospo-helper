@@ -13,6 +13,7 @@ const {
   worstFtpHealth,
   getVenueWeather,
   listRoomClashes,
+  swiftPosDataHealthForVenue,
 } = vi.hoisted(() => ({
   prisma: {
     venue: { findUnique: vi.fn(), findMany: vi.fn() },
@@ -35,6 +36,7 @@ const {
   worstFtpHealth: vi.fn(),
   getVenueWeather: vi.fn(),
   listRoomClashes: vi.fn(),
+  swiftPosDataHealthForVenue: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -46,6 +48,7 @@ vi.mock('@/lib/parking-health.server', () => ({ parkingHealthForVenue }))
 vi.mock('@/lib/ftp-health-state.server', () => ({ ftpHealthForVenue, worstFtpHealth }))
 vi.mock('@/lib/weather.server', () => ({ getVenueWeather }))
 vi.mock('@/lib/room-clashes.server', () => ({ listRoomClashes }))
+vi.mock('@/lib/data-health.server', () => ({ swiftPosDataHealthForVenue }))
 
 import { GET } from './route'
 
@@ -114,6 +117,7 @@ beforeEach(() => {
     truncated: false,
     items: [],
   })
+  swiftPosDataHealthForVenue.mockResolvedValue(null)
   prisma.tipsPeriod.findFirst.mockResolvedValue({
     label: 'FEBRUARY 2026',
     fromDate: new Date('2026-02-01T00:00:00.000Z'),
@@ -313,6 +317,61 @@ describe('GET /api/admin/dashboard/widgets room clashes (#306)', () => {
     const res = await GET(req())
     expect(res.status).toBe(200)
     expect((await res.json()).roomClashes).toBeNull()
+  })
+})
+
+describe('GET /api/admin/dashboard/widgets SwiftPOS data health (#373)', () => {
+  const VIEW = {
+    configured: true,
+    tone: 'OK',
+    identityStatus: 'OK',
+    authMode: 'TOKEN',
+    authConfigured: true,
+    lastCheckAt: '2026-11-12T15:55:00.000Z',
+    lastCheckClock: '04:55',
+    lastCheckAge: '5 MIN AGO',
+    stale: false,
+    failed: false,
+    neverChecked: false,
+    source: 'HEALTH',
+    sources: [{ name: 'RAW', state: 'FRESH', expected: true, ageLabel: '4 MIN AGO' }],
+    warehouseAge: '4 MIN AGO',
+    degraded: false,
+    unreadable: false,
+    warnings: [],
+  }
+
+  it('returns the cached dataHealth view for the resolved venue', async () => {
+    swiftPosDataHealthForVenue.mockResolvedValue(VIEW)
+    const body = await (await GET(req())).json()
+    expect(body.dataHealth).toEqual(VIEW)
+    expect(swiftPosDataHealthForVenue).toHaveBeenCalledWith('v1')
+  })
+
+  it('omits dataHealth when unconfigured and keeps swiftPosHealth unchanged', async () => {
+    swiftPosDataHealthForVenue.mockResolvedValue(null)
+    const body = await (await GET(req())).json()
+    expect(body).not.toHaveProperty('dataHealth')
+    expect(body).toHaveProperty('swiftPosHealth')
+  })
+
+  it('omits the field when the aggregator throws, never the dashboard', async () => {
+    swiftPosDataHealthForVenue.mockRejectedValue(new Error('db down'))
+    const res = await GET(req())
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body).not.toHaveProperty('dataHealth')
+    expect(body.roomClashes).toBeDefined()
+  })
+
+  it('never leaks token, hint, base URL or vendor error text', async () => {
+    swiftPosDataHealthForVenue.mockResolvedValue(VIEW)
+    const body = await (await GET(req())).json()
+    const serialised = JSON.stringify(body.dataHealth)
+    expect(serialised).not.toContain('authHint')
+    expect(serialised).not.toContain('baseUrl')
+    expect(serialised).not.toContain('lastError')
+    expect(serialised).not.toContain('swiftPosAuthToken')
   })
 })
 

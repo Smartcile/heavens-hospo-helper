@@ -4,7 +4,7 @@
 // reorder and hidden/shown in CUSTOMIZE mode. The layout is saved per staff
 // member (`Staff.dashboardLayout`) via /api/admin/dashboard/layout.
 
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { ProgressBar } from '@/components/ui/ProgressBar'
 import { Badge } from '@/components/ui/Badge'
@@ -12,6 +12,10 @@ import { Panel } from '@/components/ui/Panel'
 import { formatDateTime, formatDate } from '@/lib/utils'
 import { RoomClashesWidget } from '@/components/admin/RoomClashesWidget'
 import type { RoomClashWidget } from '@/lib/room-clashes'
+import { DataHealthWidget } from '@/components/admin/DataHealthWidget'
+import { LiveDocketsWidget } from '@/components/admin/LiveDocketsWidget'
+import type { DataHealthView } from '@/lib/data-health'
+import { parseDocketsResponse, type DocketsFeedResult } from '@/lib/live-dockets'
 import {
   DASHBOARD_WIDGETS,
   moveWidget,
@@ -99,6 +103,43 @@ interface WidgetExtra {
     nearest: { staffName: string; typeName: string; expiresOn: string; daysLeft: number } | null
   } | null
   roomClashes: RoomClashWidget | null
+  /** Cached SwiftPOS data-health view (#373); absent on aggregator failure. */
+  dataHealth?: DataHealthView | null
+}
+
+const SWIFTPOS_WIDGET_IDS = new Set(['LIVE_DOCKETS', 'DATA_HEALTH'])
+// Same cadence as the other live dashboard sources so the #374 coordinator's
+// tick behaviour is unchanged.
+const DOCKETS_SOURCE_INTERVAL_MS = LOCAL_REFRESH_INTERVAL_MS
+const DOCKETS_PAUSED_RESULT: DocketsFeedResult = {
+  status: 'ERROR',
+  message: 'AUTO-REFRESH PAUSED — AUTH FAILED. FIX THE TOKEN IN SETTINGS → SWIFT POS, THEN REFRESH.',
+  authFailed: true,
+  paused: true,
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    (error as { name?: unknown }).name === 'AbortError'
+  )
+}
+
+async function fetchDocketsResult(
+  url: string,
+  signal: AbortSignal,
+): Promise<DocketsFeedResult> {
+  try {
+    const res = await fetch(url, { signal })
+    const body = await res.json().catch(() => null)
+    const status = typeof res.status === 'number' ? res.status : res.ok ? 200 : 500
+    return parseDocketsResponse(status, body)
+  } catch (error) {
+    if (isAbortError(error)) throw error
+    return { status: 'ERROR', message: 'COULD NOT REACH THE SERVER', authFailed: false }
+  }
 }
 
 async function fetchDashboardJson<T>(url: string, signal: AbortSignal): Promise<T> {
@@ -142,7 +183,32 @@ function UnavailablePanel({ label }: { label: string }) {
 }
 
 export function DashboardClient({ role }: { role: string }) {
-  const { sources, lastUpdatedAt, hasError, initializing, refreshAll } = useDashboardRefresh(DASHBOARD_SOURCES)
+  // Per-instance auth-pause state for the dockets source. The source object is
+  // stable for the mount so the #374 coordinator effect does not restart.
+  const docketsAuthPaused = useRef(false)
+  const sourcesDef = useMemo(
+    () => ({
+      ...DASHBOARD_SOURCES,
+      dockets: {
+        intervalMs: DOCKETS_SOURCE_INTERVAL_MS,
+        load: async (signal: AbortSignal, context: { force: boolean }): Promise<DocketsFeedResult> => {
+          if (docketsAuthPaused.current && !context.force) return DOCKETS_PAUSED_RESULT
+          if (context.force) docketsAuthPaused.current = false
+          const result = await fetchDocketsResult(
+            context.force
+              ? '/api/admin/swiftpos/dockets?minutes=60&refresh=1'
+              : '/api/admin/swiftpos/dockets?minutes=60',
+            signal,
+          )
+          if (result.status === 'OK') docketsAuthPaused.current = false
+          else if (result.status === 'ERROR' && result.authFailed) docketsAuthPaused.current = true
+          return result
+        },
+      },
+    }),
+    [],
+  )
+  const { sources, lastUpdatedAt, hasError, initializing, refreshAll } = useDashboardRefresh(sourcesDef)
   const stats = sources.dashboard.data
   const overdue = sources.overdue.data
   const extra = sources.widgets.data
@@ -189,7 +255,10 @@ export function DashboardClient({ role }: { role: string }) {
   }
 
   const overallPercent = stats?.completionPercent ?? 0
-  const widgets = visibleWidgets(layout)
+  const swiftPosUnconfigured = extra?.swiftPosHealth === null
+  const widgets = visibleWidgets(layout).filter(
+    (w) => !(swiftPosUnconfigured && SWIFTPOS_WIDGET_IDS.has(w.id)),
+  )
 
   const widgetBody = (id: string) => {
     switch (id) {
@@ -366,6 +435,17 @@ export function DashboardClient({ role }: { role: string }) {
       case 'ROOM_CLASHES': {
         if (!extra) return <UnavailablePanel label="ROOM CLASHES" />
         return <RoomClashesWidget data={extra.roomClashes ?? null} />
+      }
+
+      case 'DATA_HEALTH': {
+        if (!extra || extra.dataHealth === undefined) {
+          return <UnavailablePanel label="SWIFTPOS DATA HEALTH" />
+        }
+        return <DataHealthWidget data={extra.dataHealth} />
+      }
+
+      case 'LIVE_DOCKETS': {
+        return <LiveDocketsWidget result={sources.dockets.data} onRefresh={refreshAll} />
       }
 
       case 'PROGRESS': {

@@ -1,0 +1,98 @@
+// Client-safe parsing/classification for the existing
+// `GET /api/admin/swiftpos/dockets` dashboard response (#372). The route proxies
+// the vendor call server-side, so no token ever reaches this payload.
+
+import { parseKitchenDockets, type KitchenDocket } from './swiftpos-dockets'
+
+export interface DocketsFeed {
+  venueName: string
+  minutes: number
+  from: string | null
+  to: string | null
+  generatedAt: string
+  dockets: KitchenDocket[]
+  /** Optional #312 freshness field; tolerant extension point. */
+  freshness?: unknown
+}
+
+export type DocketsFeedResult =
+  | { status: 'OK'; feed: DocketsFeed }
+  | { status: 'NO_ACCESS' }
+  | { status: 'NOT_CONNECTED'; message: string }
+  | { status: 'IDENTITY_BLOCKED'; message: string }
+  | { status: 'ERROR'; message: string; authFailed: boolean; paused?: boolean }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function text(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return ''
+}
+
+function errorMessage(body: unknown, fallback: string): string {
+  if (!isRecord(body)) return fallback
+  const value = body.error
+  return typeof value === 'string' && value.trim() ? value.trim() : fallback
+}
+
+function freshnessFrom(o: Record<string, unknown>): unknown {
+  for (const key of [
+    'freshness',
+    'freshnessMode',
+    'freshnessKind',
+    'freshnessState',
+    'liveState',
+  ]) {
+    if (o[key] !== undefined && o[key] !== null) return o[key]
+  }
+  return undefined
+}
+
+/**
+ * Classify an HTTP response from `/api/admin/swiftpos/dockets`:
+ * 200 OK (malformed payloads degrade to an empty feed), 401/403 NO_ACCESS,
+ * 400 NOT_CONNECTED, 409 IDENTITY_BLOCKED, everything else ERROR (preserving
+ * the route's `authFailed` flag so polling can pause).
+ */
+export function parseDocketsResponse(status: number, body: unknown): DocketsFeedResult {
+  if (status === 200) {
+    const o = isRecord(body) ? body : {}
+    const freshness = freshnessFrom(o)
+    const minutes =
+      typeof o.minutes === 'number' && Number.isFinite(o.minutes) ? o.minutes : 60
+    const feed: DocketsFeed = {
+      venueName: text(o.venueName),
+      minutes,
+      from: typeof o.from === 'string' && o.from.trim() ? o.from : null,
+      to: typeof o.to === 'string' && o.to.trim() ? o.to : null,
+      generatedAt: typeof o.generatedAt === 'string' ? o.generatedAt : '',
+      dockets: parseKitchenDockets(o.dockets),
+      ...(freshness !== undefined ? { freshness } : {}),
+    }
+    return { status: 'OK', feed }
+  }
+  if (status === 401 || status === 403) return { status: 'NO_ACCESS' }
+  if (status === 400) {
+    return {
+      status: 'NOT_CONNECTED',
+      message: errorMessage(
+        body,
+        'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS',
+      ),
+    }
+  }
+  if (status === 409) {
+    return {
+      status: 'IDENTITY_BLOCKED',
+      message: errorMessage(body, 'SWIFT POS IDENTITY BLOCKED'),
+    }
+  }
+  return {
+    status: 'ERROR',
+    message: errorMessage(body, 'COULD NOT LOAD KITCHEN DOCKETS'),
+    authFailed: isRecord(body) && body.authFailed === true,
+  }
+}
