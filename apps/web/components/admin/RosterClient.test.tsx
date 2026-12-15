@@ -459,7 +459,7 @@ describe('RosterClient', () => {
     expect(screen.getByText('EDIT EVENT')).toBeDefined()
   })
 
-  it('groups two rooms of one iVvy booking into one EVENTS chip and keeps a blockout separate (#376)', async () => {
+  it('groups rooms of one iVvy booking into one EVENTS chip with OTHER fallback and keeps a blockout separate (#376)', async () => {
     const eventRow = (overrides: Record<string, unknown>) => ({
       id: 'ev',
       areaId: 'ar1',
@@ -502,6 +502,15 @@ describe('RosterClient', () => {
           pax: 60,
         }),
         eventRow({
+          id: 'ev-unknown-room',
+          areaId: null,
+          location: '   ',
+          uid: 'ivvy-session-55-902',
+          startsAt: `${monday}T20:00:00.000Z`,
+          endsAt: `${monday}T21:00:00.000Z`,
+          pax: 50,
+        }),
+        eventRow({
           id: 'ev-ballroom',
           description: 'PRIMARY SESSION DETAIL',
         }),
@@ -538,9 +547,9 @@ describe('RosterClient', () => {
     // One chip for the booking, naming both rooms and their times.
     expect(screen.getAllByText(/SMITH WEDDING/)).toHaveLength(1)
     expect(screen.queryByText('19:00 SMITH WEDDING')).toBeNull()
-    expect(screen.getByText('BALLROOM 18:00 · TERRACE 19:00')).toBeDefined()
+    expect(screen.getByText('BALLROOM 18:00 · TERRACE 19:00 · OTHER 20:00')).toBeDefined()
     expect(chipLine.closest('button')?.getAttribute('title')).toBe(
-      'SMITH WEDDING · BALLROOM 18:00 · TERRACE 19:00',
+      'SMITH WEDDING · BALLROOM 18:00 · TERRACE 19:00 · OTHER 20:00',
     )
     // The blockout is never folded into the booking chip.
     expect(screen.getByText('12:00 BLOCKED — MAINTENANCE')).toBeDefined()

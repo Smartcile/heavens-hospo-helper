@@ -105,6 +105,7 @@ const TWO_ROOM_BALLROOM = {
   areaColour: null,
   time: '18:00',
   pax: 80,
+  description: 'BOOKING: ABC123\nSTATUS: CONFIRMED',
   startsAt: '2026-11-12T18:00:00.000Z',
   endsAt: '2026-11-12T23:00:00.000Z',
   clash: true,
@@ -200,6 +201,9 @@ describe('CalendarClient', () => {
     expect(screen.getAllByTitle('ROOM CLASH')).toHaveLength(1)
     // One BEO action for the whole booking.
     expect(screen.getAllByText('📄 BEO')).toHaveLength(1)
+    // The booking description (including the booking code) is kept on the
+    // grouped card, matching the singleton card.
+    expect(screen.getByText(/BOOKING: ABC123/)).toBeInTheDocument()
   })
 
   it('leaves a single-room iVvy booking rendering as before with no grouped rows (#376)', async () => {

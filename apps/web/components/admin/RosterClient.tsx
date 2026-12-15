@@ -1006,7 +1006,7 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
                       const primary = group.members[0]
                       const roomTimes = group.members
                         .map((member) => {
-                          const room = member.area?.name ?? member.location?.trim() ?? 'OTHER'
+                          const room = member.area?.name?.trim() || member.location?.trim() || 'OTHER'
                           return `${room} ${formatEventTime(member)}`
                         })
                         .join(' · ')

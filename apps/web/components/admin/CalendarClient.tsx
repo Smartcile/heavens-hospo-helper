@@ -555,6 +555,9 @@ export function CalendarClient({
             </button>
           </div>
         )}
+        {primary.description && (
+          <p className="font-mono text-2xs text-grey-light whitespace-pre-line">{primary.description}</p>
+        )}
         <div className="space-y-1 border-t border-grey-mid pt-1">
           {group.members.map((member) => {
             const range = eventTimeRange(member)
