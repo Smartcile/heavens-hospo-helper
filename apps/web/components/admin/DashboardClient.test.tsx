@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { DashboardClient } from '@/components/admin/DashboardClient'
 import { DASHBOARD_WIDGETS } from '@/lib/dashboard-widgets'
 
@@ -306,5 +306,218 @@ describe('DashboardClient - licence expiries (#341)', () => {
 
     await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
     expect(screen.queryByText(/LICENCES EXPIRED/)).not.toBeInTheDocument()
+  })
+})
+
+describe('DashboardClient — refresh coordinator (#374)', () => {
+  function setVisibility(value: 'visible' | 'hidden') {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+  }
+
+  function coordinatorFetch(options: {
+    order?: string[]
+    initialExtra?: Record<string, unknown>
+    failStats?: boolean
+  } = {}) {
+    const order = options.order ?? ['ATTENTION']
+    const hidden = DASHBOARD_WIDGETS.filter((w) => !order.includes(w.id)).map((w) => w.id)
+    const state = {
+      failStats: Boolean(options.failStats),
+      extra: options.initialExtra ?? {},
+    }
+    const fn = vi.fn((url: string) => {
+      const u = String(url)
+      const ok = (d: unknown) => Promise.resolve({ ok: true, json: () => Promise.resolve(d) })
+      if (u.includes('/api/admin/dashboard/layout')) return ok({ order, hidden })
+      if (u.includes('/api/admin/dashboard/widgets')) return ok(state.extra)
+      if (u.includes('/api/admin/overdue')) return ok(OVERDUE)
+      if (u.endsWith('/api/admin/dashboard')) {
+        if (state.failStats) return Promise.reject(new Error('network down'))
+        return ok(STATS)
+      }
+      return ok(null)
+    })
+    return { fn, state }
+  }
+
+  function callsTo(fn: ReturnType<typeof vi.fn>, predicate: (url: string) => boolean): number {
+    return fn.mock.calls.filter(([url]) => predicate(String(url))).length
+  }
+
+  async function flush() {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  }
+
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 15, 9, 5, 0))
+    setVisibility('visible')
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    setVisibility('visible')
+  })
+
+  it('shows LAST UPDATED HH:mm and refreshes live sources every 60 s without a LOADING flash', async () => {
+    const { fn } = coordinatorFetch()
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    expect(screen.getByText('LAST UPDATED 09:05')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /REFRESH/ })).toBeTruthy()
+    expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy()
+    expect(callsTo(fn, (u) => u.endsWith('/api/admin/dashboard'))).toBe(1)
+    expect(callsTo(fn, (u) => u.includes('/api/admin/dashboard/widgets'))).toBe(1)
+    expect(callsTo(fn, (u) => u.includes('/api/admin/overdue'))).toBe(1)
+    expect(callsTo(fn, (u) => u.includes('/api/admin/dashboard/layout'))).toBe(1)
+
+    await advance(60_000)
+
+    expect(screen.queryByText('LOADING')).toBeNull()
+    expect(screen.getByText('LAST UPDATED 09:06')).toBeTruthy()
+    expect(callsTo(fn, (u) => u.endsWith('/api/admin/dashboard'))).toBe(2)
+    expect(callsTo(fn, (u) => u.includes('/api/admin/dashboard/widgets'))).toBe(2)
+    expect(callsTo(fn, (u) => u.includes('/api/admin/overdue'))).toBe(2)
+    // Layout stays one-shot even after polling.
+    expect(callsTo(fn, (u) => u.includes('/api/admin/dashboard/layout'))).toBe(1)
+  })
+
+  it('pauses while the tab is hidden and refreshes on visibility-change/focus', async () => {
+    const { fn } = coordinatorFetch({ order: ['ROOM_CLASHES'], initialExtra: { roomClashes: null } })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    expect(callsTo(fn, (u) => u.endsWith('/api/admin/dashboard'))).toBe(1)
+
+    setVisibility('hidden')
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await advance(180_000)
+    expect(callsTo(fn, (u) => u.endsWith('/api/admin/dashboard'))).toBe(1)
+
+    setVisibility('visible')
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(callsTo(fn, (u) => u.endsWith('/api/admin/dashboard'))).toBe(2)
+
+    setVisibility('hidden')
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await advance(120_000)
+    setVisibility('visible')
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(callsTo(fn, (u) => u.endsWith('/api/admin/dashboard'))).toBe(3)
+  })
+
+  it('manual REFRESH forces every live source but never re-fetches the layout', async () => {
+    const { fn } = coordinatorFetch()
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /REFRESH/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(callsTo(fn, (u) => u.endsWith('/api/admin/dashboard'))).toBe(2)
+    expect(callsTo(fn, (u) => u.includes('/api/admin/dashboard/widgets'))).toBe(2)
+    expect(callsTo(fn, (u) => u.includes('/api/admin/overdue'))).toBe(2)
+    expect(callsTo(fn, (u) => u.includes('/api/admin/dashboard/layout'))).toBe(1)
+    expect(screen.queryByText('LOADING')).toBeNull()
+  })
+
+  it('keeps last good data on a transient error with a subtle warning and no LOADING flash', async () => {
+    const { fn, state } = coordinatorFetch()
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy()
+    expect(screen.getByText('LAST UPDATED 09:05')).toBeTruthy()
+
+    state.failStats = true
+    await advance(60_000)
+
+    expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy()
+    expect(screen.getByText('REFRESH FAILED — SHOWING 09:05 DATA')).toBeTruthy()
+    expect(screen.queryByText('LOADING')).toBeNull()
+    expect(screen.getByText('LAST UPDATED 09:05')).toBeTruthy()
+
+    state.failStats = false
+    await advance(60_000)
+    expect(screen.queryByText(/REFRESH FAILED/)).toBeNull()
+    expect(screen.getByText('LAST UPDATED 09:07')).toBeTruthy()
+  })
+
+  it('one failed source does not blank the dashboard (unavailable widget + other data rendered)', async () => {
+    const { fn } = coordinatorFetch({
+      order: ['SUMMARY', 'ROOM_CLASHES'],
+      failStats: true,
+      initialExtra: {
+        roomClashes: {
+          count: 0,
+          unacknowledged: 0,
+          truncated: false,
+          items: [],
+        },
+      },
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    expect(screen.queryByText('LOADING')).toBeNull()
+    expect(screen.getByText('DASHBOARD')).toBeTruthy()
+    // Stats-dependent widget degrades to a placeholder instead of returning null.
+    expect(screen.getByText('DATA UNAVAILABLE — PRESS REFRESH TO RETRY.')).toBeTruthy()
+    // The other live source still renders its widget.
+    expect(screen.getByText('NO ROOM CLASHES — IVVY AND LOCAL BOOKINGS AGREE')).toBeTruthy()
+    expect(screen.getByText(/REFRESH FAILED/)).toBeTruthy()
+  })
+
+  it('aborts in-flight requests and clears timers on unmount', async () => {
+    const liveSignals: AbortSignal[] = []
+    const pending = new Promise(() => { /* never resolves */ })
+    const fn = vi.fn((url: string, init?: { signal?: AbortSignal }) => {
+      if (String(url).includes('/api/admin/dashboard/layout')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ order: ['ATTENTION'], hidden: [] }),
+        })
+      }
+      if (init?.signal) liveSignals.push(init.signal)
+      return pending
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    const { unmount } = render(<DashboardClient role="ADMIN" />)
+    await flush()
+    expect(liveSignals).toHaveLength(3)
+    expect(liveSignals.every((signal) => !signal.aborted)).toBe(true)
+
+    unmount()
+    for (const signal of liveSignals) expect(signal.aborted).toBe(true)
+    const callsAtUnmount = fn.mock.calls.length
+    await advance(180_000)
+    expect(fn.mock.calls.length).toBe(callsAtUnmount)
   })
 })

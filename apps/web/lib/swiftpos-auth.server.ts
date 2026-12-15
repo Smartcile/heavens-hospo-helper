@@ -9,6 +9,7 @@
 // Never import this from a client component: it holds the plaintext token in
 // server memory and must never serialise it.
 
+import { createHash } from 'node:crypto'
 import { decryptSecret } from './secret-encryption.server'
 import {
   asSwiftPosConnection,
@@ -64,6 +65,23 @@ export function swiftPosAuthStatus(venue: SwiftPosAuthVenue): {
 } {
   const token = swiftPosAuthTokenFromVenue(venue)
   return { authConfigured: token !== null, authHint: maskSwiftPosToken(token) }
+}
+
+/**
+ * Non-secret connection fingerprint for vendor caches (#374): normalised base
+ * URL + auth mode + a truncated SHA-256 of the decrypted token **whenever a
+ * token resolves** (including a token saved while the mode is still `NONE`).
+ * Mirrors the identity-cache fingerprint, so a saved mode/token change misses
+ * any vendor response cache. The raw token never appears in a cache key.
+ */
+export function swiftPosConnectionFingerprint(venue: SwiftPosAuthVenue): string {
+  const linked = swiftPosConnectionFromVenue(venue)
+  if (!linked) return 'unlinked'
+  const { authMode, authToken } = linked.connection
+  const auth = authToken
+    ? `${authMode}:${createHash('sha256').update(authToken).digest('hex').slice(0, 16)}`
+    : authMode
+  return `${linked.baseUrl.trim().replace(/\/+$/, '')}|${auth}`
 }
 
 /**
