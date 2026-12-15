@@ -46,6 +46,7 @@ import {
 import { SwiftPosStaffSync } from '@/components/admin/SwiftPosStaffSync'
 import { SwiftPosMenuLinks } from '@/components/admin/SwiftPosMenuLinks'
 import { SwiftPosMembersPanel } from '@/components/admin/SwiftPosMembersPanel'
+import { SwiftPosCoversPanel } from '@/components/admin/SwiftPosCoversPanel'
 
 interface VenueRow {
   id: string
@@ -216,7 +217,7 @@ export function SwiftPosSalesClient({
   const [running, setRunning] = useState(false)
   const [report, setReport] = useState<Report | null>(null)
   const [error, setError] = useState('')
-  const [section, setSection] = useState<'sales' | 'staff' | 'menu' | 'members'>('sales')
+  const [section, setSection] = useState<'sales' | 'covers' | 'staff' | 'menu' | 'members'>('sales')
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [healthAccess, setHealthAccess] = useState<HealthAccess>('OK')
   const [checking, setChecking] = useState(false)
@@ -798,6 +799,7 @@ export function SwiftPosSalesClient({
 
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant={section === 'sales' ? 'primary' : 'ghost'} onClick={() => setSection('sales')}>SALES</Button>
+        <Button size="sm" variant={section === 'covers' ? 'primary' : 'ghost'} onClick={() => setSection('covers')}>COVERS</Button>
         <Button size="sm" variant={section === 'staff' ? 'primary' : 'ghost'} onClick={() => setSection('staff')}>STAFF SYNC</Button>
         <Button size="sm" variant={section === 'menu' ? 'primary' : 'ghost'} onClick={() => setSection('menu')}>MENU LINKS</Button>
         <Button size="sm" variant={section === 'members' ? 'primary' : 'ghost'} onClick={() => setSection('members')}>MEMBERS</Button>
@@ -1006,6 +1008,9 @@ export function SwiftPosSalesClient({
         </>
       )}
 
+      {!noVenue && section === 'covers' && (
+        <SwiftPosCoversPanel venueId={venueId} lookupOptions={lookupOptions} />
+      )}
       {!noVenue && section === 'staff' && <SwiftPosStaffSync venueId={venueId} />}
       {!noVenue && section === 'menu' && <SwiftPosMenuLinks venueId={venueId} />}
       {!noVenue && section === 'members' && <SwiftPosMembersPanel venueId={venueId} />}

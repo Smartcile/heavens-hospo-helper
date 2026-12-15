@@ -6,6 +6,12 @@ import { parseSalesReportEnvelope, type SwiftPosSale } from '@/lib/swiftpos'
 import { parseProducts, type SwiftPosProduct } from '@/lib/swiftpos-products'
 import { parseKitchenDockets, type KitchenDocket } from '@/lib/swiftpos-dockets'
 import {
+  buildCoversQueryParams,
+  parseCoversReport,
+  type CoversQuery,
+  type CoversReport,
+} from '@/lib/swiftpos-covers'
+import {
   SWIFTPOS_AUTH_FAILED_MESSAGE,
   asSwiftPosConnection,
   parseSwiftPosAuthError,
@@ -75,7 +81,11 @@ export function swiftPosFailureResponse(error: unknown): {
   }
 }
 
-/** SwiftDOSnet problem responses (RFC 7807) carry `title` / `detail`. */
+/**
+ * SwiftDOSnet problem responses (RFC 7807) carry `title` / `detail`; endpoint
+ * validation errors (e.g. the covers 400s) use `{ error }`. Auth 401/403 bodies
+ * never come through here, so a vendor error body is still never echoed there.
+ */
 async function problemDetail(res: Response): Promise<string> {
   const text = await res.text().catch(() => '')
   if (!text) return ''
@@ -83,7 +93,8 @@ async function problemDetail(res: Response): Promise<string> {
     const body = JSON.parse(text) as Record<string, unknown>
     const detail = typeof body.detail === 'string' ? body.detail : ''
     const title = typeof body.title === 'string' ? body.title : ''
-    return detail || title
+    const error = typeof body.error === 'string' ? body.error : ''
+    return detail || title || error
   } catch {
     return text
   }
@@ -259,4 +270,26 @@ export async function fetchKitchenDockets(
     `/api/table-tracking/kitchen-dockets${query ? `?${query}` : ''}`,
   )
   return parseKitchenDockets(raw)
+}
+
+/**
+ * Pull the guest covers report from SwiftDOSnet: GET {base}/api/analytics/covers.
+ * `query` is already validated by `parseCoversQuery` / `coversQueryError`; the
+ * shared builder emits only the scalar filters, groupBy and optional comparison
+ * pair. A vendor 400 carries its `{ error }` detail on `SwiftPosHttpError`.
+ */
+export async function fetchCoversReport(
+  value: SwiftPosConnection | string,
+  query: CoversQuery,
+): Promise<CoversReport> {
+  const connection = asSwiftPosConnection(value)
+  const base = connection.baseUrl.replace(/\/+$/, '')
+  const params = buildCoversQueryParams(query)
+  const res = await fetch(`${base}/api/analytics/covers?${params.toString()}`, {
+    headers: { Accept: 'application/json', ...swiftPosAuthHeaders(connection) },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    cache: 'no-store',
+  })
+  if (!res.ok) await throwHttpError(res)
+  return parseCoversReport(await res.json())
 }
