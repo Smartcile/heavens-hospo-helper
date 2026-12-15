@@ -14,6 +14,7 @@ import {
   type CodeGroup,
   type LinkedMenuItem,
   type MenuItemRef,
+  type ProductLinkRow,
   type SwiftPosProduct,
 } from '@/lib/swiftpos-products'
 
@@ -355,12 +356,12 @@ export function menuLinkCsvFilename(
 }
 
 /** Unlinked SwiftPOS products only — LINKED rows are not part of the report. */
-export function unmatchedProductsCsv(rows: SuggestionRow[]): string {
+export function unmatchedProductsCsv(rows: ProductLinkRow[]): string {
   const out: (string | number)[][] = [
     ['CODE', 'DESCRIPTION', 'CATEGORY', 'PRINT/MASTER GROUP', 'PRICE', 'ACTIVE', 'DISCONTINUED'],
   ]
   for (const row of rows) {
-    if (row.linked && row.linked.length > 0) continue
+    if (row.linked.length > 0) continue
     const groups = [row.printGroupName, row.masterGroupName].filter(Boolean).join(' · ')
     out.push([
       row.inventoryCode,
