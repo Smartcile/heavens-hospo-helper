@@ -11,8 +11,7 @@
 //
 // Prisma/network — never import from a client component.
 
-import { prisma } from '@hospo-ops/db'
-import type { Prisma } from '@hospo-ops/db'
+import { prisma, Prisma } from '@hospo-ops/db'
 import { buildSalesReportPayload, runSwiftPosSalesReport } from './swiftpos-sales.server'
 import type { SwiftPosSalesReportSuccess, SwiftPosSalesVenue } from './swiftpos-sales.server'
 import {
@@ -26,6 +25,7 @@ import {
   nextMissingTradingDay,
   resolveSwiftPosSalesPullTime,
   resolveSwiftPosTradingDayStart,
+  salesPullHealthWindow,
   swiftPosTradingDayCaption,
   tradingDayKeyToDate,
 } from './swiftpos-trading-day'
@@ -64,7 +64,11 @@ export interface SwiftPosSalesRunHistory {
   tradingDayStart: string
   salesPullTime: string
   lastCompletedTradingDay: string
+  /** The venue-local clock has reached the pull time (a missing day is not yet overdue during grace). */
+  pullDue: boolean
+  /** Most recent run attempt (summary only — no inline report). */
   lastRun: SwiftPosSalesRunView | null
+  /** The last completed trading day's row, including the stored report where present. */
   lastCompletedRun: SwiftPosSalesRunView | null
   runs: SwiftPosSalesRunView[]
 }
@@ -156,6 +160,11 @@ interface RunRowLike {
   deletedAt?: Date | null
 }
 
+/**
+ * Serialise a run row. `report` is omitted by default (summary shape) — only
+ * the stored-report surfaces (`lastCompletedRun`, the UI's morning cache) opt
+ * in, so cron/POST/GET responses never stream the full payload repeatedly.
+ */
 export function salesRunView(
   row: RunRowLike,
   options: { includeReport?: boolean } = {},
@@ -177,7 +186,7 @@ export function salesRunView(
     error: row.error ?? null,
     triggeredBy: row.triggeredBy,
     triggeredById: row.triggeredById ?? null,
-    report: options.includeReport === false ? null : row.report ?? null,
+    report: options.includeReport === true ? row.report ?? null : null,
   }
 }
 
@@ -252,7 +261,12 @@ async function claimSalesRun(args: {
   }
 
   if (existing.deletedAt) {
-    // The unique key spans soft deletes — revive the row in place.
+    // Cron must never silently revive a soft-deleted run and call the vendor;
+    // only an explicit MANUAL retry reuses the unique row in place (clearing
+    // any previously cached report so it cannot resurface).
+    if (args.trigger !== 'MANUAL') {
+      return { ok: false, reason: 'DELETED RUN — RETRY MANUALLY' }
+    }
     const revived = await prisma.swiftPosSalesRun.updateMany({
       where: { id: existing.id, deletedAt: { not: null } },
       data: {
@@ -268,6 +282,7 @@ async function claimSalesRun(args: {
         truncated: false,
         warnings: [],
         error: null,
+        report: Prisma.DbNull,
         triggeredBy: args.trigger,
         triggeredById: args.actorId ?? null,
       },
@@ -279,9 +294,9 @@ async function claimSalesRun(args: {
   if (existing.status === 'RUNNING') {
     const stale = existing.startedAt.getTime() < staleCutoffFor(args.now).getTime()
     if (!stale) return { ok: false, reason: 'PULL IN PROGRESS' }
-    if (existing.attempts >= SWIFTPOS_SALES_RUN_MAX_ATTEMPTS) {
-      // Crash recovery is capped: stop automatic retries and surface a FAILED
-      // row for the manual RETRY action.
+    if (args.trigger !== 'MANUAL' && existing.attempts >= SWIFTPOS_SALES_RUN_MAX_ATTEMPTS) {
+      // Crash recovery is capped for the scheduler: stop automatic retries and
+      // surface a FAILED row for the manual RETRY action.
       await prisma.swiftPosSalesRun.updateMany({
         where: {
           id: existing.id,
@@ -298,12 +313,16 @@ async function claimSalesRun(args: {
       })
       return { ok: false, reason: 'STALE RUN — MARKED FAILED' }
     }
+    // A manual RETRY on a stale RUNNING row continues immediately even at the
+    // attempt cap (the manager explicitly asked for it) — no double click.
     const reclaimed = await prisma.swiftPosSalesRun.updateMany({
       where: {
         id: existing.id,
         status: 'RUNNING',
         startedAt: { lt: staleCutoffFor(args.now) },
-        attempts: { lt: SWIFTPOS_SALES_RUN_MAX_ATTEMPTS },
+        ...(args.trigger === 'MANUAL'
+          ? {}
+          : { attempts: { lt: SWIFTPOS_SALES_RUN_MAX_ATTEMPTS } }),
         deletedAt: null,
       },
       data: {
@@ -598,9 +617,13 @@ export async function loadSwiftPosSalesRuns(
     tradingDayStart,
     salesPullTime,
     lastCompletedTradingDay,
+    pullDue: isSalesPullDue(now, timezone, salesPullTime),
     lastRun: lastRunRow ? salesRunView(lastRunRow) : null,
-    lastCompletedRun: liveLastCompleted ? salesRunView(liveLastCompleted) : null,
-    runs: rows.map((row) => salesRunView(row, { includeReport: false })),
+    // Only the expected day's row carries the stored morning report.
+    lastCompletedRun: liveLastCompleted
+      ? salesRunView(liveLastCompleted, { includeReport: true })
+      : null,
+    runs: rows.map((row) => salesRunView(row)),
   }
 }
 
@@ -652,9 +675,11 @@ export async function runScheduledSalesPulls(
       const lastCompleted = lastCompletedTradingDayKey(now, timezone, start)
       const oldest = addTradingDays(lastCompleted, -(SWIFTPOS_SALES_CATCHUP_DAYS - 1))
       const existingRows = await prisma.swiftPosSalesRun.findMany({
+        // Soft-deleted rows are included so the scheduler treats their key as
+        // taken (cron must never revive and re-call the vendor; only a manual
+        // retry may revive a soft-deleted row).
         where: {
           venueId: venue.id,
-          deletedAt: null,
           tradingDay: {
             gte: tradingDayKeyToDate(oldest),
             lte: tradingDayKeyToDate(lastCompleted),
@@ -666,16 +691,21 @@ export async function runScheduledSalesPulls(
           status: true,
           startedAt: true,
           attempts: true,
+          deletedAt: true,
         },
       })
 
       const cutoff = staleCutoffFor(now)
-      // Any live row counts as present except a stale RUNNING row — that one
-      // is crash recovery and should be reclaimed (claim applies the attempt cap).
+      // Any row (including soft-deleted) counts as present except a live stale
+      // RUNNING row — that one is crash recovery and should be reclaimed
+      // (claim applies the attempt cap).
       const presentKeys = new Set<string>()
       for (const row of existingRows) {
         const key = dateToTradingDayKey(row.tradingDay)
-        const staleRunning = row.status === 'RUNNING' && row.startedAt.getTime() < cutoff.getTime()
+        const staleRunning =
+          !row.deletedAt &&
+          row.status === 'RUNNING' &&
+          row.startedAt.getTime() < cutoff.getTime()
         if (!staleRunning) presentKeys.add(key)
       }
 
@@ -749,6 +779,11 @@ export interface SwiftPosSalesHealthState {
  * Dashboard ATTENTION state for the morning sales pull. `null` when the venue
  * has no SwiftDOSNet URL or nothing is wrong (never-run venue = quiet). DB-only
  * — never calls SwiftDOSnet.
+ *
+ * Uses the same venue-local pull-time gate as the scheduler, plus a short grace
+ * window: until the just-closed trading day's pull is genuinely overdue, judge
+ * the previous day (already overdue) instead of flashing a false "missing"
+ * alert in the window between the trading-day close and the pull time.
  */
 export async function swiftPosSalesHealthForVenue(
   venueId: string,
@@ -767,7 +802,10 @@ export async function swiftPosSalesHealthForVenue(
 
   const timezone = venue.timezone || 'Pacific/Auckland'
   const start = resolveSwiftPosTradingDayStart(venue.swiftPosTradingDayStart)
-  const lastCompletedKey = lastCompletedTradingDayKey(now, timezone, start)
+  const pullTime = resolveSwiftPosSalesPullTime(venue.swiftPosSalesPullTime)
+  const window = salesPullHealthWindow(now, timezone, start, pullTime)
+  const lastCompletedKey = window.lastCompletedDay
+  const evaluatedKey = window.evaluatedDay
 
   const runHealthSelect = {
     tradingDay: true,
@@ -778,59 +816,94 @@ export async function swiftPosSalesHealthForVenue(
     truncated: true,
     error: true,
   } as const
+  const selectWithDeleted = { ...runHealthSelect, deletedAt: true } as const
+  const lookupDay = (key: string) =>
+    prisma.swiftPosSalesRun.findUnique({
+      where: {
+        venueId_tradingDay: {
+          venueId,
+          tradingDay: tradingDayKeyToDate(key),
+        },
+      },
+      select: selectWithDeleted,
+    })
 
-  const [lastRun, completedRow] = await Promise.all([
+  const [lastRun, evaluatedRow, currentRow] = await Promise.all([
     prisma.swiftPosSalesRun.findFirst({
       where: { venueId, deletedAt: null },
       orderBy: [{ startedAt: 'desc' }, { createdAt: 'desc' }],
       select: runHealthSelect,
     }),
-    prisma.swiftPosSalesRun.findUnique({
-      where: {
-        venueId_tradingDay: {
-          venueId,
-          tradingDay: tradingDayKeyToDate(lastCompletedKey),
-        },
-      },
-      select: { ...runHealthSelect, deletedAt: true },
-    }),
+    lookupDay(evaluatedKey),
+    evaluatedKey === lastCompletedKey ? Promise.resolve(null) : lookupDay(lastCompletedKey),
   ])
 
-  const expected = completedRow && !completedRow.deletedAt ? completedRow : null
+  const evaluated = evaluatedRow && !evaluatedRow.deletedAt ? evaluatedRow : null
+  const current = currentRow && !currentRow.deletedAt ? currentRow : null
   const base = {
-    tradingDay: expected ? dateToTradingDayKey(expected.tradingDay) : lastCompletedKey,
+    tradingDay: evaluated ? dateToTradingDayKey(evaluated.tradingDay) : evaluatedKey,
     lastRunStatus: lastRun?.status ?? null,
     lastRunAt: lastRun?.startedAt ? lastRun.startedAt.toISOString() : null,
     lastError: lastRun?.error ?? null,
   }
   const cutoff = staleCutoffFor(now).getTime()
 
-  if (expected?.status === 'FAILED') {
-    return { tone: 'DANGER', message: expected.error || 'SALES PULL FAILED', ...base }
-  }
-  if (expected && (expected.status === 'PARTIAL' || expected.partial || expected.truncated)) {
-    const label =
-      expected.partial && expected.truncated
-        ? 'PARTIAL + TRUNCATED'
-        : expected.truncated
-          ? 'TRUNCATED'
-          : 'PARTIAL'
-    return {
-      tone: 'WARN',
-      message: `SALES PULL ${label} — TRADING DAY ${lastCompletedKey}`,
-      ...base,
+  const rowAlert = (
+    row: NonNullable<typeof evaluated>,
+    dayKey: string,
+  ): SwiftPosSalesHealthState | null => {
+    if (row.status === 'FAILED') {
+      return {
+        tone: 'DANGER',
+        message: row.error || 'SALES PULL FAILED',
+        ...base,
+        tradingDay: dayKey,
+      }
     }
-  }
-  if (expected?.status === 'RUNNING' && expected.startedAt.getTime() < cutoff) {
-    return {
-      tone: 'WARN',
-      message: `SALES PULL DID NOT FINISH — TRADING DAY ${lastCompletedKey}`,
-      ...base,
+    if (row.status === 'PARTIAL' || row.partial || row.truncated) {
+      const label =
+        row.partial && row.truncated
+          ? 'PARTIAL + TRUNCATED'
+          : row.truncated
+            ? 'TRUNCATED'
+            : 'PARTIAL'
+      return {
+        tone: 'WARN',
+        message: `SALES PULL ${label} — TRADING DAY ${dayKey}`,
+        ...base,
+        tradingDay: dayKey,
+      }
     }
+    if (row.status === 'RUNNING' && row.startedAt.getTime() < cutoff) {
+      return {
+        tone: 'WARN',
+        message: `SALES PULL DID NOT FINISH — TRADING DAY ${dayKey}`,
+        ...base,
+        tradingDay: dayKey,
+      }
+    }
+    return null
   }
-  if (!expected && lastRun) {
+
+  // An actual failure/partial/crashed row for the just-closed day is real
+  // state (e.g. a manual attempt) — surface it even before the pull time.
+  if (current) {
+    const alert = rowAlert(current, lastCompletedKey)
+    if (alert) return alert
+  }
+
+  if (evaluated) {
+    const alert = rowAlert(evaluated, evaluatedKey)
+    if (alert) return alert
+  } else if (lastRun) {
+    // The evaluated day is genuinely overdue; the venue has run history, so a
+    // missing row is worth alerting (never on a brand-new venue).
     if (lastRun.status === 'FAILED') {
-      return { tone: 'DANGER', message: lastRun.error || 'SALES PULL FAILED', ...base }
+      return {
+        tone: 'DANGER',
+        message: lastRun.error || 'SALES PULL FAILED',
+        ...base,
+      }
     }
     if (lastRun.status === 'RUNNING' && lastRun.startedAt.getTime() < cutoff) {
       return {
@@ -841,10 +914,11 @@ export async function swiftPosSalesHealthForVenue(
     }
     return {
       tone: 'WARN',
-      message: `NO SALES PULL FOR TRADING DAY ${lastCompletedKey}`,
+      message: `NO SALES PULL FOR TRADING DAY ${evaluatedKey}`,
       ...base,
     }
   }
+
   if (lastRun?.status === 'FAILED') {
     return { tone: 'DANGER', message: lastRun.error || 'SALES PULL FAILED', ...base }
   }

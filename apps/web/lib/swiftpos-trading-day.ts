@@ -13,6 +13,8 @@ export const DEFAULT_SWIFTPOS_SALES_PULL_TIME = '06:05'
 export const SWIFTPOS_SALES_RUN_MAX_ATTEMPTS = 2
 /** A RUNNING row older than this is treated as a crash (stale) and may be reclaimed. */
 export const SWIFTPOS_SALES_RUN_STALE_MINUTES = 30
+/** Dashboard ATTENTION waits this long after the pull time before calling a missing day overdue. */
+export const SWIFTPOS_SALES_PULL_ALERT_GRACE_MINUTES = 15
 /** How many trading days back the scheduler catches up missing pulls (one per tick). */
 export const SWIFTPOS_SALES_CATCHUP_DAYS = 7
 
@@ -162,6 +164,62 @@ export function isSalesPullDue(
 ): boolean {
   const target = swiftPosTimeToMinutes(resolveSwiftPosSalesPullTime(pullTime)) ?? 6 * 60 + 5
   return venueLocalClock(now, timezone).minutes >= target
+}
+
+/**
+ * True once the venue-local clock has passed the pull time plus the alert
+ * grace window. The dashboard uses this (not `isSalesPullDue`) so the brief
+ * window while the scheduled tick is running never flashes a false "missing".
+ */
+export function isSalesPullOverdue(
+  now: Date,
+  timezone: string,
+  pullTime: string = DEFAULT_SWIFTPOS_SALES_PULL_TIME,
+  graceMinutes: number = SWIFTPOS_SALES_PULL_ALERT_GRACE_MINUTES,
+): boolean {
+  const target = swiftPosTimeToMinutes(resolveSwiftPosSalesPullTime(pullTime)) ?? 6 * 60 + 5
+  const grace = Math.max(0, Math.floor(graceMinutes))
+  const cutoff = target + grace
+  const minutes = venueLocalClock(now, timezone).minutes
+  if (cutoff < 1440) return minutes >= cutoff
+  // Pull time near midnight: the grace window crosses into the next day.
+  return minutes >= cutoff - 1440 && minutes < target
+}
+
+export interface SalesPullHealthWindow {
+  /** The trading day that just closed at the latest trading-day start. */
+  lastCompletedDay: string
+  /** The trading day health should judge right now. */
+  evaluatedDay: string
+  /** The just-closed day's pull time + grace window has passed. */
+  overdue: boolean
+  /** The venue-local clock has reached the pull time (grace may still be running). */
+  due: boolean
+}
+
+/**
+ * Which trading day the dashboard health check should judge. Until the
+ * just-closed day's pull is genuinely overdue (pull time + grace), evaluate the
+ * previous day instead — it is already overdue — so the window between the
+ * trading-day close and the configured pull time never shows a false
+ * "no sales pull" warning.
+ */
+export function salesPullHealthWindow(
+  now: Date,
+  timezone: string,
+  start: string = DEFAULT_SWIFTPOS_TRADING_DAY_START,
+  pullTime: string = DEFAULT_SWIFTPOS_SALES_PULL_TIME,
+  graceMinutes: number = SWIFTPOS_SALES_PULL_ALERT_GRACE_MINUTES,
+): SalesPullHealthWindow {
+  const lastCompletedDay = lastCompletedTradingDayKey(now, timezone, start)
+  const due = isSalesPullDue(now, timezone, pullTime)
+  const overdue = isSalesPullOverdue(now, timezone, pullTime, graceMinutes)
+  return {
+    lastCompletedDay,
+    evaluatedDay: overdue ? lastCompletedDay : addTradingDays(lastCompletedDay, -1),
+    overdue,
+    due,
+  }
 }
 
 /** Plain-English caption for the selected trading day: `TRADING DAY 2026-12-15 · 06:00–06:00`. */

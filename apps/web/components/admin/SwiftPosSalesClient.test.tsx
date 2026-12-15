@@ -1222,6 +1222,99 @@ describe('SwiftPosSalesClient', () => {
     )
   })
 
+  it('shows DUE AT before the pull time and labels the latest gap run', async () => {
+    const priorRun = {
+      id: 'r1',
+      tradingDay: '2026-12-14',
+      status: 'COMPLETE',
+      attempts: 1,
+      startedAt: '2026-12-14T17:05:00.000Z',
+      finishedAt: '2026-12-14T17:05:01.000Z',
+      durationMs: 900,
+      calls: 1,
+      complete: true,
+      partial: false,
+      truncated: false,
+      warnings: [],
+      error: null,
+      triggeredBy: 'CRON',
+      triggeredById: null,
+    }
+    useFetch({
+      health: { snapshot: snapshot('OK') },
+      runs: {
+        venueId: 'v1',
+        tradingDayStart: '06:00',
+        salesPullTime: '06:05',
+        lastCompletedTradingDay: '2026-12-15',
+        pullDue: false,
+        lastRun: priorRun,
+        lastCompletedRun: null,
+        runs: [priorRun],
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText(/NO SALES PULL YET/)).toBeTruthy())
+    expect(document.body.textContent).toContain('DUE AT 06:05')
+    expect(document.body.textContent).toContain(
+      'LATEST RUN: TRADING DAY 2026-12-14 — COMPLETE',
+    )
+    expect(screen.getByRole('button', { name: 'RETRY LAST TRADING DAY' })).toBeTruthy()
+  })
+
+  it('shows the expected last completed run in the strip even when a newer gap run exists', async () => {
+    const completedRun = {
+      id: 'r2',
+      tradingDay: '2026-12-15',
+      status: 'COMPLETE',
+      attempts: 1,
+      startedAt: '2026-12-15T17:05:00.000Z',
+      finishedAt: '2026-12-15T17:05:01.000Z',
+      durationMs: 800,
+      calls: 1,
+      complete: true,
+      partial: false,
+      truncated: false,
+      warnings: [],
+      error: null,
+      triggeredBy: 'CRON',
+      triggeredById: null,
+      report: null,
+    }
+    const gapFailed = {
+      ...completedRun,
+      id: 'r3',
+      tradingDay: '2026-12-14',
+      status: 'FAILED',
+      complete: false,
+      error: 'GAP FAILURE',
+    }
+    useFetch({
+      health: { snapshot: snapshot('OK') },
+      runs: {
+        venueId: 'v1',
+        tradingDayStart: '06:00',
+        salesPullTime: '06:05',
+        lastCompletedTradingDay: '2026-12-15',
+        pullDue: true,
+        lastRun: gapFailed,
+        lastCompletedRun: completedRun,
+        runs: [gapFailed, completedRun],
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText(/● COMPLETE/)).toBeTruthy())
+    expect(screen.getByText('TRADING DAY 2026-12-15')).toBeTruthy()
+    expect(screen.queryByText(/SALES PULL FAILED/)).toBeNull()
+    expect(document.body.textContent).toContain(
+      'LATEST RUN: TRADING DAY 2026-12-14 — FAILED',
+    )
+  })
+
   it('opens the COVERS tab with the cached lookup options and hides SALES', async () => {
     useFetch({ health: { snapshot: snapshot('OK') } })
 

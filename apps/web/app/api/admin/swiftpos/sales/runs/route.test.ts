@@ -71,7 +71,8 @@ const HISTORY = {
   tradingDayStart: '06:00',
   salesPullTime: '06:05',
   lastCompletedTradingDay: '2026-12-15',
-  lastRun: RUN_VIEW,
+  pullDue: true,
+  lastRun: { ...RUN_VIEW, report: null },
   lastCompletedRun: RUN_VIEW,
   runs: [{ ...RUN_VIEW, report: null }],
 }
@@ -155,7 +156,8 @@ describe('POST /api/admin/swiftpos/sales/runs', () => {
 
     expect(res.status).toBe(200)
     expect(body).toMatchObject({ ok: true, tradingDay: '2026-12-15', venueId: 'A' })
-    expect(body.lastRun).toEqual(RUN_VIEW)
+    expect(body.lastCompletedRun).toEqual(RUN_VIEW)
+    expect(body.lastRun.report).toBeNull()
     expect(mocks.runVenueSalesPull).toHaveBeenCalledWith(
       expect.objectContaining({
         venueId: 'A',

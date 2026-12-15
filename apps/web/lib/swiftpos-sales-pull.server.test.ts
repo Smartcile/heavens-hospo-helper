@@ -37,7 +37,7 @@ const mocks = vi.hoisted(() => ({
   buildSalesReportPayload: vi.fn(),
 }))
 
-vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
+vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma, Prisma: { DbNull: null } }))
 vi.mock('./swiftpos-sales.server', () => ({
   runSwiftPosSalesReport: mocks.runSwiftPosSalesReport,
   buildSalesReportPayload: mocks.buildSalesReportPayload,
@@ -451,6 +451,59 @@ describe('runScheduledSalesPulls — claim and idempotency', () => {
     expect(mocks.runSwiftPosSalesReport).not.toHaveBeenCalled()
   })
 
+  it('queries only active non-demo venues with a URL and skips blank URLs', async () => {
+    for (let day = 14; day >= 9; day--) {
+      seedRun({ tradingDay: `2026-12-${String(day).padStart(2, '0')}` })
+    }
+    mocks.prisma.venue.findMany.mockResolvedValue([
+      VENUE,
+      { ...VENUE, id: 'v2', swiftPosBaseUrl: '   ' },
+    ])
+
+    const rows = await runScheduledSalesPulls({ now: NOW })
+
+    expect(mocks.prisma.venue.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          swiftPosBaseUrl: { not: null },
+          isActive: true,
+          isDemo: false,
+          deletedAt: null,
+        },
+      }),
+    )
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ venueId: 'v1', status: 'COMPLETE' })
+    expect(mocks.runSwiftPosSalesReport).toHaveBeenCalledTimes(1)
+  })
+
+  it('cron never revives a soft-deleted run and never calls the vendor for it', async () => {
+    seedRun({
+      tradingDay: LAST_COMPLETED,
+      status: 'COMPLETE',
+      deletedAt: new Date('2026-12-15T16:00:00Z'),
+      report: { old: true },
+    })
+    for (let day = 14; day >= 9; day--) {
+      seedRun({ tradingDay: `2026-12-${String(day).padStart(2, '0')}` })
+    }
+
+    const rows = await runScheduledSalesPulls({ now: NOW })
+    expect(rows[0]).toMatchObject({ status: 'SKIPPED', reason: 'NOTHING DUE' })
+    expect(mocks.runSwiftPosSalesReport).not.toHaveBeenCalled()
+    expect(store.get(keyOf('v1', dayDate(LAST_COMPLETED)))?.deletedAt).not.toBeNull()
+
+    const direct = await runVenueSalesPull({
+      venueId: 'v1',
+      tradingDay: LAST_COMPLETED,
+      trigger: 'CRON',
+      now: NOW,
+      venue: VENUE,
+    })
+    expect(direct).toMatchObject({ status: 'SKIPPED', reason: 'DELETED RUN — RETRY MANUALLY' })
+    expect(mocks.runSwiftPosSalesReport).not.toHaveBeenCalled()
+  })
+
   it('one venue throwing never stops the rest', async () => {
     const venueB = { ...VENUE, id: 'v2', swiftPosBaseUrl: 'http://swift-b:5080' }
     mocks.prisma.venue.findMany.mockResolvedValue([VENUE, venueB])
@@ -598,6 +651,83 @@ describe('runVenueSalesPull — status mapping and errors', () => {
     })
   })
 
+  it('a venue without a SwiftDOSnet URL fails before claiming a row or calling the vendor', async () => {
+    const result = await runVenueSalesPull({
+      venueId: 'v1',
+      tradingDay: LAST_COMPLETED,
+      trigger: 'CRON',
+      now: NOW,
+      venue: { ...VENUE, swiftPosBaseUrl: null },
+    })
+    expect(result).toMatchObject({ status: 'FAILED', httpStatus: 400 })
+    expect(store.size).toBe(0)
+    expect(mocks.prisma.swiftPosSalesRun.create).not.toHaveBeenCalled()
+    expect(mocks.runSwiftPosSalesReport).not.toHaveBeenCalled()
+  })
+
+  it('manual retry revives a soft-deleted run in place and clears the old report', async () => {
+    seedRun({
+      tradingDay: LAST_COMPLETED,
+      status: 'COMPLETE',
+      deletedAt: new Date('2026-12-15T16:00:00Z'),
+      report: { old: true },
+    })
+    mocks.runSwiftPosSalesReport.mockResolvedValue({
+      ok: false,
+      status: 502,
+      body: { error: 'STILL DOWN' },
+    })
+
+    const result = await runVenueSalesPull({
+      venueId: 'v1',
+      tradingDay: LAST_COMPLETED,
+      trigger: 'MANUAL',
+      actorId: 'staff-1',
+      now: NOW,
+      venue: VENUE,
+    })
+
+    expect(result.status).toBe('FAILED')
+    const row = store.get(keyOf('v1', dayDate(LAST_COMPLETED)))
+    expect(row).toMatchObject({
+      deletedAt: null,
+      status: 'FAILED',
+      report: null,
+      error: 'STILL DOWN',
+      triggeredBy: 'MANUAL',
+      triggeredById: 'staff-1',
+    })
+  })
+
+  it('manual retry reclaims a stale RUNNING row at the attempt cap in one click', async () => {
+    seedRun({
+      tradingDay: LAST_COMPLETED,
+      status: 'RUNNING',
+      attempts: 2,
+      startedAt: new Date(NOW.getTime() - 45 * 60_000),
+      finishedAt: null,
+      complete: false,
+    })
+
+    const result = await runVenueSalesPull({
+      venueId: 'v1',
+      tradingDay: LAST_COMPLETED,
+      trigger: 'MANUAL',
+      actorId: 'staff-1',
+      now: NOW,
+      venue: VENUE,
+    })
+
+    expect(result.status).toBe('COMPLETE')
+    expect(mocks.runSwiftPosSalesReport).toHaveBeenCalledTimes(1)
+    expect(store.get(keyOf('v1', dayDate(LAST_COMPLETED)))).toMatchObject({
+      status: 'COMPLETE',
+      attempts: 3,
+      triggeredBy: 'MANUAL',
+      triggeredById: 'staff-1',
+    })
+  })
+
   it('manual RETRY succeeds on a FAILED row and records the actor', async () => {
     seedRun({ tradingDay: LAST_COMPLETED, status: 'FAILED', error: 'OLD', complete: false })
     const result = await runVenueSalesPull({
@@ -691,14 +821,23 @@ describe('loadSwiftPosSalesRuns + swiftPosSalesHealthForVenue', () => {
       tradingDayStart: '06:00',
       salesPullTime: '06:05',
       lastCompletedTradingDay: LAST_COMPLETED,
+      pullDue: true,
     })
     expect(history?.lastCompletedRun).toMatchObject({
       tradingDay: LAST_COMPLETED,
       status: 'COMPLETE',
       report: { totalQty: 7 },
     })
+    // Summary rows (lastRun + list) never carry the full report payload.
+    expect(history?.lastRun?.report).toBeNull()
     expect(history?.runs).toHaveLength(2)
     expect(history?.runs.every((run) => run.report === null)).toBe(true)
+  })
+
+  it('reports pullDue false before the venue pull time', async () => {
+    const before = new Date('2026-12-15T17:02:00Z') // 06:02 local
+    const history = await loadSwiftPosSalesRuns('v1', { now: before, venue: VENUE })
+    expect(history?.pullDue).toBe(false)
   })
 
   it('is quiet for an unconfigured or never-run venue', async () => {
@@ -732,16 +871,60 @@ describe('loadSwiftPosSalesRuns + swiftPosSalesHealthForVenue', () => {
     })
   })
 
-  it('reports a missing expected day only once the venue has run history', async () => {
+  it('reports a missing expected day only once it is genuinely overdue', async () => {
+    const overdue = new Date('2026-12-15T17:30:00Z') // 06:30 local (06:05 + grace)
     seedRun({ tradingDay: '2026-12-14', status: 'COMPLETE' })
-    expect(await swiftPosSalesHealthForVenue('v1', NOW)).toMatchObject({
+    expect(await swiftPosSalesHealthForVenue('v1', overdue)).toMatchObject({
       tone: 'WARN',
       message: `NO SALES PULL FOR TRADING DAY ${LAST_COMPLETED}`,
     })
 
     store.clear()
     seedRun({ tradingDay: LAST_COMPLETED, status: 'COMPLETE' })
-    expect(await swiftPosSalesHealthForVenue('v1', NOW)).toBeNull()
+    expect(await swiftPosSalesHealthForVenue('v1', overdue)).toBeNull()
+  })
+
+  it('stays quiet at 06:02 before the 06:05 pull time when the prior day is complete', async () => {
+    seedRun({ tradingDay: '2026-12-14', status: 'COMPLETE' })
+    expect(await swiftPosSalesHealthForVenue('v1', new Date('2026-12-15T17:02:00Z'))).toBeNull()
+  })
+
+  it('stays quiet inside the alert grace window after the pull time', async () => {
+    seedRun({ tradingDay: '2026-12-14', status: 'COMPLETE' })
+    expect(await swiftPosSalesHealthForVenue('v1', new Date('2026-12-15T17:10:00Z'))).toBeNull()
+  })
+
+  it('stays quiet with a custom 08:00 pull time at 07:00 when the prior day is complete', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue({
+      ...VENUE,
+      swiftPosSalesPullTime: '08:00',
+    })
+    seedRun({ tradingDay: '2026-12-14', status: 'COMPLETE' })
+    expect(await swiftPosSalesHealthForVenue('v1', new Date('2026-12-15T18:00:00Z'))).toBeNull()
+  })
+
+  it('still warns when the genuinely overdue previous day is missing', async () => {
+    seedRun({ tradingDay: '2026-12-13', status: 'COMPLETE' })
+    // 06:02 local: the 15th is not due yet; the 14th is genuinely overdue and missing.
+    expect(await swiftPosSalesHealthForVenue('v1', new Date('2026-12-15T17:02:00Z'))).toMatchObject({
+      tone: 'WARN',
+      message: 'NO SALES PULL FOR TRADING DAY 2026-12-14',
+    })
+  })
+
+  it('still warns red for an overdue FAILED day', async () => {
+    seedRun({
+      tradingDay: LAST_COMPLETED,
+      status: 'FAILED',
+      error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+      complete: false,
+    })
+    expect(
+      await swiftPosSalesHealthForVenue('v1', new Date('2026-12-15T17:30:00Z')),
+    ).toMatchObject({
+      tone: 'DANGER',
+      message: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+    })
   })
 
   it('warns about a stale RUNNING row', async () => {

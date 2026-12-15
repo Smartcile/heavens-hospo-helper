@@ -93,6 +93,8 @@ interface SalesRunsState {
   tradingDayStart: string
   salesPullTime: string
   lastCompletedTradingDay: string
+  /** Server venue-local gate: false before the pull time (show DUE AT). */
+  pullDue?: boolean
   lastRun: SalesRun | null
   lastCompletedRun: SalesRun | null
   runs: SalesRun[]
@@ -761,6 +763,11 @@ export function SwiftPosSalesClient({
   const okCalls = groups.length - failedCalls
   const lastRun = runsState?.lastRun ?? null
   const lastCompletedRun = runsState?.lastCompletedRun ?? null
+  // The strip follows the expected (last completed) trading day so it lines up
+  // with RETRY during gap catch-up, not whichever older day ran most recently.
+  const primaryRun = lastCompletedRun
+  const pullNotDue = runsState?.pullDue === false
+  const pullDueLabel = runsState?.salesPullTime || DEFAULT_SWIFTPOS_SALES_PULL_TIME
   const canRetry =
     !noVenue &&
     (!lastCompletedRun ||
@@ -1034,74 +1041,97 @@ export function SwiftPosSalesClient({
       {/* LAST PULL strip (#123) */}
       {!noVenue && runsState && (
         <div
-          className={`border p-3 space-y-1.5 ${lastRun?.status === 'FAILED' ? 'border-danger' : 'border-grey-mid'}`}
+          className={`border p-3 space-y-1.5 ${primaryRun?.status === 'FAILED' ? 'border-danger' : 'border-grey-mid'}`}
         >
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">Last pull</h3>
             <span className="font-mono text-2xs uppercase text-grey-light">
               EXPECTED TRADING DAY{' '}
               <span className="text-white">{runsState.lastCompletedTradingDay}</span>
+              {pullNotDue && (
+                <>
+                  {' · '}DUE AT <span className="text-white">{pullDueLabel}</span>
+                </>
+              )}
             </span>
           </div>
-          {!lastRun ? (
-            <p className="font-mono text-2xs uppercase text-grey-light">
-              NO SALES PULL YET — FIRST AUTO PULL AT{' '}
-              {runsState.salesPullTime || DEFAULT_SWIFTPOS_SALES_PULL_TIME} (TRADING DAY{' '}
-              {runsState.tradingDayStart}–{runsState.tradingDayStart}).
-            </p>
+          {!primaryRun ? (
+            <>
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                NO SALES PULL YET — FIRST AUTO PULL AT {pullDueLabel} (TRADING DAY{' '}
+                {runsState.tradingDayStart}–{runsState.tradingDayStart}).
+              </p>
+              {lastRun && (
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  LATEST RUN: TRADING DAY {lastRun.tradingDay} — {lastRun.status}
+                </p>
+              )}
+            </>
           ) : (
             <>
-              <p className={`font-mono text-xs uppercase ${salesRunTone(lastRun.status)}`}>
-                ● {lastRun.status === 'COMPLETE' ? 'COMPLETE' : lastRun.status} —{' '}
-                <span className="text-white">TRADING DAY {lastRun.tradingDay}</span>
+              <p className={`font-mono text-xs uppercase ${salesRunTone(primaryRun.status)}`}>
+                ● {primaryRun.status === 'COMPLETE' ? 'COMPLETE' : primaryRun.status} —{' '}
+                <span className="text-white">TRADING DAY {primaryRun.tradingDay}</span>
               </p>
+              {lastRun && lastRun.id !== primaryRun.id && (
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  LATEST RUN: TRADING DAY {lastRun.tradingDay} — {lastRun.status}
+                </p>
+              )}
               <div className="grid gap-x-6 gap-y-1 font-mono text-2xs uppercase text-grey-light sm:grid-cols-2">
                 <span>
                   FINISHED:{' '}
                   <span className="text-white">
-                    {describeSwiftPosAge(lastRun.finishedAt ?? lastRun.startedAt, new Date()) ?? '—'}
+                    {describeSwiftPosAge(primaryRun.finishedAt ?? primaryRun.startedAt, new Date()) ?? '—'}
                   </span>
                 </span>
                 <span>
-                  CALLS: <span className="text-white">{lastRun.calls ?? '—'}</span>
+                  CALLS: <span className="text-white">{primaryRun.calls ?? '—'}</span>
                 </span>
                 <span>
                   DURATION:{' '}
                   <span className="text-white">
-                    {lastRun.durationMs != null
-                      ? `${(lastRun.durationMs / 1000).toFixed(1)}S`
+                    {primaryRun.durationMs != null
+                      ? `${(primaryRun.durationMs / 1000).toFixed(1)}S`
                       : '—'}
                   </span>
                 </span>
                 <span>
-                  ATTEMPTS: <span className="text-white">{lastRun.attempts}</span>
+                  ATTEMPTS: <span className="text-white">{primaryRun.attempts}</span>
                 </span>
               </div>
-              {(lastRun.warnings.length > 0 || lastRun.truncated) && (
+              {(primaryRun.warnings.length > 0 || primaryRun.truncated) && (
                 <div className="space-y-0.5">
-                  {lastRun.warnings.map((warning, i) => (
+                  {primaryRun.warnings.map((warning, i) => (
                     <p key={i} className="font-mono text-2xs uppercase text-warning">
                       {warning}
                     </p>
                   ))}
-                  {lastRun.truncated && (
+                  {primaryRun.truncated && (
                     <p className="font-mono text-2xs uppercase text-warning">
                       TRUNCATED — THE STORED REPORT IS NOT COMPLETE.
                     </p>
                   )}
                 </div>
               )}
-              {lastRun.status === 'FAILED' && (
+              {primaryRun.status === 'FAILED' && (
                 <p className="font-mono text-xs text-danger">
-                  SALES PULL FAILED — {lastRun.error ?? 'UNKNOWN ERROR'}
+                  SALES PULL FAILED — {primaryRun.error ?? 'UNKNOWN ERROR'}
                 </p>
               )}
             </>
           )}
           {canRetry && (
-            <Button size="sm" variant="ghost" onClick={retryLastPull} loading={retrying}>
-              RETRY LAST TRADING DAY
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="ghost" onClick={retryLastPull} loading={retrying}>
+                RETRY LAST TRADING DAY
+              </Button>
+              {pullNotDue && (
+                <span className="font-mono text-2xs uppercase text-grey-light">
+                  DUE AT <span className="text-white">{pullDueLabel}</span>
+                </span>
+              )}
+            </div>
           )}
         </div>
       )}

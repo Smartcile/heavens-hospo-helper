@@ -5,6 +5,7 @@ import {
   addTradingDays,
   dateToTradingDayKey,
   isSalesPullDue,
+  isSalesPullOverdue,
   isTradingDayKey,
   isValidSwiftPosTime,
   lastCompletedTradingDayKey,
@@ -13,6 +14,7 @@ import {
   normaliseSwiftPosTradingDayStart,
   resolveSwiftPosSalesPullTime,
   resolveSwiftPosTradingDayStart,
+  salesPullHealthWindow,
   swiftPosTimeToMinutes,
   swiftPosTradingDayCaption,
   tradingDayKey,
@@ -116,6 +118,45 @@ describe('lastCompletedTradingDayKey + isSalesPullDue', () => {
     // Custom pull time 04:00
     expect(isSalesPullDue(new Date('2026-12-15T15:00:00Z'), TZ, '04:00')).toBe(true)
     expect(isSalesPullDue(new Date('2026-12-15T14:59:00Z'), TZ, '04:00')).toBe(false)
+  })
+})
+
+describe('pull-time alert gate', () => {
+  it('waits for pull time + the 15 minute grace window before calling a day overdue', () => {
+    // 06:05 local on the 16th (17:05Z on the 15th) — due, but inside grace.
+    expect(isSalesPullDue(new Date('2026-12-15T17:05:00Z'), TZ, '06:05')).toBe(true)
+    expect(isSalesPullOverdue(new Date('2026-12-15T17:05:00Z'), TZ, '06:05')).toBe(false)
+    // 06:19 local — still inside grace.
+    expect(isSalesPullOverdue(new Date('2026-12-15T17:19:00Z'), TZ, '06:05')).toBe(false)
+    // 06:20 local — 15 minutes after the pull time.
+    expect(isSalesPullOverdue(new Date('2026-12-15T17:20:00Z'), TZ, '06:05')).toBe(true)
+  })
+
+  it('evaluates the previous day until the just-closed day pull is overdue', () => {
+    // 06:02 local on the 16th: the 15th just closed at 06:00 but its 06:05
+    // pull is not due yet — judge the 14th (already overdue).
+    expect(salesPullHealthWindow(new Date('2026-12-15T17:02:00Z'), TZ, '06:00', '06:05')).toEqual({
+      lastCompletedDay: '2026-12-15',
+      evaluatedDay: '2026-12-14',
+      overdue: false,
+      due: false,
+    })
+
+    // Custom 08:00 pull time at 07:00 local → still the previous day.
+    expect(salesPullHealthWindow(new Date('2026-12-15T18:00:00Z'), TZ, '06:00', '08:00')).toMatchObject({
+      lastCompletedDay: '2026-12-15',
+      evaluatedDay: '2026-12-14',
+      overdue: false,
+      due: false,
+    })
+
+    // 06:20 local → the just-closed day is now genuinely overdue.
+    expect(salesPullHealthWindow(new Date('2026-12-15T17:20:00Z'), TZ, '06:00', '06:05')).toMatchObject({
+      lastCompletedDay: '2026-12-15',
+      evaluatedDay: '2026-12-15',
+      overdue: true,
+      due: true,
+    })
   })
 })
 
