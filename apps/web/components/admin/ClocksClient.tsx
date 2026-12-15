@@ -1,6 +1,7 @@
 'use client'
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
@@ -8,10 +9,17 @@ import { Select } from '@/components/ui/Select'
 import { DateNav } from '@/components/admin/DateNav'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { moveItem } from '@/lib/array'
-import { keyOfDay, shiftDay, type DateRange } from '@/lib/date-nav'
-import { classifyBreakMinutes } from '@/lib/nz-payroll'
+import { localDayKey, shiftDay, type DateRange } from '@/lib/date-nav'
 import { nearestIndex, type Rect } from '@/lib/reorder'
 import { collectPositions, groupByPosition as groupItemsByPosition, insertSubset } from '@/lib/staff-groups'
+import {
+  SWIFTPOS_STAFF_SYNC_HREF,
+  SWIFTPOS_TIMECLOCK_NO_COMMITTED_MESSAGE,
+  SWIFTPOS_TIMECLOCK_NO_LIVE_MESSAGE,
+  workedMinutesFromSpan,
+  type SwiftPosClockSourceFilter,
+  type SwiftPosTimeClockResponse,
+} from '@/lib/swiftpos-timeclock'
 
 interface ClockRow {
   id: string
@@ -58,16 +66,95 @@ const FIELD_LABELS: Record<string, string> = {
   note: 'NOTE',
 }
 
+type PosErrorKind = 'NOT_CONNECTED' | 'AUTH_FAILED' | 'UNAVAILABLE'
+interface PosError {
+  kind: PosErrorKind
+  message: string
+}
+
+const SOURCE_FILTERS: SwiftPosClockSourceFilter[] = ['ALL', 'HOSPO', 'SWIFTPOS']
+
+function posErrorFrom(status: number, body: Record<string, unknown>): PosError {
+  const raw = typeof body.error === 'string' ? body.error.trim() : ''
+  if (status === 400) {
+    return {
+      kind: 'NOT_CONNECTED',
+      message: raw || 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE',
+    }
+  }
+  if (status === 502 && body.authFailed === true) {
+    return {
+      kind: 'AUTH_FAILED',
+      message: raw || 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+    }
+  }
+  if (status === 409) {
+    if (raw.toUpperCase().includes('AUTH')) {
+      return { kind: 'AUTH_FAILED', message: raw || 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN' }
+    }
+    return { kind: 'UNAVAILABLE', message: raw || 'SWIFT POS IDENTITY NOT VERIFIED' }
+  }
+  return { kind: 'UNAVAILABLE', message: raw || 'COULD NOT REACH SWIFTDOSNET' }
+}
+
+function emptyPosError(kind: PosErrorKind, message: string): PosError {
+  return { kind, message }
+}
+
+function normalisePosPayload(
+  raw: unknown,
+  fallback: { venueId: string; from: string; to: string },
+): SwiftPosTimeClockResponse | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const data = raw as Partial<SwiftPosTimeClockResponse>
+  const importRaw = data.import
+  return {
+    venueId: data.venueId ?? fallback.venueId,
+    venueName: data.venueName ?? '',
+    from: data.from ?? fallback.from,
+    to: data.to ?? fallback.to,
+    timezone: data.timezone ?? '',
+    fetchedAt: data.fetchedAt ?? '',
+    cached: data.cached === true,
+    touch: data.touch ?? { state: 'unknown', note: null },
+    live: Array.isArray(data.live) ? data.live : [],
+    liveTruncated: data.liveTruncated === true,
+    unmatchedClerks: Array.isArray(data.unmatchedClerks) ? data.unmatchedClerks : [],
+    import: {
+      committed: importRaw?.committed ?? 0,
+      created: importRaw?.created ?? 0,
+      updated: importRaw?.updated ?? 0,
+      unchanged: importRaw?.unchanged ?? 0,
+      skipped: Array.isArray(importRaw?.skipped) ? importRaw.skipped : [],
+      pending: Array.isArray(importRaw?.pending) ? importRaw.pending : [],
+      truncated: importRaw?.truncated === true,
+    },
+  }
+}
+
+function summariseSkipReasons(rows: { reason: string }[]): string {
+  const counts = new Map<string, number>()
+  for (const row of rows) counts.set(row.reason, (counts.get(row.reason) ?? 0) + 1)
+  return [...counts.entries()].map(([reason, n]) => `${n} ${reason}`).join(', ')
+}
+
 export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
   const router = useRouter()
   const [sessions, setSessions] = useState<ClockRow[]>([])
   const [staff, setStaff] = useState<StaffLite[]>([])
   const [positions, setPositions] = useState<{ id: string; name: string; colour: string | null }[]>([])
   const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
-  const [date, setDate] = useState(keyOfDay(new Date()))
+  const [date, setDate] = useState(() => localDayKey())
   const [showDeleted, setShowDeleted] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [sourceFilter, setSourceFilter] = useState<SwiftPosClockSourceFilter>('ALL')
+  // SwiftPOS clocks (#397): live Touch strip + committed import summary. A POS
+  // failure is a soft notice — the local clocks table below still works.
+  const [posData, setPosData] = useState<SwiftPosTimeClockResponse | null>(null)
+  const [posError, setPosError] = useState<PosError | null>(null)
+  const [posLoading, setPosLoading] = useState(false)
+  const swiftPosKeyRef = useRef('')
   const [groupByPosition, setGroupByPosition] = useState(true)
   const [draggingGroup, setDraggingGroup] = useState<string | null>(null)
   const [overGroup, setOverGroup] = useState<string | null>(null)
@@ -105,8 +192,53 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
     setLoading(false)
   }, [venueId, date, showDeleted])
 
+  const loadSwiftPos = useCallback(async (force = false) => {
+    if (!venueId) return
+    setPosLoading(true)
+    try {
+      const params = new URLSearchParams({ venueId, from: date, to: date })
+      if (force) params.set('refresh', '1')
+      const r = await fetch(`/api/admin/swiftpos/timeclock?${params}`)
+      const body = await r.json().catch(() => ({}))
+      if (!r.ok) {
+        setPosData(null)
+        setPosError(posErrorFrom(r.status, body && typeof body === 'object' ? body : {}))
+        return
+      }
+      const payload = normalisePosPayload(body, { venueId, from: date, to: date })
+      if (!payload) {
+        setPosData(null)
+        setPosError(emptyPosError('UNAVAILABLE', 'UNEXPECTED SWIFTPOS TIME CLOCK RESPONSE'))
+        return
+      }
+      setPosData(payload)
+      setPosError(null)
+      // Newly imported committed rows are local TimeClock rows now — refresh
+      // the table so they appear without a manual reload.
+      if (payload.import.created + payload.import.updated > 0) await load()
+    } catch {
+      setPosData(null)
+      setPosError(emptyPosError('UNAVAILABLE', 'COULD NOT REACH SWIFTDOSNET'))
+    } finally {
+      setPosLoading(false)
+    }
+  }, [venueId, date, load])
+
   useEffect(() => { loadMeta() }, []) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (venueId) load() }, [venueId, load])
+  useEffect(() => {
+    if (!venueId) return
+    const key = `${venueId}|${date}`
+    if (swiftPosKeyRef.current === key) return
+    swiftPosKeyRef.current = key
+    void loadSwiftPos(false)
+  }, [venueId, date, loadSwiftPos])
+
+  const visibleSessions = useMemo(() => {
+    if (sourceFilter === 'SWIFTPOS') return sessions.filter((s) => s.source === 'SWIFTPOS')
+    if (sourceFilter === 'HOSPO') return sessions.filter((s) => s.source !== 'SWIFTPOS')
+    return sessions
+  }, [sessions, sourceFilter])
 
   // Position-grouped view (drag the headers to re-rank the roles; persisted on
   // Position.sortOrder). Falls back to the positions present on the rows when
@@ -114,13 +246,13 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
   const groupPositions = useMemo(
     () => (positions.length > 0
       ? positions
-      : collectPositions(sessions, (s) => s.staff.positions.map((p) => p.position))),
-    [positions, sessions],
+      : collectPositions(visibleSessions, (s) => s.staff.positions.map((p) => p.position))),
+    [positions, visibleSessions],
   )
 
   const groups = useMemo(
-    () => groupItemsByPosition(sessions, groupPositions, (s) => s.staff.positions.map((p) => p.position.id)),
-    [sessions, groupPositions],
+    () => groupItemsByPosition(visibleSessions, groupPositions, (s) => s.staff.positions.map((p) => p.position.id)),
+    [visibleSessions, groupPositions],
   )
 
   const visibleGroupKeys = useMemo(
@@ -222,9 +354,7 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
     const total = (new Date(s.clockOut).getTime() - new Date(s.clockIn).getTime()) / 60000
     // Same NZ rule as the payrun: rest breaks are paid, meal (and surplus)
     // minutes come off worked time, so this column matches the payslip.
-    const breaks = Math.min(s.breaksMinutes ?? 0, total)
-    const { unpaidMinutes } = classifyBreakMinutes(breaks, total)
-    return Math.round(Math.max(0, total - unpaidMinutes))
+    return workedMinutesFromSpan(total, s.breaksMinutes ?? 0)
   }
 
   function money(n: number | null): string {
@@ -309,14 +439,21 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
     setDate(next)
   }
 
-  const totalRows = sessions.length
-  const totalWorkedMinutes = sessions.reduce((s, x) => s + workedMinutes(x), 0)
+  const totalRows = visibleSessions.length
+  const totalWorkedMinutes = visibleSessions.reduce((s, x) => s + workedMinutes(x), 0)
 
   function renderSessionRow(s: ClockRow) {
     return (
       <tr key={s.id} className="hover:bg-black/20">
         <td className="px-3 py-2">
-          <div className="font-mono text-xs text-white">{s.staff.firstName} {s.staff.lastName}</div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-mono text-xs text-white">{s.staff.firstName} {s.staff.lastName}</span>
+            {s.source === 'SWIFTPOS' && (
+              <span className="inline-block px-1.5 py-0.5 font-mono text-2xs uppercase tracking-wider border border-info/60 text-info">
+                SWIFTPOS
+              </span>
+            )}
+          </div>
           {s.note && <div className="font-mono text-xs text-grey-light">[{s.note}]</div>}
         </td>
         <td className="px-3 py-2 font-mono text-xs text-grey-light">{roleOf(s)}</td>
@@ -386,6 +523,18 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
           className={`font-mono text-xs uppercase px-3 py-1.5 border transition-colors ${groupByPosition ? 'bg-white text-black border-white' : 'text-grey-light border-grey-mid hover:border-white hover:text-white'}`}>
           GROUP
         </button>
+        <div className="flex items-center border border-grey-mid">
+          {SOURCE_FILTERS.map((filter) => (
+            <button
+              key={filter}
+              type="button"
+              onClick={() => setSourceFilter(filter)}
+              className={`font-mono text-xs uppercase px-3 py-1.5 transition-colors ${sourceFilter === filter ? 'bg-white text-black' : 'text-grey-light hover:text-white'}`}
+            >
+              {filter}
+            </button>
+          ))}
+        </div>
         <div className="ml-auto flex flex-wrap items-center gap-3">
           <label className="flex items-center gap-2 font-mono text-xs uppercase text-grey-light cursor-pointer">
             <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="accent-white" />
@@ -397,6 +546,205 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
       </div>
 
       {error && <p className="font-mono text-xs text-danger">{error}</p>}
+
+      {/* SwiftPOS clocks strip (#397): live Touch clocks (read-only) + import summary */}
+      {venueId && (
+        <div className="border border-grey-mid bg-grey-dark p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-mono text-xs uppercase tracking-wider text-grey-light">SWIFTPOS CLOCKS</h2>
+              {posLoading && <span className="font-mono text-2xs uppercase text-grey-light loading-cursor">LOADING</span>}
+              {posData && posData.touch.state === 'live' && (
+                <span className="font-mono text-2xs uppercase border border-success/40 text-success px-1.5 py-0.5">● LIVE</span>
+              )}
+              {posData && posData.touch.state === 'snapshot' && (
+                <span className="font-mono text-2xs uppercase border border-warning text-warning px-1.5 py-0.5">SNAPSHOT — NOT LIVE</span>
+              )}
+              {posData && posData.touch.state === 'unavailable' && (
+                <span className="font-mono text-2xs uppercase border border-warning text-warning px-1.5 py-0.5">TOUCH UNAVAILABLE</span>
+              )}
+              {posData && posData.cached && (
+                <span className="font-mono text-2xs uppercase text-grey-light">CACHED</span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {posData?.fetchedAt && (
+                <span className="font-mono text-2xs uppercase text-grey-light">
+                  UPDATED {fmtTime(posData.fetchedAt)}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => { void loadSwiftPos(true) }}
+                disabled={posLoading}
+                className="font-mono text-xs uppercase text-grey-light hover:text-white border border-grey-mid px-2 py-1 transition-colors disabled:opacity-40"
+              >
+                ↻ REFRESH POS
+              </button>
+            </div>
+          </div>
+
+          {posError && (
+            <div className="border border-grey-mid p-2 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${posError.kind === 'NOT_CONNECTED' ? 'border-grey-mid text-grey-light' : posError.kind === 'AUTH_FAILED' ? 'border-danger text-danger' : 'border-warning text-warning'}`}>
+                  {posError.kind === 'NOT_CONNECTED' ? 'NOT CONNECTED' : posError.kind === 'AUTH_FAILED' ? 'AUTH FAILED' : 'UNAVAILABLE'}
+                </span>
+                <span className="font-mono text-xs uppercase text-grey-light">{posError.message}</span>
+              </div>
+              <p className="font-mono text-2xs uppercase text-grey-light">LOCAL HOSPO CLOCKS ARE UNAFFECTED.</p>
+            </div>
+          )}
+
+          {posData && !posError && (
+            <div className="space-y-2">
+              {posData.touch.state === 'snapshot' && (
+                <p className="font-mono text-2xs uppercase text-warning">
+                  SOURCE SNAPSHOT — THIS IS THE LAST SYNCED COPY, NOT LIVE TOUCH DATA.
+                  {posData.touch.note ? ` ${posData.touch.note.toUpperCase()}` : ''}
+                </p>
+              )}
+              {posData.touch.state === 'unavailable' && (
+                <p className="font-mono text-2xs uppercase text-warning">
+                  LIVE TOUCH UNAVAILABLE{posData.touch.note ? ` — ${posData.touch.note.toUpperCase()}` : ''}. COMMITTED CLOCKS STILL IMPORT.
+                </p>
+              )}
+              {posData.touch.state === 'unknown' && (
+                <p className="font-mono text-2xs uppercase text-warning">
+                  SOURCE UNCONFIRMED — LIVE CLOCKS MAY NOT BE LIVE.
+                </p>
+              )}
+
+              <div>
+                <h3 className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+                  ON SHIFT NOW (SWIFTPOS) — {posData.live.length}
+                </h3>
+                {posData.liveTruncated && (
+                  <p className="font-mono text-2xs uppercase text-warning">
+                    LIVE CLOCK LIST TRUNCATED — SOME OPEN CLOCKS MAY BE MISSING.
+                  </p>
+                )}
+                {posData.live.length === 0 ? (
+                  <p className="font-mono text-xs uppercase text-grey-light mt-1">
+                    {posData.import.committed === 0 && posData.import.pending.length === 0
+                      ? SWIFTPOS_TIMECLOCK_NO_LIVE_MESSAGE
+                      : 'NO ONE CLOCKED IN RIGHT NOW.'}
+                  </p>
+                ) : (
+                  <ul className="mt-1 divide-y divide-grey-mid border border-grey-mid">
+                    {posData.live.map((row) => (
+                      <li
+                        key={`${row.clockingGuid ?? row.id ?? row.clerk}-${row.clockOn}`}
+                        className="px-2 py-1.5 flex flex-wrap items-center gap-x-3 gap-y-1"
+                      >
+                        <span className="font-mono text-xs text-white">
+                          {row.staffName || row.clerkName || `CLERK #${row.clerk}`}
+                        </span>
+                        <span className="font-mono text-2xs uppercase text-grey-light">
+                          CLOCK ON {row.clockOnLocal}
+                        </span>
+                        <span className="font-mono text-2xs uppercase text-grey-light">
+                          ELAPSED {fmtDuration(row.elapsedMinutes)}
+                        </span>
+                        {(row.locationName || row.location || row.role) && (
+                          <span className="font-mono text-2xs uppercase text-grey-light">
+                            {[row.locationName ?? row.location, row.role].filter(Boolean).join(' · ')}
+                          </span>
+                        )}
+                        {row.breakState === 'ON_BREAK' ? (
+                          <span className="font-mono text-2xs uppercase text-warning">
+                            ON BREAK SINCE {row.breakSinceLocal ?? '—'}
+                          </span>
+                        ) : (
+                          <span className="font-mono text-2xs uppercase text-success">WORKING</span>
+                        )}
+                        <span className={`ml-auto font-mono text-2xs uppercase border px-1 py-0.5 ${row.source === 'snapshot' ? 'border-warning text-warning' : 'border-success/40 text-success'}`}>
+                          {row.source.toUpperCase()}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {posData.live.length > 0 && posData.import.committed === 0 && posData.import.pending.length === 0 && (
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  {SWIFTPOS_TIMECLOCK_NO_COMMITTED_MESSAGE}
+                </p>
+              )}
+              {(posData.import.committed > 0 || posData.import.pending.length > 0) && (
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  IMPORT — {posData.import.created} NEW · {posData.import.updated} UPDATED · {posData.import.unchanged} UNCHANGED
+                  {posData.import.skipped.length > 0
+                    ? ` · ${posData.import.skipped.length} SKIPPED (${summariseSkipReasons(posData.import.skipped)})`
+                    : ''}
+                  {posData.import.pending.length > 0
+                    ? ` · ${posData.import.pending.length} AWAITING CLOCK-OFF`
+                    : ''}
+                  {posData.import.truncated ? ' · TRUNCATED' : ''}
+                </p>
+              )}
+              {posData.import.skipped.length > 0 && (
+                <ul className="space-y-0.5">
+                  {posData.import.skipped.map((row, index) => (
+                    <li
+                      key={`${row.swiftPosClockId ?? row.clerk ?? 'row'}-${index}`}
+                      className="font-mono text-2xs uppercase text-grey-light"
+                    >
+                      SKIPPED {row.reason} — {row.staffName || row.clerkName || (row.clerk ? `CLERK #${row.clerk}` : 'UNKNOWN CLOCK')}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {posData.import.pending.length > 0 && (
+                <ul className="space-y-0.5">
+                  {posData.import.pending.map((row) => (
+                    <li
+                      key={row.swiftPosClockId}
+                      className="font-mono text-2xs uppercase text-grey-light"
+                    >
+                      AWAITING CLOCK-OFF — {row.staffName || row.clerkName || `CLERK #${row.clerk}`}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {posData.unmatchedClerks.length > 0 && (
+                <div className="border-t border-grey-mid pt-2 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-mono text-2xs uppercase tracking-wider text-warning">
+                      UNMATCHED CLERKS — {posData.unmatchedClerks.length}
+                    </h3>
+                    <Link
+                      href={SWIFTPOS_STAFF_SYNC_HREF}
+                      className="font-mono text-2xs uppercase text-white border border-grey-mid px-2 py-1 hover:border-white"
+                    >
+                      SETTINGS → SWIFT POS → STAFF SYNC
+                    </Link>
+                  </div>
+                  <ul className="space-y-1">
+                    {posData.unmatchedClerks.map((row, index) => (
+                      <li
+                        key={`${row.clerk}-${row.reason}-${index}`}
+                        className="font-mono text-2xs uppercase text-grey-light"
+                      >
+                        {row.reason === 'MISSING_CLERK'
+                          ? `MISSING CLERK NUMBER${row.clerkName ? ` — ${row.clerkName}` : ''}`
+                          : `CLERK #${row.clerk}${row.clerkName ? ` — ${row.clerkName}` : ''} · ${
+                              row.reason === 'AMBIGUOUS'
+                                ? `AMBIGUOUS — ${row.candidateCount} STAFF MATCH`
+                                : 'NOT LINKED TO A STAFF MEMBER'
+                            }`}{' '}
+                        · {row.sources.join(' + ').toUpperCase()}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Data table */}
       <div className="border border-grey-mid bg-grey-dark overflow-x-auto">
@@ -444,12 +792,12 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
                     {g.items.map(renderSessionRow)}
                   </Fragment>
                 ))
-              : sessions.map(renderSessionRow))}
+              : visibleSessions.map(renderSessionRow))}
           </tbody>
         </table>
         {loading ? (
           <div className="p-4 font-mono text-xs text-grey-light loading-cursor">LOADING</div>
-        ) : sessions.length === 0 ? (
+        ) : visibleSessions.length === 0 ? (
           <div className="p-4 font-mono text-xs text-grey-light">NO CLOCKS FOR THIS DATE.</div>
         ) : null}
       </div>

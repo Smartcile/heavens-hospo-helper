@@ -28,6 +28,10 @@ import {
   type CoversReport,
 } from '@/lib/swiftpos-covers'
 import {
+  parseTimeClockReport,
+  type SwiftPosTimeClockReport,
+} from '@/lib/swiftpos-timeclock'
+import {
   SWIFTPOS_AUTH_FAILED_MESSAGE,
   asSwiftPosConnection,
   parseSwiftPosAuthError,
@@ -421,4 +425,26 @@ export async function fetchCoversReport(
   })
   if (!res.ok) await throwHttpError(res)
   return parseCoversReport(await res.json())
+}
+
+/**
+ * SwiftPOS staff time clocks (#397) from SwiftDOSnet's contract endpoint
+ * `GET /api/timeclock?from=&to=` (Smartcile/SwiftDOSnet#64): live Touch open
+ * clocks + committed main-DB rows in the inclusive `YYYY-MM-DD` range. The
+ * parser is tolerant (camel/Pascal, missing fields); read-only GET. Throws
+ * `SwiftPosHttpError` so a 401/403 stays distinguishable and a missing endpoint
+ * (404 on an older build) fails soft at the route.
+ */
+export async function fetchTimeClock(
+  value: SwiftPosConnection | string,
+  from: string,
+  to: string,
+): Promise<SwiftPosTimeClockReport> {
+  const connection = asSwiftPosConnection(value)
+  const params = new URLSearchParams()
+  if (from) params.set('from', from)
+  if (to) params.set('to', to)
+  const query = params.toString()
+  const raw = await getJson(connection, `/api/timeclock${query ? `?${query}` : ''}`)
+  return parseTimeClockReport(raw)
 }

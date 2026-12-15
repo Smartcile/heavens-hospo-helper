@@ -5,6 +5,7 @@ const { prisma, getServerSession, guardAccess, resolveClockPosition } = vi.hoist
   prisma: {
     timeClock: { findMany: vi.fn(), create: vi.fn() },
     staff: { findUnique: vi.fn() },
+    venue: { findUnique: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -45,6 +46,7 @@ beforeEach(() => {
   prisma.timeClock.findMany.mockResolvedValue([])
   prisma.timeClock.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'tc1', ...data }))
   prisma.staff.findUnique.mockResolvedValue({ venueId: 'v1' })
+  prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
   resolveClockPosition.mockResolvedValue(null)
 })
 
@@ -77,6 +79,66 @@ describe('GET /api/admin/timeclock', () => {
     const res = await GET(get('/api/admin/timeclock?venueId=v9'))
     expect(res.status).toBe(403)
     expect(prisma.timeClock.findMany).not.toHaveBeenCalled()
+  })
+
+  it('resolves from/to day bounds in the venue timezone (Pacific/Auckland)', async () => {
+    const res = await GET(get('/api/admin/timeclock?venueId=v1&from=2026-12-16&to=2026-12-16'))
+    expect(res.status).toBe(200)
+    expect(prisma.venue.findUnique).toHaveBeenCalledWith({
+      where: { id: 'v1' },
+      select: { timezone: true },
+    })
+    expect(prisma.timeClock.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          clockIn: {
+            // 16 Dec 00:00 NZDT = 15 Dec 11:00Z; inclusive end = 17 Dec 00:00 NZDT − 1 ms.
+            gte: new Date('2026-12-15T11:00:00.000Z'),
+            lte: new Date('2026-12-16T10:59:59.999Z'),
+          },
+        }),
+      }),
+    )
+  })
+
+  it('shows an imported SwiftPOS 08:00 NZDT clock under its venue-local day, not the UTC day', async () => {
+    const importedRow = {
+      id: 'tc-swiftpos',
+      venueId: 'v1',
+      staffId: 's1',
+      source: 'SWIFTPOS',
+      deletedAt: null,
+      clockIn: new Date('2026-12-15T19:00:00.000Z'), // 16 Dec 08:00 NZDT
+      clockOut: new Date('2026-12-16T03:00:00.000Z'), // 16 Dec 16:00 NZDT
+      isActive: false,
+      approvalStatus: 'PENDING',
+      breaksMinutes: 0,
+      staff: { firstName: 'JANE', lastName: 'DOE', department: null, positions: [] },
+    }
+    prisma.timeClock.findMany.mockImplementation(
+      async ({ where }: { where: { clockIn?: { gte?: Date; lte?: Date } } }) => {
+        const bounds = where.clockIn
+        if (!bounds) return [importedRow]
+        return [importedRow].filter(
+          (row) =>
+            (!bounds.gte || row.clockIn >= bounds.gte) &&
+            (!bounds.lte || row.clockIn <= bounds.lte),
+        )
+      },
+    )
+
+    const day16 = await GET(get('/api/admin/timeclock?venueId=v1&from=2026-12-16&to=2026-12-16'))
+    expect(day16.status).toBe(200)
+    expect(await day16.json()).toHaveLength(1)
+
+    const day15 = await GET(get('/api/admin/timeclock?venueId=v1&from=2026-12-15&to=2026-12-15'))
+    expect(day15.status).toBe(200)
+    expect(await day15.json()).toEqual([])
+  })
+
+  it('does not query the venue timezone for the active-only CalendarClient call', async () => {
+    await GET(get('/api/admin/timeclock?venueId=v1&active=1'))
+    expect(prisma.venue.findUnique).not.toHaveBeenCalled()
   })
 })
 

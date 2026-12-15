@@ -10,6 +10,7 @@ import {
   fetchProductSales,
   fetchProducts,
   fetchSwiftPosProbe,
+  fetchTimeClock,
   isSwiftPosAuthFailure,
   swiftPosFailureResponse,
   SwiftPosHttpError,
@@ -607,6 +608,76 @@ describe('fetchGroupedSales', () => {
     }).catch((e: unknown) => e)
     expect(isSwiftPosAuthFailure(outage)).toBe(false)
     expect((outage as Error).message).toContain('SQL is down')
+  })
+})
+
+describe('fetchTimeClock (#397)', () => {
+  const TOKEN = 'sdos_TimeClockToken1234'
+  const CONNECTION = {
+    baseUrl: 'http://swift:5080/',
+    authMode: 'TOKEN' as const,
+    authToken: TOKEN,
+  }
+
+  it('GETs /api/timeclock?from=&to= with Bearer auth and parses the envelope', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = []
+    globalThis.fetch = vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      return Promise.resolve(
+        jsonResponse({
+          sources: { touch: { state: 'snapshot', note: 'fallback' } },
+          live: [
+            {
+              id: 12,
+              clockingGuid: 'guid-live',
+              source: 'snapshot',
+              clerk: 17,
+              clerkName: 'Jane Doe',
+              clockOn: '2026-12-16 08:02:11',
+              clockOff: null,
+              breaks: [],
+            },
+          ],
+          committed: [],
+          truncated: { live: false, committed: false },
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const report = await fetchTimeClock(CONNECTION, '2026-12-16', '2026-12-16')
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url.startsWith('http://swift:5080/api/timeclock?')).toBe(true)
+    const params = new URL(calls[0].url).searchParams
+    expect(params.get('from')).toBe('2026-12-16')
+    expect(params.get('to')).toBe('2026-12-16')
+    expect(calls[0].url).not.toContain(TOKEN)
+    const headers = (calls[0].init?.headers ?? {}) as Record<string, string>
+    expect(headers.Authorization).toBe(`Bearer ${TOKEN}`)
+    expect(String(calls[0].init?.method ?? 'GET').toUpperCase()).toBe('GET')
+    expect(report.touchState).toBe('snapshot')
+    expect(report.live[0]).toMatchObject({ id: '12', clerk: '17', source: 'snapshot' })
+  })
+
+  it('maps 401 to the shared auth failure and surfaces vendor problem detail on 500', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(jsonResponse({ error: 'AUTH_INVALID' }, 401)),
+    ) as unknown as typeof fetch
+    const authFailure = await fetchTimeClock(CONNECTION, '2026-12-16', '2026-12-16').catch(
+      (e: unknown) => e,
+    )
+    expect(authFailure).toBeInstanceOf(SwiftPosHttpError)
+    expect(isSwiftPosAuthFailure(authFailure)).toBe(true)
+    expect(swiftPosFailureResponse(authFailure).body.error).toBe(SWIFTPOS_AUTH_FAILED_MESSAGE)
+
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve(
+        jsonResponse({ title: 'Time clock is unavailable', detail: 'SALES DB OFFLINE' }, 500),
+      ),
+    ) as unknown as typeof fetch
+    await expect(fetchTimeClock(CONNECTION, '2026-12-16', '2026-12-16')).rejects.toThrow(
+      /SALES DB OFFLINE/,
+    )
   })
 })
 
