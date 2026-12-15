@@ -23,6 +23,7 @@ export interface SwiftPosAuthVenue {
   swiftPosBaseUrl?: string | null
   swiftPosAuthMode?: string | null
   swiftPosAuthToken?: string | null
+  swiftPosTokenUpdatedAt?: Date | string | null
 }
 
 export interface SwiftPosVenueConnection {
@@ -58,13 +59,24 @@ export function swiftPosConnectionFromVenue(
   }
 }
 
-/** `{ authConfigured, authHint }` — the ONLY token state a GET may return. */
+function isoOrNull(value: Date | string | null | undefined): string | null {
+  if (!value) return null
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
+/** `{ authConfigured, authHint, tokenUpdatedAt }` — the ONLY token state a GET may return. */
 export function swiftPosAuthStatus(venue: SwiftPosAuthVenue): {
   authConfigured: boolean
   authHint: string | null
+  tokenUpdatedAt: string | null
 } {
   const token = swiftPosAuthTokenFromVenue(venue)
-  return { authConfigured: token !== null, authHint: maskSwiftPosToken(token) }
+  return {
+    authConfigured: token !== null,
+    authHint: maskSwiftPosToken(token),
+    tokenUpdatedAt: isoOrNull(venue.swiftPosTokenUpdatedAt),
+  }
 }
 
 /**
@@ -86,17 +98,25 @@ export function swiftPosConnectionFingerprint(venue: SwiftPosAuthVenue): string 
 
 /**
  * Serialise a venue row for a client response: the encrypted token column is
- * removed and replaced with the derived `authConfigured` / `authHint` pair.
- * Use this for every venue GET/PUT/POST response.
+ * removed and replaced with the derived `authConfigured` / `authHint` pair plus
+ * `tokenUpdatedAt` (ISO string or null — never the token). Use this for every
+ * venue GET/PUT/POST response.
  */
-export function publicSwiftPosVenue<T extends { swiftPosAuthToken?: string | null }>(
+export function publicSwiftPosVenue<
+  T extends { swiftPosAuthToken?: string | null; swiftPosTokenUpdatedAt?: Date | string | null },
+>(
   venue: T,
-): Omit<T, 'swiftPosAuthToken'> & { authConfigured: boolean; authHint: string | null } {
-  const { swiftPosAuthToken, ...rest } = venue
-  const status = swiftPosAuthStatus({ swiftPosAuthToken })
+): Omit<T, 'swiftPosAuthToken' | 'swiftPosTokenUpdatedAt'> & {
+  authConfigured: boolean
+  authHint: string | null
+  tokenUpdatedAt: string | null
+} {
+  const { swiftPosAuthToken, swiftPosTokenUpdatedAt, ...rest } = venue
+  const status = swiftPosAuthStatus({ swiftPosAuthToken, swiftPosTokenUpdatedAt })
   return {
     ...rest,
     authConfigured: status.authConfigured,
     authHint: status.authHint,
+    tokenUpdatedAt: status.tokenUpdatedAt,
   }
 }

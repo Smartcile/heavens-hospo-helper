@@ -123,7 +123,9 @@ interface CacheEntry {
 
 export function createTtlCache(options: TtlCacheOptions = {}): TtlCache {
   const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? 200))
-  const clock = options.now ?? Date.now
+  // Late-bound so a test clock (fake timers / a Date.now spy) applies even to
+  // module-level caches created before the test runs.
+  const clock = options.now ?? (() => Date.now())
   const entries = new Map<string, CacheEntry>()
   const inFlight = new Map<string, Promise<unknown>>()
   // Bumped by clear() so a pre-clear in-flight load cannot repopulate the cache.

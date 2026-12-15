@@ -5,6 +5,7 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { resolveAvailabilityPresets, parseAvailabilityCutoff } from '@/lib/availability'
 import { parseVenueWorkerSessionMinutes } from '@/lib/worker-session-timeout'
 import { normaliseSwiftPosBaseUrl, normaliseSwiftPosAuthMode, normaliseSwiftPosToken } from '@/lib/swiftpos-connection'
+import { parseDocketRefreshSeconds } from '@/lib/swiftpos-dockets'
 import { encryptSecret } from '@/lib/secret-encryption.server'
 import { publicSwiftPosVenue } from '@/lib/swiftpos-auth.server'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
@@ -29,7 +30,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   const body = await req.json()
-  const { name, address, timezone, isActive, loadedRosterUrl, googleCalendarUrl, icalFeedUrl, calendarImportEnabled, swiftPosBaseUrl, swiftPosAuthMode, swiftPosAuthToken, clearSwiftPosAuthToken, externalRefreshMinutes, availabilityLockDays, availabilityCutoff, availabilityPresets, staffCanDeleteAvailabilityComments, workerSessionTimeoutMinutes, sharingEnabled, sharedWooVenueId, sharedIvvyVenueId, latitude, longitude, locationLabel, weatherEnabled } = body
+  const { name, address, timezone, isActive, loadedRosterUrl, googleCalendarUrl, icalFeedUrl, calendarImportEnabled, swiftPosBaseUrl, swiftPosAuthMode, swiftPosAuthToken, clearSwiftPosAuthToken, swiftPosDocketRefreshSeconds, externalRefreshMinutes, availabilityLockDays, availabilityCutoff, availabilityPresets, staffCanDeleteAvailabilityComments, workerSessionTimeoutMinutes, sharingEnabled, sharedWooVenueId, sharedIvvyVenueId, latitude, longitude, locationLabel, weatherEnabled } = body
 
   const data: Record<string, unknown> = {}
   // Integration settings — editable by an admin or the venue's own manager.
@@ -84,6 +85,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
   if (clearSwiftPosAuthToken === true) {
     data.swiftPosAuthToken = null
+    // The rotation stamp describes the stored token; clearing removes both.
+    data.swiftPosTokenUpdatedAt = null
     // Clearing the token also resets the mode: a venue left in TOKEN mode
     // would otherwise read `AUTH REQUIRED — TOKEN NOT CONFIGURED` until the
     // operator remembered to switch it. An explicit mode in the same request
@@ -96,6 +99,9 @@ export async function PUT(req: NextRequest, { params }: Params) {
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
     if (parsed.token !== null) {
       data.swiftPosAuthToken = encryptSecret(parsed.token)
+      // Rotation audit (#313): only a real token overwrite moves the stamp.
+      // Mode-only / blank-token / URL saves leave it untouched.
+      data.swiftPosTokenUpdatedAt = new Date()
       swiftPosAuthChanged = true
     }
   }
@@ -103,6 +109,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
     data.swiftPosLastCheckAt = null
     data.swiftPosLastCheckOk = null
     data.swiftPosLastCheck = Prisma.DbNull
+  }
+  // Docket refresh setting (#312): whole seconds, 5–60 (400 otherwise). The
+  // dockets route clamps the stored value too, so a hand-edited DB cannot
+  // hammer the vendor.
+  if (swiftPosDocketRefreshSeconds !== undefined) {
+    const parsed = parseDocketRefreshSeconds(swiftPosDocketRefreshSeconds)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    data.swiftPosDocketRefreshSeconds = parsed.seconds
   }
   if (externalRefreshMinutes !== undefined) data.externalRefreshMinutes = Number(externalRefreshMinutes) || 0
 

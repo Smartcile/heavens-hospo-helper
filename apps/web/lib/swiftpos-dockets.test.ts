@@ -1,7 +1,13 @@
 import { describe, it, expect } from 'vitest'
 import {
+  DOCKET_REFRESH_DEFAULT_SECONDS,
+  DOCKET_REFRESH_MAX_SECONDS,
+  DOCKET_REFRESH_MIN_SECONDS,
+  clampDocketRefreshSeconds,
+  docketFreshness,
   docketWindow,
   normaliseDocketMinutes,
+  parseDocketRefreshSeconds,
   parseKitchenDockets,
 } from '@/lib/swiftpos-dockets'
 
@@ -104,5 +110,152 @@ describe('normaliseDocketMinutes', () => {
     expect(normaliseDocketMinutes('30')).toBe(30)
     expect(normaliseDocketMinutes('999')).toBe(60)
     expect(normaliseDocketMinutes(null)).toBe(60)
+  })
+})
+
+describe('docket refresh setting (#312)', () => {
+  it('defaults to 5 s and clamps stored/hand-edited values to 5–60', () => {
+    expect(DOCKET_REFRESH_DEFAULT_SECONDS).toBe(5)
+    expect(DOCKET_REFRESH_MIN_SECONDS).toBe(5)
+    expect(DOCKET_REFRESH_MAX_SECONDS).toBe(60)
+    expect(clampDocketRefreshSeconds(null)).toBe(5)
+    expect(clampDocketRefreshSeconds(undefined)).toBe(5)
+    expect(clampDocketRefreshSeconds('')).toBe(5)
+    expect(clampDocketRefreshSeconds('abc')).toBe(5)
+    expect(clampDocketRefreshSeconds(3)).toBe(5)
+    expect(clampDocketRefreshSeconds(-10)).toBe(5)
+    expect(clampDocketRefreshSeconds(61)).toBe(60)
+    expect(clampDocketRefreshSeconds(999)).toBe(60)
+    expect(clampDocketRefreshSeconds('10')).toBe(10)
+    expect(clampDocketRefreshSeconds(5)).toBe(5)
+    expect(clampDocketRefreshSeconds(60)).toBe(60)
+  })
+
+  it('validates PUT values: whole seconds 5–60 only', () => {
+    expect(parseDocketRefreshSeconds(5)).toEqual({ ok: true, seconds: 5 })
+    expect(parseDocketRefreshSeconds(60)).toEqual({ ok: true, seconds: 60 })
+    expect(parseDocketRefreshSeconds('10')).toEqual({ ok: true, seconds: 10 })
+    for (const invalid of [4, 61, 5.5, 'abc', '', '4', '61', null, undefined, true]) {
+      const parsed = parseDocketRefreshSeconds(invalid)
+      expect(parsed.ok).toBe(false)
+      if (!parsed.ok) {
+        expect(parsed.error).toContain('BETWEEN 5 AND 60')
+      }
+    }
+  })
+})
+
+describe('docketFreshness (#312)', () => {
+  const NOW = new Date('2026-12-15T12:00:00Z')
+  const health = (sources: unknown[], overrides: Record<string, unknown> = {}) => ({
+    checkedAt: '2026-12-15T11:59:00Z',
+    ok: true,
+    sources,
+    ...overrides,
+  })
+  const tableTracking = (state: string, extra: Record<string, unknown> = {}) => ({
+    name: 'tabletracking',
+    state,
+    lastSuccess: { finishedAt: '2026-12-15T11:56:00Z' },
+    ...extra,
+  })
+
+  it('maps fresh → LIVE with the synced age', () => {
+    const freshness = docketFreshness(health([tableTracking('fresh')]), NOW)
+    expect(freshness).toMatchObject({
+      level: 'LIVE',
+      vendorState: 'fresh',
+      checkedAt: '2026-12-15T11:59:00Z',
+      lastSuccessAt: '2026-12-15T11:56:00Z',
+    })
+    expect(freshness.message).toBe('SYNCED 4 MIN AGO')
+  })
+
+  it('treats running as LIVE (healthy sync in progress)', () => {
+    const freshness = docketFreshness(health([tableTracking('running')]), NOW)
+    expect(freshness.level).toBe('LIVE')
+    expect(freshness.vendorState).toBe('running')
+    expect(freshness.message).toContain('SYNCING')
+  })
+
+  it('maps stale → STALE', () => {
+    const freshness = docketFreshness(health([tableTracking('stale')]), NOW)
+    expect(freshness.level).toBe('STALE')
+    expect(freshness.message).toContain('STALE')
+  })
+
+  it('maps unknown with lastError → STALE, unknown without → UNKNOWN', () => {
+    const unreadable = docketFreshness(
+      health([tableTracking('unknown', { lastError: 'SQL Server unreachable' })]),
+      NOW,
+    )
+    expect(unreadable.level).toBe('STALE')
+    expect(unreadable.message).not.toContain('SQL Server unreachable')
+
+    const neverRun = docketFreshness(health([tableTracking('unknown')]), NOW)
+    expect(neverRun.level).toBe('UNKNOWN')
+  })
+
+  it('maps disabled → SNAPSHOT (mirror only)', () => {
+    const freshness = docketFreshness(health([tableTracking('disabled')]), NOW)
+    expect(freshness.level).toBe('SNAPSHOT')
+    expect(freshness.message).toContain('MIRROR ONLY')
+  })
+
+  it('returns UNKNOWN when tabletracking is missing or health is unavailable', () => {
+    for (const body of [
+      null,
+      undefined,
+      'nope',
+      { ok: true, sources: [] },
+      { ok: true, sources: [{ name: 'raw', state: 'fresh' }] },
+    ]) {
+      const freshness = docketFreshness(body, NOW)
+      expect(freshness.level).toBe('UNKNOWN')
+      expect(freshness.vendorState).toBeNull()
+    }
+  })
+
+  it('never uses top-level ok or another source (raw) as the dockets verdict', () => {
+    // ok: false with a fresh tabletracking row is still LIVE.
+    const okFalse = docketFreshness(
+      health([tableTracking('fresh')], { ok: false }),
+      NOW,
+    )
+    expect(okFalse.level).toBe('LIVE')
+
+    // A stale raw source must not make fresh dockets stale; the reverse too.
+    const staleRaw = docketFreshness(
+      health([
+        { name: 'raw', state: 'stale' },
+        tableTracking('fresh'),
+      ]),
+      NOW,
+    )
+    expect(staleRaw.level).toBe('LIVE')
+    const freshRaw = docketFreshness(
+      health([
+        { name: 'raw', state: 'fresh' },
+        tableTracking('stale'),
+      ]),
+      NOW,
+    )
+    expect(freshRaw.level).toBe('STALE')
+  })
+
+  it('matches the tabletracking row case-insensitively and tolerates PascalCase', () => {
+    const freshness = docketFreshness(
+      {
+        CheckedAt: '2026-12-15T11:59:00Z',
+        Sources: [{ Name: 'TableTracking', State: 'Fresh', LastSuccess: { FinishedAt: '2026-12-15T11:56:00Z' } }],
+      },
+      NOW,
+    )
+    expect(freshness).toMatchObject({
+      level: 'LIVE',
+      vendorState: 'fresh',
+      checkedAt: '2026-12-15T11:59:00Z',
+      lastSuccessAt: '2026-12-15T11:56:00Z',
+    })
   })
 })

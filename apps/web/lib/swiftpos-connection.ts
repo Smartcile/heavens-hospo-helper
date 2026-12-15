@@ -321,6 +321,49 @@ export function parseSwiftPosVersion(
 /** Health check age before the dashboard warns, in hours (mirrors parking). */
 export const SWIFTPOS_HEALTH_STALE_HOURS = 36
 
+/** Rotation reminder threshold for the stored bearer token (#313). */
+export const SWIFTPOS_TOKEN_ROTATION_DAYS = 90
+
+export interface SwiftPosTokenRotationState {
+  /** Whole days since the token was written; null for a legacy/invalid stamp. */
+  ageDays: number | null
+  /** True when the token is older than the threshold (strictly > days). */
+  stale: boolean
+  message: string
+}
+
+/**
+ * Pure token-rotation age helper (#313). A null/invalid stamp is a legacy row
+ * (or no token) — never "0 days ago". Staleness is strictly greater than the
+ * threshold, so exactly 90 days stays fresh.
+ */
+export function swiftPosTokenRotationState(
+  tokenUpdatedAt: string | Date | null | undefined,
+  now: Date,
+  thresholdDays: number = SWIFTPOS_TOKEN_ROTATION_DAYS,
+): SwiftPosTokenRotationState {
+  const unknown: SwiftPosTokenRotationState = {
+    ageDays: null,
+    stale: false,
+    message: 'UNKNOWN — RE-SAVE THE TOKEN TO START TRACKING',
+  }
+  if (tokenUpdatedAt === null || tokenUpdatedAt === undefined) return unknown
+  const at = tokenUpdatedAt instanceof Date ? tokenUpdatedAt : new Date(tokenUpdatedAt)
+  if (Number.isNaN(at.getTime())) return unknown
+
+  const ageMs = now.getTime() - at.getTime()
+  const ageDays = Math.floor(Math.max(0, ageMs) / 86_400_000)
+  const stale = ageMs > thresholdDays * 86_400_000
+  const age = describeSwiftPosAge(at, now)
+  return {
+    ageDays,
+    stale,
+    message: stale
+      ? `TOKEN IS ${ageDays} DAYS OLD — ROTATE IT (hhh-a → hhh-b)`
+      : `UPDATED ${age ?? 'NOW'}`,
+  }
+}
+
 export const SWIFTPOS_HEALTH_PATH = '/api/health'
 /** `/api/status` is warehouse state (`lastSyncAt`); `limit=1` keeps it cheap. */
 export const SWIFTPOS_STATUS_PATH = '/api/status?limit=1'
@@ -334,6 +377,23 @@ export interface SwiftPosProbeResponse {
 }
 
 export type SwiftPosHealthSource = 'HEALTH' | 'STATUS' | 'NONE'
+
+/** A sanitised per-source summary for the cached health snapshot (#312/#373). */
+export interface SwiftPosHealthSourceSummary {
+  name: string
+  state: string
+  expected: boolean
+  watermarkAt: string | null
+  finishedAt: string | null
+  /**
+   * Sanitised `lastSuccess` mirror (only `finishedAt`) so #373's defensive
+   * `lib/data-health.ts` parser reads the failure/fallback timestamps without
+   * needing the raw vendor row.
+   */
+  lastSuccess?: { finishedAt: string | null } | null
+  /** Derived from a vendor `lastError` — the raw vendor error text is never stored. */
+  hasError: boolean
+}
 
 export interface SwiftPosHealthDetail {
   /** Which vendor endpoint answered — none when both are absent. */
@@ -350,8 +410,15 @@ export interface SwiftPosHealthDetail {
   ok?: boolean | null
   /** `ok: false`, a stale source, or a never-run/unknown source — never green. */
   degraded?: boolean
-  /** Every expected source is `unknown` with a `lastError` (warehouse down). */
+  /** Every expected source is `unknown` with a `hasError` (warehouse down). */
   unreadable?: boolean
+  /**
+   * Sanitised per-source rows from `/api/health` `sources[]` (#312/#373).
+   * Absent when the health body was unavailable — legacy cached snapshots and
+   * the `/api/status` fallback stay unchanged. Raw vendor error text is never
+   * included; `hasError` is the only error signal.
+   */
+  sources?: SwiftPosHealthSourceSummary[]
 }
 
 export const SWIFTPOS_HEALTH_UNAVAILABLE: SwiftPosHealthDetail = {
@@ -427,11 +494,12 @@ export interface SummariseHealthProbeInput {
 }
 
 /** One `/api/health` source row, normalised (camel/Pascal tolerant). */
-interface SwiftPosHealthSourceRow {
+export interface SwiftPosHealthSourceRow {
   name: string
   state: string
   expected: boolean
-  lastError: string | null
+  /** Vendor `lastError` was present — the raw text is never exported or cached. */
+  hasError: boolean
   watermarkAt: string | null
   finishedAt: string | null
 }
@@ -442,8 +510,12 @@ function isoText(value: unknown): string | null {
   return null
 }
 
-/** The `/api/health` `sources` array with each row's verdict + watermark. */
-function parseHealthSources(raw: unknown): SwiftPosHealthSourceRow[] {
+/**
+ * The `/api/health` `sources` array with each row's verdict + watermark.
+ * Exported for the dockets freshness marker (#312); raw vendor error text is
+ * carried for state interpretation only and is never echoed to a client.
+ */
+export function parseHealthSources(raw: unknown): SwiftPosHealthSourceRow[] {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
   const list = pick(raw as Record<string, unknown>, 'sources', 'Sources')
   if (!Array.isArray(list)) return []
@@ -461,7 +533,7 @@ function parseHealthSources(raw: unknown): SwiftPosHealthSourceRow[] {
       // `disabled` sources are configured off, so they are never "expected";
       // an omitted flag means the source should run.
       expected: pick(o, 'expected', 'Expected') !== false && state !== 'disabled',
-      lastError: str(pick(o, 'lastError', 'LastError')) || null,
+      hasError: str(pick(o, 'lastError', 'LastError')) !== '',
       watermarkAt: isoText(pick(o, 'watermarkAt', 'WatermarkAt')),
       finishedAt:
         lastSuccess && typeof lastSuccess === 'object'
@@ -470,6 +542,18 @@ function parseHealthSources(raw: unknown): SwiftPosHealthSourceRow[] {
     })
   }
   return out
+}
+
+/**
+ * Top-level `/api/health` `checkedAt` (camel/Pascal), normalised to a string.
+ * Null when absent or invalid.
+ */
+export function parseHealthCheckedAt(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const value = isoText(pick(raw as Record<string, unknown>, 'checkedAt', 'CheckedAt'))
+  if (!value) return null
+  const ms = new Date(value).getTime()
+  return Number.isNaN(ms) ? null : value
 }
 
 /** Newest parseable timestamp — waterfall age never picks a stale source. */
@@ -517,8 +601,19 @@ export function summariseHealthProbe(input: SummariseHealthProbeInput): SwiftPos
     const expected = sources.filter((source) => source.expected)
     const stale = expected.find((source) => source.state === 'stale')
     const unknownSources = expected.filter((source) => source.state === 'unknown')
-    const unreadableSources = unknownSources.filter((source) => source.lastError !== null)
+    const unreadableSources = unknownSources.filter((source) => source.hasError)
     const unreadable = expected.length > 0 && unreadableSources.length === expected.length
+    // Sanitised per-source snapshot for the dashboard DATA_HEALTH widget (#373):
+    // keep the fields the defensive parser reads; never include raw lastError.
+    const sourceSummaries: SwiftPosHealthSourceSummary[] = sources.map((source) => ({
+      name: source.name,
+      state: source.state,
+      expected: source.expected,
+      watermarkAt: source.watermarkAt,
+      finishedAt: source.finishedAt,
+      lastSuccess: source.finishedAt ? { finishedAt: source.finishedAt } : null,
+      hasError: source.hasError,
+    }))
     // `running` is a live sync in progress, not a failure. A never-run source
     // (`unknown`, even with no lastError) is not fresh, so it degrades too.
     const degraded = ok === false || stale !== undefined || unknownSources.length > 0
@@ -556,7 +651,16 @@ export function summariseHealthProbe(input: SummariseHealthProbeInput): SwiftPos
       message = `HEALTH: OK${ageSuffix}`
     }
 
-    return { source: 'HEALTH', available: true, lastSyncAt, message, ok, degraded, unreadable }
+    return {
+      source: 'HEALTH',
+      available: true,
+      lastSyncAt,
+      message,
+      ok,
+      degraded,
+      unreadable,
+      sources: sourceSummaries,
+    }
   }
 
   if (probeAvailable(input.status)) {

@@ -4,6 +4,7 @@ import {
   SWIFTPOS_HEALTH_UNAVAILABLE,
   SWIFTPOS_IDENTITY_MISSING,
   SWIFTPOS_TOKEN_MAX_LENGTH,
+  SWIFTPOS_TOKEN_ROTATION_DAYS,
   buildSwiftPosHealthSnapshot,
   describeLookupCounts,
   describeSwiftPosAge,
@@ -12,6 +13,8 @@ import {
   normaliseSwiftPosAuthMode,
   normaliseSwiftPosBaseUrl,
   normaliseSwiftPosToken,
+  parseHealthCheckedAt,
+  parseHealthSources,
   parseLookupOptions,
   parseSwiftPosAuthError,
   parseSwiftPosVersion,
@@ -21,6 +24,7 @@ import {
   swiftPosAuthHeaders,
   swiftPosHealthState,
   swiftPosHealthTone,
+  swiftPosTokenRotationState,
   unreachableSwiftPosIdentity,
 } from './swiftpos-connection'
 
@@ -470,6 +474,53 @@ describe('summariseHealthProbe — /api/health with the /api/status fallback', (
     expect(detail.message).not.toContain('connection refused')
   })
 
+  it('exposes a sanitised per-source summary and never the raw lastError text (#312/#373)', () => {
+    const detail = summariseHealthProbe({
+      health: ok({
+        ok: false,
+        sources: [
+          {
+            name: 'warehouse',
+            state: 'fresh',
+            watermarkAt: '2026-11-30T03:56:00Z',
+            lastSuccess: { finishedAt: '2026-11-30T03:55:00Z' },
+          },
+          {
+            name: 'SwiftPOS',
+            state: 'unknown',
+            lastError: 'SECRET vendor connection string',
+            expected: true,
+          },
+        ],
+      }),
+      status: null,
+      now: NOW,
+    })
+
+    expect(detail.sources).toEqual([
+      {
+        name: 'warehouse',
+        state: 'fresh',
+        expected: true,
+        watermarkAt: '2026-11-30T03:56:00Z',
+        finishedAt: '2026-11-30T03:55:00Z',
+        lastSuccess: { finishedAt: '2026-11-30T03:55:00Z' },
+        hasError: false,
+      },
+      {
+        name: 'SwiftPOS',
+        state: 'unknown',
+        expected: true,
+        watermarkAt: null,
+        finishedAt: null,
+        lastSuccess: null,
+        hasError: true,
+      },
+    ])
+    expect(JSON.stringify(detail)).not.toContain('SECRET')
+    expect(JSON.stringify(detail)).not.toContain('lastError')
+  })
+
   it('names only a partially unreadable source as ATTENTION, never UNAVAILABLE', () => {
     const detail = summariseHealthProbe({
       health: ok({
@@ -574,6 +625,7 @@ describe('summariseHealthProbe — /api/health with the /api/status fallback', (
     // The fallback has no vendor verdict — reads keep the old behaviour.
     expect(detail.ok).toBeUndefined()
     expect(detail.degraded).toBeUndefined()
+    expect(detail.sources).toBeUndefined()
   })
 
   it('reports HEALTH: NOT AVAILABLE when both endpoints are absent', () => {
@@ -616,6 +668,100 @@ describe('describeSwiftPosAge', () => {
   it('returns null for missing/invalid timestamps', () => {
     expect(describeSwiftPosAge(null, NOW)).toBeNull()
     expect(describeSwiftPosAge('not a date', NOW)).toBeNull()
+  })
+})
+
+describe('swiftPosTokenRotationState (#313)', () => {
+  const NOW = new Date('2026-12-15T12:00:00Z')
+  const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000)
+
+  it('defaults the reminder threshold to 90 days', () => {
+    expect(SWIFTPOS_TOKEN_ROTATION_DAYS).toBe(90)
+  })
+
+  it('reports a fresh token age without a stale flag', () => {
+    const state = swiftPosTokenRotationState(daysAgo(5), NOW)
+    expect(state.ageDays).toBe(5)
+    expect(state.stale).toBe(false)
+    expect(state.message).toBe('UPDATED 5 DAYS AGO')
+  })
+
+  it('treats exactly 90 days as not stale (stale is strictly > 90)', () => {
+    const state = swiftPosTokenRotationState(daysAgo(90), NOW)
+    expect(state.ageDays).toBe(90)
+    expect(state.stale).toBe(false)
+  })
+
+  it('flags a token older than 90 days with a rotation message', () => {
+    const state = swiftPosTokenRotationState(daysAgo(91), NOW)
+    expect(state.ageDays).toBe(91)
+    expect(state.stale).toBe(true)
+    expect(state.message).toContain('91 DAYS OLD')
+    expect(state.message).toContain('ROTATE')
+  })
+
+  it('returns UNKNOWN (never 0 days) for a null or invalid timestamp', () => {
+    for (const value of [null, undefined, '', 'not a date']) {
+      expect(swiftPosTokenRotationState(value, NOW)).toEqual({
+        ageDays: null,
+        stale: false,
+        message: 'UNKNOWN — RE-SAVE THE TOKEN TO START TRACKING',
+      })
+    }
+  })
+
+  it('honours a custom threshold', () => {
+    expect(swiftPosTokenRotationState(daysAgo(20), NOW, 30).ageDays).toBe(20)
+    expect(swiftPosTokenRotationState(daysAgo(20), NOW, 30).stale).toBe(false)
+    expect(swiftPosTokenRotationState(daysAgo(31), NOW, 30).stale).toBe(true)
+  })
+})
+
+describe('parseHealthSources / parseHealthCheckedAt (#312)', () => {
+  it('normalises the /api/health sources rows and top-level checkedAt', () => {
+    const raw = {
+      checkedAt: '2026-12-15T00:00:00Z',
+      sources: [
+        {
+          name: 'tabletracking',
+          state: 'Fresh',
+          lastError: null,
+          watermarkAt: '2026-12-14T23:58:00Z',
+          lastSuccess: { finishedAt: '2026-12-14T23:59:00Z' },
+        },
+        { Name: 'raw', State: 'stale', LastError: 'ledger down', Expected: false },
+      ],
+    }
+    expect(parseHealthSources(raw)).toEqual([
+      {
+        name: 'tabletracking',
+        state: 'fresh',
+        expected: true,
+        hasError: false,
+        watermarkAt: '2026-12-14T23:58:00Z',
+        finishedAt: '2026-12-14T23:59:00Z',
+      },
+      {
+        name: 'raw',
+        state: 'stale',
+        expected: false,
+        hasError: true,
+        watermarkAt: null,
+        finishedAt: null,
+      },
+    ])
+    expect(parseHealthCheckedAt(raw)).toBe('2026-12-15T00:00:00Z')
+    expect(parseHealthCheckedAt({ CheckedAt: '2026-12-15T00:00:00Z' })).toBe(
+      '2026-12-15T00:00:00Z',
+    )
+  })
+
+  it('tolerates missing/invalid health payloads', () => {
+    expect(parseHealthSources(null)).toEqual([])
+    expect(parseHealthSources({ sources: 'nope' })).toEqual([])
+    expect(parseHealthCheckedAt(null)).toBeNull()
+    expect(parseHealthCheckedAt({ checkedAt: 'not a date' })).toBeNull()
+    expect(parseHealthCheckedAt({ checkedAt: 42 })).toBeNull()
   })
 })
 
