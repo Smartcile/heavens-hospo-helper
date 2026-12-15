@@ -874,7 +874,8 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS clocks (#419)', () => {
     expect(body.clockedIn).toHaveLength(1)
     expect(body.timeClock).toMatchObject({
       status: 'AUTH_FAILED',
-      message: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+      vendorCode: 'AUTH_INVALID',
+      message: 'TIME CLOCK REJECTED THE SWIFTPOS TOKEN — CHECK OR ROTATE IT (AUTH_INVALID)',
     })
     expect(JSON.stringify(body)).not.toContain('Unauthorized')
 
@@ -889,6 +890,33 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS clocks (#419)', () => {
       status: 'UNAVAILABLE',
       message: 'COULD NOT REACH SWIFTDOSNET',
     })
+  })
+
+  it('surfaces a time-clock SCOPE_DENIED while sales keep working and local clocks stay (#427)', async () => {
+    mocks.prisma.timeClock.findMany.mockResolvedValue([CLOCK_ROW])
+    mocks.prisma.shift.findMany.mockResolvedValue([SHIFT_ROW])
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF_ROWS_WITH_CLERKS)
+    mocks.fetchClerkSales.mockResolvedValue({
+      rows: [{ clerkId: 'CL1', label: 'Jane', gross: 100, net: 86.96, receipts: 3 }],
+      totals: { gross: 100, net: 86.96, receipts: 3 },
+      truncated: false,
+    })
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden', 'SCOPE_DENIED'),
+    )
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('OK')
+    expect(body.sales).toMatchObject({ gross: 100 })
+    expect(body.clockedIn).toHaveLength(1)
+    expect(body.clockedIn[0]).toMatchObject({ id: 'c1', source: 'HOSPO' })
+    expect(body.timeClock).toEqual({
+      status: 'AUTH_FAILED',
+      vendorCode: 'SCOPE_DENIED',
+      message: 'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)',
+    })
+    expect(JSON.stringify(body)).not.toContain('Forbidden')
   })
 
   it('keeps the timeclock read when sales fail', async () => {

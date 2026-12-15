@@ -14,6 +14,7 @@
 
 import { resolveStaffRate } from './staff-rate'
 import { shiftPaidHours } from './roster-math'
+import type { SwiftPosVendorAuthCode } from './swiftpos-connection'
 import { localDateKey, localTimeParts, zonedTimeToUtc } from './weather'
 
 /** A clock-in later than shift start + this grace is flagged LATE. */
@@ -58,6 +59,8 @@ export interface LiveStaffTimeClockUnmatchedClerk {
 export interface LiveStaffTimeClockState {
   status: LiveStaffTimeClockStatus
   message?: string | null
+  /** Vendor auth code on an AUTH_FAILED time-clock read (#427, additive). */
+  vendorCode?: SwiftPosVendorAuthCode | null
   touchState?: LiveStaffTouchState | null
   touchNote?: string | null
   fetchedAt?: string | null
@@ -849,6 +852,7 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
 function copyTimeClockState(state: LiveStaffTimeClockState): LiveStaffTimeClockState {
   const out: LiveStaffTimeClockState = { status: state.status }
   if (state.message !== undefined) out.message = state.message ?? null
+  if (state.vendorCode !== undefined) out.vendorCode = state.vendorCode ?? null
   if (state.touchState !== undefined) out.touchState = state.touchState ?? null
   if (state.touchNote !== undefined) out.touchNote = state.touchNote ?? null
   if (state.fetchedAt !== undefined) out.fetchedAt = state.fetchedAt ?? null
@@ -1066,6 +1070,15 @@ function normaliseTimeClockState(raw: unknown): LiveStaffTimeClockState | null {
   if ('message' in raw) {
     state.message =
       typeof raw.message === 'string' && raw.message.trim() ? raw.message.trim() : null
+  }
+  if ('vendorCode' in raw) {
+    const vendorRaw = text(raw.vendorCode).toUpperCase()
+    state.vendorCode =
+      vendorRaw === 'AUTH_REQUIRED' ||
+      vendorRaw === 'AUTH_INVALID' ||
+      vendorRaw === 'SCOPE_DENIED'
+        ? vendorRaw
+        : null
   }
   if ('touchState' in raw) {
     const touchRaw = text(raw.touchState).toLowerCase()

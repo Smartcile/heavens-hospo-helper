@@ -17,7 +17,10 @@ import type {
   LiveStaffTimeClockState,
   LiveStaffView,
 } from '@/lib/live-staff'
-import { SWIFTPOS_STAFF_SYNC_HREF } from '@/lib/swiftpos-timeclock'
+import {
+  SWIFTPOS_STAFF_SYNC_HREF,
+  swiftPosTimeClockAuthMessage,
+} from '@/lib/swiftpos-timeclock'
 
 const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
 
@@ -252,7 +255,7 @@ function TimeClockSection({ view }: { view: LiveStaffView }) {
         {state.status === 'AUTH_FAILED' && (
           <>
             <p className="font-mono text-xs uppercase text-danger">
-              {state.message || 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN'}
+              {state.message || swiftPosTimeClockAuthMessage(state.vendorCode)}
             </p>
             <SettingsLink />
           </>

@@ -311,7 +311,8 @@ describe('loadSwiftPosLiveStaffClocks — read-only live staff clocks (#419)', (
     const auth = await loadSwiftPosLiveStaffClocks(baseArgs())
     expect(auth.timeClock).toMatchObject({
       status: 'AUTH_FAILED',
-      message: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+      vendorCode: 'AUTH_INVALID',
+      message: 'TIME CLOCK REJECTED THE SWIFTPOS TOKEN — CHECK OR ROTATE IT (AUTH_INVALID)',
     })
     expect(JSON.stringify(auth.timeClock)).not.toContain('Unauthorized')
 
@@ -325,6 +326,40 @@ describe('loadSwiftPosLiveStaffClocks — read-only live staff clocks (#419)', (
     })
     expect(JSON.stringify(outage.timeClock)).not.toContain('swift-secret-host')
     expect(JSON.stringify(outage.timeClock)).not.toContain('ECONNREFUSED')
+  })
+
+  it('surfaces SCOPE_DENIED distinctly from a rejected token without leaking host or token (#427)', async () => {
+    const connection = {
+      baseUrl: 'http://swift-secret-host:5080',
+      authMode: 'TOKEN' as const,
+      authToken: 'sdos_TimeClockSecretToken',
+    }
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden', 'SCOPE_DENIED'),
+    )
+    const scoped = await loadSwiftPosLiveStaffClocks(baseArgs({ connection }))
+    expect(scoped.clocks).toEqual([])
+    expect(scoped.timeClock).toEqual({
+      status: 'AUTH_FAILED',
+      vendorCode: 'SCOPE_DENIED',
+      message: 'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)',
+    })
+    const serialised = JSON.stringify(scoped)
+    expect(serialised).not.toContain('swift-secret-host')
+    expect(serialised).not.toContain('sdos_TimeClockSecretToken')
+    expect(serialised).not.toContain('Forbidden')
+  })
+
+  it('maps an auth failure with no vendor code to the generic token message (#427)', async () => {
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', null),
+    )
+    const auth = await loadSwiftPosLiveStaffClocks(baseArgs())
+    expect(auth.timeClock).toEqual({
+      status: 'AUTH_FAILED',
+      vendorCode: null,
+      message: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+    })
   })
 
   it('does not cache a vendor failure', async () => {

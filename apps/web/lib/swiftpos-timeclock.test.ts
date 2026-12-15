@@ -9,6 +9,7 @@ import {
   parseTimeClockReport,
   parseWallClockInstant,
   planTimeClockImport,
+  swiftPosTimeClockAuthMessage,
   validateTimeClockRange,
   workedMinutesFromSpan,
   type ExistingTimeClockImportRow,
@@ -655,5 +656,27 @@ describe('validateTimeClockRange', () => {
       ok: false,
       error: 'DATE RANGE TOO WIDE — MAX 366 DAYS',
     })
+  })
+})
+
+describe('swiftPosTimeClockAuthMessage (#427)', () => {
+  it('maps each vendor auth code to distinct operator copy', () => {
+    expect(swiftPosTimeClockAuthMessage('SCOPE_DENIED')).toBe(
+      'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)',
+    )
+    expect(swiftPosTimeClockAuthMessage('AUTH_INVALID')).toBe(
+      'TIME CLOCK REJECTED THE SWIFTPOS TOKEN — CHECK OR ROTATE IT (AUTH_INVALID)',
+    )
+    expect(swiftPosTimeClockAuthMessage('AUTH_REQUIRED')).toBe(
+      'TIME CLOCK REQUIRES A SWIFTPOS TOKEN — SET IT IN SETTINGS → SWIFT POS (AUTH_REQUIRED)',
+    )
+  })
+
+  it('falls back to the shared generic token message for null / unknown codes', () => {
+    expect(swiftPosTimeClockAuthMessage(null)).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(swiftPosTimeClockAuthMessage(undefined)).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+    expect(
+      swiftPosTimeClockAuthMessage('SOMETHING_ELSE' as Parameters<typeof swiftPosTimeClockAuthMessage>[0]),
+    ).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
   })
 })

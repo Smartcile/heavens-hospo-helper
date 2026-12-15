@@ -15,12 +15,67 @@
 // and network work.
 
 import { classifyBreakMinutes } from './nz-payroll'
+import {
+  SWIFTPOS_AUTH_FAILED_MESSAGE,
+  type SwiftPosVendorAuthCode,
+} from './swiftpos-connection'
 import { localDateKey, localTimeParts, zonedTimeToUtc } from './weather'
 
 export const SWIFTPOS_TIMECLOCK_NO_LIVE_MESSAGE = 'NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)'
 export const SWIFTPOS_TIMECLOCK_NO_COMMITTED_MESSAGE =
   'NO COMMITTED CLOCKS YET — COMMIT IN TOUCH (POS KEY #145)'
 export const SWIFTPOS_STAFF_SYNC_HREF = '/admin/settings?tab=swiftpos'
+
+// ── Vendor auth-code copy (#427) ───────────────────────────────────────
+// A time-clock 401/403 is surfaced with the vendor's reason so an operator is
+// not told to check a token that still authenticates sales, lookups and staff
+// sync. Unknown / missing codes keep the shared generic message.
+
+export const SWIFTPOS_TIMECLOCK_SCOPE_DENIED_MESSAGE =
+  'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)'
+export const SWIFTPOS_TIMECLOCK_AUTH_INVALID_MESSAGE =
+  'TIME CLOCK REJECTED THE SWIFTPOS TOKEN — CHECK OR ROTATE IT (AUTH_INVALID)'
+export const SWIFTPOS_TIMECLOCK_AUTH_REQUIRED_MESSAGE =
+  'TIME CLOCK REQUIRES A SWIFTPOS TOKEN — SET IT IN SETTINGS → SWIFT POS (AUTH_REQUIRED)'
+
+/** Operator copy for the vendor auth code on the SwiftPOS time-clock read. */
+export function swiftPosTimeClockAuthMessage(
+  code: SwiftPosVendorAuthCode | null | undefined,
+): string {
+  if (code === 'SCOPE_DENIED') return SWIFTPOS_TIMECLOCK_SCOPE_DENIED_MESSAGE
+  if (code === 'AUTH_INVALID') return SWIFTPOS_TIMECLOCK_AUTH_INVALID_MESSAGE
+  if (code === 'AUTH_REQUIRED') return SWIFTPOS_TIMECLOCK_AUTH_REQUIRED_MESSAGE
+  return SWIFTPOS_AUTH_FAILED_MESSAGE
+}
+
+export type SwiftPosTimeClockFailureState = 'AUTH_FAILED' | 'NOT_AVAILABLE' | 'UNAVAILABLE'
+
+/**
+ * HTTP 200 failure envelope for `GET /api/admin/swiftpos/timeclock` (#427).
+ * Returning 200 keeps a proxy/edge from replacing the JSON body with its own
+ * error page; `state` carries the diagnosis.
+ */
+export interface SwiftPosTimeClockFailureResponse {
+  state: SwiftPosTimeClockFailureState
+  error: string
+  authFailed?: true
+  vendorCode?: SwiftPosVendorAuthCode
+}
+
+const TIMECLOCK_FAILURE_STATES: readonly string[] = [
+  'AUTH_FAILED',
+  'NOT_AVAILABLE',
+  'UNAVAILABLE',
+]
+
+export function isSwiftPosTimeClockFailureResponse(
+  raw: unknown,
+): raw is SwiftPosTimeClockFailureResponse {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const record = raw as Record<string, unknown>
+  if (record.authFailed === true) return true
+  return typeof record.state === 'string' && TIMECLOCK_FAILURE_STATES.includes(record.state)
+}
 
 export type SwiftPosTouchState = 'live' | 'snapshot' | 'unavailable' | 'unknown'
 export type SwiftPosClockRowSource = 'live' | 'snapshot' | 'committed'

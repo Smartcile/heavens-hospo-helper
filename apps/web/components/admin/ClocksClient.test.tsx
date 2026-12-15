@@ -53,9 +53,12 @@ const EMPTY_SWIFTPOS: SwiftPosTimeClockResponse = {
   },
 }
 
-type MockReply = { __reply: true; status: number; body: unknown }
+type MockReply = { __reply: true; status: number; body: unknown; rawText?: string }
 function reply(status: number, body: unknown): MockReply {
   return { __reply: true, status, body }
+}
+function rawReply(status: number, rawText: string): MockReply {
+  return { __reply: true, status, body: null, rawText }
 }
 function isReply(value: unknown): value is MockReply {
   return Boolean(value && typeof value === 'object' && (value as MockReply).__reply === true)
@@ -67,13 +70,23 @@ function mockFetch(routes: Record<string, unknown>) {
     const hit = Object.entries(routes).find(([key]) => u.includes(key))
     const value = hit ? hit[1] : []
     if (isReply(value)) {
+      const rawText = value.rawText ?? JSON.stringify(value.body)
       return {
         ok: value.status >= 200 && value.status < 300,
         status: value.status,
-        json: async () => value.body,
+        text: async () => rawText,
+        json: async () => {
+          if (value.rawText !== undefined) throw new Error('NOT JSON')
+          return value.body
+        },
       } as Response
     }
-    return { ok: true, status: 200, json: async () => value } as Response
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(value),
+      json: async () => value,
+    } as Response
   })
 }
 
@@ -516,19 +529,26 @@ describe('ClocksClient', () => {
             await new Promise<void>((resolve) => {
               releaseSecond = resolve
             })
+            const body = {
+              ...EMPTY_SWIFTPOS,
+              import: { ...EMPTY_SWIFTPOS.import, committed: 1, created: 1 },
+            }
             return {
               ok: true,
               status: 200,
-              json: async () => ({
-                ...EMPTY_SWIFTPOS,
-                import: { ...EMPTY_SWIFTPOS.import, committed: 1, created: 1 },
-              }),
+              text: async () => JSON.stringify(body),
+              json: async () => body,
             } as Response
           }
-          return { ok: true, status: 200, json: async () => EMPTY_SWIFTPOS } as Response
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify(EMPTY_SWIFTPOS),
+            json: async () => EMPTY_SWIFTPOS,
+          } as Response
         }
         if (u.includes('/api/admin/timeclock?')) localCalls += 1
-        return { ok: true, status: 200, json: async () => [] } as Response
+        return { ok: true, status: 200, text: async () => '[]', json: async () => [] } as Response
       })
 
       render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
@@ -571,9 +591,14 @@ describe('ClocksClient', () => {
         const u = String(url)
         if (u.includes('/api/admin/swiftpos/timeclock')) {
           swiftPosCalls += 1
-          return { ok: true, status: 200, json: async () => EMPTY_SWIFTPOS } as Response
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify(EMPTY_SWIFTPOS),
+            json: async () => EMPTY_SWIFTPOS,
+          } as Response
         }
-        return { ok: true, status: 200, json: async () => [] } as Response
+        return { ok: true, status: 200, text: async () => '[]', json: async () => [] } as Response
       })
 
       render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
@@ -615,5 +640,76 @@ describe('ClocksClient', () => {
 
     expect(await screen.findByText(/UNMATCHED CLERKS — 1/)).toBeDefined()
     expect(screen.getByText(/MISSING CLERK NUMBER — MYSTERY PERSON/)).toBeDefined()
+  })
+
+  it('shows the vendor scope message from a 200 failure envelope and keeps local clocks (#427)', async () => {
+    mockFetch(
+      routes(
+        [row],
+        [],
+        reply(200, {
+          state: 'AUTH_FAILED',
+          error: 'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)',
+          authFailed: true,
+          vendorCode: 'SCOPE_DENIED',
+        }),
+      ),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('AUTH FAILED')).toBeDefined()
+    expect(
+      screen.getByText('TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)'),
+    ).toBeDefined()
+    expect(screen.getByText(/LOCAL HOSPO CLOCKS ARE UNAFFECTED/)).toBeDefined()
+    await waitFor(() => {
+      expect(screen.getByText(/LIAM HEAVEN/)).toBeDefined()
+    })
+  })
+
+  it('prefers the vendor code copy on a legacy 502 JSON auth failure (#427)', async () => {
+    mockFetch(
+      routes(
+        [],
+        [],
+        reply(502, {
+          error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+          authFailed: true,
+          vendorCode: 'AUTH_INVALID',
+        }),
+      ),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('AUTH FAILED')).toBeDefined()
+    expect(
+      screen.getByText('TIME CLOCK REJECTED THE SWIFTPOS TOKEN — CHECK OR ROTATE IT (AUTH_INVALID)'),
+    ).toBeDefined()
+  })
+
+  it('shows a proxy-rejected message for a non-JSON 502 HTML page and never renders raw HTML (#427)', async () => {
+    mockFetch(
+      routes(
+        [row],
+        [],
+        rawReply(502, '<html><body><h1>Bad gateway</h1><p>cloudflare</p></body></html>'),
+      ),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('UNAVAILABLE')).toBeDefined()
+    expect(
+      screen.getByText(
+        'SWIFTDOSNET REJECTED THE REQUEST (502 — PROXY ERROR PAGE) — CHECK THE TOKEN AND ITS SCOPE',
+      ),
+    ).toBeDefined()
+    expect(screen.queryByText(/Bad gateway/)).toBeNull()
+    expect(screen.queryByText(/cloudflare/i)).toBeNull()
+    await waitFor(() => {
+      expect(screen.getByText(/LIAM HEAVEN/)).toBeDefined()
+    })
   })
 })
