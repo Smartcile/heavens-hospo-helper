@@ -604,6 +604,43 @@ dashboard header clock back. Location filter chips are client-side and saved
 per user in `Staff.dashboardLayout.settings.swiftposSales.locations` (empty =
 all), including on a settings-only layout save.
 
+### Dashboard sales vs budget pace (#370)
+
+The same route with `?pace=1` feeds the dashboard **SALES VS BUDGET** widget
+(`SALES_PACE`, half-width). It keeps the #315 guard order and adds a second
+vendor read — `GET /api/analytics/sales?groupBy=hour&from=<today>&to=<today>` —
+cached separately in the same ~60 s #374 cache (key = venue + date +
+`groupBy=hour` + non-secret connection fingerprint, success-only, single-flight,
+`?refresh=1` bypasses both reads; a plain summary request makes no hourly call).
+A plain-half failure is honest: one read failing (or an hourly `groupBy` that is
+not `hour`) returns 200 `OK` with `partial: true` — hourly failure keeps
+location rows/totals with `hourOk: false` and an empty hourly array; location
+failure fills totals from the hourly vendor totals with `locationPartial: true`
+and empty rows. Only both failing returns the #315 `AUTH_FAILED` / `ERROR` /
+502 states. The payload adds `pace: { hourly, hourTruncated, hourPartial,
+hourOk, locationPartial, currentHour, nowClock, elapsedFraction,
+tradingDayStart, budgetAccess, budget }`.
+
+Today's budgeted `REVENUE` comes from local `BudgetDay` +
+`BudgetDayAllocation` rows, **scoped to the resolved venue**
+(`period: { venueId, deletedAt: null }`) and live `REVENUE` categories, and is
+gated separately by `canAccessAtVenue(session, venueId,
+'performance.budget.view')`; without that grant `budgetAccess: false` and
+`budget: null` (sales still shown), a missing day is `budget: null`, and a
+budget read error degrades to null without failing the route. Pace is a stated
+approximation: expected-to-date = budget × elapsed fraction of the 24 h venue
+trading day from `Venue.swiftPosTradingDayStart` (linear — it overstates
+expected revenue early when trade is evening-heavy); variance $/% compare
+GST-inclusive gross sales against expected-to-date with a ±5% ON TRACK band.
+The widget plots `groupBy=hour` rows as 24 bars with the current venue-local
+hour highlighted, shows COMPLETE/PARTIAL/TRUNCATED + LAST UPDATED, and runs on
+the venue's `swiftPosSalesRefreshMinutes` cadence through the #374 coordinator
+(paused when hidden; manual REFRESH sends `?pace=1&refresh=1`; last good data
+kept on failure). Hidden in the grid and CUSTOMIZE without
+`ops.inventory.view`; ADMIN ALL VENUES sees SELECT A VENUE. Read-only: no
+schema change, no SwiftPOS writes. Same-weekday-last-week hourly comparison is
+deferred (it would add a third vendor call).
+
 ---
 
 ## 7 · HHH setup

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   resolveSwiftPosIdentity: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn() },
+    budgetDay: { findFirst: vi.fn() },
   },
 }))
 
@@ -126,6 +127,54 @@ const LOOKUP_CHECK = {
   },
 }
 
+const HOUR_ROWS = [
+  {
+    key: '9',
+    label: '09:00',
+    gross: 600,
+    net: 521.74,
+    gst: 78.26,
+    receipts: 20,
+    qty: 40,
+    avg: 30,
+  },
+  {
+    key: '14',
+    label: '14:00',
+    gross: 800,
+    net: 695.65,
+    gst: 104.35,
+    receipts: 30,
+    qty: 60,
+    avg: 26.67,
+  },
+]
+
+const HOUR_REPORT = {
+  groupBy: 'hour',
+  rows: HOUR_ROWS,
+  totals: {
+    gross: 1400,
+    net: 1217.39,
+    gst: 182.61,
+    receipts: 50,
+    qty: 100,
+    avg: 28,
+  },
+  truncated: false,
+  groupByMismatch: false,
+}
+
+const BUDGET_DAY = {
+  id: 'bd-1',
+  date: new Date('2026-12-15T00:00:00.000Z'),
+  allocations: [
+    { amount: 900, category: { name: 'REVENUE' } },
+    { amount: 100, category: { name: 'revenue' } },
+    { amount: 400, category: { name: 'BEVERAGE' } },
+  ],
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   resetSwiftPosRouteCaches()
@@ -137,6 +186,7 @@ beforeEach(() => {
   mocks.canAccessAtVenue.mockResolvedValue(true)
   mocks.resolveSwiftPosIdentity.mockResolvedValue(OK_IDENTITY)
   mocks.fetchGroupedSales.mockResolvedValue(REPORT)
+  mocks.prisma.budgetDay.findFirst.mockResolvedValue(null)
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
     Promise.resolve(venue(where.id, { swiftPosLastCheck: LOOKUP_CHECK })),
   )
@@ -525,5 +575,308 @@ describe('GET /api/admin/swiftpos/sales/summary cache (#374)', () => {
       expect(text).not.toContain(tokenB)
       expect(text).not.toContain('http://swift-')
     }
+  })
+})
+
+describe('GET /api/admin/swiftpos/sales/summary?pace=1 (#370)', () => {
+  const url = '/api/admin/swiftpos/sales/summary'
+
+  beforeEach(() => {
+    mocks.fetchGroupedSales.mockImplementation(
+      (_conn: unknown, query: { groupBy: string }) =>
+        Promise.resolve(query.groupBy === 'hour' ? HOUR_REPORT : REPORT),
+    )
+  })
+
+  it('adds hourly rows, venue clock/elapsed fraction and the venue-scoped budget', async () => {
+    mocks.prisma.budgetDay.findFirst.mockResolvedValue(BUDGET_DAY)
+
+    const res = await GET(request(`${url}?pace=1`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.date).toBe('2026-12-15')
+    expect(body.rows).toEqual(ROWS)
+    expect(body.totals).toEqual(REPORT.totals)
+    expect(body.truncated).toBe(false)
+    expect(body.partial).toBe(false)
+    expect(body.complete).toBe(true)
+
+    expect(body.pace).toMatchObject({
+      hourly: HOUR_ROWS,
+      hourTruncated: false,
+      hourPartial: false,
+      hourOk: true,
+      locationPartial: false,
+      currentHour: 14,
+      nowClock: '14:00',
+      tradingDayStart: '06:00',
+      budgetAccess: true,
+      budget: { date: '2026-12-15', amount: 1000 },
+    })
+    expect(body.pace.elapsedFraction).toBeCloseTo(1 / 3, 10)
+
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
+      { groupBy: 'location', from: '2026-12-15', to: '2026-12-15' },
+    )
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
+      { groupBy: 'hour', from: '2026-12-15', to: '2026-12-15' },
+    )
+    expect(mocks.canAccessAtVenue).toHaveBeenCalledWith(
+      expect.anything(),
+      'A',
+      'performance.budget.view',
+    )
+    expect(mocks.prisma.budgetDay.findFirst).toHaveBeenCalledWith({
+      where: {
+        date: new Date('2026-12-15T00:00:00.000Z'),
+        period: { venueId: 'A', deletedAt: null },
+      },
+      include: {
+        allocations: {
+          where: { category: { deletedAt: null } },
+          include: { category: { select: { name: true } } },
+        },
+      },
+    })
+  })
+
+  it('omits the budget block without performance.budget.view but still returns sales + hourly', async () => {
+    mocks.canAccessAtVenue.mockImplementation((_session: unknown, _venueId: string, key: string) =>
+      Promise.resolve(key === 'ops.inventory.view'),
+    )
+
+    const res = await GET(request(`${url}?pace=1`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.totals).toEqual(REPORT.totals)
+    expect(body.pace.hourly).toEqual(HOUR_ROWS)
+    expect(body.pace.budgetAccess).toBe(false)
+    expect(body.pace.budget).toBeNull()
+    expect(mocks.prisma.budgetDay.findFirst).not.toHaveBeenCalled()
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns a null budget when the venue has no budget day for today', async () => {
+    mocks.prisma.budgetDay.findFirst.mockResolvedValue(null)
+    const res = await GET(request(`${url}?pace=1`))
+    const body = await res.json()
+    expect(body.state).toBe('OK')
+    expect(body.pace.budgetAccess).toBe(true)
+    expect(body.pace.budget).toBeNull()
+  })
+
+  it('degrades a budget read failure to null without failing the sales route', async () => {
+    mocks.prisma.budgetDay.findFirst.mockRejectedValue(new Error('db down'))
+    const res = await GET(request(`${url}?pace=1`))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.totals).toEqual(REPORT.totals)
+    expect(body.pace.budgetAccess).toBe(true)
+    expect(body.pace.budget).toBeNull()
+  })
+
+  it('scopes budget + permission checks to the manager active venue', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+    mocks.prisma.budgetDay.findFirst.mockResolvedValue(BUDGET_DAY)
+
+    const res = await GET(
+      request(`${url}?pace=1`, { 'admin-active-venue': 'B' }),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.venueId).toBe('B')
+    expect(mocks.canAccessAtVenue).toHaveBeenCalledWith(
+      expect.anything(),
+      'B',
+      'ops.inventory.view',
+    )
+    expect(mocks.canAccessAtVenue).toHaveBeenCalledWith(
+      expect.anything(),
+      'B',
+      'performance.budget.view',
+    )
+    expect(mocks.prisma.budgetDay.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          date: new Date('2026-12-15T00:00:00.000Z'),
+          period: { venueId: 'B', deletedAt: null },
+        },
+      }),
+    )
+  })
+
+  it('ALL VENUES stays SELECT_VENUE with no vendor or budget read', async () => {
+    const res = await GET(
+      request(`${url}?pace=1`, { 'admin-active-venue': 'all' }),
+    )
+    const body = await res.json()
+    expect(body.state).toBe('SELECT_VENUE')
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+    expect(mocks.prisma.budgetDay.findFirst).not.toHaveBeenCalled()
+    expect(mocks.resolveSwiftPosIdentity).not.toHaveBeenCalled()
+  })
+
+  it('caches location and hour separately, reuses both and refetches both on refresh=1', async () => {
+    mocks.prisma.budgetDay.findFirst.mockResolvedValue(BUDGET_DAY)
+
+    const first = await GET(request(`${url}?pace=1`))
+    const firstBody = await first.json()
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+    expect(firstBody.cached).toBe(false)
+
+    const second = await GET(request(`${url}?pace=1`))
+    const secondBody = await second.json()
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+    expect(secondBody.cached).toBe(true)
+    expect(secondBody.fetchedAt).toBe(firstBody.fetchedAt)
+    expect(secondBody.pace.hourly).toEqual(firstBody.pace.hourly)
+
+    const refreshed = await GET(request(`${url}?pace=1&refresh=1`))
+    const refreshedBody = await refreshed.json()
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(4)
+    expect(refreshedBody.cached).toBe(false)
+    expect(refreshedBody.state).toBe('OK')
+
+    await GET(request(`${url}?pace=1`))
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(4)
+  })
+
+  it('reuses a location cache entry from a plain summary request', async () => {
+    await GET(request(url))
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.budgetDay.findFirst).not.toHaveBeenCalled()
+
+    await GET(request(`${url}?pace=1`))
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchGroupedSales).toHaveBeenLastCalledWith(
+      expect.any(Object),
+      { groupBy: 'hour', from: '2026-12-15', to: '2026-12-15' },
+    )
+    expect(mocks.prisma.budgetDay.findFirst).toHaveBeenCalledTimes(1)
+  })
+
+  it('handles a failed hourly read as PARTIAL with the location totals intact', async () => {
+    mocks.fetchGroupedSales.mockImplementation(
+      (_conn: unknown, query: { groupBy: string }) =>
+        query.groupBy === 'hour'
+          ? Promise.reject(new SwiftPosHttpError(503, 'SwiftDOSnet returned 503'))
+          : Promise.resolve(REPORT),
+    )
+    mocks.prisma.budgetDay.findFirst.mockResolvedValue(BUDGET_DAY)
+
+    const res = await GET(request(`${url}?pace=1`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.totals).toEqual(REPORT.totals)
+    expect(body.rows).toEqual(ROWS)
+    expect(body.partial).toBe(true)
+    expect(body.complete).toBe(false)
+    expect(body.pace).toMatchObject({
+      hourly: [],
+      hourOk: false,
+      hourPartial: true,
+      locationPartial: false,
+      budgetAccess: true,
+      budget: { date: '2026-12-15', amount: 1000 },
+    })
+  })
+
+  it('handles a failed location read as PARTIAL using the hourly totals', async () => {
+    mocks.fetchGroupedSales.mockImplementation(
+      (_conn: unknown, query: { groupBy: string }) =>
+        query.groupBy === 'hour'
+          ? Promise.resolve(HOUR_REPORT)
+          : Promise.reject(new SwiftPosHttpError(503, 'SwiftDOSnet returned 503')),
+    )
+
+    const res = await GET(request(`${url}?pace=1`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.rows).toEqual([])
+    expect(body.totals).toEqual(HOUR_REPORT.totals)
+    expect(body.partial).toBe(true)
+    expect(body.complete).toBe(false)
+    expect(body.pace).toMatchObject({
+      hourly: HOUR_ROWS,
+      hourOk: true,
+      hourPartial: false,
+      locationPartial: true,
+      budgetAccess: true,
+      budget: null,
+    })
+  })
+
+  it('errors only when both reads fail, preferring an AUTH_FAILED mapping', async () => {
+    mocks.fetchGroupedSales.mockRejectedValue(
+      new SwiftPosHttpError(503, 'SwiftDOSnet returned 503 Service Unavailable'),
+    )
+    const outage = await GET(request(`${url}?pace=1`))
+    const outageBody = await outage.json()
+    expect(outage.status).toBe(502)
+    expect(outageBody.state).toBe('ERROR')
+    expect(outageBody.error).toContain('COULD NOT REACH SWIFTDOSNET')
+    expect(outageBody).not.toHaveProperty('pace')
+
+    mocks.fetchGroupedSales.mockImplementation(
+      (_conn: unknown, query: { groupBy: string }) =>
+        query.groupBy === 'location'
+          ? Promise.reject(new SwiftPosHttpError(401, 'SwiftDOSnet returned 401', 'AUTH_INVALID'))
+          : Promise.reject(new SwiftPosHttpError(503, 'SwiftDOSnet returned 503')),
+    )
+    resetSwiftPosRouteCaches()
+    const auth = await GET(request(`${url}?pace=1`))
+    const authBody = await auth.json()
+    expect(auth.status).toBe(200)
+    expect(authBody.state).toBe('AUTH_FAILED')
+    expect(authBody.authFailed).toBe(true)
+    expect(authBody.vendorCode).toBe('AUTH_INVALID')
+  })
+
+  it('keeps NOT_CONFIGURED and identity-blocked AUTH_FAILED ahead of hourly + budget reads', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValueOnce(venue('A', { swiftPosBaseUrl: null }))
+    const notConfigured = await GET(request(`${url}?pace=1`))
+    const notConfiguredBody = await notConfigured.json()
+    expect(notConfiguredBody.state).toBe('NOT_CONFIGURED')
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+    expect(mocks.prisma.budgetDay.findFirst).not.toHaveBeenCalled()
+
+    mocks.resolveSwiftPosIdentity.mockResolvedValueOnce(MISMATCH_IDENTITY)
+    const blocked = await GET(request(`${url}?pace=1`))
+    const blockedBody = await blocked.json()
+    expect(blockedBody.state).toBe('AUTH_FAILED')
+    expect(blockedBody.error).toBe('NOT A SWIFTDOSNET ENDPOINT')
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+    expect(mocks.prisma.budgetDay.findFirst).not.toHaveBeenCalled()
+  })
+
+  it('marks the hourly half partial on groupBy contract drift instead of charting wrong rows', async () => {
+    mocks.fetchGroupedSales.mockImplementation(
+      (_conn: unknown, query: { groupBy: string }) =>
+        Promise.resolve(
+          query.groupBy === 'hour'
+            ? { ...HOUR_REPORT, groupBy: 'day', groupByMismatch: true }
+            : REPORT,
+        ),
+    )
+    const res = await GET(request(`${url}?pace=1`))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.partial).toBe(true)
+    expect(body.pace.hourOk).toBe(false)
+    expect(body.pace.hourly).toEqual([])
+    expect(body.totals).toEqual(REPORT.totals)
   })
 })

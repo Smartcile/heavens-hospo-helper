@@ -701,9 +701,10 @@ describe('DashboardClient — refresh coordinator (#374)', () => {
     await flush()
     // The dockets source waits for the widgets payload's SwiftPOS config before
     // fetching, and the widgets request never settles in this test. The live
-    // staff (#369) and sales summary (#315) sources are non-blocking and launch
-    // immediately alongside the three blocking live sources.
-    expect(liveSignals).toHaveLength(5)
+    // staff (#369), sales summary (#315) and sales pace (#370) sources are
+    // non-blocking and launch immediately alongside the three blocking live
+    // sources.
+    expect(liveSignals).toHaveLength(6)
     expect(liveSignals.every((signal) => !signal.aborted)).toBe(true)
 
     unmount()
@@ -1320,6 +1321,226 @@ describe('DashboardClient — SwiftPOS sales-by-location widget source (#315)', 
     expect(summaryUrls).toHaveLength(2)
     expect(summaryUrls[1]).toBe('/api/admin/swiftpos/sales/summary?refresh=1')
     expect(screen.getAllByText('MAIN BAR').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('REFRESH FAILED — SHOWING 09:05 DATA').length).toBeGreaterThan(0)
+    expect(screen.queryByText('LOADING')).toBeNull()
+  })
+})
+
+describe('DashboardClient — sales vs budget pace widget source (#370)', () => {
+  function setVisibility(value: 'visible' | 'hidden') {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+  }
+
+  const PACE_VIEW = {
+    venueId: 'v1',
+    venueName: 'TEST VENUE',
+    date: '2026-12-15',
+    timezone: 'UTC',
+    tradingDay: {
+      date: '2026-12-15',
+      start: '06:00',
+      label: 'TRADING DAY 2026-12-15 · 06:00–06:00',
+    },
+    fetchedAt: '2026-12-15T09:05:00.000Z',
+    cached: false,
+    refreshMinutes: 5,
+    rows: [],
+    totals: {
+      gross: 5000,
+      net: 4347.83,
+      gst: 652.17,
+      receipts: 100,
+      qty: 120,
+      avg: 50,
+    },
+    locationOptions: [],
+    truncated: false,
+    partial: false,
+    complete: true,
+    pace: {
+      hourly: [
+        { key: '9', label: '09', gross: 200, net: 173.91, gst: 26.09, receipts: 4, qty: 6, avg: 50 },
+        { key: '12', label: '12', gross: 400, net: 347.83, gst: 52.17, receipts: 8, qty: 12, avg: 50 },
+      ],
+      hourTruncated: false,
+      hourPartial: false,
+      hourOk: true,
+      locationPartial: false,
+      currentHour: 12,
+      nowClock: '12:00',
+      elapsedFraction: 0.5,
+      tradingDayStart: '06:00',
+      budgetAccess: true,
+      budget: { date: '2026-12-15', amount: 8000 },
+    },
+  }
+
+  function paceFetch(options: {
+    order: string[]
+    hiddenOverride?: string[]
+    summary: () => { status: number; body: unknown }
+  }) {
+    const hidden =
+      options.hiddenOverride ??
+      DASHBOARD_WIDGETS.filter((w) => !options.order.includes(w.id)).map((w) => w.id)
+    const paceUrls: string[] = []
+    const fn = vi.fn((url: string) => {
+      const u = String(url)
+      const respond = (status: number, body: unknown) =>
+        Promise.resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          json: () => Promise.resolve(body),
+        })
+      if (u.includes('/api/admin/dashboard/layout')) {
+        return respond(200, { order: options.order, hidden })
+      }
+      if (u.includes('/api/admin/dashboard/widgets')) return respond(200, { swiftPosHealth: null })
+      if (u.includes('/api/admin/swiftpos/sales/summary')) {
+        if (u.includes('pace=1')) {
+          paceUrls.push(u)
+          const next = options.summary()
+          return respond(next.status, next.body)
+        }
+        return respond(200, SUMMARY_NOT_CONFIGURED)
+      }
+      if (u.includes('/api/admin/dashboard/live-staff')) return respond(403, {})
+      if (u.includes('/api/admin/overdue')) return respond(200, OVERDUE)
+      if (u.endsWith('/api/admin/dashboard')) return respond(200, STATS)
+      return respond(200, null)
+    })
+    return { fn, paceUrls }
+  }
+
+  async function flush() {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  }
+
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 15, 9, 5, 0))
+    setVisibility('visible')
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    setVisibility('visible')
+  })
+
+  it('renders the pace widget, polls on its cadence and forces refresh=1 on manual REFRESH', async () => {
+    const { fn, paceUrls } = paceFetch({
+      order: ['SALES_PACE'],
+      summary: () => ({ status: 200, body: { state: 'OK', ...PACE_VIEW, refreshMinutes: 2 } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    expect(screen.getByText('SALES VS BUDGET')).toBeTruthy()
+    expect(screen.getByText('$5000.00')).toBeTruthy()
+    expect(screen.getByText('$8000.00')).toBeTruthy()
+    expect(screen.getByText('AHEAD')).toBeTruthy()
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+    expect(paceUrls).toEqual(['/api/admin/swiftpos/sales/summary?pace=1'])
+
+    // The pace source honours the venue refreshMinutes (2 min here).
+    await advance(60_000)
+    expect(paceUrls).toHaveLength(1)
+    await advance(60_000)
+    expect(paceUrls).toHaveLength(2)
+    expect(paceUrls[1]).toBe('/api/admin/swiftpos/sales/summary?pace=1')
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /REFRESH/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(paceUrls).toHaveLength(3)
+    expect(paceUrls[2]).toBe('/api/admin/swiftpos/sales/summary?pace=1&refresh=1')
+  })
+
+  it('hides the pace widget from the grid and CUSTOMIZE without ops.inventory.view and never fetches it', async () => {
+    const { fn, paceUrls } = paceFetch({
+      order: ['ATTENTION', 'SALES_PACE'],
+      summary: () => ({ status: 200, body: { state: 'OK', ...PACE_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" unavailableWidgetIds={['SALES_PACE']} />)
+    await flush()
+
+    expect(screen.queryByText('SALES VS BUDGET')).toBeNull()
+    expect(paceUrls).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    expect(screen.queryByRole('button', { name: /SALES VS BUDGET/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /ATTENTION NEEDED/ })).toBeTruthy()
+  })
+
+  it('lists SALES VS BUDGET in CUSTOMIZE when available', async () => {
+    const { fn } = paceFetch({
+      order: ['ATTENTION'],
+      summary: () => ({ status: 200, body: { state: 'OK', ...PACE_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+
+    fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+    expect(screen.getByRole('button', { name: /SALES VS BUDGET/ })).toBeTruthy()
+  })
+
+  it('skips polling the pace route while the widget is hidden in CUSTOMIZE', async () => {
+    const { fn, paceUrls } = paceFetch({
+      order: ['ATTENTION', 'SALES_PACE'],
+      hiddenOverride: DASHBOARD_WIDGETS.filter((w) => w.id !== 'ATTENTION').map((w) => w.id),
+      summary: () => ({ status: 200, body: { state: 'OK', ...PACE_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    await flush()
+    expect(paceUrls).toHaveLength(0)
+    expect(screen.queryByText('SALES VS BUDGET')).toBeNull()
+
+    await advance(300_000)
+    expect(paceUrls).toHaveLength(0)
+  })
+
+  it('keeps the last good pace data and shows a warning after a failed refresh', async () => {
+    let fail = false
+    const { fn, paceUrls } = paceFetch({
+      order: ['SALES_PACE'],
+      summary: () =>
+        fail
+          ? { status: 502, body: { state: 'ERROR', error: 'COULD NOT REACH SWIFTDOSNET' } }
+          : { status: 200, body: { state: 'OK', ...PACE_VIEW } },
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    expect(screen.getByText('$5000.00')).toBeTruthy()
+
+    fail = true
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /REFRESH/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(paceUrls).toHaveLength(2)
+    expect(paceUrls[1]).toBe('/api/admin/swiftpos/sales/summary?pace=1&refresh=1')
+    expect(screen.getByText('$5000.00')).toBeTruthy()
     expect(screen.getAllByText('REFRESH FAILED — SHOWING 09:05 DATA').length).toBeGreaterThan(0)
     expect(screen.queryByText('LOADING')).toBeNull()
   })

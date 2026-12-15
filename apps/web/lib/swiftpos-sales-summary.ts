@@ -10,6 +10,7 @@ import {
   type SwiftPosGroupedSalesRow,
   type SwiftPosGroupedSalesTotals,
 } from './swiftpos-grouped'
+import { parseSalesPacePayload, type SalesPacePayload } from './sales-pace'
 
 export type SwiftPosSalesSummaryState =
   | 'OK'
@@ -50,6 +51,8 @@ export interface SwiftPosSalesSummaryView {
   /** True when totals are known incomplete (rows capped without vendor totals). */
   partial: boolean
   complete: boolean
+  /** Additive pace/hourly/budget block returned only when requested with `?pace=1` (#370). */
+  pace?: SalesPacePayload
 }
 
 export type SwiftPosSalesSummaryResult =
@@ -137,6 +140,7 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
     start: text(tradingDayRaw.start) || '06:00',
     label: text(tradingDayRaw.label) || `TRADING DAY ${date}`,
   }
+  const pace = parseSalesPacePayload(o.pace)
   return {
     venueId: text(o.venueId),
     venueName: text(o.venueName),
@@ -152,6 +156,7 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
     truncated: o.truncated === true,
     partial: o.partial === true,
     complete: o.complete === true,
+    ...(pace ? { pace } : {}),
   }
 }
 

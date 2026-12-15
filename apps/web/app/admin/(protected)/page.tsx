@@ -10,10 +10,11 @@ export default async function AdminDashboardPage() {
   const scope = resolveActiveVenueScope(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value)
   const venueId = scope.mode === 'VENUE' ? scope.venueId : null
   // The server page hides widgets the viewer cannot read at the effective
-  // venue (route remains authoritative and fails closed). SWIFTPOS_SALES needs
-  // ops.inventory.view; ADMIN ALL VENUES keeps it (shows SELECT A VENUE).
+  // venue (route remains authoritative and fails closed). SWIFTPOS_SALES and
+  // SALES_PACE need ops.inventory.view; ADMIN ALL VENUES keeps them (shows
+  // SELECT A VENUE).
   const canViewSwiftPosSales = await canAccessAtVenue(session, venueId, 'ops.inventory.view')
-  const unavailableWidgetIds = canViewSwiftPosSales ? [] : ['SWIFTPOS_SALES']
+  const unavailableWidgetIds = canViewSwiftPosSales ? [] : ['SWIFTPOS_SALES', 'SALES_PACE']
   return (
     <DashboardClient
       role={session!.user.role}
