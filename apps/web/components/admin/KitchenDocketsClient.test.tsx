@@ -118,6 +118,7 @@ describe('KitchenDocketsClient', () => {
     expect(screen.getByText('● LIVE')).toBeTruthy()
     expect(screen.getByText('SYNCED 4 MIN AGO')).toBeTruthy()
     expect(screen.queryByText(/NOT CONFIRMED LIVE/)).toBeNull()
+    expect(screen.getByText(/LIVE OPEN SALES FROM SWIFTDOSNET/)).toBeTruthy()
   })
 
   it('re-fetches on manual refresh with the cache-bypass flag', async () => {
@@ -271,6 +272,11 @@ describe('KitchenDocketsClient', () => {
       screen.getByText(new RegExp(`FETCHED ${expectedClock(PAYLOAD.fetchedAt)}`)),
     ).toBeTruthy()
     expect(screen.getByText('SMITH')).toBeTruthy()
+    // Non-live freshness uses neutral subtitle wording; the badge carries STALE.
+    expect(screen.queryByText(/LIVE OPEN SALES FROM SWIFTDOSNET/)).toBeNull()
+    expect(screen.getByText(/AUTO-REFRESHES EVERY 5 S/).textContent).toContain(
+      'OPEN SALES FROM SWIFTDOSNET',
+    )
   })
 
   it('shows SNAPSHOT for a disabled tabletracking source', async () => {

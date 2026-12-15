@@ -91,7 +91,7 @@ export async function loadKitchenDockets(
           healthKey,
           SWIFTPOS_DOCKETS_HEALTH_CACHE_TTL_MS,
           () => fetchSwiftPosProbe(input.connection, SWIFTPOS_HEALTH_PATH),
-          { force: input.force === true },
+          { force: input.force === true, cacheIf: probeAvailable },
         )
         if (probeAvailable(probe.value)) healthBody = probe.value.body
       } catch {

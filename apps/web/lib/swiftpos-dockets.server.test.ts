@@ -147,6 +147,17 @@ describe('loadKitchenDockets cache (#312 + #374)', () => {
     expect(result.freshness).toMatchObject({ level: 'UNKNOWN', vendorState: null })
   })
 
+  it('does not cache a resolved probe failure for the 10 s health TTL', async () => {
+    mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 404, body: null })
+    await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledTimes(1)
+
+    // Dockets cache expires at 4 s; the failed probe was not cached, so it retries.
+    advance(4_001)
+    await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledTimes(2)
+  })
+
   it('a throwing health probe never fails the dockets read', async () => {
     mocks.fetchSwiftPosProbe.mockRejectedValue(new Error('probe broke'))
     const result = await loadKitchenDockets({ ...baseInput, now: () => nowMs })

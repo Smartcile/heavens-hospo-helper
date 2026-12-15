@@ -474,6 +474,53 @@ describe('summariseHealthProbe — /api/health with the /api/status fallback', (
     expect(detail.message).not.toContain('connection refused')
   })
 
+  it('exposes a sanitised per-source summary and never the raw lastError text (#312/#373)', () => {
+    const detail = summariseHealthProbe({
+      health: ok({
+        ok: false,
+        sources: [
+          {
+            name: 'warehouse',
+            state: 'fresh',
+            watermarkAt: '2026-11-30T03:56:00Z',
+            lastSuccess: { finishedAt: '2026-11-30T03:55:00Z' },
+          },
+          {
+            name: 'SwiftPOS',
+            state: 'unknown',
+            lastError: 'SECRET vendor connection string',
+            expected: true,
+          },
+        ],
+      }),
+      status: null,
+      now: NOW,
+    })
+
+    expect(detail.sources).toEqual([
+      {
+        name: 'warehouse',
+        state: 'fresh',
+        expected: true,
+        watermarkAt: '2026-11-30T03:56:00Z',
+        finishedAt: '2026-11-30T03:55:00Z',
+        lastSuccess: { finishedAt: '2026-11-30T03:55:00Z' },
+        hasError: false,
+      },
+      {
+        name: 'SwiftPOS',
+        state: 'unknown',
+        expected: true,
+        watermarkAt: null,
+        finishedAt: null,
+        lastSuccess: null,
+        hasError: true,
+      },
+    ])
+    expect(JSON.stringify(detail)).not.toContain('SECRET')
+    expect(JSON.stringify(detail)).not.toContain('lastError')
+  })
+
   it('names only a partially unreadable source as ATTENTION, never UNAVAILABLE', () => {
     const detail = summariseHealthProbe({
       health: ok({
@@ -578,6 +625,7 @@ describe('summariseHealthProbe — /api/health with the /api/status fallback', (
     // The fallback has no vendor verdict — reads keep the old behaviour.
     expect(detail.ok).toBeUndefined()
     expect(detail.degraded).toBeUndefined()
+    expect(detail.sources).toBeUndefined()
   })
 
   it('reports HEALTH: NOT AVAILABLE when both endpoints are absent', () => {
@@ -689,7 +737,7 @@ describe('parseHealthSources / parseHealthCheckedAt (#312)', () => {
         name: 'tabletracking',
         state: 'fresh',
         expected: true,
-        lastError: null,
+        hasError: false,
         watermarkAt: '2026-12-14T23:58:00Z',
         finishedAt: '2026-12-14T23:59:00Z',
       },
@@ -697,7 +745,7 @@ describe('parseHealthSources / parseHealthCheckedAt (#312)', () => {
         name: 'raw',
         state: 'stale',
         expected: false,
-        lastError: 'ledger down',
+        hasError: true,
         watermarkAt: null,
         finishedAt: null,
       },

@@ -217,4 +217,18 @@ describe('createTtlCache', () => {
     // whereas localeCompare would order them differently.
     expect(normaliseCacheQuery({ x: ['a', 'B'] })).toBe('x=B&x=a')
   })
+
+  it('late-binds the default Date.now clock so a spy applies to an existing cache', async () => {
+    const cache = createTtlCache()
+    const loader = vi.fn(async () => 'v')
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    try {
+      await cache.getOrLoad('k', 5_000, loader)
+      nowSpy.mockReturnValue(6_001)
+      expect((await cache.getOrLoad('k', 5_000, loader)).cached).toBe(false)
+      expect(loader).toHaveBeenCalledTimes(2)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
 })

@@ -153,7 +153,8 @@ export function KitchenDocketsClient({
         <div>
           <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">KITCHEN DOCKETS</h1>
           <p className="font-mono text-2xs uppercase text-grey-light mt-0.5">
-            LIVE OPEN SALES FROM SWIFTDOSNET · AUTO-REFRESHES EVERY {refreshSeconds} S WHILE THIS TAB IS VISIBLE
+            {live ? 'LIVE OPEN SALES FROM SWIFTDOSNET' : 'OPEN SALES FROM SWIFTDOSNET'} · AUTO-REFRESHES EVERY{' '}
+            {refreshSeconds} S WHILE THIS TAB IS VISIBLE
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

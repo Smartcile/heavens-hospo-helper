@@ -378,6 +378,23 @@ export interface SwiftPosProbeResponse {
 
 export type SwiftPosHealthSource = 'HEALTH' | 'STATUS' | 'NONE'
 
+/** A sanitised per-source summary for the cached health snapshot (#312/#373). */
+export interface SwiftPosHealthSourceSummary {
+  name: string
+  state: string
+  expected: boolean
+  watermarkAt: string | null
+  finishedAt: string | null
+  /**
+   * Sanitised `lastSuccess` mirror (only `finishedAt`) so #373's defensive
+   * `lib/data-health.ts` parser reads the failure/fallback timestamps without
+   * needing the raw vendor row.
+   */
+  lastSuccess?: { finishedAt: string | null } | null
+  /** Derived from a vendor `lastError` — the raw vendor error text is never stored. */
+  hasError: boolean
+}
+
 export interface SwiftPosHealthDetail {
   /** Which vendor endpoint answered — none when both are absent. */
   source: SwiftPosHealthSource
@@ -393,8 +410,15 @@ export interface SwiftPosHealthDetail {
   ok?: boolean | null
   /** `ok: false`, a stale source, or a never-run/unknown source — never green. */
   degraded?: boolean
-  /** Every expected source is `unknown` with a `lastError` (warehouse down). */
+  /** Every expected source is `unknown` with a `hasError` (warehouse down). */
   unreadable?: boolean
+  /**
+   * Sanitised per-source rows from `/api/health` `sources[]` (#312/#373).
+   * Absent when the health body was unavailable — legacy cached snapshots and
+   * the `/api/status` fallback stay unchanged. Raw vendor error text is never
+   * included; `hasError` is the only error signal.
+   */
+  sources?: SwiftPosHealthSourceSummary[]
 }
 
 export const SWIFTPOS_HEALTH_UNAVAILABLE: SwiftPosHealthDetail = {
@@ -474,7 +498,8 @@ export interface SwiftPosHealthSourceRow {
   name: string
   state: string
   expected: boolean
-  lastError: string | null
+  /** Vendor `lastError` was present — the raw text is never exported or cached. */
+  hasError: boolean
   watermarkAt: string | null
   finishedAt: string | null
 }
@@ -508,7 +533,7 @@ export function parseHealthSources(raw: unknown): SwiftPosHealthSourceRow[] {
       // `disabled` sources are configured off, so they are never "expected";
       // an omitted flag means the source should run.
       expected: pick(o, 'expected', 'Expected') !== false && state !== 'disabled',
-      lastError: str(pick(o, 'lastError', 'LastError')) || null,
+      hasError: str(pick(o, 'lastError', 'LastError')) !== '',
       watermarkAt: isoText(pick(o, 'watermarkAt', 'WatermarkAt')),
       finishedAt:
         lastSuccess && typeof lastSuccess === 'object'
@@ -576,8 +601,19 @@ export function summariseHealthProbe(input: SummariseHealthProbeInput): SwiftPos
     const expected = sources.filter((source) => source.expected)
     const stale = expected.find((source) => source.state === 'stale')
     const unknownSources = expected.filter((source) => source.state === 'unknown')
-    const unreadableSources = unknownSources.filter((source) => source.lastError !== null)
+    const unreadableSources = unknownSources.filter((source) => source.hasError)
     const unreadable = expected.length > 0 && unreadableSources.length === expected.length
+    // Sanitised per-source snapshot for the dashboard DATA_HEALTH widget (#373):
+    // keep the fields the defensive parser reads; never include raw lastError.
+    const sourceSummaries: SwiftPosHealthSourceSummary[] = sources.map((source) => ({
+      name: source.name,
+      state: source.state,
+      expected: source.expected,
+      watermarkAt: source.watermarkAt,
+      finishedAt: source.finishedAt,
+      lastSuccess: source.finishedAt ? { finishedAt: source.finishedAt } : null,
+      hasError: source.hasError,
+    }))
     // `running` is a live sync in progress, not a failure. A never-run source
     // (`unknown`, even with no lastError) is not fresh, so it degrades too.
     const degraded = ok === false || stale !== undefined || unknownSources.length > 0
@@ -615,7 +651,16 @@ export function summariseHealthProbe(input: SummariseHealthProbeInput): SwiftPos
       message = `HEALTH: OK${ageSuffix}`
     }
 
-    return { source: 'HEALTH', available: true, lastSyncAt, message, ok, degraded, unreadable }
+    return {
+      source: 'HEALTH',
+      available: true,
+      lastSyncAt,
+      message,
+      ok,
+      degraded,
+      unreadable,
+      sources: sourceSummaries,
+    }
   }
 
   if (probeAvailable(input.status)) {

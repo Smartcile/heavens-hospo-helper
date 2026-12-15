@@ -156,7 +156,7 @@ export function docketFreshness(healthBody: unknown, now: Date): DocketFreshness
         message: 'TABLETRACKING IS STALE — DOCKETS MAY BE THE LAST MIRRORED SNAPSHOT',
       }
     case 'unknown':
-      if (row.lastError) {
+      if (row.hasError) {
         return {
           ...base,
           level: 'STALE',
