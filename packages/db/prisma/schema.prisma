@@ -109,6 +109,72 @@ enum HsAlertKind {
   DELIVERY_TEMP // received goods outside the storage temperature rule
   MAINTENANCE_DUE // equipment service interval reached (future)
   SENSOR_OFFLINE // a logger stopped reporting (future)
+  RECORD_FAIL // a FoodSafetyRecord saved with a FAIL verdict (#398)
+}
+
+// NZ MPI Simply Safe & Suitable (SSS) record blanks (#398). One value per
+// template record type plus the three blanks the original list omitted.
+enum FoodSafetyRecordType {
+  OPENING_CHECK
+  CLOSING_CHECK
+  INTERNAL_AUDIT
+  TRAINING
+  STAFF_SICKNESS
+  FRIDGE_TEMP
+  DELIVERY_NOTE
+  COOK_CHECK
+  REHEAT_CHECK
+  COOL_CHECK
+  RICE_ACIDIFY_CHECK
+  WATER_ACTIVITY_CHECK
+  ACID_CHECK
+  HOT_SMOKE_COOK_CHECK
+  HOT_SMOKE_FLAVOUR_CHECK
+  TRANSPORT_TEMP_CHECK
+  CLEANING_SCHEDULE
+  CLEANING_TASK
+  MAINTENANCE_CHECK
+  THERMOMETER_CALIBRATION
+  INCIDENT
+  COMPLAINT
+  TRACEABILITY
+  SELL_TO_BUSINESS
+  SOUS_VIDE_CHECK
+  ROAST_DUCK_CHECK
+  DONER_CHECK
+  PEST_CHECK
+  WATER_TEST
+  RECALL
+  ALLERGEN_CHECK
+  BILTONG_WEIGHT_LOSS_SETUP
+  BILTONG_BATCH
+}
+
+// Proven-method tracking: attach a method to a dish and prove it with 3
+// consecutive PASS proof runs, then check one batch each week (#398).
+enum FoodSafetyMethodType {
+  COOK_POULTRY_MINCE_LIVER
+  REHEAT
+  COOL_COOKED
+  COOL_SUSHI_RICE
+  ACIDIFY_RICE
+  WATER_ACTIVITY
+  ACID_CONTROL
+  HOT_SMOKE_COOK
+  HOT_SMOKE_FLAVOUR
+  SOUS_VIDE
+  ROAST_DUCK
+  DONER
+  CUSTOM
+}
+
+enum SupplierCertificateKind {
+  FOOD_REGISTRATION
+  FOOD_CONTROL_PLAN
+  VERIFICATION
+  CERTIFICATE_OF_ANALYSIS
+  PUBLIC_LIABILITY
+  OTHER
 }
 
 enum HsAlertStatus {
@@ -573,6 +639,9 @@ model Venue {
   weatherCache        WeatherCache?
   licenceTypes        LicenceType[]
   staffLicences       StaffLicence[]
+  foodSafetyRecords   FoodSafetyRecord[]
+  foodSafetyMethods   FoodSafetyMethod[]
+  supplierCertificates SupplierCertificate[]
   weatherRules        WeatherRule[]
   weatherAlerts       WeatherAlert[]
   members             Member[]
@@ -805,6 +874,8 @@ model Staff {
   staffBreachesResolved  StaffBreach[]  @relation("StaffBreachResolvedBy")
   staffLicences          StaffLicence[] @relation("StaffLicenceSubject")
   staffLicencesVerified  StaffLicence[] @relation("LicenceVerifiedBy")
+  foodSafetyRecords      FoodSafetyRecord[] @relation("FoodSafetyRecordStaff")
+  supplierCertificatesVerified SupplierCertificate[] @relation("SupplierCertificateVerifiedBy")
   meetingsCreated         ManagerMeeting[] @relation("MeetingCreatedBy")
   meetingAttendees        MeetingAttendee[]
   meetingActionsOwned     MeetingAction[] @relation("MeetingActionOwner")
@@ -1122,6 +1193,7 @@ model HsAlert {
   venueId         String
   taskId          String? // the reading task that raised it (null for delivery-only alerts)
   deliveryItemId  String? // the failed delivery line (when kind = DELIVERY_TEMP)
+  recordId        String? // the failed food-safety record (when kind = RECORD_FAIL, #398)
   severity        HsSeverity    @default(WARNING)
   kind            HsAlertKind   @default(OUT_OF_RANGE)
   message         String
@@ -1137,11 +1209,112 @@ model HsAlert {
   venue          Venue           @relation(fields: [venueId], references: [id])
   task           Task?           @relation(fields: [taskId], references: [id])
   deliveryItem   DeliveryItem?   @relation(fields: [deliveryItemId], references: [id])
+  record         FoodSafetyRecord? @relation(fields: [recordId], references: [id])
   resolvedBy     Staff?          @relation(fields: [resolvedById], references: [id])
 
   @@index([venueId])
   @@index([taskId])
   @@index([status])
+  @@index([recordId])
+}
+
+// One digital SSS record blank (#398). The generic columns hold the common
+// facts (date, result, links, temperature); type-specific fields live in `data`
+// validated by the pure catalogue in `lib/food-safety-records.ts`. `result` is
+// computed on save and stored so later limit edits never rewrite history.
+model FoodSafetyRecord {
+  id              String               @id @default(uuid())
+  venueId         String
+  type            FoodSafetyRecordType
+  recordDate      DateTime             @db.Date
+  recordTime      String?
+  title           String?
+  summary         String?
+  result          ReadingVerdict       @default(NA)
+  isProof         Boolean              @default(false)
+  notes           String?
+  data            Json?
+  recordedById    String?
+  recordedByName  String?
+  methodId        String?
+  supplierId      String?
+  deliveryId      String?
+  staffId         String?
+  menuItemId      String?
+  inventoryItemId String?
+  temperatureC    Float?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+  deletedAt       DateTime?
+
+  venue         Venue             @relation(fields: [venueId], references: [id])
+  method        FoodSafetyMethod? @relation(fields: [methodId], references: [id])
+  supplier      Supplier?         @relation(fields: [supplierId], references: [id])
+  delivery      Delivery?         @relation(fields: [deliveryId], references: [id])
+  staff         Staff?            @relation("FoodSafetyRecordStaff", fields: [staffId], references: [id])
+  menuItem      MenuItem?         @relation(fields: [menuItemId], references: [id])
+  inventoryItem InventoryItem?    @relation(fields: [inventoryItemId], references: [id])
+  alerts        HsAlert[]
+
+  @@index([venueId, recordDate])
+  @@index([venueId, type])
+  @@index([methodId])
+}
+
+// A proven method attached to a dish (#398). Proof status is computed on read
+// from the linked FoodSafetyRecord rows (`isProof` runs + weekly batch checks).
+model FoodSafetyMethod {
+  id           String                @id @default(uuid())
+  venueId      String
+  name         String
+  methodType   FoodSafetyMethodType
+  description  String?
+  menuItemId   String?
+  menuItemName String?
+  recipeId     String?
+  isActive     Boolean               @default(true)
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+  deletedAt    DateTime?
+
+  venue    Venue              @relation(fields: [venueId], references: [id])
+  menuItem MenuItem?          @relation(fields: [menuItemId], references: [id])
+  recipe   Recipe?            @relation(fields: [recipeId], references: [id])
+  records  FoodSafetyRecord[]
+
+  @@index([venueId, isActive])
+  @@index([menuItemId])
+}
+
+// A supplier certificate / registration document (#398). Files live privately
+// under UPLOAD_PATH/supplier-certificates/<venueId>/<id>/ and are served only
+// by the session-gated file route; `sourceUrl` records an MPI register link.
+model SupplierCertificate {
+  id           String                  @id @default(uuid())
+  venueId      String
+  supplierId   String
+  kind         SupplierCertificateKind @default(FOOD_REGISTRATION)
+  title        String
+  reference    String?
+  issuedOn     DateTime?               @db.Date
+  expiresOn    DateTime?               @db.Date
+  reminderDays Int                     @default(30)
+  filePath     String?
+  fileName     String?
+  sourceUrl    String?
+  notes        String?
+  verifiedById String?
+  verifiedAt   DateTime?
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+  deletedAt    DateTime?
+
+  venue      Venue    @relation(fields: [venueId], references: [id])
+  supplier   Supplier @relation(fields: [supplierId], references: [id])
+  verifiedBy Staff?   @relation("SupplierCertificateVerifiedBy", fields: [verifiedById], references: [id])
+
+  @@index([venueId, expiresOn])
+  @@index([supplierId])
 }
 
 // An incoming supplier delivery — the H&S receipt record. Products arrive with
@@ -1175,6 +1348,7 @@ model Delivery {
   invoice       SupplierInvoice? @relation(fields: [invoiceId], references: [id])
   items       DeliveryItem[]
   captures    DeliveryCapture[]
+  foodSafetyRecords FoodSafetyRecord[]
 
   @@index([venueId])
   @@index([supplierId])
@@ -3928,6 +4102,7 @@ model InventoryItem {
   purchaseOrderLines   PurchaseOrderLine[]
   supplierInvoiceLines SupplierInvoiceLine[]
   supplierItemAliases  SupplierItemAlias[]
+  foodSafetyRecords    FoodSafetyRecord[]
   supplierPriceMovements SupplierPriceMovement[]
   // Stock ledger (#116 Phase 0). Movements are append-only; the balance is a
   // per-item cache. `totalQty` is deliberately NOT decremented by a posting.
@@ -4109,6 +4284,8 @@ model Supplier {
   supplierItemAliases      SupplierItemAlias[]
   supplierInvoiceTemplates SupplierInvoiceTemplate[]
   supplierPriceMovements   SupplierPriceMovement[]
+  certificates             SupplierCertificate[]
+  foodSafetyRecords        FoodSafetyRecord[]
 
   @@index([venueId])
   @@index([dropOffGuideId])
@@ -4210,6 +4387,7 @@ model Recipe {
   parentOf  RecipeLineItem[] @relation("ChildRecipe")
   menuItems MenuItem[]
   serves    MenuItemServe[]
+  foodSafetyMethods FoodSafetyMethod[]
 
   @@index([venueId])
 }
@@ -4324,6 +4502,8 @@ model MenuItem {
   inventoryLinks MenuItemInventoryItem[]
   serves         MenuItemServe[]
   optionGroups   MenuItemOptionGroup[]
+  foodSafetyRecords FoodSafetyRecord[]
+  foodSafetyMethods FoodSafetyMethod[]
 
   @@index([venueId])
   @@index([wooProductId])

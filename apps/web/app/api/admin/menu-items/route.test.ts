@@ -8,6 +8,8 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
     venue: { findMany: vi.fn(), findFirst: vi.fn() },
     venueShareEvent: { create: vi.fn() },
     recipe: { count: vi.fn() },
+    foodSafetyMethod: { findMany: vi.fn() },
+    foodSafetyRecord: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -51,6 +53,8 @@ describe('/api/admin/menu-items POST', () => {
     prisma.venueShareEvent.create.mockResolvedValue({})
     prisma.menuItem.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'm1', ...data }))
     prisma.recipe.count.mockResolvedValue(1)
+    prisma.foodSafetyMethod.findMany.mockResolvedValue([])
+    prisma.foodSafetyRecord.findMany.mockResolvedValue([])
   })
 
   it('GET derives locked allergens from the attached recipe', async () => {

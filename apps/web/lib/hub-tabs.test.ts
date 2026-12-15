@@ -36,8 +36,12 @@ describe('hub-tabs', () => {
   })
 
   it('COMPLIANCE has the Chomp-style tab set', () => {
-    expect(COMPLIANCE_TABS.map((t) => t.id)).toEqual(['tasks', 'deliveries', 'alerts', 'loggers'])
-    expect(COMPLIANCE_TABS.map((t) => t.label)).toEqual(['TASKS', 'DELIVERIES', 'ALERTS', 'LOGGERS'])
+    expect(COMPLIANCE_TABS.map((t) => t.id)).toEqual([
+      'tasks', 'deliveries', 'records', 'methods', 'certificates', 'alerts', 'loggers',
+    ])
+    expect(COMPLIANCE_TABS.map((t) => t.label)).toEqual([
+      'TASKS', 'DELIVERIES', 'RECORDS', 'PROVEN METHODS', 'SUPPLIER CERTS', 'ALERTS', 'LOGGERS',
+    ])
     expect(resolveTab(COMPLIANCE_TABS, null, null)).toEqual({ tab: 'tasks' })
     expect(resolveTab(COMPLIANCE_TABS, 'alerts', null)).toEqual({ tab: 'alerts' })
     expect(resolveTab(COMPLIANCE_TABS, 'bogus', null)).toEqual({ tab: 'tasks' })

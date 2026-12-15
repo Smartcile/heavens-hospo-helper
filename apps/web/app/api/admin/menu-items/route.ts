@@ -9,6 +9,8 @@ import { inheritedAllergensFromRecipe } from '@/lib/menu-item-allergens'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { effectiveMenuPrice, venueSharesScope } from '@/lib/venue-sharing'
+import { todayKeyForTimezone } from '@/lib/food-safety-report'
+import { loadMethodProofStates } from '@/lib/food-safety-methods.server'
 import {
   grantProductShares,
   recordVenueShareEvent,
@@ -120,11 +122,58 @@ export async function GET(req: NextRequest) {
   const venueIds = [...new Set([venueId, ...shared.map((s) => s.menuItem.venueId)])]
   const venueRows = await prisma.venue.findMany({
     where: { id: { in: venueIds } },
-    select: { id: true, giftCardWooCategoryId: true },
+    select: { id: true, giftCardWooCategoryId: true, timezone: true },
   })
   const giftCategoryByVenue = new Map(venueRows.map((v) => [v.id, v.giftCardWooCategoryId]))
   const isFoodItem = (itemVenueId: string, wooCategoryId: string | null) =>
     !isGiftCardCategorized(wooCategoryId, giftCategoryByVenue.get(itemVenueId))
+
+  // Proven food-safety methods attached to products (#398). Venue-scoped: a
+  // shared product still shows each venue's own methods only (attach a method
+  // to a shared dish via the methods API, filtered by the acting venue).
+  const attachableItemIds = [...new Set([...local.map((item) => item.id), ...shared.map((s) => s.menuItem.id)])]
+  const foodMethods = attachableItemIds.length > 0
+    ? await prisma.foodSafetyMethod.findMany({
+        where: { venueId, deletedAt: null, isActive: true, menuItemId: { in: attachableItemIds } },
+        select: { id: true, name: true, methodType: true, menuItemId: true },
+        orderBy: { name: 'asc' },
+        take: 1000,
+      })
+    : []
+  const methodProofs = foodMethods.length > 0
+    ? await loadMethodProofStates(
+        venueId,
+        todayKeyForTimezone(venueRows.find((v) => v.id === venueId)?.timezone ?? 'Pacific/Auckland'),
+        foodMethods.map((method) => method.id),
+      )
+    : new Map()
+  const methodsByItem = new Map<string, {
+    id: string
+    name: string
+    methodType: string
+    proven: boolean
+    progress: number
+    status: string
+    label: string
+    attention: boolean
+  }[]>()
+  for (const method of foodMethods) {
+    if (!method.menuItemId) continue
+    const proof = methodProofs.get(method.id)
+    if (!proof) continue
+    const list = methodsByItem.get(method.menuItemId) ?? []
+    list.push({
+      id: method.id,
+      name: method.name,
+      methodType: method.methodType,
+      proven: proof.proven,
+      progress: proof.progress,
+      status: proof.status,
+      label: proof.label,
+      attention: proof.attention,
+    })
+    methodsByItem.set(method.menuItemId, list)
+  }
 
   const sharedItems = shared
     .filter((s) => venueSharesScope(s.menuItem.venue as SharingVenueRow, 'PRODUCTS'))
@@ -160,6 +209,7 @@ export async function GET(req: NextRequest) {
       sharedFromVenueName: s.menuItem.venue.name,
       sharedPriceOverride: s.priceOverride,
       menuItemVenueId: s.id,
+      foodSafetyMethods: methodsByItem.get(s.menuItem.id) ?? [],
     }))
 
   const localItems = local
@@ -168,6 +218,7 @@ export async function GET(req: NextRequest) {
       ...item,
       recipeAllergens: inheritedAllergensFromRecipe(item.recipe),
       sharedToVenueIds: sharedToByItem.get(item.id) ?? [],
+      foodSafetyMethods: methodsByItem.get(item.id) ?? [],
     }))
 
   return NextResponse.json([...localItems, ...sharedItems])

@@ -187,4 +187,37 @@ describe('DeliveriesClient', () => {
     expect(img.getAttribute('src')).toBe('/api/admin/deliveries/dl1/photos/0')
     expect(img.getAttribute('src')).not.toContain('/api/upload')
   })
+
+  it('adds a manual delivery note through the DELIVERY_NOTE record form', async () => {
+    const fetchMock = mockRoutes({ deliveries: payload })
+
+    render(<DeliveriesClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText('BIDFOOD')
+
+    fireEvent.click(screen.getByText('MANUAL NOTE'))
+    expect(await screen.findByText('ADD RECORD')).toBeDefined()
+    expect(screen.getByText('TRUSTED SUPPLIER DELIVERY NOTE')).toBeDefined()
+
+    fireEvent.change(screen.getByLabelText('SUPPLIER'), { target: { value: 'BIDFOOD' } })
+    fireEvent.change(screen.getByLabelText('TYPE OF FOOD'), { target: { value: 'MILK' } })
+    fireEvent.change(screen.getByLabelText('STORAGE TYPE'), { target: { value: 'CHILLED' } })
+    fireEvent.change(screen.getByLabelText('TEMPERATURE (IF APPLICABLE)'), { target: { value: '4' } })
+    fireEvent.click(screen.getByText('SAVE RECORD'))
+
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(
+        (c) => String(c[0]) === '/api/admin/food-safety/records' && c[1]?.method === 'POST',
+      )
+      expect(post).toBeDefined()
+      const body = JSON.parse(post![1]!.body as string)
+      expect(body.type).toBe('DELIVERY_NOTE')
+      expect(body.venueId).toBe('v1')
+      expect(body.data).toMatchObject({
+        supplierName: 'BIDFOOD',
+        foodType: 'MILK',
+        storageType: 'CHILLED',
+        temperatureC: 4,
+      })
+    })
+  })
 })

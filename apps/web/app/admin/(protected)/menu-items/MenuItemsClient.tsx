@@ -31,6 +31,17 @@ interface MenuItem {
   menuItemVenueId?: string
   /** Outgoing targets this venue has shared the product to (#351). */
   sharedToVenueIds?: string[]
+  /** Proven food-safety methods attached to this dish (#398). */
+  foodSafetyMethods?: {
+    id: string
+    name: string
+    methodType: string
+    proven: boolean
+    progress: number
+    status: string
+    label: string
+    attention: boolean
+  }[]
 }
 
 interface RecipeBrief { id: string; name: string }
@@ -280,6 +291,23 @@ export function MenuItemsClient({
                   <span className="block text-xs text-grey-light normal-case">
                     ${(m.sharedPriceOverride ?? m.price).toFixed(2)} · {m.recipe?.name ?? 'NO RECIPE'}
                   </span>
+                  {(m.foodSafetyMethods?.length ?? 0) > 0 && (
+                    <span className="block text-2xs uppercase normal-case">
+                      <span className="text-grey-light">SAFE: </span>
+                      <span
+                        className={
+                          m.foodSafetyMethods!.some((fm) => fm.attention)
+                            ? 'text-warning'
+                            : m.foodSafetyMethods!.every((fm) => fm.proven)
+                              ? 'text-success'
+                              : 'text-grey-light'
+                        }
+                      >
+                        {m.foodSafetyMethods!.filter((fm) => fm.proven).length}/{m.foodSafetyMethods!.length} PROVEN
+                        {m.foodSafetyMethods!.some((fm) => fm.attention) ? ' · DUE WEEKLY' : ''}
+                      </span>
+                    </span>
+                  )}
                 </button>
               ))}
               {items.length === 0 && <p className="font-mono text-xs text-grey-light px-2 py-1">No menu items yet.</p>}
@@ -439,6 +467,39 @@ export function MenuItemsClient({
                         </>
                       )}
                     </div>
+                  </div>
+                )}
+
+                {!isCreating && selectedId && (selectedItem?.foodSafetyMethods?.length ?? 0) > 0 && (
+                  <div className="border border-grey-mid p-3 space-y-1.5">
+                    <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">PROVEN METHODS</h3>
+                    {selectedItem!.foodSafetyMethods!.map((method) => (
+                      <div key={method.id} className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-mono text-xs uppercase text-white">{method.name}</span>
+                        <span className="font-mono text-2xs uppercase text-grey-light">
+                          {method.progress}/3 ·{' '}
+                          <span
+                            className={
+                              method.attention
+                                ? 'text-warning'
+                                : method.proven
+                                  ? (method.status === 'DUE_WEEKLY' ? 'text-warning' : 'text-success')
+                                  : 'text-grey-light'
+                            }
+                          >
+                            {method.proven
+                              ? method.status === 'DUE_WEEKLY' ? 'DUE WEEKLY' : 'PROVEN'
+                              : 'NOT YET PROVEN'}
+                          </span>
+                        </span>
+                      </div>
+                    ))}
+                    <a
+                      href="/admin/compliance?tab=methods"
+                      className="inline-block font-mono text-2xs uppercase text-grey-light hover:text-white underline"
+                    >
+                      MANAGE IN COMPLIANCE → PROVEN METHODS
+                    </a>
                   </div>
                 )}
 

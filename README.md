@@ -464,11 +464,13 @@ minutes deduct from paid time, and the payroll engine splits them into paid rest
 ### FOOD HEALTH & SAFETY (COMPLIANCE HUB)
 
 A Chomp-style H&S area (**Admin → Compliance → Food Safety**, `/admin/compliance`)
-built around the shared task system — fridge/freezer temperatures, cooking/cooling
-checks, probe calibration, cleaning and pest control are all **Tasks**, so they
-appear on the same worker floor list as everything else. NZ GFMP defaults are
-seeded (fridge ≤ 5°C, freezer ≤ −18°C, hot hold ≥ 60°C, cook ≥ 75°C…), with each
-check having a **PASS band** and a wider **critical danger band**.
+covering NZ GFMP tasks and the NZ MPI **Simply Safe & Suitable (SSS)** record
+blanks. Reading tasks (fridge/freezer temperatures, cooking/cooling checks, probe
+calibration, cleaning and pest control) remain shared **Tasks** on the worker
+floor list; the seven hub tabs are TASKS · DELIVERIES · RECORDS · PROVEN
+METHODS · SUPPLIER CERTS · ALERTS · LOGGERS. NZ GFMP defaults are seeded
+(fridge ≤ 5°C, freezer ≤ −18°C, hot hold ≥ 60°C, cook ≥ 75°C…), with each check
+having a **PASS band** and a wider **critical danger band**.
 
 - **TASKS** — the Task Manager: a health widget (TASKS PROVED / TASKS WITH ALERTS),
   ACTIVE · DRAFT · ARCHIVED tabs, TABLE/GRID views, tasks grouped into
@@ -481,15 +483,42 @@ check having a **PASS band** and a wider **critical danger band**.
   (set per product under **Inventory**); failing lines can be rejected and
   automatically raise an alert. Workers record deliveries from their phone at
   `/w/deliveries`.
-- **ALERTS** — every out-of-range reading or failed delivery line becomes an alert
-  (WARNING or CRITICAL). CRITICAL readings also post an URGENT notice to the floor.
-  Managers resolve alerts with a note.
+- **RECORDS** — every SSS record blank as a digital record type (opening/closing
+  checks, fridge/freezer temperatures, manual delivery notes, cooking/reheating/
+  cooling checks, rice pH, water activity, acid control, hot smoking, transport,
+  cleaning/maintenance, thermometer calibration, training, staff sickness,
+  incidents, complaints, traceability, selling to other businesses, allergens,
+  pest checks, water tests, recalls, plus the specialist sushi/duck/doner/
+  sous-vide/biltong methods). Pick a type and the form renders its template
+  fields; critical-limit verdicts are computed live and stored on save, and FAIL
+  records raise a WARNING `RECORD_FAIL` alert (best-effort). Filter by category/
+  type/date/result, add a manual delivery note from DELIVERIES, import historical
+  records/suppliers/certificates/methods through the shared ImportModal
+  (MD/LLM prompt → preview → commit), and download a printable **FULL REPORT** or
+  one PDF per category.
+- **PROVEN METHODS** — attach a method to a dish and prove it with 3 consecutive
+  PASS proof runs; a FAIL resets the progress to 0/3. Once proven, one PASS batch
+  check is due every 7 days. Methods can be created/edited, batch-checked with a
+  pre-linked record, and their proof badges show on Menu Items.
+- **SUPPLIER CERTS** — supplier registrations and certificates with expiry
+  tracking (EXPIRED / EXPIRES TODAY / EXPIRING / VALID / NO EXPIRY), private PDF
+  or image storage (25 MB, served only to signed-in staff), a supplier register
+  summary, **MPI LOOKUP** searching the MPI Food Importer and FCP/NP public
+  registers (multi-select adds one certificate per registration), and a PDF
+  report. The same FOOD SAFETY CERTIFICATES panel is embedded against each
+  supplier under **Settings → SUPPLIERS**.
+- **ALERTS** — every out-of-range reading, failed delivery line or FAIL
+  food-safety record becomes an alert (WARNING or CRITICAL). CRITICAL readings
+  also post an URGENT notice to the floor. Managers resolve alerts with a note.
 - **LOGGERS** — reserved for the upcoming sensor phase (ESP32 fridge/freezer
   loggers with automatic min/max per day).
 
 Out-of-range readings are raised automatically when a worker logs the number on
 their phone — the verdict is computed on the server, so nothing can be silently
-recorded as a pass.
+recorded as a pass. The RECORDS tab also carries a **RECALL WATCH** panel that
+cross-checks suppliers, inventory and menu items against the live MPI
+recalled-food-products list (read-only — the MPI list is the authority) and links
+to the MPI registers and the Australia NZ Food Standards Code.
 
 ---
 
