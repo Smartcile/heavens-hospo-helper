@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { LiveDocketsWidget } from '@/components/admin/LiveDocketsWidget'
-import type { DocketsFeedResult } from '@/lib/live-dockets'
+import { DOCKETS_AUTH_PAUSED_MESSAGE, type DocketsFeedResult } from '@/lib/live-dockets'
 import type { KitchenDocket } from '@/lib/swiftpos-dockets'
 
 function docket(overrides: Partial<KitchenDocket> = {}): KitchenDocket {
@@ -151,5 +151,20 @@ describe('LiveDocketsWidget', () => {
     rerender(<LiveDocketsWidget result={ok()} onRefresh={onRefresh} />)
     fireEvent.click(screen.getByRole('button', { name: /REFRESH/ }))
     expect(onRefresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not duplicate the paused sentence when the paused result carries it', () => {
+    const pausedResult: DocketsFeedResult = {
+      status: 'ERROR',
+      message: DOCKETS_AUTH_PAUSED_MESSAGE,
+      authFailed: true,
+      paused: true,
+    }
+    const { rerender } = render(<LiveDocketsWidget result={pausedResult} />)
+    expect(screen.getAllByText(/AUTO-REFRESH PAUSED — AUTH FAILED/)).toHaveLength(1)
+
+    rerender(<LiveDocketsWidget result={ok()} />)
+    rerender(<LiveDocketsWidget result={pausedResult} />)
+    expect(screen.getAllByText(/AUTO-REFRESH PAUSED — AUTH FAILED/)).toHaveLength(1)
   })
 })

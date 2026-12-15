@@ -4,7 +4,7 @@
 // reorder and hidden/shown in CUSTOMIZE mode. The layout is saved per staff
 // member (`Staff.dashboardLayout`) via /api/admin/dashboard/layout.
 
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { ProgressBar } from '@/components/ui/ProgressBar'
 import { Badge } from '@/components/ui/Badge'
@@ -15,7 +15,11 @@ import type { RoomClashWidget } from '@/lib/room-clashes'
 import { DataHealthWidget } from '@/components/admin/DataHealthWidget'
 import { LiveDocketsWidget } from '@/components/admin/LiveDocketsWidget'
 import type { DataHealthView } from '@/lib/data-health'
-import { parseDocketsResponse, type DocketsFeedResult } from '@/lib/live-dockets'
+import {
+  DOCKETS_AUTH_PAUSED_MESSAGE,
+  parseDocketsResponse,
+  type DocketsFeedResult,
+} from '@/lib/live-dockets'
 import {
   DASHBOARD_WIDGETS,
   moveWidget,
@@ -113,9 +117,28 @@ const SWIFTPOS_WIDGET_IDS = new Set(['LIVE_DOCKETS', 'DATA_HEALTH'])
 const DOCKETS_SOURCE_INTERVAL_MS = LOCAL_REFRESH_INTERVAL_MS
 const DOCKETS_PAUSED_RESULT: DocketsFeedResult = {
   status: 'ERROR',
-  message: 'AUTO-REFRESH PAUSED — AUTH FAILED. FIX THE TOKEN IN SETTINGS → SWIFT POS, THEN REFRESH.',
+  message: DOCKETS_AUTH_PAUSED_MESSAGE,
   authFailed: true,
   paused: true,
+}
+const DOCKETS_UNCONFIGURED_RESULT: DocketsFeedResult = {
+  status: 'NOT_CONNECTED',
+  message: 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS',
+}
+
+interface DocketsConfigGate {
+  settled: boolean
+  /** Resolves `false` = no SwiftDOSNet URL; `null` = widgets payload failed. */
+  promise: Promise<boolean | null>
+  resolve: (value: boolean | null) => void
+}
+
+function createDocketsConfigGate(): DocketsConfigGate {
+  let resolve!: (value: boolean | null) => void
+  const promise = new Promise<boolean | null>((res) => {
+    resolve = res
+  })
+  return { settled: false, promise, resolve }
 }
 
 function isAbortError(error: unknown): boolean {
@@ -186,32 +209,70 @@ export function DashboardClient({ role }: { role: string }) {
   // Per-instance auth-pause state for the dockets source. The source object is
   // stable for the mount so the #374 coordinator effect does not restart.
   const docketsAuthPaused = useRef(false)
+  // Wait for the widgets payload to tell us whether SwiftPOS is configured so
+  // an unconfigured venue never polls the dockets route (no 400 every minute).
+  // The gate resolves once that payload settles; until then the dockets load is
+  // non-blocking and cannot hold the dashboard's first paint.
+  const docketsConfigGateRef = useRef<DocketsConfigGate | null>(null)
+  if (docketsConfigGateRef.current === null) {
+    docketsConfigGateRef.current = createDocketsConfigGate()
+  }
+  const docketsGate = docketsConfigGateRef.current
+  const docketsDisabled = useRef(false)
+  const docketsIntervalDef = useMemo(
+    () => ({
+      intervalMs: DOCKETS_SOURCE_INTERVAL_MS,
+      blockInitialPaint: false as const,
+      load: async (signal: AbortSignal, context: { force: boolean }): Promise<DocketsFeedResult> => {
+        if (!docketsGate.settled) {
+          const configured = await docketsGate.promise
+          if (configured === false) return DOCKETS_UNCONFIGURED_RESULT
+        }
+        if (docketsDisabled.current) return DOCKETS_UNCONFIGURED_RESULT
+        if (docketsAuthPaused.current && !context.force) return DOCKETS_PAUSED_RESULT
+        if (context.force) docketsAuthPaused.current = false
+        const result = await fetchDocketsResult(
+          context.force
+            ? '/api/admin/swiftpos/dockets?minutes=60&refresh=1'
+            : '/api/admin/swiftpos/dockets?minutes=60',
+          signal,
+        )
+        if (result.status === 'OK') docketsAuthPaused.current = false
+        else if (result.status === 'ERROR' && result.authFailed) docketsAuthPaused.current = true
+        return result
+      },
+    }),
+    [docketsGate],
+  )
   const sourcesDef = useMemo(
     () => ({
       ...DASHBOARD_SOURCES,
-      dockets: {
-        intervalMs: DOCKETS_SOURCE_INTERVAL_MS,
-        load: async (signal: AbortSignal, context: { force: boolean }): Promise<DocketsFeedResult> => {
-          if (docketsAuthPaused.current && !context.force) return DOCKETS_PAUSED_RESULT
-          if (context.force) docketsAuthPaused.current = false
-          const result = await fetchDocketsResult(
-            context.force
-              ? '/api/admin/swiftpos/dockets?minutes=60&refresh=1'
-              : '/api/admin/swiftpos/dockets?minutes=60',
-            signal,
-          )
-          if (result.status === 'OK') docketsAuthPaused.current = false
-          else if (result.status === 'ERROR' && result.authFailed) docketsAuthPaused.current = true
-          return result
-        },
-      },
+      dockets: docketsIntervalDef,
     }),
-    [],
+    [docketsIntervalDef],
   )
   const { sources, lastUpdatedAt, hasError, initializing, refreshAll } = useDashboardRefresh(sourcesDef)
   const stats = sources.dashboard.data
   const overdue = sources.overdue.data
   const extra = sources.widgets.data
+  const widgetsError = sources.widgets.error
+
+  useEffect(() => {
+    docketsDisabled.current = extra?.swiftPosHealth === null
+    if (!docketsGate.settled) {
+      if (widgetsError !== null) {
+        // Widgets failed: we cannot tell configured vs not, so allow one
+        // normal fetch (subsequent polls still honour `swiftPosHealth === null`).
+        docketsGate.settled = true
+        docketsGate.resolve(null)
+      } else if (extra !== null) {
+        const configured = extra.swiftPosHealth !== null
+        docketsGate.settled = true
+        docketsGate.resolve(configured)
+      }
+    }
+  }, [docketsGate, extra, widgetsError])
+
   const [layoutOverride, setLayoutOverride] = useState<DashboardLayout | null>(null)
   const layout = layoutOverride ?? sources.layout.data ?? DEFAULT_DASHBOARD_LAYOUT
   const [customizing, setCustomizing] = useState(false)

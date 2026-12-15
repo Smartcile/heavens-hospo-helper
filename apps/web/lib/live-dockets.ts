@@ -22,6 +22,10 @@ export type DocketsFeedResult =
   | { status: 'IDENTITY_BLOCKED'; message: string }
   | { status: 'ERROR'; message: string; authFailed: boolean; paused?: boolean }
 
+/** Shown when polling is paused after a vendor auth failure until manual refresh. */
+export const DOCKETS_AUTH_PAUSED_MESSAGE =
+  'AUTO-REFRESH PAUSED — AUTH FAILED. FIX THE TOKEN IN SETTINGS → SWIFT POS, THEN REFRESH.'
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }

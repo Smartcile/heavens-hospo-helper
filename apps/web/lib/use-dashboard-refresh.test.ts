@@ -137,6 +137,37 @@ describe('useDashboardRefresh', () => {
     expect(loader).toHaveBeenCalledTimes(3)
   })
 
+  it('a non-blocking source does not hold initial paint or stretch the blocking tick cadence', async () => {
+    const fast = vi.fn(async () => 'fast')
+    const slow = deferred<string>()
+    const slowLoader = vi.fn(() => slow.promise)
+    const sources: Record<string, DashboardSourceDef<unknown>> = {
+      fast: { intervalMs: 1_000, load: fast },
+      slow: { intervalMs: 1_000, load: slowLoader, blockInitialPaint: false },
+    }
+    const { result, unmount } = renderHook(() => useDashboardRefresh(sources))
+
+    await flush()
+    expect(result.current.initializing).toBe(false)
+    expect(result.current.sources.fast.data).toBe('fast')
+    expect(result.current.sources.slow.data).toBeNull()
+    expect(slowLoader).toHaveBeenCalledTimes(1)
+
+    await advance(1_000)
+    expect(fast).toHaveBeenCalledTimes(2)
+    await advance(1_000)
+    expect(fast).toHaveBeenCalledTimes(3)
+    // The stuck background fetch is shared, not re-fired, and never blocks ticks.
+    expect(slowLoader).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      slow.resolve('slow')
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(result.current.sources.slow.data).toBe('slow')
+    unmount()
+  })
+
   it('pauses while the tab is hidden and refreshes due sources when visible again', async () => {
     const live = vi.fn(async () => 'live')
     const sources: Record<string, DashboardSourceDef<unknown>> = {

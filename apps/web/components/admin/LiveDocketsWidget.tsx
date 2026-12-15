@@ -15,7 +15,11 @@ import {
   summariseDockets,
   wallClockNow,
 } from '@/lib/swiftpos-dockets'
-import type { DocketsFeed, DocketsFeedResult } from '@/lib/live-dockets'
+import {
+  DOCKETS_AUTH_PAUSED_MESSAGE,
+  type DocketsFeed,
+  type DocketsFeedResult,
+} from '@/lib/live-dockets'
 
 const DOCKETS_HREF = '/admin/ops?tab=orders&sub=dockets'
 const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
@@ -101,6 +105,9 @@ export function LiveDocketsWidget({
   const errorMessage = result.status === 'ERROR' ? result.message : null
   const paused =
     result.status === 'ERROR' && (result.paused === true || result.authFailed)
+  // The paused result's own message already is the paused sentence — don't
+  // render that sentence a second time.
+  const showPausedHint = paused && errorMessage !== DOCKETS_AUTH_PAUSED_MESSAGE
 
   if (!feed) {
     if (result.status === 'NOT_CONNECTED') {
@@ -131,10 +138,9 @@ export function LiveDocketsWidget({
         <p className="font-mono text-xs uppercase text-danger">
           {errorMessage ?? 'COULD NOT LOAD KITCHEN DOCKETS'}
         </p>
-        {paused && (
+        {showPausedHint && (
           <p className="font-mono text-2xs uppercase text-grey-light">
-            AUTO-REFRESH PAUSED — AUTH FAILED. FIX THE TOKEN IN SETTINGS → SWIFT POS,
-            THEN REFRESH.
+            {DOCKETS_AUTH_PAUSED_MESSAGE}
           </p>
         )}
         <FooterLinks />
@@ -167,10 +173,9 @@ export function LiveDocketsWidget({
           REFRESH FAILED — {errorMessage}
         </p>
       )}
-      {paused && (
+      {showPausedHint && (
         <p className="font-mono text-2xs uppercase text-grey-light">
-          AUTO-REFRESH PAUSED — AUTH FAILED. FIX THE TOKEN IN SETTINGS → SWIFT POS,
-          THEN REFRESH.
+          {DOCKETS_AUTH_PAUSED_MESSAGE}
         </p>
       )}
 
