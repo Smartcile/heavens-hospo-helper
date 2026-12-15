@@ -4,18 +4,20 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { fetchKitchenDockets, swiftPosFailureResponse } from '@/lib/swiftpos.server'
+import { swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import { swiftPosConnectionFingerprint, swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
-import { docketWindow, normaliseDocketMinutes } from '@/lib/swiftpos-dockets'
-import { buildCacheKey } from '@/lib/server-ttl-cache'
-import { SWIFTPOS_DOCKETS_CACHE_TTL_MS, swiftPosDocketsCache } from '@/lib/swiftpos-route-cache.server'
+import { clampDocketRefreshSeconds, normaliseDocketMinutes } from '@/lib/swiftpos-dockets'
+import { loadKitchenDockets } from '@/lib/swiftpos-dockets.server'
 
 // Live kitchen dockets — the open sales SwiftDOSnet reads straight from the POS.
 // Proxied server-side with the venue's stored Bearer token when auth is
 // configured (the browser never calls SwiftDOSnet directly). Default window is
-// the last 60 minutes; `?minutes=0` returns every line on the open sales. See
-// MENUS.md §8.
+// the last 60 minutes; `?minutes=0` returns every line on the open sales.
+// The shared ~4 s vendor cache (lib/swiftpos-dockets.server.ts) plus the
+// additive `freshness` marker (vendor /api/health `tabletracking` source) make
+// a 5 s client poll safe. `?refresh=1` bypasses the cache. See MENUS.md §8 and
+// SOP-SWIFTPOS.md §6.
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -35,6 +37,7 @@ export async function GET(req: NextRequest) {
       swiftPosBaseUrl: true,
       swiftPosAuthMode: true,
       swiftPosAuthToken: true,
+      swiftPosDocketRefreshSeconds: true,
       timezone: true,
     },
   })
@@ -58,39 +61,37 @@ export async function GET(req: NextRequest) {
   // ~4 s shared cache around the vendor read only — after every auth, grant,
   // scope and identity guard. The relative window is computed inside the loader
   // and the cached response keeps the original generatedAt/from/to metadata.
-  const cacheKey = buildCacheKey({
-    scope: 'swiftpos:dockets',
-    venueId,
-    query: { minutes },
-    fingerprint: swiftPosConnectionFingerprint(venue),
-  })
-
   let loaded
   try {
-    loaded = await swiftPosDocketsCache.getOrLoad(
-      cacheKey,
-      SWIFTPOS_DOCKETS_CACHE_TTL_MS,
-      async () => {
-        const window = docketWindow(Date.now(), venue.timezone, minutes)
-        const dockets = await fetchKitchenDockets(linked.connection, window.from, window.to)
-        return { dockets, from: window.from, to: window.to, fetchedAt: Date.now() }
-      },
-      { force },
-    )
+    loaded = await loadKitchenDockets({
+      connection: linked.connection,
+      venueId,
+      fingerprint: swiftPosConnectionFingerprint(venue),
+      minutes,
+      timezone: venue.timezone,
+      force,
+    })
   } catch (e) {
     const failure = swiftPosFailureResponse(e)
     return NextResponse.json(failure.body, { status: failure.status })
   }
 
-  const { dockets, from, to, fetchedAt } = loaded.value
-
-  return NextResponse.json({
-    venueId,
-    venueName: venue.name,
-    minutes,
-    from,
-    to,
-    generatedAt: new Date(fetchedAt).toISOString(),
-    dockets,
-  })
+  const fetchedAtIso = new Date(loaded.fetchedAt).toISOString()
+  return NextResponse.json(
+    {
+      venueId,
+      venueName: venue.name,
+      minutes,
+      refreshSeconds: clampDocketRefreshSeconds(venue.swiftPosDocketRefreshSeconds),
+      from: loaded.from,
+      to: loaded.to,
+      // Keep `generatedAt` for existing callers; `fetchedAt` is the vendor read time.
+      generatedAt: fetchedAtIso,
+      fetchedAt: fetchedAtIso,
+      freshness: loaded.freshness,
+      cached: loaded.cached,
+      dockets: loaded.dockets,
+    },
+    { headers: { 'Cache-Control': 'no-store' } },
+  )
 }

@@ -1,13 +1,22 @@
 'use client'
 
 // Live kitchen dockets for the pass — open sales proxied from SwiftDOSnet.
-// Polls every 30 s only while the tab is visible (the feed reads live POS SQL),
-// with a manual REFRESH and a line-window selector. See MENUS.md §8.
+// Polls every `refreshSeconds` (default 5 s, venue setting 5–60 s) only while
+// the tab is visible, with a manual REFRESH (cache-bypass) and a line-window
+// selector. The server returns a freshness marker from the vendor's
+// `tabletracking` health source so the pass never mistakes the mirrored
+// snapshot for confirmed-live data. See MENUS.md §8.
 
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { getActiveVenueId } from '@/lib/active-venue'
-import type { DocketLine, KitchenDocket } from '@/lib/swiftpos-dockets'
+import {
+  clampDocketRefreshSeconds,
+  type DocketFreshness,
+  type DocketLine,
+  type KitchenDocket,
+} from '@/lib/swiftpos-dockets'
+import { useLiveRefresh } from '@/lib/use-live-refresh'
 
 interface Payload {
   venueName: string
@@ -15,6 +24,10 @@ interface Payload {
   from: string | null
   to: string
   generatedAt: string
+  fetchedAt?: string
+  refreshSeconds?: number
+  freshness?: DocketFreshness
+  cached?: boolean
   dockets: KitchenDocket[]
 }
 
@@ -24,6 +37,45 @@ const WINDOWS: { minutes: number; label: string }[] = [
   { minutes: 120, label: '120 MIN' },
   { minutes: 0, label: 'ALL LINES' },
 ]
+
+function freshnessView(freshness: DocketFreshness | undefined): {
+  level: DocketFreshness['level']
+  badge: string
+  badgeClass: string
+  warning: string
+} {
+  const level = freshness?.level ?? 'UNKNOWN'
+  if (level === 'LIVE') {
+    return {
+      level,
+      badge: freshness?.vendorState === 'running' ? '● LIVE · SYNCING' : '● LIVE',
+      badgeClass: 'text-success',
+      warning: '',
+    }
+  }
+  if (level === 'STALE') {
+    return {
+      level,
+      badge: '● STALE',
+      badgeClass: 'text-warning',
+      warning: 'NOT CONFIRMED LIVE — DOCKETS MAY BE THE LAST MIRRORED SNAPSHOT.',
+    }
+  }
+  if (level === 'SNAPSHOT') {
+    return {
+      level,
+      badge: '● SNAPSHOT',
+      badgeClass: 'text-warning',
+      warning: 'MIRROR ONLY — DOCKETS COME FROM THE SYNCED SNAPSHOT, NOT LIVE POS SQL.',
+    }
+  }
+  return {
+    level: 'UNKNOWN',
+    badge: '● UNKNOWN',
+    badgeClass: 'text-warning',
+    warning: 'FRESHNESS UNKNOWN — VERIFY ON THE POS BEFORE RELYING ON THESE TICKETS.',
+  }
+}
 
 export function KitchenDocketsClient({
   role,
@@ -40,12 +92,12 @@ export function KitchenDocketsClient({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [updatedAt, setUpdatedAt] = useState('')
-  // A vendor auth failure (401/403) is not transient: the 30 s poll stops until
-  // the operator fixes the token and presses REFRESH. Any successful load
-  // resumes it.
+  const [refreshSeconds, setRefreshSeconds] = useState(5)
+  // A vendor auth failure (401/403) is not transient: the poll stops until the
+  // operator fixes the token and presses REFRESH. Any successful load resumes it.
   const [autoRefresh, setAutoRefresh] = useState(true)
 
-  const load = useCallback(async (showLoading = true) => {
+  const load = useCallback(async (force = false, showLoading = true) => {
     if (!venueId) {
       setLoading(false)
       return
@@ -53,6 +105,7 @@ export function KitchenDocketsClient({
     if (showLoading) setLoading(true)
     try {
       const params = new URLSearchParams({ venueId, minutes: String(minutes) })
+      if (force) params.set('refresh', '1')
       const res = await fetch(`/api/admin/swiftpos/dockets?${params.toString()}`)
       const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
       if (!res.ok) {
@@ -64,7 +117,10 @@ export function KitchenDocketsClient({
       setData(body as unknown as Payload)
       setError('')
       setAutoRefresh(true)
-      setUpdatedAt(clock(String(body.generatedAt ?? '')))
+      setUpdatedAt(clock(String(body.fetchedAt ?? body.generatedAt ?? '')))
+      if (typeof body.refreshSeconds === 'number') {
+        setRefreshSeconds(clampDocketRefreshSeconds(body.refreshSeconds))
+      }
     } catch {
       setError('COULD NOT REACH THE SERVER')
     } finally {
@@ -72,17 +128,14 @@ export function KitchenDocketsClient({
     }
   }, [venueId, minutes])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => { void load(false) }, [load])
 
-  useEffect(() => {
-    if (!autoRefresh) return
-    const id = setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        load(false)
-      }
-    }, 30_000)
-    return () => clearInterval(id)
-  }, [load, autoRefresh])
+  // 5 s default poll (venue-tunable 5–60 s), paused while the tab is hidden
+  // and refreshed immediately on visibility/focus. No SSE hub.
+  useLiveRefresh(() => load(false, false), {
+    intervalMs: refreshSeconds * 1000,
+    enabled: autoRefresh && !!venueId,
+  })
 
   const dockets = data?.dockets ?? []
   const lineCount = dockets.reduce((sum, d) => sum + d.lines.length, 0)
@@ -91,18 +144,29 @@ export function KitchenDocketsClient({
     return <p className="font-mono text-xs text-grey-light uppercase">SELECT A VENUE.</p>
   }
 
+  const freshness = freshnessView(data?.freshness)
+  const live = freshness.level === 'LIVE'
+
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">KITCHEN DOCKETS</h1>
           <p className="font-mono text-2xs uppercase text-grey-light mt-0.5">
-            LIVE OPEN SALES FROM SWIFTDOSNET · AUTO-REFRESHES EVERY 30 S WHILE THIS TAB IS VISIBLE
+            LIVE OPEN SALES FROM SWIFTDOSNET · AUTO-REFRESHES EVERY {refreshSeconds} S WHILE THIS TAB IS VISIBLE
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {data && (
+            <span className={`font-mono text-2xs uppercase tracking-wider ${freshness.badgeClass}`}>
+              {freshness.badge}
+            </span>
+          )}
+          {data && live && data.freshness?.message && (
+            <span className="font-mono text-2xs uppercase text-grey-light">{data.freshness.message}</span>
+          )}
           {updatedAt && <span className="font-mono text-2xs uppercase text-grey-light">UPDATED {updatedAt}</span>}
-          <Button size="sm" variant="ghost" onClick={() => load()} loading={loading}>↻ REFRESH</Button>
+          <Button size="sm" variant="ghost" onClick={() => load(true)} loading={loading}>↻ REFRESH</Button>
         </div>
       </div>
 
@@ -119,6 +183,17 @@ export function KitchenDocketsClient({
           </Button>
         ))}
       </div>
+
+      {data && !live && (
+        <div className="border border-warning p-2 space-y-0.5">
+          <p className="font-mono text-xs uppercase text-warning">
+            ● {freshness.level} — {data.freshness?.message ?? 'FRESHNESS UNKNOWN'}
+          </p>
+          <p className="font-mono text-2xs uppercase text-warning">
+            {freshness.warning} FETCHED {updatedAt || 'UNKNOWN'}.
+          </p>
+        </div>
+      )}
 
       {error && <p className="font-mono text-xs text-danger border border-danger p-2">{error}</p>}
       {!autoRefresh && (

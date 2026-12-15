@@ -422,6 +422,12 @@ model Venue {
   // logged. No raw token ever leaves the server.
   swiftPosAuthMode       SwiftPosAuthMode @default(NONE)
   swiftPosAuthToken      String?
+  // When the stored token was last written/rotated (#313). Null on legacy rows
+  // and after CLEAR TOKEN; stamped only when a non-blank token is saved.
+  swiftPosTokenUpdatedAt DateTime?
+  // Live kitchen dockets client poll interval in seconds (#312). Additive; a
+  // hand-edited DB value is clamped to 5–60 on read and validated on write.
+  swiftPosDocketRefreshSeconds Int     @default(5)
   // Cached result of the last SwiftDOSnet connection check (identity handshake
   // + /api/lookups reachability). `swiftPosLastCheck` is the JSON snapshot;
   // null = never checked. See SOP-SWIFTPOS.md.

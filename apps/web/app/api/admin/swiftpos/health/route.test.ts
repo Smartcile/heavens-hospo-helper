@@ -57,6 +57,7 @@ function venueRow(id: string, overrides: Record<string, unknown> = {}) {
     swiftPosBaseUrl: `http://swift-${id.toLowerCase()}:5080`,
     swiftPosAuthMode: 'NONE',
     swiftPosAuthToken: null,
+    swiftPosTokenUpdatedAt: null,
     swiftPosLastCheckAt: null,
     swiftPosLastCheckOk: null,
     swiftPosLastCheck: null,
@@ -162,12 +163,14 @@ describe('GET /api/admin/swiftpos/health', () => {
     expect(mocks.fetchLookups).not.toHaveBeenCalled()
   })
 
-  it('returns only the masked auth state — never the token', async () => {
+  it('returns only the masked auth state and rotation stamp — never the token', async () => {
     const token = 'sdos_SuperSecretToken1234'
+    const updatedAt = new Date('2026-12-01T08:30:00.000Z')
     mocks.prisma.venue.findUnique.mockResolvedValue(
       venueRow('A', {
         swiftPosAuthMode: 'TOKEN',
         swiftPosAuthToken: encryptSecret(token),
+        swiftPosTokenUpdatedAt: updatedAt,
       }),
     )
 
@@ -175,9 +178,30 @@ describe('GET /api/admin/swiftpos/health', () => {
     const body = await res.json()
 
     expect(res.status).toBe(200)
-    expect(body).toMatchObject({ authConfigured: true, authHint: '****1234' })
+    expect(body).toMatchObject({
+      authConfigured: true,
+      authHint: '****1234',
+      tokenUpdatedAt: '2026-12-01T08:30:00.000Z',
+    })
     expect(body.swiftPosAuthToken).toBeUndefined()
+    expect(body.swiftPosTokenUpdatedAt).toBeUndefined()
     expect(JSON.stringify(body)).not.toContain(token)
+    expect(JSON.stringify(body)).not.toContain(encryptSecret(token))
+    // The rotation timestamp column is part of the health venue select.
+    const call = mocks.prisma.venue.findUnique.mock.calls[0][0]
+    expect(call.select.swiftPosTokenUpdatedAt).toBe(true)
+  })
+
+  it('returns a null tokenUpdatedAt for a legacy token with no stamp', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venueRow('A', {
+        swiftPosAuthMode: 'TOKEN',
+        swiftPosAuthToken: encryptSecret('sdos_LegacyToken1234'),
+      }),
+    )
+    const res = await GET(request('/api/admin/swiftpos/health'))
+    const body = await res.json()
+    expect(body).toMatchObject({ authConfigured: true, tokenUpdatedAt: null })
   })
 
   it('reports no token configured when the stored ciphertext cannot be decrypted', async () => {
@@ -290,6 +314,7 @@ describe('POST /api/admin/swiftpos/health', () => {
       venueRow('A', {
         swiftPosAuthMode: 'TOKEN',
         swiftPosAuthToken: encryptSecret(token),
+        swiftPosTokenUpdatedAt: new Date('2026-12-10T00:00:00.000Z'),
       }),
     )
 
@@ -304,6 +329,31 @@ describe('POST /api/admin/swiftpos/health', () => {
     )
     expect(body.authConfigured).toBe(true)
     expect(body.authHint).toBe('****1234')
+    expect(body.tokenUpdatedAt).toBe('2026-12-10T00:00:00.000Z')
+    expect(JSON.stringify(body)).not.toContain(token)
+    expect(body.swiftPosAuthToken).toBeUndefined()
+  })
+
+  it('carries tokenUpdatedAt on a failed POST too (never the token)', async () => {
+    const token = 'sdos_TokenForFailedHealth1234'
+    mockVersion({ service: 'SwiftDOSNet', apiVersion: '1', authMode: 'token' })
+    mocks.fetchLookups.mockRejectedValue(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_INVALID'),
+    )
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venueRow('A', {
+        swiftPosAuthMode: 'TOKEN',
+        swiftPosAuthToken: encryptSecret(token),
+        swiftPosTokenUpdatedAt: new Date('2026-12-10T00:00:00.000Z'),
+      }),
+    )
+
+    const res = await POST(request('/api/admin/swiftpos/health'))
+    const body = await res.json()
+
+    expect(res.status).toBe(502)
+    expect(body.tokenUpdatedAt).toBe('2026-12-10T00:00:00.000Z')
+    expect(JSON.stringify(body)).not.toContain(token)
   })
 
   it('names a 401 auth failure instead of a generic 502', async () => {

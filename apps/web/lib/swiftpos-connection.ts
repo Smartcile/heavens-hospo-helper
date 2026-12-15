@@ -321,6 +321,49 @@ export function parseSwiftPosVersion(
 /** Health check age before the dashboard warns, in hours (mirrors parking). */
 export const SWIFTPOS_HEALTH_STALE_HOURS = 36
 
+/** Rotation reminder threshold for the stored bearer token (#313). */
+export const SWIFTPOS_TOKEN_ROTATION_DAYS = 90
+
+export interface SwiftPosTokenRotationState {
+  /** Whole days since the token was written; null for a legacy/invalid stamp. */
+  ageDays: number | null
+  /** True when the token is older than the threshold (strictly > days). */
+  stale: boolean
+  message: string
+}
+
+/**
+ * Pure token-rotation age helper (#313). A null/invalid stamp is a legacy row
+ * (or no token) — never "0 days ago". Staleness is strictly greater than the
+ * threshold, so exactly 90 days stays fresh.
+ */
+export function swiftPosTokenRotationState(
+  tokenUpdatedAt: string | Date | null | undefined,
+  now: Date,
+  thresholdDays: number = SWIFTPOS_TOKEN_ROTATION_DAYS,
+): SwiftPosTokenRotationState {
+  const unknown: SwiftPosTokenRotationState = {
+    ageDays: null,
+    stale: false,
+    message: 'UNKNOWN — RE-SAVE THE TOKEN TO START TRACKING',
+  }
+  if (tokenUpdatedAt === null || tokenUpdatedAt === undefined) return unknown
+  const at = tokenUpdatedAt instanceof Date ? tokenUpdatedAt : new Date(tokenUpdatedAt)
+  if (Number.isNaN(at.getTime())) return unknown
+
+  const ageMs = now.getTime() - at.getTime()
+  const ageDays = Math.floor(Math.max(0, ageMs) / 86_400_000)
+  const stale = ageMs > thresholdDays * 86_400_000
+  const age = describeSwiftPosAge(at, now)
+  return {
+    ageDays,
+    stale,
+    message: stale
+      ? `TOKEN IS ${ageDays} DAYS OLD — ROTATE IT (hhh-a → hhh-b)`
+      : `UPDATED ${age ?? 'NOW'}`,
+  }
+}
+
 export const SWIFTPOS_HEALTH_PATH = '/api/health'
 /** `/api/status` is warehouse state (`lastSyncAt`); `limit=1` keeps it cheap. */
 export const SWIFTPOS_STATUS_PATH = '/api/status?limit=1'
@@ -427,7 +470,7 @@ export interface SummariseHealthProbeInput {
 }
 
 /** One `/api/health` source row, normalised (camel/Pascal tolerant). */
-interface SwiftPosHealthSourceRow {
+export interface SwiftPosHealthSourceRow {
   name: string
   state: string
   expected: boolean
@@ -442,8 +485,12 @@ function isoText(value: unknown): string | null {
   return null
 }
 
-/** The `/api/health` `sources` array with each row's verdict + watermark. */
-function parseHealthSources(raw: unknown): SwiftPosHealthSourceRow[] {
+/**
+ * The `/api/health` `sources` array with each row's verdict + watermark.
+ * Exported for the dockets freshness marker (#312); raw vendor error text is
+ * carried for state interpretation only and is never echoed to a client.
+ */
+export function parseHealthSources(raw: unknown): SwiftPosHealthSourceRow[] {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
   const list = pick(raw as Record<string, unknown>, 'sources', 'Sources')
   if (!Array.isArray(list)) return []
@@ -470,6 +517,18 @@ function parseHealthSources(raw: unknown): SwiftPosHealthSourceRow[] {
     })
   }
   return out
+}
+
+/**
+ * Top-level `/api/health` `checkedAt` (camel/Pascal), normalised to a string.
+ * Null when absent or invalid.
+ */
+export function parseHealthCheckedAt(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const value = isoText(pick(raw as Record<string, unknown>, 'checkedAt', 'CheckedAt'))
+  if (!value) return null
+  const ms = new Date(value).getTime()
+  return Number.isNaN(ms) ? null : value
 }
 
 /** Newest parseable timestamp — waterfall age never picks a stale source. */

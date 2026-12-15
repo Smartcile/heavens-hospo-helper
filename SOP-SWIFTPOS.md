@@ -243,8 +243,12 @@ The token is write-only in HHH:
 
 - it is stored AES-256-GCM encrypted (`Venue.swiftPosAuthToken`) using
   `PARKING_SECRET_KEY`, falling back to `NEXTAUTH_SECRET`;
-- the API returns only `{ authConfigured, authHint: "****1234" }` — never the
-  token, never the ciphertext;
+- `Venue.swiftPosTokenUpdatedAt` records when a non-blank token was last
+  written (rotation audit, #313). It is stamped only on a real token overwrite;
+  a mode-only, blank-token or URL save leaves it untouched, and **CLEAR TOKEN**
+  sets it to null. Legacy rows have no truthful stamp and read `UNKNOWN`;
+- the API returns only `{ authConfigured, authHint: "****1234", tokenUpdatedAt }`
+  — never the token, never the ciphertext;
 - leaving the field blank on a later save keeps the stored token; **CLEAR
   TOKEN** removes it explicitly;
 - a token that cannot be decrypted (rotated key, legacy row, tampered value) is
@@ -259,17 +263,25 @@ The token is write-only in HHH:
 ### Rotation (`hhh-a` / `hhh-b`, no outage)
 
 SwiftDOSnet keeps **two concurrent labelled tokens**. HHH stores **one** at a
-time:
+time. Settings → SWIFT POS shows a **TOKEN ROTATION** panel with the same
+runbook, the masked hint (never the raw token) and `LAST UPDATED` from
+`Venue.swiftPosTokenUpdatedAt` (day-first date + whole-days age, e.g.
+`LAST UPDATED: 12-11-2026 (14 DAYS AGO)`). A token older than
+`SWIFTPOS_TOKEN_ROTATION_DAYS` (90 days) shows an amber rotation reminder. A
+token with no stamp (legacy row) reads `UNKNOWN — RE-SAVE THE TOKEN TO START
+TRACKING` rather than a misleading `0 days ago`.
 
-1. Create the second token, `hhh-b`, vendor-side.
+1. Create the second token, `hhh-b`, vendor-side (keep `hhh-a` active).
 2. In HHH, paste `hhh-b` and **SAVE AUTH** (overwrites `hhh-a`; a blank field
-   keeps the old token). A saved mode/token invalidates the cached check; the
-   save re-runs TEST CONNECTION, and the identity cache misses on the new token.
+   keeps the old token). The token overwrite stamps `swiftPosTokenUpdatedAt`
+   and invalidates the cached check; the save re-runs TEST CONNECTION, and the
+   identity cache misses on the new token.
 3. Confirm the strip is green / `AUTH TOKEN`.
 4. Remove `hhh-a` on the vendor side.
 
 Never remove the old token first — that is an outage. Reversing the labels next
-time works the same way.
+time works the same way. The vendor-side token is the only credential HHH ever
+writes; no token is revealed or managed from HHH.
 
 ### Auth errors
 
@@ -278,8 +290,8 @@ or `403 { error: "SCOPE_DENIED" }` as a typed failure. The five admin surfaces
 (health, sales, staff, menu-links, dockets) return **502**
 `AUTH FAILED — CHECK THE SWIFTPOS TOKEN` with `authFailed: true` (and
 `vendorCode`), never a generic reachability error and never the vendor body.
-DOCKETS stops its 30 s auto-refresh on an auth failure until **REFRESH**
-succeeds, so a dead token cannot hammer the POS.
+DOCKETS stops its auto-refresh (default 5 s; venue setting 5–60 s) on an auth
+failure until **REFRESH** succeeds, so a dead token cannot hammer the POS.
 
 ### Boundary: never the GUI, never a Cloudflare sidecar
 
@@ -371,7 +383,9 @@ cache (`lib/server-ttl-cache.ts`, `lib/swiftpos-route-cache.server.ts`):
   reports are cached too so repeated polls do not hammer a degraded POS; their
   `partial`/`truncated` flags and the original fetch time are preserved.
 - **Dockets** (`GET /api/admin/swiftpos/dockets`): **~4 s**; the cached payload
-  keeps its original `from`/`to`/`generatedAt`.
+  keeps its original `from`/`to`/`generatedAt`/`fetchedAt` and its
+  `freshness` marker. The best-effort `/api/health` probe behind `freshness` is
+  cached separately for **~10 s** (see "Docket freshness" below).
 - **Key and de-duplication.** Keyed by resolved venue + normalised query
   (`refresh` is ignored) + a non-secret connection fingerprint (normalised base
   URL + auth mode + a truncated SHA-256 of the token; the raw token never
@@ -383,11 +397,46 @@ cache (`lib/server-ttl-cache.ts`, `lib/swiftpos-route-cache.server.ts`):
   before the cache on every request, including cache hits.
 - **Bypass and timestamps.** `?refresh=1` bypasses the cache for a manual
   refresh. Responses carry the original vendor read time — sales has additive
-  `fetchedAt`; dockets keeps `generatedAt` (plus `from`/`to`) from the cached
-  read so a cache hit is not presented as a brand-new vendor fetch.
+  `fetchedAt`; dockets keeps `generatedAt` (plus `from`/`to`) and adds
+  `fetchedAt`, `freshness` and `cached` from the cached read so a cache hit is
+  not presented as a brand-new vendor fetch.
 - **Scope.** In-process only (one cache per app instance; no Redis / new table).
   Health (`GET /api/admin/swiftpos/health`) is already DB-cache-only and is not
   double-wrapped.
+
+### Docket freshness (#312)
+
+`GET /api/admin/swiftpos/dockets` returns a `freshness` marker derived from the
+vendor's `GET /api/health` `sources[]` row named `tabletracking` (cached ~10 s,
+best-effort, 5 s probe timeout). Only that row is read — the top-level `ok`
+verdict and the `raw` source must never decide the dockets marker, and docket
+dates are never used to infer freshness.
+
+| `tabletracking.state` | `freshness.level` | UI |
+|---|---|---|
+| `fresh` | `LIVE` | green `● LIVE` + `SYNCED <age>` |
+| `running` | `LIVE` | green `● LIVE · SYNCING` (healthy sync in progress) |
+| `stale` | `STALE` | amber; dockets may be the last mirrored snapshot |
+| `unknown` + `lastError` | `STALE` | amber; conservative (unreadable) |
+| `unknown` (never run) | `UNKNOWN` | amber; freshness unconfirmed |
+| `disabled` | `SNAPSHOT` | amber; mirror only (no live worker/connection) |
+| row missing / `/api/health` unavailable | `UNKNOWN` | amber; dockets still render |
+
+`freshness` carries `{ level, vendorState, checkedAt, lastSuccessAt, message }`;
+the vendor error text is never echoed. A stale/unreadable `raw` source does not
+affect the dockets badge. **Caveat:** `tabletracking` is the mirror sync state,
+not per-call provenance — a sync that finished seconds ago can still coincide
+with a live docket fallback, so the UI guarantees "never snapshot presented as
+confirmed live", not exact provenance. A per-call vendor source field is a
+follow-up.
+
+`Venue.swiftPosDocketRefreshSeconds` (default **5**, whole seconds 5–60,
+validated on `PUT /api/admin/venues/[id]`, clamped on read) is editable in
+Settings → SWIFT POS as **DOCKET REFRESH (S)**. The dockets client polls every
+`refreshSeconds` (default 5 s) via the shared live-refresh hook, pauses while
+the tab is hidden, refreshes on visibility/focus, and its manual **REFRESH**
+sends `?refresh=1` to bypass the server cache. There is no SSE hub — the 4 s
+shared cache keeps several browsers to roughly one vendor read per window.
 
 ---
 
@@ -405,7 +454,9 @@ cache (`lib/server-ttl-cache.ts`, `lib/swiftpos-route-cache.server.ts`):
    identity, the lookups counts and the health line. `LAST CHECKED` should say
    `JUST NOW`; the daily 04:00 check keeps it fresh afterwards. This also loads
    the location/terminal filter list.
-5. SALES / STAFF SYNC / MENU LINKS / DOCKETS work as before.
+5. SALES / STAFF SYNC / MENU LINKS / DOCKETS work as before. Optionally set
+   **DOCKET REFRESH (S)** (default 5, range 5–60) for the kitchen dockets poll.
+6. Rotation: use the **TOKEN ROTATION** panel and follow §5.
 
 There is **no public hostname**. The base URL is the API-only filter endpoint on
 the tailnet; the SwiftDOSnet GUI is never reachable (loopback only,
@@ -542,7 +593,14 @@ On the HHH node and on the venue NUC:
 - Lookups counts render; STAFF SYNC, MENU LINKS, DOCKETS and SALES all answer.
   A negative-quantity docket line (a vendor reversal) is never rendered as an
   ordered item — the card reports `N REVERSALS HIDDEN`, and a docket with only
-  reversals does not appear.
+  reversals does not appear. DOCKETS auto-refreshes every 5 s (or the saved
+  `DOCKET REFRESH (S)`), pauses while the tab is hidden, manual REFRESH sends
+  `?refresh=1`, and the header shows `● LIVE` only when the vendor's
+  `tabletracking` health source is fresh/running (`STALE`/`SNAPSHOT`/`UNKNOWN`
+  show an amber warning with the fetched time).
+- Rotation panel: saving a new token stamps `LAST UPDATED` and shows green
+  `AUTH TOKEN`; a >90-day stamp shows the amber rotation reminder; CLEAR TOKEN
+  resets it; the raw token never appears.
 - SALES with **two locations selected** → the report shows `BY LOCATION /
   TERMINAL`, merged totals, `CALLS` and `COMPLETE`. Pick a range wider than 31
   days → the `WIDE RANGE` warning. Select enough values to exceed 16
@@ -593,7 +651,8 @@ no live venue data leaves the site.
   coordination service sees metadata only. Use self-hosted Headscale for the
   no-third-party option.
 - Sales/docket dates follow SwiftDOSnet's wall clock; the app assumes it matches
-  the venue timezone.
+  the venue timezone. Docket freshness is the vendor `tabletracking` mirror
+  state, not per-call provenance (see §6).
 - A multi-location report is capped (16 calls, 4 at a time) and partial-aware.
   The vendor has no rate limiting in v1, so HHH keeps its own discipline.
 - The manager-editable URL is an SSRF surface: validation narrows it (http/

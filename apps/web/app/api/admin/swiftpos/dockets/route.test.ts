@@ -8,6 +8,7 @@ import { resetSwiftPosRouteCaches } from '@/lib/swiftpos-route-cache.server'
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   fetchKitchenDockets: vi.fn(),
+  fetchSwiftPosProbe: vi.fn(),
   resolveSwiftPosIdentity: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn() },
@@ -21,7 +22,11 @@ vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/swiftpos.server')>()
-  return { ...actual, fetchKitchenDockets: mocks.fetchKitchenDockets }
+  return {
+    ...actual,
+    fetchKitchenDockets: mocks.fetchKitchenDockets,
+    fetchSwiftPosProbe: mocks.fetchSwiftPosProbe,
+  }
 })
 vi.mock('@/lib/swiftpos-identity.server', () => ({
   resolveSwiftPosIdentity: mocks.resolveSwiftPosIdentity,
@@ -62,6 +67,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   resetSwiftPosRouteCaches()
   mocks.fetchKitchenDockets.mockResolvedValue([])
+  // Older SwiftDOSnet builds answer neither /api/health; freshness is UNKNOWN.
+  mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 404, body: null })
   mocks.resolveSwiftPosIdentity.mockResolvedValue({
     status: 'OK',
     service: 'SwiftDOSNet',
@@ -265,5 +272,105 @@ describe('GET /api/admin/swiftpos/dockets vendor cache (#374)', () => {
     const second = await GET(request(url))
     expect(second.status).toBe(200)
     expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('GET /api/admin/swiftpos/dockets freshness + refresh setting (#312)', () => {
+  const url = '/api/admin/swiftpos/dockets?venueId=A&minutes=60'
+
+  it('returns refreshSeconds (default 5), fetchedAt, freshness, cached and no-store', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.fetchSwiftPosProbe.mockResolvedValue({
+      httpStatus: 200,
+      body: {
+        checkedAt: '2026-12-15T11:59:00Z',
+        ok: true,
+        sources: [
+          {
+            name: 'tabletracking',
+            state: 'fresh',
+            lastSuccess: { finishedAt: '2026-12-15T11:56:00Z' },
+          },
+        ],
+      },
+    })
+
+    const first = await GET(request(url))
+    const firstBody = await first.json()
+    expect(first.status).toBe(200)
+    expect(first.headers.get('cache-control')).toContain('no-store')
+    expect(firstBody.refreshSeconds).toBe(5)
+    expect(firstBody.fetchedAt).toBe(firstBody.generatedAt)
+    expect(firstBody.cached).toBe(false)
+    expect(firstBody.freshness).toMatchObject({
+      level: 'LIVE',
+      vendorState: 'fresh',
+      checkedAt: '2026-12-15T11:59:00Z',
+    })
+    expect(typeof firstBody.freshness.message).toBe('string')
+
+    const second = await GET(request(url))
+    const secondBody = await second.json()
+    expect(secondBody.cached).toBe(true)
+    expect(secondBody.fetchedAt).toBe(firstBody.fetchedAt)
+    expect(secondBody.freshness).toEqual(firstBody.freshness)
+    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledTimes(1)
+  })
+
+  it('clamps the stored refresh setting to 5–60 and passes a valid value through', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosDocketRefreshSeconds: 3 }),
+    )
+    expect((await (await GET(request(url))).json()).refreshSeconds).toBe(5)
+
+    resetSwiftPosRouteCaches()
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosDocketRefreshSeconds: 99 }),
+    )
+    expect((await (await GET(request(url))).json()).refreshSeconds).toBe(60)
+
+    resetSwiftPosRouteCaches()
+    mocks.prisma.venue.findUnique.mockResolvedValue(
+      venue('A', { swiftPosDocketRefreshSeconds: 15 }),
+    )
+    expect((await (await GET(request(url))).json()).refreshSeconds).toBe(15)
+  })
+
+  it('maps a stale/unavailable vendor health source and still returns dockets', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.fetchKitchenDockets.mockResolvedValue([{ transactionId: 1, lines: [] }])
+    mocks.fetchSwiftPosProbe.mockResolvedValue({
+      httpStatus: 200,
+      body: {
+        checkedAt: '2026-12-15T11:59:00Z',
+        ok: true,
+        sources: [{ name: 'tabletracking', state: 'disabled' }],
+      },
+    })
+
+    const res = await GET(request(url))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.freshness.level).toBe('SNAPSHOT')
+    expect(body.dockets).toEqual([{ transactionId: 1, lines: [] }])
+
+    resetSwiftPosRouteCaches()
+    mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 404, body: null })
+    const unknown = await (await GET(request(url))).json()
+    expect(unknown.freshness).toMatchObject({ level: 'UNKNOWN', vendorState: null })
+  })
+
+  it('?refresh=1 bypasses both the dockets and health caches', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    await GET(request(url))
+    await GET(request(url))
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledTimes(1)
+
+    await GET(request(`${url}&refresh=1`))
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchSwiftPosProbe).toHaveBeenCalledTimes(2)
   })
 })
