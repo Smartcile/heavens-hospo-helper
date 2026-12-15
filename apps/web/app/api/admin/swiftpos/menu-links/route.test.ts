@@ -255,3 +255,52 @@ describe('PUT /api/admin/swiftpos/menu-links venue scoping', () => {
     expect(mocks.prisma.menuItem.update).not.toHaveBeenCalled()
   })
 })
+
+describe('PUT /api/admin/swiftpos/menu-links conflicts', () => {
+  it('409s when another local product already holds the code (case-insensitive)', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.prisma.menuItem.findFirst.mockResolvedValue({ id: 'm1', name: 'ASAHI', venueId: 'A' })
+    mocks.prisma.menuItem.findMany.mockResolvedValue([
+      { id: 'm1', name: 'ASAHI', swiftPosId: null },
+      { id: 'm2', name: 'OTHER ASAHI', swiftPosId: 'tap asahi' },
+    ])
+
+    const res = await PUT(
+      request('/api/admin/swiftpos/menu-links', {
+        method: 'PUT',
+        body: { venueId: 'A', menuItemId: 'm1', swiftPosId: 'TAP ASAHI' },
+      }),
+    )
+
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toBe(
+      'OTHER ASAHI IS ALREADY LINKED TO SWIFTPOS CODE TAP ASAHI',
+    )
+    expect(mocks.prisma.menuItem.update).not.toHaveBeenCalled()
+  })
+
+  it('re-saves the same code on the same item without a self-conflict', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.prisma.menuItem.findFirst.mockResolvedValue({ id: 'm1', name: 'ASAHI', venueId: 'A' })
+    mocks.prisma.menuItem.findMany.mockResolvedValue([
+      { id: 'm1', name: 'ASAHI', swiftPosId: 'tap asahi' },
+    ])
+    mocks.prisma.menuItem.update.mockResolvedValue({
+      id: 'm1',
+      name: 'ASAHI',
+      swiftPosId: 'TAP ASAHI',
+    })
+
+    const res = await PUT(
+      request('/api/admin/swiftpos/menu-links', {
+        method: 'PUT',
+        body: { venueId: 'A', menuItemId: 'm1', swiftPosId: 'TAP ASAHI' },
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(mocks.prisma.menuItem.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'm1' }, data: { swiftPosId: 'TAP ASAHI' } }),
+    )
+  })
+})

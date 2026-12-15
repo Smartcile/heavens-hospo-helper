@@ -8,16 +8,13 @@ import { fetchProducts, swiftPosFailureResponse } from '@/lib/swiftpos.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import { swiftPosConnectionFromVenue } from '@/lib/swiftpos-auth.server'
 import { buildProductLinks } from '@/lib/swiftpos-products'
+import { codeConflictMessage, findCodeHolder } from '@/lib/swiftpos-link-planner'
 
 // The SwiftPOS ↔ product mapping view. Reads the SwiftDOSnet product master and
 // joins each `InventoryCode` to a local product via `MenuItem.swiftPosId`.
 // Read-only against SwiftDOSnet; PUT only writes the local mapping column and
 // deliberately does NOT push to WooCommerce (a POS code is not a Woo field).
 // See MENUS.md §8.
-
-function codeKey(code: string): string {
-  return code.trim().toUpperCase()
-}
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -113,11 +110,10 @@ export async function PUT(req: NextRequest) {
       where: { venueId: item.venueId, deletedAt: null, swiftPosId: { not: null } },
       select: { id: true, name: true, swiftPosId: true },
     })
-    const key = codeKey(swiftPosId)
-    const conflict = linked.find((m) => m.id !== item.id && m.swiftPosId && codeKey(m.swiftPosId) === key)
+    const conflict = findCodeHolder(linked, item.id, swiftPosId)
     if (conflict) {
       return NextResponse.json(
-        { error: `${conflict.name} IS ALREADY LINKED TO SWIFTPOS CODE ${swiftPosId}` },
+        { error: codeConflictMessage(conflict.name, swiftPosId) },
         { status: 409 },
       )
     }

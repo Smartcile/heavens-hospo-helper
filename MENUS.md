@@ -359,24 +359,52 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   (`CRON_SECRET`, `?force=1`). Server-side only — SwiftDOSnet is never called
   from the browser.
 
-### Built (menu-item linking, 2026-10-27)
+### Built (menu-item linking, 2026-10-27; bulk linking #309, 2026-12)
 
 - **Settings → SWIFT POS → MENU LINKS** (`SwiftPosMenuLinks`): every SwiftPOS
   product grouped by its POS category (collapsible), search + category filter,
   linked/unlinked counts, and LINK/UNLINK per row. Orphan codes (local codes
   missing from the POS master) and duplicate codes (one code on several local
   products — `swiftPosId` is not unique) are surfaced, never silently resolved.
-- `lib/swiftpos-products.ts` (pure): `parseProducts` (paged envelope
-  `{ rows, hasMore, total }`, camel/Pascal, short flags), `buildProductLinks`
-  (case-insensitive, linked/unlinked/orphans/duplicates) and
+- **Bulk link + reports (#309)**: `BULK LINK` opens `SwiftPosBulkLinkModal` —
+  unlinked POS rows with a search, one local-product picker per row,
+  `SUGGEST MATCHES` (exact code-as-name → exact description → Jaccard ≥ 0.5 /
+  Levenshtein ≥ 0.75; ambiguous ties are left blank and never preselected;
+  orphan-coded relinks only when the catalogue is complete), a live
+  `N READY · M REPLACE · K CONFLICT` preview and APPLY gated on zero conflicts.
+  The main row picker also preselects a non-ambiguous suggestion with a
+  `SUGGESTED` hint (still one explicit LINK click). The
+  `UNMATCHED SWIFT POS PRODUCTS (n)` report and the `ORPHAN CODES` box each have
+  a `⬇ CSV` export (client-side; orphan CSV is disabled when the catalogue is
+  truncated).
+- `lib/swiftpos-products.ts` (pure): exported `codeKey`; `parseProducts` (paged
+  envelope `{ rows, hasMore, total }`, camel/Pascal, short flags),
+  `buildProductLinks` (case-insensitive, linked/unlinked/orphans/duplicates) and
   `groupProductsByCategory`. 7 tests.
+- `lib/swiftpos-link-planner.ts` (pure, client-safe): `codeKey` (re-exported
+  single source), `findCodeHolder` / `codeConflictMessage`, `planBulkLinks`
+  (`READY | REPLACE | NOOP | CONFLICT` + `CODE_TAKEN` / `CODE_REPEATED` /
+  `ITEM_REPEATED` / `UNKNOWN_ITEM` / `BLANK_CODE`), `suggestProductLinks`,
+  `unmatchedProductsCsv`, `orphanCodesCsv`, `menuLinkCsvFilename` and
+  `MAX_BULK_LINKS = 200`. Reused by the bulk route and future product import.
 - `fetchProducts(baseUrl)` pages `/api/products` at 100/page up to 2,000 rows
   and reports `truncated`; the fetch helper surfaces SwiftDOSnet problem
   `title`/`detail` text.
 - Routes: `GET /api/admin/swiftpos/menu-links` (`ops.menus.view`) and `PUT`
   (`ops.menus.edit`). PUT writes `MenuItem.swiftPosId` only (no Woo push) and
-  409s when another local product already holds the code. The product-info
-  popup on a menu line also edits the code through the same route.
+  409s when another local product already holds the code (same shared conflict
+  helper/message as bulk). `POST /api/admin/swiftpos/menu-links/bulk`
+  (`ops.menus.edit`, MANAGER active-venue locked) accepts
+  `{ venueId?, pairs: [{ menuItemId, inventoryCode }] }`: 422 on malformed /
+  empty / blank / > 200 pairs, 409 `CODE CONFLICT` with every conflict (unknown
+  or foreign ids included as `UNKNOWN_ITEM`) and **zero writes**, otherwise one
+  transaction writing only `MenuItem.swiftPosId` (`updateMany` per READY/REPLACE
+  row; NOOP skipped; a row that vanished mid-flight is reported `skipped`).
+  Returns `{ ok, applied, replaced, noop, skipped }`. Bulk is local-only — no
+  SwiftDOSnet call and no Woo push. `swiftPosId` stays non-unique (no schema
+  change): concurrent writers can still create a duplicate, and the DUPLICATE
+  report is the safety net. The product-info popup on a menu line also edits the
+  code through the same single PUT route.
 
 ### Built (kitchen dockets, 2026-10-27)
 

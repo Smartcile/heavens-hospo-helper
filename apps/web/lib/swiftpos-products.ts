@@ -81,7 +81,8 @@ function bool(v: unknown): boolean {
   return s === 'true' || s === '1'
 }
 
-function codeKey(code: string): string {
+/** Normalised comparison key for a SwiftPOS Inventory_Code (case-insensitive). */
+export function codeKey(code: string): string {
   return code.trim().toUpperCase()
 }
 
