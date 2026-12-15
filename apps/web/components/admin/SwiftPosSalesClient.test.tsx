@@ -744,6 +744,23 @@ describe('SwiftPosSalesClient', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'CLEAR TOKEN' })).toBeNull())
   })
 
+  it('links the Tailscale onboarding + API-only filter SOP section under the base-URL hint', async () => {
+    useFetch()
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+
+    const link = screen.getByText(
+      'TAILSCALE ONBOARDING + API-ONLY FILTER - SEE SOP-SWIFTPOS.MD SECTION 8',
+    ) as HTMLAnchorElement
+    expect(link.tagName).toBe('A')
+    expect(link.getAttribute('href')).toBe(
+      'https://github.com/Smartcile/heavens-hospo-helper/blob/develop/SOP-SWIFTPOS.md',
+    )
+    expect(link.getAttribute('target')).toBe('_blank')
+    expect(link.getAttribute('rel')).toBe('noreferrer')
+  })
+
   it('under ALL VENUES shows SELECT A VENUE and disables the write actions', async () => {
     const fetchMock = useFetch({ health: { snapshot: snapshot('OK') } })
 

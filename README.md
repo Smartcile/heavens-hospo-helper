@@ -549,6 +549,11 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
 - **Settings → SWIFT POS** — set the SwiftDOSnet base URL. For a local Docker
   stack use `http://host.docker.internal:<port>`; `localhost` inside the app
   container is not the host.
+- **Private transport** — the deployed path is **Tailscale (WireGuard-based)**
+  with a venue-side API-only nginx filter; Cloudflare is prohibited (it
+  terminates TLS at its edge and would see the bearer token and payload). The
+  venue onboarding checklist — install, ACL tags, Windows firewall, filter,
+  verification and rotation — is in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md) §8.
 - **Connection check** - `GET/POST /api/admin/swiftpos/health` verifies the
   target is SwiftDOSnet (`/api/version`) and that `/api/lookups` answers, then
   caches the result on the venue. The Settings strip shows the identity, lookups
