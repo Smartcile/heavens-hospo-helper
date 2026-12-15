@@ -699,12 +699,12 @@ describe('DashboardClient — refresh coordinator (#374)', () => {
 
     const { unmount } = render(<DashboardClient role="ADMIN" />)
     await flush()
-    // The dockets source waits for the widgets payload's SwiftPOS config before
-    // fetching, and the widgets request never settles in this test. The live
-    // staff (#369), sales summary (#315), sales pace (#370) and covers (#371)
+    // The dockets and covers sources wait for the widgets payload's SwiftPOS
+    // config before fetching, and the widgets request never settles in this
+    // test. The live staff (#369), sales summary (#315) and sales pace (#370)
     // sources are non-blocking and launch immediately alongside the three
     // blocking live sources.
-    expect(liveSignals).toHaveLength(7)
+    expect(liveSignals).toHaveLength(6)
     expect(liveSignals.every((signal) => !signal.aborted)).toBe(true)
 
     unmount()
@@ -1876,8 +1876,8 @@ describe('DashboardClient — covers vs bookings widget source (#371)', () => {
     expect(screen.getByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy()
   })
 
-  it('hides the covers widget when SwiftPOS is not connected', async () => {
-    const { fn } = coversFetch({
+  it('hides the covers widget when SwiftPOS is not connected and never fetches the route', async () => {
+    const { fn, coversUrls } = coversFetch({
       order: ['ATTENTION', 'COVERS'],
       swiftPosConfigured: false,
       covers: () => ({ status: 200, body: { state: 'OK', ...COVERS_VIEW } }),
@@ -1886,8 +1886,39 @@ describe('DashboardClient — covers vs bookings widget source (#371)', () => {
 
     render(<DashboardClient role="ADMIN" />)
     await flush()
+    await flush()
 
     expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy()
     expect(screen.queryByText('COVERS VS BOOKINGS')).toBeNull()
+    expect(coversUrls).toHaveLength(0)
+
+    await advance(300_000)
+    expect(coversUrls).toHaveLength(0)
+  })
+
+  it('stops polling the covers route after hiding the widget via CUSTOMIZE', async () => {
+    const { fn, coversUrls } = coversFetch({
+      order: ['COVERS'],
+      covers: () => ({ status: 200, body: { state: 'OK', ...COVERS_VIEW } }),
+    })
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await flush()
+    expect(coversUrls).toHaveLength(1)
+    expect(screen.getByText('BOOKED PAX')).toBeTruthy()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /CUSTOMIZE/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /COVERS VS BOOKINGS/ }))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.queryByText('BOOKED PAX')).toBeNull()
+
+    await advance(300_000)
+    expect(coversUrls).toHaveLength(1)
   })
 })

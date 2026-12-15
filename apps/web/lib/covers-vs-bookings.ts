@@ -176,11 +176,6 @@ function text(value: unknown): string {
   return ''
 }
 
-function num(value: unknown): number {
-  const n = typeof value === 'number' ? value : Number(value)
-  return Number.isFinite(n) ? n : 0
-}
-
 function numOrNull(value: unknown): number | null {
   if (value === null || value === undefined) return null
   if (typeof value === 'string' && value.trim() === '') return null
@@ -252,7 +247,7 @@ export function parseCoversResponse(status: number, body: unknown): CoversVsBook
       date,
       timezone: text(o.timezone) || 'Pacific/Auckland',
       tradingDay,
-      refreshMinutes: num(o.refreshMinutes),
+      refreshMinutes: numOrNull(o.refreshMinutes) ?? 5,
       fetchedAt,
       cached: o.cached === true,
       bookedPax: numOrNull(o.bookedPax),

@@ -144,6 +144,24 @@ describe('CoversWidget — OK state', () => {
     expect(screen.getByText(/TRUNCATED — THE POS RETURNED ITS ROW LIMIT/)).toBeTruthy()
   })
 
+  it('does not show the empty-day message while PARTIAL with unknown booked pax and zero POS', () => {
+    renderOk({
+      bookedPax: null,
+      posCovers: 0,
+      adultCovers: 0,
+      childCovers: 0,
+      receipts: 0,
+      gross: 0,
+      spendPerCover: null,
+      walkIns: null,
+      partial: true,
+      complete: false,
+    })
+
+    expect(screen.getByText('PARTIAL')).toBeTruthy()
+    expect(screen.queryByText('NO COVERS OR BOOKINGS RECORDED FOR THIS TRADING DAY.')).toBeNull()
+  })
+
   it('keeps the last good view and shows a refresh warning on a failed refresh', () => {
     renderOk({}, {
       error: 'COULD NOT REACH THE SERVER',

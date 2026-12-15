@@ -453,6 +453,24 @@ export function DashboardClient({
       blockInitialPaint: false as const,
       load: async (signal: AbortSignal, context: { force: boolean }) => {
         if (coversUnavailableRef.current) return { status: 'NO_ACCESS' as const }
+        // Mirror the dockets config gate: an unconfigured venue never polls the
+        // covers route (no 400 every cadence). The gate resolves once the
+        // widgets payload settles; a widgets failure allows one normal fetch.
+        if (!docketsGate.settled) {
+          const configured = await docketsGate.promise
+          if (configured === false) {
+            return {
+              status: 'NOT_CONFIGURED' as const,
+              message: 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS',
+            }
+          }
+        }
+        if (docketsDisabled.current) {
+          return {
+            status: 'NOT_CONFIGURED' as const,
+            message: 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS',
+          }
+        }
         if (!coversLayoutGate.settled) await coversLayoutGate.promise
         // Hidden in CUSTOMIZE → never fetch the vendor route, even on a manual
         // REFRESH. Un-hiding resets this flag before refreshAll().
@@ -512,6 +530,7 @@ export function DashboardClient({
   const layout = layoutOverride ?? sources.layout.data ?? DEFAULT_DASHBOARD_LAYOUT
   salesHiddenRef.current = layout.hidden.includes('SWIFTPOS_SALES')
   paceHiddenRef.current = layout.hidden.includes('SALES_PACE')
+  coversHiddenRef.current = layout.hidden.includes('COVERS')
   // Resolve the layout gates once the one-shot layout source settles so the
   // sales sources can skip the vendor route when the widget is hidden.
   useEffect(() => {

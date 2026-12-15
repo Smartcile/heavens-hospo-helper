@@ -665,7 +665,8 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   `DataFreshness`/`describeCompleteness` primitive; PARTIAL means the local
   booked-pax half was unreadable (walk-ins null). Hidden when SwiftPOS is not
   connected and in the grid/CUSTOMIZE without `ops.inventory.view` (restricted
-  managers never receive the route); ADMIN on ALL VENUES sees SELECT A VENUE.
+  managers need `ops.inventory.view` at the venue — 403 otherwise); ADMIN on
+  ALL VENUES sees SELECT A VENUE.
   No URL, identity blocked (`AUTH_FAILED`), vendor error (502 `ERROR`, last
   good data retained) and empty states are handled without fake numbers. The
   #374 coordinator runs it as a non-blocking source on the venue's

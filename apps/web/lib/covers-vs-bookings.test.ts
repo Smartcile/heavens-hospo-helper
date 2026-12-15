@@ -278,10 +278,12 @@ describe('parseCoversResponse', () => {
       walkIns: null,
       bookedPax: null,
       partial: true,
+      refreshMinutes: null,
     })
     expect(parsed.status).toBe('OK')
     if (parsed.status === 'OK') {
       expect(parsed.view.cached).toBe(false)
+      expect(parsed.view.refreshMinutes).toBe(5)
       expect(parsed.view.coversPerReceipt).toBeNull()
       expect(parsed.view.spendPerCover).toBeNull()
       expect(parsed.view.walkIns).toBeNull()

@@ -160,9 +160,10 @@ export function CoversWidget({
   const posCovers = view.posCovers
   const bookedPax = view.bookedPax
   const empty =
+    !view.partial &&
+    bookedPax === 0 &&
     (posCovers === null || posCovers === 0) &&
-    (view.receipts === null || view.receipts === 0) &&
-    (bookedPax === null || bookedPax === 0)
+    (view.receipts === null || view.receipts === 0)
 
   return (
     <Panel padding="lg" className="h-full space-y-3">
