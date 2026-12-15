@@ -13,10 +13,13 @@ import { localDayKey, shiftDay, type DateRange } from '@/lib/date-nav'
 import { nearestIndex, type Rect } from '@/lib/reorder'
 import { collectPositions, groupByPosition as groupItemsByPosition, insertSubset } from '@/lib/staff-groups'
 import { useLiveRefresh } from '@/lib/use-live-refresh'
+import type { SwiftPosVendorAuthCode } from '@/lib/swiftpos-connection'
 import {
+  isSwiftPosTimeClockFailureResponse,
   SWIFTPOS_STAFF_SYNC_HREF,
   SWIFTPOS_TIMECLOCK_NO_COMMITTED_MESSAGE,
   SWIFTPOS_TIMECLOCK_NO_LIVE_MESSAGE,
+  swiftPosTimeClockAuthMessage,
   workedMinutesFromSpan,
   type SwiftPosClockSourceFilter,
   type SwiftPosTimeClockResponse,
@@ -75,8 +78,36 @@ interface PosError {
 
 const SOURCE_FILTERS: SwiftPosClockSourceFilter[] = ['ALL', 'HOSPO', 'SWIFTPOS']
 
-function posErrorFrom(status: number, body: Record<string, unknown>): PosError {
+function vendorAuthCode(value: unknown): SwiftPosVendorAuthCode | null {
+  const code = typeof value === 'string' ? value.trim().toUpperCase() : ''
+  if (code === 'AUTH_REQUIRED' || code === 'AUTH_INVALID' || code === 'SCOPE_DENIED') return code
+  return null
+}
+
+function posErrorFrom(
+  status: number,
+  body: Record<string, unknown>,
+  nonJson = false,
+): PosError {
+  if (nonJson && (status === 502 || status === 503 || status === 504)) {
+    return {
+      kind: 'UNAVAILABLE',
+      message: `SWIFTDOSNET REJECTED THE REQUEST (${status} — PROXY ERROR PAGE) — CHECK THE TOKEN AND ITS SCOPE`,
+    }
+  }
   const raw = typeof body.error === 'string' ? body.error.trim() : ''
+  const vendorCode = vendorAuthCode(body.vendorCode)
+  const codeMessage = vendorCode ? swiftPosTimeClockAuthMessage(vendorCode) : ''
+  const state = typeof body.state === 'string' ? body.state.trim().toUpperCase() : ''
+  if (status === 200 && (state === 'AUTH_FAILED' || body.authFailed === true)) {
+    return {
+      kind: 'AUTH_FAILED',
+      message: codeMessage || raw || swiftPosTimeClockAuthMessage(null),
+    }
+  }
+  if (status === 200 && (state === 'NOT_AVAILABLE' || state === 'UNAVAILABLE')) {
+    return { kind: 'UNAVAILABLE', message: raw || 'COULD NOT REACH SWIFTDOSNET' }
+  }
   if (status === 400) {
     return {
       kind: 'NOT_CONNECTED',
@@ -86,14 +117,17 @@ function posErrorFrom(status: number, body: Record<string, unknown>): PosError {
   if (status === 502 && body.authFailed === true) {
     return {
       kind: 'AUTH_FAILED',
-      message: raw || 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+      message: codeMessage || raw || swiftPosTimeClockAuthMessage(null),
     }
   }
   if (status === 409) {
     if (raw.toUpperCase().includes('AUTH')) {
-      return { kind: 'AUTH_FAILED', message: raw || 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN' }
+      return { kind: 'AUTH_FAILED', message: raw || swiftPosTimeClockAuthMessage(null) }
     }
     return { kind: 'UNAVAILABLE', message: raw || 'SWIFT POS IDENTITY NOT VERIFIED' }
+  }
+  if (vendorCode) {
+    return { kind: 'AUTH_FAILED', message: codeMessage }
   }
   return { kind: 'UNAVAILABLE', message: raw || 'COULD NOT REACH SWIFTDOSNET' }
 }
@@ -205,10 +239,31 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
       const params = new URLSearchParams({ venueId, from: date, to: date })
       if (force) params.set('refresh', '1')
       const r = await fetch(`/api/admin/swiftpos/timeclock?${params}`)
-      const body = await r.json().catch(() => ({}))
+      const rawText = await r.text().catch(() => '')
+      let body: unknown = null
+      let nonJson = false
+      if (rawText) {
+        try {
+          body = JSON.parse(rawText)
+        } catch {
+          body = null
+          nonJson = true
+        }
+      }
+      const record =
+        body && typeof body === 'object' && !Array.isArray(body)
+          ? (body as Record<string, unknown>)
+          : {}
       if (!r.ok) {
         setPosData(null)
-        setPosError(posErrorFrom(r.status, body && typeof body === 'object' ? body : {}))
+        setPosError(posErrorFrom(r.status, record, nonJson))
+        return
+      }
+      // Vendor failures arrive as a 200 envelope (#427) — never normalise one
+      // as a clock payload.
+      if (isSwiftPosTimeClockFailureResponse(body)) {
+        setPosData(null)
+        setPosError(posErrorFrom(r.status, record, nonJson))
         return
       }
       const payload = normalisePosPayload(body, { venueId, from: date, to: date })

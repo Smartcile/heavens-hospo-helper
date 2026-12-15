@@ -453,6 +453,59 @@ describe('LiveStaffWidget', () => {
     ).toBeTruthy()
   })
 
+  it('renders the vendor auth-code scope copy from vendorCode when message is missing (#427)', () => {
+    const withLocalClocks = (timeClock: LiveStaffView['timeClock']) =>
+      makeView({
+        clockedIn: [
+          {
+            id: 'c1',
+            staffId: 's1',
+            name: 'JANE DOE',
+            role: null,
+            clockInAt: '2026-12-15T09:00:00.000Z',
+            clockInLocal: '09:00',
+            elapsedHours: 1,
+            paidHours: 1,
+            source: 'HOSPO',
+            flags: [],
+          },
+        ],
+        timeClock,
+      })
+
+    const { rerender } = render(
+      <LiveStaffWidget
+        result={{
+          status: 'OK',
+          view: withLocalClocks({ status: 'AUTH_FAILED', vendorCode: 'SCOPE_DENIED' }),
+        }}
+      />,
+    )
+    expect(
+      screen.getByText('TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)'),
+    ).toBeTruthy()
+    expect(screen.getByText('LOCAL HOSPO CLOCKS ARE UNAFFECTED.')).toBeTruthy()
+    expect(screen.getByRole('link', { name: /SETTINGS → SWIFT POS/ })).toBeTruthy()
+
+    // A server-supplied message still wins over the code-derived copy.
+    rerender(
+      <LiveStaffWidget
+        result={{
+          status: 'OK',
+          view: withLocalClocks({
+            status: 'AUTH_FAILED',
+            vendorCode: 'SCOPE_DENIED',
+            message: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+          }),
+        }}
+      />,
+    )
+    expect(screen.getByText('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')).toBeTruthy()
+    expect(
+      screen.queryByText('TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)'),
+    ).toBeNull()
+  })
+
   it('does not render the SWIFTPOS CLOCKS block without team.clocks.view', () => {
     const view = makeView({
       access: { clocks: false, roster: true, wages: false, pos: false, staff: false },

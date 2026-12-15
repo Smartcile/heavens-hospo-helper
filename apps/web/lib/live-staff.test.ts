@@ -859,6 +859,32 @@ describe('stripLiveStaffView — server-side permission stripping', () => {
     expect(dropped.clockedIn).toEqual([])
   })
 
+  it('copies vendorCode through buildLiveStaffView and stripLiveStaffView (#427)', () => {
+    const built = base({
+      timeClock: {
+        status: 'AUTH_FAILED',
+        vendorCode: 'SCOPE_DENIED',
+        message: 'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)',
+      },
+    })
+    expect(built.timeClock).toMatchObject({
+      status: 'AUTH_FAILED',
+      vendorCode: 'SCOPE_DENIED',
+    })
+    const kept = stripLiveStaffView(built, {
+      clocks: true,
+      roster: false,
+      wages: false,
+      pos: false,
+      staff: false,
+    })
+    expect(kept.timeClock).toMatchObject({
+      status: 'AUTH_FAILED',
+      vendorCode: 'SCOPE_DENIED',
+      message: 'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)',
+    })
+  })
+
   it('omits labour % when no sales are available even with every permission', () => {
     const noSales = base({
       clocks: [
@@ -1023,6 +1049,58 @@ describe('parseLiveStaffResponse', () => {
       expect(old.view.clockedIn[0].source).toBe('HOSPO')
       expect(old.view.clockedIn[0].posSource).toBeUndefined()
       expect(old.view.timeClock).toBeUndefined()
+    }
+  })
+
+  it('parses a known timeClock vendorCode, drops unknown codes and keeps old payloads parseable (#427)', () => {
+    const payload = (timeClock: unknown) => ({
+      venueId: 'v1',
+      venueName: 'TEST VENUE',
+      date: '2026-12-15',
+      timezone: 'UTC',
+      generatedAt: '2026-12-15T10:00:00.000Z',
+      posStatus: 'OK',
+      access: { clocks: true, roster: false, wages: false, pos: false, staff: false },
+      clockedIn: [],
+      roster: [],
+      totals: {},
+      sales: null,
+      timeClock,
+    })
+
+    const known = parseLiveStaffResponse(
+      200,
+      payload({ status: 'AUTH_FAILED', vendorCode: 'SCOPE_DENIED', message: 'scope copy' }),
+    )
+    expect(known.status).toBe('OK')
+    if (known.status === 'OK') {
+      expect(known.view.timeClock).toMatchObject({
+        status: 'AUTH_FAILED',
+        vendorCode: 'SCOPE_DENIED',
+        message: 'scope copy',
+      })
+    }
+
+    const unknown = parseLiveStaffResponse(
+      200,
+      payload({ status: 'AUTH_FAILED', vendorCode: 'SOMETHING_NEW' }),
+    )
+    expect(unknown.status).toBe('OK')
+    if (unknown.status === 'OK') {
+      expect(unknown.view.timeClock?.vendorCode).toBeNull()
+    }
+
+    const old = parseLiveStaffResponse(
+      200,
+      payload({ status: 'AUTH_FAILED', message: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN' }),
+    )
+    expect(old.status).toBe('OK')
+    if (old.status === 'OK') {
+      expect(old.view.timeClock).toMatchObject({
+        status: 'AUTH_FAILED',
+        message: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+      })
+      expect('vendorCode' in (old.view.timeClock ?? {})).toBe(false)
     }
   })
 

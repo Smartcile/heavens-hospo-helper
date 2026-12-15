@@ -26,10 +26,7 @@ import type {
   LiveStaffSwiftPosClockInput,
   LiveStaffTimeClockState,
 } from '@/lib/live-staff'
-import {
-  SWIFTPOS_AUTH_FAILED_MESSAGE,
-  type SwiftPosConnection,
-} from '@/lib/swiftpos-connection'
+import type { SwiftPosConnection } from '@/lib/swiftpos-connection'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
 import {
   SWIFTPOS_TIMECLOCK_CACHE_TTL_MS,
@@ -44,6 +41,7 @@ import {
   classifyTimeClockReport,
   clockingKey,
   planTimeClockImport,
+  swiftPosTimeClockAuthMessage,
   type ExistingTimeClockImportRow,
   type SwiftPosClockStaffRef,
   type SwiftPosImportSkippedRow,
@@ -269,9 +267,14 @@ export async function loadSwiftPosLiveStaffClocks(
       }
     }
     if (isSwiftPosAuthFailure(error)) {
+      const authCode = error instanceof SwiftPosHttpError ? error.authCode : null
       return {
         clocks: [],
-        timeClock: { status: 'AUTH_FAILED', message: SWIFTPOS_AUTH_FAILED_MESSAGE },
+        timeClock: {
+          status: 'AUTH_FAILED',
+          vendorCode: authCode ?? null,
+          message: swiftPosTimeClockAuthMessage(authCode),
+        },
       }
     }
     return {

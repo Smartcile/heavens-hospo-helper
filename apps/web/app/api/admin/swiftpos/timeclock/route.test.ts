@@ -180,6 +180,7 @@ describe('GET /api/admin/swiftpos/timeclock guards + venue scope', () => {
     mocks.prisma.venue.findUnique.mockResolvedValue(venue('A', { swiftPosBaseUrl: null }))
     const notConnected = await GET(request(URL_BASE))
     expect(notConnected.status).toBe(400)
+    expect(notConnected.headers.get('cache-control')).toContain('no-store')
     expect((await notConnected.json()).error).toContain('SWIFTPOS NOT CONNECTED')
 
     mocks.prisma.venue.findUnique.mockResolvedValue(venue('A'))
@@ -193,25 +194,60 @@ describe('GET /api/admin/swiftpos/timeclock guards + venue scope', () => {
     })
     const blocked = await GET(request(URL_BASE))
     expect(blocked.status).toBe(409)
+    expect(blocked.headers.get('cache-control')).toContain('no-store')
     expect((await blocked.json()).error).toBe('NOT A SWIFTDOSNET ENDPOINT')
     expect(mocks.fetchTimeClock).not.toHaveBeenCalled()
   })
 
-  it('maps a vendor auth failure and an unavailable vendor to the shared 502 bodies', async () => {
+  it('maps vendor failures to 200 envelopes with the vendor reason and no-store (#427)', async () => {
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden', 'SCOPE_DENIED'),
+    )
+    const scoped = await GET(request(URL_BASE))
+    const scopedBody = await scoped.json()
+    expect(scoped.status).toBe(200)
+    expect(scoped.headers.get('cache-control')).toContain('no-store')
+    expect(scopedBody).toEqual({
+      state: 'AUTH_FAILED',
+      error: 'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)',
+      authFailed: true,
+      vendorCode: 'SCOPE_DENIED',
+    })
+
     mocks.fetchTimeClock.mockRejectedValueOnce(
       new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_INVALID'),
     )
     const auth = await GET(request(URL_BASE))
     const authBody = await auth.json()
-    expect(auth.status).toBe(502)
-    expect(authBody.error).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
-    expect(authBody.authFailed).toBe(true)
-    expect(authBody.vendorCode).toBe('AUTH_INVALID')
+    expect(auth.status).toBe(200)
+    expect(auth.headers.get('cache-control')).toContain('no-store')
+    expect(authBody).toEqual({
+      state: 'AUTH_FAILED',
+      error: 'TIME CLOCK REJECTED THE SWIFTPOS TOKEN — CHECK OR ROTATE IT (AUTH_INVALID)',
+      authFailed: true,
+      vendorCode: 'AUTH_INVALID',
+    })
+
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', null),
+    )
+    const noCode = await GET(request(URL_BASE))
+    const noCodeBody = await noCode.json()
+    expect(noCode.status).toBe(200)
+    expect(noCodeBody).toEqual({
+      state: 'AUTH_FAILED',
+      error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+      authFailed: true,
+    })
+    expect('vendorCode' in noCodeBody).toBe(false)
 
     mocks.fetchTimeClock.mockRejectedValueOnce(new Error('connection refused'))
     const down = await GET(request(URL_BASE))
-    expect(down.status).toBe(502)
-    expect((await down.json()).error).toContain('COULD NOT REACH SWIFTDOSNET')
+    const downBody = await down.json()
+    expect(down.status).toBe(200)
+    expect(down.headers.get('cache-control')).toContain('no-store')
+    expect(downBody.state).toBe('UNAVAILABLE')
+    expect(downBody.error).toContain('COULD NOT REACH SWIFTDOSNET')
   })
 })
 
@@ -547,7 +583,7 @@ describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () 
     expect(text).not.toContain('SWIFTDOSNET')
   })
 
-  it('returns a friendly 502 when the vendor timeclock endpoint is missing (404)', async () => {
+  it('returns a friendly 200 NOT_AVAILABLE envelope when the vendor timeclock endpoint is missing (404)', async () => {
     mocks.fetchTimeClock.mockRejectedValueOnce(
       new SwiftPosHttpError(404, 'SwiftDOSnet returned 404 Not Found'),
     )
@@ -555,8 +591,12 @@ describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () 
     const res = await GET(request(URL_BASE))
     const body = await res.json()
 
-    expect(res.status).toBe(502)
-    expect(body.error).toBe('SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD')
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toContain('no-store')
+    expect(body).toEqual({
+      state: 'NOT_AVAILABLE',
+      error: 'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD',
+    })
     expect(JSON.stringify(body)).not.toContain('COULD NOT REACH')
   })
 
@@ -681,11 +721,13 @@ describe('GET /api/admin/swiftpos/timeclock vendor cache', () => {
   it('does not cache a vendor failure', async () => {
     mocks.fetchTimeClock.mockRejectedValueOnce(new Error('connection refused'))
     const failed = await GET(request(URL_BASE))
-    expect(failed.status).toBe(502)
+    expect(failed.status).toBe(200)
+    expect((await failed.json()).state).toBe('UNAVAILABLE')
 
     mocks.fetchTimeClock.mockResolvedValue(EMPTY_REPORT)
     const second = await GET(request(URL_BASE))
     expect(second.status).toBe(200)
+    expect((await second.json()).state).toBeUndefined()
     expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(2)
   })
 })

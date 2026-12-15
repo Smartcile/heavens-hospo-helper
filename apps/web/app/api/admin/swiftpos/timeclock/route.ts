@@ -12,15 +12,24 @@ import {
   resolveSwiftPosVenue,
   type SwiftPosConsumerVenueRow,
 } from '@/lib/swiftpos-source.server'
-import { SwiftPosHttpError, swiftPosFailureResponse } from '@/lib/swiftpos.server'
+import {
+  SwiftPosHttpError,
+  isSwiftPosAuthFailure,
+  swiftPosFailureResponse,
+} from '@/lib/swiftpos.server'
 import {
   loadSwiftPosTimeClock,
   SwiftPosTimeClockImportError,
+  SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE,
 } from '@/lib/swiftpos-timeclock.server'
 import {
+  swiftPosTimeClockAuthMessage,
   validateTimeClockRange,
+  type SwiftPosTimeClockFailureResponse,
   type SwiftPosTimeClockResponse,
 } from '@/lib/swiftpos-timeclock'
+
+const NO_STORE = { 'Cache-Control': 'no-store' }
 
 // SwiftPOS staff clocks (#397) for the Clocks tab.
 //   - `live`      Touch / Table Tracking open clocks — read-only, matched to
@@ -32,17 +41,26 @@ import {
 // connection / identity / auth stack and a short fingerprint-keyed vendor cache
 // (the local import runs after the cache on every request). Nothing is written
 // to SwiftPOS; the local TimeClock approval/payroll flow is unchanged.
+//
+// Vendor failures answer HTTP 200 with a `SwiftPosTimeClockFailureResponse`
+// envelope (#427) so an edge proxy cannot replace the JSON body with its own
+// error page; the client reads `state`, `authFailed` and `vendorCode`.
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
-  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!session) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE })
+  }
   const denied = await guardAccess(session, req, 'team.clocks.view')
-  if (denied) return denied
+  if (denied) {
+    denied.headers.set('Cache-Control', 'no-store')
+    return denied
+  }
 
   const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) {
     return NextResponse.json(
       { error: scoped.error === 'VENUE_REQUIRED' ? 'VENUE IS REQUIRED' : 'Forbidden' },
-      { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 },
+      { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403, headers: NO_STORE },
     )
   }
   const venueId = scoped.venueId
@@ -51,7 +69,9 @@ export async function GET(req: NextRequest) {
     where: { id: venueId },
     select: SWIFTPOS_CONSUMER_SELECT,
   })
-  if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
+  if (!venue) {
+    return NextResponse.json({ error: 'Venue not found' }, { status: 404, headers: NO_STORE })
+  }
 
   const today = formatDateKey(getTodayDate(venue.timezone))
   const range = validateTimeClockRange(
@@ -59,24 +79,32 @@ export async function GET(req: NextRequest) {
     req.nextUrl.searchParams.get('to'),
     today,
   )
-  if (!range.ok) return NextResponse.json({ error: range.error }, { status: 400 })
+  if (!range.ok) {
+    return NextResponse.json({ error: range.error }, { status: 400, headers: NO_STORE })
+  }
 
   const resolved = await resolveSwiftPosVenue(venueId, {
     venue: venue as unknown as SwiftPosConsumerVenueRow,
   })
   if (!resolved.ok) {
-    return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+    return NextResponse.json(
+      { error: resolved.error },
+      { status: resolved.status, headers: NO_STORE },
+    )
   }
   if (!resolved.context.connection) {
     return NextResponse.json(
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
-      { status: 400 },
+      { status: 400, headers: NO_STORE },
     )
   }
 
   const identity = await resolveSwiftPosIdentity(resolved.context.connection)
   if (!identity.canProceed) {
-    return NextResponse.json({ error: identity.message, identity }, { status: 409 })
+    return NextResponse.json(
+      { error: identity.message, identity },
+      { status: 409, headers: NO_STORE },
+    )
   }
 
   let loaded
@@ -96,19 +124,35 @@ export async function GET(req: NextRequest) {
     if (e instanceof SwiftPosTimeClockImportError) {
       return NextResponse.json(
         { error: 'COULD NOT IMPORT SWIFTPOS TIME CLOCKS — TRY AGAIN' },
-        { status: 500, headers: { 'Cache-Control': 'no-store' } },
+        { status: 500, headers: NO_STORE },
       )
     }
     // An older SwiftDOSnet build without `GET /api/timeclock` (404) — a clear
     // soft-fail message instead of a generic reachability error.
     if (e instanceof SwiftPosHttpError && e.status === 404) {
-      return NextResponse.json(
-        { error: 'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD' },
-        { status: 502, headers: { 'Cache-Control': 'no-store' } },
-      )
+      const body: SwiftPosTimeClockFailureResponse = {
+        state: 'NOT_AVAILABLE',
+        error: SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE,
+      }
+      return NextResponse.json(body, { status: 200, headers: NO_STORE })
+    }
+    if (isSwiftPosAuthFailure(e)) {
+      const authCode = e instanceof SwiftPosHttpError ? e.authCode : null
+      const body: SwiftPosTimeClockFailureResponse = {
+        state: 'AUTH_FAILED',
+        error: swiftPosTimeClockAuthMessage(authCode),
+        authFailed: true,
+        ...(authCode ? { vendorCode: authCode } : {}),
+      }
+      return NextResponse.json(body, { status: 200, headers: NO_STORE })
     }
     const failure = swiftPosFailureResponse(e)
-    return NextResponse.json(failure.body, { status: failure.status })
+    const error =
+      typeof failure.body.error === 'string' && failure.body.error.trim()
+        ? failure.body.error.trim()
+        : 'COULD NOT REACH SWIFTDOSNET'
+    const body: SwiftPosTimeClockFailureResponse = { state: 'UNAVAILABLE', error }
+    return NextResponse.json(body, { status: 200, headers: NO_STORE })
   }
 
   const payload: SwiftPosTimeClockResponse = {
