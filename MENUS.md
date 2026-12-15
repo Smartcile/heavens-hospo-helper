@@ -374,6 +374,35 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   default 60) proxies the feed, 400s when the venue has no base URL and 502s
   with the SwiftDOSnet problem detail.
 
+### Built (guest covers, 2026-12 — #310)
+
+- **Settings → SWIFT POS → COVERS** (`SwiftPosCoversPanel`): guest covers from
+  SwiftDOSnet `GET /api/analytics/covers`, with from/to, groupBy (`day`,
+  `month`, `dow`, `hour`, `location`, `terminal`, `clerk`), single-select
+  location/terminal filters (from the cached lookups), clerk/table number
+  inputs (`table` 0 = counter/straight sale), optional compareFrom/compareTo
+  and a table with previous-window values/deltas. Null ratios render as `—`;
+  a truncated response is banner-labelled; the panel states the receipt-header
+  caveat: covers are a receipt-header fact, so counter and takeaway receipts
+  carry none — never invent a head-count.
+- `lib/swiftpos-covers.ts` (pure): `parseCoversReport` (camel/Pascal tolerant,
+  preserves null ratios, `comparison` or null, zero totals fallback),
+  `parseCoversQuery` / `coversQueryError` (strict 400s: unsupported
+  `media`/`category`/`product` filters, unknown `groupBy`, repeated/comma
+  filters, invalid dates and a bad/unbounded/overlapping comparison),
+  `buildCoversQueryParams` and `mergeCoversComparison` (by key).
+- `lib/swiftpos.server.ts` `fetchCoversReport` + reusable
+  `lib/swiftpos-covers.server.ts` `runSwiftPosCoversReport` (venue/identity
+  guards; vendor 400 pass-through; vendor 404 → 502 `COVERS REPORT NOT
+  AVAILABLE ON THIS SWIFTDOSNET BUILD`; vendor 500/network → 502 unavailable —
+  never an empty report; auth 401/403 → the existing `AUTH FAILED — CHECK THE
+  SWIFTPOS TOKEN` mapping).
+- Route `GET /api/admin/swiftpos/covers` (guard `ops.inventory.view`, MANAGER
+  venue-locked via `resolveScopedVenueId`, identity/token guard before the
+  cache, blank dates default to venue-local today, ~60 s shared cache keyed by
+  venue + query + connection fingerprint, success-only, `?refresh=1` bypass,
+  original `fetchedAt` preserved). Read-only; no new token, schema or env var.
+
 ### Live smoke test (2026-10-29)
 
 SwiftDOSnet (`swiftdosnet-web` + `swiftdosnet-postgres` + `swiftpos-sql`) was
