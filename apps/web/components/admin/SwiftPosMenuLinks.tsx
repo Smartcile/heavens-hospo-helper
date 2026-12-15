@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { pushToast } from '@/components/ui/Toast'
+import { SwiftPosBulkLinkModal } from '@/components/admin/SwiftPosBulkLinkModal'
 import {
   UNCATEGORISED,
   groupProductsByCategory,
@@ -16,6 +17,13 @@ import {
   type MenuItemRef,
   type ProductLinkRow,
 } from '@/lib/swiftpos-products'
+import {
+  menuLinkCsvFilename,
+  orphanCodesCsv,
+  suggestProductLinks,
+  unmatchedProductsCsv,
+  type ProductSuggestion,
+} from '@/lib/swiftpos-link-planner'
 
 interface Payload {
   venueName: string
@@ -40,6 +48,8 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
   const [category, setCategory] = useState('ALL')
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [selected, setSelected] = useState<Record<string, string>>({})
+  const [bulkOpen, setBulkOpen] = useState(false)
+  const [unmatchedOpen, setUnmatchedOpen] = useState(true)
 
   const load = useCallback(async () => {
     if (!venueId) {
@@ -114,7 +124,33 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
     () => (data?.menuItems ?? []).filter((m) => !m.swiftPosId),
     [data],
   )
+  const unlinkedItemIds = useMemo(
+    () => new Set(unlinkedItems.map((m) => m.id)),
+    [unlinkedItems],
+  )
   const itemOptions = unlinkedItems.map((m) => ({ value: m.id, label: m.name }))
+
+  const suggestionByCode = useMemo(() => {
+    const list = suggestProductLinks(data?.rows ?? [], data?.menuItems ?? [], {
+      truncated: data?.truncated === true,
+    })
+    return new Map<string, ProductSuggestion>(list.map((s) => [s.inventoryCode, s]))
+  }, [data])
+
+  const unmatchedRows = useMemo(
+    () => (data?.rows ?? []).filter((row) => row.linked.length === 0),
+    [data],
+  )
+
+  function downloadCsv(filename: string, content: string) {
+    const blob = new Blob([content], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    a.click()
+    URL.revokeObjectURL(url)
+  }
 
   if (!venueId) {
     return <p className="font-mono text-xs text-grey-light uppercase">SELECT A VENUE.</p>
@@ -133,7 +169,12 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
             EVERY SWIFTPOS PRODUCT BY CATEGORY — LINK IT TO THE LOCAL PRODUCT THAT CARRIES ITS CODE.
           </p>
         </div>
-        <Button size="sm" variant="ghost" onClick={load} loading={loading}>↻ REFRESH</Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="ghost" onClick={() => setBulkOpen(true)} disabled={!data}>
+            BULK LINK
+          </Button>
+          <Button size="sm" variant="ghost" onClick={load} loading={loading}>↻ REFRESH</Button>
+        </div>
       </div>
 
       {error && <p className="font-mono text-xs text-danger border border-danger p-2">{error}</p>}
@@ -153,7 +194,51 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
             </p>
           )}
 
-          {(data.duplicates.length > 0 || data.orphans.length > 0) && (
+          <div className="border border-grey-mid">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-grey-mid bg-grey-dark/30">
+              <button
+                type="button"
+                onClick={() => setUnmatchedOpen((open) => !open)}
+                aria-label={`${unmatchedOpen ? 'COLLAPSE' : 'EXPAND'} UNMATCHED SWIFT POS PRODUCTS`}
+                className="font-mono text-xs uppercase tracking-wider text-white text-left"
+              >
+                {unmatchedOpen ? '▾' : '▸'} UNMATCHED SWIFT POS PRODUCTS ({unmatchedRows.length})
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadCsv(menuLinkCsvFilename('unmatched'), unmatchedProductsCsv(data.rows))
+                }
+                disabled={unmatchedRows.length === 0}
+                aria-label="DOWNLOAD UNMATCHED PRODUCTS CSV"
+                className="font-mono text-2xs uppercase tracking-wider text-grey-light hover:text-white disabled:opacity-40 whitespace-nowrap"
+              >
+                ⬇ CSV
+              </button>
+            </div>
+            {unmatchedOpen && (
+              unmatchedRows.length === 0 ? (
+                <p className="font-mono text-2xs uppercase text-grey-light p-3">NONE.</p>
+              ) : (
+                <div className="max-h-64 overflow-y-auto divide-y divide-grey-mid">
+                  {unmatchedRows.map((row) => (
+                    <div key={row.inventoryCode} className="px-3 py-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 font-mono text-2xs">
+                      <span className="text-white">{row.inventoryCode}</span>
+                      <span className="text-grey-light uppercase">{row.description || '—'}</span>
+                      <span className="text-grey-light uppercase">
+                        {row.category || UNCATEGORISED}
+                      </span>
+                      <span className="text-grey-light uppercase">
+                        {[row.printGroupName, row.masterGroupName].filter(Boolean).join(' · ') || '—'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )
+            )}
+          </div>
+
+          {(data.duplicates.length > 0 || data.orphans.length > 0 || data.orphansSuppressed) && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               <IssueBox
                 title={`DUPLICATE CODES (${data.duplicates.length})`}
@@ -169,6 +254,15 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
                 }
                 groups={data.orphans}
                 suppressed={data.orphansSuppressed}
+                csv={{
+                  ariaLabel: 'DOWNLOAD ORPHAN CODES CSV',
+                  onClick: () =>
+                    downloadCsv(menuLinkCsvFilename('orphans'), orphanCodesCsv(data.orphans)),
+                  disabled: data.orphansSuppressed || data.orphans.length === 0,
+                  disabledTitle: data.orphansSuppressed
+                    ? 'THE SWIFTPOS CATALOGUE IS TRUNCATED — ORPHANS CANNOT BE DETERMINED RELIABLY.'
+                    : undefined,
+                }}
               />
             </div>
           )}
@@ -231,60 +325,80 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
                           </tr>
                         </thead>
                         <tbody>
-                          {group.rows.map((row) => (
-                            <tr key={row.inventoryCode} className="border-b border-grey-mid last:border-b-0 text-white align-top">
-                              <td className="px-3 py-2 whitespace-nowrap">{row.inventoryCode}</td>
-                              <td className="px-3 py-2">
-                                {row.description || '—'}
-                                {row.discontinued && <span className="ml-2 text-danger uppercase">DISCONTINUED</span>}
-                              </td>
-                              <td className="px-3 py-2 text-grey-light">
-                                {[row.printGroupName, row.masterGroupName].filter(Boolean).join(' · ') || '—'}
-                              </td>
-                              <td className="px-3 py-2">
-                                <Status row={row} />
-                              </td>
-                              <td className="px-3 py-2 min-w-[16rem]">
-                                {row.linked.length > 0 ? (
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {row.linked.map((item) => (
+                          {group.rows.map((row) => {
+                            const explicit = selected[row.inventoryCode] ?? ''
+                            const suggestion = suggestionByCode.get(row.inventoryCode)
+                            const suggestedId =
+                              suggestion &&
+                              !suggestion.ambiguous &&
+                              suggestion.menuItemId &&
+                              unlinkedItemIds.has(suggestion.menuItemId)
+                                ? suggestion.menuItemId
+                                : ''
+                            const value = explicit || suggestedId
+                            const showSuggested = !explicit && Boolean(suggestedId)
+                            const showAmbiguous = !explicit && Boolean(suggestion?.ambiguous)
+                            return (
+                              <tr key={row.inventoryCode} className="border-b border-grey-mid last:border-b-0 text-white align-top">
+                                <td className="px-3 py-2 whitespace-nowrap">{row.inventoryCode}</td>
+                                <td className="px-3 py-2">
+                                  {row.description || '—'}
+                                  {row.discontinued && <span className="ml-2 text-danger uppercase">DISCONTINUED</span>}
+                                </td>
+                                <td className="px-3 py-2 text-grey-light">
+                                  {[row.printGroupName, row.masterGroupName].filter(Boolean).join(' · ') || '—'}
+                                </td>
+                                <td className="px-3 py-2">
+                                  <Status row={row} />
+                                </td>
+                                <td className="px-3 py-2 min-w-[16rem]">
+                                  {row.linked.length > 0 ? (
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {row.linked.map((item) => (
+                                        <Button
+                                          key={item.id}
+                                          size="sm"
+                                          variant="danger"
+                                          aria-label={`UNLINK ${row.inventoryCode} FROM ${item.name}`}
+                                          onClick={() => setLink(item.id, null)}
+                                          loading={busy === `UNLINK:${item.id}`}
+                                        >
+                                          UNLINK {item.name}
+                                        </Button>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Select
+                                        aria-label={`LOCAL PRODUCT FOR ${row.inventoryCode}`}
+                                        value={value}
+                                        onChange={(e) => setSelected({ ...selected, [row.inventoryCode]: e.target.value })}
+                                        options={itemOptions}
+                                        placeholder="CHOOSE PRODUCT"
+                                        className="min-w-[12rem]"
+                                      />
+                                      {showSuggested && (
+                                        <span className="font-mono text-2xs uppercase text-grey-light">SUGGESTED</span>
+                                      )}
+                                      {showAmbiguous && (
+                                        <span className="font-mono text-2xs uppercase text-warning">AMBIGUOUS — PICK ONE</span>
+                                      )}
                                       <Button
-                                        key={item.id}
                                         size="sm"
-                                        variant="danger"
-                                        aria-label={`UNLINK ${row.inventoryCode} FROM ${item.name}`}
-                                        onClick={() => setLink(item.id, null)}
-                                        loading={busy === `UNLINK:${item.id}`}
+                                        variant="ghost"
+                                        aria-label={`LINK ${row.inventoryCode}`}
+                                        disabled={!value}
+                                        onClick={() => setLink(value, row.inventoryCode)}
+                                        loading={busy === `${row.inventoryCode}:${value}`}
                                       >
-                                        UNLINK {item.name}
+                                        LINK
                                       </Button>
-                                    ))}
-                                  </div>
-                                ) : (
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <Select
-                                      aria-label={`LOCAL PRODUCT FOR ${row.inventoryCode}`}
-                                      value={selected[row.inventoryCode] ?? ''}
-                                      onChange={(e) => setSelected({ ...selected, [row.inventoryCode]: e.target.value })}
-                                      options={itemOptions}
-                                      placeholder="CHOOSE PRODUCT"
-                                      className="min-w-[12rem]"
-                                    />
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      aria-label={`LINK ${row.inventoryCode}`}
-                                      disabled={!selected[row.inventoryCode]}
-                                      onClick={() => setLink(selected[row.inventoryCode], row.inventoryCode)}
-                                      loading={busy === `${row.inventoryCode}:${selected[row.inventoryCode] ?? ''}`}
-                                    >
-                                      LINK
-                                    </Button>
-                                  </div>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            )
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -296,9 +410,25 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
 
           <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
             LINKING WRITES <span className="text-white">MENUITEM.SWIFTPOSID</span> ONLY — IT DOES NOT PUSH TO
-            WOOCOMMERCE. A CODE CAN BELONG TO ONE LOCAL PRODUCT; USE UNLINK FIRST TO MOVE IT.
+            WOOCOMMERCE. A CODE CAN BELONG TO ONE LOCAL PRODUCT; BULK LINK REPLACES AN ITEM&apos;S
+            EXISTING CODE EXPLICITLY.
           </p>
         </>
+      )}
+
+      {data && (
+        <SwiftPosBulkLinkModal
+          isOpen={bulkOpen}
+          onClose={() => setBulkOpen(false)}
+          venueId={venueId}
+          rows={data.rows}
+          menuItems={data.menuItems}
+          truncated={data.truncated}
+          onApplied={async () => {
+            setBulkOpen(false)
+            await load()
+          }}
+        />
       )}
     </div>
   )
@@ -329,16 +459,39 @@ function IssueBox({
   hint,
   groups,
   suppressed,
+  csv,
 }: {
   title: string
   hint: string
   groups: CodeGroup[]
   suppressed?: boolean
+  csv?: {
+    ariaLabel: string
+    onClick: () => void
+    disabled?: boolean
+    disabledTitle?: string
+  }
 }) {
   return (
     <div className={`border p-3 ${groups.length > 0 ? 'border-danger' : 'border-grey-mid'}`}>
-      <div className="font-mono text-xs uppercase tracking-wider text-white">{title}</div>
-      <div className="font-mono text-2xs uppercase text-grey-light mt-0.5">{hint}</div>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="font-mono text-xs uppercase tracking-wider text-white">{title}</div>
+          <div className="font-mono text-2xs uppercase text-grey-light mt-0.5">{hint}</div>
+        </div>
+        {csv && (
+          <button
+            type="button"
+            onClick={csv.onClick}
+            disabled={csv.disabled}
+            aria-label={csv.ariaLabel}
+            title={csv.disabledTitle}
+            className="font-mono text-2xs uppercase tracking-wider text-grey-light hover:text-white disabled:opacity-40 whitespace-nowrap"
+          >
+            ⬇ CSV
+          </button>
+        )}
+      </div>
       {groups.length === 0 ? (
         <p className="font-mono text-2xs uppercase text-grey-light mt-2">
           {suppressed ? 'HIDDEN.' : 'NONE.'}

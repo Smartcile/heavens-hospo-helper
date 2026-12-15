@@ -148,4 +148,74 @@ describe('SwiftPosMenuLinks', () => {
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith('COULD NOT REACH THE SERVER', 'error'))
     expect(screen.queryByText('LOADING')).toBeNull()
   })
+
+  it('opens the bulk link modal from BULK LINK', async () => {
+    render(<SwiftPosMenuLinks venueId="v1" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'BULK LINK' })).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'BULK LINK' }))
+
+    expect(screen.getByRole('heading', { name: 'BULK LINK' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'SUGGEST MATCHES' })).toBeTruthy()
+  })
+
+  it('preselects a non-ambiguous suggestion with a SUGGESTED hint', async () => {
+    render(<SwiftPosMenuLinks venueId="v1" />)
+    await waitFor(() => expect(screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN')).toBeTruthy())
+
+    const select = screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN') as HTMLSelectElement
+    expect(select.value).toBe('m2')
+    expect(screen.getByText('SUGGESTED')).toBeTruthy()
+  })
+
+  it('shows the unmatched products report and downloads both CSV reports', async () => {
+    const originalCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+    const originalRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+    const createObjectURL = vi.fn((_blob: Blob) => 'blob:csv')
+    const revokeObjectURL = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: createObjectURL,
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: revokeObjectURL,
+      configurable: true,
+      writable: true,
+    })
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    try {
+      render(<SwiftPosMenuLinks venueId="v1" />)
+      await waitFor(() => expect(screen.getByText(/UNMATCHED SWIFT POS PRODUCTS \(2\)/)).toBeTruthy())
+
+      fireEvent.click(screen.getByLabelText('DOWNLOAD UNMATCHED PRODUCTS CSV'))
+      expect(createObjectURL).toHaveBeenCalledTimes(1)
+      expect(createObjectURL.mock.calls[0][0]).toBeInstanceOf(Blob)
+
+      fireEvent.click(screen.getByLabelText('DOWNLOAD ORPHAN CODES CSV'))
+      expect(createObjectURL).toHaveBeenCalledTimes(2)
+      expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+      expect(clickSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      clickSpy.mockRestore()
+      if (originalCreate) Object.defineProperty(URL, 'createObjectURL', originalCreate)
+      else delete (URL as unknown as Record<string, unknown>).createObjectURL
+      if (originalRevoke) Object.defineProperty(URL, 'revokeObjectURL', originalRevoke)
+      else delete (URL as unknown as Record<string, unknown>).revokeObjectURL
+    }
+  })
+
+  it('disables the orphan CSV export when the catalogue is truncated', async () => {
+    globalThis.fetch = vi.fn(() => Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ ...PAYLOAD, truncated: true, orphans: [], orphansSuppressed: true }),
+    })) as unknown as typeof fetch
+
+    render(<SwiftPosMenuLinks venueId="v1" />)
+    await waitFor(() => expect(screen.getByLabelText('DOWNLOAD ORPHAN CODES CSV')).toBeTruthy())
+    const button = screen.getByLabelText('DOWNLOAD ORPHAN CODES CSV') as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    expect(button.title).toMatch(/TRUNCATED/)
+  })
 })
