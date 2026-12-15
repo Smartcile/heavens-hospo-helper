@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
+import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
@@ -178,6 +178,8 @@ describe('ClocksClient', () => {
           elapsedMinutes: 125,
           breakState: 'ON_BREAK',
           breakSinceLocal: '10:00',
+          breaksMinutes: 0,
+          payRate: null,
           location: '1',
           locationName: 'MAIN BAR',
           role: 'BARISTA',
@@ -216,6 +218,8 @@ describe('ClocksClient', () => {
           elapsedMinutes: 60,
           breakState: 'WORKING',
           breakSinceLocal: null,
+          breaksMinutes: 0,
+          payRate: null,
           location: null,
           locationName: null,
           role: null,
@@ -426,6 +430,14 @@ describe('ClocksClient', () => {
             clerkName: 'JOHN SMITH',
             staffName: 'JOHN SMITH',
             clockIn: '2026-12-15T20:00:00.000Z',
+            staffId: 's2',
+            role: null,
+            locationName: null,
+            clockOnLocal: '09:00',
+            breaksMinutes: 0,
+            breakState: 'WORKING',
+            breakSinceLocal: null,
+            payRate: null,
           },
         ],
         truncated: false,
@@ -439,6 +451,149 @@ describe('ClocksClient', () => {
     expect(screen.getByText(/AWAITING CLOCK-OFF — JOHN SMITH/)).toBeDefined()
     // Pending rows are not the empty-committed state.
     expect(screen.queryByText('NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)')).toBeNull()
+  })
+
+  it('shows ALL VENUES hints and makes no clocks vendor fetch when no venue is selected (#419)', async () => {
+    const fetchSpy = mockFetch(routes([]))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)
+
+    expect(
+      await screen.findByText('SELECT A VENUE IN THE LEFT PANEL TO VIEW CLOCKS.'),
+    ).toBeDefined()
+    expect(screen.getByText('SWIFTPOS CLOCKS')).toBeDefined()
+    expect(
+      screen.getByText('SELECT A VENUE IN THE LEFT PANEL TO VIEW SWIFTPOS CLOCKS'),
+    ).toBeDefined()
+    const urls = fetchSpy.mock.calls.map(([url]) => String(url))
+    expect(urls.some((url) => url.includes('/api/admin/swiftpos/timeclock'))).toBe(false)
+    expect(urls.some((url) => url.includes('/api/admin/timeclock?'))).toBe(false)
+  })
+
+  it('uses the venue-local today prop for the initial from/to date (#419)', async () => {
+    const fetchSpy = mockFetch(routes([]))
+
+    render(
+      <ClocksClient
+        role="ADMIN"
+        sessionVenueId="v1"
+        defaultVenueId="v1"
+        venueToday="2026-12-16"
+      />,
+    )
+
+    await waitFor(() => {
+      const call = fetchSpy.mock.calls
+        .map(([url]) => String(url))
+        .find((url) => url.includes('/api/admin/timeclock?'))
+      expect(call).toBeDefined()
+      const parsed = new URL(`http://localhost${call}`)
+      expect(parsed.searchParams.get('from')).toBe('2026-12-16')
+      expect(parsed.searchParams.get('to')).toBe('2026-12-16')
+    })
+    const swiftPosCall = fetchSpy.mock.calls
+      .map(([url]) => String(url))
+      .find((url) => url.includes('/api/admin/swiftpos/timeclock'))
+    expect(swiftPosCall).toBeDefined()
+    const parsedSwift = new URL(`http://localhost${swiftPosCall}`)
+    expect(parsedSwift.searchParams.get('from')).toBe('2026-12-16')
+    expect(parsedSwift.searchParams.get('to')).toBe('2026-12-16')
+  })
+
+  it('silently refreshes SwiftPOS clocks every 30 s (no LOADING flash) and reloads local clocks when an import lands', async () => {
+    const originalVisibility = document.visibilityState
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    vi.useFakeTimers()
+    try {
+      let swiftPosCalls = 0
+      let localCalls = 0
+      let releaseSecond: (() => void) | null = null
+      vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown) => {
+        const u = String(url)
+        if (u.includes('/api/admin/swiftpos/timeclock')) {
+          swiftPosCalls += 1
+          if (swiftPosCalls === 2) {
+            await new Promise<void>((resolve) => {
+              releaseSecond = resolve
+            })
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                ...EMPTY_SWIFTPOS,
+                import: { ...EMPTY_SWIFTPOS.import, committed: 1, created: 1 },
+              }),
+            } as Response
+          }
+          return { ok: true, status: 200, json: async () => EMPTY_SWIFTPOS } as Response
+        }
+        if (u.includes('/api/admin/timeclock?')) localCalls += 1
+        return { ok: true, status: 200, json: async () => [] } as Response
+      })
+
+      render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(swiftPosCalls).toBe(1)
+      expect(localCalls).toBe(1)
+      expect(screen.queryByText('LOADING')).toBeNull()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+      expect(swiftPosCalls).toBe(2)
+      // Silent poll: no LOADING flash while the request is in flight.
+      expect(screen.queryByText('LOADING')).toBeNull()
+
+      await act(async () => {
+        releaseSecond?.()
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(localCalls).toBe(2)
+      expect(screen.getByText(/IMPORT — 1 NEW/)).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: originalVisibility,
+      })
+    }
+  })
+
+  it('refreshes SwiftPOS clocks on window focus while visible (#419)', async () => {
+    const originalVisibility = document.visibilityState
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    vi.useFakeTimers()
+    try {
+      let swiftPosCalls = 0
+      vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown) => {
+        const u = String(url)
+        if (u.includes('/api/admin/swiftpos/timeclock')) {
+          swiftPosCalls += 1
+          return { ok: true, status: 200, json: async () => EMPTY_SWIFTPOS } as Response
+        }
+        return { ok: true, status: 200, json: async () => [] } as Response
+      })
+
+      render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(swiftPosCalls).toBe(1)
+
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(swiftPosCalls).toBe(2)
+    } finally {
+      vi.useRealTimers()
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: originalVisibility,
+      })
+    }
   })
 
   it('shows a live row with no clerk number as a missing-clerk entry', async () => {

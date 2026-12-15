@@ -18,6 +18,8 @@ interface TeamClientProps {
   role: string
   sessionVenueId: string
   defaultVenueId?: string | null
+  /** Venue-local today for the Clocks tab date (#419); absent under ALL VENUES. */
+  venueToday?: string
   canEditAvailability?: boolean
   canViewStaffBreaches?: boolean
   canCreateStaffBreaches?: boolean
@@ -32,6 +34,7 @@ export function TeamClient({
   role,
   sessionVenueId,
   defaultVenueId,
+  venueToday,
   canEditAvailability = true,
   canViewStaffBreaches = false,
   canCreateStaffBreaches = false,
@@ -84,7 +87,7 @@ export function TeamClient({
           <MeetingsClient {...venueProps} canManage={canManageMeetings} />
         )}
         {tab === 'availability' && <AvailabilityAdminClient {...venueProps} canEdit={canEditAvailability} />}
-        {tab === 'clocks' && <ClocksClient {...venueProps} />}
+        {tab === 'clocks' && <ClocksClient {...venueProps} venueToday={venueToday} />}
         {tab === 'breaches' && <BreachNoticesPanel {...venueProps} />}
         {tab === 'staff-breaches' && (
           <StaffBreachesPanel

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   canAccessAtVenue: vi.fn(),
   fetchClerkSales: vi.fn(),
   fetchLookups: vi.fn(),
+  fetchTimeClock: vi.fn(),
   resolveSwiftPosIdentity: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn() },
@@ -28,6 +29,7 @@ vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
     ...actual,
     fetchClerkSales: mocks.fetchClerkSales,
     fetchLookups: mocks.fetchLookups,
+    fetchTimeClock: mocks.fetchTimeClock,
   }
 })
 vi.mock('@/lib/swiftpos-identity.server', () => ({
@@ -35,6 +37,7 @@ vi.mock('@/lib/swiftpos-identity.server', () => ({
 }))
 
 import { GET } from './route'
+import { parseTimeClockReport } from '@/lib/swiftpos-timeclock'
 
 const ALL_KEYS = [
   'team.clocks.view',
@@ -131,6 +134,17 @@ const STAFF_ROWS = [
   },
 ]
 
+const STAFF_ROWS_WITH_CLERKS = [
+  STAFF_ROWS[0],
+  { ...STAFF_ROWS[1], swiftPosId: 'CL2' },
+]
+
+const EMPTY_TIME_CLOCK_REPORT = parseTimeClockReport({
+  sources: { touch: { state: 'live', note: null } },
+  live: [],
+  committed: [],
+})
+
 beforeEach(() => {
   vi.clearAllMocks()
   resetSwiftPosRouteCaches()
@@ -150,6 +164,7 @@ beforeEach(() => {
   mocks.resolveSwiftPosIdentity.mockResolvedValue(IDENTITY_OK)
   mocks.fetchClerkSales.mockResolvedValue({ rows: [], totals: null, truncated: false })
   mocks.fetchLookups.mockResolvedValue({ clerks: [] })
+  mocks.fetchTimeClock.mockResolvedValue(EMPTY_TIME_CLOCK_REPORT)
 })
 
 afterEach(() => {
@@ -355,8 +370,11 @@ describe('GET /api/admin/dashboard/live-staff data + permissions', () => {
     expect('unlinkedClerks' in body).toBe(false)
     expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
     expect(mocks.fetchLookups).not.toHaveBeenCalled()
-    // No wage/staff/POS grant → staff rate query skipped, clock + roster still loaded.
-    expect(mocks.prisma.staff.findMany).not.toHaveBeenCalled()
+    // team.clocks.view now loads staff rows for SwiftPOS clerk matching + rates,
+    // and fetches the read-only SwiftPOS timeclock (#419).
+    expect(mocks.prisma.staff.findMany).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(1)
+    expect(body.timeClock).toMatchObject({ status: 'OK' })
     expect(mocks.prisma.timeClock.findMany).toHaveBeenCalledTimes(1)
     expect(mocks.prisma.shift.findMany).toHaveBeenCalledTimes(1)
   })
@@ -384,6 +402,8 @@ describe('GET /api/admin/dashboard/live-staff data + permissions', () => {
     expect(mocks.prisma.staff.findMany).not.toHaveBeenCalled()
     expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
     expect(mocks.fetchLookups).not.toHaveBeenCalled()
+    expect(mocks.fetchTimeClock).not.toHaveBeenCalled()
+    expect('timeClock' in body).toBe(false)
   })
 
   it('does not fetch lookups without team.staff.view but still returns POS sales/SPLH', async () => {
@@ -442,6 +462,11 @@ describe('GET /api/admin/dashboard/live-staff data + permissions', () => {
       '2026-12-15',
       '2026-12-15',
     )
+    expect(mocks.fetchTimeClock).toHaveBeenCalledWith(
+      expect.objectContaining({ authMode: 'TOKEN', authToken: token }),
+      '2026-12-15',
+      '2026-12-15',
+    )
     const serialised = JSON.stringify(body)
     expect(serialised).not.toContain(token)
     expect(serialised).not.toContain('swift-a')
@@ -464,15 +489,17 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS states + cache', () => {
     const body = await res.json()
     expect(res.status).toBe(200)
     expect(body.posStatus).toBe('NOT_CONNECTED')
+    expect(body.timeClock).toMatchObject({ status: 'NOT_CONNECTED' })
     expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
     expect(mocks.fetchLookups).not.toHaveBeenCalled()
+    expect(mocks.fetchTimeClock).not.toHaveBeenCalled()
     // Local clock/roster data still renders.
     expect(body.clockedIn).toHaveLength(1)
   })
 
   it('reports IDENTITY_BLOCKED / AUTH_FAILED from the identity guard without calling the vendor', async () => {
     withData()
-    mocks.resolveSwiftPosIdentity.mockResolvedValueOnce({
+    mocks.resolveSwiftPosIdentity.mockResolvedValue({
       status: 'MISMATCH',
       service: 'OtherPOS',
       apiVersion: '1',
@@ -485,9 +512,14 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS states + cache', () => {
     expect(res.status).toBe(200)
     expect(body.posStatus).toBe('IDENTITY_BLOCKED')
     expect(body.posMessage).toBe('NOT A SWIFTDOSNET ENDPOINT')
+    expect(body.timeClock).toMatchObject({
+      status: 'IDENTITY_BLOCKED',
+      message: 'NOT A SWIFTDOSNET ENDPOINT',
+    })
     expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
+    expect(mocks.fetchTimeClock).not.toHaveBeenCalled()
 
-    mocks.resolveSwiftPosIdentity.mockResolvedValueOnce({
+    mocks.resolveSwiftPosIdentity.mockResolvedValue({
       status: 'AUTH_REQUIRED',
       service: 'SwiftDOSNet',
       apiVersion: '1',
@@ -500,7 +532,13 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS states + cache', () => {
     expect(res.status).toBe(200)
     expect(body.posStatus).toBe('AUTH_FAILED')
     expect(body.posMessage).toBe('AUTH REQUIRED — TOKEN NOT CONFIGURED')
+    expect(body.timeClock).toMatchObject({
+      status: 'AUTH_FAILED',
+      message: 'AUTH REQUIRED — TOKEN NOT CONFIGURED',
+    })
     expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
+    expect(mocks.fetchTimeClock).not.toHaveBeenCalled()
+    mocks.resolveSwiftPosIdentity.mockResolvedValue(IDENTITY_OK)
   })
 
   it('maps a vendor 401 to AUTH_FAILED without leaking vendor text and retries next poll', async () => {
@@ -622,5 +660,276 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS states + cache', () => {
     const second = await GET(request('/api/admin/dashboard/live-staff'))
     expect((await second.json()).posStatus).toBe('OK')
     expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('GET /api/admin/dashboard/live-staff SwiftPOS clocks (#419)', () => {
+  const SWIFT_REPORT = parseTimeClockReport({
+    sources: { touch: { state: 'live', note: null } },
+    live: [
+      {
+        id: 12,
+        clockingGuid: 'GUID-LIVE',
+        source: 'live',
+        clerk: 'CL1',
+        clerkName: 'Jane Doe',
+        clockOn: '2026-12-15 08:30:00',
+        clockOff: null,
+        breaks: [{ start: '2026-12-15 10:00:00', end: null }],
+        locationName: 'MAIN BAR',
+        role: 'BARISTA',
+        payRate: 24.5,
+      },
+      { id: 13, clerk: '55', clerkName: 'NEW PERSON', clockOn: '2026-12-15 08:00:00' },
+    ],
+    committed: [
+      {
+        id: 9002,
+        clockingGuid: 'GUID-OPEN',
+        clerk: 'CL2',
+        clerkName: 'Bob Smith',
+        clockOn: '2026-12-15 09:00:00',
+        clockOff: null,
+        breaks: [],
+        role: 'FLOOR',
+      },
+      {
+        id: 9001,
+        clockingGuid: 'GUID-CLOSED',
+        clerk: 'CL1',
+        clockOn: '2026-12-15 07:00:00',
+        clockOff: '2026-12-15 08:00:00',
+        breaks: [],
+      },
+    ],
+  })
+
+  function withClocks() {
+    mocks.prisma.timeClock.findMany.mockResolvedValue([])
+    mocks.prisma.shift.findMany.mockResolvedValue([])
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF_ROWS_WITH_CLERKS)
+    mocks.fetchTimeClock.mockResolvedValue(SWIFT_REPORT)
+  }
+
+  it('surfaces matched live Touch clocks + open committed rows with SWIFTPOS source, break state, location and unmatched clerks', async () => {
+    withClocks()
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(mocks.fetchTimeClock).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
+      '2026-12-15',
+      '2026-12-15',
+    )
+    expect(body.clockedIn).toHaveLength(2)
+    expect(body.clockedIn[0]).toMatchObject({
+      id: 'swiftpos:live:guid-live',
+      staffId: 's1',
+      name: 'JANE DOE',
+      source: 'SWIFTPOS',
+      posSource: 'LIVE',
+      breakState: 'ON_BREAK',
+      breakSinceLocal: '10:00',
+      locationName: 'MAIN BAR',
+      role: 'BARISTA',
+      clockInLocal: '08:30',
+      elapsedHours: 1.5,
+      paidHours: 1.5,
+      // Vendor role BARISTA matches HOSPO position p1 → StaffPosition override 25.
+      hourlyRate: 25,
+      estimatedCost: 37.5,
+      flags: ['OUTSIDE_ROSTER'],
+    })
+    expect(body.clockedIn[1]).toMatchObject({
+      id: 'swiftpos:committed:guid-open',
+      staffId: 's2',
+      name: 'BOB SMITH',
+      source: 'SWIFTPOS',
+      posSource: 'COMMITTED',
+      breakState: 'WORKING',
+      role: 'FLOOR',
+      clockInLocal: '09:00',
+      elapsedHours: 1,
+      paidHours: 1,
+      hourlyRate: 20,
+      estimatedCost: 20,
+    })
+    expect(body.totals).toMatchObject({ actualHours: 2.5, actualCost: 57.5 })
+    expect(body.timeClock).toMatchObject({
+      status: 'OK',
+      touchState: 'live',
+      liveCount: 1,
+      committedOpenCount: 1,
+      matchedCount: 2,
+      truncatedLive: false,
+    })
+    expect(body.timeClock.unmatchedClerks).toEqual([
+      {
+        clerk: '55',
+        clerkName: 'NEW PERSON',
+        sources: ['live'],
+        reason: 'UNMATCHED',
+        candidateCount: 0,
+      },
+    ])
+    const serialised = JSON.stringify(body)
+    expect(serialised).not.toContain('swift-a')
+    expect(serialised).not.toContain('http://')
+  })
+
+  it('dedupes a SwiftPOS clock against an existing local active HOSPO clock (local wins)', async () => {
+    mocks.prisma.timeClock.findMany.mockResolvedValue([CLOCK_ROW])
+    mocks.prisma.shift.findMany.mockResolvedValue([SHIFT_ROW])
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF_ROWS_WITH_CLERKS)
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'live' } },
+        live: [
+          {
+            id: 12,
+            clockingGuid: 'GUID-LIVE',
+            source: 'live',
+            clerk: 'CL1',
+            clerkName: 'Jane Doe',
+            clockOn: '2026-12-15 08:30:00',
+            clockOff: null,
+            breaks: [],
+          },
+        ],
+      }),
+    )
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+    expect(body.clockedIn).toHaveLength(1)
+    expect(body.clockedIn[0]).toMatchObject({ id: 'c1', source: 'HOSPO' })
+    expect(body.totals).toMatchObject({ actualHours: 1.5, actualCost: 37.5 })
+  })
+
+  it('surfaces a snapshot touch source on rows and timeClock', async () => {
+    withClocks()
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'snapshot', note: 'live unavailable' } },
+        live: [
+          {
+            id: 21,
+            clockingGuid: 'GUID-SNAP',
+            source: 'snapshot',
+            clerk: 'CL1',
+            clockOn: '2026-12-15 09:00:00',
+            clockOff: null,
+            breaks: [],
+          },
+        ],
+      }),
+    )
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+    expect(body.clockedIn[0]).toMatchObject({
+      source: 'SWIFTPOS',
+      posSource: 'SNAPSHOT',
+      id: 'swiftpos:live:guid-snap',
+    })
+    expect(body.timeClock).toMatchObject({
+      status: 'OK',
+      touchState: 'snapshot',
+      touchNote: 'live unavailable',
+    })
+  })
+
+  it('keeps local clocks + sales when the timeclock read fails (404 / auth / outage)', async () => {
+    mocks.prisma.timeClock.findMany.mockResolvedValue([CLOCK_ROW])
+    mocks.prisma.shift.findMany.mockResolvedValue([SHIFT_ROW])
+    mocks.prisma.staff.findMany.mockResolvedValue(STAFF_ROWS_WITH_CLERKS)
+    mocks.fetchClerkSales.mockResolvedValue({
+      rows: [{ clerkId: 'CL1', label: 'Jane', gross: 100, net: 86.96, receipts: 3 }],
+      totals: { gross: 100, net: 86.96, receipts: 3 },
+      truncated: false,
+    })
+
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(404, 'SwiftDOSnet returned 404 Not Found'),
+    )
+    let res = await GET(request('/api/admin/dashboard/live-staff'))
+    let body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('OK')
+    expect(body.sales).toMatchObject({ gross: 100 })
+    expect(body.clockedIn).toHaveLength(1)
+    expect(body.clockedIn[0]).toMatchObject({ id: 'c1', source: 'HOSPO' })
+    expect(body.timeClock).toMatchObject({
+      status: 'NOT_AVAILABLE',
+      message: 'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD',
+    })
+
+    resetSwiftPosRouteCaches()
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_INVALID'),
+    )
+    res = await GET(request('/api/admin/dashboard/live-staff'))
+    body = await res.json()
+    expect(body.posStatus).toBe('OK')
+    expect(body.clockedIn).toHaveLength(1)
+    expect(body.timeClock).toMatchObject({
+      status: 'AUTH_FAILED',
+      message: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+    })
+    expect(JSON.stringify(body)).not.toContain('Unauthorized')
+
+    resetSwiftPosRouteCaches()
+    mocks.fetchTimeClock.mockRejectedValueOnce(new Error('connection refused'))
+    res = await GET(request('/api/admin/dashboard/live-staff'))
+    body = await res.json()
+    expect(body.posStatus).toBe('OK')
+    expect(body.sales).toMatchObject({ gross: 100 })
+    expect(body.clockedIn).toHaveLength(1)
+    expect(body.timeClock).toMatchObject({
+      status: 'UNAVAILABLE',
+      message: 'COULD NOT REACH SWIFTDOSNET',
+    })
+  })
+
+  it('keeps the timeclock read when sales fail', async () => {
+    withClocks()
+    mocks.fetchClerkSales.mockRejectedValueOnce(new Error('connection refused'))
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('UNAVAILABLE')
+    expect(body.sales).toBeNull()
+    expect(body.timeClock).toMatchObject({ status: 'OK', matchedCount: 2 })
+    expect(body.clockedIn.filter((row: { source: string }) => row.source === 'SWIFTPOS')).toHaveLength(2)
+  })
+
+  it('omits timeClock and skips the timeclock fetch without team.clocks.view', async () => {
+    withClocks()
+    allowedKeys = new Set(['team.roster.view', 'team.payroll.view', 'ops.inventory.view', 'team.staff.view'])
+    const res = await GET(request('/api/admin/dashboard/live-staff'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.access).toMatchObject({ clocks: false, roster: true, wages: true, pos: true, staff: true })
+    expect('timeClock' in body).toBe(false)
+    expect(body.clockedIn).toEqual([])
+    expect(mocks.fetchTimeClock).not.toHaveBeenCalled()
+  })
+
+  it('shares the 15 s timeclock cache, misses after it, and ?refresh=1 bypasses it', async () => {
+    withClocks()
+    const url = '/api/admin/dashboard/live-staff'
+    await GET(request(url))
+    expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(1)
+
+    vi.setSystemTime(new Date('2026-12-15T10:00:10.000Z'))
+    await GET(request(url))
+    expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(1)
+
+    vi.setSystemTime(new Date('2026-12-15T10:00:11.000Z'))
+    await GET(request(`${url}?refresh=1`))
+    expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(2)
+
+    vi.setSystemTime(new Date('2026-12-15T10:00:31.000Z'))
+    await GET(request(url))
+    expect(mocks.fetchTimeClock).toHaveBeenCalledTimes(3)
   })
 })

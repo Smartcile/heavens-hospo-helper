@@ -12,6 +12,7 @@ import { moveItem } from '@/lib/array'
 import { localDayKey, shiftDay, type DateRange } from '@/lib/date-nav'
 import { nearestIndex, type Rect } from '@/lib/reorder'
 import { collectPositions, groupByPosition as groupItemsByPosition, insertSubset } from '@/lib/staff-groups'
+import { useLiveRefresh } from '@/lib/use-live-refresh'
 import {
   SWIFTPOS_STAFF_SYNC_HREF,
   SWIFTPOS_TIMECLOCK_NO_COMMITTED_MESSAGE,
@@ -138,13 +139,15 @@ function summariseSkipReasons(rows: { reason: string }[]): string {
   return [...counts.entries()].map(([reason, n]) => `${n} ${reason}`).join(', ')
 }
 
-export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
+export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday }: { role: string; sessionVenueId: string; defaultVenueId?: string; venueToday?: string }) {
   const router = useRouter()
   const [sessions, setSessions] = useState<ClockRow[]>([])
   const [staff, setStaff] = useState<StaffLite[]>([])
   const [positions, setPositions] = useState<{ id: string; name: string; colour: string | null }[]>([])
   const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
-  const [date, setDate] = useState(() => localDayKey())
+  // Venue-local today from the server page (#419); fall back to the device day
+  // when the page has no single venue (ALL VENUES) or the prop is absent.
+  const [date, setDate] = useState(() => venueToday || localDayKey())
   const [showDeleted, setShowDeleted] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -154,6 +157,7 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
   const [posData, setPosData] = useState<SwiftPosTimeClockResponse | null>(null)
   const [posError, setPosError] = useState<PosError | null>(null)
   const [posLoading, setPosLoading] = useState(false)
+  const posInFlightRef = useRef(false)
   const swiftPosKeyRef = useRef('')
   const [groupByPosition, setGroupByPosition] = useState(true)
   const [draggingGroup, setDraggingGroup] = useState<string | null>(null)
@@ -181,7 +185,7 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
   }
 
   const load = useCallback(async () => {
-    if (!venueId) { setLoading(false); return }
+    if (!venueId) { setSessions([]); setLoading(false); setError(''); return }
     setLoading(true); setError('')
     const params = new URLSearchParams({ venueId, from: date, to: date, limit: '2000' })
     if (showDeleted) params.set('deleted', '1')
@@ -192,9 +196,11 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
     setLoading(false)
   }, [venueId, date, showDeleted])
 
-  const loadSwiftPos = useCallback(async (force = false) => {
+  const loadSwiftPos = useCallback(async (force = false, silent = false) => {
     if (!venueId) return
-    setPosLoading(true)
+    if (posInFlightRef.current) return
+    posInFlightRef.current = true
+    if (!silent) setPosLoading(true)
     try {
       const params = new URLSearchParams({ venueId, from: date, to: date })
       if (force) params.set('refresh', '1')
@@ -220,12 +226,13 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
       setPosData(null)
       setPosError(emptyPosError('UNAVAILABLE', 'COULD NOT REACH SWIFTDOSNET'))
     } finally {
-      setPosLoading(false)
+      posInFlightRef.current = false
+      if (!silent) setPosLoading(false)
     }
   }, [venueId, date, load])
 
   useEffect(() => { loadMeta() }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (venueId) load() }, [venueId, load])
+  useEffect(() => { void load() }, [venueId, load])
   useEffect(() => {
     if (!venueId) return
     const key = `${venueId}|${date}`
@@ -233,6 +240,14 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
     swiftPosKeyRef.current = key
     void loadSwiftPos(false)
   }, [venueId, date, loadSwiftPos])
+
+  // Silent 30 s refresh while the tab is visible (also on focus / returning to
+  // the tab). Manual ↻ REFRESH POS still forces `?refresh=1`. No vendor call
+  // under ALL VENUES (#419).
+  useLiveRefresh(() => loadSwiftPos(false, true), {
+    intervalMs: 30_000,
+    enabled: Boolean(venueId),
+  })
 
   const visibleSessions = useMemo(() => {
     if (sourceFilter === 'SWIFTPOS') return sessions.filter((s) => s.source === 'SWIFTPOS')
@@ -547,44 +562,52 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
 
       {error && <p className="font-mono text-xs text-danger">{error}</p>}
 
-      {/* SwiftPOS clocks strip (#397): live Touch clocks (read-only) + import summary */}
-      {venueId && (
-        <div className="border border-grey-mid bg-grey-dark p-3 space-y-2">
+      {/* SwiftPOS clocks strip (#397): live Touch clocks (read-only) + import summary.
+          Under ALL VENUES (venueId '') it shows a hint instead of hiding (#419). */}
+      <div className="border border-grey-mid bg-grey-dark p-3 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-mono text-xs uppercase tracking-wider text-grey-light">SWIFTPOS CLOCKS</h2>
-              {posLoading && <span className="font-mono text-2xs uppercase text-grey-light loading-cursor">LOADING</span>}
-              {posData && posData.touch.state === 'live' && (
+              {venueId && posLoading && <span className="font-mono text-2xs uppercase text-grey-light loading-cursor">LOADING</span>}
+              {venueId && posData && posData.touch.state === 'live' && (
                 <span className="font-mono text-2xs uppercase border border-success/40 text-success px-1.5 py-0.5">● LIVE</span>
               )}
-              {posData && posData.touch.state === 'snapshot' && (
+              {venueId && posData && posData.touch.state === 'snapshot' && (
                 <span className="font-mono text-2xs uppercase border border-warning text-warning px-1.5 py-0.5">SNAPSHOT — NOT LIVE</span>
               )}
-              {posData && posData.touch.state === 'unavailable' && (
+              {venueId && posData && posData.touch.state === 'unavailable' && (
                 <span className="font-mono text-2xs uppercase border border-warning text-warning px-1.5 py-0.5">TOUCH UNAVAILABLE</span>
               )}
-              {posData && posData.cached && (
+              {venueId && posData && posData.cached && (
                 <span className="font-mono text-2xs uppercase text-grey-light">CACHED</span>
               )}
             </div>
-            <div className="flex items-center gap-2">
-              {posData?.fetchedAt && (
-                <span className="font-mono text-2xs uppercase text-grey-light">
-                  UPDATED {fmtTime(posData.fetchedAt)}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => { void loadSwiftPos(true) }}
-                disabled={posLoading}
-                className="font-mono text-xs uppercase text-grey-light hover:text-white border border-grey-mid px-2 py-1 transition-colors disabled:opacity-40"
-              >
-                ↻ REFRESH POS
-              </button>
-            </div>
+            {venueId && (
+              <div className="flex items-center gap-2">
+                {posData?.fetchedAt && (
+                  <span className="font-mono text-2xs uppercase text-grey-light">
+                    UPDATED {fmtTime(posData.fetchedAt)}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => { void loadSwiftPos(true) }}
+                  disabled={posLoading}
+                  className="font-mono text-xs uppercase text-grey-light hover:text-white border border-grey-mid px-2 py-1 transition-colors disabled:opacity-40"
+                >
+                  ↻ REFRESH POS
+                </button>
+              </div>
+            )}
           </div>
 
-          {posError && (
+          {!venueId && (
+            <p className="font-mono text-xs uppercase text-grey-light">
+              SELECT A VENUE IN THE LEFT PANEL TO VIEW SWIFTPOS CLOCKS
+            </p>
+          )}
+
+          {venueId && posError && (
             <div className="border border-grey-mid p-2 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${posError.kind === 'NOT_CONNECTED' ? 'border-grey-mid text-grey-light' : posError.kind === 'AUTH_FAILED' ? 'border-danger text-danger' : 'border-warning text-warning'}`}>
@@ -596,7 +619,7 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
             </div>
           )}
 
-          {posData && !posError && (
+          {venueId && posData && !posError && (
             <div className="space-y-2">
               {posData.touch.state === 'snapshot' && (
                 <p className="font-mono text-2xs uppercase text-warning">
@@ -743,8 +766,7 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
               )}
             </div>
           )}
-        </div>
-      )}
+      </div>
 
       {/* Data table */}
       <div className="border border-grey-mid bg-grey-dark overflow-x-auto">
@@ -798,7 +820,11 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId }: { role: s
         {loading ? (
           <div className="p-4 font-mono text-xs text-grey-light loading-cursor">LOADING</div>
         ) : visibleSessions.length === 0 ? (
-          <div className="p-4 font-mono text-xs text-grey-light">NO CLOCKS FOR THIS DATE.</div>
+          <div className="p-4 font-mono text-xs text-grey-light">
+            {!venueId
+              ? 'SELECT A VENUE IN THE LEFT PANEL TO VIEW CLOCKS.'
+              : 'NO CLOCKS FOR THIS DATE.'}
+          </div>
         ) : null}
       </div>
 

@@ -12,7 +12,12 @@ import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { Panel } from '@/components/ui/Panel'
 import { formatVenueClock } from '@/lib/data-health'
-import type { LiveStaffFeedResult, LiveStaffView } from '@/lib/live-staff'
+import type {
+  LiveStaffFeedResult,
+  LiveStaffTimeClockState,
+  LiveStaffView,
+} from '@/lib/live-staff'
+import { SWIFTPOS_STAFF_SYNC_HREF } from '@/lib/swiftpos-timeclock'
 
 const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
 
@@ -176,6 +181,175 @@ function PosSection({ view }: { view: LiveStaffView }) {
           POS DATA {formatVenueClock(sales.fetchedAt, view.timezone)}
         </p>
       )}
+    </section>
+  )
+}
+
+function UnmatchedClerkList({ state }: { state: LiveStaffTimeClockState }) {
+  const clerks = state.unmatchedClerks ?? []
+  if (clerks.length === 0) return null
+  return (
+    <div className="space-y-1 border-t border-grey-mid pt-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h5 className="font-mono text-2xs uppercase tracking-wider text-warning">
+          UNMATCHED CLERKS — {clerks.length}
+        </h5>
+        <Link
+          href={SWIFTPOS_STAFF_SYNC_HREF}
+          className="inline-block font-mono text-2xs uppercase text-white border border-grey-mid px-2 py-1 hover:border-white"
+        >
+          SETTINGS → SWIFT POS → STAFF SYNC
+        </Link>
+      </div>
+      <ul className="space-y-1">
+        {clerks.map((row, index) => (
+          <li
+            key={`${row.clerk}-${row.reason}-${index}`}
+            className="font-mono text-2xs uppercase text-grey-light"
+          >
+            {row.reason === 'MISSING_CLERK'
+              ? `MISSING CLERK NUMBER${row.clerkName ? ` — ${row.clerkName}` : ''}`
+              : `CLERK #${row.clerk}${row.clerkName ? ` — ${row.clerkName}` : ''} · ${
+                  row.reason === 'AMBIGUOUS'
+                    ? `AMBIGUOUS — ${row.candidateCount} STAFF MATCH`
+                    : 'NOT LINKED TO A STAFF MEMBER'
+                }`}{' '}
+            · {row.sources.join(' + ').toUpperCase()}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function TimeClockSection({ view }: { view: LiveStaffView }) {
+  const state = view.timeClock
+  if (!state) return null
+  const heading = (
+    <h4 className="font-mono text-2xs uppercase tracking-wider text-grey-light">SWIFTPOS CLOCKS</h4>
+  )
+  if (state.status !== 'OK') {
+    const hasLocalClocks = view.clockedIn.some((row) => row.source !== 'SWIFTPOS')
+    return (
+      <section className="space-y-2 border-t border-grey-mid pt-2">
+        {heading}
+        {state.status === 'NOT_CONNECTED' && (
+          <>
+            <p className="font-mono text-xs uppercase text-grey-light">
+              SWIFT POS NOT CONNECTED — SET THE URL IN SETTINGS → SWIFT POS.
+            </p>
+            <SettingsLink />
+          </>
+        )}
+        {state.status === 'IDENTITY_BLOCKED' && (
+          <>
+            <p className="font-mono text-xs uppercase text-warning">
+              SWIFT POS IDENTITY — {state.message || 'IDENTITY BLOCKED'}
+            </p>
+            <SettingsLink />
+          </>
+        )}
+        {state.status === 'AUTH_FAILED' && (
+          <>
+            <p className="font-mono text-xs uppercase text-danger">
+              {state.message || 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN'}
+            </p>
+            <SettingsLink />
+          </>
+        )}
+        {state.status === 'NOT_AVAILABLE' && (
+          <>
+            <p className="font-mono text-xs uppercase text-warning">
+              {state.message ||
+                'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD'}
+            </p>
+            <SettingsLink />
+          </>
+        )}
+        {state.status === 'UNAVAILABLE' && (
+          <>
+            <p className="font-mono text-xs uppercase text-danger">
+              SWIFT POS TIME CLOCK UNAVAILABLE —{' '}
+              {state.message || 'COULD NOT REACH SWIFTDOSNET'}
+            </p>
+            <SettingsLink />
+          </>
+        )}
+        {hasLocalClocks && (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            LOCAL HOSPO CLOCKS ARE UNAFFECTED.
+          </p>
+        )}
+        <UnmatchedClerkList state={state} />
+      </section>
+    )
+  }
+
+  const touchState = state.touchState ?? 'unknown'
+  const touchChip =
+    touchState === 'live'
+      ? { label: '● LIVE', tone: 'border-success/40 text-success' }
+      : touchState === 'snapshot'
+        ? { label: 'SNAPSHOT — NOT LIVE', tone: 'border-warning text-warning' }
+        : touchState === 'unavailable'
+          ? { label: 'TOUCH UNAVAILABLE', tone: 'border-warning text-warning' }
+          : { label: 'SOURCE UNCONFIRMED', tone: 'border-warning text-warning' }
+  const matched =
+    typeof state.matchedCount === 'number'
+      ? state.matchedCount
+      : (state.liveCount ?? 0) + (state.committedOpenCount ?? 0)
+
+  return (
+    <section className="space-y-2 border-t border-grey-mid pt-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {heading}
+        <div className="flex flex-wrap items-center gap-2">
+          {state.truncatedLive && (
+            <span className="font-mono text-2xs uppercase border border-warning px-1.5 py-0.5 text-warning">
+              TRUNCATED
+            </span>
+          )}
+          <span
+            className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${touchChip.tone}`}
+          >
+            {touchChip.label}
+          </span>
+        </div>
+      </div>
+      <p className="font-mono text-2xs uppercase text-grey-light">
+        MATCHED ON SHIFT — {matched}
+        {typeof state.liveCount === 'number' ? ` · LIVE ${state.liveCount}` : ''}
+        {typeof state.committedOpenCount === 'number'
+          ? ` · OPEN COMMITTED ${state.committedOpenCount}`
+          : ''}
+      </p>
+      {touchState === 'snapshot' && (
+        <p className="font-mono text-2xs uppercase text-warning">
+          SOURCE SNAPSHOT — LAST SYNCED COPY, NOT LIVE TOUCH DATA.
+          {state.touchNote ? ` ${state.touchNote.toUpperCase()}` : ''}
+        </p>
+      )}
+      {touchState === 'unavailable' && (
+        <p className="font-mono text-2xs uppercase text-warning">
+          LIVE TOUCH UNAVAILABLE{state.touchNote ? ` — ${state.touchNote.toUpperCase()}` : ''}.
+        </p>
+      )}
+      {touchState === 'unknown' && (
+        <p className="font-mono text-2xs uppercase text-warning">
+          SOURCE UNCONFIRMED — LIVE CLOCKS MAY NOT BE LIVE.
+        </p>
+      )}
+      {touchState === 'live' && state.touchNote && (
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          {state.touchNote.toUpperCase()}
+        </p>
+      )}
+      {state.fetchedAt && (
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          TIME CLOCK DATA {formatVenueClock(state.fetchedAt, view.timezone)}
+        </p>
+      )}
+      <UnmatchedClerkList state={state} />
     </section>
   )
 }
@@ -348,21 +522,53 @@ export function LiveStaffWidget({
               {view.clockedIn.map((row) => (
                 <div key={row.id} className="border border-grey-mid p-2 space-y-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs uppercase text-white truncate">{row.name}</span>
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-mono text-xs uppercase text-white truncate">
+                        {row.name}
+                      </span>
+                      {row.source === 'SWIFTPOS' && (
+                        <span className="font-mono text-2xs uppercase border border-info/60 text-info px-1 py-0.5 shrink-0">
+                          SWIFTPOS
+                        </span>
+                      )}
+                      {row.source === 'SWIFTPOS' && row.posSource && (
+                        <span
+                          className={`font-mono text-2xs uppercase border px-1 py-0.5 shrink-0 ${
+                            row.posSource === 'SNAPSHOT'
+                              ? 'border-warning text-warning'
+                              : 'border-grey-mid text-grey-light'
+                          }`}
+                        >
+                          {row.posSource}
+                        </span>
+                      )}
+                    </span>
                     <span className="font-mono text-2xs uppercase text-grey-light shrink-0">
                       {formatHours(row.elapsedHours)}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-2xs uppercase text-grey-light">
                     <span>
-                      {[row.role, `IN ${row.clockInLocal}`].filter(Boolean).join(' · ')}
+                      {[row.role, row.locationName, `IN ${row.clockInLocal}`]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </span>
                     {typeof row.estimatedCost === 'number' && (
                       <span className="text-warning">~{money(row.estimatedCost)} EST.</span>
                     )}
                   </div>
-                  {row.flags.length > 0 && (
+                  {(row.breakState || row.flags.length > 0) && (
                     <div className="flex flex-wrap gap-1">
+                      {row.breakState === 'ON_BREAK' && (
+                        <span className="font-mono text-2xs uppercase border border-warning px-1 py-0.5 text-warning">
+                          ON BREAK SINCE {row.breakSinceLocal ?? '—'}
+                        </span>
+                      )}
+                      {row.breakState === 'WORKING' && (
+                        <span className="font-mono text-2xs uppercase border border-success/40 px-1 py-0.5 text-success">
+                          WORKING
+                        </span>
+                      )}
                       {row.flags.map((flag) => (
                         <span
                           key={flag}
@@ -379,6 +585,8 @@ export function LiveStaffWidget({
           )}
         </section>
       )}
+
+      {access.clocks && <TimeClockSection view={view} />}
 
       {access.roster && (
         <section className="space-y-2">

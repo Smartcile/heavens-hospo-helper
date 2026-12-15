@@ -32,6 +32,7 @@ const FULL = makeView({
       clockInLocal: '08:00',
       elapsedHours: 2,
       paidHours: 1.5,
+      source: 'HOSPO',
       hourlyRate: 25,
       estimatedCost: 37.5,
       flags: ['OUTSIDE_ROSTER'],
@@ -137,6 +138,7 @@ describe('LiveStaffWidget', () => {
           clockInLocal: '08:00',
           elapsedHours: 2,
           paidHours: 1.5,
+          source: 'HOSPO',
           flags: [],
         },
       ],
@@ -231,6 +233,7 @@ describe('LiveStaffWidget', () => {
             clockInLocal: '09:00',
             elapsedHours: 1,
             paidHours: 1,
+            source: 'HOSPO',
             flags: [],
           },
         ],
@@ -270,5 +273,192 @@ describe('LiveStaffWidget', () => {
     render(<LiveStaffWidget result={{ status: 'OK', view: FULL }} onRefresh={onRefresh} />)
     fireEvent.click(screen.getByRole('button', { name: /REFRESH/ }))
     expect(onRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders SwiftPOS clocked-in rows with badge, source chip, break state and location (#419)', () => {
+    const view = makeView({
+      clockedIn: [
+        {
+          id: 'swiftpos:live:k1',
+          staffId: 's1',
+          name: 'JANE DOE',
+          role: 'BARISTA',
+          clockInAt: '2026-12-15T08:00:00.000Z',
+          clockInLocal: '08:00',
+          elapsedHours: 2,
+          paidHours: 2,
+          source: 'SWIFTPOS',
+          posSource: 'LIVE',
+          breakState: 'ON_BREAK',
+          breakSinceLocal: '09:30',
+          locationName: 'MAIN BAR',
+          hourlyRate: 20,
+          estimatedCost: 40,
+          flags: [],
+        },
+        {
+          id: 'swiftpos:committed:k2',
+          staffId: 's2',
+          name: 'BOB SMITH',
+          role: 'FLOOR',
+          clockInAt: '2026-12-15T09:00:00.000Z',
+          clockInLocal: '09:00',
+          elapsedHours: 1,
+          paidHours: 1,
+          source: 'SWIFTPOS',
+          posSource: 'COMMITTED',
+          breakState: 'WORKING',
+          locationName: null,
+          hourlyRate: 20,
+          estimatedCost: 20,
+          flags: [],
+        },
+      ],
+    })
+    render(<LiveStaffWidget result={{ status: 'OK', view }} />)
+    expect(screen.getAllByText('SWIFTPOS').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('LIVE')).toBeTruthy()
+    expect(screen.getByText('COMMITTED')).toBeTruthy()
+    expect(screen.getByText('ON BREAK SINCE 09:30')).toBeTruthy()
+    expect(screen.getByText('WORKING')).toBeTruthy()
+    expect(screen.getByText('BARISTA · MAIN BAR · IN 08:00')).toBeTruthy()
+    expect(screen.getByText('FLOOR · IN 09:00')).toBeTruthy()
+    expect(screen.getByText('~$40.00 EST.')).toBeTruthy()
+  })
+
+  it('renders the SWIFTPOS CLOCKS status block with touch state, counts and unmatched clerks', () => {
+    const view = makeView({
+      totals: { actualHours: 2 },
+      timeClock: {
+        status: 'OK',
+        touchState: 'snapshot',
+        touchNote: 'live unavailable',
+        fetchedAt: '2026-12-15T09:59:00.000Z',
+        liveCount: 1,
+        committedOpenCount: 1,
+        matchedCount: 2,
+        truncatedLive: true,
+        unmatchedClerks: [
+          {
+            clerk: '55',
+            clerkName: 'NEW PERSON',
+            sources: ['live'],
+            reason: 'UNMATCHED',
+            candidateCount: 0,
+          },
+          {
+            clerk: '99',
+            clerkName: 'DUP PERSON',
+            sources: ['live', 'committed'],
+            reason: 'AMBIGUOUS',
+            candidateCount: 2,
+          },
+          {
+            clerk: '',
+            clerkName: 'MYSTERY PERSON',
+            sources: ['live'],
+            reason: 'MISSING_CLERK',
+            candidateCount: 0,
+          },
+        ],
+      },
+    })
+    render(<LiveStaffWidget result={{ status: 'OK', view }} />)
+    expect(screen.getByText('SWIFTPOS CLOCKS')).toBeTruthy()
+    expect(screen.getByText('SNAPSHOT — NOT LIVE')).toBeTruthy()
+    expect(screen.getByText('TRUNCATED')).toBeTruthy()
+    expect(screen.getByText(/SOURCE SNAPSHOT — LAST SYNCED COPY, NOT LIVE TOUCH DATA\./)).toBeTruthy()
+    expect(screen.getByText(/LIVE UNAVAILABLE/i)).toBeTruthy()
+    expect(screen.getByText('MATCHED ON SHIFT — 2 · LIVE 1 · OPEN COMMITTED 1')).toBeTruthy()
+    expect(screen.getByText('UNMATCHED CLERKS — 3')).toBeTruthy()
+    expect(screen.getByText(/CLERK #55 — NEW PERSON · NOT LINKED TO A STAFF MEMBER · LIVE/)).toBeTruthy()
+    expect(screen.getByText(/AMBIGUOUS — 2 STAFF MATCH/)).toBeTruthy()
+    expect(screen.getByText(/MISSING CLERK NUMBER — MYSTERY PERSON/)).toBeTruthy()
+    const staffSyncLink = screen.getByRole('link', { name: /SETTINGS → SWIFT POS → STAFF SYNC/ })
+    expect(staffSyncLink.getAttribute('href')).toBe('/admin/settings?tab=swiftpos')
+    expect(screen.getByText(/TIME CLOCK DATA 09:59/)).toBeTruthy()
+  })
+
+  it('renders SWIFTPOS CLOCKS failure states with local-unaffected note when local rows exist', () => {
+    const withLocal = (timeClock: LiveStaffView['timeClock']) =>
+      makeView({
+        clockedIn: [
+          {
+            id: 'c1',
+            staffId: 's1',
+            name: 'JANE DOE',
+            role: null,
+            clockInAt: '2026-12-15T09:00:00.000Z',
+            clockInLocal: '09:00',
+            elapsedHours: 1,
+            paidHours: 1,
+            source: 'HOSPO',
+            flags: [],
+          },
+        ],
+        timeClock,
+      })
+
+    const { rerender } = render(
+      <LiveStaffWidget result={{ status: 'OK', view: withLocal({ status: 'NOT_CONNECTED' }) }} />,
+    )
+    expect(screen.getByText(/SWIFT POS NOT CONNECTED — SET THE URL IN SETTINGS → SWIFT POS\./)).toBeTruthy()
+    expect(screen.getByText('LOCAL HOSPO CLOCKS ARE UNAFFECTED.')).toBeTruthy()
+
+    rerender(
+      <LiveStaffWidget
+        result={{
+          status: 'OK',
+          view: withLocal({ status: 'IDENTITY_BLOCKED', message: 'NOT A SWIFTDOSNET ENDPOINT' }),
+        }}
+      />,
+    )
+    expect(screen.getByText('SWIFT POS IDENTITY — NOT A SWIFTDOSNET ENDPOINT')).toBeTruthy()
+
+    rerender(
+      <LiveStaffWidget
+        result={{
+          status: 'OK',
+          view: withLocal({ status: 'AUTH_FAILED', message: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN' }),
+        }}
+      />,
+    )
+    expect(screen.getByText('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')).toBeTruthy()
+
+    rerender(
+      <LiveStaffWidget
+        result={{
+          status: 'OK',
+          view: withLocal({
+            status: 'NOT_AVAILABLE',
+            message: 'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD',
+          }),
+        }}
+      />,
+    )
+    expect(
+      screen.getByText('SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD'),
+    ).toBeTruthy()
+
+    rerender(
+      <LiveStaffWidget
+        result={{
+          status: 'OK',
+          view: withLocal({ status: 'UNAVAILABLE', message: 'COULD NOT REACH SWIFTDOSNET' }),
+        }}
+      />,
+    )
+    expect(
+      screen.getByText('SWIFT POS TIME CLOCK UNAVAILABLE — COULD NOT REACH SWIFTDOSNET'),
+    ).toBeTruthy()
+  })
+
+  it('does not render the SWIFTPOS CLOCKS block without team.clocks.view', () => {
+    const view = makeView({
+      access: { clocks: false, roster: true, wages: false, pos: false, staff: false },
+      timeClock: { status: 'OK', touchState: 'live', matchedCount: 1 },
+    })
+    render(<LiveStaffWidget result={{ status: 'OK', view }} />)
+    expect(screen.queryByText('SWIFTPOS CLOCKS')).toBeNull()
   })
 })

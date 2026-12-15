@@ -6,6 +6,7 @@ import {
   stripLiveStaffView,
   type LiveStaffAccess,
   type LiveStaffPerson,
+  type LiveStaffTimeClockState,
 } from './live-staff'
 
 const NOW = new Date('2026-12-15T10:00:00.000Z')
@@ -467,6 +468,213 @@ describe('buildLiveStaffView — clerk sales, SPLH and unlinked clerks', () => {
   })
 })
 
+describe('buildLiveStaffView — SwiftPOS clocks (#419)', () => {
+  it('turns SwiftPOS LIVE/SNAPSHOT clocks into clocked-in rows with source, break state, location and role', () => {
+    const view = base({
+      swiftPosClocks: [
+        {
+          key: 'live-1',
+          staffId: 's1',
+          source: 'LIVE',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          breaksMinutes: 30,
+          breakState: 'ON_BREAK',
+          breakSinceLocal: '09:30',
+          role: 'BARISTA',
+          locationName: 'MAIN BAR',
+          payRate: 99,
+        },
+        {
+          key: 'snap-2',
+          staffId: 's2',
+          source: 'SNAPSHOT',
+          clockIn: '2026-12-15T09:00:00.000Z',
+          breaksMinutes: 0,
+          breakState: 'WORKING',
+          role: 'FLOOR',
+        },
+      ],
+      shifts: [{ id: 'sh1', staffId: 's1', startTime: '08:00', endTime: '16:00' }],
+    })
+    expect(view.clockedIn).toHaveLength(2)
+    const jane = view.clockedIn.find((row) => row.staffId === 's1')!
+    expect(jane).toMatchObject({
+      id: 'swiftpos:live:live-1',
+      source: 'SWIFTPOS',
+      posSource: 'LIVE',
+      breakState: 'ON_BREAK',
+      breakSinceLocal: '09:30',
+      locationName: 'MAIN BAR',
+      role: 'BARISTA',
+      clockInLocal: '08:00',
+      elapsedHours: 2,
+      paidHours: 1.5,
+      // Role BARISTA matches position p1 → StaffPosition override 25 wins over
+      // Position 30, Staff 20 and the vendor payRate 99.
+      hourlyRate: 25,
+      estimatedCost: 37.5,
+      flags: [],
+    })
+    const bob = view.clockedIn.find((row) => row.staffId === 's2')!
+    expect(bob).toMatchObject({
+      id: 'swiftpos:live:snap-2',
+      source: 'SWIFTPOS',
+      posSource: 'SNAPSHOT',
+      breakState: 'WORKING',
+      role: 'FLOOR',
+      locationName: null,
+      flags: ['OUTSIDE_ROSTER'],
+    })
+  })
+
+  it('uses the vendor payRate only when the HOSPO rate resolves null', () => {
+    const noRate: LiveStaffPerson = { id: 's9', firstName: 'NO', lastName: 'RATE', swiftPosId: 'CL9' }
+    const view = base({
+      staff: [noRate],
+      swiftPosClocks: [
+        {
+          key: 'k9',
+          staffId: 's9',
+          source: 'COMMITTED',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          breaksMinutes: 0,
+          payRate: 24.5,
+        },
+      ],
+    })
+    expect(view.clockedIn[0]).toMatchObject({
+      source: 'SWIFTPOS',
+      posSource: 'COMMITTED',
+      hourlyRate: 24.5,
+      estimatedCost: 49,
+    })
+  })
+
+  it('lets a local active HOSPO clock win for the same person (never double counted)', () => {
+    const view = base({
+      clocks: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          clockOut: null,
+          isActive: true,
+          breaksMinutes: 0,
+        },
+      ],
+      swiftPosClocks: [
+        {
+          key: 'live-1',
+          staffId: 's1',
+          source: 'LIVE',
+          clockIn: '2026-12-15T08:30:00.000Z',
+          breaksMinutes: 0,
+          breakState: 'WORKING',
+        },
+      ],
+    })
+    expect(view.clockedIn).toHaveLength(1)
+    expect(view.clockedIn[0]).toMatchObject({ id: 'c1', source: 'HOSPO' })
+    expect(view.totals.actualHours).toBe(2)
+    expect(view.totals.actualCost).toBe(40)
+  })
+
+  it('collapses duplicate vendor keys preferring LIVE over COMMITTED and keeps one row per staff', () => {
+    const view = base({
+      swiftPosClocks: [
+        {
+          key: 'k1',
+          staffId: 's1',
+          source: 'COMMITTED',
+          clockIn: '2026-12-15T07:00:00.000Z',
+          breaksMinutes: 0,
+        },
+        {
+          key: 'k1',
+          staffId: 's1',
+          source: 'LIVE',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          breaksMinutes: 0,
+        },
+        {
+          key: 'k2',
+          staffId: 's1',
+          source: 'SNAPSHOT',
+          clockIn: '2026-12-15T09:00:00.000Z',
+          breaksMinutes: 0,
+        },
+      ],
+    })
+    expect(view.clockedIn).toHaveLength(1)
+    expect(view.clockedIn[0]).toMatchObject({
+      id: 'swiftpos:live:k1',
+      source: 'SWIFTPOS',
+      posSource: 'LIVE',
+    })
+    expect(view.totals.actualHours).toBe(2)
+  })
+
+  it('keeps a committed open row with its committed id and skips an invalid clock-in', () => {
+    const view = base({
+      swiftPosClocks: [
+        {
+          key: 'c-9',
+          staffId: 's2',
+          source: 'COMMITTED',
+          clockIn: '2026-12-15T09:00:00.000Z',
+          breaksMinutes: 0,
+          breakState: 'WORKING',
+        },
+        { key: 'bad', staffId: 's1', source: 'LIVE', clockIn: 'not a date' },
+      ],
+    })
+    expect(view.clockedIn).toHaveLength(1)
+    expect(view.clockedIn[0]).toMatchObject({
+      id: 'swiftpos:committed:c-9',
+      source: 'SWIFTPOS',
+      posSource: 'COMMITTED',
+      breakState: 'WORKING',
+    })
+  })
+
+  it('clears NO_SHOW, sets LATE and includes SwiftPOS hours once in totals, SPLH and labour %', () => {
+    const view = base({
+      shifts: [
+        { id: 'sh1', staffId: 's1', startTime: '08:00', endTime: '12:00' },
+        { id: 'sh2', staffId: 's2', startTime: '08:00', endTime: '12:00' },
+      ],
+      swiftPosClocks: [
+        {
+          key: 'k1',
+          staffId: 's1',
+          source: 'LIVE',
+          clockIn: '2026-12-15T08:30:00.000Z',
+          breaksMinutes: 0,
+        },
+        {
+          key: 'k2',
+          staffId: 's2',
+          source: 'LIVE',
+          clockIn: '2026-12-15T08:05:00.000Z',
+          breaksMinutes: 0,
+        },
+      ],
+      sales: {
+        rows: [{ clerkId: 'CL1', label: 'Jane', gross: 120, net: 104.35, receipts: 3 }],
+        totals: { gross: 200, net: 173.91, receipts: 5 },
+      },
+    })
+    const byId = new Map(view.roster.map((row) => [row.id, row]))
+    expect(byId.get('sh1')?.flags).toEqual(['LATE'])
+    expect(byId.get('sh2')?.flags).toEqual([])
+    // s1 08:30→10:00 = 1.5h, s2 08:05→10:00 = 1.9167h → 3.4167h at $20/h.
+    expect(view.totals.actualHours).toBe(3.42)
+    expect(view.totals.actualCost).toBe(68.33)
+    expect(view.sales?.splh).toBe(35.12)
+    expect(view.totals.labourPercent).toBe(34.17)
+  })
+})
+
 describe('stripLiveStaffView — server-side permission stripping', () => {
   const full = base({
     clocks: [
@@ -589,6 +797,68 @@ describe('stripLiveStaffView — server-side permission stripping', () => {
     expect(stripped.clockedIn[0].estimatedCost).toBe(50)
   })
 
+  it('keeps timeClock with team.clocks.view and omits it without (still stripping wages)', () => {
+    const timeClock: LiveStaffTimeClockState = {
+      status: 'OK',
+      touchState: 'live',
+      liveCount: 1,
+      committedOpenCount: 0,
+      matchedCount: 1,
+      truncatedLive: false,
+      unmatchedClerks: [
+        {
+          clerk: '55',
+          clerkName: 'NEW PERSON',
+          sources: ['live'],
+          reason: 'UNMATCHED',
+          candidateCount: 0,
+        },
+      ],
+    }
+    const withClock = base({
+      swiftPosClocks: [
+        {
+          key: 'live-1',
+          staffId: 's1',
+          source: 'LIVE',
+          clockIn: '2026-12-15T08:00:00.000Z',
+          breaksMinutes: 0,
+          breakState: 'ON_BREAK',
+          breakSinceLocal: '09:30',
+          locationName: 'MAIN BAR',
+        },
+      ],
+      timeClock,
+    })
+    const kept = stripLiveStaffView(withClock, {
+      clocks: true,
+      roster: true,
+      wages: false,
+      pos: false,
+      staff: false,
+    })
+    expect(kept.timeClock).toMatchObject({ status: 'OK', touchState: 'live', matchedCount: 1 })
+    expect(kept.timeClock?.unmatchedClerks).toEqual(timeClock.unmatchedClerks)
+    expect(kept.clockedIn[0]).toMatchObject({
+      source: 'SWIFTPOS',
+      posSource: 'LIVE',
+      breakState: 'ON_BREAK',
+      breakSinceLocal: '09:30',
+      locationName: 'MAIN BAR',
+    })
+    expect(keys(kept)).not.toContain('hourlyRate')
+
+    const dropped = stripLiveStaffView(withClock, {
+      clocks: false,
+      roster: true,
+      wages: true,
+      pos: false,
+      staff: false,
+    })
+    expect('timeClock' in dropped).toBe(false)
+    expect(dropped.clockedIn).toEqual([])
+  })
+
   it('omits labour % when no sales are available even with every permission', () => {
     const noSales = base({
       clocks: [
@@ -651,6 +921,108 @@ describe('parseLiveStaffResponse', () => {
       expect(result.view.access.wages).toBe(false)
       expect(result.view.unlinkedClerks).toBe(2)
       expect(result.view.posStatus).toBe('OK')
+    }
+  })
+
+  it('parses SwiftPOS clock rows and the timeClock state, and defaults old payloads to HOSPO', () => {
+    const parsed = parseLiveStaffResponse(200, {
+      venueId: 'v1',
+      venueName: 'TEST VENUE',
+      date: '2026-12-15',
+      timezone: 'UTC',
+      generatedAt: '2026-12-15T10:00:00.000Z',
+      posStatus: 'OK',
+      access: { clocks: true, roster: true, wages: true, pos: true, staff: true },
+      clockedIn: [
+        {
+          id: 'swiftpos:live:k1',
+          staffId: 's1',
+          name: 'JANE DOE',
+          role: 'BARISTA',
+          clockInAt: '2026-12-15T08:00:00.000Z',
+          clockInLocal: '08:00',
+          elapsedHours: 2,
+          paidHours: 2,
+          source: 'SWIFTPOS',
+          posSource: 'LIVE',
+          breakState: 'ON_BREAK',
+          breakSinceLocal: '09:30',
+          locationName: 'MAIN BAR',
+          flags: [],
+        },
+      ],
+      roster: [],
+      totals: { actualHours: 2 },
+      sales: null,
+      timeClock: {
+        status: 'OK',
+        touchState: 'snapshot',
+        touchNote: 'fallback',
+        fetchedAt: '2026-12-15T09:59:00.000Z',
+        liveCount: 1,
+        committedOpenCount: 0,
+        matchedCount: 1,
+        truncatedLive: true,
+        unmatchedClerks: [
+          {
+            clerk: '55',
+            clerkName: 'NEW PERSON',
+            sources: ['live'],
+            reason: 'UNMATCHED',
+            candidateCount: 0,
+          },
+        ],
+      },
+    })
+    expect(parsed.status).toBe('OK')
+    if (parsed.status === 'OK') {
+      expect(parsed.view.clockedIn[0]).toMatchObject({
+        source: 'SWIFTPOS',
+        posSource: 'LIVE',
+        breakState: 'ON_BREAK',
+        breakSinceLocal: '09:30',
+        locationName: 'MAIN BAR',
+      })
+      expect(parsed.view.timeClock).toMatchObject({
+        status: 'OK',
+        touchState: 'snapshot',
+        touchNote: 'fallback',
+        matchedCount: 1,
+        truncatedLive: true,
+      })
+      expect(parsed.view.timeClock?.unmatchedClerks).toHaveLength(1)
+    }
+
+    const old = parseLiveStaffResponse(200, {
+      venueId: 'v1',
+      venueName: 'TEST VENUE',
+      date: '2026-12-15',
+      timezone: 'UTC',
+      generatedAt: '2026-12-15T10:00:00.000Z',
+      posStatus: 'OK',
+      access: { clocks: true, roster: true, wages: false, pos: false, staff: false },
+      clockedIn: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          name: 'JANE DOE',
+          role: null,
+          clockInAt: '2026-12-15T08:00:00.000Z',
+          clockInLocal: '08:00',
+          elapsedHours: 2,
+          paidHours: 2,
+          flags: [],
+        },
+      ],
+      roster: [],
+      totals: { actualHours: 2 },
+      sales: null,
+    })
+    expect(old.status).toBe('OK')
+    if (old.status === 'OK') {
+      expect(old.view.clockedIn[0].source).toBe('HOSPO')
+      expect(old.view.clockedIn[0].posSource).toBeUndefined()
+      expect(old.view.timeClock).toBeUndefined()
     }
   })
 

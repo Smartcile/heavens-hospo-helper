@@ -416,6 +416,10 @@ export interface SwiftPosLiveClock {
   elapsedMinutes: number
   breakState: SwiftPosLiveBreakState
   breakSinceLocal: string | null
+  /** Completed break minutes from the vendor break pairs (#419, additive). */
+  breaksMinutes: number
+  /** Vendor pay rate when supplied (#419, additive; fallback only). */
+  payRate: number | null
   location: string | null
   locationName: string | null
   role: string | null
@@ -452,6 +456,15 @@ export interface SwiftPosPendingImportRow {
   clerkName: string | null
   staffName: string
   clockIn: string
+  /** Additive (#419): matched-open fields for the LIVE_STAFF widget. */
+  staffId: string
+  role: string | null
+  locationName: string | null
+  clockOnLocal: string
+  breaksMinutes: number
+  breakState: 'WORKING' | 'ON_BREAK'
+  breakSinceLocal: string | null
+  payRate?: number | null
 }
 
 export type SwiftPosInvalidCommittedReason =
@@ -590,6 +603,8 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
       elapsedMinutes,
       breakState: breakSince ? 'ON_BREAK' : 'WORKING',
       breakSinceLocal: breakSince ? formatVenueHm(breakSince, timezone) : null,
+      breaksMinutes: breakMinutesFromPairs(row.breaks, timezone),
+      payRate: row.payRate,
       location: row.location,
       locationName: row.locationName,
       role: row.role,
@@ -683,12 +698,21 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
     // (that would block the worker clock-in and look "clocked in" on costs).
     // The live ON SHIFT NOW strip covers open clocks; import waits for ClockOff.
     if (!clockOut) {
+      const breakSince = openBreakSince(row.breaks, timezone, now)
       pendingCommitted.push({
         swiftPosClockId: key,
         clerk: row.clerk.trim(),
         clerkName: row.clerkName,
         staffName: staffDisplayName(match.staff),
         clockIn: clockIn.toISOString(),
+        staffId: match.staff.id,
+        role: row.role,
+        locationName: row.locationName,
+        clockOnLocal: formatVenueHm(clockIn, timezone),
+        breaksMinutes: breakMinutesFromPairs(row.breaks, timezone),
+        breakState: breakSince ? 'ON_BREAK' : 'WORKING',
+        breakSinceLocal: breakSince ? formatVenueHm(breakSince, timezone) : null,
+        payRate: row.payRate,
       })
       continue
     }

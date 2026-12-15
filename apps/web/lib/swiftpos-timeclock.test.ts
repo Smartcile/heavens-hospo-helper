@@ -318,6 +318,8 @@ describe('classifyTimeClockReport', () => {
       elapsedMinutes: 360,
       breakState: 'ON_BREAK',
       breakSinceLocal: '14:00',
+      breaksMinutes: 0,
+      payRate: null,
       locationName: 'MAIN BAR',
       role: 'BARISTA',
     })
@@ -398,9 +400,59 @@ describe('classifyTimeClockReport', () => {
         clerkName: 'John Smith',
         staffName: 'JOHN SMITH',
         clockIn: '2026-12-15T20:00:00.000Z',
+        staffId: 's2',
+        role: null,
+        locationName: null,
+        clockOnLocal: '09:00',
+        breaksMinutes: 0,
+        breakState: 'WORKING',
+        breakSinceLocal: null,
+        payRate: null,
       },
     ])
     expect(out.rowsOutsideRange).toBe(1)
+  })
+
+  it('projects open committed rows with break pairs, break state, location, role and pay rate (#419)', () => {
+    const report = parseTimeClockReport({
+      committed: [
+        {
+          id: 9009,
+          clockingGuid: 'guid-open-break',
+          clerk: 17,
+          clerkName: 'Jane Doe',
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: null,
+          breaks: [
+            { start: '2026-12-16 10:00:00', end: '2026-12-16 10:15:00' },
+            { start: '2026-12-16 14:00:00', end: null },
+          ],
+          location: 1,
+          locationName: 'MAIN BAR',
+          role: 'BARISTA',
+          payRate: 24.5,
+        },
+      ],
+    })
+    const out = classifyTimeClockReport({ report, ...baseArgs })
+    expect(out.committed).toEqual([])
+    expect(out.pendingCommitted).toEqual([
+      {
+        swiftPosClockId: 'guid-open-break',
+        clerk: '17',
+        clerkName: 'Jane Doe',
+        staffName: 'JANE DOE',
+        clockIn: '2026-12-15T19:00:00.000Z',
+        staffId: 's1',
+        role: 'BARISTA',
+        locationName: 'MAIN BAR',
+        clockOnLocal: '08:00',
+        breaksMinutes: 15,
+        breakState: 'ON_BREAK',
+        breakSinceLocal: '14:00',
+        payRate: 24.5,
+      },
+    ])
   })
 
   it('reports a live row with no clerk number instead of dropping it', () => {
