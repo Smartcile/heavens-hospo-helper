@@ -483,9 +483,11 @@ export function OrderDetailDrawer({
       <CustomerDrawer
         isOpen={showCustomer}
         onClose={() => setShowCustomer(false)}
+        customerId={order.customerId ?? null}
         name={order.customerName ?? ''}
         phone={order.customerPhone}
         email={order.customerEmail}
+        onChanged={onChanged}
       />
     </Modal>
   )

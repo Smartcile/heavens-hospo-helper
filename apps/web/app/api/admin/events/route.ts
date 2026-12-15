@@ -10,6 +10,7 @@ import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { resolveEventCustomerId } from '@/lib/customer-link.server'
 
 /** GET /api/admin/events — list events for a venue, optionally date/status filtered. */
 export async function GET(req: NextRequest) {
@@ -125,6 +126,16 @@ export async function POST(req: NextRequest) {
     if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
     occupancyStamps = guard.stamps
     occupancyAreaName = guard.areaName
+  }
+
+  // Best-effort customer link (#119) unless the caller named one explicitly.
+  if (body.customerId === undefined) {
+    const customerId = await resolveEventCustomerId(scopedVenueId, {
+      contactName: typeof data.contactName === 'string' ? data.contactName : null,
+      contactEmail: typeof data.contactEmail === 'string' ? data.contactEmail : null,
+      contactPhone: typeof data.contactPhone === 'string' ? data.contactPhone : null,
+    })
+    data.customerId = customerId
   }
 
   const history: Array<{ at: string; type: string; note: string }> = [

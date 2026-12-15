@@ -16,6 +16,7 @@ import {
 } from '@/lib/service-seating.server'
 import { computeEventTotals, type EventBlockLike } from '@/lib/event-pricing'
 import { logEventEvent } from '@/lib/events.server'
+import { resolveEventCustomerId } from '@/lib/customer-link.server'
 import { blockersCoveredBySnapshot } from '@/lib/room-occupancy'
 import { loadPricedMenuItemsForVenue } from '@/lib/venue-sharing.server'
 import { findSetupForVenue, floorPlanSetupWhereForVenue, type SetupScopeWhere } from '@/lib/floorplan-scope.server'
@@ -266,6 +267,16 @@ export async function pushEventToBookings(
     warnings.push('NO SERVICE OR LAYOUT — BOOKING LEFT UNSEATED')
   }
 
+  // Resolve the event's customer if the event was created before customer
+  // linking existed (#119); the same id lands on the booking and pre-order.
+  const customerId =
+    event.customerId ??
+    (await resolveEventCustomerId(venueId, {
+      contactName: event.contactName,
+      contactEmail: event.contactEmail,
+      contactPhone: event.contactPhone,
+    }))
+
   // ── 3. Booking (create or update in place) ──
   const bookingData = {
     venueId,
@@ -276,6 +287,7 @@ export async function pushEventToBookings(
     contactName,
     contactPhone: event.contactPhone,
     contactEmail: event.contactEmail,
+    customerId,
     source: 'EVENT' as const,
     status: 'CONFIRMED' as const,
     notes: event.notes,
@@ -325,7 +337,7 @@ export async function pushEventToBookings(
     const orderData = {
       venueId,
       source: 'MANUAL' as const,
-      customerId: event.customerId,
+      customerId,
       menuId: event.menuId,
       serviceId: event.serviceId,
       bookingId: booking.id,
@@ -369,7 +381,11 @@ export async function pushEventToBookings(
   // ── 5. Link back + log ──
   await prisma.event.update({
     where: { id: event.id },
-    data: { bookingId: booking.id, calendarEventId: calEvent.id },
+    data: {
+      bookingId: booking.id,
+      calendarEventId: calEvent.id,
+      ...(customerId && !event.customerId ? { customerId } : {}),
+    },
   })
   await logEventEvent(
     event.id,

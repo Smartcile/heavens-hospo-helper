@@ -7,6 +7,7 @@ import { areaVisibleToVenue } from '@/lib/area-scope.server'
 import { setupItemsUsableByVenue } from '@/lib/floorplan-scope.server'
 import { isBookingOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
+import { resolveBookingCustomerId } from '@/lib/customer-link.server'
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -27,6 +28,11 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       endTime: true,
       areaId: true,
       status: true,
+      contactName: true,
+      contactPhone: true,
+      contactEmail: true,
+      notes: true,
+      customerId: true,
       events: { select: { id: true } },
     },
   })
@@ -40,6 +46,27 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   if (body.contactName !== undefined) data.contactName = String(body.contactName).toUpperCase().trim()
   if (body.contactPhone !== undefined) data.contactPhone = body.contactPhone || null
   if (body.contactEmail !== undefined) data.contactEmail = body.contactEmail || null
+  // Re-resolve the customer only when the contact identity actually changed
+  // (#119). A status-only PUT or a post-UNLINK save must not silently re-link
+  // the booking; editing the phone is the deliberate split path.
+  if (body.contactName !== undefined || body.contactPhone !== undefined || body.contactEmail !== undefined) {
+    const nextName = body.contactName !== undefined ? String(body.contactName).toUpperCase().trim() : booking.contactName
+    const nextPhone = body.contactPhone !== undefined ? (body.contactPhone || null) : booking.contactPhone
+    const nextEmail = body.contactEmail !== undefined ? (body.contactEmail || null) : booking.contactEmail
+    const contactChanged =
+      nextName !== booking.contactName ||
+      (nextPhone ?? null) !== (booking.contactPhone ?? null) ||
+      (nextEmail ?? null) !== (booking.contactEmail ?? null)
+    if (contactChanged) {
+      const effectiveNotes = body.notes !== undefined ? (body.notes || null) : booking.notes
+      data.customerId = await resolveBookingCustomerId(booking.venueId, {
+        contactName: nextName,
+        contactPhone: nextPhone,
+        contactEmail: nextEmail,
+        notes: effectiveNotes,
+      })
+    }
+  }
   if (body.partySize !== undefined) data.partySize = parseInt(String(body.partySize)) || 0
   if (body.date !== undefined) data.date = new Date(body.date)
   if (body.startTime !== undefined) data.startTime = body.startTime

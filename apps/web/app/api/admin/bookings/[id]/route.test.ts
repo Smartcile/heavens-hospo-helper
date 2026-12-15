@@ -8,6 +8,7 @@ const { prisma, getServerSession, canAccess, guardAccess, areaVisible, guardRoom
       bookingTable: { deleteMany: vi.fn(), createMany: vi.fn() },
       wooOrder: { count: vi.fn() },
       calendarEvent: { updateMany: vi.fn() },
+      customer: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
       $transaction: vi.fn(),
     },
     getServerSession: vi.fn(),
@@ -70,6 +71,9 @@ beforeEach(() => {
   prisma.bookingTable.deleteMany.mockResolvedValue({ count: 0 })
   prisma.wooOrder.count.mockResolvedValue(0)
   prisma.calendarEvent.updateMany.mockResolvedValue({ count: 1 })
+  prisma.customer.findMany.mockResolvedValue([])
+  prisma.customer.create.mockResolvedValue({ id: 'c-new' })
+  prisma.customer.update.mockResolvedValue({})
   prisma.$transaction.mockImplementation(async (cb: (tx: typeof prisma) => unknown) => cb(prisma))
   setupItemsUsableByVenue.mockResolvedValue(true)
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
@@ -177,6 +181,51 @@ describe('PUT /api/admin/bookings/[id] — table scope (#318)', () => {
     expect(prisma.bookingTable.deleteMany).not.toHaveBeenCalled()
     expect(prisma.bookingTable.createMany).not.toHaveBeenCalled()
     expect(prisma.booking.update).not.toHaveBeenCalled()
+  })
+
+  it('re-resolves the customer when the contact changes (#119)', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      ...BOOKING,
+      contactName: 'ADA',
+      contactPhone: '021 555 1234',
+      contactEmail: null,
+      notes: null,
+      customerId: 'c-old',
+    })
+    prisma.customer.findMany.mockResolvedValue([
+      { id: 'c-new', name: 'BOB', emailKey: null, phoneKey: '0219998888' },
+    ])
+    const res = await PUT(request({ contactName: 'BOB', contactPhone: '021 999 8888' }), params)
+    expect(res.status).toBe(200)
+    expect(prisma.booking.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ customerId: 'c-new' }) }),
+    )
+  })
+
+  it('does not re-link on an unchanged contact save or a hold (#119)', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      ...BOOKING,
+      contactName: 'ADA',
+      contactPhone: '021 555 1234',
+      contactEmail: null,
+      notes: null,
+      customerId: 'c-old',
+    })
+    await PUT(request({ contactName: 'ADA', contactPhone: '021 555 1234', status: 'SEATED' }), params)
+    expect(prisma.customer.findMany).not.toHaveBeenCalled()
+    expect(prisma.booking.update.mock.calls[0][0].data).not.toHaveProperty('customerId')
+
+    prisma.booking.findFirst.mockResolvedValue({
+      ...BOOKING,
+      contactName: 'ADA',
+      contactPhone: '021 555 1234',
+      contactEmail: null,
+      notes: 'SPACE HOLD',
+      customerId: null,
+    })
+    await PUT(request({ contactName: 'NEW NAME' }), params)
+    expect(prisma.customer.findMany).not.toHaveBeenCalled()
+    expect(prisma.booking.update.mock.calls[1][0].data.customerId).toBeNull()
   })
 
   it('replaces the seating when every table belongs to this venue', async () => {

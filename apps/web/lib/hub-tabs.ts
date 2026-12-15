@@ -31,7 +31,7 @@ export const OPS_SUB_TABS: Record<string, TabDef[]> = {
     { id: 'deleted', label: 'DELETED' },
   ],
   customers: [
-    { id: 'bookings', label: 'BOOKING CUSTOMERS' },
+    { id: 'bookings', label: 'CUSTOMERS' },
     { id: 'members', label: 'CUSTOMER DATABASES' },
     { id: 'parking', label: 'PARKING MEMBERS' },
   ],

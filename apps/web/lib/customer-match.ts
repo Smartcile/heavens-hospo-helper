@@ -120,7 +120,7 @@ export function fieldsToEnrich(
 }
 
 /** Just enough of the Prisma client for `resolveCustomer` to be testable. */
-interface CustomerClient {
+export interface CustomerClient {
   customer: {
     findMany(args: unknown): Promise<MatchCandidate[]>
     create(args: unknown): Promise<{ id: string }>
@@ -171,4 +171,22 @@ export async function resolveCustomer(
   })
 
   return created.id
+}
+
+/*
+ * Best-effort resolver for write paths (#119). A booking, event or order save
+ * must never fail because customer matching failed (e.g. a concurrent create
+ * hits the venue+emailKey unique constraint). On any error, return null and let
+ * the record save unlinked; the backfill / manager link can attach it later.
+ */
+export async function safeResolveCustomer(
+  client: CustomerClient,
+  venueId: string,
+  identity: CustomerIdentity,
+): Promise<string | null> {
+  try {
+    return await resolveCustomer(client, venueId, identity)
+  } catch {
+    return null
+  }
 }

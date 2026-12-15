@@ -7,6 +7,7 @@ import { areaVisibleToVenue } from '@/lib/area-scope.server'
 import { findSetupForVenue, type VenueSetup } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy } from '@/lib/room-occupancy.server'
+import { resolveEventCustomerId } from '@/lib/customer-link.server'
 
 // ── Worker event management ──────────────────────────────────────────────
 // Managers / granted floor staff can create and edit BEOs from the phone. The
@@ -82,6 +83,16 @@ export async function POST(req: NextRequest) {
       allowOverride: false,
     })
     if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+  }
+
+  // Best-effort customer link (#119) unless the caller named one explicitly.
+  if (body.customerId === undefined) {
+    const customerId = await resolveEventCustomerId(session!.venueId, {
+      contactName: typeof data.contactName === 'string' ? data.contactName : null,
+      contactEmail: typeof data.contactEmail === 'string' ? data.contactEmail : null,
+      contactPhone: typeof data.contactPhone === 'string' ? data.contactPhone : null,
+    })
+    data.customerId = customerId
   }
 
   const event = await prisma.event.create({

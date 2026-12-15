@@ -6,6 +6,7 @@ const { prisma, getServerSession, guardAccess, guardRoomOccupancy, setupItemsUsa
     booking: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     bookingTable: { findMany: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
     calendarEvent: { updateMany: vi.fn() },
+    customer: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
@@ -62,6 +63,9 @@ beforeEach(() => {
   prisma.booking.findMany.mockResolvedValue([])
   prisma.booking.update.mockResolvedValue({ id: 'b1' })
   prisma.calendarEvent.updateMany.mockResolvedValue({ count: 1 })
+  prisma.customer.findMany.mockResolvedValue([])
+  prisma.customer.create.mockResolvedValue({ id: 'c-new' })
+  prisma.customer.update.mockResolvedValue({})
   prisma.$transaction.mockResolvedValue([])
   setupItemsUsableByVenue.mockResolvedValue(true)
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
@@ -102,6 +106,56 @@ describe('POST /api/admin/bookings/[id]/restore — room occupancy (#305)', () =
       where: { id: 'b1' },
       data: { deletedAt: null, ...stamps },
     })
+  })
+
+  it('links a legacy booking with no customer on restore (#119)', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      id: 'b1',
+      venueId: 'v1',
+      date: new Date('2026-11-26T00:00:00Z'),
+      startTime: '18:00',
+      endTime: '20:00',
+      areaId: 'a1',
+      status: 'CANCELLED',
+      deletedAt: new Date('2026-11-20T00:00:00Z'),
+      contactName: 'ADA',
+      contactPhone: '021 555 1234',
+      contactEmail: null,
+      notes: null,
+      customerId: null,
+      events: [],
+    })
+    prisma.customer.findMany.mockResolvedValue([
+      { id: 'c1', name: 'ADA', emailKey: null, phoneKey: '0215551234' },
+    ])
+    const res = await POST(request(), params)
+    expect(res.status).toBe(200)
+    expect(prisma.booking.update).toHaveBeenCalledWith({
+      where: { id: 'b1' },
+      data: { deletedAt: null, customerId: 'c1' },
+    })
+  })
+
+  it('keeps an existing customer link on restore (does not re-resolve)', async () => {
+    prisma.booking.findFirst.mockResolvedValue({
+      id: 'b1',
+      venueId: 'v1',
+      date: new Date('2026-11-26T00:00:00Z'),
+      startTime: '18:00',
+      endTime: '20:00',
+      areaId: 'a1',
+      status: 'CANCELLED',
+      deletedAt: new Date('2026-11-20T00:00:00Z'),
+      contactName: 'ADA',
+      contactPhone: '021 555 1234',
+      contactEmail: null,
+      notes: null,
+      customerId: 'c-existing',
+      events: [],
+    })
+    await POST(request(), params)
+    expect(prisma.customer.findMany).not.toHaveBeenCalled()
+    expect(prisma.booking.update.mock.calls[0][0].data).not.toHaveProperty('customerId')
   })
 
   it('does not check a non-occupying booking', async () => {

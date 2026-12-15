@@ -26,6 +26,7 @@ interface BookingOrder { id: string; orderNumber: string | null; source: string;
 interface Booking {
   id: string; date: string; startTime: string; endTime: string; partySize: number
   contactName: string; contactPhone: string | null; contactEmail: string | null
+  customerId?: string | null
   source: string; status: string; notes: string | null
   deletedAt: string | null
   areaId?: string | null
@@ -168,7 +169,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
   const [movePreviewTableId, setMovePreviewTableId] = useState<string | null>(null)
   const [movePreviewStartMins, setMovePreviewStartMins] = useState<number | null>(null)
   const [timeChangeConfirm, setTimeChangeConfirm] = useState<{ bookingId: string; targetTableId?: string; originalStart: string; originalEnd: string; newStart: string; newEnd: string } | null>(null)
-  const [customerDrawer, setCustomerDrawer] = useState<{ name: string; phone: string | null; email: string | null } | null>(null)
+  const [customerDrawer, setCustomerDrawer] = useState<{ customerId: string | null; name: string; phone: string | null; email: string | null } | null>(null)
   const [selectedSetupId, setSelectedSetupId] = useState('')
   const tableWrapperRef = useRef<HTMLDivElement>(null)
 
@@ -737,7 +738,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
                     </div>
                     <div className="flex items-center gap-2 mt-0.5 font-mono text-2xs text-grey-light">
                       <button
-                        onClick={(e) => { e.stopPropagation(); setCustomerDrawer({ name: b.contactName, phone: b.contactPhone, email: b.contactEmail }) }}
+                        onClick={(e) => { e.stopPropagation(); setCustomerDrawer({ customerId: b.customerId ?? null, name: b.contactName, phone: b.contactPhone, email: b.contactEmail }) }}
                         className="font-mono text-2xs uppercase text-grey-light hover:text-white border border-grey-mid px-1 py-0.5 shrink-0"
                         title="VIEW CUSTOMER"
                       >CUSTOMER</button>
@@ -1623,10 +1624,12 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
       <CustomerDrawer
         isOpen={customerDrawer != null}
         onClose={() => setCustomerDrawer(null)}
+        customerId={customerDrawer?.customerId}
         name={customerDrawer?.name ?? ''}
         phone={customerDrawer?.phone}
         email={customerDrawer?.email}
         venueId={venueId}
+        onChanged={() => { void loadBookings(date, venueId) }}
       />
     </div>
   )

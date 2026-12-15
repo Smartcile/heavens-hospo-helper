@@ -11,6 +11,7 @@ const { prisma, logEventEvent, findRoomBlockers, findSetupForVenue, floorPlanSet
     wooOrder: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     wooOrderItem: { deleteMany: vi.fn() },
     floorPlanSetup: { findFirst: vi.fn() },
+    customer: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
   },
   logEventEvent: vi.fn(),
   findRoomBlockers: vi.fn(),
@@ -80,6 +81,9 @@ beforeEach(() => {
   prisma.bookingTable.deleteMany.mockResolvedValue({ count: 0 })
   prisma.menuItem.findMany.mockResolvedValue([])
   prisma.menuItemVenue.findMany.mockResolvedValue([])
+  prisma.customer.findMany.mockResolvedValue([])
+  prisma.customer.create.mockResolvedValue({ id: 'c-new' })
+  prisma.customer.update.mockResolvedValue({})
   prisma.calendarEvent.upsert.mockResolvedValue({ id: 'cal1' })
   findRoomBlockers.mockResolvedValue({ area: { id: 'a1', name: 'ROOM A' }, blockers: [] })
   findSetupForVenue.mockResolvedValue(null)
@@ -214,6 +218,50 @@ describe('pushEventToBookings — room copy (#189)', () => {
       expect(result.warnings).toContain('NO SERVICE OR LAYOUT — BOOKING LEFT UNSEATED')
       expect(result.seatedTableIds).toEqual([])
     }
+  })
+
+  it('carries the event customerId onto the booking and pre-order (#119)', async () => {
+    prisma.event.findFirst.mockResolvedValue(
+      baseEvent({
+        customerId: 'c-event',
+        blocks: [
+          {
+            id: 'blk1',
+            type: 'MENU_SELECTION',
+            title: 'MENU',
+            config: { items: [{ menuItemId: 'm1', qty: 1, unit: 'EACH' }] },
+            sortOrder: 0,
+          },
+        ],
+      }),
+    )
+    prisma.menuItem.findMany.mockResolvedValue([
+      { id: 'm1', name: 'DISH', price: 10, pricingMode: null, servesMin: null, servesMax: null, minQty: null, leadTimeDays: null },
+    ])
+    prisma.wooOrder.findFirst.mockResolvedValue(null)
+    prisma.wooOrder.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'o1', ...data }))
+
+    const result = await pushEventToBookings('e1', 'v1')
+    expect(result.ok).toBe(true)
+    expect(prisma.booking.create.mock.calls[0][0].data.customerId).toBe('c-event')
+    expect(prisma.wooOrder.create.mock.calls[0][0].data.customerId).toBe('c-event')
+  })
+
+  it('resolves a customer from event contacts when customerId is null', async () => {
+    prisma.event.findFirst.mockResolvedValue(
+      baseEvent({ customerId: null, contactEmail: 'ada@example.com', contactPhone: null }),
+    )
+    prisma.customer.findMany.mockResolvedValue([
+      { id: 'c-found', name: 'ADA', emailKey: 'ada@example.com', phoneKey: null },
+    ])
+
+    const result = await pushEventToBookings('e1', 'v1')
+    expect(result.ok).toBe(true)
+    expect(prisma.booking.create.mock.calls[0][0].data.customerId).toBe('c-found')
+    expect(prisma.event.update).toHaveBeenCalledWith({
+      where: { id: 'e1' },
+      data: expect.objectContaining({ customerId: 'c-found' }),
+    })
   })
 
   it('never uses a legacy foreign service plan’s room (#318 review)', async () => {

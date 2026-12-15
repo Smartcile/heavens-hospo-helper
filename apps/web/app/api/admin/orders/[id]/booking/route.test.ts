@@ -9,6 +9,7 @@ const { prisma, getServerSession, guardAccess, seatPartyOnServicePlan, guardRoom
       floorPlanSetup: { findFirst: vi.fn() },
       calendarEvent: { create: vi.fn() },
       booking: { create: vi.fn() },
+      customer: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     },
     getServerSession: vi.fn(),
     guardAccess: vi.fn(),
@@ -72,6 +73,9 @@ beforeEach(() => {
   prisma.calendarEvent.create.mockResolvedValue({ id: 'cal1' })
   prisma.booking.create.mockResolvedValue({ id: 'b1', tables: [] })
   prisma.wooOrder.update.mockResolvedValue({})
+  prisma.customer.findMany.mockResolvedValue([])
+  prisma.customer.create.mockResolvedValue({ id: 'c-new' })
+  prisma.customer.update.mockResolvedValue({})
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
 })
 
@@ -98,5 +102,51 @@ describe('POST /api/admin/orders/[id]/booking — room occupancy (#305)', () => 
       data: expect.objectContaining({ areaId: 'a1', seatingSetupId: 's1' }),
       include: expect.anything(),
     })
+  })
+
+  it('carries the order customerId onto the booking (#119)', async () => {
+    prisma.wooOrder.findFirst.mockResolvedValue({
+      id: 'o1',
+      venueId: 'v1',
+      bookingId: null,
+      fulfillmentType: 'DINE_IN',
+      serviceDate: new Date('2026-12-12T00:00:00Z'),
+      serviceTime: '18:00',
+      partySize: 6,
+      customerId: 'c-order',
+      customerName: 'SMITH',
+      customerPhone: null,
+      customerEmail: null,
+      source: 'MANUAL',
+      serviceId: 'svc1',
+    })
+    const res = await POST(request(), params)
+    expect(res.status).toBe(201)
+    expect(prisma.customer.findMany).not.toHaveBeenCalled()
+    expect(prisma.booking.create.mock.calls[0][0].data.customerId).toBe('c-order')
+  })
+
+  it('resolves a legacy order with no customerId from its contact fields', async () => {
+    prisma.customer.findMany.mockResolvedValue([
+      { id: 'c-legacy', name: 'SMITH', emailKey: null, phoneKey: '0215551234' },
+    ])
+    prisma.wooOrder.findFirst.mockResolvedValue({
+      id: 'o1',
+      venueId: 'v1',
+      bookingId: null,
+      fulfillmentType: 'DINE_IN',
+      serviceDate: new Date('2026-12-12T00:00:00Z'),
+      serviceTime: '18:00',
+      partySize: 6,
+      customerId: null,
+      customerName: 'SMITH',
+      customerPhone: '021 555 1234',
+      customerEmail: null,
+      source: 'MANUAL',
+      serviceId: 'svc1',
+    })
+    const res = await POST(request(), params)
+    expect(res.status).toBe(201)
+    expect(prisma.booking.create.mock.calls[0][0].data.customerId).toBe('c-legacy')
   })
 })

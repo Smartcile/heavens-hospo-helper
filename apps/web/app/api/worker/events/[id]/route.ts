@@ -7,6 +7,7 @@ import { areaVisibleToVenue } from '@/lib/area-scope.server'
 import { findSetupForVenue } from '@/lib/floorplan-scope.server'
 import { isEventOccupying } from '@/lib/room-occupancy'
 import { guardRoomOccupancy } from '@/lib/room-occupancy.server'
+import { resolveEventCustomerId } from '@/lib/customer-link.server'
 
 type Params = { params: { id: string } }
 
@@ -44,6 +45,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
       startTime: true,
       endTime: true,
       bookingId: true,
+      contactName: true,
+      contactEmail: true,
+      contactPhone: true,
+      customerId: true,
       setup: { select: { areaId: true } },
     },
   })
@@ -52,6 +57,20 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const { data, error } = buildEventData(body)
   if (error) return NextResponse.json({ error }, { status: 400 })
+
+  // Re-resolve the customer when the contact fields are part of the save and
+  // the caller did not name a customer explicitly (#119).
+  if (
+    body.customerId === undefined &&
+    (body.contactName !== undefined || body.contactEmail !== undefined || body.contactPhone !== undefined)
+  ) {
+    const customerId = await resolveEventCustomerId(existing.venueId, {
+      contactName: data.contactName !== undefined ? (data.contactName as string | null) : existing.contactName,
+      contactEmail: data.contactEmail !== undefined ? (data.contactEmail as string | null) : existing.contactEmail,
+      contactPhone: data.contactPhone !== undefined ? (data.contactPhone as string | null) : existing.contactPhone,
+    })
+    data.customerId = customerId
+  }
 
   if (typeof data.areaId === 'string' && data.areaId) {
     if (!(await areaVisibleToVenue(data.areaId, existing.venueId))) {

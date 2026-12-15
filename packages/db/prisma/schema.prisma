@@ -527,6 +527,7 @@ model Venue {
   menus               Menu[]
   orderViews          OrderView[]
   customers           Customer[]
+  customerMergeEvents CustomerMergeEvent[]
   customerLinks       CustomerVenue[]
   wooOrders           WooOrder[]
   giftCards           GiftCard[]
@@ -2168,6 +2169,10 @@ model Booking {
   contactName     String
   contactPhone    String?
   contactEmail    String?
+  // Deduped Customer record for the booking contact (#119). Set by the write
+  // paths (best-effort) and by the boot backfill; NULL means the booking sits
+  // in the UNLINKED BOOKINGS panel until a manager links it.
+  customerId      String?
   source          BookingSource @default(PHONE)
   status          BookingStatus @default(CONFIRMED)
   notes           String?
@@ -2190,6 +2195,7 @@ model Booking {
   deletedAt       DateTime?
 
   venue         Venue          @relation(fields: [venueId], references: [id])
+  customer      Customer?      @relation(fields: [customerId], references: [id])
   calendarEvent CalendarEvent? @relation(fields: [calendarEventId], references: [id])
   area          Area?          @relation(fields: [areaId], references: [id], onDelete: SetNull)
   service       Service?       @relation(fields: [serviceId], references: [id])
@@ -2200,6 +2206,7 @@ model Booking {
   @@index([venueId, date])
   @@index([venueId])
   @@index([areaId])
+  @@index([customerId])
 }
 
 model BookingTable {
@@ -4807,15 +4814,48 @@ model Customer {
   venue       Venue                @relation(fields: [venueId], references: [id])
   orders      WooOrder[]
   events      Event[]
+  bookings    Booking[]
   venues      CustomerVenue[]
   memberships CustomerMembership[]
+  mergeEventsAsWinner CustomerMergeEvent[] @relation("CustomerMergeWinner")
+  mergeEventsAsLoser  CustomerMergeEvent[] @relation("CustomerMergeLoser")
 
   // Email is a strong identity - enforced at the DB so a duplicate is impossible.
   // Phone is only indexed, not unique: households legitimately share a landline,
-  // so it is a matching heuristic rather than a constraint.
+  // so it is a matching heuristic rather than a constraint. (Same phone = same
+  // person is enforced in the write resolver; see #119.)
   @@unique([venueId, emailKey])
   @@index([venueId])
   @@index([venueId, phoneKey])
+}
+
+// Append-only audit of a manager-triggered customer merge (#119). Merge has no
+// un-merge UI, so this row is the trace: who merged which loser into which
+// winner, what the loser looked like, and how many records moved. Soft delete
+// is declared for model convention; nothing deletes an audit row.
+model CustomerMergeEvent {
+  id                 String   @id @default(uuid())
+  venueId            String
+  winnerId           String
+  loserId            String
+  actorId            String?
+  actorName          String?
+  loserSnapshot      Json
+  bookingsMoved      Int      @default(0)
+  ordersMoved        Int      @default(0)
+  eventsMoved        Int      @default(0)
+  membershipsMoved   Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  deletedAt          DateTime?
+
+  venue  Venue    @relation(fields: [venueId], references: [id])
+  winner Customer @relation("CustomerMergeWinner", fields: [winnerId], references: [id])
+  loser  Customer @relation("CustomerMergeLoser", fields: [loserId], references: [id])
+
+  @@index([venueId])
+  @@index([winnerId])
+  @@index([loserId])
 }
 
 // --- CUSTOMER DATABASES / MEMBERSHIPS ---

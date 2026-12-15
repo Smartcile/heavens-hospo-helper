@@ -1,0 +1,65 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { getServerSession } from 'next-auth'
+import { authOptions } from '@/lib/auth'
+import { canAccess, guardAccess } from '@/lib/permissions'
+import {
+  customerAccessibleVenueIds,
+  getCustomerDetail,
+  hideCustomer,
+  updateCustomerContact,
+} from '@/lib/customers.server'
+
+type Params = { params: { id: string } }
+
+/** GET /api/admin/customers/[id] — customer + unified timeline (cap 100 per kind). */
+export async function GET(req: NextRequest, { params }: Params) {
+  const session = await getServerSession(authOptions)
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardAccess(session, req, 'customers.customers.view')
+  if (denied) return denied
+
+  const venueIds = customerAccessibleVenueIds(session, req)
+  if (venueIds.length === 0) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+
+  const detail = await getCustomerDetail(params.id, venueIds)
+  if (!detail) return NextResponse.json({ error: 'CUSTOMER NOT FOUND' }, { status: 404 })
+
+  const canEdit = await canAccess(session, req, 'customers.customers.edit')
+  return NextResponse.json({ ...detail, canEdit })
+}
+
+/** PUT /api/admin/customers/[id] — edit contact/notes and re-derive keys. */
+export async function PUT(req: NextRequest, { params }: Params) {
+  const session = await getServerSession(authOptions)
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardAccess(session, req, 'customers.customers.edit')
+  if (denied) return denied
+
+  const venueIds = customerAccessibleVenueIds(session, req)
+  if (venueIds.length === 0) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+
+  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+  const result = await updateCustomerContact(params.id, venueIds, {
+    name: body.name,
+    email: body.email,
+    phone: body.phone,
+    notes: body.notes,
+  })
+  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
+  return NextResponse.json({ customer: result.customer })
+}
+
+/** DELETE /api/admin/customers/[id] — hide (soft delete) and clear emailKey. */
+export async function DELETE(req: NextRequest, { params }: Params) {
+  const session = await getServerSession(authOptions)
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const denied = await guardAccess(session, req, 'customers.customers.edit')
+  if (denied) return denied
+
+  const venueIds = customerAccessibleVenueIds(session, req)
+  if (venueIds.length === 0) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+
+  const result = await hideCustomer(params.id, venueIds)
+  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
+  return NextResponse.json({ ok: true })
+}

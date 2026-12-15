@@ -6,6 +6,7 @@ const { prisma, getServerSession, guardAccess, areaVisible, guardRoomOccupancy, 
     prisma: {
       event: { create: vi.fn() },
       floorPlanSetup: { findFirst: vi.fn() },
+      customer: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     },
     getServerSession: vi.fn(),
     guardAccess: vi.fn(),
@@ -55,6 +56,9 @@ beforeEach(() => {
     floorPlan: { slug: 'main', name: 'MAIN' },
   })
   prisma.event.create.mockImplementation(async ({ data }: { data: unknown }) => ({ id: 'e1', ...(data as object) }))
+  prisma.customer.findMany.mockResolvedValue([])
+  prisma.customer.create.mockResolvedValue({ id: 'c-new' })
+  prisma.customer.update.mockResolvedValue({})
   guardRoomOccupancy.mockResolvedValue({ ok: true, stamps: null, areaName: 'ROOM A' })
 })
 
@@ -99,7 +103,49 @@ describe('POST /api/admin/events — layout scope (#318)', () => {
   })
 })
 
-describe('POST /api/admin/events — room occupancy (#305)', () => {
+describe('POST /api/admin/events - customer link (#119)', () => {
+  it('links an event to a matched/created customer from its contact fields', async () => {
+    prisma.customer.findMany.mockResolvedValue([
+      { id: 'c-ada', name: 'ADA', emailKey: 'ada@example.com', phoneKey: null },
+    ])
+    const res = await POST(
+      request({
+        venueId: 'v1',
+        name: 'WEDDING',
+        eventDate: '2026-12-12',
+        status: 'DRAFT',
+        contactName: 'ADA',
+        contactEmail: 'ADA@example.com',
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.event.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ customerId: 'c-ada' }),
+      include: expect.anything(),
+    })
+  })
+
+  it('does not override an explicit customerId from the caller', async () => {
+    const res = await POST(
+      request({
+        venueId: 'v1',
+        name: 'WEDDING',
+        eventDate: '2026-12-12',
+        status: 'DRAFT',
+        contactEmail: 'ada@example.com',
+        customerId: 'c-explicit',
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.customer.findMany).not.toHaveBeenCalled()
+    expect(prisma.event.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ customerId: 'c-explicit' }),
+      include: expect.anything(),
+    })
+  })
+})
+
+describe('POST /api/admin/events - room occupancy (#305)', () => {
   it('skips a DRAFT event with no room', async () => {
     const res = await POST(
       request({ venueId: 'v1', name: 'WEDDING', eventDate: '2026-12-12', status: 'DRAFT' }),
