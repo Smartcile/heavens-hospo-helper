@@ -57,7 +57,7 @@ hospo-ops/
 ├── packages/
 │   ├── db/                         # Prisma 7 schema + PG adapter + seed
 │   │   ├── prisma/
-│   │   │   ├── schema.prisma       # 162 models (as of 2026-11)
+│   │   │   ├── schema.prisma       # 211 models (as of 2026-12)
 │   │   │   ├── seed.ts             # Idempotent demo/sample data
 │   │   │   ├── migrate-*.ts        # One-off migrations wired into docker-entrypoint.sh
 │   │   │   └── migrations/         # Legacy 0_init migration (kept for reference)
@@ -143,7 +143,8 @@ BudgetDayAllocation shape) → `prisma db push --accept-data-loss` (with a
 `db:migrate-timeoff` → `db:migrate-areas` →
 `db:migrate-availability-comments` → `db:migrate-availability-series-start` →
 `db:migrate-tips-shares` →
-`db:migrate-guide-retrain` → `db:migrate-staff-parking-areas` → `db:seed`
+`db:migrate-guide-retrain` → `db:migrate-staff-parking-areas` →
+`db:migrate-booking-customers` → `db:seed`
 (idempotent) →
 `db:seed-help` (Heavenly Help sync, writes only
 changed articles) → `next start -H 0.0.0.0 -p 3000`.
@@ -191,7 +192,10 @@ cd packages/db && npx prisma studio
 staff+series), `db:migrate-tips-shares`,
 `db:migrate-guide-retrain` (stamps `lastSignificantChangeAt = updatedAt` for
 guides with `version > 1`), `db:migrate-staff-parking-areas` (assigns null-area
-staff plates/requests to a default area; never overwrites a non-null area).
+staff plates/requests to a default area; never overwrites a non-null area),
+`db:migrate-booking-customers` (links existing bookings/events to Customers
+oldest-first, creating one Customer per unmatched contact; NULL-only updates,
+skips SPACE HOLD; wired after `db push` before seed).
 Manual/dev-only:
 `db:migrate-to-guides` (not wired — the legacy Training models now only exist
 to keep old deployments migratable), `db:migrate-calendar-feeds` (no longer
@@ -1352,10 +1356,14 @@ never-run, or a stale `RUNNING`. `lastBytes` is clamped to the Int range. Phase 
 (external/S3 destination) is deferred; README documents a host-level
 `rsync`/`restic`/`borg` hook on the uploads volume.
 
-**Customer database:** `/admin/ops?tab=customers` — searchable table by phone or name, detail
-popup with contact info and booking history per customer. This view still groups bookings by
-phone; the richer `Customer` model (see "Orders Rework — Phase 1") is used by orders, not yet
-by this page. Past bookings show status, date, party size, and tables.
+**Customer database:** `/admin/ops?tab=customers` — the Customers hub (sub-tab
+label `CUSTOMERS`; id stays `bookings`) now reads **real `Customer` records**
+(orders, events, memberships and bookings linked via `Booking.customerId`),
+with batched counts, last activity, unified timeline, edit, MERGE INTO…,
+per-record UNLINK, HIDE/RESTORE and an UNLINKED BOOKINGS panel (LINK / CREATE);
+`PARKING MEMBERS` lives beside it. Bookings link to Customers on write and via
+the boot backfill `db:migrate-booking-customers`. See "Customers page on real
+Customer records" in the 2026-12-15/16 batch section.
 
 ### Events / BEO (Banquet Event Orders) — built 2026-08
 
@@ -2441,9 +2449,9 @@ clerks/medias/print groups), `/api/products` (paged product master) and
 turns sales into drawdown — MADE serves go through `explodeRecipe`,
 pour/bottle via `canonicalQty` — and reports variance vs on-hand for BASE items.
 **Read-only report; nothing mutates stock** (auto-deduct not built). Admin UI at
-Settings → SWIFT POS (`SwiftPosSalesClient`, **SALES / STAFF SYNC / MENU LINKS**
-sub-tabs); route `GET /api/admin/swiftpos/sales[?drawdown=1]` (guard
-`ops.inventory.view`).
+Settings → SWIFT POS (`SwiftPosSalesClient`, **SALES / COVERS / STAFF SYNC /
+MENU LINKS / MEMBERS** sub-tabs); route `GET /api/admin/swiftpos/sales[?drawdown=1]`
+(guard `ops.inventory.view`).
 
 **Staff sync** (`2026-10-22`) pulls SwiftPOS clerks from SwiftDOSnet
 `GET /api/lookups` and links them to venue staff via `Staff.swiftPosId`.
@@ -2490,11 +2498,14 @@ local product already holds the code).
 minutes)` builds **unzoned venue-local** `YYYY-MM-DD HH:mm` strings (the feed's
 timestamps are unzoned wall-clock, so they are never `new Date()`-parsed).
 `KitchenDocketsClient` lives at `/admin/ops?tab=orders&sub=dockets` (`DOCKETS`
-tab in `OPS_SUB_TABS.orders`, no sidebar entry), polls every 30 s while visible,
-pauses when the tab is hidden, and offers 30 / 60 / 120 min / ALL LINES windows.
-Route: `GET /api/admin/swiftpos/dockets?venueId=&minutes=` (guard
-`orders.orders.view`; default 60; 400 when not connected, 502 with the
-SwiftDOSnet problem `detail`/`title`).
+tab in `OPS_SUB_TABS.orders`, no sidebar entry), polls every
+`swiftPosDocketRefreshSeconds` (default 5 s via `useLiveRefresh`, server-cached
+~4 s) while visible, pauses when the tab is hidden, and offers 30 / 60 / 120
+min / ALL LINES windows. Route: `GET /api/admin/swiftpos/dockets?venueId=&minutes=`
+(guard `orders.orders.view`; default 60; additive `freshness`/`refreshSeconds`/
+`fetchedAt`/`cached`; 400 when not connected, 502 with the SwiftDOSnet problem
+`detail`/`title`). Freshness badges, the configurable refresh setting and the
+shared route cache are in the 2026-12-15/16 batch section.
 
 **Contract, identity + URL hardening (Phase 1 of #221, built 2026-11).** HHH
 only ever connects HTTP to SwiftDOSnet — **never** to the real SQL Server. The
@@ -2515,9 +2526,13 @@ identity cache. The sales route uses `resolveScopedVenueId`, validates
 `YYYY-MM-DD` and from/to, and reports duplicate `swiftPosId` codes as
 `duplicates`/`ambiguous` — it never silently picks a product, and drawdown
 reports the ambiguity. Setup is documented in `SOP-SWIFTPOS.md` (README/MENUS
-updated). PR 5 (the Bearer auth client) is merged (#289, 2026-12-09); PR 4 (the
-private tunnel) remains parked, and #221 stays open until the joint Stage 2 live
-smoke test.
+updated). PR 5 (the Bearer auth client) is merged (#289, 2026-12-09). The joint
+Stage 2 live smoke test passed 2026-12-09 over **Tailscale**; #308, #314 and
+#221 are closed, and PR 4's WireGuard/SSH design is superseded by the
+`SOP-SWIFTPOS.md` §8 Tailscale onboarding + API-only filter runbook. Cloudflare
+stays prohibited. Vendor USB kit/wizard work is tracked at
+Smartcile/SwiftDOSnet#42 / #61 / #62. See "SwiftPOS transport + onboarding" in
+the 2026-12-15/16 batch section.
 
 **Bearer auth client (PR 5 of #221, built 2026-12).** SwiftDOSnet v1 token mode
 is now consumed end-to-end. Additive schema: `enum SwiftPosAuthMode { NONE TOKEN }`,
@@ -2532,7 +2547,7 @@ vendor's `authMode` with HHH's saved token (token + token = OK, token + no token
 = AUTH_REQUIRED, none = OK) and the 5-minute cache is fingerprinted by mode + a
 SHA-256 token prefix so a save misses it. 401 `AUTH_REQUIRED`/`AUTH_INVALID` and
 403 `SCOPE_DENIED` surface as **`AUTH FAILED — CHECK THE SWIFTPOS TOKEN`** on
-health/sales/staff/menu-links/dockets; dockets pause their 30 s poll until a
+health/sales/staff/menu-links/dockets; dockets pause their poll until a
 successful refresh. Settings → SWIFT POS adds AUTH MODE + a write-only token
 field (`****1234` hint; blank keeps; CLEAR TOKEN also sets NONE); rotation is
 documented in `SOP-SWIFTPOS.md` §5 (`hhh-a`/`hhh-b`; HHH stores one). Deploy:
@@ -2555,7 +2570,9 @@ reachable-but-degraded link amber (`ATTENTION`); all sources unreadable is red
 `quantity < 0` reversal lines (counted in the additive `hiddenReversals`, shown
 as `N REVERSAL(S) HIDDEN` on the dockets header) and drops a docket left with no
 lines; zero-qty/instruction lines are kept. The dashboard ATTENTION widget
-remains connectivity-based (follow-up). Vendor companions merged in SwiftDOSnet:
+remains connectivity-based for link warnings (the `DATA_HEALTH` / `LIVE_DOCKETS`
+widgets and the SwiftPOS sales-pull line landed in the 2026-12 batch). Vendor
+companions merged in SwiftDOSnet:
 #37 covers projection order, #38 negative-quantity docket filter, #40 additive
 `degraded` on `/api/health`; #39 documents that mirror-snapshot lookups can
 differ from live SQL.
@@ -2982,10 +2999,11 @@ rows/cron/notices, worker own-licence view) are deliberately not built.
 
 ### Unified staff identity
 A single `Staff` profile carries external-system link IDs — `swiftPosId`,
-`myHrId`, `loadedReportsId` — so one person maps across SwiftPOS, MyHR, and
-LoadedReports. These are editable in the Staff form; SwiftPOS links sync from
-Settings → SWIFT POS → STAFF SYNC, while MyHR/LoadedReports remain manual.
-`email` doubles as a natural cross-system match key.
+`myHrId`, `loadedReportsId` and `employeeNumber` (added #311; used by the
+SwiftPOS staff-sync suggestion ladder) — so one person maps across SwiftPOS,
+MyHR, and LoadedReports. These are editable in the Staff form; SwiftPOS links
+sync from Settings → SWIFT POS → STAFF SYNC, while MyHR/LoadedReports remain
+manual. `email` doubles as a natural cross-system match key.
 
 ### Live structure map
 `/admin/settings?tab=structure` (the `/admin/structure` stub redirects;
@@ -3748,6 +3766,540 @@ still exist for backup compatibility, and applying a template
 department, skipping duplicates. `POST /api/admin/templates/from-department`
 snapshots a department's active tasks into a new template._
 
+## 2026-12-15/16 SWIFTPOS + DASHBOARD + CUSTOMERS BATCH (PR #377–#394)
+
+Sixteen PRs merged between #377 and #394 (2026-12-15/16). Everything is
+additive; deploy is `prisma db push` plus the new idempotent boot backfill
+`db:migrate-booking-customers` unless stated otherwise. No SwiftPOS writes and
+no stock posting anywhere in the batch.
+
+### SwiftPOS transport + onboarding (#221, #308, #314 — PR #377)
+
+**Tailscale is the documented private transport** — HHH + venue nodes on one
+dedicated/tagged tailnet → venue-side API-only nginx filter (only `^/api/`, `/`
+→ 404, bound to `<tailnet-ip>:8081`) → SwiftDOSnet with `authMode: token`. GUI
+on loopback, `ALLOW_LAN_CONTROL=0`; Windows Firewall allows inbound TCP
+`<filter-port>` from `100.64.0.0/10`; no public inbound. Direct LAN preferred,
+DERP relay still E2E encrypted (coordination sees metadata only; Headscale is
+the self-hosted option). SSH reverse tunnel + HHH proxy and WireGuard hub/spoke
+are fallbacks only. **Cloudflare stays prohibited** (edge TLS can see the bearer
+token and payload). The joint **Stage 2 smoke test passed 2026-12-09** over
+Tailscale (identity `OK`/`token`, no-token 401, read token 403 on `/api/settings`,
+health fresh, sales/staff/menu-links/dockets answered, `/` → 404, failure/
+recovery): **#221, #308 and #314 are closed** and PR 4's WireGuard/SSH design is
+superseded by the `SOP-SWIFTPOS.md` §8 Tailscale onboarding + API-only filter
+runbook. Vendor USB kit/wizard work stays at Smartcile/SwiftDOSnet#42 / #61 /
+#62. Only code change: the Settings → SWIFT POS base-URL link
+(`TAILSCALE ONBOARDING + API-ONLY FILTER - SEE SOP-SWIFTPOS.MD SECTION 8`,
+`target="_blank"`), tested.
+
+### Shared dashboard refresh coordinator + server TTL cache (#374 — PR #378)
+
+**`lib/dashboard-refresh.ts` (pure):** `LOCAL_REFRESH_INTERVAL_MS = 60_000`;
+SwiftPOS default 5 min, `clampSwiftPosRefreshMinutes` (1–60 read clamp),
+`swiftPosRefreshIntervalMs`, `parseSwiftPosRefreshMinutes` (blank → 5, whole
+1–60, else 422 message), `resolveRefreshIntervals`, `isLiveSource`,
+`fastestRefreshIntervalMs` (tick = shortest live interval), `selectDueSources`
+(one-shots never due; backwards clock never due), `formatLastUpdated`, and
+`sourceSuccess`/`sourceFailure`.
+
+**`lib/use-dashboard-refresh.ts`:** one `useDashboardRefresh` coordinator for
+every dashboard source — settle-anchored recursive `setTimeout`; hidden tab
+stops the timer (`shouldPoll`), visibility/focus refresh only due sources;
+`blockInitialPaint: false` launches slow vendor sources in parallel without
+holding first paint or stretching the blocking cadence; manual `refreshAll()`
+force-refreshes every live source (aborts in-flight, passes `{ force: true }` →
+`?refresh=1`); one-shot sources (`intervalMs: null`, layout) load once and are
+never polled/refreshed; per-source `AbortController` + sequence guard drops
+stale/aborted responses, unmount aborts; a failure keeps last-good data + error
+(`REFRESH FAILED — SHOWING HH:mm DATA`); slower vendor widgets stamp their own
+LAST UPDATED while the header follows `fastestRefreshIntervalMs`.
+
+**`lib/server-ttl-cache.ts` (pure):** bounded in-memory `createTtlCache`
+(default 200, oldest evicted); `normaliseCacheQuery` (lowercase keys, trim,
+drop empty + `refresh`, code-point sort); `buildCacheKey`
+(`scope|venueId|query|fingerprint`); single-flight `getOrLoad`; success-only
+(or `cacheIf`); `force` skips a hit but stores; TTL ≤ 0 not stored;
+generation-guarded `clear()` blocks pre-clear in-flight repopulation;
+injectable clock; `delete`/`size`.
+
+**`lib/swiftpos-route-cache.server.ts`:** `swiftPosSalesCache` 60 s,
+`swiftPosCoversCache` 60 s, `swiftPosDocketsCache` 4 s,
+`swiftPosDocketsHealthCache` 10 s, `swiftPosLiveStaffCache` 60 s, plus
+`resetSwiftPosRouteCaches()`. Keys include resolved venue + normalised query +
+`swiftPosConnectionFingerprint` (`lib/swiftpos-auth.server.ts`: base URL + auth
+mode + SHA-256 token prefix, **never the raw token**). Routes run the identity
+guard **before** the cache and add `fetchedAt` (original vendor read time) +
+`cached`; `?refresh=1` bypasses. Per app instance only (no Redis/new table).
+Wired on sales + dockets, then summary / covers / live-staff / dockets health.
+
+### SwiftPOS token rotation + docket freshness (#313, #312 — PR #380)
+
+**Token rotation (#313).** Additive `Venue.swiftPosTokenUpdatedAt DateTime?` —
+stamped only on a non-blank token write in `PUT /api/admin/venues/[id]`, cleared
+on `clearSwiftPosAuthToken: true`, untouched by mode-only/blank/URL saves.
+Exposed as `tokenUpdatedAt` (ISO/null, never the token) on venues GET/PUT and
+health GET/POST via `swiftPosAuthStatus` / `publicSwiftPosVenue`.
+`lib/swiftpos-connection.ts`: `SWIFTPOS_TOKEN_ROTATION_DAYS = 90` and
+`swiftPosTokenRotationState(tokenUpdatedAt, now, thresholdDays = 90)`. Settings
+→ SWIFT POS **TOKEN ROTATION** panel: `LAST UPDATED: DD-MM-YYYY (N DAYS AGO)`,
+`UNKNOWN — RE-SAVE THE TOKEN TO START TRACKING` for legacy null stamps, amber
+past 90 days, and the numbered `hhh-a` → `hhh-b` runbook (create `hhh-b` first;
+SAVE AUTH overwrites `hhh-a`; blank keeps; confirm green/`AUTH TOKEN`; only then
+remove `hhh-a` vendor-side).
+
+**Docket freshness (#312).** Additive `Venue.swiftPosDocketRefreshSeconds Int
+@default(5)` — `PUT /api/admin/venues/[id]` validates whole 5–60 via
+`parseDocketRefreshSeconds` (blank/malformed 422; omission untouched), reads
+clamp with `clampDocketRefreshSeconds`; `DOCKET REFRESH (S)` in Settings.
+`lib/swiftpos-dockets.server.ts` `loadKitchenDockets` reuses
+`swiftPosDocketsCache` (~4 s) + best-effort `/api/health` probe cache (~10 s):
+success-only, single-flight, fingerprint keyed, `force` bypasses both, probe
+failure → UNKNOWN and dockets still return. Route adds `fetchedAt`, `freshness`,
+`refreshSeconds`, `cached` (keeps `generatedAt`/`from`/`to`/`minutes`,
+`no-store`). `docketFreshness(healthBody, now)` maps **only** the vendor
+`/api/health` `sources[]` `tabletracking` row (never top-level `ok`, never docket
+dates): fresh/running → `LIVE`; stale or unknown+error → `STALE`; unknown
+without error → `UNKNOWN`; disabled → `SNAPSHOT`; missing/health unavailable →
+`UNKNOWN`. `summariseHealthProbe` persists sanitised `SwiftPosHealthDetail.sources`
+(`name`, `state`, `expected`, `watermarkAt`, `finishedAt`, `lastSuccess`,
+`hasError`); raw vendor `lastError` is never persisted/exported.
+`KitchenDocketsClient` polls every `refreshSeconds` (default 5 s) via
+`useLiveRefresh`, shows LIVE/SNAPSHOT/STALE/UNKNOWN badges + warning strip,
+`UPDATED` from `fetchedAt`, manual REFRESH `?refresh=1`, keeps auth-failure
+pause. Deploy: additive `prisma db push` only (two columns; no backfill).
+
+### Dashboard live dockets + data health widgets (#372, #373 — PR #381)
+
+Both widgets are hidden when SwiftPOS is unconfigured (`swiftPosHealth === null`
+/ `dataHealth` omitted) and registered as non-blocking #374 coordinator sources
+(`blockInitialPaint: false`; skip polling when unconfigured).
+
+- **`DATA_HEALTH`** (`SWIFTPOS DATA HEALTH`, half) reads only the cached
+  `Venue.swiftPosLastCheck*` snapshot via `lib/data-health.server.ts`
+  `swiftPosDataHealthForVenue` — zero network in the widgets route, `null` when
+  no URL, `.catch(() => null)` isolation, never token/hint/base URL/vendor
+  `lastError` (`authConfigured` boolean only). `lib/data-health.ts` (pure:
+  `formatVenueClock`, `parseCachedHealth`, `dataHealthView`,
+  `describeCompleteness` → `PARTIAL`/`TRUNCATED`/`COMPLETE`/`LAST UPDATED`/
+  `MAY BE STALE`) + shared `DataFreshness.tsx` chip row + `DataHealthWidget.tsx`
+  (identity, auth, last check, per-source rows, warehouse age, settings link).
+  `GET /api/admin/dashboard/widgets` adds `dataHealth` beside `swiftPosHealth`.
+- **`LIVE_DOCKETS`** (`LIVE KITCHEN DOCKETS`, half) reuses guarded
+  `GET /api/admin/swiftpos/dockets?minutes=60` as a coordinator source (60 s
+  dashboard cadence; manual REFRESH forces `?refresh=1`; auth pause until manual
+  refresh; last-good on error). `lib/live-dockets.ts` (`parseDocketsResponse`),
+  `summariseDockets` / `describeDocketsFreshness` / `formatDocketAge` in
+  `lib/swiftpos-dockets.ts`; `LiveDocketsWidget.tsx` shows open/lines, oldest
+  ticket age (unzoned wall-clock `opened`, `addedAt` fallback), top cards,
+  LIVE/SNAPSHOT/STALE/UNKNOWN + LAST FETCHED fallback, OPEN DOCKETS link.
+
+### SwiftPOS covers report (#310 — PR #382)
+
+Read-only consumer for SwiftDOSnet `GET /api/analytics/covers`. Pure
+`lib/swiftpos-covers.ts`: `parseCoversReport`, `parseCoversQuery` /
+`coversQueryError` / `buildCoversQueryParams`, `mergeCoversComparison`,
+`coversUnsupportedFilterError`, types. Contract: `groupBy` ∈ `day` (default) |
+`month` | `dow` | `hour` | `location` | `terminal` | `clerk`; day/month/dow
+buckets use the **05:00 trading window** (hour = receipt local hour); covers
+are a **receipt-header fact** (`adultCovers + childCovers`, summed once per
+receipt header `SaleType = 0`; split-bill blank parts 0; takeaway/PLU 705
+excluded); `coversPerReceipt`/`avgSpendPerCover` are `null` at a zero
+denominator; `totals` covers the full filtered set independent of the row cap;
+`truncated` only for `location`/`terminal`/`clerk` (1,000-row cap; temporal
+uncapped/`false`). Strict 400s before any vendor call: unknown `groupBy`
+(stricter than the vendor `day` fallback), repeated/comma filters, unsupported
+`media`/`category`/`product`, invalid dates or `from > to`, single-valued
+bounds (`location` 1–32767, `terminal`/`clerk` 1–2147483647, `table` 0–2147483647),
+comparison pair/order/overlap/unbounded-current rules. Blank `from`/`to` →
+**venue-local today**.
+
+`lib/swiftpos-covers.server.ts` `runSwiftPosCoversReport` (reused by #371):
+venue 404, not connected 400, query 400, identity 409, auth 401/403 → 502
+`authFailed`, vendor 400 `{ error }` → 400, vendor 404 → 502 `COVERS REPORT NOT
+AVAILABLE ON THIS SWIFTDOSNET BUILD`, other/500 → 502 (never an empty report).
+`fetchCoversReport` in `lib/swiftpos.server.ts`. Route
+`GET /api/admin/swiftpos/covers` — session → `ops.inventory.view` →
+`resolveScopedVenueId` (MANAGER venue-locked, ADMIN accessible venue) → venue
+404 → today → validate → not connected → **identity before cache** → 60 s
+`swiftPosCoversCache` (`swiftpos:covers`, success-only, single-flight,
+`?refresh=1`) → `no-store`; returns `{ venueId, venueName, from, to, groupBy,
+filter, compare, rows, totals, comparison, truncated, durationMs, fetchedAt,
+cached }`. `SwiftPosCoversPanel.tsx` (COVERS sub-tab): dates, groupBy, single
+location/terminal from cached lookups, numeric clerk/table, compare range, RUN,
+summary strip (`—` for null ratios), comparison block + row deltas, empty/
+truncated/error states, receipt-header caveat. Settings tabs are SALES ·
+COVERS · STAFF SYNC · MENU LINKS · MEMBERS. No schema change, no local writes.
+
+### LIVE_STAFF widget — replaces LIVE_FLOOR (#369 — PR #383)
+
+`LIVE_STAFF` (`LIVE STAFF`, full) replaces `LIVE_FLOOR` in
+`lib/dashboard-widgets.ts`; `parseDashboardLayout` maps legacy `LIVE_FLOOR` →
+`LIVE_STAFF` in `order` and `hidden` (`canonicalWidgetId`). `clockedIn` stays
+on `/api/admin/dashboard/widgets`; the old renderer is gone.
+
+Pure `lib/live-staff.ts` (`buildLiveStaffView`, `stripLiveStaffView`,
+`parseLiveStaffResponse`, `LIVE_STAFF_LATE_GRACE_MINUTES = 10`): active clocks
+(`isActive`, `clockOut: null`), paid/elapsed hours, estimated cost via
+`resolveStaffRate` (StaffPosition → Position → Staff precedence; excludes
+overtime/public-holiday/penal rates and an unended break — labelled not
+payroll); today's PUBLISHED shifts with `LATE` (clock-in after start + 10 min),
+`NO_SHOW` (no overlapping session; skipped without a roster) and `OUTSIDE
+ROSTER` (half-open overlap); rostered vs actual hours/cost, variance, **SPLH =
+attributed gross ÷ actual paid hours** (null at 0 hours), **labour % = actual
+cost ÷ total gross**; clerk sales matched by `swiftPosId` (case-insensitive);
+unlinked clerks from `/api/lookups`.
+
+`lib/live-staff.server.ts` + `GET /api/admin/dashboard/live-staff` (session,
+`no-store`, `?refresh=1`): strict `requireScopedVenueId` — ADMIN ALL VENUES gets
+200 `{ needsVenue: true, code: 'VENUE_REQUIRED', error: 'SELECT A VENUE IN THE
+LEFT PANEL' }`. Grants resolved server-side at the **resolved** venue via
+`canAccessAtVenue` and stripped field-by-field: wage/cost/rate/variance/labour %
+need `team.payroll.view`; roster `team.roster.view`; clocks `team.clocks.view`;
+POS clerk sales/SPLH `ops.inventory.view`; lookups/unlinked count
+`team.staff.view` (lookups fetch is independent of `ops.inventory.view`).
+`totals.labourPercent` is stripped unless wages + clocks + POS + sales are all
+present. `fetchClerkSales` + `parseClerkSalesReport` (`groupBy=clerk`, today)
+cache ~60 s in `swiftPosLiveStaffCache` (identity before cache, failures not
+cached, token never returned). Statuses (not connected/identity/auth/vendor)
+never throw. `LiveStaffWidget.tsx` renders clocked-in list + flags, roster,
+totals, clerk sales/SPLH, unlinked count + Settings shortcut, and plugs into
+the #374 coordinator (60 s local cadence, non-blocking, manual REFRESH
+`?refresh=1`). No schema change; read-only SwiftPOS GETs.
+
+### Flaky async UI tests stabilised (#384 — PR #385)
+
+Test-only (no product code/mocks/timers). `StaffAccessDrawer.test.tsx`,
+`DeliveriesClient.test.tsx` and `ComplianceTasksClient.test.tsx` awaited
+unconditional headings before mocked data loaded; each now waits on its first
+data-dependent assertion (`FULL ACCESS`, `BIDFOOD` before opening the modal,
+`PASS: 2/3`) and uses `findBy*` for data-dependent clicks.
+
+### SwiftPOS staff sync automation (#311 — PR #386)
+
+Additive schema (no backfill): `Staff.employeeNumber String?` (nullable,
+non-unique; Staff form + staff create/update routes), `SwiftPosStaffSyncRun`
+(venue, source `MANUAL|CRON`, status `OK|FAILED`, actor, clerk/new/renamed/
+missing counts, error, `clerks Json?`, `changes Json?`, timings, soft delete),
+`SwiftPosStaffLinkEvent` (venue, staff/clerk snapshots, action
+`LINK|UNLINK|CREATE`, actor, `pinSet`, note, before/after JSON, timestamps, soft
+delete; plain-string attribution).
+
+Pure `lib/swiftpos-staff.ts`: `parseClerks` tolerantly reads optional `email`/
+`employeeNumber`; suggestion ladder **EMAIL MATCH (HIGH) → EMPLOYEE NUMBER
+MATCH (HIGH) → EXACT NAME MATCH (MEDIUM)** for active unlinked staff, one staff
+per clerk, ambiguity → `AMBIGUOUS — n STAFF MATCH` + `suggestNote`;
+`diffClerks` (normalised names) → baseline/added/renamed/missing;
+`planBulkLinkPairs` cap `BULK_LINK_MAX = 20`; `forecastLinkPin`. Server
+`lib/swiftpos-staff.server.ts`: `loadVenueClerks`, `recordStaffSyncRun`
+(baseline = latest OK run; first OK run = baseline saved; **empty clerk list
+over a non-empty baseline → FAILED `EMPTY CLERK LIST — BASELINE KEPT`**,
+baseline untouched), `runVenueStaffSync`, `runSwiftPosStaffSyncAll` (active/
+non-demo/URL venues only; per-venue isolation; same-day dedupe only blocks on
+latest `OK` run; **cron never links/creates/unlinks**), `loadStaffSyncHistory`,
+audited `linkClerkToStaff`/`unlinkStaff`/`createStaffFromClerk`/
+`bulkLinkSuggested` (actor + timestamp; masked PIN `****`, never raw PIN). PIN
+policy unchanged: never overwrite; clash links without PIN and reports.
+
+Routes: `GET /api/admin/swiftpos/staff` adds `hasPin`, `employeeNumber`,
+`lastRun`/`runs`/`recentEvents` (history still returned on lookup failure); POST
+adds `REFRESH` (`team.staff.view`) and `BULK_LINK` (`team.staff.edit`,
+`{ clerkIds }`, fresh server re-resolve, per-row skips, cap 20), LINK/UNLINK/
+CREATE audited. `GET/POST /api/cron/swiftpos-staff` (`CRON_SECRET`,
+`?force=1`); internal daily 07:00 (`SWIFTPOS_STAFF_SYNC_HOUR = 7`) snapshot
+only. `SwiftPosStaffSync.tsx`: REFRESH NOW, LAST SYNC panel (source/time/status,
+`NEW n · RENAMED n · NO LONGER LISTED n`, BASELINE SAVED, error), confidence
+chips, LINK ALL SUGGESTED (n) modal with PIN forecast, RECENT CHANGES.
+`StaffEditModal` adds EMPLOYEE NUMBER. Deploy: additive `prisma db push` only.
+
+### SwiftPOS bulk menu-code linking + unmatched reports (#309 — PR #387)
+
+Pure `lib/swiftpos-link-planner.ts` (re-exports `codeKey` from
+`swiftpos-products.ts`): `findCodeHolder`, `codeConflictMessage`,
+`planBulkLinks` (`READY|REPLACE|NOOP|CONFLICT`; issues `CODE_TAKEN` +
+`CODE_REPEATED`/`ITEM_REPEATED`/`UNKNOWN_ITEM`/`BLANK_CODE`; `canApply` false
+on any conflict), `suggestProductLinks` (`CODE_AS_NAME` → `NAME` → `SIMILAR`;
+ambiguous ties never preselected; orphan relink candidates only when the
+catalogue is not truncated), `unmatchedProductsCsv`/`orphanCodesCsv`/
+`menuLinkCsvFilename`, `MAX_BULK_LINKS = 200`.
+
+`POST /api/admin/swiftpos/menu-links/bulk` (`ops.menus.edit`, MANAGER venue
+locked via `resolveScopedVenueId`): 422 malformed/empty/over-cap/blank; **409
+`CODE CONFLICT` with zero writes**; otherwise one all-or-nothing `$transaction`
+writing only `MenuItem.swiftPosId` (NOOP skipped; vanished row skipped, not
+409); no vendor call/Woo push. The single `PUT` uses the same conflict helper
+and 409 message. `SwiftPosBulkLinkModal.tsx` (search, per-row local picker,
+SUGGEST MATCHES fills non-ambiguous only, ambiguous left blank, live
+`N READY · M REPLACE · K CONFLICT`, APPLY disabled on conflicts, per-row 409
+holder) + `SwiftPosMenuLinks.tsx` (BULK LINK, per-row `SUGGESTED` preselect
+with explicit LINK, UNMATCHED SWIFT POS PRODUCTS (n) / ORPHAN CODES (n) reports
+with CSV; orphan CSV disabled when truncated). `MenuItem.swiftPosId` stays
+non-unique. No schema change.
+
+### SwiftPOS product import — recipes or stock items (#379 — PR #388)
+
+Pure `lib/swiftpos-import-planner.ts`: `suggestLocalName` (UPPERCASE
+description or code fallback), `normaliseImportPrice`,
+`suggestInventoryCategoryId` (exact case-insensitive category match),
+`planProductImports` (target `RECIPE|STOCK`; conflicts `BLANK_CODE`,
+`CODE_TAKEN`, `CODE_REPEATED`, `NAME_REPEATED`, `RECIPE_NAME_EXISTS`,
+`INVENTORY_NAME_EXISTS`, `MENU_ITEM_NAME_EXISTS` with link-instead hint,
+`CATEGORY_REQUIRED`, `UNKNOWN_CATEGORY`; warnings `DISCONTINUED`/`INACTIVE`;
+`canApply` false on any conflict).
+
+`POST /api/admin/swiftpos/menu-links/import`: sequential guards
+`ops.menus.create` + per-target `ops.recipes.create` / `ops.inventory.create`;
+strict `requireScopedVenueId`; 422 malformed/empty/over-cap
+(`MAX_BULK_LINKS` = 200)/blank code/invalid target/STOCK without category;
+all-or-nothing `$transaction`; **409 `IMPORT CONFLICTS`, zero writes**;
+idempotent replay hits `CODE_TAKEN`; no vendor call, no Woo push. Creates a
+`MenuItem` **always** (UPPERCASE name, POS price, `swiftPosId`, `recipeId`,
+`isActive: true`, not on a menu, `wooProductId` null) plus for RECIPE a new
+`Recipe` (`yieldQty: 1`, ensured built-in `EACH`, no lines) or for STOCK a new
+`InventoryItem` (chosen live category, unit `EA`, `totalQty: 0`). No serves/
+equipment/menu membership. Additive GET `/api/admin/swiftpos/menu-links`
+context `import: { canCreateRecipe, canCreateStock, recipes, inventoryItems,
+categories }` via `canAccessAtVenue`. Extracted `lib/uom-builtins.server.ts`
+(`ensureBuiltInUoms`, `resolveYieldUnit`) and
+`lib/inventory-category-defaults.server.ts` (`ensureBuiltInInventoryCategories`),
+shared with the uoms/categories routes; import route in `GATE_WRITE_ROUTES`.
+`SwiftPosImportModal.tsx` + IMPORT action on selected unlinked rows: preview
+with per-row/batch RECIPE/STOCK, required batch inventory category (prefilled
+from exact name match), SHOW DISCONTINUED toggle (hidden by default), INACTIVE
+warning, READY/CONFLICT strip, 409 list, reload on success. No schema change.
+
+### Trading-day range + scheduled morning sales pull (#123 — PR #389)
+
+Additive: `Venue.swiftPosTradingDayStart String @default("06:00")`,
+`Venue.swiftPosSalesPullTime String @default("06:05")` (PUT validates HH:mm;
+blank → default; malformed → 422 no write) and `SwiftPosSalesRun` (venue,
+`tradingDay @db.Date`, `attempts`, `startedAt`/`finishedAt`/`durationMs`,
+`calls`, complete/partial/truncated, `warnings[]`, `error`, `triggeredBy
+CRON|MANUAL`, `triggeredById`, `report Json?`, soft delete; enum
+`SwiftPosSalesRunStatus RUNNING|COMPLETE|PARTIAL|FAILED`; unique
+`[venueId, tradingDay]` spanning soft deletes).
+
+Pure `lib/swiftpos-trading-day.ts` (injected clock, venue-local `Intl` only):
+`tradingDayKey`, `lastCompletedTradingDayKey`, `isSalesPullDue`,
+`salesPullHealthWindow` (start-relative overdue/health window with 15-min
+grace, wrap-safe near midnight), normalisers/resolvers, captions/date maths.
+`lib/swiftpos-sales-pull.server.ts`: `runVenueSalesPull`,
+`loadSwiftPosSalesRuns`, `runScheduledSalesPulls`, `swiftPosSalesHealthForVenue`.
+The run row is the idempotency claim (unique insert or conditional reclaim of a
+stale `RUNNING` row >30 min, max 2 attempts; manual stale retry continues at
+the cap). **FAILED is never auto-retried**; manual RETRY re-runs FAILED/PARTIAL
+in place, keeps the last good report on failure; cron never revives a deleted
+run (manual revive clears the cached report); PARTIAL is not auto-retried
+either. Gap catch-up = one missing day per venue per tick (within the last 7
+trading days). Skips demo/inactive/no-URL venues, isolates per-venue errors, no
+network calls when unconfigured. Shared `buildSalesReportPayload` in
+`lib/swiftpos-sales.server.ts` (`drawdown: true`); 16-call cap/4-concurrency/
+partial semantics unchanged; zero-sales day = COMPLETE. Sales route blank
+`from`/`to` = current trading day + additive `tradingDay` metadata; explicit
+dates unchanged; `?drawdown` excluded from the cache key.
+
+`GET/POST /api/admin/swiftpos/sales/runs` (`ops.inventory.view`, MANAGER
+venue-locked; POST manual retry of the last completed trading day; 409
+`ALREADY PULLED`; records actor) and `GET/POST /api/cron/swiftpos-sales`
+(`CRON_SECRET`, `?force=1`). Internal cron runs `runScheduledSalesPulls` every
+tick, self-gated per venue from the DB by `swiftPosSalesPullTime`. Settings →
+SWIFT POS → SALES adds TRADING DAY START / SALES PULL TIME editors, `BLANK
+DATES = CURRENT TRADING DAY`, and the LAST PULL strip (status, trading day, age,
+calls/duration, warnings, error, RETRY LAST TRADING DAY, DUE AT, expected-day
+empty copy, stored report with `AS PULLED`). Dashboard ATTENTION adds DB-only
+`swiftPosSalesHealth` (no network): red FAILED, amber PARTIAL/TRUNCATED/stale/
+missing once overdue (15-min grace), quiet never-run, suppressed under the link
+warning. Deploy: additive `prisma db push` only; no SwiftDOSnet writes/stock
+posting. **Caveat:** vendor `from`/`to` are date-only and cannot re-bucket
+00:00–06:00 lines (follow-up).
+
+### iVvy booking grouping (#376 — PR #390)
+
+Presentation-only grouping; storage stays one `CalendarEvent` per session, so
+occupancy and clashes are untouched. Pure/client-safe `lib/event-groups.ts`
+`groupEventsByBooking<T>(events)`: only `source === 'IVVY' && !blockout` rows
+with a numeric `ivvyBookingId` merge (`ivvy-booking:<id>`); everything else
+stays a singleton; ordered start → room → id; exact room+start+end duplicates
+collapse with `clash` ORed; **PAX never summed**; day-sliced by callers;
+singletons render the existing JSX unchanged.
+
+`ivvyBookingId` is derived server-side from the uid contract (`bookingIdFromUid`:
+`ivvy-session-<bookingId>-<sessionId>`); components never parse uid.
+`/api/admin/event-roster` adds `ivvyBookingId` for own IVVY sessions **before**
+`redactSharedRoomEvent`, so foreign/shared-room events stay ungrouped with no
+booking metadata. `CalendarClient` month cell + grouped day-modal card (inline
+session rows, room colours, times, per-room PAX, clash marker, floor-plan
+selector, single BEO button) and `RosterClient` EVENTS chips use the helper;
+`ivvyBookingPanel` lists distinct rooms joined with ` + `.
+
+Sync safety net: `dedupeIvvySessions` in `lib/ivvy.ts` collapses exact booking +
+space + start/end duplicates (lowest session id kept) and reports additive
+`IvvySyncResult.duplicateSessions` (shown in `IvvySettingsClient` when > 0);
+dropped uids are excluded from the sweep seen set so a clean sweep removes old
+duplicates. Blockouts/BEO import/clash scan unchanged. No schema change; no iVvy
+writes.
+
+### SwiftPOS sales-by-location widget + refresh setting (#315 — PR #391)
+
+Additive `Venue.swiftPosSalesRefreshMinutes Int? @default(5)` —
+`parseSwiftPosRefreshMinutes` (blank → 5, integer 1–60, else 422) and read
+clamp `clampSwiftPosRefreshMinutes`; `SALES REFRESH (MIN)` + SAVE SALES REFRESH
+in Settings. Pure `lib/swiftpos-grouped.ts` (`parseGroupedSales` validates the
+response `groupBy`, keeps vendor `totals` separate — **totals always win**, a
+truncated row set is never summed into a complete total; `summariseGroupedSales`)
++ `fetchGroupedSales` in `lib/swiftpos.server.ts`. `lib/swiftpos-sales-summary.ts`
+/ `.server.ts`: `parseSalesSummaryResponse`, `toggleLocationFilter`,
+`selectLocationSales`, `averagePerReceipt`, `runSwiftPosLocationSales`,
+`runSwiftPosHourSales`, `loadSwiftPosBudgetRevenue`.
+
+`GET /api/admin/swiftpos/sales/summary` — session → `ops.inventory.view` →
+strict `requireScopedVenueId` (ALL VENUES → 200 `{ state: 'SELECT_VENUE',
+needsVenue: true, code: 'VENUE_REQUIRED', error: 'SELECT A VENUE IN THE LEFT
+PANEL' }`) → `canAccessAtVenue` at the resolved venue (403 before vendor calls)
+→ venue → venue-local trading day → **identity before cache** → 60 s
+success-only `swiftPosSalesCache` (`?refresh=1`) → `no-store`. 200 states `OK` /
+`NOT_CONFIGURED` / `SELECT_VENUE` / `AUTH_FAILED` / `ERROR`; OK payload carries
+date/timezone, `fetchedAt`, `cached`, `refreshMinutes`, `rows`, `totals`,
+`locationOptions` (cached lookups), `truncated`, `partial`, `complete` (+ pace
+block).
+
+`SWIFTPOS_SALES` widget (`SALES TODAY — BY LOCATION`, half,
+`SwiftPosSalesWidget.tsx`): gross/net/receipts/avg, per-location rows,
+client-side location chips persisted in
+`Staff.dashboardLayout.settings.swiftposSales.locations` (`parseDashboardSettings`
+drops unknown keys; backward-compatible `parseDashboardLayout`;
+`isDefaultDashboardLayout` includes settings so a settings-only save persists),
+COMPLETE/PARTIAL/TRUNCATED + LAST UPDATED via `DataFreshness`, every state
+branch. Non-blocking coordinator source following `refreshMinutes`; hidden → no
+polling; unconfigured gate; page adds `SWIFTPOS_SALES`/`SALES_PACE`/`COVERS` to
+`unavailableWidgetIds` without `ops.inventory.view`. Deploy: additive `prisma
+db push` only.
+
+### Sales vs budget pace widget (#370 — PR #392)
+
+Pure `lib/sales-pace.ts`: `tradingDayElapsedFraction` (24 h from trading-day
+start; NZST/DST/00:00 tested), `computeSalesPace` — expected-to-date = budget ×
+elapsed fraction; ±5% (`SALES_PACE_ON_TRACK_BAND_PCT = 5`) → `AHEAD`/`ON_TRACK`/
+`BEHIND`; `NO_BUDGET` (no BudgetDay) / `ZERO_BUDGET` (variance = actual, no %);
+elapsed 0 with actual > 0 is `AHEAD`; `buildHourlySalesSeries` (24 buckets,
+current venue-local hour flagged), `parseHourBucket`, `parseSalesPacePayload`,
+`SALES_PACE_ASSUMPTION`.
+
+`?pace=1` on the sales summary adds a **separately cached** `groupBy=hour` read
+(same guards, identity before cache, ~60 s, `?refresh=1` bypasses both; one half
+failing → `partial: true`; hourly truncation folded into top-level
+`truncated`/`complete`) and the `pace` block (hourly rows, current hour, elapsed
+fraction, trading-day start, `budgetAccess`, `budget`). Budget = local
+`BudgetDay` + `BudgetDayAllocation` REVENUE for the trading-day date, scoped to
+the venue + live `BudgetPeriod` + live REVENUE category (closed/zero day = 0;
+missing day = null), gated server-side by `canAccessAtVenue(..., 'performance.
+budget.view')` (omitted without grant; gate errors degrade to null budget).
+Single `now` per summary request.
+
+`SALES_PACE` widget (`SALES VS BUDGET`, half, `SalesPaceWidget.tsx`; shares the
+summary source with `SWIFTPOS_SALES`, enabled when either is visible):
+budget/actual/variance/pace, hourly SVG chart with current hour highlighted,
+no-budget/no-access/zero-budget/error states, stated trading-day + linear-pace
+assumptions. No schema change; no SwiftPOS writes.
+
+### Customers page on real Customer records + merge/unlink/backfill (#119 — PR #393)
+
+**Schema (additive):** `Booking.customerId String?` + `Customer.bookings` +
+`@@index([customerId])`; `CustomerMergeEvent` audit model (venue, winner/loser,
+actor, snapshot, moved counts, timestamps, soft delete). `phoneKey` stays
+**non-unique**: same phone = same person via the write resolver's normalised
+keys; household split = UNLINK + edit phone. No auto-merge pass; no un-merge UI.
+
+**Linking.** Pure `lib/customer-link.ts` (`isSpaceHold`, contact identities,
+`hasContactIdentity`) + `lib/customer-link.server.ts` (`resolveBookingCustomerId`,
+`resolveEventCustomerId`, `resolveChangedEventCustomer`). Write-time linking on
+admin/public booking POST, booking PUT/restore, order→booking, Woo
+order-book-table, BEO push/convert, admin/worker event POST/PUT, template apply
+and enquiry create; SPACE HOLD skipped; effective-contact change guard so an
+unchanged save never re-links after UNLINK; resolver failure keeps the existing
+link, clears only on empty contact; explicit `customerId` venue-validated (404
+`UNKNOWN CUSTOMER`). `lib/order-booking-link.ts` selects `booking.customerId`
+so the CUSTOMER rank fires.
+
+**Merge.** Pure `lib/customer-merge.ts` + `lib/customer-merge.server.ts`
+`mergeCustomers`: same-venue only, explicit venue, one transaction re-pointing
+WooOrder/Event/Booking/CustomerMembership (soft-deleted rows included), dropping
+loser CustomerVenue rows, clearing loser keys before filling blank winner
+fields, hiding loser, writing `CustomerMergeEvent`. Soft delete clears
+`emailKey` (unique `[venueId, emailKey]` spans deleted rows); restore re-derives
+keys and 409s on email conflict; PUT rejects non-string/null name (422).
+
+**Boot backfill.** `packages/db/prisma/booking-customer-migration.ts` (planner)
++ `migrate-booking-customers.ts` (`db:migrate-booking-customers`), wired in
+`docker-entrypoint.sh` after `db push` before seed (non-fatal, idempotent):
+oldest-first, NULL-only conditional updates, skips SPACE HOLD, email → phone →
+exact name only when no email/phone, creates one Customer per distinct unmatched
+contact, also links `Event.customerId`; logs counts.
+
+**Routes** (guards `customers.customers.view` / `.edit`, MANAGER venue-locked,
+ALL VENUES limited to accessible venues): `GET /api/admin/customers` (real list
++ batched counts bookings/orders/events/memberships, last activity, membership
+names, search raw/normalised, `showHidden`, `canEdit`, 500 cap + `truncated`,
+UNLINKED BOOKINGS groups cap 200, SPACE HOLD excluded); `GET/PUT/DELETE
+/api/admin/customers/[id]` (timeline 100/kind; edit re-derives keys, 409 email
+conflict; hide clears `emailKey`); `POST /api/admin/customers/[id]/restore`;
+`PATCH /api/admin/customers/[id]/links` (UNLINK
+booking/order/event/membership); `POST /api/admin/customers/merge` (same-venue,
+403 cross-venue, 409 hidden); `POST /api/admin/customers/link-bookings`
+(`bookingIds`, optional `customerId` or `createNew: true`, cap 200).
+
+**UI.** `CustomersClient.tsx` rewritten (real customers + UNLINKED BOOKINGS
+LINK/CREATE); `CustomerDrawer` unified timeline + edit + MERGE INTO… confirm +
+per-record UNLINK + HIDE/RESTORE + contact-search fallback;
+`BookingClient`/`OrderDetailDrawer` pass `customerId` (`projectOrders` too);
+sub-tab label `CUSTOMERS` (id stays `bookings`); `NAVIGATION.md` + help
+`customer-databases` updated. Deploy: additive `prisma db push` + the idempotent
+boot migration.
+
+### Covers vs bookings dashboard widget (#371 — PR #394)
+
+Pure `lib/covers-vs-bookings.ts`: `buildCoversOverview`, `spendPerCover` (null
+at 0 covers), `walkInDifference` (signed, never clamped), `bookedPaxBookingWhere`
+(excludes CANCELLED/NO_SHOW and `source: 'EVENT'`), `bookedPaxEventWhere`
+(CONFIRMED/IN_PROGRESS/COMPLETED only), `sumBookedPax`, `parseCoversResponse`
+(200 states `OK`/`SELECT_VENUE`/`NOT_CONFIGURED`/`AUTH_FAILED`/`ERROR`; 401/403
+→ `NO_ACCESS`; malformed OK → `ERROR`; `refreshMinutes` default 5).
+
+`GET /api/admin/dashboard/covers` — session → `ops.inventory.view` → strict
+`requireScopedVenueId` (ALL VENUES → 200 `{ state: 'SELECT_VENUE', needsVenue:
+true, code: 'VENUE_REQUIRED' }`) → `canAccessAtVenue` at resolved venue →
+venue-local trading day → **identity before cache** → reuses
+`runSwiftPosCoversReport` + the **same** `swiftPosCoversCache` key/conventions
+(`swiftpos:covers`, ~60 s, success-only, single-flight, `?refresh=1`). Local
+booked pax read failure degrades to `bookedPax: null, partial: true`; vendor
+failures are 502 `{ state: 'ERROR' }`, auth failure 200 `{ state: 'AUTH_FAILED'
+}` — never fake empty numbers; `no-store`; no token/base-URL leak.
+
+`COVERS` widget (`COVERS VS BOOKINGS`, half, after `SALES_PACE`,
+`CoversWidget.tsx`): booked pax, POS covers, signed walk-ins (warning tone when
+negative), receipts, spend/cover (`—` when null), shared `DataFreshness` /
+`describeCompleteness` chip (COMPLETE/PARTIAL/TRUNCATED + LAST UPDATED),
+counter/takeaway-only state, booked-pax caption, SELECT A VENUE / not
+configured / NO ACCESS / error states. Non-blocking coordinator source on the
+venue `refreshMinutes` cadence; hidden → no polling (`coversHiddenRef` updated
+on render + layout hidden gate waits for the layout before fetching); manual
+REFRESH `?refresh=1`; last-good on failure; unconfigured gate. Page adds
+`COVERS` to `unavailableWidgetIds` without `ops.inventory.view`. No schema
+change, no SwiftPOS writes, no new env var.
+
+### Batch follow-ups (2026-12)
+
+- Vendor `from`/`to` are date-only and cannot re-bucket 00:00–06:00 lines; the
+  trading-day boundary needs a #221 smoke-test/vendor check.
+- `FtpSettingsClient.test.tsx` and other async UI tests may share the
+  `findBy`-on-unconditional-heading pattern #384 fixed (only three suites).
+- The `LIVE_DOCKETS` coordinator source polls on the dashboard's 60 s cadence
+  while `KitchenDocketsClient` polls at the 5 s docket setting.
+- The customers backfill also creates Customers for soft-deleted booking/event
+  contacts (idempotent; revisit if the directory gets noisy).
+- Vendor USB kit/wizard work is still tracked at Smartcile/SwiftDOSnet#42 /
+  #61 / #62.
+
 ## NAMING CONVENTIONS
 
 - All primary keys: UUID `@default(uuid())`
@@ -4119,7 +4671,7 @@ Child:   <input onChange={(e) => onEdit(e.target.value)} />
 > (`MenuItem.variations`), orders (`WooOrder` as the local order store), gift
 > cards, SwiftPOS and `ApiKey` public routes are unaffected.
 
-### Schema: 162 models (as of 2026-11)
+### Schema: 211 models (as of 2026-12)
 Core ERP models: `Supplier`, `UnitOfMeasure`, `SupplierItemCode`, `Recipe`,
 `RecipeLineItem` (recursive BOM), `IngredientReference` (Pantry Bible),
 `WooIntegration`, `MenuItem` (+ `MenuItemServe`, `MenuItemVenue`), `Menu`,
@@ -4327,10 +4879,12 @@ Receives `order.created` / `order.updated` AND `product.created` / `product.upda
 | `/api/admin/order-views/[id]` | PUT, DELETE | Saved view CRUD |
 
 ### Internal Cron Scheduler (`instrumentation.ts` + `lib/internal-cron.ts`)
-Started once on server boot via Next's `instrumentationHook` (enabled in next.config.mjs). Minute tick; pure `dueJobs(state, now, tz)` decides what fires (Vitest-covered). Job: expiry scan daily 03:00 in `DEFAULT_TIMEZONE` (`runExpiryScan` in `lib/expiry-scan.ts`) and the guest-parking health check daily 05:00 (`runParkingHealthChecks` in `lib/parking-health.server.ts`, enabled venues only; READINESS GET-only by default). The Woo product/order pull jobs were removed in Phase 0. Fully self-contained — no host crontab. Disable with `INTERNAL_CRON=false`. Dev hot-reload guarded via `globalThis.__hospoInternalCron`.
+Started once on server boot via Next's `instrumentationHook` (enabled in next.config.mjs). Minute tick; pure `dueJobs(state, now, tz)` decides what fires (Vitest-covered). Jobs: expiry scan daily 03:00 (`runExpiryScan` in `lib/expiry-scan.ts`), SwiftPOS health daily 04:00 (`runSwiftPosHealthChecks`), guest-parking health daily 05:00 (`runParkingHealthChecks`, enabled venues only; READINESS GET-only by default), iVvy sync daily 06:00 per venue-local day, SwiftPOS staff sync daily 07:00 (`runSwiftPosStaffSyncAll`, snapshot only), the scheduled backup at the admin-set time, and the SwiftPOS morning sales pull every tick (self-gated per venue from the DB by `swiftPosSalesPullTime`). The Woo product/order pull jobs were removed in Phase 0. Fully self-contained — no host crontab. Disable with `INTERNAL_CRON=false`. Dev hot-reload guarded via `globalThis.__hospoInternalCron`.
 
 ### Cron Endpoints (`/api/cron/`) — external scheduler fallback
 - `expiry-scan`: thin wrapper over `runExpiryScan()` — sweeps expired `InventoryItem`s, traces BOM to parent products, applies `fallbackCategoryId`
+- `swiftpos-sales` (GET/POST): `runScheduledSalesPulls()` — morning sales-pull fallback; `?force=1` bypasses the pull-time gate but never duplicates a day or auto-retries a FAILED day
+- `swiftpos-staff` (GET/POST): `runSwiftPosStaffSyncAll()` — daily clerk-snapshot fallback; `?force=1` re-runs a venue already refreshed today
 - All authenticated via `Authorization: Bearer <CRON_SECRET>` header
 - `woocommerce-sync` / `woocommerce-orders-sync` were deleted in Phase 0.
 
