@@ -378,6 +378,57 @@ describe('PUT /api/admin/venues/[id] — licence notification emails (#417)', ()
   })
 })
 
+describe('PUT /api/admin/venues/[id] — sells alcohol toggle (#431)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('saves a boolean sellsAlcohol alongside the notification emails', async () => {
+    const res = await PUT(
+      request({
+        sellsAlcohol: true,
+        dlcNotificationEmail: 'dlc@example.org',
+        policeNotificationEmail: 'police@example.org',
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({
+      sellsAlcohol: true,
+      dlcNotificationEmail: 'dlc@example.org',
+      policeNotificationEmail: 'police@example.org',
+    })
+  })
+
+  it('can turn sellsAlcohol off', async () => {
+    const res = await PUT(request({ sellsAlcohol: false }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ sellsAlcohol: false })
+  })
+
+  it('leaves sellsAlcohol untouched when omitted', async () => {
+    await PUT(request({ loadedRosterUrl: 'https://example.org/roster' }), params)
+    expect(lastData()).not.toHaveProperty('sellsAlcohol')
+  })
+
+  it('ignores a non-boolean sellsAlcohol value without writing', async () => {
+    for (const invalid of ['yes', 1, null]) {
+      await PUT(request({ sellsAlcohol: invalid }), params)
+      expect(lastData()).not.toHaveProperty('sellsAlcohol')
+    }
+  })
+
+  it("lets the venue's own manager save sellsAlcohol", async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+    })
+    const res = await PUT(request({ sellsAlcohol: true }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ sellsAlcohol: true })
+  })
+})
+
 describe('PUT /api/admin/venues/[id] — availability comment deletion', () => {
   it('saves the staff comment-delete toggle', async () => {
     const res = await PUT(request({ staffCanDeleteAvailabilityComments: true }), params)

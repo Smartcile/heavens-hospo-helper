@@ -51,6 +51,7 @@ interface Venue {
   staffCanDeleteAvailabilityComments: boolean
   dlcNotificationEmail?: string | null
   policeNotificationEmail?: string | null
+  sellsAlcohol?: boolean
 }
 
 const PRESET_START_OPTIONS = quarterHourOptions().map((t) => ({ value: t, label: t }))
@@ -130,7 +131,8 @@ export function SettingsClient({
   const [workerSessionSaving, setWorkerSessionSaving] = useState(false)
   const [workerSessionMessage, setWorkerSessionMessage] = useState('')
 
-  // Licence notification email template recipients (#417)
+  // Alcohol / licensing: venue liquor tracking + notification template recipients (#417, #431)
+  const [sellsAlcohol, setSellsAlcohol] = useState(false)
   const [dlcNotificationEmail, setDlcNotificationEmail] = useState('')
   const [policeNotificationEmail, setPoliceNotificationEmail] = useState('')
   const [licenceEmailSaving, setLicenceEmailSaving] = useState(false)
@@ -211,6 +213,7 @@ export function SettingsClient({
     setPresets(resolveAvailabilityPresets(v.availabilityPresets))
     setStaffCanDeleteComments(v.staffCanDeleteAvailabilityComments ?? false)
     setWorkerSessionMinutes(String(v.workerSessionTimeoutMinutes ?? 0))
+    setSellsAlcohol(v.sellsAlcohol === true)
     setDlcNotificationEmail(v.dlcNotificationEmail ?? '')
     setPoliceNotificationEmail(v.policeNotificationEmail ?? '')
     setLicenceEmailMessage('')
@@ -405,6 +408,7 @@ export function SettingsClient({
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        sellsAlcohol,
         dlcNotificationEmail,
         policeNotificationEmail,
       }),
@@ -413,6 +417,7 @@ export function SettingsClient({
     if (r.ok) {
       const v = await r.json()
       setVenues((prev) => prev.map((x) => (x.id === v.id ? { ...x, ...v } : x)))
+      setSellsAlcohol(v.sellsAlcohol === true)
       setDlcNotificationEmail(v.dlcNotificationEmail ?? '')
       setPoliceNotificationEmail(v.policeNotificationEmail ?? '')
       setLicenceEmailMessage('SAVED')
@@ -578,13 +583,29 @@ export function SettingsClient({
         </div>
       </div>
 
-      {/* Licence notification email template recipients */}
+      {/* Alcohol / licensing: venue liquor tracking + notification template recipients */}
       <div className="max-w-2xl border-l-4 border-l-grey-mid pl-4">
-        <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">LICENCE NOTIFICATIONS</h2>
+        <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">ALCOHOL / LICENSING</h2>
         <p className="font-mono text-xs text-grey-light mb-3">
-          EMAIL ADDRESSES USED BY THE DLC / POLICE EMAIL TEMPLATE IN THE STAFF LICENCE REGISTER. NOTHING IS SENT AUTOMATICALLY — THE TEMPLATE OPENS A MAILTO LINK OR COPIES THE TEXT. LEAVE BLANK TO SHOW SET IN SETTINGS.
+          SELLS ALCOHOL SHOWS THE VENUE LICENCE SECTION ON TEAM → LICENCES (ON-LICENCE / OFF-LICENCE / CLUB LICENCE / SPECIAL LICENCE). TURNING IT OFF NEVER DELETES EXISTING VENUE LICENCES. THE EMAIL ADDRESSES ARE USED BY THE DLC / POLICE EMAIL TEMPLATE IN THE STAFF LICENCE REGISTER. NOTHING IS SENT AUTOMATICALLY — THE TEMPLATE OPENS A MAILTO LINK OR COPIES THE TEXT. LEAVE BLANK TO SHOW SET IN SETTINGS.
         </p>
         <div className="space-y-3">
+          <div className="border border-grey-mid p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Sells alcohol</div>
+              <button
+                type="button"
+                aria-label="Sells alcohol"
+                onClick={() => setSellsAlcohol(!sellsAlcohol)}
+                className={`font-mono text-xs uppercase px-3 py-1.5 border ${sellsAlcohol ? 'border-success text-success' : 'border-grey-mid text-grey-light'}`}
+              >
+                {sellsAlcohol ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            <p className="font-mono text-xs uppercase text-grey-light">
+              OFF SHOWS AN &ldquo;ALCOHOL LICENCE TRACKING IS OFF - TURN ON IN SETTINGS&rdquo; NOTICE ON TEAM → LICENCES; EXISTING VENUE LICENCES AND THEIR CALENDAR EXPIRY LINES ARE KEPT.
+            </p>
+          </div>
           <Input
             label="DLC notification email"
             aria-label="DLC notification email"

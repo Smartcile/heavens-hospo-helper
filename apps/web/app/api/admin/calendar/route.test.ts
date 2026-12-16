@@ -13,6 +13,7 @@ const { prisma, getServerSession, guardAccess, canAccessAtVenue, meetingAccess }
     roomClash: { findMany: vi.fn() },
     staff: { findMany: vi.fn() },
     staffLicence: { findMany: vi.fn() },
+    venueLicence: { findMany: vi.fn() },
     venue: { findUnique: vi.fn(), findMany: vi.fn() },
     areaVenue: { findMany: vi.fn() },
   },
@@ -78,6 +79,7 @@ beforeEach(() => {
   prisma.roomClash.findMany.mockResolvedValue([])
   prisma.staff.findMany.mockResolvedValue([])
   prisma.staffLicence.findMany.mockResolvedValue([])
+  prisma.venueLicence.findMany.mockResolvedValue([])
   prisma.venue.findUnique.mockResolvedValue({ lastExternalSyncAt: null })
   prisma.venue.findMany.mockResolvedValue([])
   prisma.areaVenue.findMany.mockResolvedValue([])
@@ -328,6 +330,7 @@ describe('GET /api/admin/calendar — licence expiries (#341)', () => {
     const body = await (await GET(req())).json()
     expect(body.days['2026-11-12'].licenceExpiries).toBeUndefined()
     expect(prisma.staffLicence.findMany).not.toHaveBeenCalled()
+    expect(prisma.venueLicence.findMany).not.toHaveBeenCalled()
   })
 
   it('adds the expiry to its day for a viewer with the grant', async () => {
@@ -338,6 +341,7 @@ describe('GET /api/admin/calendar — licence expiries (#341)', () => {
     const body = await (await GET(req())).json()
     expect(body.days['2026-11-12'].licenceExpiries).toEqual([
       {
+        kind: 'STAFF',
         id: 'lic-1',
         staffId: 's1',
         staffName: 'JANE DOE',
@@ -352,6 +356,43 @@ describe('GET /api/admin/calendar — licence expiries (#341)', () => {
       staff: { deletedAt: null, isActive: true },
       expiresOn: { gte: expect.any(Date), lte: expect.any(Date) },
     })
+  })
+
+  it('merges venue licence expiries as kind VENUE at the scoped venue (#431)', async () => {
+    canAccessAtVenue.mockResolvedValue(true)
+    prisma.venueLicence.findMany.mockResolvedValue([
+      { id: 'vl-1', licenceType: 'ON-LICENCE', expiresOn: new Date('2026-11-12T00:00:00Z') },
+    ])
+
+    const body = await (await GET(req())).json()
+    expect(body.days['2026-11-12'].licenceExpiries).toEqual([
+      {
+        kind: 'VENUE',
+        id: 'vl-1',
+        staffId: null,
+        staffName: null,
+        typeName: 'ON-LICENCE',
+        expiresOn: '2026-11-12',
+      },
+    ])
+    const where = prisma.venueLicence.findMany.mock.calls[0][0].where
+    expect(where).toMatchObject({
+      venueId: 'v1',
+      deletedAt: null,
+      expiresOn: { gte: expect.any(Date), lte: expect.any(Date) },
+    })
+    // Turning sellsAlcohol off never hides existing venue licence expiries.
+    expect(JSON.stringify(where)).not.toContain('sellsAlcohol')
+  })
+
+  it('omits both licence lanes when no venue scope is selected (ALL VENUES)', async () => {
+    getServerSession.mockResolvedValue({ user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } })
+    canAccessAtVenue.mockResolvedValue(true)
+
+    const body = await (await GET(req())).json()
+    expect(body.days['2026-11-12'].licenceExpiries).toBeUndefined()
+    expect(prisma.staffLicence.findMany).not.toHaveBeenCalled()
+    expect(prisma.venueLicence.findMany).not.toHaveBeenCalled()
   })
 
   it('checks the grant against the calendar data venue, not the sidebar cookie', async () => {

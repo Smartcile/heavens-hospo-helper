@@ -61,4 +61,60 @@ describe('generateLicenceReportPdf', () => {
     const truncated = generateLicenceReportPdf(modelWith([BASE_ROW], true))
     expect(licenceReportPdfToBuffer(truncated).byteLength).toBeGreaterThan(100)
   })
+
+  it('renders the venue licence block above the staff table (#431)', () => {
+    const model = buildLicenceReportModel({
+      venueName: 'AKARANA EATERY',
+      today: '2026-12-14',
+      generatedAt: '2026-12-14T09:00:00.000Z',
+      filters: { venueLicenceType: 'ON-LICENCE' },
+      rows: [BASE_ROW],
+      venueLicences: [
+        {
+          licenceType: 'ON-LICENCE',
+          licenceNumber: 'ON-42',
+          licenseeName: 'AKARANA EATERY LTD',
+          premisesName: 'AKARANA EATERY',
+          issuedOn: '2025-01-01',
+          expiresOn: '2026-12-01',
+          status: 'EXPIRED',
+        },
+        {
+          licenceType: 'OFF-LICENCE',
+          licenceNumber: null,
+          licenseeName: null,
+          premisesName: 'BOTTLE SHOP',
+          issuedOn: null,
+          expiresOn: null,
+          status: 'NO_EXPIRY',
+        },
+      ],
+    })
+    const doc = generateLicenceReportPdf(model)
+    expect(doc.getNumberOfPages()).toBe(1)
+    expect(licenceReportPdfToBuffer(doc).byteLength).toBeGreaterThan(100)
+  })
+
+  it('renders a venue-only report with no staff rows', () => {
+    const model = buildLicenceReportModel({
+      venueName: 'AKARANA EATERY',
+      today: '2026-12-14',
+      generatedAt: '2026-12-14T09:00:00.000Z',
+      rows: [],
+      venueLicences: [
+        {
+          licenceType: 'CLUB LICENCE',
+          licenceNumber: 'CL-1',
+          licenseeName: 'CLUB INC',
+          premisesName: 'CLUB ROOM',
+          issuedOn: '2025-05-01',
+          expiresOn: '2027-05-01',
+          status: 'VALID',
+        },
+      ],
+    })
+    const doc = generateLicenceReportPdf(model)
+    expect(doc.getNumberOfPages()).toBe(1)
+    expect(licenceReportPdfToBuffer(doc).byteLength).toBeGreaterThan(100)
+  })
 })

@@ -563,6 +563,10 @@ model Venue {
   // automatically; these only prefill the mailto: link.
   dlcNotificationEmail    String?
   policeNotificationEmail String?
+  // Liquor licensing toggle (#431). Off by default: the VENUE LICENCE section
+  // shows an "tracking is off" notice and existing rows are kept; turning it
+  // off never deletes history and expiry reminders still include live rows.
+  sellsAlcohol           Boolean   @default(false)
   createdAt              DateTime  @default(now())
   updatedAt              DateTime  @updatedAt
   deletedAt              DateTime?
@@ -658,6 +662,7 @@ model Venue {
   weatherCache        WeatherCache?
   licenceTypes        LicenceType[]
   staffLicences       StaffLicence[]
+  venueLicences       VenueLicence[]
   foodSafetyRecords   FoodSafetyRecord[]
   foodSafetyMethods   FoodSafetyMethod[]
   supplierCertificates SupplierCertificate[]
@@ -894,6 +899,7 @@ model Staff {
   staffBreachesResolved  StaffBreach[]  @relation("StaffBreachResolvedBy")
   staffLicences          StaffLicence[] @relation("StaffLicenceSubject")
   staffLicencesVerified  StaffLicence[] @relation("LicenceVerifiedBy")
+  venueLicencesVerified  VenueLicence[] @relation("VenueLicenceVerifiedBy")
   foodSafetyRecords      FoodSafetyRecord[] @relation("FoodSafetyRecordStaff")
   supplierCertificatesVerified SupplierCertificate[] @relation("SupplierCertificateVerifiedBy")
   meetingsCreated         ManagerMeeting[] @relation("MeetingCreatedBy")
@@ -1022,6 +1028,39 @@ model StaffLicence {
   @@index([venueId, expiresOn])
   @@index([staffId, licenceTypeId])
   @@index([licenceTypeId])
+}
+
+// Venue-wide liquor licence (#431) - Sale and Supply of Alcohol Act 2012
+// types (ON-LICENCE / OFF-LICENCE / CLUB LICENCE / SPECIAL LICENCE) stored as
+// the exact uppercase label in `licenceType` (string key, no enum). One row per
+// issued/renewed licence; a renewal is a NEW row, never an overwrite. Visible
+// and writable only at the recording venue (not person-shared). `expiresOn`
+// null = NO_EXPIRY. `filePath` is a storage-relative path under UPLOAD_PATH,
+// served only by the session-gated file route (never /api/upload).
+model VenueLicence {
+  id              String    @id @default(uuid())
+  venueId         String
+  licenceType     String
+  licenceNumber   String?
+  licenseeName    String?
+  premisesName    String?
+  premisesAddress String?
+  issuedOn        DateTime? @db.Date
+  expiresOn       DateTime? @db.Date
+  filePath        String?
+  fileName        String?
+  notes           String?
+  verifiedById    String?
+  verifiedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  venue      Venue  @relation(fields: [venueId], references: [id])
+  verifiedBy Staff? @relation("VenueLicenceVerifiedBy", fields: [verifiedById], references: [id])
+
+  @@index([venueId, expiresOn])
+  @@index([venueId, licenceType])
 }
 
 model Task {

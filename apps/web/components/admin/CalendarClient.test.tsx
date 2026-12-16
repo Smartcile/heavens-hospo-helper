@@ -309,6 +309,43 @@ describe('CalendarClient - licence expiries (#341)', () => {
     expect(link).toHaveAttribute('href', '/admin/team?tab=licences&licence=lic-1')
   })
 
+  it('shows a venue licence month line and a venueLicence deep link (#431)', async () => {
+    const VENUE_LICENCE = {
+      id: 'vl-1',
+      kind: 'VENUE',
+      staffId: null,
+      staffName: null,
+      typeName: 'ON-LICENCE',
+      expiresOn: '2026-11-12',
+    }
+    mockCalendar([], [], [], [VENUE_LICENCE])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewLicences />)
+
+    const monthLine = await screen.findByText(/⚠ LIC · ON-LICENCE/)
+    fireEvent.click(monthLine)
+    expect(await screen.findByText('LICENCES EXPIRING')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: /VENUE · ON-LICENCE/ })
+    expect(link).toHaveAttribute('href', '/admin/team?tab=licences&venueLicence=vl-1')
+  })
+
+  it('treats an entry with no kind as a staff licence defensively', async () => {
+    const LEGACY = {
+      id: 'lic-legacy',
+      staffId: 's1',
+      staffName: 'PAT STAFF',
+      typeName: 'LCQ',
+      expiresOn: '2026-11-12',
+    }
+    mockCalendar([], [], [], [LEGACY])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewLicences />)
+
+    expect(await screen.findByText(/⚠ LIC · PAT/)).toBeInTheDocument()
+    fireEvent.click(screen.getByText(/⚠ LIC · PAT/))
+    expect(await screen.findByText('LICENCES EXPIRING')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: /PAT STAFF/ })
+    expect(link).toHaveAttribute('href', '/admin/team?tab=licences&licence=lic-legacy')
+  })
+
   it('never renders the licence lane without team.licences.view', async () => {
     mockCalendar([], [], [], [LICENCE])
     render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)

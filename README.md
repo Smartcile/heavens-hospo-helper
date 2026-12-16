@@ -510,12 +510,27 @@ person works at, but only the recording venue can edit or delete them.
   page-numbered footer); capped at 1000 rows with a truncation notice.
 - **DLC / police email template** — a licence's **EMAIL TEMPLATE** action builds a
   copyable DLC or POLICE subject/body and `mailto:` link from the licence + venue
-  details. Recipient addresses are configured in **Settings → GENERAL → LICENCE
-  NOTIFICATIONS** (`Venue.dlcNotificationEmail` / `policeNotificationEmail`, blank
-  clears, malformed rejects). Nothing is sent automatically.
+  details. Recipient addresses and the venue alcohol toggle are configured in
+  **Settings → GENERAL → ALCOHOL / LICENSING** (`Venue.sellsAlcohol`,
+  `Venue.dlcNotificationEmail` / `policeNotificationEmail`, blank clears,
+  malformed rejects). Nothing is sent automatically.
+- **Venue liquor licence** — the **VENUE LICENCE** section at the top of Team →
+  LICENCES records the venue-wide licence under the Sale and Supply of Alcohol
+  Act 2012 (`VenueLicence`, recording-venue only — never person-shared). The
+  four types are `ON-LICENCE`, `OFF-LICENCE`, `CLUB LICENCE` and `SPECIAL
+  LICENCE`; a renewal is a new row, expiry is optional (NO EXPIRY), and the
+  fixed reminder window is 30 days. Each row holds number, licensee, premises
+  name/address, issue/expiry dates, notes and a private PDF served only by the
+  session-gated file route. With **SELLS ALCOHOL** off the section shows
+  `ALCOHOL LICENCE TRACKING IS OFF — TURN ON IN SETTINGS` and keeps existing
+  history (expiry lines still show on the calendar). Venue licence expiries share
+  the calendar licence lane (`kind: 'VENUE'`, `&venueLicence=<id>` deep link);
+  the register PDF report adds a venue-licence block with a per-type summary and
+  supports a `venueLicenceType` filter/facet.
 
-`Venue.dlcNotificationEmail` and `Venue.policeNotificationEmail` are additive
-nullable columns (`prisma db push` only; no backfill).
+`Venue.dlcNotificationEmail`, `Venue.policeNotificationEmail` and
+`Venue.sellsAlcohol` plus the `VenueLicence` table are additive (`prisma db push`
+only; no backfill).
 
 ### FOOD HEALTH & SAFETY (COMPLIANCE HUB)
 

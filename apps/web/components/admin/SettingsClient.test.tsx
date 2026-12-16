@@ -328,6 +328,7 @@ describe('SettingsClient — licence notification emails (#417)', () => {
     workerSessionTimeoutMinutes: 15,
     staffCanDeleteAvailabilityComments: false,
     sharingEnabled: false,
+    sellsAlcohol: false,
     dlcNotificationEmail: 'dlc@old.org',
     policeNotificationEmail: null,
   }
@@ -357,7 +358,7 @@ describe('SettingsClient — licence notification emails (#417)', () => {
   }
 
   function section() {
-    const heading = screen.getByRole('heading', { name: 'LICENCE NOTIFICATIONS' })
+    const heading = screen.getByRole('heading', { name: 'ALCOHOL / LICENSING' })
     return heading.closest('div') as HTMLElement
   }
 
@@ -368,7 +369,7 @@ describe('SettingsClient — licence notification emails (#417)', () => {
   it('loads and saves the DLC and police notification emails', async () => {
     const fetchMock = installFetchMock({ status: 200, body: {} })
     render(<SettingsClient {...props} />)
-    await screen.findByText('LICENCE NOTIFICATIONS')
+    await screen.findByText('ALCOHOL / LICENSING')
 
     const dlcInput = within(section()).getByLabelText('DLC notification email') as HTMLInputElement
     const policeInput = within(section()).getByLabelText('Police notification email') as HTMLInputElement
@@ -386,11 +387,37 @@ describe('SettingsClient — licence notification emails (#417)', () => {
       )
       expect(put).toBeTruthy()
       expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+        sellsAlcohol: false,
         dlcNotificationEmail: 'dlc@new.org',
         policeNotificationEmail: 'police@example.org',
       })
     })
     expect(await within(section()).findByText('SAVED')).toBeTruthy()
+  })
+
+  it('saves the sellsAlcohol toggle together with the emails in one save', async () => {
+    const fetchMock = installFetchMock({ status: 200, body: {} })
+    render(<SettingsClient {...props} />)
+    await screen.findByText('ALCOHOL / LICENSING')
+
+    const toggle = within(section()).getByLabelText('Sells alcohol')
+    expect(toggle.textContent).toBe('OFF')
+    fireEvent.click(toggle)
+    expect(toggle.textContent).toBe('ON')
+    fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/venues/v1' && (init as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+        sellsAlcohol: true,
+        dlcNotificationEmail: 'dlc@old.org',
+        policeNotificationEmail: '',
+      })
+    })
   })
 
   it('shows the server validation error instead of claiming success', async () => {
@@ -399,7 +426,7 @@ describe('SettingsClient — licence notification emails (#417)', () => {
       body: { error: 'DLC NOTIFICATION EMAIL IS NOT A VALID EMAIL' },
     })
     render(<SettingsClient {...props} />)
-    await screen.findByText('LICENCE NOTIFICATIONS')
+    await screen.findByText('ALCOHOL / LICENSING')
     fireEvent.change(within(section()).getByLabelText('DLC notification email'), {
       target: { value: 'bad-email' },
     })
