@@ -52,6 +52,10 @@ interface Venue {
   dlcNotificationEmail?: string | null
   policeNotificationEmail?: string | null
   sellsAlcohol?: boolean
+  alcoholContactPhone?: string | null
+  alcoholContactFax?: string | null
+  alcoholSignatoryName?: string | null
+  alcoholSignatoryPosition?: string | null
 }
 
 const PRESET_START_OPTIONS = quarterHourOptions().map((t) => ({ value: t, label: t }))
@@ -132,9 +136,14 @@ export function SettingsClient({
   const [workerSessionMessage, setWorkerSessionMessage] = useState('')
 
   // Alcohol / licensing: venue liquor tracking + notification template recipients (#417, #431)
+  // + council Notice of Management Change form contact/signatory settings (#434).
   const [sellsAlcohol, setSellsAlcohol] = useState(false)
   const [dlcNotificationEmail, setDlcNotificationEmail] = useState('')
   const [policeNotificationEmail, setPoliceNotificationEmail] = useState('')
+  const [alcoholContactPhone, setAlcoholContactPhone] = useState('')
+  const [alcoholContactFax, setAlcoholContactFax] = useState('')
+  const [alcoholSignatoryName, setAlcoholSignatoryName] = useState('')
+  const [alcoholSignatoryPosition, setAlcoholSignatoryPosition] = useState('')
   const [licenceEmailSaving, setLicenceEmailSaving] = useState(false)
   const [licenceEmailMessage, setLicenceEmailMessage] = useState('')
 
@@ -216,6 +225,10 @@ export function SettingsClient({
     setSellsAlcohol(v.sellsAlcohol === true)
     setDlcNotificationEmail(v.dlcNotificationEmail ?? '')
     setPoliceNotificationEmail(v.policeNotificationEmail ?? '')
+    setAlcoholContactPhone(v.alcoholContactPhone ?? '')
+    setAlcoholContactFax(v.alcoholContactFax ?? '')
+    setAlcoholSignatoryName(v.alcoholSignatoryName ?? '')
+    setAlcoholSignatoryPosition(v.alcoholSignatoryPosition ?? '')
     setLicenceEmailMessage('')
   }
 
@@ -411,6 +424,10 @@ export function SettingsClient({
         sellsAlcohol,
         dlcNotificationEmail,
         policeNotificationEmail,
+        alcoholContactPhone,
+        alcoholContactFax,
+        alcoholSignatoryName,
+        alcoholSignatoryPosition,
       }),
     })
     setLicenceEmailSaving(false)
@@ -420,6 +437,10 @@ export function SettingsClient({
       setSellsAlcohol(v.sellsAlcohol === true)
       setDlcNotificationEmail(v.dlcNotificationEmail ?? '')
       setPoliceNotificationEmail(v.policeNotificationEmail ?? '')
+      setAlcoholContactPhone(v.alcoholContactPhone ?? '')
+      setAlcoholContactFax(v.alcoholContactFax ?? '')
+      setAlcoholSignatoryName(v.alcoholSignatoryName ?? '')
+      setAlcoholSignatoryPosition(v.alcoholSignatoryPosition ?? '')
       setLicenceEmailMessage('SAVED')
     } else {
       const d = await r.json().catch(() => ({}))
@@ -587,7 +608,7 @@ export function SettingsClient({
       <div className="max-w-2xl border-l-4 border-l-grey-mid pl-4">
         <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">ALCOHOL / LICENSING</h2>
         <p className="font-mono text-xs text-grey-light mb-3">
-          SELLS ALCOHOL SHOWS THE VENUE LICENCE SECTION ON TEAM → LICENCES (ON-LICENCE / OFF-LICENCE / CLUB LICENCE / SPECIAL LICENCE). TURNING IT OFF NEVER DELETES EXISTING VENUE LICENCES. THE EMAIL ADDRESSES ARE USED BY THE DLC / POLICE EMAIL TEMPLATE IN THE STAFF LICENCE REGISTER. NOTHING IS SENT AUTOMATICALLY — THE TEMPLATE OPENS A MAILTO LINK OR COPIES THE TEXT. LEAVE BLANK TO SHOW SET IN SETTINGS.
+          SELLS ALCOHOL SHOWS THE VENUE LICENCE SECTION ON TEAM → LICENCES (ON-LICENCE / OFF-LICENCE / CLUB LICENCE / SPECIAL LICENCE). TURNING IT OFF NEVER DELETES EXISTING VENUE LICENCES. THE EMAIL ADDRESSES ARE USED BY THE DLC / POLICE EMAIL TEMPLATE IN THE STAFF LICENCE REGISTER. NOTHING IS SENT AUTOMATICALLY — THE TEMPLATE OPENS A MAILTO LINK OR COPIES THE TEXT. LEAVE BLANK TO SHOW SET IN SETTINGS. CONTACT PHONE, FAX AND THE SIGNATORY NAME/POSITION ARE PRINTED ON THE PREFILLED COUNCIL NOTICE OF MANAGEMENT CHANGE FORM; THE DOWNLOADED FORM IS ATTACHED TO THE EMAIL MANUALLY.
         </p>
         <div className="space-y-3">
           <div className="border border-grey-mid p-3 space-y-2">
@@ -622,6 +643,36 @@ export function SettingsClient({
             onChange={(e) => setPoliceNotificationEmail(e.target.value)}
             placeholder="police@example.org"
           />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <Input
+              label="Contact phone (council form)"
+              aria-label="Alcohol contact phone"
+              value={alcoholContactPhone}
+              onChange={(e) => setAlcoholContactPhone(e.target.value)}
+              placeholder="09 520 0304"
+            />
+            <Input
+              label="Contact fax (optional)"
+              aria-label="Alcohol contact fax"
+              value={alcoholContactFax}
+              onChange={(e) => setAlcoholContactFax(e.target.value)}
+              placeholder="OPTIONAL"
+            />
+            <Input
+              label="Signatory name (licensee)"
+              aria-label="Alcohol signatory name"
+              value={alcoholSignatoryName}
+              onChange={(e) => setAlcoholSignatoryName(e.target.value)}
+              placeholder="FULL NAME"
+            />
+            <Input
+              label="Signatory position"
+              aria-label="Alcohol signatory position"
+              value={alcoholSignatoryPosition}
+              onChange={(e) => setAlcoholSignatoryPosition(e.target.value)}
+              placeholder="DIRECTOR"
+            />
+          </div>
           {licenceEmailMessage && (
             <p className={`font-mono text-xs ${licenceEmailMessage === 'SAVED' ? 'text-success' : 'text-danger'}`}>
               {licenceEmailMessage}

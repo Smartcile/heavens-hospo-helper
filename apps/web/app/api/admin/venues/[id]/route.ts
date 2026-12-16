@@ -27,6 +27,7 @@ import {
 } from '@/lib/location-source.server'
 import { serializeVenueForAdmin } from '@/lib/venue-admin-serialization.server'
 import { parseLicenceNotificationEmail } from '@/lib/licence-email'
+import { parseAlcoholVenueSettings } from '@/lib/alcohol-settings'
 
 interface Params {
   params: { id: string }
@@ -169,6 +170,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
   // the setting untouched and a non-boolean value is ignored. Turning it off
   // never deletes existing venue licences.
   if (typeof sellsAlcohol === 'boolean') data.sellsAlcohol = sellsAlcohol
+  // Council Notice of Management Change form settings (#434): trim, cap,
+  // blank -> null, omitted untouched. Same admin / own-manager access as the
+  // rest of the ALCOHOL / LICENSING block.
+  const alcoholSettings = parseAlcoholVenueSettings(body)
+  if (!alcoholSettings.ok) {
+    return NextResponse.json({ error: alcoholSettings.error }, { status: 422 })
+  }
+  Object.assign(data, alcoholSettings.data)
   // Integration settings — editable by an admin or the venue's own manager.
   if (loadedRosterUrl !== undefined) data.loadedRosterUrl = loadedRosterUrl?.trim() || null
   if (googleCalendarUrl !== undefined) data.googleCalendarUrl = googleCalendarUrl?.trim() || null
