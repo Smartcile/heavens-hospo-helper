@@ -16,6 +16,7 @@ import {
   type RecordCategoryId,
 } from '@/lib/food-safety-records'
 import { MPI_RESOURCE_LINKS } from '@/lib/mpi-register'
+import { FOOD_STANDARDS_GUIDANCE_NOTE, codeGuidanceTopics } from '@/lib/food-standards-guidance'
 import {
   buildFoodSafetyImportPrompt,
   collectFoodSafetyImportIssues,
@@ -143,6 +144,7 @@ export function FoodSafetyRecordsClient({ role, sessionVenueId, defaultVenueId }
   }
 
   const periodQuery = `venueId=${encodeURIComponent(venueId ?? '')}${from ? `&from=${from}` : ''}${to ? `&to=${to}` : ''}`
+  const codeGuidance = codeGuidanceTopics()
 
   return (
     <div className="space-y-4">
@@ -329,6 +331,26 @@ export function FoodSafetyRecordsClient({ role, sessionVenueId, defaultVenueId }
               {link.label} ↗
             </a>
           ))}
+        </div>
+        <div className="border-t border-grey-mid mt-2 pt-2 space-y-1.5">
+          <h3 className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+            FOOD STANDARDS CODE - GUIDANCE ONLY
+          </h3>
+          <div className="flex items-center gap-2 flex-wrap">
+            {codeGuidance.map((topic) => (
+              <a
+                key={topic.key}
+                href={topic.url}
+                target="_blank"
+                rel="noreferrer"
+                title={topic.description}
+                className="font-mono text-2xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white transition-colors"
+              >
+                {topic.label} ↗
+              </a>
+            ))}
+          </div>
+          <p className="font-mono text-2xs uppercase text-warning">{FOOD_STANDARDS_GUIDANCE_NOTE}</p>
         </div>
       </div>
 
