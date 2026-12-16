@@ -110,7 +110,8 @@ describe('SwiftPosMenuLinks', () => {
     render(<SwiftPosMenuLinks venueId="v1" />)
     await waitFor(() => expect(screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN')).toBeTruthy())
 
-    fireEvent.change(screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN'), { target: { value: 'm2' } })
+    fireEvent.focus(screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN'))
+    fireEvent.click(screen.getByRole('option', { name: 'HEINEKEN' }))
     fireEvent.click(screen.getByLabelText('LINK BTL HEINEKEN'))
 
     await waitFor(() => expect(puts).toHaveLength(1))
@@ -171,7 +172,8 @@ describe('SwiftPosMenuLinks', () => {
     render(<SwiftPosMenuLinks venueId="v1" />)
     await waitFor(() => expect(screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN')).toBeTruthy())
 
-    fireEvent.change(screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN'), { target: { value: 'm2' } })
+    fireEvent.focus(screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN'))
+    fireEvent.click(screen.getByRole('option', { name: 'HEINEKEN' }))
     fireEvent.click(screen.getByLabelText('LINK BTL HEINEKEN'))
 
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith('COULD NOT REACH THE SERVER', 'error'))
@@ -192,8 +194,8 @@ describe('SwiftPosMenuLinks', () => {
     render(<SwiftPosMenuLinks venueId="v1" />)
     await waitFor(() => expect(screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN')).toBeTruthy())
 
-    const select = screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN') as HTMLSelectElement
-    expect(select.value).toBe('m2')
+    const picker = screen.getByLabelText('LOCAL PRODUCT FOR BTL HEINEKEN') as HTMLInputElement
+    expect(picker.value).toBe('HEINEKEN')
     expect(screen.getByText('SUGGESTED')).toBeTruthy()
   })
 
@@ -378,7 +380,7 @@ describe('SwiftPosMenuLinks', () => {
     fireEvent.click(screen.getByLabelText('CREATE RECIPE FOR UNMAPPED'))
     expect(screen.getByRole('heading', { name: 'CREATE RECIPE — UNMAPPED' })).toBeTruthy()
     expect((screen.getByLabelText('RECIPE NAME') as HTMLInputElement).value).toBe('NOTHING LOCAL')
-    expect((screen.getByLabelText('YIELD UNIT') as HTMLSelectElement).value).toBe('uom-each')
+    expect((screen.getByLabelText('YIELD UNIT') as HTMLInputElement).value).toBe('EACH')
 
     fireEvent.click(screen.getByRole('button', { name: 'SAVE & LINK' }))
 

@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
+import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { Combobox } from '@/components/ui/Combobox'
@@ -766,7 +767,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
               <Input label="NAME" value={formName} onChange={(e) => setFormName(e.target.value.toUpperCase())} placeholder="ITEM NAME" />
             </div>
             <div className="col-span-2">
-              <Select label="CATEGORY" value={formCat} onChange={(e) => setFormCat(e.target.value)}
+              <SearchSelect label="CATEGORY" value={formCat} onChange={setFormCat}
                 options={categories.filter((c) => !selectedItem?.furnitureType || c.name === 'TABLES').map((c) => ({ value: c.id, label: c.name }))} placeholder="CATEGORY"
                 disabled={!!selectedItem?.furnitureType} />
             </div>
@@ -794,11 +795,11 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
           {catShowDeep && showDeepFields && (
             <div className="grid grid-cols-6 gap-2 border-t border-grey-mid pt-3">
               <div className="col-span-2">
-                <Select label="COUNTING UOM" value={formCountingUnitId} onChange={(e) => setFormCountingUnitId(e.target.value)}
+                <SearchSelect label="COUNTING UOM" value={formCountingUnitId} onChange={setFormCountingUnitId}
                   options={uoms.map((u) => ({ value: u.id, label: u.name }))} placeholder="—" />
               </div>
               <div className="col-span-2">
-                <Select label="ORDERING UOM" value={formOrderingUnitId} onChange={(e) => setFormOrderingUnitId(e.target.value)}
+                <SearchSelect label="ORDERING UOM" value={formOrderingUnitId} onChange={setFormOrderingUnitId}
                   options={uoms.map((u) => ({ value: u.id, label: u.name }))} placeholder="—" />
               </div>
               <div className="col-span-2">
@@ -938,7 +939,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
                   />
                   <div className="grid grid-cols-6 gap-2">
                     <div className="col-span-3">
-                      <Select label="SUPPLIER" value={formSupplierId} onChange={(e) => setFormSupplierId(e.target.value)}
+                      <SearchSelect label="SUPPLIER" value={formSupplierId} onChange={setFormSupplierId}
                         options={suppliers.map((s) => ({ value: s.id, label: s.name }))} placeholder="—" />
                     </div>
                     <div className="col-span-3">
@@ -984,16 +985,14 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPrevi
                       )}
                       {formStorageLocations.map((loc, i) => (
                         <div key={i} className="flex flex-wrap items-center gap-2">
-                          <select
+                          <SearchSelect
+                            aria-label="STORAGE SECTION"
                             value={loc.sectionId}
-                            onChange={(e) => setFormStorageLocations((prev) => prev.map((x, idx) => (idx === i ? { ...x, sectionId: e.target.value } : x)))}
-                            className="flex-1 min-w-[10rem] bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
-                          >
-                            <option value="">— SECTION —</option>
-                            {sections.map((s) => (
-                              <option key={s.id} value={s.id}>{`${s.department?.name ?? ''} → ${s.name}`}</option>
-                            ))}
-                          </select>
+                            onChange={(v) => setFormStorageLocations((prev) => prev.map((x, idx) => (idx === i ? { ...x, sectionId: v } : x)))}
+                            options={sections.map((s) => ({ value: s.id, label: `${s.department?.name ?? ''} → ${s.name}` }))}
+                            placeholder="— SECTION —"
+                            className="flex-1 min-w-[10rem]"
+                          />
                           <input
                             value={loc.qty}
                             onChange={(e) => setFormStorageLocations((prev) => prev.map((x, idx) => (idx === i ? { ...x, qty: e.target.value } : x)))}

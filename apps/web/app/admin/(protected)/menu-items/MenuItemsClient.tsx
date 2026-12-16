@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
-import { Select } from '@/components/ui/Select'
+import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Modal } from '@/components/ui/Modal'
 import { AllergenPicker } from '@/components/ui/AllergenPicker'
 import { MenuItemServesEditor } from '@/components/admin/MenuItemServesEditor'
@@ -371,9 +371,8 @@ export function MenuItemsClient({
                     </div>
                   )}
                   <div className="md:col-span-2">
-                    <label className="font-mono text-xs uppercase text-grey-light block mb-1">ATTACH RECIPE (OPTIONAL)</label>
-                    <Select value={formRecipeId} onChange={(e) => setFormRecipeId(e.target.value)} disabled={selectedIsShared}
-                      options={[{ value: '', label: 'NO RECIPE' }, ...recipes.map((r) => ({ value: r.id, label: r.name }))]} placeholder="NO RECIPE" />
+                    <SearchSelect label="ATTACH RECIPE (OPTIONAL)" value={formRecipeId} onChange={setFormRecipeId} disabled={selectedIsShared}
+                      options={recipes.map((r) => ({ value: r.id, label: r.name }))} placeholder="NO RECIPE" />
                   </div>
                 </div>
 

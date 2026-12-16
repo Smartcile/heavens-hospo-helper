@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
-import { Select } from '@/components/ui/Select'
+import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Textarea } from '@/components/ui/Textarea'
 import { Modal } from '@/components/ui/Modal'
 
@@ -341,11 +341,11 @@ export function SupplierPurchasingPanel({
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
           <div className="sm:col-span-2">
-            <Select
+            <SearchSelect
               label="ITEM"
               aria-label="SKU ITEM"
               value={newItemId}
-              onChange={(e) => setNewItemId(e.target.value)}
+              onChange={setNewItemId}
               options={itemOptions}
               placeholder="CHOOSE ITEM"
             />
@@ -400,11 +400,11 @@ export function SupplierPurchasingPanel({
             />
           </div>
           <div className="sm:col-span-2">
-            <Select
+            <SearchSelect
               label="ITEM"
               aria-label="ALIAS ITEM"
               value={aliasItemId}
-              onChange={(e) => setAliasItemId(e.target.value)}
+              onChange={setAliasItemId}
               options={itemOptions}
               placeholder="CHOOSE ITEM"
             />

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
-import { Select } from '@/components/ui/Select'
+import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Input } from '@/components/ui/Input'
 
 interface Assignment { id: string; itemId: string; quantity: number; item: { id: string; name: string; unit: string; category: { name: string } } }
@@ -86,7 +86,7 @@ export function ElementInventoryPanel({ elementId, floorPlanId }: { elementId: s
 
       {showAdd && (
         <div className="bg-black border border-grey-mid p-2 space-y-2">
-          <Select value={newItemId} onChange={(e) => setNewItemId(e.target.value)}
+          <SearchSelect aria-label="SELECT ITEM" value={newItemId} onChange={setNewItemId}
             options={unassigned.map((i) => ({ value: i.id, label: `${i.name} (${i.categoryName})` }))}
             placeholder="SELECT ITEM" />
           <div className="flex gap-2 items-center">

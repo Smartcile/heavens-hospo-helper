@@ -124,10 +124,10 @@ describe('SwiftPosImportModal', () => {
     await waitFor(() =>
       expect(screen.getByLabelText('INVENTORY CATEGORY FOR STOCK ITEMS')).toBeTruthy(),
     )
-    const categorySelect = screen.getByLabelText(
+    const categoryPicker = screen.getByLabelText(
       'INVENTORY CATEGORY FOR STOCK ITEMS',
-    ) as HTMLSelectElement
-    await waitFor(() => expect(categorySelect.value).toBe('cat-beer'))
+    ) as HTMLInputElement
+    await waitFor(() => expect(categoryPicker.value).toBe('BEER'))
     expect(screen.getByText('1 READY · 0 CONFLICT')).toBeTruthy()
     expect((screen.getByRole('button', { name: 'APPLY' }) as HTMLButtonElement).disabled).toBe(
       false,
@@ -145,17 +145,18 @@ describe('SwiftPosImportModal', () => {
     await waitFor(() =>
       expect(screen.getByLabelText('INVENTORY CATEGORY FOR STOCK ITEMS')).toBeTruthy(),
     )
-    const categorySelect = screen.getByLabelText(
+    const categoryPicker = screen.getByLabelText(
       'INVENTORY CATEGORY FOR STOCK ITEMS',
-    ) as HTMLSelectElement
-    expect(categorySelect.value).toBe('')
+    ) as HTMLInputElement
+    expect(categoryPicker.value).toBe('')
     expect(screen.getAllByText('INVENTORY CATEGORY REQUIRED').length).toBeGreaterThan(0)
     expect(screen.getByText('0 READY · 1 CONFLICT')).toBeTruthy()
     expect((screen.getByRole('button', { name: 'APPLY' }) as HTMLButtonElement).disabled).toBe(
       true,
     )
 
-    fireEvent.change(categorySelect, { target: { value: 'cat-beer' } })
+    fireEvent.focus(categoryPicker)
+    fireEvent.click(screen.getByRole('option', { name: 'BEER' }))
     expect(screen.getByText('1 READY · 0 CONFLICT')).toBeTruthy()
     expect((screen.getByRole('button', { name: 'APPLY' }) as HTMLButtonElement).disabled).toBe(
       false,
@@ -177,10 +178,10 @@ describe('SwiftPosImportModal', () => {
     await waitFor(() =>
       expect(screen.getByLabelText('INVENTORY CATEGORY FOR STOCK ITEMS')).toBeTruthy(),
     )
-    const categorySelect = screen.getByLabelText(
+    const categoryPicker = screen.getByLabelText(
       'INVENTORY CATEGORY FOR STOCK ITEMS',
-    ) as HTMLSelectElement
-    await waitFor(() => expect(categorySelect.value).toBe('cat-wine'))
+    ) as HTMLInputElement
+    await waitFor(() => expect(categoryPicker.value).toBe('WINE'))
     expect(screen.getByText('3 READY · 0 CONFLICT')).toBeTruthy()
   })
 

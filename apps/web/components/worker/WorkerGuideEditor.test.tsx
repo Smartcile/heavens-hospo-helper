@@ -122,7 +122,7 @@ describe('WorkerGuideEditor', () => {
     fireEvent.change(screen.getByPlaceholderText('FOOD SAFETY BASICS'), { target: { value: 'ROLE GUIDE' } })
     const picker = screen.getByPlaceholderText('+ ADD DEPARTMENT / SECTION / ROLE')
     fireEvent.focus(picker)
-    fireEvent.click(screen.getByRole('button', { name: 'BARISTA' }))
+    fireEvent.click(screen.getByRole('option', { name: 'BARISTA' }))
     fireEvent.click(screen.getByText('SAVE'))
 
     await waitFor(() => {
@@ -141,7 +141,7 @@ describe('WorkerGuideEditor', () => {
 
     const linkPicker = screen.getByPlaceholderText('+ LINK A TOOL / TASK / LIST / GUIDE')
     fireEvent.focus(linkPicker)
-    fireEvent.click(screen.getByRole('button', { name: 'CLOTH' }))
+    fireEvent.click(screen.getByRole('option', { name: 'CLOTH' }))
     fireEvent.click(screen.getByText('SAVE'))
 
     await waitFor(() => {

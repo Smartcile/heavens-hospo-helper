@@ -89,7 +89,7 @@ describe('SwiftPosCreateRecipeModal', () => {
     expect((screen.getByLabelText('RECIPE NAME') as HTMLInputElement).value).toBe('ASAHI')
     expect((screen.getByLabelText('PRICE') as HTMLInputElement).value).toBe('11')
     expect((screen.getByLabelText('YIELD QTY') as HTMLInputElement).value).toBe('1')
-    expect((screen.getByLabelText('YIELD UNIT') as HTMLSelectElement).value).toBe('uom-each')
+    expect((screen.getByLabelText('YIELD UNIT') as HTMLInputElement).value).toBe('EACH')
   })
 
   it('validates name and yield qty and disables SAVE', () => {
@@ -113,12 +113,13 @@ describe('SwiftPosCreateRecipeModal', () => {
     const onApplied = vi.fn()
     renderModal({ onApplied })
 
-    fireEvent.change(screen.getByLabelText('INGREDIENT TO ADD'), {
-      target: { value: 'inventory:inv-flour' },
-    })
+    const picker = screen.getByLabelText('INGREDIENT TO ADD')
+    fireEvent.focus(picker)
+    fireEvent.change(picker, { target: { value: 'FLOUR' } })
+    fireEvent.click(screen.getByRole('option', { name: 'FLOUR' }))
     await waitFor(() =>
-      expect((screen.getByLabelText('INGREDIENT UNIT') as HTMLSelectElement).value).toBe(
-        'uom-each',
+      expect((screen.getByLabelText('INGREDIENT UNIT') as HTMLInputElement).value).toBe(
+        'EACH',
       ),
     )
     fireEvent.click(screen.getByRole('button', { name: 'ADD INGREDIENT LINE' }))
@@ -158,6 +159,25 @@ describe('SwiftPosCreateRecipeModal', () => {
     })
     expect(pushToast).toHaveBeenCalledWith('RECIPE CREATED & LINKED TO TAP ASAHI', 'success')
     expect(onApplied).toHaveBeenCalled()
+  })
+
+  it('filters grouped ingredient targets and picks a Pantry Bible reference', () => {
+    renderModal()
+    const picker = screen.getByLabelText('INGREDIENT TO ADD')
+    fireEvent.focus(picker)
+    expect(screen.getByRole('group', { name: 'STOCK' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'RECIPE' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'PANTRY' })).toBeTruthy()
+
+    fireEvent.change(picker, { target: { value: 'SUGAR' } })
+    expect(screen.getByRole('option', { name: 'SUGAR' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'FLOUR' })).toBeNull()
+    expect(screen.getByRole('group', { name: 'PANTRY' })).toBeTruthy()
+    expect(screen.queryByRole('group', { name: 'STOCK' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('option', { name: 'SUGAR' }))
+    expect((picker as HTMLInputElement).value).toBe('SUGAR')
+    expect((screen.getByLabelText('INGREDIENT UNIT') as HTMLInputElement).value).toBe('')
   })
 
   it('shows a 409 conflict inline with a LINK IT INSTEAD hint and does not call onApplied', async () => {

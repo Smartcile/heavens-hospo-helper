@@ -114,14 +114,37 @@ describe('RecipesClient — volume/weight display mode', () => {
     fireEvent.click(screen.getAllByText('EDIT')[1])
     await waitFor(() => expect(screen.getByText('EDIT INGREDIENT')).toBeTruthy())
 
-    const select = [...document.querySelectorAll('select')].find(
-      (s) => (s as HTMLSelectElement).value === 'u-ea',
-    ) as HTMLSelectElement
-    expect(select).toBeTruthy()
-    const values = [...select.options].map((o) => o.value)
-    expect(values).toContain('u-ea') // EACH — the item's own kind
-    expect(values).toContain('u-g') // GRAM — allowed via the 50 g unit weight
-    expect(values).not.toContain('u-cup') // CUP — a COUNT item can't be measured by volume here
+    const picker = screen.getByLabelText('UNIT') as HTMLInputElement
+    expect(picker.value).toBe('EACH')
+    fireEvent.focus(picker)
+    expect(screen.getByRole('option', { name: 'EACH' })).toBeTruthy() // EACH — the item's own kind
+    expect(screen.getByRole('option', { name: 'GRAM' })).toBeTruthy() // GRAM — allowed via the 50 g unit weight
+    expect(screen.queryByRole('option', { name: 'CUP' })).toBeNull() // CUP — a COUNT item can't be measured by volume here
+  })
+
+  it('filters the ingredient picker, clears it, then picks and adds a line', async () => {
+    await openRecipe()
+    const picker = screen.getByLabelText('SEARCH INGREDIENT OR RECIPE') as HTMLInputElement
+
+    fireEvent.focus(picker)
+    fireEvent.change(picker, { target: { value: 'egg' } })
+    expect(screen.getByRole('option', { name: 'EGGS' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'FLOUR - 00' })).toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: 'EGGS' }))
+    expect(picker.value).toBe('EGGS')
+    expect((screen.getByLabelText('INGREDIENT UNIT') as HTMLInputElement).value).toBe('EACH')
+
+    fireEvent.click(picker.parentElement!.querySelector('button[aria-label="CLEAR"]') as HTMLButtonElement)
+    expect(picker.value).toBe('')
+
+    fireEvent.focus(picker)
+    fireEvent.change(picker, { target: { value: 'egg' } })
+    fireEvent.click(screen.getByRole('option', { name: 'EGGS' }))
+    const addButtons = screen.getAllByRole('button', { name: '+ ADD' })
+    fireEvent.click(addButtons[addButtons.length - 1])
+
+    expect(screen.getByText('\u00d71 EACH')).toBeTruthy()
+    expect(screen.getAllByText('EGGS')).toHaveLength(2)
   })
 })
 
@@ -177,10 +200,12 @@ describe('RecipesClient — add ingredient failures', () => {
     fireEvent.click(await screen.findByRole('button', { name: '+ ADD INGREDIENT' }))
     fireEvent.change(await screen.findByPlaceholderText('INGREDIENT NAME'), { target: { value: 'SUGAR' } })
 
-    // The ADD modal renders the last two selects: CATEGORY then UNIT.
-    const selects = Array.from(document.querySelectorAll('select')) as HTMLSelectElement[]
-    fireEvent.change(selects[selects.length - 2], { target: { value: 'cat1' } })
-    fireEvent.change(selects[selects.length - 1], { target: { value: 'u-ea' } })
+    const categoryPicker = screen.getByLabelText('CATEGORY')
+    fireEvent.focus(categoryPicker)
+    fireEvent.click(screen.getByRole('option', { name: 'FOOD' }))
+    const unitPicker = screen.getByLabelText('UNIT')
+    fireEvent.focus(unitPicker)
+    fireEvent.click(screen.getByRole('option', { name: 'EACH' }))
     fireEvent.click(screen.getByRole('button', { name: 'CREATE' }))
 
     expect(await screen.findByText('NAME ALREADY EXISTS')).toBeInTheDocument()

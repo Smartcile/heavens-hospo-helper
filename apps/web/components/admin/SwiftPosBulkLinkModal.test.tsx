@@ -80,9 +80,9 @@ describe('SwiftPosBulkLinkModal', () => {
     renderModal()
     fireEvent.click(screen.getByRole('button', { name: 'SUGGEST MATCHES' }))
 
-    const heineken = screen.getByLabelText('LOCAL PRODUCT FOR HEINEKEN') as HTMLSelectElement
-    const salad = screen.getByLabelText('LOCAL PRODUCT FOR SALAD') as HTMLSelectElement
-    expect(heineken.value).toBe('m1')
+    const heineken = screen.getByLabelText('LOCAL PRODUCT FOR HEINEKEN') as HTMLInputElement
+    const salad = screen.getByLabelText('LOCAL PRODUCT FOR SALAD') as HTMLInputElement
+    expect(heineken.value).toBe('HEINEKEN')
     expect(salad.value).toBe('')
     expect(screen.getByText(/AMBIGUOUS — PICK MANUALLY/)).toBeTruthy()
     expect(screen.getByText(/SUGGESTED · CODE AS NAME/)).toBeTruthy()
@@ -91,12 +91,10 @@ describe('SwiftPosBulkLinkModal', () => {
 
   it('shows a conflict and disables APPLY when the same local item is picked twice', () => {
     renderModal()
-    fireEvent.change(screen.getByLabelText('LOCAL PRODUCT FOR HEINEKEN'), {
-      target: { value: 'm1' },
-    })
-    fireEvent.change(screen.getByLabelText('LOCAL PRODUCT FOR SALAD'), {
-      target: { value: 'm1' },
-    })
+    fireEvent.focus(screen.getByLabelText('LOCAL PRODUCT FOR HEINEKEN'))
+    fireEvent.click(screen.getByRole('option', { name: 'HEINEKEN' }))
+    fireEvent.focus(screen.getByLabelText('LOCAL PRODUCT FOR SALAD'))
+    fireEvent.click(screen.getByRole('option', { name: 'HEINEKEN' }))
 
     expect(screen.getByText('0 READY · 0 REPLACE · 2 CONFLICT')).toBeTruthy()
     expect(screen.getAllByText('LOCAL PRODUCT APPEARS MORE THAN ONCE').length).toBeGreaterThan(0)
@@ -106,9 +104,8 @@ describe('SwiftPosBulkLinkModal', () => {
 
   it('marks a replacement explicitly when the chosen item already has another code', () => {
     renderModal()
-    fireEvent.change(screen.getByLabelText('LOCAL PRODUCT FOR HEINEKEN'), {
-      target: { value: 'm9' },
-    })
+    fireEvent.focus(screen.getByLabelText('LOCAL PRODUCT FOR HEINEKEN'))
+    fireEvent.click(screen.getByRole('option', { name: /LINKED ITEM/ }))
 
     expect(screen.getByText('0 READY · 1 REPLACE · 0 CONFLICT')).toBeTruthy()
     expect(screen.getByText(/REPLACE — REPLACES CURRENT CODE LINKED/)).toBeTruthy()
@@ -128,9 +125,8 @@ describe('SwiftPosBulkLinkModal', () => {
     const onApplied = vi.fn()
     renderModal(onApplied)
 
-    fireEvent.change(screen.getByLabelText('LOCAL PRODUCT FOR HEINEKEN'), {
-      target: { value: 'm1' },
-    })
+    fireEvent.focus(screen.getByLabelText('LOCAL PRODUCT FOR HEINEKEN'))
+    fireEvent.click(screen.getByRole('option', { name: 'HEINEKEN' }))
     fireEvent.click(screen.getByRole('button', { name: 'APPLY' }))
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
@@ -167,9 +163,8 @@ describe('SwiftPosBulkLinkModal', () => {
     const onApplied = vi.fn()
     renderModal(onApplied)
 
-    fireEvent.change(screen.getByLabelText('LOCAL PRODUCT FOR HEINEKEN'), {
-      target: { value: 'm1' },
-    })
+    fireEvent.focus(screen.getByLabelText('LOCAL PRODUCT FOR HEINEKEN'))
+    fireEvent.click(screen.getByRole('option', { name: 'HEINEKEN' }))
     fireEvent.click(screen.getByRole('button', { name: 'APPLY' }))
 
     await waitFor(() => expect(screen.getByText('CODE CONFLICT')).toBeTruthy())
