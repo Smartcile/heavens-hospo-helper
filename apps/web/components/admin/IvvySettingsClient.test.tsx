@@ -23,7 +23,15 @@ const CONFIG = {
 
 const ROOMS = [
   { id: 'a1', name: 'BALLROOM', ivvySpaceId: 7, shared: false, colour: null },
-  { id: 'a2', name: 'SHARED', ivvySpaceId: null, shared: true, colour: null },
+  {
+    id: 'a2',
+    name: 'SHARED ROOM',
+    ivvySpaceId: 8,
+    shared: true,
+    colour: null,
+    ownerVenueId: 'v2',
+    ownerVenueName: 'VENUE TWO',
+  },
 ]
 
 const SPACES = [
@@ -203,7 +211,8 @@ describe('IvvySettingsClient', () => {
     render(<IvvySettingsClient role="ADMIN" venueId="v1" />)
     await waitFor(() => expect(screen.getByText('BALLROOM')).toBeTruthy())
     fireEvent.click(screen.getByText('LOAD IVVY SPACES'))
-    await waitFor(() => expect(screen.getAllByRole('combobox').length).toBe(2))
+    // Only the own room gets a <select>; the shared-in room is read-only text.
+    await waitFor(() => expect(screen.getAllByRole('combobox').length).toBe(1))
     const roomSelect = screen.getAllByRole('combobox')[0]
     fireEvent.change(roomSelect, { target: { value: '' } })
     fireEvent.click(screen.getByText('APPLY ALL'))
@@ -213,6 +222,48 @@ describe('IvvySettingsClient', () => {
       venueId: 'v1',
       mapping: [{ areaId: 'a1', ivvySpaceId: null }],
     })
+  })
+
+  it('shows shared-in rooms with the owner name and the owner mapping read-only (#456)', async () => {
+    setup(defaults)
+    render(<IvvySettingsClient role="ADMIN" venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SHARED')).toBeTruthy())
+    expect(screen.getByText('SHARED FROM VENUE TWO')).toBeTruthy()
+    expect(screen.getByText('MAPPED TO SPACE #8')).toBeTruthy()
+    expect(screen.queryByText('NOT MAPPED')).toBeNull()
+    // Even after loading spaces the shared row has no <select> — only own rooms do.
+    fireEvent.click(screen.getByText('LOAD IVVY SPACES'))
+    await waitFor(() => expect(screen.getAllByRole('combobox').length).toBe(1))
+    expect(screen.getByText('MAPPED TO SPACE #8')).toBeTruthy()
+  })
+
+  it('labels an unmapped shared-in room by its owner', async () => {
+    setup((call) => {
+      if (call.url.startsWith('/api/admin/ivvy/rooms')) {
+        return {
+          body: {
+            canEdit: true,
+            rooms: [
+              {
+                id: 'a2',
+                name: 'SHARED ROOM',
+                ivvySpaceId: null,
+                shared: true,
+                colour: null,
+                ownerVenueId: 'v2',
+                ownerVenueName: 'VENUE TWO',
+              },
+            ],
+            spaces: null,
+            spaceError: null,
+          },
+        }
+      }
+      return defaults(call)
+    })
+    render(<IvvySettingsClient role="ADMIN" venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('NOT MAPPED BY VENUE TWO')).toBeTruthy())
+    expect(screen.getByText('SHARED FROM VENUE TWO')).toBeTruthy()
   })
 
   it('hints to load iVvy spaces, then lists the unmapped ones', async () => {

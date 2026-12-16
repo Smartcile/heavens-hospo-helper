@@ -20,6 +20,8 @@ interface RoomRow {
   ivvySpaceId: number | null
   shared: boolean
   colour: string | null
+  ownerVenueId: string
+  ownerVenueName: string | null
   /** Component rooms when this room is a combination (#304). */
   components: Array<{ id: string; name: string }>
 }
@@ -46,6 +48,7 @@ export async function GET(req: NextRequest) {
       venueId: true,
       ivvySpaceId: true,
       colour: true,
+      venue: { select: { name: true } },
       components: {
         where: { deletedAt: null, componentArea: { deletedAt: null } },
         orderBy: { sortOrder: 'asc' },
@@ -58,11 +61,14 @@ export async function GET(req: NextRequest) {
     return {
       id: a.id,
       name: a.name,
-      // #353: the iVvy room map is the owner's integration detail — a receiving
-      // venue sees the shared room but not which iVvy space it maps to.
-      ivvySpaceId: shared ? null : a.ivvySpaceId,
+      // #456 (narrowing #353): a receiving venue sees the owner's iVvy space
+      // mapping READ-ONLY so it does not have to re-map the room. Credentials
+      // and the iVvy venue id stay owner-only; PUT still only writes own rooms.
+      ivvySpaceId: a.ivvySpaceId,
       shared,
       colour: a.colour,
+      ownerVenueId: a.venueId,
+      ownerVenueName: a.venue?.name ?? null,
       components: (a.components ?? []).map((link) => link.componentArea),
     }
   })
@@ -160,6 +166,38 @@ export async function PUT(req: NextRequest) {
   })
   const ownedIds = new Set(owned.map((a) => a.id))
   const allowed = updates.filter((u) => ownedIds.has(u.areaId))
+
+  // A visible shared-in room already has its owner's iVvy mapping applied to
+  // both calendars — mapping the same space here would import it a second time
+  // (#456). Reject before writing anything.
+  const requestedSpaceIds = [
+    ...new Set(
+      allowed
+        .map((u) => u.ivvySpaceId)
+        .filter((id): id is number => typeof id === 'number'),
+    ),
+  ]
+  if (requestedSpaceIds.length > 0) {
+    const sharedMapped = await prisma.area.findMany({
+      where: {
+        deletedAt: null,
+        ivvySpaceId: { in: requestedSpaceIds },
+        venueId: { not: scoped.venueId },
+        ...(await areaScopeWhereForVenue(scoped.venueId)),
+      },
+      select: { name: true, ivvySpaceId: true, venue: { select: { name: true } } },
+    })
+    const conflict = sharedMapped.find((a) => typeof a.ivvySpaceId === 'number')
+    if (conflict) {
+      const owner = conflict.venue?.name
+      return NextResponse.json(
+        {
+          error: `SPACE #${conflict.ivvySpaceId} IS ALREADY MAPPED TO ${conflict.name}${owner ? ` (${owner})` : ''}`,
+        },
+        { status: 409 },
+      )
+    }
+  }
 
   // `@@unique([venueId, ivvySpaceId])` makes a direct swap collide (A→B while
   // B still holds B). Clear the affected rows first, then apply every mapping

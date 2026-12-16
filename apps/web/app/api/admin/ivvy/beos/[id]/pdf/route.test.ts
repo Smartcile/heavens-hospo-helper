@@ -11,6 +11,7 @@ const { getServerSession, prisma } = vi.hoisted(() => ({
     staffPermission: { findUnique: vi.fn() },
     ivvyBeo: { findFirst: vi.fn() },
     calendarEvent: { count: vi.fn() },
+    areaVenue: { findMany: vi.fn() },
   },
 }))
 
@@ -62,6 +63,7 @@ beforeEach(() => {
   prisma.staffPermission.findUnique.mockResolvedValue(null)
   prisma.ivvyBeo.findFirst.mockResolvedValue(BEO)
   prisma.calendarEvent.count.mockResolvedValue(1)
+  prisma.areaVenue.findMany.mockResolvedValue([])
 })
 
 afterEach(() => {
@@ -97,5 +99,13 @@ describe('GET /api/admin/ivvy/beos/[id]/pdf', () => {
     getServerSession.mockResolvedValue(MANAGER)
     prisma.calendarEvent.count.mockResolvedValue(0)
     expect((await GET(get(), params())).status).toBe(403)
+  })
+
+  it('allows a manager when the booking is visible through a shared-in room (#456)', async () => {
+    getServerSession.mockResolvedValue(MANAGER)
+    prisma.calendarEvent.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1)
+    const res = await GET(get(), params())
+    expect(res.status).toBe(200)
+    expect(prisma.calendarEvent.count).toHaveBeenCalledTimes(2)
   })
 })

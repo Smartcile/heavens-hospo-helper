@@ -226,6 +226,42 @@ describe('PUT /api/admin/areas/[id]', () => {
     })
   })
 
+  it('lets an owner-venue manager share with any live venue outside their session venues (#456)', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    prisma.venue.findMany.mockResolvedValue([{ id: 'v9' }])
+    prisma.area.update.mockResolvedValue({ id: 'a1' })
+
+    const res = await PUT(putRequest({ sharedVenueIds: ['v9'] }), params)
+
+    expect(res!.status).toBe(200)
+    expect(prisma.venue.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ['v9'] }, deletedAt: null, isActive: true },
+      select: { id: true },
+    })
+    expect(prisma.areaVenue.upsert).toHaveBeenCalledWith({
+      where: { areaId_venueId: { areaId: 'a1', venueId: 'v9' } },
+      update: { isOwner: false, deletedAt: null, isActive: true },
+      create: { areaId: 'a1', venueId: 'v9', isOwner: false },
+    })
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ scope: 'ROOMS', action: 'GRANT', targetVenueId: 'v9' }),
+      }),
+    )
+  })
+
+  it('still refuses an unknown or inactive share target', async () => {
+    prisma.venue.findMany.mockResolvedValue([])
+
+    const res = await PUT(putRequest({ sharedVenueIds: ['v9'] }), params)
+
+    expect(res!.status).toBe(422)
+    expect((await res!.json()).error).toBe('ONE OR MORE VENUES ARE UNKNOWN OR INACTIVE')
+    expect(prisma.area.update).not.toHaveBeenCalled()
+  })
+
   it('replaces the component set and revives a re-added link by its unique key', async () => {
     prisma.area.findMany.mockResolvedValue([
       { id: 'c1', name: 'MAIN DINING', isActive: true, components: [] },

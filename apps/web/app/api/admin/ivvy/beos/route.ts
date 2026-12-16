@@ -22,8 +22,6 @@ export async function GET(req: NextRequest) {
   }
 
   const canEdit = await canAccess(session, req, 'events.events.edit')
-  const canImport = canEdit
-  const canRefresh = canEdit
 
   let panel = await ivvyBookingPanel(scoped.venueId, bookingId)
   if (!panel) {
@@ -32,6 +30,12 @@ export async function GET(req: NextRequest) {
       { status: 404 },
     )
   }
+
+  // A booking visible only through a room shared into this venue is read-only:
+  // the owner's cached BEOs are shown and may be imported into this venue's
+  // planner, but never re-fetched from iVvy (#456).
+  const canImport = canEdit
+  const canRefresh = canEdit && !panel.sharedRoom
 
   let refreshErrors: string[] = []
   if (req.nextUrl.searchParams.get('refresh') === '1') {

@@ -327,6 +327,37 @@ describe('GET /api/admin/calendar — room clash marker (#306)', () => {
     })
     expect(blockout).toMatchObject({ ivvyBookingId: null, blockout: true })
   })
+
+  it('keeps ivvyBookingId on a shared-room IVVY event while redacting the rest (#456)', async () => {
+    prisma.calendarEvent.findMany.mockResolvedValue([
+      {
+        ...IVVY,
+        id: 'ce-shared',
+        venueId: 'v2',
+        feedId: 'feed-src',
+        uid: 'ivvy-session-77-902',
+        title: 'OWNER WEDDING',
+        description: 'PRIVATE NOTES',
+        location: 'BACK ENTRANCE',
+        pdfPath: '/uploads/beo.pdf',
+        pdfUrl: 'https://example.test/beo.pdf',
+        area: { id: 'a-shared', name: 'SHARED ROOM', colour: null },
+      },
+    ])
+
+    const body = await (await GET(req())).json()
+    const event = body.days['2026-11-12'].events[0] as Record<string, unknown>
+    expect(event).toMatchObject({
+      id: 'ce-shared',
+      title: 'OWNER WEDDING',
+      sharedRoom: true,
+      ivvyBookingId: 77,
+      blockout: false,
+    })
+    for (const key of ['description', 'location', 'pdfPath', 'pdfUrl', 'uid']) {
+      expect(event).not.toHaveProperty(key)
+    }
+  })
 })
 
 describe('GET /api/admin/calendar — licence expiries (#341)', () => {

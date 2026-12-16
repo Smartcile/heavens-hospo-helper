@@ -48,11 +48,13 @@ describe('shared-room event contract', () => {
       'description',
       'location',
       'uid',
-      'ivvyBookingId',
     ]) {
       expect(redacted).not.toHaveProperty(field)
     }
+    // #456: the iVvy booking id stays so the receiving venue's BEO button works.
+    expect(redacted.ivvyBookingId).toBe(42)
     expect(SHARED_ROOM_EVENT_REDACTED_FIELDS).toContain('staffing')
+    expect(SHARED_ROOM_EVENT_REDACTED_FIELDS).not.toContain('ivvyBookingId')
   })
 
   it('leaves the owner payload untouched', () => {
