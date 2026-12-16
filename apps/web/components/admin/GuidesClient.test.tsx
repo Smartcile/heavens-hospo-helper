@@ -462,11 +462,11 @@ describe('GuidesClient', () => {
     const input = screen.getByPlaceholderText('+ ADD DEPARTMENT / SECTION / ROLE')
     fireEvent.focus(input)
     // The picker option is a button (the native department <select> option is not).
-    fireEvent.click(screen.getByRole('button', { name: 'BAR' }))
+    fireEvent.click(screen.getByRole('option', { name: 'BAR' }))
 
     // Reopening the picker no longer offers BAR — it's already added.
     fireEvent.focus(input)
-    expect(screen.queryAllByRole('button', { name: 'BAR' })).toHaveLength(0)
+    expect(screen.queryAllByRole('option', { name: 'BAR' })).toHaveLength(0)
 
     // And the audience is actually saved.
     fireEvent.change(screen.getByPlaceholderText('HOW TO CLEAN THE COFFEE MACHINE'), {

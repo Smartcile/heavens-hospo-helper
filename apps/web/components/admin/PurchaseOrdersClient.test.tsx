@@ -68,11 +68,12 @@ function mockFetch() {
   }) as unknown as typeof fetch
 }
 
-async function waitForOptions(label: string) {
-  await waitFor(() => {
-    const select = screen.getByLabelText(label) as HTMLSelectElement
-    expect(select.querySelectorAll('option').length).toBeGreaterThan(1)
-  })
+async function pick(label: string, query: string, optionName: string) {
+  const input = screen.getByLabelText(label)
+  fireEvent.focus(input)
+  if (query) fireEvent.change(input, { target: { value: query } })
+  fireEvent.click(await screen.findByRole('option', { name: optionName }))
+  expect((input as HTMLInputElement).value).toBe(optionName)
 }
 
 describe('PurchaseOrdersClient', () => {
@@ -91,12 +92,10 @@ describe('PurchaseOrdersClient', () => {
     render(<PurchaseOrdersClient role="MANAGER" sessionVenueId="v1" />)
 
     fireEvent.click(screen.getByText('+ NEW PO'))
-    await waitForOptions('PO SUPPLIER')
-    await waitForOptions('PO ITEM 1')
+    await pick('PO SUPPLIER', 'ACM', 'ACME FOODS')
+    await pick('PO ITEM 1', 'FLO', 'FLOUR · KG')
 
-    fireEvent.change(screen.getByLabelText('PO SUPPLIER'), { target: { value: 's1' } })
     fireEvent.change(screen.getByLabelText('PO NUMBER'), { target: { value: 'PO-9' } })
-    fireEvent.change(screen.getByLabelText('PO ITEM 1'), { target: { value: 'i1' } })
     fireEvent.change(screen.getByLabelText('PO QTY 1'), { target: { value: '2' } })
 
     fireEvent.click(screen.getByText('SAVE PO'))

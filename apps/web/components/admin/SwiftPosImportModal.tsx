@@ -9,6 +9,7 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
+import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Select } from '@/components/ui/Select'
 import { pushToast } from '@/components/ui/Toast'
 import { MAX_BULK_LINKS, codeKey } from '@/lib/swiftpos-link-planner'
@@ -275,12 +276,12 @@ export function SwiftPosImportModal({
 
         {needsCategory && (
           <div className="border border-grey-mid p-3 space-y-2">
-            <Select
+            <SearchSelect
               aria-label="INVENTORY CATEGORY FOR STOCK ITEMS"
               label="INVENTORY CATEGORY FOR STOCK ITEMS"
               value={categoryId}
-              onChange={(e) => {
-                setCategoryId(e.target.value)
+              onChange={(v) => {
+                setCategoryId(v)
                 setCategoryTouched(true)
                 clearServerFeedback()
               }}

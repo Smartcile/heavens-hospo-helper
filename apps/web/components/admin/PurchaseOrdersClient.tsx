@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
+import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { getActiveVenueId } from '@/lib/active-venue'
@@ -598,11 +599,11 @@ export function PurchaseOrdersClient({
       >
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Select
+            <SearchSelect
               label="SUPPLIER"
               aria-label="PO SUPPLIER"
               value={draftSupplierId}
-              onChange={(e) => setDraftSupplierId(e.target.value)}
+              onChange={setDraftSupplierId}
               options={suppliers.map((s) => ({ value: s.id, label: s.name }))}
               placeholder="CHOOSE SUPPLIER"
             />
@@ -639,15 +640,13 @@ export function PurchaseOrdersClient({
             {draftLines.map((line, index) => (
               <div key={line.key} className="grid grid-cols-12 gap-2 items-end">
                 <div className="col-span-12 md:col-span-4">
-                  <Select
+                  <SearchSelect
                     label={index === 0 ? 'ITEM' : undefined}
                     aria-label={`PO ITEM ${index + 1}`}
                     value={line.inventoryItemId}
-                    onChange={(e) => pickItem(line.key, e.target.value)}
-                    options={[
-                      { value: '', label: 'NO ITEM (FREE TEXT)' },
-                      ...items.map((item) => ({ value: item.id, label: `${item.name} · ${item.unit}` })),
-                    ]}
+                    onChange={(v) => pickItem(line.key, v)}
+                    options={items.map((item) => ({ value: item.id, label: `${item.name} · ${item.unit}` }))}
+                    placeholder="NO ITEM (FREE TEXT)"
                   />
                 </div>
                 <div className="col-span-12 md:col-span-3">

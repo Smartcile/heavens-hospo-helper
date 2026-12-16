@@ -10,7 +10,7 @@ import { AllergenPicker } from '@/components/ui/AllergenPicker'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
-import { Select } from '@/components/ui/Select'
+import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Textarea } from '@/components/ui/Textarea'
 import { pushToast } from '@/components/ui/Toast'
 import type { SwiftPosImportContext } from '@/components/admin/SwiftPosImportModal'
@@ -220,15 +220,13 @@ export function SwiftPosCreateProductModal({
             value={price}
             onChange={(e) => setPrice(e.target.value)}
           />
-          <Select
+          <SearchSelect
             aria-label="ATTACH RECIPE"
             label="ATTACH RECIPE (OPTIONAL)"
             value={recipeId}
-            onChange={(e) => setRecipeId(e.target.value)}
-            options={[
-              { value: '', label: 'NO RECIPE' },
-              ...importContext.recipes.map((r) => ({ value: r.id, label: r.name })),
-            ]}
+            onChange={setRecipeId}
+            options={importContext.recipes.map((r) => ({ value: r.id, label: r.name }))}
+            placeholder="NO RECIPE"
           />
         </div>
 

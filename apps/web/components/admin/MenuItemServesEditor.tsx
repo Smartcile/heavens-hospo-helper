@@ -8,6 +8,7 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
+import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Select } from '@/components/ui/Select'
 import { pushToast } from '@/components/ui/Toast'
 import { SERVE_METHODS, SERVE_METHOD_LABELS, type ServeMethod } from '@/lib/menu-serves'
@@ -186,20 +187,22 @@ export function MenuItemServesEditor({
           </div>
 
           {s.targetType === 'RECIPE' ? (
-            <Select
+            <SearchSelect
               label="RECIPE"
               value={s.recipeId}
-              onChange={(e) => patch(i, { recipeId: e.target.value })}
-              options={[{ value: '', label: '— PICK A RECIPE —' }, ...recipes.map((r) => ({ value: r.id, label: r.name }))]}
+              onChange={(v) => patch(i, { recipeId: v })}
+              options={recipes.map((r) => ({ value: r.id, label: r.name }))}
+              placeholder="— PICK A RECIPE —"
             />
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-1">
-                <Select
+                <SearchSelect
                   label="STOCK ITEM"
                   value={s.inventoryItemId}
-                  onChange={(e) => patch(i, { inventoryItemId: e.target.value })}
-                  options={[{ value: '', label: '— PICK —' }, ...invItems.map((it) => ({ value: it.id, label: it.name }))]}
+                  onChange={(v) => patch(i, { inventoryItemId: v })}
+                  options={invItems.map((it) => ({ value: it.id, label: it.name }))}
+                  placeholder="— PICK —"
                 />
               </div>
               <Input
@@ -209,11 +212,12 @@ export function MenuItemServesEditor({
                 onChange={(e) => patch(i, { qty: e.target.value })}
                 placeholder="400"
               />
-              <Select
+              <SearchSelect
                 label="UNIT"
                 value={s.uomId}
-                onChange={(e) => patch(i, { uomId: e.target.value })}
-                options={[{ value: '', label: '— PICK —' }, ...uoms.map((u) => ({ value: u.id, label: u.name }))]}
+                onChange={(v) => patch(i, { uomId: v })}
+                options={uoms.map((u) => ({ value: u.id, label: u.name }))}
+                placeholder="— PICK —"
               />
             </div>
           )}

@@ -56,6 +56,64 @@ describe('MenuItemsClient', () => {
       expect(body.name).toBe('FISH & CHIPS')
     })
   })
+
+  it('filters the attach-recipe picker, picks a recipe and saves its id', async () => {
+    const fetchMock = vi.mocked(global.fetch)
+    render(<MenuItemsClient sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('FISH & CHIPS')).toBeTruthy())
+    fireEvent.click(screen.getByText('FISH & CHIPS'))
+    await waitFor(() => expect(screen.getByDisplayValue('FISH & CHIPS')).toBeTruthy())
+
+    const picker = screen.getByLabelText('ATTACH RECIPE (OPTIONAL)')
+    fireEvent.focus(picker)
+    fireEvent.change(picker, { target: { value: 'BAT' } })
+    fireEvent.click(screen.getByRole('option', { name: 'BATTER' }))
+    expect((picker as HTMLInputElement).value).toBe('BATTER')
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) => String(url) === '/api/admin/menu-items/m1' && init?.method === 'PUT',
+      )
+      expect(put).toBeDefined()
+      const body = JSON.parse(String((put![1] as RequestInit).body))
+      expect(body.recipeId).toBe('r1')
+    })
+  })
+
+  it('clears the attached recipe back to recipeId: null', async () => {
+    vi.mocked(global.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/menu-items') && init?.method === 'PUT') return json({ ...ITEM })
+      if (url.startsWith('/api/admin/menu-items')) {
+        return json([{ ...ITEM, recipeId: 'r1', recipe: { id: 'r1', name: 'BATTER' } }])
+      }
+      if (url.startsWith('/api/admin/recipes')) return json([{ id: 'r1', name: 'BATTER' }])
+      return json([])
+    })
+    const fetchMock = vi.mocked(global.fetch)
+    render(<MenuItemsClient sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('FISH & CHIPS')).toBeTruthy())
+    fireEvent.click(screen.getByText('FISH & CHIPS'))
+    await waitFor(() => expect(screen.getByDisplayValue('FISH & CHIPS')).toBeTruthy())
+
+    const picker = screen.getByLabelText('ATTACH RECIPE (OPTIONAL)')
+    expect((picker as HTMLInputElement).value).toBe('BATTER')
+    fireEvent.click(screen.getByRole('button', { name: 'CLEAR' }))
+    expect((picker as HTMLInputElement).value).toBe('')
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) => String(url) === '/api/admin/menu-items/m1' && init?.method === 'PUT',
+      )
+      expect(put).toBeDefined()
+      const body = JSON.parse(String((put![1] as RequestInit).body))
+      expect(body.recipeId).toBeNull()
+    })
+  })
 })
 
 describe('MenuItemsClient — ALL VENUES', () => {

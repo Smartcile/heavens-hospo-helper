@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
-import { Select } from '@/components/ui/Select'
+import { SearchSelect } from '@/components/ui/SearchSelect'
 import { pushToast } from '@/components/ui/Toast'
 import {
   MAX_BULK_LINKS,
@@ -230,10 +230,10 @@ export function SwiftPosBulkLinkModal({
                   </div>
 
                   <div className="min-w-[16rem] flex-[2] space-y-1">
-                    <Select
+                    <SearchSelect
                       aria-label={`LOCAL PRODUCT FOR ${row.inventoryCode}`}
                       value={picked}
-                      onChange={(e) => handlePick(row.inventoryCode, e.target.value)}
+                      onChange={(v) => handlePick(row.inventoryCode, v)}
                       options={itemOptions}
                       placeholder="CHOOSE LOCAL PRODUCT"
                       className="w-full"

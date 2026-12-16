@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
-import { Select } from '@/components/ui/Select'
+import { SearchSelect } from '@/components/ui/SearchSelect'
 import { pushToast } from '@/components/ui/Toast'
 import { SwiftPosBulkLinkModal } from '@/components/admin/SwiftPosBulkLinkModal'
 import { SwiftPosCreateProductModal } from '@/components/admin/SwiftPosCreateProductModal'
@@ -317,10 +317,10 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
               className="flex-1 min-w-[14rem]"
             />
             <div className="min-w-[14rem]">
-              <Select
+              <SearchSelect
                 aria-label="FILTER BY CATEGORY"
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
+                onChange={(v) => setCategory(v || 'ALL')}
                 options={categories}
               />
             </div>
@@ -410,10 +410,10 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
                                     </div>
                                   ) : (
                                     <div className="flex flex-wrap items-center gap-1.5">
-                                      <Select
+                                      <SearchSelect
                                         aria-label={`LOCAL PRODUCT FOR ${row.inventoryCode}`}
                                         value={value}
-                                        onChange={(e) => setSelected({ ...selected, [row.inventoryCode]: e.target.value })}
+                                        onChange={(v) => setSelected({ ...selected, [row.inventoryCode]: v })}
                                         options={itemOptions}
                                         placeholder="CHOOSE PRODUCT"
                                         className="min-w-[12rem]"

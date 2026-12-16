@@ -121,7 +121,10 @@ describe('SwiftPosCreateProductModal', () => {
     fireEvent.change(screen.getByLabelText('SHORT DESCRIPTION'), {
       target: { value: 'Crisp pilsner' },
     })
-    fireEvent.change(screen.getByLabelText('ATTACH RECIPE'), { target: { value: 'r1' } })
+    const recipePicker = screen.getByLabelText('ATTACH RECIPE')
+    fireEvent.focus(recipePicker)
+    fireEvent.change(recipePicker, { target: { value: 'SAUCE' } })
+    fireEvent.click(screen.getByRole('option', { name: 'HOUSE SAUCE' }))
     fireEvent.click(screen.getByRole('button', { name: 'SAVE & LINK' }))
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))

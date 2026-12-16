@@ -103,4 +103,103 @@ describe('SearchSelect', () => {
     fireEvent.click(getByText('×'))
     expect(onChange).toHaveBeenCalledWith('')
   })
+
+  it('exposes combobox / listbox / option roles and aria-expanded', () => {
+    const { getByLabelText, getByRole, queryByRole } = render(
+      <SearchSelect options={options} value="a" onChange={() => {}} label="PICK ONE" />,
+    )
+    const input = getByLabelText('PICK ONE')
+    expect(input.getAttribute('role')).toBe('combobox')
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+    expect(queryByRole('listbox')).toBeNull()
+
+    fireEvent.focus(input)
+    expect(input.getAttribute('aria-expanded')).toBe('true')
+    const listbox = getByRole('listbox')
+    expect(input.getAttribute('aria-controls')).toBe(listbox.id)
+    const opts = getByRole('listbox').querySelectorAll('[role="option"]')
+    expect(opts).toHaveLength(2)
+    expect(opts[0].getAttribute('aria-selected')).toBe('true')
+    expect(opts[1].getAttribute('aria-selected')).toBe('false')
+    expect(opts[0].getAttribute('tabindex')).toBe('-1')
+    expect(input.getAttribute('aria-activedescendant')).toBe(opts[0].id)
+  })
+
+  it('renders a visible label associated via getByLabelText and accepts aria-label', () => {
+    const first = render(<SearchSelect options={options} value="" onChange={() => {}} label="YIELD UNIT" />)
+    expect(first.getByLabelText('YIELD UNIT')).toBeTruthy()
+
+    const second = render(<SearchSelect options={options} value="" onChange={() => {}} aria-label="INGREDIENT PICKER" />)
+    expect(second.getByLabelText('INGREDIENT PICKER')).toBeTruthy()
+  })
+
+  it('navigates with ArrowDown / ArrowUp and selects with Enter', () => {
+    const onChange = vi.fn()
+    const { getByLabelText, queryByRole } = render(
+      <SearchSelect options={options} value="" onChange={onChange} aria-label="PICK" />,
+    )
+    const input = getByLabelText('PICK')
+    fireEvent.focus(input)
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).toHaveBeenCalledWith('b')
+    expect(queryByRole('listbox')).toBeNull()
+  })
+
+  it('supports Home and End keys', () => {
+    const onChange = vi.fn()
+    const { getByLabelText } = render(
+      <SearchSelect options={options} value="" onChange={onChange} aria-label="PICK" />,
+    )
+    const input = getByLabelText('PICK')
+    fireEvent.focus(input)
+    fireEvent.keyDown(input, { key: 'End' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).toHaveBeenLastCalledWith('b')
+    fireEvent.focus(input)
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Home' })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).toHaveBeenLastCalledWith('a')
+  })
+
+  it('closes on Escape and Tab without selecting', () => {
+    const onChange = vi.fn()
+    const { getByLabelText, queryByRole } = render(
+      <SearchSelect options={options} value="" onChange={onChange} aria-label="PICK" />,
+    )
+    const input = getByLabelText('PICK')
+    fireEvent.focus(input)
+    expect(queryByRole('listbox')).toBeTruthy()
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(queryByRole('listbox')).toBeNull()
+
+    fireEvent.focus(input)
+    expect(queryByRole('listbox')).toBeTruthy()
+    fireEvent.keyDown(input, { key: 'Tab' })
+    expect(queryByRole('listbox')).toBeNull()
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('gives the clear button type=button and an accessible name', () => {
+    const onChange = vi.fn()
+    const { getByRole } = render(<SearchSelect options={options} value="a" onChange={onChange} />)
+    const clear = getByRole('button', { name: 'CLEAR' })
+    expect(clear.getAttribute('type')).toBe('button')
+    fireEvent.click(clear)
+    expect(onChange).toHaveBeenCalledWith('')
+  })
+
+  it('stays inert when disabled (no dropdown and no clear button)', () => {
+    const { getByLabelText, queryByRole } = render(
+      <SearchSelect options={options} value="a" onChange={() => {}} aria-label="PICK" disabled />,
+    )
+    const input = getByLabelText('PICK')
+    fireEvent.focus(input)
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(queryByRole('listbox')).toBeNull()
+    expect(queryByRole('button', { name: 'CLEAR' })).toBeNull()
+  })
 })

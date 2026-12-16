@@ -9,7 +9,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
-import { Select } from '@/components/ui/Select'
+import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Textarea } from '@/components/ui/Textarea'
 import { pushToast } from '@/components/ui/Toast'
 import type { SwiftPosImportContext } from '@/components/admin/SwiftPosImportModal'
@@ -130,23 +130,34 @@ export function SwiftPosCreateRecipeModal({
     { enabled: isOpen && ready },
   )
 
-  const targetOptions = useMemo(
-    () => [
-      ...inventoryItems.map((item) => ({
-        value: `inventory:${item.id}`,
-        label: `STOCK — ${item.name}`,
-      })),
-      ...recipes.map((recipe) => ({
-        value: `recipe:${recipe.id}`,
-        label: `RECIPE — ${recipe.name}`,
-      })),
-      ...pantryRefs.map((ref) => ({
-        value: `pantry:${ref.id}`,
-        label: `PANTRY — ${ref.name}`,
-      })),
-    ],
+  const targetGroups = useMemo(
+    () =>
+      [
+        {
+          label: 'STOCK',
+          options: inventoryItems.map((item) => ({
+            value: `inventory:${item.id}`,
+            label: item.name,
+          })),
+        },
+        {
+          label: 'RECIPE',
+          options: recipes.map((recipe) => ({
+            value: `recipe:${recipe.id}`,
+            label: recipe.name,
+          })),
+        },
+        {
+          label: 'PANTRY',
+          options: pantryRefs.map((ref) => ({
+            value: `pantry:${ref.id}`,
+            label: ref.name,
+          })),
+        },
+      ].filter((group) => group.options.length > 0),
     [inventoryItems, recipes, pantryRefs],
   )
+  const targetCount = inventoryItems.length + recipes.length + pantryRefs.length
 
   function uomOptionsForTarget(): { value: string; label: string }[] {
     const target = parseTarget(newTargetKey)
@@ -375,11 +386,11 @@ export function SwiftPosCreateRecipeModal({
             value={yieldQty}
             onChange={(e) => setYieldQty(e.target.value)}
           />
-          <Select
+          <SearchSelect
             aria-label="YIELD UNIT"
             label="YIELD UNIT"
             value={yieldUnitId}
-            onChange={(e) => setYieldUnitId(e.target.value)}
+            onChange={setYieldUnitId}
             options={yieldUnitOptions}
             placeholder="YIELD UNIT"
           />
@@ -443,19 +454,19 @@ export function SwiftPosCreateRecipeModal({
             </div>
           )}
 
-          {targetOptions.length === 0 ? (
+          {targetCount === 0 ? (
             <p className="font-mono text-2xs uppercase text-grey-light">
               NO INGREDIENTS, RECIPES OR PANTRY ITEMS AVAILABLE YET — SAVE AND ADD THEM LATER.
             </p>
           ) : (
             <div className="flex flex-wrap items-end gap-2">
               <div className="flex-1 min-w-[12rem]">
-                <Select
+                <SearchSelect
                   aria-label="INGREDIENT TO ADD"
                   label="ADD INGREDIENT"
                   value={newTargetKey}
-                  onChange={(e) => selectNewTarget(e.target.value)}
-                  options={targetOptions}
+                  onChange={selectNewTarget}
+                  groups={targetGroups}
                   placeholder="CHOOSE INGREDIENT / RECIPE / PANTRY"
                 />
               </div>
@@ -470,11 +481,11 @@ export function SwiftPosCreateRecipeModal({
                 />
               </div>
               <div className="w-32">
-                <Select
+                <SearchSelect
                   aria-label="INGREDIENT UNIT"
                   label="UNIT"
                   value={newUomId}
-                  onChange={(e) => setNewUomId(e.target.value)}
+                  onChange={setNewUomId}
                   options={uomOptionsForTarget()}
                   placeholder="UOM"
                 />

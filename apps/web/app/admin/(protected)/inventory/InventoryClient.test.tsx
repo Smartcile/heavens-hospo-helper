@@ -120,3 +120,91 @@ describe('InventoryClient — density capture', () => {
     expect(screen.getByText(/This item is still in use \(3 links\)/)).toBeTruthy()
   })
 })
+
+describe('InventoryClient — searchable pickers', () => {
+  beforeEach(() => {
+    putBody = null
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const categories = [
+      { id: 'c-food', name: 'FOOD', isBuiltIn: false, venueId: null, tab: 'FOOD', showDeepFields: true, showEquipmentFields: true },
+      { id: 'c-bev', name: 'BEVERAGE', isBuiltIn: false, venueId: null, tab: 'BEVERAGE', showDeepFields: true, showEquipmentFields: false },
+    ]
+    const item = {
+      ...FLOUR,
+      category: { id: 'c-food', name: 'FOOD', tab: 'FOOD' },
+    }
+    vi.spyOn(global, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const json = (data: unknown) => Promise.resolve({ ok: true, json: async () => data } as Response)
+      if (url.includes('/api/admin/inventory/categories')) return json(categories)
+      if (url.includes('/api/admin/uoms')) {
+        return json([
+          { id: 'u-ea', name: 'EACH', baseUnit: 'ea' },
+          { id: 'u-kg', name: 'KG', baseUnit: 'kg' },
+        ])
+      }
+      if (url.includes('/api/admin/suppliers')) {
+        return json([
+          { id: 's-acme', name: 'ACME FOODS' },
+          { id: 's-bid', name: 'BIDFOOD' },
+        ])
+      }
+      if (url.includes('/api/admin/sections')) {
+        return json([{ id: 'sec1', name: 'BAR', department: { id: 'd1', name: 'FOH' } }])
+      }
+      if (url.includes('/api/admin/inventory/') && method === 'PUT') {
+        putBody = JSON.parse(String(init?.body))
+        return json({})
+      }
+      if (url.includes('/api/admin/stock/hierarchy')) return json({ sections: [] })
+      if (url.includes('/api/admin/inventory')) return json([item])
+      return json([])
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('filters category, UOM and supplier pickers and saves the picked values', async () => {
+    render(<InventoryClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'FOOD' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'FOOD' }))
+    await waitFor(() => expect(screen.getAllByText(/^FLOUR - 00/).length).toBeGreaterThan(0))
+    const nameEl = screen.getAllByText(/^FLOUR - 00/).find((el) => el.textContent?.includes('CUSTOM'))
+    const row = nameEl?.closest('div')?.parentElement
+    expect(row).toBeTruthy()
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: 'EDIT' }))
+    await waitFor(() => expect(screen.getByText('DENSITY — CONVERTS VOLUME ↔ WEIGHT')).toBeTruthy())
+
+    const categoryPicker = screen.getByLabelText('CATEGORY')
+    expect((categoryPicker as HTMLInputElement).value).toBe('FOOD')
+    fireEvent.focus(categoryPicker)
+    fireEvent.change(categoryPicker, { target: { value: 'BEV' } })
+    expect(screen.getByRole('option', { name: 'BEVERAGE' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'FOOD' })).toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: 'BEVERAGE' }))
+    expect((categoryPicker as HTMLInputElement).value).toBe('BEVERAGE')
+
+    const countingPicker = screen.getByLabelText('COUNTING UOM')
+    fireEvent.focus(countingPicker)
+    fireEvent.change(countingPicker, { target: { value: 'KG' } })
+    fireEvent.click(screen.getByRole('option', { name: 'KG' }))
+    expect((countingPicker as HTMLInputElement).value).toBe('KG')
+
+    const supplierPicker = screen.getByLabelText('SUPPLIER')
+    fireEvent.focus(supplierPicker)
+    fireEvent.change(supplierPicker, { target: { value: 'BID' } })
+    expect(screen.getByRole('option', { name: 'BIDFOOD' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'ACME FOODS' })).toBeNull()
+    fireEvent.click(screen.getByRole('option', { name: 'BIDFOOD' }))
+    expect((supplierPicker as HTMLInputElement).value).toBe('BIDFOOD')
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => expect(putBody).toBeTruthy())
+    expect(putBody.categoryId).toBe('c-bev')
+    expect(putBody.countingUnitId).toBe('u-kg')
+    expect(putBody.supplierId).toBe('s-bid')
+  })
+})

@@ -3,7 +3,6 @@
 import { useEffect, useState, useRef } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
-import { Select } from '@/components/ui/Select'
 import { SearchSelect } from '@/components/ui/SearchSelect'
 import { ListBox, ListRow } from '@/components/ui/ListBox'
 import { Modal } from '@/components/ui/Modal'
@@ -438,8 +437,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                     <Input type="number" step="0.01" value={formYieldQty} onChange={(e) => setFormYieldQty(e.target.value)} />
                   </div>
                   <div className="col-span-1">
-                    <label className="font-mono text-xs uppercase text-grey-light block mb-1">YIELD UNIT</label>
-                    <Select value={formYieldUnitId} onChange={(e) => setFormYieldUnitId(e.target.value)}
+                    <SearchSelect label="YIELD UNIT" value={formYieldUnitId} onChange={setFormYieldUnitId}
                     options={uoms.map((u) => ({ value: u.id, label: u.name }))} placeholder="UOM" />
                   </div>
                   <div className="col-span-1">
@@ -506,7 +504,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                   </ListBox>
 
                   <div className="flex items-center gap-2">
-                    <SearchSelect value={newItemId}                     onChange={(v) => {
+                    <SearchSelect aria-label="SEARCH INGREDIENT OR RECIPE" value={newItemId}                     onChange={(v) => {
                       setNewItemId(v)
                       if (v) {
                         const isRecipe = otherRecipes.some((r) => r.id === v)
@@ -527,7 +525,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                       groups={searchGroups} placeholder="SEARCH INGREDIENT OR RECIPE..." className="flex-1"
           footerAction={{ label: 'ADD INGREDIENT', onClick: () => { setIngredientError(''); setShowAddIngredient(true) } }} />
                     <Input type="number" step="0.01" value={newItemQty} onChange={(e) => setNewItemQty(e.target.value)} className="w-20" />
-                    <Select value={newItemUomId} onChange={(e) => setNewItemUomId(e.target.value)}
+                    <SearchSelect aria-label="INGREDIENT UNIT" value={newItemUomId} onChange={setNewItemUomId}
                       options={uomOptionsFor(uoms, newItemType === 'inventory' ? inventoryItems.find((i) => i.id === newItemId) : undefined)} placeholder="UOM" className="w-28" />
                     <Button size="sm" onClick={addLineItem} disabled={!newItemId || !newItemUomId}>+ ADD</Button>
                   </div>
@@ -573,9 +571,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                   <Input type="number" step="0.01" value={editLineQty} onChange={(e) => setEditLineQty(e.target.value)} />
                 </div>
                 <div>
-                  <label className="font-mono text-xs uppercase text-grey-light block mb-1">UNIT</label>
-                  <Select value={editLineUomId} onChange={(e) => {
-                    const next = e.target.value
+                  <SearchSelect label="UNIT" value={editLineUomId} onChange={(next) => {
                     const li = lineItems.find((x) => (x._clientId ?? x.id ?? '') === editingLineId)
                     const oldUom = uoms.find((u) => u.id === editLineUomId)
                     const newUom = uoms.find((u) => u.id === next)
@@ -609,13 +605,11 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
             <Input value={newIngredientName} onChange={(e) => setNewIngredientName(e.target.value.toUpperCase())} placeholder="INGREDIENT NAME" />
           </div>
           <div>
-            <label className="font-mono text-xs uppercase text-grey-light block mb-1">CATEGORY</label>
-            <Select value={newIngredientCatId} onChange={(e) => setNewIngredientCatId(e.target.value)}
+            <SearchSelect label="CATEGORY" value={newIngredientCatId} onChange={setNewIngredientCatId}
               options={categories.filter(c => c.tab === 'FOOD' || c.tab === 'BEVERAGE').map(c => ({ value: c.id, label: c.name }))} placeholder="SELECT CATEGORY" />
           </div>
           <div>
-            <label className="font-mono text-xs uppercase text-grey-light block mb-1">UNIT</label>
-            <Select value={newIngredientUomId} onChange={(e) => setNewIngredientUomId(e.target.value)}
+            <SearchSelect label="UNIT" value={newIngredientUomId} onChange={setNewIngredientUomId}
               options={uoms.map(u => ({ value: u.id, label: u.name }))} placeholder="SELECT UNIT" />
           </div>
           <div className="flex gap-2 pt-2">
