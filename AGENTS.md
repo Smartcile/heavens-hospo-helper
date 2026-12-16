@@ -6683,3 +6683,115 @@ governs claim windows and date keys.
   PARKING IN <VENUE>` and disable editing/reveal/health actions when shared;
   worker `WorkerParkingClient`/`WorkerStaffPlateCard` show a small shared-from
   note. Help `free-the-carpark` + `settings`, README, NAVIGATION updated.
+
+## 2026-12-16 BATCH — SHARED ROOMS, SWIFTPOS CLERK GROUPS, LOCATION FILTER, TOUCH CLOCK-OUTS (PR #474, #476, #478, #480)
+
+Four PRs merged after the #425–#475 batch. Schema additions are additive
+`prisma db push` only; no backfill or migration script. Read-only vendor calls
+only (no SwiftPOS/iVvy writes).
+
+### SwiftPOS unmatched clerks — ignore list + security groups (#444 — PR #474)
+
+Additive schema: `SwiftPosIgnoredClerk` (`venueId`, `clerkId`, `clerkName`
+snapshot, `reason`, `createdById`/`createdByName`, timestamps + soft delete,
+`@@unique([venueId, clerkId])` spanning soft-deleted rows, `@@index([venueId])`)
++ `Venue.swiftPosIgnoredClerks` relation, and `Venue.swiftPosClerkGroupMap
+Json?` (per-venue location → clerk security group mapping, consumed by
+#443). `SwiftPosStaffLinkEvent` action `IGNORE_CLERK | UNIGNORE_CLERK` (plain
+string, no enum). `lib/swiftpos-staff.ts`: optional `groupId`/`groupName` on
+`SwiftPosClerk` (tolerant camel/Pascal keys; old SwiftDOSnet builds →
+`UNGROUPED`; paired Smartcile/SwiftDOSnet#80), `IGNORED` status in
+`buildClerkRows` (removed before the suggestion ladder), `planBulkLinkPairs` /
+`diffClerks` exclude ignored clerks (raw snapshot still stored), helpers
+`ignoredClerkKeySet` / `isIgnoredClerkId` / `clerkGroupKey` / `clerkGroupLabel`
+/ `normaliseClerkGroupMap` / `summariseClerkGroups` / `filterClerksByGroup` /
+`filterClerksForLocations` (unmapped = all groups; ungrouped only unfiltered) /
+`buildClerkGroupOptions` / `suggestClerkGroupForLocation` /
+`findClerkGroupMapSuggestions`. Server: `loadIgnoredClerks`,
+`loadIgnoredClerkKeys`, `loadVenueClerkGroupMap`, `ignoreClerk` (revives the
+soft-deleted row in place), `unignoreClerk` (soft delete; 404 if not ignored),
+`saveClerkGroupMap`; ignore/unignore audited in `SwiftPosStaffLinkEvent` in the
+same transaction. `GET /api/admin/swiftpos/staff` adds `ignored`,
+`clerkGroupMap`, `locations`, per-row group fields; `POST` adds `IGNORE_CLERK` /
+`UNIGNORE_CLERK` / `SAVE_CLERK_GROUP_MAP` (guard `team.staff.edit`,
+venue-scoped). Ignored clerks are excluded everywhere unmatched/unlinked are
+counted/listed, applied AFTER the vendor caches so changes apply immediately:
+LIVE STAFF unlinked + timeclock unmatched (`loadIgnoredClerkKeys` read per
+request; clocks-only viewers with a location selection fetch lookups too),
+`classifyTimeClockReport` (`ignoredClerkIds`), sync run changes / NEW /
+bulk-link suggestions. UI (`SwiftPosStaffSync`): GROUP badge, group filter +
+`UNLINKED BY GROUP` breakdown, `IGNORE` (confirm + optional reason), `IGNORED
+(n)` section with `UNIGNORE`, location — clerk group mapping editor with
+`USE SUGGESTED` + `SAVE MAPPING`, `RECENT CHANGES` renders ignore/unignore
+events. Docs: `SOP-SWIFTPOS.md`, `NAVIGATION.md`, help
+`team-roster-availability` / `settings`.
+
+### Shared-in iVvy rooms + cached BEOs (#456 — PR #476)
+
+`GET /api/admin/ivvy/rooms` exposes `ownerVenueId` / `ownerVenueName` and the
+owner's `ivvySpaceId` read-only for shared rooms (narrowing #353 —
+never host/key/secret/ivvyVenueId); `PUT` stays own-rooms-only and 409s a space
+already mapped to a visible shared room (`SPACE #N IS ALREADY MAPPED TO <ROOM>
+(<OWNER>)`). `IvvySettingsClient` renders shared rows as `SHARED`, `SHARED FROM
+<OWNER>`, read-only `MAPPED TO SPACE #N` / `NOT MAPPED BY <OWNER>` text (no
+`<select>`); `syncIvvyVenue` keeps own-rooms-only import and excludes
+shared-mapped spaces from `unmappedSpaces`. Shared-room iVvy bookings resolve
+via `areaScopeWhereForVenue` in `ivvyBookingPanel` / `ivvyBookingInVenue` /
+`importIvvyBookingToEvent`: the panel returns `sharedRoom: true`, masks
+`contact` (`RESERVED`), reads cached `IvvyBeo` rows from the owner/cache venue,
+`canRefresh: false` (403 on `refresh=1`), and `IMPORT TO BEO PLANNER` is allowed
+(receiver-owned event on the shared room from the cached PDF, no iVvy call); the
+PDF route allows shared-room bookings for the receiving manager and keeps
+foreign-venue 403s. `redactSharedRoomEvent` keeps `ivvyBookingId` (still strips
+`uid`, `feedId`, `pdfPath`, `pdfUrl`, `description`, `location`, staffing/open
+shifts/shifts). Room sharing accepts any live venue target (owner check + ROOMS
+scope gate + audit kept) and the `RoomsPanel` share picker lists all live
+venues. `IvvyBeoPanel` shows the shared-room banner, masked contact, no
+refresh, import available. Docs: `README.md`, `NAVIGATION.md`, help
+`rooms-plans` / `settings`.
+
+### Shared dashboard SwiftPOS location filter (#443 — PR #478)
+
+Additive `Venue.swiftPosLocationIds String[] @default([])` (edited in Settings
+→ SWIFT POS → SALES → VENUE LOCATIONS; empty = all
+lookups; consumer-scoped for shared SwiftPOS) populates the shared
+`SwiftPosLocationFilter` bar on `/admin` (options from `GET
+/api/admin/dashboard/widgets` `swiftPosLocationOptions`, persisted per user in
+`Staff.dashboardLayout.settings.swiftposLocations.locations`, legacy
+`swiftposSales.locations` fallback). Repeated `location=` params
+(`Location_Number` 1—32767, dedupe/sort, max 16, strict 422) are
+accepted by `swiftpos/sales/summary` (incl. `groupBy=hour` and month-to-date
+`groupBy=day`), `dashboard/covers`, `dashboard/live-staff` and
+`swiftpos/dockets`; multi-select fans out one vendor call per location
+(concurrency 4 via `mapWithConcurrency`, per-selection caches, merge with
+partial/truncated propagation) and responses add `appliedLocations`. `SALES
+TODAY — BY LOCATION` rows/totals are restricted to the configured
+locations (`restrictGroupedSalesToLocations`; empty config = unchanged;
+truncated vendor page marks the subset partial/incomplete). `SWIFTPOS_SALES` /
+`SALES_PACE` scope sales while budget stays venue-wide; `COVERS` scopes POS
+covers while booked pax stays venue-wide; `LIVE_STAFF` scopes SwiftPOS clocks /
+clerk sales / unlinked clerks (ignored clerks + `swiftPosClerkGroupMap` filters
+apply; untagged SwiftPOS clocks stay with a note) while local HOSPO
+clocks/roster/cost stay venue-wide; `LIVE_DOCKETS` filters paid/straight by
+`Receipt.LocationNumber` with open dockets unfiltered + `OPEN DOCKETS NOT
+LOCATION-SCOPED` note (Smartcile/SwiftDOSnet#82); `DATA_HEALTH` shows
+`CONNECTION HEALTH — VENUE-WIDE` when filtered. Docs: `MENUS.md`,
+`NAVIGATION.md`, `SOP-SWIFTPOS.md`, help `dashboard` / `ops-orders-bookings`.
+Deploy: additive `prisma db push` only, no backfill.
+
+### Clocked-off Touch clocks awaiting commit (#445 — PR #480)
+
+`GET /api/admin/swiftpos/timeclock` + `lib/swiftpos-timeclock(.server).ts` parse
+the additive vendor `finished` list + `truncated.finished` from paired
+Smartcile/SwiftDOSnet#81 (`finishedSupported=false` when absent, so HHH
+tolerates old builds). `ClocksClient` renders a read-only `FINISHED —
+AWAITING COMMIT` list under `ON SHIFT NOW (SWIFTPOS)` (clock on/off, worked
+minutes with the NZ break rule, location/role, `LIVE`/`SNAPSHOT`, `AWAITING
+COMMIT`; never imported as `TimeClock`), with truncation and unsupported-build
+notes; unmatched FINISHED-source clerks keep the `FINISHED` label. Range rule =
+overlap (clockOn or clockOff venue-local day in range, for overnight shifts);
+dedupe by non-zero lowercased `ClockingGUID` against any committed row and local
+`TimeClock.swiftPosClockId` (finished GUIDs added to the same local lookup; no
+Touch-id vs committed-id comparisons); no-GUID rows flagged `NO GUID —
+MAY DUPLICATE` and deduped on normalised clerk + `clockOn`. No schema change;
+docs/help/README/NAVIGATION updated.
