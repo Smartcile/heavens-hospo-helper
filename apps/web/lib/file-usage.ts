@@ -7,7 +7,7 @@ import { prisma } from '@hospo-ops/db'
 // unique across the store). Soft-deleted rows do not count as usage.
 
 export interface FileUsage {
-  kind: 'template' | 'gift-card' | 'staff' | 'completion' | 'training-step' | 'guide-step' | 'inventory' | 'menu' | 'woo-image' | 'breach-notice'
+  kind: 'template' | 'gift-card' | 'staff' | 'completion' | 'training-step' | 'guide-step' | 'inventory' | 'menu' | 'woo-image' | 'breach-notice' | 'supplier-certificate'
   label: string
   ref: string
   id: string
@@ -21,7 +21,7 @@ function textListsContain(col: unknown, basename: string): boolean {
 
 /** Every active DB reference to one file (by basename). */
 export async function fileUsages(basename: string): Promise<FileUsage[]> {
-  const [templates, cards, staff, completions, trainingSteps, guideSteps, items, menus, breachNotices] = await Promise.all([
+  const [templates, cards, staff, completions, trainingSteps, guideSteps, items, menus, breachNotices, supplierCertificates] = await Promise.all([
     prisma.giftCardTemplate.findMany({
       where: { deletedAt: null },
       select: { id: true, name: true, filePath: true },
@@ -59,6 +59,13 @@ export async function fileUsages(basename: string): Promise<FileUsage[]> {
     prisma.breachNotice.findMany({
       where: { deletedAt: null },
       select: { id: true, numberplate: true, breachDate: true, attachmentUrls: true },
+    }),
+    // Live certificate rows only — a soft-deleted certificate keeps its file
+    // without blocking cleanup. A live row still blocks even if its supplier
+    // was soft-deleted (the row's filePath is still in use).
+    prisma.supplierCertificate.findMany({
+      where: { deletedAt: null, filePath: contains(basename) },
+      select: { id: true, title: true, filePath: true, supplier: { select: { name: true } } },
     }),
   ])
 
@@ -111,6 +118,16 @@ export async function fileUsages(basename: string): Promise<FileUsage[]> {
       })
     }
   }
+  for (const cert of supplierCertificates) {
+    if (cert.filePath && cert.filePath.endsWith(basename)) {
+      usages.push({
+        kind: 'supplier-certificate',
+        label: 'SUPPLIER CERTIFICATE',
+        ref: `${cert.supplier?.name || 'SUPPLIER REMOVED'} — ${cert.title}`,
+        id: cert.id,
+      })
+    }
+  }
   return usages
 }
 
@@ -124,7 +141,7 @@ export async function fileUsagesForNames(names: string[]): Promise<Record<string
     OR: clean.map((n) => ({ [field]: { contains: n } })),
   })
 
-  const [templates, cards, staff, completions, trainingSteps, guideSteps, items, menus, breachNotices] = await Promise.all([
+  const [templates, cards, staff, completions, trainingSteps, guideSteps, items, menus, breachNotices, supplierCertificates] = await Promise.all([
     prisma.giftCardTemplate.findMany({
       where: { deletedAt: null },
       select: { id: true, name: true, filePath: true },
@@ -160,6 +177,12 @@ export async function fileUsagesForNames(names: string[]): Promise<Record<string
     prisma.breachNotice.findMany({
       where: { deletedAt: null },
       select: { id: true, numberplate: true, breachDate: true, attachmentUrls: true },
+    }),
+    // Live certificate rows only (same policy as fileUsages). Row counts are
+    // small, so scan in memory like gift-card templates/cards.
+    prisma.supplierCertificate.findMany({
+      where: { deletedAt: null, filePath: { not: null } },
+      select: { id: true, title: true, filePath: true, supplier: { select: { name: true } } },
     }),
   ])
 
@@ -218,6 +241,17 @@ export async function fileUsagesForNames(names: string[]): Promise<Record<string
         label: 'BREACH NOTICE ATTACHMENT',
         ref: `${b.numberplate} ${b.breachDate.toISOString().slice(0, 10)}`,
         id: b.id,
+      })
+    }
+  }
+  for (const cert of supplierCertificates) {
+    const n = cert.filePath ? clean.find((x) => cert.filePath!.endsWith(x)) : undefined
+    if (n) {
+      (grouped[n] ??= []).push({
+        kind: 'supplier-certificate',
+        label: 'SUPPLIER CERTIFICATE',
+        ref: `${cert.supplier?.name || 'SUPPLIER REMOVED'} — ${cert.title}`,
+        id: cert.id,
       })
     }
   }
