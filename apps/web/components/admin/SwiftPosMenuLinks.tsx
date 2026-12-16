@@ -10,6 +10,8 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { pushToast } from '@/components/ui/Toast'
 import { SwiftPosBulkLinkModal } from '@/components/admin/SwiftPosBulkLinkModal'
+import { SwiftPosCreateProductModal } from '@/components/admin/SwiftPosCreateProductModal'
+import { SwiftPosCreateRecipeModal } from '@/components/admin/SwiftPosCreateRecipeModal'
 import {
   SwiftPosImportModal,
   type SwiftPosImportContext,
@@ -41,6 +43,7 @@ interface Payload {
   linkedCount: number
   unlinkedCount: number
   menuItems: MenuItemRef[]
+  canLink?: boolean
   import?: SwiftPosImportContext
 }
 
@@ -55,6 +58,8 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
   const [selected, setSelected] = useState<Record<string, string>>({})
   const [bulkOpen, setBulkOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [createProductRow, setCreateProductRow] = useState<ProductLinkRow | null>(null)
+  const [createRecipeRow, setCreateRecipeRow] = useState<ProductLinkRow | null>(null)
   const [unmatchedOpen, setUnmatchedOpen] = useState(true)
 
   const load = useCallback(async () => {
@@ -151,13 +156,20 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
   const importInfo: SwiftPosImportContext = data?.import ?? {
     canCreateRecipe: false,
     canCreateStock: false,
+    canCreateProduct: false,
     recipes: [],
     inventoryItems: [],
     categories: [],
+    uoms: [],
+    ingredientReferences: [],
   }
   const canImport = Boolean(
     data && (importInfo.canCreateRecipe || importInfo.canCreateStock),
   )
+  // The new create-and-link actions also require `ops.menus.edit`.
+  const canLink = data?.canLink === true
+  const canCreateProduct = canLink && importInfo.canCreateProduct === true
+  const canCreateRecipe = canLink && importInfo.canCreateRecipe
   const filteredRows = useMemo(
     () => groups.flatMap((group) => group.rows),
     [groups],
@@ -380,7 +392,7 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
                                 <td className="px-3 py-2">
                                   <Status row={row} />
                                 </td>
-                                <td className="px-3 py-2 min-w-[16rem]">
+                                <td className="px-3 py-2 min-w-[20rem]">
                                   {row.linked.length > 0 ? (
                                     <div className="flex flex-wrap gap-1.5">
                                       {row.linked.map((item) => (
@@ -422,6 +434,26 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
                                       >
                                         LINK
                                       </Button>
+                                      {canCreateProduct && (
+                                        <Button
+                                          size="sm"
+                                          variant="ghost"
+                                          aria-label={`CREATE PRODUCT FOR ${row.inventoryCode}`}
+                                          onClick={() => setCreateProductRow(row)}
+                                        >
+                                          CREATE PRODUCT
+                                        </Button>
+                                      )}
+                                      {canCreateRecipe && (
+                                        <Button
+                                          size="sm"
+                                          variant="ghost"
+                                          aria-label={`CREATE RECIPE FOR ${row.inventoryCode}`}
+                                          onClick={() => setCreateRecipeRow(row)}
+                                        >
+                                          CREATE RECIPE
+                                        </Button>
+                                      )}
                                     </div>
                                   )}
                                 </td>
@@ -471,6 +503,36 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
               await load()
             }}
           />
+          {createProductRow && (
+            <SwiftPosCreateProductModal
+              key={createProductRow.inventoryCode}
+              isOpen
+              onClose={() => setCreateProductRow(null)}
+              venueId={venueId}
+              row={createProductRow}
+              menuItems={data.menuItems}
+              importContext={importInfo}
+              onApplied={async () => {
+                setCreateProductRow(null)
+                await load()
+              }}
+            />
+          )}
+          {createRecipeRow && (
+            <SwiftPosCreateRecipeModal
+              key={createRecipeRow.inventoryCode}
+              isOpen
+              onClose={() => setCreateRecipeRow(null)}
+              venueId={venueId}
+              row={createRecipeRow}
+              menuItems={data.menuItems}
+              importContext={importInfo}
+              onApplied={async () => {
+                setCreateRecipeRow(null)
+                await load()
+              }}
+            />
+          )}
         </>
       )}
     </div>

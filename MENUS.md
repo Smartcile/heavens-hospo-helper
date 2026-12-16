@@ -480,6 +480,64 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   venue lists + seeded live venue/built-in categories) so the modal preview
   needs no extra call. Existing payload keys are unchanged.
 
+### Built (create product / recipe from a menu-links row, 2026-12 — #420)
+
+- **Per-row CREATE PRODUCT / CREATE RECIPE** on each unlinked row in
+  `SwiftPosMenuLinks` (beside the picker + LINK; linked rows keep UNLINK only).
+  Both actions require the linking grant `ops.menus.edit` (`canLink`) **and**
+  the create grants: CREATE PRODUCT needs `ops.menus.create`
+  (`import.canCreateProduct`); CREATE RECIPE needs `ops.menus.create` +
+  `ops.recipes.create` (`import.canCreateRecipe`). Missing grants hide the
+  button. The picker/LINK, BULK LINK and IMPORT are unchanged.
+- **`SwiftPosCreateProductModal`** — read-only SwiftPOS code, NAME
+  (`suggestLocalName`, editable), PRICE (`normaliseImportPrice`), DESCRIPTION,
+  SHORT DESCRIPTION, ATTACH RECIPE select, allergens (`AllergenPicker`),
+  product image upload (`/api/admin/upload` + preview/paste), variable sizes.
+  Prefills from the row, warns on discontinued/inactive rows, validates through
+  the shared pure helper, disables SAVE while saving or on a validation
+  conflict, and shows a 409 inline with a `LINK IT INSTEAD` hint. Save posts
+  `POST /api/admin/menu-items` with `venueId`, `swiftPosId` and the product
+  fields; success toasts `PRODUCT CREATED & LINKED TO <code>` and reloads the
+  list so the row flips to LINKED.
+- **`SwiftPosCreateRecipeModal`** — one shared name for the recipe + menu item
+  (prefilled from the row, editable), PRICE, YIELD QTY (1), YIELD UNIT (EACH
+  default), PREP (MIN), INSTRUCTIONS, SHORT DESCRIPTION and optional ingredient
+  lines (inventory item / sub-recipe / pantry + qty + UOM, add/remove — the
+  same line shape as `RecipesClient`; UOM options respect the target's unit
+  kind/density bridges). Save posts the atomic create-recipe route; success
+  toasts `RECIPE CREATED & LINKED TO <code>` and reloads.
+- **`POST /api/admin/menu-items`** accepts an optional `swiftPosId` (trimmed;
+  blank = null). When present: also requires `ops.menus.edit`; runs
+  `findCodeHolder` + duplicate normalised name check against live venue
+  `MenuItem`s **inside the create transaction**; 409 with zero writes
+  (`codeConflictMessage` holder message, or `A LOCAL PRODUCT WITH THIS NAME
+  ALREADY EXISTS — LINK IT INSTEAD`). Writes `swiftPosId` on create; requests
+  without `swiftPosId` are unchanged (including `wooProductId` auto-generation).
+- **New route `POST /api/admin/swiftpos/menu-links/create-recipe`** — 401;
+  guards `ops.menus.create`, `ops.recipes.create`, `ops.menus.edit` (403 on the
+  first failure); strict `requireScopedVenueId` (MANAGER active venue locked;
+  ADMIN ALL VENUES is 400 `SELECT A VENUE IN THE LEFT PANEL`); 422 validation
+  (blank name/code, invalid price, yield qty ≤ 0, invalid prep time, invalid
+  yield unit, line qty/unit/target completeness) plus `checkRecipeLineUnits`;
+  409 `{ error }` code/name conflicts with zero writes. One `$transaction`:
+  fresh read of live menu items + recipes + live venue/global UOMs, conflict
+  check, resolve the yield unit (`resolveYieldUnit` ensures built-in EACH when
+  blank), create the `Recipe` with nested `RecipeLineItem`s and the `MenuItem`
+  (`recipeId`, `swiftPosId`, `price`, `wooProductId: null`, `isActive: true`,
+  descriptions/dietary as supplied), returning `{ ok: true, recipeId,
+  menuItemId }`. No SwiftDOSnet call, no Woo push, no schema change.
+- **Pure `lib/swiftpos-create.ts`** (client-safe) — `prefillProductFromSwiftPosRow`,
+  `prefillRecipeFromSwiftPosRow`, `parseCreatePrice`, `validateProductCreate`
+  and `validateRecipeCreate` reusing `suggestLocalName`, `normaliseImportPrice`,
+  `normaliseImportKey`, `findCodeHolder` and `codeConflictMessage`.
+- **Additive GET context:** `GET /api/admin/swiftpos/menu-links` adds top-level
+  `canLink` (`ops.menus.edit` at the resolved venue) and widens `import` with
+  `canCreateProduct`, `uoms` (venue + global, deduped with venue precedence),
+  `ingredientReferences` (pantry, venue + global), richer `inventoryItems`
+  (`unit`, `densityGramsPerMl`, `weightPerUnitGrams`, `allergyInfo`) and
+  `recipes` (`yieldUnit.kind`). It also lazily ensures built-in UOMs alongside
+  the built-in categories. Existing keys/flags are unchanged.
+
 ### Built (kitchen dockets, 2026-10-27)
 
 - **Ops → Orders → DOCKETS** (`/admin/ops?tab=orders&sub=dockets`): live open
