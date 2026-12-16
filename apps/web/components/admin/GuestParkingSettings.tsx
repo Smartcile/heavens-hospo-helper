@@ -60,7 +60,16 @@ function formatDateTime(value: string | null, timezone: string): string {
   }).format(date)
 }
 
-export function GuestParkingSettings({ venueId, role }: { venueId: string; role: string }) {
+export function GuestParkingSettings({
+  venueId,
+  role,
+  readOnly: readOnlyProp = false,
+}: {
+  venueId: string
+  role: string
+  /** #424: shared receiver — enforced by the API response too. */
+  readOnly?: boolean
+}) {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [checking, setChecking] = useState(false)
@@ -70,21 +79,42 @@ export function GuestParkingSettings({ venueId, role }: { venueId: string; role:
   const [timezone, setTimezone] = useState('Pacific/Auckland')
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [shared, setShared] = useState(false)
+  const [canEdit, setCanEdit] = useState(true)
+  const [sharedFrom, setSharedFrom] = useState<{ venueId: string; venueName: string } | null>(null)
 
   const [entryUrl, setEntryUrl] = useState('')
   const [durationMinutes, setDurationMinutes] = useState('90')
   const [healthCheckMode, setHealthCheckMode] = useState('READINESS')
   const [healthPlate, setHealthPlate] = useState('STELLA')
 
-  const apply = useCallback((next: { config?: Partial<ParkingConfig> | null; health?: ParkingHealth | null }) => {
-    const cfg: ParkingConfig = { ...EMPTY, ...(next.config ?? {}) }
-    setConfig(cfg)
-    setHealth(next.health ?? null)
-    setEntryUrl(cfg.entryUrl ?? '')
-    setDurationMinutes(String(cfg.durationMinutes ?? 90))
-    setHealthCheckMode(cfg.healthCheckMode ?? 'READINESS')
-    setHealthPlate(cfg.healthPlate ?? 'STELLA')
-  }, [])
+  const apply = useCallback(
+    (next: {
+      config?: Partial<ParkingConfig> | null
+      health?: ParkingHealth | null
+      shared?: boolean
+      canEdit?: boolean
+      sharedFrom?: { venueId: string; venueName: string } | null
+    }) => {
+      const cfg: ParkingConfig = { ...EMPTY, ...(next.config ?? {}) }
+      setConfig(cfg)
+      setHealth(next.health ?? null)
+      setEntryUrl(cfg.entryUrl ?? '')
+      setDurationMinutes(String(cfg.durationMinutes ?? 90))
+      setHealthCheckMode(cfg.healthCheckMode ?? 'READINESS')
+      setHealthPlate(cfg.healthPlate ?? 'STELLA')
+      if (typeof next.shared === 'boolean') setShared(next.shared)
+      if (typeof next.canEdit === 'boolean') setCanEdit(next.canEdit)
+      if (next.sharedFrom !== undefined) setSharedFrom(next.sharedFrom)
+    },
+    [],
+  )
+
+  const readOnly = readOnlyProp || shared || canEdit === false
+  const sharedBanner =
+    readOnly && sharedFrom?.venueName
+      ? `SHARED FROM ${sharedFrom.venueName} - MANAGE FREE THE PARKING IN ${sharedFrom.venueName}`
+      : null
 
   const loadRegistrations = useCallback(async () => {
     const res = await fetch(`/api/admin/parking/registrations?venueId=${encodeURIComponent(venueId)}&limit=20`)
@@ -119,6 +149,7 @@ export function GuestParkingSettings({ venueId, role }: { venueId: string; role:
   }, [load])
 
   async function save(enabled: boolean) {
+    if (readOnly) return
     setSaving(true)
     setMessage('')
     setError('')
@@ -151,6 +182,7 @@ export function GuestParkingSettings({ venueId, role }: { venueId: string; role:
   }
 
   async function runCheck() {
+    if (readOnly) return
     setChecking(true)
     setMessage('')
     setError('')
@@ -191,14 +223,22 @@ export function GuestParkingSettings({ venueId, role }: { venueId: string; role:
         <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
       ) : (
         <div className="space-y-3">
+          {sharedBanner && (
+            <div
+              data-testid="guest-parking-shared-banner"
+              className="border border-warning/50 bg-warning/10 px-3 py-2 font-mono text-xs uppercase text-warning"
+            >
+              {sharedBanner}
+            </div>
+          )}
           <div className="flex items-center gap-2">
             <input
               id="parking-enabled"
               type="checkbox"
               checked={config.enabled}
               onChange={(e) => void save(e.target.checked)}
-              disabled={saving}
-              className="w-4 h-4 accent-white"
+              disabled={saving || readOnly}
+              className="w-4 h-4 accent-white disabled:opacity-40"
             />
             <label htmlFor="parking-enabled" className="font-mono text-xs uppercase text-white">
               ENABLE GUEST PARKING
@@ -211,6 +251,7 @@ export function GuestParkingSettings({ venueId, role }: { venueId: string; role:
             value={entryUrl}
             onChange={(e) => setEntryUrl(e.target.value)}
             placeholder="https://scan2pay.nz/Parking/Scan?carparkId=19"
+            disabled={readOnly}
           />
           {config.carparkName && (
             <p className="font-mono text-2xs text-grey-light">CARPARK: {config.carparkName}</p>
@@ -224,6 +265,7 @@ export function GuestParkingSettings({ venueId, role }: { venueId: string; role:
               max="1440"
               value={durationMinutes}
               onChange={(e) => setDurationMinutes(e.target.value)}
+              disabled={readOnly}
             />
             <Select
               label="Health check"
@@ -234,6 +276,7 @@ export function GuestParkingSettings({ venueId, role }: { venueId: string; role:
                 { value: 'FULL', label: 'FULL (TEST PLATE)' },
                 { value: 'OFF', label: 'OFF' },
               ]}
+              disabled={readOnly}
             />
           </div>
 
@@ -243,10 +286,16 @@ export function GuestParkingSettings({ venueId, role }: { venueId: string; role:
             onChange={(e) => setHealthPlate(e.target.value.toUpperCase())}
             maxLength={6}
             placeholder="STELLA"
+            disabled={readOnly}
           />
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={() => void save(config.enabled)} loading={saving} size="sm">
+            <Button
+              onClick={() => void save(config.enabled)}
+              loading={saving}
+              size="sm"
+              disabled={readOnly}
+            >
               SAVE
             </Button>
             <Button
@@ -254,7 +303,7 @@ export function GuestParkingSettings({ venueId, role }: { venueId: string; role:
               loading={checking}
               size="sm"
               variant="ghost"
-              disabled={!config.enabled}
+              disabled={!config.enabled || readOnly}
             >
               RUN CHECK NOW
             </Button>

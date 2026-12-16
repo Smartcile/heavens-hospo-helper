@@ -164,6 +164,46 @@ describe('POST /api/public/parking/kiosk/credential', () => {
     expect(resolveFtpCredential).not.toHaveBeenCalled()
   })
 
+  it('resolves a shared receiver at the source but keeps the consumer venue in the credential token (#424)', async () => {
+    resolveKioskAccess.mockResolvedValue({
+      ok: true,
+      venueId: 'REC',
+      consumerVenueId: 'REC',
+      effectiveVenueId: 'SRC',
+      timezone: 'Australia/Sydney',
+      settings: {},
+    })
+    const res = await POST(req({ typeId: 't1', credential: '1234' }))
+    expect(res.status).toBe(200)
+    expect(resolveFtpCredential).toHaveBeenCalledWith(
+      expect.objectContaining({ venueId: 'SRC', typeId: 't1', credential: '1234' }),
+    )
+    expect(createCredentialToken).toHaveBeenCalledWith(expect.anything(), 'REC')
+  })
+
+  it('records a shared slot refusal stamped at the source venue (#424)', async () => {
+    resolveKioskAccess.mockResolvedValue({
+      ok: true,
+      venueId: 'REC',
+      consumerVenueId: 'REC',
+      effectiveVenueId: 'SRC',
+      timezone: 'Australia/Sydney',
+      settings: {},
+    })
+    slotStateForType.mockResolvedValue({
+      used: 1,
+      limit: 1,
+      remaining: 0,
+      full: true,
+      nextFreeAt: null,
+    })
+    const res = await POST(req({ typeId: 't1', credential: '1234' }))
+    expect(res.status).toBe(409)
+    expect(recordSlotLimitRefusal).toHaveBeenCalledWith(
+      expect.objectContaining({ venueId: 'SRC' }),
+    )
+  })
+
   it('refuses a full type before a token and records a soft-limit row', async () => {
     slotStateForType.mockResolvedValue({
       used: 1,

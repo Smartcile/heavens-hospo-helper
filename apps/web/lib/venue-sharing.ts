@@ -1,17 +1,17 @@
-// Pure venue-to-venue sharing policy (#319/#320/#322/#423).
+// Pure venue-to-venue sharing policy (#319/#320/#322/#423/#424).
 //
 // `Venue.sharingEnabled` is the MASTER gate: nothing this venue owns is shared
 // unless it is on. `Venue.sharingScopes` narrows that to individual scopes —
-// STAFF, PRODUCTS, ROOMS, WOO, IVVY, SWIFTPOS and LOCATION — so an operator can
-// share rooms but not products. For the five original scopes a null/legacy/
-// localised JSON value resolves to ON, which keeps existing deployments
-// behaving exactly as before the switch existed. The two newer scopes
-// (SWIFTPOS credentials and LOCATION coordinates) deliberately default OFF when
-// absent: a legacy all-on venue must never start sharing credentials or its
-// location by accident. Prisma-free so routes, resolvers and UI read the same
-// rule.
+// STAFF, PRODUCTS, ROOMS, WOO, IVVY, SWIFTPOS, LOCATION and FTP — so an
+// operator can share rooms but not products. For the five original scopes a
+// null/legacy/localised JSON value resolves to ON, which keeps existing
+// deployments behaving exactly as before the switch existed. The newer scopes
+// (SWIFTPOS credentials, LOCATION coordinates and FTP parking) deliberately
+// default OFF when absent: a legacy all-on venue must never start sharing
+// credentials, its location or its car-park kiosk by accident. Prisma-free so
+// routes, resolvers and UI read the same rule.
 
-export type ShareScope = 'STAFF' | 'PRODUCTS' | 'ROOMS' | 'WOO' | 'IVVY' | 'SWIFTPOS' | 'LOCATION'
+export type ShareScope = 'STAFF' | 'PRODUCTS' | 'ROOMS' | 'WOO' | 'IVVY' | 'SWIFTPOS' | 'LOCATION' | 'FTP'
 
 export const SHARE_SCOPES: readonly ShareScope[] = [
   'STAFF',
@@ -21,6 +21,7 @@ export const SHARE_SCOPES: readonly ShareScope[] = [
   'IVVY',
   'SWIFTPOS',
   'LOCATION',
+  'FTP',
 ]
 
 export const SHARE_SCOPE_LABELS: Record<ShareScope, string> = {
@@ -31,6 +32,7 @@ export const SHARE_SCOPE_LABELS: Record<ShareScope, string> = {
   IVVY: 'IVVY',
   SWIFTPOS: 'SWIFTPOS',
   LOCATION: 'LOCATION',
+  FTP: 'FREE THE PARKING',
 }
 
 /** Lower-case JSON keys stored on `Venue.sharingScopes`. */
@@ -42,6 +44,7 @@ export type SharingScopeKey =
   | 'ivvy'
   | 'swiftpos'
   | 'location'
+  | 'ftp'
 
 export const SHARING_SCOPE_KEYS: Record<ShareScope, SharingScopeKey> = {
   STAFF: 'staff',
@@ -51,6 +54,7 @@ export const SHARING_SCOPE_KEYS: Record<ShareScope, SharingScopeKey> = {
   IVVY: 'ivvy',
   SWIFTPOS: 'swiftpos',
   LOCATION: 'location',
+  FTP: 'ftp',
 }
 
 export interface SharingScopes {
@@ -61,10 +65,11 @@ export interface SharingScopes {
   ivvy: boolean
   swiftpos: boolean
   location: boolean
+  ftp: boolean
 }
 
-/** Scopes added in #423: absent means OFF, never legacy-ON. */
-const DEFAULT_OFF_KEYS: readonly SharingScopeKey[] = ['swiftpos', 'location']
+/** Scopes added in #423/#424: absent means OFF, never legacy-ON. */
+const DEFAULT_OFF_KEYS: readonly SharingScopeKey[] = ['swiftpos', 'location', 'ftp']
 
 const LEGACY_ON: SharingScopes = {
   staff: true,
@@ -74,15 +79,17 @@ const LEGACY_ON: SharingScopes = {
   ivvy: true,
   swiftpos: false,
   location: false,
+  ftp: false,
 }
 
 /**
  * Resolve the stored per-scope switches. Null, malformed or partially written
- * JSON resolves the FIVE original keys to ON (legacy behaviour). `swiftpos` and
- * `location` are the exception: they resolve to OFF unless explicitly `true`,
- * so legacy `sharingScopes: null` (or any partial object that omits them)
- * never starts sharing SwiftPOS credentials or coordinates. Accepts
- * `{ scopes: {...} }` too so a caller can pass a full settings payload.
+ * JSON resolves the FIVE original keys to ON (legacy behaviour). `swiftpos`,
+ * `location` and `ftp` are the exception: they resolve to OFF unless explicitly
+ * `true`, so legacy `sharingScopes: null` (or any partial object that omits
+ * them) never starts sharing SwiftPOS credentials, coordinates or FTP
+ * configuration. Accepts `{ scopes: {...} }` too so a caller can pass a full
+ * settings payload.
  */
 export function resolveSharingScopes(raw: unknown): SharingScopes {
   const source =
@@ -105,6 +112,7 @@ export function resolveSharingScopes(raw: unknown): SharingScopes {
     ivvy: read('ivvy'),
     swiftpos: read('swiftpos'),
     location: read('location'),
+    ftp: read('ftp'),
   }
 }
 

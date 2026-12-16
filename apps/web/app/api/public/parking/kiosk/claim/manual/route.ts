@@ -33,9 +33,10 @@ export async function POST(req: NextRequest) {
 
   const access = await resolveKioskAccess({ venueId: manual.venueId })
   if (!access.ok) return noStore({ error: access.error }, access.status)
+  const effectiveVenueId = access.effectiveVenueId ?? access.venueId
 
   const result = await setFtpManualOutcome({
-    venueId: manual.venueId,
+    venueId: effectiveVenueId,
     claimId: manual.claimId,
     outcome: outcome as FtpManualOutcome,
   })

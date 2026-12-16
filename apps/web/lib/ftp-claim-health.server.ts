@@ -8,6 +8,7 @@
 
 import { prisma } from '@hospo-ops/db'
 import { acquireClaimTypeLock } from './ftp-claims.server'
+import { FTP_OWNING_VENUE_WHERE } from './ftp-source.server'
 import { FTP_CLAIM_PIPELINE_MODE, FTP_CLAIM_PIPELINE_SOURCE } from './parking'
 
 export interface FtpClaimPipelineHealthResult {
@@ -110,7 +111,8 @@ export async function runFtpClaimPipelineHealthChecks(args?: {
 }): Promise<FtpClaimPipelineHealthResult[]> {
   const now = args?.now ?? new Date()
   const types = await prisma.ftpParkingType.findMany({
-    where: { isActive: true, deletedAt: null },
+    // #424: only live owning venues; shared source types are probed once.
+    where: { isActive: true, deletedAt: null, venue: FTP_OWNING_VENUE_WHERE },
     select: { id: true, venueId: true, name: true, claimCode: true },
     orderBy: [{ venueId: 'asc' }, { sortOrder: 'asc' }, { name: 'asc' }],
   })

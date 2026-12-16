@@ -1,4 +1,5 @@
 import { prisma } from '@hospo-ops/db'
+import { resolveFtpContext } from './ftp-source.server'
 
 // The customer database is the source of truth for a linked parking type. The
 // kiosk keeps reading the existing Member table, so this sync copies the group's
@@ -15,6 +16,14 @@ export async function syncCustomerGroupToParking(
   venueId: string,
   groupId: string,
 ): Promise<ParkingSyncResult> {
+  // #424: customer groups and their parking sync stay local/owner-only. A
+  // shared receiver must never write Member rows under its own venueId (the
+  // shared kiosk reads the source venue). Fail closed with no writes.
+  const ftpContext = await resolveFtpContext(venueId)
+  if (!ftpContext.ok || ftpContext.context.shared) {
+    return { linked: false, parkingTypeId: null, synced: 0, deactivated: 0, skipped: 0 }
+  }
+
   const group = await prisma.customerGroup.findFirst({
     where: { id: groupId, venueId, deletedAt: null },
     select: { id: true, parkingTypeId: true },

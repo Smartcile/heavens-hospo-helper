@@ -55,6 +55,27 @@ vi.mock('@/lib/room-clashes.server', () => ({ listRoomClashes }))
 vi.mock('@/lib/data-health.server', () => ({ swiftPosDataHealthForVenue }))
 vi.mock('@/lib/swiftpos-sales-pull.server', () => ({ swiftPosSalesHealthForVenue }))
 
+const { resolveFtpContext } = vi.hoisted(() => ({ resolveFtpContext: vi.fn() }))
+vi.mock('@/lib/ftp-source.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ftp-source.server')>()
+  return { ...actual, resolveFtpContext }
+})
+
+function ownFtpContext(venueId: string) {
+  return {
+    consumerVenueId: venueId,
+    consumerVenueName: venueId,
+    effectiveVenueId: venueId,
+    effectiveVenueName: venueId,
+    shared: false,
+    sourceVenueId: null,
+    sourceVenueName: null,
+    sourceVenue: null,
+    timezone: 'Pacific/Auckland',
+    sharedFrom: null,
+  }
+}
+
 import { GET } from './route'
 
 const req = () =>
@@ -112,6 +133,10 @@ beforeEach(() => {
   prisma.hsAlert.count.mockResolvedValue(0)
   prisma.timeClock.count.mockResolvedValue(0)
   trainingStatusForVenue.mockResolvedValue(null)
+  resolveFtpContext.mockImplementation(async (venueId: string) => ({
+    ok: true,
+    context: ownFtpContext(venueId),
+  }))
   parkingHealthForVenue.mockResolvedValue({ message: 'NOT CONFIGURED' })
   ftpHealthForVenue.mockResolvedValue([])
   worstFtpHealth.mockReturnValue(null)
@@ -264,6 +289,38 @@ describe('GET /api/admin/dashboard/widgets backup health (#296)', () => {
       stale: true,
       daysSince: 0,
     })
+  })
+})
+
+describe('GET /api/admin/dashboard/widgets shared FTP health (#424)', () => {
+  it('reads parking/FTP health at the shared source venue', async () => {
+    resolveFtpContext.mockResolvedValue({
+      ok: true,
+      context: {
+        ...ownFtpContext('v1'),
+        effectiveVenueId: 'SRC',
+        effectiveVenueName: 'SOURCE VENUE',
+        shared: true,
+        sourceVenueId: 'SRC',
+        sourceVenueName: 'SOURCE VENUE',
+        sharedFrom: { venueId: 'SRC', venueName: 'SOURCE VENUE' },
+      },
+    })
+    await GET(req())
+    expect(parkingHealthForVenue).toHaveBeenCalledWith('SRC')
+    expect(ftpHealthForVenue).toHaveBeenCalledWith('SRC')
+  })
+
+  it('fails closed (no source health read) when the shared link is broken', async () => {
+    resolveFtpContext.mockResolvedValue({
+      ok: false,
+      status: 409,
+      error: 'SHARING IS OFF',
+    })
+    const res = await GET(req())
+    expect(res.status).toBe(200)
+    expect(parkingHealthForVenue).not.toHaveBeenCalled()
+    expect(ftpHealthForVenue).not.toHaveBeenCalled()
   })
 })
 

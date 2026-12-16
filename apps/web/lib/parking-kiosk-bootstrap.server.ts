@@ -1,9 +1,15 @@
 // Shared public kiosk bootstrap. The existing /park page and the public
 // bootstrap route both use this so the two cannot drift.
+//
+// #424: the session/requested venue is the CONSUMER venue. All configuration
+// reads resolve through `resolveFtpContext` at the effective (source) venue;
+// the returned `config.venueId` stays the consumer id so the client keeps
+// posting the receiver id and revocation fails closed per receiver.
 
 import { prisma } from '@hospo-ops/db'
 import type { KioskParkingConfig } from '@/components/parking/KioskParkingClient'
 import { venueNow } from './availability'
+import { FTP_OWNING_VENUE_WHERE, resolveFtpContext, type FtpContext } from './ftp-source.server'
 import { ftpHealthForVenue } from './ftp-health-state.server'
 import { ftpSettingsView } from './ftp-settings'
 import { slotStatesForTypes } from './parking-capacity.server'
@@ -19,34 +25,58 @@ export async function loadKioskBootstrap(
 ): Promise<KioskBootstrapResult> {
   const session = await getKioskSession()
 
-  let settings = session
-    ? await prisma.ftpSettings.findUnique({ where: { venueId: session.venueId } })
-    : null
+  let context: FtpContext
+  let settings: Awaited<ReturnType<typeof prisma.ftpSettings.findUnique>> = null
 
-  // No session: a venue may come from the COPY URL, or from the most recently
-  // updated open kiosk. Only open kiosks resolve this way.
-  if (!settings && requestedVenue) {
-    const candidate = await prisma.ftpSettings.findUnique({
-      where: { venueId: requestedVenue },
-    })
-    if (
-      candidate &&
-      !candidate.deletedAt &&
-      candidate.kioskEnabled &&
-      candidate.kioskRequireCode !== true
-    ) {
-      settings = candidate
-    }
+  const resolveConsumer = async (venueId: string) => {
+    const resolved = await resolveFtpContext(venueId)
+    if (!resolved.ok) return null
+    return resolved.context
   }
-  if (!settings && !session) {
-    settings = await prisma.ftpSettings.findFirst({
-      where: { kioskEnabled: true, kioskRequireCode: false, deletedAt: null },
+
+  if (session) {
+    const resolvedContext = await resolveConsumer(session.venueId)
+    if (!resolvedContext) return { locked: true, message: 'KIOSK LOCKED' }
+    context = resolvedContext
+    settings = await prisma.ftpSettings.findUnique({
+      where: { venueId: context.effectiveVenueId },
+    })
+    if (!settings) return { locked: true }
+  } else if (requestedVenue) {
+    // No session: a venue may come from the COPY URL. Fail closed when the
+    // consumer link is broken; never fall through to another venue's kiosk.
+    const resolvedContext = await resolveConsumer(requestedVenue)
+    if (!resolvedContext) return { locked: true, message: 'KIOSK LOCKED' }
+    context = resolvedContext
+    settings = await prisma.ftpSettings.findUnique({
+      where: { venueId: context.effectiveVenueId },
+    })
+    if (!settings) return { locked: true }
+    // Only an open kiosk (no code) resolves without a session.
+    if (settings.kioskRequireCode === true) {
+      return { locked: true }
+    }
+  } else {
+    // No session and no venue param: the most recently updated open kiosk of a
+    // live OWNING venue. A shared receiver is excluded so stale/legacy receiver
+    // rows can never resolve here.
+    const fallback = await prisma.ftpSettings.findFirst({
+      where: {
+        kioskEnabled: true,
+        kioskRequireCode: false,
+        deletedAt: null,
+        venue: FTP_OWNING_VENUE_WHERE,
+      },
       orderBy: { updatedAt: 'desc' },
     })
+    if (!fallback) return { locked: true }
+    const resolvedContext = await resolveConsumer(fallback.venueId)
+    if (!resolvedContext) return { locked: true, message: 'KIOSK LOCKED' }
+    context = resolvedContext
+    settings = fallback
   }
 
-  if (!settings) return { locked: true }
-  if (!settings.kioskEnabled) {
+  if (settings.deletedAt || !settings.kioskEnabled) {
     return { locked: true, message: 'THE KIOSK IS NOT ENABLED FOR THIS VENUE' }
   }
 
@@ -59,15 +89,16 @@ export async function loadKioskBootstrap(
     }
   }
 
+  const effectiveVenueId = context.effectiveVenueId
   const [config, venue, types, health] = await Promise.all([
-    prisma.parkingConfig.findUnique({ where: { venueId: settings.venueId } }),
+    prisma.parkingConfig.findUnique({ where: { venueId: effectiveVenueId } }),
     prisma.venue.findUnique({
-      where: { id: settings.venueId },
+      where: { id: effectiveVenueId },
       select: { name: true, timezone: true },
     }),
     prisma.ftpParkingType.findMany({
       where: {
-        venueId: settings.venueId,
+        venueId: effectiveVenueId,
         isActive: true,
         showOnKiosk: true,
         deletedAt: null,
@@ -88,10 +119,10 @@ export async function loadKioskBootstrap(
       },
     }),
     // Public view: never expose raw DB/vendor error text on the kiosk.
-    ftpHealthForVenue(settings.venueId, undefined, { publicView: true }),
+    ftpHealthForVenue(effectiveVenueId, undefined, { publicView: true }),
   ])
 
-  const timezone = venue?.timezone || 'Pacific/Auckland'
+  const timezone = context.timezone || venue?.timezone || 'Pacific/Auckland'
   const now = new Date()
   const dayKey = venueNow(timezone).key
   // A pinned event type only appears while its date window is open, and a PIN
@@ -116,9 +147,10 @@ export async function loadKioskBootstrap(
   return {
     locked: false,
     config: {
-      venueId: settings.venueId,
+      // Keep the consumer identity so POSTs stay scoped to the receiver.
+      venueId: context.consumerVenueId,
       requireCode: !open,
-      venueName: venue?.name ?? '',
+      venueName: context.consumerVenueName || venue?.name || '',
       guestEnabled,
       carparkName: config?.carparkName ?? 'CARPARK',
       durationMinutes: config?.durationMinutes ?? 90,

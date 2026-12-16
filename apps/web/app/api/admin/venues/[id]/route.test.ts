@@ -1095,3 +1095,190 @@ describe('PUT /api/admin/venues/[id] — shared SwiftPOS + location settings syn
     })
   })
 })
+
+describe('PUT /api/admin/venues/[id] — shared FTP pointer (#424)', () => {
+  const SOURCE_FTP = {
+    id: 'venue-2',
+    name: 'SOURCE VENUE',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: { ftp: true },
+    sharedFtpVenueId: null,
+  }
+
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('sets sharedFtpVenueId to an accessible FTP source, writes the pointer and records a GRANT audit', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'ADMIN', venueId: 'venue-1', availableVenueIds: ['venue-1', 'venue-2'] },
+    })
+    mocks.venueFindUnique.mockResolvedValue({ sharedFtpVenueId: null })
+    mocks.canShareFromVenue.mockResolvedValue({ ok: true, venue: SOURCE_FTP })
+
+    const res = await PUT(request({ sharedFtpVenueId: 'venue-2' }), params)
+
+    expect(res.status).toBe(200)
+    expect(mocks.canShareFromVenue).toHaveBeenCalledWith('venue-2', 'FTP')
+    expect(lastData()).toEqual({ sharedFtpVenueId: 'venue-2' })
+    expect(mocks.venueUpdate).toHaveBeenCalledWith({
+      where: { id: 'venue-1' },
+      data: { sharedFtpVenueId: 'venue-2' },
+    })
+    expect(mocks.recordVenueShareEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceVenueId: 'venue-2',
+        targetVenueId: 'venue-1',
+        scope: 'FTP',
+        action: 'GRANT',
+        itemCount: 1,
+      }),
+    )
+  })
+
+  it.each([
+    ['null', null],
+    ['empty string', ''],
+  ])('clears sharedFtpVenueId with %s and records a REVOKE audit', async (_label, clearValue) => {
+    mocks.venueFindUnique.mockResolvedValue({ sharedFtpVenueId: 'venue-2' })
+
+    const res = await PUT(request({ sharedFtpVenueId: clearValue }), params)
+
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ sharedFtpVenueId: null })
+    expect(mocks.canShareFromVenue).not.toHaveBeenCalled()
+    expect(mocks.recordVenueShareEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceVenueId: 'venue-2',
+        targetVenueId: 'venue-1',
+        scope: 'FTP',
+        action: 'REVOKE',
+        itemCount: 1,
+      }),
+    )
+  })
+
+  it('does not re-audit when the FTP source is unchanged', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'ADMIN', venueId: 'venue-1', availableVenueIds: ['venue-1', 'venue-2'] },
+    })
+    mocks.venueFindUnique.mockResolvedValue({ sharedFtpVenueId: 'venue-2' })
+    mocks.canShareFromVenue.mockResolvedValue({ ok: true, venue: SOURCE_FTP })
+
+    const res = await PUT(request({ sharedFtpVenueId: 'venue-2' }), params)
+
+    expect(res.status).toBe(200)
+    expect(mocks.venueUpdate).toHaveBeenCalledWith({
+      where: { id: 'venue-1' },
+      data: { sharedFtpVenueId: 'venue-2' },
+    })
+    expect(mocks.recordVenueShareEvent).not.toHaveBeenCalled()
+  })
+
+  it('refuses a source venue outside the session access with 403 and writes nothing', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'ADMIN', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
+    })
+
+    const res = await PUT(request({ sharedFtpVenueId: 'venue-2' }), params)
+
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('SOURCE VENUE NOT AVAILABLE TO THIS SESSION')
+    expect(mocks.canShareFromVenue).not.toHaveBeenCalled()
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+    expect(mocks.recordVenueShareEvent).not.toHaveBeenCalled()
+  })
+
+  it('rejects a source without FTP sharing (scope off or master sharing off) and writes nothing', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'ADMIN', venueId: 'venue-1', availableVenueIds: ['venue-1', 'venue-2'] },
+    })
+    const failures = [
+      {
+        status: 422,
+        error: 'FTP SHARING IS OFF FOR SOURCE VENUE — ENABLE IT IN SETTINGS → SHARING',
+      },
+      {
+        status: 422,
+        error: 'VENUE SHARING IS DISABLED FOR SOURCE VENUE — ENABLE IT IN SETTINGS → SHARING',
+      },
+    ]
+    for (const failure of failures) {
+      mocks.canShareFromVenue.mockResolvedValue({ ok: false, ...failure })
+
+      const res = await PUT(request({ sharedFtpVenueId: 'venue-2' }), params)
+
+      expect(res.status).toBe(failure.status)
+      expect((await res.json()).error).toBe(failure.error)
+      expect(mocks.venueUpdate).not.toHaveBeenCalled()
+      expect(mocks.recordVenueShareEvent).not.toHaveBeenCalled()
+    }
+  })
+
+  it('clears a self-link (and audits REVOKE of the previous source)', async () => {
+    mocks.venueFindUnique.mockResolvedValue({ sharedFtpVenueId: 'venue-2' })
+
+    const res = await PUT(request({ sharedFtpVenueId: 'venue-1' }), params)
+
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ sharedFtpVenueId: null })
+    expect(mocks.canShareFromVenue).not.toHaveBeenCalled()
+    expect(mocks.recordVenueShareEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceVenueId: 'venue-2',
+        targetVenueId: 'venue-1',
+        scope: 'FTP',
+        action: 'REVOKE',
+      }),
+    )
+  })
+
+  it('rejects a chained FTP source (single hop only) with 409 and writes nothing', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'ADMIN', venueId: 'venue-1', availableVenueIds: ['venue-1', 'venue-2'] },
+    })
+    mocks.venueFindUnique.mockResolvedValue({ sharedFtpVenueId: null })
+    mocks.canShareFromVenue.mockResolvedValue({
+      ok: true,
+      venue: { ...SOURCE_FTP, sharedFtpVenueId: 'venue-9' },
+    })
+
+    const res = await PUT(request({ sharedFtpVenueId: 'venue-2' }), params)
+
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('SINGLE-HOP')
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+    expect(mocks.recordVenueShareEvent).not.toHaveBeenCalled()
+  })
+
+  it('refuses a restricted manager setting the FTP pointer (403)', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
+    })
+    mocks.canManageVenueSharing.mockResolvedValue(false)
+
+    const res = await PUT(request({ sharedFtpVenueId: 'venue-2' }), params)
+
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('ONLY AN ADMIN OR UNRESTRICTED MANAGER CAN CHANGE SHARING')
+    expect(mocks.canShareFromVenue).not.toHaveBeenCalled()
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refuses an unrestricted manager linking a source outside their venue access (403)', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: ['venue-1'] },
+    })
+    mocks.canManageVenueSharing.mockResolvedValue(true)
+
+    const res = await PUT(request({ sharedFtpVenueId: 'venue-2' }), params)
+
+    expect(res.status).toBe(403)
+    expect((await res.json()).error).toBe('SOURCE VENUE NOT AVAILABLE TO THIS SESSION')
+    expect(mocks.canShareFromVenue).not.toHaveBeenCalled()
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+})

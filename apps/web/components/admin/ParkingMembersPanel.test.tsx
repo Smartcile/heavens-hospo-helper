@@ -134,6 +134,49 @@ describe('ParkingMembersPanel', () => {
     })
   })
 
+  it('shows the shared-from banner and disables member writes for a shared receiver (#424)', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        members: [
+          {
+            id: 'm1',
+            membershipNumber: '12345',
+            firstName: 'JANE',
+            lastName: 'DOE',
+            email: null,
+            phone: null,
+            parkingTypeId: 't1',
+            parkingTypeName: 'RAYC',
+            isActive: true,
+            isTest: false,
+            savePlates: true,
+            notes: null,
+            createdAt: '2026-11-16T00:00:00.000Z',
+            plates: [
+              { id: 'p1', plate: 'ABC123', isDefault: true, createdAt: '2026-11-16' },
+              { id: 'p2', plate: 'XYZ789', isDefault: false, createdAt: '2026-11-17' },
+            ],
+          },
+        ],
+        types: [{ id: 't1', name: 'RAYC', isActive: true }],
+        timezone: 'Pacific/Auckland',
+        shared: true,
+        canEdit: false,
+        sharedFrom: { venueId: 'SRC', venueName: 'SOURCE VENUE' },
+      }),
+    )
+    render(<ParkingMembersPanel role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(
+      await screen.findByText('SHARED FROM SOURCE VENUE - MANAGE FREE THE PARKING IN SOURCE VENUE'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '+ ADD MEMBER' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'EDIT' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'DELETE' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Set plate XYZ789 as default' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Remove plate ABC123' })).toBeDisabled()
+  })
+
   it('sets a saved plate as the default from the member row', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({

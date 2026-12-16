@@ -3,7 +3,14 @@
 import { useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 
-export function KioskUnlock({ message }: { message?: string }) {
+export function KioskUnlock({
+  message,
+  venueId,
+}: {
+  message?: string
+  /** Consumer venue from the page's `?venue=` (#424) — kept in the unlock + cookie. */
+  venueId?: string
+}) {
   const router = useRouter()
   const [code, setCode] = useState('')
   const [error, setError] = useState('')
@@ -14,10 +21,13 @@ export function KioskUnlock({ message }: { message?: string }) {
     setError('')
     setLoading(true)
     try {
-      const res = await fetch('/api/public/parking/kiosk/unlock', {
+      const url = venueId
+        ? `/api/public/parking/kiosk/unlock?venue=${encodeURIComponent(venueId)}`
+        : '/api/public/parking/kiosk/unlock'
+      const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code, ...(venueId ? { venueId } : {}) }),
       })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) {

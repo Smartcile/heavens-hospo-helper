@@ -52,15 +52,17 @@ interface VenueOption {
   sharedIvvyVenueId?: string | null
   sharedSwiftPosVenueId?: string | null
   sharedLocationVenueId?: string | null
+  sharedFtpVenueId?: string | null
 }
 
-type SourceScope = 'WOO' | 'IVVY' | 'SWIFTPOS' | 'LOCATION'
+type SourceScope = 'WOO' | 'IVVY' | 'SWIFTPOS' | 'LOCATION' | 'FTP'
 
 const SOURCE_FIELDS: Record<SourceScope, keyof VenueOption> = {
   WOO: 'sharedWooVenueId',
   IVVY: 'sharedIvvyVenueId',
   SWIFTPOS: 'sharedSwiftPosVenueId',
   LOCATION: 'sharedLocationVenueId',
+  FTP: 'sharedFtpVenueId',
 }
 
 const STATUS_TONE: Record<string, string> = {
@@ -107,12 +109,14 @@ export function VenueSharingClient({
     ivvy: true,
     swiftpos: false,
     location: false,
+    ftp: false,
   })
   const [sources, setSources] = useState<Record<SourceScope, string>>({
     WOO: '',
     IVVY: '',
     SWIFTPOS: '',
     LOCATION: '',
+    FTP: '',
   })
 
   const load = useCallback(async () => {
@@ -153,12 +157,14 @@ export function VenueSharingClient({
       IVVY: self?.sharedIvvyVenueId ?? '',
       SWIFTPOS: self?.sharedSwiftPosVenueId ?? '',
       LOCATION: self?.sharedLocationVenueId ?? '',
+      FTP: self?.sharedFtpVenueId ?? '',
     })
   }, [
     self?.sharedWooVenueId,
     self?.sharedIvvyVenueId,
     self?.sharedSwiftPosVenueId,
     self?.sharedLocationVenueId,
+    self?.sharedFtpVenueId,
   ])
 
   async function saveSettings() {
@@ -258,8 +264,9 @@ export function VenueSharingClient({
     ['IVVY', 'ivvy'],
     ['SWIFTPOS', 'swiftpos'],
     ['LOCATION', 'location'],
+    ['FTP', 'ftp'],
   ]
-  const sourceScopes: SourceScope[] = ['WOO', 'IVVY', 'SWIFTPOS', 'LOCATION']
+  const sourceScopes: SourceScope[] = ['WOO', 'IVVY', 'SWIFTPOS', 'LOCATION', 'FTP']
   const otherVenues = venues.filter((v) => v.id !== venueId)
 
   return (
@@ -350,8 +357,10 @@ export function VenueSharingClient({
           RECEIVE AN INTEGRATION CONNECTION
         </h2>
         <p className="font-mono text-2xs uppercase text-grey-light">
-          LINK THIS VENUE TO ANOTHER VENUE&apos;S WOOCOMMERCE, IVVY, SWIFTPOS OR LOCATION. THE SOURCE MUST HAVE THE
-          MATCHING SCOPE SWITCHED ON. SWIFTPOS CREDENTIALS AND LOCATION COORDINATES DEFAULT OFF FOR LEGACY VENUES.
+          LINK THIS VENUE TO ANOTHER VENUE&apos;S WOOCOMMERCE, IVVY, SWIFTPOS, LOCATION OR FREE THE PARKING. THE
+          SOURCE MUST HAVE THE MATCHING SCOPE SWITCHED ON. SWIFTPOS CREDENTIALS, LOCATION COORDINATES AND FREE THE
+          PARKING DEFAULT OFF FOR LEGACY VENUES. CLEARING A FREE THE PARKING LINK REACTIVATES THIS VENUE&apos;S OWN
+          CONFIGURATION — NOTHING IS DELETED.
         </p>
         <div className="grid gap-4 md:grid-cols-2">
           {sourceScopes.map((scope) => {
@@ -465,7 +474,8 @@ function ShareTable({
                     row.scope === 'WOO' ||
                     row.scope === 'IVVY' ||
                     row.scope === 'SWIFTPOS' ||
-                    row.scope === 'LOCATION')
+                    row.scope === 'LOCATION' ||
+                    row.scope === 'FTP')
                 const rowAction: 'REVOKE' | 'MUTE' = detach || row.direction === 'OUTGOING'
                   ? 'REVOKE'
                   : 'MUTE'

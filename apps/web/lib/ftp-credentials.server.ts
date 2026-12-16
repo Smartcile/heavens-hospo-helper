@@ -190,10 +190,14 @@ export async function hashAdminPin(pin: string): Promise<string> {
   return bcrypt.hash(pin, 10)
 }
 
-export async function createCredentialToken(credential: FtpCredential): Promise<string> {
+export async function createCredentialToken(
+  credential: FtpCredential,
+  /** Consumer venue id (#424): tokens keep the receiver so revocation fails closed. */
+  venueIdOverride?: string,
+): Promise<string> {
   return new SignJWT({
     kind: credential.kind,
-    venueId: credential.type.venueId,
+    venueId: venueIdOverride ?? credential.type.venueId,
     typeId: credential.type.id,
     memberId: credential.member?.id ?? null,
   })

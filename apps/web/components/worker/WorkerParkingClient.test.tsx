@@ -48,6 +48,17 @@ describe('WorkerParkingClient', () => {
     expect(await screen.findByText(/NOT ENABLED FOR THIS VENUE/i)).toBeInTheDocument()
   })
 
+  it('shows a small shared-from note when the venue shares FTP (#424)', async () => {
+    fetchMock.mockImplementation(() =>
+      jsonResponse({
+        ...BASE_DATA,
+        sharedFrom: { venueId: 'SRC', venueName: 'SOURCE VENUE' },
+      }),
+    )
+    render(<WorkerParkingClient />)
+    expect(await screen.findByText('SHARED FROM SOURCE VENUE')).toBeInTheDocument()
+  })
+
   it('shows a service warning when the health check has failed', async () => {
     fetchMock.mockImplementation(() =>
       jsonResponse({ ...BASE_DATA, health: { ok: false, stale: false, message: 'HTTP 502' } }),

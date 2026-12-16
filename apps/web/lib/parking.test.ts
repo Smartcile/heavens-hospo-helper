@@ -17,6 +17,8 @@ import {
   parkingHealthState,
   normaliseCheckMode,
   formatVenueDateTime,
+  isBlockingParkingRegistration,
+  findBlockingParkingRegistration,
 } from './parking'
 
 const TZ = 'Pacific/Auckland'
@@ -387,6 +389,73 @@ describe('parkingHealthState', () => {
   it('reports a recent failing check as unhealthy', () => {
     const state = parkingHealthState(new Date('2026-11-12T05:00:00Z'), false, 'HTTP 502', now)
     expect(state).toEqual({ ok: false, stale: false, message: 'HTTP 502' })
+  })
+})
+
+describe('blocking ParkingRegistration detection (#424)', () => {
+  // 2026-12-15T11:10Z = 2026-12-16 00:10 NZDT
+  const now = new Date('2026-12-15T11:10:00Z')
+  const args = {
+    today: wallClockParts(now, TZ).date,
+    timezone: TZ,
+    now,
+  }
+
+  it('blocks a same-local-day CONFIRMED or ALREADY_ACTIVE registration', () => {
+    const todayRow = {
+      status: 'ALREADY_ACTIVE',
+      createdAt: new Date('2026-12-15T11:05:00Z'),
+      expiresAt: null,
+    }
+    expect(isBlockingParkingRegistration(todayRow, args)).toBe(true)
+    expect(
+      isBlockingParkingRegistration(
+        { status: 'CONFIRMED', createdAt: new Date('2026-12-15T11:01:00Z'), expiresAt: null },
+        args,
+      ),
+    ).toBe(true)
+    // A FAILED row never blocks.
+    expect(
+      isBlockingParkingRegistration(
+        { status: 'FAILED', createdAt: new Date('2026-12-15T11:05:00Z') },
+        args,
+      ),
+    ).toBe(false)
+  })
+
+  it('blocks a CONFIRMED session from the previous local day while its window still overlaps', () => {
+    const previousNight = new Date('2026-12-15T10:50:00Z') // 23:50 NZDT Dec 15
+    expect(wallClockParts(previousNight, TZ).date).not.toBe(args.today)
+    expect(
+      isBlockingParkingRegistration(
+        {
+          status: 'CONFIRMED',
+          createdAt: previousNight,
+          expiresAt: new Date('2026-12-15T14:50:00Z'), // 03:50 NZDT Dec 16
+        },
+        args,
+      ),
+    ).toBe(true)
+    // Once expired, yesterday's row no longer blocks the new day.
+    expect(
+      isBlockingParkingRegistration(
+        {
+          status: 'CONFIRMED',
+          createdAt: previousNight,
+          expiresAt: new Date('2026-12-15T11:00:00Z'),
+        },
+        args,
+      ),
+    ).toBe(false)
+  })
+
+  it('returns the first blocking row from a list of registrations', () => {
+    const rows = [
+      { id: 'failed', status: 'FAILED', createdAt: now },
+      { id: 'dup', status: 'CONFIRMED', createdAt: now },
+    ]
+    expect(findBlockingParkingRegistration(rows, args)?.id).toBe('dup')
+    expect(findBlockingParkingRegistration([rows[0]], args)).toBeUndefined()
   })
 })
 

@@ -65,6 +65,15 @@ export function ParkingMembersPanel({
   const [form, setForm] = useState(EMPTY)
   const [editing, setEditing] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
+  const [shared, setShared] = useState(false)
+  const [canEdit, setCanEdit] = useState(true)
+  const [sharedFrom, setSharedFrom] = useState<{ venueId: string; venueName: string } | null>(null)
+
+  const readOnly = shared || canEdit === false
+  const sharedBanner =
+    readOnly && sharedFrom?.venueName
+      ? `SHARED FROM ${sharedFrom.venueName} - MANAGE FREE THE PARKING IN ${sharedFrom.venueName}`
+      : null
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -79,6 +88,9 @@ export function ParkingMembersPanel({
       const body = await res.json()
       setMembers(body.members ?? [])
       setTypes(body.types ?? [])
+      if (typeof body.shared === 'boolean') setShared(body.shared)
+      if (typeof body.canEdit === 'boolean') setCanEdit(body.canEdit)
+      if (body.sharedFrom !== undefined) setSharedFrom(body.sharedFrom)
       setError('')
     } catch {
       setError('COULD NOT LOAD PARKING MEMBERS')
@@ -127,6 +139,7 @@ export function ParkingMembersPanel({
   }
 
   function openNew() {
+    if (readOnly) return
     setEditing(null)
     setForm({
       ...EMPTY,
@@ -137,6 +150,7 @@ export function ParkingMembersPanel({
   }
 
   function openEdit(member: ParkingMember) {
+    if (readOnly) return
     setEditing(member.id)
     setForm({
       membershipNumber: member.membershipNumber,
@@ -155,6 +169,7 @@ export function ParkingMembersPanel({
   }
 
   async function save() {
+    if (readOnly) return
     setBusy('save')
     setError('')
     setMessage('')
@@ -185,6 +200,7 @@ export function ParkingMembersPanel({
   }
 
   async function remove(member: ParkingMember) {
+    if (readOnly) return
     if (!window.confirm(`DELETE MEMBER ${member.membershipNumber}?`)) return
     setBusy(member.id)
     setError('')
@@ -209,6 +225,7 @@ export function ParkingMembersPanel({
   }
 
   async function setDefaultPlate(member: ParkingMember, plateId: string) {
+    if (readOnly) return
     setBusy(plateId)
     setError('')
     setMessage('')
@@ -236,6 +253,7 @@ export function ParkingMembersPanel({
   }
 
   async function removePlate(member: ParkingMember, plateId: string, plate: string) {
+    if (readOnly) return
     if (!window.confirm(`REMOVE PLATE ${plate} FROM ${member.membershipNumber}?`)) return
     setBusy(plateId)
     setError('')
@@ -269,10 +287,19 @@ export function ParkingMembersPanel({
             AUTOMATICALLY ON THE FIRST CONFIRMED CLAIM.
           </p>
         </div>
-        <Button size="sm" onClick={openNew} disabled={types.length === 0}>
+        <Button size="sm" onClick={openNew} disabled={readOnly || types.length === 0}>
           + ADD MEMBER
         </Button>
       </div>
+
+      {sharedBanner && (
+        <div
+          data-testid="parking-members-shared-banner"
+          className="border border-warning/50 bg-warning/10 px-3 py-2 font-mono text-xs uppercase text-warning"
+        >
+          {sharedBanner}
+        </div>
+      )}
 
       <Input
         value={search}
@@ -438,8 +465,8 @@ export function ParkingMembersPanel({
                         <button
                           type="button"
                           onClick={() => void setDefaultPlate(member, plate.id)}
-                          disabled={busy === plate.id}
-                          className="text-grey-light hover:text-white"
+                          disabled={readOnly || busy === plate.id}
+                          className="text-grey-light hover:text-white disabled:opacity-40"
                           aria-label={`Set plate ${plate.plate} as default`}
                         >
                           SET DEFAULT
@@ -448,8 +475,8 @@ export function ParkingMembersPanel({
                       <button
                         type="button"
                         onClick={() => void removePlate(member, plate.id, plate.plate)}
-                        disabled={busy === plate.id}
-                        className="text-danger"
+                        disabled={readOnly || busy === plate.id}
+                        className="text-danger disabled:opacity-40"
                         aria-label={`Remove plate ${plate.plate}`}
                       >
                         ×
@@ -459,7 +486,12 @@ export function ParkingMembersPanel({
                 )}
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="ghost" onClick={() => openEdit(member)}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => openEdit(member)}
+                  disabled={readOnly}
+                >
                   EDIT
                 </Button>
                 <Button
@@ -467,6 +499,7 @@ export function ParkingMembersPanel({
                   variant="danger"
                   onClick={() => void remove(member)}
                   loading={busy === member.id}
+                  disabled={readOnly}
                 >
                   DELETE
                 </Button>

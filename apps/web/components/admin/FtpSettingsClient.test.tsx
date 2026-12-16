@@ -311,6 +311,27 @@ describe('FtpSettingsClient', () => {
     await waitFor(() => expect(screen.queryByText('RC2026')).toBeNull())
   })
 
+  it('shows the shared-from banner and disables edits for a shared receiver (#424)', async () => {
+    install(undefined, {
+      shared: true,
+      canEdit: false,
+      sharedFrom: { venueId: 'SRC', venueName: 'SOURCE VENUE' },
+    })
+    render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('FREE THE PARKING (FTP)')
+
+    expect(
+      await screen.findByText('SHARED FROM SOURCE VENUE - MANAGE FREE THE PARKING IN SOURCE VENUE'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'SAVE FTP SETTINGS' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'REVEAL' })).toBeDisabled()
+    expect(screen.getByPlaceholderText('ABCD2345')).toBeDisabled()
+    expect(screen.getByPlaceholderText('carpark@venue.nz')).toBeDisabled()
+    // Child panels also receive the read-only prop.
+    const checkboxes = screen.getAllByRole('checkbox')
+    expect(checkboxes.some((box) => (box as HTMLInputElement).disabled)).toBe(true)
+  })
+
   it('shows SELECT A VENUE instead of settings under ALL VENUES', async () => {
     install()
     render(<FtpSettingsClient role="ADMIN" sessionVenueId="v1" initialVenueId="" />)

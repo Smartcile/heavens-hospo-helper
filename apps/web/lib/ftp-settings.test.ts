@@ -97,6 +97,14 @@ describe('ftpSettingsView', () => {
     })
     expect('fourHourName' in ftpSettingsView(null)).toBe(false)
   })
+
+  it('redacts the kiosk code hint for a shared receiver (#424)', () => {
+    const row = { kioskEnabled: true, kioskCodeHint: '45', kioskCodeEncrypted: 'enc' }
+    expect(ftpSettingsView(row).kioskCodeHint).toBe('45')
+    const shared = ftpSettingsView(row, { redactSecrets: true })
+    expect(shared.kioskCodeHint).toBeNull()
+    expect('kioskCodeEncrypted' in shared).toBe(false)
+  })
 })
 
 describe('kioskUrlFor', () => {

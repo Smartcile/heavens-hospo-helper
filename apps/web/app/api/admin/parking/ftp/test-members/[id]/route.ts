@@ -6,6 +6,7 @@ import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseTestMemberInput } from '@/lib/ftp-parking'
 import { ftpMemberAdminView } from '@/lib/ftp-admin-views'
+import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 
 const memberInclude = {
   parkingType: { select: { id: true, name: true } },
@@ -19,11 +20,20 @@ async function load(req: NextRequest, id: string) {
   if (denied) return { error: denied }
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) {
+    return { error: NextResponse.json({ error: resolved.error }, { status: resolved.status }) }
+  }
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) {
+    return { error: NextResponse.json({ error: readOnly.error }, { status: readOnly.status }) }
+  }
+  const venueId = resolved.context.effectiveVenueId
   const row = await prisma.member.findFirst({
-    where: { id, venueId: scoped.venueId, deletedAt: null },
+    where: { id, venueId, deletedAt: null },
   })
   if (!row) return { error: NextResponse.json({ error: 'NOT FOUND' }, { status: 404 }) }
-  return { venueId: scoped.venueId, row }
+  return { venueId, row }
 }
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {

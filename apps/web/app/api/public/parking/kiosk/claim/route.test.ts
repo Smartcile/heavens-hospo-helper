@@ -85,6 +85,7 @@ describe('POST /api/public/parking/kiosk/claim', () => {
       credentialKind: 'MEMBER',
       plate: 'AB123',
       timezone: 'Pacific/Auckland',
+      consumerVenueId: 'v1',
     })
   })
 
@@ -115,6 +116,67 @@ describe('POST /api/public/parking/kiosk/claim', () => {
     expect(submitFtpClaim).toHaveBeenCalledWith(
       expect.objectContaining({ memberId: null, credentialKind: 'EVENT_PIN' }),
     )
+  })
+
+  it('writes a shared receiver claim under the source venue but keeps the consumer id (#424)', async () => {
+    resolveKioskAccess.mockResolvedValue({
+      ok: true,
+      venueId: 'v2',
+      consumerVenueId: 'v2',
+      effectiveVenueId: 'SRC',
+      timezone: 'Pacific/Auckland',
+      settings: {},
+    })
+    verifyCredentialToken.mockResolvedValue({
+      kind: 'MEMBER',
+      venueId: 'v2',
+      typeId: 't1',
+      memberId: 'm1',
+    })
+    venueFindUnique.mockResolvedValue({ timezone: 'Australia/Sydney' })
+
+    const res = await POST(req({ token: 'ok', plate: 'ab-123' }))
+    expect(res.status).toBe(200)
+    expect(submitFtpClaim).toHaveBeenCalledWith(
+      expect.objectContaining({
+        venueId: 'SRC',
+        consumerVenueId: 'v2',
+        timezone: 'Pacific/Auckland',
+      }),
+    )
+  })
+
+  it('stamps claims from two different receivers under the same source pool (#424)', async () => {
+    resolveKioskAccess.mockImplementation(async (body: { venueId?: string }) => ({
+      ok: true,
+      venueId: body.venueId,
+      consumerVenueId: body.venueId,
+      effectiveVenueId: 'SRC',
+      timezone: 'Australia/Sydney',
+      settings: {},
+    }))
+    verifyCredentialToken
+      .mockResolvedValueOnce({ kind: 'MEMBER', venueId: 'RECA', typeId: 't1', memberId: 'm1' })
+      .mockResolvedValueOnce({ kind: 'MEMBER', venueId: 'RECB', typeId: 't1', memberId: 'm1' })
+
+    await POST(req({ token: 'a', plate: 'ABC123' }))
+    await POST(req({ token: 'b', plate: 'ABC123' }))
+
+    expect(submitFtpClaim).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ venueId: 'SRC', consumerVenueId: 'RECA' }),
+    )
+    expect(submitFtpClaim).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ venueId: 'SRC', consumerVenueId: 'RECB' }),
+    )
+  })
+
+  it('fails closed when the shared link is revoked/license off (#424)', async () => {
+    resolveKioskAccess.mockResolvedValue({ ok: false, status: 401, error: 'KIOSK LOCKED' })
+    const res = await POST(req({ token: 'ok', plate: 'ABC123' }))
+    expect(res.status).toBe(401)
+    expect(submitFtpClaim).not.toHaveBeenCalled()
   })
 
   it('returns a clear no-store 503 and logs an unexpected claim failure', async () => {

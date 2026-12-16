@@ -16,6 +16,11 @@ import {
 } from '@/lib/parking-capacity.server'
 import { parkingWindowDate } from '@/lib/parking-window'
 import { guestEntryUrlFor } from '@/lib/ftp-settings'
+import {
+  ftpContextFlags,
+  ftpReadOnlyError,
+  resolveFtpContext,
+} from '@/lib/ftp-source.server'
 import { pinHint } from '@/lib/vpermit'
 
 function appUrl() {
@@ -39,13 +44,18 @@ export async function GET(req: NextRequest) {
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
+
   const [types, venue] = await Promise.all([
     prisma.ftpParkingType.findMany({
-      where: { venueId: scoped.venueId, deletedAt: null },
+      where: { venueId: effectiveVenueId, deletedAt: null },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       include: { _count: { select: { members: true, claims: true } } },
     }),
-    prisma.venue.findUnique({ where: { id: scoped.venueId }, select: { timezone: true } }),
+    prisma.venue.findUnique({ where: { id: effectiveVenueId }, select: { timezone: true } }),
   ])
 
   const now = new Date()
@@ -62,7 +72,7 @@ export async function GET(req: NextRequest) {
       // configured type; the growing health table is never scanned wholesale.
       const pipeline = await prisma.parkingHealthCheck.findFirst({
         where: {
-          venueId: scoped.venueId,
+          venueId: effectiveVenueId,
           source: FTP_CLAIM_PIPELINE_SOURCE,
           typeId: type.id,
           deletedAt: null,
@@ -79,7 +89,8 @@ export async function GET(req: NextRequest) {
           remaining: guest.remaining,
           full: guest.full,
           nextFreeAt: guest.nextFreeAt,
-          entryUrl: guestEntryUrlFor(appUrl(), type.venueId, type.id),
+          // Keep the consumer venue id in the guest link (#424).
+          entryUrl: guestEntryUrlFor(appUrl(), scoped.venueId, type.id),
         },
         {
           used: usage.used,
@@ -88,13 +99,15 @@ export async function GET(req: NextRequest) {
           nextFreeAt: usage.nextFreeAt?.toISOString() ?? null,
         },
         pipeline,
+        { redactSecrets: ctx.shared },
       )
     }),
   )
 
   return NextResponse.json({
     types: views,
-    timezone: venue?.timezone || 'Pacific/Auckland',
+    timezone: venue?.timezone || ctx.timezone,
+    ...ftpContextFlags(ctx),
   })
 }
 
@@ -110,6 +123,12 @@ export async function POST(req: NextRequest) {
     typeof body.venueId === 'string' ? body.venueId : undefined,
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) return NextResponse.json({ error: readOnly.error }, { status: readOnly.status })
+  const effectiveVenueId = resolved.context.effectiveVenueId
 
   const input = normaliseFtpTypeInput(body)
   if (!input.ok) return NextResponse.json({ error: input.error }, { status: 422 })
@@ -148,7 +167,7 @@ export async function POST(req: NextRequest) {
   }
 
   const duplicate = await prisma.ftpParkingType.findFirst({
-    where: { venueId: scoped.venueId, name: input.value.name, deletedAt: null },
+    where: { venueId: effectiveVenueId, name: input.value.name, deletedAt: null },
     select: { id: true },
   })
   if (duplicate) {
@@ -158,7 +177,7 @@ export async function POST(req: NextRequest) {
   const adminPinHash = input.value.adminPin ? await hashAdminPin(input.value.adminPin) : null
   const row = await prisma.ftpParkingType.create({
     data: {
-      venueId: scoped.venueId,
+      venueId: effectiveVenueId,
       name: input.value.name,
       windowLabel: input.value.windowLabel,
       durationMinutes: input.value.durationMinutes,

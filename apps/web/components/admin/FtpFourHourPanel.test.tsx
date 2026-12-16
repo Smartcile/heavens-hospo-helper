@@ -290,6 +290,27 @@ describe('FtpFourHourPanel', () => {
     expect(screen.queryByRole('button', { name: 'CHECK NOW' })).toBeNull()
   })
 
+  it('shows the shared-from banner and disables type actions for a shared receiver (#424)', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        types: [TYPE],
+        timezone: 'Pacific/Auckland',
+        shared: true,
+        canEdit: false,
+        sharedFrom: { venueId: 'SRC', venueName: 'SOURCE VENUE' },
+      }),
+    )
+    render(<FtpFourHourPanel venueId="v1" role="ADMIN" />)
+
+    expect(
+      await screen.findByText('SHARED FROM SOURCE VENUE - MANAGE FREE THE PARKING IN SOURCE VENUE'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '+ ADD PARKING TYPE' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'EDIT' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'REVEAL PINS' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'DELETE' })).toBeDisabled()
+  })
+
   it('shows the effective guest limit instead of a missing sub-limit denominator', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({

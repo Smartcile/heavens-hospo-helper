@@ -32,6 +32,8 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const access = await resolveKioskAccess(body)
   if (!access.ok) return noStore({ error: access.error }, access.status)
+  const consumerVenueId = access.consumerVenueId ?? access.venueId
+  const effectiveVenueId = access.effectiveVenueId ?? access.venueId
 
   const typeId = typeof body.typeId === 'string' ? body.typeId : ''
   const credential = typeof body.credential === 'string' ? body.credential.trim() : ''
@@ -58,7 +60,7 @@ export async function POST(req: NextRequest) {
   }
 
   const result = await resolveFtpCredential({
-    venueId: access.venueId,
+    venueId: effectiveVenueId,
     typeId,
     credential,
     mode,
@@ -78,7 +80,7 @@ export async function POST(req: NextRequest) {
   if (state.full) {
     try {
       await recordSlotLimitRefusal({
-        venueId: access.venueId,
+        venueId: effectiveVenueId,
         type: result.credential.type,
         memberId: result.credential.member?.id ?? null,
         membershipNumber: result.credential.member?.membershipNumber ?? null,
@@ -97,6 +99,7 @@ export async function POST(req: NextRequest) {
     )
   }
 
-  const token = await createCredentialToken(result.credential)
+  // Keep the consumer venue id in the token so a later revoke fails closed.
+  const token = await createCredentialToken(result.credential, consumerVenueId)
   return noStore({ ...ftpCredentialPublicView(result.credential), token })
 }

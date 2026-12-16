@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { generateAdminPin, hashAdminPin } from '@/lib/ftp-credentials.server'
+import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 import { encryptSecret } from '@/lib/secret-encryption.server'
 import { isValidAdminPin, pinHint } from '@/lib/vpermit'
 
@@ -28,8 +29,14 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) return NextResponse.json({ error: readOnly.error }, { status: readOnly.status })
+  const effectiveVenueId = resolved.context.effectiveVenueId
+
   const row = await prisma.ftpParkingType.findFirst({
-    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
+    where: { id: params.id, venueId: effectiveVenueId, deletedAt: null },
     select: { id: true },
   })
   if (!row) return NextResponse.json({ error: 'NOT FOUND' }, { status: 404 })

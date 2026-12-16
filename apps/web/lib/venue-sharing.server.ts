@@ -44,6 +44,7 @@ export const SHARING_VENUE_SELECT = {
   sharedIvvyVenueId: true,
   sharedSwiftPosVenueId: true,
   sharedLocationVenueId: true,
+  sharedFtpVenueId: true,
 } as const
 
 export type SharingVenueRow = {
@@ -57,6 +58,7 @@ export type SharingVenueRow = {
   sharedIvvyVenueId: string | null
   sharedSwiftPosVenueId: string | null
   sharedLocationVenueId: string | null
+  sharedFtpVenueId: string | null
 }
 
 
@@ -449,6 +451,7 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
     ivvyLinks,
     swiftPosLinks,
     locationLinks,
+    ftpLinks,
     events,
   ] = await Promise.all([
       // #421: STAFF share counts cover OPERATIONAL staff only — an ADMIN_ONLY
@@ -510,6 +513,10 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
         where: { deletedAt: null, sharedLocationVenueId: venueId },
         select: { id: true },
       }),
+      prisma.venue.findMany({
+        where: { deletedAt: null, sharedFtpVenueId: venueId },
+        select: { id: true },
+      }),
       prisma.venueShareEvent.findMany({
         where: { OR: [{ sourceVenueId: venueId }, { targetVenueId: venueId }] },
         orderBy: { createdAt: 'desc' },
@@ -552,6 +559,7 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
   for (const row of ivvyLinks) addCount(bucket(outCounts, 'IVVY', row.id), row.id, true)
   for (const row of swiftPosLinks) addCount(bucket(outCounts, 'SWIFTPOS', row.id), row.id, true)
   for (const row of locationLinks) addCount(bucket(outCounts, 'LOCATION', row.id), row.id, true)
+  for (const row of ftpLinks) addCount(bucket(outCounts, 'FTP', row.id), row.id, true)
   if (venue.sharedWooVenueId) addCount(bucket(inCounts, 'WOO', venue.sharedWooVenueId), venue.sharedWooVenueId, true)
   if (venue.sharedIvvyVenueId) addCount(bucket(inCounts, 'IVVY', venue.sharedIvvyVenueId), venue.sharedIvvyVenueId, true)
   if (venue.sharedSwiftPosVenueId) {
@@ -559,6 +567,9 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
   }
   if (venue.sharedLocationVenueId) {
     addCount(bucket(inCounts, 'LOCATION', venue.sharedLocationVenueId), venue.sharedLocationVenueId, true)
+  }
+  if (venue.sharedFtpVenueId) {
+    addCount(bucket(inCounts, 'FTP', venue.sharedFtpVenueId), venue.sharedFtpVenueId, true)
   }
 
   const involvedVenueIds = new Set<string>()
@@ -615,7 +626,7 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
     )
 
   const scopeOrder = new Map(
-    ['STAFF', 'PRODUCTS', 'ROOMS', 'WOO', 'IVVY', 'SWIFTPOS', 'LOCATION'].map((scope, i) => [scope, i]),
+    ['STAFF', 'PRODUCTS', 'ROOMS', 'WOO', 'IVVY', 'SWIFTPOS', 'LOCATION', 'FTP'].map((scope, i) => [scope, i]),
   )
   const sortRows = (a: VenueShareSummaryRow, b: VenueShareSummaryRow) =>
     (scopeOrder.get(a.scope) ?? 99) - (scopeOrder.get(b.scope) ?? 99) ||
@@ -720,7 +731,8 @@ export async function applyVenueShareAction(args: {
       scope === 'WOO' ||
       scope === 'IVVY' ||
       scope === 'SWIFTPOS' ||
-      scope === 'LOCATION'
+      scope === 'LOCATION' ||
+      scope === 'FTP'
     ) {
       if (action !== 'REVOKE') {
         return { ok: false, status: 422, error: `${scope} SHARES ARE REMOVED, NOT MUTED` }
@@ -802,8 +814,10 @@ export async function applyVenueShareAction(args: {
       return
     }
 
-    // WOO / IVVY / SWIFTPOS / LOCATION are a single link on the receiving
+    // WOO / IVVY / SWIFTPOS / LOCATION / FTP are a single link on the receiving
     // venue; revoke (source side) and detach (receiver side) both clear it.
+    // FTP never deletes the receiver's own legacy rows — clearing the pointer
+    // simply lets its own configuration resume.
     const field =
       scope === 'WOO'
         ? 'sharedWooVenueId'
@@ -811,7 +825,9 @@ export async function applyVenueShareAction(args: {
           ? 'sharedIvvyVenueId'
           : scope === 'SWIFTPOS'
             ? 'sharedSwiftPosVenueId'
-            : 'sharedLocationVenueId'
+            : scope === 'FTP'
+              ? 'sharedFtpVenueId'
+              : 'sharedLocationVenueId'
     const linkedToSource =
       scope === 'WOO'
         ? target.sharedWooVenueId === sourceVenueId
@@ -819,7 +835,9 @@ export async function applyVenueShareAction(args: {
           ? target.sharedIvvyVenueId === sourceVenueId
           : scope === 'SWIFTPOS'
             ? target.sharedSwiftPosVenueId === sourceVenueId
-            : target.sharedLocationVenueId === sourceVenueId
+            : scope === 'FTP'
+              ? target.sharedFtpVenueId === sourceVenueId
+              : target.sharedLocationVenueId === sourceVenueId
     if (action === 'UNMUTE') {
       itemCount = linkedToSource ? 1 : 0
       return

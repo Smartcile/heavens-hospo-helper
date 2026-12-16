@@ -116,6 +116,32 @@ describe('GuestParkingSettings', () => {
     expect(screen.getByText(/HTTP 502/)).toBeInTheDocument()
   })
 
+  it('shows the shared-from banner and disables edits for a shared receiver (#424)', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      const u = String(url)
+      if (u.startsWith('/api/admin/parking/config')) {
+        return jsonResponse({
+          config: CONFIG,
+          health: HEALTH,
+          shared: true,
+          canEdit: false,
+          sharedFrom: { venueId: 'SRC', venueName: 'SOURCE VENUE' },
+        })
+      }
+      return jsonResponse({ config: CONFIG, health: HEALTH })
+    })
+    render(<GuestParkingSettings venueId="v1" role="ADMIN" />)
+
+    expect(
+      await screen.findByText('SHARED FROM SOURCE VENUE - MANAGE FREE THE PARKING IN SOURCE VENUE'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('checkbox')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'SAVE' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'RUN CHECK NOW' })).toBeDisabled()
+    const url = screen.getByPlaceholderText('https://scan2pay.nz/Parking/Scan?carparkId=19')
+    expect(url).toBeDisabled()
+  })
+
   it('surfaces a save error for a non-Scan2Pay URL', async () => {
     install({
       put: {

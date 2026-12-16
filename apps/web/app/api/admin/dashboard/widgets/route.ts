@@ -8,6 +8,7 @@ import { tipsProgress } from '@/lib/tips'
 import { trainingStatusForVenue } from '@/lib/training-status.server'
 import { parkingHealthForVenue } from '@/lib/parking-health.server'
 import { ftpHealthForVenue, worstFtpHealth } from '@/lib/ftp-health-state.server'
+import { resolveFtpContext } from '@/lib/ftp-source.server'
 import { swiftPosHealthForVenue } from '@/lib/swiftpos-health.server'
 import { swiftPosSalesHealthForVenue } from '@/lib/swiftpos-sales-pull.server'
 import { swiftPosDataHealthForVenue } from '@/lib/data-health.server'
@@ -40,6 +41,11 @@ export async function GET(req: NextRequest) {
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
   const today = getTodayDate(venue.timezone ?? 'Pacific/Auckland')
+
+  // #424: parking / FTP health reads follow the shared FTP source; a broken
+  // share fails closed (no health shown) rather than reading the receiver's rows.
+  const ftpCtxResolved = await resolveFtpContext(venueId).catch(() => null)
+  const effectiveFtpVenueId = ftpCtxResolved?.ok ? ftpCtxResolved.context.effectiveVenueId : null
 
   const [bookings, bookingCount, orders, orderAgg, events, hsAlerts, clockedIn, training, parkingHealthRaw, ftpHealth, swiftPosHealth, swiftPosSalesHealth, dataHealth, weatherResult, backupSettings, roomClashes] = await Promise.all([
     prisma.booking.findMany({
@@ -76,8 +82,10 @@ export async function GET(req: NextRequest) {
     prisma.hsAlert.count({ where: { venueId, deletedAt: null, status: 'OPEN' } }),
     prisma.timeClock.count({ where: { venueId, deletedAt: null, clockOut: null } }),
     trainingStatusForVenue(venueId),
-    parkingHealthForVenue(venueId),
-    ftpHealthForVenue(venueId),
+    effectiveFtpVenueId
+      ? parkingHealthForVenue(effectiveFtpVenueId)
+      : Promise.resolve({ ok: false, stale: true, message: 'NOT CONFIGURED' }),
+    effectiveFtpVenueId ? ftpHealthForVenue(effectiveFtpVenueId) : Promise.resolve([]),
     swiftPosHealthForVenue(venueId),
     // Morning SwiftPOS sales pull state (#123): DB-only, zero vendor calls. A
     // failure omits the field and never takes the dashboard down.

@@ -76,5 +76,35 @@ describe('POST /api/public/parking/kiosk/guest/unlock', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({ token: 'guest-token', type: { id: 't1' } })
     expect(createGuestEntryToken).toHaveBeenCalledWith({ venueId: 'v1', typeId: 't1' })
+    expect(guestEntryLinkView).toHaveBeenCalledWith(
+      expect.anything(),
+      state,
+      expect.any(Date),
+      'v1',
+    )
+  })
+
+  it('keeps the consumer venue id in the token and link for a shared receiver (#424)', async () => {
+    const res = await POST(req({ venueId: 'REC', typeId: 't1', pin: '1234' }))
+    expect(res.status).toBe(200)
+    expect(resolveGuestEntryType).toHaveBeenCalledWith('REC', 't1')
+    expect(createGuestEntryToken).toHaveBeenCalledWith({ venueId: 'REC', typeId: 't1' })
+    expect(guestEntryLinkView).toHaveBeenCalledWith(
+      expect.anything(),
+      state,
+      expect.any(Date),
+      'REC',
+    )
+  })
+
+  it('fails closed when the shared guest link is broken (#424)', async () => {
+    resolveGuestEntryType.mockResolvedValue({
+      ok: false,
+      status: 403,
+      error: 'SHARING IS OFF',
+    })
+    const res = await POST(req({ venueId: 'REC', typeId: 't1', pin: '1234' }))
+    expect(res.status).toBe(403)
+    expect(createGuestEntryToken).not.toHaveBeenCalled()
   })
 })

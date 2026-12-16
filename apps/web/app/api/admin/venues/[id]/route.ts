@@ -96,6 +96,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     sharedIvvyVenueId,
     sharedSwiftPosVenueId,
     sharedLocationVenueId,
+    sharedFtpVenueId,
     latitude,
     longitude,
     locationLabel,
@@ -112,7 +113,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
     'sharedWooVenueId' in body ||
     'sharedIvvyVenueId' in body ||
     'sharedSwiftPosVenueId' in body ||
-    'sharedLocationVenueId' in body
+    'sharedLocationVenueId' in body ||
+    'sharedFtpVenueId' in body
   if (sharingFieldsPresent && !(await canManageVenueSharing(session))) {
     return NextResponse.json(
       { error: 'ONLY AN ADMIN OR UNRESTRICTED MANAGER CAN CHANGE SHARING' },
@@ -136,6 +138,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       sharedIvvyVenueId: true,
       sharedSwiftPosVenueId: true,
       sharedLocationVenueId: true,
+      sharedFtpVenueId: true,
       swiftPosBaseUrl: true,
       swiftPosAuthMode: true,
       swiftPosAuthToken: true,
@@ -193,7 +196,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (sharingEnabled !== undefined) data.sharingEnabled = sharingEnabled === true
   const shareAudits: Array<{
     sourceVenueId: string
-    scope: 'WOO' | 'IVVY' | 'SWIFTPOS' | 'LOCATION'
+    scope: 'WOO' | 'IVVY' | 'SWIFTPOS' | 'LOCATION' | 'FTP'
     action: 'GRANT' | 'REVOKE'
   }> = []
 
@@ -248,6 +251,28 @@ export async function PUT(req: NextRequest, { params }: Params) {
       data.sharedLocationVenueId = null
     }
   }
+  if (sharedFtpVenueId !== undefined) {
+    if (sharedFtpVenueId && sharedFtpVenueId !== params.id) {
+      if (!getAccessibleVenueIds(session).includes(sharedFtpVenueId)) {
+        return NextResponse.json({ error: 'SOURCE VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
+      }
+      const source = await canShareFromVenue(sharedFtpVenueId, 'FTP')
+      if (!source.ok) return NextResponse.json({ error: source.error }, { status: source.status })
+      // Single hop only: a venue that itself receives FTP cannot pass it on.
+      if (source.venue.sharedFtpVenueId) {
+        return NextResponse.json(
+          {
+            error: `FREE THE PARKING SHARING IS SINGLE-HOP — ${source.venue.name} ALSO USES ANOTHER VENUE'S FREE THE PARKING`,
+          },
+          { status: 409 },
+        )
+      }
+      data.sharedFtpVenueId = sharedFtpVenueId
+    } else {
+      // Blank/self-link clears the pointer.
+      data.sharedFtpVenueId = null
+    }
+  }
 
   // Effective links after this request (for shared-setting redirects).
   const effectiveSharedSwiftPosId: string | null =
@@ -287,6 +312,16 @@ export async function PUT(req: NextRequest, { params }: Params) {
       data.swiftPosLastCheckAt = null
       data.swiftPosLastCheckOk = null
       data.swiftPosLastCheck = Prisma.DbNull
+    }
+  }
+  if (data.sharedFtpVenueId !== undefined) {
+    const previous = current?.sharedFtpVenueId ?? null
+    const next = (data.sharedFtpVenueId as string | null) ?? null
+    if (previous !== next) {
+      if (previous) shareAudits.push({ sourceVenueId: previous, scope: 'FTP', action: 'REVOKE' })
+      if (next) shareAudits.push({ sourceVenueId: next, scope: 'FTP', action: 'GRANT' })
+      // FTP reads are live (no cache); clearing/detaching never touches the
+      // receiver's own legacy rows.
     }
   }
   const locationLinkChanged =

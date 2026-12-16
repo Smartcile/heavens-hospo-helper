@@ -86,6 +86,34 @@ describe('POST /api/public/parking/kiosk/member/plates', () => {
     expect(applyMemberPlateAction).not.toHaveBeenCalled()
   })
 
+  it('resolves and writes a shared receiver member plate at the source venue (#424)', async () => {
+    resolveKioskAccess.mockResolvedValue({
+      ok: true,
+      venueId: 'REC',
+      consumerVenueId: 'REC',
+      effectiveVenueId: 'SRC',
+      timezone: 'Australia/Sydney',
+      settings: {},
+    })
+    verifyCredentialToken.mockResolvedValue({
+      kind: 'MEMBER',
+      venueId: 'REC',
+      typeId: 't1',
+      memberId: 'm1',
+    })
+    const res = await POST(req({ token: 'x', action: 'SET_DEFAULT', plateId: 'p1' }))
+    expect(res.status).toBe(200)
+    expect(typeFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ venueId: 'SRC' }) }),
+    )
+    expect(memberFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ venueId: 'SRC' }) }),
+    )
+    expect(applyMemberPlateAction).toHaveBeenCalledWith(
+      expect.objectContaining({ venueId: 'SRC' }),
+    )
+  })
+
   it('removes a plate and returns the refreshed list', async () => {
     const res = await POST(req({ token: 'x', action: 'REMOVE', plateId: 'p1' }))
     expect(res.status).toBe(200)

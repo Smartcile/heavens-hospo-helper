@@ -202,6 +202,48 @@ export function formatVenueDateTime(date: Date, timezone: string): string {
   return `${parts.date.slice(5).replace('-', '/')} ${parts.time.slice(0, 5)}`
 }
 
+/** Registration statuses that block a second 90-minute registration. */
+export const BLOCKING_PARKING_REGISTRATION_STATUSES = ['CONFIRMED', 'ALREADY_ACTIVE'] as const
+
+export interface BlockingRegistrationRow {
+  status?: string | null
+  createdAt: Date | string
+  expiresAt?: Date | string | null
+}
+
+/**
+ * A ParkingRegistration row blocks a new 90-minute registration when it has a
+ * blocking status and is from the same venue-local day, or when it is a
+ * CONFIRMED session whose window still overlaps `now` (across midnight).
+ * Shared-venue callers run this on rows resolved at the effective/source venue
+ * so one plate cannot register twice by hopping between receiving venues.
+ */
+export function isBlockingParkingRegistration(
+  row: BlockingRegistrationRow,
+  args: { today: string; timezone: string; now: Date },
+): boolean {
+  const status = row.status ?? null
+  if (
+    !status ||
+    !(BLOCKING_PARKING_REGISTRATION_STATUSES as readonly string[]).includes(status)
+  ) {
+    return false
+  }
+  const created = row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt)
+  if (Number.isNaN(created.getTime())) return false
+  if (wallClockParts(created, args.timezone).date === args.today) return true
+  if (status !== 'CONFIRMED' || !row.expiresAt) return false
+  const expires = row.expiresAt instanceof Date ? row.expiresAt : new Date(row.expiresAt)
+  return !Number.isNaN(expires.getTime()) && expires.getTime() > args.now.getTime()
+}
+
+export function findBlockingParkingRegistration<T extends BlockingRegistrationRow>(
+  rows: T[],
+  args: { today: string; timezone: string; now: Date },
+): T | undefined {
+  return rows.find((row) => isBlockingParkingRegistration(row, args))
+}
+
 // ── HTML parsing (the Scan2Pay pages) ────────────────────────────────
 
 /** Pull the ASP.NET antiforgery token out of the SelectTime page. */

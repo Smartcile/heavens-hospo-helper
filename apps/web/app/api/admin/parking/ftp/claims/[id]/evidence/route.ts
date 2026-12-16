@@ -5,6 +5,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { resolveFtpContext } from '@/lib/ftp-source.server'
 import { resolveWithinRoot, storageRoot } from '@/lib/storage'
 
 // Private evidence download for one claim. The PDF/screenshot/HTML live under
@@ -19,9 +20,12 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   if (denied) return denied
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const effectiveVenueId = resolved.context.effectiveVenueId
 
   const claim = await prisma.ftpClaim.findFirst({
-    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
+    where: { id: params.id, venueId: effectiveVenueId, deletedAt: null },
     select: {
       id: true,
       evidencePdfPath: true,

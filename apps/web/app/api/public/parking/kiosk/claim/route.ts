@@ -32,6 +32,8 @@ export async function POST(req: NextRequest) {
 
     const access = await resolveKioskAccess({ venueId: credential.venueId })
     if (!access.ok) return noStore({ error: access.error }, access.status)
+    const consumerVenueId = access.consumerVenueId ?? credential.venueId
+    const effectiveVenueId = access.effectiveVenueId ?? credential.venueId
 
     const plate = normalisePlate(typeof body.plate === 'string' ? body.plate : '')
     if (!isValidPlate(plate)) {
@@ -39,18 +41,19 @@ export async function POST(req: NextRequest) {
     }
 
     const venue = await prisma.venue.findUnique({
-      where: { id: credential.venueId },
+      where: { id: effectiveVenueId },
       select: { timezone: true },
     })
-    const timezone = venue?.timezone || 'Pacific/Auckland'
+    const timezone = access.timezone || venue?.timezone || 'Pacific/Auckland'
 
     const result = await submitFtpClaim({
-      venueId: credential.venueId,
+      venueId: effectiveVenueId,
       typeId: credential.typeId,
       memberId: credential.memberId,
       credentialKind: credential.kind,
       plate,
       timezone,
+      consumerVenueId,
     })
 
     if (!result.claimId) {

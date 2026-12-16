@@ -46,6 +46,25 @@ describe('POST /api/public/parking/kiosk/claim/manual', () => {
     })
   })
 
+  it('records the outcome against the source venue for a shared receiver token (#424)', async () => {
+    verifyManualToken.mockResolvedValue({ venueId: 'REC', claimId: 'c1' })
+    resolveKioskAccess.mockResolvedValue({
+      ok: true,
+      venueId: 'REC',
+      consumerVenueId: 'REC',
+      effectiveVenueId: 'SRC',
+      timezone: 'Australia/Sydney',
+      settings: {},
+    })
+    const res = await POST(req({ token: 'ok', outcome: 'CONFIRMED' }))
+    expect(res.status).toBe(200)
+    expect(setFtpManualOutcome).toHaveBeenCalledWith({
+      venueId: 'SRC',
+      claimId: 'c1',
+      outcome: 'CONFIRMED',
+    })
+  })
+
   it('surfaces a closed claim', async () => {
     setFtpManualOutcome.mockResolvedValue({ ok: false, message: 'ALREADY CONFIRMED' })
     const res = await POST(req({ token: 'ok', outcome: 'CONFIRMED' }))
