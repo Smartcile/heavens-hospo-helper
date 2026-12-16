@@ -663,6 +663,7 @@ model Venue {
   licenceTypes        LicenceType[]
   staffLicences       StaffLicence[]
   venueLicences       VenueLicence[]
+  dutyManagerChanges  DutyManagerChange[]
   foodSafetyRecords   FoodSafetyRecord[]
   foodSafetyMethods   FoodSafetyMethod[]
   supplierCertificates SupplierCertificate[]
@@ -900,6 +901,10 @@ model Staff {
   staffLicences          StaffLicence[] @relation("StaffLicenceSubject")
   staffLicencesVerified  StaffLicence[] @relation("LicenceVerifiedBy")
   venueLicencesVerified  VenueLicence[] @relation("VenueLicenceVerifiedBy")
+  dutyManagerChanges          DutyManagerChange[] @relation("DutyManagerChangeStaff")
+  dutyManagerChangesReplacing DutyManagerChange[] @relation("DutyManagerChangeReplaced")
+  dutyManagerChangesRecorded  DutyManagerChange[] @relation("DutyManagerChangeRecordedBy")
+  managerChangeNotifications  ManagerChangeNotification[] @relation("ManagerChangeNotifiedBy")
   foodSafetyRecords      FoodSafetyRecord[] @relation("FoodSafetyRecordStaff")
   supplierCertificatesVerified SupplierCertificate[] @relation("SupplierCertificateVerifiedBy")
   meetingsCreated         ManagerMeeting[] @relation("MeetingCreatedBy")
@@ -1024,6 +1029,7 @@ model StaffLicence {
   staff       Staff       @relation("StaffLicenceSubject", fields: [staffId], references: [id])
   licenceType LicenceType @relation(fields: [licenceTypeId], references: [id])
   verifiedBy  Staff?      @relation("LicenceVerifiedBy", fields: [verifiedById], references: [id])
+  managerChanges DutyManagerChange[]
 
   @@index([venueId, expiresOn])
   @@index([staffId, licenceTypeId])
@@ -1061,6 +1067,92 @@ model VenueLicence {
 
   @@index([venueId, expiresOn])
   @@index([venueId, licenceType])
+}
+
+// ── DUTY MANAGER CHANGE NOTICES (#418 Phase 1) ──
+
+// The four Notice of Management Change sections (Sale and Supply of Alcohol
+// Act 2012 s.231): new certificate holder, temporary manager (s.229), acting
+// manager (s.230) and termination/cancellation of appointment.
+enum DutyManagerChangeKind {
+  NEW_CERTIFICATE_HOLDER
+  TEMPORARY_MANAGER
+  ACTING_MANAGER
+  TERMINATION
+}
+
+// Who a management-change notice must be forwarded to.
+enum ManagerChangeRecipient {
+  DLC
+  POLICE
+}
+
+// One duty manager appointment/transition event at a licensed venue. The
+// change event drives the notification workflow, the 2-working-day deadline
+// (effectiveFrom + 2 working days skipping weekends and PublicHoliday rows)
+// and the Phase 3 calendar lane. A renewal/transition is a NEW row; history is
+// never overwritten. "Still employed as duty manager" is derived from these
+// events (the latest live TERMINATION closes the appointment), not a Staff flag.
+//
+// `dateOfBirth` and `residentialAddress` are server-only: stored for the
+// council notice form, omitted from list payloads/logs, and returned only by
+// the edit-gated detail endpoint. `certificateNumber`/`certificateExpiry` are a
+// snapshot of what was recorded at the time (`licenceId` optionally links the
+// manager's StaffLicence row).
+model DutyManagerChange {
+  id                 String                 @id @default(uuid())
+  venueId            String
+  staffId            String
+  kind               DutyManagerChangeKind
+  effectiveFrom      DateTime               @db.Date
+  effectiveTo        DateTime?              @db.Date
+  replacedStaffId    String?
+  replacesName       String?
+  reason             String?
+  licenceId          String?
+  certificateNumber  String?
+  certificateExpiry  DateTime?              @db.Date
+  dateOfBirth        DateTime?              @db.Date
+  residentialAddress String?
+  notes              String?
+  recordedById       String
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+  deletedAt          DateTime?
+
+  venue         Venue                     @relation(fields: [venueId], references: [id])
+  staff         Staff                     @relation("DutyManagerChangeStaff", fields: [staffId], references: [id])
+  replacedStaff Staff?                    @relation("DutyManagerChangeReplaced", fields: [replacedStaffId], references: [id])
+  recordedBy    Staff                     @relation("DutyManagerChangeRecordedBy", fields: [recordedById], references: [id])
+  licence       StaffLicence?             @relation(fields: [licenceId], references: [id])
+  notifications ManagerChangeNotification[]
+
+  @@index([venueId, effectiveFrom])
+  @@index([staffId])
+}
+
+// Per-change notification record for the DLC (council) and NZ Police. One row
+// per recipient; the unique pair spans soft-deleted rows so re-notifying
+// revives the same row (the MenuItemVenue/AvailabilityComment pattern).
+// `notifiedAt` null = not yet notified.
+model ManagerChangeNotification {
+  id           String                 @id @default(uuid())
+  changeId     String
+  recipient    ManagerChangeRecipient
+  notifiedAt   DateTime?
+  notifiedById String?
+  method       String?
+  reference    String?
+  note         String?
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+  deletedAt    DateTime?
+
+  change     DutyManagerChange @relation(fields: [changeId], references: [id])
+  notifiedBy Staff?             @relation("ManagerChangeNotifiedBy", fields: [notifiedById], references: [id])
+
+  @@unique([changeId, recipient])
+  @@index([changeId])
 }
 
 model Task {

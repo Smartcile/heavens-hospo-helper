@@ -27,6 +27,17 @@ function mockApi(items: unknown[]) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const method = init?.method ?? 'GET'
+    if (url.startsWith('/api/admin/manager-changes')) {
+      return jsonResponse({
+        items: [],
+        canEdit: true,
+        today: '2026-12-14',
+        staffOptions: [],
+        licenceOptions: [],
+        notificationEmails: { dlc: null, police: null },
+        venue: { name: null, address: null },
+      })
+    }
     if (url.startsWith('/api/admin/licences') && method === 'POST') {
       return jsonResponse({ licence: { id: 'l9' } }, 201)
     }

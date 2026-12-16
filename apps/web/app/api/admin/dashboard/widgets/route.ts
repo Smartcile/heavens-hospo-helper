@@ -17,6 +17,10 @@ import { backupStaleness } from '@/lib/backup-schedule'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { listRoomClashes } from '@/lib/room-clashes.server'
 import { licenceDashboardWarnings, type LicenceWarnings } from '@/lib/licences.server'
+import {
+  managerChangeDashboardWarnings,
+  type ManagerChangeWarnings,
+} from '@/lib/manager-changes.server'
 
 // Data for the draggable dashboard modules that the core /api/admin/dashboard
 // payload doesn't carry: today's bookings/orders, upcoming events, open
@@ -209,8 +213,15 @@ export async function GET(req: NextRequest) {
   // receives the field at all (omitted, not CSS-hidden). Best-effort: a failure
   // must never take the dashboard down.
   let licenceWarnings: LicenceWarnings | null = null
+  let managerChangeWarnings: ManagerChangeWarnings | null = null
   if (await canAccessAtVenue(session, venueId, 'team.licences.view')) {
-    licenceWarnings = await licenceDashboardWarnings(venueId).catch(() => null)
+    ;[licenceWarnings, managerChangeWarnings] = await Promise.all([
+      licenceDashboardWarnings(venueId).catch(() => null),
+      // Duty manager change notices (#418): outstanding DLC/police notifications
+      // and overdue 2-working-day deadlines. Same grant gate as the licence
+      // register; a failure omits the field and never takes the dashboard down.
+      managerChangeDashboardWarnings(venueId).catch(() => null),
+    ])
   }
 
   return NextResponse.json({
@@ -229,6 +240,7 @@ export async function GET(req: NextRequest) {
     tips,
     ...(backupHealth ? { backupHealth } : {}),
     ...(licenceWarnings ? { licenceWarnings } : {}),
+    ...(managerChangeWarnings ? { managerChangeWarnings } : {}),
     roomClashes,
   })
 }

@@ -132,6 +132,15 @@ interface WidgetExtra {
     expiring: number
     nearest: { staffName: string; typeName: string; expiresOn: string; daysLeft: number } | null
   } | null
+  /** Present only for a viewer with team.licences.view (server-filtered). */
+  managerChangeWarnings?: {
+    outstandingChanges: number
+    outstandingRecipients: number
+    overdueChanges: number
+    dlcOutstanding: number
+    policeOutstanding: number
+    nearestDeadline: string | null
+  } | null
   roomClashes: RoomClashWidget | null
   /** Cached SwiftPOS data-health view (#373); absent on aggregator failure. */
   dataHealth?: DataHealthView | null
@@ -716,6 +725,12 @@ export function DashboardClient({
         const licenceExpired = licenceWarnings?.expired ?? 0
         const licenceExpiring = licenceWarnings?.expiring ?? 0
         const licenceTotal = licenceExpired + licenceExpiring
+        // Duty manager change notices (#418): outstanding DLC/police
+        // notifications and overdue 2-working-day deadlines. Like licence
+        // warnings, absence means "no grant", not "all clear".
+        const managerChangeWarnings = extra?.managerChangeWarnings ?? null
+        const managerChangesOutstanding = managerChangeWarnings?.outstandingChanges ?? 0
+        const managerChangesOverdue = managerChangeWarnings?.overdueChanges ?? 0
         if (
           missed === 0 &&
           pending === 0 &&
@@ -726,6 +741,7 @@ export function DashboardClient({
           !backupWarning &&
           roomClashCount === 0 &&
           licenceTotal === 0 &&
+          managerChangesOutstanding === 0 &&
           weatherBad.length === 0
         ) {
           return (
@@ -743,7 +759,7 @@ export function DashboardClient({
             </Panel>
           )
         }
-        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || swiftPosSalesWarning?.tone === 'DANGER' || Boolean(backupFailure) || roomClashCount > 0 || licenceExpired > 0 || weatherBad.length > 0
+        const danger = missed > 0 || Boolean(parkingWarning) || Boolean(swiftPosWarning) || swiftPosSalesWarning?.tone === 'DANGER' || Boolean(backupFailure) || roomClashCount > 0 || licenceExpired > 0 || managerChangesOverdue > 0 || weatherBad.length > 0
         return (
           <Panel padding="lg" className={`${danger ? 'status-bar-danger' : 'status-bar-warning'} h-full`}>
             <p className={`font-mono text-sm uppercase tracking-wider ${danger ? 'text-danger' : 'text-warning'}`}>
@@ -816,6 +832,18 @@ export function DashboardClient({
                       : ''}
                   </>
                 )}
+                {' — OPEN TEAM → LICENCES'}
+              </p>
+            )}
+            {managerChangesOutstanding > 0 && (
+              <p
+                className={`font-mono text-xs mt-1 ${
+                  managerChangesOverdue > 0 ? 'text-danger' : 'text-warning'
+                }`}
+              >
+                {managerChangesOutstanding} DUTY MANAGER CHANGE
+                {managerChangesOutstanding === 1 ? '' : 'S'} NOT YET NOTIFIED
+                {managerChangesOverdue > 0 && ` · ${managerChangesOverdue} OVERDUE`}
                 {' — OPEN TEAM → LICENCES'}
               </p>
             )}
