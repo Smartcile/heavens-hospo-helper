@@ -528,9 +528,29 @@ person works at, but only the recording venue can edit or delete them.
   the register PDF report adds a venue-licence block with a per-type summary and
   supports a `venueLicenceType` filter/facet.
 
+- **Duty manager changes** — the **DUTY MANAGERS / CHANGES** section on Team →
+  LICENCES records Notice of Management Change events under the Sale and Supply of
+  Alcohol Act 2012 (`DutyManagerChange`: new certificate holder, temporary manager
+  s.229, acting manager s.230, termination) with effective dates, who they are
+  replacing, reason, certificate number/expiry snapshot, optional linked licence
+  and notes. Current duty-manager appointments and employment state are derived
+  from the change history (the latest termination closes the appointment; a
+  temporary/acting period past its end date reads PERIOD ENDED). Each change
+  tracks the DLC and NZ Police notifications separately (`ManagerChangeNotification`
+  — when, who, method, email reference, note; one row per change + recipient,
+  revived on re-notify) with outstanding/overdue badges, an outstanding/overdue
+  filter, the **2-working-day deadline** from the effective date (weekends and
+  `PublicHoliday` rows skipped), a copyable DLC/POLICE email template (venue
+  notification emails with council/police form-footer defaults, `mailto:` link,
+  no automatic send) and a dashboard ATTENTION line. Date of birth and residential
+  address are server-only private fields returned only by the edit-gated detail
+  endpoint (never in list payloads or the email). No council PDF is generated yet;
+  deleting a change soft-deletes its notification rows too.
+
 `Venue.dlcNotificationEmail`, `Venue.policeNotificationEmail` and
 `Venue.sellsAlcohol` plus the `VenueLicence` table are additive (`prisma db push`
-only; no backfill).
+only; no backfill). `DutyManagerChange` and `ManagerChangeNotification` (#418) are
+additive too (no backfill).
 
 ### FOOD HEALTH & SAFETY (COMPLIANCE HUB)
 

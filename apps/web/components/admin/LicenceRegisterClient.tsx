@@ -12,6 +12,7 @@ import { Drawer } from '@/components/ui/Drawer'
 import { ImportModal } from '@/components/import/ImportModal'
 import { LicenceEmailTemplateModal } from '@/components/admin/LicenceEmailTemplateModal'
 import { VenueLicencePanel } from '@/components/admin/VenueLicencePanel'
+import { DutyManagerChangesPanel } from '@/components/admin/DutyManagerChangesPanel'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { localDayKey } from '@/lib/date-nav'
 import { matchUniqueLicenceOption, type LicenceExtraction } from '@/lib/licence-extract'
@@ -747,6 +748,13 @@ export function LicenceRegisterClient({
         canEdit={canEdit}
         typeFilter={venueLicenceType}
         onTypeFilterChange={setVenueLicenceType}
+      />
+
+      <DutyManagerChangesPanel
+        role={role}
+        sessionVenueId={sessionVenueId}
+        defaultVenueId={defaultVenueId}
+        canEdit={canEdit}
       />
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">

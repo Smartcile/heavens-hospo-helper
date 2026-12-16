@@ -27,6 +27,8 @@ const {
     backupSettings: { findUnique: vi.fn() },
     staff: { findMany: vi.fn() },
     staffLicence: { findMany: vi.fn() },
+    publicHoliday: { findMany: vi.fn() },
+    dutyManagerChange: { findMany: vi.fn() },
   },
   getServerSession: vi.fn(),
   canAccess: vi.fn(),
@@ -131,6 +133,8 @@ beforeEach(() => {
   prisma.backupSettings.findUnique.mockResolvedValue(null)
   prisma.staff.findMany.mockResolvedValue([])
   prisma.staffLicence.findMany.mockResolvedValue([])
+  prisma.publicHoliday.findMany.mockResolvedValue([])
+  prisma.dutyManagerChange.findMany.mockResolvedValue([])
 })
 
 describe('GET /api/admin/dashboard/widgets weather projection', () => {
@@ -437,7 +441,106 @@ describe('GET /api/admin/dashboard/widgets licence warnings (#341)', () => {
     const body = await (await GET(req())).json()
 
     expect(body).not.toHaveProperty('licenceWarnings')
+    expect(body).not.toHaveProperty('managerChangeWarnings')
     expect(prisma.staffLicence.findMany).not.toHaveBeenCalled()
+    expect(prisma.dutyManagerChange.findMany).not.toHaveBeenCalled()
+  })
+
+  it('adds managerChangeWarnings counts for a viewer with the grant (#418)', async () => {
+    prisma.dutyManagerChange.findMany.mockResolvedValue([
+      {
+        id: 'c1',
+        venueId: 'v1',
+        staffId: 's1',
+        kind: 'NEW_CERTIFICATE_HOLDER',
+        effectiveFrom: new Date('2000-01-01T00:00:00.000Z'),
+        effectiveTo: null,
+        replacedStaffId: null,
+        replacesName: null,
+        reason: null,
+        licenceId: null,
+        certificateNumber: null,
+        certificateExpiry: null,
+        dateOfBirth: null,
+        residentialAddress: null,
+        notes: null,
+        recordedById: 'u1',
+        createdAt: new Date('2000-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2000-01-01T00:00:00.000Z'),
+        deletedAt: null,
+        staff: { firstName: 'JANE', lastName: 'DOE', isActive: true, deletedAt: null },
+        replacedStaff: null,
+        recordedBy: { firstName: 'MAX', lastName: 'MANAGER' },
+        notifications: [],
+      },
+      {
+        id: 'c2',
+        venueId: 'v1',
+        staffId: 's2',
+        kind: 'NEW_CERTIFICATE_HOLDER',
+        effectiveFrom: new Date('2000-01-01T00:00:00.000Z'),
+        effectiveTo: null,
+        replacedStaffId: null,
+        replacesName: null,
+        reason: null,
+        licenceId: null,
+        certificateNumber: null,
+        certificateExpiry: null,
+        dateOfBirth: null,
+        residentialAddress: null,
+        notes: null,
+        recordedById: 'u1',
+        createdAt: new Date('2000-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2000-01-01T00:00:00.000Z'),
+        deletedAt: null,
+        staff: { firstName: 'BEN', lastName: 'SMITH', isActive: true, deletedAt: null },
+        replacedStaff: null,
+        recordedBy: { firstName: 'MAX', lastName: 'MANAGER' },
+        notifications: [
+          {
+            id: 'n1',
+            recipient: 'DLC',
+            notifiedAt: new Date('2026-01-01T00:00:00.000Z'),
+            notifiedById: 'u1',
+            method: 'EMAIL',
+            reference: null,
+            note: null,
+            notifiedBy: { firstName: 'MAX', lastName: 'MANAGER' },
+          },
+          {
+            id: 'n2',
+            recipient: 'POLICE',
+            notifiedAt: new Date('2026-01-01T00:00:00.000Z'),
+            notifiedById: 'u1',
+            method: 'EMAIL',
+            reference: null,
+            note: null,
+            notifiedBy: { firstName: 'MAX', lastName: 'MANAGER' },
+          },
+        ],
+      },
+    ])
+
+    const body = await (await GET(req())).json()
+
+    expect(body.managerChangeWarnings).toMatchObject({
+      outstandingChanges: 1,
+      outstandingRecipients: 2,
+      overdueChanges: 1,
+      dlcOutstanding: 1,
+      policeOutstanding: 1,
+    })
+    expect(body.managerChangeWarnings.nearestDeadline).toBeTruthy()
+  })
+
+  it('omits managerChangeWarnings on a failure without breaking the dashboard', async () => {
+    prisma.staffLicence.findMany.mockRejectedValue(new Error('db down'))
+    prisma.dutyManagerChange.findMany.mockRejectedValue(new Error('db down'))
+    const res = await GET(req())
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body).not.toHaveProperty('licenceWarnings')
+    expect(body).not.toHaveProperty('managerChangeWarnings')
   })
 
   it('checks the grant at the venue whose dashboard data is returned', async () => {

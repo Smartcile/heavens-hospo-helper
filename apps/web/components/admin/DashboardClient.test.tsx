@@ -382,6 +382,61 @@ describe('DashboardClient - licence expiries (#341)', () => {
     await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
     expect(screen.queryByText(/LICENCES EXPIRED/)).not.toBeInTheDocument()
   })
+
+  it('shows outstanding duty manager change notices in ATTENTION (#418)', async () => {
+    globalThis.fetch = mockFetch({
+      managerChangeWarnings: {
+        outstandingChanges: 2,
+        outstandingRecipients: 3,
+        overdueChanges: 1,
+        dlcOutstanding: 1,
+        policeOutstanding: 2,
+        nearestDeadline: '2026-12-14',
+      },
+    })
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ATTENTION NEEDED')).toBeTruthy())
+    const line = screen.getByText(/2 DUTY MANAGER CHANGES NOT YET NOTIFIED/)
+    expect(line.textContent).toContain('1 OVERDUE')
+    expect(line.textContent).toContain('OPEN TEAM')
+    expect(screen.queryByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeNull()
+  })
+
+  it('uses the amber tone for outstanding notices that are not overdue yet', async () => {
+    globalThis.fetch = mockFetch({
+      managerChangeWarnings: {
+        outstandingChanges: 1,
+        outstandingRecipients: 1,
+        overdueChanges: 0,
+        dlcOutstanding: 1,
+        policeOutstanding: 0,
+        nearestDeadline: '2026-12-18',
+      },
+    })
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ATTENTION NEEDED')).toBeTruthy())
+    const line = screen.getByText(/1 DUTY MANAGER CHANGE NOT YET NOTIFIED/)
+    expect(line.textContent).not.toContain('OVERDUE')
+    expect(line.className).toContain('text-warning')
+  })
+
+  it('stays all clear when managerChangeWarnings has zero outstanding', async () => {
+    globalThis.fetch = mockFetch({
+      managerChangeWarnings: {
+        outstandingChanges: 0,
+        outstandingRecipients: 0,
+        overdueChanges: 0,
+        dlcOutstanding: 0,
+        policeOutstanding: 0,
+        nearestDeadline: null,
+      },
+    })
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
+  })
 })
 
 describe('DashboardClient — SwiftPOS data health (#373) and live dockets (#372)', () => {

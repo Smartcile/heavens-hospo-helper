@@ -84,6 +84,22 @@ function mockApi() {
         venue: { name: 'TEST VENUE', address: '1 Example Street', sellsAlcohol: false },
       })
     }
+    if (url.startsWith('/api/admin/manager-changes')) {
+      if (method === 'POST') return jsonResponse({ change: { id: 'c9' } }, 201)
+      return jsonResponse({
+        items: [],
+        canEdit: true,
+        today: '2026-12-14',
+        timezone: 'Pacific/Auckland',
+        staffOptions: [
+          { id: 's1', name: 'JANE DOE' },
+          { id: 's2', name: 'BEN SMITH' },
+        ],
+        licenceOptions: [],
+        notificationEmails: { dlc: null, police: null },
+        venue: { name: 'TEST VENUE', address: '1 Example Street' },
+      })
+    }
     if (url.startsWith('/api/admin/licences')) {
       if (method === 'POST') return jsonResponse({ licence: { id: 'l9' } }, 201)
       return jsonResponse({
@@ -477,6 +493,17 @@ describe('LicenceRegisterClient', () => {
     expect(screen.queryByRole('button', { name: '⬆ IMPORT' })).toBeNull()
     expect(screen.queryByText('+ NEW LICENCE')).toBeNull()
     expect(screen.getByRole('link', { name: '⬇ PDF' })).toBeTruthy()
+  })
+
+  it('renders the duty manager changes section from the new endpoint (#418)', async () => {
+    const fetchMock = mockApi()
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    render(<LicenceRegisterClient role="ADMIN" sessionVenueId="v1" canView canEdit />)
+    await screen.findByRole('cell', { name: 'JANE DOE' })
+    expect(await screen.findByText('DUTY MANAGERS / CHANGES')).toBeTruthy()
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/admin/manager-changes?venueId=v1')),
+    ).toBe(true)
   })
 })
 
