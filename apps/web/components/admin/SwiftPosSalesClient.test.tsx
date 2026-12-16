@@ -1465,6 +1465,40 @@ describe('SwiftPosSalesClient', () => {
     expect((screen.getByText('SAVE SALES REFRESH') as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('loads and saves the venue configured SwiftPos locations (#443)', async () => {
+    const fetchMock = useFetch({
+      health: { snapshot: snapshot('OK') },
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosLocationIds: ['1'],
+        },
+      ],
+      putResponses: [{ id: 'v1', swiftPosLocationIds: ['1', '2'] }],
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('VENUE LOCATIONS')).toBeTruthy())
+    // Saved selection starts configured; clicking the venue chip adds id 2.
+    fireEvent.click(screen.getByText('UPSTAIRS'))
+    fireEvent.click(screen.getByText('SAVE VENUE LOCATIONS'))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/venues/v1' && init?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String(put?.[1]?.body))).toEqual({
+        swiftPosLocationIds: ['1', '2'],
+      })
+    })
+    await waitFor(() => expect(screen.getByText('2 CONFIGURED')).toBeTruthy())
+  })
+
   it('shows the SHARED FROM banner with synced editable settings and no source token state (#423)', async () => {
     const fetchMock = useFetch({
       venues: [

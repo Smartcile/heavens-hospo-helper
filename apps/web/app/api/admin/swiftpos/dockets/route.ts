@@ -13,6 +13,7 @@ import {
   type SwiftPosConsumerVenueRow,
 } from '@/lib/swiftpos-source.server'
 import { loadKitchenDockets } from '@/lib/swiftpos-dockets.server'
+import { parseLocationFilterParams } from '@/lib/swiftpos-location-filter'
 
 // Live kitchen dockets — the open-table sales PLUS straight / table-0 sales
 // (paid-dockets) SwiftDOSnet reads straight from the POS. Proxied server-side
@@ -34,6 +35,15 @@ export async function GET(req: NextRequest) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, req, 'orders.orders.view')
   if (denied) return denied
+
+  const parsedLocations = parseLocationFilterParams(req.nextUrl.searchParams)
+  if (!parsedLocations.ok) {
+    return NextResponse.json(
+      { error: parsedLocations.error },
+      { status: 422, headers: { 'Cache-Control': 'no-store' } },
+    )
+  }
+  const appliedLocations = parsedLocations.locations
 
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -77,6 +87,7 @@ export async function GET(req: NextRequest) {
       minutes,
       timezone: venue.timezone,
       force,
+      locations: appliedLocations,
     })
   } catch (e) {
     const failure = swiftPosFailureResponse(e)
@@ -105,6 +116,11 @@ export async function GET(req: NextRequest) {
       freshness: loaded.freshness,
       cached: loaded.cached,
       canUpdate,
+      appliedLocations,
+      // Open-table dockets carry no location yet (SwiftDOSnet#82) — the UI
+      // shows a visible note when a location filter is active.
+      openDocketsNote:
+        appliedLocations.length > 0 ? 'OPEN DOCKETS NOT LOCATION-SCOPED' : null,
       dockets: loaded.dockets,
       straightDockets: loaded.straightDockets,
       straight: loaded.straight,

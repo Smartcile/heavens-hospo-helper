@@ -28,6 +28,7 @@ import {
 import { serializeVenueForAdmin } from '@/lib/venue-admin-serialization.server'
 import { parseLicenceNotificationEmail } from '@/lib/licence-email'
 import { parseAlcoholVenueSettings } from '@/lib/alcohol-settings'
+import { parseVenueLocationIdsInput } from '@/lib/swiftpos-location-filter'
 
 interface Params {
   params: { id: string }
@@ -85,6 +86,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     swiftPosSalesRefreshMinutes,
     swiftPosTradingDayStart,
     swiftPosSalesPullTime,
+    swiftPosLocationIds,
     externalRefreshMinutes,
     availabilityLockDays,
     availabilityCutoff,
@@ -418,6 +420,14 @@ export async function PUT(req: NextRequest, { params }: Params) {
       )
     }
     swiftPosData.swiftPosSalesPullTime = parsed
+  }
+  // Venue configured SwiftPOS locations (#443) — CONSUMER-scoped (stays local
+  // to this venue even when the SwiftPOS connection is shared). Validated
+  // strictly: a bad id is a 422, never silently dropped.
+  if (swiftPosLocationIds !== undefined) {
+    const parsed = parseVenueLocationIdsInput(swiftPosLocationIds)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
+    data.swiftPosLocationIds = parsed.ids
   }
   if (swiftPosInvalidateCheck) {
     swiftPosData.swiftPosLastCheckAt = null

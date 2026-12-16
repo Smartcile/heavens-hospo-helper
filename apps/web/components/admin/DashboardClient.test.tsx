@@ -520,9 +520,9 @@ describe('DashboardClient — SwiftPOS data health (#373) and live dockets (#372
 
     expect(await screen.findByText('SWIFTPOS DATA HEALTH')).toBeTruthy()
     expect(await screen.findByText('LIVE KITCHEN DOCKETS')).toBeTruthy()
-    expect(screen.getByText('IDENTITY: OK')).toBeTruthy()
-    expect(screen.getByText(/LAST FETCHED \d{2}:\d{2}/)).toBeTruthy()
-    expect(screen.getByText('JONES')).toBeTruthy()
+    expect(await screen.findByText('IDENTITY: OK')).toBeTruthy()
+    expect(await screen.findByText(/LAST FETCHED \d{2}:\d{2}/)).toBeTruthy()
+    expect(await screen.findByText('JONES')).toBeTruthy()
   })
 
   it('hides both widgets when no SwiftDOSNet URL is configured, while ATTENTION stays quiet', async () => {
@@ -1216,7 +1216,15 @@ describe('DashboardClient — SwiftPOS sales-by-location widget source (#315)', 
           ...(options.settings ? { settings: options.settings } : {}),
         })
       }
-      if (u.includes('/api/admin/dashboard/widgets')) return respond(200, { swiftPosHealth: null })
+      if (u.includes('/api/admin/dashboard/widgets')) {
+        return respond(200, {
+          swiftPosHealth: null,
+          swiftPosLocationOptions: [
+            { id: '1', name: 'MAIN BAR' },
+            { id: '2', name: 'UPSTAIRS' },
+          ],
+        })
+      }
       if (u.includes('/api/admin/swiftpos/sales/summary')) {
         summaryUrls.push(u)
         const next = options.summary()
@@ -1321,8 +1329,8 @@ describe('DashboardClient — SwiftPOS sales-by-location widget source (#315)', 
     expect(summaryUrls).toHaveLength(0)
   })
 
-  it('persists location chips in the layout settings (settings-only save)', async () => {
-    const { fn, layoutPuts } = salesFetch({
+  it('persists the shared location filter in the layout settings and refreshes with location params', async () => {
+    const { fn, layoutPuts, summaryUrls } = salesFetch({
       order: ['SWIFTPOS_SALES'],
       summary: () => ({ status: 200, body: { state: 'OK', ...SALES_VIEW } }),
     })
@@ -1330,6 +1338,10 @@ describe('DashboardClient — SwiftPOS sales-by-location widget source (#315)', 
 
     render(<DashboardClient role="ADMIN" />)
     await flush()
+
+    // Shared bar renders ALL + venue-configured chips above the grid.
+    expect(screen.getByText('SWIFT POS LOCATIONS')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'ALL' })).toBeTruthy()
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'UPSTAIRS' }))
@@ -1339,8 +1351,9 @@ describe('DashboardClient — SwiftPOS sales-by-location widget source (#315)', 
     expect(layoutPuts[0]).toMatchObject({
       order: ['SWIFTPOS_SALES', ...DASHBOARD_WIDGETS.map((w) => w.id).filter((id) => id !== 'SWIFTPOS_SALES')],
       hidden: expect.any(Array),
-      settings: { swiftposSales: { locations: ['2'] } },
+      settings: { swiftposLocations: { locations: ['2'] } },
     })
+    expect(summaryUrls.some((url) => url.includes('location=2'))).toBe(true)
     expect(screen.queryByText(/\$600\.00/)).toBeNull()
     expect(screen.getAllByText(/\$400\.00/).length).toBeGreaterThan(0)
     expect(screen.getAllByText('UPSTAIRS').length).toBeGreaterThan(0)
@@ -1350,7 +1363,7 @@ describe('DashboardClient — SwiftPOS sales-by-location widget source (#315)', 
       await vi.advanceTimersByTimeAsync(0)
     })
     expect(layoutPuts).toHaveLength(2)
-    expect(layoutPuts[1]).toMatchObject({ settings: { swiftposSales: { locations: [] } } })
+    expect(layoutPuts[1]).toMatchObject({ settings: { swiftposLocations: { locations: [] } } })
   })
 
   it('keeps the last good summary and shows a warning after a failed refresh', async () => {
@@ -1975,5 +1988,178 @@ describe('DashboardClient — covers vs bookings widget source (#371)', () => {
 
     await advance(300_000)
     expect(coversUrls).toHaveLength(1)
+  })
+})
+
+describe('DashboardClient - shared SwiftPOS location filter (#443)', () => {
+  const LOC_OPTIONS = [
+    { id: '1', name: 'MAIN BAR' },
+    { id: '2', name: 'UPSTAIRS' },
+  ]
+  const LOC_ORDER = ['SWIFTPOS_SALES', 'SALES_PACE', 'COVERS', 'LIVE_STAFF', 'LIVE_DOCKETS']
+  const LOC_SALES_VIEW = {
+    venueId: 'v1',
+    venueName: 'TEST VENUE',
+    date: '2026-12-15',
+    timezone: 'UTC',
+    tradingDay: { date: '2026-12-15', start: '06:00', label: 'TRADING DAY 2026-12-15' },
+    fetchedAt: '2026-12-15T09:05:00.000Z',
+    cached: false,
+    refreshMinutes: 5,
+    rows: [],
+    totals: { gross: 0, net: 0, gst: 0, receipts: 0, qty: 0, avg: null },
+    locationOptions: LOC_OPTIONS,
+    truncated: false,
+    partial: false,
+    complete: true,
+  }
+  const LOC_COVERS_VIEW = {
+    state: 'OK',
+    venueId: 'v1',
+    venueName: 'TEST VENUE',
+    date: '2026-12-15',
+    timezone: 'UTC',
+    fetchedAt: '2026-12-15T09:05:00.000Z',
+    bookedPax: 0,
+    posCovers: 0,
+    receipts: 0,
+    gross: 0,
+  }
+  const LOC_LIVE_STAFF_VIEW = {
+    venueId: 'v1',
+    venueName: 'TEST VENUE',
+    date: '2026-12-15',
+    timezone: 'UTC',
+    generatedAt: '2026-12-15T09:05:00.000Z',
+    posStatus: 'OK',
+    access: { clocks: true, roster: true, wages: true, pos: true, staff: true },
+    clockedIn: [],
+    roster: [],
+    totals: {},
+    sales: null,
+  }
+
+  function sharedFilterFetch(initialLocations: string[] = []) {
+    const hidden = DASHBOARD_WIDGETS.filter((w) => !LOC_ORDER.includes(w.id)).map((w) => w.id)
+    const urls: string[] = []
+    const layoutPuts: unknown[] = []
+    const fn = vi.fn((url: string, init?: { method?: string; body?: string }) => {
+      const u = String(url)
+      const json = (d: unknown) =>
+        Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(d) })
+      if (u.includes('/api/admin/dashboard/layout')) {
+        if (init?.method === 'PUT') {
+          const parsed = JSON.parse(String(init.body))
+          layoutPuts.push(parsed)
+          return json({ layout: parsed })
+        }
+        return json({
+          order: LOC_ORDER,
+          hidden,
+          settings: { swiftposLocations: { locations: initialLocations } },
+        })
+      }
+      urls.push(u)
+      if (u.includes('/api/admin/dashboard/widgets')) {
+        return json({
+          swiftPosHealth: { ok: true, stale: false, message: 'CONNECTED' },
+          swiftPosLocationOptions: LOC_OPTIONS,
+        })
+      }
+      if (u.includes('/api/admin/swiftpos/sales/summary')) {
+        return json({ state: 'OK', ...LOC_SALES_VIEW })
+      }
+      if (u.includes('/api/admin/dashboard/covers')) return json(LOC_COVERS_VIEW)
+      if (u.includes('/api/admin/dashboard/live-staff')) return json(LOC_LIVE_STAFF_VIEW)
+      if (u.includes('/api/admin/swiftpos/dockets')) {
+        return json({
+          venueName: 'TEST VENUE',
+          minutes: 60,
+          generatedAt: '2026-12-15T09:05:00.000Z',
+          dockets: [],
+        })
+      }
+      if (u.includes('/api/admin/overdue')) return json(OVERDUE)
+      if (u.endsWith('/api/admin/dashboard')) return json(STATS)
+      return json(null)
+    })
+    return { fn, urls, layoutPuts }
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('renders the shared bar once and appends location params to every SwiftPOS source on change', async () => {
+    const { fn, urls, layoutPuts } = sharedFilterFetch()
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await screen.findByText('SWIFT POS LOCATIONS')
+    // Wait for the one-shot layout + hidden gates to settle before changing the
+    // filter so every source restarts cleanly.
+    await waitFor(() => {
+      expect(urls.some((u) => u.includes('/api/admin/dashboard/covers'))).toBe(true)
+    })
+
+    const bar = screen.getByText('SWIFT POS LOCATIONS').closest('div') as HTMLElement
+    expect(bar).toBeTruthy()
+    expect(screen.getAllByText('SWIFT POS LOCATIONS')).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'UPSTAIRS' }))
+
+    await waitFor(() => {
+      expect(layoutPuts).toHaveLength(1)
+    })
+    expect(layoutPuts[0]).toMatchObject({
+      settings: { swiftposLocations: { locations: ['2'] } },
+    })
+    const parsedUrls = () => urls.map((u) => new URL(u, 'http://localhost'))
+    await waitFor(() => {
+      const parsed = parsedUrls()
+      const hasLocation = (path: string, extra?: (u: URL) => boolean) =>
+        parsed.some(
+          (u) =>
+            u.pathname === path &&
+            u.searchParams.getAll('location').includes('2') &&
+            (extra ? extra(u) : true),
+        )
+      expect(hasLocation('/api/admin/swiftpos/sales/summary', (u) => u.searchParams.get('pace') !== '1')).toBe(true)
+      expect(
+        hasLocation('/api/admin/swiftpos/sales/summary', (u) => u.searchParams.get('pace') === '1'),
+      ).toBe(true)
+      expect(hasLocation('/api/admin/dashboard/covers')).toBe(true)
+      expect(hasLocation('/api/admin/dashboard/live-staff')).toBe(true)
+      expect(hasLocation('/api/admin/swiftpos/dockets')).toBe(true)
+    })
+  })
+
+  it('loads a saved selection, marks the chip pressed and refetches sources with location params', async () => {
+    const { fn, urls } = sharedFilterFetch(['2'])
+    globalThis.fetch = fn as unknown as typeof fetch
+
+    render(<DashboardClient role="ADMIN" />)
+    await screen.findByText('SWIFT POS LOCATIONS')
+    const chip = screen.getByRole('button', { name: 'UPSTAIRS' })
+    expect(chip.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByRole('button', { name: 'ALL' }).getAttribute('aria-pressed')).toBe('false')
+
+    await waitFor(() => {
+      const parsed = urls.map((u) => new URL(u, 'http://localhost'))
+      expect(
+        parsed.some(
+          (u) =>
+            u.pathname === '/api/admin/dashboard/live-staff' &&
+            u.searchParams.getAll('location').includes('2'),
+        ),
+      ).toBe(true)
+      expect(
+        parsed.some(
+          (u) =>
+            u.pathname === '/api/admin/dashboard/covers' &&
+            u.searchParams.getAll('location').includes('2'),
+        ),
+      ).toBe(true)
+    })
   })
 })

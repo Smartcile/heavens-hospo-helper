@@ -168,11 +168,14 @@ export function SalesPaceWidget({
   result,
   error,
   lastUpdatedAt,
+  locationLabel,
 }: {
   result: SwiftPosSalesSummaryResult | null
   /** Coordinator error message when the last refresh failed (data retained). */
   error?: string | null
   lastUpdatedAt?: number | null
+  /** Shared SwiftPOS location filter caption (#443); budgets stay venue-wide. */
+  locationLabel?: string | null
 }) {
   if (!result) {
     if (error) {
@@ -295,6 +298,11 @@ export function SalesPaceWidget({
 
       <div className="space-y-1">
         <p className="font-mono text-2xs uppercase text-grey-light">{view.tradingDay.label}</p>
+        {locationLabel && (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            SALES: {locationLabel} · BUDGET: VENUE-WIDE (NO PER-LOCATION BUDGET)
+          </p>
+        )}
         <p className="font-mono text-2xs uppercase text-grey-light">
           {SALES_PACE_ASSUMPTION}
           {pace

@@ -109,4 +109,28 @@ describe('parseDocketsResponse', () => {
       authFailed: false,
     })
   })
+
+  it('parses additive appliedLocations and the open-docket note (#443)', () => {
+    const withFilter = parseDocketsResponse(200, {
+      generatedAt: '2026-12-15T05:10:00.000Z',
+      appliedLocations: ['2', 1],
+      openDocketsNote: 'OPEN DOCKETS NOT LOCATION-SCOPED',
+      dockets: [],
+    })
+    expect(withFilter.status).toBe('OK')
+    if (withFilter.status !== 'OK') return
+    expect(withFilter.feed.appliedLocations).toEqual([1, 2])
+    expect(withFilter.feed.openDocketsNote).toBe('OPEN DOCKETS NOT LOCATION-SCOPED')
+
+    const withoutFilter = parseDocketsResponse(200, {
+      generatedAt: '2026-12-15T05:10:00.000Z',
+      appliedLocations: [],
+      openDocketsNote: null,
+      dockets: [],
+    })
+    expect(withoutFilter.status).toBe('OK')
+    if (withoutFilter.status !== 'OK') return
+    expect(withoutFilter.feed.appliedLocations).toBeUndefined()
+    expect(withoutFilter.feed.openDocketsNote).toBeNull()
+  })
 })

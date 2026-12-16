@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { loadLiveStaffDashboard } from '@/lib/live-staff.server'
+import { parseLocationFilterParams } from '@/lib/swiftpos-location-filter'
 
 // Live staff-on-floor dashboard widget (#369): clocked-in people, today's
 // published roster, estimated wage cost and linked SwiftPOS clerk sales/SPLH.
@@ -33,10 +34,22 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
+  const parsedLocations = parseLocationFilterParams(req.nextUrl.searchParams)
+  if (!parsedLocations.ok) {
+    return NextResponse.json(
+      { error: parsedLocations.error },
+      { status: 422, headers: { 'Cache-Control': 'no-store' } },
+    )
+  }
   const refresh = req.nextUrl.searchParams.get('refresh') === '1'
   let view
   try {
-    view = await loadLiveStaffDashboard({ session, venueId: scoped.venueId, refresh })
+    view = await loadLiveStaffDashboard({
+      session,
+      venueId: scoped.venueId,
+      refresh,
+      locations: parsedLocations.locations,
+    })
   } catch {
     // A local DB failure must not leak internals; the widget shows a retry state.
     return NextResponse.json(

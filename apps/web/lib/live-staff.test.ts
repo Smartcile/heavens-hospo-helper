@@ -1161,3 +1161,86 @@ describe('parseLiveStaffResponse', () => {
     })
   })
 })
+
+describe('live staff location filter fields (#443)', () => {
+  it('carries appliedLocations, untaggedSwiftPosClocks and sales partial through build/strip/parse', () => {
+    const view = base({
+      appliedLocations: [2, 1, 1],
+      untaggedSwiftPosClocks: 2,
+      sales: {
+        rows: [{ clerkId: 'CL1', label: 'Jane', gross: 100, net: 87, receipts: 2 }],
+        totals: { gross: 100, net: 87, receipts: 2 },
+        truncated: false,
+        partial: true,
+        fetchedAt: '2026-12-15T09:55:00.000Z',
+      },
+    })
+    expect(view.appliedLocations).toEqual([1, 2])
+    expect(view.untaggedSwiftPosClocks).toBe(2)
+    expect(view.sales?.partial).toBe(true)
+
+    const stripped = stripLiveStaffView(view, {
+      clocks: true,
+      roster: true,
+      wages: false,
+      pos: true,
+      staff: true,
+    })
+    expect(stripped.appliedLocations).toEqual([1, 2])
+    expect(stripped.untaggedSwiftPosClocks).toBe(2)
+    expect(stripped.sales?.partial).toBe(true)
+
+    const parsed = parseLiveStaffResponse(200, {
+      venueId: 'v1',
+      venueName: 'TEST VENUE',
+      date: '2026-12-15',
+      timezone: 'UTC',
+      generatedAt: '2026-12-15T10:00:00.000Z',
+      posStatus: 'OK',
+      access: { clocks: true, roster: true, wages: true, pos: true, staff: true },
+      clockedIn: [],
+      roster: [],
+      totals: {},
+      appliedLocations: [1, 2],
+      untaggedSwiftPosClocks: 2,
+      sales: {
+        gross: 100,
+        net: 87,
+        receipts: 2,
+        attributedGross: 100,
+        truncated: false,
+        partial: true,
+        fetchedAt: '2026-12-15T09:55:00.000Z',
+        splh: 50,
+        rows: [],
+      },
+    })
+    expect(parsed.status).toBe('OK')
+    if (parsed.status !== 'OK') return
+    expect(parsed.view.appliedLocations).toEqual([1, 2])
+    expect(parsed.view.untaggedSwiftPosClocks).toBe(2)
+    expect(parsed.view.sales?.partial).toBe(true)
+  })
+
+  it('omits empty appliedLocations on parse and leaves old payloads unchanged', () => {
+    const parsed = parseLiveStaffResponse(200, {
+      venueId: 'v1',
+      venueName: 'TEST VENUE',
+      date: '2026-12-15',
+      timezone: 'UTC',
+      generatedAt: '2026-12-15T10:00:00.000Z',
+      posStatus: 'OK',
+      access: { clocks: true, roster: true, wages: true, pos: true, staff: true },
+      clockedIn: [],
+      roster: [],
+      totals: {},
+      sales: null,
+      appliedLocations: [],
+    })
+    expect(parsed.status).toBe('OK')
+    if (parsed.status === 'OK') {
+      expect(parsed.view.appliedLocations).toBeUndefined()
+      expect(parsed.view.untaggedSwiftPosClocks).toBeUndefined()
+    }
+  })
+})

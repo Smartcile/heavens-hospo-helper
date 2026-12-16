@@ -74,6 +74,8 @@ interface VenueRow {
   swiftPosSalesRefreshMinutes?: number | null
   swiftPosTradingDayStart?: string | null
   swiftPosSalesPullTime?: string | null
+  /** Configured SwiftPOS locations for the dashboard filter (#443); empty = all lookups. */
+  swiftPosLocationIds?: string[] | null
   /** #423: this venue resolves a shared SwiftPOS source venue. */
   sharedSwiftPosVenueId?: string | null
   sharedSwiftPosVenueName?: string | null
@@ -306,6 +308,9 @@ export function SwiftPosSalesClient({
   // Location_Number and `terminal` an int.
   const [locations, setLocations] = useState<number[]>([])
   const [terminals, setTerminals] = useState<number[]>([])
+  // Venue configured locations for the shared dashboard filter (#443).
+  const [venueLocations, setVenueLocations] = useState<string[]>([])
+  const [savingVenueLocations, setSavingVenueLocations] = useState(false)
 
   const healthUrl = `/api/admin/swiftpos/health${venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''}`
 
@@ -320,6 +325,7 @@ export function SwiftPosSalesClient({
       setSalesRefresh(String(SWIFTPOS_DEFAULT_REFRESH_MINUTES))
       setTradingDayStart(DEFAULT_SWIFTPOS_TRADING_DAY_START)
       setSalesPullTime(DEFAULT_SWIFTPOS_SALES_PULL_TIME)
+      setVenueLocations([])
       setRunsState(null)
       setSharedFrom(null)
       setLoaded(true)
@@ -344,6 +350,11 @@ export function SwiftPosSalesClient({
         setSalesRefresh(String(clampSwiftPosRefreshMinutes(row?.swiftPosSalesRefreshMinutes)))
         setTradingDayStart(row?.swiftPosTradingDayStart || DEFAULT_SWIFTPOS_TRADING_DAY_START)
         setSalesPullTime(row?.swiftPosSalesPullTime || DEFAULT_SWIFTPOS_SALES_PULL_TIME)
+        setVenueLocations(
+          Array.isArray(row?.swiftPosLocationIds)
+            ? row.swiftPosLocationIds.map((id) => String(id)).filter(Boolean)
+            : [],
+        )
         setLoaded(true)
       })
       .catch(() => setLoaded(true))
@@ -630,6 +641,37 @@ export function SwiftPosSalesClient({
       pushToast('COULD NOT REACH THE SERVER', 'error')
     } finally {
       setSavingSalesRefresh(false)
+    }
+  }
+
+  /** Save the venue's configured SwiftPOS locations for the dashboard filter (#443). */
+  async function saveVenueLocations() {
+    if (!venueId) {
+      pushToast('SELECT A VENUE IN THE LEFT PANEL', 'error')
+      return
+    }
+    setSavingVenueLocations(true)
+    try {
+      const r = await fetch(`/api/admin/venues/${venueId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ swiftPosLocationIds: venueLocations }),
+      })
+      const body = (await r.json().catch(() => null)) as
+        | (VenueRow & { error?: string })
+        | null
+      if (!r.ok) {
+        pushToast(String(body?.error ?? 'SAVE FAILED'), 'error')
+        return
+      }
+      if (Array.isArray(body?.swiftPosLocationIds)) {
+        setVenueLocations(body.swiftPosLocationIds.map((id) => String(id)).filter(Boolean))
+      }
+      pushToast('VENUE LOCATIONS SAVED', 'success')
+    } catch {
+      pushToast('COULD NOT REACH THE SERVER', 'error')
+    } finally {
+      setSavingVenueLocations(false)
     }
   }
 
@@ -1281,6 +1323,88 @@ export function SwiftPosSalesClient({
             PULLING {combinations} {combinations === 1 ? 'CALL' : 'CALLS'}…
           </p>
         )}
+      </div>
+
+      {/* Venue configured locations for the shared dashboard filter (#443) */}
+      <div className="border border-grey-mid p-3 space-y-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">
+            VENUE LOCATIONS
+          </h3>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {venueLocations.length === 0
+              ? 'ALL LOOKUP LOCATIONS'
+              : `${venueLocations.length} CONFIGURED`}
+          </span>
+        </div>
+        <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+          LOCATIONS CONFIGURED FOR THE SHARED DASHBOARD FILTER AND SALES TODAY — BY LOCATION.
+          EMPTY = ALL LOCATIONS FROM THE CACHED LOOKUPS. LOCAL TO THIS VENUE EVEN WHEN SWIFTPOS IS SHARED.
+        </p>
+        <div className="space-y-1">
+          <div className="font-mono text-2xs uppercase text-grey-light">Dashboard locations</div>
+          {lookupOptions.locations.filter((option) => /^[1-9]\d*$/.test(option.id)).length === 0 ? (
+            <p className="font-mono text-2xs uppercase text-grey-light">NONE IN THE LOOKUPS</p>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                aria-pressed={venueLocations.length === 0}
+                onClick={() => setVenueLocations([])}
+                className={`border px-2 py-1 font-mono text-2xs uppercase tracking-wider ${
+                  venueLocations.length === 0
+                    ? 'border-white bg-white text-black'
+                    : 'border-grey-mid text-white hover:border-white'
+                }`}
+              >
+                ALL
+              </button>
+              {lookupOptions.locations
+                .filter((option) => /^[1-9]\d*$/.test(option.id))
+                .map((option) => {
+                  const active = venueLocations.includes(option.id)
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() =>
+                        setVenueLocations((current) => {
+                          const next = current.includes(option.id)
+                            ? current.filter((value) => value !== option.id)
+                            : [...current, option.id]
+                          return next.sort((a, b) => Number(a) - Number(b))
+                        })
+                      }
+                      title={option.name ? `${option.name} (${option.id})` : `#${option.id}`}
+                      className={`border px-2 py-1 font-mono text-2xs uppercase tracking-wider ${
+                        active
+                          ? 'border-white bg-white text-black'
+                          : 'border-grey-mid text-white hover:border-white'
+                      }`}
+                    >
+                      {option.name || option.id}
+                    </button>
+                  )
+                })}
+            </div>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            onClick={saveVenueLocations}
+            loading={savingVenueLocations}
+            disabled={noVenue}
+          >
+            SAVE VENUE LOCATIONS
+          </Button>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {!filterReady
+              ? 'DASHBOARD LOCATIONS UNAVAILABLE — RUN TEST CONNECTION ABOVE.'
+              : 'EMPTY SELECTION = ALL LOCATIONS.'}
+          </span>
+        </div>
       </div>
 
       {/* Multi-location / terminal filter */}

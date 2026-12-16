@@ -43,7 +43,14 @@ function SettingsLink() {
   )
 }
 
-export function DataHealthWidget({ data }: { data: DataHealthView | null }) {
+export function DataHealthWidget({
+  data,
+  locationFilterActive = false,
+}: {
+  data: DataHealthView | null
+  /** Shared SwiftPOS location filter active (#443) — health stays venue-wide. */
+  locationFilterActive?: boolean
+}) {
   if (!data || !data.configured) {
     return (
       <Panel padding="lg" className="h-full space-y-2">
@@ -72,6 +79,12 @@ export function DataHealthWidget({ data }: { data: DataHealthView | null }) {
         </h3>
         <ToneBadge tone={data.tone} />
       </div>
+
+      {locationFilterActive && (
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          CONNECTION HEALTH — VENUE-WIDE
+        </p>
+      )}
 
       <div className="space-y-1 font-mono text-xs uppercase">
         <p className="text-white">IDENTITY: {data.identityStatus ?? 'UNKNOWN'}</p>

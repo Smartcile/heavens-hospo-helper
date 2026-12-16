@@ -1081,3 +1081,245 @@ describe('GET /api/admin/dashboard/live-staff — shared source + shared staff (
     expect(JSON.stringify(where)).toContain('HOME')
   })
 })
+
+describe('GET /api/admin/dashboard/live-staff location filter (#443)', () => {
+  const LOC_VENUE_OVERRIDES = {
+    swiftPosLastCheck: {
+      options: {
+        locations: [
+          { id: '1', name: 'EATERY' },
+          { id: '2', name: 'EVENTS' },
+        ],
+        terminals: [],
+      },
+    },
+    swiftPosClerkGroupMap: { '1': 'G1', '2': 'G2' },
+  }
+
+  const LOC_STAFF = [
+    { id: 's1', firstName: 'JANE', lastName: 'DOE', hourlyRate: 20, swiftPosId: 'CL1', positions: [] },
+    { id: 's2', firstName: 'BOB', lastName: 'SMITH', hourlyRate: 20, swiftPosId: 'CL2', positions: [] },
+    { id: 's3', firstName: 'CAT', lastName: 'JONES', hourlyRate: 20, swiftPosId: 'CL3', positions: [] },
+    { id: 's4', firstName: 'DAN', lastName: 'BROWN', hourlyRate: 20, swiftPosId: 'CL4', positions: [] },
+  ]
+
+  const LOC_REPORT = parseTimeClockReport({
+    sources: { touch: { state: 'live', note: null } },
+    live: [
+      {
+        id: 31,
+        clockingGuid: 'GUID-S2',
+        source: 'live',
+        clerk: 'CL2',
+        clerkName: 'Bob Smith',
+        clockOn: '2026-12-15 08:00:00',
+        clockOff: null,
+        breaks: [],
+        location: 1,
+        locationName: 'EATERY',
+      },
+      {
+        id: 32,
+        clockingGuid: 'GUID-S3',
+        source: 'live',
+        clerk: 'CL3',
+        clerkName: 'Cat Jones',
+        clockOn: '2026-12-15 08:10:00',
+        clockOff: null,
+        breaks: [],
+        location: 2,
+        locationName: 'EVENTS',
+      },
+      {
+        id: 33,
+        clockingGuid: 'GUID-S4',
+        source: 'live',
+        clerk: 'CL4',
+        clerkName: 'Dan Brown',
+        clockOn: '2026-12-15 08:20:00',
+        clockOff: null,
+        breaks: [],
+      },
+    ],
+  })
+
+  function withLocationData() {
+    mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
+      Promise.resolve(venue(where.id, LOC_VENUE_OVERRIDES)),
+    )
+    mocks.prisma.timeClock.findMany.mockResolvedValue([CLOCK_ROW])
+    mocks.prisma.shift.findMany.mockResolvedValue([SHIFT_ROW])
+    mocks.prisma.staff.findMany.mockResolvedValue(LOC_STAFF)
+    mocks.fetchTimeClock.mockResolvedValue(LOC_REPORT)
+    mocks.fetchLookups.mockResolvedValue({
+      clerks: [
+        { value: 'CL1', text: 'Jane Doe', groupId: 'G1' },
+        { value: 'CL2', text: 'Bob Smith', groupId: 'G2' },
+        { value: '55', text: 'Unlinked Two', groupId: 'G2' },
+        { value: '56', text: 'Unlinked One', groupId: 'G1' },
+      ],
+    })
+    mocks.fetchClerkSales.mockResolvedValue({
+      rows: [{ clerkId: 'CL1', label: 'Jane', gross: 100, net: 87, receipts: 2 }],
+      totals: { gross: 100, net: 87, receipts: 2 },
+      truncated: false,
+    })
+  }
+
+  it('rejects an invalid location with 422 before any venue or vendor read', async () => {
+    const res = await GET(request('/api/admin/dashboard/live-staff?location=abc'))
+    expect(res.status).toBe(422)
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+    expect(mocks.fetchClerkSales).not.toHaveBeenCalled()
+  })
+
+  it('scopes SwiftPOS clocks, clerk sales and unlinked clerks to the selected location while local clocks/roster stay venue-wide', async () => {
+    withLocationData()
+    const res = await GET(request('/api/admin/dashboard/live-staff?location=1'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.appliedLocations).toEqual([1])
+    expect(body.untaggedSwiftPosClocks).toBe(1)
+    // Local HOSPO clock + roster stay venue-wide; SwiftPOS clocks are filtered:
+    // s2 (location 1) kept, s3 (location 2) dropped, s4 (untagged) kept with note.
+    expect(body.roster).toHaveLength(1)
+    const clockedByStaff = Object.fromEntries(
+      (body.clockedIn as { staffId: string; source: string; locationName?: string | null }[]).map(
+        (row) => [row.staffId, row],
+      ),
+    )
+    expect(Object.keys(clockedByStaff).sort()).toEqual(['s1', 's2', 's4'])
+    expect(clockedByStaff.s1.source).toBe('HOSPO')
+    expect(clockedByStaff.s2).toMatchObject({ source: 'SWIFTPOS', locationName: 'EATERY' })
+    expect(clockedByStaff.s4.source).toBe('SWIFTPOS')
+    expect(clockedByStaff.s3).toBeUndefined()
+
+    // Clerk sales fan-out uses the vendor location filter.
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchClerkSales).toHaveBeenCalledWith(
+      expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
+      '2026-12-15',
+      '2026-12-15',
+      { location: 1 },
+    )
+    expect(body.sales).toMatchObject({ gross: 100, attributedGross: 100 })
+    // Unlinked clerks follow the location -> security-group map: only group G1
+    // (location 1) remains, so the G2 unlinked clerk (55) is excluded.
+    expect(body.unlinkedClerks).toBe(1)
+  })
+
+  it('filters timeclock unmatched clerks by the location group mapping', async () => {
+    withLocationData()
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'live', note: null } },
+        live: [
+          {
+            id: 41,
+            clockingGuid: 'GUID-UNMATCHED-1',
+            source: 'live',
+            clerk: '55',
+            clerkName: 'Unlinked Two',
+            clockOn: '2026-12-15 08:00:00',
+            clockOff: null,
+            breaks: [],
+          },
+          {
+            id: 42,
+            clockingGuid: 'GUID-UNMATCHED-2',
+            source: 'live',
+            clerk: '56',
+            clerkName: 'Unlinked One',
+            clockOn: '2026-12-15 08:05:00',
+            clockOff: null,
+            breaks: [],
+          },
+        ],
+      }),
+    )
+    const res = await GET(request('/api/admin/dashboard/live-staff?location=1'))
+    const body = await res.json()
+    expect(body.timeClock.unmatchedClerks.map((clerk: { clerk: string }) => clerk.clerk)).toEqual([
+      '56',
+    ])
+  })
+
+  it('filters timeclock unmatched clerks by location for clocks-only viewers without team.staff.view', async () => {
+    withLocationData()
+    allowedKeys = new Set(['team.clocks.view'])
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'live', note: null } },
+        live: [
+          {
+            id: 51,
+            clockingGuid: 'GUID-UNMATCHED-3',
+            source: 'live',
+            clerk: '55',
+            clerkName: 'Unlinked Two',
+            clockOn: '2026-12-15 08:00:00',
+            clockOff: null,
+            breaks: [],
+          },
+          {
+            id: 52,
+            clockingGuid: 'GUID-UNMATCHED-4',
+            source: 'live',
+            clerk: '56',
+            clerkName: 'Unlinked One',
+            clockOn: '2026-12-15 08:05:00',
+            clockOff: null,
+            breaks: [],
+          },
+        ],
+      }),
+    )
+    const res = await GET(request('/api/admin/dashboard/live-staff?location=1'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(mocks.fetchLookups).toHaveBeenCalledTimes(1)
+    expect(body.timeClock.unmatchedClerks.map((clerk: { clerk: string }) => clerk.clerk)).toEqual([
+      '56',
+    ])
+    expect('unlinkedClerks' in body).toBe(false)
+  })
+
+  it('returns a partial clerk-sales result when one selected location fails, never a complete total', async () => {
+    withLocationData()
+    mocks.fetchClerkSales.mockImplementation(
+      (_connection: unknown, _from: string, _to: string, filter?: { location?: number }) => {
+        if (filter?.location === 2) return Promise.reject(new Error('connection refused'))
+        return Promise.resolve({
+          rows: [{ clerkId: 'CL1', label: 'Jane', gross: 100, net: 87, receipts: 2 }],
+          totals: { gross: 100, net: 87, receipts: 2 },
+          truncated: false,
+        })
+      },
+    )
+    const res = await GET(request('/api/admin/dashboard/live-staff?location=1&location=2'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('OK')
+    expect(body.appliedLocations).toEqual([1, 2])
+    expect(body.sales).toMatchObject({ gross: 100, partial: true })
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(2)
+  })
+
+  it('caches per location selection and misses for another selection', async () => {
+    withLocationData()
+    await GET(request('/api/admin/dashboard/live-staff?location=1'))
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(1)
+    await GET(request('/api/admin/dashboard/live-staff?location=1'))
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(1)
+
+    await GET(request('/api/admin/dashboard/live-staff?location=2'))
+    expect(mocks.fetchClerkSales).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchClerkSales).toHaveBeenLastCalledWith(
+      expect.anything(),
+      '2026-12-15',
+      '2026-12-15',
+      { location: 2 },
+    )
+  })
+})

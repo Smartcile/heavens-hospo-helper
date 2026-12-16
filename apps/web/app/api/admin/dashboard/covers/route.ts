@@ -23,13 +23,20 @@ import {
   type SwiftPosConsumerVenueRow,
 } from '@/lib/swiftpos-source.server'
 import { runSwiftPosCoversReport } from '@/lib/swiftpos-covers.server'
-import type { CoversQuery } from '@/lib/swiftpos-covers'
+import type { CoversQuery, CoversRow } from '@/lib/swiftpos-covers'
 import {
   bookedPaxBookingWhere,
   bookedPaxEventWhere,
   buildCoversOverview,
   sumBookedPax,
 } from '@/lib/covers-vs-bookings'
+import {
+  mergeCoversCalls,
+  parseLocationFilterParams,
+  type CoversCallResult,
+  type LocationCallFailure,
+} from '@/lib/swiftpos-location-filter'
+import { SWIFTPOS_REPORT_CONCURRENCY, mapWithConcurrency } from '@/lib/swiftpos-multi'
 
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
@@ -103,6 +110,12 @@ export async function GET(req: NextRequest) {
     return json({ error: 'Forbidden' }, 403)
   }
 
+  // Shared dashboard location filter (#443): repeated `location=` params,
+  // strict (invalid/over-cap = 422, never silently dropped).
+  const parsedLocations = parseLocationFilterParams(req.nextUrl.searchParams)
+  if (!parsedLocations.ok) return json({ state: 'ERROR', error: parsedLocations.error }, 422)
+  const appliedLocations = parsedLocations.locations
+
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
     select: {
@@ -134,6 +147,7 @@ export async function GET(req: NextRequest) {
     refreshMinutes: resolved.ok
       ? resolved.context.config.salesRefreshMinutes
       : clampSwiftPosRefreshMinutes(venue.swiftPosSalesRefreshMinutes),
+    appliedLocations,
   }
 
   if (!resolved.ok) {
@@ -173,62 +187,128 @@ export async function GET(req: NextRequest) {
     compareFrom: null,
     compareTo: null,
   }
-  // Same cache scope/query shape as GET /api/admin/swiftpos/covers so a
-  // dashboard read and a Settings COVERS read of the same venue/day share one
-  // vendor call (~60 s, success-only, single-flight).
-  const cacheKey = buildCacheKey({
-    scope: 'swiftpos:covers',
-    venueId,
-    query: {
-      from: query.from,
-      to: query.to,
-      groupBy: query.groupBy,
-      location: query.location,
-      terminal: query.terminal,
-      clerk: query.clerk,
-      table: query.table,
-      compareFrom: query.compareFrom,
-      compareTo: query.compareTo,
-    },
-    fingerprint: resolved.context.fingerprint,
-  })
 
-  const [loaded, bookedPax] = await Promise.all([
-    swiftPosCoversCache.getOrLoad(
+  // One cached vendor covers call for a single location (null = all). Same
+  // cache scope/query shape as GET /api/admin/swiftpos/covers so a dashboard
+  // read and a Settings COVERS read of the same venue/day share one vendor call.
+  const loadCoversForLocation = async (location: number | null) => {
+    const scopedQuery: CoversQuery = { ...query, location }
+    const cacheKey = buildCacheKey({
+      scope: 'swiftpos:covers',
+      venueId,
+      query: {
+        from: scopedQuery.from,
+        to: scopedQuery.to,
+        groupBy: scopedQuery.groupBy,
+        location: scopedQuery.location,
+        terminal: scopedQuery.terminal,
+        clerk: scopedQuery.clerk,
+        table: scopedQuery.table,
+        compareFrom: scopedQuery.compareFrom,
+        compareTo: scopedQuery.compareTo,
+      },
+      fingerprint: resolved.context.fingerprint,
+    })
+    return swiftPosCoversCache.getOrLoad(
       cacheKey,
       SWIFTPOS_COVERS_CACHE_TTL_MS,
       async () => {
-        const report = await runSwiftPosCoversReport({ venueId, query, venue })
+        const report = await runSwiftPosCoversReport({ venueId, query: scopedQuery, venue })
         return { report, fetchedAt: Date.now() }
       },
       { force, cacheIf: (entry) => entry.report.ok },
-    ),
+    )
+  }
+
+  const coversFailure = (status: number, body: Record<string, unknown>): LocationCallFailure => ({
+    ok: false,
+    kind: body.authFailed === true || status === 409 ? 'AUTH_FAILED' : 'UNAVAILABLE',
+    status,
+    body,
+  })
+
+  interface CoversSelectionSuccess {
+    ok: true
+    totals: CoversRow
+    truncated: boolean
+    partial: boolean
+    fetchedAt: number
+    cached: boolean
+  }
+
+  const loadCoversSelection = async (): Promise<CoversSelectionSuccess | LocationCallFailure> => {
+    if (appliedLocations.length === 0) {
+      const loaded = await loadCoversForLocation(null)
+      const { report, fetchedAt } = loaded.value
+      if (!report.ok) return coversFailure(report.status, report.body)
+      return {
+        ok: true,
+        totals: report.report.totals,
+        truncated: report.report.truncated,
+        partial: false,
+        fetchedAt,
+        cached: loaded.cached,
+      }
+    }
+    // One vendor call per selected location (cached per location), capped at
+    // 4 concurrent calls and merged with partial / truncated propagation — one
+    // failed call is never complete.
+    const perLocation = await mapWithConcurrency(
+      appliedLocations,
+      SWIFTPOS_REPORT_CONCURRENCY,
+      async (location) => {
+        const loaded = await loadCoversForLocation(location)
+        return { loaded, report: loaded.value.report, fetchedAt: loaded.value.fetchedAt }
+      },
+    )
+    const calls: CoversCallResult[] = perLocation.map((entry) =>
+      entry.report.ok
+        ? {
+            ok: true,
+            totals: entry.report.report.totals,
+            truncated: entry.report.report.truncated,
+          }
+        : coversFailure(entry.report.status, entry.report.body),
+    )
+    const merged = mergeCoversCalls(calls)
+    if (!merged.ok) return merged
+    return {
+      ok: true,
+      totals: merged.totals,
+      truncated: merged.truncated,
+      partial: merged.partial,
+      fetchedAt: Math.min(...perLocation.map((entry) => entry.fetchedAt)),
+      cached: perLocation.every((entry) => entry.loaded.cached),
+    }
+  }
+
+  const [loaded, bookedPax] = await Promise.all([
+    loadCoversSelection(),
     loadBookedPax(venueId, tradingDayKeyToDate(date)),
   ])
 
-  const { report, fetchedAt } = loaded.value
-  if (!report.ok) {
-    const error = String(report.body.error ?? 'COVERS REPORT UNAVAILABLE')
-    const authFailed = report.body.authFailed === true || report.status === 409
-    if (authFailed) {
+  if (!loaded.ok) {
+    const error = String(loaded.body.error ?? 'COVERS REPORT UNAVAILABLE')
+    if (loaded.kind === 'AUTH_FAILED') {
       return json({
         state: 'AUTH_FAILED',
         ...base,
         error,
-        ...(report.body.authFailed === true ? { authFailed: true } : {}),
-        ...(report.body.vendorCode ? { vendorCode: report.body.vendorCode } : {}),
-        ...(report.body.identity ? { identity: report.body.identity } : {}),
+        ...(loaded.body.authFailed === true ? { authFailed: true } : {}),
+        ...(loaded.body.vendorCode ? { vendorCode: loaded.body.vendorCode } : {}),
+        ...(loaded.body.identity ? { identity: loaded.body.identity } : {}),
       })
     }
     // Vendor 400/404/5xx/network — unavailable, never an empty 0-covers report.
     return json({ state: 'ERROR', ...base, error }, 502)
   }
 
-  const fetchedAtIso = new Date(fetchedAt).toISOString()
+  const fetchedAtIso = new Date(loaded.fetchedAt).toISOString()
   const overview = buildCoversOverview({
-    pos: report.report.totals,
+    pos: loaded.totals,
     bookedPax,
-    truncated: report.report.truncated,
+    partial: loaded.partial,
+    truncated: loaded.truncated,
     fetchedAt: fetchedAtIso,
   })
   return json({

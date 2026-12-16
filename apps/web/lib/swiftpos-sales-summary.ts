@@ -11,6 +11,7 @@ import {
   type SwiftPosGroupedSalesTotals,
 } from './swiftpos-grouped'
 import { parseSalesPacePayload, type SalesPacePayload } from './sales-pace'
+import { normaliseAppliedLocationIds } from './swiftpos-location-filter'
 
 export type SwiftPosSalesSummaryState =
   | 'OK'
@@ -51,6 +52,8 @@ export interface SwiftPosSalesSummaryView {
   /** True when totals are known incomplete (rows capped without vendor totals). */
   partial: boolean
   complete: boolean
+  /** Sorted SwiftPOS Location_Number ids applied by the server (#443); empty = all. */
+  appliedLocations?: number[]
   /** Additive pace/hourly/budget block returned only when requested with `?pace=1` (#370). */
   pace?: SalesPacePayload
 }
@@ -141,6 +144,7 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
     label: text(tradingDayRaw.label) || `TRADING DAY ${date}`,
   }
   const pace = parseSalesPacePayload(o.pace)
+  const appliedLocations = normaliseAppliedLocationIds(o.appliedLocations)
   return {
     venueId: text(o.venueId),
     venueName: text(o.venueName),
@@ -156,6 +160,7 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
     truncated: o.truncated === true,
     partial: o.partial === true,
     complete: o.complete === true,
+    ...(appliedLocations.length > 0 ? { appliedLocations } : {}),
     ...(pace ? { pace } : {}),
   }
 }

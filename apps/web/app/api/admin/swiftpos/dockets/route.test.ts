@@ -574,3 +574,95 @@ describe('GET /api/admin/swiftpos/dockets — shared SwiftPOS source (#423)', ()
     expect(mocks.fetchKitchenDockets).not.toHaveBeenCalled()
   })
 })
+
+describe('GET /api/admin/swiftpos/dockets location filter (#443)', () => {
+  const straightRow = (transactionId: number, locationNumber: number | null) => ({
+    transactionId,
+    transactionKey: String(transactionId),
+    source: 'STRAIGHT',
+    tableNumber: 0,
+    tableName: '',
+    booking: '',
+    covers: 0,
+    clerk: 'JANE',
+    terminal: 'REG 1',
+    opened: '2026-12-15 11:55:00',
+    locationNumber,
+    lines: [
+      {
+        detailId: 1,
+        lineKey: '1',
+        addedAt: '2026-12-15 11:55:00',
+        inventoryCode: 'COFFEE',
+        description: 'FLAT WHITE',
+        quantity: 1,
+        value: 6,
+        seat: null,
+        clerk: 3,
+        printGroup: 'DRINKS',
+        pluText: '',
+        system: false,
+        instruction: false,
+      },
+    ],
+  })
+
+  beforeEach(() => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      { transactionId: 9001, tableNumber: 12, lines: [] },
+    ])
+    mocks.fetchPaidDockets.mockResolvedValue({
+      rows: [straightRow(501, 1), straightRow(502, 2), straightRow(503, null)],
+      clearedBefore: null,
+      truncated: false,
+      pages: 1,
+      total: 3,
+    })
+  })
+
+  it('rejects an invalid location with 422 before any vendor call', async () => {
+    const res = await GET(
+      request('/api/admin/swiftpos/dockets?venueId=A&minutes=60&location=abc'),
+    )
+    expect(res.status).toBe(422)
+    expect(mocks.fetchKitchenDockets).not.toHaveBeenCalled()
+    expect(mocks.fetchPaidDockets).not.toHaveBeenCalled()
+  })
+
+  it('filters paid/straight dockets post-cache while open dockets stay unfiltered with a note', async () => {
+    const res = await GET(
+      request('/api/admin/swiftpos/dockets?venueId=A&minutes=60&location=1'),
+    )
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.appliedLocations).toEqual([1])
+    expect(body.openDocketsNote).toBe('OPEN DOCKETS NOT LOCATION-SCOPED')
+    // Open dockets carry no location yet — unfiltered.
+    expect(body.dockets).toHaveLength(1)
+    // Straight receipts filtered by Receipt.LocationNumber.
+    expect(body.straightDockets.map((docket: { transactionId: number }) => docket.transactionId)).toEqual([501])
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchPaidDockets).toHaveBeenCalledTimes(1)
+
+    // Another selection reuses the shared post-cache vendor read.
+    const res2 = await GET(
+      request('/api/admin/swiftpos/dockets?venueId=A&minutes=60&location=2'),
+    )
+    const body2 = await res2.json()
+    expect(body2.appliedLocations).toEqual([2])
+    expect(
+      body2.straightDockets.map((docket: { transactionId: number }) => docket.transactionId),
+    ).toEqual([502])
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchPaidDockets).toHaveBeenCalledTimes(1)
+
+    // No filter keeps every straight receipt and omits the note.
+    const res3 = await GET(request('/api/admin/swiftpos/dockets?venueId=A&minutes=60'))
+    const body3 = await res3.json()
+    expect(body3.appliedLocations).toEqual([])
+    expect(body3.openDocketsNote).toBeNull()
+    expect(body3.straightDockets).toHaveLength(3)
+  })
+})

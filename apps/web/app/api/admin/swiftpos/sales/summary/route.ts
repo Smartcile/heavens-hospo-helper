@@ -16,7 +16,6 @@ import { tradingDayElapsedFraction } from '@/lib/sales-pace'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
 import { SWIFTPOS_SALES_CACHE_TTL_MS, swiftPosSalesCache } from '@/lib/swiftpos-route-cache.server'
 import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
-import { cachedLookupOptions } from '@/lib/swiftpos-sales.server'
 import {
   SWIFTPOS_CONSUMER_SELECT,
   resolveSwiftPosVenue,
@@ -29,7 +28,20 @@ import {
   runSwiftPosHourSales,
   runSwiftPosLocationSales,
   type SwiftPosLocationSalesFailure,
+  type SwiftPosLocationSalesResult,
 } from '@/lib/swiftpos-sales-summary.server'
+import {
+  mergeGroupedSalesCalls,
+  parseLocationFilterParams,
+  restrictGroupedSalesToLocations,
+  type LocationCallFailure,
+  type MergedGroupedSales,
+} from '@/lib/swiftpos-location-filter'
+import {
+  venueConfiguredLocationIds,
+  venueSwiftPosLocations,
+} from '@/lib/swiftpos-location-filter.server'
+import { SWIFTPOS_REPORT_CONCURRENCY, mapWithConcurrency } from '@/lib/swiftpos-multi'
 import type {
   SwiftPosGroupedSalesRow,
   SwiftPosGroupedSalesTotals,
@@ -110,11 +122,18 @@ export async function GET(req: NextRequest) {
     return json({ error: 'Forbidden' }, 403)
   }
 
+  // Shared dashboard location filter (#443): repeated `location=` params,
+  // strict (invalid/over-cap = 422, never silently dropped).
+  const parsedLocations = parseLocationFilterParams(req.nextUrl.searchParams)
+  if (!parsedLocations.ok) return json({ error: parsedLocations.error }, 422)
+  const appliedLocations = parsedLocations.locations
+
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
     select: {
       ...SWIFTPOS_CONSUMER_SELECT,
       swiftPosLastCheck: true,
+      swiftPosLocationIds: true,
     },
   })
   if (!venue) return json({ error: 'Venue not found' }, 404)
@@ -142,6 +161,7 @@ export async function GET(req: NextRequest) {
     timezone,
     tradingDay,
     refreshMinutes,
+    appliedLocations,
   }
 
   if (!resolved.ok) {
@@ -171,65 +191,98 @@ export async function GET(req: NextRequest) {
   const force = req.nextUrl.searchParams.get('refresh') === '1'
   const paceRequested = req.nextUrl.searchParams.get('pace') === '1'
   const fingerprint = resolved.context.fingerprint
-  const locationOptions = cachedLookupOptions(venue.swiftPosLastCheck).locations.map((option) => ({
+  // Configured venue locations only (#443): empty config = all lookup locations.
+  const configuredLocationIds = venueConfiguredLocationIds(venue)
+  const locationOptions = venueSwiftPosLocations(venue).map((option) => ({
     id: option.id,
     name: option.name,
   }))
-  const locationKey = buildCacheKey({
-    scope: 'swiftpos:sales-summary',
-    venueId,
+
+  const runCachedGrouped = async (args: {
+    query: Record<string, string | number | null>
+    run: () => Promise<SwiftPosLocationSalesResult>
+  }): Promise<{ result: SwiftPosLocationSalesResult; fetchedAt: number; cached: boolean }> => {
+    const key = buildCacheKey({
+      scope: 'swiftpos:sales-summary',
+      venueId,
+      query: args.query,
+      fingerprint,
+    })
+    const loaded = await swiftPosSalesCache.getOrLoad(
+      key,
+      SWIFTPOS_SALES_CACHE_TTL_MS,
+      async () => ({ result: await args.run(), fetchedAt: Date.now() }),
+      { force, cacheIf: (entry) => entry.result.ok },
+    )
+    return {
+      result: loaded.value.result,
+      fetchedAt: loaded.value.fetchedAt,
+      cached: loaded.cached,
+    }
+  }
+
+  const loadGrouped = async (args: {
+    query: Record<string, string | number | null>
+    run: (location: number | null) => Promise<SwiftPosLocationSalesResult>
+  }): Promise<{
+    result: SwiftPosLocationSalesResult | MergedGroupedSales | LocationCallFailure
+    fetchedAt: number
+    cached: boolean
+  }> => {
+    if (appliedLocations.length === 0) {
+      return runCachedGrouped({ query: args.query, run: () => args.run(null) })
+    }
+    // One vendor call per selected location (cached per location so another
+    // selection reuses the per-location vendor read), capped at 4 concurrent
+    // calls and merged with partial / truncated propagation — one failed call
+    // is never a complete total.
+    const perLocation = await mapWithConcurrency(
+      appliedLocations,
+      SWIFTPOS_REPORT_CONCURRENCY,
+      async (location) => ({
+        ...(await runCachedGrouped({
+          query: { ...args.query, location },
+          run: () => args.run(location),
+        })),
+        location,
+      }),
+    )
+    const merged = mergeGroupedSalesCalls(perLocation.map((entry) => entry.result))
+    return {
+      result: merged,
+      fetchedAt: Math.min(...perLocation.map((entry) => entry.fetchedAt)),
+      cached: perLocation.every((entry) => entry.cached),
+    }
+  }
+
+  const locationLoad = loadGrouped({
     query: { date, groupBy: 'location' },
-    fingerprint,
+    run: (location) => runSwiftPosLocationSales({ connection: linked, date, location }),
   })
-  const locationLoad = swiftPosSalesCache.getOrLoad(
-    locationKey,
-    SWIFTPOS_SALES_CACHE_TTL_MS,
-    async () => {
-      const result = await runSwiftPosLocationSales({
-        connection: linked,
-        date,
-      })
-      return { result, fetchedAt: Date.now() }
-    },
-    { force, cacheIf: (entry) => entry.result.ok },
-  )
 
   if (!paceRequested) {
     const loaded = await locationLoad
-    const { result, fetchedAt } = loaded.value
+    const { result, fetchedAt } = loaded
     if (!result.ok) return failureResponse(base, result)
+    const scoped = restrictGroupedSalesToLocations(result, configuredLocationIds)
     return json({
       state: 'OK',
       ...base,
       fetchedAt: new Date(fetchedAt).toISOString(),
       cached: loaded.cached,
-      rows: result.rows,
-      totals: result.totals,
+      rows: scoped.rows,
+      totals: scoped.totals,
       locationOptions,
-      truncated: result.truncated,
-      partial: result.partial,
-      complete: result.complete,
+      truncated: scoped.truncated,
+      partial: scoped.partial,
+      complete: scoped.complete,
     })
   }
 
-  const hourKey = buildCacheKey({
-    scope: 'swiftpos:sales-summary',
-    venueId,
+  const hourLoad = loadGrouped({
     query: { date, groupBy: 'hour' },
-    fingerprint,
+    run: (location) => runSwiftPosHourSales({ connection: linked, date, location }),
   })
-  const hourLoad = swiftPosSalesCache.getOrLoad(
-    hourKey,
-    SWIFTPOS_SALES_CACHE_TTL_MS,
-    async () => {
-      const result = await runSwiftPosHourSales({
-        connection: linked,
-        date,
-      })
-      return { result, fetchedAt: Date.now() }
-    },
-    { force, cacheIf: (entry) => entry.result.ok },
-  )
   // Month-to-date follows the venue-local trading-day date key so pre-06:00 on
   // the 1st (still the prior trading day) stays in the prior month (#442).
   const monthFrom = monthStartKeyForTradingDay(date)
@@ -256,8 +309,8 @@ export async function GET(req: NextRequest) {
     hourLoad,
     budgetLoad,
   ])
-  const locResult = locLoaded.value.result
-  const hrResult = hrLoaded.value.result
+  const locResult = locLoaded.result
+  const hrResult = hrLoaded.result
 
   if (!locResult.ok && !hrResult.ok) {
     const primary =
@@ -282,11 +335,12 @@ export async function GET(req: NextRequest) {
   let locationPartial = false
   let locationComplete = true
   if (locResult.ok) {
-    rows = locResult.rows
-    totals = locResult.totals
-    truncated = locResult.truncated
-    locationPartial = locResult.partial
-    locationComplete = locResult.complete
+    const scoped = restrictGroupedSalesToLocations(locResult, configuredLocationIds)
+    rows = scoped.rows
+    totals = scoped.totals
+    truncated = scoped.truncated
+    locationPartial = scoped.partial
+    locationComplete = scoped.complete
   } else if (hrResult.ok) {
     // One half unavailable → PARTIAL with the available half: hourly totals
     // are the vendor full-set totals for the same day.
@@ -306,9 +360,9 @@ export async function GET(req: NextRequest) {
   const partial = locationPartial || hourPartial
   const complete = locationComplete && hourOk && !partial && !truncated
   const fetchedAt = locResult.ok
-    ? locLoaded.value.fetchedAt
+    ? locLoaded.fetchedAt
     : hrResult.ok
-      ? hrLoaded.value.fetchedAt
+      ? hrLoaded.fetchedAt
       : now.getTime()
   let todayCached = locResult.ok ? locLoaded.cached && hrLoaded.cached : hrLoaded.cached
 
@@ -322,27 +376,13 @@ export async function GET(req: NextRequest) {
   let monthSalesOk = false
   let monthSalesPartial = false
   if (budgetInfo.budgetAccess && budgetInfo.monthBudget) {
-    const monthKey = buildCacheKey({
-      scope: 'swiftpos:sales-summary',
-      venueId,
+    const monthLoad = await loadGrouped({
       query: { date, from: monthFrom, to: date, groupBy: 'day' },
-      fingerprint,
+      run: (location) =>
+        runSwiftPosDaySales({ connection: linked, from: monthFrom, to: date, location }),
     })
-    const monthLoad = await swiftPosSalesCache.getOrLoad(
-      monthKey,
-      SWIFTPOS_SALES_CACHE_TTL_MS,
-      async () => {
-        const result = await runSwiftPosDaySales({
-          connection: linked,
-          from: monthFrom,
-          to: date,
-        })
-        return { result, fetchedAt: Date.now() }
-      },
-      { force, cacheIf: (entry) => entry.result.ok },
-    )
     todayCached = todayCached && monthLoad.cached
-    const monthResult = monthLoad.value.result
+    const monthResult = monthLoad.result
     if (monthResult.ok) {
       monthSalesActual = Math.round(monthResult.totals.gross * 100) / 100
       monthSalesOk = true

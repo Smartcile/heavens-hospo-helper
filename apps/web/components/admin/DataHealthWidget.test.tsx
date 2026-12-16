@@ -94,3 +94,15 @@ describe('DataHealthWidget', () => {
     expect(screen.getByRole('link', { name: /SETTINGS → SWIFT POS/ })).toBeTruthy()
   })
 })
+
+describe('DataHealthWidget location filter caption (#443)', () => {
+  it('shows the venue-wide connection health caption when a location filter is active', () => {
+    render(<DataHealthWidget data={view()} locationFilterActive />)
+    expect(screen.getByText('CONNECTION HEALTH — VENUE-WIDE')).toBeTruthy()
+  })
+
+  it('omits the caption without a location filter', () => {
+    render(<DataHealthWidget data={view()} />)
+    expect(screen.queryByText('CONNECTION HEALTH — VENUE-WIDE')).toBeNull()
+  })
+})

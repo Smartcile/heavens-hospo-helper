@@ -49,6 +49,8 @@ async function runSwiftPosGroupedSales(options: {
   from: string
   to: string
   groupBy: 'location' | 'hour' | 'day'
+  /** Optional single SwiftPOS `Location_Number` filter (#443). */
+  location?: number | null
 }): Promise<SwiftPosLocationSalesResult> {
   const startedAt = Date.now()
   let parsed: SwiftPosGroupedSalesReport
@@ -57,6 +59,7 @@ async function runSwiftPosGroupedSales(options: {
       groupBy: options.groupBy,
       from: options.from,
       to: options.to,
+      ...(options.location != null ? { location: options.location } : {}),
     })
   } catch (error) {
     if (isSwiftPosAuthFailure(error)) {
@@ -103,12 +106,15 @@ async function runSwiftPosGroupedSales(options: {
 export async function runSwiftPosLocationSales(options: {
   connection: SwiftPosConnection
   date: string
+  /** Optional single SwiftPOS `Location_Number` filter (#443). */
+  location?: number | null
 }): Promise<SwiftPosLocationSalesResult> {
   return runSwiftPosGroupedSales({
     connection: options.connection,
     groupBy: 'location',
     from: options.date,
     to: options.date,
+    location: options.location ?? null,
   })
 }
 
@@ -121,12 +127,14 @@ export async function runSwiftPosLocationSales(options: {
 export async function runSwiftPosHourSales(options: {
   connection: SwiftPosConnection
   date: string
+  location?: number | null
 }): Promise<SwiftPosLocationSalesResult> {
   return runSwiftPosGroupedSales({
     connection: options.connection,
     groupBy: 'hour',
     from: options.date,
     to: options.date,
+    location: options.location ?? null,
   })
 }
 
@@ -140,12 +148,14 @@ export async function runSwiftPosDaySales(options: {
   connection: SwiftPosConnection
   from: string
   to: string
+  location?: number | null
 }): Promise<SwiftPosLocationSalesResult> {
   return runSwiftPosGroupedSales({
     connection: options.connection,
     groupBy: 'day',
     from: options.from,
     to: options.to,
+    location: options.location ?? null,
   })
 }
 

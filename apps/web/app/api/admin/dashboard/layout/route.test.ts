@@ -51,20 +51,30 @@ describe('GET /api/admin/dashboard/layout', () => {
     expect(body).toEqual({
       order: DEFAULT_WIDGET_ORDER,
       hidden: [],
-      settings: { swiftposSales: { locations: [] } },
+      settings: { swiftposLocations: { locations: [] } },
     })
   })
 
-  it('returns stored location settings', async () => {
+  it('returns stored location settings and reads the legacy key', async () => {
     mocks.staffFindUnique.mockResolvedValue({
       dashboardLayout: {
         order: DEFAULT_WIDGET_ORDER,
         hidden: [],
-        settings: { swiftposSales: { locations: ['1', '2'] } },
+        settings: { swiftposLocations: { locations: ['1', '2'] } },
       },
     })
-    const res = await GET()
-    expect((await res.json()).settings.swiftposSales.locations).toEqual(['1', '2'])
+    let res = await GET()
+    expect((await res.json()).settings.swiftposLocations.locations).toEqual(['1', '2'])
+
+    mocks.staffFindUnique.mockResolvedValue({
+      dashboardLayout: {
+        order: DEFAULT_WIDGET_ORDER,
+        hidden: [],
+        settings: { swiftposSales: { locations: ['3'] } },
+      },
+    })
+    res = await GET()
+    expect((await res.json()).settings.swiftposLocations.locations).toEqual(['3'])
   })
 })
 
@@ -77,7 +87,7 @@ describe('PUT /api/admin/dashboard/layout', () => {
       data: { dashboardLayout: 'DbNull' },
     })
     const body = await res.json()
-    expect(body.layout.settings).toEqual({ swiftposSales: { locations: [] } })
+    expect(body.layout.settings).toEqual({ swiftposLocations: { locations: [] } })
   })
 
   it('persists a settings-only save (location filter) instead of dropping it', async () => {
@@ -85,7 +95,7 @@ describe('PUT /api/admin/dashboard/layout', () => {
       putRequest({
         order: DEFAULT_WIDGET_ORDER,
         hidden: [],
-        settings: { swiftposSales: { locations: ['1'] } },
+        settings: { swiftposLocations: { locations: ['1'] } },
       }),
     )
     expect(res.status).toBe(200)
@@ -95,11 +105,24 @@ describe('PUT /api/admin/dashboard/layout', () => {
         dashboardLayout: {
           order: DEFAULT_WIDGET_ORDER,
           hidden: [],
-          settings: { swiftposSales: { locations: ['1'] } },
+          settings: { swiftposLocations: { locations: ['1'] } },
         },
       },
     })
-    expect((await res.json()).layout.settings.swiftposSales.locations).toEqual(['1'])
+    expect((await res.json()).layout.settings.swiftposLocations.locations).toEqual(['1'])
+  })
+
+  it('reads a legacy swiftposSales settings save and persists it under the new key', async () => {
+    const res = await PUT(
+      putRequest({
+        order: DEFAULT_WIDGET_ORDER,
+        hidden: [],
+        settings: { swiftposSales: { locations: ['2'] } },
+      }),
+    )
+    expect(res.status).toBe(200)
+    const stored = mocks.staffUpdate.mock.calls[0][0].data.dashboardLayout
+    expect(stored.settings.swiftposLocations.locations).toEqual(['2'])
   })
 
   it('still accepts the legacy { order, hidden } shape and persists non-default changes', async () => {
@@ -108,6 +131,6 @@ describe('PUT /api/admin/dashboard/layout', () => {
     const stored = mocks.staffUpdate.mock.calls[0][0].data.dashboardLayout
     expect(stored.hidden).toEqual(['STOCK'])
     expect(stored.order.slice(0, 2)).toEqual(['MISSED', 'SUMMARY'])
-    expect(stored.settings).toEqual({ swiftposSales: { locations: [] } })
+    expect(stored.settings).toEqual({ swiftposLocations: { locations: [] } })
   })
 })

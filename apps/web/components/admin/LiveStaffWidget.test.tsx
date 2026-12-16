@@ -515,3 +515,40 @@ describe('LiveStaffWidget', () => {
     expect(screen.queryByText('SWIFTPOS CLOCKS')).toBeNull()
   })
 })
+
+describe('LiveStaffWidget location filter caption (#443)', () => {
+  it('shows the scoped sales/clocks vs venue-wide local caption and untagged clock note', () => {
+    const view = makeView({
+      ...FULL,
+      appliedLocations: [1],
+      untaggedSwiftPosClocks: 2,
+    })
+    render(<LiveStaffWidget result={{ status: 'OK', view }} locationLabel="AKARANA EATERY" />)
+
+    expect(
+      screen.getByText(
+        /SALES & SWIFTPOS CLOCKS: AKARANA EATERY · LOCAL HOSPO CLOCKS, ROSTER & COST: VENUE-WIDE/,
+      ),
+    ).toBeTruthy()
+    expect(screen.getByText(/SPLH \/ LABOUR % MIX LOCATION SALES WITH VENUE-WIDE LOCAL COST/)).toBeTruthy()
+    expect(screen.getByText('2 SWIFTPOS CLOCKS WITHOUT A LOCATION TAG SHOWN.')).toBeTruthy()
+    expect(screen.getByText('2 CLERKS NOT LINKED TO STAFF — AKARANA EATERY')).toBeTruthy()
+  })
+
+  it('shows a PARTIAL note when one location clerk-sales call failed', () => {
+    const view = makeView({
+      ...FULL,
+      sales: { ...(FULL.sales as NonNullable<LiveStaffView['sales']>), partial: true },
+      appliedLocations: [1],
+    })
+    render(<LiveStaffWidget result={{ status: 'OK', view }} locationLabel="AKARANA EATERY" />)
+    expect(screen.getByText('PARTIAL')).toBeTruthy()
+    expect(screen.getByText(/ONE LOCATION'S CLERK SALES CALL FAILED/)).toBeTruthy()
+  })
+
+  it('keeps today\u2019s rendering without a selection', () => {
+    render(<LiveStaffWidget result={{ status: 'OK', view: FULL }} />)
+    expect(screen.queryByText(/SWIFTPOS CLOCKS:/)).toBeNull()
+    expect(screen.queryByText(/SPLH \/ LABOUR % MIX/)).toBeNull()
+  })
+})

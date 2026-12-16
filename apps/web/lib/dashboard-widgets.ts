@@ -33,13 +33,18 @@ export const DASHBOARD_WIDGETS: WidgetDef[] = [
 
 export const DEFAULT_WIDGET_ORDER: string[] = DASHBOARD_WIDGETS.map((w) => w.id)
 
-export interface SwiftPosSalesWidgetSettings {
+export interface SwiftPosLocationFilterSettings {
   /** Numeric POS location ids as strings; empty = all locations. */
   locations: string[]
 }
 
 export interface DashboardLayoutSettings {
-  swiftposSales: SwiftPosSalesWidgetSettings
+  /**
+   * Shared dashboard SwiftPOS location filter (#443). Stored as
+   * `settings.swiftposLocations.locations`; legacy layouts stored the same
+   * list under `settings.swiftposSales.locations` and still parse.
+   */
+  swiftposLocations: SwiftPosLocationFilterSettings
 }
 
 export interface DashboardLayout {
@@ -65,12 +70,23 @@ export function parseDashboardSettings(raw: unknown): DashboardLayoutSettings {
   const stored = raw && typeof raw === 'object' && !Array.isArray(raw)
     ? (raw as Record<string, unknown>)
     : {}
-  const sales = stored.swiftposSales && typeof stored.swiftposSales === 'object' && !Array.isArray(stored.swiftposSales)
-    ? (stored.swiftposSales as Record<string, unknown>)
-    : {}
+  const boxOf = (value: unknown): Record<string, unknown> | null =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null
+  const next = boxOf(stored.swiftposLocations)
+  const legacy = boxOf(stored.swiftposSales)
+  // New key wins when it holds a locations array; otherwise fall back to the
+  // legacy per-widget `swiftposSales.locations` key.
+  const rawLocations =
+    next && Array.isArray(next.locations)
+      ? next.locations
+      : legacy
+        ? legacy.locations
+        : []
   return {
-    swiftposSales: {
-      locations: parseLocationFilterIds(sales.locations),
+    swiftposLocations: {
+      locations: parseLocationFilterIds(rawLocations),
     },
   }
 }
@@ -84,7 +100,7 @@ export function isDefaultDashboardLayout(layout: DashboardLayout): boolean {
   if (layout.hidden.length > 0) return false
   if (layout.order.length !== DEFAULT_WIDGET_ORDER.length) return false
   if (!layout.order.every((id, i) => id === DEFAULT_WIDGET_ORDER[i])) return false
-  return layout.settings.swiftposSales.locations.length === 0
+  return layout.settings.swiftposLocations.locations.length === 0
 }
 
 const VALID = new Set(DEFAULT_WIDGET_ORDER)

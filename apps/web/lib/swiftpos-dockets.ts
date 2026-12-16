@@ -71,9 +71,11 @@ export interface KitchenDocket {
   terminal: string
   /** Wall-clock `yyyy-MM-dd HH:mm:ss`. */
   opened: string
-  /** Paid receipts: completion wall-clock and receipt number (additive). */
+  /** Paid receipts: completion wall-clock, receipt number and location (additive). */
   saleCompleted?: string | null
   receiptNumber?: number | null
+  /** Paid receipts: `Receipt.LocationNumber` (`Location_Number`) for #443 filtering. */
+  locationNumber?: number | null
   lines: DocketLine[]
   /**
    * Negative-quantity vendor lines (reversals/voids) excluded from `lines`.
@@ -438,6 +440,7 @@ export function parsePaidReceipt(raw: unknown): KitchenDocket | null {
     opened: opened || earliestLineAddedAt(lines) || '',
     saleCompleted,
     receiptNumber: nullableInt(pick(r, 'receiptNumber', 'ReceiptNumber')),
+    locationNumber: nullableInt(pick(r, 'locationNumber', 'LocationNumber')),
     lines,
     hiddenReversals: parsedLines.length - lines.length,
   }
