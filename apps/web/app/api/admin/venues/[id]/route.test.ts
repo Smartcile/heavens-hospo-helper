@@ -323,6 +323,61 @@ describe('PUT /api/admin/venues/[id] — worker session timeout', () => {
   })
 })
 
+describe('PUT /api/admin/venues/[id] — licence notification emails (#417)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('saves trimmed DLC and police emails without clobbering other fields', async () => {
+    const res = await PUT(
+      request({
+        dlcNotificationEmail: '  dlc@example.org ',
+        policeNotificationEmail: 'police@example.org',
+        loadedRosterUrl: 'https://example.org/roster',
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({
+      dlcNotificationEmail: 'dlc@example.org',
+      policeNotificationEmail: 'police@example.org',
+      loadedRosterUrl: 'https://example.org/roster',
+    })
+  })
+
+  it('clears blank and null emails', async () => {
+    await PUT(request({ dlcNotificationEmail: '   ', policeNotificationEmail: null }), params)
+    expect(lastData()).toEqual({ dlcNotificationEmail: null, policeNotificationEmail: null })
+  })
+
+  it('rejects malformed emails with 422 and writes nothing', async () => {
+    const dlc = await PUT(request({ dlcNotificationEmail: 'not-an-email' }), params)
+    expect(dlc.status).toBe(422)
+    expect((await dlc.json()).error).toContain('DLC NOTIFICATION EMAIL')
+
+    const police = await PUT(request({ policeNotificationEmail: 'a@b' }), params)
+    expect(police.status).toBe(422)
+    expect((await police.json()).error).toContain('POLICE NOTIFICATION EMAIL')
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it("lets the venue's own manager save the emails", async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+    })
+    const res = await PUT(request({ dlcNotificationEmail: 'dlc@example.org' }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ dlcNotificationEmail: 'dlc@example.org' })
+  })
+
+  it('leaves both emails untouched when omitted', async () => {
+    await PUT(request({ loadedRosterUrl: 'https://example.org/roster' }), params)
+    expect(lastData()).not.toHaveProperty('dlcNotificationEmail')
+    expect(lastData()).not.toHaveProperty('policeNotificationEmail')
+  })
+})
+
 describe('PUT /api/admin/venues/[id] — availability comment deletion', () => {
   it('saves the staff comment-delete toggle', async () => {
     const res = await PUT(request({ staffCanDeleteAvailabilityComments: true }), params)

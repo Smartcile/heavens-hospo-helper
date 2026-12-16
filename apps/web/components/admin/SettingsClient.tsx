@@ -49,6 +49,8 @@ interface Venue {
   availabilityPresets: unknown
   workerSessionTimeoutMinutes: number | null
   staffCanDeleteAvailabilityComments: boolean
+  dlcNotificationEmail?: string | null
+  policeNotificationEmail?: string | null
 }
 
 const PRESET_START_OPTIONS = quarterHourOptions().map((t) => ({ value: t, label: t }))
@@ -128,6 +130,12 @@ export function SettingsClient({
   const [workerSessionSaving, setWorkerSessionSaving] = useState(false)
   const [workerSessionMessage, setWorkerSessionMessage] = useState('')
 
+  // Licence notification email template recipients (#417)
+  const [dlcNotificationEmail, setDlcNotificationEmail] = useState('')
+  const [policeNotificationEmail, setPoliceNotificationEmail] = useState('')
+  const [licenceEmailSaving, setLicenceEmailSaving] = useState(false)
+  const [licenceEmailMessage, setLicenceEmailMessage] = useState('')
+
   // External API keys (public API)
   const [extKeys, setExtKeys] = useState<{ id: string; name: string; masked: string; lastUsedAt: string | null }[]>([])
   const [extKeyName, setExtKeyName] = useState('')
@@ -203,6 +211,9 @@ export function SettingsClient({
     setPresets(resolveAvailabilityPresets(v.availabilityPresets))
     setStaffCanDeleteComments(v.staffCanDeleteAvailabilityComments ?? false)
     setWorkerSessionMinutes(String(v.workerSessionTimeoutMinutes ?? 0))
+    setDlcNotificationEmail(v.dlcNotificationEmail ?? '')
+    setPoliceNotificationEmail(v.policeNotificationEmail ?? '')
+    setLicenceEmailMessage('')
   }
 
   function requireVenue(): boolean {
@@ -386,6 +397,31 @@ export function SettingsClient({
     } else setWorkerSessionMessage('SAVE FAILED')
   }
 
+  async function saveLicenceNotifications() {
+    if (!requireVenue()) return
+    setLicenceEmailSaving(true)
+    setLicenceEmailMessage('')
+    const r = await fetch(`/api/admin/venues/${venueId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dlcNotificationEmail,
+        policeNotificationEmail,
+      }),
+    })
+    setLicenceEmailSaving(false)
+    if (r.ok) {
+      const v = await r.json()
+      setVenues((prev) => prev.map((x) => (x.id === v.id ? { ...x, ...v } : x)))
+      setDlcNotificationEmail(v.dlcNotificationEmail ?? '')
+      setPoliceNotificationEmail(v.policeNotificationEmail ?? '')
+      setLicenceEmailMessage('SAVED')
+    } else {
+      const d = await r.json().catch(() => ({}))
+      setLicenceEmailMessage(String(d.error ?? 'SAVE FAILED').toUpperCase())
+    }
+  }
+
   async function toggleDemoVenue() {
     if (!demoVenue) return
     setDemoSaving(true); setDemoMessage('')
@@ -539,6 +575,40 @@ export function SettingsClient({
             <Button onClick={saveIntegrations} loading={intSaving} size="sm" disabled={!venueId}>SAVE INTEGRATIONS</Button>
             <Button onClick={removeGoogleCalendarLink} loading={intSaving} size="sm" variant="danger" disabled={!venueId}>REMOVE GOOGLE CALENDAR LINK</Button>
           </div>
+        </div>
+      </div>
+
+      {/* Licence notification email template recipients */}
+      <div className="max-w-2xl border-l-4 border-l-grey-mid pl-4">
+        <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">LICENCE NOTIFICATIONS</h2>
+        <p className="font-mono text-xs text-grey-light mb-3">
+          EMAIL ADDRESSES USED BY THE DLC / POLICE EMAIL TEMPLATE IN THE STAFF LICENCE REGISTER. NOTHING IS SENT AUTOMATICALLY — THE TEMPLATE OPENS A MAILTO LINK OR COPIES THE TEXT. LEAVE BLANK TO SHOW SET IN SETTINGS.
+        </p>
+        <div className="space-y-3">
+          <Input
+            label="DLC notification email"
+            aria-label="DLC notification email"
+            type="email"
+            value={dlcNotificationEmail}
+            onChange={(e) => setDlcNotificationEmail(e.target.value)}
+            placeholder="dlc@example.org"
+          />
+          <Input
+            label="Police notification email"
+            aria-label="Police notification email"
+            type="email"
+            value={policeNotificationEmail}
+            onChange={(e) => setPoliceNotificationEmail(e.target.value)}
+            placeholder="police@example.org"
+          />
+          {licenceEmailMessage && (
+            <p className={`font-mono text-xs ${licenceEmailMessage === 'SAVED' ? 'text-success' : 'text-danger'}`}>
+              {licenceEmailMessage}
+            </p>
+          )}
+          <Button onClick={saveLicenceNotifications} loading={licenceEmailSaving} size="sm" disabled={!venueId}>
+            SAVE
+          </Button>
         </div>
       </div>
 

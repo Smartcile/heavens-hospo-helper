@@ -313,6 +313,101 @@ describe('SettingsClient — worker session timeout', () => {
   })
 })
 
+describe('SettingsClient — licence notification emails (#417)', () => {
+  const VENUE = {
+    id: 'v1',
+    name: 'TEST VENUE',
+    loadedRosterUrl: null,
+    googleCalendarUrl: null,
+    icalFeedUrl: null,
+    calendarImportEnabled: true,
+    externalRefreshMinutes: 0,
+    availabilityLockDays: 0,
+    availabilityCutoff: null,
+    availabilityPresets: null,
+    workerSessionTimeoutMinutes: 15,
+    staffCanDeleteAvailabilityComments: false,
+    sharingEnabled: false,
+    dlcNotificationEmail: 'dlc@old.org',
+    policeNotificationEmail: null,
+  }
+
+  function response(body: unknown, status = 200) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    } as Response
+  }
+
+  function installFetchMock(putResponse: { status: number; body: unknown }) {
+    return vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url === '/api/admin/venues' && method === 'GET') return response([VENUE])
+      if (url.startsWith('/api/admin/venues/') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body))
+        if (putResponse.status >= 400) return response(putResponse.body, putResponse.status)
+        return response({ ...VENUE, ...body })
+      }
+      if (url.startsWith('/api/admin/api-keys')) return response([])
+      if (url.startsWith('/api/admin/settings/demo-venue')) return response({ venue: null })
+      return response({})
+    })
+  }
+
+  function section() {
+    const heading = screen.getByRole('heading', { name: 'LICENCE NOTIFICATIONS' })
+    return heading.closest('div') as HTMLElement
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('loads and saves the DLC and police notification emails', async () => {
+    const fetchMock = installFetchMock({ status: 200, body: {} })
+    render(<SettingsClient {...props} />)
+    await screen.findByText('LICENCE NOTIFICATIONS')
+
+    const dlcInput = within(section()).getByLabelText('DLC notification email') as HTMLInputElement
+    const policeInput = within(section()).getByLabelText('Police notification email') as HTMLInputElement
+    await waitFor(() => expect(dlcInput.value).toBe('dlc@old.org'))
+    expect(policeInput.value).toBe('')
+
+    fireEvent.change(dlcInput, { target: { value: 'dlc@new.org' } })
+    fireEvent.change(policeInput, { target: { value: 'police@example.org' } })
+    fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/venues/v1' && (init as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+        dlcNotificationEmail: 'dlc@new.org',
+        policeNotificationEmail: 'police@example.org',
+      })
+    })
+    expect(await within(section()).findByText('SAVED')).toBeTruthy()
+  })
+
+  it('shows the server validation error instead of claiming success', async () => {
+    installFetchMock({
+      status: 422,
+      body: { error: 'DLC NOTIFICATION EMAIL IS NOT A VALID EMAIL' },
+    })
+    render(<SettingsClient {...props} />)
+    await screen.findByText('LICENCE NOTIFICATIONS')
+    fireEvent.change(within(section()).getByLabelText('DLC notification email'), {
+      target: { value: 'bad-email' },
+    })
+    fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
+    expect(await within(section()).findByText('DLC NOTIFICATION EMAIL IS NOT A VALID EMAIL')).toBeTruthy()
+  })
+})
+
 describe('SettingsClient — backup download & restore', () => {
   function response(body: unknown, status = 200, headers: Record<string, string> = {}) {
     return {

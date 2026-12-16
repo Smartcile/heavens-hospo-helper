@@ -46,10 +46,29 @@ function jsonResponse(body: unknown, status = 200) {
   return { ok: status < 400, status, json: async () => body } as Response
 }
 
+const IMPORT_REFS = {
+  staff: [
+    { id: 's1', name: 'JANE DOE' },
+    { id: 's2', name: 'BEN SMITH' },
+  ],
+  licenceTypes: [
+    { id: 't1', name: 'LCQ', requiresExpiry: true, isActive: true },
+    { id: 't2', name: 'FOOD SAFETY CERTIFICATE', requiresExpiry: true, isActive: true },
+  ],
+  licences: [],
+}
+
 function mockApi() {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const method = init?.method ?? 'GET'
+    if (url.startsWith('/api/admin/licences/extract')) {
+      return jsonResponse({ extraction: EXTRACTION })
+    }
+    if (url.startsWith('/api/admin/import/licences')) {
+      if (method === 'POST') return jsonResponse({ created: 1, updated: 0, revived: 0, skipped: 0, warnings: [] }, 201)
+      return jsonResponse(IMPORT_REFS)
+    }
     if (url.startsWith('/api/admin/licence-types')) {
       if (method === 'POST') return jsonResponse({ type: { id: 't9' } }, 201)
       return jsonResponse({ items: TYPES, canEdit: true })
@@ -68,10 +87,23 @@ function mockApi() {
         canEdit: true,
         today: '2026-12-14',
         timezone: 'Pacific/Auckland',
+        notificationEmails: { dlc: 'dlc@example.org', police: null },
+        venue: { name: 'TEST VENUE', address: '1 Example Street' },
       })
     }
     return jsonResponse({})
   })
+}
+
+const EXTRACTION = {
+  layout: 'DUTY_MANAGER',
+  licenceNumber: 'DM-2026/00417',
+  issuedOn: '2026-06-05',
+  expiresOn: '2027-06-05',
+  holderName: 'jane doe',
+  licenceTypeName: 'lcq',
+  issuingAuthority: 'AUCKLAND COUNCIL',
+  warnings: [],
 }
 
 function dataRowNames(): string[] {
@@ -251,6 +283,172 @@ describe('LicenceRegisterClient', () => {
     globalThis.fetch = mockApi() as unknown as typeof fetch
     render(<LicenceRegisterClient role="MANAGER" sessionVenueId="v1" canView={false} canEdit={false} />)
     expect(screen.getByText('YOU DO NOT HAVE ACCESS TO THE STAFF LICENCE REGISTER.')).toBeTruthy()
+  })
+
+  it('extracts details from a chosen PDF and prefills only still-empty fields', async () => {
+    let resolveExtract: (value: Response) => void = () => {}
+    const pending = new Promise<Response>((resolve) => {
+      resolveExtract = resolve
+    })
+    const base = mockApi()
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).startsWith('/api/admin/licences/extract')) return pending
+      return base(input, init)
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    render(<LicenceRegisterClient role="ADMIN" sessionVenueId="v1" canView canEdit />)
+    await screen.findByRole('cell', { name: 'JANE DOE' })
+
+    fireEvent.click(screen.getByText('+ NEW LICENCE'))
+    // Values typed while the PDF is being read must never be overwritten.
+    fireEvent.change(screen.getByLabelText('Licence number'), { target: { value: 'TYPED-1' } })
+    fireEvent.change(screen.getByLabelText('Staff member'), { target: { value: 's2' } })
+    fireEvent.change(screen.getByLabelText('Certificate PDF'), {
+      target: { files: [new File(['x'], 'cert.pdf', { type: 'application/pdf' })] },
+    })
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url]) => String(url).startsWith('/api/admin/licences/extract'))
+      expect(call).toBeTruthy()
+      expect(String(call?.[0])).toContain('/api/admin/licences/extract?venueId=v1')
+      expect((call?.[1] as RequestInit).method).toBe('POST')
+      expect((call?.[1] as RequestInit).body).toBeInstanceOf(FormData)
+    })
+
+    resolveExtract(jsonResponse({ extraction: EXTRACTION }))
+    expect(await screen.findByText('READ FROM PDF — CHECK BEFORE SAVING')).toBeTruthy()
+    expect((screen.getByLabelText('Licence number') as HTMLInputElement).value).toBe('TYPED-1')
+    expect((screen.getByLabelText('Staff member') as HTMLSelectElement).value).toBe('s2')
+    expect((screen.getByLabelText('Licence type') as HTMLSelectElement).value).toBe('t1')
+    expect((screen.getByLabelText('Issued on') as HTMLInputElement).value).toBe('2026-06-05')
+    expect((screen.getByLabelText('Expires on') as HTMLInputElement).value).toBe('2027-06-05')
+  })
+
+  it('shows an extraction error notice and leaves the form blank', async () => {
+    const base = mockApi()
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).startsWith('/api/admin/licences/extract')) {
+        return jsonResponse({ error: 'NO TEXT WAS FOUND IN THE PDF - ENTER THE DETAILS MANUALLY' }, 422)
+      }
+      return base(input, init)
+    }) as unknown as typeof fetch
+    render(<LicenceRegisterClient role="ADMIN" sessionVenueId="v1" canView canEdit />)
+    await screen.findByRole('cell', { name: 'JANE DOE' })
+
+    fireEvent.click(screen.getByText('+ NEW LICENCE'))
+    fireEvent.change(screen.getByLabelText('Certificate PDF'), {
+      target: { files: [new File(['x'], 'scan.pdf', { type: 'application/pdf' })] },
+    })
+    expect(await screen.findByText('NO TEXT WAS FOUND IN THE PDF - ENTER THE DETAILS MANUALLY')).toBeTruthy()
+    expect(screen.queryByText('READ FROM PDF — CHECK BEFORE SAVING')).toBeNull()
+    expect((screen.getByLabelText('Licence number') as HTMLInputElement).value).toBe('')
+  })
+
+  it('opens the importer and posts reviewed rows to /api/admin/import/licences', async () => {
+    const fetchMock = mockApi()
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    render(<LicenceRegisterClient role="ADMIN" sessionVenueId="v1" canView canEdit />)
+    await screen.findByRole('cell', { name: 'JANE DOE' })
+
+    fireEvent.click(screen.getByRole('button', { name: '⬆ IMPORT' }))
+    await screen.findByText('IMPORT STAFF LICENCES')
+    expect(
+      fetchMock.mock.calls.some(([url]) => String(url) === '/api/admin/import/licences?venueId=v1'),
+    ).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'NEXT' }))
+    fireEvent.change(screen.getByPlaceholderText('PASTE THE JSON ANSWER HERE...'), {
+      target: {
+        value: JSON.stringify({
+          licences: [
+            {
+              staffName: 'Jane Doe',
+              licenceTypeName: 'LCQ',
+              licenceNumber: ' X-1 ',
+              issuedOn: '2026-01-01',
+              expiresOn: '2027-01-01',
+            },
+          ],
+        }),
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'PREVIEW' }))
+    expect(await screen.findByText('Jane Doe - LCQ')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'IMPORT SELECTED' }))
+
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/import/licences' && (init as RequestInit | undefined)?.method === 'POST',
+      )
+      expect(post).toBeTruthy()
+      const body = JSON.parse(String((post?.[1] as RequestInit).body))
+      expect(body.venueId).toBe('v1')
+      expect(body.rows).toHaveLength(1)
+      expect(body.rows[0]).toMatchObject({
+        action: 'CREATE',
+        values: {
+          staffName: 'Jane Doe',
+          licenceTypeName: 'LCQ',
+          licenceNumber: 'X-1',
+          issuedOn: '2026-01-01',
+          expiresOn: '2027-01-01',
+        },
+      })
+    })
+    expect(await screen.findByText('IMPORT COMPLETE')).toBeTruthy()
+  })
+
+  it('renders a PDF download link carrying the current filters', async () => {
+    globalThis.fetch = mockApi() as unknown as typeof fetch
+    render(<LicenceRegisterClient role="ADMIN" sessionVenueId="v1" canView canEdit />)
+    await screen.findByRole('cell', { name: 'JANE DOE' })
+
+    const link = screen.getByRole('link', { name: '⬇ PDF' }) as HTMLAnchorElement
+    expect(link.getAttribute('download')).not.toBeNull()
+    expect(link.getAttribute('target')).toBeNull()
+    expect(link.getAttribute('href')).toBe('/api/admin/licences/report/pdf?venueId=v1')
+
+    fireEvent.change(screen.getByLabelText('Status filter'), { target: { value: 'EXPIRED' } })
+    fireEvent.change(screen.getByLabelText('Person filter'), { target: { value: 's2' } })
+    fireEvent.change(screen.getByLabelText('Type filter'), { target: { value: 't1' } })
+    await waitFor(() => {
+      const href = (screen.getByRole('link', { name: '⬇ PDF' }) as HTMLAnchorElement).getAttribute('href') ?? ''
+      const params = new URL(href, 'http://localhost').searchParams
+      expect(params.get('venueId')).toBe('v1')
+      expect(params.get('status')).toBe('EXPIRED')
+      expect(params.get('staffId')).toBe('s2')
+      expect(params.get('licenceTypeId')).toBe('t1')
+    })
+  })
+
+  it('opens the DLC / police email template from the detail modal', async () => {
+    globalThis.fetch = mockApi() as unknown as typeof fetch
+    render(<LicenceRegisterClient role="ADMIN" sessionVenueId="v1" canView canEdit />)
+    await screen.findByRole('cell', { name: 'JANE DOE' })
+
+    fireEvent.click(screen.getByRole('cell', { name: 'JANE DOE' }))
+    await screen.findByText('VERIFIED BY')
+    fireEvent.click(screen.getByRole('button', { name: 'EMAIL TEMPLATE' }))
+    const subject = (await screen.findByLabelText('Email subject')) as HTMLTextAreaElement
+    expect(subject.value).toBe('DLC notification: JANE DOE — LCQ')
+    const mailto = screen.getByRole('link', { name: 'MAILTO' }) as HTMLAnchorElement
+    expect(mailto.getAttribute('href')).toMatch(/^mailto:dlc@example\.org\?subject=/)
+
+    fireEvent.click(screen.getByRole('button', { name: 'POLICE' }))
+    expect(screen.getByText('SET IN SETTINGS')).toBeTruthy()
+    expect((screen.getByLabelText('Email body') as HTMLTextAreaElement).value).toContain(
+      'To: NEW ZEALAND POLICE',
+    )
+  })
+
+  it('hides the write actions from a view-only manager', async () => {
+    globalThis.fetch = mockApi() as unknown as typeof fetch
+    render(<LicenceRegisterClient role="MANAGER" sessionVenueId="v1" canView canEdit={false} />)
+    await screen.findByRole('cell', { name: 'JANE DOE' })
+    expect(screen.queryByRole('button', { name: '⬆ IMPORT' })).toBeNull()
+    expect(screen.queryByText('+ NEW LICENCE')).toBeNull()
+    expect(screen.getByRole('link', { name: '⬇ PDF' })).toBeTruthy()
   })
 })
 

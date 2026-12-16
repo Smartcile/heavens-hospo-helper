@@ -34,7 +34,16 @@ export async function GET(req: NextRequest) {
     licenceTodayForVenue(scoped.venueId),
     canAccess(session, req, 'team.licences.edit'),
     licencePickerOptions(scoped.venueId),
-    prisma.venue.findUnique({ where: { id: scoped.venueId }, select: { timezone: true } }),
+    prisma.venue.findUnique({
+      where: { id: scoped.venueId },
+      select: {
+        timezone: true,
+        name: true,
+        address: true,
+        dlcNotificationEmail: true,
+        policeNotificationEmail: true,
+      },
+    }),
   ])
   const { items, summary } = await listLicences({
     venueId: scoped.venueId,
@@ -50,6 +59,16 @@ export async function GET(req: NextRequest) {
     canEdit,
     today,
     timezone: venue?.timezone ?? 'Pacific/Auckland',
+    // Additive (#417): recipients for the DLC / police email template and the
+    // venue details it prints. Never used to send automatically.
+    notificationEmails: {
+      dlc: venue?.dlcNotificationEmail ?? null,
+      police: venue?.policeNotificationEmail ?? null,
+    },
+    venue: {
+      name: venue?.name ?? null,
+      address: venue?.address ?? null,
+    },
   })
 }
 
