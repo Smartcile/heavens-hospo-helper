@@ -239,9 +239,9 @@ export function DateNav({ date, range, today, onChange }: DateNavProps) {
 
       {open && (
         <div className="absolute right-0 top-full z-50 mt-2 w-[1040px] max-w-[95vw] overflow-auto border border-grey-mid bg-black p-4">
-          <div className="flex gap-5">
+          <div className="flex gap-2">
             {/* Left: three months side by side */}
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 overflow-x-auto">
               <div className="flex items-start gap-1">
                 <button
                   onClick={() => setAnchor(shiftMonth(anchor.year, anchor.month, -1))}
@@ -251,12 +251,12 @@ export function DateNav({ date, range, today, onChange }: DateNavProps) {
                 >
                   ‹
                 </button>
-                <div className="flex gap-2">
+                <div className="flex gap-1">
                   {months.map((m, i) => (
                     <div
                       key={`${m.year}-${m.month}`}
                       data-month-index={i}
-                      className={`shrink-0 px-2 py-1 ${i % 2 === 0 ? 'bg-grey-dark/50' : 'bg-grey-dark/20'}`}
+                      className={`shrink-0 px-1 py-1 ${i % 2 === 0 ? 'bg-grey-dark/50' : 'bg-grey-dark/20'}`}
                     >
                       <div className="mb-2 text-center font-mono text-xs uppercase text-white">
                         {MONTH_ABBR[m.month - 1]} {m.year}
@@ -300,7 +300,7 @@ export function DateNav({ date, range, today, onChange }: DateNavProps) {
             </div>
 
             {/* Right: mode + selection display */}
-            <div className="w-72 shrink-0 space-y-4 border-l border-grey-mid pl-5">
+            <div className="w-64 shrink-0 space-y-4 border-l border-grey-mid pl-5">
               <div>
                 <div className="mb-1 font-mono text-2xs uppercase text-grey-light">SELECT</div>
                 <div className="flex border border-grey-mid">

@@ -424,6 +424,11 @@ describe('DateNav', () => {
       expect(blocks[2].className).toContain('bg-grey-dark/50')
       expect(blocks[0].className).not.toContain('bg-grey-dark/20')
       expect(blocks[1].className).not.toContain('bg-grey-dark/50')
+      // The month row lives inside a clipping/scrolling left column so narrow
+      // popovers scroll horizontally instead of painting behind the right panel.
+      const leftColumn = blocks[0].closest('.overflow-x-auto')
+      expect(leftColumn).not.toBeNull()
+      expect(leftColumn?.className).toContain('min-w-0')
 
       // Selected day stays bg-info; a normal day keeps its muted + hover classes.
       const selected = screen.getAllByText('9')[0]
