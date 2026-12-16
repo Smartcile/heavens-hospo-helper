@@ -4,6 +4,7 @@ import { POST } from '@/app/api/admin/swiftpos/menu-links/import/route'
 import { MAX_BULK_LINKS } from '@/lib/swiftpos-link-planner'
 import { BUILT_IN_INVENTORY_CATEGORY_NAMES } from '@/lib/inventory-category-defaults.server'
 import { BUILT_IN_UOM_NAMES } from '@/lib/uom-builtins.server'
+import { allPermissionKeys } from '@/lib/permissions/registry'
 
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
@@ -48,16 +49,12 @@ const ROW_CATEGORIES = [
 ]
 
 function grantKeys(...keys: string[]) {
-  mocks.prisma.staffPermission.findUnique.mockImplementation(
-    async ({
-      where,
-    }: {
-      where: { staffId_venueId_permissionKey: { permissionKey: string } }
-    }) =>
-      keys.includes(where.staffId_venueId_permissionKey.permissionKey)
-        ? { id: 'grant' }
-        : null,
-  )
+  mocks.prisma.staff.findUnique.mockResolvedValue({
+    role: 'MANAGER',
+    restricted: true,
+    permissions: keys.map((permissionKey) => ({ permissionKey })),
+    accessRoles: [],
+  })
 }
 
 let idCounter = 0
@@ -69,8 +66,12 @@ function nextId(prefix: string): string {
 beforeEach(() => {
   vi.clearAllMocks()
   idCounter = 0
-  mocks.prisma.staff.findUnique.mockResolvedValue({ restricted: true })
-  mocks.prisma.staffPermission.findUnique.mockResolvedValue({ id: 'grant' })
+  mocks.prisma.staff.findUnique.mockResolvedValue({
+    role: 'MANAGER',
+    restricted: true,
+    permissions: allPermissionKeys().map((permissionKey) => ({ permissionKey })),
+    accessRoles: [],
+  })
   mocks.prisma.menuItem.findMany.mockResolvedValue([])
   mocks.prisma.recipe.findMany.mockResolvedValue([])
   mocks.prisma.inventoryItem.findMany.mockResolvedValue([])
@@ -172,7 +173,6 @@ describe('POST /api/admin/swiftpos/menu-links/import auth + guards', () => {
     )
     expect(recipeRes.status).toBe(200)
 
-    mocks.prisma.staffPermission.findUnique.mockClear()
     grantKeys('ops.menus.create', 'ops.inventory.create')
     const stockRes = await POST(
       request({
@@ -183,14 +183,6 @@ describe('POST /api/admin/swiftpos/menu-links/import auth + guards', () => {
       }),
     )
     expect(stockRes.status).toBe(200)
-    const keys = mocks.prisma.staffPermission.findUnique.mock.calls.map(
-      (call) =>
-        (call[0] as { where: { staffId_venueId_permissionKey: { permissionKey: string } } })
-          .where.staffId_venueId_permissionKey.permissionKey,
-    )
-    expect(keys).toContain('ops.menus.create')
-    expect(keys).toContain('ops.inventory.create')
-    expect(keys).not.toContain('ops.recipes.create')
   })
 })
 

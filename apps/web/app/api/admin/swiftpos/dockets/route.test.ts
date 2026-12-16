@@ -88,9 +88,16 @@ beforeEach(() => {
     message: 'SWIFTDOSNET — API 1 — AUTH NONE',
     canProceed: true,
   })
-  mocks.prisma.staff.findUnique.mockResolvedValue({ restricted: true })
+  mocks.prisma.staff.findUnique.mockResolvedValue({
+    role: 'MANAGER',
+    restricted: true,
+    permissions: [
+      { permissionKey: 'orders.orders.view' },
+      { permissionKey: 'orders.orders.status' },
+    ],
+    accessRoles: [],
+  })
   mocks.prisma.staff.findMany.mockResolvedValue([])
-  mocks.prisma.staffPermission.findUnique.mockResolvedValue({ id: 'grant' })
   mocks.prisma.swiftPosDocketLineState.findMany.mockResolvedValue([])
   mocks.prisma.menuItem.findMany.mockResolvedValue([])
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
@@ -507,14 +514,12 @@ describe('GET /api/admin/swiftpos/dockets dual feed + KVS (#396)', () => {
 
   it('reports canUpdate=false for a restricted manager without orders.orders.status', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
-    mocks.prisma.staffPermission.findUnique.mockImplementation(
-      ({ where }: { where: { staffId_venueId_permissionKey: { permissionKey: string } } }) =>
-        Promise.resolve(
-          where.staffId_venueId_permissionKey.permissionKey === 'orders.orders.view'
-            ? { id: 'grant' }
-            : null,
-        ),
-    )
+    mocks.prisma.staff.findUnique.mockResolvedValue({
+      role: 'MANAGER',
+      restricted: true,
+      permissions: [{ permissionKey: 'orders.orders.view' }],
+      accessRoles: [],
+    })
 
     const res = await GET(request(url))
     const body = await res.json()

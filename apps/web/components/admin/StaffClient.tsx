@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/Badge'
 import { StaffGuidesModal } from '@/components/admin/StaffGuidesModal'
 import { StaffAccessDrawer } from '@/components/admin/StaffAccessDrawer'
 import { StaffLicencesModal } from '@/components/admin/StaffLicencesModal'
+import { AccessRolesPanel } from '@/components/admin/AccessRolesPanel'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { generateStaffPin } from '@/lib/secret-codes'
 import { normaliseWorkProfile, WORK_PROFILE_LABELS, workProfileBadgeLabel } from '@/lib/staff-profile'
@@ -163,6 +164,7 @@ export function StaffClient({
   const [guidesFor, setGuidesFor] = useState<StaffMember | null>(null)
   const [licencesFor, setLicencesFor] = useState<StaffMember | null>(null)
   const [accessFor, setAccessFor] = useState<StaffMember | null>(null)
+  const [rolesOpen, setRolesOpen] = useState(false)
   const [editing, setEditing] = useState<StaffMember | null>(null)
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
@@ -434,6 +436,15 @@ export function StaffClient({
               </button>
             ))}
           </div>
+          {isAdmin && (
+            <Button
+              onClick={() => setRolesOpen(true)}
+              size="sm"
+              variant="ghost"
+            >
+              ACCESS ROLES
+            </Button>
+          )}
           <Button onClick={openCreate} size="sm" disabled={!getActiveVenueId(role, sessionVenueId, defaultVenueId)} title={!getActiveVenueId(role, sessionVenueId, defaultVenueId) ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW STAFF</Button>
         </div>
       </div>
@@ -955,6 +966,14 @@ export function StaffClient({
           venues={venues}
           activeVenueId={getActiveVenueId(role, sessionVenueId, defaultVenueId)}
           onClose={() => setAccessFor(null)}
+        />
+      )}
+
+      {rolesOpen && (
+        <AccessRolesPanel
+          venueId={getActiveVenueId(role, sessionVenueId, defaultVenueId) || null}
+          venues={venues}
+          onClose={() => setRolesOpen(false)}
         />
       )}
     </div>

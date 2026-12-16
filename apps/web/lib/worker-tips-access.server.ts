@@ -1,5 +1,5 @@
-import { prisma } from '@hospo-ops/db'
 import type { WorkerSession } from '@hospo-ops/types'
+import { effectiveGrants } from '@/lib/permissions'
 import {
   EMPTY_WORKER_TIPS_ACCESS,
   resolveWorkerTipsAccess,
@@ -8,8 +8,9 @@ import {
 
 /**
  * Phone capabilities for the TIPS desk. The worker session venue is the only
- * venue; a restricted manager's grants are read from the same table the admin
- * guard uses, so the dashboard tile, the page and every worker route agree.
+ * venue; effective grants (custom role keys union manual StaffPermission rows)
+ * come from the same resolver the admin guard uses, so the dashboard tile, the
+ * page and every worker route agree.
  */
 export async function workerTipsAccess(session: WorkerSession | null): Promise<WorkerTipsAccess> {
   if (!session) return { ...EMPTY_WORKER_TIPS_ACCESS }
@@ -19,21 +20,11 @@ export async function workerTipsAccess(session: WorkerSession | null): Promise<W
   }
 
   if (session.role === 'MANAGER') {
-    const staff = await prisma.staff.findUnique({
-      where: { id: session.staffId },
-      select: { restricted: true },
-    })
-    const restricted = !!staff?.restricted
-    const grants = restricted
-      ? await prisma.staffPermission.findMany({
-          where: { staffId: session.staffId, venueId: session.venueId, deletedAt: null },
-          select: { permissionKey: true },
-        })
-      : []
+    const access = await effectiveGrants(session.staffId, session.venueId)
     return resolveWorkerTipsAccess({
       role: 'MANAGER',
-      restricted,
-      grants: grants.map((grant) => grant.permissionKey),
+      restricted: access.restricted,
+      grants: access.grants,
     })
   }
 

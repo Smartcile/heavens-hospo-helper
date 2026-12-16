@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { POST } from '@/app/api/admin/swiftpos/menu-links/bulk/route'
 import { MAX_BULK_LINKS } from '@/lib/swiftpos-link-planner'
+import { allPermissionKeys } from '@/lib/permissions/registry'
 
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
@@ -38,8 +39,12 @@ function request(
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.prisma.staff.findUnique.mockResolvedValue({ restricted: true })
-  mocks.prisma.staffPermission.findUnique.mockResolvedValue({ id: 'grant' })
+  mocks.prisma.staff.findUnique.mockResolvedValue({
+    role: 'MANAGER',
+    restricted: true,
+    permissions: allPermissionKeys().map((permissionKey) => ({ permissionKey })),
+    accessRoles: [],
+  })
   mocks.prisma.menuItem.findMany.mockResolvedValue([])
   mocks.prisma.menuItem.updateMany.mockResolvedValue({ count: 1 })
   mocks.prisma.$transaction.mockImplementation(async (fn: (tx: typeof mocks.prisma) => unknown) =>
@@ -59,7 +64,12 @@ describe('POST /api/admin/swiftpos/menu-links/bulk auth + validation', () => {
 
   it('returns 403 when the manager lacks ops.menus.edit', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
-    mocks.prisma.staffPermission.findUnique.mockResolvedValue(null)
+    mocks.prisma.staff.findUnique.mockResolvedValue({
+      role: 'MANAGER',
+      restricted: true,
+      permissions: [],
+      accessRoles: [],
+    })
     const res = await POST(
       request({ body: { venueId: 'A', pairs: [{ menuItemId: 'm1', inventoryCode: 'X' }] } }),
     )

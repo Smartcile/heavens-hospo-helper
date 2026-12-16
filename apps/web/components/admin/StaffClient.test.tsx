@@ -124,6 +124,18 @@ describe('StaffClient — generated floor PIN', () => {
     expect(screen.getByText('STAFF SYNC IDS')).toBeTruthy()
   })
 
+  it('shows the ACCESS ROLES entry point to ADMIN only (#451)', async () => {
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('SMITH, JANE')
+    expect(screen.getByRole('button', { name: 'ACCESS ROLES' })).toBeTruthy()
+  })
+
+  it('hides the ACCESS ROLES entry point from a manager (#451)', async () => {
+    render(<StaffClient role="MANAGER" sessionVenueId="v1" />)
+    await screen.findByText('SMITH, JANE')
+    expect(screen.queryByRole('button', { name: 'ACCESS ROLES' })).toBeNull()
+  })
+
   it('labels shared staff with their home venue and keeps them read-only for a receiving manager (#423)', async () => {
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input)

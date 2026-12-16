@@ -3,6 +3,7 @@ import type { NextRequest } from 'next/server'
 import { GET, PUT } from '@/app/api/admin/swiftpos/menu-links/route'
 import { SwiftPosHttpError } from '@/lib/swiftpos.server'
 import { encryptSecret } from '@/lib/secret-encryption.server'
+import { allPermissionKeys } from '@/lib/permissions/registry'
 
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
@@ -81,8 +82,12 @@ beforeEach(() => {
     message: 'SWIFTDOSNET — API 1 — AUTH NONE',
     canProceed: true,
   })
-  mocks.prisma.staff.findUnique.mockResolvedValue({ restricted: true })
-  mocks.prisma.staffPermission.findUnique.mockResolvedValue({ id: 'grant' })
+  mocks.prisma.staff.findUnique.mockResolvedValue({
+    role: 'MANAGER',
+    restricted: true,
+    permissions: allPermissionKeys().map((permissionKey) => ({ permissionKey })),
+    accessRoles: [],
+  })
   mocks.prisma.menuItem.findMany.mockResolvedValue([])
   mocks.prisma.recipe.findMany.mockResolvedValue([])
   mocks.prisma.inventoryItem.findMany.mockResolvedValue([])
@@ -323,19 +328,18 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
       'ops.menus.edit',
       'ops.recipes.create',
     ])
-    mocks.prisma.staffPermission.findUnique.mockImplementation(
-      async ({
-        where,
-      }: {
-        where: {
-          staffId_venueId_permissionKey: {
-            venueId: string
-            permissionKey: string
-          }
+    mocks.prisma.staff.findUnique.mockImplementation(
+      async ({ select }: { select: { permissions?: { where?: { venueId?: string } } } }) => {
+        const venueId = select.permissions?.where?.venueId
+        return {
+          role: 'MANAGER',
+          restricted: true,
+          permissions:
+            venueId === 'B'
+              ? [...granted].map((permissionKey) => ({ permissionKey }))
+              : [],
+          accessRoles: [],
         }
-      }) => {
-        const key = where.staffId_venueId_permissionKey
-        return key.venueId === 'B' && granted.has(key.permissionKey) ? { id: 'grant' } : null
       },
     )
 
@@ -357,19 +361,18 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
   it('hides linking and product creation when the grants are missing', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
     const granted = new Set(['ops.menus.view'])
-    mocks.prisma.staffPermission.findUnique.mockImplementation(
-      async ({
-        where,
-      }: {
-        where: {
-          staffId_venueId_permissionKey: {
-            venueId: string
-            permissionKey: string
-          }
+    mocks.prisma.staff.findUnique.mockImplementation(
+      async ({ select }: { select: { permissions?: { where?: { venueId?: string } } } }) => {
+        const venueId = select.permissions?.where?.venueId
+        return {
+          role: 'MANAGER',
+          restricted: true,
+          permissions:
+            venueId === 'A'
+              ? [...granted].map((permissionKey) => ({ permissionKey }))
+              : [],
+          accessRoles: [],
         }
-      }) => {
-        const key = where.staffId_venueId_permissionKey
-        return key.venueId === 'A' && granted.has(key.permissionKey) ? { id: 'grant' } : null
       },
     )
 

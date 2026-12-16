@@ -3,9 +3,11 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { completeGrantSet, registryErrors } from '@/lib/permissions/registry'
+import { parseRoleByVenue } from '@/lib/access-roles'
 
 // Access-control management — ADMIN only. Grants are per venue; the `restricted`
 // flag is per staff member (when false the staff member keeps legacy full access).
+// A custom access role (#451) can be assigned per venue alongside manual grants.
 
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -23,6 +25,14 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
         where: { deletedAt: null },
         select: { venueId: true, permissionKey: true },
       },
+      accessRoles: {
+        where: { deletedAt: null },
+        select: {
+          venueId: true,
+          roleId: true,
+          role: { select: { deletedAt: true, isActive: true } },
+        },
+      },
       // Default grants from the staff member's roles, offered as a one-click
       // "apply role defaults" in the drawer.
       positions: {
@@ -35,10 +45,34 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     },
   })
   if (!staff) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  const { positions, ...rest } = staff
+  const { positions, accessRoles, ...rest } = staff
+  const venueIds = [...new Set([staff.venueId, ...staff.staffVenues.map((venue) => venue.venueId)])]
+  const roles = venueIds.length
+    ? await prisma.accessRole.findMany({
+        where: { venueId: { in: venueIds }, deletedAt: null, isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+        select: {
+          id: true,
+          venueId: true,
+          name: true,
+          description: true,
+          permissions: { select: { permissionKey: true } },
+        },
+      })
+    : []
   return NextResponse.json({
     ...rest,
     roleDefaults: positions.flatMap((p) => p.position.permissions),
+    roleByVenue: (accessRoles ?? [])
+      .filter((assignment) => assignment.role && assignment.role.deletedAt === null && assignment.role.isActive)
+      .map((assignment) => ({ venueId: assignment.venueId, roleId: assignment.roleId })),
+    roles: roles.map((role) => ({
+      id: role.id,
+      venueId: role.venueId,
+      name: role.name,
+      description: role.description,
+      permissionKeys: role.permissions.map((permission) => permission.permissionKey),
+    })),
   })
 }
 
@@ -52,28 +86,77 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     return NextResponse.json({ error: `Permission registry invalid: ${errors.join('; ')}` }, { status: 500 })
   }
 
-  const body = (await req.json()) as {
+  const raw = await req.json().catch(() => null)
+  if (!raw || typeof raw !== 'object') {
+    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
+  }
+  const body = raw as {
     restricted?: boolean
     grants?: { venueId: string; keys: string[] }[]
+    roleByVenue?: { venueId: string; roleId: string | null }[]
   }
 
   const target = await prisma.staff.findUnique({
     where: { id: params.id, deletedAt: null },
-    select: { id: true, restricted: true },
+    select: {
+      id: true,
+      role: true,
+      restricted: true,
+      venueId: true,
+      staffVenues: { where: { deletedAt: null }, select: { venueId: true } },
+    },
   })
   if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
-  // Venue scoping: a target's grants must stay within its own venues.
-  const targetWithVenues = await prisma.staff.findUnique({
-    where: { id: params.id, deletedAt: null },
-    select: { venueId: true, staffVenues: { where: { deletedAt: null }, select: { venueId: true } } },
-  })
-  if (!targetWithVenues) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  // Venue scoping: a target's grants and roles must stay within its own venues.
   const allowedVenues = new Set([
-    targetWithVenues.venueId,
-    ...targetWithVenues.staffVenues.map((v) => v.venueId),
+    target.venueId,
+    ...target.staffVenues.map((venue) => venue.venueId),
   ])
 
+  // Optional per-venue role assignments. Validate everything BEFORE writing so
+  // an invalid assignment never partially applies.
+  let roleEntries: { venueId: string; roleId: string | null }[] = []
+  if (body.roleByVenue !== undefined) {
+    const parsed = parseRoleByVenue(body.roleByVenue)
+    if (parsed.error) return NextResponse.json({ error: parsed.error }, { status: 422 })
+    roleEntries = parsed.entries
+    const chosen = roleEntries.filter((entry) => entry.roleId !== null)
+    if (chosen.length > 0 && target.role !== 'ADMIN' && target.role !== 'MANAGER') {
+      return NextResponse.json(
+        { error: 'CUSTOM ROLES ARE FOR ADMIN / MANAGER ACCOUNTS ONLY' },
+        { status: 422 },
+      )
+    }
+    for (const entry of roleEntries) {
+      if (entry.roleId && !allowedVenues.has(entry.venueId)) {
+        return NextResponse.json(
+          { error: "ROLE VENUE IS NOT THIS STAFF MEMBER'S VENUE" },
+          { status: 422 },
+        )
+      }
+    }
+    const roleIds = [...new Set(chosen.map((entry) => entry.roleId as string))]
+    const roleRows = roleIds.length
+      ? await prisma.accessRole.findMany({
+          where: { id: { in: roleIds }, deletedAt: null, isActive: true },
+          select: { id: true, venueId: true },
+        })
+      : []
+    const roleVenues = new Map(roleRows.map((role) => [role.id, role.venueId]))
+    for (const entry of chosen) {
+      const roleId = entry.roleId as string
+      const roleVenueId = roleVenues.get(roleId)
+      if (!roleVenueId) {
+        return NextResponse.json({ error: 'UNKNOWN ROLE' }, { status: 422 })
+      }
+      if (roleVenueId !== entry.venueId) {
+        return NextResponse.json({ error: 'ROLE DOES NOT BELONG TO THIS VENUE' }, { status: 422 })
+      }
+    }
+  }
+
+  const now = new Date()
   await prisma.$transaction(async (tx) => {
     await tx.staff.update({
       where: { id: params.id },
@@ -88,6 +171,22 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       }
     }
     if (rows.length > 0) await tx.staffPermission.createMany({ data: rows })
+
+    for (const entry of roleEntries) {
+      if (!allowedVenues.has(entry.venueId)) continue
+      if (entry.roleId) {
+        await tx.staffAccessRole.upsert({
+          where: { staffId_venueId: { staffId: params.id, venueId: entry.venueId } },
+          create: { staffId: params.id, venueId: entry.venueId, roleId: entry.roleId },
+          update: { roleId: entry.roleId, deletedAt: null },
+        })
+      } else {
+        await tx.staffAccessRole.updateMany({
+          where: { staffId: params.id, venueId: entry.venueId, deletedAt: null },
+          data: { deletedAt: now },
+        })
+      }
+    }
   })
 
   return NextResponse.json({ success: true })

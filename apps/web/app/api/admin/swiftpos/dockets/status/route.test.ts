@@ -59,8 +59,15 @@ beforeEach(() => {
   globalThis.fetch = vi.fn() as unknown as typeof fetch
   mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
   mocks.prisma.venue.findUnique.mockResolvedValue({ id: 'A' })
-  mocks.prisma.staff.findUnique.mockResolvedValue({ restricted: true })
-  mocks.prisma.staffPermission.findUnique.mockResolvedValue({ id: 'grant' })
+  mocks.prisma.staff.findUnique.mockResolvedValue({
+    role: 'MANAGER',
+    restricted: true,
+    permissions: [
+      { permissionKey: 'orders.orders.view' },
+      { permissionKey: 'orders.orders.status' },
+    ],
+    accessRoles: [],
+  })
   mocks.prisma.staff.findMany.mockResolvedValue([
     { id: 'staff-1', firstName: 'JANE', lastName: 'COOK' },
   ])
@@ -82,19 +89,23 @@ describe('PATCH /api/admin/swiftpos/dockets/status', () => {
 
   it('requires orders.orders.status for a restricted manager', async () => {
     mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
-    mocks.prisma.staffPermission.findUnique.mockResolvedValue(null)
+    mocks.prisma.staff.findUnique.mockResolvedValue({
+      role: 'MANAGER',
+      restricted: true,
+      permissions: [],
+      accessRoles: [],
+    })
 
     const res = await PATCH(request(url, validBody))
     expect(res.status).toBe(403)
-    expect(mocks.prisma.staffPermission.findUnique).toHaveBeenCalledWith(
+    expect(mocks.prisma.staff.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: {
-          staffId_venueId_permissionKey: {
-            staffId: 'staff-1',
-            venueId: 'A',
-            permissionKey: 'orders.orders.status',
-          },
-        },
+        where: { id: 'staff-1' },
+        select: expect.objectContaining({
+          permissions: expect.objectContaining({
+            where: expect.objectContaining({ venueId: 'A', deletedAt: null }),
+          }),
+        }),
       }),
     )
     expect(mocks.prisma.swiftPosDocketLineState.upsert).not.toHaveBeenCalled()

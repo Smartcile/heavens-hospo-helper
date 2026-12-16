@@ -1,11 +1,10 @@
-import { prisma } from '@hospo-ops/db'
 import type { WorkerSession } from '@hospo-ops/types'
-import { staffHasPermission } from './permissions'
+import { effectiveGrants } from './permissions'
 
 // Worker-side breach-notice access. ANY worker may submit their own STAFF
 // notice. Managers/admins see the venue queue and may record CLIENT notices;
-// a restricted manager needs the explicit `team.breaches.review` grant before
-// they can decide a notice.
+// a restricted manager (or one holding a custom access role) needs the
+// explicit `team.breaches.review` grant before they can decide a notice.
 
 export interface WorkerBreachAccess {
   allowed: boolean
@@ -31,14 +30,9 @@ export async function workerBreachAccess(session: WorkerSession | null): Promise
   }
 
   if (session.role === 'MANAGER') {
-    const staff = await prisma.staff.findUnique({
-      where: { id: session.staffId },
-      select: { restricted: true },
-    })
+    const access = await effectiveGrants(session.staffId, session.venueId)
     const canReview =
-      !staff || !staff.restricted
-        ? true
-        : await staffHasPermission(session.staffId, session.venueId, 'team.breaches.review')
+      !access.restricted || access.grants.includes('team.breaches.review')
     return { allowed: true, venueWide: true, canReview, canSubmitClient: canReview }
   }
 

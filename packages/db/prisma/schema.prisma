@@ -677,6 +677,8 @@ model Venue {
   deliveries          Delivery[]
   deliveryCaptures    DeliveryCapture[]
   staffPermissions    StaffPermission[]
+  accessRoles         AccessRole[]
+  staffAccessRoles    StaffAccessRole[]
   events              Event[]
   menuItemServes      MenuItemServe[]
   beoTemplates        BeoTemplate[]
@@ -922,6 +924,7 @@ model Staff {
   deliveryCaptures     DeliveryCapture[] @relation("DeliveryCaptureStaff")
   reviewedDeliveryCaptures DeliveryCapture[] @relation("DeliveryCaptureReviewedBy")
   permissions          StaffPermission[]
+  accessRoles          StaffAccessRole[]
   openShiftsFilled     OpenShift[]      @relation("OpenShiftFilledBy")
   openShiftClaims      OpenShiftClaim[]
   updateConfirmations  UpdateConfirmation[]
@@ -966,6 +969,66 @@ model StaffPermission {
   venue Venue @relation(fields: [venueId], references: [id])
 
   @@unique([staffId, venueId, permissionKey])
+}
+
+// Named, reusable admin access role (user type) made from permission registry
+// keys (#451). Custom roles apply to web-login ADMIN/MANAGER accounts; floor
+// STAFF stay worker-app only. The unique key spans soft deletes so recreating
+// a deleted name revives the existing row in place.
+model AccessRole {
+  id          String   @id @default(uuid())
+  venueId     String
+  name        String // ALL CAPS
+  description String?
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
+  venue       Venue                  @relation(fields: [venueId], references: [id])
+  permissions AccessRolePermission[]
+  assignments StaffAccessRole[]
+
+  @@unique([venueId, name])
+  @@index([venueId])
+}
+
+// The chosen permission keys for an AccessRole. Mirrors PositionPermission:
+// join table so stale/unknown registry keys are visible rather than buried in
+// JSON. Unknown keys never match a guard and are sanitised on write.
+model AccessRolePermission {
+  id            String   @id @default(uuid())
+  roleId        String
+  permissionKey String // e.g. "calendar.calendar.view" — must exist in the registry
+  createdAt     DateTime @default(now())
+
+  role AccessRole @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionKey])
+  @@index([roleId])
+}
+
+// One custom access role per staff member per venue (#451). A live assignment
+// makes the account effectively restricted (computed in effectiveGrants, not
+// written to Staff.restricted); its keys union the manual StaffPermission rows.
+// The unique key spans soft deletes so re-assigning revives the row in place.
+model StaffAccessRole {
+  id        String    @id @default(uuid())
+  staffId   String
+  venueId   String
+  roleId    String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  staff Staff      @relation(fields: [staffId], references: [id])
+  venue Venue      @relation(fields: [venueId], references: [id])
+  role  AccessRole @relation(fields: [roleId], references: [id])
+
+  @@unique([staffId, venueId])
+  @@index([roleId])
+  @@index([venueId])
 }
 
 // A staff conduct breach: a manager records it against ANOTHER staff member

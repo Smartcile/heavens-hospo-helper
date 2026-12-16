@@ -1,6 +1,7 @@
 // Worker-side task/checklist authoring. Mirrors `worker-guide-access.ts`: an
-// unrestricted ADMIN/MANAGER always passes; floor STAFF need the matching
-// `execution.tasks.*` grants set on the Staff page (ACCESS → DAILY TASKS).
+// unrestricted ADMIN/MANAGER always passes; a restricted manager (including a
+// custom access role) and floor STAFF need the matching `execution.tasks.*`
+// grants set on the Staff page (ACCESS → DAILY TASKS).
 //
 // Pure on purpose — the worker task list is a client component and must not
 // drag the pg driver into the browser bundle. The DB half is
@@ -47,8 +48,10 @@ export const FULL_WORKER_TASK_ACCESS: WorkerTaskAccess = {
 export function resolveWorkerTaskAccess(
   role: string | null | undefined,
   grants: readonly string[],
+  restricted = false,
 ): WorkerTaskAccess {
-  if (role === 'ADMIN' || role === 'MANAGER') return { ...FULL_WORKER_TASK_ACCESS }
+  if (role === 'ADMIN') return { ...FULL_WORKER_TASK_ACCESS }
+  if (role === 'MANAGER' && !restricted) return { ...FULL_WORKER_TASK_ACCESS }
 
   const set = new Set(grants)
   const canCreateTask = set.has('execution.tasks.create')

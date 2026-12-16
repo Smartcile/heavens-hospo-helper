@@ -1036,6 +1036,28 @@ Set the venue's payroll defaults (minimum wage, ACC, tax code, overtime…) at
 
 ---
 
+## CUSTOM ACCESS ROLES
+
+**Team > Roster & Pay > STAFF > ACCESS ROLES** (ADMIN only) lets you define
+named user roles from the permission tree — for example a **CALENDAR + PARKING** role granting
+only the Calendar area and the Parking page (`performance.parking.view`). Each role belongs to one
+venue, shows its permission summary and holder count, and can be created, edited, renamed or
+archived; recreating a deleted name restores the record.
+
+Assign a role per venue in a staff member's **ACCESS** drawer (Team > STAFF > ACCESS):
+one custom role per staff member per venue, combined with any manual permission grants. A live role
+assignment makes the account effectively **RESTRICTED** (shown in the drawer) without changing the
+stored RESTRICTED flag; removing the role restores the previous behaviour. Role edits take effect on
+the holder's next request — no re-login. **SAVE AS NEW ROLE** in the drawer turns the current
+permission ticks into a reusable role and assigns it.
+
+Custom roles apply to web-login **ADMIN / MANAGER** accounts only; floor STAFF PIN accounts stay
+worker-app only. ADMIN always bypasses every guard. Position role defaults (Settings > VENUE
+SETUP > ROLES) are separate and unchanged. Free the Parking settings/kiosk/staff plates/plate
+log and venue sharing stay restricted-manager blocked regardless of role keys.
+
+---
+
 ## ENVIRONMENT VARIABLE REFERENCE
 
 These are the only variables you set (in Portainer's stack env, or in `.env`
