@@ -9,8 +9,22 @@ import { Select } from '@/components/ui/Select'
 import { Textarea } from '@/components/ui/Textarea'
 import { Modal } from '@/components/ui/Modal'
 import { Drawer } from '@/components/ui/Drawer'
+import { ImportModal } from '@/components/import/ImportModal'
+import { LicenceEmailTemplateModal } from '@/components/admin/LicenceEmailTemplateModal'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { localDayKey } from '@/lib/date-nav'
+import { matchUniqueLicenceOption, type LicenceExtraction } from '@/lib/licence-extract'
+import {
+  buildLicenceImportPrompt,
+  collectLicenceImportIssues,
+  licenceImportRefsToExisting,
+  licenceImportRowSummary,
+  matchLicenceImportRows,
+  parseLicenceImportAnswer,
+  resolveLicenceImportRefs,
+  type LicenceImportRefsWithExisting,
+  type LicenceImportValues,
+} from '@/lib/import/licence'
 import {
   LICENCE_CATEGORIES,
   SUGGESTED_LICENCE_TYPES,
@@ -156,6 +170,23 @@ export function LicenceRegisterClient({
   const [formFile, setFormFile] = useState<File | null>(null)
   const [formError, setFormError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [extracting, setExtracting] = useState(false)
+  const [extractNotice, setExtractNotice] = useState('')
+  const [extractError, setExtractError] = useState('')
+  const extractTokenRef = useRef(0)
+
+  const [notificationEmails, setNotificationEmails] = useState<{
+    dlc: string | null
+    police: string | null
+  }>({ dlc: null, police: null })
+  const [venueInfo, setVenueInfo] = useState<{
+    name: string | null
+    address: string | null
+  }>({ name: null, address: null })
+  const [emailTemplateOpen, setEmailTemplateOpen] = useState(false)
+
+  const [importOpen, setImportOpen] = useState(false)
+  const [importRefs, setImportRefs] = useState<LicenceImportRefsWithExisting | null>(null)
 
   const deepLink = searchParams.get('licence')
 
@@ -181,6 +212,20 @@ export function LicenceRegisterClient({
     setStaffOptions(Array.isArray(data.staffOptions) ? data.staffOptions : [])
     setTypeOptions(Array.isArray(data.typeOptions) ? data.typeOptions : [])
     setToday(typeof data.today === 'string' ? data.today : localDayKey())
+    const emails = data.notificationEmails && typeof data.notificationEmails === 'object'
+      ? (data.notificationEmails as Record<string, unknown>)
+      : null
+    setNotificationEmails({
+      dlc: typeof emails?.dlc === 'string' ? emails.dlc : null,
+      police: typeof emails?.police === 'string' ? emails.police : null,
+    })
+    const venue = data.venue && typeof data.venue === 'object'
+      ? (data.venue as Record<string, unknown>)
+      : null
+    setVenueInfo({
+      name: typeof venue?.name === 'string' ? venue.name : null,
+      address: typeof venue?.address === 'string' ? venue.address : null,
+    })
     setError('')
     setLoading(false)
   }
@@ -266,10 +311,104 @@ export function LicenceRegisterClient({
   }
 
   function openNew() {
+    extractTokenRef.current += 1
     setForm(emptyLicenceForm())
     setFormFile(null)
     setFormError('')
+    setExtracting(false)
+    setExtractNotice('')
+    setExtractError('')
     setCreating(true)
+  }
+
+  function closeNew() {
+    extractTokenRef.current += 1
+    setExtracting(false)
+    setCreating(false)
+  }
+
+  async function extractFromFile(file: File) {
+    const token = ++extractTokenRef.current
+    const active = venueId()
+    setExtracting(true)
+    setExtractNotice('')
+    setExtractError('')
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      const r = await fetch(`/api/admin/licences/extract?venueId=${encodeURIComponent(active)}`, {
+        method: 'POST',
+        body: fd,
+      })
+      const data = await r.json().catch(() => ({}))
+      if (token !== extractTokenRef.current) return
+      if (!r.ok) {
+        setExtractError(String(data.error ?? 'COULD NOT READ THE PDF').toUpperCase())
+        return
+      }
+      const extraction = data.extraction as Partial<LicenceExtraction> | undefined
+      if (!extraction || typeof extraction !== 'object') {
+        setExtractError('COULD NOT READ THE PDF')
+        return
+      }
+      // Match only a unique normalised name — ambiguous or missing stays blank.
+      const staffMatch = matchUniqueLicenceOption(staffOptions, extraction.holderName)
+      const typeMatch = matchUniqueLicenceOption(activeTypes(), extraction.licenceTypeName)
+      // Prefill ONLY still-empty fields against the latest form state, so a
+      // slow extract can never overwrite values typed while waiting.
+      setForm((prev) => {
+        const next = { ...prev }
+        if (!prev.licenceNumber.trim() && typeof extraction.licenceNumber === 'string') {
+          next.licenceNumber = extraction.licenceNumber
+        }
+        if (!prev.issuedOn && typeof extraction.issuedOn === 'string') {
+          next.issuedOn = extraction.issuedOn
+        }
+        if (!prev.expiresOn && typeof extraction.expiresOn === 'string') {
+          next.expiresOn = extraction.expiresOn
+        }
+        if (!prev.staffId && staffMatch) next.staffId = staffMatch.id
+        if (!prev.licenceTypeId && typeMatch) next.licenceTypeId = typeMatch.id
+        return next
+      })
+      setExtractNotice('READ FROM PDF — CHECK BEFORE SAVING')
+    } catch {
+      if (token === extractTokenRef.current) {
+        setExtractError('COULD NOT CONNECT - ENTER THE DETAILS MANUALLY')
+      }
+    } finally {
+      if (token === extractTokenRef.current) setExtracting(false)
+    }
+  }
+
+  function handleNewFile(file: File | null) {
+    setFormFile(file)
+    setExtractNotice('')
+    setExtractError('')
+    if (!file) {
+      extractTokenRef.current += 1
+      setExtracting(false)
+      return
+    }
+    void extractFromFile(file)
+  }
+
+  async function openImport() {
+    if (!canEdit) return
+    const active = venueId()
+    setError('')
+    if (!active) {
+      setError('SELECT A VENUE IN THE LEFT PANEL')
+      return
+    }
+    const r = await fetch(`/api/admin/import/licences?venueId=${encodeURIComponent(active)}`)
+    if (!r.ok) {
+      const j = await r.json().catch(() => null)
+      setError(String(j?.error ?? 'COULD NOT OPEN THE IMPORTER').toUpperCase())
+      return
+    }
+    setImportRefs(await r.json())
+    setImportOpen(true)
   }
 
   async function submitNew() {
@@ -306,20 +445,21 @@ export function LicenceRegisterClient({
       const upload = await uploadFile(data.licence.id, formFile)
       if (!upload.ok) {
         setSaving(false)
-        setCreating(false)
+        closeNew()
         setNotice(`LICENCE SAVED — CERTIFICATE NOT UPLOADED: ${upload.error}`)
         await load()
         return
       }
     }
     setSaving(false)
-    setCreating(false)
+    closeNew()
     setNotice('LICENCE RECORDED')
     await load()
   }
 
   function openDetail(row: LicenceRow) {
     setSelected(row)
+    setEmailTemplateOpen(false)
     setEditingRow(false)
     setRowForm({
       staffId: row.staffId,
@@ -553,6 +693,14 @@ export function LicenceRegisterClient({
     )
   }
 
+  const activeVenueId = venueId()
+  const pdfParams = new URLSearchParams()
+  if (activeVenueId) pdfParams.set('venueId', activeVenueId)
+  if (filters.staffId !== 'ALL') pdfParams.set('staffId', filters.staffId)
+  if (filters.licenceTypeId !== 'ALL') pdfParams.set('licenceTypeId', filters.licenceTypeId)
+  if (filters.status !== 'ALL') pdfParams.set('status', filters.status)
+  const pdfHref = `/api/admin/licences/report/pdf?${pdfParams.toString()}`
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -563,6 +711,18 @@ export function LicenceRegisterClient({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {canEdit && (
+            <Button size="sm" variant="ghost" onClick={() => void openImport()} disabled={!activeVenueId}>
+              ⬆ IMPORT
+            </Button>
+          )}
+          <a
+            href={pdfHref}
+            download
+            className="font-mono text-xs font-semibold uppercase tracking-wider border border-grey-mid px-3 py-1.5 text-white hover:border-white transition-colors"
+          >
+            ⬇ PDF
+          </a>
           {canEdit && (
             <Button size="sm" variant="ghost" onClick={openTypes}>
               MANAGE TYPES
@@ -733,7 +893,10 @@ export function LicenceRegisterClient({
       {/* ── Detail / edit ─────────────────────────────────────────────── */}
       <Modal
         isOpen={!!selected}
-        onClose={() => setSelected(null)}
+        onClose={() => {
+          setSelected(null)
+          setEmailTemplateOpen(false)
+        }}
         title={selected ? `${selected.typeName} — ${selected.staffName}` : 'LICENCE'}
         size="lg"
       >
@@ -887,12 +1050,33 @@ export function LicenceRegisterClient({
                 )}
               </div>
             )}
+
+            <div className="border-t border-grey-mid pt-3">
+              <Button size="sm" variant="ghost" onClick={() => setEmailTemplateOpen(true)}>
+                EMAIL TEMPLATE
+              </Button>
+            </div>
           </div>
         )}
       </Modal>
 
+      {emailTemplateOpen && selected && (
+        <LicenceEmailTemplateModal
+          licence={{
+            staffName: selected.staffName,
+            typeName: selected.typeName,
+            licenceNumber: selected.licenceNumber,
+            issuedOn: selected.issuedOn,
+            expiresOn: selected.expiresOn,
+          }}
+          venue={venueInfo}
+          notificationEmails={notificationEmails}
+          onClose={() => setEmailTemplateOpen(false)}
+        />
+      )}
+
       {/* ── New licence ───────────────────────────────────────────────── */}
-      <Modal isOpen={creating} onClose={() => setCreating(false)} title="NEW LICENCE" size="lg">
+      <Modal isOpen={creating} onClose={closeNew} title="NEW LICENCE" size="lg">
         <div className="space-y-3">
           {activeTypes().length === 0 ? (
             <p className="font-mono text-xs uppercase text-warning">
@@ -955,23 +1139,64 @@ export function LicenceRegisterClient({
               accept="application/pdf"
               aria-label="Certificate PDF"
               className="font-mono text-xs text-grey-light file:mr-2 file:border file:border-grey-mid file:bg-transparent file:px-2 file:py-1 file:font-mono file:text-xs file:uppercase file:text-white hover:file:border-white"
-              onChange={(e) => setFormFile(e.target.files?.[0] ?? null)}
+              onChange={(e) => {
+                handleNewFile(e.target.files?.[0] ?? null)
+              }}
             />
             <p className="font-mono text-2xs uppercase text-grey-light mt-1">
-              PDF ONLY, 25MB MAX. STORED PRIVATELY.
+              PDF ONLY, 25MB MAX. STORED PRIVATELY. PICKING A PDF READS THE DETAILS FOR REVIEW — NOTHING IS SAVED UNTIL SAVE LICENCE.
             </p>
+            {extracting && (
+              <p className="font-mono text-2xs uppercase text-grey-light mt-1 loading-cursor">READING PDF</p>
+            )}
+            {extractNotice && (
+              <div className="border border-warning p-2 mt-2 font-mono text-xs uppercase text-warning">
+                {extractNotice}
+              </div>
+            )}
+            {extractError && (
+              <p className="font-mono text-xs uppercase text-danger mt-2">{extractError}</p>
+            )}
           </div>
           {formError && <p className="font-mono text-xs uppercase text-danger">{formError}</p>}
           <div className="border-t border-grey-mid pt-3 flex gap-2">
             <Button size="sm" onClick={submitNew} loading={saving}>
               SAVE LICENCE
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setCreating(false)} disabled={saving}>
+            <Button size="sm" variant="ghost" onClick={closeNew} disabled={saving}>
               CANCEL
             </Button>
           </div>
         </div>
       </Modal>
+
+      {importOpen && importRefs && (
+        <ImportModal<LicenceImportValues>
+          title="IMPORT STAFF LICENCES"
+          prompt={buildLicenceImportPrompt({ venueName: venueInfo.name ?? undefined })}
+          existing={licenceImportRefsToExisting(importRefs)}
+          endpoint="/api/admin/import/licences"
+          venueId={activeVenueId}
+          fields={[
+            { key: 'licenceNumber', label: 'Licence number', placeholder: 'AS ISSUED' },
+            { key: 'issuedOn', label: 'Issued on', placeholder: 'YYYY-MM-DD' },
+            { key: 'expiresOn', label: 'Expires on', placeholder: 'YYYY-MM-DD' },
+            { key: 'notes', label: 'Notes', kind: 'textarea' },
+          ]}
+          renderSummary={licenceImportRowSummary}
+          parse={(text, existing) => {
+            const parsed = parseLicenceImportAnswer(text)
+            if ('error' in parsed) return parsed
+            let rows = matchLicenceImportRows(parsed.rows, existing)
+            rows = resolveLicenceImportRefs(rows, importRefs)
+            return { rows, issues: collectLicenceImportIssues(rows) }
+          }}
+          onClose={() => setImportOpen(false)}
+          onImported={() => {
+            void load()
+          }}
+        />
+      )}
 
       {/* ── Manage types ──────────────────────────────────────────────── */}
       <Drawer isOpen={typesOpen} onClose={() => setTypesOpen(false)} title="MANAGE LICENCE TYPES" width="lg">

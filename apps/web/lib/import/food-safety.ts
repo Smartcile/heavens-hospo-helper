@@ -8,6 +8,7 @@
 
 import { extractJsonBlock } from '@/lib/menu-import'
 import { normaliseImportKey } from './similarity'
+import { headerKey, parseMarkdownTables, type MdTable } from './markdown-table'
 import type { ImportExisting, ImportIssue, ImportParseResult, ImportRow } from './types'
 import {
   FOOD_SAFETY_RECORD_TYPES,
@@ -260,10 +261,6 @@ export function parseFoodSafetyImportTime(value: unknown): string | null {
   if (h < 0 || h > 23 || m < 0 || m > 59) return null
   const out = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
   return isFoodSafetyTime(out) ? out : null
-}
-
-function headerKey(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, '')
 }
 
 const RECORD_TYPE_BY_LABEL = new Map<string, FoodSafetyRecordType>(
@@ -531,61 +528,6 @@ function parseJsonAnswer(root: Record<string, unknown>): ImportParseResult<FoodS
 }
 
 // ─── Markdown table fallback ─────────────────────────────────────────────────
-
-interface MdTable {
-  context: string
-  headers: string[]
-  rows: string[][]
-}
-
-function splitMdRow(line: string): string[] {
-  let trimmed = line.trim()
-  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
-  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1)
-  return trimmed.split('|').map((cell) => cell.trim())
-}
-
-function parseMarkdownTables(text: string): MdTable[] {
-  const lines = text.split(/\r?\n/)
-  const tables: MdTable[] = []
-  let context = ''
-  let index = 0
-  while (index < lines.length) {
-    const line = lines[index].trim()
-    const heading = /^#{1,6}\s+(.+)$/.exec(line)
-    if (heading) {
-      context = heading[1].replace(/[#*_`]/g, '').trim()
-      index += 1
-      continue
-    }
-    if (line.startsWith('|') && line.endsWith('|') && line.includes('|')) {
-      const headerCells = splitMdRow(line)
-      const next = (lines[index + 1] ?? '').trim()
-      const sepCells = next.startsWith('|') ? splitMdRow(next) : []
-      const isSeparator = sepCells.length > 0 && sepCells.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\s/g, '')))
-      if (headerCells.length > 0 && isSeparator) {
-        const rows: string[][] = []
-        let cursor = index + 2
-        while (cursor < lines.length) {
-          const rowLine = lines[cursor].trim()
-          if (!rowLine.startsWith('|') || !rowLine.endsWith('|')) break
-          const cells = splitMdRow(rowLine)
-          if (cells.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\s/g, '')))) {
-            cursor += 1
-            continue
-          }
-          rows.push(cells)
-          cursor += 1
-        }
-        tables.push({ context, headers: headerCells, rows })
-        index = cursor
-        continue
-      }
-    }
-    index += 1
-  }
-  return tables
-}
 
 function fieldForHeader(type: FoodSafetyRecordType, header: string) {
   const def = RECORD_TYPE_DEFS[type]

@@ -558,6 +558,11 @@ model Venue {
   weatherEnabled         Boolean   @default(false)
   weatherLastFetchedAt   DateTime?
   weatherLastError       String?
+  // Staff licence register notification template recipients (#417). Null = not
+  // configured (the email template shows SET IN SETTINGS). No email is sent
+  // automatically; these only prefill the mailto: link.
+  dlcNotificationEmail    String?
+  policeNotificationEmail String?
   createdAt              DateTime  @default(now())
   updatedAt              DateTime  @updatedAt
   deletedAt              DateTime?

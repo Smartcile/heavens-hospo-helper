@@ -487,6 +487,36 @@ they change annually.
 minutes deduct from paid time, and the payroll engine splits them into paid rest
 (10-min) vs unpaid meal (30-min) breaks per NZ entitlement.
 
+### STAFF LICENCE REGISTER
+
+**Team → LICENCES** (`/admin/team?tab=licences`) records each person's certificates
+(type catalogue, licence number preserved exactly as printed, issue/expiry dates,
+notes and a private certificate PDF). Expiry status is judged against the venue-local
+day (EXPIRED / EXPIRES TODAY / EXPIRING / VALID / NO EXPIRY), with person/type/status
+filters and EXPIRING-SOONEST ordering; expiries also appear on the admin calendar and
+the dashboard ATTENTION line. Records are person-owned and visible at every venue the
+person works at, but only the recording venue can edit or delete them.
+
+- **PDF extraction** — picking a certificate PDF in **+ NEW LICENCE** extracts the
+  text server-side (offline `pdfjs-dist`, no OCR/no writes), parses licence number,
+  issue/expiry dates (day-first), holder, type and issuing-authority hint, and
+  prefills only still-empty fields after review (`READ FROM PDF — CHECK BEFORE
+  SAVING`). Unmatched fields stay blank; SAVE LICENCE still creates the record.
+- **Import** — **⬆ IMPORT** opens the shared copy-paste LLM importer (JSON, fenced
+  JSON or Markdown table). Imports only create new rows; unknown/ambiguous staff or
+  licence types and duplicates are skipped as row errors (never invented).
+- **PDF report** — **⬇ PDF** downloads the current filtered register as an A4
+  multi-page PDF (venue header, generated date, filters, status-tinted rows,
+  page-numbered footer); capped at 1000 rows with a truncation notice.
+- **DLC / police email template** — a licence's **EMAIL TEMPLATE** action builds a
+  copyable DLC or POLICE subject/body and `mailto:` link from the licence + venue
+  details. Recipient addresses are configured in **Settings → GENERAL → LICENCE
+  NOTIFICATIONS** (`Venue.dlcNotificationEmail` / `policeNotificationEmail`, blank
+  clears, malformed rejects). Nothing is sent automatically.
+
+`Venue.dlcNotificationEmail` and `Venue.policeNotificationEmail` are additive
+nullable columns (`prisma db push` only; no backfill).
+
 ### FOOD HEALTH & SAFETY (COMPLIANCE HUB)
 
 A Chomp-style H&S area (**Admin → Compliance → Food Safety**, `/admin/compliance`)

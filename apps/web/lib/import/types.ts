@@ -1,4 +1,4 @@
-export type ImportEntity = 'MENU_ITEM' | 'RECIPE' | 'TASK' | 'GUIDE' | 'STAFF_EVENT' | 'TIPS'
+export type ImportEntity = 'MENU_ITEM' | 'RECIPE' | 'TASK' | 'GUIDE' | 'STAFF_EVENT' | 'TIPS' | 'LICENCE'
 
 export type ImportRowAction = 'CREATE' | 'UPDATE' | 'SKIP' | 'REVIVE'
 

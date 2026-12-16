@@ -26,6 +26,7 @@ import {
   type LocationSourceVenueRow,
 } from '@/lib/location-source.server'
 import { serializeVenueForAdmin } from '@/lib/venue-admin-serialization.server'
+import { parseLicenceNotificationEmail } from '@/lib/licence-email'
 
 interface Params {
   params: { id: string }
@@ -98,6 +99,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
     longitude,
     locationLabel,
     weatherEnabled,
+    dlcNotificationEmail,
+    policeNotificationEmail,
   } = body
 
   // Sharing settings are ADMIN + unrestricted MANAGER only (same rule as
@@ -145,6 +148,22 @@ export async function PUT(req: NextRequest, { params }: Params) {
   })
 
   const data: Record<string, unknown> = {}
+  // Licence notification template recipients (#417). Blank/null clears; a
+  // malformed address is rejected before anything is written. No automatic send.
+  if (dlcNotificationEmail !== undefined) {
+    const parsed = parseLicenceNotificationEmail(dlcNotificationEmail)
+    if (!parsed.ok) {
+      return NextResponse.json({ error: 'DLC NOTIFICATION EMAIL IS NOT A VALID EMAIL' }, { status: 422 })
+    }
+    data.dlcNotificationEmail = parsed.value
+  }
+  if (policeNotificationEmail !== undefined) {
+    const parsed = parseLicenceNotificationEmail(policeNotificationEmail)
+    if (!parsed.ok) {
+      return NextResponse.json({ error: 'POLICE NOTIFICATION EMAIL IS NOT A VALID EMAIL' }, { status: 422 })
+    }
+    data.policeNotificationEmail = parsed.value
+  }
   // Integration settings — editable by an admin or the venue's own manager.
   if (loadedRosterUrl !== undefined) data.loadedRosterUrl = loadedRosterUrl?.trim() || null
   if (googleCalendarUrl !== undefined) data.googleCalendarUrl = googleCalendarUrl?.trim() || null

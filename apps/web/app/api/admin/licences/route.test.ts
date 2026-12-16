@@ -94,7 +94,22 @@ describe('GET /api/admin/licences', () => {
       canEdit: true,
       today: '2026-12-14',
       timezone: 'Pacific/Auckland',
+      notificationEmails: { dlc: null, police: null },
+      venue: { name: null, address: null },
     })
+  })
+
+  it('exposes the venue notification emails and venue details additively', async () => {
+    prisma.venue.findUnique.mockResolvedValue({
+      timezone: 'Pacific/Auckland',
+      name: 'TEST VENUE',
+      address: '1 Example Street',
+      dlcNotificationEmail: 'dlc@example.org',
+      policeNotificationEmail: 'police@example.org',
+    })
+    const data = await (await GET(getReq())).json()
+    expect(data.notificationEmails).toEqual({ dlc: 'dlc@example.org', police: 'police@example.org' })
+    expect(data.venue).toEqual({ name: 'TEST VENUE', address: '1 Example Street' })
   })
 
   it('reports canEdit=false for a view-only manager', async () => {
