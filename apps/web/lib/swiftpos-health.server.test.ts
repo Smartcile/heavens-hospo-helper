@@ -213,6 +213,64 @@ describe('checkSwiftPosVenue', () => {
     expect(result.ok).toBe(true)
     expect(result.snapshot.health).toMatchObject({ source: 'NONE', available: false })
     expect(result.snapshot.health.message).toBe('HEALTH: NOT AVAILABLE')
+    expect(result.snapshot.timeclockPath).toBeNull()
+  })
+
+  it('stores the timeclock path diagnostic on the snapshot without changing ok', async () => {
+    probeMock.mockImplementation((_base, path) =>
+      Promise.resolve(
+        path === '/api/auth?path=%2Fapi%2Ftimeclock'
+          ? { httpStatus: 200, body: { path: '/api/timeclock', pathDecision: 'Pass' } }
+          : { httpStatus: 404, body: null },
+      ),
+    )
+
+    const result = await checkSwiftPosVenue(venueRow(), { now: NOW })
+
+    expect(result.ok).toBe(true)
+    expect(result.httpStatus).toBe(200)
+    expect(result.snapshot.identity.status).toBe('OK')
+    expect(result.snapshot.timeclockPath).toEqual({
+      path: '/api/timeclock',
+      pathDecision: 'PASS',
+    })
+  })
+
+  it('stores null for a malformed diagnostic body and keeps the check ok', async () => {
+    probeMock.mockImplementation((_base, path) =>
+      Promise.resolve(
+        path === '/api/auth?path=%2Fapi%2Ftimeclock'
+          ? { httpStatus: 200, body: { path: '/api/timeclock', pathDecision: 'WHATEVER' } }
+          : { httpStatus: 404, body: null },
+      ),
+    )
+
+    const result = await checkSwiftPosVenue(venueRow(), { now: NOW })
+
+    expect(result.ok).toBe(true)
+    expect(result.snapshot.timeclockPath).toBeNull()
+  })
+
+  it('keeps the check ok when the diagnostic probe fails or is absent', async () => {
+    probeMock.mockImplementation((_base, path) => {
+      if (path === '/api/auth?path=%2Fapi%2Ftimeclock') {
+        return Promise.resolve({ httpStatus: 500, body: null })
+      }
+      if (path === '/api/health') {
+        return Promise.resolve({
+          httpStatus: 200,
+          body: { ok: true, sources: [{ name: 'tabletracking', state: 'fresh' }] },
+        })
+      }
+      return Promise.resolve({ httpStatus: 404, body: null })
+    })
+
+    const result = await checkSwiftPosVenue(venueRow(), { now: NOW })
+
+    expect(result.ok).toBe(true)
+    expect(result.snapshot.identity.status).toBe('OK')
+    expect(result.snapshot.health).toMatchObject({ source: 'HEALTH', ok: true, degraded: false })
+    expect(result.snapshot.timeclockPath).toBeNull()
   })
 
   it('fails closed on an identity mismatch without calling lookups', async () => {
@@ -275,11 +333,15 @@ describe('checkSwiftPosVenue', () => {
     )
   })
 
-  it('probes /api/health then /api/status?limit=1 — never /api/diagnostics', async () => {
+  it('probes /api/health, /api/status?limit=1 then the timeclock path diagnostic — never /api/diagnostics', async () => {
     await checkSwiftPosVenue(venueRow(), { now: NOW })
 
     const paths = probeMock.mock.calls.map((call) => call[1])
-    expect(paths).toEqual(['/api/health', '/api/status?limit=1'])
+    expect(paths).toEqual([
+      '/api/health',
+      '/api/status?limit=1',
+      '/api/auth?path=%2Fapi%2Ftimeclock',
+    ])
     expect(paths).not.toContain('/api/diagnostics')
   })
 })

@@ -17,6 +17,7 @@
 import { classifyBreakMinutes } from './nz-payroll'
 import {
   SWIFTPOS_AUTH_FAILED_MESSAGE,
+  normaliseSwiftPosBuild,
   type SwiftPosVendorAuthCode,
 } from './swiftpos-connection'
 import { localDateKey, localTimeParts, zonedTimeToUtc } from './weather'
@@ -25,6 +26,8 @@ export const SWIFTPOS_TIMECLOCK_NO_LIVE_MESSAGE = 'NO LIVE CLOCKS — COMMIT IN 
 export const SWIFTPOS_TIMECLOCK_NO_COMMITTED_MESSAGE =
   'NO COMMITTED CLOCKS YET — COMMIT IN TOUCH (POS KEY #145)'
 export const SWIFTPOS_STAFF_SYNC_HREF = '/admin/settings?tab=swiftpos'
+export const SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE =
+  'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD'
 
 // ── Vendor auth-code copy (#427) ───────────────────────────────────────
 // A time-clock 401/403 is surfaced with the vendor's reason so an operator is
@@ -46,6 +49,42 @@ export function swiftPosTimeClockAuthMessage(
   if (code === 'AUTH_INVALID') return SWIFTPOS_TIMECLOCK_AUTH_INVALID_MESSAGE
   if (code === 'AUTH_REQUIRED') return SWIFTPOS_TIMECLOCK_AUTH_REQUIRED_MESSAGE
   return SWIFTPOS_AUTH_FAILED_MESSAGE
+}
+
+// ── Build-aware failure copy (#435) ───────────────────────────────────
+// A 404 NOT_AVAILABLE or 403 SCOPE_DENIED names the running SwiftDOSnet build
+// so a stale container is obvious; an unknown build hints at v2.2.1 or newer.
+// The base constants/messages stay, and AUTH_INVALID / AUTH_REQUIRED copy is
+// unchanged.
+
+export const SWIFTPOS_TIMECLOCK_BUILD_UNKNOWN_SUFFIX =
+  '— SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)'
+
+/** `— BUILD <build>` when known (sanitised), else the stale-build hint. */
+export function swiftPosTimeClockBuildSuffix(build: string | null | undefined): string {
+  const label = normaliseSwiftPosBuild(build)
+  return label ? `— BUILD ${label}` : SWIFTPOS_TIMECLOCK_BUILD_UNKNOWN_SUFFIX
+}
+
+/**
+ * Build-aware timeclock failure copy (#435) for the admin route and the
+ * LIVE_STAFF widget loader. Only `NOT_AVAILABLE` (vendor 404) and
+ * `SCOPE_DENIED` (vendor 403) append the build suffix; `AUTH_INVALID` /
+ * `AUTH_REQUIRED` / unknown codes keep the base `swiftPosTimeClockAuthMessage`.
+ */
+export function swiftPosTimeClockFailureMessage(
+  code: 'NOT_AVAILABLE' | SwiftPosVendorAuthCode | null | undefined,
+  build: string | null | undefined,
+): string {
+  if (code === 'NOT_AVAILABLE') {
+    return `${SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE} ${swiftPosTimeClockBuildSuffix(build)}`
+  }
+  if (code === 'SCOPE_DENIED') {
+    return `${SWIFTPOS_TIMECLOCK_SCOPE_DENIED_MESSAGE} ${swiftPosTimeClockBuildSuffix(build)}`
+  }
+  return swiftPosTimeClockAuthMessage(
+    code === 'AUTH_INVALID' || code === 'AUTH_REQUIRED' ? code : null,
+  )
 }
 
 export type SwiftPosTimeClockFailureState = 'AUTH_FAILED' | 'NOT_AVAILABLE' | 'UNAVAILABLE'

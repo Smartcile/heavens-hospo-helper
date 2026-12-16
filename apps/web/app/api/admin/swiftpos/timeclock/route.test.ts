@@ -209,7 +209,8 @@ describe('GET /api/admin/swiftpos/timeclock guards + venue scope', () => {
     expect(scoped.headers.get('cache-control')).toContain('no-store')
     expect(scopedBody).toEqual({
       state: 'AUTH_FAILED',
-      error: 'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)',
+      error:
+        'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED) — SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)',
       authFailed: true,
       vendorCode: 'SCOPE_DENIED',
     })
@@ -248,6 +249,45 @@ describe('GET /api/admin/swiftpos/timeclock guards + venue scope', () => {
     expect(down.headers.get('cache-control')).toContain('no-store')
     expect(downBody.state).toBe('UNAVAILABLE')
     expect(downBody.error).toContain('COULD NOT REACH SWIFTDOSNET')
+  })
+
+  it('names the running vendor build on NOT_AVAILABLE / SCOPE_DENIED envelopes (#435)', async () => {
+    mocks.resolveSwiftPosIdentity.mockResolvedValue({ ...OK_IDENTITY, build: 'V2.2.1' })
+
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(404, 'SwiftDOSnet returned 404 Not Found'),
+    )
+    let res = await GET(request(URL_BASE))
+    let body = await res.json()
+    expect(body).toEqual({
+      state: 'NOT_AVAILABLE',
+      error:
+        'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD — BUILD V2.2.1',
+    })
+
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden', 'SCOPE_DENIED'),
+    )
+    res = await GET(request(URL_BASE))
+    body = await res.json()
+    expect(body).toEqual({
+      state: 'AUTH_FAILED',
+      error: 'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED) — BUILD V2.2.1',
+      authFailed: true,
+      vendorCode: 'SCOPE_DENIED',
+    })
+
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(401, 'SwiftDOSnet returned 401 Unauthorized', 'AUTH_INVALID'),
+    )
+    res = await GET(request(URL_BASE))
+    body = await res.json()
+    expect(body).toEqual({
+      state: 'AUTH_FAILED',
+      error: 'TIME CLOCK REJECTED THE SWIFTPOS TOKEN — CHECK OR ROTATE IT (AUTH_INVALID)',
+      authFailed: true,
+      vendorCode: 'AUTH_INVALID',
+    })
   })
 })
 
@@ -595,7 +635,8 @@ describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () 
     expect(res.headers.get('cache-control')).toContain('no-store')
     expect(body).toEqual({
       state: 'NOT_AVAILABLE',
-      error: 'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD',
+      error:
+        'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD — SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)',
     })
     expect(JSON.stringify(body)).not.toContain('COULD NOT REACH')
   })

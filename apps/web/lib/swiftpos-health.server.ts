@@ -22,15 +22,18 @@ import {
   type SwiftPosConsumerVenueRow,
 } from './swiftpos-source.server'
 import {
+  SWIFTPOS_AUTH_PROBE_PATH,
   SWIFTPOS_HEALTH_PATH,
   SWIFTPOS_STATUS_PATH,
   buildSwiftPosHealthSnapshot,
   parseLookupOptions,
+  parseSwiftPosAuthProbe,
   probeAvailable,
   summariseHealthProbe,
   summariseLookupCounts,
   swiftPosHealthState,
   unreachableSwiftPosIdentity,
+  type SwiftPosAuthProbe,
   type SwiftPosConnection,
   type SwiftPosHealthDetail,
   type SwiftPosHealthSnapshot,
@@ -105,6 +108,23 @@ async function probeHealthDetail(
     ? null
     : await fetchSwiftPosProbe(connection, SWIFTPOS_STATUS_PATH)
   return summariseHealthProbe({ health, status, now })
+}
+
+/**
+ * Best-effort diagnostic from `GET /api/auth?path=/api/timeclock` (#435).
+ * Outside the HHH contract — an older build (404), a malformed/HTML body or a
+ * failed request is `null`. It never affects `ok`, tone or gating.
+ */
+async function probeTimeclockAuthPath(
+  connection: SwiftPosConnection,
+): Promise<SwiftPosAuthProbe | null> {
+  try {
+    const probe = await fetchSwiftPosProbe(connection, SWIFTPOS_AUTH_PROBE_PATH)
+    if (!probeAvailable(probe)) return null
+    return parseSwiftPosAuthProbe(probe.body)
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -231,6 +251,7 @@ export async function checkSwiftPosVenue(
   }
 
   const health = await probeHealthDetail(connection, now)
+  const timeclockPath = await probeTimeclockAuthPath(connection)
   const snapshot = buildSwiftPosHealthSnapshot({
     checkedAt,
     baseUrl,
@@ -239,6 +260,7 @@ export async function checkSwiftPosVenue(
     latencyMs: Date.now() - startedAt,
     health,
     options: lookupOptions,
+    timeclockPath,
   })
   await cacheSnapshot(venue.id, snapshot)
 

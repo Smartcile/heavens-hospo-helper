@@ -76,12 +76,25 @@ and `/api/timeclock` (#397, paired SwiftDOSnet#64 — live Touch open clocks plu
 committed main-DB clocks in a date range).
 The connection check additionally probes **`/api/health`** (the vendor's own per-source
 freshness verdict) with **`/api/status`** (`lastSyncAt`) as the fallback.
-`/api/diagnostics` is **not** part of the HHH contract and is never called.
+For diagnostics only, additive `/api/version` fields (`build`, `loginRequired`,
+`apiTokensConfigured`, `readTokens`, `adminTokens`) are parsed and shown in
+Settings → SWIFT POS (`BUILD <build>` on the identity line, numeric
+`TOKENS: READ n / ADMIN n` counts; no labels/hashes/secrets). The connection
+check also makes one best-effort `GET /api/auth?path=/api/timeclock` probe and
+stores `PATH /api/timeclock: <PASS|SCOPE_DENIED|AUTH_REQUIRED|AUTH_INVALID>`
+(else `DIAGNOSTICS NOT AVAILABLE`) on the cached snapshot. That probe is
+outside the HHH contract, never gates data routes and never affects `ok` or
+tone. `/api/diagnostics` is **not** part of the HHH contract and is never
+called.
 
 > **Older builds:** a SwiftDOSnet build that predates `/api/health` (or answers
 > neither `/api/health` nor `/api/status`) is supported — the strip and snapshot
 > show `HEALTH: NOT AVAILABLE`, and the connection still reads as connected
-> when `/api/lookups` answers.
+> when `/api/lookups` answers. A time-clock 404 or 403 `SCOPE_DENIED` notice
+> ends with `— BUILD <build>` when the identity knows the build, else
+> `— SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)`; update SwiftDOSnet to
+> v2.2.1 or newer when the time-clock path probe is missing/404 or reports
+> `SCOPE_DENIED`.
 
 ### Identity outcomes (one brain: `parseSwiftPosVersion`)
 
@@ -115,11 +128,16 @@ stage requires `OK`.
    `GET /api/status?limit=1` (`lastSyncAt`), labelled
    `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK`; if both are absent,
    `HEALTH: NOT AVAILABLE`.
+4. best-effort diagnostic `GET /api/auth?path=%2Fapi%2Ftimeclock` — parsed to
+   `{ path, pathDecision }` and stored on the cached snapshot as
+   `timeclockPath` (older builds / 404 / non-JSON / unknown shape → `null`,
+   shown as `DIAGNOSTICS NOT AVAILABLE`).
 
-Health detail is **best-effort only** — a missing or failing `/api/health` and
-`/api/status` never makes a reachable link fail. `/api/diagnostics` is never
-called. The parser never echoes a raw vendor/ledger message; it names the
-source and its state in plain English.
+Health detail and the timeclock path diagnostic are **best-effort only** — a
+missing or failing `/api/health`, `/api/status` or `/api/auth` probe never
+makes a reachable link fail and never changes `ok` or tone. `/api/diagnostics`
+is never called. The parser never echoes a raw vendor/ledger message; it names
+the source and its state in plain English.
 
 ### Health verdict (`/api/health`)
 
@@ -661,13 +679,16 @@ status notice while local clocks still work):
   row with no clerk number is reported as `MISSING CLERK NUMBER` rather than
   dropped. `truncated.live` is surfaced (`liveTruncated`) with a truncation note.
 - **Empty / error states.** The route returns the usual friendly 400 (not
-  connected), 409 (identity blocked) and 502 (`swiftPosFailureResponse`, auth
-  message); a vendor 404 (older build without `/api/timeclock`) returns 502
-  `SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD`, and a local
-  DB/import failure returns a generic 500 (never labelled as a SwiftDOSnet
-  reachability error). The UI shows `NOT CONNECTED` / `AUTH FAILED` /
-  `UNAVAILABLE` without breaking local clocks. Empty committed data shows
-  `NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)` (Touch commit is POS key
+  connected), 409 (identity blocked) and a 200 `AUTH_FAILED` / `NOT_AVAILABLE` /
+  `UNAVAILABLE` envelope; a vendor 404 (older build without `/api/timeclock`)
+  answers `NOT_AVAILABLE` with `SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS
+  SWIFTDOSNET BUILD — BUILD <build>` (or `— SWIFTDOSNET BUILD UNKNOWN (CHECK
+  v2.2.1 OR NEWER)` when the build is unknown), and a 403 `SCOPE_DENIED` notice
+  gets the same build suffix. `AUTH_INVALID` / `AUTH_REQUIRED` copy is unchanged.
+  A local DB/import failure returns a generic 500 (never labelled as a
+  SwiftDOSnet reachability error). The UI shows `NOT CONNECTED` / `AUTH FAILED`
+  / `UNAVAILABLE` without breaking local clocks. Empty committed data shows
+  `NO LIVE CLOCKS - COMMIT IN TOUCH (POS KEY #145)` (Touch commit is POS key
   #145 + the Sales Processing Service run).
 - **Schema (additive):** `ClockSource` gains `SWIFTPOS`;
   `TimeClock.swiftPosClockId String?` with `@@unique([venueId, swiftPosClockId])`.
@@ -974,9 +995,12 @@ On the HHH node and on the venue NUC:
   one mirror pass, `HOST_BIND=0.0.0.0` for the test only.
 - HHH points at `http://host.docker.internal:5080`.
 - Identity: `MISSING` is allowed here (amber); an `OK` is better.
-- The strip shows the identity, lookups counts, the health line
-  (`HEALTH: OK — …` when `/api/health` answers; `HEALTH: NOT AVAILABLE` on a
-  build with neither endpoint) and `LAST CHECKED`; TEST CONNECTION refreshes it.
+- The strip shows the identity (including `BUILD <build>` when `/api/version`
+  reports it), lookups counts, the health line (`HEALTH: OK — …` when
+  `/api/health` answers; `HEALTH: NOT AVAILABLE` on a build with neither
+  endpoint), the diagnostic `PATH /api/timeclock` line (or `DIAGNOSTICS NOT
+  AVAILABLE`), `TOKENS: READ n / ADMIN n` when the vendor reports token counts,
+  and `LAST CHECKED`; TEST CONNECTION refreshes it.
   With a stale/unknown `/api/health` source (or only some sources unreadable)
   the strip is amber `ATTENTION`, never green; every expected source unreadable
   is red `DATA UNAVAILABLE`.

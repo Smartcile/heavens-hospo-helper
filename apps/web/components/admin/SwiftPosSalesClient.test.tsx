@@ -167,6 +167,67 @@ describe('SwiftPosSalesClient', () => {
     expect(screen.getByText('SAVE THE URL FIRST')).toBeTruthy()
   })
 
+  it('shows BUILD, the timeclock path diagnostic and token counts when present (#435)', async () => {
+    useFetch({
+      health: {
+        baseUrl: 'http://swift:5080',
+        snapshot: snapshot('OK', {
+          identity: {
+            status: 'OK',
+            service: 'SwiftDOSNet',
+            apiVersion: '1',
+            authMode: 'token',
+            build: 'V2.2.1',
+            loginRequired: true,
+            apiTokensConfigured: true,
+            readTokens: 1,
+            adminTokens: 2,
+            message: 'SWIFTDOSNET — API 1 — AUTH TOKEN — BUILD V2.2.1',
+            canProceed: true,
+          },
+          timeclockPath: { path: '/api/timeclock', pathDecision: 'PASS' },
+        }),
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('● CONNECTED')).toBeTruthy())
+    expect(screen.getByText('● CONNECTED').className).toContain('text-success')
+    expect(screen.getByText('OK — API 1 — AUTH TOKEN — BUILD V2.2.1')).toBeTruthy()
+    expect(screen.getByText('PATH /api/timeclock: PASS')).toBeTruthy()
+    expect(screen.getByText('TOKENS: READ 1 / ADMIN 2')).toBeTruthy()
+  })
+
+  it('keeps a legacy snapshot without the new keys unchanged (no BUILD/tokens, diagnostics unavailable)', async () => {
+    useFetch({ health: { baseUrl: 'http://swift:5080', snapshot: snapshot('OK') } })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('● CONNECTED')).toBeTruthy())
+    expect(screen.getByText('OK — API 1 — AUTH NONE')).toBeTruthy()
+    expect(screen.getByText('DIAGNOSTICS NOT AVAILABLE')).toBeTruthy()
+    expect(screen.queryByText(/OK — API 1 — AUTH NONE — BUILD/)).toBeNull()
+    expect(screen.queryByText(/TOKENS:/)).toBeNull()
+  })
+
+  it('does not change the health tone when the timeclock path diagnostic is SCOPE_DENIED (#435)', async () => {
+    useFetch({
+      health: {
+        baseUrl: 'http://swift:5080',
+        snapshot: snapshot('OK', {
+          timeclockPath: { path: '/api/timeclock', pathDecision: 'SCOPE_DENIED' },
+        }),
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('● CONNECTED')).toBeTruthy())
+    expect(screen.getByText('● CONNECTED').className).toContain('text-success')
+    expect(screen.getByText('PATH /api/timeclock: SCOPE_DENIED')).toBeTruthy()
+  })
+
   it('treats a PR 1 snapshot with no health key as HEALTH: NOT AVAILABLE', async () => {
     const legacy = { ...snapshot('OK') } as Record<string, unknown>
     delete legacy.health
