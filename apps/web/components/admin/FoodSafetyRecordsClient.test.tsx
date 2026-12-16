@@ -195,4 +195,44 @@ describe('FoodSafetyRecordsClient', () => {
     expect(screen.getByText(/2 RECALLS CHECKED/)).toBeDefined()
     expect(screen.getByText(/MPI LIST IS THE AUTHORITY/)).toBeDefined()
   })
+
+  it('shows curated Food Standards Code guidance in RESOURCES and the add-record modal', async () => {
+    mockFetch()
+    render(<FoodSafetyRecordsClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText('FRIDGE CHECK')
+
+    // The existing flat Code button stays, with the curated block below it.
+    expect(screen.getByText('AUSTRALIA NZ FOOD STANDARDS CODE ↗')).toBeDefined()
+    expect(screen.getByText('FOOD STANDARDS CODE - GUIDANCE ONLY')).toBeDefined()
+    expect(screen.getByText(/GUIDANCE ONLY - CHECK THE FOOD STANDARDS CODE AND YOUR VERIFIER/)).toBeDefined()
+
+    const additives = screen.getByText('ADDITIVES AND PROCESSING AIDS ↗')
+    expect(additives.getAttribute('href')).toBe('https://www.foodstandards.gov.au/consumer/additives')
+    expect(additives.getAttribute('target')).toBe('_blank')
+    expect(additives.getAttribute('rel')).toBe('noreferrer')
+    expect(screen.getByText('FOOD STANDARDS CODE LEGISLATION ↗')).toBeDefined()
+
+    fireEvent.click(screen.getByText('+ ADD RECORD'))
+    expect(await screen.findByText('ADD RECORD')).toBeDefined()
+    // Modal guidance defaults to the selected type (FRIDGE_TEMP -> TEMPERATURES).
+    expect(screen.getByText('KEEPING FOOD AT THE RIGHT TEMPERATURE ↗')).toBeDefined()
+
+    fireEvent.change(screen.getByLabelText('RECORD TYPE'), { target: { value: 'ALLERGEN_CHECK' } })
+    expect(screen.queryByText('KEEPING FOOD AT THE RIGHT TEMPERATURE ↗')).toBeNull()
+    // ALLERGEN_CHECK prepends allergen labelling + labelling, then its category links.
+    expect(screen.getByText('FOOD TRACEABILITY ↗')).toBeDefined()
+    const allergenLinks = screen.getAllByRole('link', { name: /ALLERGEN LABELLING FOR FOOD BUSINESSES/ })
+    expect(allergenLinks).toHaveLength(2) // RESOURCES general topic + modal type guidance
+    for (const link of allergenLinks) {
+      expect(link.getAttribute('href')).toBe(
+        'https://www.foodstandards.gov.au/business/labelling/allergen-labelling',
+      )
+      expect(link.getAttribute('target')).toBe('_blank')
+      expect(link.getAttribute('rel')).toBe('noreferrer')
+    }
+    expect(screen.getAllByRole('link', { name: 'LABELLING ↗' })).toHaveLength(2)
+    expect(
+      screen.getAllByText(/GUIDANCE ONLY - CHECK THE FOOD STANDARDS CODE AND YOUR VERIFIER/).length,
+    ).toBeGreaterThanOrEqual(2)
+  })
 })

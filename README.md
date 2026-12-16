@@ -670,7 +670,12 @@ their phone — the verdict is computed on the server, so nothing can be silentl
 recorded as a pass. The RECORDS tab also carries a **RECALL WATCH** panel that
 cross-checks suppliers, inventory and menu items against the live MPI
 recalled-food-products list (read-only — the MPI list is the authority) and links
-to the MPI registers and the Australia NZ Food Standards Code.
+to the MPI registers and the Australia NZ Food Standards Code. Each add/edit
+record form shows curated Food Standards Code guidance links from
+foodstandards.gov.au for the selected type under its description, and the
+RESOURCES block adds a **FOOD STANDARDS CODE - GUIDANCE ONLY** group covering
+labelling, allergen labelling, food additives, microbiological limits and Code
+legislation — guidance only; the Code and your verifier are the authority.
 
 ---
 

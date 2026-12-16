@@ -15,6 +15,7 @@ import {
   type FoodSafetyRecordType,
   type RecordFieldDef,
 } from '@/lib/food-safety-records'
+import { FOOD_STANDARDS_GUIDANCE_NOTE, guidanceForRecordType } from '@/lib/food-standards-guidance'
 
 export interface FoodSafetyRecordOption {
   id: string
@@ -115,6 +116,8 @@ export function FoodSafetyRecordFormModal({
   const previewData = useMemo(() => normalizeRecordData(type, data), [type, data])
   const liveVerdict = useMemo(() => evaluateRecordVerdict(type, previewData), [type, previewData])
   const liveSummary = useMemo(() => buildRecordSummary(type, previewData), [type, previewData])
+  // Keep the modal compact: at most three guidance links for the selected type.
+  const guidance = guidanceForRecordType(type).slice(0, 3)
 
   function changeType(next: string) {
     if (!isFoodSafetyRecordType(next)) return
@@ -241,6 +244,27 @@ export function FoodSafetyRecordFormModal({
         </div>
 
         <p className="font-mono text-2xs uppercase text-grey-light">{def.description}</p>
+
+        {guidance.length > 0 && (
+          <div className="border border-grey-mid px-3 py-2 space-y-1.5">
+            <p className="font-mono text-2xs uppercase text-grey-light">FOOD STANDARDS CODE GUIDANCE</p>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {guidance.map((topic) => (
+                <a
+                  key={topic.key}
+                  href={topic.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={topic.description}
+                  className="font-mono text-2xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white transition-colors"
+                >
+                  {topic.label} ↗
+                </a>
+              ))}
+            </div>
+            <p className="font-mono text-2xs uppercase text-warning">{FOOD_STANDARDS_GUIDANCE_NOTE}</p>
+          </div>
+        )}
 
         {def.fields.length > 0 && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 border border-grey-mid p-3">
