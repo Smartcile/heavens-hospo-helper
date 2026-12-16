@@ -52,7 +52,7 @@ export type LiveStaffTouchState = 'live' | 'snapshot' | 'unavailable' | 'unknown
 export interface LiveStaffTimeClockUnmatchedClerk {
   clerk: string
   clerkName: string | null
-  sources: ('live' | 'committed')[]
+  sources: ('live' | 'committed' | 'finished')[]
   reason: 'UNMATCHED' | 'AMBIGUOUS' | 'MISSING_CLERK'
   candidateCount: number
 }
@@ -1158,8 +1158,9 @@ function normaliseTimeClockState(raw: unknown): LiveStaffTimeClockState | null {
       const reason: LiveStaffTimeClockUnmatchedClerk['reason'] =
         reasonRaw === 'AMBIGUOUS' || reasonRaw === 'MISSING_CLERK' ? reasonRaw : 'UNMATCHED'
       const sources = Array.isArray(entry.sources)
-        ? entry.sources.filter((source): source is 'live' | 'committed' =>
-            source === 'live' || source === 'committed',
+        ? entry.sources.filter(
+            (source): source is 'live' | 'committed' | 'finished' =>
+              source === 'live' || source === 'committed' || source === 'finished',
           )
         : []
       return [

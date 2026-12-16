@@ -17,7 +17,9 @@ import type { SwiftPosVendorAuthCode } from '@/lib/swiftpos-connection'
 import {
   isSwiftPosTimeClockFailureResponse,
   SWIFTPOS_STAFF_SYNC_HREF,
+  SWIFTPOS_TIMECLOCK_FINISHED_UNSUPPORTED_MESSAGE,
   SWIFTPOS_TIMECLOCK_NO_COMMITTED_MESSAGE,
+  SWIFTPOS_TIMECLOCK_NO_FINISHED_MESSAGE,
   SWIFTPOS_TIMECLOCK_NO_LIVE_MESSAGE,
   swiftPosTimeClockAuthMessage,
   workedMinutesFromSpan,
@@ -156,6 +158,9 @@ function normalisePosPayload(
     touch: data.touch ?? { state: 'unknown', note: null },
     live: Array.isArray(data.live) ? data.live : [],
     liveTruncated: data.liveTruncated === true,
+    finished: Array.isArray(data.finished) ? data.finished : [],
+    finishedTruncated: data.finishedTruncated === true,
+    finishedSupported: data.finishedSupported === true,
     unmatchedClerks: Array.isArray(data.unmatchedClerks) ? data.unmatchedClerks : [],
     import: {
       committed: importRaw?.committed ?? 0,
@@ -746,6 +751,62 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
                   </ul>
                 )}
               </div>
+
+              {/* Finished Touch clocks awaiting commit (#445): closed at the POS
+                  but not yet committed — read-only, never imported into TimeClock. */}
+              {posData.finishedSupported === false ? (
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  {SWIFTPOS_TIMECLOCK_FINISHED_UNSUPPORTED_MESSAGE}
+                </p>
+              ) : (
+                <div>
+                  <h3 className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+                    FINISHED — AWAITING COMMIT — {posData.finished.length}
+                  </h3>
+                  {posData.finishedTruncated && (
+                    <p className="font-mono text-2xs uppercase text-warning">
+                      FINISHED CLOCK LIST TRUNCATED — SOME CLOCKED-OUT SHIFTS MAY BE MISSING.
+                    </p>
+                  )}
+                  {posData.finished.length === 0 ? (
+                    <p className="font-mono text-xs uppercase text-grey-light mt-1">
+                      {SWIFTPOS_TIMECLOCK_NO_FINISHED_MESSAGE}
+                    </p>
+                  ) : (
+                    <ul className="mt-1 divide-y divide-grey-mid border border-grey-mid">
+                      {posData.finished.map((row) => (
+                        <li
+                          key={`${row.clockingGuid ?? row.id ?? row.clerk}-${row.clockOn}`}
+                          className="px-2 py-1.5 flex flex-wrap items-center gap-x-3 gap-y-1"
+                        >
+                          <span className="font-mono text-xs text-white">
+                            {row.staffName || row.clerkName || `CLERK #${row.clerk}`}
+                          </span>
+                          <span className="font-mono text-2xs uppercase text-grey-light">
+                            CLOCK ON {row.clockOnLocal} · CLOCK OFF {row.clockOffLocal} · WORKED {fmtDuration(row.workedMinutes)}
+                          </span>
+                          {(row.locationName || row.location || row.role) && (
+                            <span className="font-mono text-2xs uppercase text-grey-light">
+                              {[row.locationName ?? row.location, row.role].filter(Boolean).join(' · ')}
+                            </span>
+                          )}
+                          {row.noGuid && (
+                            <span className="font-mono text-2xs uppercase border border-warning text-warning px-1 py-0.5">
+                              NO GUID — MAY DUPLICATE
+                            </span>
+                          )}
+                          <span className={`ml-auto font-mono text-2xs uppercase border px-1 py-0.5 ${row.source === 'snapshot' ? 'border-warning text-warning' : 'border-success/40 text-success'}`}>
+                            {row.source.toUpperCase()}
+                          </span>
+                          <span className="font-mono text-2xs uppercase border border-grey-mid text-grey-light px-1 py-0.5">
+                            AWAITING COMMIT
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
 
               {posData.live.length > 0 && posData.import.committed === 0 && posData.import.pending.length === 0 && (
                 <p className="font-mono text-2xs uppercase text-grey-light">

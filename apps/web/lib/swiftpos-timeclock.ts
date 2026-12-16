@@ -1,12 +1,16 @@
 // Pure parser + matcher for SwiftPOS time-clock data (#397).
 //
 // SwiftDOSnet `GET /api/timeclock?from=&to=` (Smartcile/SwiftDOSnet#64)
-// returns two sets behind one envelope:
+// returns two sets behind one envelope, plus an additive optional third list:
 //   - `live`      Touch / Table Tracking ClerkTimeClockTable rows with
 //                 ClockOff IS NULL (read-only; source `live` or `snapshot` when
 //                 the vendor fell back to the mirrored snapshot)
 //   - `committed` main-DB ClerkTimeClockTable rows in the date range (imported
 //                 idempotently into HOSPO `TimeClock`)
+//   - `finished`  optional (#445, paired Smartcile/SwiftDOSnet#81): Touch rows
+//                 clocked out at the POS (`ClockOff IS NOT NULL`) that are not
+//                 yet committed — read-only "awaiting commit", never imported.
+//                 Older builds omit the field (`finishedSupported: false`).
 // Timestamps are UNZONED venue-local wall-clock strings per contract §9
 // (`yyyy-MM-dd HH:mm:ss`) — never `new Date(raw)` on those strings; parse them
 // against the venue timezone instead.
@@ -25,6 +29,10 @@ import { localDateKey, localTimeParts, zonedTimeToUtc } from './weather'
 export const SWIFTPOS_TIMECLOCK_NO_LIVE_MESSAGE = 'NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)'
 export const SWIFTPOS_TIMECLOCK_NO_COMMITTED_MESSAGE =
   'NO COMMITTED CLOCKS YET — COMMIT IN TOUCH (POS KEY #145)'
+export const SWIFTPOS_TIMECLOCK_FINISHED_UNSUPPORTED_MESSAGE =
+  'CLOCKED-OUT TOUCH SHIFTS NOT REPORTED BY THIS SWIFTDOSNET BUILD'
+export const SWIFTPOS_TIMECLOCK_NO_FINISHED_MESSAGE =
+  'NO CLOCKED-OUT TOUCH SHIFTS AWAITING COMMIT.'
 export const SWIFTPOS_STAFF_SYNC_HREF = '/admin/settings?tab=swiftpos'
 export const SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE =
   'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD'
@@ -153,7 +161,11 @@ export interface SwiftPosTimeClockReport {
   salesProvider: string | null
   live: SwiftPosTimeClockRow[]
   committed: SwiftPosTimeClockRow[]
-  truncated: { live: boolean; committed: boolean }
+  /** Closed Touch rows awaiting commit (#445) — empty when unsupported. */
+  finished: SwiftPosTimeClockRow[]
+  truncated: { live: boolean; committed: boolean; finished: boolean }
+  /** False when the vendor build does not report `finished` at all (#445). */
+  finishedSupported: boolean
 }
 
 // ── Tolerant field readers ─────────────────────────────────────────────
@@ -279,7 +291,9 @@ export function parseTimeClockReport(raw: unknown): SwiftPosTimeClockReport {
       salesProvider: null,
       live: [],
       committed: [],
-      truncated: { live: false, committed: false },
+      finished: [],
+      truncated: { live: false, committed: false, finished: false },
+      finishedSupported: false,
     }
   }
   const get = reader(root)
@@ -292,6 +306,11 @@ export function parseTimeClockReport(raw: unknown): SwiftPosTimeClockReport {
 
   const live = parseRows(get('live'), 'live')
   const committed = parseRows(get('committed'), 'committed')
+  // `finished` is additive (#445, paired SwiftDOSnet#81): older builds omit the
+  // field entirely. A present array (even empty) means the build supports it.
+  const rawFinished = get('finished')
+  const finishedSupported = Array.isArray(rawFinished)
+  const finished = parseRows(rawFinished, 'live')
 
   const rawState = text(tget('state'))?.toLowerCase()
   let touchState: SwiftPosTouchState =
@@ -307,17 +326,30 @@ export function parseTimeClockReport(raw: unknown): SwiftPosTimeClockReport {
 
   const truncatedRaw = get('truncated')
   const truncatedRecord = asRecord(truncatedRaw)
-  let truncated: { live: boolean; committed: boolean }
+  let truncated: { live: boolean; committed: boolean; finished: boolean }
   if (truncatedRecord) {
     const tr = reader(truncatedRecord)
-    truncated = { live: flag(tr('live')), committed: flag(tr('committed')) }
+    truncated = {
+      live: flag(tr('live')),
+      committed: flag(tr('committed')),
+      finished: flag(tr('finished')),
+    }
   } else if (typeof truncatedRaw === 'boolean') {
-    truncated = { live: truncatedRaw, committed: truncatedRaw }
+    truncated = { live: truncatedRaw, committed: truncatedRaw, finished: truncatedRaw }
   } else {
-    truncated = { live: false, committed: false }
+    truncated = { live: false, committed: false, finished: false }
   }
 
-  return { touchState, touchNote, salesProvider, live, committed, truncated }
+  return {
+    touchState,
+    touchNote,
+    salesProvider,
+    live,
+    committed,
+    finished,
+    truncated,
+    finishedSupported,
+  }
 }
 
 // ── Wall-clock ↔ venue-local time ──────────────────────────────────────
@@ -436,14 +468,27 @@ export function normaliseClerkCode(value: string | null | undefined): string | n
 const EMPTY_GUID_RE = /^0{8}-0{4}-0{4}-0{4}-0{12}$/
 
 /**
+ * Lowercased `ClockingGUID` when present, non-empty and not the all-zero GUID;
+ * null otherwise. This is the only identity that is safe to compare across
+ * Touch and committed/local databases (#445) — vendor `ID` values do not.
+ */
+export function nonEmptyClockingGuid(
+  row: Pick<SwiftPosTimeClockRow, 'clockingGuid'>,
+): string | null {
+  const guid = typeof row.clockingGuid === 'string' ? row.clockingGuid.trim().toLowerCase() : ''
+  if (guid && !EMPTY_GUID_RE.test(guid)) return guid
+  return null
+}
+
+/**
  * Stable import key: `ClockingGUID` (lowercased) when present and non-empty,
  * else the vendor `ID` when absent. Null when neither exists.
  */
 export function clockingKey(
   row: Pick<SwiftPosTimeClockRow, 'clockingGuid' | 'id'>,
 ): string | null {
-  const guid = typeof row.clockingGuid === 'string' ? row.clockingGuid.trim().toLowerCase() : ''
-  if (guid && !EMPTY_GUID_RE.test(guid)) return guid
+  const guid = nonEmptyClockingGuid(row)
+  if (guid) return guid
   const id = typeof row.id === 'string' ? row.id.trim() : ''
   return id || null
 }
@@ -520,13 +565,45 @@ export interface SwiftPosLiveClock {
   roleId: string | null
 }
 
+export type SwiftPosUnmatchedSource = 'live' | 'committed' | 'finished'
+
 export interface SwiftPosUnmatchedClerk {
   clerk: string
   clerkName: string | null
-  sources: ('live' | 'committed')[]
+  sources: SwiftPosUnmatchedSource[]
   reason: 'UNMATCHED' | 'AMBIGUOUS' | 'MISSING_CLERK'
   /** Number of staff carrying the same `swiftPosId` when AMBIGUOUS. */
   candidateCount: number
+}
+
+/**
+ * A Touch clock that was clocked out at the POS but is not yet committed to
+ * the main database (#445). Display-only: never imported into HOSPO.
+ */
+export interface SwiftPosFinishedClock {
+  /** Touch `ID` (display only — never compared with committed/local ids). */
+  id: string | null
+  clockingGuid: string | null
+  source: 'live' | 'snapshot'
+  clerk: string
+  clerkName: string | null
+  staffId: string
+  staffName: string
+  /** ISO instant of clock-on (venue wall clock resolved to UTC). */
+  clockOn: string
+  /** ISO instant of clock-off (venue wall clock resolved to UTC). */
+  clockOff: string
+  clockOnLocal: string
+  clockOffLocal: string
+  breaksMinutes: number
+  /** Paid minutes for the closed span, same NZ break rule as the payslip. */
+  workedMinutes: number
+  location: string | null
+  locationName: string | null
+  role: string | null
+  roleId: string | null
+  /** No usable ClockingGUID — dedupe used clerk + clockOn; may duplicate. */
+  noGuid: boolean
 }
 
 export interface SwiftPosCommittedClockCandidate {
@@ -582,6 +659,10 @@ export interface SwiftPosTimeClockClassification {
   committed: SwiftPosCommittedClockCandidate[]
   /** Matched committed rows with no ClockOff yet — reported, not imported. */
   pendingCommitted: SwiftPosPendingImportRow[]
+  /** Closed Touch rows awaiting commit — read-only, never imported (#445). */
+  finished: SwiftPosFinishedClock[]
+  /** False when the vendor build did not report `finished` (#445). */
+  finishedSupported: boolean
   unmatchedClerks: SwiftPosUnmatchedClerk[]
   invalidCommitted: SwiftPosInvalidCommittedRow[]
   duplicatesDropped: number
@@ -619,12 +700,16 @@ export interface ClassifyTimeClockArgs {
 }
 
 /**
- * Match live + committed rows to HOSPO staff, resolve wall-clock times,
- * filter committed rows to the chosen venue-local date range, and collect
- * unmatched / ambiguous clerks plus invalid committed rows.
+ * Match live + committed + finished rows to HOSPO staff, resolve wall-clock
+ * times, filter committed rows to the chosen venue-local date range, and
+ * collect unmatched / ambiguous clerks plus invalid committed rows.
  *
  * Live open clocks are NOT date-clipped (an overnight open shift from
- * yesterday still shows on shift now).
+ * yesterday still shows on shift now). Finished Touch rows (#445) use the
+ * overlap rule — included when clock-on OR clock-off falls in the range —
+ * and are deduped against committed rows by ClockingGUID (or clerk + clockOn
+ * when the Touch row has no GUID). Local `TimeClock.swiftPosClockId` dedupe is
+ * applied by the server after its local lookup via `filterFinishedAgainstLocal`.
  */
 export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTimeClockClassification {
   const { report, staff, timezone, from, to, now } = args
@@ -638,7 +723,7 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
 
   const recordUnmatched = (
     row: SwiftPosTimeClockRow,
-    kind: 'live' | 'committed',
+    kind: SwiftPosUnmatchedSource,
     match: ClerkMatchResult,
   ) => {
     const code = normaliseClerkCode(row.clerk)
@@ -666,7 +751,7 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
     }
   }
 
-  const recordMissingClerk = (row: SwiftPosTimeClockRow, kind: 'live' | 'committed') => {
+  const recordMissingClerk = (row: SwiftPosTimeClockRow, kind: SwiftPosUnmatchedSource) => {
     const identity =
       row.id ?? row.clockingGuid ?? row.clockOn ?? row.clerkName ?? String(unmatched.size)
     const key = `${kind}:missing:${identity}`
@@ -838,17 +923,133 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
     })
   }
 
+  // Finished Touch clocks (#445): closed at the POS but not yet committed.
+  // Dedupe against committed rows by ClockingGUID (all committed rows,
+  // including pending/invalid). A row with no usable GUID falls back to
+  // normalised clerk + clock-on wall-clock equality and is flagged `noGuid`.
+  // Never compare Touch `id` with committed ids — they come from different
+  // databases.
+  const committedGuids = new Set<string>()
+  const committedClerkStamps = new Set<string>()
+  for (const row of report.committed) {
+    const guid = nonEmptyClockingGuid(row)
+    if (guid) committedGuids.add(guid)
+    const clerkCode = normaliseClerkCode(row.clerk)
+    if (clerkCode) {
+      const clockIn = parseWallClockInstant(row.clockOn, timezone)
+      if (clockIn) committedClerkStamps.add(`${clerkCode}|${clockIn.getTime()}`)
+    }
+  }
+
+  const finished: SwiftPosFinishedClock[] = []
+  const seenFinishedGuids = new Set<string>()
+  const seenFinishedStamps = new Set<string>()
+  for (const row of report.finished) {
+    if (!row.clockOff) continue // finished rows are closed by definition
+    const clockOn = parseWallClockInstant(row.clockOn, timezone)
+    const clockOff = parseWallClockInstant(row.clockOff, timezone)
+    if (!clockOn || !clockOff) continue
+    const onDay = venueDayKey(clockOn, timezone)
+    const offDay = venueDayKey(clockOff, timezone)
+    // Overlap rule: include when either endpoint's venue-local day falls in
+    // the selected range, so overnight shifts (in yesterday, out today) show.
+    if (onDay > to || offDay < from) continue
+
+    const guid = nonEmptyClockingGuid(row)
+    const clerkCode = normaliseClerkCode(row.clerk)
+    const stampKey = clerkCode ? `${clerkCode}|${clockOn.getTime()}` : null
+    if (guid) {
+      if (committedGuids.has(guid) || seenFinishedGuids.has(guid)) continue
+      seenFinishedGuids.add(guid)
+    } else if (stampKey) {
+      if (committedClerkStamps.has(stampKey) || seenFinishedStamps.has(stampKey)) continue
+      seenFinishedStamps.add(stampKey)
+    }
+
+    const match = matchClerkCode(index, row.clerk)
+    if (match.status !== 'MATCHED') {
+      if (match.status === 'NO_CLERK') recordMissingClerk(row, 'finished')
+      else recordUnmatched(row, 'finished', match)
+      continue
+    }
+
+    const breaksMinutes = breakMinutesFromPairs(row.breaks, timezone)
+    const spanMinutes = Math.max(0, Math.round((clockOff.getTime() - clockOn.getTime()) / 60000))
+    finished.push({
+      id: row.id,
+      clockingGuid: row.clockingGuid,
+      source: row.source === 'snapshot' ? 'snapshot' : 'live',
+      clerk: row.clerk?.trim() || '',
+      clerkName: row.clerkName,
+      staffId: match.staff.id,
+      staffName: staffDisplayName(match.staff),
+      clockOn: clockOn.toISOString(),
+      clockOff: clockOff.toISOString(),
+      clockOnLocal: formatVenueHm(clockOn, timezone),
+      clockOffLocal: formatVenueHm(clockOff, timezone),
+      breaksMinutes,
+      workedMinutes: workedMinutesFromSpan(spanMinutes, breaksMinutes),
+      location: row.location,
+      locationName: row.locationName,
+      role: row.role,
+      roleId: row.roleId,
+      noGuid: !guid,
+    })
+  }
+  finished.sort(
+    (a, b) =>
+      b.clockOff.localeCompare(a.clockOff) ||
+      b.clockOn.localeCompare(a.clockOn) ||
+      a.staffName.localeCompare(b.staffName),
+  )
+
   const unmatchedClerks = [...unmatched.values()].sort((a, b) => a.clerk.localeCompare(b.clerk))
 
   return {
     live,
     committed,
     pendingCommitted,
+    finished,
+    finishedSupported: report.finishedSupported,
     unmatchedClerks,
     invalidCommitted,
     duplicatesDropped,
     rowsOutsideRange,
   }
+}
+
+/** Lowercased GUID lookup keys for finished rows (never Touch `id`). */
+export function finishedClockingKeys(
+  rows: readonly Pick<SwiftPosFinishedClock, 'clockingGuid'>[],
+): string[] {
+  const keys = new Set<string>()
+  for (const row of rows) {
+    const guid = nonEmptyClockingGuid(row)
+    if (guid) keys.add(guid)
+  }
+  return [...keys]
+}
+
+/**
+ * Drop finished Touch rows that are already imported locally (an existing
+ * local `TimeClock.swiftPosClockId`). Only a real ClockingGUID can match —
+ * Touch `id` and local/committed ids come from different databases (#445).
+ */
+export function filterFinishedAgainstLocal(
+  finished: readonly SwiftPosFinishedClock[],
+  localClockKeys: Iterable<string>,
+): SwiftPosFinishedClock[] {
+  const keys = new Set<string>()
+  for (const key of localClockKeys) {
+    const value = typeof key === 'string' ? key.trim().toLowerCase() : ''
+    if (value) keys.add(value)
+  }
+  if (keys.size === 0) return [...finished]
+  return finished.filter((row) => {
+    const guid = nonEmptyClockingGuid(row)
+    if (!guid) return true
+    return !keys.has(guid)
+  })
 }
 
 // ── Idempotent import planner ──────────────────────────────────────────
@@ -1054,6 +1255,11 @@ export interface SwiftPosTimeClockResponse {
   touch: { state: SwiftPosTouchState; note: string | null }
   live: SwiftPosLiveClock[]
   liveTruncated: boolean
+  /** Closed Touch rows awaiting commit — read-only, never imported (#445). */
+  finished: SwiftPosFinishedClock[]
+  finishedTruncated: boolean
+  /** False when the vendor build does not report `finished` (#445). */
+  finishedSupported: boolean
   unmatchedClerks: SwiftPosUnmatchedClerk[]
   import: SwiftPosTimeClockImportSummary
 }

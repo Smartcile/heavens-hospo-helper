@@ -718,6 +718,142 @@ describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () 
   })
 })
 
+describe('GET /api/admin/swiftpos/timeclock finished Touch clocks awaiting commit (#445)', () => {
+  const FINISHED_REPORT = parseTimeClockReport({
+    sources: { touch: { state: 'live', note: null } },
+    live: [],
+    committed: [],
+    finished: [
+      {
+        id: 51,
+        clockingGuid: 'GUID-FIN-1',
+        clerk: 17,
+        clerkName: 'Jane Doe',
+        clockOn: '2026-12-15 22:00:00',
+        clockOff: '2026-12-16 06:30:00',
+        breaks: [{ start: '2026-12-16 02:00:00', end: '2026-12-16 02:30:00' }],
+        location: 1,
+        locationName: 'MAIN BAR',
+        role: 'BARISTA',
+      },
+      {
+        id: 52,
+        clockingGuid: null,
+        clerk: 18,
+        clockOn: '2026-12-16 09:00:00',
+        clockOff: '2026-12-16 12:00:00',
+      },
+    ],
+    truncated: { live: false, committed: false, finished: true },
+  })
+
+  it('returns read-only finished rows with truncation, flags no-GUID rows and never imports them', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(FINISHED_REPORT)
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.finishedSupported).toBe(true)
+    expect(body.finishedTruncated).toBe(true)
+    expect(body.finished.map((row: { id: string }) => row.id)).toEqual(['52', '51'])
+    expect(body.finished[0]).toMatchObject({
+      staffId: 's2',
+      staffName: 'JOHN SMITH',
+      source: 'live',
+      clockOnLocal: '09:00',
+      clockOffLocal: '12:00',
+      workedMinutes: 180,
+      noGuid: true,
+    })
+    expect(body.finished[1]).toMatchObject({
+      staffId: 's1',
+      staffName: 'JANE DOE',
+      clockOnLocal: '22:00',
+      clockOffLocal: '06:30',
+      breaksMinutes: 30,
+      locationName: 'MAIN BAR',
+      role: 'BARISTA',
+      noGuid: false,
+    })
+    expect(body.import).toMatchObject({ committed: 0, created: 0, updated: 0, unchanged: 0 })
+    expect(mocks.prisma.timeClock.create).not.toHaveBeenCalled()
+    expect(mocks.prisma.timeClock.update).not.toHaveBeenCalled()
+    expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
+    // Only the real GUID is looked up locally — never a Touch id.
+    expect(mocks.prisma.timeClock.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { venueId: 'A', swiftPosClockId: { in: ['guid-fin-1'] } },
+      }),
+    )
+  })
+
+  it('suppresses a finished row whose ClockingGUID already exists as a local TimeClock.swiftPosClockId', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        finished: [
+          {
+            id: 51,
+            clockingGuid: 'GUID-LOCAL',
+            clerk: 17,
+            clockOn: '2026-12-16 08:00:00',
+            clockOff: '2026-12-16 12:00:00',
+          },
+          {
+            id: 9001,
+            clerk: 18,
+            clockOn: '2026-12-16 09:00:00',
+            clockOff: '2026-12-16 13:00:00',
+          },
+        ],
+      }),
+    )
+    mocks.prisma.timeClock.findMany.mockResolvedValueOnce([
+      {
+        id: 'tc-local',
+        swiftPosClockId: 'guid-local',
+        approvalStatus: 'PENDING',
+        deletedAt: null,
+        clockOut: new Date('2026-12-16T00:00:00.000Z'),
+        breaksMinutes: 0,
+        note: null,
+        isActive: false,
+      },
+    ])
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(mocks.prisma.timeClock.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { venueId: 'A', swiftPosClockId: { in: ['guid-local'] } },
+      }),
+    )
+    // Only the no-GUID row remains (and is not matched against the local key
+    // by its Touch id).
+    expect(body.finished).toHaveLength(1)
+    expect(body.finished[0]).toMatchObject({ id: '9001', noGuid: true })
+    expect(mocks.prisma.timeClock.create).not.toHaveBeenCalled()
+  })
+
+  it('still answers 200 with finishedSupported=false when the vendor build omits `finished`', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({ sources: { touch: { state: 'live' } }, live: [], committed: [] }),
+    )
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.finished).toEqual([])
+    expect(body.finishedTruncated).toBe(false)
+    expect(body.finishedSupported).toBe(false)
+    expect(body.import).toMatchObject({ committed: 0, created: 0, updated: 0, unchanged: 0 })
+    expect(mocks.prisma.timeClock.findMany).not.toHaveBeenCalled()
+  })
+})
+
 describe('GET /api/admin/swiftpos/timeclock vendor cache', () => {
   it('serves a repeated read from cache with original fetchedAt, still runs guards, and ?refresh=1 bypasses', async () => {
     const first = await GET(request(URL_BASE))
