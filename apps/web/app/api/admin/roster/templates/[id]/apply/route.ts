@@ -8,6 +8,7 @@ import { writeShiftWeek, type DraftShiftData } from '@/lib/roster-week.server'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { guardAccess } from '@/lib/permissions'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 interface Params {
   params: { id: string }
@@ -45,7 +46,7 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   const [staff, positions] = await Promise.all([
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null, isActive: true },
+      where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: { id: true, departmentId: true },
     }),
     prisma.position.findMany({ where: { venueId, deletedAt: null }, select: { id: true } }),

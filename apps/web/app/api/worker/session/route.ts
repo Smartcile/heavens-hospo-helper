@@ -6,6 +6,7 @@ import {
   workerSessionRefreshIntervalMs,
 } from '@/lib/worker-session-timeout'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 // Tells the worker session guard which venue timeout to honour. The guard is
 // the only client-side owner of the idle timer; this route lets it read the
@@ -32,6 +33,7 @@ export async function GET() {
       id: session.staffId,
       deletedAt: null,
       isActive: true,
+      ...operationalStaffWhere(),
       ...staffVenueAccessWhere([session.venueId], sourceVenueIds),
     },
     select: { id: true },

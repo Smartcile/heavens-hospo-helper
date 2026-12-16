@@ -9,6 +9,7 @@ import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
 import { shiftDay } from '@/lib/date-nav'
 import { loadSeriesSummaries, mapAvailabilityEntry } from '@/lib/availability.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import {
   LOCKED_ROWS_CAP,
   LOCK_EVENTS_CAP,
@@ -99,7 +100,7 @@ export async function GET(req: NextRequest) {
 
   const [venueStaff, rawRows, rawEvents] = await Promise.all([
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null },
+      where: { venueId, deletedAt: null, ...operationalStaffWhere() },
       select: { id: true, firstName: true, lastName: true },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
     }),
@@ -128,7 +129,9 @@ export async function GET(req: NextRequest) {
   // Names for staff rows, lock actors and event actors — one lookup each, never
   // a per-row query.
   const actorIds = [...new Set([
+    ...rawRows.map((row) => row.staffId),
     ...rawRows.map((row) => row.lockedById).filter((id): id is string => !!id),
+    ...rawEvents.map((event) => event.staffId),
     ...rawEvents.map((event) => event.actorId).filter((id): id is string => !!id),
   ])]
   const actorRows = actorIds.length > 0

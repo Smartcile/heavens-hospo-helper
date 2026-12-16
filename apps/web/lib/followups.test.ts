@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  staff: { findMany: vi.fn() },
   taskGuide: { findMany: vi.fn() },
   guideCompletion: { findMany: vi.fn() },
   task: { findUnique: vi.fn(), findMany: vi.fn() },
@@ -52,6 +53,16 @@ describe('followups', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.venue.findFirst.mockResolvedValue({ id: 'v1', timezone: 'Pacific/Auckland' })
+    mocks.staff.findMany.mockImplementation(async ({ where }: { where: { id?: { in?: string[] }; workProfile?: string } }) => {
+      const people = [
+        { id: 's1', workProfile: 'OPERATIONAL' },
+        { id: 's2', workProfile: 'OPERATIONAL' },
+        { id: 'adm', workProfile: 'ADMIN_ONLY' },
+      ]
+      return people
+        .filter((p) => (!where.id?.in || where.id.in.includes(p.id)) && (!where.workProfile || p.workProfile === where.workProfile))
+        .map((p) => ({ id: p.id }))
+    })
     mocks.task.findMany.mockResolvedValue([dailyTask()])
     mocks.taskCompletion.findMany.mockResolvedValue([])
     mocks.taskProgress.findMany.mockResolvedValue([])
@@ -173,6 +184,23 @@ describe('followups', () => {
 
       expect(created).toBe(0)
       expect(mocks.followUp.upsert).not.toHaveBeenCalled()
+    })
+
+    it('skips tasks assigned to an ADMIN_ONLY profile (#421)', async () => {
+      mocks.task.findMany.mockResolvedValue([
+        dailyTask({ id: 't2', assignedToStaffId: 'adm' }),
+      ])
+
+      const created = await generateVenueFollowUps('v1')
+
+      expect(created).toBe(0)
+      expect(mocks.staff.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ workProfile: 'OPERATIONAL' }),
+        }),
+      )
+      expect(mocks.followUp.upsert).not.toHaveBeenCalled()
+      expect(mocks.guideAssignment.upsert).not.toHaveBeenCalled()
     })
 
     it('treats a legacy null progressDate as stale', async () => {

@@ -35,6 +35,7 @@ type StaffRow = {
   role: string
   isActive: boolean
   deletedAt: Date | null
+  workProfile?: string
   staffVenues: { venueId: string; deletedAt?: Date | null }[]
 }
 
@@ -49,6 +50,7 @@ function setStaff(overrides: Partial<StaffRow> = {}) {
     role: 'STAFF',
     isActive: true,
     deletedAt: null,
+    workProfile: 'OPERATIONAL',
     staffVenues: [],
     ...overrides,
   }
@@ -89,44 +91,38 @@ beforeEach(() => {
   // cases (inactive / deleted / wrong venue / revoked link / source gate off)
   // really exercise the where clause rather than a blanket null.
   mocks.staffFindFirst.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
-    if (!staffRow || staffRow.id !== where.id) return null
-    if (where.deletedAt === null && staffRow.deletedAt !== null) return null
-    if (where.isActive === true && !staffRow.isActive) return null
+    const row = staffRow
+    if (!row || row.id !== where.id) return null
+    if (where.deletedAt === null && row.deletedAt !== null) return null
+    if (where.isActive === true && !row.isActive) return null
+    if (where.workProfile && row.workProfile !== where.workProfile) return null
 
     const or = (where.OR ?? []) as Record<string, unknown>[]
-    const homeFilter = or.find((c) => 'venueId' in c)?.venueId as
-      | string
-      | { in?: string[] }
-      | undefined
-    const shared = or.find((c) => 'staffVenues' in c)?.staffVenues as
-      | {
-          some?: {
-            venueId?: string | { in?: string[] }
-            deletedAt?: Date | null
-            staff?: { venueId?: string | { in?: string[] } }
-          }
-        }
-      | undefined
-    const some = shared?.some
-    const targetFilter = some?.venueId
-    const sourceFilter = some?.staff?.venueId
-    const matches = (filter: string | { in?: string[] } | undefined, id: string) => {
+    const matches = (filter: unknown, id: string) => {
       if (filter === undefined) return false
       if (typeof filter === 'string') return id === filter
-      return (filter.in ?? []).includes(id)
+      if (filter && typeof filter === 'object' && 'in' in filter) {
+        return ((filter as { in?: string[] }).in ?? []).includes(id)
+      }
+      return false
     }
-    const sourceOk = sourceFilter === undefined || matches(sourceFilter, staffRow.venueId)
-    const linked =
-      matches(homeFilter, staffRow.venueId) ||
-      (targetFilter !== undefined &&
-        sourceOk &&
-        staffRow.staffVenues.some(
-          (v) =>
-            matches(targetFilter, v.venueId) &&
-            !(some?.deletedAt === null && v.deletedAt != null),
-        ))
+    const linked = or.some((branch) => {
+      const homeFilter = branch.venueId
+      if (homeFilter !== undefined) return matches(homeFilter, row.venueId)
+      const some = (branch.staffVenues as { some?: {
+        venueId?: unknown
+        deletedAt?: Date | null
+        staff?: { venueId?: unknown; workProfile?: string }
+      } } | undefined)?.some
+      if (!some || !matches(some.venueId, session().venueId)) return false
+      if (some.staff?.workProfile === 'ADMIN_ONLY' && row.workProfile !== 'ADMIN_ONLY') return false
+      if (some.staff?.venueId !== undefined && !matches(some.staff.venueId, row.venueId)) return false
+      return row.staffVenues.some(
+        (v) => matches(some.venueId, v.venueId) && !(some.deletedAt === null && v.deletedAt != null),
+      )
+    })
 
-    return linked ? staffRow : null
+    return linked ? row : null
   })
 })
 
@@ -178,6 +174,14 @@ describe.each([
     const res = await call()
     expect(res.status).toBe(401)
     expect(mocks.clearWorkerSessionCookie).toHaveBeenCalled()
+  })
+
+  it('returns 401 for a staff member switched to ADMIN_ONLY (#421)', async () => {
+    setStaff({ workProfile: 'ADMIN_ONLY' })
+    const res = await call()
+    expect(res.status).toBe(401)
+    expect(mocks.clearWorkerSessionCookie).toHaveBeenCalled()
+    expect(mocks.createWorkerSession).not.toHaveBeenCalled()
   })
 })
 

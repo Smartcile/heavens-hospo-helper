@@ -7,6 +7,7 @@ import { resolveClockPosition } from '@/lib/clock-position.server'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { shiftDay } from '@/lib/date-nav'
 import { zonedTimeToUtc } from '@/lib/weather'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
 
@@ -122,9 +123,12 @@ export async function POST(req: Request) {
   }
   const venueId = scoped.venueId
 
-  const staff = await prisma.staff.findUnique({ where: { id: staffId }, select: { venueId: true } })
+  const staff = await prisma.staff.findUnique({ where: { id: staffId }, select: { venueId: true, workProfile: true } })
   if (!staff || staff.venueId !== venueId) {
     return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
+  }
+  if (!isOperationalWorkProfile(staff.workProfile)) {
+    return NextResponse.json({ error: 'ADMIN ACCESS ONLY PROFILES ARE NOT ROSTERED' }, { status: 400 })
   }
 
   const clockInDate = new Date(clockIn)

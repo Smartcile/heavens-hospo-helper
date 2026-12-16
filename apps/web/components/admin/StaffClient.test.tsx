@@ -65,6 +65,65 @@ describe('StaffClient — generated floor PIN', () => {
     expect(screen.getByText(/GENERATED PIN:/).textContent).toContain(input.value)
   })
 
+  it('shows the ADMIN ACCESS badge, shared venue chips and the profile filter (#421)', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/staff')) {
+        return jsonResponse([
+          { ...STAFF, workProfile: 'OPERATIONAL' },
+          {
+            ...STAFF,
+            id: 's2',
+            firstName: 'BEA',
+            lastName: 'HORAN',
+            role: 'MANAGER',
+            workProfile: 'ADMIN_ONLY',
+            venueId: 'v2',
+            venue: { id: 'v2', name: 'HOME VENUE' },
+            staffVenues: [{ venueId: 'v1', venue: { id: 'v1', name: 'MAIN' } }],
+          },
+        ])
+      }
+      if (url.startsWith('/api/admin/venues')) {
+        return jsonResponse([{ id: 'v1', name: 'MAIN' }, { id: 'v2', name: 'HOME VENUE' }])
+      }
+      if (url.startsWith('/api/admin/positions')) return jsonResponse([])
+      return jsonResponse([])
+    })
+
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('SMITH, JANE')
+    // Filter button + the ADMIN_ONLY row badge.
+    expect(screen.getAllByText('ADMIN ACCESS').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('+ MAIN')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'ADMIN ACCESS' }))
+    expect(screen.queryByText('SMITH, JANE')).toBeNull()
+    expect(screen.getByText('HORAN, BEA')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'OPERATIONAL' }))
+    expect(screen.getByText('SMITH, JANE')).toBeTruthy()
+    expect(screen.queryByText('HORAN, BEA')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'ALL' }))
+    expect(screen.getByText('SMITH, JANE')).toBeTruthy()
+    expect(screen.getByText('HORAN, BEA')).toBeTruthy()
+  })
+
+  it('hides operational fields in the NEW STAFF modal when ADMIN ACCESS ONLY is selected (#421)', async () => {
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('SMITH, JANE')
+    fireEvent.click(screen.getByRole('button', { name: '+ NEW STAFF' }))
+
+    expect(screen.getByText('ROSTER HOURS PER WEEK')).toBeTruthy()
+    fireEvent.change(screen.getByDisplayValue('OPERATIONAL'), { target: { value: 'ADMIN_ONLY' } })
+    expect(screen.queryByText('ROSTER HOURS PER WEEK')).toBeNull()
+    expect(screen.queryByText('NZ PAYROLL')).toBeNull()
+    expect(screen.queryByText('Department')).toBeNull()
+    expect(screen.getByText(/ADMIN PANEL ONLY — NOT ROSTERED/)).toBeTruthy()
+    expect(screen.getByText('STAFF SYNC IDS')).toBeTruthy()
+  })
+
   it('labels shared staff with their home venue and keeps them read-only for a receiving manager (#423)', async () => {
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input)

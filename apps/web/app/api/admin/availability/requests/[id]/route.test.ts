@@ -3,6 +3,7 @@ import type { NextRequest } from 'next/server'
 
 const { db, getServerSession, guardAccess, getManagerVenueId, applyEditRequest, discardEditRequest, markEditRequestApplied } = vi.hoisted(() => ({
   db: {
+    staff: { findFirst: vi.fn() },
     availabilityEditRequest: {
       findUnique: vi.fn(),
     },
@@ -38,6 +39,7 @@ beforeEach(() => {
   })
   guardAccess.mockResolvedValue(null)
   getManagerVenueId.mockReturnValue('v1')
+  db.staff.findFirst.mockResolvedValue({ workProfile: 'OPERATIONAL' })
   db.availabilityEditRequest.findUnique.mockResolvedValue({
     id: 'r1',
     venueId: 'v1',
@@ -88,6 +90,22 @@ describe('POST /api/admin/availability/requests/[id] APPLY', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ success: true, skipped: ['2026-10-15'], wrote: 2 })
+  })
+})
+
+describe('POST /api/admin/availability/requests/[id] admin-only target', () => {
+  it('rejects a request for an ADMIN_ONLY profile with a 400 (#421)', async () => {
+    db.availabilityEditRequest.findUnique.mockResolvedValue({
+      id: 'r1',
+      venueId: 'v1',
+      staffId: 'adm',
+      deletedAt: null,
+      status: 'PENDING',
+    })
+    db.staff.findFirst.mockResolvedValue({ workProfile: 'ADMIN_ONLY' })
+    const res = await POST(req({ action: 'APPLY' }), params)
+    expect(res.status).toBe(400)
+    expect(applyEditRequest).not.toHaveBeenCalled()
   })
 })
 

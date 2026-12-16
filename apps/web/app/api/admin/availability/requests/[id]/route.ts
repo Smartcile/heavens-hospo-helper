@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { applyEditRequest, discardEditRequest, markEditRequestApplied } from '@/lib/availability.server'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 // Apply, discard or mark applied a worker's edit request to an approved
 // availability day or series. APPLY executes the stored plan with manager
@@ -31,6 +32,18 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const managerVenueId = getManagerVenueId(session, req)
   if (managerVenueId && request.venueId !== managerVenueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  // #421: an ADMIN_ONLY profile is not rostered — its availability requests
+  // cannot be applied or resolved.
+  if (request.staffId) {
+    const staff = await prisma.staff.findFirst({
+      where: { id: request.staffId, deletedAt: null },
+      select: { workProfile: true },
+    })
+    if (staff && !isOperationalWorkProfile(staff.workProfile)) {
+      return NextResponse.json({ error: 'ADMIN ACCESS ONLY PROFILES ARE NOT ROSTERED' }, { status: 400 })
+    }
   }
 
   if (action === 'APPLY') {

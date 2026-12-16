@@ -7,6 +7,7 @@ import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { useDirty } from '@/lib/use-dirty'
 import { generateStaffPin } from '@/lib/secret-codes'
+import { normaliseWorkProfile, WORK_PROFILE_LABELS } from '@/lib/staff-profile'
 
 interface Department { id: string; name: string; venueId: string }
 interface Section { id: string; name: string; venueId: string; departmentId: string }
@@ -14,6 +15,7 @@ interface Venue { id: string; name: string }
 
 interface StaffData {
   id: string; firstName: string; lastName: string; email: string | null; role: string
+  workProfile?: string | null
   venueId: string; departmentId: string | null
   hourlyRate: number | null; employmentType: string | null
   outcomeReasonPolicy?: string | null
@@ -34,6 +36,11 @@ const ROLE_OPTIONS = [
   { value: 'STAFF', label: 'STAFF' },
   { value: 'MANAGER', label: 'MANAGER' },
   { value: 'ADMIN', label: 'ADMIN' },
+]
+
+const WORK_PROFILE_OPTIONS = [
+  { value: 'OPERATIONAL', label: WORK_PROFILE_LABELS.OPERATIONAL },
+  { value: 'ADMIN_ONLY', label: WORK_PROFILE_LABELS.ADMIN_ONLY },
 ]
 
 const TAX_CODE_OPTIONS = ['M', 'M SL', 'S', 'S SL', 'SB', 'SB SL', 'SH', 'SH SL', 'ST', 'ST SL', 'CAE', 'CAE SL'].map((c) => ({ value: c, label: c }))
@@ -119,6 +126,8 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
   }
 
   const isWebUser = staff ? (staff.role === 'ADMIN' || staff.role === 'MANAGER') : false
+  const workProfile = normaliseWorkProfile(staff?.workProfile)
+  const isAdminAccess = workProfile === 'ADMIN_ONLY'
   // Credential changes for a web-login profile are ADMIN-only (the server
   // refuses a manager resetting a peer/admin password or PIN). Managers can
   // still manage a floor STAFF PIN.
@@ -146,6 +155,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
   async function handleSave() {
     if (!staff) return
     if (!staff.firstName.trim() || !staff.lastName.trim()) { setError('FIRST AND LAST NAME ARE REQUIRED'); return }
+    if (isAdminAccess && !isWebUser) { setError('ADMIN ACCESS ONLY REQUIRES AN ADMIN OR MANAGER ROLE'); return }
     if (isWebUser && !(staff.email ?? '').trim()) { setError('EMAIL IS REQUIRED FOR ADMIN / MANAGER'); return }
     if (password && password.length < 8) { setError('PASSWORD MUST BE AT LEAST 8 CHARACTERS'); return }
     if (pin && !/^\d{2,4}$/.test(pin)) { setError('PIN MUST BE 2-4 DIGITS'); return }
@@ -169,7 +179,11 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
     if (isAdmin) body.venueIds = venueIds
     if (pin && canEditPin) body.pin = pin
     if (password && canEditPassword) body.password = password
-    if (isAdmin) { body.role = staff.role; body.venueId = staff.venueId }
+    if (isAdmin) {
+      body.role = staff.role
+      body.workProfile = workProfile
+      body.venueId = staff.venueId
+    }
     const r = await fetch(`/api/admin/staff/${staff.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     setSaving(false)
     if (!r.ok) { const d = await r.json(); setError(d.error ?? 'SAVE FAILED'); return }
@@ -199,13 +213,36 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
           {isAdmin && (
             <Select label="Software Role" value={staff.role} onChange={(e) => patch({ role: e.target.value })} options={ROLE_OPTIONS} />
           )}
+          {isAdmin ? (
+            <div className="space-y-2">
+              <Select
+                label="Work Profile"
+                value={workProfile}
+                onChange={(e) => patch({ workProfile: e.target.value })}
+                options={WORK_PROFILE_OPTIONS}
+              />
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                {isAdminAccess
+                  ? 'ADMIN PANEL ONLY — NOT ROSTERED. EXCLUDED FROM ROSTER, AVAILABILITY, CLOCKS, PAYROLL, TRAINING, TASKS, TIPS, STAFF EVENTS AND THE WORKER APP. EXISTING RECORDS ARE KEPT BUT FUTURE PICKERS AND AUTO-ADDS WILL SKIP THIS PERSON.'
+                  : 'ROSTERED STAFF — APPEARS IN ROSTER, AVAILABILITY, CLOCKS, PAYROLL, TRAINING, TASKS AND THE WORKER APP.'}
+              </p>
+            </div>
+          ) : (
+            <div>
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Work Profile</div>
+              <div className="font-mono text-xs text-white uppercase">{WORK_PROFILE_LABELS[workProfile]}</div>
+            </div>
+          )}
           {isAdmin && (
             <div>
               <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
               <div className="font-mono text-xs text-white uppercase">{venues.find((v) => v.id === staff.venueId)?.name ?? '—'}</div>
             </div>
           )}
-          <Select label="Department" value={staff.departmentId ?? ''} onChange={(e) => patch({ departmentId: e.target.value })} options={deptOptions} />
+          {!isAdminAccess && (
+            <Select label="Department" value={staff.departmentId ?? ''} onChange={(e) => patch({ departmentId: e.target.value })} options={deptOptions} />
+          )}
+          {!isAdminAccess && (
           <div className="grid grid-cols-2 gap-3">
             <Input label="Hourly Rate ($)" type="number" min="0" step="0.01" value={staff.hourlyRate != null ? String(staff.hourlyRate) : ''} onChange={(e) => patch({ hourlyRate: e.target.value ? Number(e.target.value) : null })} placeholder="23.50" />
             <Select label="Employment Type" value={staff.employmentType ?? ''} onChange={(e) => patch({ employmentType: e.target.value })} options={[
@@ -215,7 +252,9 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
               { value: 'CASUAL', label: 'CASUAL' },
             ]} />
           </div>
+          )}
 
+          {!isAdminAccess && (
           <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
             <p className="font-mono text-xs uppercase tracking-wider text-grey-light">ROSTER HOURS PER WEEK</p>
             <div className="grid grid-cols-3 gap-3">
@@ -225,6 +264,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
             </div>
             <p className="font-mono text-2xs uppercase text-grey-light">PLANNING ONLY — THESE DO NOT AFFECT PAYROLL.</p>
           </div>
+          )}
 
           <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
             <p className="font-mono text-xs uppercase tracking-wider text-grey-light">REASON FOR NON-DONE OUTCOMES</p>
@@ -239,6 +279,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
             </p>
           </div>
 
+          {!isAdminAccess && (
           <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
             <p className="font-mono text-xs uppercase tracking-wider text-grey-light">NZ PAYROLL</p>
             <div className="grid grid-cols-2 gap-3">
@@ -250,8 +291,9 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
               STUDENT LOAN (12% WITHHELD)
             </label>
           </div>
+          )}
 
-          {formSections.length > 0 && (
+          {!isAdminAccess && formSections.length > 0 && (
             <div className="flex flex-col gap-1">
               <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Sections worked (optional)</label>
               <div className="flex flex-wrap gap-1">
@@ -273,7 +315,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
             </div>
           )}
 
-          {formPositions.length > 0 && (
+          {!isAdminAccess && formPositions.length > 0 && (
             <div className="flex flex-col gap-1">
               <div className="flex items-baseline justify-between gap-2">
                 <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Positions held (optional)</label>
@@ -329,6 +371,11 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
                   <button key={v.id} type="button" onClick={() => toggleVenue(v.id)} className={`font-mono text-xs px-2 py-1.5 border transition-colors ${venueIds.includes(v.id) ? 'bg-white text-black border-white' : 'bg-transparent text-grey-light border-grey-mid hover:border-white hover:text-white'}`}>{v.name}</button>
                 ))}
               </div>
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                {isAdminAccess
+                  ? 'ADMIN ACCESS VENUES DO NOT NEED VENUE SHARING ENABLED. VENUE ACCESS UPDATES AT NEXT LOGIN.'
+                  : 'VENUE SHARING MUST BE ENABLED FOR THE HOME VENUE TO SHARE OPERATIONAL STAFF.'}
+              </p>
             </div>
           )}
 
@@ -342,7 +389,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
             </div>
           )}
 
-          {canEditPin ? (
+          {!isAdminAccess && canEditPin ? (
             <div className="space-y-2">
               <Input label={isWebUser ? 'Floor PIN — optional (leave blank to keep)' : 'New PIN (leave blank to keep)'} type="password" value={pin} onChange={(e) => { setPin(e.target.value); setGeneratedPin('') }} placeholder="••••" maxLength={4} pattern="\d{2,4}" />
               <div className="flex flex-wrap items-center gap-2">

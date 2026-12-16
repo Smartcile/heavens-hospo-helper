@@ -130,6 +130,11 @@ describe('POST /api/admin/staff-events', () => {
     const res = await POST(postReq(body()))
     expect(res.status).toBe(400)
     expect(prisma.staffEvent.create).not.toHaveBeenCalled()
+    expect(prisma.staff.count).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ workProfile: 'OPERATIONAL' }),
+      }),
+    )
   })
 
   it('rejects invalid times', async () => {

@@ -163,6 +163,20 @@ describe('loadAvailabilityHistory', () => {
     expect(out.staff.map((s) => s.id)).toEqual(['m1', 'st1'])
   })
 
+  it('excludes ADMIN_ONLY from the picker but keeps historical names (#421)', async () => {
+    db.staff.findMany.mockResolvedValue([
+      { id: 'st1', firstName: 'TAYLOR', lastName: 'REED', isActive: true, deletedAt: null, workProfile: 'OPERATIONAL' },
+      { id: 'adm', firstName: 'ADMIN', lastName: 'ONLY', isActive: true, deletedAt: null, workProfile: 'ADMIN_ONLY' },
+    ])
+    const out = await loadAvailabilityHistory(window)
+    expect(out.staff.map((s) => s.id)).toEqual(['st1'])
+
+    db.staffAvailability.findMany.mockResolvedValue([dayRow({ staffId: 'adm' })])
+    const withHistory = await loadAvailabilityHistory(window)
+    expect(withHistory.staff.map((s) => s.id).sort()).toEqual(['adm', 'st1'])
+    expect(withHistory.days[0].staffName).toBe('ADMIN ONLY')
+  })
+
   it('attaches day comments and reports truncation at the cap', async () => {
     db.staffAvailability.findMany.mockResolvedValue([dayRow()])
     db.availabilityComment.findMany.mockResolvedValue([

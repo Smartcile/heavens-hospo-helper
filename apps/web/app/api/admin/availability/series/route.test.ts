@@ -86,6 +86,13 @@ describe('GET /api/admin/availability/series', () => {
     expect(res.status).toBe(404)
   })
 
+  it('rejects an ADMIN_ONLY target with a 400 (#421)', async () => {
+    db.staff.findFirst.mockResolvedValueOnce({ id: 'st1', workProfile: 'ADMIN_ONLY' })
+    const res = await GET(makeReq(getUrl))
+    expect(res.status).toBe(400)
+    expect(db.staffAvailability.findMany).not.toHaveBeenCalled()
+  })
+
   it('forbids an ADMIN from a venue they cannot access', async () => {
     const res = await GET(makeReq(
       'http://localhost/api/admin/availability/series?staffId=st1&seriesId=s1&venueId=v2',

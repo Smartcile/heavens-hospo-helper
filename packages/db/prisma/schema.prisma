@@ -12,6 +12,14 @@ enum Role {
   STAFF
 }
 
+// Whether a staff member is part of the operational floor (roster, availability,
+// clocks, payroll, training, tasks, tips, events) or exists only to use the admin
+// panel across venues (#421). Additive: existing staff default to OPERATIONAL.
+enum StaffWorkProfile {
+  OPERATIONAL
+  ADMIN_ONLY
+}
+
 // A breach / infringement notice handed in by staff (or recorded for a client).
 enum BreachNoticeStatus {
   SUBMITTED
@@ -812,6 +820,9 @@ model Staff {
   email           String?   @unique // admin/manager web login + cross-system match key
   password        String? // admin/manager web login (bcrypt)
   role            Role      @default(STAFF)
+  // OPERATIONAL = floor staff (default); ADMIN_ONLY = admin/manager access
+  // only, excluded from operational surfaces and the worker app (#421).
+  workProfile     StaffWorkProfile @default(OPERATIONAL)
   venueId         String
   departmentId    String?
   profilePhotoUrl String?

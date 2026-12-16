@@ -99,6 +99,11 @@ describe('POST /api/admin/tips', () => {
       jsonReq({ fromDate: '2026-02-01', toDate: '2026-02-28', venueId: 'v1' }),
     )
     expect(res.status).toBe(201)
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ venueId: 'v1', workProfile: 'OPERATIONAL' }),
+      }),
+    )
     const data = prisma.tipsPeriod.create.mock.calls[0][0].data
     expect(data.shares.create).toHaveLength(2)
     expect(data.shares.create[0]).toMatchObject({ staffId: 's1', name: 'ALEX CHEN', hours: 0, shareWeight: 1 })

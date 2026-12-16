@@ -154,6 +154,7 @@ describe('createStaffBreach', () => {
       expect.objectContaining({
         where: expect.objectContaining({
           id: 's2',
+          workProfile: 'OPERATIONAL',
           OR: [
             { venueId: { in: ['v1'] } },
             {
@@ -162,6 +163,15 @@ describe('createStaffBreach', () => {
                   venueId: { in: ['v1'] },
                   deletedAt: null,
                   staff: { venueId: { in: ['v1'] } },
+                },
+              },
+            },
+            {
+              staffVenues: {
+                some: {
+                  venueId: { in: ['v1'] },
+                  deletedAt: null,
+                  staff: { workProfile: 'ADMIN_ONLY' },
                 },
               },
             },

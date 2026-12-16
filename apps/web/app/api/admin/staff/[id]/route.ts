@@ -10,6 +10,7 @@ import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 import { encryptSecret } from '@/lib/secret-encryption.server'
 import { validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
+import { normaliseWorkProfile, validateStaffProfileChange } from '@/lib/staff-profile'
 
 interface Params {
   params: { id: string }
@@ -43,7 +44,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const staff = await prisma.staff.findFirst({
     where: { id: params.id, ...staffScopeWhere(session, sourceVenueIds) },
     select: {
-      id: true, firstName: true, lastName: true, email: true, role: true, venueId: true,
+      id: true, firstName: true, lastName: true, email: true, role: true, workProfile: true, venueId: true,
       departmentId: true, isActive: true, hourlyRate: true, employmentType: true,
       outcomeReasonPolicy: true,
       minHoursPerWeek: true, wantedHoursPerWeek: true, targetHoursPerWeek: true,
@@ -73,7 +74,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const sourceVenueIds = await staffShareSourceVenueIds()
   const target = await prisma.staff.findFirst({
     where: { id: params.id, ...staffScopeWhere(session, sourceVenueIds) },
-    select: { id: true, role: true, email: true, venueId: true, isActive: true },
+    select: { id: true, role: true, workProfile: true, email: true, venueId: true, isActive: true },
   })
   if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
@@ -97,6 +98,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     email,
     password,
     role,
+    workProfile,
     venueId,
     departmentId,
     isActive,
@@ -127,6 +129,12 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
     if (venueId !== undefined && venueId !== target.venueId) {
       return NextResponse.json({ error: 'ONLY AN ADMIN CAN MOVE A STAFF MEMBER' }, { status: 403 })
+    }
+    if (
+      workProfile !== undefined &&
+      normaliseWorkProfile(workProfile) !== normaliseWorkProfile(target.workProfile)
+    ) {
+      return NextResponse.json({ error: 'ONLY AN ADMIN CAN CHANGE THE WORK PROFILE' }, { status: 403 })
     }
     // A manager must not lock an admin/manager out of the worker app by
     // resetting their PIN or deactivating their profile.
@@ -238,6 +246,22 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (role !== undefined && isAdmin) {
     updates.role = role
   }
+  // #421: role + work profile must stay a valid pairing (ADMIN_ONLY needs
+  // ADMIN or MANAGER). Validate the effective values even when only one moved.
+  const effectiveRole = (updates.role as string | undefined) ?? target.role
+  const effectiveWorkProfile = isAdmin && workProfile !== undefined
+    ? normaliseWorkProfile(workProfile)
+    : normaliseWorkProfile(target.workProfile)
+  const profileCheck = validateStaffProfileChange({
+    role: effectiveRole,
+    workProfile: isAdmin && workProfile !== undefined ? workProfile : effectiveWorkProfile,
+  })
+  if (!profileCheck.ok) {
+    return NextResponse.json({ error: profileCheck.error }, { status: 422 })
+  }
+  if (isAdmin && workProfile !== undefined) {
+    updates.workProfile = profileCheck.workProfile
+  }
 
   // Extra venue assignments are ADMIN-only and validated before anything is
   // written; a manager save leaves existing rows untouched (#317).
@@ -247,6 +271,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       session,
       requestedVenueIds: venueIds,
       homeVenueId: (updates.venueId as string | undefined) ?? target.venueId,
+      workProfile: profileCheck.workProfile,
     })
     if (!checked.ok) {
       return NextResponse.json({ error: checked.error }, { status: checked.status })
@@ -263,6 +288,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       lastName: true,
       email: true,
       role: true,
+      workProfile: true,
       venueId: true,
       departmentId: true,
       profilePhotoUrl: true,
@@ -300,6 +326,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
         session,
         homeVenueId: (updates.venueId as string | undefined) ?? target.venueId,
         changes,
+        workProfile: profileCheck.workProfile,
       })
     }
   }

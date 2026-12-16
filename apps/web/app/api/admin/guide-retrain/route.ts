@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { createRetrainRequests } from '@/lib/guide-warnings.server'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 // Mark one or more people-for-guides as needing retraining. Venue-checked; the
 // requests land in that person's guide list and the admin warnings queue.
@@ -22,6 +23,16 @@ export async function POST(req: NextRequest) {
   }
   if (!body.staffId) return NextResponse.json({ error: 'STAFF IS REQUIRED' }, { status: 400 })
 
+  // #421: ADMIN_ONLY profiles are not in training — reject before any write.
+  const target = await prisma.staff.findFirst({
+    where: { id: body.staffId, deletedAt: null },
+    select: { venueId: true, workProfile: true },
+  })
+  if (!target) return NextResponse.json({ error: 'STAFF NOT FOUND' }, { status: 404 })
+  if (!isOperationalWorkProfile(target.workProfile)) {
+    return NextResponse.json({ error: 'STAFF IS ADMIN ACCESS ONLY' }, { status: 400 })
+  }
+
   let venueId: string | null = null
   if (session.user.role === 'MANAGER') {
     // Same effective venue as the read route (GET /api/admin/guide-warnings).
@@ -36,15 +47,10 @@ export async function POST(req: NextRequest) {
       venueId = requested
     } else {
       // No active venue supplied — derive it from the target person.
-      const staff = await prisma.staff.findFirst({
-        where: { id: body.staffId, deletedAt: null },
-        select: { venueId: true },
-      })
-      if (!staff) return NextResponse.json({ error: 'STAFF NOT FOUND' }, { status: 404 })
-      if (!accessible.includes(staff.venueId)) {
+      if (!accessible.includes(target.venueId)) {
         return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
       }
-      venueId = staff.venueId
+      venueId = target.venueId
     }
   }
   if (!venueId) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

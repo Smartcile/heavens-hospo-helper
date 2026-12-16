@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { normaliseOutcomes } from '@/lib/task-outcomes'
 import { parentLinkError, nextSubtaskOrder } from '@/lib/task-subtasks.server'
 import { syncTaskLists } from '@/lib/task-lists.server'
@@ -147,7 +148,7 @@ export async function POST(req: NextRequest) {
   }
   if (assignedToStaffId) {
     const assignee = await prisma.staff.count({
-      where: { id: assignedToStaffId, venueId, deletedAt: null },
+      where: { id: assignedToStaffId, venueId, deletedAt: null, ...operationalStaffWhere() },
     })
     if (assignee !== 1) {
       return NextResponse.json({ error: 'ASSIGNEE IS NOT IN THIS VENUE' }, { status: 400 })

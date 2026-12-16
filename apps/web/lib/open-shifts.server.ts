@@ -13,6 +13,7 @@ import { prisma } from '@hospo-ops/db'
 import type { Prisma } from '@hospo-ops/db'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { expandSeats, validateStaffingLine, type StaffingLineInput } from '@/lib/open-shifts'
 
 const utcDay = (key: string) => new Date(`${key}T00:00:00Z`)
@@ -282,7 +283,7 @@ export async function reviewOpenShiftClaim(input: {
     if (!fresh || fresh.status !== 'OPEN') return null
 
     const staff = await tx.staff.findFirst({
-      where: { id: claim.staffId, deletedAt: null },
+      where: { id: claim.staffId, deletedAt: null, ...operationalStaffWhere() },
       select: { id: true, departmentId: true },
     })
     if (!staff) return null

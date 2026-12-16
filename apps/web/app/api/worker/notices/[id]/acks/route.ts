@@ -7,6 +7,7 @@ import {
   noticeAudienceRows,
   summariseNoticeResponses,
 } from '@/lib/notice-responses'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 interface Params {
   params: { id: string }
@@ -43,7 +44,7 @@ export async function GET(_req: Request, { params }: Params) {
   }
 
   const staff = await prisma.staff.findMany({
-    where: { venueId: session.venueId, deletedAt: null, isActive: true },
+    where: { venueId: session.venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
     select: {
       id: true,
       firstName: true,

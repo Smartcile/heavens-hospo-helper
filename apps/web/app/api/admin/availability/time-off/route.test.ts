@@ -197,6 +197,21 @@ describe('GET /api/admin/availability/time-off', () => {
     expect(db.staffAvailability.findMany.mock.calls[0][0].take).toBe(501)
   })
 
+  it('excludes ADMIN_ONLY from the people picker unless they have existing leave history (#421)', async () => {
+    db.staff.findMany.mockResolvedValue([
+      ...staffRows,
+      { id: 'adm', firstName: 'ADMIN', lastName: 'ONLY', isActive: true, deletedAt: null, workProfile: 'ADMIN_ONLY' },
+    ])
+    db.staffAvailability.findMany.mockResolvedValue([])
+    const noHistory = await (await GET(req('processed=ALL'))).json()
+    expect(noHistory.staff.map((s: { id: string }) => s.id)).not.toContain('adm')
+
+    db.staffAvailability.findMany.mockResolvedValue([leaveRow({ staffId: 'adm' })])
+    const withHistory = await (await GET(req('processed=ALL'))).json()
+    expect(withHistory.staff.map((s: { id: string }) => s.id)).toContain('adm')
+    expect(withHistory.rows[0].staffName).toBe('ADMIN ONLY')
+  })
+
   it('rejects impossible dates and a backwards range', async () => {
     expect((await GET(req('from=2026-99-99'))).status).toBe(400)
     expect((await GET(req('from=2026-10-31&to=2026-10-01'))).status).toBe(400)

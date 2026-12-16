@@ -6,6 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { cleanNoticeAudiences } from '@/lib/notice-audience'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { attendanceFor, buildStaffEventFields } from '@/lib/staff-events'
 import {
   materialiseStaffEventInvites,
@@ -25,7 +26,7 @@ async function cleanStaffIds(venueId: string, raw: unknown): Promise<string[] | 
   if (!Array.isArray(raw)) return []
   const ids = [...new Set(raw.filter((v): v is string => typeof v === 'string' && v.trim() !== '').map((v) => v.trim()))]
   if (ids.length === 0) return []
-  const count = await prisma.staff.count({ where: { id: { in: ids }, venueId, deletedAt: null, isActive: true } })
+  const count = await prisma.staff.count({ where: { id: { in: ids }, venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() } })
   return count === ids.length ? ids : null
 }
 

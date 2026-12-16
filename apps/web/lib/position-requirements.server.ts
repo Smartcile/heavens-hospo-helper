@@ -1,6 +1,7 @@
 // DB half of role (Position) training requirements. Prisma-backed — server only.
 
 import { prisma } from '@hospo-ops/db'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import {
   requiredGuideIds,
   resolveReadiness,
@@ -60,7 +61,7 @@ export async function readinessForPosition(positionId: string): Promise<StaffRea
   const [reqs, staffPositions] = await Promise.all([
     loadPositionRequirements(positionId),
     prisma.staffPosition.findMany({
-      where: { positionId, staff: { deletedAt: null } },
+      where: { positionId, staff: { deletedAt: null, ...operationalStaffWhere() } },
       select: { staffId: true, staff: { select: { firstName: true, lastName: true } } },
     }),
   ])

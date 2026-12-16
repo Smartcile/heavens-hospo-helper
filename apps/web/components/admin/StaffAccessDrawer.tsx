@@ -10,9 +10,11 @@ import {
   completeGrantSet,
   type PermissionArea,
 } from '@/lib/permissions/registry'
+import { normaliseWorkProfile, workProfileBadgeLabel } from '@/lib/staff-profile'
 
 interface AccessData {
   restricted: boolean
+  workProfile?: string | null
   venueId: string
   staffVenues: { venueId: string }[]
   permissions: { venueId: string; permissionKey: string }[]
@@ -77,7 +79,10 @@ export function StaffAccessDrawer({
   }, [staffId, activeVenueId])
 
   const staffVenueIds = data ? new Set([data.venueId, ...data.staffVenues.map((s) => s.venueId)]) : new Set<string>()
+  const venueTabs = data ? [...new Set([data.venueId, ...data.staffVenues.map((s) => s.venueId)])] : []
   const canEditScope = !!data && !!activeVenueId && staffVenueIds.has(activeVenueId)
+  const workProfile = normaliseWorkProfile(data?.workProfile)
+  const isAdminAccess = workProfile === 'ADMIN_ONLY'
 
   const activeKeys = keysByVenue[selectedVenueId] ?? []
   const activeSet = new Set(activeKeys)
@@ -162,12 +167,22 @@ export function StaffAccessDrawer({
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <Badge variant={staffRole === 'ADMIN' ? 'warning' : 'default'}>{staffRole}</Badge>
             <Badge variant={restricted ? 'danger' : 'success'}>
               {restricted ? 'RESTRICTED' : 'FULL ACCESS'}
             </Badge>
+            {isAdminAccess && (
+              <Badge variant="warning">{workProfileBadgeLabel(workProfile)}</Badge>
+            )}
           </div>
+
+          {isAdminAccess && (
+            <p className="font-mono text-xs text-grey-light">
+              ADMIN ACCESS ONLY — NOT ROSTERED. EXCLUDED FROM ROSTER, AVAILABILITY, CLOCKS, PAYROLL,
+              TRAINING, TASKS, TIPS AND STAFF EVENTS. PERMISSION GRANTS STILL APPLY PER VENUE.
+            </p>
+          )}
 
           {staffRole === 'ADMIN' && (
             <p className="font-mono text-xs text-grey-light">
@@ -203,6 +218,32 @@ export function StaffAccessDrawer({
               )}
             </p>
           </div>
+
+          {venueTabs.length > 0 && (
+            <div className="space-y-1">
+              <div className="flex flex-wrap gap-1" role="tablist" aria-label="Venue access">
+                {venueTabs.map((venueId) => (
+                  <button
+                    key={venueId}
+                    type="button"
+                    role="tab"
+                    aria-selected={selectedVenueId === venueId}
+                    onClick={() => setSelectedVenueId(venueId)}
+                    className={`font-mono text-xs uppercase px-2 py-1 border transition-colors ${
+                      selectedVenueId === venueId
+                        ? 'bg-white text-black border-white'
+                        : 'bg-transparent text-grey-light border-grey-mid hover:border-white hover:text-white'
+                    }`}
+                  >
+                    {venues.find((v) => v.id === venueId)?.name ?? venueId}
+                  </button>
+                ))}
+              </div>
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                VENUE ACCESS IS THE HOME VENUE PLUS ANY SHARED VENUES ON THE STAFF RECORD. JWT VENUE ACCESS UPDATES AT NEXT LOGIN.
+              </p>
+            </div>
+          )}
 
           {venues.find((v) => v.id === selectedVenueId) && (
             <p className="font-mono text-2xs uppercase text-grey-light">

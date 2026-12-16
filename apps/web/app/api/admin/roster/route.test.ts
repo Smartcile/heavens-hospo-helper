@@ -133,7 +133,7 @@ describe('GET /api/admin/roster venue scoping (#326/B3)', () => {
     const res = await GET(req('?venueId=v2&start=2026-12-14&end=2026-12-20', 'admin-active-venue=v2'))
     expect(res.status).toBe(200)
     expect(prisma.staff.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ venueId: 'v2' }) }),
+      expect.objectContaining({ where: expect.objectContaining({ venueId: 'v2', workProfile: 'OPERATIONAL' }) }),
     )
   })
 

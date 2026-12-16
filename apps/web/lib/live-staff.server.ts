@@ -34,6 +34,7 @@ import {
   type SwiftPosConsumerVenueRow,
 } from '@/lib/swiftpos-source.server'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import {
   loadSwiftPosLiveStaffClocks,
   type SwiftPosLiveStaffClocks,
@@ -128,7 +129,7 @@ async function loadStaffRows(venueId: string) {
   // separate surfaces and stay home-venue.
   const sourceVenueIds = await staffShareSourceVenueIds()
   return prisma.staff.findMany({
-    where: { deletedAt: null, ...staffVenueAccessWhere([venueId], sourceVenueIds) },
+    where: { deletedAt: null, ...operationalStaffWhere(), ...staffVenueAccessWhere([venueId], sourceVenueIds) },
     select: {
       id: true,
       firstName: true,

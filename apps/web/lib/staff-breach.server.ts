@@ -8,6 +8,7 @@
 
 import { prisma, type Prisma } from '@hospo-ops/db'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import {
   breachTransitionError,
   dayKeyOf,
@@ -180,6 +181,7 @@ export async function staffBreachPickers(
       where: {
         deletedAt: null,
         isActive: true,
+        ...operationalStaffWhere(),
         ...(excludeStaffId ? { id: { not: excludeStaffId } } : {}),
         ...staffVenueAccessWhere([venueId], sourceVenueIds),
       },
@@ -268,6 +270,7 @@ export async function createStaffBreach(
     where: {
       id: values.staffId,
       deletedAt: null,
+      ...operationalStaffWhere(),
       ...staffVenueAccessWhere([args.venueId], sourceVenueIds),
     },
     select: { id: true },

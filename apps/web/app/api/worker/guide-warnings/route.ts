@@ -3,6 +3,7 @@ import { getWorkerSession } from '@/lib/worker-session'
 import { prisma } from '@hospo-ops/db'
 import { guideWarningsForVenue } from '@/lib/guide-warnings.server'
 import { workerMayAssignTraining, workerMayViewAllTraining } from '@/lib/worker-guide-access'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 // Worker-side warnings list. Managers/admins and staff with PLAYBOOK VIEW see
 // the whole venue; everyone else sees only their own warnings. The same payload
@@ -31,7 +32,7 @@ export async function GET() {
   if (canAssign) {
     const [staff, guides, folders] = await Promise.all([
       prisma.staff.findMany({
-        where: { venueId: session.venueId, deletedAt: null, isActive: true },
+        where: { venueId: session.venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
         select: { id: true, firstName: true, lastName: true },
         orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
       }),

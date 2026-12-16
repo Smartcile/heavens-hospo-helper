@@ -493,7 +493,7 @@ describe('applyVenueShareAction', () => {
       where: expect.objectContaining({
         venueId: 'v2',
         deletedAt: null,
-        staff: { venueId: 'v1', deletedAt: null },
+        staff: { venueId: 'v1', deletedAt: null, workProfile: 'OPERATIONAL' },
       }),
       data: { deletedAt: expect.any(Date) },
     })
@@ -505,6 +505,50 @@ describe('applyVenueShareAction', () => {
         action: 'REVOKE',
       }),
     })
+  })
+
+  it('scopes a STAFF share revoke to OPERATIONAL staff so ADMIN_ONLY links survive (#421)', async () => {
+    venueFindById({ v1: venueRow({ id: 'v1' }), v2: venueRow({ id: 'v2' }) })
+    const result = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'OUTGOING',
+      scope: 'STAFF',
+      otherVenueId: 'v2',
+      action: 'REVOKE',
+    })
+    expect(result).toMatchObject({ ok: true, itemCount: 1 })
+    expect(prisma.staffVenue.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          staff: { venueId: 'v1', deletedAt: null, workProfile: 'OPERATIONAL' },
+        }),
+      }),
+    )
+  })
+
+  it('counts only OPERATIONAL staff in the sharing summary (#421)', async () => {
+    prisma.venue.findFirst.mockResolvedValue(venueRow({ id: 'v1', name: 'ONE' }))
+    prisma.venue.findMany.mockResolvedValue([venueRow({ id: 'v2', name: 'TWO' })])
+    prisma.staffVenue.findMany.mockResolvedValue([])
+    await buildVenueShareSummary('v1')
+    // Calls 0 and 1 in the Promise.all are outStaff and inStaff.
+    expect(prisma.staffVenue.findMany).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: expect.objectContaining({
+          staff: expect.objectContaining({ workProfile: 'OPERATIONAL' }),
+        }),
+      }),
+    )
+    expect(prisma.staffVenue.findMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: expect.objectContaining({
+          staff: expect.objectContaining({ workProfile: 'OPERATIONAL' }),
+        }),
+      }),
+    )
   })
 
   it('lets a receiver-only manager mute an incoming product share (#350)', async () => {

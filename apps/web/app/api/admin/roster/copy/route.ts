@@ -8,6 +8,7 @@ import { writeShiftWeek, type DraftShiftData } from '@/lib/roster-week.server'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { guardAccess } from '@/lib/permissions'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 // Copy one week's roster directly onto another. ADD appends to the target
 // week; REPLACE clears it first. Creates DRAFT shifts and skips inactive staff.
@@ -61,7 +62,7 @@ export async function POST(req: NextRequest) {
       orderBy: { startTime: 'asc' },
     }),
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null, isActive: true },
+      where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: { id: true, departmentId: true },
     }),
   ])

@@ -21,6 +21,7 @@
 import { prisma } from '@hospo-ops/db'
 import { resolveClockPosition } from '@/lib/clock-position.server'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
 import type {
   LiveStaffSwiftPosClockInput,
@@ -320,6 +321,7 @@ export async function loadSwiftPosTimeClock(
     const staff: SwiftPosClockStaffRef[] = await prisma.staff.findMany({
       where: {
         deletedAt: null,
+        ...operationalStaffWhere(),
         ...staffVenueAccessWhere([input.venueId], sourceVenueIds),
       },
       select: { id: true, firstName: true, lastName: true, swiftPosId: true },

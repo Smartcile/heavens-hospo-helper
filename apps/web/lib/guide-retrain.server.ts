@@ -10,6 +10,7 @@
 // Prisma-backed: never import from a client component.
 
 import { prisma } from '@hospo-ops/db'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { guideSource, type GuideAudienceRow, type GuideSource, type StaffContext } from '@/lib/guides'
 import { retrainNoticeCreateData, retrainRecipientRows } from '@/lib/retrain'
 
@@ -81,7 +82,7 @@ async function loadRetrainContext(args: {
 
   const [staff, assignments, completions, requests] = await Promise.all([
     prisma.staff.findMany({
-      where: { venueId: args.venueId, deletedAt: null, isActive: true },
+      where: { venueId: args.venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: {
         id: true,
         firstName: true,

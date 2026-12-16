@@ -5,6 +5,7 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds, getManagerVenueId, requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { guardAccess } from '@/lib/permissions'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { cleanCashCounts } from '@/lib/tips'
 import { buildTipsPeriodPayload } from '@/lib/tips.server'
 
@@ -72,7 +73,7 @@ export async function POST(req: NextRequest) {
   // Every active staff member starts on the period with zero hours and a full
   // weight. Manual (non-system) people are added on the edit screen.
   const staff = await prisma.staff.findMany({
-    where: { venueId, deletedAt: null, isActive: true },
+    where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
     orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
     select: { id: true, firstName: true, lastName: true },
   })

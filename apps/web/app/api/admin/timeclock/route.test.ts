@@ -165,6 +165,14 @@ describe('POST /api/admin/timeclock', () => {
     )
   })
 
+  it('rejects a manual clock for an ADMIN_ONLY profile with a 400 (#421)', async () => {
+    prisma.staff.findUnique.mockResolvedValue({ venueId: 'v1', workProfile: 'ADMIN_ONLY' })
+    const res = await POST(post({ staffId: 's1', clockIn: '2026-12-14T09:00:00Z' }))
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'ADMIN ACCESS ONLY PROFILES ARE NOT ROSTERED' })
+    expect(prisma.timeClock.create).not.toHaveBeenCalled()
+  })
+
   it('lets an admin write an accessible venue', async () => {
     prisma.staff.findUnique.mockResolvedValue({ venueId: 'v2' })
     const res = await POST(post({ staffId: 's2', clockIn: '2026-12-14T09:00:00Z' }))

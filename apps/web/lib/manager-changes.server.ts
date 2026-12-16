@@ -13,6 +13,7 @@
 
 import { prisma, type Prisma } from '@hospo-ops/db'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateDMY } from '@/lib/date-nav'
@@ -230,7 +231,12 @@ export function toManagerChangeDetail(
 async function staffWorksAtVenue(staffId: string, venueId: string): Promise<boolean> {
   const sourceVenueIds = await staffShareSourceVenueIds()
   const found = await prisma.staff.findFirst({
-    where: { id: staffId, deletedAt: null, ...staffVenueAccessWhere([venueId], sourceVenueIds) },
+    where: {
+      id: staffId,
+      deletedAt: null,
+      ...operationalStaffWhere(),
+      ...staffVenueAccessWhere([venueId], sourceVenueIds),
+    },
     select: { id: true },
   })
   return !!found
@@ -330,6 +336,7 @@ export async function managerChangePickerOptions(venueId: string): Promise<{
     where: {
       deletedAt: null,
       isActive: true,
+      ...operationalStaffWhere(),
       ...staffVenueAccessWhere([venueId], sourceVenueIds),
     },
     select: { id: true, firstName: true, lastName: true },

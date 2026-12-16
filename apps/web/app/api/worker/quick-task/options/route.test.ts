@@ -48,7 +48,7 @@ describe('GET /api/worker/quick-task/options', () => {
       expect.objectContaining({ where: { venueId: 'v1', deletedAt: null } }),
     )
     expect(prisma.staff.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { venueId: 'v1', deletedAt: null, isActive: true } }),
+      expect.objectContaining({ where: { venueId: 'v1', deletedAt: null, isActive: true, workProfile: 'OPERATIONAL' } }),
     )
   })
 })

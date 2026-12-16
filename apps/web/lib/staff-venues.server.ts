@@ -2,6 +2,7 @@ import { prisma, type Prisma } from '@hospo-ops/db'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { venueSharesScope } from '@/lib/venue-sharing'
 import { recordVenueShareEvent } from '@/lib/venue-sharing.server'
+import { isAdminOnlyWorkProfile } from '@/lib/staff-profile'
 
 type SessionLike = Parameters<typeof getAccessibleVenueIds>[0]
 
@@ -76,6 +77,18 @@ export function staffVenueAccessWhere(
             },
           ]
         : []),
+      // #421: an ADMIN_ONLY link is direct admin access — it bypasses the home
+      // venue's STAFF sharing gate, so it must be in scope regardless of
+      // `sources` (still a live link to a requested target venue).
+      {
+        staffVenues: {
+          some: {
+            venueId: { in: targets },
+            deletedAt: null,
+            staff: { workProfile: 'ADMIN_ONLY' },
+          },
+        },
+      },
     ],
   }
 }
@@ -90,6 +103,7 @@ export async function liveSharedVenueIdsForStaff(staffId: string): Promise<strin
     where: { id: staffId, deletedAt: null },
     select: {
       venueId: true,
+      workProfile: true,
       venue: {
         select: {
           id: true,
@@ -102,7 +116,9 @@ export async function liveSharedVenueIdsForStaff(staffId: string): Promise<strin
     },
   })
   if (!staff) return []
-  if (!venueSharesScope(staff.venue, 'STAFF')) return []
+  // ADMIN_ONLY links are direct admin access and bypass the STAFF sharing gate
+  // (#421); OPERATIONAL staff still need their home venue to share STAFF.
+  if (!isAdminOnlyWorkProfile(staff.workProfile) && !venueSharesScope(staff.venue, 'STAFF')) return []
 
   const links = await prisma.staffVenue.findMany({
     where: {
@@ -139,6 +155,8 @@ export async function validateStaffVenueAssignments(args: {
   session: SessionLike
   requestedVenueIds: unknown
   homeVenueId: string
+  /** #421: ADMIN_ONLY links bypass the home-venue STAFF sharing gate. */
+  workProfile?: unknown
 }): Promise<StaffVenueValidation> {
   if (!args.session) return { ok: false, status: 401, error: 'Unauthorized' }
 
@@ -159,7 +177,7 @@ export async function validateStaffVenueAssignments(args: {
   }
 
   const sharedIds = ids.filter((id) => id !== args.homeVenueId)
-  if (sharedIds.length > 0) {
+  if (sharedIds.length > 0 && !isAdminOnlyWorkProfile(args.workProfile)) {
     const home = await prisma.venue.findFirst({
       where: { id: args.homeVenueId, deletedAt: null },
       select: { id: true, name: true, isActive: true, sharingEnabled: true, sharingScopes: true },
@@ -239,12 +257,18 @@ export async function syncStaffVenueAssignments(
   }
 }
 
-/** Audit a staff share grant/revoke after the assignment write (#322). */
+/**
+ * Audit a staff share grant/revoke after the assignment write (#322).
+ * #421: ADMIN_ONLY links are direct admin access, not operational STAFF
+ * shares — they are deliberately not written to the VenueShareEvent audit.
+ */
 export async function auditStaffVenueChanges(args: {
   session: Parameters<typeof recordVenueShareEvent>[0]['session']
   homeVenueId: string
   changes: StaffVenueSyncResult
+  workProfile?: unknown
 }): Promise<void> {
+  if (isAdminOnlyWorkProfile(args.workProfile)) return
   for (const venueId of args.changes.grantedVenueIds ?? []) {
     if (venueId === args.homeVenueId) continue
     await recordVenueShareEvent({

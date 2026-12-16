@@ -27,6 +27,7 @@ import {
   type AvailabilityHistoryRequest,
 } from '@/lib/availability-history'
 import { mapAvailabilityEntry, mapEditRequest } from '@/lib/availability.server'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 /** A 90-day default window already tells the story; caps keep the payload sane. */
 export const HISTORY_DEFAULT_DAYS = 90
@@ -87,7 +88,7 @@ export async function loadAvailabilityHistory(input: {
     prisma.venue.findUnique({ where: { id: input.venueId }, select: { timezone: true } }),
     prisma.staff.findMany({
       where: { venueId: input.venueId },
-      select: { id: true, firstName: true, lastName: true, isActive: true, deletedAt: true },
+      select: { id: true, firstName: true, lastName: true, isActive: true, deletedAt: true, workProfile: true },
     }),
     prisma.availabilityEditRequest.findMany({
       where: {
@@ -129,7 +130,11 @@ export async function loadAvailabilityHistory(input: {
     ...dayRows.map((row) => row.staffId),
   ])
   const staff = staffRows
-    .filter((row) => (row.isActive && !row.deletedAt) || referencedStaff.has(row.id))
+    .filter(
+      (row) =>
+        (row.isActive && !row.deletedAt && isOperationalWorkProfile(row.workProfile)) ||
+        referencedStaff.has(row.id),
+    )
     .map((row) => ({ id: row.id, name: nameById.get(row.id) ?? '' }))
     .sort((a, b) => a.name.localeCompare(b.name))
 

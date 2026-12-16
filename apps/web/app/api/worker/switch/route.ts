@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { createWorkerSession, setWorkerSessionCookie } from '@/lib/worker-session'
 import { resolveWorkerSessionMinutes } from '@/lib/worker-session-timeout'
+import { isAdminOnlyWorkProfile } from '@/lib/staff-profile'
 
 // Admin/manager → worker view without a PIN. The person is already
 // authenticated on the admin session; this mints the worker JWT for their own
@@ -15,9 +16,13 @@ export async function POST() {
 
   const staff = await prisma.staff.findFirst({
     where: { id: session.user.id, deletedAt: null, isActive: true },
-    select: { id: true, firstName: true, venueId: true, departmentId: true, role: true },
+    select: { id: true, firstName: true, venueId: true, departmentId: true, role: true, workProfile: true },
   })
   if (!staff) return NextResponse.json({ error: 'No staff record for this login' }, { status: 404 })
+  // #421: ADMIN_ONLY profiles are admin-panel only — never mint a worker session.
+  if (isAdminOnlyWorkProfile(staff.workProfile)) {
+    return NextResponse.json({ error: 'WORKER APP IS NOT AVAILABLE FOR ADMIN ACCESS ONLY PROFILES' }, { status: 403 })
+  }
 
   const venue = await prisma.venue.findFirst({
     where: { id: staff.venueId, deletedAt: null },

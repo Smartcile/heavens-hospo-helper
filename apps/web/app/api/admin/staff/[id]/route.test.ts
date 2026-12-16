@@ -213,6 +213,38 @@ describe('PUT /api/admin/staff/[id]', () => {
     expect(syncStaffVenueAssignments).toHaveBeenCalledWith('s1', ['v2'])
   })
 
+  it('lets an admin set ADMIN_ONLY for a manager and passes the profile to venue validation (#421)', async () => {
+    getServerSession.mockResolvedValue(admin())
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'MANAGER', workProfile: 'OPERATIONAL' })
+    const res = await PUT(request('PUT', { workProfile: 'ADMIN_ONLY', role: 'MANAGER', venueIds: ['v2'] }), params)
+    expect(res.status).toBe(200)
+    expect(prisma.staff.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ workProfile: 'ADMIN_ONLY' }) }),
+    )
+    expect(validateStaffVenueAssignments).toHaveBeenCalledWith(
+      expect.objectContaining({ workProfile: 'ADMIN_ONLY', requestedVenueIds: ['v2'] }),
+    )
+  })
+
+  it('422s ADMIN_ONLY + STAFF and a role change to STAFF while ADMIN_ONLY (#421)', async () => {
+    getServerSession.mockResolvedValue(admin())
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'MANAGER', workProfile: 'OPERATIONAL' })
+    const badProfile = await PUT(request('PUT', { workProfile: 'ADMIN_ONLY', role: 'STAFF' }), params)
+    expect(badProfile.status).toBe(422)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+
+    prisma.staff.findFirst.mockResolvedValue({ ...TARGET, role: 'MANAGER', workProfile: 'ADMIN_ONLY' })
+    const badRole = await PUT(request('PUT', { role: 'STAFF' }), params)
+    expect(badRole.status).toBe(422)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
+  it('refuses a manager changing the work profile (#421)', async () => {
+    const res = await PUT(request('PUT', { workProfile: 'ADMIN_ONLY' }), params)
+    expect(res.status).toBe(403)
+    expect(prisma.staff.update).not.toHaveBeenCalled()
+  })
+
   it('refuses an invalid admin venue grant before writing the staff row', async () => {
     getServerSession.mockResolvedValue(admin())
     validateStaffVenueAssignments.mockResolvedValue({ ok: false, status: 422, error: 'BAD VENUE' })
@@ -242,6 +274,26 @@ describe('GET /api/admin/staff/[id]', () => {
     expect(res.status).toBe(200)
     expect(body.pinSet).toBe(true)
     expect(body.pin).toBeUndefined()
+    expect(body.workProfile).toBeUndefined()
+  })
+
+  it('returns the stored work profile (#421)', async () => {
+    prisma.staff.findFirst.mockResolvedValue({
+      id: 's1',
+      firstName: 'BEA',
+      lastName: 'ADMIN',
+      role: 'MANAGER',
+      workProfile: 'ADMIN_ONLY',
+      pin: null,
+      sections: [],
+      sectionWorkReviews: [],
+      positions: [],
+      staffVenues: [],
+    })
+    const res = await GET(new NextRequest('http://localhost/api/admin/staff/s1'), params)
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.workProfile).toBe('ADMIN_ONLY')
   })
 
   it("returns 404 for another venue's staff member", async () => {

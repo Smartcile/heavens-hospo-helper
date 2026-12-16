@@ -105,7 +105,7 @@ describe('previewGuideRetrain — who it applies to', () => {
     await previewGuideRetrain({ venueId: 'v1', guideId: 'g1' })
     expect(prisma.staff.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { venueId: 'v1', deletedAt: null, isActive: true },
+        where: { venueId: 'v1', deletedAt: null, isActive: true, workProfile: 'OPERATIONAL' },
       }),
     )
     expect(prisma.guideAssignment.findMany).toHaveBeenCalledWith({

@@ -66,6 +66,15 @@ describe('createRetrainRequests', () => {
     })
   })
 
+  it('rejects an ADMIN_ONLY target (#421)', async () => {
+    prisma.staff.findFirst.mockResolvedValue({ id: 's1', isActive: true, workProfile: 'ADMIN_ONLY' })
+    expect(await createRetrainRequests({ venueId: 'v1', staffId: 's1', guideIds: ['g1'] })).toEqual({
+      ok: false,
+      status: 400,
+      error: 'STAFF IS ADMIN ACCESS ONLY',
+    })
+  })
+
   it('only creates for PUBLISHED, tracked guides and reports the rest as skipped', async () => {
     prisma.guide.findMany.mockResolvedValue([
       { id: 'g1', status: 'PUBLISHED', isTracked: true },
