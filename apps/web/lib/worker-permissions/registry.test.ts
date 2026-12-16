@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest'
+import {
+  WORKER_PERMISSION_KEYS,
+  WORKER_PERMISSION_TREE,
+  WORKER_PROFILE_PRESETS,
+  allWorkerPermissionKeys,
+  describeWorkerProfileKeys,
+  isWorkerPermissionKey,
+  normaliseWorkerPermissionKeys,
+  workerAreaKeyOf,
+  workerKey,
+  workerPermissionLabel,
+  workerRegistryErrors,
+} from './registry'
+
+describe('worker permission registry', () => {
+  it('is healthy: unique keys, view first, preset keys known, labels present', () => {
+    expect(workerRegistryErrors()).toEqual([])
+    expect(new Set(WORKER_PERMISSION_KEYS).size).toBe(WORKER_PERMISSION_KEYS.length)
+    expect(WORKER_PERMISSION_KEYS).toEqual(allWorkerPermissionKeys())
+    expect(WORKER_PERMISSION_KEYS.length).toBeGreaterThan(20)
+  })
+
+  it('uses worker.<area>.<fn> keys and maps every area to a view key', () => {
+    for (const area of WORKER_PERMISSION_TREE) {
+      expect(area.functions[0].key).toBe('view')
+      expect(area.functions[0].key).toBeTruthy()
+      const view = workerKey(area.key, 'view')
+      expect(isWorkerPermissionKey(view)).toBe(true)
+      expect(workerAreaKeyOf(view)).toBe(area.key)
+      expect(workerPermissionLabel(view)).toContain(area.label)
+    }
+  })
+
+  it('covers every worker screen/tile area and action key', () => {
+    for (const area of [
+      'tasks',
+      'notices',
+      'guides',
+      'calendar',
+      'availability',
+      'shifts',
+      'timeclock',
+      'floorplan',
+      'stocktake',
+      'deliveries',
+      'kitchen',
+      'events',
+      'giftcards',
+      'parking',
+      'breach-notices',
+      'breaches',
+      'training-status',
+      'tips',
+      'help',
+    ]) {
+      expect(isWorkerPermissionKey(workerKey(area, 'view'))).toBe(true)
+    }
+    for (const key of [
+      'worker.tasks.author',
+      'worker.notices.manage',
+      'worker.guides.author',
+      'worker.events.manage',
+      'worker.deliveries.record',
+      'worker.stocktake.count',
+      'worker.timeclock.punch',
+      'worker.giftcards.issue',
+      'worker.tips.approve',
+      'worker.tips.issue',
+      'worker.breach-notices.review',
+      'worker.kitchen.status',
+    ]) {
+      expect(isWorkerPermissionKey(key)).toBe(true)
+    }
+  })
+
+  it('normalises keys: drops unknown, dedupes, adds implied view, keeps registry order', () => {
+    expect(normaliseWorkerPermissionKeys(['worker.tasks.author', 'bogus.key', 'worker.tasks.author'])).toEqual([
+      'worker.tasks.view',
+      'worker.tasks.author',
+    ])
+    expect(normaliseWorkerPermissionKeys(['worker.tips.issue'])).toEqual([
+      'worker.tips.view',
+      'worker.tips.issue',
+    ])
+    expect(normaliseWorkerPermissionKeys(['nope'])).toEqual([])
+  })
+
+  it('presets reference known keys and describe profiles use area labels', () => {
+    for (const preset of WORKER_PROFILE_PRESETS) {
+      for (const key of preset.keys) expect(isWorkerPermissionKey(key)).toBe(true)
+    }
+    expect(describeWorkerProfileKeys([])).toBe('NO ACCESS')
+    expect(describeWorkerProfileKeys(['worker.tasks.view', 'worker.kitchen.view'])).toBe(
+      '2 PERMISSIONS: TASKS + KITCHEN',
+    )
+  })
+})
