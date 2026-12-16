@@ -83,7 +83,7 @@ export async function GET(req: NextRequest) {
   if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
   const venueId = scoped.venueId
 
-  const [suppliers, staff, menuItems, inventoryItems, methods, certificates, records] = await Promise.all([
+  const [suppliers, staff, menuItems, recipes, inventoryItems, methods, certificates, records] = await Promise.all([
     prisma.supplier.findMany({
       where: { venueId, deletedAt: null },
       select: { id: true, name: true },
@@ -105,6 +105,12 @@ export async function GET(req: NextRequest) {
           { venueShares: { some: { venueId, deletedAt: null, isActive: true } } },
         ],
       },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+      take: 1000,
+    }),
+    prisma.recipe.findMany({
+      where: { venueId, deletedAt: null },
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
       take: 1000,
@@ -141,6 +147,7 @@ export async function GET(req: NextRequest) {
       name: `${person.firstName} ${person.lastName}`.trim(),
     })),
     menuItems,
+    recipes,
     inventoryItems,
     methods,
     certificates: certificates.map((cert) => ({
@@ -194,7 +201,7 @@ export async function POST(req: NextRequest) {
         if (message) warn(message)
       }
 
-      const [supplierRows, staffRows, menuItemRows, inventoryRows, methodRows, certRows, recordRows] =
+      const [supplierRows, staffRows, menuItemRows, recipeRows, inventoryRows, methodRows, certRows, recordRows] =
         await Promise.all([
           tx.supplier.findMany({
             where: { venueId, deletedAt: null },
@@ -216,6 +223,11 @@ export async function POST(req: NextRequest) {
                 { venueShares: { some: { venueId, deletedAt: null, isActive: true } } },
               ],
             },
+            select: { id: true, name: true },
+            take: 2000,
+          }),
+          tx.recipe.findMany({
+            where: { venueId, deletedAt: null },
             select: { id: true, name: true },
             take: 2000,
           }),
@@ -247,6 +259,8 @@ export async function POST(req: NextRequest) {
       for (const row of staffRows) pushRef(staff, `${row.firstName} ${row.lastName}`.trim(), { id: row.id, name: `${row.firstName} ${row.lastName}`.trim() })
       const menuItems: RefMap = new Map()
       for (const row of menuItemRows) pushRef(menuItems, row.name, { id: row.id, name: row.name })
+      const recipes: RefMap = new Map()
+      for (const row of recipeRows) pushRef(recipes, row.name, { id: row.id, name: row.name })
       const inventoryItems: RefMap = new Map()
       for (const row of inventoryRows) pushRef(inventoryItems, row.name, { id: row.id, name: row.name })
       const methods: RefMap = new Map()
@@ -376,6 +390,15 @@ export async function POST(req: NextRequest) {
             }
             menuItem = res.value
           }
+          let recipe: Ref | null = null
+          if (text(v.recipeName)) {
+            const res = resolveRef(recipes, v.recipeName)
+            if (!res.ok) {
+              skip(`METHOD "${m.name}" SKIPPED - RECIPE "${text(v.recipeName)}" ${res.reason}`)
+              continue
+            }
+            recipe = res.value
+          }
           const created = await tx.foodSafetyMethod.create({
             data: {
               venueId,
@@ -384,6 +407,7 @@ export async function POST(req: NextRequest) {
               description: m.description,
               menuItemId: menuItem?.id ?? null,
               menuItemName: menuItem?.name ?? null,
+              recipeId: recipe?.id ?? null,
               isActive: true,
             },
             select: { id: true, name: true },

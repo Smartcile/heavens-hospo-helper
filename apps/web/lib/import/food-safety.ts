@@ -60,6 +60,7 @@ export interface FoodSafetyImportValues {
   methodType: FoodSafetyMethodType | null
   methodDescription: string | null
   menuItemName: string | null
+  recipeName: string | null
   // Record
   recordType: FoodSafetyRecordType | null
   recordDate: string | null
@@ -98,6 +99,7 @@ export function emptyFoodSafetyImportValues(kind: FoodSafetyImportKind): FoodSaf
     methodType: null,
     methodDescription: null,
     menuItemName: null,
+    recipeName: null,
     recordType: null,
     recordDate: null,
     recordTime: null,
@@ -119,6 +121,7 @@ export interface FoodSafetyImportRefs {
   suppliers: { id: string; name: string }[]
   staff: { id: string; name: string }[]
   menuItems: { id: string; name: string }[]
+  recipes: { id: string; name: string }[]
   inventoryItems: { id: string; name: string }[]
   methods: { id: string; name: string }[]
 }
@@ -152,7 +155,7 @@ export function buildFoodSafetyImportPrompt({ venueName }: { venueName?: string 
     `    { "supplier": "BIDFOOD", "kind": "FOOD_REGISTRATION", "title": "MPI FOOD IMPORTER REGISTRATION", "reference": "FIMP000345", "issuedOn": null, "expiresOn": "2027-08-02", "notes": "STATUS: REGISTERED" }`,
     `  ],`,
     `  "methods": [`,
-    `    { "name": "ROAST CHICKEN", "methodType": "COOK_POULTRY_MINCE_LIVER", "description": "Oven 180C to 75C core", "menuItem": "ROAST CHICKEN" }`,
+    `    { "name": "ROAST CHICKEN", "methodType": "COOK_POULTRY_MINCE_LIVER", "description": "Oven 180C to 75C core", "menuItem": "ROAST CHICKEN", "recipe": "ROAST CHICKEN STOCK" }`,
     `  ],`,
     `  "records": [`,
     `    {`,
@@ -180,7 +183,7 @@ export function buildFoodSafetyImportPrompt({ venueName }: { venueName?: string 
     `- "records" type must be one of the record types below. Put the type-specific fields inside "data" using the exact keys listed.`,
     `- "recordDate" is required for every record. "type" is required for every record.`,
     `- Record references ("supplier", "staff", "method", "menuItem", "inventoryItem") are NAMES of existing things in the venue. Never invent a reference — use null when unsure.`,
-    `- "suppliers" names, certificate "supplier" names and method "menuItem" names must match existing venue records (or a supplier in the same answer).`,
+    `- "suppliers" names, certificate "supplier" names and method "menuItem" and "recipe" names must match existing venue records (or a supplier in the same answer).`,
     `- Do not invent values. Leave a field out when the source record does not have it.`,
     `- Markdown tables with a heading per record type are also accepted if you cannot produce JSON.`,
     ``,
@@ -407,6 +410,7 @@ function buildMethodRow(raw: Record<string, unknown>, index: number): ImportRow<
   values.methodName = textOrNull(raw.name ?? raw.methodName ?? raw.method)
   values.methodDescription = textOrNull(raw.description ?? raw.notes)
   values.menuItemName = textOrNull(raw.menuItem ?? raw.menuItemName ?? raw.dish)
+  values.recipeName = textOrNull(raw.recipe ?? raw.recipeName)
   const typeRaw = raw.methodType ?? raw.type ?? raw.kind
   if (textOrNull(typeRaw)) {
     const parsed = parseMethodType(typeRaw)
@@ -722,6 +726,7 @@ export function resolveFoodSafetyImportRefs(
   const suppliers = refLookup(refs.suppliers)
   const staff = refLookup(refs.staff)
   const menuItems = refLookup(refs.menuItems)
+  const recipes = refLookup(refs.recipes)
   const inventoryItems = refLookup(refs.inventoryItems)
   const methods = refLookup(refs.methods)
 
@@ -759,6 +764,9 @@ export function resolveFoodSafetyImportRefs(
     } else if (v.kind === 'METHOD') {
       if (v.menuItemName && !exactLookup(menuItems, v.menuItemName)) {
         failRow(next, 'menuItemName', `MENU ITEM "${v.menuItemName}" NOT FOUND - ROW SKIPPED`, 'UNKNOWN_REF')
+      }
+      if (v.recipeName && !exactLookup(recipes, v.recipeName)) {
+        failRow(next, 'recipeName', `RECIPE "${v.recipeName}" NOT FOUND - ROW SKIPPED`, 'UNKNOWN_REF')
       }
     } else if (v.kind === 'RECORD') {
       if (v.supplierRefName && !supplierKnown(v.supplierRefName)) {
@@ -899,7 +907,7 @@ export function foodSafetyImportRowSummary(values: FoodSafetyImportValues): { ti
     case 'METHOD':
       return {
         title: `METHOD: ${values.methodName ?? 'UNNAMED'}`,
-        meta: [values.methodType ? methodTypeLabel(values.methodType) : null, values.menuItemName].filter(Boolean).join(' · ') || null,
+        meta: [values.methodType ? methodTypeLabel(values.methodType) : null, values.menuItemName, values.recipeName].filter(Boolean).join(' · ') || null,
       }
     default:
       return {
