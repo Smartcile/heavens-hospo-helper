@@ -722,9 +722,13 @@ export async function licenceFileForDownload(args: {
 // ── Derived lanes (calendar + dashboard) ───────────────────────────────────
 
 export interface LicenceExpiryEntry {
+  /** STAFF = a staff certificate; VENUE = a venue-wide liquor licence (#431). */
+  kind: 'STAFF' | 'VENUE'
   id: string
-  staffId: string
-  staffName: string
+  /** Null for a venue licence entry. */
+  staffId: string | null
+  /** Null for a venue licence entry. */
+  staffName: string | null
   typeName: string
   expiresOn: string
 }
@@ -768,6 +772,7 @@ export async function licenceExpiryLane(args: {
     if (!key) continue
     if (!lane[key]) lane[key] = []
     lane[key].push({
+      kind: 'STAFF',
       id: row.id,
       staffId: row.staffId,
       staffName: `${row.staff.firstName} ${row.staff.lastName}`.trim(),

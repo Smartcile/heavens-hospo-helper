@@ -6,6 +6,8 @@ import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { parseLicenceFilters } from '@/lib/licences'
 import { licenceTodayForVenue, listLicences } from '@/lib/licences.server'
+import { filterVenueLicences, parseVenueLicenceFilters } from '@/lib/venue-licences'
+import { listVenueLicences } from '@/lib/venue-licences.server'
 import {
   buildLicenceReportModel,
   licenceReportFileName,
@@ -16,11 +18,13 @@ import {
 } from '@/lib/licence-report-pdf'
 
 /**
- * GET /api/admin/licences/report/pdf?venueId=&staffId=&licenceTypeId=&status=&inline=1
+ * GET /api/admin/licences/report/pdf?venueId=&staffId=&licenceTypeId=&status=&venueLicenceType=&inline=1
  *
  * Guarded on team.licences.view and scoped to one acting venue (MANAGER
  * venue-locked). Reuses the register filters + list (capped at 1000 rows — the
- * report surfaces truncation). Returns a private, non-cached PDF.
+ * report surfaces truncation) plus the venue-wide liquor licence block
+ * (#431), filtered by the `venueLicenceType` facet when supplied. Returns a
+ * private, non-cached PDF.
  */
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -34,11 +38,16 @@ export async function GET(req: NextRequest) {
   const venueId = scoped.venueId
 
   const filters = parseLicenceFilters(params)
+  const venueFilters = parseVenueLicenceFilters(params)
   const [today, venue] = await Promise.all([
     licenceTodayForVenue(venueId),
     prisma.venue.findUnique({ where: { id: venueId }, select: { name: true } }),
   ])
   const { items } = await listLicences({ venueId, today, filters })
+  const { items: allVenueLicences } = await listVenueLicences({ venueId, today })
+  const venueLicenceRows = venueFilters.licenceType
+    ? filterVenueLicences(allVenueLicences, { licenceType: venueFilters.licenceType })
+    : allVenueLicences
 
   let staffName: string | null = null
   if (filters.staffId) {
@@ -61,7 +70,12 @@ export async function GET(req: NextRequest) {
     venueName: venue?.name ?? 'VENUE',
     today,
     generatedAt: new Date().toISOString(),
-    filters: { staffName, typeName, status: filters.status },
+    filters: {
+      staffName,
+      typeName,
+      status: filters.status,
+      venueLicenceType: venueFilters.licenceType ?? null,
+    },
     rows: items.map((item) => ({
       staffName: item.staffName,
       typeName: item.typeName,
@@ -72,12 +86,24 @@ export async function GET(req: NextRequest) {
       status: item.status,
       writable: item.writable,
     })),
+    venueLicences: venueLicenceRows.map((item) => ({
+      licenceType: item.licenceType,
+      licenceNumber: item.licenceNumber,
+      licenseeName: item.licenseeName,
+      premisesName: item.premisesName,
+      issuedOn: item.issuedOn,
+      expiresOn: item.expiresOn,
+      status: item.status,
+    })),
   })
 
   const doc = generateLicenceReportPdf(model)
   const buffer = Buffer.from(licenceReportPdfToBuffer(doc))
   const inline = params.get('inline') === '1'
-  const filename = licenceReportFileName(today, { status: filters.status })
+  const filename = licenceReportFileName(today, {
+    status: filters.status,
+    venueLicenceType: venueFilters.licenceType ?? null,
+  })
 
   return new NextResponse(new Uint8Array(buffer), {
     headers: {

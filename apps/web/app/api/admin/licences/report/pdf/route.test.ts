@@ -7,6 +7,7 @@ const {
   resolveScopedVenueId,
   licenceTodayForVenue,
   listLicences,
+  listVenueLicences,
   generateLicenceReportPdf,
   licenceReportPdfToBuffer,
   prisma,
@@ -16,6 +17,7 @@ const {
   resolveScopedVenueId: vi.fn(),
   licenceTodayForVenue: vi.fn(),
   listLicences: vi.fn(),
+  listVenueLicences: vi.fn(),
   generateLicenceReportPdf: vi.fn(),
   licenceReportPdfToBuffer: vi.fn(),
   prisma: {
@@ -31,6 +33,7 @@ vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/licences.server', () => ({ licenceTodayForVenue, listLicences }))
+vi.mock('@/lib/venue-licences.server', () => ({ listVenueLicences }))
 vi.mock('@/lib/licence-report-pdf', () => ({
   generateLicenceReportPdf,
   licenceReportPdfToBuffer,
@@ -77,6 +80,10 @@ beforeEach(() => {
   listLicences.mockResolvedValue({
     items: [ITEM],
     summary: { total: 1, expired: 1, expiresToday: 0, expiring: 0, valid: 0, noExpiry: 0, needsAttention: 1 },
+  })
+  listVenueLicences.mockResolvedValue({
+    items: [],
+    summary: { total: 0, expired: 0, expiresToday: 0, expiring: 0, valid: 0, noExpiry: 0, needsAttention: 0 },
   })
   generateLicenceReportPdf.mockReturnValue({ getNumberOfPages: () => 1 })
   licenceReportPdfToBuffer.mockReturnValue(new Uint8Array([37, 80, 68, 70]).buffer)
@@ -135,5 +142,89 @@ describe('GET /api/admin/licences/report/pdf', () => {
     expect(res.headers.get('Content-Disposition')).toBe(
       'inline; filename="licence-register-2026-12-14.pdf"',
     )
+  })
+
+  it('includes the venue licence block and filters it by venueLicenceType (#431)', async () => {
+    listVenueLicences.mockResolvedValue({
+      items: [
+        {
+          ...ITEM,
+          id: 'vl-on',
+          venueId: 'v1',
+          licenceType: 'ON-LICENCE',
+          licenceNumber: 'ON-1',
+          licenseeName: 'TEST VENUE LTD',
+          premisesName: 'TEST VENUE',
+          premisesAddress: null,
+          verifiedByName: null,
+          verifiedAt: null,
+        },
+        {
+          ...ITEM,
+          id: 'vl-off',
+          venueId: 'v1',
+          licenceType: 'OFF-LICENCE',
+          licenceNumber: 'OFF-1',
+          licenseeName: 'TEST VENUE LTD',
+          premisesName: 'BOTTLE SHOP',
+          premisesAddress: null,
+          verifiedByName: null,
+          verifiedAt: null,
+        },
+      ],
+      summary: { total: 2, expired: 2, expiresToday: 0, expiring: 0, valid: 0, noExpiry: 0, needsAttention: 2 },
+    })
+
+    const res = await GET(req('venueId=v1&venueLicenceType=ON-LICENCE'))
+    expect(res.status).toBe(200)
+    expect(listVenueLicences).toHaveBeenCalledWith({ venueId: 'v1', today: '2026-12-14' })
+    const model = generateLicenceReportPdf.mock.calls[0][0]
+    expect(model.filtersLabel).toBe('VENUE LICENCE ON-LICENCE')
+    expect(model.venueLicences).toHaveLength(1)
+    expect(model.venueLicences[0]).toMatchObject({
+      licenceType: 'ON-LICENCE',
+      licenceNumber: 'ON-1',
+      licenseeName: 'TEST VENUE LTD',
+      premisesName: 'TEST VENUE',
+    })
+    expect(model.venueLicenceSummary.find((entry: { licenceType: string }) => entry.licenceType === 'ON-LICENCE')).toMatchObject({ total: 1 })
+  })
+
+  it('includes all venue licences when no venueLicenceType filter is set', async () => {
+    listVenueLicences.mockResolvedValue({
+      items: [
+        {
+          ...ITEM,
+          id: 'vl-on',
+          venueId: 'v1',
+          licenceType: 'ON-LICENCE',
+          licenceNumber: 'ON-1',
+          licenseeName: null,
+          premisesName: null,
+          premisesAddress: null,
+        },
+        {
+          ...ITEM,
+          id: 'vl-off',
+          venueId: 'v1',
+          licenceType: 'OFF-LICENCE',
+          licenceNumber: 'OFF-1',
+          licenseeName: null,
+          premisesName: null,
+          premisesAddress: null,
+        },
+      ],
+      summary: { total: 2, expired: 2, expiresToday: 0, expiring: 0, valid: 0, noExpiry: 0, needsAttention: 2 },
+    })
+    await GET(req('venueId=v1'))
+    const model = generateLicenceReportPdf.mock.calls[0][0]
+    expect(model.venueLicences).toHaveLength(2)
+  })
+
+  it('ignores an unknown venueLicenceType value instead of inventing a filter', async () => {
+    await GET(req('venueId=v1&venueLicenceType=NOT-A-TYPE'))
+    const model = generateLicenceReportPdf.mock.calls[0][0]
+    expect(model.filtersLabel).not.toContain('VENUE LICENCE')
+    expect(listVenueLicences).toHaveBeenCalled()
   })
 })

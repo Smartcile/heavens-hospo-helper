@@ -7,6 +7,7 @@ import { pdfSafe } from '@/lib/pdf-safe'
 import { formatDateDMY } from '@/lib/date-nav'
 import { licenceDayKey, type LicenceStatus } from '@/lib/licences'
 import type { LicenceReportModel, LicenceReportRow } from '@/lib/licence-report'
+import { venueLicenceTypeSummary } from '@/lib/venue-licences'
 
 function formatGenerated(iso: string): string {
   const date = new Date(iso)
@@ -130,15 +131,13 @@ export function generateLicenceReportPdf(model: LicenceReportModel): jsPDF {
   doc.line(margin, y, pageW - margin, y)
   y += 4
 
-  const drawRow = (row: LicenceReportRow) => {
-    const tint = statusTint(row.status)
-    const heading = `${row.holder} — ${row.typeName} (${row.categoryLabel})`
-    const meta = [
-      `NUMBER ${row.licenceNumber || '—'}`,
-      `ISSUED ${formatDay(row.issuedOn)}`,
-      `EXPIRES ${formatDay(row.expiresOn)}`,
-      `RECORDED ${row.recordedVenue}`,
-    ].join('  |  ')
+  const drawBlock = (
+    heading: string,
+    meta: string,
+    status: LicenceStatus,
+    statusLabel: string,
+  ) => {
+    const tint = statusTint(status)
 
     const headingWidth = innerW - 26
     doc.setFont('helvetica', 'bold')
@@ -171,13 +170,13 @@ export function generateLicenceReportPdf(model: LicenceReportModel): jsPDF {
     const badgeY = startY - 2.4
     doc.setFont('helvetica', 'bold')
     doc.setFontSize(6.5)
-    const badgeW = doc.getTextWidth(row.statusLabel) + 4
+    const badgeW = doc.getTextWidth(statusLabel) + 4
     if (tint.badgeFill) {
       doc.setFillColor(tint.badgeFill[0], tint.badgeFill[1], tint.badgeFill[2])
       doc.rect(pageW - margin - badgeW, badgeY, badgeW, 4.2, 'F')
     }
     doc.setTextColor(tint.badgeText[0], tint.badgeText[1], tint.badgeText[2])
-    doc.text(pdfSafe(row.statusLabel), pageW - margin - 2, badgeY + 3, { align: 'right' })
+    doc.text(pdfSafe(statusLabel), pageW - margin - 2, badgeY + 3, { align: 'right' })
 
     doc.setFont('helvetica', 'normal')
     doc.setFontSize(7)
@@ -188,7 +187,7 @@ export function generateLicenceReportPdf(model: LicenceReportModel): jsPDF {
     }
 
     y = startY + blockH
-    if (row.status === 'EXPIRED') {
+    if (status === 'EXPIRED') {
       doc.setDrawColor(248, 180, 180)
       doc.setLineWidth(0.15)
       doc.line(margin, y - 1, pageW - margin, y - 1)
@@ -196,8 +195,50 @@ export function generateLicenceReportPdf(model: LicenceReportModel): jsPDF {
     y += 1.5
   }
 
+  const drawRow = (row: LicenceReportRow) => {
+    const heading = `${row.holder} — ${row.typeName} (${row.categoryLabel})`
+    const meta = [
+      `NUMBER ${row.licenceNumber || '—'}`,
+      `ISSUED ${formatDay(row.issuedOn)}`,
+      `EXPIRES ${formatDay(row.expiresOn)}`,
+      `RECORDED ${row.recordedVenue}`,
+    ].join('  |  ')
+    drawBlock(heading, meta, row.status, row.statusLabel)
+  }
+
+  // Venue-wide liquor licences (#431) sit ABOVE the staff table.
+  const venueRows = model.venueLicences ?? []
+  if (venueRows.length > 0) {
+    ensureSpace(14)
+    writeWrapped(`VENUE LICENCES (${venueRows.length})`, { size: 9, style: 'bold' })
+    const summary = model.venueLicenceSummary ?? venueLicenceTypeSummary(venueRows)
+    writeWrapped(
+      `BY TYPE: ${summary.map((entry) => `${entry.label} ${entry.total}`).join(' · ')}`,
+      { size: 7.5, color: [70, 70, 70] },
+    )
+    y += 1
+    for (const row of venueRows) {
+      const heading = `VENUE — ${row.licenceType}`
+      const meta = [
+        `NUMBER ${row.licenceNumber || '—'}`,
+        `LICENSEE ${row.licenseeName || '—'}`,
+        `PREMISES ${row.premisesName || '—'}`,
+        `ISSUED ${formatDay(row.issuedOn)}`,
+        `EXPIRES ${formatDay(row.expiresOn)}`,
+      ].join('  |  ')
+      drawBlock(heading, meta, row.status, row.statusLabel)
+    }
+    y += 2
+    writeWrapped(`STAFF LICENCES (${model.rows.length})`, { size: 9, style: 'bold' })
+  }
+
   if (model.rows.length === 0) {
-    writeWrapped('NO LICENCES MATCH THESE FILTERS', { size: 9, style: 'italic', color: [110, 110, 110] })
+    writeWrapped(
+      venueRows.length === 0
+        ? 'NO LICENCES MATCH THESE FILTERS'
+        : 'NO STAFF LICENCES MATCH THESE FILTERS',
+      { size: 9, style: 'italic', color: [110, 110, 110] },
+    )
   } else {
     for (const row of model.rows) drawRow(row)
   }

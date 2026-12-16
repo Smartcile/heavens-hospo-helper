@@ -73,6 +73,17 @@ function mockApi() {
       if (method === 'POST') return jsonResponse({ type: { id: 't9' } }, 201)
       return jsonResponse({ items: TYPES, canEdit: true })
     }
+    if (url.startsWith('/api/admin/venue-licences')) {
+      if (method === 'POST') return jsonResponse({ licence: { id: 'vl9' } }, 201)
+      return jsonResponse({
+        items: [],
+        summary: { total: 0, expired: 0, expiresToday: 0, expiring: 0, valid: 0, noExpiry: 0, needsAttention: 0 },
+        canEdit: true,
+        today: '2026-12-14',
+        timezone: 'Pacific/Auckland',
+        venue: { name: 'TEST VENUE', address: '1 Example Street', sellsAlcohol: false },
+      })
+    }
     if (url.startsWith('/api/admin/licences')) {
       if (method === 'POST') return jsonResponse({ licence: { id: 'l9' } }, 201)
       return jsonResponse({
@@ -440,6 +451,23 @@ describe('LicenceRegisterClient', () => {
     expect((screen.getByLabelText('Email body') as HTMLTextAreaElement).value).toContain(
       'To: NEW ZEALAND POLICE',
     )
+  })
+
+  it('adds the venue licence type facet to the report PDF link (#431)', async () => {
+    globalThis.fetch = mockApi() as unknown as typeof fetch
+    render(<LicenceRegisterClient role="ADMIN" sessionVenueId="v1" canView canEdit />)
+    await screen.findByRole('cell', { name: 'JANE DOE' })
+
+    fireEvent.change(screen.getByLabelText('Venue licence type filter'), {
+      target: { value: 'ON-LICENCE' },
+    })
+    await waitFor(() => {
+      const href =
+        (screen.getByRole('link', { name: '⬇ PDF' }) as HTMLAnchorElement).getAttribute('href') ?? ''
+      expect(new URL(href, 'http://localhost').searchParams.get('venueLicenceType')).toBe(
+        'ON-LICENCE',
+      )
+    })
   })
 
   it('hides the write actions from a view-only manager', async () => {

@@ -74,8 +74,10 @@ interface MeetingItem {
 
 interface LicenceExpiryItem {
   id: string
-  staffId: string
-  staffName: string
+  /** STAFF certificate or VENUE liquor licence (#431). Missing = STAFF. */
+  kind?: 'STAFF' | 'VENUE'
+  staffId?: string | null
+  staffName?: string | null
   typeName: string
   expiresOn: string
 }
@@ -830,8 +832,11 @@ export function CalendarClient({
                     <div className="font-mono text-xs text-grey-light">+{(data.meetings?.length ?? 0) - 1} MEETING{(data.meetings?.length ?? 0) - 1 > 1 ? 'S' : ''}</div>
                   )}
                   {canViewLicences && data?.licenceExpiries?.slice(0, 1).map((lic) => (
-                    <div key={lic.id} className="font-mono text-xs text-danger truncate leading-tight">
-                      ⚠ LIC · {lic.staffName.split(' ')[0]}
+                    <div
+                      key={`${lic.kind ?? 'STAFF'}-${lic.id}`}
+                      className="font-mono text-xs text-danger truncate leading-tight"
+                    >
+                      ⚠ LIC · {lic.kind === 'VENUE' ? lic.typeName : (lic.staffName ?? '').split(' ')[0]}
                     </div>
                   ))}
                   {canViewLicences && data && (data.licenceExpiries?.length ?? 0) > 1 && (
@@ -961,20 +966,27 @@ export function CalendarClient({
                   LICENCES EXPIRING
                 </div>
                 <div className="space-y-1">
-                  {openDayData.licenceExpiries.map((lic) => (
-                    <Link
-                      key={`${lic.id}-${openDay}`}
-                      href={`/admin/team?tab=licences&licence=${lic.id}`}
-                      className="block border border-grey-mid p-2 hover:border-white transition-colors"
-                    >
-                      <div className="font-mono text-xs text-danger truncate">
-                        ⚠ {lic.staffName} · {lic.typeName}
-                      </div>
-                      <div className="font-mono text-2xs uppercase text-grey-light">
-                        EXPIRES {formatDateDMY(lic.expiresOn)} · OPEN THE LICENCE REGISTER
-                      </div>
-                    </Link>
-                  ))}
+                  {openDayData.licenceExpiries.map((lic) => {
+                    const isVenue = lic.kind === 'VENUE'
+                    return (
+                      <Link
+                        key={`${lic.kind ?? 'STAFF'}-${lic.id}-${openDay}`}
+                        href={
+                          isVenue
+                            ? `/admin/team?tab=licences&venueLicence=${lic.id}`
+                            : `/admin/team?tab=licences&licence=${lic.id}`
+                        }
+                        className="block border border-grey-mid p-2 hover:border-white transition-colors"
+                      >
+                        <div className="font-mono text-xs text-danger truncate">
+                          ⚠ {isVenue ? `VENUE · ${lic.typeName}` : `${lic.staffName ?? ''} · ${lic.typeName}`}
+                        </div>
+                        <div className="font-mono text-2xs uppercase text-grey-light">
+                          EXPIRES {formatDateDMY(lic.expiresOn)} · OPEN THE LICENCE REGISTER
+                        </div>
+                      </Link>
+                    )
+                  })}
                 </div>
               </div>
             ) : null}

@@ -101,6 +101,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     weatherEnabled,
     dlcNotificationEmail,
     policeNotificationEmail,
+    sellsAlcohol,
   } = body
 
   // Sharing settings are ADMIN + unrestricted MANAGER only (same rule as
@@ -164,6 +165,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
     data.policeNotificationEmail = parsed.value
   }
+  // Liquor licensing toggle (#431): only a real boolean writes; omitted leaves
+  // the setting untouched and a non-boolean value is ignored. Turning it off
+  // never deletes existing venue licences.
+  if (typeof sellsAlcohol === 'boolean') data.sellsAlcohol = sellsAlcohol
   // Integration settings — editable by an admin or the venue's own manager.
   if (loadedRosterUrl !== undefined) data.loadedRosterUrl = loadedRosterUrl?.trim() || null
   if (googleCalendarUrl !== undefined) data.googleCalendarUrl = googleCalendarUrl?.trim() || null

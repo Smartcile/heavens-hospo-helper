@@ -7,6 +7,7 @@ import { isTaskDueOnDate } from '@/lib/scheduling'
 import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
 import { bookingIdFromUid, IVVY_BLOCKOUT_UID_PREFIX, IVVY_SESSION_UID_PREFIX } from '@/lib/ivvy'
 import { licenceExpiryLane, type LicenceExpiryEntry } from '@/lib/licences.server'
+import { venueLicenceExpiryLane } from '@/lib/venue-licences.server'
 import {
   calendarNotificationOccurrences,
   notificationVisibleToRole,
@@ -131,12 +132,25 @@ export async function GET(req: NextRequest) {
   // the venue whose data the calendar returns (not the sidebar cookie), so a
   // restricted multi-venue manager only sees grants from the right venue. No
   // derived rows are ever written to CalendarEvent — this is a projection of
-  // StaffLicence.expiresOn.
+  // StaffLicence.expiresOn (kind STAFF) plus VenueLicence.expiresOn (kind
+  // VENUE, recording-venue only, even when sellsAlcohol is off).
   const canViewLicences = venueScope
     ? await canAccessAtVenue(session, venueScope, 'team.licences.view')
     : false
   const licenceLanePromise = canViewLicences && venueScope
-    ? licenceExpiryLane({ venueId: venueScope, first, last })
+    ? Promise.all([
+        licenceExpiryLane({ venueId: venueScope, first, last }),
+        venueLicenceExpiryLane({ venueId: venueScope, first, last }),
+      ]).then(([staffLane, venueLane]) => {
+        const merged: Record<string, LicenceExpiryEntry[]> = {}
+        for (const lane of [staffLane, venueLane]) {
+          for (const [key, entries] of Object.entries(lane)) {
+            if (!merged[key]) merged[key] = []
+            merged[key].push(...entries)
+          }
+        }
+        return merged
+      })
     : Promise.resolve({} as Record<string, LicenceExpiryEntry[]>)
 
   const [shifts, timeOff, tasks, events, staffEvents, notifications, meetings, licenceLane] = await Promise.all([
