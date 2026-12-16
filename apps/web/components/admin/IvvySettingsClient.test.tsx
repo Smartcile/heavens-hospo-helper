@@ -52,6 +52,9 @@ function setup(
 }
 
 function defaults(call: Call): { status?: number; body: unknown } {
+  if (call.url.startsWith('/api/admin/areas') && call.method === 'GET') {
+    return { body: { floorPlans: [{ id: 'p1', name: 'MAIN PLAN' }] } }
+  }
   if (call.url.startsWith('/api/admin/ivvy/rooms')) {
     return {
       body: {
@@ -239,19 +242,18 @@ describe('IvvySettingsClient', () => {
     expect(within(rows[0]).getByText('CREATE ROOM')).toBeTruthy()
   })
 
-  it('creates a room from an unmapped space and reloads the room map', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  it('opens the room form from an unmapped space, creates the room and reloads the room map', async () => {
     let created = false
     const calls = setup((call) => {
       if (call.url === '/api/admin/areas' && call.method === 'POST') {
         created = true
-        return { status: 201, body: { area: { id: 'a3', name: 'TERRACE', ivvySpaceId: 9 } } }
+        return { status: 201, body: { area: { id: 'a3', name: 'TERRACE ROOM', ivvySpaceId: 9 } } }
       }
       if (call.url.startsWith('/api/admin/ivvy/rooms')) {
         return {
           body: {
             rooms: created
-              ? [...ROOMS, { id: 'a3', name: 'TERRACE', ivvySpaceId: 9, shared: false, colour: null }]
+              ? [...ROOMS, { id: 'a3', name: 'TERRACE ROOM', ivvySpaceId: 9, shared: false, colour: '#ff0000' }]
               : ROOMS,
             spaces: call.url.includes('spaces=1') ? SPACES : null,
             spaceError: null,
@@ -264,13 +266,39 @@ describe('IvvySettingsClient', () => {
     await waitFor(() => expect(screen.getByText('BALLROOM')).toBeTruthy())
     fireEvent.click(screen.getByText('LOAD IVVY SPACES'))
     await waitFor(() => expect(screen.getAllByTestId('ivvy-unmapped-space')).toHaveLength(1))
-    fireEvent.click(screen.getByText('CREATE ROOM'))
-    await waitFor(() => expect(screen.getByText('CREATED TERRACE')).toBeTruthy())
-    expect(confirmSpy).toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('create-room-9'))
+
+    // Modal opens with the space name prefilled in uppercase and the floor plans loaded.
+    expect(screen.getByText('NEW ROOM — SPACE #9')).toBeTruthy()
+    expect(screen.getByText('SPACE #9')).toBeTruthy()
+    expect((screen.getByPlaceholderText('FUNCTION ROOM') as HTMLInputElement).value).toBe('TERRACE')
+    await waitFor(() =>
+      expect(screen.getByDisplayValue('NO FLOOR PLAN').querySelector('option[value="p1"]')).toBeTruthy(),
+    )
+    expect(calls.some((c) => c.method === 'GET' && c.url === '/api/admin/areas?venueId=v1')).toBe(true)
+
+    // Customise every field, then submit.
+    fireEvent.change(screen.getByPlaceholderText('FUNCTION ROOM'), { target: { value: 'terrace room' } })
+    fireEvent.change(screen.getByPlaceholderText('OPTIONAL'), { target: { value: '80' } })
+    fireEvent.change(screen.getByLabelText('Colour'), { target: { value: '#ff0000' } })
+    fireEvent.change(screen.getByDisplayValue('NO FLOOR PLAN'), { target: { value: 'p1' } })
+    fireEvent.change(screen.getByPlaceholderText('HOW THE ROOM IS SET UP'), { target: { value: 'long tables' } })
+    fireEvent.click(screen.getByText('SAVE ROOM'))
+
+    await waitFor(() => expect(screen.getByText('CREATED TERRACE ROOM')).toBeTruthy())
     const post = calls.find((c) => c.url === '/api/admin/areas' && c.method === 'POST')
-    expect(post?.body).toEqual({ venueId: 'v1', name: 'Terrace', ivvySpaceId: 9 })
+    expect(post?.body).toEqual({
+      venueId: 'v1',
+      name: 'TERRACE ROOM',
+      colour: '#ff0000',
+      capacity: 80,
+      floorPlanId: 'p1',
+      notes: 'long tables',
+      ivvySpaceId: 9,
+    })
+    expect(screen.queryByText('NEW ROOM — SPACE #9')).toBeNull()
     await waitFor(() => expect(screen.queryAllByTestId('ivvy-unmapped-space')).toHaveLength(0))
-    expect(screen.getByText('TERRACE')).toBeTruthy()
+    expect(screen.getByText('TERRACE ROOM')).toBeTruthy()
     const roomReloads = calls.filter(
       (c) =>
         c.method === 'GET' &&
@@ -278,6 +306,134 @@ describe('IvvySettingsClient', () => {
         !c.url.includes('spaces=1'),
     )
     expect(roomReloads).toHaveLength(2)
+  })
+
+  it('cancels the new-room form without posting', async () => {
+    const calls = setup((call) => {
+      if (call.url.startsWith('/api/admin/ivvy/rooms')) {
+        return {
+          body: {
+            rooms: ROOMS,
+            spaces: call.url.includes('spaces=1') ? SPACES : null,
+            spaceError: null,
+          },
+        }
+      }
+      return defaults(call)
+    })
+    render(<IvvySettingsClient role="ADMIN" venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('BALLROOM')).toBeTruthy())
+    fireEvent.click(screen.getByText('LOAD IVVY SPACES'))
+    await waitFor(() => expect(screen.getAllByTestId('ivvy-unmapped-space')).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('create-room-9'))
+    expect(screen.getByText('NEW ROOM — SPACE #9')).toBeTruthy()
+    fireEvent.click(screen.getByText('CANCEL'))
+    expect(screen.queryByText('NEW ROOM — SPACE #9')).toBeNull()
+    expect(calls.some((c) => c.url === '/api/admin/areas' && c.method === 'POST')).toBe(false)
+    expect(screen.getAllByTestId('ivvy-unmapped-space')).toHaveLength(1)
+  })
+
+  it('sends null for untouched optional room fields', async () => {
+    const calls = setup((call) => {
+      if (call.url === '/api/admin/areas' && call.method === 'POST') {
+        return { status: 201, body: { area: { id: 'a3', name: 'TERRACE', ivvySpaceId: 9 } } }
+      }
+      if (call.url.startsWith('/api/admin/ivvy/rooms')) {
+        return {
+          body: {
+            rooms: ROOMS,
+            spaces: call.url.includes('spaces=1') ? SPACES : null,
+            spaceError: null,
+          },
+        }
+      }
+      return defaults(call)
+    })
+    render(<IvvySettingsClient role="ADMIN" venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('BALLROOM')).toBeTruthy())
+    fireEvent.click(screen.getByText('LOAD IVVY SPACES'))
+    await waitFor(() => expect(screen.getAllByTestId('ivvy-unmapped-space')).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('create-room-9'))
+    await waitFor(() =>
+      expect(screen.getByDisplayValue('NO FLOOR PLAN').querySelector('option[value="p1"]')).toBeTruthy(),
+    )
+    // Leave the colour picker untouched — it displays a default swatch but must send null.
+    fireEvent.click(screen.getByText('SAVE ROOM'))
+    await waitFor(() => expect(screen.getByText('CREATED TERRACE')).toBeTruthy())
+    const post = calls.find((c) => c.url === '/api/admin/areas' && c.method === 'POST')
+    expect(post?.body).toEqual({
+      venueId: 'v1',
+      name: 'TERRACE',
+      colour: null,
+      capacity: null,
+      floorPlanId: null,
+      notes: null,
+      ivvySpaceId: 9,
+    })
+  })
+
+  it('shows a create-room error inside the modal and keeps it open (409 / 422)', async () => {
+    let status = 409
+    let error = 'space #9 is already mapped to ballroom'
+    setup((call) => {
+      if (call.url === '/api/admin/areas' && call.method === 'POST') {
+        return { status, body: { error } }
+      }
+      if (call.url.startsWith('/api/admin/ivvy/rooms')) {
+        return {
+          body: {
+            rooms: ROOMS,
+            spaces: call.url.includes('spaces=1') ? SPACES : null,
+            spaceError: null,
+          },
+        }
+      }
+      return defaults(call)
+    })
+    render(<IvvySettingsClient role="ADMIN" venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('BALLROOM')).toBeTruthy())
+    fireEvent.click(screen.getByText('LOAD IVVY SPACES'))
+    await waitFor(() => expect(screen.getAllByTestId('ivvy-unmapped-space')).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('create-room-9'))
+    fireEvent.click(screen.getByText('SAVE ROOM'))
+
+    await waitFor(() =>
+      expect(screen.getByText('SPACE #9 IS ALREADY MAPPED TO BALLROOM')).toBeTruthy(),
+    )
+    // The modal stays open so the cause is actionable.
+    expect(screen.getByText('NEW ROOM — SPACE #9')).toBeTruthy()
+
+    // A 422 from the server also surfaces inline in the same modal.
+    status = 422
+    error = 'unknown floor plan'
+    fireEvent.click(screen.getByText('SAVE ROOM'))
+    await waitFor(() => expect(screen.getByText('UNKNOWN FLOOR PLAN')).toBeTruthy())
+    expect(screen.getByText('NEW ROOM — SPACE #9')).toBeTruthy()
+  })
+
+  it('requires a room name in the new-room form without posting', async () => {
+    const calls = setup((call) => {
+      if (call.url.startsWith('/api/admin/ivvy/rooms')) {
+        return {
+          body: {
+            rooms: ROOMS,
+            spaces: call.url.includes('spaces=1') ? SPACES : null,
+            spaceError: null,
+          },
+        }
+      }
+      return defaults(call)
+    })
+    render(<IvvySettingsClient role="ADMIN" venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('BALLROOM')).toBeTruthy())
+    fireEvent.click(screen.getByText('LOAD IVVY SPACES'))
+    await waitFor(() => expect(screen.getAllByTestId('ivvy-unmapped-space')).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('create-room-9'))
+    fireEvent.change(screen.getByPlaceholderText('FUNCTION ROOM'), { target: { value: '   ' } })
+    fireEvent.click(screen.getByText('SAVE ROOM'))
+    await waitFor(() => expect(screen.getByText('A ROOM NAME IS REQUIRED')).toBeTruthy())
+    expect(screen.getByText('NEW ROOM — SPACE #9')).toBeTruthy()
+    expect(calls.some((c) => c.url === '/api/admin/areas' && c.method === 'POST')).toBe(false)
   })
 
   it('shows COMBINED rooms and creates a combination from an unmapped space', async () => {

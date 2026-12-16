@@ -111,6 +111,17 @@ export function IvvySettingsClient({
   const [roomsBusy, setRoomsBusy] = useState(false)
   const [roomsMessage, setRoomsMessage] = useState('')
   const [creatingSpaceId, setCreatingSpaceId] = useState<number | null>(null)
+  // CREATE ROOM (#459): opens a focused room form for an unmapped iVvy space so
+  // the room can be named and detailed before it is created and mapped in one POST.
+  const [newRoomSpace, setNewRoomSpace] = useState<{ id: number; name: string } | null>(null)
+  const [newRoomName, setNewRoomName] = useState('')
+  const [newRoomCapacity, setNewRoomCapacity] = useState('')
+  const [newRoomColour, setNewRoomColour] = useState('')
+  const [newRoomFloorPlanId, setNewRoomFloorPlanId] = useState('')
+  const [newRoomNotes, setNewRoomNotes] = useState('')
+  const [newRoomFloorPlans, setNewRoomFloorPlans] = useState<Array<{ id: string; name: string }>>([])
+  const [newRoomBusy, setNewRoomBusy] = useState(false)
+  const [newRoomError, setNewRoomError] = useState('')
   // CREATE COMBINATION (#304): an unmapped iVvy space that covers several HHH
   // rooms. The modal composes the room and maps the space in one POST.
   const [combiningSpace, setCombiningSpace] = useState<{ id: number; name: string } | null>(null)
@@ -302,28 +313,56 @@ export function IvvySettingsClient({
     void loadRooms(false)
   }
 
-  async function createRoom(space: { id: number; name: string }) {
-    if (
-      !window.confirm(
-        `CREATE A ROOM "${space.name}" AND MAP IT TO IVVY SPACE #${space.id}?`,
-      )
-    ) {
-      return
-    }
-    setCreatingSpaceId(space.id)
+  function openRoomForm(space: { id: number; name: string }) {
+    setNewRoomSpace(space)
+    setNewRoomName(space.name.toUpperCase())
+    setNewRoomCapacity('')
+    setNewRoomColour('')
+    setNewRoomFloorPlanId('')
+    setNewRoomNotes('')
+    setNewRoomFloorPlans([])
+    setNewRoomError('')
+    setRoomsMessage('')
+    // Table plans are optional; a failed read leaves the list empty so creation
+    // is never blocked.
+    const qs = venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''
+    void fetch(`/api/admin/areas${qs}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { floorPlans?: Array<{ id: string; name: string }> } | null) => {
+        if (body && Array.isArray(body.floorPlans)) setNewRoomFloorPlans(body.floorPlans)
+      })
+      .catch(() => {})
+  }
+
+  async function createRoom() {
+    if (!newRoomSpace) return
+    if (!newRoomName.trim()) { setNewRoomError('A ROOM NAME IS REQUIRED'); return }
+    setCreatingSpaceId(newRoomSpace.id)
+    setNewRoomBusy(true)
+    setNewRoomError('')
     setRoomsMessage('')
     const res = await fetch('/api/admin/areas', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ venueId, name: space.name, ivvySpaceId: space.id }),
+      body: JSON.stringify({
+        venueId,
+        name: newRoomName.trim(),
+        colour: newRoomColour.trim() || null,
+        capacity: newRoomCapacity.trim() === '' ? null : Number(newRoomCapacity),
+        floorPlanId: newRoomFloorPlanId || null,
+        notes: newRoomNotes.trim() || null,
+        ivvySpaceId: newRoomSpace.id,
+      }),
     })
     const body = (await res.json().catch(() => ({}))) as { error?: string }
     setCreatingSpaceId(null)
+    setNewRoomBusy(false)
     if (!res.ok) {
-      setRoomsMessage(body.error ?? 'COULD NOT CREATE THE ROOM')
+      setNewRoomError((body.error ?? 'COULD NOT CREATE THE ROOM').toUpperCase())
       return
     }
-    setRoomsMessage(`CREATED ${space.name.toUpperCase()}`)
+    setRoomsMessage(`CREATED ${newRoomName.trim().toUpperCase()}`)
+    setNewRoomSpace(null)
     // Reload the rooms only — the loaded iVvy space list is kept, so the new
     // room appears mapped and the space leaves the unmapped list.
     void loadRooms(false)
@@ -672,8 +711,9 @@ export function IvvySettingsClient({
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => createRoom(space)}
+                          onClick={() => openRoomForm(space)}
                           loading={creatingSpaceId === space.id}
+                          data-testid={`create-room-${space.id}`}
                         >
                           CREATE ROOM
                         </Button>
@@ -698,6 +738,79 @@ export function IvvySettingsClient({
           </p>
         )}
       </Panel>
+
+      {newRoomSpace && (
+        <Modal
+          isOpen
+          onClose={() => {
+            if (!newRoomBusy) setNewRoomSpace(null)
+          }}
+          title={`NEW ROOM — SPACE #${newRoomSpace.id}`}
+          size="md"
+        >
+          <div className="space-y-3">
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              SPACE #{newRoomSpace.id}
+            </p>
+            <Input
+              label="Room name"
+              value={newRoomName}
+              onChange={(e) => setNewRoomName(e.target.value.toUpperCase())}
+              placeholder="FUNCTION ROOM"
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                label="Pax max"
+                type="number"
+                min="0"
+                step="1"
+                value={newRoomCapacity}
+                onChange={(e) => setNewRoomCapacity(e.target.value)}
+                placeholder="OPTIONAL"
+              />
+              <div>
+                <label className="label" htmlFor="ivvy-room-colour">Colour</label>
+                <input
+                  id="ivvy-room-colour"
+                  type="color"
+                  value={newRoomColour || '#0E7490'}
+                  onChange={(e) => setNewRoomColour(e.target.value)}
+                  className="w-full h-9 bg-black border border-grey-mid"
+                />
+              </div>
+            </div>
+            <Select
+              label="Table plan"
+              value={newRoomFloorPlanId}
+              onChange={(e) => setNewRoomFloorPlanId(e.target.value)}
+              options={[
+                { value: '', label: 'NO FLOOR PLAN' },
+                ...newRoomFloorPlans.map((p) => ({ value: p.id, label: p.name })),
+              ]}
+            />
+            <Input
+              label="Setup notes"
+              value={newRoomNotes}
+              onChange={(e) => setNewRoomNotes(e.target.value)}
+              placeholder="HOW THE ROOM IS SET UP"
+            />
+            {newRoomError && <p className="font-mono text-xs text-danger">{newRoomError}</p>}
+            <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
+              <Button size="sm" onClick={() => void createRoom()} loading={newRoomBusy}>
+                SAVE ROOM
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setNewRoomSpace(null)}
+                disabled={newRoomBusy}
+              >
+                CANCEL
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
 
       {combiningSpace && (
         <Modal
