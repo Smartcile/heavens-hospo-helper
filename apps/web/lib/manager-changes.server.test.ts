@@ -35,6 +35,7 @@ import {
   createManagerChange,
   getManagerChange,
   listManagerChanges,
+  managerChangeCalendarLane,
   managerChangeDashboardWarnings,
   managerChangePickerOptions,
   managerChangeTodayForVenue,
@@ -594,5 +595,99 @@ describe('managerChangeDashboardWarnings', () => {
       policeOutstanding: 0,
       nearestDeadline: null,
     })
+  })
+})
+
+describe('managerChangeCalendarLane (#438)', () => {
+  const first = new Date('2026-12-01T00:00:00.000Z')
+  const last = new Date('2026-12-31T00:00:00.000Z')
+
+  it('projects live venue rows via listManagerChanges into a day map', async () => {
+    prisma.dutyManagerChange.findMany.mockResolvedValue([changeRow()])
+    const lane = await managerChangeCalendarLane({
+      venueId: 'v1',
+      first,
+      last,
+      today: TODAY,
+      holidays: [],
+    })
+    expect(prisma.dutyManagerChange.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: 'v1', deletedAt: null } }),
+    )
+    // Default row: effective Fri 18-12, 2 working days → Tue 22-12.
+    expect(lane['2026-12-18']).toEqual([
+      expect.objectContaining({
+        id: 'c1',
+        staffName: 'JANE DOE',
+        phase: 'EFFECTIVE',
+        deadline: '2026-12-22',
+        deadlineStatus: 'DUE',
+        outstanding: ['DLC', 'POLICE'],
+      }),
+    ])
+    expect(lane['2026-12-22']).toEqual([
+      expect.objectContaining({ id: 'c1', phase: 'DEADLINE', outstanding: ['DLC', 'POLICE'] }),
+    ])
+  })
+
+  it('moves the deadline entry over a weekend and public holiday', async () => {
+    prisma.dutyManagerChange.findMany.mockResolvedValue([
+      changeRow({ effectiveFrom: new Date('2026-12-18T00:00:00.000Z') }),
+    ])
+    const lane = await managerChangeCalendarLane({
+      venueId: 'v1',
+      first,
+      last,
+      today: TODAY,
+      holidays: ['2026-12-21'],
+    })
+    expect(lane['2026-12-22']).toBeUndefined()
+    expect(lane['2026-12-23']).toEqual([
+      expect.objectContaining({ id: 'c1', phase: 'DEADLINE', deadline: '2026-12-23' }),
+    ])
+  })
+
+  it('emits EFFECTIVE only when the notifications are MET', async () => {
+    prisma.dutyManagerChange.findMany.mockResolvedValue([
+      changeRow({
+        notifications: [
+          notificationRow({ recipient: 'DLC' }),
+          notificationRow({ id: 'n2', recipient: 'POLICE' }),
+        ],
+      }),
+    ])
+    const lane = await managerChangeCalendarLane({
+      venueId: 'v1',
+      first,
+      last,
+      today: TODAY,
+      holidays: [],
+    })
+    expect(lane['2026-12-18']).toHaveLength(1)
+    for (const entries of Object.values(lane)) {
+      expect(entries.some((entry) => entry.phase === 'DEADLINE')).toBe(false)
+    }
+  })
+
+  it('clips a temporary manager span at the month boundary', async () => {
+    prisma.dutyManagerChange.findMany.mockResolvedValue([
+      changeRow({
+        kind: 'TEMPORARY_MANAGER',
+        effectiveFrom: new Date('2026-11-29T00:00:00.000Z'),
+        effectiveTo: new Date('2026-12-02T00:00:00.000Z'),
+      }),
+    ])
+    const lane = await managerChangeCalendarLane({
+      venueId: 'v1',
+      first,
+      last,
+      today: TODAY,
+      holidays: [],
+    })
+    expect(Object.keys(lane).filter((key) => key.startsWith('2026-11-'))).toEqual([])
+    expect(lane['2026-12-01']?.[0]).toMatchObject({ id: 'c1', phase: 'EFFECTIVE' })
+    expect(lane['2026-12-02']).toEqual([
+      expect.objectContaining({ id: 'c1', phase: 'EFFECTIVE' }),
+    ])
   })
 })

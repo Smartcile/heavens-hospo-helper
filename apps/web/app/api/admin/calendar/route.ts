@@ -9,6 +9,12 @@ import { bookingIdFromUid, IVVY_BLOCKOUT_UID_PREFIX, IVVY_SESSION_UID_PREFIX } f
 import { licenceExpiryLane, type LicenceExpiryEntry } from '@/lib/licences.server'
 import { venueLicenceExpiryLane } from '@/lib/venue-licences.server'
 import {
+  managerChangeCalendarLane,
+  managerChangeTodayForVenue,
+  venueHolidayKeys,
+} from '@/lib/manager-changes.server'
+import type { ManagerChangeCalendarEntry } from '@/lib/manager-changes'
+import {
   calendarNotificationOccurrences,
   notificationVisibleToRole,
   type CalendarVisibilityValue,
@@ -86,6 +92,8 @@ interface DayData {
   }[]
   /** Present only when the viewer has team.licences.view (read-only lane). */
   licenceExpiries?: LicenceExpiryEntry[]
+  /** Duty manager change dates + deadlines (#438) — present only with team.licences.view. */
+  managerChanges?: ManagerChangeCalendarEntry[]
   dutiesRequired: boolean
 }
 
@@ -153,7 +161,29 @@ export async function GET(req: NextRequest) {
       })
     : Promise.resolve({} as Record<string, LicenceExpiryEntry[]>)
 
-  const [shifts, timeOff, tasks, events, staffEvents, notifications, meetings, licenceLane] = await Promise.all([
+  // Duty manager change dates + the 2-working-day notification deadline (#438)
+  // are another read-only lane behind the SAME grant and venue scope. Omitted
+  // entirely without team.licences.view or a venue scope; no CalendarEvent
+  // rows are written.
+  const managerChangeLanePromise =
+    canViewLicences && venueScope
+      ? Promise.all([managerChangeTodayForVenue(venueScope), venueHolidayKeys(venueScope)]).then(
+          ([today, holidays]) =>
+            managerChangeCalendarLane({ venueId: venueScope, first, last, today, holidays }),
+        )
+      : Promise.resolve({} as Record<string, ManagerChangeCalendarEntry[]>)
+
+  const [
+    shifts,
+    timeOff,
+    tasks,
+    events,
+    staffEvents,
+    notifications,
+    meetings,
+    licenceLane,
+    managerChangeLane,
+  ] = await Promise.all([
     prisma.shift.findMany({
       where: { deletedAt: null, date: { gte: first, lte: last }, ...(venueScope ? { venueId: venueScope } : {}) },
       include: {
@@ -239,6 +269,7 @@ export async function GET(req: NextRequest) {
     }),
     meetingsPromise,
     licenceLanePromise,
+    managerChangeLanePromise,
   ])
   // Build empty day map
   const dayMap: Record<string, DayData> = {}
@@ -250,7 +281,7 @@ export async function GET(req: NextRequest) {
       staffEvents: [],
       notifications: [],
       ...(canViewMeetings ? { meetings: [] } : {}),
-      ...(canViewLicences ? { licenceExpiries: [] } : {}),
+      ...(canViewLicences ? { licenceExpiries: [], managerChanges: [] } : {}),
       dutiesRequired: tasks.some((t) => isTaskDueOnDate(t, d)),
     }
   }
@@ -259,6 +290,12 @@ export async function GET(req: NextRequest) {
     const day = dayMap[key]
     if (!day?.licenceExpiries) continue
     day.licenceExpiries.push(...entries)
+  }
+
+  for (const [key, entries] of Object.entries(managerChangeLane)) {
+    const day = dayMap[key]
+    if (!day?.managerChanges) continue
+    day.managerChanges.push(...entries)
   }
 
   for (const s of shifts) {

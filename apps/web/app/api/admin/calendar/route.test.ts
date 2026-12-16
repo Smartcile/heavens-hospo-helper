@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NextRequest } from 'next/server'
 
 const { prisma, getServerSession, guardAccess, canAccessAtVenue, meetingAccess } = vi.hoisted(() => ({
@@ -6,7 +6,12 @@ const { prisma, getServerSession, guardAccess, canAccessAtVenue, meetingAccess }
     shift: { findMany: vi.fn() },
     staffAvailability: { findMany: vi.fn() },
     task: { findMany: vi.fn() },
-    calendarEvent: { findMany: vi.fn() },
+    calendarEvent: {
+      findMany: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(),
+    },
     staffEvent: { findMany: vi.fn() },
     calendarNotification: { findMany: vi.fn() },
     managerMeeting: { findMany: vi.fn() },
@@ -14,6 +19,8 @@ const { prisma, getServerSession, guardAccess, canAccessAtVenue, meetingAccess }
     staff: { findMany: vi.fn() },
     staffLicence: { findMany: vi.fn() },
     venueLicence: { findMany: vi.fn() },
+    dutyManagerChange: { findMany: vi.fn() },
+    publicHoliday: { findMany: vi.fn() },
     venue: { findUnique: vi.fn(), findMany: vi.fn() },
     areaVenue: { findMany: vi.fn() },
   },
@@ -33,6 +40,12 @@ import { GET } from './route'
 
 const req = () =>
   ({ url: 'http://localhost/api/admin/calendar?year=2026&month=11', nextUrl: new URL('http://localhost/api/admin/calendar?year=2026&month=11') }) as never
+
+const reqFor = (query: string) =>
+  ({
+    url: `http://localhost/api/admin/calendar?${query}`,
+    nextUrl: new URL(`http://localhost/api/admin/calendar?${query}`),
+  }) as never
 
 function session(role: 'ADMIN' | 'MANAGER') {
   return { user: { id: 'u1', role, venueId: 'v1' } }
@@ -80,6 +93,8 @@ beforeEach(() => {
   prisma.staff.findMany.mockResolvedValue([])
   prisma.staffLicence.findMany.mockResolvedValue([])
   prisma.venueLicence.findMany.mockResolvedValue([])
+  prisma.dutyManagerChange.findMany.mockResolvedValue([])
+  prisma.publicHoliday.findMany.mockResolvedValue([])
   prisma.venue.findUnique.mockResolvedValue({ lastExternalSyncAt: null })
   prisma.venue.findMany.mockResolvedValue([])
   prisma.areaVenue.findMany.mockResolvedValue([])
@@ -410,5 +425,228 @@ describe('GET /api/admin/calendar — licence expiries (#341)', () => {
       'v1',
       'team.licences.view',
     )
+  })
+})
+
+describe('GET /api/admin/calendar — duty manager changes (#438)', () => {
+  // Frozen at Sun 15-11-2026 12:00 UTC = Mon 16-11-2026 01:00 NZDT, so the
+  // venue-local "today" is 2026-11-16 for deadline statuses.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-15T12:00:00.000Z'))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function changeRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'mc-1',
+      venueId: 'v1',
+      staffId: 's1',
+      kind: 'NEW_CERTIFICATE_HOLDER',
+      effectiveFrom: new Date('2026-11-13T00:00:00.000Z'),
+      effectiveTo: null,
+      replacedStaffId: null,
+      replacesName: null,
+      reason: null,
+      licenceId: null,
+      certificateNumber: 'DM-1',
+      certificateExpiry: new Date('2027-06-05T00:00:00.000Z'),
+      dateOfBirth: new Date('1990-01-01T00:00:00.000Z'),
+      residentialAddress: '42 SECRET ROAD',
+      notes: null,
+      recordedById: 'u1',
+      createdAt: new Date('2026-11-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-11-01T00:00:00.000Z'),
+      deletedAt: null,
+      staff: { firstName: 'JANE', lastName: 'DOE', isActive: true, deletedAt: null },
+      replacedStaff: null,
+      recordedBy: { firstName: 'MAX', lastName: 'MANAGER' },
+      notifications: [],
+      ...overrides,
+    }
+  }
+
+  function notifiedRow(recipient: 'DLC' | 'POLICE') {
+    return {
+      id: `n-${recipient}`,
+      recipient,
+      notifiedAt: new Date('2026-11-14T00:00:00.000Z'),
+      notifiedById: 'u1',
+      method: 'EMAIL',
+      reference: null,
+      note: null,
+      notifiedBy: null,
+    }
+  }
+
+  it('omits the lane entirely without team.licences.view', async () => {
+    const body = await (await GET(req())).json()
+    expect(body.days['2026-11-12'].managerChanges).toBeUndefined()
+    expect(prisma.dutyManagerChange.findMany).not.toHaveBeenCalled()
+    expect(prisma.publicHoliday.findMany).not.toHaveBeenCalled()
+  })
+
+  it('omits the lane when no venue scope is selected (ALL VENUES)', async () => {
+    getServerSession.mockResolvedValue({ user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } })
+    canAccessAtVenue.mockResolvedValue(true)
+    prisma.dutyManagerChange.findMany.mockResolvedValue([changeRow()])
+
+    const body = await (await GET(req())).json()
+    expect(body.days['2026-11-12'].managerChanges).toBeUndefined()
+    expect(prisma.dutyManagerChange.findMany).not.toHaveBeenCalled()
+    expect(prisma.publicHoliday.findMany).not.toHaveBeenCalled()
+  })
+
+  it('adds the effective date and the 2-working-day deadline entries for a viewer with the grant', async () => {
+    canAccessAtVenue.mockResolvedValue(true)
+    prisma.dutyManagerChange.findMany.mockResolvedValue([changeRow()])
+
+    const body = await (await GET(req())).json()
+    // Effective Fri 13-11; Sat/Sun skipped → deadline Tue 17-11.
+    expect(body.days['2026-11-13'].managerChanges).toEqual([
+      {
+        id: 'mc-1',
+        staffName: 'JANE DOE',
+        kind: 'NEW_CERTIFICATE_HOLDER',
+        phase: 'EFFECTIVE',
+        effectiveFrom: '2026-11-13',
+        effectiveTo: null,
+        deadline: '2026-11-17',
+        deadlineStatus: 'DUE',
+        outstanding: ['DLC', 'POLICE'],
+      },
+    ])
+    expect(body.days['2026-11-17'].managerChanges).toEqual([
+      expect.objectContaining({
+        id: 'mc-1',
+        phase: 'DEADLINE',
+        deadline: '2026-11-17',
+        deadlineStatus: 'DUE',
+        outstanding: ['DLC', 'POLICE'],
+      }),
+    ])
+    // No deadline marker on the weekend or the Monday before the deadline.
+    expect(body.days['2026-11-14'].managerChanges).toEqual([])
+    expect(body.days['2026-11-15'].managerChanges).toEqual([])
+    expect(body.days['2026-11-16'].managerChanges).toEqual([])
+    // No sensitive field ever reaches the calendar payload.
+    const payload = JSON.stringify(body.days['2026-11-13'].managerChanges)
+    expect(payload).not.toContain('SECRET ROAD')
+    expect(payload).not.toContain('1990-01-01')
+    expect(payload).not.toContain('dateOfBirth')
+    expect(payload).not.toContain('residentialAddress')
+    expect(prisma.dutyManagerChange.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: 'v1', deletedAt: null } }),
+    )
+    expect(prisma.publicHoliday.findMany).toHaveBeenCalled()
+  })
+
+  it('skips a public holiday when computing the deadline day', async () => {
+    canAccessAtVenue.mockResolvedValue(true)
+    prisma.publicHoliday.findMany.mockResolvedValue([
+      { date: new Date('2026-11-16T00:00:00.000Z') },
+    ])
+    prisma.dutyManagerChange.findMany.mockResolvedValue([changeRow()])
+
+    const body = await (await GET(req())).json()
+    // Mon 16-11 holiday → deadline Wed 18-11.
+    expect(body.days['2026-11-16'].managerChanges).toEqual([])
+    expect(body.days['2026-11-17'].managerChanges).toEqual([])
+    expect(body.days['2026-11-18'].managerChanges).toEqual([
+      expect.objectContaining({ id: 'mc-1', phase: 'DEADLINE', deadline: '2026-11-18' }),
+    ])
+  })
+
+  it('hides the deadline entry once the notifications are MET', async () => {
+    canAccessAtVenue.mockResolvedValue(true)
+    prisma.dutyManagerChange.findMany.mockResolvedValue([
+      changeRow({ notifications: [notifiedRow('DLC'), notifiedRow('POLICE')] }),
+    ])
+
+    const body = await (await GET(req())).json()
+    const entries = Object.values(body.days).flatMap(
+      (day) => (day as { managerChanges?: Array<{ id: string; phase: string }> }).managerChanges ?? [],
+    )
+    const mine = entries.filter((entry) => entry.id === 'mc-1')
+    expect(mine).toHaveLength(1)
+    expect(mine[0]).toMatchObject({
+      phase: 'EFFECTIVE',
+      deadlineStatus: 'MET',
+      outstanding: [],
+    })
+    expect(body.days['2026-11-17'].managerChanges).toEqual([])
+  })
+
+  it('clips a temporary/acting span to the month and keeps single-day changes to one day', async () => {
+    canAccessAtVenue.mockResolvedValue(true)
+    prisma.dutyManagerChange.findMany.mockResolvedValue([
+      changeRow({
+        id: 'mc-temp',
+        kind: 'TEMPORARY_MANAGER',
+        effectiveFrom: new Date('2026-10-30T00:00:00.000Z'),
+        effectiveTo: new Date('2026-11-02T00:00:00.000Z'),
+        replacesName: 'BEN SMITH',
+        reason: 'Cover',
+      }),
+      changeRow({
+        id: 'mc-term',
+        kind: 'TERMINATION',
+        effectiveFrom: new Date('2026-11-20T00:00:00.000Z'),
+      }),
+    ])
+
+    const body = await (await GET(req())).json()
+    const effectiveDays = (id: string) =>
+      Object.entries(body.days)
+        .filter(([, day]) => {
+          const entries = (day as { managerChanges?: Array<{ id: string; phase: string }> }).managerChanges ?? []
+          return entries.some((entry) => entry.id === id && entry.phase === 'EFFECTIVE')
+        })
+        .map(([key]) => key)
+    expect(effectiveDays('mc-temp')).toEqual(['2026-11-01', '2026-11-02'])
+    expect(effectiveDays('mc-term')).toEqual(['2026-11-20'])
+  })
+
+  it('scopes the lane to the ADMIN venue param and locks a MANAGER to their own venue', async () => {
+    canAccessAtVenue.mockResolvedValue(true)
+    prisma.dutyManagerChange.findMany.mockResolvedValue([changeRow()])
+
+    getServerSession.mockResolvedValue({ user: { id: 'a1', role: 'ADMIN', venueId: 'v1' } })
+    await GET(reqFor('year=2026&month=11&venueId=v2'))
+    expect(prisma.dutyManagerChange.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: 'v2', deletedAt: null } }),
+    )
+    expect(canAccessAtVenue).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: 'a1' }) }),
+      'v2',
+      'team.licences.view',
+    )
+
+    prisma.dutyManagerChange.findMany.mockClear()
+    canAccessAtVenue.mockClear()
+    getServerSession.mockResolvedValue(session('MANAGER'))
+    await GET(reqFor('year=2026&month=11&venueId=v2'))
+    expect(prisma.dutyManagerChange.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: 'v1', deletedAt: null } }),
+    )
+    expect(canAccessAtVenue).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: 'u1' }) }),
+      'v1',
+      'team.licences.view',
+    )
+  })
+
+  it('never writes CalendarEvent rows for the lane', async () => {
+    canAccessAtVenue.mockResolvedValue(true)
+    prisma.dutyManagerChange.findMany.mockResolvedValue([changeRow()])
+
+    const body = await (await GET(req())).json()
+    expect(body.days['2026-11-13'].managerChanges).toHaveLength(1)
+    expect(prisma.calendarEvent.create).not.toHaveBeenCalled()
+    expect(prisma.calendarEvent.update).not.toHaveBeenCalled()
+    expect(prisma.calendarEvent.updateMany).not.toHaveBeenCalled()
   })
 })

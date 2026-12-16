@@ -19,6 +19,13 @@ import { formatBreaks } from '@/lib/breaks'
 import { calendarNotificationKind, describeNotificationRecurrence } from '@/lib/calendar-notifications'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { formatDateDMY, localDayKey } from '@/lib/date-nav'
+import {
+  managerChangeKindLabel,
+  type ManagerChangeCalendarPhase,
+  type ManagerChangeKind,
+  type ManagerChangeRecipient,
+  type NotificationDeadlineStatus,
+} from '@/lib/manager-changes'
 import { groupEventsByBooking, type EventGroup } from '@/lib/event-groups'
 import { WeatherDayIcon, WeatherStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
 
@@ -82,8 +89,20 @@ interface LicenceExpiryItem {
   expiresOn: string
 }
 
+interface ManagerChangeItem {
+  id: string
+  staffName: string
+  kind: ManagerChangeKind
+  phase: ManagerChangeCalendarPhase
+  effectiveFrom: string
+  effectiveTo: string | null
+  deadline: string | null
+  deadlineStatus: NotificationDeadlineStatus
+  outstanding: ManagerChangeRecipient[]
+}
+
 interface FloorPlanLite { slug: string; name: string }
-interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; staffEvents: StaffEventItem[]; notifications: CalendarNotificationEntry[]; meetings?: MeetingItem[]; licenceExpiries?: LicenceExpiryItem[]; dutiesRequired: boolean }
+interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; staffEvents: StaffEventItem[]; notifications: CalendarNotificationEntry[]; meetings?: MeetingItem[]; licenceExpiries?: LicenceExpiryItem[]; managerChanges?: ManagerChangeItem[]; dutiesRequired: boolean }
 
 interface Venue {
   id: string
@@ -842,6 +861,25 @@ export function CalendarClient({
                   {canViewLicences && data && (data.licenceExpiries?.length ?? 0) > 1 && (
                     <div className="font-mono text-xs text-danger">+{(data.licenceExpiries?.length ?? 0) - 1} LICENCE EXPIR{(data.licenceExpiries?.length ?? 0) - 1 === 1 ? 'Y' : 'IES'}</div>
                   )}
+                  {canViewLicences && data?.managerChanges?.slice(0, 1).map((mc) => (
+                    <div
+                      key={`${mc.phase}-${mc.id}`}
+                      className={`font-mono text-xs truncate leading-tight ${
+                        mc.phase === 'DEADLINE' ? 'text-danger' : 'text-accent'
+                      }`}
+                    >
+                      {mc.phase === 'DEADLINE' ? '⚠ DUTY MGR DUE' : '◆ DUTY MGR'}
+                      {' · '}
+                      {(mc.staffName ?? '').trim().split(/\s+/)[0]}
+                    </div>
+                  ))}
+                  {canViewLicences && data && (data.managerChanges?.length ?? 0) > 1 && (
+                    <div className="font-mono text-xs text-grey-light">
+                      {`+${(data.managerChanges?.length ?? 0) - 1} DUTY MGR CHANGE${
+                        (data.managerChanges?.length ?? 0) - 1 === 1 ? '' : 'S'
+                      }`}
+                    </div>
+                  )}
                 </button>
               )
             })}
@@ -858,6 +896,8 @@ export function CalendarClient({
         <span><span className="text-warning">▲</span> STAFF EVENT</span>
         {canViewMeetings && <span><span className="text-accent">◊</span> MEETING</span>}
         {canViewLicences && <span><span className="text-danger">⚠</span> LICENCE EXPIRY</span>}
+        {canViewLicences && <span><span className="text-accent">◆</span> DUTY MANAGER CHANGE</span>}
+        {canViewLicences && <span><span className="text-danger">⚠</span> DUTY MANAGER DUE</span>}
         <button
           type="button"
           onClick={() => setShowNotifications((v) => !v)}
@@ -983,6 +1023,44 @@ export function CalendarClient({
                         </div>
                         <div className="font-mono text-2xs uppercase text-grey-light">
                           EXPIRES {formatDateDMY(lic.expiresOn)} · OPEN THE LICENCE REGISTER
+                        </div>
+                      </Link>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {canViewLicences && openDayData?.managerChanges?.length ? (
+              <div>
+                <div className="font-mono text-xs uppercase tracking-wider text-grey-light mb-2">
+                  DUTY MANAGER CHANGES
+                </div>
+                <div className="space-y-1">
+                  {openDayData.managerChanges.map((mc) => {
+                    const isDeadline = mc.phase === 'DEADLINE'
+                    const when = isDeadline
+                      ? `${mc.deadlineStatus === 'OVERDUE' ? 'OVERDUE — ' : ''}DUE ${
+                          mc.deadline ? formatDateDMY(mc.deadline) : '—'
+                        }`
+                      : mc.effectiveTo
+                        ? `EFFECTIVE ${formatDateDMY(mc.effectiveFrom)} → ${formatDateDMY(mc.effectiveTo)}`
+                        : `EFFECTIVE ${formatDateDMY(mc.effectiveFrom)}`
+                    return (
+                      <Link
+                        key={`${mc.id}-${mc.phase}-${openDay}`}
+                        href={`/admin/team?tab=licences&change=${mc.id}`}
+                        className="block border border-grey-mid p-2 hover:border-white transition-colors"
+                      >
+                        <div
+                          className={`font-mono text-xs truncate ${
+                            isDeadline ? 'text-danger' : 'text-accent'
+                          }`}
+                        >
+                          {isDeadline ? '⚠ DUTY MGR DUE' : '◆ DUTY MGR'} · {mc.staffName}
+                        </div>
+                        <div className="font-mono text-2xs uppercase text-grey-light">
+                          {managerChangeKindLabel(mc.kind)} · {when} · OPEN THE LICENCE REGISTER
                         </div>
                       </Link>
                     )

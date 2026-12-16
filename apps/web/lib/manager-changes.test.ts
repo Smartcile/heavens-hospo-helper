@@ -5,12 +5,14 @@ import {
   addWorkingDays,
   buildManagerChangeEmail,
   deriveDutyManagerStates,
+  managerChangeCalendarEntries,
   managerChangeKindLabel,
   normaliseManagerChangeInput,
   notificationDeadline,
   outstandingRecipients,
   redactManagerChange,
   resolveManagerChangeRecipient,
+  type ManagerChangeCalendarRowLike,
 } from './manager-changes'
 
 const TODAY = '2026-12-16'
@@ -466,5 +468,239 @@ describe('deriveDutyManagerStates', () => {
     )
     expect(states.map((s) => s.staffName)).toEqual(['AMY TAUTAU', 'BEN SMITH'])
     expect(states[0]).toMatchObject({ status: 'TERMINATED', stillEmployed: false })
+  })
+})
+
+describe('managerChangeCalendarEntries (#438)', () => {
+  const NOVEMBER = { firstKey: '2026-11-01', lastKey: '2026-11-30' }
+
+  function calendarRow(
+    overrides: Partial<ManagerChangeCalendarRowLike> = {},
+  ): ManagerChangeCalendarRowLike {
+    return {
+      id: 'c1',
+      staffName: 'JANE DOE',
+      kind: 'NEW_CERTIFICATE_HOLDER',
+      effectiveFrom: '2026-11-12',
+      effectiveTo: null,
+      deadline: '2026-11-16',
+      deadlineStatus: 'DUE',
+      outstanding: ['DLC', 'POLICE'],
+      ...overrides,
+    }
+  }
+
+  it('places EFFECTIVE on effectiveFrom only for a new certificate holder or termination', () => {
+    const holder = managerChangeCalendarEntries(
+      [calendarRow({ outstanding: [], deadlineStatus: 'MET', deadline: null })],
+      NOVEMBER,
+    )
+    expect(Object.keys(holder)).toEqual(['2026-11-12'])
+    expect(holder['2026-11-12']).toEqual([
+      {
+        id: 'c1',
+        staffName: 'JANE DOE',
+        kind: 'NEW_CERTIFICATE_HOLDER',
+        phase: 'EFFECTIVE',
+        effectiveFrom: '2026-11-12',
+        effectiveTo: null,
+        deadline: null,
+        deadlineStatus: 'MET',
+        outstanding: [],
+      },
+    ])
+
+    const termination = managerChangeCalendarEntries(
+      [
+        calendarRow({
+          id: 'c2',
+          kind: 'TERMINATION',
+          effectiveFrom: '2026-11-18',
+          outstanding: [],
+          deadlineStatus: 'MET',
+          deadline: null,
+        }),
+      ],
+      NOVEMBER,
+    )
+    expect(Object.keys(termination)).toEqual(['2026-11-18'])
+    expect(termination['2026-11-18'][0]).toMatchObject({ id: 'c2', kind: 'TERMINATION', phase: 'EFFECTIVE' })
+  })
+
+  it('spans every covered day for temporary and acting periods, clipped to the window', () => {
+    const temp = managerChangeCalendarEntries(
+      [
+        calendarRow({
+          id: 'c-temp',
+          kind: 'TEMPORARY_MANAGER',
+          effectiveFrom: '2026-10-30',
+          effectiveTo: '2026-11-03',
+          outstanding: [],
+          deadlineStatus: 'MET',
+          deadline: null,
+        }),
+      ],
+      NOVEMBER,
+    )
+    expect(Object.keys(temp).sort()).toEqual(['2026-11-01', '2026-11-02', '2026-11-03'])
+    for (const key of Object.keys(temp)) {
+      expect(temp[key][0]).toMatchObject({ id: 'c-temp', phase: 'EFFECTIVE', effectiveTo: '2026-11-03' })
+    }
+
+    const acting = managerChangeCalendarEntries(
+      [
+        calendarRow({
+          id: 'c-acting',
+          kind: 'ACTING_MANAGER',
+          effectiveFrom: '2026-11-28',
+          effectiveTo: '2026-12-02',
+          outstanding: [],
+          deadlineStatus: 'MET',
+          deadline: null,
+        }),
+      ],
+      NOVEMBER,
+    )
+    expect(Object.keys(acting).sort()).toEqual(['2026-11-28', '2026-11-29', '2026-11-30'])
+  })
+
+  it('falls back to the single effectiveFrom day when a span end is missing or invalid', () => {
+    for (const effectiveTo of [null, 'not-a-day', '2026-11-10']) {
+      const lane = managerChangeCalendarEntries(
+        [
+          calendarRow({
+            kind: 'TEMPORARY_MANAGER',
+            effectiveFrom: '2026-11-12',
+            effectiveTo,
+            outstanding: [],
+            deadlineStatus: 'MET',
+            deadline: null,
+          }),
+        ],
+        NOVEMBER,
+      )
+      expect(Object.keys(lane)).toEqual(['2026-11-12'])
+      expect(lane['2026-11-12'][0]).toMatchObject({ phase: 'EFFECTIVE', effectiveTo: null })
+    }
+  })
+
+  it('adds DEADLINE on the computed day only while outstanding and not MET', () => {
+    const due = managerChangeCalendarEntries(
+      [calendarRow({ deadline: '2026-11-16', deadlineStatus: 'DUE', outstanding: ['POLICE'] })],
+      NOVEMBER,
+    )
+    expect(due['2026-11-12'][0]).toMatchObject({ phase: 'EFFECTIVE' })
+    expect(due['2026-11-16']).toEqual([
+      expect.objectContaining({
+        id: 'c1',
+        phase: 'DEADLINE',
+        deadline: '2026-11-16',
+        deadlineStatus: 'DUE',
+        outstanding: ['POLICE'],
+      }),
+    ])
+
+    const overdue = managerChangeCalendarEntries(
+      [calendarRow({ deadline: '2026-11-16', deadlineStatus: 'OVERDUE', outstanding: ['DLC'] })],
+      NOVEMBER,
+    )
+    expect(overdue['2026-11-16'][0]).toMatchObject({ phase: 'DEADLINE', deadlineStatus: 'OVERDUE' })
+
+    const met = managerChangeCalendarEntries(
+      [calendarRow({ deadline: '2026-11-16', deadlineStatus: 'MET', outstanding: [] })],
+      NOVEMBER,
+    )
+    expect(Object.keys(met)).toEqual(['2026-11-12'])
+    expect(met['2026-11-12'][0]).toMatchObject({ phase: 'EFFECTIVE' })
+
+    const notOutstanding = managerChangeCalendarEntries(
+      [calendarRow({ deadline: '2026-11-16', deadlineStatus: 'DUE', outstanding: [] })],
+      NOVEMBER,
+    )
+    expect(Object.keys(notOutstanding)).toEqual(['2026-11-12'])
+
+    const noDeadline = managerChangeCalendarEntries(
+      [calendarRow({ deadline: null, deadlineStatus: 'DUE', outstanding: ['DLC'] })],
+      NOVEMBER,
+    )
+    expect(Object.keys(noDeadline)).toEqual(['2026-11-12'])
+  })
+
+  it('skips invalid day keys, out-of-window days and invalid windows', () => {
+    const lane = managerChangeCalendarEntries(
+      [
+        calendarRow({ id: 'c1', effectiveFrom: 'not-a-day' }),
+        calendarRow({
+          id: 'c2',
+          effectiveFrom: '2026-10-30',
+          deadline: '2026-10-31',
+          outstanding: ['DLC'],
+          deadlineStatus: 'OVERDUE',
+        }),
+        calendarRow({
+          id: 'c3',
+          effectiveFrom: '2026-11-12',
+          deadline: '2026-11-16',
+          outstanding: ['DLC'],
+        }),
+        calendarRow({
+          id: 'c4',
+          effectiveFrom: '2026-11-20',
+          deadline: 'bad-deadline',
+          outstanding: ['DLC'],
+        }),
+      ],
+      NOVEMBER,
+    )
+    expect(lane['2026-10-30']).toBeUndefined()
+    expect(lane['2026-10-31']).toBeUndefined()
+    expect(lane['2026-11-12'][0]).toMatchObject({ id: 'c3', phase: 'EFFECTIVE' })
+    expect(lane['2026-11-16'][0]).toMatchObject({ id: 'c3', phase: 'DEADLINE' })
+    expect(lane['2026-11-20'][0]).toMatchObject({ id: 'c4', phase: 'EFFECTIVE' })
+
+    expect(managerChangeCalendarEntries([calendarRow()], { firstKey: '2026-11-30', lastKey: '2026-11-01' })).toEqual({})
+    expect(managerChangeCalendarEntries([calendarRow()], { firstKey: 'bad', lastKey: '2026-11-30' })).toEqual({})
+  })
+
+  it('orders EFFECTIVE before DEADLINE, then staffName and id', () => {
+    const lane = managerChangeCalendarEntries(
+      [
+        calendarRow({
+          id: 'c2',
+          staffName: 'JANE DOE',
+          effectiveFrom: '2026-11-12',
+          deadline: '2026-11-12',
+          deadlineStatus: 'DUE',
+          outstanding: ['DLC'],
+        }),
+        calendarRow({
+          id: 'c1',
+          staffName: 'JANE DOE',
+          kind: 'TERMINATION',
+          effectiveFrom: '2026-11-12',
+          deadline: null,
+          deadlineStatus: 'MET',
+          outstanding: [],
+        }),
+        calendarRow({
+          id: 'c3',
+          staffName: 'AMY TAUTAU',
+          effectiveFrom: '2026-11-12',
+          deadline: '2026-11-12',
+          deadlineStatus: 'OVERDUE',
+          outstanding: ['POLICE'],
+        }),
+      ],
+      NOVEMBER,
+    )
+    expect(
+      lane['2026-11-12'].map((entry) => `${entry.phase}:${entry.staffName}:${entry.id}`),
+    ).toEqual([
+      'EFFECTIVE:AMY TAUTAU:c3',
+      'EFFECTIVE:JANE DOE:c1',
+      'EFFECTIVE:JANE DOE:c2',
+      'DEADLINE:AMY TAUTAU:c3',
+      'DEADLINE:JANE DOE:c2',
+    ])
   })
 })

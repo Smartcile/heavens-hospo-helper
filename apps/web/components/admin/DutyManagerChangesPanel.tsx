@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
@@ -169,6 +170,7 @@ export function DutyManagerChangesPanel({
   defaultVenueId,
   canEdit,
 }: DutyManagerChangesPanelProps) {
+  const searchParams = useSearchParams()
   const [items, setItems] = useState<ManagerChangeRow[]>([])
   const [staffOptions, setStaffOptions] = useState<StaffOption[]>([])
   const [licenceOptions, setLicenceOptions] = useState<LicenceOption[]>([])
@@ -185,6 +187,10 @@ export function DutyManagerChangesPanel({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [filter, setFilter] = useState<'ALL' | 'OUTSTANDING' | 'OVERDUE'>('ALL')
+
+  /** The `?change=` deep link already opened in this mount (never reopen). */
+  const deepLinkHandled = useRef<string | null>(null)
+  const deepLink = searchParams.get('change')
 
   const [selected, setSelected] = useState<ManagerChangeRow | null>(null)
   const [editingRow, setEditingRow] = useState(false)
@@ -261,6 +267,20 @@ export function DutyManagerChangesPanel({
     // licence register and venue licence panels).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Deep link from the calendar day modal (`?tab=licences&change=<id>`): open
+  // the change ONCE per deep link. Closing the modal must not reopen it on the
+  // next list reload; a different `?change=` (new navigation) opens again;
+  // unknown/soft-deleted/cross-venue ids silently no-op.
+  useEffect(() => {
+    if (!deepLink || loading) return
+    if (deepLinkHandled.current === deepLink) return
+    const row = items.find((item) => item.id === deepLink)
+    if (row) {
+      deepLinkHandled.current = deepLink
+      openDetail(row)
+    }
+  }, [deepLink, items, loading])
 
   const visible = useMemo(() => {
     return items.filter((row) => {

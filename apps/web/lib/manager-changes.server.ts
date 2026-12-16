@@ -22,9 +22,11 @@ import {
   MANAGER_CHANGE_NOTES_MAX,
   MANAGER_CHANGE_REFERENCE_MAX,
   isManagerChangeNotifyTarget,
+  managerChangeCalendarEntries,
   normaliseManagerChangeInput,
   notificationDeadline,
   outstandingRecipients,
+  type ManagerChangeCalendarEntry,
   type ManagerChangeInput,
   type ManagerChangeKind,
   type ManagerChangeNotificationLike,
@@ -271,6 +273,30 @@ export async function listManagerChanges(args: {
     take: 1000,
   })
   return rows.map((row) => toManagerChangeRow(row, args.today, args.holidays))
+}
+
+/**
+ * Calendar lane (#438): project live venue changes onto the visible month's
+ * day keys. Reuses `listManagerChanges` (which computes outstanding/deadline
+ * from today + holidays) and the pure `managerChangeCalendarEntries`. Read-only
+ * — never writes CalendarEvent rows.
+ */
+export async function managerChangeCalendarLane(args: {
+  venueId: string
+  first: Date
+  last: Date
+  today: string
+  holidays: string[]
+}): Promise<Record<string, ManagerChangeCalendarEntry[]>> {
+  const firstKey = licenceDayKey(args.first)
+  const lastKey = licenceDayKey(args.last)
+  if (!firstKey || !lastKey || firstKey > lastKey) return {}
+  const rows = await listManagerChanges({
+    venueId: args.venueId,
+    today: args.today,
+    holidays: args.holidays,
+  })
+  return managerChangeCalendarEntries(rows, { firstKey, lastKey })
 }
 
 /** One live change at a venue (404 otherwise — no cross-venue leak). */

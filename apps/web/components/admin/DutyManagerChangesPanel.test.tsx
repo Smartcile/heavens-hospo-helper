@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+
+const nav = vi.hoisted(() => ({ params: new URLSearchParams() }))
+
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => nav.params,
+}))
+
 import { DutyManagerChangesPanel } from '@/components/admin/DutyManagerChangesPanel'
 
 function row(overrides: Record<string, unknown> = {}) {
@@ -119,6 +126,7 @@ async function renderPanel(canEdit = true) {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  nav.params = new URLSearchParams()
 })
 
 describe('DutyManagerChangesPanel', () => {
@@ -292,6 +300,8 @@ describe('DutyManagerChangesPanel', () => {
     expect(screen.getByText('TMAlcoholAdmin@police.govt.nz')).toBeTruthy()
     fireEvent.click(screen.getByText('COPY SUBJECT'))
     await waitFor(() => expect(copyMock).toHaveBeenCalledWith(expect.stringContaining('POLICE notice')))
+    // Let the 1.5 s COPIED reset timer fire while the test env is still alive.
+    expect(await screen.findByText('COPY SUBJECT', {}, { timeout: 4000 })).toBeTruthy()
   })
 
   it('loads the edit-gated detail and posts the sensitive fields only on edit', async () => {
@@ -438,5 +448,68 @@ describe('DutyManagerChangesPanel', () => {
     expect(body.value).toContain(
       'Attach the completed Notice of Management Change (council form) to this email before sending.',
     )
+  })
+})
+
+describe('DutyManagerChangesPanel - ?change= deep link (#438)', () => {
+  it('opens the change detail once from ?change=<id>', async () => {
+    nav.params = new URLSearchParams('change=c1')
+    globalThis.fetch = mockApi([row()]) as unknown as typeof fetch
+    await renderPanel()
+    expect(await screen.findByText('DLC / POLICE NOTIFICATIONS')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: /JANE DOE/ })).toBeTruthy()
+  })
+
+  it('does not reopen after closing and a list reload', async () => {
+    nav.params = new URLSearchParams('change=c1')
+    const base = mockApi([row()])
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.startsWith('/api/admin/manager-changes/c1') && method === 'DELETE') {
+        return jsonResponse({ ok: true })
+      }
+      return base(input, init)
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    await renderPanel()
+    await screen.findByText('DLC / POLICE NOTIFICATIONS')
+    fireEvent.click(screen.getByRole('button', { name: 'DELETE' }))
+    fireEvent.click(screen.getByText('YES, DELETE'))
+    expect(await screen.findByText('CHANGE DELETED')).toBeTruthy()
+    await waitFor(() => expect(screen.queryByText('DLC / POLICE NOTIFICATIONS')).toBeNull())
+    // A fresh list GET happened after the delete but the deep link did not reopen.
+    expect(
+      fetchMock.mock.calls.filter(
+        ([url, init]) =>
+          String(url).startsWith('/api/admin/manager-changes?') &&
+          ((init as RequestInit | undefined)?.method ?? 'GET') === 'GET',
+      ).length,
+    ).toBeGreaterThanOrEqual(2)
+  })
+
+  it('opens again when the deep link changes to another change id', async () => {
+    nav.params = new URLSearchParams('change=c1')
+    globalThis.fetch = mockApi([
+      row(),
+      row({ id: 'c2', staffId: 's2', staffName: 'BEN SMITH' }),
+    ]) as unknown as typeof fetch
+    const { rerender } = render(
+      <DutyManagerChangesPanel role="ADMIN" sessionVenueId="v1" canEdit />,
+    )
+    await screen.findByText('DLC / POLICE NOTIFICATIONS')
+    expect(screen.getByRole('heading', { name: /JANE DOE/ })).toBeTruthy()
+
+    nav.params = new URLSearchParams('change=c2')
+    rerender(<DutyManagerChangesPanel role="ADMIN" sessionVenueId="v1" canEdit />)
+    expect(await screen.findByRole('heading', { name: /BEN SMITH/ })).toBeTruthy()
+  })
+
+  it('ignores an unknown change id', async () => {
+    nav.params = new URLSearchParams('change=nope')
+    globalThis.fetch = mockApi([row()]) as unknown as typeof fetch
+    await renderPanel()
+    await screen.findAllByText('JANE DOE')
+    expect(screen.queryByText('DLC / POLICE NOTIFICATIONS')).toBeNull()
   })
 })
