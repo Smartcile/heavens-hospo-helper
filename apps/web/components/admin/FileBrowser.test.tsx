@@ -86,6 +86,33 @@ describe('FileBrowser', () => {
     expect(del).not.toHaveBeenCalled()
   })
 
+  it('shows the CERT chip and blocks deleting a supplier certificate file', async () => {
+    const certUsage = {
+      kind: 'supplier-certificate',
+      label: 'SUPPLIER CERTIFICATE',
+      ref: 'ACME FOODS — Food Registration',
+      id: 'sc1',
+    }
+    mockFetch({
+      'root=media&path=photo.png': { usages: [certUsage] },
+      '/files/usage?root=media&dir=': { usagesByFile: { 'photo.png': [certUsage] } },
+      'root=media&path=': { entries: [png] },
+    })
+
+    render(<FileBrowser />)
+
+    // List chip uses the short CERT label, not the raw kind.
+    expect(await screen.findByText('CERT')).toBeTruthy()
+    expect(screen.queryByText('SUPPLIER-CERTIFICATE')).toBeNull()
+
+    fireEvent.click(screen.getByText('photo.png'))
+    expect(await screen.findByText("WHERE IT'S USED")).toBeTruthy()
+    expect(screen.getByText('SUPPLIER CERTIFICATE')).toBeTruthy()
+    expect(screen.getByText('ACME FOODS — Food Registration')).toBeTruthy()
+    const deleteBtn = screen.getByRole('button', { name: 'DELETE' }) as HTMLButtonElement
+    expect(deleteBtn.disabled).toBe(true)
+  })
+
   it('deletes an unlinked file from the popup after confirmation', async () => {
     const del = vi.fn()
     vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {

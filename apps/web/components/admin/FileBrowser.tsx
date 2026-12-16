@@ -41,6 +41,7 @@ const SHORT_KIND: Record<string, string> = {
   menu: 'MENU',
   'woo-image': 'WOO',
   'breach-notice': 'BREACH',
+  'supplier-certificate': 'CERT',
 }
 
 const PREVIEW_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'pdf'])
