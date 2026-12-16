@@ -52,6 +52,7 @@ beforeEach(() => {
       venueId: 'v1',
       ivvySpaceId: 7,
       colour: null,
+      venue: { name: 'VENUE ONE' },
       components: [],
     },
     {
@@ -60,6 +61,7 @@ beforeEach(() => {
       venueId: 'v2',
       ivvySpaceId: 8,
       colour: null,
+      venue: { name: 'VENUE TWO' },
       components: [],
     },
   ])
@@ -69,12 +71,31 @@ beforeEach(() => {
 })
 
 describe('GET /api/admin/ivvy/rooms', () => {
-  it('lists owned and shared rooms and trims the shared room map (#353)', async () => {
+  it('lists owned and shared rooms with the owner name and read-only space map (#456)', async () => {
     const body = await (await GET(get())).json()
     expect(body.rooms).toEqual([
-      { id: 'a1', name: 'BALLROOM', ivvySpaceId: 7, shared: false, colour: null, components: [] },
-      // The owner's iVvy room map stays with the owner.
-      { id: 'a2', name: 'SHARED ROOM', ivvySpaceId: null, shared: true, colour: null, components: [] },
+      {
+        id: 'a1',
+        name: 'BALLROOM',
+        ivvySpaceId: 7,
+        shared: false,
+        colour: null,
+        ownerVenueId: 'v1',
+        ownerVenueName: 'VENUE ONE',
+        components: [],
+      },
+      {
+        id: 'a2',
+        name: 'SHARED ROOM',
+        // #456 narrows #353: the owner's mapped space is shown read-only so the
+        // receiving venue does not re-map the room. Credentials stay owner-only.
+        ivvySpaceId: 8,
+        shared: true,
+        colour: null,
+        ownerVenueId: 'v2',
+        ownerVenueName: 'VENUE TWO',
+        components: [],
+      },
     ])
     expect(body.spaces).toBeNull()
     expect(body.canEdit).toBe(true)
@@ -88,6 +109,7 @@ describe('GET /api/admin/ivvy/rooms', () => {
         venueId: 'v1',
         ivvySpaceId: 7,
         colour: null,
+        venue: { name: 'VENUE ONE' },
         components: [
           { componentArea: { id: 'c1', name: 'MAIN DINING' } },
           { componentArea: { id: 'c2', name: 'BAR' } },
@@ -102,6 +124,8 @@ describe('GET /api/admin/ivvy/rooms', () => {
         ivvySpaceId: 7,
         shared: false,
         colour: null,
+        ownerVenueId: 'v1',
+        ownerVenueName: 'VENUE ONE',
         components: [
           { id: 'c1', name: 'MAIN DINING' },
           { id: 'c2', name: 'BAR' },
@@ -182,6 +206,26 @@ describe('PUT /api/admin/ivvy/rooms', () => {
     expect(prisma.area.update).toHaveBeenCalledWith({
       where: { id: 'a2' },
       data: { ivvySpaceId: 7 },
+    })
+  })
+
+  it('rejects mapping a space already mapped to a visible shared room (409)', async () => {
+    prisma.area.findMany
+      .mockResolvedValueOnce([{ id: 'a1' }])
+      .mockResolvedValueOnce([
+        { name: 'SHARED ROOM', ivvySpaceId: 8, venue: { name: 'VENUE TWO' } },
+      ])
+    const res = await PUT(put({ mapping: [{ areaId: 'a1', ivvySpaceId: 8 }] }))
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toBe(
+      'SPACE #8 IS ALREADY MAPPED TO SHARED ROOM (VENUE TWO)',
+    )
+    expect(prisma.$transaction).not.toHaveBeenCalled()
+    const conflictWhere = prisma.area.findMany.mock.calls[1][0].where
+    expect(conflictWhere).toMatchObject({
+      deletedAt: null,
+      ivvySpaceId: { in: [8] },
+      venueId: { not: 'v1' },
     })
   })
 })

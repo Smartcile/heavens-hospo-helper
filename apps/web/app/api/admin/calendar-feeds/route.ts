@@ -66,8 +66,11 @@ export async function GET(req: NextRequest) {
       select: { id: true, name: true, slug: true },
       orderBy: [{ isDefault: 'desc' }, { name: 'asc' }],
     }),
+    // #456: the room share picker lists every live venue — an owner-venue
+    // manager may share a room with any live venue, not only venues assigned to
+    // their session.
     prisma.venue.findMany({
-      where: { deletedAt: null, id: { in: getAccessibleVenueIds(session) } },
+      where: { deletedAt: null, isActive: true },
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
     }),

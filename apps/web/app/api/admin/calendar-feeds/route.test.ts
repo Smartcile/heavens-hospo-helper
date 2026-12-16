@@ -190,6 +190,30 @@ describe('GET /api/admin/calendar-feeds', () => {
     ])
     expect(body.areas[0].usedIn).toEqual([{ id: 'x1', name: 'WHOLE VENUE' }])
   })
+
+  it('lists every live venue for the room share picker (#456)', async () => {
+    prisma.calendarFeed.findMany.mockResolvedValue([])
+    prisma.floorPlan.findMany.mockResolvedValue([])
+    prisma.area.findMany.mockResolvedValue([])
+    prisma.venue.findMany.mockResolvedValue([
+      { id: 'v1', name: 'VENUE ONE' },
+      { id: 'v9', name: 'VENUE NINE' },
+    ])
+
+    const body = await (
+      await GET(new NextRequest('http://localhost/api/admin/calendar-feeds?venueId=v1'))
+    ).json()
+
+    expect(prisma.venue.findMany).toHaveBeenCalledWith({
+      where: { deletedAt: null, isActive: true },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    })
+    expect(body.venues).toEqual([
+      { id: 'v1', name: 'VENUE ONE' },
+      { id: 'v9', name: 'VENUE NINE' },
+    ])
+  })
 })
 
 describe('POST /api/admin/calendar-feeds', () => {

@@ -30,11 +30,18 @@ interface ConfigView {
 interface RoomRow {
   id: string
   name: string
+  /** For a shared-in room this is the OWNER's mapping, shown read-only (#456). */
   ivvySpaceId: number | null
   shared: boolean
   colour: string | null
+  ownerVenueId?: string
+  ownerVenueName?: string | null
   /** Component rooms when this room is a combination (#304). */
   components?: Array<{ id: string; name: string }>
+}
+
+function sharedOwnerLabel(room: RoomRow): string {
+  return room.ownerVenueName ?? room.ownerVenueId ?? 'ANOTHER VENUE'
 }
 
 interface SyncResult {
@@ -404,8 +411,13 @@ export function IvvySettingsClient({
     void loadRooms(false)
   }
 
+  // Only this venue's OWN room mappings count against its iVvy space list — a
+  // shared-in room's space belongs to the owner's mapping (#456).
   const mappedSpaceIds = new Set(
-    rooms.map((r) => r.ivvySpaceId).filter((id): id is number => id != null),
+    rooms
+      .filter((r) => !r.shared)
+      .map((r) => r.ivvySpaceId)
+      .filter((id): id is number => id != null),
   )
   const unmappedSpaces = (spaces ?? []).filter((s) => !mappedSpaceIds.has(s.id))
 
@@ -638,8 +650,9 @@ export function IvvySettingsClient({
         </div>
         <p className="font-mono text-xs text-grey-light">
           EACH HHH ROOM MAPS TO ONE IVVY FUNCTION SPACE. ONLY SESSIONS AND BLOCKOUTS IN A MAPPED
-          ROOM ARE IMPORTED — A SHARED ROOM APPEARS IN BOTH VENUES. WITH NO MAPPING AT ALL THE
-          FIRST SYNC IMPORTS EVERYTHING AND WARNS YOU TO MAP YOUR ROOMS.
+          ROOM ARE IMPORTED — A SHARED ROOM APPEARS IN BOTH VENUES WITH ITS OWNER&apos;S MAPPING
+          SHOWN READ-ONLY HERE. WITH NO MAPPING AT ALL THE FIRST SYNC IMPORTS EVERYTHING AND WARNS
+          YOU TO MAP YOUR ROOMS.
         </p>
         {spaceError && <p className="font-mono text-xs text-warning">{spaceError}</p>}
         {roomsMessage && <p className="font-mono text-xs text-accent">{roomsMessage}</p>}
@@ -658,12 +671,25 @@ export function IvvySettingsClient({
                       {componentNamesLabel(room.components)}
                     </span>
                   )}
-                  {room.shared && <span className="ml-2 text-2xs uppercase text-info">SHARED</span>}
+                  {room.shared && (
+                    <>
+                      <span className="ml-2 text-2xs uppercase text-info">SHARED</span>
+                      <span className="ml-2 text-2xs uppercase text-info">
+                        SHARED FROM {sharedOwnerLabel(room)}
+                      </span>
+                    </>
+                  )}
                 </span>
-                {spaces ? (
+                {room.shared ? (
+                  <span className="font-mono text-2xs uppercase text-grey-light">
+                    {room.ivvySpaceId == null
+                      ? `NOT MAPPED BY ${sharedOwnerLabel(room)}`
+                      : `MAPPED TO SPACE #${room.ivvySpaceId}`}
+                  </span>
+                ) : spaces ? (
                   <select
                     value={room.ivvySpaceId == null ? '' : String(room.ivvySpaceId)}
-                    disabled={!canEdit || room.shared}
+                    disabled={!canEdit}
                     onChange={(e) => {
                       const value = e.target.value === '' ? null : Number(e.target.value)
                       setRooms((prev) =>

@@ -106,12 +106,12 @@ describe('GET /api/admin/event-roster union read', () => {
     const event = body.events[0]
     expect(event).toMatchObject({ id: 'e-shared', title: 'SOURCE EVENT', sharedRoom: true })
     expect(event.feedId).toBeNull()
-    for (const key of ['description', 'location', 'uid', 'pdfPath', 'pdfUrl', 'staffing', 'openShifts', 'shifts', 'ivvyBookingId']) {
+    for (const key of ['description', 'location', 'uid', 'pdfPath', 'pdfUrl', 'staffing', 'openShifts', 'shifts']) {
       expect(event).not.toHaveProperty(key)
     }
   })
 
-  it('exposes ivvyBookingId on own IVVY sessions and strips it from shared-room rows (#376)', async () => {
+  it('exposes ivvyBookingId on own and shared-room IVVY sessions (#376/#456)', async () => {
     const row = (overrides: Record<string, unknown>) => ({
       id: 'e1',
       venueId: 'v1',
@@ -161,7 +161,8 @@ describe('GET /api/admin/event-roster union read', () => {
     )
     expect(byId['ce-own']).toMatchObject({ ivvyBookingId: 55, blockout: false })
     expect(byId['ce-blockout']).toMatchObject({ ivvyBookingId: null, blockout: true })
-    expect(byId['ce-foreign']).toMatchObject({ sharedRoom: true })
-    expect(byId['ce-foreign']).not.toHaveProperty('ivvyBookingId')
+    // #456: ivvyBookingId survives shared-room redaction so the BEO button works.
+    expect(byId['ce-foreign']).toMatchObject({ sharedRoom: true, ivvyBookingId: 77 })
+    expect(byId['ce-foreign']).not.toHaveProperty('uid')
   })
 })

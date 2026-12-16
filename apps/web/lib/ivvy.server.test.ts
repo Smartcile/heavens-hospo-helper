@@ -8,6 +8,7 @@ const { prisma, scanRoomClashes } = vi.hoisted(() => ({
     venue: { findFirst: vi.fn(), findMany: vi.fn() },
     ivvyIntegration: { findUnique: vi.fn(), update: vi.fn(), findMany: vi.fn() },
     area: { findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+    areaVenue: { findMany: vi.fn() },
     calendarEvent: {
       upsert: vi.fn(),
       updateMany: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock('@/lib/room-clashes.server', () => ({ scanRoomClashes }))
 import {
   createIvvyClient,
   importIvvyBookingToEvent,
+  ivvyBookingInVenue,
   ivvyBookingPanel,
   ivvyConfigView,
   ivvyVenueContext,
@@ -147,6 +149,7 @@ beforeEach(() => {
   prisma.ivvyIntegration.update.mockResolvedValue(INTEGRATION)
   prisma.ivvyIntegration.findMany.mockResolvedValue([{ venueId: 'v1', lastSyncAt: null }])
   prisma.area.findMany.mockResolvedValue([{ id: 'a7', name: 'BALLROOM', ivvySpaceId: 7 }])
+  prisma.areaVenue.findMany.mockResolvedValue([])
   prisma.calendarEvent.upsert.mockResolvedValue({ id: 'ce1' })
   prisma.calendarEvent.updateMany.mockResolvedValue({ count: 0 })
   prisma.calendarEvent.findMany.mockResolvedValue([])
@@ -401,6 +404,57 @@ describe('ivvy server — sync engine', () => {
     const sweeps = prisma.calendarEvent.updateMany.mock.calls.map((c) => c[0].where.uid.startsWith)
     expect(sweeps).toContain('ivvy-session-')
     expect(sweeps).toContain('ivvy-blockout-')
+  })
+
+  it('excludes spaces mapped to visible shared-in rooms from unmappedSpaces (#456)', async () => {
+    prisma.area.findMany
+      .mockResolvedValueOnce([{ id: 'a7', name: 'BALLROOM', ivvySpaceId: 7 }])
+      .mockResolvedValueOnce([{ id: 'a8', name: 'SHARED ROOM', ivvySpaceId: 8 }])
+    prisma.areaVenue.findMany.mockResolvedValue([{ area: { venueId: 'v2' } }])
+    prisma.venue.findMany.mockResolvedValue([
+      {
+        id: 'v2',
+        name: 'VENUE TWO',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: null,
+        sharedWooVenueId: null,
+        sharedIvvyVenueId: null,
+        sharedSwiftPosVenueId: null,
+        sharedLocationVenueId: null,
+      },
+    ])
+    const client = emptyClient()
+    vi.mocked(client.getBookingList).mockResolvedValue(page([BOOKING]))
+    vi.mocked(client.getBookingSessionList).mockResolvedValue(
+      page([
+        SESSION,
+        { ...SESSION, id: 901, spaceId: 9 },
+        { ...SESSION, id: 902, spaceId: 8 },
+      ]),
+    )
+    vi.mocked(client.getFunctionSpaceList).mockResolvedValue(
+      page([
+        { id: 7, name: 'Ballroom' },
+        { id: 8, name: 'Shared Room' },
+        { id: 9, name: 'Terrace' },
+      ]),
+    )
+
+    const result = await syncIvvyVenue('v1', { client, now: NOW })
+
+    expect(result.ok).toBe(true)
+    // Own-rooms-only import is unchanged — the shared room's space is not imported.
+    expect(result.imported).toBe(1)
+    expect(prisma.calendarEvent.upsert).toHaveBeenCalledTimes(1)
+    expect(prisma.calendarEvent.upsert.mock.calls[0][0].create).toMatchObject({
+      areaId: 'a7',
+      uid: 'ivvy-session-55-900',
+    })
+    expect(result.unmappedSpaces).toEqual([{ id: 9, name: 'Terrace' }])
+    const sharedWhere = prisma.area.findMany.mock.calls[1][0].where as Record<string, unknown>
+    expect(sharedWhere).toMatchObject({ ivvySpaceId: { not: null }, venueId: { not: 'v1' } })
   })
 
   it('imports both rooms of a two-room booking as separate rows (#376)', async () => {
@@ -961,6 +1015,78 @@ describe('ivvy server — explicit BEO import', () => {
     )
   })
 
+  it('imports a shared-in room booking from the owner cache into a receiver event (#456)', async () => {
+    prisma.venue.findFirst.mockImplementation(async ({ where }: { where: { id?: string } }) =>
+      where.id === 'v2' ? { ...VENUE, id: 'v2', name: 'VENUE TWO' } : VENUE,
+    )
+    prisma.areaVenue.findMany.mockResolvedValue([{ area: { venueId: 'v2' } }])
+    prisma.venue.findMany.mockResolvedValue([
+      {
+        id: 'v2',
+        name: 'VENUE TWO',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: null,
+        sharedWooVenueId: null,
+        sharedIvvyVenueId: null,
+        sharedSwiftPosVenueId: null,
+        sharedLocationVenueId: null,
+      },
+    ])
+    prisma.calendarEvent.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          venueId: 'v2',
+          uid: 'ivvy-session-55-900',
+          title: 'SMITH WEDDING',
+          description: null,
+          startsAt: new Date('2026-12-12T18:00:00Z'),
+          endsAt: new Date('2026-12-12T23:00:00Z'),
+          pax: 120,
+          areaId: 'a-shared',
+          area: { name: 'SHARED ROOM' },
+        },
+      ])
+    const storagePath = join('ivvy', 'beo', 'v2', '55', 'BEO-001.pdf')
+    mkdirSync(join(uploadRoot, 'ivvy', 'beo', 'v2', '55'), { recursive: true })
+    writeFileSync(join(uploadRoot, storagePath), '%PDF-1.4 cached')
+    prisma.ivvyBeo.findFirst.mockResolvedValue({
+      id: 'b2',
+      filename: 'BEO-001.pdf',
+      storagePath,
+      deletedAt: null,
+    })
+    prisma.event.create.mockResolvedValue({ id: 'e-recv' })
+
+    const imported = await importIvvyBookingToEvent({ venueId: 'v1', bookingId: 55, now: NOW })
+
+    expect(imported.ok).toBe(true)
+    if (!imported.ok) return
+    expect(imported.result).toMatchObject({
+      created: true,
+      eventId: 'e-recv',
+      pdfAttached: true,
+    })
+    const data = prisma.event.create.mock.calls[0][0].data
+    expect(data).toMatchObject({
+      venueId: 'v1',
+      ivvyBookingId: 55,
+      name: 'SMITH WEDDING',
+      areaId: 'a-shared',
+      guestCount: 120,
+    })
+    // The cached BEO is read from the owner's cache venue, no iVvy call.
+    expect(prisma.ivvyBeo.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { venueId: 'v2', ivvyBookingId: 55, deletedAt: null },
+      }),
+    )
+    const sharedWhere = prisma.calendarEvent.findMany.mock.calls[1][0].where as Record<string, unknown>
+    expect(sharedWhere).toMatchObject({ venueId: { not: 'v1' } })
+  })
+
   it('copies the cached BEO into the event attachment', async () => {
     prisma.calendarEvent.findMany.mockResolvedValue([
       {
@@ -1123,6 +1249,70 @@ describe('ivvy server — BEO panel', () => {
     })
     expect(panel?.beos[0]).toMatchObject({ beoNumber: 'BEO-001', statusLabel: 'SENT' })
     expect(panel?.importedEventId).toBe('e1')
+    expect(panel?.sharedRoom).toBe(false)
+    // The BEO read is scoped to the cache venue (tightened #456).
+    expect(prisma.ivvyBeo.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { venueId: 'v1', ivvyBookingId: 55, deletedAt: null },
+      }),
+    )
+  })
+
+  it('shows a shared-in room booking read-only from the owner cache with masked contact (#456)', async () => {
+    prisma.venue.findFirst.mockImplementation(async ({ where }: { where: { id?: string } }) =>
+      where.id === 'v2' ? { ...VENUE, id: 'v2', name: 'VENUE TWO' } : VENUE,
+    )
+    prisma.calendarEvent.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          venueId: 'v2',
+          uid: 'ivvy-session-55-900',
+          title: 'SMITH WEDDING',
+          description:
+            'BOOKING: ABC123\nSTATUS: CONFIRMED\nCONTACT: JANE SMITH\nPAX: 120\nBEO: BEO-001',
+          startsAt: new Date('2026-12-12T18:00:00Z'),
+          endsAt: new Date('2026-12-12T23:00:00Z'),
+          pax: 120,
+          areaId: 'a-shared',
+          area: { name: 'SHARED ROOM' },
+        },
+      ])
+    prisma.ivvyBeo.findMany.mockResolvedValue([
+      {
+        id: 'b1',
+        beoNumber: 'BEO-001',
+        beoType: 'Banquet',
+        templateName: null,
+        status: 5,
+        ivvyVersion: '1',
+        filename: 'BEO-001.pdf',
+        downloadedAt: NOW,
+      },
+    ])
+
+    const panel = await ivvyBookingPanel('v1', 55)
+
+    expect(panel?.sharedRoom).toBe(true)
+    expect(panel?.booking).toMatchObject({
+      code: 'ABC123',
+      status: 'CONFIRMED',
+      contact: 'RESERVED',
+      pax: 120,
+      areaName: 'SHARED ROOM',
+    })
+    expect(JSON.stringify(panel)).not.toContain('JANE')
+    expect(panel?.beos).toHaveLength(1)
+    // Reads the owner's cached BEOs — never inserts/calls iVvy.
+    expect(prisma.ivvyBeo.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { venueId: 'v2', ivvyBookingId: 55, deletedAt: null },
+      }),
+    )
+    expect(prisma.ivvyBeo.upsert).not.toHaveBeenCalled()
+    const sharedWhere = prisma.calendarEvent.findMany.mock.calls[1][0].where as Record<string, unknown>
+    expect(sharedWhere).toMatchObject({ venueId: { not: 'v1' }, source: 'IVVY', deletedAt: null })
+    expect(sharedWhere.area).toMatchObject({ deletedAt: null })
   })
 
   it('lists every distinct room when the booking spans multiple rooms (#376)', async () => {
@@ -1143,5 +1333,30 @@ describe('ivvy server — BEO panel', () => {
 
     const panel = await ivvyBookingPanel('v1', 55)
     expect(panel?.booking.areaName).toBe('BALLROOM + TERRACE')
+  })
+})
+
+describe('ivvy server — booking visibility scope', () => {
+  it('treats a booking visible through a shared-in room as in the venue (#456)', async () => {
+    prisma.calendarEvent.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1)
+    expect(await ivvyBookingInVenue('v1', 55)).toBe(true)
+    const sharedWhere = prisma.calendarEvent.count.mock.calls[1][0].where as Record<string, unknown>
+    expect(sharedWhere).toMatchObject({
+      venueId: { not: 'v1' },
+      source: 'IVVY',
+      deletedAt: null,
+    })
+    expect(sharedWhere.area).toMatchObject({ deletedAt: null })
+  })
+
+  it('returns false for a booking in a foreign venue not shared with it', async () => {
+    prisma.calendarEvent.count.mockResolvedValueOnce(0).mockResolvedValueOnce(0)
+    expect(await ivvyBookingInVenue('v1', 99)).toBe(false)
+  })
+
+  it('short-circuits when the venue owns the booking', async () => {
+    prisma.calendarEvent.count.mockResolvedValueOnce(1)
+    expect(await ivvyBookingInVenue('v1', 55)).toBe(true)
+    expect(prisma.calendarEvent.count).toHaveBeenCalledTimes(1)
   })
 })

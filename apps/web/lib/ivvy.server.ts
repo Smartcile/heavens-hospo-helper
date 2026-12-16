@@ -22,6 +22,8 @@ import { join } from 'path'
 import { randomUUID } from 'node:crypto'
 import { prisma, Prisma, type IvvyIntegration } from '@hospo-ops/db'
 import { venueSharesScope } from './venue-sharing'
+import { areaScopeWhereForVenue } from './venue-sharing.server'
+import { SHARED_BOOKING_CONTACT_LABEL } from './room-sharing'
 import { resolveWithinRoot, storageDir, storageRel, storageRoot } from './storage'
 import { scanRoomClashes } from './room-clashes.server'
 import type { RoomClashKind } from './room-clashes'
@@ -352,6 +354,16 @@ export async function ivvyVenueContext(venueId: string): Promise<IvvyContextResu
       integration: integration && !integration.deletedAt ? integration : null,
     },
   }
+}
+
+/**
+ * The venue whose `IvvyBeo` cache rows belong to this venue (#456): the
+ * integration source (a consumer sharing another venue's iVvy connection reads
+ * the source's cache), falling back to the venue itself when unresolved.
+ */
+async function ivvyBeoCacheVenueId(venueId: string): Promise<string> {
+  const resolved = await ivvyVenueContext(venueId)
+  return resolved.ok ? resolved.context.sourceVenueId : venueId
 }
 
 /** Throw when the connection cannot be used at all. */
@@ -720,6 +732,24 @@ export async function syncIvvyVenue(
       'SHARED IVVY CONNECTION HAS NO MAPPED ROOMS — MAP AT LEAST ONE ROOM IN SETTINGS → IVVY BEFORE SYNCING',
     )
   }
+  // A space mapped to a visible shared-in room is handled by the owner's sync,
+  // so it is never reported as unmapped here (#456). Own-rooms-only import is
+  // unchanged — this only trims the report.
+  const sharedMappedSpaceIds = new Set<number>()
+  if (roomsMapped) {
+    const sharedMappedAreas = await prisma.area.findMany({
+      where: {
+        deletedAt: null,
+        ivvySpaceId: { not: null },
+        venueId: { not: targetId },
+        ...(await areaScopeWhereForVenue(targetId)),
+      },
+      select: { ivvySpaceId: true },
+    })
+    for (const row of sharedMappedAreas) {
+      if (typeof row.ivvySpaceId === 'number') sharedMappedSpaceIds.add(row.ivvySpaceId)
+    }
+  }
   const spaceNames = new Map<number, string>()
   const unmappedSpaceIds = new Set<number>()
 
@@ -834,7 +864,7 @@ export async function syncIvvyVenue(
 
     const mapped = session.spaceId != null ? roomMap.get(session.spaceId) : undefined
     if (roomsMapped && session.spaceId != null && !mapped) {
-      unmappedSpaceIds.add(session.spaceId)
+      if (!sharedMappedSpaceIds.has(session.spaceId)) unmappedSpaceIds.add(session.spaceId)
       continue // room not visible to this venue
     }
 
@@ -891,7 +921,7 @@ export async function syncIvvyVenue(
 
     const mapped = blockout.spaceId != null ? roomMap.get(blockout.spaceId) : undefined
     if (roomsMapped && blockout.spaceId != null && !mapped) {
-      unmappedSpaceIds.add(blockout.spaceId)
+      if (!sharedMappedSpaceIds.has(blockout.spaceId)) unmappedSpaceIds.add(blockout.spaceId)
       continue
     }
 
@@ -1068,10 +1098,48 @@ export interface IvvyBookingPanel {
   }
   beos: IvvyBeoView[]
   importedEventId: string | null
+  /** True when the booking is only visible through a room shared into this venue (#456). */
+  sharedRoom: boolean
+}
+
+/** Session rows for one iVvy booking: owned by this venue, else shared into it. */
+async function bookingSessionsForVenue(venueId: string, bookingId: number) {
+  const uid = { startsWith: `${IVVY_SESSION_UID_PREFIX}${bookingId}-` }
+  const select = {
+    venueId: true,
+    uid: true,
+    title: true,
+    description: true,
+    startsAt: true,
+    endsAt: true,
+    pax: true,
+    areaId: true,
+    area: { select: { name: true } },
+  }
+  const own = await prisma.calendarEvent.findMany({
+    where: { venueId, source: 'IVVY', deletedAt: null, uid },
+    orderBy: { startsAt: 'asc' },
+    select,
+  })
+  if (own.length > 0) return { sessions: own, sharedRoom: false }
+  // #456: a receiving venue may read the owner's events in a shared-in room.
+  const shared = await prisma.calendarEvent.findMany({
+    where: {
+      source: 'IVVY',
+      deletedAt: null,
+      venueId: { not: venueId },
+      uid,
+      area: { deletedAt: null, ...(await areaScopeWhereForVenue(venueId)) },
+    },
+    orderBy: { startsAt: 'asc' },
+    select,
+  })
+  return { sessions: shared, sharedRoom: shared.length > 0 }
 }
 
 /**
- * BEO panel data for one booking that appears in this HHH venue's calendar.
+ * BEO panel data for one booking that appears in this HHH venue's calendar
+ * (or in a room shared into it, read-only with the owner's cached BEOs, #456).
  * The booking summary is read back from the synced session event's description
  * (the sync stores the point-in-time booking detail there).
  */
@@ -1079,24 +1147,7 @@ export async function ivvyBookingPanel(
   venueId: string,
   bookingId: number,
 ): Promise<IvvyBookingPanel | null> {
-  const sessions = await prisma.calendarEvent.findMany({
-    where: {
-      venueId,
-      source: 'IVVY',
-      deletedAt: null,
-      uid: { startsWith: `${IVVY_SESSION_UID_PREFIX}${bookingId}-` },
-    },
-    orderBy: { startsAt: 'asc' },
-    select: {
-      uid: true,
-      title: true,
-      description: true,
-      startsAt: true,
-      endsAt: true,
-      pax: true,
-      area: { select: { name: true } },
-    },
-  })
+  const { sessions, sharedRoom } = await bookingSessionsForVenue(venueId, bookingId)
   if (sessions.length === 0) return null
   const first = sessions[0]
   const last = sessions[sessions.length - 1]
@@ -1108,8 +1159,11 @@ export async function ivvyBookingPanel(
     if (name && !roomNames.includes(name)) roomNames.push(name)
   }
 
+  // Read cached BEOs from the venue that owns the cache (the owner's venue for
+  // a shared room) — a receiving venue never triggers a new iVvy call (#456).
+  const cacheVenueId = await ivvyBeoCacheVenueId(sharedRoom ? first.venueId : venueId)
   const beos = await prisma.ivvyBeo.findMany({
-    where: { ivvyBookingId: bookingId, deletedAt: null },
+    where: { venueId: cacheVenueId, ivvyBookingId: bookingId, deletedAt: null },
     orderBy: [{ downloadedAt: 'desc' }, { beoNumber: 'asc' }],
   })
   const imported = await prisma.event.findFirst({
@@ -1118,12 +1172,13 @@ export async function ivvyBookingPanel(
   })
 
   return {
+    sharedRoom,
     booking: {
       id: bookingId,
       name: first.title,
       code: info.code,
       status: info.status,
-      contact: info.contact,
+      contact: sharedRoom ? SHARED_BOOKING_CONTACT_LABEL : info.contact,
       pax: first.pax,
       date: wallClockDateKey(first.startsAt),
       startTime: wallClockTime(first.startsAt),
@@ -1136,17 +1191,23 @@ export async function ivvyBookingPanel(
   }
 }
 
-/** True when this booking has at least one synced session in the venue. */
+/** True when this booking has at least one synced session in the venue (or a shared-in room). */
 export async function ivvyBookingInVenue(venueId: string, bookingId: number): Promise<boolean> {
-  const count = await prisma.calendarEvent.count({
+  const uid = { startsWith: `${IVVY_SESSION_UID_PREFIX}${bookingId}-` }
+  const own = await prisma.calendarEvent.count({
+    where: { venueId, source: 'IVVY', deletedAt: null, uid },
+  })
+  if (own > 0) return true
+  const shared = await prisma.calendarEvent.count({
     where: {
-      venueId,
       source: 'IVVY',
       deletedAt: null,
-      uid: { startsWith: `${IVVY_SESSION_UID_PREFIX}${bookingId}-` },
+      venueId: { not: venueId },
+      uid,
+      area: { deletedAt: null, ...(await areaScopeWhereForVenue(venueId)) },
     },
   })
-  return count > 0
+  return shared > 0
 }
 
 export async function findIvvyBeo(id: string) {
@@ -1228,16 +1289,10 @@ export async function importIvvyBookingToEvent(args: {
   const { venueId, bookingId } = args
   const now = args.now ?? new Date()
 
-  const sessions = await prisma.calendarEvent.findMany({
-    where: {
-      venueId,
-      source: 'IVVY',
-      deletedAt: null,
-      uid: { startsWith: `${IVVY_SESSION_UID_PREFIX}${bookingId}-` },
-    },
-    orderBy: { startsAt: 'asc' },
-    select: { title: true, startsAt: true, endsAt: true, pax: true, areaId: true },
-  })
+  // Own sessions, else the owner's sessions in a shared-in room — importing
+  // creates a receiver-owned event on that shared room from the owner's cached
+  // BEO (#456). No iVvy call is made.
+  const { sessions, sharedRoom } = await bookingSessionsForVenue(venueId, bookingId)
   if (sessions.length === 0) {
     return {
       ok: false,
@@ -1249,8 +1304,9 @@ export async function importIvvyBookingToEvent(args: {
   const first = sessions[0]
   const last = sessions[sessions.length - 1]
   const areaId = sessions.find((s) => s.areaId)?.areaId ?? null
+  const cacheVenueId = await ivvyBeoCacheVenueId(sharedRoom ? first.venueId : venueId)
   const beo = await prisma.ivvyBeo.findFirst({
-    where: { ivvyBookingId: bookingId, deletedAt: null },
+    where: { venueId: cacheVenueId, ivvyBookingId: bookingId, deletedAt: null },
     orderBy: [{ downloadedAt: 'desc' }, { updatedAt: 'desc' }],
   })
 

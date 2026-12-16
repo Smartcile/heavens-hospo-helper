@@ -12,10 +12,12 @@
 //             booking: id, date, start/end time, party size, status, source,
 //             areaId (contact name masked)
 //
-//   NEVER     the owner's room notes, iVvy room map and other sharing targets,
-//             calendar feed id/URL and feed notes, room-setup photos, event
-//             staffing lines, open shifts and their claims, roster shift names,
-//             booking contact names, BEO PDF links and the owner's live counts.
+//   NEVER     the owner's room notes, iVvy integration credentials/config and
+//             other sharing targets, calendar feed id/URL and feed notes,
+//             room-setup photos, event staffing lines, open shifts and their
+//             claims, roster shift names, booking contact names, BEO PDF links
+//             and the owner's live counts. (The owner's mapped iVvy space id is
+//             shown read-only in Settings → IVVY → ROOMS since #456.)
 //
 // Redaction is fail-closed: callers pass `isOwner: false` for anything the
 // venue does not own, and the helper strips rather than trusting the client.
@@ -64,7 +66,6 @@ export const SHARED_ROOM_EVENT_REDACTED_FIELDS = [
   'description',
   'location',
   'uid',
-  'ivvyBookingId',
 ] as const
 
 /** The label a receiving venue sees instead of the owner's booking name. */
@@ -208,9 +209,11 @@ export function isSharedRoom(
 
 /**
  * Redact one event for a shared room: drops feed identity/URLs, BEO PDF links,
- * staffing lines, open shifts/claims, roster shift names, description, location,
- * the source uid and the iVvy booking link, and marks the row `sharedRoom` so
- * the UI can label it. Owner events are returned untouched.
+ * staffing lines, open shifts/claims, roster shift names, description, location
+ * and the source uid, and marks the row `sharedRoom` so the UI can label it.
+ * `ivvyBookingId` is deliberately kept (#456) so the receiving venue's BEO
+ * button opens the owner's cached documents read-only. Owner events are
+ * returned untouched.
  */
 export function redactSharedRoomEvent<T extends SharedRoomEventLike>(
   event: T,

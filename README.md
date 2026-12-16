@@ -192,19 +192,30 @@ accident. When enabled:
   receiving venue's **menu builder**, so the next menu save deletes that line; re-sharing revives
   the same share (keeping the receiving venue's price override) but does not restore its menu
   line - it has to be added again.
-- **Rooms** can be shared to other venues. A receiving venue sees the room and its occupancy
-  only - never the owner's staffing lines, open shifts/claims, roster names, booking contact
-  names or calendar feed URLs. The owner's table plan stays private too: a shared room appears
-  on the calendar, roster, space-availability view and budget, but the receiving venue's worker
-  floor plan never opens the owner's layout (and a receiving venue cannot attach its own
-  calendar feed to the owner's room).
+- **Rooms** can be shared to other venues from the room's **SHARE THIS ROOM WITH** picker in
+  **Settings → ROOMS**, which lists every live venue (a manager at the owning venue can share
+  with any live venue, not only ones assigned to their login). A receiving venue sees the room
+  and its occupancy only - never the owner's staffing lines, open shifts/claims, roster names,
+  booking contact names or calendar feed URLs. The owner's table plan stays private too: a
+  shared room appears on the calendar, roster, space-availability view and budget, but the
+  receiving venue's worker floor plan never opens the owner's layout (and a receiving venue
+  cannot attach its own calendar feed to the owner's room). In **Settings → IVVY → ROOMS** the
+  receiving venue sees the shared room with a `SHARED` badge, `SHARED FROM <venue>` and the
+  owner's mapped iVvy space read-only (`MAPPED TO SPACE #N` / `NOT MAPPED BY <venue>`) so it
+  never re-maps or re-imports the room. Shared-room iVvy bookings show the **BEO** button: the
+  owner's cached PDFs open read-only (contact masked as `RESERVED`, `REFRESH FROM IVVY`
+  disabled, no new iVvy call), and **IMPORT TO BEO PLANNER** creates the receiving venue's own
+  event on the shared room from that cached PDF.
 - **WooCommerce** uses a **source-venue model** — one venue connects to WooCommerce, other
   venues pull products and orders through it by linking the source in **Settings → SHARING**
   (the source must also share the WOO scope). The sync dashboard, webhooks, and push all route
   through the source venue.
 - **iVvy** follows the same source-venue link model, settable from **Settings → SHARING**.
   A venue using another venue's iVvy connection must map at least one of its own rooms before
-  a sync, so a shared connection can never re-import every unmapped space a second time.
+  a sync, so a shared connection can never re-import every unmapped space a second time. A
+  space mapped to a visible shared-in room is left to the owner's sync: the receiving venue's
+  room map shows that mapping read-only, rejects mapping the same space to one of its own
+  rooms, and does not report it as unmapped after a sync.
 - **SwiftPOS** uses the same **source-venue link model** (**Settings → SHARING → SWIFTPOS
   SOURCE**). The receiving venue resolves the source's connection (base URL, auth mode and
   decrypted token server-side only — the receiver never sees the source token or its masked
@@ -828,16 +839,25 @@ imports it.
   booking code, status, contact, pax and BEO numbers; blockouts show as
   `BLOCKED — <name>` on the planner and the roster EVENTS tab.
 - **Rooms** — map each HHH room to an iVvy function space. A shared room appears
-  in both venues' calendars; an unmapped iVvy space is reported after a sync.
-  A **combined room** (e.g. RESTAURANT = MAIN DINING + BAR + DECK) is an ordinary
-  room made of components and maps to one space too — **CREATE COMBINATION** on
-  an unmapped space builds it and maps it in one step. Components stay
-  individually bookable, and imported sessions land on the combined room only.
-  With no mapping at all the first sync imports everything and warns you.
+  in both venues' calendars with a `SHARED` badge, `SHARED FROM <venue>` and the
+  owner's mapped iVvy space shown read-only (`MAPPED TO SPACE #N` /
+  `NOT MAPPED BY <venue>`) — the receiving venue does not re-map it, and mapping a
+  space already mapped to a visible shared room is refused (409). An unmapped iVvy
+  space is reported after a sync (except spaces mapped to a visible shared room,
+  which the owner's sync already covers). A **combined room** (e.g. RESTAURANT =
+  MAIN DINING + BAR + DECK) is an ordinary room made of components and maps to
+  one space too — **CREATE COMBINATION** on an unmapped space builds it and maps
+  it in one step. Components stay individually bookable, and imported sessions
+  land on the combined room only. With no mapping at all the first sync imports
+  everything and warns you.
 - **BEOs** — open a booking on the calendar and click **BEO**. The cached PDF
   opens in the in-app viewer. **IMPORT TO BEO PLANNER** creates one `Event` per
   booking per venue (re-import updates it and replaces the PDF); blocks are
-  authored in HHH.
+  authored in HHH. A booking visible only through a shared-in room shows the
+  owner's cached BEOs read-only: the contact is masked as `RESERVED`,
+  `REFRESH FROM IVVY` is disabled (no new iVvy call) and **IMPORT TO BEO
+  PLANNER** creates the receiving venue's own event on the shared room from the
+  cached PDF.
 
 ### FREE THE PARKING (FTP)
 

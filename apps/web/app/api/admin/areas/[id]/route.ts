@@ -132,9 +132,11 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     componentAreaIds = resolved.ids
   }
 
-  // Shared-room targets — validated BEFORE the transaction (#321/#322): the
-  // owner must share ROOMS, every target must exist/be live, and only targets
-  // the actor can access are accepted. A bad list writes nothing.
+  // Shared-room targets — validated BEFORE the transaction (#321/#322/#456): the
+  // owner must share ROOMS, and every target must exist and be live. The target
+  // does NOT have to be in the actor's accessible venues (#350 acting-venue
+  // rule): a manager at the owning venue may share/unshare a room with any live
+  // venue. A bad list writes nothing.
   let nextSharedIds: string[] | null = null
   if (body.sharedVenueIds !== undefined) {
     const raw = Array.isArray(body.sharedVenueIds) ? body.sharedVenueIds : []
@@ -147,10 +149,6 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       ),
     ]
     if (requested.length > 0) {
-      const accessible = getAccessibleVenueIds(session)
-      if (requested.some((id) => !accessible.includes(id))) {
-        return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
-      }
       const shareCheck = await canShareFromVenue(area.venueId, 'ROOMS')
       if (!shareCheck.ok) {
         return NextResponse.json({ error: shareCheck.error }, { status: shareCheck.status })

@@ -127,6 +127,24 @@ describe('IvvyBeoPanel', () => {
     expect(screen.queryByText('REFRESH FROM IVVY')).toBeNull()
   })
 
+  it('shows a shared-room booking read-only with the owner cached PDFs and import allowed (#456)', async () => {
+    setup(() => ({
+      body: {
+        ...PANEL,
+        sharedRoom: true,
+        canRefresh: false,
+        canImport: true,
+        booking: { ...PANEL.booking, contact: 'RESERVED' },
+      },
+    }))
+    render(<IvvyBeoPanel role="MANAGER" venueId="v1" bookingId={55} onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByText('OPEN PDF')).toBeTruthy())
+    expect(screen.getByText(/SHARED ROOM — SHOWING THE OWNER/)).toBeTruthy()
+    expect(screen.getByText('RESERVED · BALLROOM')).toBeTruthy()
+    expect(screen.queryByText('REFRESH FROM IVVY')).toBeNull()
+    expect(screen.getByText('IMPORT TO BEO PLANNER')).toBeTruthy()
+  })
+
   it('locks a manager to their own venue (no destination picker)', async () => {
     const calls = setup((call) => {
       if (call.url === '/api/admin/ivvy/import') {

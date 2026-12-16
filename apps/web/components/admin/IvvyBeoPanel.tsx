@@ -39,6 +39,8 @@ interface PanelData {
   }
   beos: BeoView[]
   importedEventId: string | null
+  /** True when the booking is only visible through a shared-in room (#456). */
+  sharedRoom?: boolean
   canImport: boolean
   canRefresh: boolean
   refreshErrors?: string[]
@@ -139,6 +141,14 @@ export function IvvyBeoPanel({
           ) : error ? (
             <p className="font-mono text-xs text-danger">{error}</p>
           ) : null}
+
+          {data?.sharedRoom && (
+            <p className="border border-grey-mid p-2 font-mono text-2xs uppercase text-info">
+              SHARED ROOM — SHOWING THE OWNER&apos;S CACHED BEOs READ-ONLY. CONTACT DETAILS ARE
+              HIDDEN AND REFRESHING FROM IVVY IS DISABLED. IMPORTING CREATES AN EVENT ON THIS
+              VENUE&apos;S PLANNER.
+            </p>
+          )}
 
           {booking && (
             <div className="grid grid-cols-2 gap-2 border border-grey-mid p-3 md:grid-cols-4">

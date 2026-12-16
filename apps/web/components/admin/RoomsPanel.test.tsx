@@ -134,7 +134,15 @@ function installFetchMock(areas: Array<Record<string, unknown>> = AREAS) {
     const url = String(input)
     const method = init?.method ?? 'GET'
     if (url.startsWith('/api/admin/calendar-feeds') && method === 'GET') {
-      return json({ areas, feeds: FEEDS, floorPlans: [{ id: 'p1', name: 'MAIN PLAN' }] })
+      return json({
+        areas,
+        feeds: FEEDS,
+        floorPlans: [{ id: 'p1', name: 'MAIN PLAN' }],
+        venues: [
+          { id: 'v1', name: 'VENUE ONE' },
+          { id: 'v9', name: 'VENUE NINE' },
+        ],
+      })
     }
     if (url.startsWith('/api/admin/areas/cleanup') && method === 'GET') {
       return json({ rooms: JUNK })
@@ -183,6 +191,26 @@ describe('RoomsPanel (Settings rooms)', () => {
       url: '/api/admin/areas/a1',
       method: 'PUT',
       body: expect.objectContaining({ name: 'BALLROOM', capacity: 22, floorPlanId: 'p1' }),
+    })
+  })
+
+  it('lists every live venue in the room share picker and saves the selection (#456)', async () => {
+    const { posts } = installFetchMock()
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (2)')
+    const row = roomsTable().getByText('FUNCTION ROOM').closest('tr') as HTMLElement
+    fireEvent.click(within(row).getByText('EDIT'))
+    expect(screen.queryByLabelText('Share with VENUE ONE')).toBeNull()
+    const shareCheckbox = screen.getByLabelText('Share with VENUE NINE')
+    fireEvent.click(shareCheckbox)
+    fireEvent.click(screen.getByText('SAVE ROOM'))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({
+      url: '/api/admin/areas/a1',
+      method: 'PUT',
+      body: expect.objectContaining({ sharedVenueIds: ['v9'] }),
     })
   })
 
