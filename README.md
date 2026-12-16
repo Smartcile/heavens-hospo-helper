@@ -632,7 +632,10 @@ having a **PASS band** and a wider **critical danger band**.
   pest checks, water tests, recalls, plus the specialist sushi/duck/doner/
   sous-vide/biltong methods). Pick a type and the form renders its template
   fields; critical-limit verdicts are computed live and stored on save, and FAIL
-  records raise a WARNING `RECORD_FAIL` alert (best-effort). Filter by category/
+  records raise a `RECORD_FAIL` alert (best-effort) that is CRITICAL — with a
+  pinned URGENT venue notice — when past the danger limit (fridge > 10°C, freezer
+  > −12°C, cook/reheat below 60°C, sous-vide below pasteurisation temperature,
+  failed thermometer calibration, badly hot delivery). Filter by category/
   type/date/result, add a manual delivery note from DELIVERIES, import historical
   records/suppliers/certificates/methods through the shared ImportModal
   (MD/LLM prompt → preview → commit), and download a printable **FULL REPORT** or

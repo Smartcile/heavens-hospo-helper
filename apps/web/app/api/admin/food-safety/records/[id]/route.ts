@@ -1,38 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import {
   getFoodSafetyRecord,
+  raiseRecordFailEscalation,
   softDeleteFoodSafetyRecord,
   updateFoodSafetyRecord,
 } from '@/lib/food-safety-records.server'
-
-async function bestEffortFailAlert(args: {
-  venueId: string
-  recordId: string
-  title: string | null
-  summary: string | null
-  temperatureC: number | null
-}): Promise<void> {
-  try {
-    const message = `${args.title ?? 'FOOD SAFETY RECORD'} - ${args.summary ?? ''}`.trim().slice(0, 500)
-    await prisma.hsAlert.create({
-      data: {
-        venueId: args.venueId,
-        recordId: args.recordId,
-        severity: 'WARNING',
-        kind: 'RECORD_FAIL',
-        message: message || 'FOOD SAFETY RECORD FAILED',
-        value: args.temperatureC ?? null,
-      },
-    })
-  } catch {
-    // Best-effort — never fails the record save.
-  }
-}
 
 function requestedVenue(body: unknown): string | null {
   if (!body || typeof body !== 'object') return null
@@ -93,13 +69,15 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
 
   if (result.record.result === 'FAIL' && result.previousResult !== 'FAIL') {
-    await bestEffortFailAlert({
-      venueId: scoped.venueId,
-      recordId: result.record.id,
-      title: result.record.title,
-      summary: result.record.summary,
-      temperatureC: result.record.temperatureC,
-    })
+    try {
+      await raiseRecordFailEscalation({
+        record: result.record,
+        actorId: session.user.id,
+        actorName: actorNameOf(session),
+      })
+    } catch {
+      // Best-effort: an alert/notice failure must never fail the record save.
+    }
   }
   return NextResponse.json({ record: result.record })
 }

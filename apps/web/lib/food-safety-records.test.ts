@@ -23,6 +23,7 @@ import {
   normaliseRecordInput,
   normalizeRecordData,
   parseRecordFilters,
+  recordAlertSeverity,
   recordCategoryForType,
   recordFieldEntries,
   recordNeedsAttention,
@@ -231,6 +232,68 @@ describe('critical-limit evaluators', () => {
     expect(evaluateRecordVerdict('SOUS_VIDE_CHECK', { foodType: 'POULTRY', internalEndTempC: 60, holdingTimeMin: 56 })).toBe('PASS')
     expect(evaluateRecordVerdict('THERMOMETER_CALIBRATION', { icedTempC: 0, boilingTempC: 100 })).toBe('PASS')
     expect(evaluateRecordVerdict('BILTONG_BATCH', { aw: 0.82 })).toBe('PASS')
+  })
+})
+
+describe('recordAlertSeverity (#409)', () => {
+  it('fridge/chiller > 10C and freezer > -12C are CRITICAL; a FAIL inside the band is WARNING', () => {
+    expect(recordAlertSeverity('FRIDGE_TEMP', { storageKind: 'CHILLED', temperatureC: 6 })).toBe('WARNING')
+    expect(recordAlertSeverity('FRIDGE_TEMP', { storageKind: 'CHILLED', temperatureC: 10 })).toBe('WARNING')
+    expect(recordAlertSeverity('FRIDGE_TEMP', { storageKind: 'CHILLED', temperatureC: 10.1 })).toBe('CRITICAL')
+    expect(recordAlertSeverity('FRIDGE_TEMP', { storageKind: 'FREEZER', temperatureC: -14 })).toBe('WARNING')
+    expect(recordAlertSeverity('FRIDGE_TEMP', { storageKind: 'FREEZER', temperatureC: -12 })).toBe('WARNING')
+    expect(recordAlertSeverity('FRIDGE_TEMP', { storageKind: 'FREEZER', temperatureC: -11.9 })).toBe('CRITICAL')
+    expect(recordAlertSeverity('FRIDGE_TEMP', { storageKind: 'CHILLED', temperatureC: 3 })).toBe('WARNING')
+  })
+
+  it('cook/reheat/hot-smoke/doner below 60C are CRITICAL; a hold-time shortfall at >= 60C is WARNING', () => {
+    expect(recordAlertSeverity('COOK_CHECK', { tempC: 64, holdMinutes: 30 })).toBe('WARNING')
+    expect(recordAlertSeverity('COOK_CHECK', { tempC: 60, holdMinutes: 60 })).toBe('WARNING')
+    expect(recordAlertSeverity('COOK_CHECK', { tempC: 59.9, holdMinutes: 60 })).toBe('CRITICAL')
+    expect(recordAlertSeverity('COOK_CHECK', { tempC: 76 })).toBe('WARNING')
+    expect(recordAlertSeverity('DONER_CHECK', { cookedTempC: 62, timeAtTemp: 60 })).toBe('WARNING')
+    expect(recordAlertSeverity('DONER_CHECK', { cookedTempC: 59 })).toBe('CRITICAL')
+    expect(recordAlertSeverity('REHEAT_CHECK', { tempC: 70 })).toBe('WARNING')
+    expect(recordAlertSeverity('REHEAT_CHECK', { tempC: 60 })).toBe('WARNING')
+    expect(recordAlertSeverity('REHEAT_CHECK', { tempC: 59.9 })).toBe('CRITICAL')
+    expect(recordAlertSeverity('HOT_SMOKE_COOK_CHECK', { coreTempC: 70 })).toBe('WARNING')
+    expect(recordAlertSeverity('HOT_SMOKE_COOK_CHECK', { coreTempC: 59 })).toBe('CRITICAL')
+  })
+
+  it('sous vide below the pasteurisation minimum is CRITICAL; a hold shortfall above it is WARNING', () => {
+    expect(recordAlertSeverity('SOUS_VIDE_CHECK', { foodType: 'RED_MEAT', internalEndTempC: 55, holdingTimeMin: 10 })).toBe('WARNING')
+    expect(recordAlertSeverity('SOUS_VIDE_CHECK', { foodType: 'RED_MEAT', internalEndTempC: 54.9, holdingTimeMin: 420 })).toBe('CRITICAL')
+    expect(recordAlertSeverity('SOUS_VIDE_CHECK', { foodType: 'POULTRY', internalEndTempC: 58, holdingTimeMin: 900 })).toBe('CRITICAL')
+    expect(recordAlertSeverity('SOUS_VIDE_CHECK', { foodType: 'POULTRY', internalEndTempC: 60, holdingTimeMin: 10 })).toBe('WARNING')
+    expect(recordAlertSeverity('SOUS_VIDE_CHECK', { foodType: 'COOK_CHILL', internalStartTempC: 59, holdingTimeMin: 200 })).toBe('CRITICAL')
+  })
+
+  it('delivery note FROZEN > 0C or CHILLED > 10C is CRITICAL; mild over-temp is WARNING', () => {
+    expect(recordAlertSeverity('DELIVERY_NOTE', { storageType: 'CHILLED', temperatureC: 8 })).toBe('WARNING')
+    expect(recordAlertSeverity('DELIVERY_NOTE', { storageType: 'CHILLED', temperatureC: 10 })).toBe('WARNING')
+    expect(recordAlertSeverity('DELIVERY_NOTE', { storageType: 'CHILLED', temperatureC: 10.1 })).toBe('CRITICAL')
+    expect(recordAlertSeverity('DELIVERY_NOTE', { storageType: 'FROZEN', temperatureC: -5 })).toBe('WARNING')
+    expect(recordAlertSeverity('DELIVERY_NOTE', { storageType: 'FROZEN', temperatureC: 0 })).toBe('WARNING')
+    expect(recordAlertSeverity('DELIVERY_NOTE', { storageType: 'FROZEN', temperatureC: 0.1 })).toBe('CRITICAL')
+  })
+
+  it('any failed thermometer calibration is CRITICAL', () => {
+    expect(recordAlertSeverity('THERMOMETER_CALIBRATION', { icedTempC: 0, boilingTempC: 100 })).toBe('WARNING')
+    expect(recordAlertSeverity('THERMOMETER_CALIBRATION', { icedTempC: 2 })).toBe('CRITICAL')
+    expect(recordAlertSeverity('THERMOMETER_CALIBRATION', { boilingTempC: 98 })).toBe('CRITICAL')
+  })
+
+  it('stays WARNING for PASS/NA, blank or unparseable data and warning-only FAIL types', () => {
+    expect(recordAlertSeverity('FRIDGE_TEMP', null)).toBe('WARNING')
+    expect(recordAlertSeverity('FRIDGE_TEMP', {})).toBe('WARNING')
+    expect(recordAlertSeverity('FRIDGE_TEMP', { storageKind: 'CHILLED', temperatureC: 'abc' })).toBe('WARNING')
+    expect(recordAlertSeverity('COOK_CHECK', { tempC: 76 })).toBe('WARNING')
+    expect(recordAlertSeverity('COOL_CHECK', { secondTempC: 30 })).toBe('WARNING')
+    expect(recordAlertSeverity('RICE_ACIDIFY_CHECK', { ph: 5 })).toBe('WARNING')
+    expect(recordAlertSeverity('WATER_ACTIVITY_CHECK', { labAw: 0.9 })).toBe('WARNING')
+    expect(recordAlertSeverity('TRANSPORT_TEMP_CHECK', { temperatureC: 30 })).toBe('WARNING')
+    expect(recordAlertSeverity('OPENING_CHECK', { staffWell: false })).toBe('WARNING')
+    expect(recordAlertSeverity('PEST_CHECK', { signsFound: true })).toBe('WARNING')
   })
 })
 

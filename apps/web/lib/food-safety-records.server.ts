@@ -8,8 +8,10 @@ import { getTodayDate } from '@/lib/utils'
 import { venueSharesScope } from '@/lib/venue-sharing'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 import {
+  isFoodSafetyRecordType,
   normaliseRecordInput,
   parseRecordFilters,
+  recordAlertSeverity,
   typesInCategory,
   verdictLabel,
   type FoodSafetyRecordFilters,
@@ -445,6 +447,59 @@ export async function softDeleteFoodSafetyRecord(args: {
   })
   if (result.count === 0) return { ok: false, status: 404, error: 'RECORD NOT FOUND' }
   return { ok: true }
+}
+
+export interface RaiseRecordFailEscalationArgs {
+  record: FoodSafetyRecordRow
+  actorId: string
+  actorName?: string | null
+}
+
+/**
+ * Best-effort FAIL escalation (#409): a RECORD_FAIL HsAlert at the computed
+ * severity, plus a venue-wide pinned URGENT Notice when the failure is past the
+ * danger limit. Never throws — the record save is already committed.
+ */
+export async function raiseRecordFailEscalation(args: RaiseRecordFailEscalationArgs): Promise<void> {
+  const { record } = args
+  if (record.result !== 'FAIL') return
+  try {
+    const severity = isFoodSafetyRecordType(record.type)
+      ? recordAlertSeverity(record.type, record.data)
+      : 'WARNING'
+    const title = record.title ?? 'FOOD SAFETY RECORD'
+    const message =
+      `${title} - ${record.summary ?? ''}`.trim().slice(0, 500) || 'FOOD SAFETY RECORD FAILED'
+    await prisma.hsAlert.create({
+      data: {
+        venueId: record.venueId,
+        recordId: record.id,
+        severity,
+        kind: 'RECORD_FAIL',
+        message,
+        value: record.temperatureC ?? null,
+      },
+    })
+    if (severity === 'CRITICAL') {
+      const actorName = args.actorName?.trim() || null
+      await prisma.notice.create({
+        data: {
+          venueId: record.venueId,
+          departmentId: null,
+          title: `${title} — CRITICAL FOOD SAFETY FAILURE`.slice(0, 200),
+          body: `${message}. Logged by ${actorName ?? 'a staff member'}. Check and correct immediately.`,
+          priority: 'URGENT',
+          requiresAck: false,
+          pinned: true,
+          startsAt: new Date(),
+          isActive: true,
+          createdById: args.actorId,
+        },
+      })
+    }
+  } catch {
+    // Best-effort: an alert/notice insert failure must never fail the record save.
+  }
 }
 
 /** Re-exported for the routes so filter validation lives in one place. */
