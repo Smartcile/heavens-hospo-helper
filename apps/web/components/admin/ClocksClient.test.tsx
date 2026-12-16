@@ -41,6 +41,9 @@ const EMPTY_SWIFTPOS: SwiftPosTimeClockResponse = {
   touch: { state: 'live', note: null },
   live: [],
   liveTruncated: false,
+  finished: [],
+  finishedTruncated: false,
+  finishedSupported: true,
   unmatchedClerks: [],
   import: {
     committed: 0,
@@ -712,6 +715,138 @@ describe('ClocksClient', () => {
     expect(
       screen.getByText('TIME CLOCK REJECTED THE SWIFTPOS TOKEN — CHECK OR ROTATE IT (AUTH_INVALID)'),
     ).toBeDefined()
+  })
+
+  it('renders finished Touch clocks awaiting commit read-only with times, worked duration and source badges (#445)', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      finished: [
+        {
+          id: '51',
+          clockingGuid: 'guid-fin',
+          source: 'snapshot',
+          clerk: '17',
+          clerkName: 'JANE DOE',
+          staffId: 's9',
+          staffName: 'JANE DOE',
+          clockOn: '2026-12-15T09:00:00.000Z',
+          clockOff: '2026-12-15T17:30:00.000Z',
+          clockOnLocal: '22:00',
+          clockOffLocal: '06:30',
+          breaksMinutes: 30,
+          workedMinutes: 480,
+          location: '1',
+          locationName: 'MAIN BAR',
+          role: 'BARISTA',
+          roleId: '2',
+          noGuid: false,
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('FINISHED — AWAITING COMMIT — 1')).toBeDefined()
+    expect(screen.getByText('JANE DOE')).toBeDefined()
+    expect(screen.getByText(/CLOCK ON 22:00 · CLOCK OFF 06:30 · WORKED 8H 0M/)).toBeDefined()
+    expect(screen.getByText(/MAIN BAR · BARISTA/)).toBeDefined()
+    expect(screen.getByText('SNAPSHOT')).toBeDefined()
+    expect(screen.getByText('AWAITING COMMIT')).toBeDefined()
+    expect(screen.queryByText('NO GUID — MAY DUPLICATE')).toBeNull()
+    // Read-only: the finished list carries no action buttons.
+    const section = screen.getByText('FINISHED — AWAITING COMMIT — 1').closest('div') as HTMLElement
+    expect(within(section).queryAllByRole('button')).toHaveLength(0)
+  })
+
+  it('flags a finished row without a ClockingGUID as NO GUID — MAY DUPLICATE (#445)', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      finished: [
+        {
+          id: '52',
+          clockingGuid: null,
+          source: 'live',
+          clerk: '18',
+          clerkName: null,
+          staffId: 's2',
+          staffName: 'JOHN SMITH',
+          clockOn: '2026-12-15T20:00:00.000Z',
+          clockOff: '2026-12-16T00:00:00.000Z',
+          clockOnLocal: '09:00',
+          clockOffLocal: '13:00',
+          breaksMinutes: 0,
+          workedMinutes: 240,
+          location: null,
+          locationName: null,
+          role: null,
+          roleId: null,
+          noGuid: true,
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('NO GUID — MAY DUPLICATE')).toBeDefined()
+    expect(screen.getByText('LIVE')).toBeDefined()
+    expect(screen.getByText('AWAITING COMMIT')).toBeDefined()
+  })
+
+  it('shows the unsupported-build notice when finishedSupported is false and no finished rows (#445)', async () => {
+    mockFetch(routes([], [], { ...EMPTY_SWIFTPOS, finishedSupported: false }))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(
+      await screen.findByText('CLOCKED-OUT TOUCH SHIFTS NOT REPORTED BY THIS SWIFTDOSNET BUILD'),
+    ).toBeDefined()
+    expect(screen.queryByText(/FINISHED — AWAITING COMMIT/)).toBeNull()
+  })
+
+  it('shows a truncation warning for the finished list (#445)', async () => {
+    mockFetch(routes([], [], { ...EMPTY_SWIFTPOS, finishedTruncated: true }))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/FINISHED CLOCK LIST TRUNCATED/)).toBeDefined()
+  })
+
+  it('tolerates a legacy payload missing finished fields (#445)', async () => {
+    const legacy: Record<string, unknown> = { ...EMPTY_SWIFTPOS }
+    delete legacy.finished
+    delete legacy.finishedTruncated
+    delete legacy.finishedSupported
+    mockFetch(routes([], [], legacy))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/ON SHIFT NOW \(SWIFTPOS\) — 0/)).toBeDefined()
+    expect(
+      screen.getByText('CLOCKED-OUT TOUCH SHIFTS NOT REPORTED BY THIS SWIFTDOSNET BUILD'),
+    ).toBeDefined()
+  })
+
+  it('renders the FINISHED source label for an unmatched clerk (#445)', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      unmatchedClerks: [
+        {
+          clerk: '55',
+          clerkName: 'NEW PERSON',
+          sources: ['live', 'finished'],
+          reason: 'UNMATCHED',
+          candidateCount: 0,
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/UNMATCHED CLERKS — 1/)).toBeDefined()
+    expect(screen.getByText(/LIVE \+ FINISHED/)).toBeDefined()
   })
 
   it('shows a proxy-rejected message for a non-JSON 502 HTML page and never renders raw HTML (#427)', async () => {

@@ -3,8 +3,11 @@ import {
   breakMinutesFromPairs,
   classifyTimeClockReport,
   clockingKey,
+  filterFinishedAgainstLocal,
+  finishedClockingKeys,
   matchClerkCode,
   buildStaffClerkIndex,
+  nonEmptyClockingGuid,
   normaliseClerkCode,
   parseTimeClockReport,
   parseWallClockInstant,
@@ -19,6 +22,7 @@ import {
   type ExistingTimeClockImportRow,
   type SwiftPosClockStaffRef,
   type SwiftPosCommittedClockCandidate,
+  type SwiftPosFinishedClock,
   type SwiftPosTimeClockReport,
 } from '@/lib/swiftpos-timeclock'
 
@@ -39,7 +43,9 @@ function emptyReport(overrides: Partial<SwiftPosTimeClockReport> = {}): SwiftPos
     salesProvider: 'sqlserver',
     live: [],
     committed: [],
-    truncated: { live: false, committed: false },
+    finished: [],
+    truncated: { live: false, committed: false, finished: false },
+    finishedSupported: true,
     ...overrides,
   }
 }
@@ -116,7 +122,9 @@ describe('parseTimeClockReport', () => {
     expect(report.touchState).toBe('live')
     expect(report.touchNote).toBeNull()
     expect(report.salesProvider).toBe('sqlserver')
-    expect(report.truncated).toEqual({ live: false, committed: true })
+    expect(report.truncated).toEqual({ live: false, committed: true, finished: false })
+    expect(report.finished).toEqual([])
+    expect(report.finishedSupported).toBe(false)
     expect(report.live).toHaveLength(1)
     expect(report.live[0]).toMatchObject({
       id: '12',
@@ -173,7 +181,8 @@ describe('parseTimeClockReport', () => {
       { start: '2026-12-16 12:00:00', end: '2026-12-16 12:15:00' },
     ])
     expect(report.committed[0].source).toBe('committed')
-    expect(report.truncated).toEqual({ live: true, committed: true })
+    expect(report.truncated).toEqual({ live: true, committed: true, finished: true })
+    expect(report.finishedSupported).toBe(false)
   })
 
   it('derives the touch state from row markers and returns empty on a malformed body', () => {
@@ -186,6 +195,78 @@ describe('parseTimeClockReport', () => {
     expect(malformed.touchState).toBe('unknown')
     expect(malformed.live).toEqual([])
     expect(malformed.committed).toEqual([])
+    expect(malformed.finished).toEqual([])
+    expect(malformed.truncated).toEqual({ live: false, committed: false, finished: false })
+    expect(malformed.finishedSupported).toBe(false)
+  })
+
+  it('parses the additive `finished` list + truncated.finished (#445) and reports support', () => {
+    const report = parseTimeClockReport({
+      sources: { touch: { state: 'live' } },
+      live: [],
+      committed: [],
+      finished: [
+        {
+          id: 51,
+          clockingGuid: 'ABCDEF00-0000-0000-0000-000000000051',
+          source: 'live',
+          clerk: 17,
+          clerkName: 'Jane Doe',
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 16:30:00',
+          breaks: [{ start: '2026-12-16 12:00:00', end: '2026-12-16 12:30:00' }],
+          location: 1,
+          locationName: 'MAIN BAR',
+          role: 'BARISTA',
+          payRate: 24.5,
+        },
+      ],
+      truncated: { live: false, committed: false, finished: true },
+    })
+    expect(report.finishedSupported).toBe(true)
+    expect(report.truncated).toEqual({ live: false, committed: false, finished: true })
+    expect(report.finished).toHaveLength(1)
+    expect(report.finished[0]).toMatchObject({
+      id: '51',
+      clockingGuid: 'ABCDEF00-0000-0000-0000-000000000051',
+      source: 'live',
+      clerk: '17',
+      clockOn: '2026-12-16 08:00:00',
+      clockOff: '2026-12-16 16:30:00',
+      locationName: 'MAIN BAR',
+      role: 'BARISTA',
+    })
+    expect(report.finished[0].breaks).toEqual([
+      { start: '2026-12-16 12:00:00', end: '2026-12-16 12:30:00' },
+    ])
+
+    const pascal = parseTimeClockReport({
+      Sources: { Touch: { State: 'snapshot' } },
+      Finished: [
+        {
+          ID: 52,
+          Source: 'snapshot',
+          Clerk: 17,
+          ClockOn: '2026-12-16 08:00:00',
+          ClockOff: '2026-12-16 12:00:00',
+        },
+      ],
+      Truncated: { Finished: true },
+    })
+    expect(pascal.finishedSupported).toBe(true)
+    expect(pascal.finished[0]).toMatchObject({ id: '52', source: 'snapshot' })
+    expect(pascal.truncated).toEqual({ live: false, committed: false, finished: true })
+  })
+
+  it('treats an absent `finished` field as unsupported with an empty list (#445)', () => {
+    const report = parseTimeClockReport({ live: [], committed: [] })
+    expect(report.finished).toEqual([])
+    expect(report.finishedSupported).toBe(false)
+    expect(report.truncated.finished).toBe(false)
+
+    const emptyArray = parseTimeClockReport({ live: [], committed: [], finished: [] })
+    expect(emptyArray.finished).toEqual([])
+    expect(emptyArray.finishedSupported).toBe(true)
   })
 })
 
@@ -272,6 +353,11 @@ describe('clerk matching', () => {
     )
     expect(clockingKey({ clockingGuid: null, id: '9001' })).toBe('9001')
     expect(clockingKey({ clockingGuid: null, id: null })).toBeNull()
+    expect(nonEmptyClockingGuid({ clockingGuid: ' ABCDEF00-0000-0000-0000-000000000001 ' })).toBe(
+      'abcdef00-0000-0000-0000-000000000001',
+    )
+    expect(nonEmptyClockingGuid({ clockingGuid: '00000000-0000-0000-0000-000000000000' })).toBeNull()
+    expect(nonEmptyClockingGuid({ clockingGuid: null })).toBeNull()
   })
 })
 
@@ -568,6 +654,333 @@ describe('classifyTimeClockReport', () => {
     expect(out.duplicatesDropped).toBe(1)
     expect(out.committed).toHaveLength(1)
     expect(out.committed[0].clockOut?.toISOString()).toBe('2026-12-16T03:00:00.000Z')
+  })
+})
+
+describe('finished Touch clocks awaiting commit (#445)', () => {
+  const NOW = new Date('2026-12-16T02:00:00.000Z') // 15:00 NZDT
+  const baseArgs = { staff: STAFF, timezone: TZ, from: '2026-12-16', to: '2026-12-16', now: NOW }
+
+  it('classifies matched finished rows with overnight overlap, worked minutes, source and location', () => {
+    const report = parseTimeClockReport({
+      sources: { touch: { state: 'live' } },
+      finished: [
+        {
+          // Overnight: clocked on yesterday 22:00, off today 06:30 → overlaps today.
+          id: 51,
+          clockingGuid: 'GUID-FIN-OVERNIGHT',
+          clerk: 17,
+          clerkName: 'Jane Doe',
+          clockOn: '2026-12-15 22:00:00',
+          clockOff: '2026-12-16 06:30:00',
+          breaks: [{ start: '2026-12-16 02:00:00', end: '2026-12-16 02:30:00' }],
+          location: 1,
+          locationName: 'MAIN BAR',
+          role: 'BARISTA',
+        },
+        {
+          // Entirely yesterday — outside the selected day.
+          id: 52,
+          clockingGuid: 'GUID-FIN-YESTERDAY',
+          clerk: 17,
+          clockOn: '2026-12-15 08:00:00',
+          clockOff: '2026-12-15 16:00:00',
+        },
+        {
+          // Snapshot row from today.
+          id: 53,
+          clockingGuid: 'GUID-FIN-TODAY',
+          source: 'snapshot',
+          clerk: 18,
+          clerkName: 'John Smith',
+          clockOn: '2026-12-16 09:00:00',
+          clockOff: '2026-12-16 12:00:00',
+          breaks: [],
+        },
+        {
+          // Still open — cannot be a finished row.
+          id: 54,
+          clerk: 17,
+          clockOn: '2026-12-16 13:00:00',
+          clockOff: null,
+        },
+      ],
+    })
+    const out = classifyTimeClockReport({ report, ...baseArgs })
+    expect(out.finishedSupported).toBe(true)
+    expect(out.finished).toHaveLength(2)
+    // Sorted newest clock-off first.
+    expect(out.finished.map((row) => row.id)).toEqual(['53', '51'])
+    expect(out.finished[0]).toMatchObject({
+      staffId: 's2',
+      staffName: 'JOHN SMITH',
+      source: 'snapshot',
+      clockOnLocal: '09:00',
+      clockOffLocal: '12:00',
+      workedMinutes: 180,
+      noGuid: false,
+    })
+    expect(out.finished[1]).toMatchObject({
+      staffId: 's1',
+      staffName: 'JANE DOE',
+      source: 'live',
+      clerk: '17',
+      clerkName: 'Jane Doe',
+      clockOn: '2026-12-15T09:00:00.000Z',
+      clockOff: '2026-12-15T17:30:00.000Z',
+      clockOnLocal: '22:00',
+      clockOffLocal: '06:30',
+      breaksMinutes: 30,
+      workedMinutes: workedMinutesFromSpan(510, 30),
+      location: '1',
+      locationName: 'MAIN BAR',
+      role: 'BARISTA',
+      noGuid: false,
+    })
+    // Finished rows are display-only: never import candidates.
+    expect(out.committed).toEqual([])
+    expect(out.pendingCommitted).toEqual([])
+  })
+
+  it('keeps a shift that overlaps a multi-day range only on its clock-on or clock-off day', () => {
+    const report = parseTimeClockReport({
+      finished: [
+        {
+          id: 61,
+          clockingGuid: 'GUID-ONLY-ON',
+          clerk: 17,
+          clockOn: '2026-12-16 22:00:00',
+          clockOff: '2026-12-17 06:00:00',
+        },
+        {
+          id: 62,
+          clockingGuid: 'GUID-ONLY-OFF',
+          clerk: 18,
+          clockOn: '2026-12-15 22:00:00',
+          clockOff: '2026-12-16 06:00:00',
+        },
+        {
+          id: 63,
+          clockingGuid: 'GUID-OUTSIDE',
+          clerk: 17,
+          clockOn: '2026-12-14 22:00:00',
+          clockOff: '2026-12-15 06:00:00',
+        },
+      ],
+    })
+    const out = classifyTimeClockReport({ report, ...baseArgs })
+    expect(out.finished.map((row) => row.id).sort()).toEqual(['61', '62'])
+  })
+
+  it('dedupes finished rows by ClockingGUID against committed rows, falls back to clerk + clockOn without a GUID, and never compares Touch id', () => {
+    const report = parseTimeClockReport({
+      committed: [
+        {
+          id: 9000,
+          clockingGuid: 'GUID-DUP',
+          clerk: 17,
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 12:00:00',
+        },
+        {
+          // Open committed row, no GUID: clockOn 09:00 for clerk 18.
+          id: 9003,
+          clerk: 18,
+          clockOn: '2026-12-16 09:00:00',
+          clockOff: null,
+        },
+        {
+          // Committed row without a GUID whose vendor id (9001) is reused as a
+          // Touch id below — the two ids come from different databases.
+          id: 9001,
+          clerk: 17,
+          clockOn: '2026-12-16 06:00:00',
+          clockOff: '2026-12-16 07:00:00',
+        },
+      ],
+      finished: [
+        {
+          // Same GUID as committed (case-insensitive) → dropped.
+          id: 55,
+          clockingGuid: 'guid-dup',
+          clerk: 17,
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 12:00:00',
+        },
+        {
+          // Touch id 9001 collides with the committed vendor id 9001 but is a
+          // different clerk/time → kept and flagged `noGuid`.
+          id: 9001,
+          clockingGuid: null,
+          clerk: 18,
+          clockOn: '2026-12-16 10:00:00',
+          clockOff: '2026-12-16 14:00:00',
+        },
+        {
+          // Zero GUID → treated as no GUID; clerk + clockOn matches the open
+          // committed row at 09:00 → dropped.
+          id: 9004,
+          clockingGuid: '00000000-0000-0000-0000-000000000000',
+          clerk: 18,
+          clockOn: '2026-12-16 09:00:00',
+          clockOff: '2026-12-16 13:00:00',
+        },
+        {
+          id: 9005,
+          clockingGuid: 'GUID-FIN-UNIQUE',
+          clerk: 17,
+          clockOn: '2026-12-16 07:00:00',
+          clockOff: '2026-12-16 11:00:00',
+        },
+      ],
+    })
+    const out = classifyTimeClockReport({ report, ...baseArgs })
+    expect(out.finished.map((row) => row.id)).toEqual(['9001', '9005'])
+    expect(out.finished[0].noGuid).toBe(true)
+    expect(out.finished[1].noGuid).toBe(false)
+    // Deduped finished rows never enter the committed import candidates.
+    expect(out.committed.map((row) => row.swiftPosClockId)).toEqual(['guid-dup', '9001'])
+    expect(out.pendingCommitted.map((row) => row.swiftPosClockId)).toEqual(['9003'])
+  })
+
+  it('reports finished unmatched / ambiguous / missing-clerk rows and merges the FINISHED source', () => {
+    const report = parseTimeClockReport({
+      live: [{ id: 1, clerk: 55, clerkName: 'NEW PERSON', clockOn: '2026-12-16 08:00:00' }],
+      finished: [
+        {
+          id: 71,
+          clerk: 55,
+          clerkName: 'NEW PERSON',
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 12:00:00',
+        },
+        {
+          id: 72,
+          clerk: 99,
+          clerkName: 'DUP PERSON',
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 12:00:00',
+        },
+        {
+          id: 73,
+          clerkName: 'MYSTERY PERSON',
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 12:00:00',
+        },
+      ],
+    })
+    const out = classifyTimeClockReport({ report, ...baseArgs })
+    expect(out.finished).toEqual([])
+    expect(out.unmatchedClerks).toEqual([
+      {
+        clerk: '',
+        clerkName: 'MYSTERY PERSON',
+        sources: ['finished'],
+        reason: 'MISSING_CLERK',
+        candidateCount: 0,
+      },
+      {
+        clerk: '55',
+        clerkName: 'NEW PERSON',
+        sources: ['live', 'finished'],
+        reason: 'UNMATCHED',
+        candidateCount: 0,
+      },
+      {
+        clerk: '99',
+        clerkName: 'DUP PERSON',
+        sources: ['finished'],
+        reason: 'AMBIGUOUS',
+        candidateCount: 2,
+      },
+    ])
+
+    const ignored = classifyTimeClockReport({ ...baseArgs, ignoredClerkIds: ['55'], report })
+    expect(ignored.unmatchedClerks.map((row) => row.clerk)).toEqual(['', '99'])
+  })
+
+  it('mirrors finishedSupported=false and an empty list on older vendor builds', () => {
+    const report = parseTimeClockReport({ live: [], committed: [] })
+    const out = classifyTimeClockReport({ report, ...baseArgs })
+    expect(out.finishedSupported).toBe(false)
+    expect(out.finished).toEqual([])
+  })
+
+  it('filters finished rows against existing local TimeClock keys by GUID only', () => {
+    const rows: SwiftPosFinishedClock[] = [
+      {
+        id: '51',
+        clockingGuid: 'GUID-LOCAL',
+        source: 'live',
+        clerk: '17',
+        clerkName: 'Jane Doe',
+        staffId: 's1',
+        staffName: 'JANE DOE',
+        clockOn: '2026-12-15T19:00:00.000Z',
+        clockOff: '2026-12-16T03:00:00.000Z',
+        clockOnLocal: '08:00',
+        clockOffLocal: '16:00',
+        breaksMinutes: 0,
+        workedMinutes: 480,
+        location: null,
+        locationName: null,
+        role: null,
+        roleId: null,
+        noGuid: false,
+      },
+      {
+        id: '9001',
+        clockingGuid: null,
+        source: 'live',
+        clerk: '18',
+        clerkName: null,
+        staffId: 's2',
+        staffName: 'JOHN SMITH',
+        clockOn: '2026-12-15T20:00:00.000Z',
+        clockOff: '2026-12-16T04:00:00.000Z',
+        clockOnLocal: '09:00',
+        clockOffLocal: '17:00',
+        breaksMinutes: 0,
+        workedMinutes: 480,
+        location: null,
+        locationName: null,
+        role: null,
+        roleId: null,
+        noGuid: true,
+      },
+      {
+        id: '777',
+        clockingGuid: '00000000-0000-0000-0000-000000000000',
+        source: 'snapshot',
+        clerk: '18',
+        clerkName: null,
+        staffId: 's2',
+        staffName: 'JOHN SMITH',
+        clockOn: '2026-12-15T21:00:00.000Z',
+        clockOff: '2026-12-16T05:00:00.000Z',
+        clockOnLocal: '10:00',
+        clockOffLocal: '18:00',
+        breaksMinutes: 0,
+        workedMinutes: 480,
+        location: null,
+        locationName: null,
+        role: null,
+        roleId: null,
+        noGuid: true,
+      },
+    ]
+    expect(finishedClockingKeys(rows)).toEqual(['guid-local'])
+    expect(filterFinishedAgainstLocal(rows, []).map((row) => row.id)).toEqual(['51', '9001', '777'])
+    expect(filterFinishedAgainstLocal(rows, [' guid-local ']).map((row) => row.id)).toEqual([
+      '9001',
+      '777',
+    ])
+    // A local key that happens to equal a Touch id must never suppress a row.
+    expect(filterFinishedAgainstLocal(rows, ['9001', '777']).map((row) => row.id)).toEqual([
+      '51',
+      '9001',
+      '777',
+    ])
   })
 })
 

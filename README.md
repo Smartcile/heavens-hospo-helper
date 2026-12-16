@@ -788,18 +788,24 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   manual change is audited.
 - **STAFF CLOCKS** — **Team & execution → Roster & Pay → CLOCKS** shows a
   **SWIFTPOS CLOCKS** strip: live Touch open clocks (read-only, with clock-on,
-  elapsed, location/role, break state and a `LIVE` / `SNAPSHOT` source marker)
-  and an idempotent import of closed committed SwiftPOS clocks into HOSPO
-  `TimeClock` (`source: SWIFTPOS`, approval `PENDING` — approve/edit like any
-  clock; re-syncs never duplicate and never overwrite approved/rejected rows or
-  manager-edited rows; still-open committed rows wait for ClockOff and are shown
-  as pending). The selected day is filtered in the venue timezone. Clerks are
-  matched by `Staff.swiftPosId`; unmatched, ambiguous or missing-clerk entries
-  are listed with a **SETTINGS → SWIFT POS → STAFF SYNC** shortcut. If SwiftPOS
-  is not connected, auth fails or the vendor endpoint is unavailable the strip
-  shows a notice while local clocks keep working; empty committed data reads
-  `NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)`. Backed by
-  `GET /api/admin/swiftpos/timeclock` (SwiftDOSnet `GET /api/timeclock`).
+  elapsed, location/role, break state and a `LIVE` / `SNAPSHOT` source marker),
+  a read-only **FINISHED — AWAITING COMMIT** list of clocked-out Touch shifts
+  not yet committed (clock-on/off, worked duration, location/role, `LIVE` /
+  `SNAPSHOT` and `AWAITING COMMIT`; deduped against committed rows and local
+  `TimeClock.swiftPosClockId` by `ClockingGUID`; no-GUID rows flagged `NO GUID —
+  MAY DUPLICATE`; older vendor builds show a not-reported notice — never
+  imported) and an idempotent import of closed committed SwiftPOS clocks into
+  HOSPO `TimeClock` (`source: SWIFTPOS`, approval `PENDING` — approve/edit like
+  any clock; re-syncs never duplicate and never overwrite approved/rejected rows
+  or manager-edited rows; still-open committed rows wait for ClockOff and are
+  shown as pending). The selected day is filtered in the venue timezone. Clerks
+  are matched by `Staff.swiftPosId`; unmatched, ambiguous or missing-clerk
+  entries (live, committed or finished) are listed with a **SETTINGS → SWIFT POS
+  → STAFF SYNC** shortcut. If SwiftPOS is not connected, auth fails or the
+  vendor endpoint is unavailable the strip shows a notice while local clocks
+  keep working; empty committed data reads `NO LIVE CLOCKS — COMMIT IN TOUCH
+  (POS KEY #145)`. Backed by `GET /api/admin/swiftpos/timeclock` (SwiftDOSnet
+  `GET /api/timeclock`).
 - **MENU LINKS** — map each SwiftPOS product to the local product carrying its
   code; orphans and duplicate codes are flagged. Unlinked rows also offer
   **CREATE PRODUCT** and **CREATE RECIPE** (gated by `ops.menus.edit` plus the

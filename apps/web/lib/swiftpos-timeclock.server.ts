@@ -6,6 +6,9 @@
 //   - match clerks to staff by `Staff.swiftPosId` (trim/uppercase; duplicate
 //     codes are reported ambiguous and never silently picked),
 //   - keep live Touch clocks read-only for the ON SHIFT NOW strip,
+//   - keep closed Touch clocks awaiting commit read-only for the FINISHED strip
+//     (#445) — deduped against committed rows and local `TimeClock` keys, never
+//     imported,
 //   - idempotently import CLOSED committed main-DB clocks into HOSPO
 //     `TimeClock` keyed on `swiftPosClockId` (ClockingGUID, fallback vendor
 //     ID). New rows are `source: SWIFTPOS`, `approvalStatus: PENDING`.
@@ -41,10 +44,13 @@ import {
 import {
   classifyTimeClockReport,
   clockingKey,
+  filterFinishedAgainstLocal,
+  finishedClockingKeys,
   planTimeClockImport,
   swiftPosTimeClockFailureMessage,
   type ExistingTimeClockImportRow,
   type SwiftPosClockStaffRef,
+  type SwiftPosFinishedClock,
   type SwiftPosImportSkippedRow,
   type SwiftPosLiveClock,
   type SwiftPosTimeClockImportSummary,
@@ -90,6 +96,10 @@ export interface LoadedSwiftPosTimeClock {
   touch: { state: SwiftPosTimeClockReport['touchState']; note: string | null }
   live: SwiftPosLiveClock[]
   liveTruncated: boolean
+  /** Closed Touch rows awaiting commit — read-only, never imported (#445). */
+  finished: SwiftPosFinishedClock[]
+  finishedTruncated: boolean
+  finishedSupported: boolean
   unmatchedClerks: SwiftPosUnmatchedClerk[]
   importSummary: SwiftPosTimeClockImportSummary
 }
@@ -360,7 +370,15 @@ export async function loadSwiftPosTimeClock(
       ignoredClerkIds,
     })
 
-    const keys = classification.committed.map((row) => row.swiftPosClockId)
+    // Include finished Touch GUIDs in the same local lookup so an already
+    // imported shift suppresses its awaiting-commit row with no extra query
+    // (#445). Never lookup Touch `id` values — different database identity.
+    const keys = [
+      ...new Set([
+        ...classification.committed.map((row) => row.swiftPosClockId),
+        ...finishedClockingKeys(classification.finished),
+      ]),
+    ]
     const rawExisting =
       keys.length === 0
         ? []
@@ -389,6 +407,10 @@ export async function loadSwiftPosTimeClock(
       isActive: row.isActive,
       edited: (row._count?.timeClockEdits ?? 0) > 0,
     }))
+    const existingLocalKeys = rawExisting
+      .map((row) => row.swiftPosClockId)
+      .filter((key): key is string => typeof key === 'string' && key.trim() !== '')
+    const finished = filterFinishedAgainstLocal(classification.finished, existingLocalKeys)
 
     const plan = planTimeClockImport(classification.committed, existingRows)
 
@@ -457,6 +479,9 @@ export async function loadSwiftPosTimeClock(
       touch: { state: report.touchState, note: report.touchNote },
       live: classification.live,
       liveTruncated: report.truncated.live,
+      finished,
+      finishedTruncated: report.truncated.finished,
+      finishedSupported: classification.finishedSupported,
       unmatchedClerks: classification.unmatchedClerks,
       importSummary: {
         committed: classification.committed.length,
