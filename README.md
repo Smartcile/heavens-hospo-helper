@@ -1064,6 +1064,40 @@ log and venue sharing stay restricted-manager blocked regardless of role keys.
 
 ---
 
+## WORKER ACCESS PROFILES
+
+**Team > Roster & Pay > STAFF > WORKER PROFILES** lets a venue create and manage named
+allow-lists for the **worker app**: each profile is a set of `worker.<area>.<function>` keys
+covering the worker screens/tiles (tasks, notices, guides, schedule, availability, shifts,
+time clock, floor plan, stocktake, deliveries, kitchen, events, gift cards, parking, breach
+notices, staff breaches, training status, tips, help) and key actions (e.g. task/guide/event
+authoring, notice management, delivery recording, stocktake counting, clocking in, kitchen
+status, gift-card issue, tips approve/issue). Profiles are venue-owned, created from a preset
+or the grouped checklist, and editable/archived; deleting a profile still assigned to staff
+returns **409 IN USE** (unassign or move people first).
+
+Assign one profile per staff member per venue in the staff **ACCESS** drawer →
+**WORKER APP ACCESS** (`DEFAULT — ALL ALLOWED` + a profile selector/effective-keys preview).
+No assignment keeps the legacy default (everything the worker can see today). Profiles only
+**narrow** the existing role/grant baseline; they can never grant capabilities floor staff
+lack today (tips, the training-status board and the staff-breach register stay manager-only).
+**ADMIN and unrestricted MANAGER accounts bypass worker profiles** (every worker function is
+always available); a restricted manager's worker access is the existing baseline **and** the
+assigned profile. Profile edits apply on the next request (no worker JWT change).
+
+Enforcement is server-side: every non-infrastructure `/api/worker/**` route calls the shared
+`requireWorkerKey` guard (with a coverage test), each worker page renders **ACCESS DENIED** when
+its profile excludes the area, and `/api/worker/access` feeds the dashboard so disallowed tiles
+are hidden and their fetches skipped. The worker routes for login/logout/switch, session,
+uploads, weather and `/api/worker/access` are the documented infrastructure allowlist.
+
+**New-permission review prompt:** a release that adds a worker key leaves it unreviewed per
+venue; the worker-profiles panel shows a review strip (new keys, profiles missing them, and a
+reminder that the legacy default grants them) and the admin dashboard ATTENTION block shows a
+yellow line until **MARK REVIEWED** persists the current key set for that venue.
+
+---
+
 ## ENVIRONMENT VARIABLE REFERENCE
 
 These are the only variables you set (in Portainer's stack env, or in `.env`

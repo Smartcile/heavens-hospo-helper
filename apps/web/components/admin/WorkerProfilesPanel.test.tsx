@@ -163,4 +163,46 @@ describe('WorkerProfilesPanel', () => {
     expect(screen.getByText(/ALL VENUES/)).toBeTruthy()
     expect((screen.getByText('+ NEW PROFILE') as HTMLButtonElement).disabled).toBe(true)
   })
+
+  it('shows the new-permission review strip, flags missing profiles and marks reviewed (#450)', async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(input)
+      if (u.includes('/api/admin/worker-profiles/review')) {
+        if (init?.method === 'POST') {
+          return jsonResponse({
+            currentKeys: ['worker.kitchen.view'],
+            reviewedKeys: ['worker.kitchen.view'],
+            unreviewedKeys: [],
+            allReviewed: true,
+          })
+        }
+        return jsonResponse({
+          currentKeys: ['worker.kitchen.view', 'worker.tasks.view'],
+          reviewedKeys: ['worker.tasks.view'],
+          unreviewedKeys: ['worker.kitchen.view'],
+          allReviewed: false,
+        })
+      }
+      return jsonResponse([PROFILE])
+    })
+    vi.spyOn(global, 'fetch').mockImplementation(fetchMock)
+
+    render(<WorkerProfilesPanel venueId="v1" venues={VENUES} onClose={() => {}} />)
+    await screen.findByText('TASKS ONLY')
+    expect(await screen.findByText('1 NEW WORKER PERMISSION — REVIEW')).toBeTruthy()
+    expect(screen.getByText(/KITCHEN — VIEW THE KITCHEN PASS/)).toBeTruthy()
+    expect(screen.getByText(/NOT IN: TASKS ONLY/)).toBeTruthy()
+    expect(document.body.textContent).toContain('UNASSIGNED STAFF (LEGACY DEFAULT) GET THEM AUTOMATICALLY')
+
+    fireEvent.click(screen.getByText('MARK REVIEWED'))
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(
+        ([u, init]) =>
+          String(u).includes('/api/admin/worker-profiles/review') && (init as RequestInit)?.method === 'POST',
+      )
+      expect(postCall).toBeDefined()
+      expect(JSON.parse(String((postCall![1] as RequestInit).body))).toEqual({ venueId: 'v1' })
+    })
+    await waitFor(() => expect(screen.queryByText(/NEW WORKER PERMISSION/)).toBeNull())
+  })
 })

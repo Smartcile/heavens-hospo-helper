@@ -146,6 +146,11 @@ interface WidgetExtra {
     policeOutstanding: number
     nearestDeadline: string | null
   } | null
+  /** New worker permission keys awaiting review (#450); present with team.staff.access. */
+  workerPermissionReview?: {
+    unreviewedKeys: string[]
+    unreviewedCount: number
+  } | null
   roomClashes: RoomClashWidget | null
   /** Cached SwiftPOS data-health view (#373); absent on aggregator failure. */
   dataHealth?: DataHealthView | null
@@ -799,6 +804,10 @@ export function DashboardClient({
         const managerChangeWarnings = extra?.managerChangeWarnings ?? null
         const managerChangesOutstanding = managerChangeWarnings?.outstandingChanges ?? 0
         const managerChangesOverdue = managerChangeWarnings?.overdueChanges ?? 0
+        // New worker permission keys awaiting review (#450). Absent = no grant.
+        const workerPermissionReview = extra?.workerPermissionReview ?? null
+        const unreviewedWorkerKeys =
+          workerPermissionReview?.unreviewedKeys?.length ?? workerPermissionReview?.unreviewedCount ?? 0
         if (
           missed === 0 &&
           pending === 0 &&
@@ -810,6 +819,7 @@ export function DashboardClient({
           roomClashCount === 0 &&
           licenceTotal === 0 &&
           managerChangesOutstanding === 0 &&
+          unreviewedWorkerKeys === 0 &&
           weatherBad.length === 0
         ) {
           return (
@@ -913,6 +923,12 @@ export function DashboardClient({
                 {managerChangesOutstanding === 1 ? '' : 'S'} NOT YET NOTIFIED
                 {managerChangesOverdue > 0 && ` · ${managerChangesOverdue} OVERDUE`}
                 {' — OPEN TEAM → LICENCES'}
+              </p>
+            )}
+            {unreviewedWorkerKeys > 0 && (
+              <p className="font-mono text-xs text-warning mt-1">
+                {unreviewedWorkerKeys} NEW WORKER PERMISSION
+                {unreviewedWorkerKeys === 1 ? '' : 'S'} — REVIEW IN TEAM → STAFF
               </p>
             )}
           </Panel>

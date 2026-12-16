@@ -7,6 +7,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
 import { WorkerPermissionChecklist } from '@/components/admin/WorkerPermissionChecklist'
 import { describeWorkerProfile } from '@/lib/worker-profiles'
+import { unreviewedWorkerKeyGaps } from '@/lib/worker-permission-review'
 import { WORKER_PROFILE_PRESETS } from '@/lib/worker-permissions/registry'
 
 interface ProfileRow {
@@ -32,6 +33,13 @@ interface WorkerProfilesPanelProps {
   onClose: () => void
 }
 
+interface ReviewState {
+  currentKeys: string[]
+  reviewedKeys: string[]
+  unreviewedKeys: string[]
+  allReviewed?: boolean
+}
+
 interface FormState {
   name: string
   description: string
@@ -54,6 +62,9 @@ export function WorkerProfilesPanel({ venueId, venues, onClose }: WorkerProfiles
   const [formError, setFormError] = useState('')
   const [saving, setSaving] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [review, setReview] = useState<ReviewState | null>(null)
+  const [reviewBusy, setReviewBusy] = useState(false)
+  const [reviewError, setReviewError] = useState('')
 
   const activeVenueId = venueId || null
   const activeVenueName = venues.find((venue) => venue.id === activeVenueId)?.name ?? null
@@ -63,7 +74,12 @@ export function WorkerProfilesPanel({ venueId, venues, onClose }: WorkerProfiles
     setError('')
     try {
       const query = activeVenueId ? `?venueId=${encodeURIComponent(activeVenueId)}` : ''
-      const res = await fetch(`/api/admin/worker-profiles${query}`)
+      const [res, reviewRes] = await Promise.all([
+        fetch(`/api/admin/worker-profiles${query}`),
+        activeVenueId
+          ? fetch(`/api/admin/worker-profiles/review${query}`).catch(() => null)
+          : Promise.resolve(null),
+      ])
       const data = await res.json().catch(() => null)
       if (!res.ok) {
         setError(data?.error ?? 'FAILED TO LOAD WORKER PROFILES')
@@ -71,10 +87,44 @@ export function WorkerProfilesPanel({ venueId, venues, onClose }: WorkerProfiles
       } else {
         setProfiles(Array.isArray(data) ? (data as ProfileRow[]) : [])
       }
+      setReview(null)
+      if (reviewRes && reviewRes.ok) {
+        const parsed = await reviewRes.json().catch(() => null)
+        if (
+          parsed &&
+          Array.isArray(parsed.currentKeys) &&
+          Array.isArray(parsed.unreviewedKeys)
+        ) {
+          setReview(parsed as ReviewState)
+        }
+      }
     } catch {
       setError('FAILED TO LOAD WORKER PROFILES')
     } finally {
       setLoading(false)
+    }
+  }
+
+  async function markReviewed() {
+    if (!activeVenueId || reviewBusy) return
+    setReviewBusy(true)
+    setReviewError('')
+    try {
+      const res = await fetch('/api/admin/worker-profiles/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ venueId: activeVenueId }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) {
+        setReviewError(data?.error ?? 'COULD NOT MARK REVIEWED')
+        return
+      }
+      if (data && Array.isArray(data.unreviewedKeys)) setReview(data as ReviewState)
+    } catch {
+      setReviewError('COULD NOT MARK REVIEWED')
+    } finally {
+      setReviewBusy(false)
     }
   }
 
@@ -207,6 +257,39 @@ export function WorkerProfilesPanel({ venueId, venues, onClose }: WorkerProfiles
           </div>
 
           {error && <p className="font-mono text-xs text-danger">{error}</p>}
+
+          {review && review.unreviewedKeys.length > 0 && (
+            <div className="border border-warning p-4 space-y-2" aria-label="Worker permission review">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-mono text-xs uppercase text-warning">
+                  {review.unreviewedKeys.length} NEW WORKER PERMISSION
+                  {review.unreviewedKeys.length === 1 ? '' : 'S'} — REVIEW
+                </p>
+                <Button size="sm" onClick={markReviewed} loading={reviewBusy}>
+                  MARK REVIEWED
+                </Button>
+              </div>
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                NEW WORKER SCREENS OR ACTIONS WERE ADDED SINCE THIS VENUE LAST REVIEWED WORKER ACCESS.
+                UNASSIGNED STAFF (LEGACY DEFAULT) GET THEM AUTOMATICALLY; EXISTING PROFILES ONLY ALLOW
+                WHAT THEY INCLUDE. UPDATE ANY PROFILE THAT SHOULD INCLUDE THEM, THEN MARK REVIEWED.
+              </p>
+              <ul className="space-y-1">
+                {unreviewedWorkerKeyGaps(profiles, review.unreviewedKeys).map((gap) => (
+                  <li key={gap.key} className="font-mono text-2xs uppercase text-grey-light">
+                    <span className="text-white">{gap.label}</span>
+                    {' — '}
+                    {profiles.length === 0
+                      ? 'NO PROFILES YET (DEFAULT GRANTS IT)'
+                      : gap.missingProfiles.length === 0
+                        ? 'IN EVERY PROFILE'
+                        : `NOT IN: ${gap.missingProfiles.map((profile) => profile.name).join(', ')}`}
+                  </li>
+                ))}
+              </ul>
+              {reviewError && <p className="font-mono text-xs text-danger">{reviewError}</p>}
+            </div>
+          )}
 
           {editing && (
             <div className="border border-white/30 p-4 space-y-3">

@@ -383,6 +383,28 @@ describe('DashboardClient - licence expiries (#341)', () => {
     expect(screen.queryByText(/LICENCES EXPIRED/)).not.toBeInTheDocument()
   })
 
+  it('surfaces unreviewed new worker permissions in ATTENTION (#450)', async () => {
+    globalThis.fetch = mockFetch({
+      workerPermissionReview: {
+        unreviewedKeys: ['worker.kitchen.view', 'worker.tasks.view'],
+        unreviewedCount: 2,
+      },
+    })
+    render(<DashboardClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('ATTENTION NEEDED')).toBeTruthy())
+    expect(screen.getByText(/2 NEW WORKER PERMISSIONS — REVIEW IN TEAM → STAFF/)).toBeTruthy()
+  })
+
+  it('stays quiet when every worker permission key is reviewed or the field is omitted (#450)', async () => {
+    globalThis.fetch = mockFetch({
+      workerPermissionReview: { unreviewedKeys: [], unreviewedCount: 0 },
+    })
+    render(<DashboardClient role="ADMIN" />)
+    await waitFor(() => expect(screen.getByText('ALL CLEAR — EVERYTHING ON TRACK')).toBeTruthy())
+    expect(screen.queryByText(/NEW WORKER PERMISSION/)).not.toBeInTheDocument()
+  })
+
   it('shows outstanding duty manager change notices in ATTENTION (#418)', async () => {
     globalThis.fetch = mockFetch({
       managerChangeWarnings: {

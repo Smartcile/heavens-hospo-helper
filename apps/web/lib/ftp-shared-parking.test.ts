@@ -282,6 +282,7 @@ const h = vi.hoisted(() => {
 
 vi.mock('@hospo-ops/db', () => ({ prisma: h.prisma, Prisma: { JsonNull: null } }))
 vi.mock('@/lib/worker-session', () => ({ getWorkerSession: h.getWorkerSession }))
+vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
 vi.mock('@/lib/parking-kiosk.server', () => ({ getKioskSession: h.getKioskSession }))
 vi.mock('@/lib/ftp-credentials.server', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ftp-credentials.server')>()
