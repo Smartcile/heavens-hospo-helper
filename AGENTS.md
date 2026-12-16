@@ -703,8 +703,9 @@ a manager can still create a plain room. A space already mapped to a live room t
 venue can see (owned or shared) returns 409
 `SPACE #<id> IS ALREADY MAPPED TO <ROOM>`; a soft-deleted room's stale unique key
 is cleared in the create transaction. Settings → IVVY → ROOMS lists **IVVY SPACES
-NOT MAPPED** after LOAD IVVY SPACES, with a confirm-gated **CREATE ROOM** that
-posts `{ venueId, name, ivvySpaceId }`.
+NOT MAPPED** after LOAD IVVY SPACES, with **CREATE ROOM** opening a room form
+modal (#459 — name, pax max, colour, table plan, setup notes) that posts
+`{ venueId, name, colour, capacity, floorPlanId, notes, ivvySpaceId }`.
 
 Combined rooms (#304): additive `AreaCombinationItem` join on `Area` (`combinationAreaId`, `componentAreaId`, sortOrder, soft delete, unique pair spanning deleted rows); no `isCombination` flag — combined = 2+ live components, 1 renders `INCOMPLETE`. A component may belong to several combinations; one level only. `componentAreaIds` is replace-set on area POST/PUT (omitted/null untouched, `[]` clears, array replaces; re-adding revives the soft-deleted row). Read payloads add `components`/`usedIn` (areas, areas/[id], calendar-feeds), `components` on IVVY rooms and `components` on space-availability lanes. Both room delete paths (`DELETE /areas/[id]`, `POST /areas/cleanup` REHOME/REMOVE) detach links and report `combinationsAffected`/`incomplete`; REHOME never moves links. The iVvy sync needs no change — a mapped combined Area imports sessions/blockouts like a plain room; components receive nothing. Deploy: additive `prisma db push` only, no backfill.
 
@@ -6032,3 +6033,653 @@ When the user signals intent to commit and test (e.g. "I'm going to commit",
 - **NO storing session tokens in `localStorage`** — HTTP-only cookies only.
 - **NO Prisma imports in a client-imported `lib/*.ts`** — split the server half into `*.server.ts` (page loads / client bundles fail on `Can't resolve 'fs'` otherwise). This applies to guide-links, reference-table, menu-lines, etc.
 - **NO module-level React Flow/PixiJS imports in server components** — load canvases with `next/dynamic { ssr: false }` (`FloorPlanPixiCanvas`, `StructureGraph`).
+
+## 2026-12-16 BATCH — LICENCES, DUTY MANAGER CHANGES, VENUE SHARING, STAFF PROFILES, UI AND PARKING (PR #425–#475)
+
+Sixteen PRs merged on 2026-12-16 (PR #425–#475; excludes the docs-only #468 and
+the separate #474). All schema additions are additive `prisma db push` only —
+no backfill, no seed change, no migration script. No SwiftPOS/Woo/iVvy writes,
+no SMTP or automatic email sending anywhere in the batch; stock posting is
+untouched.
+
+### Live SwiftPOS clocks on LIVE_STAFF and the Clocks tab (#419 — PR #425)
+
+No schema change; read-only vendor `GET /api/timeclock` only.
+
+- `lib/live-staff.ts`: `LiveStaffClockSource = 'HOSPO' | 'SWIFTPOS'`,
+  `LiveStaffSwiftPosClockSource = 'LIVE' | 'SNAPSHOT' | 'COMMITTED'`,
+  `LiveStaffBreakState = 'WORKING' | 'ON_BREAK'`; `LiveStaffSwiftPosClockInput`
+  + additive `swiftPosClocks`/`timeClock` on `BuildLiveStaffInput`;
+  `LiveStaffClockedRow` gains `source`, `posSource`, `breakState`,
+  `breakSinceLocal`, `locationName`. `LiveStaffTimeClockState` (`status:
+  OK | NOT_CONNECTED | IDENTITY_BLOCKED | AUTH_FAILED | UNAVAILABLE |
+  NOT_AVAILABLE`, `message`, `vendorCode`, `touchState` = `live|snapshot|
+  unavailable|unknown`, `touchNote`, `fetchedAt`, `liveCount`,
+  `committedOpenCount`, `matchedCount`, `truncatedLive`, `unmatchedClerks`)
+  rides `LiveStaffView.timeClock` and is present only for `team.clocks.view`
+  viewers (`stripLiveStaffView` omits it without the grant and still strips
+  wages; tolerant parser accepts old payloads).
+- Merge rules: a local active HOSPO clock always wins for the same person;
+  duplicate vendor keys collapse preferring LIVE > SNAPSHOT > COMMITTED; at most
+  one SwiftPOS row per staff (priority, then earliest `clockIn`, id tiebreak);
+  invalid `clockIn` skipped. Row ids are `swiftpos:live:<key>` /
+  `swiftpos:committed:<key>`. Surviving rows feed the same session pipeline
+  (paid time clipped to the venue-local day, completed breaks deducted; HOSPO
+  rate via an exact position-role name match → Position → Staff ladder, vendor
+  `payRate` only as fallback), so `actualHours`, `actualCost`, variance, labour
+  %, SPLH and roster LATE/NO_SHOW/OUTSIDE_ROSTER count them once. Open breaks
+  are not deducted (completed pairs only); live Touch rows are not date-clipped
+  and an open committed row started before venue-local midnight is outside
+  `from=dayKey`.
+- `lib/swiftpos-timeclock.server.ts`: extracted shared cached
+  `fetchSwiftPosTimeClockReport` (15 s `swiftpos:timeclock` cache keyed on venue
+  + range + connection fingerprint, success-only, `force` bypass) used by both
+  `loadSwiftPosTimeClock` and the new read-only `loadSwiftPosLiveStaffClocks`
+  (never calls `planTimeClockImport`, resolves positions or writes `TimeClock`).
+  Failure mapping mirrors the Clocks route.
+- `lib/live-staff.server.ts`: loads SwiftPOS clocks only when the viewer has
+  `team.clocks.view`, in parallel and independently of the sales/lookups read
+  (either failure leaves the other intact); `needStaff` now includes the clocks
+  grant so clerk ↔ `Staff.swiftPosId` matching and rates work.
+- `LiveStaffWidget`: `SWIFTPOS` badge, source chip (`LIVE`/`SNAPSHOT` warning/
+  `COMMITTED`), `ON BREAK SINCE HH:mm`, location; `SWIFTPOS CLOCKS` section
+  shows `● LIVE` / `SNAPSHOT — NOT LIVE` / `TOUCH UNAVAILABLE` / `SOURCE
+  UNCONFIRMED`, live + open-committed counts, truncation, unmatched clerks
+  (`NOT LINKED TO A STAFF MEMBER` / `AMBIGUOUS — n STAFF MATCH` / `MISSING
+  CLERK NUMBER`) with a STAFF SYNC link, failure states with Settings link and
+  `LOCAL HOSPO CLOCKS ARE UNAFFECTED.`; hidden without the clocks grant.
+- `ClocksClient`: ALL VENUES renders the SWIFTPOS strip hint `SELECT A VENUE IN
+  THE LEFT PANEL TO VIEW SWIFTPOS CLOCKS` (no vendor fetch; local empty state
+  becomes `SELECT A VENUE IN THE LEFT PANEL TO VIEW CLOCKS.`); the Team page
+  passes venue-local `venueToday` (`getTodayDate(venue.timezone)`) so the `from`/
+  `to` bounds use the venue day; silent 30 s `useLiveRefresh` poll (skips while
+  in flight) reloads the local table when import created+updated > 0; manual
+  `↻ REFRESH POS` still forces `?refresh=1`.
+
+### Venue setup departments scoped to the selected venue (#422 — PR #426)
+
+No schema change.
+
+- `DepartmentsClient` fetches `/api/admin/departments?venueId=` and refetches
+  when `venueId` changes (request-sequence guard drops stale responses; modal
+  resets/closes so a department can never save against the old venue); the
+  repeated venue line is hidden when scoped. ALL VENUES (`venueId === ''`)
+  fetches all departments and keeps `+ NEW DEPARTMENT` disabled.
+- `PositionsPanel` sends `?venueId=` on positions, departments and (when set)
+  readiness; `+ ADD` is disabled with `SELECT A VENUE IN THE LEFT PANEL` and
+  `create()` refuses without a venue.
+- Route hardening on `GET /api/admin/departments`, `/positions` and `/sections`:
+  a MANAGER's effective venue comes from `getManagerVenueId(session, req)`
+  (honours a shared manager's validated active-venue cookie) and an ADMIN
+  `?venueId=` outside `getAccessibleVenueIds(session)` returns 403.
+
+### Share SwiftPOS, location and staff across venues (#423 — PR #428)
+
+Deploy: additive `prisma db push` only.
+
+- **Schema:** `Venue.sharedSwiftPosVenueId` (+ `sharedSwiftPosVenue` /
+  `swiftPosSourceFor`) and `Venue.sharedLocationVenueId` (+
+  `sharedLocationVenue` / `locationSourceFor`). `ShareScope` gains `SWIFTPOS`
+  (`swiftpos`) and `LOCATION` (`location`). `resolveSharingScopes` keeps the
+  five original scopes legacy-ON for null/partial JSON but **`swiftpos`,
+  `location` (and later `ftp`) default OFF unless explicitly `true`** — a
+  legacy all-on venue never starts sharing credentials or coordinates.
+- **SwiftPOS resolver — `lib/swiftpos-source.server.ts` `resolveSwiftPosVenue`.**
+  One resolver for every SwiftPOS consumer (sales, covers, dockets, health,
+  staff sync, timeclock, menu-links, live staff, data health, dashboard covers,
+  sales pull, cron). With a link the source supplies base URL, auth mode +
+  decrypted token (server-side only), trading-day start, sales pull time, sales
+  refresh and docket refresh; the consumer keeps its own timezone, health
+  snapshot, caches, menu links, staff clerk links, sync runs, sales runs,
+  docket states, dietary map and timeclock imports — so source and receivers
+  each run their own pulls/syncs against the same connection. Single hop, fail
+  closed **409** on self-link, consumer master sharing off, source
+  missing/deleted/inactive/sharing off/scope off or a chained source — never a
+  silent fallback. `SWIFTPOS_CONSUMER_SELECT` / `SWIFTPOS_SOURCE_FIELDS` and
+  `publicSwiftPosSourceState` expose only non-secret state; a receiver never
+  gets the source `authHint` or `tokenUpdatedAt`.
+- **Location resolver — `lib/location-source.server.ts`
+  `resolveVenueLocationSource`.** Shares latitude / longitude / locationLabel
+  only; `weatherEnabled`, deck rules, timezone and alerts stay local.
+  `getVenueWeather` / `runWeatherSync` resolve effective coordinates (including
+  shared receivers); source coordinate changes and link changes clear receiver
+  `weatherLastFetchedAt` and soft-delete `WeatherCache`.
+- **Serialisation — `lib/venue-admin-serialization.server.ts`
+  `serializeVenueForAdmin`.** Venues GET returns effective shared connection/
+  config or coordinates plus additive `sharedSwiftPosVenueName` /
+  `swiftPosShared` and `sharedLocationVenueName` / `locationShared`; a broken
+  share serialises blank/none rather than the receiver's own values, and the
+  source token hint is never shown to a receiver.
+- **Two-way live sync:** `PUT /api/admin/venues/[id]` accepts both pointers
+  (`getAccessibleVenueIds`, `canShareFromVenue(source, scope)`, self-link
+  clears, GRANT/REVOKE `VenueShareEvent` audit only on a real change, restricted
+  manager 403). When the venue has a live shared source, edits to shared fields
+  are written to the single **source** record (invalidating receiver snapshots/
+  weather caches) so every shared venue sees the change on its next request —
+  there is no copy/sync job. A broken share 409s on save.
+- **Sharing core:** `buildVenueShareSummary` adds outgoing/incoming SWIFTPOS and
+  LOCATION rows (itemCount 1, scope order STAFF, PRODUCTS, ROOMS, WOO, IVVY,
+  SWIFTPOS, LOCATION [+ FTP]); `applyVenueShareAction` treats SWIFTPOS/LOCATION
+  as single-link scopes (MUTE/UNMUTE rejected 422); SWIFTPOS revoke/detach clears
+  the receiver's `swiftPosLastCheck*` snapshot, LOCATION clears
+  `weatherLastFetchedAt` and soft-deletes `WeatherCache`.
+- **Staff:** `GET /api/admin/staff` venue-scoped lists include live shared staff
+  (`staffShareSourceVenueIds` + `staffVenueAccessWhere`) one row per person
+  with `homeVenueId` / `shared`. Non-admin receiving-venue edits/deletes to a
+  shared staff member are **403** (`SHARED STAFF CAN ONLY BE EDITED AT THEIR
+  HOME VENUE OR BY AN ADMIN`); `swiftpos-staff.server.ts` likewise blocks
+  non-admin shared-staff writes (`SHARED STAFF ARE MANAGED AT THEIR HOME
+  VENUE`). SwiftPOS staff sync, timeclock and live staff match shared staff at
+  the receiving venue, so one `Staff.swiftPosId` clerk code works at both.
+- **UI:** `VenueSharingClient` gains SWIFTPOS + LOCATION scope toggles and
+  source selectors; `SwiftPosSalesClient` shows `SHARED FROM <VENUE> — CHANGES
+  APPLY TO ALL SHARED VENUES` with effective settings (menu links/staff
+  links/runs/snapshots/docket states stay local); `VenueLocationPanel` shows
+  `LOCATION SHARED FROM <VENUE>` (coordinates read-only, local `WEATHER ENABLED`
+  still editable); `StaffClient` shows `SHARED · <HOME VENUE>` badges and
+  `EDIT AT HOME VENUE` for non-admins. Help/README/`SOP-SWIFTPOS.md` updated.
+
+### SwiftPOS time-clock vendor auth code surfaced (#427 — PR #429)
+
+No schema change. The vendor `/api/timeclock` 401/403 remains tracked at
+Smartcile/SwiftDOSnet#75; HHH now shows which reason it got.
+
+- `lib/swiftpos-timeclock.ts`: `swiftPosTimeClockAuthMessage(code)` —
+  `SCOPE_DENIED` → `TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE
+  (SCOPE_DENIED)`; `AUTH_INVALID` → `TIME CLOCK REJECTED THE SWIFTPOS TOKEN —
+  CHECK OR ROTATE IT (AUTH_INVALID)`; `AUTH_REQUIRED` → `TIME CLOCK REQUIRES A
+  SWIFTPOS TOKEN — SET IT IN SETTINGS → SWIFT POS (AUTH_REQUIRED)`; null/unknown
+  keeps `AUTH FAILED — CHECK THE SWIFTPOS TOKEN`. Added
+  `SwiftPosTimeClockFailureResponse` (`state: AUTH_FAILED | NOT_AVAILABLE |
+  UNAVAILABLE`, `error`, `authFailed?`, `vendorCode?`) and
+  `isSwiftPosTimeClockFailureResponse`. `swiftPosFailureResponse` stays
+  generic for every other SwiftPOS route.
+- `GET /api/admin/swiftpos/timeclock`: **vendor failures now answer HTTP 200**
+  with the failure envelope and `Cache-Control: no-store` (404 → NOT_AVAILABLE,
+  auth → AUTH_FAILED + `vendorCode` + code copy, outage → UNAVAILABLE) so an
+  edge proxy cannot swap the JSON for an HTML error page; request/guard/
+  identity 400/403/409 and 500 keep their statuses (also `no-store`).
+- `loadSwiftPosLiveStaffClocks` sets `AUTH_FAILED` + `vendorCode` + code copy;
+  `LiveStaffTimeClockState.vendorCode` is copied through `copyTimeClockState`
+  and parsed by `normaliseTimeClockState` (only the three codes accepted, old
+  payloads fine). `LiveStaffWidget` renders `state.message ||
+  swiftPosTimeClockAuthMessage(state.vendorCode)`.
+- `ClocksClient`: reads the response as text and parses defensively; non-JSON
+  502/503/504 → `SWIFTDOSNET REJECTED THE REQUEST (<status> — PROXY ERROR
+  PAGE) — CHECK THE TOKEN AND ITS SCOPE`; handles the 200 envelope, prefers
+  `vendorCode` copy, and still understands a legacy 502 JSON body.
+
+### Create product or recipe from a SwiftPOS menu-links row (#420 — PR #430)
+
+No schema change; `MenuItem.swiftPosId` stays non-unique (app-level conflict
+check in the transaction — same race window as bulk/import). No SwiftDOSnet or
+Woo calls, no stock writes.
+
+- Pure `lib/swiftpos-create.ts`: `prefillProductFromSwiftPosRow`,
+  `prefillRecipeFromSwiftPosRow`, `validateProductCreate`,
+  `validateRecipeCreate` (reusing `findCodeHolder`/`codeConflictMessage`,
+  `suggestLocalName`, `normaliseImportPrice`; codes NAME_REQUIRED,
+  INVALID_PRICE, code/name conflicts, yield/line completeness).
+- `POST /api/admin/menu-items` accepts optional `swiftPosId`: when present it
+  also requires `ops.menus.edit` and, inside one `$transaction`, 409s a code
+  holder or a live duplicate normalised product name (`A LOCAL PRODUCT WITH
+  THIS NAME ALREADY EXISTS — LINK IT INSTEAD`) with zero writes; otherwise it
+  creates with `swiftPosId` and the existing auto `wooProductId`. Requests
+  without `swiftPosId` are unchanged.
+- New `POST /api/admin/swiftpos/menu-links/create-recipe`: guards
+  `ops.menus.create` + `ops.recipes.create` + `ops.menus.edit`; strict
+  `requireScopedVenueId`; 422 validation (name, price, yield qty/unit,
+  `checkRecipeLineUnits`); 409 code/recipe-name/menu-item-name conflicts with
+  zero writes; one transaction creates the `Recipe` (nested lines, yield unit
+  via `resolveYieldUnit`, EACH default) and the linked `MenuItem` (`recipeId`,
+  `swiftPosId`, `wooProductId: null`); returns `{ ok: true, recipeId,
+  menuItemId }`.
+- `GET /api/admin/swiftpos/menu-links` adds `canLink` and widens the context
+  (`uoms`, inventory items with unit/density/allergen data,
+  `ingredientReferences`, recipes with `yieldUnit.kind`, `canCreateProduct` /
+  `canCreateRecipe`).
+- UI: unlinked rows in `SwiftPosMenuLinks` gain `CREATE PRODUCT` / `CREATE
+  RECIPE` (gated by `canLink` + the matching create grant) opening
+  `SwiftPosCreateProductModal` (name, price, description, short description,
+  attach recipe, allergens, image, sizes) and `SwiftPosCreateRecipeModal`
+  (name, price, yield, prep, instructions, ingredient lines). Both use
+  `Modal` + `useDirty`, show 409s inline, close and reload on success.
+  `MENUS.md` §8, README and help updated.
+
+### Licence register: PDF extraction, import, report, email template (#417 — PR #432)
+
+Deploy: additive `prisma db push` (two nullable `Venue` columns).
+
+- **Schema:** `Venue.dlcNotificationEmail String?` and
+  `Venue.policeNotificationEmail String?`; pure `lib/licence-email.ts`
+  `parseLicenceNotificationEmail` (blank clears, malformed → 422 in
+  `PUT /api/admin/venues/[id]`); `GET /api/admin/licences` gains additive
+  `notificationEmails { dlc, police }` and `venue { name, address }`.
+- **Extraction — `lib/licence-extract.ts`:** `parseLicenceText(text)` →
+  `{ layout: DUTY_MANAGER | DLC | POLICE | UNKNOWN, licenceNumber, issuedOn,
+  expiresOn, holderName, licenceTypeName, issuingAuthority, warnings }` with
+  day-first `parseLicenceDate` (DD/MM/YYYY, D Month YYYY, ISO; validated) and
+  `matchUniqueLicenceOption`; unknown fields stay `null`, licence numbers are
+  never uppercased, `issuingAuthority` is hint-only. Anonymised text fixtures
+  live in `lib/__fixtures__/licence-text.ts`. `POST
+  /api/admin/licences/extract` (`team.licences.edit`, scoped venue): multipart
+  file checked by `licenceFileError` before buffering → `extractPdfText`
+  (`lib/pdf-text.server.ts`) → `parseLicenceText`; 200 `{ extraction }`, 422
+  unreadable/no text; writes nothing to disk or DB. No `[id]/extract` route.
+  `LicenceRegisterClient` auto-extracts on the NEW LICENCE file picker,
+  prefills only still-empty fields (token guards a slow extract), shows `READ
+  FROM PDF — CHECK BEFORE SAVING`; saving remains explicit.
+- **Import — `lib/import/licence.ts` + `lib/import/markdown-table.ts`** (Markdown
+  table helper extracted from `food-safety.ts`): `buildLicenceImportPrompt`,
+  `parseLicenceImportAnswer` (JSON/fenced/table), `licenceImportDuplicateKey`
+  (staff + type + number + expiry), `matchLicenceImportRows`,
+  `resolveLicenceImportRefs` (unknown/ambiguous staff or type → row error +
+  SKIP, never invented); `ImportEntity` gains `'LICENCE'`. `GET/POST
+  /api/admin/import/licences`: guards `team.licences.view` / `.edit`; strict
+  `requireScopedVenueId` (ADMIN ALL VENUES must name an accessible venue); GET
+  returns active operational/shared venue staff, active types and existing
+  keys; POST re-validates in one transaction (row cap 400), CREATE only
+  (duplicates/unknown refs skipped, renewals are new rows), stamps
+  `verifiedById`/`verifiedAt` from the session. `⬆ IMPORT` on the register uses
+  the shared `ImportModal`.
+- **Report — `lib/licence-report.ts` + `lib/licence-report-pdf.ts`**
+  (`LICENCE_REPORT_MAX_ROWS = 1000`, jsPDF A4 multi-page status-tinted rows);
+  `GET /api/admin/licences/report/pdf?venueId=&staffId=&licenceTypeId=&status=
+  &venueLicenceType=&inline=1` (`team.licences.view`, scoped venue,
+  `application/pdf`, `private, no-store`). The register's `⬇ PDF` is a plain
+  `<a download>` anchor carrying the current filters.
+- **Email template — `lib/licence-email.ts`**
+  `buildLicenceNotificationEmail({ recipient: 'DLC' | 'POLICE', licence, venue,
+  recipientEmail })` → `{ to, subject, body, mailto }`; nothing is sent
+  automatically. `LicenceEmailTemplateModal` (DLC / POLICE tabs, COPY subject,
+  COPY body, `mailto:`; blank recipient shows SET IN SETTINGS). `LicenceRegisterClient`
+  shows `EMAIL TEMPLATE` in the licence detail.
+- Settings → GENERAL gains the licence notification recipients block (later
+  extended to **ALCOHOL / LICENSING** by #431/#434). Help `staff-licences`,
+  `NAVIGATION.md`, README updated.
+
+### Venue-wide liquor licence, four types + calendar lane (#431 — PR #433)
+
+Deploy: additive `prisma db push` only (`Venue.sellsAlcohol` + `VenueLicence`).
+
+- **Schema:** `Venue.sellsAlcohol Boolean @default(false)`; `VenueLicence`
+  (`venueId`, `licenceType String`, `licenceNumber?`, `licenseeName?`,
+  `premisesName?`, `premisesAddress?`, `issuedOn/expiresOn @db.Date?`,
+  private `filePath`/`fileName`, `notes?`, `verifiedById/At`, soft delete;
+  `@@index([venueId, expiresOn])`, `@@index([venueId, licenceType])`). One row
+  per issued/renewed licence — a renewal is a new row, never an overwrite.
+  Recording-venue only (not person-shared).
+- **Pure `lib/venue-licences.ts`:** four types stored as exact uppercase string
+  keys (`ON-LICENCE`, `OFF-LICENCE`, `CLUB LICENCE`, `SPECIAL LICENCE`) with
+  tolerant normalise, `VENUE_LICENCE_REMINDER_DAYS = 30`,
+  `normaliseVenueLicenceInput` (type required, number preserved exactly, dates
+  validated, expiry not before issue, expiry optional → `NO_EXPIRY`), reuses
+  `licenceStatus`/`licenceFileError`, `pickCurrentVenueLicence`,
+  `sortVenueLicencesByExpiry`, `parseVenueLicenceFilters` (`venueLicenceType`),
+  `venueLicenceTypeSummary`, `VENUE_LICENCE_DISABLED_NOTICE`.
+- **Server `lib/venue-licences.server.ts`:** recording-venue-scoped CRUD
+  (`listVenueLicences`, `getVenueLicence`, `createVenueLicence`,
+  `updateVenueLicence`, `softDeleteVenueLicence`), verifier stamps, private
+  attachment helpers under `UPLOAD_PATH/venue-licences/<venueId>/<id>/`
+  (replace removes old file, delete keeps file), `venueLicenceExpiryLane`.
+- **Routes** (`team.licences.view` / `.edit`, MANAGER venue-locked):
+  `GET/POST /api/admin/venue-licences`, `GET/PUT/DELETE
+  /api/admin/venue-licences/[id]`, `POST/DELETE .../[id]/attachment`, `GET
+  .../[id]/file?venueId=&inline=1` (`private, no-store`, default attachment).
+  `PUT /api/admin/venues/[id]` accepts `sellsAlcohol` only when present.
+- **UI:** `VenueLicencePanel` on Team → LICENCES above the staff register:
+  when `sellsAlcohol` is off it shows the off-state notice and keeps existing
+  history read-only (rows are never deleted); when on it shows the current
+  licence + history, four-type select, number/licensee/premises/address/dates/
+  notes, private PDF upload/OPEN PDF/DELETE and the `?venueLicence=<id>` deep
+  link (opens once). Settings → GENERAL → **ALCOHOL / LICENSING** saves
+  `{ sellsAlcohol, dlcNotificationEmail, policeNotificationEmail }`.
+- **Report:** additive optional `venueLicences` block (`default []`) rendered
+  above the staff table plus a `venueLicenceType` facet/filter.
+- **Calendar:** `LicenceExpiryEntry.kind: 'STAFF' | 'VENUE'` (staff fields
+  nullable); `licenceExpiryLane` stamps `STAFF`, `venueLicenceExpiryLane`
+  merges under the same `canAccessAtVenue(..., 'team.licences.view')` + venue
+  scope gate; no `CalendarEvent` writes; worker calendar untouched. Calendar
+  month line `⚠ LIC · <type|first name>`, day modal `LICENCES EXPIRING` links
+  staff → `/admin/team?tab=licences&licence=<id>` and venue →
+  `/admin/team?tab=licences&venueLicence=<id>`. Venue licence expiry lines
+  still show when `sellsAlcohol` is off. Help/README/NAVIGATION updated.
+
+### Duty manager change notices, notifications + status (#418 Phase 1 — PR #436)
+
+Deploy: additive `prisma db push` only. Records only — nothing is sent
+automatically and nothing here verifies legal compliance.
+
+- **Schema:** enums `DutyManagerChangeKind` (`NEW_CERTIFICATE_HOLDER |
+  TEMPORARY_MANAGER | ACTING_MANAGER | TERMINATION`) and
+  `ManagerChangeRecipient` (`DLC | POLICE`); `DutyManagerChange` (`venueId`,
+  `staffId`, `kind`, `effectiveFrom`, `effectiveTo?`, `replacedStaffId?`/
+  `replacesName?`, `reason?`, `licenceId?` → `StaffLicence`, `certificateNumber?`
+  /`certificateExpiry?` snapshot, **server-only** `dateOfBirth?`/
+  `residentialAddress?`, `notes?`, `recordedById`, soft delete) and
+  `ManagerChangeNotification` (`changeId`, `recipient`, `notifiedAt?`,
+  `notifiedById?`, `method?`, `reference?`, `note?`, soft delete,
+  `@@unique([changeId, recipient])` spanning deleted rows so re-notifying
+  revives the row). "Still employed as duty manager" is derived from the event
+  history (latest live `TERMINATION` closes it), not a Staff flag.
+- **Pure `lib/manager-changes.ts`:** `MANAGER_CHANGE_WORKING_DAYS = 2`,
+  `DEFAULT_DLC_NOTIFICATION_EMAIL` / `DEFAULT_POLICE_NOTIFICATION_EMAIL`,
+  `normaliseManagerChangeInput` (per-kind rules — temp/acting need
+  `effectiveTo`, replacement and reason; dates valid, end ≥ start),
+  `redactManagerChange`, `outstandingRecipients`, `addWorkingDays` (Mon–Fri
+  skipping holiday keys), `notificationDeadline` (anchor `effectiveFrom`,
+  `MET | DUE | OVERDUE`; `MET` when nothing is outstanding — label `DUE
+  DD-MM-YYYY` / `OVERDUE — DUE …`), `resolveManagerChangeRecipient`,
+  `buildManagerChangeEmail`, `deriveDutyManagerStates`.
+- **Server `lib/manager-changes.server.ts`:** CRUD, `notifyManagerChange`
+  (recipient `DLC|POLICE|BOTH`, actor from session), `managerChangeTodayForVenue`,
+  `venueHolidayKeys` (national + venue `PublicHoliday`; regional anniversary
+  days are not included), `managerChangePickerOptions` (operational staff via
+  `operationalStaffWhere`), `managerChangeDashboardWarnings`
+  (`outstandingChanges`/overdue). List payloads omit DOB/residential; the
+  edit-gated detail returns them.
+- **Routes** (`team.licences.view` / `.edit`, MANAGER venue-locked):
+  `GET/POST /api/admin/manager-changes`, `GET/PUT/DELETE
+  /api/admin/manager-changes/[id]`, `POST .../[id]/notify` (`recipient`, optional
+  `method`/`reference`/`note`). `GET /api/admin/dashboard/widgets` adds
+  `managerChangeWarnings` beside `licenceWarnings` under `team.licences.view`
+  (omitted without; a read failure omits only that field).
+- **UI:** `LicenceRegisterClient` renders `DutyManagerChangesPanel` (DUTY
+  MANAGERS / CHANGES): current duty managers, change history with
+  `ALL / OUTSTANDING / OVERDUE` filter, add/edit modal, `MARK DLC NOTIFIED` /
+  `MARK POLICE NOTIFIED` (method/reference/note), copyable email template
+  (COPY SUBJECT/BODY + `mailto:`; addresses from Settings, council/police
+  defaults apply when blank; attach any downloaded form manually). Help
+  `staff-licences`, NAVIGATION, README updated.
+
+### SwiftDOSnet build + timeclock path diagnostics (#435 — PR #437)
+
+No schema change.
+
+- `lib/swiftpos-connection.ts`: `SwiftPosIdentity` / `parseSwiftPosVersion`
+  tolerate and preserve additive `/api/version` fields `build`, `loginRequired`,
+  `apiTokensConfigured`, `readTokens`, `adminTokens`;
+  `normaliseSwiftPosBuild` trims/uppercases/bounds to 80 chars; the identity
+  message appends ` — BUILD <build>` only when present (older payloads keep
+  their exact shape and `status`/`canProceed` are unchanged).
+- `parseSwiftPosAuthProbe` reads the best-effort `/api/auth?path=%2Fapi%2Ftimeclock`
+  probe (`pathDecision`: `PASS | SCOPE_DENIED | AUTH_REQUIRED | AUTH_INVALID`);
+  the health snapshot stores it as additive `timeclockPath` (old snapshots /
+  absent endpoint → null) and it never affects `ok` or tone. `/api/diagnostics`
+  is still never called.
+- `lib/swiftpos-timeclock.ts`: `swiftPosTimeClockBuildSuffix` (`— BUILD <build>`
+  or `— SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)`) and
+  `swiftPosTimeClockFailureMessage` — only `NOT_AVAILABLE` (404) and
+  `SCOPE_DENIED` append the suffix; `AUTH_INVALID`/`AUTH_REQUIRED` copy is
+  unchanged. Used by the admin timeclock route and `loadSwiftPosLiveStaffClocks`.
+- Settings → SWIFT POS strip (`SwiftPosSalesClient`) adds `BUILD <build>` to
+  the identity line, `PATH /api/timeclock: <decision>` (or `DIAGNOSTICS NOT
+  AVAILABLE`) and `TOKENS: READ n / ADMIN n` when present. `SOP-SWIFTPOS.md`
+  and help updated. Deploy note: the actual missing-route symptom is fixed by
+  updating the venue's SwiftDOSnet build (Smartcile/SwiftDOSnet#77); the
+  `/api/auth?path=` probe is diagnostic-only, outside the HHH contract, and
+  never gates data routes.
+
+### Council Notice of Management Change PDF + signatory settings (#434 PR A — PR #439)
+
+Deploy: additive `prisma db push` (four nullable `Venue` columns).
+
+- **Schema:** `Venue.alcoholContactPhone`, `Venue.alcoholContactFax`,
+  `Venue.alcoholSignatoryName`, `Venue.alcoholSignatoryPosition` (string?);
+  pure `lib/alcohol-settings.ts` (`parseAlcoholVenueSettings`, trim/collapse
+  whitespace, caps phone/fax 40 and signatory 120, blank → null, omitted keys
+  untouched); `PUT /api/admin/venues/[id]` + Settings → GENERAL → **ALCOHOL /
+  LICENSING** (now one save for `sellsAlcohol`, DLC/police emails and these four
+  fields).
+- **Template asset:** `apps/web/content/forms/notice-management-change.pdf` —
+  sanitised copy of the 2019 Auckland Council A4 form (595.32×842.04): the six
+  prefilled FreeText annotations, appearance streams and metadata were stripped;
+  one `mailto` Link annotation remains; a regression test (`lib/management-change-pdf.test.ts`)
+  asserts 1 A4 page, 0 form fields, no `FreeText`/`/Widget`/`/AcroForm`/`/Metadata`
+  and no prefilled venue tokens. Never commit a filled copy.
+- **Pure `lib/management-change-pdf.ts`:** coordinate overlay on the flat
+  template (`NOTICE_TICK_BOXES` per kind, `buildManagementChangeNoticeData`,
+  `missingManagementChangeFields`, `sanitiseWinAnsi`, `splitPhoneForForm`,
+  `wrapNoticeText`/`layoutNoticeText`, `noticeDrawOps`,
+  `renderManagementChangeNoticePdf`, `noticePdfFilename`); exactly one tick per
+  kind; signature and date are left blank for hand-signing; header comes from
+  the current `VenueLicence` (`pickCurrentVenueLicence`) plus the four venue
+  settings. Server `lib/management-change-pdf.server.ts` reads the template
+  from `process.cwd()/content/forms/notice-management-change.pdf` (`/app/apps/web`
+  in Docker) — packaged in the image.
+- **Route:** `GET /api/admin/manager-changes/[id]/notice.pdf?venueId=&inline=1`
+  — session + `team.licences.view`, venue-scoped (cross-venue 404); reads the
+  edit-gated detail incl. DOB/residential address **server-side only** (never
+  logged, never in JSON/filename); 422 `{ error: 'MISSING FORM FIELDS', missing:
+  [labels] }` when required venue/licence/change data is absent; 200
+  `application/pdf`, `private, no-store`, filename
+  `notice-of-management-change-<name>-<date>.pdf`; streamed, never persisted.
+- **UI:** `DutyManagerChangesPanel` detail gains **DOWNLOAD COUNCIL FORM**
+  (fetch → blob download so the 422 missing list shows inline) and the email
+  template note that the downloaded form must be attached manually (`mailto`
+  cannot attach).
+
+### Duty manager change dates + deadlines on the calendar (#438 PR B — PR #440)
+
+No schema change; completes #434/#418. No `CalendarEvent` writes; worker
+calendar untouched.
+
+- `lib/manager-changes.ts`: `managerChangeCalendarEntries(rows, { firstKey,
+  lastKey })` → day map of `ManagerChangeCalendarEntry` (`id`, `staffName`,
+  `kind`, `phase: 'EFFECTIVE' | 'DEADLINE'`, `effectiveFrom`, `effectiveTo`,
+  `deadline`, `deadlineStatus`, `outstanding: ManagerChangeRecipient[]`).
+  `EFFECTIVE` on `effectiveFrom` for new-holder/termination and on every
+  covered day for temporary/acting spans (clipped to the window; missing
+  `effectiveTo` falls back to the single day); `DEADLINE` only on the computed
+  2-working-day day while something is outstanding and status is not `MET`;
+  entries sort `EFFECTIVE` before `DEADLINE`, then staff name, then id.
+  `lib/manager-changes.server.ts` adds `managerChangeCalendarLane` reusing
+  `listManagerChanges`.
+- `GET /api/admin/calendar`: additive `DayData.managerChanges?` gated by the
+  same `canAccessAtVenue(session, venueScope, 'team.licences.view')` + venue
+  scope check as `licenceExpiries` (omitted without the grant or under ALL
+  VENUES; both arrays present for granted days).
+- `CalendarClient`: month cell first entry `◆ DUTY MGR · <FIRST>` or
+  `⚠ DUTY MGR DUE · <FIRST>` plus `+N DUTY MGR CHANGE(S)`; legend `◆ DUTY
+  MANAGER CHANGE` / `⚠ DUTY MANAGER DUE`; day-modal `DUTY MANAGER CHANGES`
+  section linking `/admin/team?tab=licences&change=<id>`. All hidden without
+  `canViewLicences`.
+- `DutyManagerChangesPanel`: `?change=<id>` deep link opens the detail once per
+  id (handled ref; closing does not reopen on list reload; a new id opens
+  again; unknown id is a no-op). Overdue deadlines whose deadline day fell in a
+  previous month are not pinned onto the current month — they stay on the
+  change list and dashboard ATTENTION.
+
+### Non-rostered multi-venue admin staff profile (#421 — PR #441)
+
+Deploy: additive `prisma db push` only (existing staff default `OPERATIONAL`,
+no backfill).
+
+- **Schema + pure lib:** enum `StaffWorkProfile { OPERATIONAL ADMIN_ONLY }`
+  and `Staff.workProfile StaffWorkProfile @default(OPERATIONAL)`. Pure
+  `lib/staff-profile.ts`: `operationalStaffWhere()` (returns `{ workProfile:
+  'OPERATIONAL' }` — spread into every eligibility/selection query),
+  `normaliseWorkProfile`, `isOperationalWorkProfile`,
+  `isAdminOnlyWorkProfile`, `validateStaffProfileChange` (`ADMIN_ONLY` requires
+  role ADMIN or MANAGER; bad value or ADMIN_ONLY+STAFF → 422), labels
+  `ADMIN ACCESS ONLY — NOT ROSTERED` / `ADMIN ACCESS`.
+- **Staff API:** `workProfile` on `GET/POST/PUT /api/admin/staff*`; changing it
+  is ADMIN-only (a manager sending non-operational gets 403); ADMIN_ONLY skips
+  requiring a PIN (any stored PIN stays unchanged and inert). `GET
+  /api/admin/staff` still returns the whole directory (including ADMIN_ONLY).
+- **Exclusions (`...operationalStaffWhere()`):** roster list, metrics, copy/
+  templates/slots; shifts target rejection (400); availability grids, writes,
+  time-off, locks staff picker (actor name lookups stay unfiltered), history;
+  manual timeclock create/edit, live-staff staff rows, SwiftPOS timeclock
+  matching, SwiftPOS staff-sync list, payroll staff rows; training status,
+  guide warnings/retrain targets, section-work reconcile, position
+  requirements; task assignees pickers/validation + review; tips auto-add and
+  staff options; staff-event audiences/refs/validation; notices applicable
+  staff/acks and calendar-notification staff; licence pickers and
+  `staffWorksAtVenue`/`licenceStaffIdsForVenue`; food-safety staff options;
+  breach picker; structure tree/graph; meeting-metrics staff count. Historical
+  attribution names (docket status author, availability lock/comment authors,
+  task authors, kitchen names) and management-meeting pickers stay unfiltered.
+  Existing shifts/availability/clocks/payroll/tasks/tip shares/licences/event
+  invites are never deleted when someone is switched to ADMIN_ONLY.
+- **Worker app:** `POST /api/worker/login` adds `operationalStaffWhere()` to the
+  PIN lookup; `POST /api/worker/switch` returns 403 `WORKER APP IS NOT
+  AVAILABLE FOR ADMIN ACCESS ONLY PROFILES`. An already-issued worker JWT
+  survives until the venue idle timeout.
+- **Multi-venue admin access:** `StaffVenue` links for an ADMIN_ONLY profile
+  bypass the home-venue `sharingEnabled` + STAFF-scope gate in
+  `liveSharedVenueIdsForStaff`/`validateStaffVenueAssignments` (still live
+  target venues and actor access; still ADMIN-only to write; bypass applies in
+  `lib/staff-venues.server.ts`). `auditStaffVenueChanges` skips ADMIN_ONLY links
+  (no `VenueShareEvent`). `buildVenueShareSummary` counts and `applyVenueShareAction`
+  STAFF revokes are scoped to `workProfile: 'OPERATIONAL'`, so a sharing revoke
+  never strips admin access. Session `availableVenueIds` updates at next login.
+- **UI:** `StaffClient` adds the `ADMIN ACCESS` badge, `ALL / OPERATIONAL /
+  ADMIN ACCESS` filter and shared-venue chips; `StaffEditModal` adds the WORK
+  PROFILE selector and hides/disables operational fields for ADMIN_ONLY while
+  preserving stored values (copy: admin-access venues do not need venue sharing
+  enabled); `StaffAccessDrawer` shows the profile badge + explainer. Help adds
+  the `staff-profiles` article; NAVIGATION/README updated.
+
+### DateNav popover: today marker, one-month paging, shading (#448 — PR #469)
+
+Client-only (`DateNav.tsx`); no schema/API change.
+
+- Popover header arrows now step the three-month anchor **one month** per click
+  (`shiftMonth ±1`, year wraps) and carry `aria-label`/`title` `PREVIOUS
+  MONTH` / `NEXT MONTH` (glyph text unchanged). The top quick-nav strip is
+  unchanged (already one unit).
+- Today cell gets `aria-current="date"`, `title="TODAY"`, and an amber
+  `ring-warning` marker: unselected today is `bg-white/10 font-bold ring-1
+  ring-inset ring-warning`; today as selected start/end or mid-range keeps
+  `bg-info` / `bg-info/25` and adds `ring-2 ring-inset ring-warning`. No inner
+  text is added (day-number queries unaffected).
+- The three month blocks are wrapped with `data-month-index={i}` and
+  alternating tints `bg-grey-dark/50` (even) / `bg-grey-dark/20` (odd), with
+  each `MON YYYY` header centred above its own block.
+
+### Availability month view: fit-to-screen + zoom (#447 — PR #472)
+
+Client-only (`localStorage` preference); no schema/API/route/dependency change.
+
+- Pure `lib/availability-grid.ts`: `NAME_COL = 200`, `MIN_DAY_COL = 96`,
+  `FIT_NAME_COL = 160`, `FIT_MIN_DAY_COL = 18`, `ZOOM_LEVELS = [50, 75, 100,
+  125, 150]`, `DEFAULT_ZOOM = 100`, `GRID_VIEW_KEY =
+  'hospo-availability-grid-view:v1'`, `AUTO_FIT_AFTER_DAYS = 14`, `gridMetrics`
+  (fixed `200px repeat(n, minmax(round(96×zoom/100)px, 1fr))` vs fit `160px
+  repeat(n, minmax(18px, 1fr))`), `compact = fit || zoom < 100`,
+  `showNotes = !compact`, `parseGridView` (tolerant), `stepZoom`,
+  `normaliseZoom`, `zoomLabel`, `defaultFitForRange`.
+- `AvailabilityAdminClient`: `fitToScreen` + `zoom` hydrated from
+  `localStorage` after mount (SSR-safe; private mode still works in-session);
+  toolbar `GRID VIEW` cluster `FIT TO SCREEN` (`aria-pressed`) / `ZOOM OUT` (−)
+  / readout `FIT` or `NN%` / `ZOOM IN` (+); zoom buttons disabled while FIT is
+  on; a first visit with >14 days auto-fits in-session until the user toggles
+  (not persisted until then). Compact mode hides `NOTE:` lines (note marker with
+  `title` remains), renders `AvailabilityBar` unlabelled, collapses badges to
+  glyphs with `title`/`aria-label`, tightens cells/drag handle and stacks day
+  headers; drag-fill/selection/click-to-edit unchanged. The #446 weather strip
+  consumes `metrics.nameCol` / `metrics.dayMin` so it stays aligned in FIT and
+  every zoom level.
+- `useScrollRestore` (`lib/use-scroll-restore.ts`): snapshot gains additive
+  `elementsLeft` (`scrollLeft` per `[data-scroll-key]`), restored under the
+  same drift guard; pre-#447 snapshots remain valid. Fixes horizontal jumps
+  after soft refresh on the availability grid.
+- Worker `/w/availability` unchanged. Help `team-roster-availability` updated.
+
+### iVvy unmapped space → room form (#459 — PR #473)
+
+Client-only (`IvvySettingsClient`); no schema/API change.
+
+- `CREATE ROOM` on an unmapped iVvy space now opens a `Modal` (`NEW ROOM —
+  SPACE #<id>`) instead of a confirm prompt: room name (prefilled uppercased
+  from the space name), pax max (optional), colour picker (default display
+  `#0E7490`; untouched sends `null`), table plan select (loaded best-effort from
+  `GET /api/admin/areas?venueId=` → `floorPlans`, `NO FLOOR PLAN` default) and
+  setup notes. `SAVE ROOM` posts `{ venueId, name, colour, capacity,
+  floorPlanId, notes, ivvySpaceId }` to `POST /api/admin/areas`; success shows
+  `CREATED <NAME>`, closes the modal and reloads rooms only (the loaded iVvy
+  space list is kept so the space leaves the unmapped list). Validation/API
+  errors render inline. Help `events-rooms-plans` updated.
+
+### Share Free the Parking (FTP) across venues (#424 — PR #475)
+
+Deploy: additive `prisma db push` only (`Venue.sharedFtpVenueId` + relation);
+no backfill. Same-site / same-timezone assumption: the source venue's timezone
+governs claim windows and date keys.
+
+- **Schema + scope:** `Venue.sharedFtpVenueId String?` (+ `sharedFtpVenue` /
+  `ftpSourceFor`). `ShareScope` gains `FTP` (`ftp` key, label `FREE THE
+  PARKING`); `resolveSharingScopes` defaults `ftp` (with `swiftpos`/`location`)
+  to **OFF** when absent — legacy `sharingEnabled: true` + null scopes never
+  share parking. `VenueShareEvent.scope` is a plain string (no enum migration).
+  Single hop only.
+- **Resolver — `lib/ftp-source.server.ts` `resolveFtpContext(venueId, {
+  venue? })`** → `FtpContext { consumerVenueId, consumerVenueName,
+  effectiveVenueId, effectiveVenueName, shared, sourceVenueId, sourceVenueName,
+  sourceVenue, timezone, sharedFrom }`; exports `FTP_SOURCE_SELECT`,
+  `FTP_CONSUMER_SELECT`, `FTP_OWNING_VENUE_WHERE` (`deletedAt: null,
+  isActive: true, sharedFtpVenueId: null`), `ftpSharedWriteMessage` (`SHARED
+  FROM <VENUE> - MANAGE FREE THE PARKING IN <VENUE>`), `ftpReadOnlyError` (409),
+  `ftpContextFlags` → `{ shared, canEdit, sharedFrom }`, `ftpSharedFrom`.
+  No pointer = own rows. Pointer set = requires consumer master sharing on,
+  source live/active/sharing-enabled/FTP scope on, no self-link, no chained
+  source; otherwise **fail closed 409 and never fall back to the consumer's own
+  rows**. Resolution is deliberately **not memoised** — every read is DB-live
+  and routes are `no-store`/`force-dynamic`, so an owner edit or revoke applies
+  at every receiver on the next request; any future cache must key on consumer
+  + effective + source `updatedAt`.
+- **Shared at source (live, one dataset):** `FtpSettings`, `ParkingConfig`,
+  `FtpParkingType`, `Member`/`MemberPlate`, `FtpClaim` + evidence,
+  `StaffParkingArea`/`StaffParkingPlate`/`StaffParkingPlateRequest`,
+  `ParkingRegistration`, `ParkingKioskEvent` and `ParkingHealthCheck` all read
+  and write at `effectiveVenueId`; runtime writes (claims, registrations, staff
+  plates, kiosk events, health rows) are stamped with the **source** `venueId`
+  so the duplicate guard, slot pools and live board are shared across every
+  receiver — a plate cannot register/claim twice by moving venues. Owner admin
+  writes only: receivers get read-only views; receiver writes/reveals return
+  409 with the shared message, and secrets (`kioskCodeEncrypted`, PIN hashes,
+  claim URL/code, code/PIN hints) are redacted (`lib/ftp-admin-views.ts`,
+  `ftpSettingsView(..., { redactSecrets: ctx.shared })`).
+- **Consumer identity kept public:** `/park?venue=<receiver>`, guest links, the
+  kiosk cookie, credential token, guest token and manual token keep the
+  **consumer** venue id so revoking/inactivating the source fails closed per
+  receiver; kiosk `unlock` accepts `?venue=` (threaded from `ParkPage`), checks
+  the code against the effective `kioskCodeHash`, sets the cookie with the
+  consumer id, and with no venue param matches only owning kiosks. The
+  open-kiosk fallback excludes receiver rows via `FTP_OWNING_VENUE_WHERE`.
+  Public routes map resolver failures to their existing fail-closed responses
+  (kiosk locked / guest disabled / 403).
+- **Routes:** every admin FTP/parking route resolves the context (`ftp` +
+  `kiosk-code`, `types(+[id])`, `guest-pin`, `kiosk-pin`, `pins`, `test-members
+  (+[id], plates)`, `claims(+[id], evidence, evidence-pack, export)`, `health`,
+  `config`, `registrations`, `metrics`, `live`, `staff-areas(+[id])`,
+  `staff-plates(+[id], review)`); GETs read the effective venue and add
+  `{ shared, canEdit, sharedFrom }`; writes return 409 on a receiver before any
+  mutation. Worker routes resolve `session.venueId` → context, read/write at the
+  effective venue, fail closed (`enabled: false` / 403) and return additive
+  `sharedFrom`. `POST /api/admin/customer-groups/[id]/sync-parking` and
+  customer-group → parking-type links are blocked 409 on a shared receiver
+  (`lib/customer-group-parking.server.ts` / `customer-groups.server.ts`).
+  `lib/breach-notices.server.ts` `autoFileBreachPlateRequest` resolves the FTP
+  context and writes the staff plate request at the source (fail closed; fix
+  commit from review).
+- **Cron/health:** `runParkingHealthChecks`, `runFtpHealthChecks` and the claim
+  pipeline health check select owning venues only (`venue: FTP_OWNING_VENUE_WHERE`)
+  so shared config is probed once at the owner; receivers view shared health
+  but cannot run checks. Admin health runs are owner-only.
+- **Sharing core:** `SHARING_VENUE_SELECT` adds `sharedFtpVenueId`;
+  `buildVenueShareSummary` adds outgoing/incoming FTP rows (itemCount 1, last
+  in scope order); `applyVenueShareAction` treats FTP as a single-link scope
+  (MUTE/UNMUTE 422; REVOKE/detach clears `sharedFtpVenueId` without deleting
+  the receiver's own legacy rows — they resume when the link is cleared).
+  `PUT /api/admin/venues/[id]` accepts `sharedFtpVenueId` (accessible source,
+  `canShareFromVenue(source, 'FTP')`, chained source 409, self-link clears,
+  GRANT/REVOKE audit only on real change, restricted manager 403).
+- **UI:** `VenueSharingClient` adds the `FTP` scope toggle, `FREE THE PARKING
+  SOURCE` selector and detach; `FtpSettingsClient`, `GuestParkingSettings`,
+  `FtpFourHourPanel`, `FtpHealthPanel`, `StaffPlatesPanel`, `ParkingMembersPanel`
+  and `ParkingMetricsClient` show `SHARED FROM <VENUE> - MANAGE FREE THE
+  PARKING IN <VENUE>` and disable editing/reveal/health actions when shared;
+  worker `WorkerParkingClient`/`WorkerStaffPlateCard` show a small shared-from
+  note. Help `free-the-carpark` + `settings`, README, NAVIGATION updated.
