@@ -163,6 +163,20 @@ export function FoodSafetyRecordsClient({ role, sessionVenueId, defaultVenueId }
           >
             ⬇ FULL REPORT
           </a>
+          <a
+            href={`/api/admin/food-safety/report/export?format=csv&scope=full&${periodQuery}`}
+            download
+            className="font-mono text-xs font-semibold uppercase tracking-wider border border-grey-mid text-white px-3 py-1.5 hover:border-white"
+          >
+            ⬇ CSV
+          </a>
+          <a
+            href={`/api/admin/food-safety/report/export?format=json&scope=full&${periodQuery}`}
+            download
+            className="font-mono text-xs font-semibold uppercase tracking-wider border border-grey-mid text-white px-3 py-1.5 hover:border-white"
+          >
+            ⬇ JSON
+          </a>
         </div>
       </div>
 

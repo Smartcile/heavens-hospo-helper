@@ -188,6 +188,9 @@ export interface ReportCertificateRow {
   reference: string
   issued: string
   expires: string
+  /** Raw ISO day keys (YYYY-MM-DD or null) for machine-readable exports (#408). */
+  issuedOn: string | null
+  expiresOn: string | null
   status: CertificateStatus
   statusLabel: string
   hasFile: boolean
@@ -209,6 +212,7 @@ export interface ReportSection {
 
 export interface FoodSafetyReportModel {
   venueName: string
+  timezone: string
   title: string
   scope: ReportScope
   from: string
@@ -221,6 +225,7 @@ export interface FoodSafetyReportModel {
 
 export interface BuildFoodSafetyReportInput {
   venueName: string
+  timezone?: string
   from: string
   to: string
   generatedAt?: string
@@ -396,6 +401,8 @@ export function buildFoodSafetyReportModel(input: BuildFoodSafetyReportInput): F
           reference: c.reference ?? '',
           issued: describeCertificateDate(c.issuedOn),
           expires: describeCertificateDate(c.expiresOn),
+          issuedOn: c.issuedOn ?? null,
+          expiresOn: c.expiresOn ?? null,
           status: c.status,
           statusLabel: certificateStatusLabel(c.status),
           hasFile: c.hasFile,
@@ -424,6 +431,7 @@ export function buildFoodSafetyReportModel(input: BuildFoodSafetyReportInput): F
 
   return {
     venueName: input.venueName,
+    timezone: input.timezone || 'Pacific/Auckland',
     title: reportTitle(scope, input.category, input.type),
     scope,
     from: input.from,

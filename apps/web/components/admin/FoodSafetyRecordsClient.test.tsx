@@ -109,8 +109,33 @@ describe('FoodSafetyRecordsClient', () => {
 
     const full = screen.getByText('⬇ FULL REPORT').getAttribute('href') ?? ''
     expect(full).toContain('/api/admin/food-safety/report/pdf?scope=full')
+    const csv = screen.getByText('⬇ CSV').getAttribute('href') ?? ''
+    expect(csv).toContain('/api/admin/food-safety/report/export?format=csv&scope=full')
+    expect(csv).toContain('venueId=v1')
+    const json = screen.getByText('⬇ JSON').getAttribute('href') ?? ''
+    expect(json).toContain('/api/admin/food-safety/report/export?format=json&scope=full')
+    expect(json).toContain('venueId=v1')
     const tempsPdf = screen.getByText('⬇ TEMPERATURES').getAttribute('href') ?? ''
     expect(tempsPdf).toContain('scope=category&category=TEMPERATURES')
+  })
+
+  it('passes the selected from/to period through the report and export links', async () => {
+    mockFetch()
+    render(<FoodSafetyRecordsClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText('FRIDGE CHECK')
+
+    fireEvent.change(screen.getByLabelText('FILTER FROM'), { target: { value: '2026-12-01' } })
+    fireEvent.change(screen.getByLabelText('FILTER TO'), { target: { value: '2026-12-15' } })
+
+    expect(screen.getByText('⬇ FULL REPORT').getAttribute('href')).toBe(
+      '/api/admin/food-safety/report/pdf?scope=full&venueId=v1&from=2026-12-01&to=2026-12-15',
+    )
+    expect(screen.getByText('⬇ CSV').getAttribute('href')).toBe(
+      '/api/admin/food-safety/report/export?format=csv&scope=full&venueId=v1&from=2026-12-01&to=2026-12-15',
+    )
+    expect(screen.getByText('⬇ JSON').getAttribute('href')).toBe(
+      '/api/admin/food-safety/report/export?format=json&scope=full&venueId=v1&from=2026-12-01&to=2026-12-15',
+    )
   })
 
   it('filters by category, type and result', async () => {

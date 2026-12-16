@@ -638,19 +638,27 @@ having a **PASS band** and a wider **critical danger band**.
   failed thermometer calibration, badly hot delivery). Filter by category/
   type/date/result, add a manual delivery note from DELIVERIES, import historical
   records/suppliers/certificates/methods through the shared ImportModal
-  (MD/LLM prompt → preview → commit), and download a printable **FULL REPORT** or
-  one PDF per category.
+  (MD/LLM prompt → preview → commit), and download a printable **FULL REPORT**,
+  one PDF per category, or a **CSV / JSON** export
+  (`GET /api/admin/food-safety/report/export?format=csv|json&scope=…`, same
+  date range and supplier gating as the PDF; CSV is a flat table per scope with
+  a UTF-8 BOM and spreadsheet-formula guard, capped at 250 rows per section;
+  JSON is the pretty-printed full report model with timezone and ISO certificate
+  dates).
 - **PROVEN METHODS** — attach a method to a dish and prove it with 3 consecutive
   PASS proof runs; a FAIL resets the progress to 0/3. Once proven, one PASS batch
   check is due every 7 days. Methods can be created/edited, batch-checked with a
-  pre-linked record, and their proof badges show on Menu Items.
+  pre-linked record, and their proof badges show on Menu Items. A **PDF / CSV /
+  JSON** export covers the proven methods scope.
 - **SUPPLIER CERTS** — supplier registrations and certificates with expiry
   tracking (EXPIRED / EXPIRES TODAY / EXPIRING / VALID / NO EXPIRY), private PDF
   or image storage (25 MB, served only to signed-in staff), a supplier register
   summary, **MPI LOOKUP** searching the MPI Food Importer and FCP/NP public
-  registers (multi-select adds one certificate per registration), and a PDF
-  report. The same FOOD SAFETY CERTIFICATES panel is embedded against each
-  supplier under **Settings → SUPPLIERS**.
+  registers (multi-select adds one certificate per registration), and a
+  **PDF / CSV / JSON** export (`scope=suppliers`, one CSV row per certificate
+  with supplier contact columns). The same FOOD SAFETY CERTIFICATES panel is
+  embedded against each supplier under **Settings → SUPPLIERS** (no export
+  buttons there).
 - **ALERTS** — every out-of-range reading, failed delivery line or FAIL
   food-safety record becomes an alert (WARNING or CRITICAL). CRITICAL readings
   also post an URGENT notice to the floor. Managers resolve alerts with a note.

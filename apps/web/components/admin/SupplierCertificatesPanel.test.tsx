@@ -107,6 +107,12 @@ describe('SupplierCertificatesPanel', () => {
     expect(screen.getByText('2 CERTIFICATES')).toBeDefined()
     expect(screen.getByText('SUPPLIER REGISTER (1)')).toBeDefined()
     expect(screen.getByText('⬇ PDF').getAttribute('href')).toContain('scope=suppliers')
+    const csv = screen.getByText('⬇ CSV').getAttribute('href') ?? ''
+    expect(csv).toContain('/api/admin/food-safety/report/export?format=csv&scope=suppliers')
+    expect(csv).toContain('venueId=v1')
+    const json = screen.getByText('⬇ JSON').getAttribute('href') ?? ''
+    expect(json).toContain('/api/admin/food-safety/report/export?format=json&scope=suppliers')
+    expect(json).toContain('venueId=v1')
   })
 
   it('adds a certificate and uploads its file to private storage', async () => {
@@ -159,6 +165,10 @@ describe('SupplierCertificatesPanel', () => {
     expect(getUrl).toContain('supplierId=s1')
     expect(screen.getByText('+ ADD CERTIFICATE')).toBeDefined()
     expect(screen.getByText('MPI LOOKUP')).toBeDefined()
+    // The embedded supplier panel deliberately has no report/export buttons.
+    expect(screen.queryByText('⬇ PDF')).toBeNull()
+    expect(screen.queryByText('⬇ CSV')).toBeNull()
+    expect(screen.queryByText('⬇ JSON')).toBeNull()
   })
 
   it('opens the MPI lookup modal from the certificates tab', async () => {

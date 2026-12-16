@@ -101,6 +101,12 @@ describe('ProvenMethodsClient', () => {
     expect(screen.getByText('DISH: ROAST CHICKEN')).toBeDefined()
     expect(screen.getAllByText('HISTORY')[0].getAttribute('href')).toContain('/admin/compliance?tab=records&methodId=m1')
     expect(screen.getByText('⬇ PDF').getAttribute('href')).toContain('scope=methods')
+    const csv = screen.getByText('⬇ CSV').getAttribute('href') ?? ''
+    expect(csv).toContain('/api/admin/food-safety/report/export?format=csv&scope=methods')
+    expect(csv).toContain('venueId=v1')
+    const json = screen.getByText('⬇ JSON').getAttribute('href') ?? ''
+    expect(json).toContain('/api/admin/food-safety/report/export?format=json&scope=methods')
+    expect(json).toContain('venueId=v1')
   })
 
   it('creates a method attached to a dish and POSTs the payload', async () => {
