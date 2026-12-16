@@ -341,15 +341,19 @@ describe('SettingsClient — licence notification emails (#417)', () => {
     } as Response
   }
 
-  function installFetchMock(putResponse: { status: number; body: unknown }) {
+  function installFetchMock(
+    putResponse: { status: number; body: unknown },
+    venueOverrides: Record<string, unknown> = {},
+  ) {
+    const storedVenue = { ...VENUE, ...venueOverrides }
     return vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       const method = init?.method ?? 'GET'
-      if (url === '/api/admin/venues' && method === 'GET') return response([VENUE])
+      if (url === '/api/admin/venues' && method === 'GET') return response([storedVenue])
       if (url.startsWith('/api/admin/venues/') && method === 'PUT') {
         const body = JSON.parse(String(init?.body))
         if (putResponse.status >= 400) return response(putResponse.body, putResponse.status)
-        return response({ ...VENUE, ...body })
+        return response({ ...storedVenue, ...body })
       }
       if (url.startsWith('/api/admin/api-keys')) return response([])
       if (url.startsWith('/api/admin/settings/demo-venue')) return response({ venue: null })
@@ -390,6 +394,10 @@ describe('SettingsClient — licence notification emails (#417)', () => {
         sellsAlcohol: false,
         dlcNotificationEmail: 'dlc@new.org',
         policeNotificationEmail: 'police@example.org',
+        alcoholContactPhone: '',
+        alcoholContactFax: '',
+        alcoholSignatoryName: '',
+        alcoholSignatoryPosition: '',
       })
     })
     expect(await within(section()).findByText('SAVED')).toBeTruthy()
@@ -416,8 +424,59 @@ describe('SettingsClient — licence notification emails (#417)', () => {
         sellsAlcohol: true,
         dlcNotificationEmail: 'dlc@old.org',
         policeNotificationEmail: '',
+        alcoholContactPhone: '',
+        alcoholContactFax: '',
+        alcoholSignatoryName: '',
+        alcoholSignatoryPosition: '',
       })
     })
+  })
+
+  it('loads and saves the council form contact/signatory fields in the same save', async () => {
+    const fetchMock = installFetchMock(
+      { status: 200, body: {} },
+      {
+        alcoholContactPhone: '09 111 2222',
+        alcoholContactFax: '09 111 2223',
+        alcoholSignatoryName: 'JANE LICENSEE',
+        alcoholSignatoryPosition: 'DIRECTOR',
+      },
+    )
+    render(<SettingsClient {...props} />)
+    await screen.findByText('ALCOHOL / LICENSING')
+
+    const phone = within(section()).getByLabelText('Alcohol contact phone') as HTMLInputElement
+    const fax = within(section()).getByLabelText('Alcohol contact fax') as HTMLInputElement
+    const name = within(section()).getByLabelText('Alcohol signatory name') as HTMLInputElement
+    const position = within(section()).getByLabelText('Alcohol signatory position') as HTMLInputElement
+    await waitFor(() => expect(phone.value).toBe('09 111 2222'))
+    expect(fax.value).toBe('09 111 2223')
+    expect(name.value).toBe('JANE LICENSEE')
+    expect(position.value).toBe('DIRECTOR')
+
+    fireEvent.change(phone, { target: { value: '09 999 0000' } })
+    fireEvent.change(fax, { target: { value: '' } })
+    fireEvent.change(name, { target: { value: 'NEW SIGNATORY' } })
+    fireEvent.change(position, { target: { value: 'PARTNER' } })
+    fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/venues/v1' && (init as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+        sellsAlcohol: false,
+        dlcNotificationEmail: 'dlc@old.org',
+        policeNotificationEmail: '',
+        alcoholContactPhone: '09 999 0000',
+        alcoholContactFax: '',
+        alcoholSignatoryName: 'NEW SIGNATORY',
+        alcoholSignatoryPosition: 'PARTNER',
+      })
+    })
+    expect(await within(section()).findByText('SAVED')).toBeTruthy()
   })
 
   it('shows the server validation error instead of claiming success', async () => {

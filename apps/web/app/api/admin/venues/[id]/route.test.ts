@@ -429,6 +429,89 @@ describe('PUT /api/admin/venues/[id] — sells alcohol toggle (#431)', () => {
   })
 })
 
+describe('PUT /api/admin/venues/[id] — council form contact/signatory settings (#434)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('trims, collapses whitespace, caps and saves all four settings in one save', async () => {
+    const res = await PUT(
+      request({
+        alcoholContactPhone: '  09   555   0100 ',
+        alcoholContactFax: ' 09 555 0101 ',
+        alcoholSignatoryName: 'N'.repeat(150),
+        alcoholSignatoryPosition: '  Director  ',
+      }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({
+      alcoholContactPhone: '09 555 0100',
+      alcoholContactFax: '09 555 0101',
+      alcoholSignatoryName: 'N'.repeat(120),
+      alcoholSignatoryPosition: 'Director',
+    })
+  })
+
+  it('clears blank/null values and leaves omitted settings untouched', async () => {
+    await PUT(
+      request({
+        alcoholContactPhone: '   ',
+        alcoholContactFax: null,
+        alcoholSignatoryName: '',
+        loadedRosterUrl: 'https://example.org/roster',
+      }),
+      params,
+    )
+    expect(lastData()).toEqual({
+      alcoholContactPhone: null,
+      alcoholContactFax: null,
+      alcoholSignatoryName: null,
+      loadedRosterUrl: 'https://example.org/roster',
+    })
+    expect(lastData()).not.toHaveProperty('alcoholSignatoryPosition')
+  })
+
+  it('rejects non-string values with 422 and writes nothing', async () => {
+    for (const [key, expected] of [
+      ['alcoholContactPhone', 'CONTACT PHONE MUST BE TEXT'],
+      ['alcoholContactFax', 'CONTACT FAX MUST BE TEXT'],
+      ['alcoholSignatoryName', 'SIGNATORY NAME MUST BE TEXT'],
+      ['alcoholSignatoryPosition', 'SIGNATORY POSITION MUST BE TEXT'],
+    ] as const) {
+      const res = await PUT(request({ [key]: 123 }), params)
+      expect(res.status).toBe(422)
+      expect((await res.json()).error).toBe(expected)
+    }
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it("lets the venue's own manager save the settings", async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+    })
+    const res = await PUT(
+      request({ alcoholContactPhone: '09 555 0100', alcoholSignatoryName: 'JANE LICENSEE' }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({
+      alcoholContactPhone: '09 555 0100',
+      alcoholSignatoryName: 'JANE LICENSEE',
+    })
+  })
+
+  it('is 403 for a manager of another venue and writes nothing', async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-2', availableVenueIds: ['venue-2'] },
+    })
+    const res = await PUT(request({ alcoholContactPhone: '09 555 0100' }), params)
+    expect(res.status).toBe(403)
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+})
+
 describe('PUT /api/admin/venues/[id] — availability comment deletion', () => {
   it('saves the staff comment-delete toggle', async () => {
     const res = await PUT(request({ staffCanDeleteAvailabilityComments: true }), params)

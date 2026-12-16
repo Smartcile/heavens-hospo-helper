@@ -567,6 +567,13 @@ model Venue {
   // shows an "tracking is off" notice and existing rows are kept; turning it
   // off never deletes history and expiry reminders still include live rows.
   sellsAlcohol           Boolean   @default(false)
+  // Council Notice of Management Change form settings (#434). Printed on the
+  // prefilled PDF; blank = not set (the notice.pdf route 422s when a required
+  // field is missing). Fax is optional. No email is sent automatically.
+  alcoholContactPhone     String?
+  alcoholContactFax       String?
+  alcoholSignatoryName    String?
+  alcoholSignatoryPosition String?
   createdAt              DateTime  @default(now())
   updatedAt              DateTime  @updatedAt
   deletedAt              DateTime?

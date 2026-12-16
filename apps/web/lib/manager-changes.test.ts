@@ -306,6 +306,9 @@ describe('buildManagerChangeEmail', () => {
     expect(email.body).toContain('Certificate expiry: 05-06-2027')
     expect(email.body).toContain('Venue: TEST VENUE')
     expect(email.body).toContain('Address: 1 Example Street, Auckland')
+    expect(email.body).toContain(
+      'Attach the completed Notice of Management Change (council form) to this email before sending.',
+    )
     expect(email.mailto.startsWith('mailto:dlc@example.org?subject=')).toBe(true)
     expect(email.mailto).toContain(encodeURIComponent(email.subject))
   })

@@ -50,11 +50,14 @@ const STAFF = [
 ]
 const LICENCES = [{ id: 'l1', staffId: 's1', label: 'NZ MANAGERS CERTIFICATE — DM-1 — expires 05-06-2027' }]
 
-function mockApi(items: unknown[]) {
+function mockApi(items: unknown[], options: { noticeResponse?: Response } = {}) {
   const state = { items }
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const method = init?.method ?? 'GET'
+    if (url.includes('/notice.pdf')) {
+      return options.noticeResponse ?? jsonResponse({})
+    }
     if (url.includes('/notify') && method === 'POST') {
       const body = JSON.parse(String(init?.body))
       const updated = row({
@@ -344,7 +347,7 @@ describe('DutyManagerChangesPanel', () => {
     expect(await screen.findByText('CHANGE DELETED')).toBeTruthy()
   })
 
-  it('hides write actions from a view-only manager', async () => {
+  it('hides write actions from a view-only manager but keeps the council form download', async () => {
     globalThis.fetch = mockApi([row()]) as unknown as typeof fetch
     await renderPanel(false)
 
@@ -355,5 +358,85 @@ describe('DutyManagerChangesPanel', () => {
     expect(screen.queryByRole('button', { name: 'MARK POLICE NOTIFIED' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'EDIT' })).toBeNull()
     expect(screen.getByText('EMAIL TEMPLATE')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'DOWNLOAD COUNCIL FORM' })).toBeTruthy()
+  })
+
+  it('downloads the council form PDF using the filename from Content-Disposition', async () => {
+    const blob = new Blob(['%PDF-1.4 test'], { type: 'application/pdf' })
+    const noticeResponse = {
+      ok: true,
+      status: 200,
+      blob: async () => blob,
+      headers: {
+        get: (name: string) =>
+          name === 'Content-Disposition'
+            ? 'attachment; filename="notice-of-management-change-jane-doe-2026-12-10.pdf"'
+            : null,
+      },
+    } as unknown as Response
+    const fetchMock = mockApi([row()], { noticeResponse })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: vi.fn(() => 'blob:council'),
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true, writable: true })
+    const downloads: string[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.download)
+    })
+
+    await renderPanel()
+    fireEvent.click(await screen.findByRole('cell', { name: 'JANE DOE' }))
+    await screen.findByText('COUNCIL FORM')
+    fireEvent.click(screen.getByRole('button', { name: 'DOWNLOAD COUNCIL FORM' }))
+
+    expect(await screen.findByText('COUNCIL FORM DOWNLOADED')).toBeTruthy()
+    const call = fetchMock.mock.calls.find(([url]) => String(url).includes('/notice.pdf'))
+    expect(call).toBeTruthy()
+    expect(String(call?.[0])).toBe('/api/admin/manager-changes/c1/notice.pdf?venueId=v1')
+    expect(downloads).toContain('notice-of-management-change-jane-doe-2026-12-10.pdf')
+    expect(URL.createObjectURL).toHaveBeenCalledWith(blob)
+  })
+
+  it('shows the missing fields list inline when the council form cannot be generated', async () => {
+    const noticeResponse = jsonResponse(
+      { error: 'MISSING FORM FIELDS', missing: ['CONTACT PHONE', 'SIGNATORY NAME'] },
+      422,
+    )
+    const fetchMock = mockApi([row()], { noticeResponse })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    const createObjectURL = vi.fn(() => 'blob:should-not-create')
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: createObjectURL,
+      configurable: true,
+      writable: true,
+    })
+
+    await renderPanel()
+    fireEvent.click(await screen.findByRole('cell', { name: 'JANE DOE' }))
+    await screen.findByText('COUNCIL FORM')
+    fireEvent.click(screen.getByRole('button', { name: 'DOWNLOAD COUNCIL FORM' }))
+
+    expect(
+      await screen.findByText('MISSING FORM FIELDS — COMPLETE THESE BEFORE DOWNLOADING:'),
+    ).toBeTruthy()
+    expect(screen.getByText('· CONTACT PHONE')).toBeTruthy()
+    expect(screen.getByText('· SIGNATORY NAME')).toBeTruthy()
+    expect(createObjectURL).not.toHaveBeenCalled()
+  })
+
+  it('notes that the downloaded council form must be attached manually and in the email body', async () => {
+    globalThis.fetch = mockApi([row()]) as unknown as typeof fetch
+    await renderPanel()
+    fireEvent.click(await screen.findByRole('cell', { name: 'JANE DOE' }))
+    await screen.findByText('EMAIL TEMPLATE')
+
+    expect(screen.getByText(/ATTACH THE DOWNLOADED COUNCIL FORM MANUALLY/)).toBeTruthy()
+    const body = screen.getByLabelText('Manager change email body') as HTMLTextAreaElement
+    expect(body.value).toContain(
+      'Attach the completed Notice of Management Change (council form) to this email before sending.',
+    )
   })
 })

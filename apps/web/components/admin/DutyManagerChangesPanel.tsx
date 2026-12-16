@@ -156,10 +156,12 @@ export interface DutyManagerChangesPanelProps {
 }
 
 /**
- * Duty manager changes section on Team → LICENCES (#418 Phase 1). Records the
- * management-change events, derives who is currently a duty manager, tracks
- * the DLC / police notifications and the 2-working-day deadline, and offers a
- * copyable email template. Nothing is sent automatically; no council PDF here.
+ * Duty manager changes section on Team → LICENCES (#418 Phase 1 + #434 PR A).
+ * Records the management-change events, derives who is currently a duty
+ * manager, tracks the DLC / police notifications and the 2-working-day
+ * deadline, downloads the prefilled council Notice of Management Change PDF
+ * and offers a copyable email template. Nothing is sent automatically; the
+ * downloaded form is attached to the email manually.
  */
 export function DutyManagerChangesPanel({
   role,
@@ -204,6 +206,11 @@ export function DutyManagerChangesPanel({
   const [emailRecipient, setEmailRecipient] = useState<ManagerChangeRecipient>('DLC')
   const [copied, setCopied] = useState<'subject' | 'body' | null>(null)
   const [copyError, setCopyError] = useState('')
+
+  const [councilBusy, setCouncilBusy] = useState(false)
+  const [councilError, setCouncilError] = useState('')
+  const [councilMissing, setCouncilMissing] = useState<string[]>([])
+  const [councilNotice, setCouncilNotice] = useState('')
 
   function venueId(): string {
     return getActiveVenueId(role, sessionVenueId, defaultVenueId)
@@ -292,6 +299,10 @@ export function DutyManagerChangesPanel({
     setEmailRecipient('DLC')
     setCopied(null)
     setCopyError('')
+    setCouncilBusy(false)
+    setCouncilError('')
+    setCouncilMissing([])
+    setCouncilNotice('')
   }
 
   async function startEdit() {
@@ -443,6 +454,52 @@ export function DutyManagerChangesPanel({
     if (data.change) setSelected(data.change as ManagerChangeRow)
     setNotice(`${recipient} NOTIFIED`)
     await load()
+  }
+
+  async function downloadCouncilForm() {
+    if (!selected) return
+    setCouncilBusy(true)
+    setCouncilError('')
+    setCouncilMissing([])
+    setCouncilNotice('')
+    const active = venueId()
+    const params = new URLSearchParams()
+    if (active) params.set('venueId', active)
+    try {
+      const r = await fetch(
+        `/api/admin/manager-changes/${selected.id}/notice.pdf?${params.toString()}`,
+      )
+      if (!r.ok) {
+        const data = await r.json().catch(() => ({}))
+        if (
+          r.status === 422 &&
+          data?.error === 'MISSING FORM FIELDS' &&
+          Array.isArray(data?.missing)
+        ) {
+          setCouncilMissing(data.missing.map((label: unknown) => String(label)))
+        } else {
+          setCouncilError(
+            String(data?.error ?? 'COULD NOT DOWNLOAD THE COUNCIL FORM').toUpperCase(),
+          )
+        }
+        setCouncilBusy(false)
+        return
+      }
+      const blob = await r.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      const disposition = r.headers.get('Content-Disposition') ?? ''
+      const match = disposition.match(/filename="(.+)"/)
+      // pdf-download-ok: council form download for manual email attachment
+      a.download = match?.[1] ?? 'notice-of-management-change.pdf'
+      a.click()
+      URL.revokeObjectURL(url)
+      setCouncilNotice('COUNCIL FORM DOWNLOADED')
+    } catch {
+      setCouncilError('COULD NOT DOWNLOAD THE COUNCIL FORM')
+    }
+    setCouncilBusy(false)
   }
 
   async function copyText(value: string, which: 'subject' | 'body') {
@@ -924,6 +981,36 @@ export function DutyManagerChangesPanel({
                   })}
                 </div>
 
+                {/* ── Council form download (manual attach) ──────── */}
+                <div className="border-t border-grey-mid pt-3 space-y-2">
+                  <div className="font-mono text-xs uppercase tracking-wider text-grey-light">
+                    COUNCIL FORM
+                  </div>
+                  <p className="font-mono text-2xs uppercase text-grey-light">
+                    DOWNLOAD THE PREFILLED NOTICE OF MANAGEMENT CHANGE PDF (SALE AND SUPPLY OF ALCOHOL ACT 2012, s.231)
+                    AND ATTACH IT TO YOUR EMAIL MANUALLY. NOTHING IS SENT OR ATTACHED AUTOMATICALLY. VENUE CONTACT,
+                    SIGNATORY AND LICENCE DETAILS COME FROM SETTINGS → GENERAL → ALCOHOL / LICENSING AND THE CURRENT
+                    VENUE LICENCE.
+                  </p>
+                  <Button size="sm" onClick={downloadCouncilForm} loading={councilBusy}>
+                    DOWNLOAD COUNCIL FORM
+                  </Button>
+                  {councilNotice && <p className="font-mono text-xs uppercase text-success">{councilNotice}</p>}
+                  {councilError && <p className="font-mono text-xs uppercase text-danger">{councilError}</p>}
+                  {councilMissing.length > 0 && (
+                    <div className="border border-danger p-2 space-y-1">
+                      <p className="font-mono text-xs uppercase text-danger">
+                        MISSING FORM FIELDS — COMPLETE THESE BEFORE DOWNLOADING:
+                      </p>
+                      <ul className="font-mono text-xs uppercase text-danger space-y-0.5">
+                        {councilMissing.map((label) => (
+                          <li key={label}>· {label}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+
                 {/* ── Email template (copy / mailto only) ────────── */}
                 <div className="border-t border-grey-mid pt-3 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -954,7 +1041,8 @@ export function DutyManagerChangesPanel({
                   </div>
                   <p className="font-mono text-2xs uppercase text-grey-light">
                     NOTHING IS SENT FROM THE APP. COPY THE TEXT OR OPEN IT IN YOUR EMAIL APP — ADDRESSES COME FROM
-                    SETTINGS → GENERAL → LICENCE NOTIFICATIONS (COUNCIL / POLICE DEFAULTS APPLY WHEN BLANK).
+                    SETTINGS → GENERAL → LICENCE NOTIFICATIONS (COUNCIL / POLICE DEFAULTS APPLY WHEN BLANK). ATTACH THE
+                    DOWNLOADED COUNCIL FORM MANUALLY — THE MAILTO LINK CANNOT ATTACH FILES.
                   </p>
                   {selectedEmail && (
                     <div className="space-y-2">

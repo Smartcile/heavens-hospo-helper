@@ -75,6 +75,7 @@ export const EXPECTED_EXEMPTIONS: readonly PdfMarker[] = [
   { file: 'components/admin/GiftCardsClient.tsx', reason: 'gift card bulk print' },
   { file: 'components/admin/GuidesClient.tsx', reason: 'external PDF URL' },
   { file: 'components/admin/GuidesClient.tsx', reason: 'guide bulk PDF' },
+  { file: 'components/admin/DutyManagerChangesPanel.tsx', reason: 'council form download for manual email attachment' },
 ]
 
 const MARKER_RE = /\/\/\s*pdf-download-ok:\s*(\S.*?)\s*$/i

@@ -512,8 +512,10 @@ person works at, but only the recording venue can edit or delete them.
   copyable DLC or POLICE subject/body and `mailto:` link from the licence + venue
   details. Recipient addresses and the venue alcohol toggle are configured in
   **Settings → GENERAL → ALCOHOL / LICENSING** (`Venue.sellsAlcohol`,
-  `Venue.dlcNotificationEmail` / `policeNotificationEmail`, blank clears,
-  malformed rejects). Nothing is sent automatically.
+  `Venue.dlcNotificationEmail` / `policeNotificationEmail`, plus the council form
+  `alcoholContactPhone` / `alcoholContactFax` / `alcoholSignatoryName` /
+  `alcoholSignatoryPosition`; blank clears, malformed email rejects). Nothing is
+  sent automatically.
 - **Venue liquor licence** — the **VENUE LICENCE** section at the top of Team →
   LICENCES records the venue-wide licence under the Sale and Supply of Alcohol
   Act 2012 (`VenueLicence`, recording-venue only — never person-shared). The
@@ -542,15 +544,28 @@ person works at, but only the recording venue can edit or delete them.
   filter, the **2-working-day deadline** from the effective date (weekends and
   `PublicHoliday` rows skipped), a copyable DLC/POLICE email template (venue
   notification emails with council/police form-footer defaults, `mailto:` link,
-  no automatic send) and a dashboard ATTENTION line. Date of birth and residential
-  address are server-only private fields returned only by the edit-gated detail
-  endpoint (never in list payloads or the email). No council PDF is generated yet;
-  deleting a change soft-deletes its notification rows too.
+  no automatic send), a **DOWNLOAD COUNCIL FORM** action and a dashboard
+  ATTENTION line. The council form is the prefilled 2019 Auckland Council Notice
+  of Management Change PDF (`GET /api/admin/manager-changes/[id]/notice.pdf`,
+  `Cache-Control: private, no-store`, inline or attachment): header details come
+  from the current `VenueLicence` plus the venue's contact phone/fax and
+  signatory name/position (Settings → GENERAL → ALCOHOL / LICENSING), the chosen
+  section is ticked, and Signature/Date are left blank for hand-signing. Missing
+  required fields return 422 with the list (`MISSING FORM FIELDS`). The template
+  is committed sanitised (`apps/web/content/forms/notice-management-change.pdf`,
+  no prefilled annotations); nothing is stored or uploaded, and the downloaded
+  form must be attached to the email manually (no SMTP/auto-attach). Date of birth
+  and residential address are server-only private fields returned only by the
+  edit-gated detail endpoint and read again server-side for the temporary/acting
+  form sections (never in list payloads, the email or the PDF filename); deleting
+  a change soft-deletes its notification rows too.
 
-`Venue.dlcNotificationEmail`, `Venue.policeNotificationEmail` and
-`Venue.sellsAlcohol` plus the `VenueLicence` table are additive (`prisma db push`
-only; no backfill). `DutyManagerChange` and `ManagerChangeNotification` (#418) are
-additive too (no backfill).
+`Venue.dlcNotificationEmail`, `Venue.policeNotificationEmail`,
+`Venue.sellsAlcohol`, `Venue.alcoholContactPhone`, `Venue.alcoholContactFax`,
+`Venue.alcoholSignatoryName`, `Venue.alcoholSignatoryPosition` plus the
+`VenueLicence` table are additive (`prisma db push` only; no backfill).
+`DutyManagerChange` and `ManagerChangeNotification` (#418) are additive too (no
+backfill).
 
 ### FOOD HEALTH & SAFETY (COMPLIANCE HUB)
 

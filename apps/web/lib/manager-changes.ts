@@ -443,6 +443,8 @@ export function buildManagerChangeEmail(input: {
     '',
     ...details,
     '',
+    'Attach the completed Notice of Management Change (council form) to this email before sending.',
+    '',
     'Please forward/process this notice within two working days of the appointment or termination.',
     '',
     'Regards,',
