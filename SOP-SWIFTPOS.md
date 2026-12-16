@@ -730,7 +730,7 @@ dashboard header clock back. Location filter chips are client-side and saved
 per user in `Staff.dashboardLayout.settings.swiftposSales.locations` (empty =
 all), including on a settings-only layout save.
 
-### Dashboard sales vs budget pace (#370)
+### Dashboard sales vs budget pace + budget achievement (#370, #442)
 
 The same route with `?pace=1` feeds the dashboard **SALES VS BUDGET** widget
 (`SALES_PACE`, half-width). It keeps the #315 guard order and adds a second
@@ -745,19 +745,35 @@ failure fills totals from the hourly vendor totals with `locationPartial: true`
 and empty rows. Only both failing returns the #315 `AUTH_FAILED` / `ERROR` /
 502 states. The payload adds `pace: { hourly, hourTruncated, hourPartial,
 hourOk, locationPartial, currentHour, nowClock, elapsedFraction,
-tradingDayStart, budgetAccess, budget }`.
+tradingDayStart, budgetAccess, budget, monthToDate }`.
 
 Today's budgeted `REVENUE` comes from local `BudgetDay` +
 `BudgetDayAllocation` rows, **scoped to the resolved venue**
 (`period: { venueId, deletedAt: null }`) and live `REVENUE` categories, and is
 gated separately by `canAccessAtVenue(session, venueId,
-'performance.budget.view')`; without that grant `budgetAccess: false` and
-`budget: null` (sales still shown), a missing day is `budget: null`, and a
-budget read error degrades to null without failing the route. Pace is a stated
-approximation: expected-to-date = budget × elapsed fraction of the 24 h venue
-trading day from `Venue.swiftPosTradingDayStart` (linear — it overstates
-expected revenue early when trade is evening-heavy); variance $/% compare
-GST-inclusive gross sales against expected-to-date with a ±5% ON TRACK band.
+'performance.budget.view')`; without that grant `budgetAccess: false`,
+`budget: null` and `monthToDate: null` (sales still shown), a missing day is
+`budget: null`, and a budget read error degrades to null without failing the
+route. Pace is a stated approximation: expected-to-date = budget × elapsed
+fraction of the 24 h venue trading day from `Venue.swiftPosTradingDayStart`
+(linear — it overstates expected revenue early when trade is evening-heavy);
+variance $/% compare GST-inclusive gross sales against expected-to-date with a
+±5% ON TRACK band. The widget's pace percentage is labelled **`BUDGET
+ACHIEVED`** (#442), and alongside the pace block it shows **TODAY — BUDGET
+ACHIEVEMENT** (today's full budget, actual sales, signed variance, % achieved)
+and **MONTH TO DATE** (`1 DEC – 15 DEC` through today's trading day: budget to
+date = live `REVENUE` allocations from the 1st through today's trading-day key,
+closed days $0; actual sales from one extra read-only `groupBy=day` vendor call
+`from=<monthStart>&to=<tradingDay>`, cached separately in the same #374 cache
+with the range + venue + date + fingerprint, success-only, single-flight,
+`?refresh=1` bypasses all three). The month-to-date range follows the venue-local
+**trading-day** date key, so pre-06:00 on the 1st stays in the prior month;
+the day read is issued only when the viewer has `performance.budget.view` and
+a month budget exists, and its failure or `groupBy` drift only nulls
+`monthToDate.actualGross` (`salesOk: false`, local "month-to-date sales
+unavailable" note) without changing top-level `complete`/`partial` or flipping
+the widget to PARTIAL. A zero-budget month shows variance = actual and `—`;
+a missing month budget shows `NO MONTH BUDGET SET`.
 The widget plots `groupBy=hour` rows as 24 bars with the current venue-local
 hour highlighted, shows COMPLETE/PARTIAL/TRUNCATED + LAST UPDATED, and runs on
 the venue's `swiftPosSalesRefreshMinutes` cadence through the #374 coordinator
@@ -765,7 +781,7 @@ the venue's `swiftPosSalesRefreshMinutes` cadence through the #374 coordinator
 kept on failure). Hidden in the grid and CUSTOMIZE without
 `ops.inventory.view`; ADMIN ALL VENUES sees SELECT A VENUE. Read-only: no
 schema change, no SwiftPOS writes. Same-weekday-last-week hourly comparison is
-deferred (it would add a third vendor call).
+deferred (it would add another vendor call).
 
 ### Dashboard covers vs bookings (#371)
 

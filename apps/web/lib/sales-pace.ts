@@ -1,12 +1,15 @@
-// Pure, Prisma-free brain for the SALES VS BUDGET dashboard widget (#370).
+// Pure, Prisma-free brain for the SALES VS BUDGET dashboard widget (#370/#442).
 //
-// Two jobs:
+// Three jobs:
 // 1. Pace: compare actual GST-inclusive gross sales so far against today's
 //    budgeted REVENUE paced linearly across the 24-hour venue trading day
 //    (`Venue.swiftPosTradingDayStart`, default 06:00). The linear assumption is
 //    deliberate and is stated in the widget; weighted/hourly budgets can replace
 //    `computeSalesPace`'s elapsed-fraction input later without touching the UI.
-// 2. Hourly series: turn `groupBy=hour` vendor rows into a deterministic 24
+// 2. Budget achievement: compare actual gross against a full budget (today's
+//    day budget, or month-to-date budget through the venue-local trading-day
+//    date key) with `computeBudgetAchievement`.
+// 3. Hourly series: turn `groupBy=hour` vendor rows into a deterministic 24
 //    bucket (00..23) series with the venue-local current hour highlighted.
 //
 // All money is rounded to 2dp; numbers are deterministic for a given input.
@@ -14,6 +17,7 @@
 import type { SwiftPosGroupedSalesRow } from './swiftpos-grouped'
 import {
   DEFAULT_SWIFTPOS_TRADING_DAY_START,
+  isTradingDayKey,
   resolveSwiftPosTradingDayStart,
   swiftPosTimeToMinutes,
   venueLocalClock,
@@ -29,6 +33,28 @@ export interface SalesPaceBudget {
   date: string
   /** Budgeted REVENUE (GST inclusive). */
   amount: number
+}
+
+/**
+ * Month-to-date budget vs sales block (#442). The range follows the
+ * venue-local **trading-day** date keys: `from` is the 1st of the month `to`
+ * (today's trading day) belongs to, so pre-06:00 on the 1st stays in the prior
+ * month. `budgetAmount` is null when the venue has no budget days in range;
+ * `actualGross` is null when the month sales read failed or was skipped.
+ */
+export interface SalesPaceMonthToDate {
+  /** Venue-local trading-day date key of the month start (YYYY-MM-DD). */
+  from: string
+  /** Today's venue-local trading-day date key (YYYY-MM-DD). */
+  to: string
+  /** Sum of live REVENUE allocations for the month through today; null when no budget days exist. */
+  budgetAmount: number | null
+  /** Month-to-date GST-inclusive gross sales; null when unavailable. */
+  actualGross: number | null
+  /** False when the vendor month read failed or drifted. */
+  salesOk: boolean
+  /** True when the vendor month totals are known incomplete. */
+  salesPartial?: boolean
 }
 
 /** Additive `pace` payload on GET /api/admin/swiftpos/sales/summary?pace=1. */
@@ -52,6 +78,8 @@ export interface SalesPacePayload {
   budgetAccess: boolean
   /** Today's budgeted REVENUE, or null when no budget day exists / no access. */
   budget: SalesPaceBudget | null
+  /** Month-to-date budget vs actual (#442); null when absent/legacy or no budget access. */
+  monthToDate: SalesPaceMonthToDate | null
 }
 
 export type SalesPaceStatus = 'AHEAD' | 'BEHIND' | 'ON_TRACK' | 'NO_BUDGET' | 'ZERO_BUDGET'
@@ -75,7 +103,29 @@ export interface SalesPaceResult {
   /** variance / expectedToDate × 100 (null at zero expected or no budget). */
   variancePercent: number | null
   /** actual / budget × 100 (null at zero budget or no budget). */
-  budgetUsedPercent: number | null
+  budgetAchievedPercent: number | null
+  /** budget - actual (null without a budget). */
+  remaining: number | null
+}
+
+export type BudgetAchievementStatus = 'ABOVE' | 'BELOW' | 'ON_TARGET' | 'NO_BUDGET' | 'ZERO_BUDGET'
+
+export interface BudgetAchievementInput {
+  actualGross: number
+  /** null = no budget. 0 = a real zero budget (e.g. a closed day/month). */
+  budgetAmount: number | null
+}
+
+export interface BudgetAchievementResult {
+  status: BudgetAchievementStatus
+  actual: number
+  budget: number | null
+  /** actual - budget (null without a budget). */
+  variance: number | null
+  /** variance / budget × 100 (null at zero budget or no budget). */
+  variancePercent: number | null
+  /** actual / budget × 100 (null at zero budget or no budget). */
+  achievedPercent: number | null
   /** budget - actual (null without a budget). */
   remaining: number | null
 }
@@ -134,7 +184,7 @@ export function computeSalesPace(input: SalesPaceInput): SalesPaceResult {
       expectedToDate: null,
       variance: null,
       variancePercent: null,
-      budgetUsedPercent: null,
+      budgetAchievedPercent: null,
       remaining: null,
     }
   }
@@ -148,7 +198,7 @@ export function computeSalesPace(input: SalesPaceInput): SalesPaceResult {
       expectedToDate: 0,
       variance: round2(actual),
       variancePercent: null,
-      budgetUsedPercent: null,
+      budgetAchievedPercent: null,
       remaining: round2(-actual),
     }
   }
@@ -174,9 +224,90 @@ export function computeSalesPace(input: SalesPaceInput): SalesPaceResult {
     expectedToDate,
     variance,
     variancePercent,
-    budgetUsedPercent: round2((actual / budget) * 100),
+    budgetAchievedPercent: round2((actual / budget) * 100),
     remaining: round2(budget - actual),
   }
+}
+
+/**
+ * Full-budget achievement (#442): actual gross against a complete budget
+ * (today's day budget or month-to-date). Same NO_BUDGET / ZERO_BUDGET rules as
+ * `computeSalesPace`:
+ * - No budget (`null`/non-finite) → NO_BUDGET.
+ * - A real zero budget → ZERO_BUDGET (variance is the actual, no percentages).
+ * - Otherwise variance = actual − budget with no pace extrapolation;
+ *   ABOVE / ON_TARGET / BELOW by the variance sign.
+ */
+export function computeBudgetAchievement(input: BudgetAchievementInput): BudgetAchievementResult {
+  const actual = round2(safeNumber(input.actualGross))
+  const budgetRaw = input.budgetAmount
+  if (budgetRaw === null || budgetRaw === undefined || !Number.isFinite(budgetRaw)) {
+    return {
+      status: 'NO_BUDGET',
+      actual,
+      budget: null,
+      variance: null,
+      variancePercent: null,
+      achievedPercent: null,
+      remaining: null,
+    }
+  }
+  const budget = round2(budgetRaw)
+  if (budget === 0) {
+    return {
+      status: 'ZERO_BUDGET',
+      actual,
+      budget: 0,
+      variance: actual,
+      variancePercent: null,
+      achievedPercent: null,
+      remaining: round2(-actual),
+    }
+  }
+  const variance = round2(actual - budget)
+  const status: BudgetAchievementStatus =
+    variance > 0 ? 'ABOVE' : variance < 0 ? 'BELOW' : 'ON_TARGET'
+  return {
+    status,
+    actual,
+    budget,
+    variance,
+    variancePercent: round2((variance / budget) * 100),
+    achievedPercent: round2((actual / budget) * 100),
+    remaining: round2(budget - actual),
+  }
+}
+
+const MONTH_LABELS = [
+  'JAN',
+  'FEB',
+  'MAR',
+  'APR',
+  'MAY',
+  'JUN',
+  'JUL',
+  'AUG',
+  'SEP',
+  'OCT',
+  'NOV',
+  'DEC',
+] as const
+
+function monthDayLabel(dateKey: string): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey)
+  if (!match) return null
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null
+  return `${day} ${MONTH_LABELS[month - 1]}`
+}
+
+/** Range caption for month-to-date: `1 DEC – 15 DEC`. Falls back to the raw keys. */
+export function monthToDateCaption(fromKey: string, toKey: string): string {
+  const from = monthDayLabel(fromKey)
+  const to = monthDayLabel(toKey)
+  if (!from || !to) return `${fromKey} – ${toKey}`
+  return `${from} – ${to}`
 }
 
 export interface SalesHourlyBucket {
@@ -282,6 +413,23 @@ function normaliseHourlyRows(raw: unknown): SwiftPosGroupedSalesRow[] {
   return rows
 }
 
+function parseMonthToDate(raw: unknown): SalesPaceMonthToDate | null {
+  if (!isRecord(raw)) return null
+  const from = text(raw.from)
+  const to = text(raw.to)
+  if (!isTradingDayKey(from) || !isTradingDayKey(to)) return null
+  const budgetAmount = numOrNull(raw.budgetAmount)
+  const actualGross = numOrNull(raw.actualGross)
+  return {
+    from,
+    to,
+    budgetAmount: budgetAmount === null ? null : round2(budgetAmount),
+    actualGross: actualGross === null ? null : round2(actualGross),
+    salesOk: raw.salesOk === true,
+    ...(raw.salesPartial === true ? { salesPartial: true } : {}),
+  }
+}
+
 /** Tolerantly parse the additive `pace` payload; null when absent/malformed. */
 export function parseSalesPacePayload(raw: unknown): SalesPacePayload | null {
   if (!isRecord(raw)) return null
@@ -311,5 +459,6 @@ export function parseSalesPacePayload(raw: unknown): SalesPacePayload | null {
     tradingDayStart: text(raw.tradingDayStart) || DEFAULT_SWIFTPOS_TRADING_DAY_START,
     budgetAccess: raw.budgetAccess === true,
     budget,
+    monthToDate: parseMonthToDate(raw.monthToDate),
   }
 }

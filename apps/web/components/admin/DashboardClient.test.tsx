@@ -1520,8 +1520,8 @@ describe('DashboardClient — sales vs budget pace widget source (#370)', () => 
     await flush()
 
     expect(screen.getByText('SALES VS BUDGET')).toBeTruthy()
-    expect(screen.getByText('$5000.00')).toBeTruthy()
-    expect(screen.getByText('$8000.00')).toBeTruthy()
+    expect(screen.getAllByText('$5000.00').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('$8000.00').length).toBeGreaterThan(0)
     expect(screen.getByText('AHEAD')).toBeTruthy()
     expect(screen.getByText('COMPLETE')).toBeTruthy()
     expect(paceUrls).toEqual(['/api/admin/swiftpos/sales/summary?pace=1'])
@@ -1614,7 +1614,7 @@ describe('DashboardClient — sales vs budget pace widget source (#370)', () => 
     expect(paceUrls).toHaveLength(1)
     expect(paceUrls[0]).toBe('/api/admin/swiftpos/sales/summary?pace=1&refresh=1')
     expect(screen.getByText('SALES VS BUDGET')).toBeTruthy()
-    expect(screen.getByText('$5000.00')).toBeTruthy()
+    expect(screen.getAllByText('$5000.00').length).toBeGreaterThan(0)
   })
 
   it('keeps the last good pace data and shows a warning after a failed refresh', async () => {
@@ -1630,7 +1630,7 @@ describe('DashboardClient — sales vs budget pace widget source (#370)', () => 
 
     render(<DashboardClient role="ADMIN" />)
     await flush()
-    expect(screen.getByText('$5000.00')).toBeTruthy()
+    expect(screen.getAllByText('$5000.00').length).toBeGreaterThan(0)
 
     fail = true
     await act(async () => {
@@ -1639,7 +1639,7 @@ describe('DashboardClient — sales vs budget pace widget source (#370)', () => 
     })
     expect(paceUrls).toHaveLength(2)
     expect(paceUrls[1]).toBe('/api/admin/swiftpos/sales/summary?pace=1&refresh=1')
-    expect(screen.getByText('$5000.00')).toBeTruthy()
+    expect(screen.getAllByText('$5000.00').length).toBeGreaterThan(0)
     expect(screen.getAllByText('REFRESH FAILED — SHOWING 09:05 DATA').length).toBeGreaterThan(0)
     expect(screen.queryByText('LOADING')).toBeNull()
   })

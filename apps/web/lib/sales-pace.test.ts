@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   SALES_PACE_ASSUMPTION,
   buildHourlySalesSeries,
+  computeBudgetAchievement,
   computeSalesPace,
+  monthToDateCaption,
   parseHourBucket,
   parseSalesPacePayload,
   tradingDayElapsedFraction,
@@ -66,7 +68,7 @@ describe('computeSalesPace', () => {
     expect(result.expectedToDate).toBeNull()
     expect(result.variance).toBeNull()
     expect(result.variancePercent).toBeNull()
-    expect(result.budgetUsedPercent).toBeNull()
+    expect(result.budgetAchievedPercent).toBeNull()
     expect(result.actual).toBe(500)
   })
 
@@ -77,7 +79,7 @@ describe('computeSalesPace', () => {
     expect(result.expectedToDate).toBe(0)
     expect(result.variance).toBe(125.5)
     expect(result.variancePercent).toBeNull()
-    expect(result.budgetUsedPercent).toBeNull()
+    expect(result.budgetAchievedPercent).toBeNull()
     expect(result.remaining).toBe(-125.5)
   })
 
@@ -89,7 +91,7 @@ describe('computeSalesPace', () => {
       expectedToDate: 500,
       variance: 100,
       variancePercent: 20,
-      budgetUsedPercent: 60,
+      budgetAchievedPercent: 60,
       remaining: 400,
     })
 
@@ -173,6 +175,94 @@ describe('computeSalesPace', () => {
   })
 })
 
+describe('computeBudgetAchievement (#442)', () => {
+  it('compares actual gross against the full budget (below, above, exact)', () => {
+    const below = computeBudgetAchievement({ actualGross: 600, budgetAmount: 1000 })
+    expect(below).toEqual({
+      status: 'BELOW',
+      actual: 600,
+      budget: 1000,
+      variance: -400,
+      variancePercent: -40,
+      achievedPercent: 60,
+      remaining: 400,
+    })
+
+    const above = computeBudgetAchievement({ actualGross: 1200, budgetAmount: 1000 })
+    expect(above).toEqual({
+      status: 'ABOVE',
+      actual: 1200,
+      budget: 1000,
+      variance: 200,
+      variancePercent: 20,
+      achievedPercent: 120,
+      remaining: -200,
+    })
+
+    const exact = computeBudgetAchievement({ actualGross: 1000, budgetAmount: 1000 })
+    expect(exact).toEqual({
+      status: 'ON_TARGET',
+      actual: 1000,
+      budget: 1000,
+      variance: 0,
+      variancePercent: 0,
+      achievedPercent: 100,
+      remaining: 0,
+    })
+  })
+
+  it('handles no budget and a real zero budget without dividing by zero', () => {
+    const noBudget = computeBudgetAchievement({ actualGross: 500.555, budgetAmount: null })
+    expect(noBudget).toEqual({
+      status: 'NO_BUDGET',
+      actual: 500.56,
+      budget: null,
+      variance: null,
+      variancePercent: null,
+      achievedPercent: null,
+      remaining: null,
+    })
+
+    const zero = computeBudgetAchievement({ actualGross: 125.5, budgetAmount: 0 })
+    expect(zero).toEqual({
+      status: 'ZERO_BUDGET',
+      actual: 125.5,
+      budget: 0,
+      variance: 125.5,
+      variancePercent: null,
+      achievedPercent: null,
+      remaining: -125.5,
+    })
+  })
+
+  it('rounds money and percentages to 2dp and ignores non-finite actual input', () => {
+    const result = computeBudgetAchievement({ actualGross: 250.005, budgetAmount: 800.004 })
+    expect(result.actual).toBe(250.01)
+    expect(result.budget).toBe(800)
+    expect(result.variance).toBe(-549.99)
+    expect(result.variancePercent).toBe(-68.75)
+    expect(result.achievedPercent).toBe(31.25)
+    expect(result.remaining).toBe(549.99)
+
+    const nan = computeBudgetAchievement({ actualGross: Number.NaN, budgetAmount: 500 })
+    expect(nan.actual).toBe(0)
+    expect(nan.status).toBe('BELOW')
+    expect(nan.variance).toBe(-500)
+  })
+})
+
+describe('monthToDateCaption (#442)', () => {
+  it('formats the venue-local range as day + short month', () => {
+    expect(monthToDateCaption('2026-12-01', '2026-12-15')).toBe('1 DEC – 15 DEC')
+    expect(monthToDateCaption('2026-01-01', '2026-01-01')).toBe('1 JAN – 1 JAN')
+    expect(monthToDateCaption('2026-09-01', '2026-09-09')).toBe('1 SEP – 9 SEP')
+  })
+
+  it('falls back to raw keys for malformed input', () => {
+    expect(monthToDateCaption('nope', '2026-12-15')).toBe('nope – 2026-12-15')
+  })
+})
+
 describe('buildHourlySalesSeries', () => {
   it('fills 24 chronological hour buckets and highlights the current hour', () => {
     const series = buildHourlySalesSeries(
@@ -238,6 +328,14 @@ describe('parseSalesPacePayload', () => {
       tradingDayStart: '06:00',
       budgetAccess: true,
       budget: { date: '2026-12-15', amount: 1234.567 },
+      monthToDate: {
+        from: '2026-12-01',
+        to: '2026-12-15',
+        budgetAmount: '20000.555',
+        actualGross: 9500.5,
+        salesOk: true,
+        salesPartial: true,
+      },
     })
     expect(parsed).not.toBeNull()
     expect(parsed?.hourly).toEqual([
@@ -256,6 +354,14 @@ describe('parseSalesPacePayload', () => {
     expect(parsed?.budget).toEqual({ date: '2026-12-15', amount: 1234.57 })
     expect(parsed?.currentHour).toBe(9)
     expect(parsed?.budgetAccess).toBe(true)
+    expect(parsed?.monthToDate).toEqual({
+      from: '2026-12-01',
+      to: '2026-12-15',
+      budgetAmount: 20000.56,
+      actualGross: 9500.5,
+      salesOk: true,
+      salesPartial: true,
+    })
   })
 
   it('returns null for missing/malformed payloads and nulls invalid optional fields', () => {
@@ -275,5 +381,36 @@ describe('parseSalesPacePayload', () => {
     expect(parsed?.budgetAccess).toBe(false)
     expect(parsed?.elapsedFraction).toBe(0)
     expect(parsed?.tradingDayStart).toBe('06:00')
+    expect(parsed?.monthToDate).toBeNull()
+  })
+
+  it('tolerates malformed monthToDate blocks and keeps null/garbage amounts nullable', () => {
+    const base = { hourly: [], budgetAccess: true }
+    expect(parseSalesPacePayload({ ...base, monthToDate: 'nope' })?.monthToDate).toBeNull()
+    expect(
+      parseSalesPacePayload({ ...base, monthToDate: { from: 'not-a-date', to: '2026-12-15' } })
+        ?.monthToDate,
+    ).toBeNull()
+    expect(
+      parseSalesPacePayload({ ...base, monthToDate: { from: '2026-12-01' } })?.monthToDate,
+    ).toBeNull()
+
+    const nulls = parseSalesPacePayload({
+      ...base,
+      monthToDate: {
+        from: '2026-12-01',
+        to: '2026-12-15',
+        budgetAmount: null,
+        actualGross: 'x',
+        salesOk: false,
+      },
+    })
+    expect(nulls?.monthToDate).toEqual({
+      from: '2026-12-01',
+      to: '2026-12-15',
+      budgetAmount: null,
+      actualGross: null,
+      salesOk: false,
+    })
   })
 })

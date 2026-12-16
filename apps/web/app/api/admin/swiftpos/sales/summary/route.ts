@@ -6,6 +6,7 @@ import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { clampSwiftPosRefreshMinutes } from '@/lib/dashboard-refresh'
 import {
+  monthStartKeyForTradingDay,
   resolveSwiftPosTradingDayStart,
   swiftPosTradingDayCaption,
   tradingDayKey,
@@ -22,7 +23,9 @@ import {
   type SwiftPosConsumerVenueRow,
 } from '@/lib/swiftpos-source.server'
 import {
+  loadSwiftPosBudgetMonthToDate,
   loadSwiftPosBudgetRevenue,
+  runSwiftPosDaySales,
   runSwiftPosHourSales,
   runSwiftPosLocationSales,
   type SwiftPosLocationSalesFailure,
@@ -66,10 +69,13 @@ function failureResponse(base: Record<string, unknown>, result: SwiftPosLocation
 }
 
 // Today's SwiftPOS sales by location for the dashboard widget (#315), plus an
-// opt-in pace block (#370) when called with `?pace=1`: hourly sales
-// (`groupBy=hour`, separately cached through the same #374 route cache) and
-// today's budgeted REVENUE (local DB, gated by performance.budget.view at the
-// resolved venue). Read-only: SwiftDOSnet GET /api/analytics/sales only.
+// opt-in pace block (#370/#442) when called with `?pace=1`: hourly sales
+// (`groupBy=hour`, separately cached through the same #374 route cache),
+// today's + month-to-date budgeted REVENUE (local DB, gated by
+// performance.budget.view at the resolved venue), and — only when budget
+// access + a month budget exist — one read-only month-to-date sales read
+// (`groupBy=day` over the venue trading-day month range, separately cached,
+// fail-soft). Read-only: SwiftDOSnet GET /api/analytics/sales only.
 // Guards run in order: session → ops.inventory.view → strict venue scope
 // (ALL VENUES is SELECT_VENUE, never the home venue) → grant at the resolved
 // venue → venue locale trading day → identity guard BEFORE the cache.
@@ -224,6 +230,9 @@ export async function GET(req: NextRequest) {
     },
     { force, cacheIf: (entry) => entry.result.ok },
   )
+  // Month-to-date follows the venue-local trading-day date key so pre-06:00 on
+  // the 1st (still the prior trading day) stays in the prior month (#442).
+  const monthFrom = monthStartKeyForTradingDay(date)
   // Budget data is local DB only and gated separately at the resolved venue.
   // A permission or budget read failure never breaks the sales widget — the
   // whole gate degrades to a null budget.
@@ -231,11 +240,14 @@ export async function GET(req: NextRequest) {
     let budgetAccess = false
     try {
       budgetAccess = await canAccessAtVenue(session, venueId, 'performance.budget.view')
-      if (!budgetAccess) return { budgetAccess: false, budget: null }
-      const budget = await loadSwiftPosBudgetRevenue(venueId, date)
-      return { budgetAccess: true, budget }
+      if (!budgetAccess) return { budgetAccess: false, budget: null, monthBudget: null }
+      const [budget, monthBudget] = await Promise.all([
+        loadSwiftPosBudgetRevenue(venueId, date),
+        loadSwiftPosBudgetMonthToDate(venueId, monthFrom, date),
+      ])
+      return { budgetAccess: true, budget, monthBudget }
     } catch {
-      return { budgetAccess, budget: null }
+      return { budgetAccess, budget: null, monthBudget: null }
     }
   })()
 
@@ -298,7 +310,56 @@ export async function GET(req: NextRequest) {
     : hrResult.ok
       ? hrLoaded.value.fetchedAt
       : now.getTime()
-  const cached = locResult.ok ? locLoaded.cached && hrLoaded.cached : hrLoaded.cached
+  let todayCached = locResult.ok ? locLoaded.cached && hrLoaded.cached : hrLoaded.cached
+
+  // Month-to-date actual gross sales (#442): one extra read-only `groupBy=day`
+  // call, issued only for `pace=1` + budget access + a month budget. It fails
+  // soft — a failure or `groupBy` drift only nulls the MTD actual and never
+  // flips today's sales into PARTIAL/ERROR. Cached separately in the same #374
+  // cache (venue + date + range + groupBy + connection fingerprint, ~60 s,
+  // success-only, single-flight, `?refresh=1` bypasses all three reads).
+  let monthSalesActual: number | null = null
+  let monthSalesOk = false
+  let monthSalesPartial = false
+  if (budgetInfo.budgetAccess && budgetInfo.monthBudget) {
+    const monthKey = buildCacheKey({
+      scope: 'swiftpos:sales-summary',
+      venueId,
+      query: { date, from: monthFrom, to: date, groupBy: 'day' },
+      fingerprint,
+    })
+    const monthLoad = await swiftPosSalesCache.getOrLoad(
+      monthKey,
+      SWIFTPOS_SALES_CACHE_TTL_MS,
+      async () => {
+        const result = await runSwiftPosDaySales({
+          connection: linked,
+          from: monthFrom,
+          to: date,
+        })
+        return { result, fetchedAt: Date.now() }
+      },
+      { force, cacheIf: (entry) => entry.result.ok },
+    )
+    todayCached = todayCached && monthLoad.cached
+    const monthResult = monthLoad.value.result
+    if (monthResult.ok) {
+      monthSalesActual = Math.round(monthResult.totals.gross * 100) / 100
+      monthSalesOk = true
+      monthSalesPartial = monthResult.partial
+    }
+  }
+
+  const monthToDate = !budgetInfo.budgetAccess
+    ? null
+    : {
+        from: monthFrom,
+        to: date,
+        budgetAmount: budgetInfo.monthBudget ? budgetInfo.monthBudget.amount : null,
+        actualGross: budgetInfo.monthBudget ? monthSalesActual : null,
+        salesOk: budgetInfo.monthBudget ? monthSalesOk : false,
+        ...(budgetInfo.monthBudget && monthSalesPartial ? { salesPartial: true } : {}),
+      }
 
   const clock = venueLocalClock(now, timezone)
   const nowClock = `${String(clock.hour).padStart(2, '0')}:${String(clock.minute).padStart(2, '0')}`
@@ -307,7 +368,7 @@ export async function GET(req: NextRequest) {
     state: 'OK',
     ...base,
     fetchedAt: new Date(fetchedAt).toISOString(),
-    cached,
+    cached: todayCached,
     rows,
     totals,
     locationOptions,
@@ -326,6 +387,7 @@ export async function GET(req: NextRequest) {
       tradingDayStart,
       budgetAccess: budgetInfo.budgetAccess,
       budget: budgetInfo.budget,
+      monthToDate,
     },
   })
 }

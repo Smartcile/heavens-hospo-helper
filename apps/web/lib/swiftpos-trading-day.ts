@@ -79,6 +79,17 @@ export function addTradingDays(dateKey: string, delta: number): string {
   return new Date(Date.UTC(year, month - 1, day + delta)).toISOString().slice(0, 10)
 }
 
+/**
+ * First day of the calendar month a venue-local trading-day date key belongs
+ * to (#442). Because the key is the trading day, 00:00–06:00 on the 1st (still
+ * the previous day's trading day) stays in the prior month — matching today's
+ * budget-day lookup. Invalid input is returned unchanged.
+ */
+export function monthStartKeyForTradingDay(dateKey: string): string {
+  if (!isTradingDayKey(dateKey)) return dateKey
+  return `${dateKey.slice(0, 8)}01`
+}
+
 /** Convert a `YYYY-MM-DD` key to the UTC-midnight Date Prisma stores for `@db.Date`. */
 export function tradingDayKeyToDate(key: string): Date {
   return new Date(`${key}T00:00:00.000Z`)

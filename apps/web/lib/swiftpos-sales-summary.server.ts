@@ -46,16 +46,17 @@ export type SwiftPosLocationSalesResult =
 
 async function runSwiftPosGroupedSales(options: {
   connection: SwiftPosConnection
-  date: string
-  groupBy: 'location' | 'hour'
+  from: string
+  to: string
+  groupBy: 'location' | 'hour' | 'day'
 }): Promise<SwiftPosLocationSalesResult> {
   const startedAt = Date.now()
   let parsed: SwiftPosGroupedSalesReport
   try {
     parsed = await fetchGroupedSales(options.connection, {
       groupBy: options.groupBy,
-      from: options.date,
-      to: options.date,
+      from: options.from,
+      to: options.to,
     })
   } catch (error) {
     if (isSwiftPosAuthFailure(error)) {
@@ -103,7 +104,12 @@ export async function runSwiftPosLocationSales(options: {
   connection: SwiftPosConnection
   date: string
 }): Promise<SwiftPosLocationSalesResult> {
-  return runSwiftPosGroupedSales({ ...options, groupBy: 'location' })
+  return runSwiftPosGroupedSales({
+    connection: options.connection,
+    groupBy: 'location',
+    from: options.date,
+    to: options.date,
+  })
 }
 
 /**
@@ -116,7 +122,31 @@ export async function runSwiftPosHourSales(options: {
   connection: SwiftPosConnection
   date: string
 }): Promise<SwiftPosLocationSalesResult> {
-  return runSwiftPosGroupedSales({ ...options, groupBy: 'hour' })
+  return runSwiftPosGroupedSales({
+    connection: options.connection,
+    groupBy: 'hour',
+    from: options.date,
+    to: options.date,
+  })
+}
+
+/**
+ * Read day-grouped sales over a date range for the month-to-date budget block
+ * (#442). Same guards/error mapping as the location/hour reads: vendor `totals`
+ * win, and a response whose `groupBy` is not `day` is refused rather than
+ * summed. Read-only — no vendor writes.
+ */
+export async function runSwiftPosDaySales(options: {
+  connection: SwiftPosConnection
+  from: string
+  to: string
+}): Promise<SwiftPosLocationSalesResult> {
+  return runSwiftPosGroupedSales({
+    connection: options.connection,
+    groupBy: 'day',
+    from: options.from,
+    to: options.to,
+  })
 }
 
 export interface SwiftPosBudgetRevenue {
@@ -152,4 +182,49 @@ export async function loadSwiftPosBudgetRevenue(
     if (allocation.category.name.toUpperCase() === 'REVENUE') amount += allocation.amount
   }
   return { date: dateKey, amount: Math.round(amount * 100) / 100 }
+}
+
+export interface SwiftPosBudgetMonthToDate {
+  from: string
+  to: string
+  amount: number
+}
+
+/**
+ * Month-to-date budgeted REVENUE for one venue (#442): the sum of live REVENUE
+ * allocations across every BudgetDay from `fromKey` to `toKey` inclusive, both
+ * venue-local trading-day keys. Same venue/live-category scoping as
+ * `loadSwiftPosBudgetRevenue`; closed (`isWorkingDay: false`) days count as $0.
+ * Returns null when the venue has no budget days in the range at all (distinct
+ * from a real $0 / all-closed month). Missing days are simply not extrapolated.
+ */
+export async function loadSwiftPosBudgetMonthToDate(
+  venueId: string,
+  fromKey: string,
+  toKey: string,
+): Promise<SwiftPosBudgetMonthToDate | null> {
+  const days = await prisma.budgetDay.findMany({
+    where: {
+      date: {
+        gte: tradingDayKeyToDate(fromKey),
+        lte: tradingDayKeyToDate(toKey),
+      },
+      period: { venueId, deletedAt: null },
+    },
+    include: {
+      allocations: {
+        where: { category: { deletedAt: null } },
+        include: { category: { select: { name: true } } },
+      },
+    },
+  })
+  if (days.length === 0) return null
+  let amount = 0
+  for (const day of days) {
+    if (!day.isWorkingDay) continue
+    for (const allocation of day.allocations) {
+      if (allocation.category.name.toUpperCase() === 'REVENUE') amount += allocation.amount
+    }
+  }
+  return { from: fromKey, to: toKey, amount: Math.round(amount * 100) / 100 }
 }

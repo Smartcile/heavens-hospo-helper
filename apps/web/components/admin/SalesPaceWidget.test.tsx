@@ -21,6 +21,13 @@ function pace(overrides: Partial<SalesPacePayload> = {}): SalesPacePayload {
     tradingDayStart: '06:00',
     budgetAccess: true,
     budget: { date: '2026-12-15', amount: 8000 },
+    monthToDate: {
+      from: '2026-12-01',
+      to: '2026-12-15',
+      budgetAmount: 20000,
+      actualGross: 9500,
+      salesOk: true,
+    },
     ...overrides,
   }
 }
@@ -80,18 +87,167 @@ describe('SalesPaceWidget — OK state', () => {
     expect(screen.getByText(/50% ELAPSED AS OF 12:00/)).toBeTruthy()
     expect(screen.getByText('LAST UPDATED 01:05')).toBeTruthy()
     expect(screen.getByText('COMPLETE')).toBeTruthy()
-    expect(screen.getByText('$5000.00')).toBeTruthy()
+    // Gross summary + TODAY — BUDGET ACHIEVEMENT actual sales share today's gross.
+    expect(screen.getAllByText('$5000.00')).toHaveLength(2)
     expect(screen.getByText('$4347.83')).toBeTruthy()
     expect(screen.getByText('100')).toBeTruthy()
     expect(screen.getByText('$50.00')).toBeTruthy()
 
     expect(screen.getByText('BUDGET')).toBeTruthy()
-    expect(screen.getByText('$8000.00')).toBeTruthy()
+    expect(screen.getAllByText('$8000.00')).toHaveLength(2)
     expect(screen.getByText('EXPECTED TO DATE')).toBeTruthy()
     expect(screen.getByText('$4000.00')).toBeTruthy()
     expect(screen.getByText('AHEAD')).toBeTruthy()
     expect(screen.getByText('+$1000.00 (+25.0%)')).toBeTruthy()
-    expect(screen.getByText('62.5%')).toBeTruthy()
+    expect(screen.getByText('BUDGET ACHIEVED')).toBeTruthy()
+    expect(screen.queryByText('BUDGET USED')).toBeNull()
+    expect(screen.getAllByText('62.5%')).toHaveLength(2)
+
+    // Today's full-budget achievement block.
+    expect(screen.getByText('TODAY — BUDGET ACHIEVEMENT')).toBeTruthy()
+    expect(screen.getByText("TODAY'S BUDGET")).toBeTruthy()
+    expect(screen.getByText('-$3000.00')).toBeTruthy()
+    expect(screen.getAllByText('VARIANCE')).toHaveLength(3)
+
+    // Month-to-date block.
+    expect(screen.getByText('MONTH TO DATE')).toBeTruthy()
+    expect(screen.getByText('1 DEC – 15 DEC')).toBeTruthy()
+    expect(screen.getByText('MONTH TO DATE FOLLOWS THE SAME VENUE TRADING-DAY RANGE AS TODAY.')).toBeTruthy()
+    expect(screen.getByText('BUDGET TO DATE')).toBeTruthy()
+    expect(screen.getByText('$20000.00')).toBeTruthy()
+    expect(screen.getByText('$9500.00')).toBeTruthy()
+    expect(screen.getByText('-$10500.00')).toBeTruthy()
+    expect(screen.getByText('47.5%')).toBeTruthy()
+    expect(screen.getAllByText('ACTUAL SALES')).toHaveLength(2)
+    expect(screen.getAllByText('ACHIEVED')).toHaveLength(2)
+  })
+
+  it('colours today and month-to-date variance by achievement sign', () => {
+    renderOk({
+      totals: {
+        gross: 9000,
+        net: 7826.09,
+        gst: 1173.91,
+        receipts: 100,
+        qty: 120,
+        avg: 90,
+      },
+      pace: pace({
+        budget: { date: '2026-12-15', amount: 8000 },
+        monthToDate: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          budgetAmount: 8000,
+          actualGross: 9500,
+          salesOk: true,
+        },
+      }),
+    })
+    // Today: 9000 vs 8000 → +1000 above budget; pace variance is +5000.
+    expect(screen.getByText('+$1000.00').className).toContain('text-success')
+    // MTD: 9500 vs 8000 → +1500 above budget.
+    expect(screen.getByText('+$1500.00').className).toContain('text-success')
+    expect(screen.getAllByText('112.5%')).toHaveLength(2)
+    expect(screen.getByText('118.8%')).toBeTruthy()
+  })
+
+  it('shows negative achievement variance in danger colour', () => {
+    renderOk()
+    expect(screen.getByText('-$3000.00').className).toContain('text-danger')
+    expect(screen.getByText('-$10500.00').className).toContain('text-danger')
+  })
+
+  it('shows ZERO BUDGET achievement values without percentages on a zero-budget day', () => {
+    renderOk({ pace: pace({ budget: { date: '2026-12-15', amount: 0 } }) })
+    expect(screen.getByText('ZERO BUDGET')).toBeTruthy()
+    expect(screen.getByText('ZERO BUDGET FOR THIS DAY — NO PACE TO COMPARE.')).toBeTruthy()
+    // Both pace and today achievement show variance = actual (+$5000.00).
+    expect(screen.getAllByText('+$5000.00')).toHaveLength(2)
+    // Pace budget, expected-to-date and today's budget are all $0.00.
+    expect(screen.getAllByText('$0.00')).toHaveLength(3)
+    expect(screen.getByText('$20000.00')).toBeTruthy()
+  })
+
+  it('handles a zero-budget month with variance = actual and no achieved percentage', () => {
+    renderOk({
+      pace: pace({
+        monthToDate: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          budgetAmount: 0,
+          actualGross: 9500,
+          salesOk: true,
+        },
+      }),
+    })
+    expect(screen.getByText('$0.00')).toBeTruthy()
+    expect(screen.getByText('+$9500.00').className).toContain('text-success')
+    expect(screen.getByText('—')).toBeTruthy()
+  })
+
+  it('shows NO MONTH BUDGET SET when the month has no budget days', () => {
+    renderOk({
+      pace: pace({
+        monthToDate: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          budgetAmount: null,
+          actualGross: null,
+          salesOk: false,
+        },
+      }),
+    })
+    expect(screen.getByText('MONTH TO DATE')).toBeTruthy()
+    expect(screen.getByText('NO MONTH BUDGET SET.')).toBeTruthy()
+    expect(screen.queryByText('BUDGET TO DATE')).toBeNull()
+    // Today's budget achievement still renders.
+    expect(screen.getByText('TODAY — BUDGET ACHIEVEMENT')).toBeTruthy()
+  })
+
+  it('shows the month-to-date block even when today has no budget day', () => {
+    renderOk({ pace: pace({ budget: null, budgetAccess: true }) })
+    expect(screen.getByText('NO BUDGET SET FOR 2026-12-15.')).toBeTruthy()
+    expect(screen.queryByText('TODAY — BUDGET ACHIEVEMENT')).toBeNull()
+    expect(screen.getByText('MONTH TO DATE')).toBeTruthy()
+    expect(screen.getByText('$20000.00')).toBeTruthy()
+    expect(screen.getByText('-$10500.00')).toBeTruthy()
+  })
+
+  it('keeps a month-to-date sales failure local instead of flipping the widget to PARTIAL', () => {
+    renderOk({
+      pace: pace({
+        monthToDate: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          budgetAmount: 20000,
+          actualGross: null,
+          salesOk: false,
+        },
+      }),
+    })
+    expect(screen.getByText('COMPLETE')).toBeTruthy()
+    expect(screen.queryByText('PARTIAL')).toBeNull()
+    expect(screen.getByText('MONTH-TO-DATE SALES UNAVAILABLE — PRESS REFRESH TO RETRY.')).toBeTruthy()
+    expect(screen.getByText('$20000.00')).toBeTruthy()
+    expect(screen.getAllByText('$5000.00')).toHaveLength(2)
+  })
+
+  it('notes a partial month-to-date vendor total', () => {
+    renderOk({
+      pace: pace({
+        monthToDate: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          budgetAmount: 20000,
+          actualGross: 9500,
+          salesOk: true,
+          salesPartial: true,
+        },
+      }),
+    })
+    expect(
+      screen.getByText('MONTH-TO-DATE SALES MAY BE INCOMPLETE — THE POS RETURNED ITS ROW LIMIT.'),
+    ).toBeTruthy()
   })
 
   it('renders the 24-hour series with the current hour highlighted', () => {
@@ -139,10 +295,12 @@ describe('SalesPaceWidget — OK state', () => {
   })
 
   it('shows NO BUDGET ACCESS when the budget permission is missing', () => {
-    renderOk({ pace: pace({ budget: null, budgetAccess: false }) })
-    expect(screen.getByText('NO BUDGET ACCESS — NEEDS THE BUDGET VIEW PERMISSION.')).toBeTruthy()
+    renderOk({ pace: pace({ budget: null, budgetAccess: false, monthToDate: null }) })
+    expect(screen.getAllByText('NO BUDGET ACCESS — NEEDS THE BUDGET VIEW PERMISSION.')).toHaveLength(1)
     expect(screen.queryByText('$8000.00')).toBeNull()
     expect(screen.queryByText('EXPECTED TO DATE')).toBeNull()
+    expect(screen.queryByText('TODAY — BUDGET ACHIEVEMENT')).toBeNull()
+    expect(screen.queryByText('MONTH TO DATE')).toBeNull()
     // Sales totals still render.
     expect(screen.getByText('$5000.00')).toBeTruthy()
   })
@@ -156,7 +314,7 @@ describe('SalesPaceWidget — OK state', () => {
     expect(screen.getAllByText('PARTIAL').length).toBeGreaterThan(0)
     expect(screen.getByText('PARTIAL — HOURLY TREND UNAVAILABLE.')).toBeTruthy()
     expect(screen.queryByRole('img', { name: 'HOURLY SALES' })).toBeNull()
-    expect(screen.getByText('$5000.00')).toBeTruthy()
+    expect(screen.getAllByText('$5000.00').length).toBeGreaterThan(0)
   })
 
   it('flags location-partial totals from the hourly report', () => {
@@ -192,7 +350,7 @@ describe('SalesPaceWidget — OK state', () => {
 
   it('keeps the last good data and shows one consolidated refresh-failed warning after a later error', () => {
     renderOk({}, { error: 'HTTP 502' })
-    expect(screen.getByText('$5000.00')).toBeTruthy()
+    expect(screen.getAllByText('$5000.00')).toHaveLength(2)
     expect(screen.getByText('REFRESH FAILED — SHOWING 01:05 DATA')).toBeTruthy()
     expect(screen.getAllByText(/REFRESH FAILED/)).toHaveLength(1)
     expect(screen.queryByText(/REFRESH FAILED — HTTP 502/)).toBeNull()

@@ -9,6 +9,7 @@ import {
   isTradingDayKey,
   isValidSwiftPosTime,
   lastCompletedTradingDayKey,
+  monthStartKeyForTradingDay,
   nextMissingTradingDay,
   normaliseSwiftPosSalesPullTime,
   normaliseSwiftPosTradingDayStart,
@@ -197,6 +198,22 @@ describe('date key helpers', () => {
     expect(addTradingDays('2026-03-01', -1)).toBe('2026-02-28')
     expect(addTradingDays('2028-03-01', -1)).toBe('2028-02-29')
     expect(addTradingDays('2026-12-31', 1)).toBe('2027-01-01')
+  })
+
+  it('derives the month start from a trading-day key, staying in the prior month before 06:00 on the 1st', () => {
+    expect(monthStartKeyForTradingDay('2026-12-15')).toBe('2026-12-01')
+    expect(monthStartKeyForTradingDay('2026-01-05')).toBe('2026-01-01')
+    expect(monthStartKeyForTradingDay('2026-12-01')).toBe('2026-12-01')
+    expect(monthStartKeyForTradingDay('2026-12-31')).toBe('2026-12-01')
+    // 05:00 local on 1 Jan 2026 (NZDT) is still the 2025-12-31 trading day.
+    const tradingKey = tradingDayKey(new Date('2025-12-31T16:00:00Z'), TZ, '06:00')
+    expect(tradingKey).toBe('2025-12-31')
+    expect(monthStartKeyForTradingDay(tradingKey)).toBe('2025-12-01')
+    // From 06:00 local on the 1st it is the new month.
+    expect(
+      monthStartKeyForTradingDay(tradingDayKey(new Date('2025-12-31T17:00:00Z'), TZ, '06:00')),
+    ).toBe('2026-01-01')
+    expect(monthStartKeyForTradingDay('nope')).toBe('nope')
   })
 
   it('round-trips @db.Date values and validates keys', () => {
