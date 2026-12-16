@@ -678,9 +678,19 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   variance $ and %, AHEAD / BEHIND / ON TRACK (±5% band), a real zero budget is
   `ZERO BUDGET`, a missing budget day shows `NO BUDGET SET`, and a viewer
   without `performance.budget.view` sees `NO BUDGET ACCESS` with sales still
-  shown. Also renders the vendor `groupBy=hour` intraday series as 24 bars with
-  the current venue-local hour highlighted, plus COMPLETE / PARTIAL / TRUNCATED
-  and LAST UPDATED. The budget read is local DB only, scoped to
+  shown. The pace block's percentage is labelled **`BUDGET ACHIEVED`** (#442;
+  these are revenue targets to achieve, not costs used). Alongside the pace
+  block the card shows **TODAY — BUDGET ACHIEVEMENT** (today's full budget,
+  actual sales, signed variance coloured above/below, % achieved) and **MONTH TO
+  DATE** (range caption e.g. `1 DEC – 15 DEC`, budget to date, actual sales,
+  signed variance, % achieved; `NO MONTH BUDGET SET` without month days; a
+  zero-budget month shows variance = actual and `—`; a month-to-date sales
+  failure shows a local `MONTH-TO-DATE SALES UNAVAILABLE` note without flipping
+  the widget to PARTIAL). Month-to-date follows the venue-local **trading-day**
+  date key so pre-06:00 on the 1st stays in the prior month. Also renders the
+  vendor `groupBy=hour` intraday series as 24 bars with the current
+  venue-local hour highlighted, plus COMPLETE / PARTIAL / TRUNCATED and LAST
+  UPDATED. The budget reads are local DB only, scoped to
   `period: { venueId, deletedAt: null }` and live `REVENUE` categories; no
   schema change and no SwiftPOS writes.
 - **Route extension `GET /api/admin/swiftpos/sales/summary?pace=1`**: same
@@ -692,18 +702,34 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   hourly `groupBy` contract drift) returns 200 `OK` with `partial: true` and
   the available half — location failure falls back to hourly vendor totals with
   empty location rows; only both failing maps to `AUTH_FAILED`/`ERROR`/502.
-  Response adds `pace: { hourly, hourTruncated, hourPartial, hourOk,
-  locationPartial, currentHour, nowClock, elapsedFraction, tradingDayStart,
-  budgetAccess, budget }`.
+  When the viewer has `performance.budget.view` **and** a month budget exists,
+  one extra read-only `GET /api/analytics/sales?groupBy=day&from=<monthStart>&to=<tradingDay>`
+  call supplies month-to-date actual gross, cached separately in the same ~60 s
+  cache (key = venue + date + `{ from, to, groupBy: 'day' }` + fingerprint,
+  success-only, `?refresh=1` bypasses all three). MTD failure / `groupBy` drift
+  only sets `monthToDate.actualGross: null, salesOk: false` (never ERROR/PARTIAL
+  for the widget, no top-level `complete`/`partial` change). Response adds
+  `pace: { hourly, hourTruncated, hourPartial, hourOk, locationPartial,
+  currentHour, nowClock, elapsedFraction, tradingDayStart, budgetAccess,
+  budget, monthToDate }` where `monthToDate` is
+  `{ from, to, budgetAmount, actualGross, salesOk, salesPartial? } | null`.
 - **`lib/sales-pace.ts`** (pure, Prisma-free, client-safe): `computeSalesPace`
-  (budget null/zero/ahead/behind/on-track, ±5% band, elapsed clamp),
+  (budget null/zero/ahead/behind/on-track, ±5% band, elapsed clamp,
+  `budgetAchievedPercent`), `computeBudgetAchievement` (full-budget
+  achievement for today and month-to-date: actual, budget, variance,
+  variancePercent, achievedPercent, remaining, NO_BUDGET/ZERO_BUDGET rules),
+  `monthToDateCaption` (`1 DEC – 15 DEC`),
   `tradingDayElapsedFraction(now, tz, start)` (injectable clock),
   `buildHourlySalesSeries` / `parseHourBucket` (24 buckets 00..23, tolerant
   `6`/`06`/`06:00`/range keys, duplicate hours summed, current hour flagged)
-  and `parseSalesPacePayload`. `lib/swiftpos-sales-summary.ts` parses the
+  and `parseSalesPacePayload` (tolerant `monthToDate` → null when
+  absent/malformed). `lib/swiftpos-trading-day.ts` exports
+  `monthStartKeyForTradingDay`. `lib/swiftpos-sales-summary.ts` parses the
   optional `pace` block; `lib/swiftpos-sales-summary.server.ts` adds
-  `runSwiftPosHourSales` and `loadSwiftPosBudgetRevenue` (venue-scoped budget
-  query, never the roster-metrics unscoped variant). `SalesPaceWidget` is
+  `runSwiftPosHourSales`, `runSwiftPosDaySales` and
+  `loadSwiftPosBudgetRevenue` / `loadSwiftPosBudgetMonthToDate` (venue-scoped
+  budget queries, never the roster-metrics unscoped variant; closed days count
+  $0, null when no budget days exist). `SalesPaceWidget` is
   wired into the #374 coordinator as its own non-blocking source on the
   venue's `swiftPosSalesRefreshMinutes` cadence (paused when hidden, manual
   REFRESH sends `?pace=1&refresh=1`, last-good data retained on failure) and

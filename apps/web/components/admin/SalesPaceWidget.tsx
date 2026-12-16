@@ -1,6 +1,6 @@
 'use client'
 
-// Dashboard SALES VS BUDGET widget (#370). Purely presentational: the
+// Dashboard SALES VS BUDGET widget (#370/#442). Purely presentational: the
 // DashboardClient #374 coordinator fetches
 // `GET /api/admin/swiftpos/sales/summary?pace=1` on the venue's configured
 // refresh cadence (paused when hidden; manual REFRESH sends `&refresh=1`),
@@ -8,11 +8,13 @@
 //
 // Shows today's SwiftPOS gross/net/receipts/avg, the day's budgeted REVENUE
 // paced linearly across the venue trading day (assumption stated in the card),
+// today's full-budget achievement, the month-to-date budget vs actual block
+// (month-to-date sales share the same venue trading-day date range as today),
 // the intraday hourly chart with the current venue-local hour highlighted, and
-// COMPLETE / PARTIAL / TRUNCATED + LAST UPDATED. The budget block renders only
+// COMPLETE / PARTIAL / TRUNCATED + LAST UPDATED. The budget blocks render only
 // when the server returns budget access (`performance.budget.view` at the
 // venue); the hourly block degrades to a PARTIAL note when the hourly read
-// failed.
+// failed, and a month-to-date sales failure stays a local note (never PARTIAL).
 
 import type { ReactNode } from 'react'
 import Link from 'next/link'
@@ -22,7 +24,9 @@ import { formatClockTime, formatRefreshFailed } from '@/lib/dashboard-refresh'
 import {
   SALES_PACE_ASSUMPTION,
   buildHourlySalesSeries,
+  computeBudgetAchievement,
   computeSalesPace,
+  monthToDateCaption,
   type SalesPaceStatus,
 } from '@/lib/sales-pace'
 import {
@@ -148,6 +152,18 @@ function paceBadgeLabel(status: SalesPaceStatus): string {
   return status === 'ON_TRACK' ? 'ON TRACK' : status === 'ZERO_BUDGET' ? 'ZERO BUDGET' : status === 'NO_BUDGET' ? 'NO BUDGET' : status
 }
 
+function achievementVarianceClass(variance: number | null | undefined): string {
+  if (typeof variance !== 'number' || !Number.isFinite(variance)) return 'text-white'
+  if (variance > 0) return 'text-success'
+  if (variance < 0) return 'text-danger'
+  return 'text-white'
+}
+
+function achievementPercentLabel(achievedPercent: number | null | undefined): string {
+  if (typeof achievedPercent !== 'number' || !Number.isFinite(achievedPercent)) return '—'
+  return `${achievedPercent.toFixed(1)}%`
+}
+
 export function SalesPaceWidget({
   result,
   error,
@@ -243,6 +259,24 @@ export function SalesPaceWidget({
           actualGross: view.totals.gross,
           budgetAmount: pace.budget.amount,
           elapsedFraction: pace.elapsedFraction,
+        })
+      : null
+  const todayAchievement =
+    pace && pace.budgetAccess && pace.budget
+      ? computeBudgetAchievement({
+          actualGross: view.totals.gross,
+          budgetAmount: pace.budget.amount,
+        })
+      : null
+  const monthToDate = pace && pace.budgetAccess ? pace.monthToDate : null
+  const monthAchievement =
+    monthToDate &&
+    monthToDate.budgetAmount !== null &&
+    monthToDate.salesOk &&
+    monthToDate.actualGross !== null
+      ? computeBudgetAchievement({
+          actualGross: monthToDate.actualGross,
+          budgetAmount: monthToDate.budgetAmount,
         })
       : null
   const elapsedPercent = pace ? Math.round(pace.elapsedFraction * 100) : 0
@@ -358,10 +392,10 @@ export function SalesPaceWidget({
                   </div>
                 </div>
                 <div>
-                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">BUDGET USED</div>
+                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">BUDGET ACHIEVED</div>
                   <div className="font-mono text-sm text-white font-bold">
-                    {paceResult.budgetUsedPercent !== null
-                      ? `${paceResult.budgetUsedPercent.toFixed(1)}%`
+                    {paceResult.budgetAchievedPercent !== null
+                      ? `${paceResult.budgetAchievedPercent.toFixed(1)}%`
                       : '—'}
                   </div>
                 </div>
@@ -369,6 +403,108 @@ export function SalesPaceWidget({
               {paceResult.status === 'ZERO_BUDGET' && (
                 <p className="font-mono text-2xs uppercase text-grey-light">
                   ZERO BUDGET FOR THIS DAY — NO PACE TO COMPARE.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {pace && todayAchievement && (
+        <div className="border border-grey-mid p-3 space-y-2">
+          <span className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+            TODAY — BUDGET ACHIEVEMENT
+          </span>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div>
+              <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">
+                TODAY&apos;S BUDGET
+              </div>
+              <div className="font-mono text-sm text-white font-bold">
+                {money(todayAchievement.budget)}
+              </div>
+            </div>
+            <div>
+              <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">ACTUAL SALES</div>
+              <div className="font-mono text-sm text-white font-bold">
+                {money(todayAchievement.actual)}
+              </div>
+            </div>
+            <div>
+              <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">VARIANCE</div>
+              <div
+                className={`font-mono text-sm font-bold ${achievementVarianceClass(todayAchievement.variance)}`}
+              >
+                {signedMoney(todayAchievement.variance)}
+              </div>
+            </div>
+            <div>
+              <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">ACHIEVED</div>
+              <div className="font-mono text-sm text-white font-bold">
+                {achievementPercentLabel(todayAchievement.achievedPercent)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pace && monthToDate && (
+        <div className="border border-grey-mid p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+              MONTH TO DATE
+            </span>
+            <span className="font-mono text-2xs uppercase text-grey-light">
+              {monthToDateCaption(monthToDate.from, monthToDate.to)}
+            </span>
+          </div>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            MONTH TO DATE FOLLOWS THE SAME VENUE TRADING-DAY RANGE AS TODAY.
+          </p>
+          {monthToDate.budgetAmount === null ? (
+            <p className="font-mono text-2xs uppercase text-grey-light">NO MONTH BUDGET SET.</p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div>
+                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">
+                    BUDGET TO DATE
+                  </div>
+                  <div className="font-mono text-sm text-white font-bold">
+                    {money(monthToDate.budgetAmount)}
+                  </div>
+                </div>
+                <div>
+                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">
+                    ACTUAL SALES
+                  </div>
+                  <div className="font-mono text-sm text-white font-bold">
+                    {money(monthAchievement?.actual ?? monthToDate.actualGross)}
+                  </div>
+                </div>
+                <div>
+                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">VARIANCE</div>
+                  <div
+                    className={`font-mono text-sm font-bold ${achievementVarianceClass(monthAchievement?.variance)}`}
+                  >
+                    {signedMoney(monthAchievement?.variance)}
+                  </div>
+                </div>
+                <div>
+                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">ACHIEVED</div>
+                  <div className="font-mono text-sm text-white font-bold">
+                    {achievementPercentLabel(monthAchievement?.achievedPercent)}
+                  </div>
+                </div>
+              </div>
+              {!monthAchievement && (
+                <p className="font-mono text-2xs uppercase text-warning">
+                  MONTH-TO-DATE SALES UNAVAILABLE — PRESS REFRESH TO RETRY.
+                </p>
+              )}
+              {monthAchievement && monthToDate.salesPartial && (
+                <p className="font-mono text-2xs uppercase text-warning">
+                  MONTH-TO-DATE SALES MAY BE INCOMPLETE — THE POS RETURNED ITS ROW LIMIT.
                 </p>
               )}
             </>

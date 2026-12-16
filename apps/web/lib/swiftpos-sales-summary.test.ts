@@ -169,6 +169,59 @@ describe('parseSalesSummaryResponse', () => {
       expect(withPace.view.pace?.budget).toEqual({ date: '2026-12-15', amount: 4000 })
       expect(withPace.view.pace?.elapsedFraction).toBe(0.25)
       expect(withPace.view.pace?.currentHour).toBe(12)
+      // Legacy payloads without monthToDate parse to null (#442).
+      expect(withPace.view.pace?.monthToDate).toBeNull()
+    }
+  })
+
+  it('parses the additive monthToDate block and tolerates malformed values (#442)', () => {
+    const withMonth = parseSalesSummaryResponse(200, {
+      state: 'OK',
+      ...VIEW,
+      pace: {
+        hourly: [],
+        hourTruncated: false,
+        hourPartial: false,
+        hourOk: true,
+        locationPartial: false,
+        currentHour: 12,
+        nowClock: '12:30',
+        elapsedFraction: 0.25,
+        tradingDayStart: '06:00',
+        budgetAccess: true,
+        budget: { date: '2026-12-15', amount: 4000 },
+        monthToDate: {
+          from: '2026-12-01',
+          to: '2026-12-15',
+          budgetAmount: 20000.555,
+          actualGross: 9500,
+          salesOk: true,
+        },
+      },
+    })
+    expect(withMonth.status).toBe('OK')
+    if (withMonth.status === 'OK') {
+      expect(withMonth.view.pace?.monthToDate).toEqual({
+        from: '2026-12-01',
+        to: '2026-12-15',
+        budgetAmount: 20000.56,
+        actualGross: 9500,
+        salesOk: true,
+      })
+    }
+
+    const malformed = parseSalesSummaryResponse(200, {
+      state: 'OK',
+      ...VIEW,
+      pace: {
+        hourly: [],
+        budgetAccess: true,
+        monthToDate: { from: 'oops', to: '2026-12-15' },
+      },
+    })
+    expect(malformed.status).toBe('OK')
+    if (malformed.status === 'OK') {
+      expect(malformed.view.pace?.monthToDate).toBeNull()
     }
   })
 
