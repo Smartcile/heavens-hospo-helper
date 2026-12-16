@@ -185,54 +185,94 @@ export function WeatherWeekStrip({
   weather,
   days,
   todayKey,
+  nameColumnWidth,
+  minDayColumnWidth,
 }: {
   weather: WeatherStripData | null
   days: string[]
   todayKey?: string
+  /**
+   * Aligned mode (#446): width (px) of the leading staff-name/team gutter cell.
+   * When both column widths are supplied the strip renders as a full-width row
+   * using the host grid's exact column template so each cell sits above its day.
+   */
+  nameColumnWidth?: number
+  /** Aligned mode: minimum width (px) of each day column. */
+  minDayColumnWidth?: number
 }) {
   if (!weather || !weather.configured || weather.days.length === 0) return null
+
+  const label = (
+    <span className="font-mono text-xs uppercase tracking-wider text-grey-light">
+      WEATHER{weather.venue.locationLabel ? ` · ${weather.venue.locationLabel}` : ''}
+    </span>
+  )
+  const hint = (
+    <span className="font-mono text-2xs uppercase text-grey-light">
+      {weather.stale ? `CACHED — ${formatUpdatedAgo(weather.fetchedAt)}` : 'ARROW POINTS WHERE THE WIND BLOWS TO'}
+    </span>
+  )
+
+  const renderDay = (key: string, aligned: boolean) => {
+    const summary = weather.days.find((d) => d.day.date === key)
+    const fc = summary?.day
+    return (
+      <div
+        key={key}
+        className={`px-2 py-1.5 border-r ${aligned ? 'border-b' : 'last:border-r-0'} border-grey-mid ${key === todayKey ? 'border-l-2 border-l-accent' : ''}`}
+      >
+        <div className="font-mono text-2xs uppercase text-grey-light">{shortDay(key)}</div>
+        {fc ? (
+          <>
+            <div className="font-mono text-xs text-white">
+              <span aria-hidden="true">{fc.icon}</span> {tempRange(fc)}
+            </div>
+            <div className="font-mono text-2xs text-grey-light" title={windTitle(fc)}>
+              <span className="text-white" aria-hidden="true">{fc.windArrowGlyph ?? '·'}</span>{' '}
+              {fc.windDirection ?? '—'} {fc.windSpeedMaxKph === null ? '—' : Math.round(fc.windSpeedMaxKph)} KM/H
+            </div>
+            <div className="font-mono text-2xs text-grey-light">RAIN {fc.precipitationProbability ?? 0}%</div>
+            {summary?.verdict && (
+              <div className={`font-mono text-2xs uppercase ${summary.verdict === 'BAD' ? 'text-danger' : 'text-success'}`}>
+                {verdictLabel(summary.verdict)}
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="font-mono text-2xs text-grey-light">—</div>
+        )}
+      </div>
+    )
+  }
+
+  if (nameColumnWidth !== undefined && minDayColumnWidth !== undefined) {
+    return (
+      <div className="bg-grey-dark/30" style={{ gridColumn: '1 / -1' }}>
+        <div
+          className="grid"
+          style={{
+            gridTemplateColumns: `${nameColumnWidth}px repeat(${days.length}, minmax(${minDayColumnWidth}px, 1fr))`,
+            minWidth: nameColumnWidth + days.length * minDayColumnWidth,
+          }}
+        >
+          <div className="px-2 py-1.5 border-r border-b border-grey-mid min-w-0">
+            <div className="truncate">{label}</div>
+            <div className="truncate">{hint}</div>
+          </div>
+          {days.map((key) => renderDay(key, true))}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="border border-grey-mid bg-grey-dark/30">
       <div className="px-3 py-1.5 border-b border-grey-mid flex items-center justify-between">
-        <span className="font-mono text-xs uppercase tracking-wider text-grey-light">
-          WEATHER{weather.venue.locationLabel ? ` · ${weather.venue.locationLabel}` : ''}
-        </span>
-        <span className="font-mono text-2xs uppercase text-grey-light">
-          {weather.stale ? `CACHED — ${formatUpdatedAgo(weather.fetchedAt)}` : 'ARROW POINTS WHERE THE WIND BLOWS TO'}
-        </span>
+        {label}
+        {hint}
       </div>
       <div className={days.length === 1 ? 'grid grid-cols-1' : 'grid grid-cols-7'}>
-        {days.map((key) => {
-          const summary = weather.days.find((d) => d.day.date === key)
-          const fc = summary?.day
-          return (
-            <div
-              key={key}
-              className={`px-2 py-1.5 border-r last:border-r-0 border-grey-mid ${key === todayKey ? 'border-l-2 border-l-accent' : ''}`}
-            >
-              <div className="font-mono text-2xs uppercase text-grey-light">{shortDay(key)}</div>
-              {fc ? (
-                <>
-                  <div className="font-mono text-xs text-white">
-                    <span aria-hidden="true">{fc.icon}</span> {tempRange(fc)}
-                  </div>
-                  <div className="font-mono text-2xs text-grey-light" title={windTitle(fc)}>
-                    <span className="text-white" aria-hidden="true">{fc.windArrowGlyph ?? '·'}</span>{' '}
-                    {fc.windDirection ?? '—'} {fc.windSpeedMaxKph === null ? '—' : Math.round(fc.windSpeedMaxKph)} KM/H
-                  </div>
-                  <div className="font-mono text-2xs text-grey-light">RAIN {fc.precipitationProbability ?? 0}%</div>
-                  {summary?.verdict && (
-                    <div className={`font-mono text-2xs uppercase ${summary.verdict === 'BAD' ? 'text-danger' : 'text-success'}`}>
-                      {verdictLabel(summary.verdict)}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="font-mono text-2xs text-grey-light">—</div>
-              )}
-            </div>
-          )
-        })}
+        {days.map((key) => renderDay(key, false))}
       </div>
     </div>
   )

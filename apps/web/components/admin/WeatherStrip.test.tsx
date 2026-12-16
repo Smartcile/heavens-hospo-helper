@@ -158,3 +158,62 @@ describe('WeatherWeekStrip (roster)', () => {
     expect(container).toBeEmptyDOMElement()
   })
 })
+
+describe('WeatherWeekStrip aligned mode', () => {
+  const days = ['2026-12-01', '2026-12-02', '2026-12-03']
+
+  it('renders a gutter cell and one cell per day using the host grid template', () => {
+    const weather = data([
+      stripDay({ day: forecast({ date: '2026-12-01', tempMinC: 10, tempMaxC: 20 }), verdict: 'BAD' }),
+      stripDay({ day: forecast({ date: '2026-12-02', tempMinC: 11, tempMaxC: 21 }), verdict: null }),
+    ])
+    const { container } = render(
+      <WeatherWeekStrip
+        weather={weather}
+        days={days}
+        todayKey="2026-12-02"
+        nameColumnWidth={220}
+        minDayColumnWidth={140}
+      />,
+    )
+
+    const root = container.firstElementChild as HTMLElement
+    expect(root.style.gridColumn).toBe('1 / -1')
+    // Non-sticky first grid row so the sticky day headers keep top-0 (#446).
+    expect(root.className).not.toContain('sticky')
+
+    const grid = root.firstElementChild as HTMLElement
+    expect(grid.className).toContain('grid')
+    expect(grid.style.gridTemplateColumns).toBe('220px repeat(3, minmax(140px, 1fr))')
+    expect(grid.style.minWidth).toBe('640px')
+
+    const cells = Array.from(grid.children) as HTMLElement[]
+    expect(cells).toHaveLength(4)
+    expect(cells[0].textContent).toContain('WEATHER · DEVONPORT')
+    // One cell per displayed day in order; out-of-forecast days show —.
+    expect(cells[1].textContent).toContain('10°/20°C')
+    expect(cells[2].textContent).toContain('11°/21°C')
+    expect(cells[3].textContent).toContain('—')
+  })
+
+  it('hides when unconfigured or when there is no forecast data', () => {
+    const { container, rerender } = render(
+      <WeatherWeekStrip
+        weather={{ ...data(), configured: false }}
+        days={days}
+        nameColumnWidth={220}
+        minDayColumnWidth={140}
+      />,
+    )
+    expect(container).toBeEmptyDOMElement()
+    rerender(
+      <WeatherWeekStrip
+        weather={data([])}
+        days={days}
+        nameColumnWidth={220}
+        minDayColumnWidth={140}
+      />,
+    )
+    expect(container).toBeEmptyDOMElement()
+  })
+})
