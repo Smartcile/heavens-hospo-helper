@@ -63,6 +63,8 @@ describe('buildFoodSafetyImportPrompt', () => {
     expect(prompt).toContain('temperatureC')
     expect(prompt).toContain('FOOD_REGISTRATION')
     expect(prompt).toContain('COOK_POULTRY_MINCE_LIVER')
+    expect(prompt).toContain('"recipe"')
+    expect(prompt).toContain('"recipe" names must match existing venue records')
     expect(prompt).toContain('STRICT JSON')
     expect(prompt).toContain('Markdown tables')
   })
@@ -165,6 +167,7 @@ describe('matching + ref resolution', () => {
       suppliers: [{ id: 's1', name: 'BIDFOOD' }],
       staff: [{ id: 'st1', name: 'JANE SMITH' }],
       menuItems: [{ id: 'mi1', name: 'ROAST CHICKEN' }],
+      recipes: [],
       inventoryItems: [],
       methods: [],
       certificates: [{ id: 'c1', supplierName: 'BIDFOOD', title: 'MPI FOOD IMPORTER REGISTRATION', reference: 'FIMP000345' }],
@@ -210,6 +213,7 @@ describe('matching + ref resolution', () => {
       suppliers: [{ id: 's1', name: 'BIDFOOD' }],
       staff: [{ id: 'st1', name: 'JANE SMITH' }],
       menuItems: [{ id: 'mi1', name: 'ROAST CHICKEN' }],
+      recipes: [],
       inventoryItems: [],
       methods: [],
     })
@@ -227,11 +231,78 @@ describe('matching + ref resolution', () => {
     expect(records[2].issues.some((i) => i.message.toUpperCase().includes('UNKNOWN CO'))).toBe(true)
   })
 
+  it('parses and resolves a method recipe separately from the menu item', () => {
+    const parsed = parseOk(JSON.stringify({
+      methods: [
+        { name: 'CHICKEN STOCK COOK', methodType: 'COOK_POULTRY_MINCE_LIVER', menuItem: 'Roast Chicken', recipe: 'Roast Chicken Stock' },
+      ],
+    }))
+    const method = parsed.rows[0]
+    expect(method.values.menuItemName).toBe('Roast Chicken')
+    expect(method.values.recipeName).toBe('Roast Chicken Stock')
+    const rows = resolveFoodSafetyImportRefs(parsed.rows, {
+      suppliers: [],
+      staff: [],
+      menuItems: [{ id: 'mi1', name: 'ROAST CHICKEN' }],
+      recipes: [{ id: 'rec1', name: 'ROAST CHICKEN STOCK' }],
+      inventoryItems: [],
+      methods: [],
+    })
+    expect(rows[0].action).toBe('CREATE')
+    expect(rows[0].issues).toEqual([])
+    expect(rows[0].values.recipeName).toBe('Roast Chicken Stock')
+  })
+
+  it('parses a method recipeName alias', () => {
+    const parsed = parseOk(JSON.stringify({
+      methods: [{ name: 'STOCK COOK', methodType: 'CUSTOM', recipeName: 'STOCK' }],
+    }))
+    expect(parsed.rows[0].values.recipeName).toBe('STOCK')
+    expect(parsed.rows[0].values.menuItemName).toBeNull()
+  })
+
+  it('skips a method whose recipe is unknown or ambiguous', () => {
+    const parsed = parseOk(JSON.stringify({
+      methods: [
+        { name: 'UNKNOWN RECIPE METHOD', methodType: 'CUSTOM', recipe: 'Not A Recipe' },
+        { name: 'AMBIGUOUS RECIPE METHOD', methodType: 'CUSTOM', recipe: 'Duplicate Stock' },
+      ],
+    }))
+    const rows = resolveFoodSafetyImportRefs(parsed.rows, {
+      suppliers: [],
+      staff: [],
+      menuItems: [],
+      recipes: [
+        { id: 'rec1', name: 'DUPLICATE STOCK' },
+        { id: 'rec2', name: 'Duplicate Stock' },
+      ],
+      inventoryItems: [],
+      methods: [],
+    })
+    expect(rows[0].action).toBe('SKIP')
+    expect(rows[0].include).toBe(false)
+    const missing = rows[0].issues.find((i) => i.code === 'UNKNOWN_REF')
+    expect(missing?.field).toBe('recipeName')
+    expect(missing?.message).toContain('Not A Recipe')
+    expect(missing?.message).toContain('NOT FOUND')
+    expect(rows[1].action).toBe('SKIP')
+    expect(rows[1].include).toBe(false)
+    expect(rows[1].issues.some((i) => i.code === 'UNKNOWN_REF' && i.field === 'recipeName')).toBe(true)
+  })
+
   it('builds preview row summaries', () => {
     const parsed = parseOk(JSON_ANSWER)
     expect(foodSafetyImportRowSummary(parsed.rows[0].values).title).toBe('SUPPLIER: BIDFOOD')
     expect(foodSafetyImportRowSummary(parsed.rows[1].values).title).toBe('CERT: MPI FOOD IMPORTER REGISTRATION')
     expect(foodSafetyImportRowSummary(parsed.rows[2].values).title).toBe('METHOD: ROAST CHICKEN')
     expect(foodSafetyImportRowSummary(parsed.rows[3].values).title).toBe('RECORD: FRIDGE / CHILLER TEMPERATURE CHECK')
+  })
+
+  it('includes the recipe name in method row meta', () => {
+    const parsed = parseOk(JSON.stringify({
+      methods: [{ name: 'CHICKEN STOCK COOK', methodType: 'COOK_POULTRY_MINCE_LIVER', recipe: 'ROAST CHICKEN STOCK' }],
+    }))
+    const summary = foodSafetyImportRowSummary(parsed.rows[0].values)
+    expect(summary.meta).toContain('ROAST CHICKEN STOCK')
   })
 })

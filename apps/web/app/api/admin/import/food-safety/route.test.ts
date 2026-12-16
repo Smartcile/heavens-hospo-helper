@@ -11,6 +11,7 @@ const { getServerSession, guardAccess, canAccessAtVenue, requireScopedVenueId, p
     supplier: { findMany: vi.fn(), create: vi.fn() },
     staff: { findMany: vi.fn() },
     menuItem: { findMany: vi.fn() },
+    recipe: { findMany: vi.fn() },
     inventoryItem: { findMany: vi.fn() },
     foodSafetyMethod: { findMany: vi.fn(), create: vi.fn() },
     supplierCertificate: { findMany: vi.fn(), create: vi.fn() },
@@ -44,6 +45,7 @@ beforeEach(() => {
   prisma.supplier.create.mockImplementation(async ({ data }: { data: { name: string } }) => ({ id: 'sup-new', name: data.name }))
   prisma.staff.findMany.mockResolvedValue([{ id: 'st1', firstName: 'JANE', lastName: 'SMITH' }])
   prisma.menuItem.findMany.mockResolvedValue([{ id: 'mi1', name: 'ROAST CHICKEN' }])
+  prisma.recipe.findMany.mockResolvedValue([])
   prisma.inventoryItem.findMany.mockResolvedValue([{ id: 'i1', name: 'CHICKEN BREAST' }])
   prisma.foodSafetyMethod.findMany.mockResolvedValue([])
   prisma.foodSafetyMethod.create.mockImplementation(async ({ data }: { data: { name: string } }) => ({ id: 'm-new', name: data.name }))
@@ -69,6 +71,7 @@ describe('GET /api/admin/import/food-safety', () => {
 
   it('returns reference lists for the preview', async () => {
     prisma.supplier.findMany.mockResolvedValue([{ id: 's1', name: 'BIDFOOD' }])
+    prisma.recipe.findMany.mockResolvedValue([{ id: 'rec1', name: 'ROAST CHICKEN STOCK' }])
     prisma.foodSafetyMethod.findMany.mockResolvedValue([{ id: 'm1', name: 'ROAST CHICKEN' }])
     prisma.supplierCertificate.findMany.mockResolvedValue([
       { id: 'c1', title: 'CERT', reference: 'R1', supplier: { name: 'BIDFOOD' } },
@@ -83,6 +86,7 @@ describe('GET /api/admin/import/food-safety', () => {
     expect(body.suppliers).toEqual([{ id: 's1', name: 'BIDFOOD' }])
     expect(body.staff).toEqual([{ id: 'st1', name: 'JANE SMITH' }])
     expect(body.menuItems).toEqual([{ id: 'mi1', name: 'ROAST CHICKEN' }])
+    expect(body.recipes).toEqual([{ id: 'rec1', name: 'ROAST CHICKEN STOCK' }])
     expect(body.methods).toEqual([{ id: 'm1', name: 'ROAST CHICKEN' }])
     expect(body.certificates).toEqual([{ id: 'c1', supplierName: 'BIDFOOD', title: 'CERT', reference: 'R1' }])
     expect(body.records).toEqual([{ id: 'r1', type: 'FRIDGE_TEMP', recordDate: '2026-12-10', summary: 'F1 · 3°C' }])
@@ -173,6 +177,7 @@ describe('POST /api/admin/import/food-safety', () => {
         methodType: 'COOK_POULTRY_MINCE_LIVER',
         menuItemId: 'mi1',
         menuItemName: 'ROAST CHICKEN',
+        recipeId: null,
       }),
     }))
     expect(prisma.foodSafetyRecord.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -191,6 +196,47 @@ describe('POST /api/admin/import/food-safety', () => {
     expect(prisma.foodSafetyRecord.create.mock.calls[0][0].data.recordDate).toEqual(new Date('2026-12-10T00:00:00.000Z'))
     expect(prisma.hsAlert.create).not.toHaveBeenCalled()
     expect(await res.json()).toEqual({ created: 4, updated: 0, revived: 0, skipped: 0, warnings: [] })
+  })
+
+  it('creates a method with recipeId resolved from the venue recipe', async () => {
+    prisma.recipe.findMany.mockResolvedValue([{ id: 'rec1', name: 'ROAST CHICKEN STOCK' }])
+    const res = await POST(postReq({
+      venueId: 'v1',
+      rows: [
+        {
+          action: 'CREATE',
+          values: { kind: 'METHOD', methodName: 'STOCK COOK', methodType: 'CUSTOM', recipeName: 'Roast Chicken Stock' },
+        },
+      ],
+    }))
+    expect(res.status).toBe(201)
+    expect(prisma.foodSafetyMethod.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        venueId: 'v1',
+        name: 'STOCK COOK',
+        recipeId: 'rec1',
+        menuItemId: null,
+      }),
+    }))
+    expect(await res.json()).toEqual({ created: 1, updated: 0, revived: 0, skipped: 0, warnings: [] })
+  })
+
+  it('skips a method whose recipe does not exist with a warning', async () => {
+    const res = await POST(postReq({
+      venueId: 'v1',
+      rows: [
+        {
+          action: 'CREATE',
+          values: { kind: 'METHOD', methodName: 'STOCK COOK', methodType: 'CUSTOM', recipeName: 'Missing Recipe' },
+        },
+      ],
+    }))
+    expect(res.status).toBe(201)
+    const body = await res.json()
+    expect(body.created).toBe(0)
+    expect(body.skipped).toBe(1)
+    expect(body.warnings.some((w: string) => w.includes('RECIPE') && w.includes('Missing Recipe'))).toBe(true)
+    expect(prisma.foodSafetyMethod.create).not.toHaveBeenCalled()
   })
 
   it('skips supplier/certificate rows with a warning without inventory permissions', async () => {
