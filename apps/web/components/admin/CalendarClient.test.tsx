@@ -34,7 +34,7 @@ const MEETING = {
   endsAt: '2026-11-12T10:00:00.000Z',
 }
 
-function mockCalendar(notifications: unknown[], meetings: unknown[] = [], events: unknown[] = [], licenceExpiries: unknown[] = []) {
+function mockCalendar(notifications: unknown[], meetings: unknown[] = [], events: unknown[] = [], licenceExpiries: unknown[] = [], managerChanges: unknown[] = []) {
   return vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
     const url = String(input)
     if (url.includes('/api/admin/calendar') && !url.includes('sync')) {
@@ -51,6 +51,7 @@ function mockCalendar(notifications: unknown[], meetings: unknown[] = [], events
               notifications,
               meetings,
               licenceExpiries,
+              managerChanges,
               dutiesRequired: false,
             },
           },
@@ -352,5 +353,93 @@ describe('CalendarClient - licence expiries (#341)', () => {
     await screen.findByText('SUN')
     expect(screen.queryByText(/JANE/)).not.toBeInTheDocument()
     expect(screen.queryByText('LICENCE EXPIRY')).not.toBeInTheDocument()
+  })
+})
+
+describe('CalendarClient - duty manager changes (#438)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-15T12:00:00.000Z'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  const CHANGE = {
+    id: 'c1',
+    staffName: 'JANE DOE',
+    kind: 'NEW_CERTIFICATE_HOLDER',
+    phase: 'EFFECTIVE',
+    effectiveFrom: '2026-11-12',
+    effectiveTo: null,
+    deadline: '2026-11-16',
+    deadlineStatus: 'DUE',
+    outstanding: ['DLC', 'POLICE'],
+  }
+  const DEADLINE_CHANGE = { ...CHANGE, phase: 'DEADLINE' }
+
+  it('shows the duty manager month line, legend and a day-modal deep link', async () => {
+    mockCalendar([], [], [], [], [CHANGE])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewLicences />)
+
+    const line = await screen.findByText('◆ DUTY MGR · JANE')
+    expect(line.className).toContain('text-accent')
+    expect(screen.getByText('DUTY MANAGER CHANGE')).toBeInTheDocument()
+    expect(screen.getByText('DUTY MANAGER DUE')).toBeInTheDocument()
+
+    fireEvent.click(line)
+    expect(await screen.findByText('DUTY MANAGER CHANGES')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: /JANE DOE/ })
+    expect(link).toHaveAttribute('href', '/admin/team?tab=licences&change=c1')
+    expect(screen.getByText(/NEW CERTIFICATE HOLDER MANAGER/)).toBeInTheDocument()
+    expect(screen.getByText(/EFFECTIVE 12-11-2026/)).toBeInTheDocument()
+  })
+
+  it('shows the deadline month line and deadline detail in the day modal', async () => {
+    mockCalendar([], [], [], [], [DEADLINE_CHANGE])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewLicences />)
+
+    const line = await screen.findByText('⚠ DUTY MGR DUE · JANE')
+    expect(line.className).toContain('text-danger')
+    fireEvent.click(line)
+    expect(await screen.findByText('DUTY MANAGER CHANGES')).toBeInTheDocument()
+    expect(screen.getByText(/DUE 16-11-2026/)).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: /JANE DOE/ })
+    expect(link).toHaveAttribute('href', '/admin/team?tab=licences&change=c1')
+  })
+
+  it('caps the duty manager lane independently of licence expiries and shows +N', async () => {
+    const LICENCE = {
+      id: 'lic-1',
+      staffId: 's1',
+      staffName: 'PAT STAFF',
+      typeName: 'LCQ',
+      expiresOn: '2026-11-12',
+    }
+    mockCalendar([], [], [], [LICENCE], [
+      CHANGE,
+      { ...CHANGE, id: 'c2', staffName: 'BEN SMITH' },
+      { ...DEADLINE_CHANGE, id: 'c3', staffName: 'AMY TAUTAU' },
+    ])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" canViewLicences />)
+
+    expect(await screen.findByText('◆ DUTY MGR · JANE')).toBeInTheDocument()
+    expect(screen.getByText('+2 DUTY MGR CHANGES')).toBeInTheDocument()
+    // The licence line keeps its own cap and still surfaces.
+    expect(screen.getByText(/⚠ LIC · PAT/)).toBeInTheDocument()
+    expect(screen.queryByText(/BEN/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/AMY/)).not.toBeInTheDocument()
+  })
+
+  it('never renders the duty manager lane, legend or section without team.licences.view', async () => {
+    mockCalendar([], [], [], [], [CHANGE, DEADLINE_CHANGE])
+    render(<CalendarClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('SUN')
+    expect(screen.queryByText(/DUTY MGR/)).not.toBeInTheDocument()
+    expect(screen.queryByText('DUTY MANAGER CHANGE')).not.toBeInTheDocument()
+    expect(screen.queryByText('DUTY MANAGER DUE')).not.toBeInTheDocument()
   })
 })

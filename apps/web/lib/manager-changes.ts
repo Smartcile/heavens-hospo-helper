@@ -337,6 +337,135 @@ export function notificationDeadline(input: {
   return { deadline, status: 'DUE', label: `DUE ${formatDateDMY(deadline)}`, overdue: false }
 }
 
+// ── Calendar lane projection (#438) ────────────────────────────────────────
+
+export type ManagerChangeCalendarPhase = 'EFFECTIVE' | 'DEADLINE'
+
+export interface ManagerChangeCalendarEntry {
+  id: string
+  staffName: string
+  kind: ManagerChangeKind
+  phase: ManagerChangeCalendarPhase
+  effectiveFrom: string
+  effectiveTo: string | null
+  deadline: string | null
+  deadlineStatus: NotificationDeadlineStatus
+  outstanding: ManagerChangeRecipient[]
+}
+
+/** Structural input for the pure calendar projection (the server row satisfies it). */
+export interface ManagerChangeCalendarRowLike {
+  id: string
+  staffName?: string | null
+  kind: ManagerChangeKind
+  effectiveFrom: string | Date | null | undefined
+  effectiveTo?: string | Date | null
+  deadline?: string | Date | null
+  deadlineStatus: NotificationDeadlineStatus
+  outstanding: readonly ManagerChangeRecipient[]
+}
+
+function managerChangeSpansEffectiveDays(kind: ManagerChangeKind): boolean {
+  return kind === 'TEMPORARY_MANAGER' || kind === 'ACTING_MANAGER'
+}
+
+/** Inclusive YYYY-MM-DD keys from `start` to `end` (UTC calendar arithmetic). */
+function dayKeysInRange(start: string, end: string): string[] {
+  const keys: string[] = []
+  const cursor = new Date(`${start}T00:00:00.000Z`)
+  const stop = new Date(`${end}T00:00:00.000Z`)
+  let guard = 0
+  while (cursor.getTime() <= stop.getTime() && guard < 4000) {
+    keys.push(cursor.toISOString().slice(0, 10))
+    cursor.setUTCDate(cursor.getUTCDate() + 1)
+    guard += 1
+  }
+  return keys
+}
+
+function compareCalendarEntries(a: ManagerChangeCalendarEntry, b: ManagerChangeCalendarEntry): number {
+  if (a.phase !== b.phase) return a.phase === 'EFFECTIVE' ? -1 : 1
+  if (a.staffName !== b.staffName) return a.staffName < b.staffName ? -1 : 1
+  if (a.id !== b.id) return a.id < b.id ? -1 : 1
+  return 0
+}
+
+/**
+ * Project duty manager change rows onto calendar day keys inside the visible
+ * window. Each row already carries its computed `deadline` / `deadlineStatus`
+ * (from `notificationDeadline`); this helper does no deadline recalculation and
+ * writes nothing.
+ *
+ *  - EFFECTIVE appears on `effectiveFrom` for a new certificate holder or a
+ *    termination, and on every covered day (clipped to the window) for a
+ *    temporary/acting manager period (a missing/invalid `effectiveTo` falls
+ *    back to the single `effectiveFrom` day).
+ *  - DEADLINE appears on the computed deadline day only while notifications are
+ *    outstanding (`outstanding.length > 0`) and the status is not MET.
+ *  - Days outside `[firstKey, lastKey]` and invalid day keys are skipped.
+ *  - Entries sort EFFECTIVE before DEADLINE, then staffName, then id.
+ */
+export function managerChangeCalendarEntries(
+  rows: readonly ManagerChangeCalendarRowLike[],
+  window: { firstKey: string; lastKey: string },
+): Record<string, ManagerChangeCalendarEntry[]> {
+  const { firstKey, lastKey } = window
+  if (!isLicenceDay(firstKey) || !isLicenceDay(lastKey) || firstKey > lastKey) return {}
+
+  const byDay: Record<string, ManagerChangeCalendarEntry[]> = {}
+  const push = (dayKey: string, entry: ManagerChangeCalendarEntry) => {
+    if (dayKey < firstKey || dayKey > lastKey) return
+    if (!byDay[dayKey]) byDay[dayKey] = []
+    byDay[dayKey].push(entry)
+  }
+
+  for (const row of rows) {
+    const effectiveFrom = licenceDayKey(row.effectiveFrom)
+    if (!effectiveFrom) continue
+    const effectiveTo = licenceDayKey(row.effectiveTo)
+    const deadline = licenceDayKey(row.deadline)
+    const staffName =
+      typeof row.staffName === 'string' && row.staffName.trim() ? row.staffName : 'STAFF REMOVED'
+    const outstanding = Array.isArray(row.outstanding)
+      ? row.outstanding.filter(isManagerChangeRecipient)
+      : []
+    const spans = managerChangeSpansEffectiveDays(row.kind)
+    const spanTo = effectiveTo && effectiveTo >= effectiveFrom ? effectiveTo : null
+    const base = {
+      id: row.id,
+      staffName,
+      kind: row.kind,
+      effectiveFrom,
+      effectiveTo: spans ? spanTo : effectiveTo,
+      deadline,
+      deadlineStatus: row.deadlineStatus,
+      outstanding,
+    }
+
+    if (spans) {
+      const spanEnd = spanTo ?? effectiveFrom
+      const clippedStart = effectiveFrom < firstKey ? firstKey : effectiveFrom
+      const clippedEnd = spanEnd > lastKey ? lastKey : spanEnd
+      if (clippedStart <= clippedEnd) {
+        for (const dayKey of dayKeysInRange(clippedStart, clippedEnd)) {
+          push(dayKey, { ...base, phase: 'EFFECTIVE' })
+        }
+      }
+    } else {
+      push(effectiveFrom, { ...base, phase: 'EFFECTIVE' })
+    }
+
+    if (outstanding.length > 0 && row.deadlineStatus !== 'MET' && deadline) {
+      push(deadline, { ...base, phase: 'DEADLINE' })
+    }
+  }
+
+  for (const key of Object.keys(byDay)) {
+    byDay[key].sort(compareCalendarEntries)
+  }
+  return byDay
+}
+
 // ── Email template (copy / mailto only — never sent automatically) ─────────
 
 export interface ManagerChangeEmailChange {
