@@ -1282,3 +1282,31 @@ describe('PUT /api/admin/venues/[id] — shared FTP pointer (#424)', () => {
     expect(mocks.venueUpdate).not.toHaveBeenCalled()
   })
 })
+
+describe('PUT /api/admin/venues/[id] SwiftPOS configured locations (#443)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('saves validated, deduped, sorted swiftPosLocationIds', async () => {
+    const res = await PUT(request({ swiftPosLocationIds: ['10', 2, '1', '2'] }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toMatchObject({ swiftPosLocationIds: ['1', '2', '10'] })
+  })
+
+  it('clears the configured locations with an empty list', async () => {
+    const res = await PUT(request({ swiftPosLocationIds: [] }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toMatchObject({ swiftPosLocationIds: [] })
+  })
+
+  it('rejects invalid location ids with 422 and writes nothing', async () => {
+    for (const bad of [['0'], ['abc'], [32768], 'nope']) {
+      const res = await PUT(request({ swiftPosLocationIds: bad }), params)
+      expect(res.status).toBe(422)
+      expect((await res.json()).error).toMatch(/INVALID SWIFT POS LOCATION|MUST BE A LIST/)
+    }
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+})

@@ -248,6 +248,7 @@ export async function loadSwiftPosLiveStaffClocks(
         breakState: row.breakState === 'ON_BREAK' ? 'ON_BREAK' : 'WORKING',
         breakSinceLocal: row.breakSinceLocal,
         role: row.role,
+        location: row.location,
         locationName: row.locationName,
         payRate: row.payRate,
       })
@@ -262,6 +263,7 @@ export async function loadSwiftPosLiveStaffClocks(
         breakState: row.breakState,
         breakSinceLocal: row.breakSinceLocal,
         role: row.role,
+        location: row.location ?? null,
         locationName: row.locationName,
         payRate: row.payRate ?? null,
       })

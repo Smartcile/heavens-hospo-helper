@@ -8,7 +8,7 @@ import {
   visibleWidgets,
 } from './dashboard-widgets'
 
-const DEFAULT_SETTINGS = { swiftposSales: { locations: [] } }
+const DEFAULT_SETTINGS = { swiftposLocations: { locations: [] } }
 
 describe('parseDashboardLayout', () => {
   it('returns the default order for junk input', () => {
@@ -30,26 +30,57 @@ describe('parseDashboardLayout', () => {
     expect(isDefaultDashboardLayout(layout)).toBe(true)
   })
 
-  it('parses persisted swiftposSales location settings, dedupes and drops unknown values', () => {
+  it('parses persisted swiftposLocations location settings, dedupes and drops unknown values', () => {
     const layout = parseDashboardLayout({
       order: DEFAULT_WIDGET_ORDER,
       hidden: [],
       settings: {
-        swiftposSales: { locations: ['1', 2, '1', ' ', 'abc', null, '3', '02'] },
+        swiftposLocations: { locations: ['1', 2, '1', ' ', 'abc', null, '3', '02'] },
         unknownWidget: { foo: true },
       },
     })
-    expect(layout.settings.swiftposSales.locations).toEqual(['1', '2', '3', '02'])
+    expect(layout.settings.swiftposLocations.locations).toEqual(['1', '2', '3', '02'])
     expect(layout.settings).not.toHaveProperty('unknownWidget')
     expect(isDefaultDashboardLayout(layout)).toBe(false)
   })
 
+  it('falls back to the legacy swiftposSales.locations key', () => {
+    const layout = parseDashboardLayout({
+      order: DEFAULT_WIDGET_ORDER,
+      hidden: [],
+      settings: { swiftposSales: { locations: ['2', '1'] } },
+    })
+    expect(layout.settings.swiftposLocations.locations).toEqual(['2', '1'])
+    expect(isDefaultDashboardLayout(layout)).toBe(false)
+  })
+
+  it('prefers the new swiftposLocations key over the legacy key when both exist', () => {
+    const layout = parseDashboardLayout({
+      settings: {
+        swiftposLocations: { locations: ['2'] },
+        swiftposSales: { locations: ['1'] },
+      },
+    })
+    expect(layout.settings.swiftposLocations.locations).toEqual(['2'])
+  })
+
+  it('falls back to legacy when the new key is malformed', () => {
+    expect(
+      parseDashboardLayout({
+        settings: {
+          swiftposLocations: { locations: 'nope' },
+          swiftposSales: { locations: ['3'] },
+        },
+      }).settings.swiftposLocations.locations,
+    ).toEqual(['3'])
+  })
+
   it('drops malformed settings and treats missing settings as default', () => {
     expect(parseDashboardLayout({ settings: 'nope' }).settings).toEqual(DEFAULT_SETTINGS)
-    expect(parseDashboardLayout({ settings: { swiftposSales: 'nope' } }).settings).toEqual(
+    expect(parseDashboardLayout({ settings: { swiftposLocations: 'nope' } }).settings).toEqual(
       DEFAULT_SETTINGS,
     )
-    expect(parseDashboardLayout({ settings: { swiftposSales: { locations: '1' } } }).settings).toEqual(
+    expect(parseDashboardLayout({ settings: { swiftposLocations: { locations: '1' } } }).settings).toEqual(
       DEFAULT_SETTINGS,
     )
   })
@@ -71,7 +102,7 @@ describe('parseDashboardLayout', () => {
         parseDashboardLayout({
           order: DEFAULT_WIDGET_ORDER,
           hidden: [],
-          settings: { swiftposSales: { locations: ['1'] } },
+          settings: { swiftposLocations: { locations: ['1'] } },
         }),
       ),
     ).toBe(false)

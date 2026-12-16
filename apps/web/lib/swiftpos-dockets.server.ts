@@ -38,6 +38,7 @@ import {
   type DocketSource,
   type KitchenDocket,
 } from '@/lib/swiftpos-dockets'
+import { filterDocketsByLocations } from '@/lib/swiftpos-location-filter'
 import {
   SWIFTPOS_DOCKETS_CACHE_TTL_MS,
   SWIFTPOS_DOCKETS_HEALTH_CACHE_TTL_MS,
@@ -69,6 +70,12 @@ export interface LoadKitchenDocketsInput {
   force?: boolean
   /** Injectable clock in ms (default `Date.now`). */
   now?: () => number
+  /**
+   * Selected dashboard SwiftPOS locations (#443) — filters paid/straight
+   * receipts AFTER the shared vendor cache by `Receipt.LocationNumber`. Open
+   * table dockets have no location yet and are returned unfiltered.
+   */
+  locations?: number[]
 }
 
 export interface StraightDocketsInfo {
@@ -222,6 +229,13 @@ export async function loadKitchenDockets(
   )
 
   const value = loaded.value
+  const appliedLocations = input.locations ?? []
+  // Post-cache location filter (#443): paid/straight receipts carry
+  // Receipt.LocationNumber; open-table dockets have no location today.
+  const scopedStraightBase = filterDocketsByLocations(
+    value.straightDockets,
+    appliedLocations,
+  )
 
   // Post-cache local joins: always fresh, never cached with the vendor read.
   // Both are best-effort — a local DB hiccup must not blank the live pass.
@@ -231,7 +245,7 @@ export async function loadKitchenDockets(
       openTableTransactionIds: value.openDockets.map((docket) =>
         docketTransactionKey(docket),
       ),
-      straightTransactionIds: value.straightDockets.map((docket) =>
+      straightTransactionIds: scopedStraightBase.map((docket) =>
         docketTransactionKey(docket),
       ),
     })
@@ -242,7 +256,7 @@ export async function loadKitchenDockets(
   const dockets = value.openDockets.map((docket) =>
     decorateDocket(docket, 'OPEN_TABLE', states),
   )
-  const straightDockets = value.straightDockets
+  const straightDockets = scopedStraightBase
     .map((docket) => decorateDocket(docket, 'STRAIGHT', states))
     .filter((docket) => !shouldHideStraightDocket(docket))
 

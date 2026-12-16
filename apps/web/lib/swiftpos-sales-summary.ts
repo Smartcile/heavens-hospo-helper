@@ -51,6 +51,8 @@ export interface SwiftPosSalesSummaryView {
   /** True when totals are known incomplete (rows capped without vendor totals). */
   partial: boolean
   complete: boolean
+  /** Sorted SwiftPOS Location_Number ids applied by the server (#443); empty = all. */
+  appliedLocations?: number[]
   /** Additive pace/hourly/budget block returned only when requested with `?pace=1` (#370). */
   pace?: SalesPacePayload
 }
@@ -118,6 +120,17 @@ function normaliseTotals(raw: unknown): SwiftPosGroupedSalesTotals {
   }
 }
 
+function normaliseAppliedLocations(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return []
+  const ids = new Set<number>()
+  for (const entry of raw) {
+    const n = typeof entry === 'number' ? entry : Number(String(entry).trim())
+    if (!Number.isSafeInteger(n) || n < 1) continue
+    ids.add(n)
+  }
+  return [...ids].sort((a, b) => a - b)
+}
+
 function normaliseLocationOptions(raw: unknown): SwiftPosLocationOption[] {
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
@@ -141,6 +154,7 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
     label: text(tradingDayRaw.label) || `TRADING DAY ${date}`,
   }
   const pace = parseSalesPacePayload(o.pace)
+  const appliedLocations = normaliseAppliedLocations(o.appliedLocations)
   return {
     venueId: text(o.venueId),
     venueName: text(o.venueName),
@@ -156,6 +170,7 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
     truncated: o.truncated === true,
     partial: o.partial === true,
     complete: o.complete === true,
+    ...(appliedLocations.length > 0 ? { appliedLocations } : {}),
     ...(pace ? { pace } : {}),
   }
 }

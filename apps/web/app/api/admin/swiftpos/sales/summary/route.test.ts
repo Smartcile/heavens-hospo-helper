@@ -1307,3 +1307,130 @@ describe('GET /api/admin/swiftpos/sales/summary — shared SwiftPOS source (#423
     expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
   })
 })
+
+describe('GET /api/admin/swiftpos/sales/summary location filter (#443)', () => {
+  const url = '/api/admin/swiftpos/sales/summary'
+  const LOC1_TOTALS = { gross: 1000, net: 869.57, gst: 130.43, receipts: 40, qty: 80, avg: 25 }
+  const LOC2_TOTALS = { gross: 400, net: 347.83, gst: 52.17, receipts: 10, qty: 20, avg: 40 }
+
+  it('rejects an invalid or over-cap location with 422 before any venue or vendor read', async () => {
+    for (const query of ['?location=abc', '?location=0', '?location=32768']) {
+      const res = await GET(request(`${url}${query}`))
+      expect(res.status).toBe(422)
+      const body = await res.json()
+      expect(body.error).toMatch(/INVALID LOCATION/)
+    }
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+    expect(mocks.fetchGroupedSales).not.toHaveBeenCalled()
+  })
+
+  it('fans out one vendor call per selected location, merges rows/totals and caches per location', async () => {
+    mocks.fetchGroupedSales.mockImplementation((_connection: unknown, query: { location?: number }) =>
+      Promise.resolve(
+        query.location === 1
+          ? { ...REPORT, rows: [ROWS[0]], totals: LOC1_TOTALS }
+          : { ...REPORT, rows: [ROWS[1]], totals: LOC2_TOTALS },
+      ),
+    )
+    const res = await GET(request(`${url}?location=2&location=1`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.appliedLocations).toEqual([1, 2])
+    expect(body.rows).toEqual([ROWS[0], ROWS[1]])
+    expect(body.totals).toEqual({
+      gross: 1400,
+      net: 1217.4,
+      gst: 182.6,
+      receipts: 50,
+      qty: 100,
+      avg: 28,
+    })
+    expect(body.complete).toBe(true)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchGroupedSales.mock.calls.map((call) => call[1])).toEqual([
+      expect.objectContaining({ groupBy: 'location', location: 1 }),
+      expect.objectContaining({ groupBy: 'location', location: 2 }),
+    ])
+
+    // Same selection from cache; a subset reuses the per-location cache entry.
+    const again = await GET(request(`${url}?location=1&location=2`))
+    expect((await again.json()).cached).toBe(true)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+    const subset = await GET(request(`${url}?location=2`))
+    const subsetBody = await subset.json()
+    expect(subsetBody.rows).toEqual([ROWS[1]])
+    expect(subsetBody.totals.gross).toBe(400)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(2)
+  })
+
+  it('limits locationOptions to the venue configured locations (empty = all lookups)', async () => {
+    mocks.prisma.venue.findUnique.mockResolvedValueOnce(
+      venue('A', { swiftPosLastCheck: LOOKUP_CHECK, swiftPosLocationIds: ['2'] }),
+    )
+    let body = await (await GET(request(url))).json()
+    expect(body.locationOptions).toEqual([{ id: '2', name: 'UPSTAIRS' }])
+
+    resetSwiftPosRouteCaches()
+    mocks.prisma.venue.findUnique.mockResolvedValueOnce(
+      venue('A', { swiftPosLastCheck: LOOKUP_CHECK, swiftPosLocationIds: [] }),
+    )
+    body = await (await GET(request(url))).json()
+    expect(body.locationOptions).toEqual(LOOKUP_CHECK.options.locations)
+  })
+
+  it('marks one failed location call partial instead of returning a complete total', async () => {
+    mocks.fetchGroupedSales.mockImplementation((_connection: unknown, query: { location?: number }) => {
+      if (query.location === 2) return Promise.reject(new Error('connection refused'))
+      return Promise.resolve({ ...REPORT, rows: [ROWS[0]], totals: LOC1_TOTALS })
+    })
+    const res = await GET(request(`${url}?location=1&location=2`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.rows).toEqual([ROWS[0]])
+    expect(body.totals.gross).toBe(1000)
+    expect(body.partial).toBe(true)
+    expect(body.complete).toBe(false)
+    expect(body.appliedLocations).toEqual([1, 2])
+  })
+
+  it('scopes pace hourly sales per location while the budget stays venue-wide', async () => {
+    mocks.prisma.budgetDay.findFirst.mockResolvedValue(BUDGET_DAY)
+    mocks.prisma.budgetDay.findMany.mockResolvedValue([])
+    mocks.fetchGroupedSales.mockImplementation(
+      (_connection: unknown, query: { groupBy: string; location?: number }) =>
+        Promise.resolve(
+          query.groupBy === 'hour'
+            ? HOUR_REPORT
+            : query.location === 1
+              ? { ...REPORT, rows: [ROWS[0]], totals: LOC1_TOTALS }
+              : { ...REPORT, rows: [ROWS[1]], totals: LOC2_TOTALS },
+        ),
+    )
+    const res = await GET(request(`${url}?pace=1&location=1&location=2`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.appliedLocations).toEqual([1, 2])
+    expect(body.totals.gross).toBe(1400)
+    expect(body.pace.hourOk).toBe(true)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(4)
+    expect(
+      mocks.fetchGroupedSales.mock.calls.filter((call) => call[1].groupBy === 'hour'),
+    ).toHaveLength(2)
+    expect(
+      mocks.fetchGroupedSales.mock.calls.filter((call) => call[1].groupBy === 'location'),
+    ).toHaveLength(2)
+    // Budget lookup stays venue-wide (venueId only, no location).
+    expect(mocks.prisma.budgetDay.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ period: { venueId: 'A', deletedAt: null } }),
+      }),
+    )
+    expect(body.pace.budget).toEqual({ date: '2026-12-15', amount: 1000 })
+  })
+})

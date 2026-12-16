@@ -18,6 +18,11 @@ import { LiveStaffWidget } from '@/components/admin/LiveStaffWidget'
 import { SwiftPosSalesWidget } from '@/components/admin/SwiftPosSalesWidget'
 import { SalesPaceWidget } from '@/components/admin/SalesPaceWidget'
 import { CoversWidget } from '@/components/admin/CoversWidget'
+import {
+  SwiftPosLocationFilter,
+  type SwiftPosLocationOption,
+} from '@/components/admin/SwiftPosLocationFilter'
+import { appendLocationParams, describeLocationFilter } from '@/lib/swiftpos-location-filter'
 import type { DataHealthView } from '@/lib/data-health'
 import {
   parseCoversResponse,
@@ -144,6 +149,8 @@ interface WidgetExtra {
   roomClashes: RoomClashWidget | null
   /** Cached SwiftPOS data-health view (#373); absent on aggregator failure. */
   dataHealth?: DataHealthView | null
+  /** Shared dashboard SwiftPOS location filter options (#443). */
+  swiftPosLocationOptions?: SwiftPosLocationOption[]
 }
 
 const SWIFTPOS_WIDGET_IDS = new Set(['LIVE_DOCKETS', 'DATA_HEALTH', 'COVERS'])
@@ -284,20 +291,6 @@ const DASHBOARD_SOURCES = {
     intervalMs: LOCAL_REFRESH_INTERVAL_MS,
     load: (signal: AbortSignal) => fetchDashboardJson<WidgetExtra>('/api/admin/dashboard/widgets', signal),
   },
-  // Live staff-on-floor widget (#369): local DB + short-cached POS read on the
-  // coordinator's 60 s cadence; non-blocking so a slow vendor cannot hold the
-  // first paint. Manual REFRESH passes `?refresh=1` to bypass the POS cache.
-  liveStaff: {
-    intervalMs: LOCAL_REFRESH_INTERVAL_MS,
-    blockInitialPaint: false as const,
-    load: (signal: AbortSignal, context: { force: boolean }) =>
-      fetchLiveStaffResult(
-        context.force
-          ? '/api/admin/dashboard/live-staff?refresh=1'
-          : '/api/admin/dashboard/live-staff',
-        signal,
-      ),
-  },
   layout: {
     intervalMs: null,
     load: async (signal: AbortSignal) =>
@@ -324,6 +317,11 @@ export function DashboardClient({
   /** Widgets this session must not see (computed server-side, route is authoritative). */
   unavailableWidgetIds?: string[]
 }) {
+  // Shared dashboard SwiftPOS location selection (#443): the source closures
+  // read the ref so changing the filter never restarts the coordinator effect;
+  // a change updates the ref and calls refreshAll().
+  const locationsRef = useRef<string[]>([])
+  const locationsSyncedRef = useRef(false)
   // Per-instance auth-pause state for the dockets source. The source object is
   // stable for the mount so the #374 coordinator effect does not restart.
   const docketsAuthPaused = useRef(false)
@@ -350,9 +348,12 @@ export function DashboardClient({
         if (docketsAuthPaused.current && !context.force) return DOCKETS_PAUSED_RESULT
         if (context.force) docketsAuthPaused.current = false
         const result = await fetchDocketsResult(
-          context.force
-            ? '/api/admin/swiftpos/dockets?minutes=60&refresh=1'
-            : '/api/admin/swiftpos/dockets?minutes=60',
+          appendLocationParams(
+            context.force
+              ? '/api/admin/swiftpos/dockets?minutes=60&refresh=1'
+              : '/api/admin/swiftpos/dockets?minutes=60',
+            locationsRef.current,
+          ),
           signal,
         )
         if (result.status === 'OK') docketsAuthPaused.current = false
@@ -389,9 +390,12 @@ export function DashboardClient({
           return { status: 'NO_ACCESS' as const }
         }
         const result = await fetchSalesSummaryResult(
-          context.force
-            ? '/api/admin/swiftpos/sales/summary?refresh=1'
-            : '/api/admin/swiftpos/sales/summary',
+          appendLocationParams(
+            context.force
+              ? '/api/admin/swiftpos/sales/summary?refresh=1'
+              : '/api/admin/swiftpos/sales/summary',
+            locationsRef.current,
+          ),
           signal,
         )
         if (result.status === 'ERROR') throw new Error(result.message)
@@ -429,9 +433,12 @@ export function DashboardClient({
           return { status: 'NO_ACCESS' as const }
         }
         const result = await fetchSalesSummaryResult(
-          context.force
-            ? '/api/admin/swiftpos/sales/summary?pace=1&refresh=1'
-            : '/api/admin/swiftpos/sales/summary?pace=1',
+          appendLocationParams(
+            context.force
+              ? '/api/admin/swiftpos/sales/summary?pace=1&refresh=1'
+              : '/api/admin/swiftpos/sales/summary?pace=1',
+            locationsRef.current,
+          ),
           signal,
         )
         if (result.status === 'ERROR') throw new Error(result.message)
@@ -487,7 +494,10 @@ export function DashboardClient({
           return { status: 'NO_ACCESS' as const }
         }
         const result = await fetchCoversResult(
-          context.force ? '/api/admin/dashboard/covers?refresh=1' : '/api/admin/dashboard/covers',
+          appendLocationParams(
+            context.force ? '/api/admin/dashboard/covers?refresh=1' : '/api/admin/dashboard/covers',
+            locationsRef.current,
+          ),
           signal,
         )
         if (result.status === 'ERROR') throw new Error(result.message)
@@ -500,15 +510,37 @@ export function DashboardClient({
     }
   }
   const coversSource = coversSourceRef.current as DashboardSourceDef<CoversVsBookingsResult>
+  // Live staff-on-floor widget (#369): local DB + short-cached POS read on the
+  // coordinator's 60 s cadence; non-blocking so a slow vendor cannot hold the
+  // first paint. Manual REFRESH passes `?refresh=1` to bypass the POS cache.
+  const liveStaffSourceRef = useRef<DashboardSourceDef<LiveStaffFeedResult> | null>(null)
+  if (liveStaffSourceRef.current === null) {
+    liveStaffSourceRef.current = {
+      intervalMs: LOCAL_REFRESH_INTERVAL_MS,
+      blockInitialPaint: false as const,
+      load: (signal: AbortSignal, context: { force: boolean }) =>
+        fetchLiveStaffResult(
+          appendLocationParams(
+            context.force
+              ? '/api/admin/dashboard/live-staff?refresh=1'
+              : '/api/admin/dashboard/live-staff',
+            locationsRef.current,
+          ),
+          signal,
+        ),
+    }
+  }
+  const liveStaffSource = liveStaffSourceRef.current as DashboardSourceDef<LiveStaffFeedResult>
   const sourcesDef = useMemo(
     () => ({
       ...DASHBOARD_SOURCES,
+      liveStaff: liveStaffSource,
       dockets: docketsIntervalDef,
       swiftPosSales: salesSource,
       salesPace: paceSource,
       covers: coversSource,
     }),
-    [docketsIntervalDef, salesSource, paceSource, coversSource],
+    [docketsIntervalDef, liveStaffSource, salesSource, paceSource, coversSource],
   )
   const { sources, lastUpdatedAt, hasError, initializing, refreshAll } = useDashboardRefresh(sourcesDef)
   const stats = sources.dashboard.data
@@ -540,6 +572,26 @@ export function DashboardClient({
   salesHiddenRef.current = layout.hidden.includes('SWIFTPOS_SALES')
   paceHiddenRef.current = layout.hidden.includes('SALES_PACE')
   coversHiddenRef.current = layout.hidden.includes('COVERS')
+  const selectedLocations = layout.settings.swiftposLocations.locations
+  const swiftPosLocationOptions = extra?.swiftPosLocationOptions ?? []
+  const locationLabel =
+    selectedLocations.length > 0
+      ? describeLocationFilter(selectedLocations, swiftPosLocationOptions)
+      : null
+  // Sync the saved location selection into the source ref once the one-shot
+  // layout settles; a saved non-empty filter refetches the live sources so
+  // they re-run with the selection.
+  useEffect(() => {
+    if (locationsSyncedRef.current) return
+    if (sources.layout.data !== null) {
+      locationsSyncedRef.current = true
+      const saved = sources.layout.data.settings.swiftposLocations.locations
+      locationsRef.current = saved
+      if (saved.length > 0) refreshAll()
+    } else if (sources.layout.error !== null) {
+      locationsSyncedRef.current = true
+    }
+  }, [sources.layout.data, sources.layout.error, refreshAll])
   // Resolve the layout gates once the one-shot layout source settles so the
   // sales sources can skip the vendor route when the widget is hidden.
   useEffect(() => {
@@ -612,13 +664,29 @@ export function DashboardClient({
 
   function resetLayout() {
     const hadHidden = layout.hidden.length > 0
+    const hadLocations = layout.settings.swiftposLocations.locations.length > 0
     if (layout.hidden.includes('SWIFTPOS_SALES')) salesHiddenRef.current = false
     if (layout.hidden.includes('SALES_PACE')) paceHiddenRef.current = false
     if (layout.hidden.includes('COVERS')) coversHiddenRef.current = false
+    locationsRef.current = []
     saveLayout(parseDashboardLayout(null))
-    // Restoring a previously hidden source should fetch it immediately instead
-    // of leaving its hidden NO_ACCESS snapshot on screen until the next tick.
-    if (hadHidden) refreshAll()
+    // Restoring a previously hidden source or clear-filter should fetch it
+    // immediately instead of leaving its stale snapshot on screen until the
+    // next tick.
+    if (hadHidden || hadLocations) refreshAll()
+  }
+
+  function changeLocations(locations: string[]) {
+    locationsRef.current = locations
+    saveLayout({
+      ...layout,
+      settings: {
+        ...layout.settings,
+        swiftposLocations: { locations },
+      },
+    })
+    // Re-run every live SwiftPOS source with the new selection immediately.
+    refreshAll()
   }
 
   function onDropWidget(targetId: string) {
@@ -860,11 +928,22 @@ export function DashboardClient({
         if (!extra || extra.dataHealth === undefined) {
           return <UnavailablePanel label="SWIFTPOS DATA HEALTH" />
         }
-        return <DataHealthWidget data={extra.dataHealth} />
+        return (
+          <DataHealthWidget
+            data={extra.dataHealth}
+            locationFilterActive={selectedLocations.length > 0}
+          />
+        )
       }
 
       case 'LIVE_DOCKETS': {
-        return <LiveDocketsWidget result={sources.dockets.data} onRefresh={refreshAll} />
+        return (
+          <LiveDocketsWidget
+            result={sources.dockets.data}
+            onRefresh={refreshAll}
+            locationFilterActive={selectedLocations.length > 0}
+          />
+        )
       }
 
       case 'PROGRESS': {
@@ -941,16 +1020,8 @@ export function DashboardClient({
             result={salesSnapshot.data}
             error={salesSnapshot.error}
             lastUpdatedAt={salesSnapshot.lastUpdatedAt}
-            selectedLocations={layout.settings.swiftposSales.locations}
-            onLocationsChange={(locations) =>
-              saveLayout({
-                ...layout,
-                settings: {
-                  ...layout.settings,
-                  swiftposSales: { ...layout.settings.swiftposSales, locations },
-                },
-              })
-            }
+            selectedLocations={selectedLocations}
+            locationLabel={locationLabel}
           />
         )
       }
@@ -961,6 +1032,7 @@ export function DashboardClient({
             result={paceSnapshot.data}
             error={paceSnapshot.error}
             lastUpdatedAt={paceSnapshot.lastUpdatedAt}
+            locationLabel={locationLabel}
           />
         )
       }
@@ -971,6 +1043,7 @@ export function DashboardClient({
             result={coversSnapshot.data}
             error={coversSnapshot.error}
             lastUpdatedAt={coversSnapshot.lastUpdatedAt}
+            locationLabel={locationLabel}
           />
         )
       }
@@ -1098,7 +1171,13 @@ export function DashboardClient({
       }
 
       case 'LIVE_STAFF': {
-        return <LiveStaffWidget result={sources.liveStaff.data} onRefresh={refreshAll} />
+        return (
+          <LiveStaffWidget
+            result={sources.liveStaff.data}
+            onRefresh={refreshAll}
+            locationLabel={locationLabel}
+          />
+        )
       }
 
       case 'MISSED': {
@@ -1272,6 +1351,12 @@ export function DashboardClient({
           </div>
         </Panel>
       )}
+
+      <SwiftPosLocationFilter
+        options={swiftPosLocationOptions}
+        selected={selectedLocations}
+        onChange={changeLocations}
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
         {widgets.map((w) => (

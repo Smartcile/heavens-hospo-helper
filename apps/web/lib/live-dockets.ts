@@ -3,6 +3,7 @@
 // the vendor call server-side, so no token ever reaches this payload.
 
 import { parseKitchenDockets, type KitchenDocket } from './swiftpos-dockets'
+import { normaliseAppliedLocationIds } from './swiftpos-location-filter'
 
 export interface DocketsFeed {
   venueName: string
@@ -17,6 +18,10 @@ export interface DocketsFeed {
   /** True when the route answered from its short vendor cache. */
   cached?: boolean
   dockets: KitchenDocket[]
+  /** Sorted SwiftPOS Location_Number ids applied by the server (#443); empty = all. */
+  appliedLocations?: number[]
+  /** Visible note when open dockets cannot be location-scoped (#443). */
+  openDocketsNote?: string | null
   /** Sanitised #312 freshness marker (`DocketFreshness`), when present. */
   freshness?: unknown
 }
@@ -83,6 +88,7 @@ export function parseDocketsResponse(status: number, body: unknown): DocketsFeed
       typeof o.fetchedAt === 'string' && o.fetchedAt.trim()
         ? o.fetchedAt
         : generatedAt || null
+    const appliedLocations = normaliseAppliedLocationIds(o.appliedLocations)
     const feed: DocketsFeed = {
       venueName: text(o.venueName),
       minutes,
@@ -96,6 +102,12 @@ export function parseDocketsResponse(status: number, body: unknown): DocketsFeed
           : null,
       cached: o.cached === true,
       dockets: parseKitchenDockets(o.dockets),
+      ...(appliedLocations.length > 0 ? { appliedLocations } : {}),
+      ...(typeof o.openDocketsNote === 'string' && o.openDocketsNote.trim()
+        ? { openDocketsNote: o.openDocketsNote.trim() }
+        : o.openDocketsNote === null
+          ? { openDocketsNote: null }
+          : {}),
       ...(freshness !== undefined ? { freshness } : {}),
     }
     return { status: 'OK', feed }

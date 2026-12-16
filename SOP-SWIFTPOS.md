@@ -762,9 +762,12 @@ the widget's poll cadence. The dashboard's #374 coordinator keeps its shared
 60 s tick for local sources and fetches this route only when the venue cadence
 is due, pauses when hidden, and manual **REFRESH** sends `?refresh=1`. The
 slower source stamps the card's own `LAST UPDATED` and does not hold the
-dashboard header clock back. Location filter chips are client-side and saved
-per user in `Staff.dashboardLayout.settings.swiftposSales.locations` (empty =
-all), including on a settings-only layout save.
+dashboard header clock back. The location selection is the shared dashboard
+filter (#443 — see below), persisted per user in
+`Staff.dashboardLayout.settings.swiftposLocations.locations` with a legacy
+`swiftposSales.locations` fallback; the widget's rows and totals are
+server-filtered via repeated `location=` params and limited to the venue's
+configured locations.
 
 ### Dashboard sales vs budget pace + budget achievement (#370, #442)
 
@@ -860,6 +863,55 @@ resolved venue → venue/trading day → identity check BEFORE the cache.
   schema change and no SwiftPOS writes. The widget is hidden when SwiftPOS is
   not connected and without `ops.inventory.view`; failures retain the last good
   payload with a refresh warning.
+
+### Shared dashboard SwiftPOS location filter (#443)
+
+The dashboard renders one **SWIFT POS LOCATIONS** filter bar (`ALL` + the
+venue's configured locations) above the widget grid. The selection applies to
+every SwiftPOS-backed widget — `SWIFT POS_SALES`, `SALES_PACE`, `COVERS`,
+`LIVE_STAFF`, `LIVE_DOCKETS` and `DATA_HEALTH` — and is persisted per user in
+`Staff.dashboardLayout.settings.swiftposLocations.locations` (legacy
+`swiftposSales.locations` is read as a fallback; a settings-only layout save is
+preserved). Changing the selection updates the source URLs and forces a
+refresh.
+
+- **Venue configured locations.** Additive `Venue.swiftPosLocationIds
+  String[] @default([])` (deploy: additive `prisma db push` only, no backfill)
+  is edited in **Settings → SWIFT POS → SALES → VENUE LOCATIONS** as chips from
+  the cached `/api/lookups`, with **SAVE VENUE LOCATIONS**. Empty = every
+  lookup location (legacy). `PUT /api/admin/venues/[id]` validates whole
+  location numbers 1–32767 (422 on anything else; deduped/sorted).
+  `GET /api/admin/dashboard/widgets` returns `swiftPosLocationOptions` limited
+  to that list; `sales/summary` `locationOptions` and the `SALES TODAY — BY
+  LOCATION` rows are limited the same way. Shared SwiftPOS venues keep their
+  own configured locations (consumer-scoped).
+- **Query contract + fan-out.** Repeated `location=` params (`Location_Number`
+  1–32767, deduped/sorted, max 16) are accepted on
+  `GET /api/admin/swiftpos/sales/summary` (location, hour and month-to-date
+  `groupBy=day` reads), `GET /api/admin/dashboard/covers`,
+  `GET /api/admin/dashboard/live-staff` and `GET /api/admin/swiftpos/dockets`.
+  Blank, non-numeric, out-of-range or over-cap values are a strict **422**
+  (never silently dropped). Because SwiftDOSnet takes one location per call, a
+  multi-location selection fans out one vendor call per location (concurrency
+  4), caches per location/selection, merges rows/totals (averages and ratios
+  recomputed, null at zero denominators) and propagates `partial`/`truncated` —
+  one failed location call never becomes a complete total. Responses add
+  `appliedLocations`.
+- **Scope per widget.** `SALES TODAY — BY LOCATION` and `SALES VS BUDGET` scope
+  sales while the budget stays venue-wide (`SALES: <locations> · BUDGET:
+  VENUE-WIDE (NO PER-LOCATION BUDGET)`); `COVERS VS BOOKINGS` scopes POS covers
+  while local booked pax stays venue-wide (`POS COVERS: <locations> · BOOKED
+  PAX: VENUE-WIDE`); `LIVE STAFF` scopes SwiftPOS clocks, clerk sales, SPLH and
+  unlinked clerks (ignored clerks from #444 and the venue location ↔ clerk
+  group mapping apply; a SwiftPOS clock with no location tag stays visible with
+  a note and is never dropped) while local HOSPO clocks, roster and cost stay
+  venue-wide (the SPLH/labour % caption states the mix); `LIVE DOCKETS` filters
+  paid/straight dockets by `Receipt.LocationNumber` while open-table dockets
+  stay unfiltered with an `OPEN DOCKETS NOT LOCATION-SCOPED` note
+  (SwiftDOSnet#82 adds vendor location to `kitchen-dockets`); `DATA HEALTH` is
+  connection/warehouse-wide with a `CONNECTION HEALTH — VENUE-WIDE` caption
+  when a filter is active. With no location selected the rendering is
+  unchanged.
 
 ---
 
@@ -1143,12 +1195,17 @@ no live venue data leaves the site.
   (`GET /api/analytics/sales?groupBy=clerk&from=<today>&to=<today>`, default ALL
   locations/terminals) and `/api/lookups` clerks through
   `GET /api/admin/dashboard/live-staff`. The vendor pull is cached ~60 s in the
-  shared #374 route cache (venue + local day + non-secret fingerprint,
-  success-only, `?refresh=1` bypass); the token/base URL stay server-side and
-  wage fields are stripped without `team.payroll.view`. Clerks ignored in STAFF
-  SYNC (#444) are filtered from the cached lookups on every request, so an
-  ignore/unignore applies immediately and the **unlinked clerks** count /
-  unmatched-clerk strip never includes them. No vendor writes.
+  shared #374 route cache (venue + local day + location selection + non-secret
+  fingerprint, success-only, `?refresh=1` bypass); the token/base URL stay
+  server-side and wage fields are stripped without `team.payroll.view`. Clerks
+  ignored in STAFF SYNC (#444) are filtered from the cached lookups on every
+  request, so an ignore/unignore applies immediately and the **unlinked
+  clerks** count / unmatched-clerk strip never includes them. With a shared
+  dashboard location filter (#443) active, clerk sales are fetched per selected
+  location and merged (partial-aware), SwiftPOS clocks are filtered by location
+  (untagged clocks stay visible with a note), and unlinked/unmatched clerks are
+  filtered by the venue location ↔ clerk group map; local HOSPO clocks, roster
+  and cost stay venue-wide. No vendor writes.
 - The manager-editable URL is an SSRF surface: validation narrows it (http/
   https only, no SQL ports), but does not stop an internal address. A network
   allowlist is out of scope and should be named in reviews.

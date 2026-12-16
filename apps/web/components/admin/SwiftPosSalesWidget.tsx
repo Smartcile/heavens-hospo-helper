@@ -6,10 +6,11 @@
 // cadence (paused when hidden; manual REFRESH sends `?refresh=1`), keeps the
 // last good payload on failure and passes its classified result here.
 //
-// Location chips are a client-side filter over the all-locations payload. The
-// selection lives in `Staff.dashboardLayout.settings.swiftposSales.locations`
-// and is persisted by DashboardClient. A filtered total is summed from the
-// selected rows only; the all-locations total is the vendor `totals`.
+// The shared dashboard location filter (#443) lives above the widget grid and
+// sends repeated `location=` params to the summary route, so the server-scoped
+// rows/totals arrive already filtered. The widget renders them directly and
+// shows a scope caption; legacy payloads without `appliedLocations` still
+// fall back to client-side row filtering.
 
 import type { ReactNode } from 'react'
 import Link from 'next/link'
@@ -19,7 +20,6 @@ import { formatClockTime, formatRefreshFailed } from '@/lib/dashboard-refresh'
 import {
   averagePerReceipt,
   selectLocationSales,
-  toggleLocationFilter,
   type SwiftPosSalesSummaryResult,
   type SwiftPosSalesSummaryView,
 } from '@/lib/swiftpos-sales-summary'
@@ -115,14 +115,15 @@ export function SwiftPosSalesWidget({
   error,
   lastUpdatedAt,
   selectedLocations = [],
-  onLocationsChange,
+  locationLabel,
 }: {
   result: SwiftPosSalesSummaryResult | null
   /** Coordinator error message when the last refresh failed (data retained). */
   error?: string | null
   lastUpdatedAt?: number | null
   selectedLocations?: string[]
-  onLocationsChange?: (locations: string[]) => void
+  /** Shared filter caption (labels for the active selection, #443). */
+  locationLabel?: string | null
 }) {
   if (!result) {
     if (error) {
@@ -191,7 +192,11 @@ export function SwiftPosSalesWidget({
   }
 
   const view = result.view
-  const selection = selectLocationSales(view, selectedLocations)
+  const serverApplied =
+    Array.isArray(view.appliedLocations) && view.appliedLocations.length > 0
+  const selection = serverApplied
+    ? { rows: view.rows, totals: view.totals, filtered: true, partial: view.partial }
+    : selectLocationSales(view, selectedLocations)
   const status: 'COMPLETE' | 'PARTIAL' | 'TRUNCATED' = view.truncated
     ? 'TRUNCATED'
     : selection.partial || !view.complete
@@ -203,15 +208,7 @@ export function SwiftPosSalesWidget({
       ? formatClockTime(lastUpdatedAt)
       : '—'
   const avg = averagePerReceipt(selection.totals)
-  const selectedSet = new Set(selectedLocations.map((id) => id.trim()).filter(Boolean))
-  const optionIds = new Set(view.locationOptions.map((option) => option.id))
-  const chipOptions = [
-    ...view.locationOptions,
-    ...Array.from(selectedSet)
-      .filter((id) => !optionIds.has(id))
-      .map((id) => ({ id, name: '' })),
-  ]
-  const showChips = chipOptions.length > 0 || selectedSet.size > 0
+  const activeLocationLabel = locationLabel ?? null
 
   return (
     <Panel padding="lg" className="h-full space-y-4">
@@ -226,6 +223,12 @@ export function SwiftPosSalesWidget({
       <p className="font-mono text-2xs uppercase text-grey-light">
         {view.tradingDay.label}
       </p>
+
+      {activeLocationLabel && (
+        <p className="font-mono text-2xs uppercase text-grey-light">
+          SALES: {activeLocationLabel}
+        </p>
+      )}
 
       {error && (
         <p className="font-mono text-2xs uppercase text-warning">
@@ -253,43 +256,6 @@ export function SwiftPosSalesWidget({
           <div className="font-mono text-sm text-white font-bold">{money(avg)}</div>
         </div>
       </div>
-
-      {showChips && (
-        <div className="flex flex-wrap gap-1">
-          <button
-            type="button"
-            aria-pressed={selectedSet.size === 0}
-            onClick={() => onLocationsChange?.([])}
-            className={`font-mono text-2xs uppercase border px-2 py-0.5 transition-colors ${
-              selectedSet.size === 0
-                ? 'border-white text-white'
-                : 'border-grey-mid text-grey-light hover:border-white hover:text-white'
-            }`}
-          >
-            ALL
-          </button>
-          {chipOptions.map((option) => {
-            const active = selectedSet.has(option.id)
-            return (
-              <button
-                key={option.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() =>
-                  onLocationsChange?.(toggleLocationFilter(selectedLocations, option.id))
-                }
-                className={`font-mono text-2xs uppercase border px-2 py-0.5 transition-colors ${
-                  active
-                    ? 'border-white text-white'
-                    : 'border-grey-mid text-grey-light hover:border-white hover:text-white'
-                }`}
-              >
-                {option.name || `LOCATION ${option.id}`}
-              </button>
-            )
-          })}
-        </div>
-      )}
 
       {view.truncated && (
         <p className="font-mono text-2xs uppercase text-warning">

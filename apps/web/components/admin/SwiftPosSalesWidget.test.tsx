@@ -1,6 +1,6 @@
 import type { ComponentProps } from 'react'
-import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { render, screen, within } from '@testing-library/react'
 import { SwiftPosSalesWidget } from '@/components/admin/SwiftPosSalesWidget'
 import type { SwiftPosSalesSummaryView } from '@/lib/swiftpos-sales-summary'
 
@@ -89,46 +89,45 @@ describe('SwiftPosSalesWidget — OK state', () => {
     expect(screen.getByText(/\$400\.00 gross/)).toBeTruthy()
   })
 
-  it('keeps a saved location filter visible and clearable when cached location options are missing', () => {
-    const onChange = vi.fn()
-    renderOk({ locationOptions: [] }, { selectedLocations: ['2'], onLocationsChange: onChange })
+  it('renders the shared-filter caption and uses server-applied rows/totals directly (#443)', () => {
+    renderOk(
+      {
+        appliedLocations: [2],
+        rows: [
+          {
+            key: '2',
+            label: 'UPSTAIRS',
+            gross: 400,
+            net: 347.83,
+            gst: 52.17,
+            receipts: 8,
+            qty: 10,
+            avg: 50,
+          },
+        ],
+        totals: { gross: 400, net: 347.83, gst: 52.17, receipts: 8, qty: 10, avg: 50 },
+      },
+      { selectedLocations: ['2'], locationLabel: 'UPSTAIRS' },
+    )
 
-    expect(screen.getByRole('button', { name: 'ALL' })).toBeTruthy()
-    const savedChip = screen.getByRole('button', { name: 'LOCATION 2' })
-    expect(savedChip.getAttribute('aria-pressed')).toBe('true')
-    // The saved selection still filters rows and sums from the selected rows.
-    expect(screen.queryByText(/\$600\.00/)).toBeNull()
+    expect(screen.getByText('SALES: UPSTAIRS')).toBeTruthy()
     expect(screen.getAllByText(/\$400\.00/).length).toBe(2)
-    fireEvent.click(screen.getByRole('button', { name: 'ALL' }))
-    expect(onChange).toHaveBeenLastCalledWith([])
+    expect(screen.queryByText(/\$600\.00/)).toBeNull()
+    // The shared filter bar owns the chips — the widget has no ALL chip.
+    expect(screen.queryByRole('button', { name: 'ALL' })).toBeNull()
   })
 
-  it('toggles location chips through onLocationsChange', () => {
-    const onChange = vi.fn()
-    renderOk({}, { selectedLocations: [], onLocationsChange: onChange })
-
-    fireEvent.click(screen.getByRole('button', { name: 'UPSTAIRS' }))
-    expect(onChange).toHaveBeenLastCalledWith(['2'])
-
-    fireEvent.click(screen.getByRole('button', { name: 'ALL' }))
-    expect(onChange).toHaveBeenLastCalledWith([])
-  })
-
-  it('filters client-side and recomputes totals from selected rows only', () => {
-    const onChange = vi.fn()
-    renderOk({}, { selectedLocations: ['2'], onLocationsChange: onChange })
-
-    // The MAIN BAR row is filtered out (its chip stays available).
+  it('falls back to client-side filtering for legacy payloads without appliedLocations', () => {
+    renderOk({}, { selectedLocations: ['2'] })
     expect(screen.queryByText(/\$600\.00/)).toBeNull()
     expect(screen.getAllByText(/\$400\.00/).length).toBe(2)
-    // Differs from the vendor all-locations total ($5000.00).
     expect(screen.queryByText('$5000.00')).toBeNull()
-    expect(screen.getAllByText('UPSTAIRS').length).toBe(2)
+  })
 
-    const chip = screen.getByRole('button', { name: 'UPSTAIRS' })
-    expect(chip.getAttribute('aria-pressed')).toBe('true')
-    fireEvent.click(chip)
-    expect(onChange).toHaveBeenLastCalledWith([])
+  it('keeps today’s rendering when no location is selected', () => {
+    renderOk()
+    expect(screen.queryByText(/^SALES:/)).toBeNull()
+    expect(screen.getByText('$5000.00')).toBeTruthy()
   })
 
   it('shows empty state when there are no sales', () => {

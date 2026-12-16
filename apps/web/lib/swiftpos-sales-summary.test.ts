@@ -281,3 +281,23 @@ describe('selectLocationSales', () => {
     expect(averagePerReceipt({ gross: 100, receipts: 0, avg: null })).toBeNull()
   })
 })
+
+describe('parseSalesSummaryResponse location filter (#443)', () => {
+  it('parses additive appliedLocations and omits it when empty', () => {
+    const scoped = parseSalesSummaryResponse(200, {
+      state: 'OK',
+      ...VIEW,
+      appliedLocations: ['2', 1, '1'],
+    })
+    expect(scoped.status).toBe('OK')
+    if (scoped.status === 'OK') expect(scoped.view.appliedLocations).toEqual([1, 2])
+
+    const unscoped = parseSalesSummaryResponse(200, {
+      state: 'OK',
+      ...VIEW,
+      appliedLocations: [],
+    })
+    expect(unscoped.status).toBe('OK')
+    if (unscoped.status === 'OK') expect(unscoped.view.appliedLocations).toBeUndefined()
+  })
+})

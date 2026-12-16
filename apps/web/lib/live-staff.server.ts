@@ -46,13 +46,20 @@ import {
   swiftPosFailureResponse,
 } from '@/lib/swiftpos.server'
 import { SWIFTPOS_AUTH_FAILED_MESSAGE } from '@/lib/swiftpos-connection'
-import { parseClerks } from '@/lib/swiftpos-staff'
+import { filterClerksForLocations, parseClerks } from '@/lib/swiftpos-staff'
 import { loadIgnoredClerkKeys } from '@/lib/swiftpos-staff.server'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
 import {
   SWIFTPOS_LIVE_STAFF_CACHE_TTL_MS,
   swiftPosLiveStaffCache,
 } from '@/lib/swiftpos-route-cache.server'
+import {
+  filterSwiftPosClocksByLocations,
+  mergeClerkSalesCalls,
+  type ClerkSalesCallResult,
+} from '@/lib/swiftpos-location-filter'
+import { venueSwiftPosLookupLocations } from '@/lib/swiftpos-location-filter.server'
+import { SWIFTPOS_REPORT_CONCURRENCY, mapWithConcurrency } from '@/lib/swiftpos-multi'
 
 export interface LoadLiveStaffInput {
   session: Session | null
@@ -61,6 +68,8 @@ export interface LoadLiveStaffInput {
   refresh?: boolean
   /** Injectable clock for tests. */
   now?: Date
+  /** Selected dashboard SwiftPOS locations (#443); empty = all. */
+  locations?: number[]
 }
 
 /** The permission set resolved at the venue whose data is returned. */
@@ -163,6 +172,9 @@ interface PosVenue {
   swiftPosSalesPullTime?: string | null
   swiftPosSalesRefreshMinutes?: number | null
   swiftPosDocketRefreshSeconds?: number | null
+  swiftPosLastCheck?: unknown
+  swiftPosClerkGroupMap?: unknown
+  swiftPosLocationIds?: unknown
 }
 
 type ResolvedSwiftPosVenue = Awaited<ReturnType<typeof resolveSwiftPosVenue>>
@@ -181,8 +193,9 @@ async function loadLiveStaffPos(args: {
   dayKey: string
   access: LiveStaffAccess
   refresh: boolean
+  locations: number[]
 }): Promise<LiveStaffPosValue> {
-  const { venue, dayKey, access, refresh } = args
+  const { venue, dayKey, access, refresh, locations } = args
   const empty = (
     posStatus: LiveStaffPosStatus,
     posMessage: string | null = null,
@@ -220,6 +233,7 @@ async function loadLiveStaffPos(args: {
       day: dayKey,
       lookups: needsLookups ? '1' : '0',
       sales: needsSales ? '1' : '0',
+      locations: locations.join(','),
     },
     fingerprint: args.resolved.context.fingerprint,
   })
@@ -231,13 +245,56 @@ async function loadLiveStaffPos(args: {
         let sales: LiveStaffSalesInput | null = null
         let fetchedAt: string | null = null
         if (needsSales) {
-          const report = await fetchClerkSales(linked, dayKey, dayKey)
-          fetchedAt = new Date().toISOString()
-          sales = {
-            rows: report.rows,
-            totals: report.totals,
-            truncated: report.truncated,
-            fetchedAt,
+          if (locations.length === 0) {
+            const report = await fetchClerkSales(linked, dayKey, dayKey)
+            fetchedAt = new Date().toISOString()
+            sales = {
+              rows: report.rows,
+              totals: report.totals,
+              truncated: report.truncated,
+              fetchedAt,
+            }
+          } else {
+            // One vendor clerk-sales call per selected location (#443), capped
+            // concurrency 4 and merged with partial propagation. An auth
+            // failure is global and rethrows to the outer AUTH_FAILED mapping.
+            const calls = await mapWithConcurrency(
+              locations,
+              SWIFTPOS_REPORT_CONCURRENCY,
+              async (location): Promise<ClerkSalesCallResult> => {
+                try {
+                  const report = await fetchClerkSales(linked, dayKey, dayKey, { location })
+                  return {
+                    ok: true,
+                    rows: report.rows,
+                    totals: report.totals,
+                    truncated: report.truncated,
+                  }
+                } catch (error) {
+                  if (isSwiftPosAuthFailure(error)) throw error
+                  const failure = swiftPosFailureResponse(error)
+                  return {
+                    ok: false,
+                    kind: 'UNAVAILABLE',
+                    status: failure.status,
+                    body: failure.body,
+                  }
+                }
+              },
+            )
+            const merged = mergeClerkSalesCalls(calls)
+            if (!merged.ok) {
+              const error = String(merged.body.error ?? 'COULD NOT REACH SWIFTDOSNET')
+              return empty('UNAVAILABLE', error)
+            }
+            fetchedAt = new Date().toISOString()
+            sales = {
+              rows: merged.rows,
+              totals: merged.totals,
+              truncated: merged.truncated,
+              ...(merged.partial ? { partial: true } : {}),
+              fetchedAt,
+            }
           }
         }
         // Clerks are fetched whenever the viewer may see the unlinked count —
@@ -333,10 +390,18 @@ export async function loadLiveStaffDashboard(
 ): Promise<LiveStaffView | null> {
   const venue = await prisma.venue.findUnique({
     where: { id: input.venueId },
-    select: SWIFTPOS_CONSUMER_SELECT,
+    select: {
+      ...SWIFTPOS_CONSUMER_SELECT,
+      swiftPosLastCheck: true,
+      swiftPosClerkGroupMap: true,
+      swiftPosLocationIds: true,
+    },
   })
   if (!venue) return null
 
+  const locations = [...new Set(input.locations ?? [])]
+    .filter((value) => Number.isSafeInteger(value) && value >= 1)
+    .sort((a, b) => a - b)
   const access = await getLiveStaffAccess(input.session, venue.id)
   const resolved = await resolveSwiftPosVenue(venue.id, {
     venue: venue as unknown as SwiftPosConsumerVenueRow,
@@ -365,7 +430,14 @@ export async function loadLiveStaffDashboard(
     needClocks ? loadClockRows(venue.id, dayStart, dayEnd) : Promise.resolve(null),
     needRoster ? loadShiftRows(venue.id, todayDate) : Promise.resolve(null),
     staffRowsPromise,
-    loadLiveStaffPos({ venue, resolved, dayKey, access, refresh: input.refresh === true }),
+    loadLiveStaffPos({
+      venue,
+      resolved,
+      dayKey,
+      access,
+      refresh: input.refresh === true,
+      locations,
+    }),
     // SwiftPOS clocks are read-only and fetched only for team.clocks.view
     // viewers; the read is independent of the sales/lookups call so either
     // failure leaves the other intact (#419).
@@ -440,8 +512,10 @@ export async function loadLiveStaffDashboard(
   }))
 
   // Filter ignored clerks AFTER the cached POS read so a change takes effect
-  // immediately; never mutate the cached lookup array.
-  const visibleLookups =
+  // immediately; never mutate the cached lookup array. When dashboard
+  // locations are selected, unlinked clerks are further scoped by the venue's
+  // location -> security-group map (#444) — an unmapped location shows all.
+  const unignoredLookups =
     access.staff && Array.isArray(pos.lookups)
       ? pos.lookups.filter((clerk) => {
           const key = String(clerk.clerkId ?? '').trim().toUpperCase()
@@ -450,6 +524,57 @@ export async function loadLiveStaffDashboard(
       : access.staff
         ? pos.lookups
         : null
+  const groupScopedLookups =
+    access.staff && Array.isArray(unignoredLookups) && locations.length > 0
+      ? filterClerksForLocations(
+          unignoredLookups,
+          venue.swiftPosClerkGroupMap,
+          locations.map(String),
+        )
+      : unignoredLookups
+  const groupRestricted =
+    access.staff &&
+    Array.isArray(unignoredLookups) &&
+    Array.isArray(groupScopedLookups) &&
+    groupScopedLookups.length !== unignoredLookups.length
+  const visibleLookups = groupScopedLookups
+
+  // Filter SwiftPOS clocks to the selected locations (vendor timeclock has no
+  // location filter); untagged rows stay visible and are counted for the note.
+  // Local HOSPO clocks, roster and venue cost stay venue-wide by design.
+  let swiftPosClocks = access.clocks ? (timeClockRead?.clocks ?? []) : []
+  let untaggedSwiftPosClocks = 0
+  if (access.clocks && locations.length > 0 && swiftPosClocks.length > 0) {
+    const filteredClocks = filterSwiftPosClocksByLocations(
+      swiftPosClocks,
+      locations,
+      venueSwiftPosLookupLocations(venue),
+    )
+    swiftPosClocks = filteredClocks.clocks
+    untaggedSwiftPosClocks = filteredClocks.untagged
+  }
+
+  // Timeclock unmatched clerks follow the same location -> group scope when
+  // the mapping actually restricts the clerk set (unmapped = everything).
+  let timeClockState = access.clocks ? (timeClockRead?.timeClock ?? null) : null
+  if (timeClockState && locations.length > 0) {
+    if (groupRestricted && Array.isArray(groupScopedLookups)) {
+      const allowed = new Set(
+        groupScopedLookups.map((clerk) => String(clerk.clerkId ?? '').trim().toUpperCase()),
+      )
+      if (Array.isArray(timeClockState.unmatchedClerks)) {
+        timeClockState = {
+          ...timeClockState,
+          unmatchedClerks: timeClockState.unmatchedClerks.filter((clerk) =>
+            allowed.has(String(clerk.clerk ?? '').trim().toUpperCase()),
+          ),
+        }
+      }
+    }
+    if (timeClockState.status === 'OK') {
+      timeClockState = { ...timeClockState, matchedCount: swiftPosClocks.length }
+    }
+  }
 
   const built = buildLiveStaffView({
     venueId: venue.id,
@@ -462,17 +587,20 @@ export async function loadLiveStaffDashboard(
     sales: access.pos ? pos.sales : null,
     lookups: visibleLookups,
     access,
-    swiftPosClocks: access.clocks ? (timeClockRead?.clocks ?? []) : [],
-    timeClock: access.clocks ? (timeClockRead?.timeClock ?? null) : null,
+    swiftPosClocks,
+    timeClock: timeClockState,
     ignoredClerkIds: [...ignoredKeys],
+    appliedLocations: locations,
+    untaggedSwiftPosClocks,
   })
   const stripped = stripLiveStaffView(built, access)
   const result: LiveStaffView = {
     ...stripped,
     posStatus: access.pos ? pos.posStatus : 'NO_ACCESS',
     fetchedAt: access.pos ? pos.fetchedAt : null,
+    appliedLocations: locations,
   }
   if (access.pos && pos.posMessage) result.posMessage = pos.posMessage
-  if (access.clocks && timeClockRead) result.timeClock = timeClockRead.timeClock
+  if (access.clocks && timeClockState) result.timeClock = timeClockState
   return result
 }

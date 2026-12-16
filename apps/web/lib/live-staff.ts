@@ -16,6 +16,7 @@ import { resolveStaffRate } from './staff-rate'
 import { shiftPaidHours } from './roster-math'
 import { ignoredClerkKeySet } from './swiftpos-staff'
 import type { SwiftPosVendorAuthCode } from './swiftpos-connection'
+import { normaliseAppliedLocationIds } from './swiftpos-location-filter'
 import { localDateKey, localTimeParts, zonedTimeToUtc } from './weather'
 
 /** A clock-in later than shift start + this grace is flagged LATE. */
@@ -163,6 +164,8 @@ export interface LiveStaffSales {
   /** Sales attributed to staff linked by `Staff.swiftPosId`. */
   attributedGross: number
   truncated: boolean
+  /** One selected location's clerk-sales call failed (#443). */
+  partial?: boolean
   fetchedAt: string | null
   /** Attributed sales ÷ actual paid hours today (null when hours = 0). */
   splh: number | null
@@ -186,6 +189,10 @@ export interface LiveStaffView {
   totals: LiveStaffTotals
   sales: LiveStaffSales | null
   unlinkedClerks?: number
+  /** Sorted SwiftPOS Location_Number ids applied by the server (#443); empty = all. */
+  appliedLocations?: number[]
+  /** SwiftPOS clocks kept despite having no matching location tag (#443). */
+  untaggedSwiftPosClocks?: number
   /** SwiftPOS timeclock read state — present only with team.clocks.view (#419). */
   timeClock?: LiveStaffTimeClockState | null
 }
@@ -247,6 +254,8 @@ export interface LiveStaffSalesInput {
   rows: LiveStaffClerkSaleInput[]
   totals?: { gross?: number | null; net?: number | null; receipts?: number | null } | null
   truncated?: boolean
+  /** One selected location's clerk-sales call failed (#443). */
+  partial?: boolean
   fetchedAt?: string | null
 }
 
@@ -269,6 +278,8 @@ export interface LiveStaffSwiftPosClockInput {
   breakState?: LiveStaffBreakState | null
   breakSinceLocal?: string | null
   role?: string | null
+  /** Vendor timeclock `location` string (Location_Number or name, #443). */
+  location?: string | null
   locationName?: string | null
   payRate?: number | null
 }
@@ -288,6 +299,10 @@ export interface BuildLiveStaffInput {
   timeClock?: LiveStaffTimeClockState | null
   /** Ignored clerk ids (#444) — excluded from the unlinked count + unmatched clerks. */
   ignoredClerkIds?: Iterable<string>
+  /** Selected dashboard SwiftPOS locations (#443) — echoed in the view. */
+  appliedLocations?: number[]
+  /** SwiftPOS clocks kept despite having no matching location tag (#443). */
+  untaggedSwiftPosClocks?: number
 }
 
 function round2(value: number): number {
@@ -806,6 +821,7 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
       receipts,
       attributedGross,
       truncated: input.sales.truncated === true,
+      ...(input.sales.partial === true ? { partial: true } : {}),
       fetchedAt: input.sales.fetchedAt ?? null,
       splh: actualHoursRaw > 0 ? round2(attributedGross / actualHoursRaw) : null,
       rows: matchedRows,
@@ -853,6 +869,13 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     sales,
   }
   if (unlinkedClerks !== undefined) view.unlinkedClerks = unlinkedClerks
+  if (input.appliedLocations) {
+    const applied = normaliseAppliedLocationIds(input.appliedLocations)
+    if (applied.length > 0) view.appliedLocations = applied
+  }
+  if (input.untaggedSwiftPosClocks && input.untaggedSwiftPosClocks > 0) {
+    view.untaggedSwiftPosClocks = input.untaggedSwiftPosClocks
+  }
   if (input.timeClock) {
     let timeClock = input.timeClock
     if (ignoredKeys.size > 0 && Array.isArray(timeClock.unmatchedClerks)) {
@@ -972,6 +995,7 @@ export function stripLiveStaffView(view: LiveStaffView, access: LiveStaffAccess)
           receipts: view.sales.receipts,
           attributedGross: view.sales.attributedGross,
           truncated: view.sales.truncated,
+          ...(view.sales.partial === true ? { partial: true } : {}),
           fetchedAt: view.sales.fetchedAt,
           splh: view.sales.splh,
           rows: view.sales.rows.map((row) => ({
@@ -1004,6 +1028,10 @@ export function stripLiveStaffView(view: LiveStaffView, access: LiveStaffAccess)
   if (access.pos && view.posMessage) out.posMessage = view.posMessage
   if (access.staff && typeof view.unlinkedClerks === 'number') {
     out.unlinkedClerks = view.unlinkedClerks
+  }
+  if (view.appliedLocations) out.appliedLocations = [...view.appliedLocations]
+  if (typeof view.untaggedSwiftPosClocks === 'number' && view.untaggedSwiftPosClocks > 0) {
+    out.untaggedSwiftPosClocks = view.untaggedSwiftPosClocks
   }
   if (access.clocks && view.timeClock) out.timeClock = copyTimeClockState(view.timeClock)
   return out
@@ -1068,6 +1096,7 @@ function normaliseSales(raw: unknown): LiveStaffSales | null {
     receipts: num(raw.receipts),
     attributedGross: num(raw.attributedGross),
     truncated: raw.truncated === true,
+    ...(raw.partial === true ? { partial: true } : {}),
     fetchedAt: typeof raw.fetchedAt === 'string' && raw.fetchedAt.trim() ? raw.fetchedAt : null,
     splh: numOrNull(raw.splh),
     rows,
@@ -1265,6 +1294,13 @@ function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
   if (typeof o.posMessage === 'string' && o.posMessage.trim()) view.posMessage = o.posMessage.trim()
   if (typeof o.unlinkedClerks === 'number' && Number.isFinite(o.unlinkedClerks)) {
     view.unlinkedClerks = o.unlinkedClerks
+  }
+  if ('appliedLocations' in o) {
+    const applied = normaliseAppliedLocationIds(o.appliedLocations)
+    if (applied.length > 0) view.appliedLocations = applied
+  }
+  if (typeof o.untaggedSwiftPosClocks === 'number' && Number.isFinite(o.untaggedSwiftPosClocks) && o.untaggedSwiftPosClocks > 0) {
+    view.untaggedSwiftPosClocks = Math.trunc(o.untaggedSwiftPosClocks)
   }
   const timeClock = normaliseTimeClockState(o.timeClock)
   if (timeClock) view.timeClock = timeClock

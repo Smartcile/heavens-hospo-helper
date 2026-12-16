@@ -767,3 +767,32 @@ describe('paid docket window + ticket helpers (#396)', () => {
     expect(docketMatchesStation(open, DOCKET_ALL_STATIONS)).toBe(true)
   })
 })
+
+describe('paid receipt locationNumber (#443)', () => {
+  const receipt = {
+    transactionNumber: 501,
+    saleCompleted: '2026-12-15 12:00:00',
+    receiptNumber: 12,
+    locationNumber: 2,
+    lines: [{ description: 'Coffee', quantity: 1, salesInc: 6, lineCounter: 1 }],
+  }
+
+  it('reads Receipt.LocationNumber camelCase and PascalCase into a number or null', () => {
+    expect(parsePaidReceipt(receipt)?.locationNumber).toBe(2)
+    expect(
+      parsePaidReceipt({
+        TransactionNumber: 502,
+        SaleCompleted: '2026-12-15 12:00:00',
+        LocationNumber: '1',
+        Lines: [{ Description: 'Tea', Quantity: 1, SalesInc: 4, LineCounter: 1 }],
+      })?.locationNumber,
+    ).toBe(1)
+    expect(
+      parsePaidReceipt({
+        transactionNumber: 503,
+        saleCompleted: '2026-12-15 12:00:00',
+        lines: [{ description: 'Water', quantity: 1, salesInc: 3, lineCounter: 1 }],
+      })?.locationNumber,
+    ).toBeNull()
+  })
+})

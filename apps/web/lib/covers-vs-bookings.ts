@@ -10,6 +10,7 @@
 // number rather than being silently clamped to zero.
 
 import type { CoversRow } from './swiftpos-covers'
+import { normaliseAppliedLocationIds } from './swiftpos-location-filter'
 
 /** Booking statuses that do NOT count toward booked pax. */
 export const BOOKED_PAX_BOOKING_EXCLUDED_STATUSES = ['CANCELLED', 'NO_SHOW'] as const
@@ -156,6 +157,8 @@ export interface CoversVsBookingsView extends Omit<CoversOverview, 'fetchedAt'> 
   /** Original vendor read time (ISO), preserved across cache hits. */
   fetchedAt: string
   cached: boolean
+  /** Sorted SwiftPOS Location_Number ids applied by the server (#443); empty = all. */
+  appliedLocations?: number[]
 }
 
 export type CoversVsBookingsResult =
@@ -239,6 +242,7 @@ export function parseCoversResponse(status: number, body: unknown): CoversVsBook
     start: text(tradingDayRaw.start) || '06:00',
     label: text(tradingDayRaw.label) || `TRADING DAY ${date}`,
   }
+  const appliedLocations = normaliseAppliedLocationIds(o.appliedLocations)
   return {
     status: 'OK',
     view: {
@@ -263,6 +267,7 @@ export function parseCoversResponse(status: number, body: unknown): CoversVsBook
       partial: o.partial === true,
       truncated: o.truncated === true,
       complete: o.complete === true,
+      ...(appliedLocations.length > 0 ? { appliedLocations } : {}),
     },
   }
 }

@@ -78,6 +78,7 @@ export function CoversWidget({
   error,
   lastUpdatedAt,
   now,
+  locationLabel,
 }: {
   result: CoversVsBookingsResult | null
   /** Coordinator error message when the last refresh failed (data retained). */
@@ -85,6 +86,8 @@ export function CoversWidget({
   lastUpdatedAt?: number | null
   /** Injectable clock for deterministic freshness labels/tests. */
   now?: Date
+  /** Shared SwiftPOS location filter caption (#443); booked pax stays venue-wide. */
+  locationLabel?: string | null
 }) {
   if (!result) {
     if (error) {
@@ -194,6 +197,11 @@ export function CoversWidget({
 
       <div className="space-y-1">
         <p className="font-mono text-2xs uppercase text-grey-light">{view.tradingDay.label}</p>
+        {locationLabel && (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            POS COVERS: {locationLabel} · BOOKED PAX: VENUE-WIDE
+          </p>
+        )}
         <p className="font-mono text-2xs uppercase text-grey-light">
           COVERS ARE A RECEIPT-HEADER FACT — COUNTER AND TAKEAWAY RECEIPTS CARRY NONE.
         </p>

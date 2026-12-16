@@ -625,3 +625,121 @@ describe('GET /api/admin/dashboard/covers — shared SwiftPOS source (#423)', ()
     expect((await blocked.json()).state).toBe('ERROR')
   })
 })
+
+describe('GET /api/admin/dashboard/covers location filter (#443)', () => {
+  const url = '/api/admin/dashboard/covers'
+
+  it('rejects an invalid location with 422 before any venue or vendor read', async () => {
+    const res = await GET(request(`${url}?location=abc`))
+    expect(res.status).toBe(422)
+    expect((await res.json()).state).toBe('ERROR')
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+    expect(mocks.fetchCoversReport).not.toHaveBeenCalled()
+  })
+
+  it('fans out per selected location, merges cover totals, keeps booked pax venue-wide and caches per location', async () => {
+    const loc1 = {
+      ...TOTALS,
+      adultCovers: 10,
+      childCovers: 0,
+      covers: 10,
+      receipts: 4,
+      gross: 200,
+      coversPerReceipt: 2.5,
+      avgSpendPerCover: 20,
+    }
+    const loc2 = {
+      ...TOTALS,
+      adultCovers: 10,
+      childCovers: 3,
+      covers: 13,
+      receipts: 6,
+      gross: 260.5,
+      coversPerReceipt: 2.17,
+      avgSpendPerCover: 20.04,
+    }
+    mocks.fetchCoversReport.mockImplementation(
+      (_connection: unknown, query: { location: number | null }) =>
+        Promise.resolve({ ...REPORT, rows: [], totals: query.location === 1 ? loc1 : loc2 }),
+    )
+
+    const res = await GET(request(`${url}?location=2&location=1`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.appliedLocations).toEqual([1, 2])
+    expect(body.posCovers).toBe(23)
+    expect(body.adultCovers).toBe(20)
+    expect(body.childCovers).toBe(3)
+    expect(body.receipts).toBe(10)
+    expect(body.gross).toBe(460.5)
+    expect(body.coversPerReceipt).toBe(2.3)
+    expect(body.spendPerCover).toBe(20.02)
+    // Booked pax is local and venue-wide (unchanged by location filter).
+    expect(body.bookedPax).toBe(84)
+    expect(body.complete).toBe(true)
+    expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(2)
+    expect(mocks.fetchCoversReport.mock.calls.map((call) => call[1].location)).toEqual([1, 2])
+    expect(mocks.prisma.booking.aggregate).toHaveBeenCalledTimes(1)
+
+    // Per-location cache: the same selection and a subset make no new vendor call.
+    await GET(request(`${url}?location=1&location=2`))
+    await GET(request(`${url}?location=1`))
+    expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(2)
+  })
+
+  it('marks one failed location call partial and never complete', async () => {
+    mocks.fetchCoversReport.mockImplementation(
+      (_connection: unknown, query: { location: number | null }) => {
+        if (query.location === 2) return Promise.reject(new Error('connection refused'))
+        return Promise.resolve({
+          ...REPORT,
+          rows: [],
+          totals: { ...TOTALS, covers: 10, receipts: 4, gross: 200 },
+        })
+      },
+    )
+    const res = await GET(request(`${url}?location=1&location=2`))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.posCovers).toBe(10)
+    expect(body.partial).toBe(true)
+    expect(body.complete).toBe(false)
+    expect(body.bookedPax).toBe(84)
+  })
+
+  it('propagates truncation from any selected location', async () => {
+    mocks.fetchCoversReport.mockImplementation(
+      (_connection: unknown, query: { location: number | null }) =>
+        Promise.resolve({
+          ...REPORT,
+          rows: [],
+          truncated: query.location === 2,
+        }),
+    )
+    const res = await GET(request(`${url}?location=1&location=2`))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(body.truncated).toBe(true)
+    expect(body.complete).toBe(false)
+  })
+
+  it('maps an auth failure on any selected location to AUTH_FAILED with no fake totals', async () => {
+    mocks.fetchCoversReport.mockImplementation(
+      (_connection: unknown, query: { location: number | null }) => {
+        if (query.location === 2) {
+          return Promise.reject(new SwiftPosHttpError(401, 'Unauthorized', 'AUTH_INVALID'))
+        }
+        return Promise.resolve(REPORT)
+      },
+    )
+    const res = await GET(request(`${url}?location=1&location=2`))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('AUTH_FAILED')
+    expect(body.posCovers).toBeUndefined()
+  })
+})

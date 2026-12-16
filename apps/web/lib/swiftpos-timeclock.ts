@@ -553,6 +553,8 @@ export interface SwiftPosPendingImportRow {
   /** Additive (#419): matched-open fields for the LIVE_STAFF widget. */
   staffId: string
   role: string | null
+  /** Vendor timeclock `location` string (Location_Number or name, #443). */
+  location?: string | null
   locationName: string | null
   clockOnLocal: string
   breaksMinutes: number
@@ -809,6 +811,7 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
         clockIn: clockIn.toISOString(),
         staffId: match.staff.id,
         role: row.role,
+        location: row.location,
         locationName: row.locationName,
         clockOnLocal: formatVenueHm(clockIn, timezone),
         breaksMinutes: breakMinutesFromPairs(row.breaks, timezone),

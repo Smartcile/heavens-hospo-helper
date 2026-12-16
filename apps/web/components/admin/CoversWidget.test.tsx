@@ -215,3 +215,17 @@ describe('CoversWidget — non-OK states', () => {
     expect(screen.getByText('NO ACCESS TO SWIFT POS COVERS.')).toBeTruthy()
   })
 })
+
+describe('CoversWidget location filter caption (#443)', () => {
+  it('shows POS covers scoped to the selection while booked pax stays venue-wide', () => {
+    renderOk({}, { locationLabel: 'AKARANA EATERY' })
+    expect(
+      screen.getByText('POS COVERS: AKARANA EATERY · BOOKED PAX: VENUE-WIDE'),
+    ).toBeTruthy()
+  })
+
+  it('omits the caption when no location filter is selected', () => {
+    renderOk()
+    expect(screen.queryByText(/BOOKED PAX: VENUE-WIDE/)).toBeNull()
+  })
+})

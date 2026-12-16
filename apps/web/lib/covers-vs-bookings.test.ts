@@ -304,4 +304,24 @@ describe('parseCoversResponse', () => {
       message: 'COULD NOT LOAD COVERS VS BOOKINGS',
     })
   })
+
+  it('parses additive appliedLocations and omits it when empty (#443)', () => {
+    const base = {
+      state: 'OK',
+      venueId: 'v1',
+      venueName: 'TEST VENUE',
+      date: '2026-12-15',
+      timezone: 'UTC',
+      fetchedAt: '2026-12-15T01:05:00.000Z',
+      bookedPax: 10,
+      posCovers: 12,
+    }
+    const scoped = parseCoversResponse(200, { ...base, appliedLocations: ['2', 1] })
+    expect(scoped.status).toBe('OK')
+    if (scoped.status === 'OK') expect(scoped.view.appliedLocations).toEqual([1, 2])
+
+    const unscoped = parseCoversResponse(200, { ...base, appliedLocations: [] })
+    expect(unscoped.status).toBe('OK')
+    if (unscoped.status === 'OK') expect(unscoped.view.appliedLocations).toBeUndefined()
+  })
 })

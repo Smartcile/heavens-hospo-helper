@@ -617,3 +617,57 @@ describe('GET /api/admin/dashboard/widgets licence warnings (#341)', () => {
     )
   })
 })
+
+describe('GET /api/admin/dashboard/widgets SwiftPOS location options (#443)', () => {
+  const SNAPSHOT = {
+    options: {
+      locations: [
+        { id: '1', name: 'AKARANA EATERY' },
+        { id: '2', name: 'EVENTS' },
+        { id: '3', name: 'UPSTAIRS' },
+      ],
+      terminals: [],
+    },
+  }
+
+  it('returns all cached lookup locations in lookup order when unconfigured', async () => {
+    prisma.venue.findUnique.mockResolvedValueOnce({
+      timezone: 'Pacific/Auckland',
+      swiftPosLastCheck: SNAPSHOT,
+      swiftPosLocationIds: [],
+    })
+    const res = await GET(req())
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.swiftPosLocationOptions).toEqual([
+      { id: '1', name: 'AKARANA EATERY' },
+      { id: '2', name: 'EVENTS' },
+      { id: '3', name: 'UPSTAIRS' },
+    ])
+  })
+
+  it('limits the option list to the venue configured locations', async () => {
+    prisma.venue.findUnique.mockResolvedValueOnce({
+      timezone: 'Pacific/Auckland',
+      swiftPosLastCheck: SNAPSHOT,
+      swiftPosLocationIds: ['3', '1'],
+    })
+    const res = await GET(req())
+    const body = await res.json()
+    expect(body.swiftPosLocationOptions).toEqual([
+      { id: '1', name: 'AKARANA EATERY' },
+      { id: '3', name: 'UPSTAIRS' },
+    ])
+  })
+
+  it('returns an empty option list when no lookup snapshot is cached', async () => {
+    prisma.venue.findUnique.mockResolvedValueOnce({
+      timezone: 'Pacific/Auckland',
+      swiftPosLastCheck: null,
+      swiftPosLocationIds: [],
+    })
+    const res = await GET(req())
+    const body = await res.json()
+    expect(body.swiftPosLocationOptions).toEqual([])
+  })
+})

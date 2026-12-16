@@ -382,6 +382,8 @@ export interface GroupedSalesQuery {
   groupBy: string
   from: string
   to: string
+  /** Optional single SwiftPOS `Location_Number` filter (#443). */
+  location?: number | null
 }
 
 /**
@@ -401,6 +403,7 @@ export async function fetchGroupedSales(
   params.set('groupBy', query.groupBy)
   params.set('from', query.from)
   params.set('to', query.to)
+  if (query.location != null) params.set('location', String(query.location))
   const raw = await getJson(connection, `/api/analytics/sales?${params.toString()}`)
   return parseGroupedSales(raw, query.groupBy)
 }

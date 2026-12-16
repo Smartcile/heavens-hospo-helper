@@ -194,3 +194,25 @@ describe('LiveDocketsWidget', () => {
     expect(screen.getAllByText(/AUTO-REFRESH PAUSED — AUTH FAILED/)).toHaveLength(1)
   })
 })
+
+describe('LiveDocketsWidget location filter note (#443)', () => {
+  it('shows the open-docket note from the server payload when a filter is active', () => {
+    render(
+      <LiveDocketsWidget
+        result={ok({ appliedLocations: [1], openDocketsNote: 'OPEN DOCKETS NOT LOCATION-SCOPED' })}
+        locationFilterActive
+      />,
+    )
+    expect(screen.getByText('OPEN DOCKETS NOT LOCATION-SCOPED')).toBeTruthy()
+  })
+
+  it('falls back to the note when the filter is active but the payload omits it', () => {
+    render(<LiveDocketsWidget result={ok()} locationFilterActive />)
+    expect(screen.getByText('OPEN DOCKETS NOT LOCATION-SCOPED')).toBeTruthy()
+  })
+
+  it('omits the note without a location filter', () => {
+    render(<LiveDocketsWidget result={ok()} />)
+    expect(screen.queryByText('OPEN DOCKETS NOT LOCATION-SCOPED')).toBeNull()
+  })
+})

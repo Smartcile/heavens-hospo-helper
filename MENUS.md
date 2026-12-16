@@ -787,6 +787,54 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   `parseCoversResponse`. Tests: `covers-vs-bookings`, dashboard covers route,
   `CoversWidget`, `DashboardClient`, `dashboard-widgets`, admin dashboard page.
 
+### Built (shared dashboard SwiftPOS location filter, 2026-12 — #443)
+
+- **Shared dashboard filter bar.** `DashboardClient` renders
+  `SwiftPosLocationFilter` once above the widget grid: `ALL` plus the venue's
+  configured SwiftPOS locations (`swiftPosLocationOptions` from
+  `GET /api/admin/dashboard/widgets`, limited to `Venue.swiftPosLocationIds`;
+  empty config = every `/api/lookups` location). Selection applies to every
+  SwiftPOS-backed widget — `SWIFT POS_SALES`, `SALES_PACE`, `COVERS`,
+  `LIVE_STAFF`, `LIVE_DOCKETS` and `DATA_HEALTH` — and is persisted per user in
+  `Staff.dashboardLayout.settings.swiftposLocations.locations` (legacy
+  `swiftposSales.locations` read as fallback). Changing the selection updates the
+  source URLs and calls `refreshAll()`.
+- **Venue configured locations.** Additive `Venue.swiftPosLocationIds
+  String[] @default([])` (deploy: `prisma db push` only, no backfill), edited
+  in **Settings → SWIFT POS → SALES** as **VENUE LOCATIONS** chips with **SAVE
+  VENUE LOCATIONS**; `PUT /api/admin/venues/[id]` validates whole location
+  numbers 1–32767 (422 otherwise). `sales/summary` `locationOptions` and the
+  `SWIFT POS_SALES` rows are limited to configured locations; shared SwiftPOS
+  venues keep their own configured locations (consumer-scoped).
+- **Query contract + fan-out.** The four SwiftPOS dashboard routes accept
+  repeated `location=` params (`Location_Number` 1–32767, max 16, strict 422 on
+  blank/non-numeric/out-of-range/over-cap — never silently dropped; deduped and
+  sorted for cache keys): `sales/summary` (location, hour and month-to-date
+  `groupBy=day` reads), `dashboard/covers`, `dashboard/live-staff` and
+  `swiftpos/dockets`. SwiftDOSnet takes one location per call, so multi-select
+  fans out one vendor call per location at concurrency 4, caches per location /
+  selection, merges rows/totals (averages and ratios recomputed, null at zero
+  denominators) and propagates `partial`/`truncated` — one failed location call
+  never becomes a complete total. Responses add additive `appliedLocations`.
+- **Widget scope.** `SWIFTPOS_SALES` and `SALES_PACE` scope sales by the
+  selection while the budget stays venue-wide (`SALES: <locations> · BUDGET:
+  VENUE-WIDE (NO PER-LOCATION BUDGET)`); `COVERS` scopes POS covers while local
+  booked pax stays venue-wide (`POS COVERS: <locations> · BOOKED PAX:
+  VENUE-WIDE`); `LIVE_STAFF` scopes SwiftPOS clocks, clerk sales, SPLH and
+  unlinked clerks (via the #444 ignored-clerk + location→clerk-group mapping
+  filters) while local HOSPO clocks, roster and cost stay venue-wide (SPLH /
+  labour % caption states the mix; untagged SwiftPOS clocks stay visible with a
+  note and are never silently dropped); `LIVE_DOCKETS` filters paid/straight
+  dockets by `Receipt.LocationNumber` while open-table dockets stay unfiltered
+  with an `OPEN DOCKETS NOT LOCATION-SCOPED` note (SwiftDOSnet#82 adds vendor
+  location); `DATA_HEALTH` is connection/warehouse-wide with a `CONNECTION
+  HEALTH — VENUE-WIDE` caption when filtered. Empty selection keeps the exact
+  legacy rendering. Tests: `swiftpos-location-filter`, `live-staff`,
+  `live-staff` route, `swiftpos-dockets` + route, `covers-vs-bookings` + route,
+  `swiftpos-sales-summary` + summary route, `dashboard-widgets` + widgets
+  route, layout route, venues `[id]` route, widget components,
+  `SwiftPosSalesClient`, `DashboardClient`.
+
 ### Live smoke test (2026-10-29)
 
 SwiftDOSnet (`swiftdosnet-web` + `swiftdosnet-postgres` + `swiftpos-sql`) was

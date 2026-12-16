@@ -140,12 +140,24 @@ function PosSection({ view }: { view: LiveStaffView }) {
     <section className="space-y-2 border-t border-grey-mid pt-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         {heading}
-        {sales.truncated && (
-          <span className="font-mono text-2xs uppercase border border-warning px-1.5 py-0.5 text-warning">
-            TRUNCATED
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-1">
+          {sales.partial && (
+            <span className="font-mono text-2xs uppercase border border-warning px-1.5 py-0.5 text-warning">
+              PARTIAL
+            </span>
+          )}
+          {sales.truncated && (
+            <span className="font-mono text-2xs uppercase border border-warning px-1.5 py-0.5 text-warning">
+              TRUNCATED
+            </span>
+          )}
+        </div>
       </div>
+      {sales.partial && (
+        <p className="font-mono text-2xs uppercase text-warning">
+          PARTIAL — ONE LOCATION&apos;S CLERK SALES CALL FAILED; TOTALS EXCLUDE IT.
+        </p>
+      )}
       <div className="grid grid-cols-3 gap-3">
         <div>
           <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">SALES</div>
@@ -430,9 +442,12 @@ function TotalsSection({ view }: { view: LiveStaffView }) {
 export function LiveStaffWidget({
   result,
   onRefresh,
+  locationLabel,
 }: {
   result: LiveStaffFeedResult | null
   onRefresh?: () => void
+  /** Shared SwiftPOS location filter caption (#443). */
+  locationLabel?: string | null
 }) {
   const [lastGood, setLastGood] = useState<LiveStaffView | null>(null)
 
@@ -503,6 +518,24 @@ export function LiveStaffWidget({
         <p className="font-mono text-2xs uppercase text-warning">
           REFRESH FAILED — {errorMessage}
         </p>
+      )}
+
+      {locationLabel && (
+        <div className="space-y-0.5">
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            SALES &amp; SWIFTPOS CLOCKS: {locationLabel} · LOCAL HOSPO CLOCKS, ROSTER &amp; COST:
+            VENUE-WIDE
+          </p>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            SPLH / LABOUR % MIX LOCATION SALES WITH VENUE-WIDE LOCAL COST.
+          </p>
+          {typeof view.untaggedSwiftPosClocks === 'number' && view.untaggedSwiftPosClocks > 0 && (
+            <p className="font-mono text-2xs uppercase text-warning">
+              {view.untaggedSwiftPosClocks} SWIFTPOS CLOCK
+              {view.untaggedSwiftPosClocks === 1 ? '' : 'S'} WITHOUT A LOCATION TAG SHOWN.
+            </p>
+          )}
+        </div>
       )}
 
       {(view.access.clocks || view.access.roster) && <TotalsSection view={view} />}
@@ -646,6 +679,7 @@ export function LiveStaffWidget({
             {view.unlinkedClerks === 0
               ? 'ALL CLERKS LINKED TO STAFF'
               : `${view.unlinkedClerks} CLERK${view.unlinkedClerks === 1 ? '' : 'S'} NOT LINKED TO STAFF`}
+            {locationLabel ? ` — ${locationLabel}` : ''}
           </p>
           <SettingsLink label="SETTINGS → SWIFT POS → STAFF SYNC" />
         </section>

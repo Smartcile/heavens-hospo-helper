@@ -17,6 +17,7 @@ import { localDateKey } from '@/lib/weather'
 import { backupStaleness } from '@/lib/backup-schedule'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
 import { listRoomClashes } from '@/lib/room-clashes.server'
+import { venueSwiftPosLocations } from '@/lib/swiftpos-location-filter.server'
 import { licenceDashboardWarnings, type LicenceWarnings } from '@/lib/licences.server'
 import {
   managerChangeDashboardWarnings,
@@ -37,9 +38,12 @@ export async function GET(req: NextRequest) {
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: { timezone: true },
+    select: { timezone: true, swiftPosLastCheck: true, swiftPosLocationIds: true },
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
+  // Shared dashboard SwiftPOS location filter options (#443): the venue's
+  // configured locations in cached-lookup order (empty config = all lookups).
+  const swiftPosLocationOptions = venueSwiftPosLocations(venue)
   const today = getTodayDate(venue.timezone ?? 'Pacific/Auckland')
 
   // #424: parking / FTP health reads follow the shared FTP source; a broken
@@ -242,6 +246,7 @@ export async function GET(req: NextRequest) {
     training: training ? { summary: training.summary, onShiftActionNeeded: training.staff.filter((s) => s.onShift && s.level !== 'GREEN').length } : null,
     parkingHealth,
     swiftPosHealth,
+    swiftPosLocationOptions,
     ...(swiftPosSalesHealth ? { swiftPosSalesHealth } : {}),
     ...(dataHealth ? { dataHealth } : {}),
     weather,

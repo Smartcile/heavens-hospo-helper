@@ -79,9 +79,12 @@ function FooterLinks() {
 export function LiveDocketsWidget({
   result,
   onRefresh,
+  locationFilterActive = false,
 }: {
   result: DocketsFeedResult | null
   onRefresh?: () => void
+  /** Shared SwiftPOS location filter active (#443) — open dockets stay venue-wide. */
+  locationFilterActive?: boolean
 }) {
   const [lastGood, setLastGood] = useState<DocketsFeed | null>(null)
 
@@ -164,6 +167,9 @@ export function LiveDocketsWidget({
         : freshness.kind === 'UNKNOWN'
           ? 'FRESHNESS UNKNOWN — NOT CONFIRMED LIVE'
           : null
+  const openDocketsNote =
+    feed.openDocketsNote ??
+    (locationFilterActive ? 'OPEN DOCKETS NOT LOCATION-SCOPED' : null)
 
   return (
     <Panel padding="lg" className="h-full space-y-3">
@@ -171,6 +177,9 @@ export function LiveDocketsWidget({
 
       {staleWarning && (
         <p className="font-mono text-2xs uppercase text-warning">{staleWarning}</p>
+      )}
+      {openDocketsNote && (
+        <p className="font-mono text-2xs uppercase text-warning">{openDocketsNote}</p>
       )}
       {errorMessage && (
         <p className="font-mono text-2xs uppercase text-warning">

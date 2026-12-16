@@ -419,3 +419,19 @@ describe('SalesPaceWidget — non-OK states', () => {
     expect(screen.getByText('NO ACCESS TO SWIFT POS SALES.')).toBeTruthy()
   })
 })
+
+describe('SalesPaceWidget location filter caption (#443)', () => {
+  it('shows the sales scope and venue-wide budget limit when a filter is active', () => {
+    renderOk({}, { locationLabel: 'AKARANA EATERY' })
+    expect(
+      screen.getByText(
+        'SALES: AKARANA EATERY · BUDGET: VENUE-WIDE (NO PER-LOCATION BUDGET)',
+      ),
+    ).toBeTruthy()
+  })
+
+  it('omits the caption when no location filter is selected', () => {
+    renderOk()
+    expect(screen.queryByText(/NO PER-LOCATION BUDGET/)).toBeNull()
+  })
+})
