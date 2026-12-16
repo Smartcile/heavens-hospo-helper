@@ -10,7 +10,7 @@ const {
   createFoodSafetyRecord,
   loadFoodSafetyRecordOptions,
   foodSafetyTodayForVenue,
-  prisma,
+  raiseRecordFailEscalation,
 } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -20,19 +20,19 @@ const {
   createFoodSafetyRecord: vi.fn(),
   loadFoodSafetyRecordOptions: vi.fn(),
   foodSafetyTodayForVenue: vi.fn(),
-  prisma: { hsAlert: { create: vi.fn() } },
+  raiseRecordFailEscalation: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
 vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
-vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/food-safety-records.server', () => ({
   listFoodSafetyRecords,
   createFoodSafetyRecord,
   loadFoodSafetyRecordOptions,
   foodSafetyTodayForVenue,
+  raiseRecordFailEscalation,
 }))
 
 import { GET, POST } from './route'
@@ -63,7 +63,7 @@ beforeEach(() => {
   createFoodSafetyRecord.mockResolvedValue({ ok: true, record: RECORD })
   loadFoodSafetyRecordOptions.mockResolvedValue(OPTIONS)
   foodSafetyTodayForVenue.mockResolvedValue('2026-12-15')
-  prisma.hsAlert.create.mockResolvedValue({ id: 'a1' })
+  raiseRecordFailEscalation.mockResolvedValue(undefined)
 })
 
 describe('GET /api/admin/food-safety/records', () => {
@@ -134,29 +134,30 @@ describe('POST /api/admin/food-safety/records', () => {
     const call = createFoodSafetyRecord.mock.calls[0][0] as { input: Record<string, unknown> }
     expect(call.input).not.toHaveProperty('recordedById')
     expect(call.input).not.toHaveProperty('recordedByName')
-    expect(prisma.hsAlert.create).not.toHaveBeenCalled()
+    expect(raiseRecordFailEscalation).not.toHaveBeenCalled()
   })
 
-  it('raises a RECORD_FAIL HsAlert best-effort when the record result is FAIL', async () => {
+  it('escalates a FAIL record with the saved record and session actor', async () => {
     const failed = { ...RECORD, id: 'r2', result: 'FAIL', temperatureC: 8, summary: 'FRIDGE 1 · 8°C' }
     createFoodSafetyRecord.mockResolvedValue({ ok: true, record: failed })
     const res = await POST(postReq({ venueId: 'v1', type: 'FRIDGE_TEMP' }))
     expect(res.status).toBe(201)
-    expect(prisma.hsAlert.create).toHaveBeenCalledWith({
-      data: {
-        venueId: 'v1',
-        recordId: 'r2',
-        severity: 'WARNING',
-        kind: 'RECORD_FAIL',
-        message: 'FRIDGE / CHILLER TEMPERATURE CHECK - FRIDGE 1 · 8°C',
-        value: 8,
-      },
+    expect(raiseRecordFailEscalation).toHaveBeenCalledWith({
+      record: failed,
+      actorId: 'u1',
+      actorName: 'Admin User',
     })
   })
 
-  it('still returns 201 when the alert insert rejects', async () => {
+  it('does not escalate a non-FAIL record', async () => {
+    createFoodSafetyRecord.mockResolvedValue({ ok: true, record: { ...RECORD, result: 'NA' } })
+    expect((await POST(postReq({ venueId: 'v1' }))).status).toBe(201)
+    expect(raiseRecordFailEscalation).not.toHaveBeenCalled()
+  })
+
+  it('still returns 201 when the escalation rejects', async () => {
     createFoodSafetyRecord.mockResolvedValue({ ok: true, record: { ...RECORD, result: 'FAIL' } })
-    prisma.hsAlert.create.mockRejectedValue(new Error('db down'))
+    raiseRecordFailEscalation.mockRejectedValue(new Error('db down'))
     expect((await POST(postReq({ venueId: 'v1' }))).status).toBe(201)
   })
 

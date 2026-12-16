@@ -9,7 +9,7 @@ const {
   updateFoodSafetyRecord,
   softDeleteFoodSafetyRecord,
   foodSafetyTodayForVenue,
-  prisma,
+  raiseRecordFailEscalation,
 } = vi.hoisted(() => ({
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
@@ -18,19 +18,19 @@ const {
   updateFoodSafetyRecord: vi.fn(),
   softDeleteFoodSafetyRecord: vi.fn(),
   foodSafetyTodayForVenue: vi.fn(),
-  prisma: { hsAlert: { create: vi.fn() } },
+  raiseRecordFailEscalation: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/venue-scope', () => ({ resolveScopedVenueId }))
-vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/food-safety-records.server', () => ({
   getFoodSafetyRecord,
   updateFoodSafetyRecord,
   softDeleteFoodSafetyRecord,
   foodSafetyTodayForVenue,
+  raiseRecordFailEscalation,
 }))
 
 import { DELETE, GET, PUT } from './route'
@@ -60,7 +60,7 @@ beforeEach(() => {
   updateFoodSafetyRecord.mockResolvedValue({ ok: true, record: RECORD, previousResult: 'PASS' })
   softDeleteFoodSafetyRecord.mockResolvedValue({ ok: true })
   foodSafetyTodayForVenue.mockResolvedValue('2026-12-15')
-  prisma.hsAlert.create.mockResolvedValue({ id: 'a1' })
+  raiseRecordFailEscalation.mockResolvedValue(undefined)
 })
 
 describe('GET /api/admin/food-safety/records/[id]', () => {
@@ -111,31 +111,41 @@ describe('PUT /api/admin/food-safety/records/[id]', () => {
     expect(call.input).not.toHaveProperty('recordedById')
     expect(call.input).not.toHaveProperty('recordedByName')
     expect(call.defaultDate).toBeUndefined()
-    expect(prisma.hsAlert.create).not.toHaveBeenCalled()
+    expect(raiseRecordFailEscalation).not.toHaveBeenCalled()
 
     updateFoodSafetyRecord.mockResolvedValue({ ok: true, record: { ...RECORD, result: 'FAIL' }, previousResult: 'FAIL' })
     await PUT(putReq({ venueId: 'v1' }), params)
-    expect(prisma.hsAlert.create).not.toHaveBeenCalled()
+    expect(raiseRecordFailEscalation).not.toHaveBeenCalled()
   })
 
-  it('raises a RECORD_FAIL alert when a record transitions to FAIL', async () => {
+  it('escalates when a record transitions to FAIL', async () => {
+    const failed = { ...RECORD, result: 'FAIL', temperatureC: 9, summary: 'FRIDGE 1 · 9°C' }
     updateFoodSafetyRecord.mockResolvedValue({
       ok: true,
-      record: { ...RECORD, result: 'FAIL', temperatureC: 9, summary: 'FRIDGE 1 · 9°C' },
+      record: failed,
       previousResult: 'PASS',
     })
     const res = await PUT(putReq({ venueId: 'v1' }), params)
     expect(res.status).toBe(200)
-    expect(prisma.hsAlert.create).toHaveBeenCalledWith({
-      data: {
-        venueId: 'v1',
-        recordId: 'r1',
-        severity: 'WARNING',
-        kind: 'RECORD_FAIL',
-        message: 'FRIDGE - FRIDGE 1 · 9°C',
-        value: 9,
-      },
+    expect(raiseRecordFailEscalation).toHaveBeenCalledWith({
+      record: failed,
+      actorId: 'u1',
+      actorName: 'Admin User',
     })
+  })
+
+  it('does not escalate a non-FAIL edit and still returns 200 when escalation rejects', async () => {
+    updateFoodSafetyRecord.mockResolvedValue({ ok: true, record: RECORD, previousResult: 'FAIL' })
+    expect((await PUT(putReq({ venueId: 'v1' }), params)).status).toBe(200)
+    expect(raiseRecordFailEscalation).not.toHaveBeenCalled()
+
+    updateFoodSafetyRecord.mockResolvedValue({
+      ok: true,
+      record: { ...RECORD, result: 'FAIL' },
+      previousResult: 'NA',
+    })
+    raiseRecordFailEscalation.mockRejectedValue(new Error('db down'))
+    expect((await PUT(putReq({ venueId: 'v1' }), params)).status).toBe(200)
   })
 
   it('passes through errors', async () => {

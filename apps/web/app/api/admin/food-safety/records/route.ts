@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { prisma } from '@hospo-ops/db'
 import { canAccess, guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { parseRecordFilters } from '@/lib/food-safety-records'
@@ -10,7 +9,7 @@ import {
   foodSafetyTodayForVenue,
   listFoodSafetyRecords,
   loadFoodSafetyRecordOptions,
-  type FoodSafetyRecordRow,
+  raiseRecordFailEscalation,
 } from '@/lib/food-safety-records.server'
 
 function actorNameOf(session: { user?: { name?: string | null } } | null): string | null {
@@ -24,25 +23,6 @@ function stripActorFields(body: Record<string, unknown>): Record<string, unknown
   delete next.recordedById
   delete next.recordedByName
   return next
-}
-
-async function raiseRecordFailAlert(record: FoodSafetyRecordRow): Promise<void> {
-  if (record.result !== 'FAIL') return
-  try {
-    const message = `${record.title ?? 'FOOD SAFETY RECORD'} - ${record.summary ?? ''}`.trim().slice(0, 500)
-    await prisma.hsAlert.create({
-      data: {
-        venueId: record.venueId,
-        recordId: record.id,
-        severity: 'WARNING',
-        kind: 'RECORD_FAIL',
-        message: message || 'FOOD SAFETY RECORD FAILED',
-        value: record.temperatureC ?? null,
-      },
-    })
-  } catch {
-    // Best-effort: a failed alert insert must never roll back or fail the record save.
-  }
 }
 
 /** GET /api/admin/food-safety/records?category=&type=&from=&to=&methodId=&result=&venueId= */
@@ -104,6 +84,16 @@ export async function POST(req: NextRequest) {
   })
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
 
-  await raiseRecordFailAlert(result.record)
+  if (result.record.result === 'FAIL') {
+    try {
+      await raiseRecordFailEscalation({
+        record: result.record,
+        actorId: session.user.id,
+        actorName: actorNameOf(session),
+      })
+    } catch {
+      // Best-effort: an alert/notice failure must never fail the record save.
+    }
+  }
   return NextResponse.json({ record: result.record }, { status: 201 })
 }

@@ -9,6 +9,8 @@ const { prisma } = vi.hoisted(() => ({
     staff: { findMany: vi.fn(), findFirst: vi.fn() },
     inventoryItem: { findMany: vi.fn() },
     foodSafetyMethod: { findMany: vi.fn() },
+    hsAlert: { create: vi.fn() },
+    notice: { create: vi.fn() },
   },
 }))
 
@@ -18,7 +20,9 @@ import {
   createFoodSafetyRecord,
   findVisibleMenuItem,
   loadFoodSafetyRecordOptions,
+  raiseRecordFailEscalation,
   updateFoodSafetyRecord,
+  type FoodSafetyRecordRow,
 } from './food-safety-records.server'
 
 const baseRow = (overrides: Record<string, unknown> = {}) => ({
@@ -52,6 +56,153 @@ const baseRow = (overrides: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+})
+
+const recordRow = (overrides: Partial<FoodSafetyRecordRow> = {}): FoodSafetyRecordRow => ({
+  id: 'r1',
+  venueId: 'v1',
+  type: 'FRIDGE_TEMP',
+  recordDate: '2026-12-01',
+  recordTime: null,
+  title: 'FRIDGE / CHILLER TEMPERATURE CHECK',
+  summary: 'F1 · 8°C',
+  result: 'FAIL',
+  isProof: false,
+  notes: null,
+  data: { fridgeName: 'F1', storageKind: 'CHILLED', temperatureC: 8 },
+  recordedById: 'u1',
+  recordedByName: 'ADMIN USER',
+  methodId: null,
+  methodName: null,
+  supplierId: null,
+  supplierName: null,
+  deliveryId: null,
+  staffId: null,
+  staffName: null,
+  menuItemId: null,
+  inventoryItemId: null,
+  temperatureC: 8,
+  createdAt: '2026-12-01T00:00:00.000Z',
+  updatedAt: '2026-12-01T00:00:00.000Z',
+  ...overrides,
+})
+
+const failedRecord = (overrides: Partial<FoodSafetyRecordRow> = {}) => recordRow(overrides)
+
+describe('raiseRecordFailEscalation (#409)', () => {
+  beforeEach(() => {
+    prisma.hsAlert.create.mockResolvedValue({ id: 'a1' })
+    prisma.notice.create.mockResolvedValue({ id: 'n1' })
+  })
+
+  it('does nothing for a non-FAIL record', async () => {
+    await raiseRecordFailEscalation({
+      record: recordRow({ result: 'PASS', data: { fridgeName: 'F1', storageKind: 'CHILLED', temperatureC: 3 }, temperatureC: 3 }),
+      actorId: 'u1',
+      actorName: 'ADMIN USER',
+    })
+    expect(prisma.hsAlert.create).not.toHaveBeenCalled()
+    expect(prisma.notice.create).not.toHaveBeenCalled()
+  })
+
+  it('creates the RECORD_FAIL alert at WARNING severity and no notice for a FAIL inside the band', async () => {
+    await raiseRecordFailEscalation({
+      record: failedRecord(),
+      actorId: 'u1',
+      actorName: 'ADMIN USER',
+    })
+    expect(prisma.hsAlert.create).toHaveBeenCalledWith({
+      data: {
+        venueId: 'v1',
+        recordId: 'r1',
+        severity: 'WARNING',
+        kind: 'RECORD_FAIL',
+        message: 'FRIDGE / CHILLER TEMPERATURE CHECK - F1 · 8°C',
+        value: 8,
+      },
+    })
+    expect(prisma.notice.create).not.toHaveBeenCalled()
+  })
+
+  it('creates a CRITICAL alert and a venue-wide pinned URGENT notice past the danger limit', async () => {
+    const record = failedRecord({
+      data: { fridgeName: 'F1', storageKind: 'CHILLED', temperatureC: 14 },
+      summary: 'F1 · 14°C',
+      temperatureC: 14,
+    })
+    await raiseRecordFailEscalation({
+      record,
+      actorId: 'u1',
+      actorName: 'Admin User',
+    })
+    expect(prisma.hsAlert.create).toHaveBeenCalledWith({
+      data: {
+        venueId: 'v1',
+        recordId: 'r1',
+        severity: 'CRITICAL',
+        kind: 'RECORD_FAIL',
+        message: 'FRIDGE / CHILLER TEMPERATURE CHECK - F1 · 14°C',
+        value: 14,
+      },
+    })
+    expect(prisma.notice.create).toHaveBeenCalledTimes(1)
+    const data = prisma.notice.create.mock.calls[0][0].data
+    expect(data).toMatchObject({
+      venueId: 'v1',
+      departmentId: null,
+      priority: 'URGENT',
+      requiresAck: false,
+      pinned: true,
+      isActive: true,
+      createdById: 'u1',
+    })
+    expect(data.startsAt).toBeInstanceOf(Date)
+    expect(data.title).toContain('FRIDGE / CHILLER TEMPERATURE CHECK')
+    expect(data.title).toContain('CRITICAL FOOD SAFETY FAILURE')
+    expect(data.body).toContain('FRIDGE / CHILLER TEMPERATURE CHECK - F1 · 14°C')
+    expect(data.body).toContain('Logged by Admin User')
+  })
+
+  it('falls back to a generic actor label and WARNING for unknown types or missing data', async () => {
+    await raiseRecordFailEscalation({
+      record: failedRecord({ type: 'SOMETHING_UNKNOWN', data: null }),
+      actorId: 'u1',
+      actorName: null,
+    })
+    expect(prisma.hsAlert.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ severity: 'WARNING' }) }),
+    )
+    expect(prisma.notice.create).not.toHaveBeenCalled()
+
+    prisma.hsAlert.create.mockClear()
+    await raiseRecordFailEscalation({
+      record: failedRecord({ type: 'THERMOMETER_CALIBRATION', data: null }),
+      actorId: 'u1',
+      actorName: null,
+    })
+    expect(prisma.hsAlert.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ severity: 'WARNING' }) }),
+    )
+    expect(prisma.notice.create).not.toHaveBeenCalled()
+  })
+
+  it('swallows a rejecting insert (resolves, never throws)', async () => {
+    prisma.hsAlert.create.mockRejectedValue(new Error('db down'))
+    await expect(
+      raiseRecordFailEscalation({ record: failedRecord(), actorId: 'u1', actorName: 'ADMIN USER' }),
+    ).resolves.toBeUndefined()
+    expect(prisma.notice.create).not.toHaveBeenCalled()
+
+    prisma.hsAlert.create.mockResolvedValue({ id: 'a1' })
+    prisma.notice.create.mockRejectedValue(new Error('db down'))
+    const record = failedRecord({
+      data: { fridgeName: 'F1', storageKind: 'CHILLED', temperatureC: 14 },
+      temperatureC: 14,
+    })
+    await expect(
+      raiseRecordFailEscalation({ record, actorId: 'u1', actorName: 'Admin User' }),
+    ).resolves.toBeUndefined()
+  })
 })
 
 describe('updateFoodSafetyRecord', () => {

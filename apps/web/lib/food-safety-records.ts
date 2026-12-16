@@ -1002,6 +1002,68 @@ export function evaluateRecordVerdict(
   }
 }
 
+// ─── Alert severity (#409) ───────────────────────────────────────────────────
+
+export type RecordAlertSeverity = 'WARNING' | 'CRITICAL'
+
+/**
+ * Severity for a FAIL record's RECORD_FAIL alert, computed from the saved data
+ * at alert time (nothing extra is stored on the record). CRITICAL only when the
+ * failing reading is past the danger limit; anything else — including PASS/NA
+ * and missing or unparseable data — is WARNING. Mirrors deliveryAlertSeverity.
+ */
+export function recordAlertSeverity(
+  type: FoodSafetyRecordType,
+  data: Record<string, unknown> | null | undefined,
+): RecordAlertSeverity {
+  if (evaluateRecordVerdict(type, data) !== 'FAIL') return 'WARNING'
+  const d = data && typeof data === 'object' ? data : {}
+  switch (type) {
+    case 'FRIDGE_TEMP': {
+      const tempC = dataNum(d, 'temperatureC')
+      if (tempC == null) return 'WARNING'
+      const kind = String(d.storageKind ?? 'CHILLED').toUpperCase()
+      if (kind === 'FREEZER') return tempC > -12 || tempC < -30 ? 'CRITICAL' : 'WARNING'
+      return tempC > 10 ? 'CRITICAL' : 'WARNING'
+    }
+    case 'COOK_CHECK': {
+      const tempC = dataNum(d, 'tempC')
+      return tempC != null && tempC < 60 ? 'CRITICAL' : 'WARNING'
+    }
+    case 'DONER_CHECK': {
+      const tempC = dataNum(d, 'cookedTempC')
+      return tempC != null && tempC < 60 ? 'CRITICAL' : 'WARNING'
+    }
+    case 'REHEAT_CHECK': {
+      const tempC = dataNum(d, 'tempC')
+      return tempC != null && tempC < 60 ? 'CRITICAL' : 'WARNING'
+    }
+    case 'HOT_SMOKE_COOK_CHECK': {
+      const tempC = dataNum(d, 'coreTempC')
+      return tempC != null && tempC < 60 ? 'CRITICAL' : 'WARNING'
+    }
+    case 'SOUS_VIDE_CHECK': {
+      const tempC = dataNum(d, 'internalEndTempC') ?? dataNum(d, 'internalStartTempC')
+      if (tempC == null) return 'WARNING'
+      const raw = String(d.foodType ?? 'RED_MEAT').toUpperCase()
+      const foodType: SousVideFoodType = raw === 'POULTRY' ? 'POULTRY' : raw === 'COOK_CHILL' ? 'COOK_CHILL' : 'RED_MEAT'
+      return tempC < sousVideMinTemp(foodType) ? 'CRITICAL' : 'WARNING'
+    }
+    case 'DELIVERY_NOTE': {
+      const tempC = dataNum(d, 'temperatureC')
+      if (tempC == null) return 'WARNING'
+      const kind = String(d.storageType ?? '').toUpperCase()
+      if (kind === 'FROZEN' && tempC > 0) return 'CRITICAL'
+      if (kind === 'CHILLED' && tempC > 10) return 'CRITICAL'
+      return 'WARNING'
+    }
+    case 'THERMOMETER_CALIBRATION':
+      return 'CRITICAL'
+    default:
+      return 'WARNING'
+  }
+}
+
 // ─── Normalisation ───────────────────────────────────────────────────────────
 
 export function normalizeRecordData(
