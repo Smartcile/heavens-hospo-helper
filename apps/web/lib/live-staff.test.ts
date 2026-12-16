@@ -466,6 +466,39 @@ describe('buildLiveStaffView — clerk sales, SPLH and unlinked clerks', () => {
     // Actual cost is 0 with no clocks, so labour % is 0% of the known sales.
     expect(view.totals.labourPercent).toBe(0)
   })
+
+  it('excludes ignored clerk ids from the unlinked count and unmatched timeclock clerks (#444)', () => {
+    const view = base({
+      staff: [JANE],
+      lookups: [
+        { clerkId: 'CL1', name: 'Jane' },
+        { clerkId: 'CL3', name: 'Unlinked' },
+        { clerkId: 'API', name: 'API login' },
+      ],
+      ignoredClerkIds: [' api ', 'CL3'],
+      timeClock: {
+        status: 'OK',
+        unmatchedClerks: [
+          {
+            clerk: 'api',
+            clerkName: 'API login',
+            sources: ['live'],
+            reason: 'UNMATCHED',
+            candidateCount: 0,
+          },
+          {
+            clerk: '55',
+            clerkName: 'NEW PERSON',
+            sources: ['live'],
+            reason: 'UNMATCHED',
+            candidateCount: 0,
+          },
+        ],
+      },
+    })
+    expect(view.unlinkedClerks).toBe(0)
+    expect(view.timeClock?.unmatchedClerks?.map((clerk) => clerk.clerk)).toEqual(['55'])
+  })
 })
 
 describe('buildLiveStaffView — SwiftPOS clocks (#419)', () => {

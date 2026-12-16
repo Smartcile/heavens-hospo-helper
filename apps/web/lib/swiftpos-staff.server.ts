@@ -21,19 +21,26 @@ import {
   staffShareSourceVenueIds,
   staffVenueAccessWhere,
 } from './staff-venues.server'
-import type { SwiftPosIdentity } from './swiftpos-connection'
+import {
+  parseLookupOptions,
+  type SwiftPosIdentity,
+  type SwiftPosLookupOption,
+} from './swiftpos-connection'
 import {
   BULK_LINK_MAX,
   buildClerkRows,
   clerkCodeConflict,
+  codeKey,
   diffClerks,
   findPinClash,
+  normaliseClerkGroupMap,
   parseClerks,
   resolveClerkPin,
   resolveCreatedName,
   validClerkPin,
   type ClerkDiff,
   type SwiftPosClerk,
+  type SwiftPosClerkGroupMap,
   type VenueStaffRow,
 } from './swiftpos-staff'
 
@@ -249,6 +256,8 @@ export type LoadVenueClerksResult =
       venue: SwiftPosStaffVenueRow
       baseUrl: string
       clerks: SwiftPosClerk[]
+      /** Location options from the same `/api/lookups` read (for the group map editor). */
+      locations: SwiftPosLookupOption[]
     }
   | {
       ok: false
@@ -260,7 +269,12 @@ export type LoadVenueClerksResult =
     }
 
 type FetchClerksResult =
-  | { ok: true; baseUrl: string; clerks: SwiftPosClerk[] }
+  | {
+      ok: true
+      baseUrl: string
+      clerks: SwiftPosClerk[]
+      locations: SwiftPosLookupOption[]
+    }
   | SwiftPosStaffFailure
 
 async function fetchClerksForVenue(venue: SwiftPosStaffVenueRow): Promise<FetchClerksResult> {
@@ -298,7 +312,12 @@ async function fetchClerksForVenue(venue: SwiftPosStaffVenueRow): Promise<FetchC
     }
   }
 
-  return { ok: true, baseUrl: resolved.context.baseUrl!, clerks: parseClerks(raw) }
+  return {
+    ok: true,
+    baseUrl: resolved.context.baseUrl!,
+    clerks: parseClerks(raw),
+    locations: [...parseLookupOptions(raw).locations],
+  }
 }
 
 /** Fetch + identity-check the live clerk list for one venue (same link/token as today). */
@@ -312,7 +331,98 @@ export async function loadVenueClerks(venueId: string): Promise<LoadVenueClerksR
 
   const fetched = await fetchClerksForVenue(venueRow)
   if (!fetched.ok) return { ...fetched, venue: venueRow }
-  return { ok: true, venue: venueRow, baseUrl: fetched.baseUrl, clerks: fetched.clerks }
+  return {
+    ok: true,
+    venue: venueRow,
+    baseUrl: fetched.baseUrl,
+    clerks: fetched.clerks,
+    locations: fetched.locations,
+  }
+}
+
+// ── Ignored clerks + location/group map (#444) ──────────────────────────
+
+export interface IgnoredClerkView {
+  id: string
+  clerkId: string
+  clerkName: string | null
+  reason: string | null
+  createdById: string | null
+  createdByName: string | null
+  createdAt: string
+}
+
+const IGNORED_CLERK_SELECT = {
+  id: true,
+  clerkId: true,
+  clerkName: true,
+  reason: true,
+  createdById: true,
+  createdByName: true,
+  createdAt: true,
+  deletedAt: true,
+} as const
+
+interface IgnoredClerkRowLike {
+  id: string
+  clerkId: string
+  clerkName: string | null
+  reason: string | null
+  createdById: string | null
+  createdByName: string | null
+  createdAt: Date
+  deletedAt: Date | null
+}
+
+function ignoredClerkView(row: IgnoredClerkRowLike): IgnoredClerkView {
+  return {
+    id: row.id,
+    clerkId: row.clerkId,
+    clerkName: row.clerkName,
+    reason: row.reason,
+    createdById: row.createdById,
+    createdByName: row.createdByName,
+    createdAt: row.createdAt.toISOString(),
+  }
+}
+
+function cleanOptionalText(value: unknown, max: number): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed ? trimmed.slice(0, max) : null
+}
+
+/** Live ignored clerks for a venue (newest first) — the IGNORED list + audit. */
+export async function loadIgnoredClerks(venueId: string): Promise<IgnoredClerkView[]> {
+  const rows = await prisma.swiftPosIgnoredClerk.findMany({
+    where: { venueId, deletedAt: null },
+    orderBy: [{ createdAt: 'desc' }],
+    select: IGNORED_CLERK_SELECT,
+  })
+  return (rows ?? []).map(ignoredClerkView)
+}
+
+/** Live ignored clerk ids as uppercase key set (local filters, after caches). */
+export async function loadIgnoredClerkKeys(venueId: string): Promise<Set<string>> {
+  const rows = await prisma.swiftPosIgnoredClerk.findMany({
+    where: { venueId, deletedAt: null },
+    select: { clerkId: true },
+  })
+  const keys = new Set<string>()
+  for (const row of rows ?? []) {
+    const key = codeKey(String(row.clerkId ?? ''))
+    if (key) keys.add(key)
+  }
+  return keys
+}
+
+/** Live per-venue location -> clerk group map (#444). */
+export async function loadVenueClerkGroupMap(venueId: string): Promise<SwiftPosClerkGroupMap> {
+  const venue = await prisma.venue.findUnique({
+    where: { id: venueId },
+    select: { swiftPosClerkGroupMap: true },
+  })
+  return normaliseClerkGroupMap(venue?.swiftPosClerkGroupMap)
 }
 
 // ── Run persistence + history ───────────────────────────────────────────
@@ -475,7 +585,10 @@ export async function recordStaffSyncRun(
     return syncRunView(failed)
   }
 
-  const diff = diffClerks(baseline, input.clerks)
+  // Ignored clerks (#444) never count as NEW / renamed / no longer listed, but
+  // the raw snapshot still stores them so the baseline stays faithful.
+  const ignoredKeys = await loadIgnoredClerkKeys(input.venueId)
+  const diff = diffClerks(baseline, input.clerks, { ignoredClerkIds: ignoredKeys })
   const changes: StaffSyncChanges | null = diff.baseline
     ? null
     : { added: diff.added, renamed: diff.renamed, missing: diff.missing }
@@ -535,6 +648,7 @@ export type VenueStaffSyncResult =
       baseUrl: string
       run: StaffSyncRunView
       clerks: SwiftPosClerk[]
+      locations: SwiftPosLookupOption[]
     }
   | {
       venueId: string
@@ -673,6 +787,7 @@ export async function runVenueStaffSync(
     baseUrl: fetched.baseUrl,
     run,
     clerks: fetched.clerks,
+    locations: fetched.locations,
   }
 }
 
@@ -730,7 +845,7 @@ interface LinkEventInput {
   staffName?: string | null
   clerkId?: string | null
   clerkName?: string | null
-  action: 'LINK' | 'UNLINK' | 'CREATE'
+  action: 'LINK' | 'UNLINK' | 'CREATE' | 'IGNORE_CLERK' | 'UNIGNORE_CLERK'
   actorId?: string | null
   actorName?: string | null
   pinSet?: boolean
@@ -1058,6 +1173,170 @@ export async function createStaffFromClerk(
   return { ok: true, staff: toPublicStaffRow(created) }
 }
 
+// ── Ignored clerks + location/group map (#444) ──────────────────────────
+
+export interface IgnoreClerkInput {
+  venueId: string
+  clerkId: string
+  clerkName?: string | null
+  reason?: string | null
+  actorId?: string | null
+  actorName?: string | null
+}
+
+export interface IgnoreClerkSuccess {
+  ok: true
+  ignored: IgnoredClerkView
+}
+
+export type IgnoreClerkResult = IgnoreClerkSuccess | SwiftPosStaffFailure
+
+/**
+ * Mark a clerk ignored for the venue — revives a soft-deleted row in place so
+ * a re-ignore never duplicates and keeps the original unique key. Writes the
+ * `IGNORE_CLERK` audit event in the same transaction as the write.
+ */
+export async function ignoreClerk(input: IgnoreClerkInput): Promise<IgnoreClerkResult> {
+  const clerkId = String(input.clerkId ?? '').trim()
+  if (!clerkId) return { ok: false, status: 400, error: 'CLERK ID REQUIRED' }
+  const clerkName = cleanOptionalText(input.clerkName, 200)
+  const reason = cleanOptionalText(input.reason, 500)
+
+  const existing = await prisma.swiftPosIgnoredClerk.findFirst({
+    where: { venueId: input.venueId, clerkId: { equals: clerkId, mode: 'insensitive' } },
+    select: IGNORED_CLERK_SELECT,
+  })
+
+  const written = await prisma.$transaction(async (tx) => {
+    const row = existing
+      ? await tx.swiftPosIgnoredClerk.update({
+          where: { id: existing.id },
+          data: {
+            clerkId,
+            clerkName: clerkName ?? existing.clerkName ?? null,
+            reason,
+            createdById: input.actorId ?? null,
+            createdByName: input.actorName ?? null,
+            deletedAt: null,
+          },
+          select: IGNORED_CLERK_SELECT,
+        })
+      : await tx.swiftPosIgnoredClerk.create({
+          data: {
+            venueId: input.venueId,
+            clerkId,
+            clerkName,
+            reason,
+            createdById: input.actorId ?? null,
+            createdByName: input.actorName ?? null,
+          },
+          select: IGNORED_CLERK_SELECT,
+        })
+    await writeStaffLinkEvent(tx, {
+      venueId: input.venueId,
+      clerkId,
+      clerkName: clerkName ?? existing?.clerkName ?? null,
+      action: 'IGNORE_CLERK',
+      actorId: input.actorId ?? null,
+      actorName: input.actorName ?? null,
+      note: reason,
+      beforeJson: {
+        ignored: existing ? existing.deletedAt === null : false,
+        reason: existing?.reason ?? null,
+      } as unknown as Prisma.InputJsonValue,
+      afterJson: { ignored: true, reason } as unknown as Prisma.InputJsonValue,
+    })
+    return row
+  })
+
+  return { ok: true, ignored: ignoredClerkView(written) }
+}
+
+export interface UnignoreClerkInput {
+  venueId: string
+  clerkId: string
+  actorId?: string | null
+  actorName?: string | null
+  note?: string | null
+}
+
+export interface UnignoreClerkSuccess {
+  ok: true
+  clerkId: string
+}
+
+export type UnignoreClerkResult = UnignoreClerkSuccess | SwiftPosStaffFailure
+
+/** Soft-delete the venue's ignore row and write the `UNIGNORE_CLERK` audit event. */
+export async function unignoreClerk(input: UnignoreClerkInput): Promise<UnignoreClerkResult> {
+  const clerkId = String(input.clerkId ?? '').trim()
+  if (!clerkId) return { ok: false, status: 400, error: 'CLERK ID REQUIRED' }
+
+  const existing = await prisma.swiftPosIgnoredClerk.findFirst({
+    where: {
+      venueId: input.venueId,
+      clerkId: { equals: clerkId, mode: 'insensitive' },
+      deletedAt: null,
+    },
+    select: IGNORED_CLERK_SELECT,
+  })
+  if (!existing) return { ok: false, status: 404, error: 'CLERK IS NOT IGNORED' }
+
+  const note = cleanOptionalText(input.note, 500)
+  await prisma.$transaction(async (tx) => {
+    await tx.swiftPosIgnoredClerk.update({
+      where: { id: existing.id },
+      data: { deletedAt: new Date() },
+      select: { id: true },
+    })
+    await writeStaffLinkEvent(tx, {
+      venueId: input.venueId,
+      clerkId: existing.clerkId,
+      clerkName: existing.clerkName,
+      action: 'UNIGNORE_CLERK',
+      actorId: input.actorId ?? null,
+      actorName: input.actorName ?? null,
+      note,
+      beforeJson: {
+        ignored: true,
+        reason: existing.reason ?? null,
+      } as unknown as Prisma.InputJsonValue,
+      afterJson: { ignored: false } as unknown as Prisma.InputJsonValue,
+    })
+  })
+
+  return { ok: true, clerkId: existing.clerkId }
+}
+
+export interface SaveClerkGroupMapInput {
+  venueId: string
+  clerkGroupMap?: unknown
+}
+
+export interface SaveClerkGroupMapSuccess {
+  ok: true
+  clerkGroupMap: SwiftPosClerkGroupMap
+}
+
+export type SaveClerkGroupMapResult = SaveClerkGroupMapSuccess | SwiftPosStaffFailure
+
+/** Save the venue's location -> clerk group map (`{ locationId: groupKey }`). */
+export async function saveClerkGroupMap(
+  input: SaveClerkGroupMapInput,
+): Promise<SaveClerkGroupMapResult> {
+  const map = normaliseClerkGroupMap(input.clerkGroupMap)
+  const venue = await prisma.venue.findUnique({
+    where: { id: input.venueId },
+    select: { id: true },
+  })
+  if (!venue) return { ok: false, status: 404, error: 'VENUE NOT FOUND' }
+  await prisma.venue.update({
+    where: { id: input.venueId },
+    data: { swiftPosClerkGroupMap: map as unknown as Prisma.InputJsonValue },
+  })
+  return { ok: true, clerkGroupMap: map }
+}
+
 // ── Bulk link ───────────────────────────────────────────────────────────
 
 export interface BulkLinkRowResult {
@@ -1110,8 +1389,11 @@ export async function bulkLinkSuggested(input: {
     }
   }
 
-  const staff = await loadVenueStaff(input.venueId)
-  const rows = buildClerkRows(lookup.clerks, staff)
+  const [staff, ignoredKeys] = await Promise.all([
+    loadVenueStaff(input.venueId),
+    loadIgnoredClerkKeys(input.venueId),
+  ])
+  const rows = buildClerkRows(lookup.clerks, staff, { ignoredClerkIds: ignoredKeys })
   const rowByClerk = new Map(rows.map((row) => [row.clerkId.trim().toUpperCase(), row]))
 
   const results: BulkLinkRowResult[] = []
@@ -1139,6 +1421,17 @@ export async function bulkLinkSuggested(input: {
         staffId: row.staffId,
         staffName: row.staffName,
         reason: 'ALREADY LINKED',
+      })
+      continue
+    }
+    if (row.status === 'IGNORED') {
+      results.push({
+        clerkId,
+        clerkName: row.name || null,
+        status: 'SKIPPED',
+        staffId: null,
+        staffName: null,
+        reason: 'IGNORED',
       })
       continue
     }

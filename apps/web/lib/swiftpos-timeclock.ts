@@ -612,6 +612,8 @@ export interface ClassifyTimeClockArgs {
   from: string
   to: string
   now: Date
+  /** Ignored clerk codes (#444) — never listed as unmatched clerks. */
+  ignoredClerkIds?: Iterable<string>
 }
 
 /**
@@ -626,6 +628,11 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
   const { report, staff, timezone, from, to, now } = args
   const index = buildStaffClerkIndex(staff)
   const unmatched = new Map<string, SwiftPosUnmatchedClerk>()
+  const ignoredKeys = new Set<string>()
+  for (const id of args.ignoredClerkIds ?? []) {
+    const key = normaliseClerkCode(String(id ?? ''))
+    if (key) ignoredKeys.add(key)
+  }
 
   const recordUnmatched = (
     row: SwiftPosTimeClockRow,
@@ -634,6 +641,7 @@ export function classifyTimeClockReport(args: ClassifyTimeClockArgs): SwiftPosTi
   ) => {
     const code = normaliseClerkCode(row.clerk)
     if (!code) return
+    if (ignoredKeys.has(code)) return
     if (match.status !== 'UNMATCHED' && match.status !== 'AMBIGUOUS') return
     const existing = unmatched.get(code)
     const reason: 'UNMATCHED' | 'AMBIGUOUS' = match.status === 'AMBIGUOUS' ? 'AMBIGUOUS' : 'UNMATCHED'

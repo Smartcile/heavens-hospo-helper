@@ -7,11 +7,16 @@ import { buildClerkRows } from '@/lib/swiftpos-staff'
 import {
   bulkLinkSuggested,
   createStaffFromClerk,
+  ignoreClerk,
   linkClerkToStaff,
+  loadIgnoredClerks,
   loadStaffSyncHistory,
+  loadVenueClerkGroupMap,
   loadVenueClerks,
   loadVenueStaff,
   runVenueStaffSync,
+  saveClerkGroupMap,
+  unignoreClerk,
   unlinkStaff,
 } from '@/lib/swiftpos-staff.server'
 
@@ -32,10 +37,12 @@ export async function GET(req: NextRequest) {
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const venueId = scoped.venueId
 
-  const [lookup, history, staff] = await Promise.all([
+  const [lookup, history, staff, ignored, clerkGroupMap] = await Promise.all([
     loadVenueClerks(venueId),
     loadStaffSyncHistory(venueId),
     loadVenueStaff(venueId),
+    loadIgnoredClerks(venueId),
+    loadVenueClerkGroupMap(venueId),
   ])
 
   if (!lookup.ok) {
@@ -49,6 +56,8 @@ export async function GET(req: NextRequest) {
         venueId,
         venueName: lookup.venue?.name ?? null,
         staff,
+        ignored,
+        clerkGroupMap,
         ...history,
       },
       { status: lookup.status },
@@ -59,8 +68,13 @@ export async function GET(req: NextRequest) {
     venueId,
     venueName: lookup.venue.name,
     baseUrl: lookup.baseUrl,
-    rows: buildClerkRows(lookup.clerks, staff),
+    rows: buildClerkRows(lookup.clerks, staff, {
+      ignoredClerkIds: ignored.map((row) => row.clerkId),
+    }),
     staff,
+    locations: lookup.locations,
+    ignored,
+    clerkGroupMap,
     ...history,
   })
 }
@@ -79,6 +93,8 @@ export async function POST(req: NextRequest) {
     pin?: string
     firstName?: string
     lastName?: string
+    reason?: string
+    clerkGroupMap?: unknown
   } | null
 
   const action = body?.action
@@ -87,7 +103,12 @@ export async function POST(req: NextRequest) {
       ? 'team.staff.create'
       : action === 'REFRESH'
         ? 'team.staff.view'
-        : action === 'LINK' || action === 'UNLINK' || action === 'BULK_LINK'
+        : action === 'LINK' ||
+            action === 'UNLINK' ||
+            action === 'BULK_LINK' ||
+            action === 'IGNORE_CLERK' ||
+            action === 'UNIGNORE_CLERK' ||
+            action === 'SAVE_CLERK_GROUP_MAP'
           ? 'team.staff.edit'
           : null
   if (!actionGuard) {
@@ -111,9 +132,11 @@ export async function POST(req: NextRequest) {
       actorName,
       force: true,
     })
-    const [staff, history] = await Promise.all([
+    const [staff, history, ignored, clerkGroupMap] = await Promise.all([
       loadVenueStaff(venueId),
       loadStaffSyncHistory(venueId),
+      loadIgnoredClerks(venueId),
+      loadVenueClerkGroupMap(venueId),
     ])
 
     if (result.status === 'FAILED') {
@@ -126,6 +149,8 @@ export async function POST(req: NextRequest) {
           venueName: result.venueName,
           run: result.run ?? null,
           staff,
+          ignored,
+          clerkGroupMap,
           ...history,
         },
         { status: result.httpStatus },
@@ -138,6 +163,8 @@ export async function POST(req: NextRequest) {
         venueId,
         venueName: result.venueName,
         staff,
+        ignored,
+        clerkGroupMap,
         ...history,
       })
     }
@@ -147,8 +174,13 @@ export async function POST(req: NextRequest) {
       venueId,
       venueName: result.venueName,
       baseUrl: result.baseUrl,
-      rows: buildClerkRows(result.clerks, staff),
+      rows: buildClerkRows(result.clerks, staff, {
+        ignoredClerkIds: ignored.map((row) => row.clerkId),
+      }),
       staff,
+      locations: result.locations,
+      ignored,
+      clerkGroupMap,
       run: result.run,
       ...history,
       lastRun: result.run,
@@ -178,6 +210,66 @@ export async function POST(req: NextRequest) {
       )
     }
     return NextResponse.json(result)
+  }
+
+  if (action === 'IGNORE_CLERK') {
+    const result = await ignoreClerk({
+      venueId,
+      clerkId: String(body?.clerkId ?? ''),
+      clerkName: body?.clerkName ?? null,
+      reason: body?.reason ?? null,
+      actorId,
+      actorName,
+    })
+    if (!result.ok) {
+      return NextResponse.json(
+        {
+          ...(result.body ?? {}),
+          error: result.error,
+          ...(result.identity ? { identity: result.identity } : {}),
+        },
+        { status: result.status },
+      )
+    }
+    return NextResponse.json({ ok: true, ignored: result.ignored })
+  }
+
+  if (action === 'UNIGNORE_CLERK') {
+    const result = await unignoreClerk({
+      venueId,
+      clerkId: String(body?.clerkId ?? ''),
+      actorId,
+      actorName,
+    })
+    if (!result.ok) {
+      return NextResponse.json(
+        {
+          ...(result.body ?? {}),
+          error: result.error,
+          ...(result.identity ? { identity: result.identity } : {}),
+        },
+        { status: result.status },
+      )
+    }
+    return NextResponse.json({ ok: true, clerkId: result.clerkId })
+  }
+
+  if (action === 'SAVE_CLERK_GROUP_MAP') {
+    const result = await saveClerkGroupMap({
+      venueId,
+      clerkGroupMap: body?.clerkGroupMap,
+    })
+    if (!result.ok) {
+      return NextResponse.json(
+        {
+          ...(result.body ?? {}),
+          error: result.error,
+          ...(result.identity ? { identity: result.identity } : {}),
+        },
+        { status: result.status },
+      )
+    }
+    return NextResponse.json({ ok: true, clerkGroupMap: result.clerkGroupMap })
   }
 
   if (action === 'UNLINK') {

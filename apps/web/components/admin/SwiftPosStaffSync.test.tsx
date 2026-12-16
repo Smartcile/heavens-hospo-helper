@@ -251,4 +251,187 @@ describe('SwiftPosStaffSync', () => {
     render(<SwiftPosStaffSync venueId="v1" />)
     await waitFor(() => expect(screen.getByText(/SWIFTPOS NOT CONNECTED/)).toBeTruthy())
   })
+
+  it('shows clerk security groups and filters the table by group (#444)', async () => {
+    globalThis.fetch = mockFetch({
+      payload: {
+        ...PAYLOAD,
+        rows: [
+          { ...PAYLOAD.rows[0], groupId: '1', groupName: 'EATERY' },
+          { ...PAYLOAD.rows[1], groupId: '2', groupName: 'EVENTS' },
+          { ...PAYLOAD.rows[2], groupId: null, groupName: null },
+        ],
+      },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SWIFTPOS STAFF')).toBeTruthy())
+
+    expect(screen.getByText('EATERY')).toBeTruthy()
+    expect(screen.getByText('UNGROUPED')).toBeTruthy()
+    expect(screen.getByText(/UNLINKED BY GROUP: EVENTS 1 · UNGROUPED 1/)).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('CLERK GROUP FILTER'), { target: { value: '2' } })
+    expect(screen.queryByText('Jane Doe')).toBeNull()
+    expect(screen.getByText('John Smith')).toBeTruthy()
+  })
+
+  it('hides an ignored clerk from the main table and lists it in the IGNORED section (#444)', async () => {
+    globalThis.fetch = mockFetch({
+      payload: {
+        ...PAYLOAD,
+        ignored: [
+          {
+            id: 'ig1',
+            clerkId: '3',
+            clerkName: 'Alice Brown',
+            reason: 'POS VENDOR LOGIN',
+            createdById: 'u1',
+            createdByName: 'ADMIN ONE',
+            createdAt: '2026-12-15T18:10:00.000Z',
+          },
+        ],
+        rows: PAYLOAD.rows.map((row) =>
+          row.clerkId === '3' ? { ...row, status: 'IGNORED' } : row,
+        ),
+      },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SWIFTPOS STAFF')).toBeTruthy())
+
+    // The ignored clerk is out of the main table but listed in the IGNORED section.
+    expect(screen.getByText('IGNORED (1)')).toBeTruthy()
+    expect(screen.getByText(/Alice Brown · CLERK 3 · POS VENDOR LOGIN/)).toBeTruthy()
+    expect(screen.queryByLabelText('LINK CLERK 3')).toBeNull()
+  })
+
+  it('opens the IGNORE confirm with a reason and posts IGNORE_CLERK (#444)', async () => {
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('SWIFTPOS STAFF')).toBeTruthy())
+
+    fireEvent.click(screen.getByLabelText('IGNORE CLERK 3'))
+    expect(screen.getByText('IGNORE CLERK 3')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('IGNORE REASON'), {
+      target: { value: 'POS VENDOR LOGIN' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'IGNORE' }))
+
+    await waitFor(() => expect(posts.some((p) => p.action === 'IGNORE_CLERK')).toBe(true))
+    expect(posts.find((p) => p.action === 'IGNORE_CLERK')).toMatchObject({
+      venueId: 'v1',
+      action: 'IGNORE_CLERK',
+      clerkId: '3',
+      clerkName: 'Alice Brown',
+      reason: 'POS VENDOR LOGIN',
+    })
+    await waitFor(() => expect(pushToast).toHaveBeenCalledWith('CLERK IGNORED', 'success'))
+  })
+
+  it('renders the IGNORED section and unignores a clerk (#444)', async () => {
+    globalThis.fetch = mockFetch({
+      payload: {
+        ...PAYLOAD,
+        ignored: [
+          {
+            id: 'ig1',
+            clerkId: '9',
+            clerkName: 'API LOGIN',
+            reason: 'Vendor login',
+            createdById: 'u1',
+            createdByName: 'ADMIN ONE',
+            createdAt: '2026-12-15T18:10:00.000Z',
+          },
+        ],
+      },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('IGNORED (1)')).toBeTruthy())
+
+    fireEvent.click(screen.getByLabelText('UNIGNORE CLERK 9'))
+    await waitFor(() => expect(posts.some((p) => p.action === 'UNIGNORE_CLERK')).toBe(true))
+    expect(posts.find((p) => p.action === 'UNIGNORE_CLERK')).toMatchObject({
+      venueId: 'v1',
+      action: 'UNIGNORE_CLERK',
+      clerkId: '9',
+    })
+  })
+
+  it('suggests and saves the location to clerk group mapping (#444)', async () => {
+    globalThis.fetch = mockFetch({
+      payload: {
+        ...PAYLOAD,
+        rows: [
+          { ...PAYLOAD.rows[0], groupId: '1', groupName: 'EATERY' },
+          { ...PAYLOAD.rows[1], groupId: '2', groupName: 'EVENTS' },
+          { ...PAYLOAD.rows[2], groupId: '1', groupName: 'EATERY' },
+        ],
+        locations: [
+          { id: '10', name: 'Akarana Eatery' },
+          { id: '11', name: 'Events Hall' },
+        ],
+        clerkGroupMap: {},
+      },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByText('LOCATION ↔ CLERK GROUP MAPPING')).toBeTruthy(),
+    )
+
+    expect(screen.getByText(/SUGGESTED: EATERY/)).toBeTruthy()
+    expect(screen.getByText(/SUGGESTED: EVENTS/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'USE SUGGESTED (2)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE MAPPING' }))
+
+    await waitFor(() => expect(posts.some((p) => p.action === 'SAVE_CLERK_GROUP_MAP')).toBe(true))
+    expect(posts.find((p) => p.action === 'SAVE_CLERK_GROUP_MAP')).toMatchObject({
+      venueId: 'v1',
+      action: 'SAVE_CLERK_GROUP_MAP',
+      clerkGroupMap: { '10': '1', '11': '2' },
+    })
+    await waitFor(() =>
+      expect(pushToast).toHaveBeenCalledWith('CLERK GROUP MAPPING SAVED', 'success'),
+    )
+  })
+
+  it('renders IGNORE_CLERK / UNIGNORE_CLERK audit events with the clerk name (#444)', async () => {
+    globalThis.fetch = mockFetch({
+      payload: {
+        ...PAYLOAD,
+        recentEvents: [
+          {
+            id: 'e2',
+            action: 'IGNORE_CLERK',
+            staffId: null,
+            staffName: null,
+            clerkId: '9',
+            clerkName: 'API LOGIN',
+            actorId: 'u1',
+            actorName: 'ADMIN ONE',
+            pinSet: false,
+            note: 'Vendor login',
+            createdAt: '2026-12-15T18:15:00.000Z',
+          },
+          {
+            id: 'e3',
+            action: 'UNIGNORE_CLERK',
+            staffId: null,
+            staffName: null,
+            clerkId: '9',
+            clerkName: 'API LOGIN',
+            actorId: 'u1',
+            actorName: 'ADMIN ONE',
+            pinSet: false,
+            note: null,
+            createdAt: '2026-12-15T18:20:00.000Z',
+          },
+        ],
+      },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('RECENT CHANGES')).toBeTruthy())
+
+    expect(screen.getByText('IGNORE_CLERK')).toBeTruthy()
+    expect(screen.getByText('UNIGNORE_CLERK')).toBeTruthy()
+    expect(screen.getAllByText('API LOGIN').length).toBeGreaterThan(0)
+    expect(screen.getByText(/Vendor login/)).toBeTruthy()
+  })
 })

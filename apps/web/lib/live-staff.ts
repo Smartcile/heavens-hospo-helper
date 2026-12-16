@@ -14,6 +14,7 @@
 
 import { resolveStaffRate } from './staff-rate'
 import { shiftPaidHours } from './roster-math'
+import { ignoredClerkKeySet } from './swiftpos-staff'
 import type { SwiftPosVendorAuthCode } from './swiftpos-connection'
 import { localDateKey, localTimeParts, zonedTimeToUtc } from './weather'
 
@@ -252,6 +253,9 @@ export interface LiveStaffSalesInput {
 export interface LiveStaffClerkInput {
   clerkId: string
   name: string
+  /** SwiftPOS security group fields when the vendor supplies them (#444). */
+  groupId?: string | null
+  groupName?: string | null
 }
 
 /** SwiftPOS live / open-committed clock fed into the live-staff view (#419). */
@@ -282,6 +286,8 @@ export interface BuildLiveStaffInput {
   access?: LiveStaffAccess
   swiftPosClocks?: LiveStaffSwiftPosClockInput[]
   timeClock?: LiveStaffTimeClockState | null
+  /** Ignored clerk ids (#444) — excluded from the unlinked count + unmatched clerks. */
+  ignoredClerkIds?: Iterable<string>
 }
 
 function round2(value: number): number {
@@ -817,6 +823,8 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
       sales && sales.gross > 0 ? round2((actualCostRaw / sales.gross) * 100) : null,
   }
 
+  const ignoredKeys = ignoredClerkKeySet(input.ignoredClerkIds)
+
   let unlinkedClerks: number | undefined
   if (Array.isArray(input.lookups)) {
     const linkedCodes = new Set<string>()
@@ -826,7 +834,7 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     }
     unlinkedClerks = input.lookups.filter((clerk) => {
       const id = String(clerk.clerkId ?? '').trim().toUpperCase()
-      return id !== '' && !linkedCodes.has(id)
+      return id !== '' && !linkedCodes.has(id) && !ignoredKeys.has(id)
     }).length
   }
 
@@ -845,7 +853,19 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
     sales,
   }
   if (unlinkedClerks !== undefined) view.unlinkedClerks = unlinkedClerks
-  if (input.timeClock) view.timeClock = copyTimeClockState(input.timeClock)
+  if (input.timeClock) {
+    let timeClock = input.timeClock
+    if (ignoredKeys.size > 0 && Array.isArray(timeClock.unmatchedClerks)) {
+      timeClock = {
+        ...timeClock,
+        unmatchedClerks: timeClock.unmatchedClerks.filter((clerk) => {
+          const key = String(clerk.clerk ?? '').trim().toUpperCase()
+          return !key || !ignoredKeys.has(key)
+        }),
+      }
+    }
+    view.timeClock = copyTimeClockState(timeClock)
+  }
   return view
 }
 

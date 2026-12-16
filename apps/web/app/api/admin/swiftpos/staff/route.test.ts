@@ -11,10 +11,11 @@ const {
   fetchLookups,
 } = vi.hoisted(() => ({
   prisma: {
-    venue: { findUnique: vi.fn(), findMany: vi.fn() },
+    venue: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     staff: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
     swiftPosStaffSyncRun: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
     swiftPosStaffLinkEvent: { findMany: vi.fn(), create: vi.fn() },
+    swiftPosIgnoredClerk: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     $transaction: vi.fn(),
   },
   getServerSession: vi.fn(),
@@ -122,6 +123,32 @@ beforeEach(() => {
   )
   prisma.swiftPosStaffLinkEvent.findMany.mockResolvedValue([])
   prisma.swiftPosStaffLinkEvent.create.mockResolvedValue({ id: 'event1' })
+  prisma.venue.update.mockImplementation(
+    async ({ data }: { data: Record<string, unknown> }) => ({ id: 'v1', name: 'VENUE', ...data }),
+  )
+  prisma.swiftPosIgnoredClerk.findMany.mockResolvedValue([])
+  prisma.swiftPosIgnoredClerk.findFirst.mockResolvedValue(null)
+  prisma.swiftPosIgnoredClerk.create.mockImplementation(
+    async ({ data }: { data: Record<string, unknown> }) => ({
+      id: 'ign-1',
+      ...data,
+      createdAt: new Date('2026-12-15T18:00:00.000Z'),
+      deletedAt: null,
+    }),
+  )
+  prisma.swiftPosIgnoredClerk.update.mockImplementation(
+    async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
+      id: where.id,
+      clerkId: '9',
+      clerkName: null,
+      reason: null,
+      createdById: null,
+      createdByName: null,
+      createdAt: new Date('2026-12-15T18:00:00.000Z'),
+      deletedAt: null,
+      ...data,
+    }),
+  )
   prisma.$transaction.mockImplementation(async (handler: unknown) => {
     if (typeof handler === 'function') {
       return (handler as (tx: typeof prisma) => Promise<unknown>)(prisma)
@@ -237,6 +264,70 @@ describe('GET /api/admin/swiftpos/staff identity guard', () => {
     expect(body.staff[0]).toMatchObject({ id: 's1', hasPin: true })
     expect(body.staff[0].pin).toBeUndefined()
     expect(body.staff[0].pinEncrypted).toBeUndefined()
+  })
+
+  it('returns ignored clerks, group fields, locations and the saved group map; ignored clerks are IGNORED (#444)', async () => {
+    fetchLookups.mockResolvedValue({
+      clerks: [
+        { value: '1', text: 'API LOGIN', groupId: '1', groupName: 'ADMIN' },
+        { value: '2', text: 'Jane Doe', groupId: '2', groupName: 'EATERY' },
+      ],
+      locations: [{ value: '10', text: 'Akarana Eatery' }],
+    })
+    prisma.venue.findUnique.mockResolvedValue({
+      id: 'v1',
+      name: 'VENUE',
+      timezone: 'Pacific/Auckland',
+      swiftPosBaseUrl: 'http://swift:5080',
+      swiftPosAuthMode: 'NONE',
+      swiftPosAuthToken: null,
+      swiftPosClerkGroupMap: { '10': '2' },
+    })
+    prisma.staff.findMany.mockResolvedValue([jane])
+    prisma.swiftPosIgnoredClerk.findMany.mockResolvedValue([
+      {
+        id: 'ign-1',
+        clerkId: '1',
+        clerkName: 'API LOGIN',
+        reason: 'Vendor login',
+        createdById: 'u1',
+        createdByName: 'ADMIN ONE',
+        createdAt: new Date('2026-12-15T17:00:00.000Z'),
+        deletedAt: null,
+      },
+    ])
+
+    const res = await GET(getReq())
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.ignored).toEqual([
+      {
+        id: 'ign-1',
+        clerkId: '1',
+        clerkName: 'API LOGIN',
+        reason: 'Vendor login',
+        createdById: 'u1',
+        createdByName: 'ADMIN ONE',
+        createdAt: '2026-12-15T17:00:00.000Z',
+      },
+    ])
+    expect(body.clerkGroupMap).toEqual({ '10': '2' })
+    expect(body.locations).toEqual([{ id: '10', name: 'Akarana Eatery' }])
+    expect(body.rows[0]).toMatchObject({
+      clerkId: '1',
+      status: 'IGNORED',
+      groupId: '1',
+      groupName: 'ADMIN',
+      suggestedStaffId: null,
+    })
+    expect(body.rows[1]).toMatchObject({
+      clerkId: '2',
+      status: 'SUGGESTED',
+      groupId: '2',
+      groupName: 'EATERY',
+      suggestedStaffId: 's2',
+    })
   })
 })
 
@@ -427,6 +518,115 @@ describe('POST /api/admin/swiftpos/staff REFRESH', () => {
     const res = await POST(req({ action: 'REFRESH' }))
     expect(res.status).toBe(403)
     expect(fetchLookups).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/admin/swiftpos/staff IGNORE_CLERK / UNIGNORE_CLERK / SAVE_CLERK_GROUP_MAP (#444)', () => {
+  it('refuses IGNORE / UNIGNORE / SAVE mapping for a team.staff.view-only user', async () => {
+    guardAccess.mockImplementation(async (_session: unknown, _req: unknown, key: string) =>
+      key === 'team.staff.view'
+        ? null
+        : NextResponse.json({ error: 'Forbidden' }, { status: 403 }),
+    )
+
+    const ignoreRes = await POST(req({ action: 'IGNORE_CLERK', venueId: 'v1', clerkId: '7' }))
+    const unignoreRes = await POST(req({ action: 'UNIGNORE_CLERK', venueId: 'v1', clerkId: '7' }))
+    const mapRes = await POST(
+      req({ action: 'SAVE_CLERK_GROUP_MAP', venueId: 'v1', clerkGroupMap: {} }),
+    )
+
+    expect(ignoreRes.status).toBe(403)
+    expect(unignoreRes.status).toBe(403)
+    expect(mapRes.status).toBe(403)
+    expect(prisma.swiftPosIgnoredClerk.findFirst).not.toHaveBeenCalled()
+    expect(prisma.venue.update).not.toHaveBeenCalled()
+  })
+
+  it('ignores a clerk with an optional reason, audits it and enforces venue scope', async () => {
+    resolveScopedVenueId.mockReturnValue({ error: 'FORBIDDEN' })
+    const forbidden = await POST(
+      req({ action: 'IGNORE_CLERK', venueId: 'v2', clerkId: '7' }),
+    )
+    expect(forbidden.status).toBe(403)
+
+    resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
+    const res = await POST(
+      req({
+        action: 'IGNORE_CLERK',
+        venueId: 'v1',
+        clerkId: '7',
+        clerkName: 'API LOGIN',
+        reason: 'Vendor login',
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({
+      ok: true,
+      ignored: { clerkId: '7', clerkName: 'API LOGIN', reason: 'Vendor login' },
+    })
+    expect(prisma.swiftPosStaffLinkEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'IGNORE_CLERK',
+          clerkId: '7',
+          clerkName: 'API LOGIN',
+          note: 'Vendor login',
+          actorId: 'u1',
+          actorName: 'ADMIN ONE',
+        }),
+      }),
+    )
+  })
+
+  it('unignores an ignored clerk and 404s when it is not ignored', async () => {
+    prisma.swiftPosIgnoredClerk.findFirst.mockResolvedValueOnce(null)
+    const missing = await POST(req({ action: 'UNIGNORE_CLERK', venueId: 'v1', clerkId: '7' }))
+    expect(missing.status).toBe(404)
+    expect((await missing.json()).error).toBe('CLERK IS NOT IGNORED')
+
+    prisma.swiftPosIgnoredClerk.findFirst.mockResolvedValueOnce({
+      id: 'ign-1',
+      clerkId: '7',
+      clerkName: 'API LOGIN',
+      reason: 'Vendor login',
+      createdById: 'u1',
+      createdByName: 'ADMIN ONE',
+      createdAt: new Date('2026-12-15T00:00:00.000Z'),
+      deletedAt: null,
+    })
+    const res = await POST(req({ action: 'UNIGNORE_CLERK', venueId: 'v1', clerkId: '7' }))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true, clerkId: '7' })
+    expect(prisma.swiftPosIgnoredClerk.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'ign-1' },
+        data: expect.objectContaining({ deletedAt: expect.any(Date) }),
+      }),
+    )
+    expect(prisma.swiftPosStaffLinkEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: 'UNIGNORE_CLERK', clerkId: '7' }),
+      }),
+    )
+  })
+
+  it('saves the normalised location -> group map', async () => {
+    const res = await POST(
+      req({
+        action: 'SAVE_CLERK_GROUP_MAP',
+        venueId: 'v1',
+        clerkGroupMap: { '10': ' 2 ', '11': '' },
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true, clerkGroupMap: { '10': '2' } })
+    expect(prisma.venue.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'v1' },
+        data: { swiftPosClerkGroupMap: { '10': '2' } },
+      }),
+    )
   })
 })
 

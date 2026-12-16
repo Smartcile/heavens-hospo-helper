@@ -12,6 +12,13 @@ export interface SwiftPosClerk {
   email?: string | null
   /** Only set when the vendor lookup actually supplies an employee number. */
   employeeNumber?: string | null
+  /**
+   * SwiftPOS security group (ClerkTable.Clerk_Group → ClerkGroupTable, #444).
+   * Additive: old SwiftDOSnet builds without group fields leave these absent
+   * and the clerk reads as UNGROUPED.
+   */
+  groupId?: string | null
+  groupName?: string | null
 }
 
 export interface SwiftPosStaffRef {
@@ -38,7 +45,7 @@ export interface VenueStaffRow extends SwiftPosStaffRef {
   pinEncrypted?: string | null
 }
 
-export type ClerkLinkStatus = 'LINKED' | 'SUGGESTED' | 'NEW'
+export type ClerkLinkStatus = 'LINKED' | 'SUGGESTED' | 'NEW' | 'IGNORED'
 
 export type SuggestConfidence = 'HIGH' | 'MEDIUM'
 
@@ -107,11 +114,28 @@ export function parseClerks(raw: unknown): SwiftPosClerk[] {
         'EmployeeId',
       ),
     )
+    // Additive (#444): old SwiftDOSnet builds omit these → clerk is UNGROUPED.
+    const groupId = optionalText(
+      pick(r, 'groupId', 'GroupId', 'group_id', 'Group_ID', 'clerkGroupId', 'ClerkGroupId'),
+    )
+    const groupName = optionalText(
+      pick(
+        r,
+        'groupName',
+        'GroupName',
+        'group_name',
+        'Group_Name',
+        'clerkGroupName',
+        'ClerkGroupName',
+      ),
+    )
     out.push({
       clerkId,
       name: str(pick(r, 'text', 'Text')),
       ...(email ? { email } : {}),
       ...(employeeNumber ? { employeeNumber } : {}),
+      ...(groupId ? { groupId } : {}),
+      ...(groupName ? { groupName } : {}),
     })
   }
   return out
@@ -139,8 +163,213 @@ function fullName(s: SwiftPosStaffRef): string {
   return `${s.firstName} ${s.lastName}`.trim()
 }
 
-function codeKey(code: string): string {
+/** Trim + uppercase key for comparing SwiftPOS clerk numbers. */
+export function codeKey(code: string): string {
   return code.trim().toUpperCase()
+}
+
+/** Uppercased key set of ignored clerk ids, for case-insensitive membership checks. */
+export function ignoredClerkKeySet(ids: Iterable<string> | null | undefined): Set<string> {
+  const keys = new Set<string>()
+  for (const id of ids ?? []) {
+    const key = codeKey(String(id ?? ''))
+    if (key) keys.add(key)
+  }
+  return keys
+}
+
+export function isIgnoredClerkId(clerkId: string, ignoredKeys: ReadonlySet<string>): boolean {
+  const key = codeKey(clerkId)
+  return key !== '' && ignoredKeys.has(key)
+}
+
+// ── Clerk security groups + location mapping (#444) ─────────────────────
+
+export type SwiftPosClerkGroupMap = Record<string, string>
+
+/**
+ * The group key used for filtering/mapping: `groupId` when present, else
+ * `groupName`, upper-cased. Null = UNGROUPED (old vendor build / no group).
+ */
+export function clerkGroupKey(clerk: Pick<SwiftPosClerk, 'groupId' | 'groupName'>): string | null {
+  const id = typeof clerk.groupId === 'string' ? clerk.groupId.trim() : ''
+  if (id) return id.toUpperCase()
+  const name = typeof clerk.groupName === 'string' ? clerk.groupName.trim() : ''
+  return name ? name.toUpperCase() : null
+}
+
+/** Display label for a clerk's security group (`GROUP <id>` when only an id exists). */
+export function clerkGroupLabel(clerk: Pick<SwiftPosClerk, 'groupId' | 'groupName'>): string {
+  const name = typeof clerk.groupName === 'string' ? clerk.groupName.trim() : ''
+  if (name) return name
+  const id = typeof clerk.groupId === 'string' ? clerk.groupId.trim() : ''
+  return id ? `GROUP ${id}` : 'UNGROUPED'
+}
+
+/** Normalise a stored location -> group map (`{ locationId: groupId }`); drops blanks. */
+export function normaliseClerkGroupMap(raw: unknown): SwiftPosClerkGroupMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: SwiftPosClerkGroupMap = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const locationId = String(key ?? '').trim()
+    const groupKey =
+      typeof value === 'string' || typeof value === 'number' ? String(value).trim() : ''
+    if (locationId && groupKey) out[locationId] = groupKey
+  }
+  return out
+}
+
+export interface ClerkGroupSummary {
+  /** Group key for filtering; null = UNGROUPED. */
+  key: string | null
+  label: string
+  count: number
+}
+
+/** Distinct security groups with counts (UNGROUPED last) — filter + mapping picker. */
+export function summariseClerkGroups(
+  clerks: readonly Pick<SwiftPosClerk, 'groupId' | 'groupName'>[],
+): ClerkGroupSummary[] {
+  const byKey = new Map<string, { label: string; count: number }>()
+  let ungrouped = 0
+  for (const clerk of clerks) {
+    const key = clerkGroupKey(clerk)
+    if (!key) {
+      ungrouped += 1
+      continue
+    }
+    const existing = byKey.get(key)
+    if (existing) existing.count += 1
+    else byKey.set(key, { label: clerkGroupLabel(clerk), count: 1 })
+  }
+  const groups: ClerkGroupSummary[] = [...byKey.entries()]
+    .map(([key, value]) => ({ key, label: value.label, count: value.count }))
+    .sort((a, b) => a.label.localeCompare(b.label))
+  if (ungrouped > 0) groups.push({ key: null, label: 'UNGROUPED', count: ungrouped })
+  return groups
+}
+
+/** Filter by group key (blank / ALL = everything; UNGROUPED = no group). */
+export function filterClerksByGroup<T extends Pick<SwiftPosClerk, 'groupId' | 'groupName'>>(
+  clerks: readonly T[],
+  groupKey: string | null | undefined,
+): T[] {
+  const wanted = String(groupKey ?? '').trim().toUpperCase()
+  if (!wanted || wanted === 'ALL') return [...clerks]
+  if (wanted === 'UNGROUPED') return clerks.filter((clerk) => clerkGroupKey(clerk) === null)
+  return clerks.filter((clerk) => clerkGroupKey(clerk) === wanted)
+}
+
+/**
+ * Location selection -> clerk group filtering (#444, consumed by the shared
+ * dashboard location filter in #443). No locations selected, or any selected
+ * location unmapped, shows every group. When mapped, only clerks whose group
+ * matches a selected location's mapped group are kept; ungrouped clerks have
+ * no group to match and therefore show only with no filter.
+ */
+export function filterClerksForLocations<T extends Pick<SwiftPosClerk, 'groupId' | 'groupName'>>(
+  clerks: readonly T[],
+  map: unknown,
+  locationIds: readonly string[],
+): T[] {
+  const locations = locationIds.map((id) => String(id ?? '').trim()).filter(Boolean)
+  if (locations.length === 0) return [...clerks]
+  const normalised = normaliseClerkGroupMap(map)
+  const wanted = new Set<string>()
+  for (const location of locations) {
+    const group = normalised[location]
+    if (!group) return [...clerks]
+    wanted.add(group.toUpperCase())
+  }
+  return clerks.filter((clerk) => {
+    const key = clerkGroupKey(clerk)
+    return key !== null && wanted.has(key)
+  })
+}
+
+export interface ClerkGroupOption {
+  key: string
+  name: string
+}
+
+/** Distinct named groups from a clerk list (key = group key, name = group label). */
+export function buildClerkGroupOptions(
+  clerks: readonly Pick<SwiftPosClerk, 'groupId' | 'groupName'>[],
+): ClerkGroupOption[] {
+  return summariseClerkGroups(clerks)
+    .filter(
+      (group): group is ClerkGroupSummary & { key: string } =>
+        group.key !== null && group.key !== '',
+    )
+    .map((group) => ({ key: group.key, name: group.label }))
+}
+
+function groupTokens(value: string): string[] {
+  return normaliseName(value)
+    .split(' ')
+    .filter(Boolean)
+}
+
+export interface ClerkGroupSuggestion {
+  locationId: string
+  locationName: string
+  groupKey: string
+  groupName: string
+  confidence: 'EXACT' | 'NAME'
+}
+
+/**
+ * Suggest a clerk group for a SwiftPOS location from the names: an exact
+ * normalised match beats a group whose tokens all appear in the location name
+ * (location `Akarana Eatery` <-> group `EATERY`). Ambiguity returns null.
+ */
+export function suggestClerkGroupForLocation(
+  location: { id: string; name: string },
+  groups: readonly ClerkGroupOption[],
+): ClerkGroupSuggestion | null {
+  const locKey = normaliseName(location.name)
+  if (!locKey) return null
+  const locTokens = new Set(groupTokens(location.name))
+  const scored: { group: ClerkGroupOption; confidence: 'EXACT' | 'NAME' }[] = []
+  for (const group of groups) {
+    const groupKeyName = normaliseName(group.name)
+    if (!groupKeyName) continue
+    if (groupKeyName === locKey) {
+      scored.push({ group, confidence: 'EXACT' })
+      continue
+    }
+    const tokens = groupTokens(group.name)
+    if (tokens.length > 0 && tokens.every((token) => locTokens.has(token))) {
+      scored.push({ group, confidence: 'NAME' })
+    }
+  }
+  if (scored.length === 0) return null
+  const exact = scored.filter((entry) => entry.confidence === 'EXACT')
+  const best = exact.length > 0 ? exact : scored
+  if (best.length !== 1) return null
+  return {
+    locationId: location.id,
+    locationName: location.name,
+    groupKey: best[0].group.key,
+    groupName: best[0].group.name,
+    confidence: best[0].confidence,
+  }
+}
+
+/** Suggestions for locations that have no saved mapping yet. */
+export function findClerkGroupMapSuggestions(
+  locations: readonly { id: string; name: string }[],
+  groups: readonly ClerkGroupOption[],
+  currentMap?: unknown,
+): ClerkGroupSuggestion[] {
+  const map = normaliseClerkGroupMap(currentMap)
+  const out: ClerkGroupSuggestion[] = []
+  for (const location of locations) {
+    if (map[location.id]) continue
+    const suggestion = suggestClerkGroupForLocation(location, groups)
+    if (suggestion) out.push(suggestion)
+  }
+  return out
 }
 
 /** "Jane Doe" → JANE / DOE; "DOE, Jane" → JANE / DOE; one token → JANE / ''. */
@@ -283,20 +512,32 @@ function suggestForClerk(clerk: SwiftPosClerk, pool: SwiftPosStaffRef[]): Ladder
   return { suggestion: null, note: null }
 }
 
+export interface BuildClerkRowsOptions {
+  /** Clerk ids to mark IGNORED (#444) — removed before the suggestion ladder. */
+  ignoredClerkIds?: Iterable<string>
+}
+
 /**
  * Match each clerk to the venue staff list. An exact `swiftPosId` is
- * authoritative. Otherwise the EMAIL → EMPLOYEE NUMBER → EXACT NAME ladder
- * suggests one active, unlinked staff member. Ambiguity is reported, never
- * guessed, and one staff member can be suggested to only one clerk (first
- * clerk wins) so a bulk link can never preselect duplicates.
+ * authoritative. Ignored clerks are marked `IGNORED` before the suggestion
+ * ladder so they can never claim a staff suggestion. Otherwise the EMAIL →
+ * EMPLOYEE NUMBER → EXACT NAME ladder suggests one active, unlinked staff
+ * member. Ambiguity is reported, never guessed, and one staff member can be
+ * suggested to only one clerk (first clerk wins) so a bulk link can never
+ * preselect duplicates.
  */
-export function buildClerkRows(clerks: SwiftPosClerk[], staff: SwiftPosStaffRef[]): ClerkLinkRow[] {
+export function buildClerkRows(
+  clerks: SwiftPosClerk[],
+  staff: SwiftPosStaffRef[],
+  options: BuildClerkRowsOptions = {},
+): ClerkLinkRow[] {
   const byCode = new Map<string, SwiftPosStaffRef>()
   for (const s of staff) {
     if (s.swiftPosId) byCode.set(codeKey(s.swiftPosId), s)
   }
   const eligible = staff.filter((s) => !s.swiftPosId && s.isActive !== false)
   const claimed = new Set<string>()
+  const ignoredKeys = ignoredClerkKeySet(options.ignoredClerkIds)
 
   return clerks.map((clerk) => {
     const linked = byCode.get(codeKey(clerk.clerkId))
@@ -306,6 +547,20 @@ export function buildClerkRows(clerks: SwiftPosClerk[], staff: SwiftPosStaffRef[
         status: 'LINKED',
         staffId: linked.id,
         staffName: fullName(linked),
+        suggestedStaffId: null,
+        suggestedStaffName: null,
+        suggestConfidence: null,
+        suggestReason: null,
+        suggestNote: null,
+      }
+    }
+
+    if (isIgnoredClerkId(clerk.clerkId, ignoredKeys)) {
+      return {
+        ...clerk,
+        status: 'IGNORED',
+        staffId: null,
+        staffName: null,
         suggestedStaffId: null,
         suggestedStaffName: null,
         suggestConfidence: null,
@@ -367,9 +622,11 @@ export interface ClerkDiff {
 export function diffClerks(
   previous: readonly SwiftPosClerk[] | null | undefined,
   current: readonly SwiftPosClerk[],
+  options: { ignoredClerkIds?: Iterable<string> } = {},
 ): ClerkDiff {
   if (!previous) return { baseline: true, added: [], renamed: [], missing: [] }
 
+  const ignoredKeys = ignoredClerkKeySet(options.ignoredClerkIds)
   const previousById = new Map(
     previous.map((c): [string, SwiftPosClerk] => [codeKey(c.clerkId), c]),
   )
@@ -380,6 +637,7 @@ export function diffClerks(
   const added: ClerkDiffAdded[] = []
   const renamed: ClerkDiffRenamed[] = []
   for (const clerk of current) {
+    if (isIgnoredClerkId(clerk.clerkId, ignoredKeys)) continue
     const before = previousById.get(codeKey(clerk.clerkId))
     if (!before) {
       added.push({ clerkId: clerk.clerkId, name: clerk.name })
@@ -392,6 +650,7 @@ export function diffClerks(
 
   const missing: ClerkDiffMissing[] = []
   for (const clerk of previous) {
+    if (isIgnoredClerkId(clerk.clerkId, ignoredKeys)) continue
     if (!currentById.has(codeKey(clerk.clerkId))) {
       missing.push({ clerkId: clerk.clerkId, name: clerk.name })
     }
@@ -459,6 +718,10 @@ export function planBulkLinkPairs(
 
     if (row.status === 'LINKED') {
       skipped.push({ clerkId, clerkName, reason: 'ALREADY LINKED' })
+      continue
+    }
+    if (row.status === 'IGNORED') {
+      skipped.push({ clerkId, clerkName, reason: 'IGNORED' })
       continue
     }
     if (row.status !== 'SUGGESTED' || !row.suggestedStaffId) {

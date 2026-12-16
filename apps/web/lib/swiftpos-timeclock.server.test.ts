@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   prisma: {
     timeClock: { create: vi.fn(), update: vi.fn(), findMany: vi.fn() },
     staff: { findMany: vi.fn() },
+    swiftPosIgnoredClerk: { findMany: vi.fn() },
     $transaction: vi.fn(),
   },
 }))
@@ -117,6 +118,7 @@ beforeEach(() => {
   mocks.resolveSwiftPosIdentity.mockResolvedValue(IDENTITY_OK)
   mocks.fetchTimeClock.mockResolvedValue(REPORT)
   mocks.resolveClockPosition.mockResolvedValue('pos-1')
+  mocks.prisma.swiftPosIgnoredClerk.findMany.mockResolvedValue([])
 })
 
 afterEach(() => {
@@ -180,6 +182,15 @@ describe('loadSwiftPosLiveStaffClocks — read-only live staff clocks (#419)', (
     const serialised = JSON.stringify(result)
     expect(serialised).not.toContain('swift-secret-host')
     expect(serialised).not.toContain('http://')
+  })
+
+  it('drops ignored clerk codes from unmatchedClerks after the cached vendor read (#444)', async () => {
+    mocks.prisma.swiftPosIgnoredClerk.findMany.mockResolvedValue([{ clerkId: '55' }])
+    const result = await loadSwiftPosLiveStaffClocks(baseArgs())
+    expect(result.timeClock.unmatchedClerks).toEqual([])
+    expect(mocks.prisma.swiftPosIgnoredClerk.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: 'v1', deletedAt: null } }),
+    )
   })
 
   it('marks a snapshot source row as SNAPSHOT and surfaces touch state + note', async () => {

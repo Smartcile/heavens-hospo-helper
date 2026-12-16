@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
     venue: { findUnique: vi.fn(), findMany: vi.fn() },
     staff: { findMany: vi.fn() },
     timeClock: { findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
+    swiftPosIgnoredClerk: { findMany: vi.fn() },
     $transaction: vi.fn(),
   },
 }))
@@ -97,6 +98,7 @@ beforeEach(() => {
   mocks.prisma.venue.findMany.mockResolvedValue([])
   mocks.prisma.staff.findMany.mockResolvedValue(STAFF)
   mocks.prisma.timeClock.findMany.mockResolvedValue([])
+  mocks.prisma.swiftPosIgnoredClerk.findMany.mockResolvedValue([])
   mocks.prisma.timeClock.create.mockImplementation(
     async ({ data }: { data: Record<string, unknown> }) => ({ id: 'tc-new', ...data }),
   )
