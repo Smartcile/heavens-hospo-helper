@@ -643,4 +643,41 @@ describe('EventBuilder — per-person pricing (#192)', () => {
       expect(body.blocks[0].config.packageChoices).toBeUndefined()
     })
   })
+
+  it('warns when the bound menu is outside its serving hours without blocking save (#470)', async () => {
+    // 2026-11-14 is a Saturday; the menu is only served on Monday.
+    const refs = {
+      menus: [
+        {
+          id: 'm1',
+          name: 'DINNER',
+          servingWindows: [{ dayOfWeek: 1, fromTime: '11:30', toTime: '14:30' }],
+          groups: [],
+          items: [],
+        },
+      ],
+      menuItems: [],
+      services: [],
+      setups: [],
+    }
+    render(
+      <EventBuilder
+        event={{ ...EVENT, menuId: 'm1' }}
+        venueId="v1"
+        refs={refs}
+        onBack={() => {}}
+        onSaved={() => {}}
+      />,
+    )
+
+    expect(screen.getByText('SERVING MON 11:30–14:30')).toBeTruthy()
+    expect(screen.getByTestId('menu-serving-warning').textContent).toBe(
+      'DINNER IS NOT SERVED AT 16:00 (MON 11:30–14:30)',
+    )
+    fireEvent.click(screen.getByText('SAVE'))
+    await waitFor(() => {
+      const calls = (globalThis.fetch as unknown as { mock: { calls: [string, { method?: string }][] } }).mock.calls
+      expect(calls.some(([url, init]) => url === '/api/admin/events/e1' && init?.method === 'PUT')).toBe(true)
+    })
+  })
 })

@@ -1190,7 +1190,10 @@ how, and when, but never handles money itself.
 
 **Admin → OPS HUB → MENU & SERVICES → MENUS & CATEGORIES** defines what can be ordered — e.g. a Friday Night Bistro menu
 and an Event Catering menu, each with a guest-count range and per-item minimum
-and maximum quantities.
+and maximum quantities. Menus can also set optional weekly serving days and
+hours (venue-local; no overnight windows) — outside those windows a manual order
+for the menu is blocked, events/BEOs only warn, and menus with no windows stay
+always available.
 
 ---
 

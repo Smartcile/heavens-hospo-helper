@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { pushToast } from '@/components/ui/Toast'
 import { validateOrderAgainstMenu, describePaxRange } from '@/lib/menu-rules'
+import { describeMenuServing, menuServingViolation, type MenuServingWindowLike } from '@/lib/menu-availability'
+import { dayOfWeekForDate } from '@/lib/service-schedule'
 import { normaliseOptionGroups, type MenuOptionGroup } from '@/lib/menu-options'
 import {
   optionPriceDelta,
@@ -38,6 +40,7 @@ interface MenuLine {
 interface Menu {
   id: string; name: string; minPax: number | null; maxPax: number | null
   isActive: boolean; items: MenuLine[]
+  servingWindows?: MenuServingWindowLike[]
 }
 
 interface DraftLine {
@@ -107,7 +110,7 @@ export function NewOrderModal({
 
   const violations = useMemo(() => {
     if (!selectedMenu) return []
-    return validateOrderAgainstMenu(
+    const result = validateOrderAgainstMenu(
       { name: selectedMenu.name, minPax: selectedMenu.minPax, maxPax: selectedMenu.maxPax },
       selectedMenu.items
         .filter((l) => !!l.menuItemId)
@@ -120,7 +123,15 @@ export function NewOrderModal({
       lines.map((l) => ({ menuItemId: l.menuItemId, qty: parseInt(l.qty, 10) || 0 })),
       partySize === '' ? null : parseInt(partySize, 10),
     )
-  }, [selectedMenu, lines, partySize])
+    const serving = menuServingViolation(
+      selectedMenu.name,
+      selectedMenu.servingWindows ?? [],
+      dayOfWeekForDate(serviceDate),
+      serviceTime || null,
+    )
+    if (serving) result.push(serving)
+    return result
+  }, [selectedMenu, lines, partySize, serviceDate, serviceTime])
 
   function addLine(item: MenuItemRef, groups: MenuOptionGroup[]) {
     if (lines.some((l) => l.menuItemId === item.id)) return
@@ -220,8 +231,10 @@ export function NewOrderModal({
               <option value="">— NO MENU (ANY ITEM) —</option>
               {menus.filter((m) => m.isActive).map((m) => {
                 const range = describePaxRange(m)
+                const serving = describeMenuServing(m.servingWindows ?? [])
+                const sub = [range, serving].filter(Boolean).join(' · ')
                 return (
-                  <option key={m.id} value={m.id}>{m.name}{range ? ` (${range})` : ''}</option>
+                  <option key={m.id} value={m.id}>{m.name}{sub ? ` (${sub})` : ''}</option>
                 )
               })}
             </select>

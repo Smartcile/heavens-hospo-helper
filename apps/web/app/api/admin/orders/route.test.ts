@@ -192,3 +192,81 @@ describe('POST /api/admin/orders options', () => {
     })
   })
 })
+
+describe('POST /api/admin/orders serving hours (#470)', () => {
+  const LUNCH_WINDOW = { dayOfWeek: 4, fromTime: '11:30', toTime: '14:30' }
+
+  function menuWith(servingWindows: unknown[] | undefined, name = 'LUNCH') {
+    return {
+      id: 'menu1',
+      name,
+      minPax: null,
+      maxPax: null,
+      items: [{ menuItemId: 'm1', menuItem: { name: 'DISH' }, minQty: null, maxQty: null }],
+      ...(servingWindows !== undefined ? { servingWindows } : {}),
+    }
+  }
+
+  function orderBody(overrides: Record<string, unknown> = {}) {
+    return {
+      ...baseBody([{ menuItemId: 'm1', qty: 1, unitPrice: 10 }]),
+      menuId: 'menu1',
+      ...overrides,
+    }
+  }
+
+  // 2026-11-12 is a Thursday (dayOfWeek 4).
+  beforeEach(() => {
+    prisma.menu.findFirst.mockResolvedValue(menuWith([LUNCH_WINDOW]))
+  })
+
+  it('hard-blocks an order placed outside the menu serving window', async () => {
+    const res = await POST(req(orderBody({ serviceTime: '15:00' })))
+
+    expect(res.status).toBe(422)
+    const body = await res.json()
+    expect(body.error).toBe('Order breaks the menu rules')
+    expect(body.violations).toContainEqual({
+      kind: 'OUTSIDE_SERVING_HOURS',
+      message: 'LUNCH IS NOT SERVED AT 15:00 (THU 11:30–14:30)',
+    })
+    expect(prisma.wooOrder.create).not.toHaveBeenCalled()
+  })
+
+  it('accepts an order inside the serving window', async () => {
+    const res = await POST(req(orderBody({ serviceTime: '12:00' })))
+
+    expect(res.status).toBe(201)
+    expect(prisma.menu.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          servingWindows: { orderBy: [{ dayOfWeek: 'asc' }, { fromTime: 'asc' }] },
+        }),
+      }),
+    )
+  })
+
+  it('falls back to a date-only check when serviceTime is missing', async () => {
+    const ok = await POST(req(orderBody()))
+    expect(ok.status).toBe(201)
+
+    const saturday = await POST(
+      req(orderBody({ serviceDate: '2026-11-14', serviceTime: null })),
+    )
+    expect(saturday.status).toBe(422)
+    expect((await saturday.json()).violations[0]).toEqual({
+      kind: 'OUTSIDE_SERVING_HOURS',
+      message: 'LUNCH IS NOT SERVED ON SATURDAY',
+    })
+  })
+
+  it('behaves as today when the menu has no serving windows', async () => {
+    prisma.menu.findFirst.mockResolvedValue(menuWith([]))
+    const empty = await POST(req(orderBody({ serviceTime: '15:00' })))
+    expect(empty.status).toBe(201)
+
+    prisma.menu.findFirst.mockResolvedValue(menuWith(undefined))
+    const absent = await POST(req(orderBody({ serviceTime: '15:00' })))
+    expect(absent.status).toBe(201)
+  })
+})

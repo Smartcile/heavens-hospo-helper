@@ -20,6 +20,16 @@ import { MenuItemOptionsEditor } from '@/components/admin/MenuItemOptionsEditor'
 import { cleanSizes, variationSizes, formatSizePrice, type MenuShape, type ShapedMenuLine, type MenuLineDraft, type MenuGroupDraft } from '@/lib/menu-lines'
 import { normaliseOptionGroups, type MenuOptionGroup } from '@/lib/menu-options'
 import { priceExGst, grossMarginPct, type CogsResult } from '@/lib/menu-cogs'
+import { fromMinutes, venueNow } from '@/lib/availability'
+import { DAY_LABELS } from '@/lib/checklist-activation'
+import { dayOfWeekForDate } from '@/lib/service-schedule'
+import {
+  describeMenuServing,
+  describeNextMenuServing,
+  isMenuServedAt,
+  validateServingWindows,
+  type MenuServingWindowLike,
+} from '@/lib/menu-availability'
 
 export interface MenuOptionProduct {
   id: string
@@ -62,9 +72,26 @@ function toDraftLine(l: ShapedMenuLine, key: string): MenuLineDraft {
   }
 }
 
+const SERVING_DAY_ORDER = [1, 2, 3, 4, 5, 6, 0]
+
+type ServingWindowDraft = { dayOfWeek: number; fromTime: string; toTime: string }
+
+function sortServingRows(rows: ServingWindowDraft[]): ServingWindowDraft[] {
+  return [...rows].sort((a, b) => a.dayOfWeek - b.dayOfWeek || a.fromTime.localeCompare(b.fromTime))
+}
+
+function cleanServingDrafts(rows: ServingWindowDraft[]): MenuServingWindowLike[] {
+  return rows.map((w) => ({
+    dayOfWeek: w.dayOfWeek,
+    fromTime: w.fromTime,
+    toTime: w.toTime || null,
+  }))
+}
+
 export function MenuBuilder({
   menu,
   venueId,
+  venueTimezone,
   venueName,
   products,
   inventory,
@@ -78,6 +105,7 @@ export function MenuBuilder({
 }: {
   menu: MenuShape | null
   venueId: string
+  venueTimezone?: string | null
   venueName?: string | null
   products: MenuOptionProduct[]
   inventory: MenuOptionStock[]
@@ -102,6 +130,14 @@ export function MenuBuilder({
   const [perPerson, setPerPerson] = useState(menu?.pricingMode === 'PER_PERSON')
   const [pricePerPerson, setPricePerPerson] = useState(menu?.pricePerPerson?.toString() ?? '')
   const [isActive, setIsActive] = useState(menu?.isActive ?? true)
+  const [servingAlways, setServingAlways] = useState(!(menu?.servingWindows?.length))
+  const [servingWindows, setServingWindows] = useState<ServingWindowDraft[]>(() =>
+    (menu?.servingWindows ?? []).map((w) => ({
+      dayOfWeek: w.dayOfWeek,
+      fromTime: w.fromTime,
+      toTime: w.toTime ?? '',
+    })),
+  )
 
   const [groups, setGroups] = useState<MenuGroupDraft[]>(() =>
     (menu?.groups ?? []).map((g) => ({
@@ -155,6 +191,28 @@ export function MenuBuilder({
       .catch(() => { /* COGS is best-effort */ })
     return () => { alive = false }
   }, [cogsKey, venueId])
+
+  function toggleServingDay(dow: number) {
+    setServingWindows((prev) => {
+      if (prev.some((w) => w.dayOfWeek === dow)) {
+        return prev.filter((w) => w.dayOfWeek !== dow)
+      }
+      return sortServingRows([...prev, { dayOfWeek: dow, fromTime: '08:00', toTime: '' }])
+    })
+  }
+  function addServingWindow(dow: number) {
+    setServingWindows((prev) => {
+      const used = new Set(prev.filter((w) => w.dayOfWeek === dow).map((w) => w.fromTime))
+      const fromTime = ['17:00', '12:00', '08:00'].find((t) => !used.has(t)) ?? '08:00'
+      return sortServingRows([...prev, { dayOfWeek: dow, fromTime, toTime: '' }])
+    })
+  }
+  function updateServingWindow(index: number, patch: Partial<ServingWindowDraft>) {
+    setServingWindows((prev) => prev.map((w, i) => (i === index ? { ...w, ...patch } : w)))
+  }
+  function removeServingWindow(index: number) {
+    setServingWindows((prev) => prev.filter((_, i) => i !== index))
+  }
 
   function addGroup() {
     setGroups((g) => [...g, { key: uid(), name: '' }])
@@ -286,6 +344,14 @@ export function MenuBuilder({
       pushToast('PRICE PER PERSON CANNOT BE NEGATIVE', 'error')
       return
     }
+    const servingPayload = servingAlways ? [] : cleanServingDrafts(servingWindows)
+    if (!servingAlways) {
+      const checked = validateServingWindows(servingPayload)
+      if (!checked.ok) {
+        pushToast((checked.error ?? 'CHECK SERVING HOURS').toUpperCase(), 'error')
+        return
+      }
+    }
 
     setSaving(true)
     const groupsPayload = groups.map((g, i) => ({
@@ -318,6 +384,7 @@ export function MenuBuilder({
       pricingMode: perPerson ? 'PER_PERSON' : null,
       pricePerPerson: perPerson && pricePerPerson !== '' ? parseFloat(pricePerPerson) || 0 : null,
       isActive,
+      servingWindows: servingPayload,
       ...(venueId ? { venueId } : {}),
       groups: groupsPayload,
       items: itemsPayload,
@@ -445,6 +512,17 @@ export function MenuBuilder({
 
   const ungrouped = lines.filter((l) => !l.groupKey)
 
+  const effectiveServing: MenuServingWindowLike[] = servingAlways ? [] : cleanServingDrafts(servingWindows)
+  const now = venueNow(venueTimezone)
+  const nowDow = dayOfWeekForDate(now.key)
+  const nowHHmm = fromMinutes(now.minutes)
+  const availableNow =
+    effectiveServing.length === 0 || isMenuServedAt(effectiveServing, nowDow, nowHHmm)
+  const nextServing = availableNow
+    ? null
+    : describeNextMenuServing(effectiveServing, nowDow, nowHHmm)
+  const servingSummary = describeMenuServing(effectiveServing)
+
   return (
     <div className="grid grid-cols-1 xl:grid-cols-[1fr_24rem] gap-4">
       <div className="space-y-4 min-w-0">
@@ -514,6 +592,99 @@ export function MenuBuilder({
                 />
               </div>
             )}
+          </div>
+
+          <div className="border border-grey-mid p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">SERVING HOURS</h3>
+              <button
+                type="button"
+                onClick={() => setServingAlways((v) => !v)}
+                className={`font-mono text-xs uppercase px-3 py-1.5 border ${servingAlways ? 'border-info text-info' : 'border-grey-mid text-grey-light hover:border-white hover:text-white'}`}
+              >
+                ALWAYS AVAILABLE: {servingAlways ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            {servingAlways ? (
+              <p className="font-mono text-xs uppercase text-grey-light">
+                AVAILABLE EVERY DAY. TURN ALWAYS AVAILABLE OFF TO SET SERVING DAYS AND TIMES.
+              </p>
+            ) : (
+              <>
+                {SERVING_DAY_ORDER.map((dow) => {
+                  const day = DAY_LABELS[dow]
+                  const rows = servingWindows
+                    .map((s, i) => ({ s, i }))
+                    .filter(({ s }) => s.dayOfWeek === dow)
+                  return (
+                    <div key={day} className="space-y-1">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          aria-label={`SERVING DAY ${day}`}
+                          checked={rows.length > 0}
+                          onChange={() => toggleServingDay(dow)}
+                          className="w-4 h-4 accent-white"
+                        />
+                        <span className="font-mono text-xs uppercase text-white w-9">{day}</span>
+                        {rows.length === 0 && (
+                          <span className="font-mono text-xs uppercase text-grey-light">CLOSED</span>
+                        )}
+                      </label>
+                      {rows.map(({ s, i }) => (
+                        <div key={i} className="flex items-center gap-2 pl-6 flex-wrap">
+                          <input
+                            type="time"
+                            aria-label={`SERVING FROM ${day} ${i}`}
+                            value={s.fromTime}
+                            onChange={(e) => updateServingWindow(i, { fromTime: e.target.value })}
+                            className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1 outline-none focus:border-white"
+                          />
+                          <span className="font-mono text-xs uppercase text-grey-light">TO</span>
+                          <input
+                            type="time"
+                            aria-label={`SERVING TO ${day} ${i}`}
+                            value={s.toTime}
+                            onChange={(e) => updateServingWindow(i, { toTime: e.target.value })}
+                            className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1 outline-none focus:border-white"
+                          />
+                          <button
+                            type="button"
+                            aria-label={`REMOVE SERVING WINDOW ${day} ${i}`}
+                            onClick={() => removeServingWindow(i)}
+                            className="font-mono text-xs text-grey-light hover:text-danger"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                      {rows.length > 0 && (
+                        <button
+                          type="button"
+                          aria-label={`ADD SERVING WINDOW ${day}`}
+                          onClick={() => addServingWindow(dow)}
+                          className="ml-6 font-mono text-xs uppercase text-grey-light hover:text-white"
+                        >
+                          + ADD WINDOW
+                        </button>
+                      )}
+                    </div>
+                  )
+                })}
+                <p className="font-mono text-xs uppercase text-grey-light">
+                  LEAVE &ldquo;TO&rdquo; BLANK FOR END OF DAY. NO OVERNIGHT WINDOWS &mdash; &ldquo;TO&rdquo; MUST BE AFTER &ldquo;FROM&rdquo;.
+                </p>
+              </>
+            )}
+            {servingSummary && !servingAlways && (
+              <p className="font-mono text-xs uppercase text-grey-light">{servingSummary}</p>
+            )}
+            <p
+              className={`font-mono text-xs uppercase ${availableNow ? 'text-success' : 'text-warning'}`}
+              data-testid="serving-state"
+            >
+              {availableNow ? 'AVAILABLE NOW' : `NOT AVAILABLE NOW${nextServing ? ` — ${nextServing}` : ''}`}
+            </p>
           </div>
         </div>
 

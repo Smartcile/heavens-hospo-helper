@@ -39,6 +39,7 @@ export type ViolationKind =
   | 'QTY_BELOW_MIN'
   | 'QTY_ABOVE_MAX'
   | 'ITEM_NOT_ON_MENU'
+  | 'OUTSIDE_SERVING_HOURS'
 
 export interface Violation {
   kind: ViolationKind

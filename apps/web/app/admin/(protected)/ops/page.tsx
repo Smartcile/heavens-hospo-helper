@@ -60,12 +60,16 @@ export default async function OpsPage() {
       })
     : []
   const linkedMenuIds = [...new Set(linked.map((g) => g.sourceMenuId).filter((id): id is string => !!id))]
+  const venueTimezone = activeVenueId
+    ? (await prisma.venue.findUnique({ where: { id: activeVenueId }, select: { timezone: true } }))?.timezone ?? null
+    : null
 
   return (
     <OpsClient
       role={session.user.role}
       sessionVenueId={session.user.venueId}
       defaultVenueId={pageVenueId}
+      venueTimezone={venueTimezone}
       canViewGuides={canViewGuides}
       canCreateGuides={canCreateGuides}
       linkedMenuIds={linkedMenuIds}

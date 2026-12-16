@@ -6,6 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
+import { validateServingWindows } from '@/lib/menu-availability'
 import { liveProductSharesForVenue } from '@/lib/venue-sharing.server'
 
 export async function GET(req: NextRequest) {
@@ -59,6 +60,9 @@ export async function POST(req: NextRequest) {
   const name = String(body.name ?? '').toUpperCase().trim()
   if (!name) return NextResponse.json({ error: 'name is required' }, { status: 400 })
 
+  const serving = validateServingWindows(body.servingWindows)
+  if (!serving.ok) return NextResponse.json({ error: serving.error }, { status: 400 })
+
   const minPax = toIntOrNull(body.minPax)
   const maxPax = toIntOrNull(body.maxPax)
   if (minPax != null && maxPax != null && minPax > maxPax) {
@@ -85,6 +89,9 @@ export async function POST(req: NextRequest) {
         pricingMode,
         pricePerPerson,
         isActive: body.isActive ?? true,
+        ...(body.servingWindows !== undefined
+          ? { servingWindows: { deleteMany: {}, create: serving.windows } }
+          : {}),
       },
     })
     return NextResponse.json(revived, { status: 201 })
@@ -101,6 +108,7 @@ export async function POST(req: NextRequest) {
       pricePerPerson,
       isActive: body.isActive ?? true,
       sortOrder: toIntOrNull(body.sortOrder) ?? 0,
+      ...(serving.windows.length > 0 ? { servingWindows: { create: serving.windows } } : {}),
     },
   })
 

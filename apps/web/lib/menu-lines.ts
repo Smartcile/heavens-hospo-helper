@@ -5,6 +5,7 @@
 // `sizeOptions`). See MENUS.md.
 
 import type { MenuOptionGroup } from './menu-options'
+import type { MenuServingWindowLike } from './menu-availability'
 
 export type MenuLineKind = 'PRODUCT' | 'STOCK'
 
@@ -113,6 +114,8 @@ export interface MenuShape {
   wooCategoryId: string | null
   groups: { id: string; name: string; sortOrder: number; minSelect?: number | null; maxSelect?: number | null }[]
   items: ShapedMenuLine[]
+  /** Weekly serving windows (#470); empty/absent = always available. */
+  servingWindows?: MenuServingWindowLike[]
 }
 
 export interface MenuPreviewGroup {

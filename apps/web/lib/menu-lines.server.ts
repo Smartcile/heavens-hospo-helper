@@ -51,6 +51,7 @@ export const menuInclude = {
     },
     orderBy: { sortOrder: 'asc' },
   },
+  servingWindows: { orderBy: [{ dayOfWeek: 'asc' }, { fromTime: 'asc' }] },
 } satisfies Prisma.MenuInclude
 
 type RawLine = {

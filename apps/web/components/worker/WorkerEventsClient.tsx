@@ -11,6 +11,8 @@ import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { BeoBlockEditor, type BeoChoiceGroup } from '@/components/admin/BeoBlockEditor'
 import { useWorkerImmersive } from '@/components/worker/useWorkerImmersive'
+import { describeMenuServing, menuServingViolation, type MenuServingWindowLike } from '@/lib/menu-availability'
+import { dayOfWeekForDate } from '@/lib/service-schedule'
 import { venueNow } from '@/lib/availability'
 import { localDayKey } from '@/lib/date-nav'
 import { BeoBlockLibrary } from '@/components/admin/BeoBlockLibrary'
@@ -67,6 +69,7 @@ interface Refs {
     name: string
     pricingMode?: string | null
     pricePerPerson?: number | null
+    servingWindows?: MenuServingWindowLike[]
     groups?: {
       id: string
       name: string
@@ -425,6 +428,18 @@ export function WorkerEventsClient() {
       .filter((g) => g.choices.length > 0)
     const today = refs.venueTimezone ? venueNow(refs.venueTimezone).key : localDayKey()
     const eventDate = draft.eventDate.slice(0, 10)
+    // Serving hours are advisory on events (#470) — never block save/push.
+    const boundMenuServingWindows = boundMenu?.servingWindows ?? []
+    const boundMenuServingLabel = describeMenuServing(boundMenuServingWindows)
+    const boundMenuServingViolation =
+      boundMenu && boundMenuServingWindows.length > 0
+        ? menuServingViolation(
+            boundMenu.name,
+            boundMenuServingWindows,
+            dayOfWeekForDate(eventDate),
+            draft.startTime ?? null,
+          )
+        : null
     return (
       <div className="min-h-screen bg-black pb-24">
         <div className="sticky top-0 z-20 bg-black border-b border-grey-mid px-3 py-2 flex items-center gap-2">
@@ -446,6 +461,14 @@ export function WorkerEventsClient() {
           )}
           {error && <p className="font-mono text-xs text-danger uppercase">{error}</p>}
           {pushMsg && <p className="font-mono text-xs text-accent uppercase">{pushMsg}</p>}
+          {boundMenuServingLabel && (
+            <p className="font-mono text-2xs uppercase text-grey-light">SERVING {boundMenuServingLabel}</p>
+          )}
+          {boundMenuServingViolation && (
+            <p className="font-mono text-2xs uppercase text-warning" data-testid="menu-serving-warning">
+              {boundMenuServingViolation.message}
+            </p>
+          )}
 
           <Input label="Name" value={draft.name} onChange={(e) => patch({ name: e.target.value })} />
           <div className="grid grid-cols-2 gap-2">
