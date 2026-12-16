@@ -60,4 +60,21 @@ describe('KioskUnlock', () => {
     render(<KioskUnlock message="KIOSK CODE HAS CHANGED" />)
     expect(screen.getByText('KIOSK CODE HAS CHANGED')).toBeInTheDocument()
   })
+
+  it('passes the consumer venue through on unlock for a shared receiver (#424)', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ ok: true }))
+    render(<KioskUnlock venueId="REC" />)
+
+    fireEvent.change(screen.getByPlaceholderText('KIOSK CODE'), {
+      target: { value: 'abc123' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'UNLOCK KIOSK' }))
+
+    await waitFor(() => expect(refresh).toHaveBeenCalled())
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      '/api/public/parking/kiosk/unlock?venue=REC',
+    )
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1].body))
+    expect(body).toEqual({ code: 'ABC123', venueId: 'REC' })
+  })
 })

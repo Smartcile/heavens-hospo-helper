@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { ftpClaimWhere } from '@/lib/ftp-claims.server'
+import { resolveFtpContext } from '@/lib/ftp-source.server'
 
 // CSV export of the filtered 4-hour plate log. The admin can send this with the
 // per-claim evidence PDFs.
@@ -40,9 +41,13 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
 
   const sp = req.nextUrl.searchParams
-  const where = ftpClaimWhere(scoped.venueId, {
+  const where = ftpClaimWhere(effectiveVenueId, {
     typeId: sp.get('typeId'),
     status: sp.get('status'),
     from: dateParam(sp.get('from')),
@@ -52,9 +57,9 @@ export async function GET(req: NextRequest) {
 
   const [claims, venue] = await Promise.all([
     prisma.ftpClaim.findMany({ where, orderBy: { createdAt: 'desc' }, take: 5000 }),
-    prisma.venue.findUnique({ where: { id: scoped.venueId }, select: { timezone: true } }),
+    prisma.venue.findUnique({ where: { id: effectiveVenueId }, select: { timezone: true } }),
   ])
-  const timezone = venue?.timezone || 'Pacific/Auckland'
+  const timezone = venue?.timezone || ctx.timezone
 
   const header = [
     'Claimed at (local)',
@@ -91,7 +96,8 @@ export async function GET(req: NextRequest) {
         claim.validFrom ?? '',
         claim.validUntil ?? '',
         ((claim.locations as string[] | null) ?? []).join(' · '),
-        claim.claimCode ?? '',
+        // Never export a source credential code to a shared receiver (#424).
+        ctx.shared ? '' : (claim.claimCode ?? ''),
         claim.message ?? '',
         claim.id,
       ]

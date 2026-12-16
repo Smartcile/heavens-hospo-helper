@@ -20,6 +20,26 @@ vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 
+const { resolveFtpContext } = vi.hoisted(() => ({ resolveFtpContext: vi.fn() }))
+vi.mock('@/lib/ftp-source.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ftp-source.server')>()
+  return { ...actual, resolveFtpContext }
+})
+
+function ownFtpContext(venueId: string) {
+  return {
+    consumerVenueId: venueId,
+    consumerVenueName: venueId,
+    effectiveVenueId: venueId,
+    effectiveVenueName: venueId,
+    shared: false,
+    sourceVenueId: null,
+    sourceVenueName: null,
+    sourceVenue: null,
+    timezone: 'Pacific/Auckland',
+    sharedFrom: null,
+  }
+}
 import { POST } from './route'
 
 const MANAGER = { user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } }
@@ -46,6 +66,10 @@ function call(body: Record<string, unknown>) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resolveFtpContext.mockImplementation(async (venueId: string) => ({
+    ok: true,
+    context: ownFtpContext(venueId),
+  }))
   getServerSession.mockResolvedValue(MANAGER)
   prisma.staff.findUnique.mockResolvedValue({ restricted: false })
   prisma.staffParkingPlateRequest.findUnique.mockResolvedValue(REQUEST)

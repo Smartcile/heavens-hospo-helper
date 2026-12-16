@@ -4,6 +4,7 @@ import { getWorkerSession } from '@/lib/worker-session'
 import {
   buildSelectTimeUrl,
   checkArrival,
+  findBlockingParkingRegistration,
   isValidPlate,
   normalisePlate,
   resolveExistingKind,
@@ -13,8 +14,8 @@ import {
 } from '@/lib/parking'
 import { fetchSelectTime, registerParking } from '@/lib/scan2pay.server'
 import { parkingHealthForVenue } from '@/lib/parking-health.server'
+import { ftpSharedFrom, resolveFtpContext } from '@/lib/ftp-source.server'
 
-const BLOCKING_STATUSES = ['CONFIRMED', 'ALREADY_ACTIVE'] as const
 // A duplicate labels the card from the vendor page. Keep the stall short: a
 // vendor outage must not hold the 409 for the full shared timeout.
 const DUPLICATE_PROBE_TIMEOUT_MS = 4_000
@@ -23,23 +24,26 @@ export async function GET() {
   const session = await getWorkerSession()
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
+  // #424: resolve the worker's venue to its effective FTP source; a broken
+  // share fails closed by hiding the tile.
+  const resolved = await resolveFtpContext(session.venueId)
+  if (!resolved.ok) return NextResponse.json({ enabled: false })
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
+
   const config = await prisma.parkingConfig.findUnique({
-    where: { venueId: session.venueId },
+    where: { venueId: effectiveVenueId },
   })
   if (!config || !config.enabled || config.deletedAt) {
     return NextResponse.json({ enabled: false })
   }
 
-  const venue = await prisma.venue.findUnique({
-    where: { id: session.venueId },
-    select: { timezone: true },
-  })
-  const timezone = venue?.timezone || 'Pacific/Auckland'
+  const timezone = ctx.timezone
   const now = new Date()
   const today = wallClockParts(now, timezone).date
 
   const rows = await prisma.parkingRegistration.findMany({
-    where: { venueId: session.venueId, deletedAt: null },
+    where: { venueId: effectiveVenueId, deletedAt: null },
     orderBy: { createdAt: 'desc' },
     take: 60,
   })
@@ -54,10 +58,11 @@ export async function GET() {
       carparkName: config.carparkName,
       durationMinutes: config.durationMinutes,
     },
-    health: await parkingHealthForVenue(session.venueId, now),
+    health: await parkingHealthForVenue(effectiveVenueId, now),
     timezone,
     today,
     registrations,
+    sharedFrom: ftpSharedFrom(ctx),
   })
 }
 
@@ -65,8 +70,15 @@ export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
+  const resolved = await resolveFtpContext(session.venueId)
+  if (!resolved.ok) {
+    return NextResponse.json({ error: resolved.error }, { status: 403 })
+  }
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
+
   const config = await prisma.parkingConfig.findUnique({
-    where: { venueId: session.venueId },
+    where: { venueId: effectiveVenueId },
   })
   if (!config || !config.enabled || config.deletedAt) {
     return NextResponse.json({ error: 'PARKING NOT ENABLED' }, { status: 403 })
@@ -95,23 +107,19 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: arrivalCheck.error }, { status: 422 })
   }
 
-  const venue = await prisma.venue.findUnique({
-    where: { id: session.venueId },
-    select: { timezone: true },
-  })
-  const timezone = venue?.timezone || 'Pacific/Auckland'
+  const timezone = ctx.timezone
   const today = wallClockParts(now, timezone).date
 
   const recent = await prisma.parkingRegistration.findMany({
-    where: { venueId: session.venueId, licensePlate: plate, deletedAt: null },
+    where: { venueId: effectiveVenueId, licensePlate: plate, deletedAt: null },
     orderBy: { createdAt: 'desc' },
     take: 20,
   })
-  const duplicate = recent.find(
-    (row) =>
-      wallClockParts(row.createdAt, timezone).date === today &&
-      (BLOCKING_STATUSES as readonly string[]).includes(row.status),
-  )
+  const duplicate = findBlockingParkingRegistration(recent, {
+    today,
+    timezone,
+    now,
+  })
 
   const extendUrl = buildSelectTimeUrl({
     baseUrl: SCAN2PAY_BASE_URL,
@@ -157,13 +165,14 @@ export async function POST(req: NextRequest) {
         existingKind,
         existingExpiry,
         timezone,
+        sharedFrom: ftpSharedFrom(ctx),
       },
       { status: 409 },
     )
   }
 
   const ftp = await prisma.ftpSettings.findUnique({
-    where: { venueId: session.venueId },
+    where: { venueId: effectiveVenueId },
     select: { contactEmail: true },
   })
 
@@ -182,7 +191,8 @@ export async function POST(req: NextRequest) {
 
   const registration = await prisma.parkingRegistration.create({
     data: {
-      venueId: session.venueId,
+      // Shared operational rows are stamped at the effective venue (#424).
+      venueId: effectiveVenueId,
       staffId: session.staffId,
       licensePlate: plate,
       carparkId: config.carparkId,
@@ -211,5 +221,6 @@ export async function POST(req: NextRequest) {
     extendUrl,
     existingKind: result.existing?.existingKind ?? null,
     timezone,
+    sharedFrom: ftpSharedFrom(ctx),
   })
 }

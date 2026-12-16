@@ -1,4 +1,4 @@
-﻿import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
 const {
@@ -31,6 +31,26 @@ vi.mock('@hospo-ops/db', () => ({
   },
 }))
 
+const { resolveFtpContext } = vi.hoisted(() => ({ resolveFtpContext: vi.fn() }))
+vi.mock('@/lib/ftp-source.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ftp-source.server')>()
+  return { ...actual, resolveFtpContext }
+})
+
+function ownFtpContext(venueId: string) {
+  return {
+    consumerVenueId: venueId,
+    consumerVenueName: venueId,
+    effectiveVenueId: venueId,
+    effectiveVenueName: venueId,
+    shared: false,
+    sourceVenueId: null,
+    sourceVenueName: null,
+    sourceVenue: null,
+    timezone: 'Pacific/Auckland',
+    sharedFrom: null,
+  }
+}
 import { PUT } from './route'
 
 function row(overrides: Record<string, unknown> = {}) {
@@ -101,6 +121,10 @@ function setLoaded(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resolveFtpContext.mockImplementation(async (venueId: string) => ({
+    ok: true,
+    context: ownFtpContext(venueId),
+  }))
   getServerSession.mockResolvedValue({ user: { role: 'ADMIN' } })
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   setLoaded()

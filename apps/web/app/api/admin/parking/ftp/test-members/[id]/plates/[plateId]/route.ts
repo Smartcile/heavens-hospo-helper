@@ -9,6 +9,7 @@ import {
   removeMemberPlate,
   type MemberPlateAction,
 } from '@/lib/ftp-member-plates.server'
+import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 
 // Plate management for a parking member. Plates are added by the kiosk; the
 // admin can remove one or choose the default. Removal is a soft-delete and
@@ -21,14 +22,23 @@ async function load(req: NextRequest, id: string, plateId: string) {
   if (denied) return { error: denied }
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) {
+    return { error: NextResponse.json({ error: resolved.error }, { status: resolved.status }) }
+  }
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) {
+    return { error: NextResponse.json({ error: readOnly.error }, { status: readOnly.status }) }
+  }
+  const venueId = resolved.context.effectiveVenueId
 
   const member = await prisma.member.findFirst({
-    where: { id, venueId: scoped.venueId, deletedAt: null },
+    where: { id, venueId, deletedAt: null },
     select: { id: true },
   })
   if (!member) return { error: NextResponse.json({ error: 'NOT FOUND' }, { status: 404 }) }
 
-  return { venueId: scoped.venueId, memberId: member.id, plateId }
+  return { venueId, memberId: member.id, plateId }
 }
 
 export async function PATCH(

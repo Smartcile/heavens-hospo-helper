@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { ftpContextFlags, ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 import {
   runFtpHealthCheck,
   runFtpHealthChecksForVenue,
@@ -25,6 +26,14 @@ export async function POST(req: NextRequest) {
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  // Manual health runs are owner-only (cron probes the source once) (#424).
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) return NextResponse.json({ error: readOnly.error }, { status: readOnly.status })
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
+
   const mode = body.mode === 'FULL' ? 'FULL' : body.mode === 'BROWSER' ? 'BROWSER' : undefined
   if (mode === 'FULL' && body.confirm !== true) {
     return NextResponse.json(
@@ -37,16 +46,17 @@ export async function POST(req: NextRequest) {
   const results = typeId
     ? [
         await runFtpHealthCheck({
-          venueId: scoped.venueId,
+          venueId: effectiveVenueId,
           typeId,
           mode,
           force: true,
         }),
       ].filter((result): result is NonNullable<typeof result> => Boolean(result))
-    : await runFtpHealthChecksForVenue({ venueId: scoped.venueId, mode, force: true })
+    : await runFtpHealthChecksForVenue({ venueId: effectiveVenueId, mode, force: true })
 
   return NextResponse.json({
     results,
-    health: await ftpHealthForVenue(scoped.venueId),
+    health: await ftpHealthForVenue(effectiveVenueId),
+    ...ftpContextFlags(ctx),
   })
 }

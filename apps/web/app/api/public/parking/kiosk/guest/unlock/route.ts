@@ -40,11 +40,12 @@ export async function POST(req: NextRequest) {
   const ok = await verifyGuestEntryPin(resolved.type, pin)
   if (!ok) return noStore({ error: 'WRONG PIN — SPEAK WITH STAFF' }, 401)
 
+  // Token + link keep the consumer venue id (#424).
   const token = await createGuestEntryToken({ venueId, typeId })
   const state = await guestSlotStateForType(resolved.type)
   return noStore({
     token,
-    type: guestEntryLinkView(resolved.type, state),
+    type: guestEntryLinkView(resolved.type, state, new Date(), venueId),
     slots: state,
   })
 }

@@ -15,6 +15,26 @@ vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 
+const { resolveFtpContext } = vi.hoisted(() => ({ resolveFtpContext: vi.fn() }))
+vi.mock('@/lib/ftp-source.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ftp-source.server')>()
+  return { ...actual, resolveFtpContext }
+})
+
+function ownFtpContext(venueId: string) {
+  return {
+    consumerVenueId: venueId,
+    consumerVenueName: venueId,
+    effectiveVenueId: venueId,
+    effectiveVenueName: venueId,
+    shared: false,
+    sourceVenueId: null,
+    sourceVenueName: null,
+    sourceVenue: null,
+    timezone: 'Pacific/Auckland',
+    sharedFrom: null,
+  }
+}
 import { GET } from './route'
 
 const MANAGER = { user: { id: 'u2', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] } }
@@ -25,6 +45,10 @@ function get(query = '') {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resolveFtpContext.mockImplementation(async (venueId: string) => ({
+    ok: true,
+    context: ownFtpContext(venueId),
+  }))
   getServerSession.mockResolvedValue(MANAGER)
   prisma.staffParkingPlateRequest.findMany.mockResolvedValue([
     { id: 'r1', status: 'PENDING', plate: 'ABC123', area: { id: 'a1', name: 'BACK LOT' } },

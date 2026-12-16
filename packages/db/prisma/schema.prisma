@@ -457,9 +457,10 @@ model Venue {
   isActive               Boolean   @default(true)
   isDemo                 Boolean   @default(false) // seeded demo venue — read-only for non-admins, excluded from syncs
   sharingEnabled         Boolean   @default(false) // master gate for sharing this venue's data (#322)
-  // Per-scope outgoing switches (#322/#423): { staff, products, rooms, woo, ivvy,
-  // swiftpos, location }. Null = the legacy five scopes on while `sharingEnabled`
-  // is true; the two newer scopes (swiftpos, location) default OFF when absent.
+  // Per-scope outgoing switches (#322/#423/#424): { staff, products, rooms, woo,
+  // ivvy, swiftpos, location, ftp }. Null = the legacy five scopes on while
+  // `sharingEnabled` is true; the newer scopes (swiftpos, location, ftp) default
+  // OFF when absent.
   sharingScopes          Json?
   sharedWooVenueId       String? // source venue for WooCommerce sync (source-venue model)
   sharedWooVenue         Venue?    @relation("SharedWooVenue", fields: [sharedWooVenueId], references: [id])
@@ -483,6 +484,13 @@ model Venue {
   sharedLocationVenueId  String?
   sharedLocationVenue    Venue?    @relation("SharedLocationVenue", fields: [sharedLocationVenueId], references: [id])
   locationSourceFor      Venue[]   @relation("SharedLocationVenue")
+  // Shared Free the Parking (FTP) configuration (#424): FtpSettings,
+  // ParkingConfig, FtpParkingType, members/plates, claims and staff parking all
+  // resolve live from the source venue. Single hop, fail closed when the source
+  // stops sharing. Operational rows are stamped with the source venueId.
+  sharedFtpVenueId       String?
+  sharedFtpVenue         Venue?    @relation("SharedFtpVenue", fields: [sharedFtpVenueId], references: [id])
+  ftpSourceFor           Venue[]   @relation("SharedFtpVenue")
   ivvyIntegration        IvvyIntegration?
   autoSeat               Boolean   @default(false) // Woo order auto-seating (off by default — seat manually)
   // The WooCommerce category that holds this venue's gift card products.

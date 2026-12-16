@@ -1,4 +1,4 @@
-﻿import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
 const {
@@ -26,6 +26,26 @@ vi.mock('@hospo-ops/db', () => ({
   prisma: { member: { findFirst: memberFindFirst } },
 }))
 
+const { resolveFtpContext } = vi.hoisted(() => ({ resolveFtpContext: vi.fn() }))
+vi.mock('@/lib/ftp-source.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ftp-source.server')>()
+  return { ...actual, resolveFtpContext }
+})
+
+function ownFtpContext(venueId: string) {
+  return {
+    consumerVenueId: venueId,
+    consumerVenueName: venueId,
+    effectiveVenueId: venueId,
+    effectiveVenueName: venueId,
+    shared: false,
+    sourceVenueId: null,
+    sourceVenueName: null,
+    sourceVenue: null,
+    timezone: 'Pacific/Auckland',
+    sharedFrom: null,
+  }
+}
 import { DELETE, PATCH } from './route'
 
 function req(method: 'PATCH' | 'DELETE', body?: Record<string, unknown>) {
@@ -44,6 +64,10 @@ const PLATES = [{ id: 'p2', plate: 'XYZ789', isDefault: true }]
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resolveFtpContext.mockImplementation(async (venueId: string) => ({
+    ok: true,
+    context: ownFtpContext(venueId),
+  }))
   getServerSession.mockResolvedValue({ user: { role: 'ADMIN' } })
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   memberFindFirst.mockResolvedValue({ id: 'm1' })

@@ -10,6 +10,11 @@ import {
   kioskUrlFor,
   normaliseFtpInput,
 } from '@/lib/ftp-settings'
+import {
+  ftpContextFlags,
+  ftpReadOnlyError,
+  resolveFtpContext,
+} from '@/lib/ftp-source.server'
 
 // Settings → FTP ("Free the Parking"). One venue-scoped settings row covering
 // the customer kiosk, the custom email, the 4-hour carpark and staff plates.
@@ -34,12 +39,17 @@ export async function GET(req: NextRequest) {
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
+
   const [row, parking, fourHourTypes, guestEntryTypes] = await Promise.all([
-    prisma.ftpSettings.findUnique({ where: { venueId: scoped.venueId } }),
-    prisma.parkingConfig.findUnique({ where: { venueId: scoped.venueId } }),
+    prisma.ftpSettings.findUnique({ where: { venueId: effectiveVenueId } }),
+    prisma.parkingConfig.findUnique({ where: { venueId: effectiveVenueId } }),
     prisma.ftpParkingType.count({
       where: {
-        venueId: scoped.venueId,
+        venueId: effectiveVenueId,
         isActive: true,
         deletedAt: null,
         claimUrl: { not: null },
@@ -47,7 +57,7 @@ export async function GET(req: NextRequest) {
     }),
     prisma.ftpParkingType.count({
       where: {
-        venueId: scoped.venueId,
+        venueId: effectiveVenueId,
         guestEntryEnabled: true,
         guestEntryPinHash: { not: null },
         isActive: true,
@@ -58,7 +68,9 @@ export async function GET(req: NextRequest) {
   ])
 
   return NextResponse.json({
-    settings: ftpSettingsView(row && !row.deletedAt ? row : null),
+    settings: ftpSettingsView(row && !row.deletedAt ? row : null, {
+      redactSecrets: ctx.shared,
+    }),
     parking: {
       enabled: Boolean(parking?.enabled && !parking?.deletedAt && parking?.carparkId),
       carparkName: parking?.carparkName ?? null,
@@ -70,8 +82,10 @@ export async function GET(req: NextRequest) {
     // env var the COPY link falls back to this app's /guest page, which this
     // repo does not serve — the UI warns instead of hiding the problem.
     guestEntryBaseSet: Boolean(process.env.PARKING_PUBLIC_URL),
+    // Links keep the CONSUMER venue id so the receiver's device revokes with it.
     kioskUrl: kioskUrlFor(appUrl(), scoped.venueId),
     guestEntryUrl: guestEntryUrlFor(appUrl(), scoped.venueId),
+    ...ftpContextFlags(ctx),
   })
 }
 
@@ -89,18 +103,25 @@ export async function PUT(req: NextRequest) {
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const ctx = resolved.context
+  const readOnly = ftpReadOnlyError(ctx)
+  if (readOnly) return NextResponse.json({ error: readOnly.error }, { status: readOnly.status })
+  const effectiveVenueId = ctx.effectiveVenueId
+
   const input = normaliseFtpInput(body)
   if (!input.ok) return NextResponse.json({ error: input.error }, { status: 422 })
 
   if (input.value.kioskEnabled) {
     const [parking, fourHourTypes] = await Promise.all([
       prisma.parkingConfig.findUnique({
-        where: { venueId: scoped.venueId },
+        where: { venueId: effectiveVenueId },
         select: { enabled: true, carparkId: true, deletedAt: true },
       }),
       prisma.ftpParkingType.count({
         where: {
-          venueId: scoped.venueId,
+          venueId: effectiveVenueId,
           isActive: true,
           deletedAt: null,
           claimUrl: { not: null },
@@ -124,7 +145,7 @@ export async function PUT(req: NextRequest) {
   if (input.value.customerEntryEnabled) {
     const ready = await prisma.ftpParkingType.count({
       where: {
-        venueId: scoped.venueId,
+        venueId: effectiveVenueId,
         guestEntryEnabled: true,
         guestEntryPinHash: { not: null },
         isActive: true,
@@ -145,7 +166,7 @@ export async function PUT(req: NextRequest) {
 
   if (input.value.kioskRequireCode) {
     const existing = await prisma.ftpSettings.findUnique({
-      where: { venueId: scoped.venueId },
+      where: { venueId: effectiveVenueId },
       select: { kioskCodeHash: true },
     })
     if (!existing?.kioskCodeHash) {
@@ -158,8 +179,8 @@ export async function PUT(req: NextRequest) {
 
   const data = { ...input.value, deletedAt: null }
   const row = await prisma.ftpSettings.upsert({
-    where: { venueId: scoped.venueId },
-    create: { venueId: scoped.venueId, ...data },
+    where: { venueId: effectiveVenueId },
+    create: { venueId: effectiveVenueId, ...data },
     update: data,
   })
 

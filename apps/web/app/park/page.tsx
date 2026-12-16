@@ -17,7 +17,7 @@ export default async function ParkPage({
         : undefined
 
   const result = await loadKioskBootstrap(requested)
-  if (result.locked) return <KioskUnlock message={result.message} />
+  if (result.locked) return <KioskUnlock message={result.message} venueId={requested} />
 
   return <KioskParkingClient config={result.config} />
 }

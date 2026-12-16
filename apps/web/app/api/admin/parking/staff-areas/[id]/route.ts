@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseStaffAreaInput } from '@/lib/staff-parking'
+import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 
 // Edit / soft-delete one staff parking area. Deleting is refused (409) while
 // any live plate or request still references it — plates keep their historical
@@ -21,12 +22,21 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     return NextResponse.json({ error: 'PARKING AREA NOT FOUND' }, { status: 404 })
   }
 
-  const scoped = resolveScopedVenueId(session, req, area.venueId)
-  if ('error' in scoped || scoped.venueId !== area.venueId) {
+  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+  const scoped = resolveScopedVenueId(
+    session,
+    req,
+    typeof body.venueId === 'string' ? body.venueId : undefined,
+  )
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) return NextResponse.json({ error: readOnly.error }, { status: readOnly.status })
+  if (resolved.context.effectiveVenueId !== area.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const parsed = normaliseStaffAreaInput(body)
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
 
@@ -60,8 +70,13 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     return NextResponse.json({ error: 'PARKING AREA NOT FOUND' }, { status: 404 })
   }
 
-  const scoped = resolveScopedVenueId(session, req, area.venueId)
-  if ('error' in scoped || scoped.venueId !== area.venueId) {
+  const scoped = resolveScopedVenueId(session, req)
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) return NextResponse.json({ error: readOnly.error }, { status: readOnly.status })
+  if (resolved.context.effectiveVenueId !== area.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

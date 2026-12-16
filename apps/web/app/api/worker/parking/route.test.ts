@@ -10,7 +10,7 @@ const { getWorkerSession, registerParking, fetchSelectTime, parkingHealthForVenu
     prisma: {
       parkingConfig: { findUnique: vi.fn() },
       parkingRegistration: { findMany: vi.fn(), create: vi.fn() },
-      venue: { findUnique: vi.fn() },
+      venue: { findUnique: vi.fn(), findFirst: vi.fn() },
       ftpSettings: { findUnique: vi.fn() },
     },
   }))
@@ -52,6 +52,16 @@ beforeEach(() => {
   getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF' })
   prisma.parkingConfig.findUnique.mockResolvedValue(CONFIG)
   prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
+  prisma.venue.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+    id: where.id,
+    name: 'VENUE ONE',
+    timezone: 'Pacific/Auckland',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: false,
+    sharingScopes: null,
+    sharedFtpVenueId: null,
+  }))
   prisma.ftpSettings.findUnique.mockResolvedValue(null)
   prisma.parkingRegistration.findMany.mockResolvedValue([])
   prisma.parkingRegistration.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
@@ -156,6 +166,23 @@ describe('POST /api/worker/parking', () => {
     expect(registerParking).not.toHaveBeenCalled()
   })
 
+  it('blocks an overlapping CONFIRMED window even from an earlier local day (#424)', async () => {
+    const now = new Date()
+    prisma.parkingRegistration.findMany.mockResolvedValue([
+      {
+        id: 'r-yesterday',
+        createdAt: new Date(now.getTime() - 23 * 60 * 60 * 1000),
+        expiresAt: new Date(now.getTime() + 30 * 60 * 1000),
+        status: 'CONFIRMED',
+        licensePlate: 'QUZ69',
+      },
+    ])
+
+    const res = await POST(post({ licensePlate: 'QUZ69', arrivedAt: now.toISOString() }))
+    expect(res.status).toBe(409)
+    expect(registerParking).not.toHaveBeenCalled()
+  })
+
   it('reports a live duplicate as LIVE so nothing-to-pay copy is shown', async () => {
     prisma.parkingRegistration.findMany.mockResolvedValue([
       { id: 'r0', createdAt: new Date(), status: 'CONFIRMED', licensePlate: 'QUZ69' },
@@ -233,6 +260,72 @@ describe('POST /api/worker/parking', () => {
     expect(body.registration.id).toBe('r1')
     expect(body.extendUrl).toContain('LicensePlate=QUZ69')
     expect(body.existingKind).toBeNull()
+  })
+
+  it('resolves a shared receiver at the source, stamps the registration at the source and returns sharedFrom (#424)', async () => {
+    getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'REC', role: 'STAFF' })
+    prisma.venue.findFirst.mockResolvedValueOnce({
+      id: 'REC',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+      sharedFtpVenueId: 'SRC',
+      sharedFtpVenue: {
+        id: 'SRC',
+        name: 'SOURCE VENUE',
+        timezone: 'Australia/Sydney',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: { ftp: true },
+        sharedFtpVenueId: null,
+      },
+    })
+    prisma.parkingConfig.findUnique.mockResolvedValue({ ...CONFIG, venueId: 'SRC' })
+    prisma.ftpSettings.findUnique.mockResolvedValue({ contactEmail: 'src@venue.nz' })
+
+    const arrivedAt = new Date().toISOString()
+    const res = await POST(post({ licensePlate: 'quz 69', arrivedAt }))
+    expect(res.status).toBe(200)
+    expect(prisma.parkingConfig.findUnique).toHaveBeenCalledWith({ where: { venueId: 'SRC' } })
+    expect(prisma.parkingRegistration.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ venueId: 'SRC', staffId: 's1' }),
+    })
+    expect(registerParking).toHaveBeenCalledWith(
+      expect.objectContaining({ timezone: 'Australia/Sydney', customerEmail: 'src@venue.nz' }),
+    )
+    expect((await res.json()).sharedFrom).toEqual({ venueId: 'SRC', venueName: 'SOURCE VENUE' })
+  })
+
+  it('fails closed when the shared FTP link is broken (#424)', async () => {
+    getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'REC', role: 'STAFF' })
+    prisma.venue.findFirst.mockResolvedValue({
+      id: 'REC',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+      sharedFtpVenueId: 'SRC',
+      sharedFtpVenue: {
+        id: 'SRC',
+        name: 'SOURCE VENUE',
+        timezone: 'Pacific/Auckland',
+        isActive: false,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: { ftp: true },
+        sharedFtpVenueId: null,
+      },
+    })
+    const res = await POST(post({ licensePlate: 'QUZ69', arrivedAt: new Date().toISOString() }))
+    expect(res.status).toBe(403)
+    expect(prisma.parkingConfig.findUnique).not.toHaveBeenCalled()
+    expect(await (await GET()).json()).toEqual({ enabled: false })
   })
 
   it('returns 502 when Scan2Pay does not confirm', async () => {

@@ -10,46 +10,58 @@ import {
 } from './venue-sharing'
 
 const LEGACY_ON = { staff: true, products: true, rooms: true, woo: true, ivvy: true }
-const ON = { ...LEGACY_ON, swiftpos: false, location: false }
+const ON = { ...LEGACY_ON, swiftpos: false, location: false, ftp: false }
 
 describe('resolveSharingScopes', () => {
-  it('treats null/legacy JSON as every legacy scope on but keeps the new scopes OFF (#423)', () => {
+  it('treats null/legacy JSON as every legacy scope on but keeps the new scopes OFF (#423/#424)', () => {
     for (const raw of [null, undefined, 'nonsense', [], {}]) {
       expect(resolveSharingScopes(raw)).toEqual(ON)
     }
   })
 
-  it('defaults swiftpos and location OFF when absent or null on a partial object (#423)', () => {
+  it('defaults swiftpos, location and ftp OFF when absent or null on a partial object (#423/#424)', () => {
     expect(resolveSharingScopes({ products: false })).toMatchObject({
       products: false,
       staff: true,
       swiftpos: false,
       location: false,
+      ftp: false,
     })
-    expect(resolveSharingScopes({ swiftpos: null, location: undefined })).toMatchObject({
+    expect(
+      resolveSharingScopes({ swiftpos: null, location: undefined, ftp: null }),
+    ).toMatchObject({
       swiftpos: false,
       location: false,
+      ftp: false,
     })
     // An explicit non-true value never enables the new scopes either.
-    expect(resolveSharingScopes({ swiftpos: 'yes', location: 1 })).toMatchObject({
+    expect(resolveSharingScopes({ swiftpos: 'yes', location: 1, ftp: 'yes' })).toMatchObject({
       swiftpos: false,
       location: false,
+      ftp: false,
     })
   })
 
   it('only enables the new scopes on an explicit true', () => {
-    expect(resolveSharingScopes({ swiftpos: true, location: true })).toEqual({
+    expect(resolveSharingScopes({ swiftpos: true, location: true, ftp: true })).toEqual({
       ...ON,
       swiftpos: true,
       location: true,
+      ftp: true,
     })
-    expect(resolveSharingScopes({ SWIFTPOS: true, LOCATION: true })).toMatchObject({
+    expect(
+      resolveSharingScopes({ SWIFTPOS: true, LOCATION: true, FTP: true }),
+    ).toMatchObject({
       swiftpos: true,
       location: true,
+      ftp: true,
     })
-    expect(resolveSharingScopes({ swiftpos: false, location: false })).toMatchObject({
+    expect(
+      resolveSharingScopes({ swiftpos: false, location: false, ftp: false }),
+    ).toMatchObject({
       swiftpos: false,
       location: false,
+      ftp: false,
     })
   })
 
@@ -94,12 +106,17 @@ describe('venueSharesScope', () => {
     expect(venueSharesScope(null, 'STAFF')).toBe(false)
   })
 
-  it('keeps legacy all-on venues from sharing SwiftPOS or location', () => {
+  it('keeps legacy all-on venues from sharing SwiftPOS, location or FTP', () => {
     const legacy = { sharingEnabled: true, isActive: true, deletedAt: null, sharingScopes: null }
     expect(venueSharesScope(legacy, 'STAFF')).toBe(true)
     expect(venueSharesScope(legacy, 'WOO')).toBe(true)
     expect(venueSharesScope(legacy, 'SWIFTPOS')).toBe(false)
     expect(venueSharesScope(legacy, 'LOCATION')).toBe(false)
+    // #424: a legacy all-null venue can never pass canShareFromVenue(..., 'FTP').
+    expect(venueSharesScope(legacy, 'FTP')).toBe(false)
+    expect(venueSharesScope({ ...legacy, sharingScopes: {} }, 'FTP')).toBe(false)
+    expect(venueSharesScope({ ...legacy, sharingScopes: { ftp: 'yes' } }, 'FTP')).toBe(false)
+    expect(venueSharesScope({ ...legacy, sharingScopes: { ftp: true } }, 'FTP')).toBe(true)
   })
 })
 
@@ -133,8 +150,9 @@ describe('effectiveMenuPrice', () => {
 })
 
 describe('SHARE_SCOPES', () => {
-  it('includes SWIFTPOS and LOCATION (#423)', () => {
+  it('includes SWIFTPOS and LOCATION (#423) and FTP (#424)', () => {
     expect(SHARE_SCOPES).toContain('SWIFTPOS')
     expect(SHARE_SCOPES).toContain('LOCATION')
+    expect(SHARE_SCOPES).toContain('FTP')
   })
 })

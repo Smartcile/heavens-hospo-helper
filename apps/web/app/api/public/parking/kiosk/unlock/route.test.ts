@@ -6,6 +6,7 @@ const { prisma, createKioskSession, setKioskCookie, hashKioskCode } = vi.hoisted
     ftpSettings: { findFirst: vi.fn() },
     parkingConfig: { findUnique: vi.fn() },
     ftpParkingType: { count: vi.fn() },
+    venue: { findFirst: vi.fn() },
   },
   createKioskSession: vi.fn(),
   setKioskCookie: vi.fn(),
@@ -23,9 +24,9 @@ import { POST } from './route'
 
 let ipCounter = 0
 
-function req(body: Record<string, unknown>) {
+function req(body: Record<string, unknown>, query = '') {
   ipCounter += 1
-  return new NextRequest('http://localhost/api/public/parking/kiosk/unlock', {
+  return new NextRequest(`http://localhost/api/public/parking/kiosk/unlock${query}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -33,6 +34,20 @@ function req(body: Record<string, unknown>) {
     },
     body: JSON.stringify(body),
   })
+}
+
+function ownerVenue(id: string, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    name: id.toUpperCase(),
+    timezone: 'Pacific/Auckland',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: false,
+    sharingScopes: null,
+    sharedFtpVenueId: null,
+    ...extra,
+  }
 }
 
 beforeEach(() => {
@@ -77,5 +92,81 @@ describe('POST /api/public/parking/kiosk/unlock', () => {
       codeHash: 'hash:ABC123',
     })
     expect(setKioskCookie).toHaveBeenCalledWith('token')
+  })
+
+  it('matches only owning live venue rows when no venue param is given (#424)', async () => {
+    await POST(req({ code: 'ABC123' }))
+    expect(prisma.ftpSettings.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          kioskCodeHash: 'hash:ABC123',
+          venue: { deletedAt: null, isActive: true, sharedFtpVenueId: null },
+        }),
+      }),
+    )
+  })
+
+  it('unlocks a shared receiver against the source code but stores the consumer venue in the cookie (#424)', async () => {
+    prisma.venue.findFirst.mockResolvedValue({
+      id: 'REC',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+      sharedFtpVenueId: 'SRC',
+      sharedFtpVenue: ownerVenue('SRC', {
+        name: 'SOURCE',
+        sharingEnabled: true,
+        sharingScopes: { ftp: true },
+      }),
+    })
+    prisma.ftpSettings.findFirst.mockResolvedValue({
+      venueId: 'SRC',
+      kioskCodeHash: 'hash:ABC123',
+    })
+
+    const res = await POST(req({ code: 'ABC123' }, '?venue=REC'))
+    expect(res.status).toBe(200)
+    expect(prisma.ftpSettings.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ venueId: 'SRC' }),
+      }),
+    )
+    expect(prisma.parkingConfig.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: 'SRC' } }),
+    )
+    expect(createKioskSession).toHaveBeenCalledWith({
+      venueId: 'REC',
+      codeHash: 'hash:ABC123',
+    })
+  })
+
+  it('fails closed when the shared receiver link is revoked or broken (#424)', async () => {
+    prisma.venue.findFirst.mockResolvedValue({
+      id: 'REC',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+      sharedFtpVenueId: 'SRC',
+      sharedFtpVenue: ownerVenue('SRC', {
+        sharingEnabled: true,
+        sharingScopes: { ftp: false },
+      }),
+    })
+    const res = await POST(req({ code: 'ABC123' }, '?venue=REC'))
+    expect(res.status).toBe(401)
+    expect(prisma.ftpSettings.findFirst).not.toHaveBeenCalled()
+    expect(setKioskCookie).not.toHaveBeenCalled()
+  })
+
+  it('rotating the source kiosk code invalidates a receiver cookie (hash mismatch) (#424)', async () => {
+    prisma.ftpSettings.findFirst.mockResolvedValue(null)
+    const res = await POST(req({ code: 'NEWCODE' }, '?venue=REC'))
+    expect(res.status).toBe(401)
   })
 })

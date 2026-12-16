@@ -96,6 +96,17 @@ describe('WorkerStaffPlateCard', () => {
     expect(screen.getByText('REAR GATE')).toBeInTheDocument()
   })
 
+  it('shows a small shared-from note when the venue shares FTP (#424)', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        ...TWO_AREAS,
+        sharedFrom: { venueId: 'SRC', venueName: 'SOURCE VENUE' },
+      }),
+    )
+    render(<WorkerStaffPlateCard />)
+    expect(await screen.findByText('SHARED FROM SOURCE VENUE')).toBeInTheDocument()
+  })
+
   it('keeps the one-screen flow with a single area', async () => {
     fetchMock.mockResolvedValue(jsonResponse(ONE_AREA))
     render(<WorkerStaffPlateCard />)

@@ -48,12 +48,19 @@ export function ftpClaimWhere(
 }
 
 export interface SubmitFtpClaimArgs {
+  /** Effective venue id (#424): shared claims are stored under the source. */
   venueId: string
   typeId: string
   memberId: string | null
   credentialKind: 'MEMBER' | 'ADMIN_PIN' | 'GUEST' | 'EVENT_PIN'
   plate: string
   timezone: string
+  /**
+   * Consumer venue id (#424) minted into the manual fallback token so a
+   * receiver's token stops working when its share fails closed. Defaults to
+   * `venueId` for an unshared venue.
+   */
+  consumerVenueId?: string
 }
 
 export interface SubmitFtpClaimResult {
@@ -181,23 +188,36 @@ export async function submitFtpClaim(
   const contactEmail = contact.email
   const contactPhone = contact.phone
 
+  const now = new Date()
+  const durationMinutes = type.durationMinutes > 0 ? type.durationMinutes : 240
+
   if (storedPlate) {
-    const since = new Date(Date.now() - DUPLICATE_LOOKBACK_HOURS * 60 * 60 * 1000)
+    const lookbackMs = Math.max(
+      DUPLICATE_LOOKBACK_HOURS * 60 * 60 * 1000,
+      durationMinutes * 60_000 + 60_000,
+    )
+    const since = new Date(now.getTime() - lookbackMs)
     const candidates = await prisma.ftpClaim.findMany({
       where: {
         venueId: args.venueId,
         typeId: type.id,
         licensePlate: storedPlate,
-        status: 'CONFIRMED',
+        status: { in: ['CONFIRMED', 'MANUAL_CONFIRMED'] },
         deletedAt: null,
         createdAt: { gte: since },
       },
       orderBy: { createdAt: 'desc' },
     })
-    const today = wallClockParts(new Date(), args.timezone).date
-    const existing = candidates.find(
-      (claim) => wallClockParts(claim.createdAt, args.timezone).date === today,
-    )
+    const today = wallClockParts(now, args.timezone).date
+    const existing = candidates.find((claim) => {
+      const at = claim.createdAt.getTime()
+      if (Number.isNaN(at) || at > now.getTime()) return false
+      // Existing duplicate-window rule: same venue-local day.
+      if (wallClockParts(claim.createdAt, args.timezone).date === today) return true
+      // Never allow a second active window to overlap the first across
+      // midnight or between receiving venues sharing one source (#424).
+      return at + durationMinutes * 60_000 > now.getTime()
+    })
     if (existing) {
       return {
         claimId: existing.id,
@@ -224,8 +244,6 @@ export async function submitFtpClaim(
   // advisory and two kiosks can race; the lock makes the re-count + insert one
   // atomic step, so the soft limit cannot be overshot. vPermit is driven
   // outside the lock (it takes tens of seconds).
-  const now = new Date()
-  const durationMinutes = type.durationMinutes > 0 ? type.durationMinutes : 240
   const reservation = await prisma.$transaction(async (tx) => {
     // Serialise the re-count + insert per type. `hashtext` maps the UUID to a
     // bigint advisory-lock key; the lock releases when the transaction commits.
@@ -424,7 +442,10 @@ export async function submitFtpClaim(
   const manualToken =
     result.status === 'CONFIRMED' || result.status === 'ALREADY_CLAIMED'
       ? null
-      : await createManualToken({ venueId: args.venueId, claimId: claim.id })
+      : await createManualToken({
+          venueId: args.consumerVenueId ?? args.venueId,
+          claimId: claim.id,
+        })
 
   return {
     claimId: claim.id,

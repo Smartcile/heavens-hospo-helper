@@ -40,6 +40,7 @@ function venueRow(overrides: Record<string, unknown> = {}) {
     sharedIvvyVenueId: null,
     sharedSwiftPosVenueId: null,
     sharedLocationVenueId: null,
+    sharedFtpVenueId: null,
     ...overrides,
   }
 }
@@ -298,6 +299,48 @@ describe('buildVenueShareSummary', () => {
       venueName: 'FOUR',
       itemCount: 1,
     })
+  })
+
+  it('reports FTP outgoing and incoming single-link rows (#424)', async () => {
+    prisma.venue.findFirst.mockResolvedValue(
+      venueRow({
+        id: 'v1',
+        name: 'ONE',
+        sharedFtpVenueId: 'v3',
+        sharingScopes: { ftp: true },
+      }),
+    )
+    prisma.venue.findMany.mockImplementation(
+      async ({ where }: { where?: Record<string, unknown> }) => {
+        if (where?.sharedFtpVenueId === 'v1') return [{ id: 'v2' }]
+        if (where?.id && typeof where.id === 'object' && 'in' in where.id) {
+          return [
+            venueRow({ id: 'v2', name: 'TWO' }),
+            venueRow({ id: 'v3', name: 'THREE', sharingScopes: { ftp: true } }),
+          ]
+        }
+        return []
+      },
+    )
+
+    const summary = await buildVenueShareSummary('v1')
+    expect(summary.outgoing.find((r) => r.scope === 'FTP')).toMatchObject({
+      venueId: 'v2',
+      venueName: 'TWO',
+      itemCount: 1,
+      activeCount: 1,
+      status: 'ACTIVE',
+    })
+    expect(summary.incoming.find((r) => r.scope === 'FTP')).toMatchObject({
+      venueId: 'v3',
+      venueName: 'THREE',
+      itemCount: 1,
+      activeCount: 1,
+      status: 'ACTIVE',
+    })
+    // New scopes sort after the legacy five + SwiftPOS/LOCATION.
+    const scopes = summary.outgoing.map((r) => r.scope)
+    expect(scopes.indexOf('FTP')).toBeGreaterThan(scopes.indexOf('LOCATION'))
   })
 
   it('reports deleted and inactive sources as SOURCE_DELETED / SOURCE_INACTIVE', async () => {
@@ -689,6 +732,71 @@ describe('applyVenueShareAction', () => {
         action: 'REVOKE',
       }),
     })
+  })
+
+  it('detaches an incoming FTP share and clears only the pointer (#424)', async () => {
+    venueFindById({
+      v1: venueRow({ id: 'v1', sharedFtpVenueId: 'v2' }),
+      v2: venueRow({ id: 'v2' }),
+    })
+    const result = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'INCOMING',
+      scope: 'FTP',
+      otherVenueId: 'v2',
+      action: 'REVOKE',
+    })
+    expect(result).toMatchObject({ ok: true, action: 'REVOKE', scope: 'FTP', itemCount: 1 })
+    expect(prisma.venue.updateMany).toHaveBeenCalledWith({
+      where: { id: 'v1', sharedFtpVenueId: 'v2' },
+      data: { sharedFtpVenueId: null },
+    })
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        sourceVenueId: 'v2',
+        targetVenueId: 'v1',
+        scope: 'FTP',
+        action: 'REVOKE',
+      }),
+    })
+  })
+
+  it('revokes an outgoing FTP share and clears the receiver pointer (no legacy row deletes) (#424)', async () => {
+    venueFindById({
+      v1: venueRow({ id: 'v1' }),
+      v2: venueRow({ id: 'v2', sharedFtpVenueId: 'v1' }),
+    })
+    const result = await applyVenueShareAction({
+      session,
+      venueId: 'v1',
+      direction: 'OUTGOING',
+      scope: 'FTP',
+      otherVenueId: 'v2',
+      action: 'REVOKE',
+    })
+    expect(result).toMatchObject({ ok: true, scope: 'FTP', itemCount: 1 })
+    expect(prisma.venue.updateMany).toHaveBeenCalledWith({
+      where: { id: 'v2', sharedFtpVenueId: 'v1' },
+      data: { sharedFtpVenueId: null },
+    })
+    // No FTP row tables are touched by a revoke/detach.
+    expect((prisma as unknown as Record<string, unknown>).ftpSettings).toBeUndefined()
+  })
+
+  it('refuses to MUTE/UNMUTE an incoming FTP share (#424)', async () => {
+    venueFindById({ v1: venueRow({ id: 'v1' }), v2: venueRow({ id: 'v2' }) })
+    for (const action of ['MUTE', 'UNMUTE'] as const) {
+      const result = await applyVenueShareAction({
+        session,
+        venueId: 'v1',
+        direction: 'INCOMING',
+        scope: 'FTP',
+        otherVenueId: 'v2',
+        action,
+      })
+      expect(result).toMatchObject({ ok: false, status: 422 })
+    }
   })
 
   it('allows a revoke towards an INACTIVE target (revoke is cleanup) (#350)', async () => {

@@ -6,6 +6,7 @@
 // it is opt-in.
 
 import { prisma } from '@hospo-ops/db'
+import { FTP_OWNING_VENUE_WHERE } from './ftp-source.server'
 import { wallClockParts } from './parking'
 import { checkVpermitBrowser, claimWithVpermit } from './vpermit.server'
 
@@ -210,7 +211,8 @@ export async function runFtpHealthChecks(args?: {
 }): Promise<FtpHealthRunResult[]> {
   const now = args?.now ?? new Date()
   const types = await prisma.ftpParkingType.findMany({
-    where: { isActive: true, deletedAt: null },
+    // #424: probe only live owning venues so a shared config is checked once.
+    where: { isActive: true, deletedAt: null, venue: FTP_OWNING_VENUE_WHERE },
     include: typeInclude,
   })
   const results: FtpHealthRunResult[] = []

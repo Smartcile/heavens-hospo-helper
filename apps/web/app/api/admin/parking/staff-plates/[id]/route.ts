@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { plateMoveError } from '@/lib/staff-parking'
+import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 
 // Two manager actions on an approved plate:
 //   • tick it off once it has been entered into the external parking system,
@@ -22,8 +23,14 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     return NextResponse.json({ error: 'PLATE NOT FOUND' }, { status: 404 })
   }
 
-  const scoped = resolveScopedVenueId(session, req, plate.venueId)
-  if ('error' in scoped || scoped.venueId !== plate.venueId) {
+  const scoped = resolveScopedVenueId(session, req)
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  // Owner-only admin writes on a shared receiver (#424).
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) return NextResponse.json({ error: readOnly.error }, { status: readOnly.status })
+  if (resolved.context.effectiveVenueId !== plate.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

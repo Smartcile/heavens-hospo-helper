@@ -212,4 +212,17 @@ describe('parkingHealthForVenue', () => {
     const state = await parkingHealthForVenue('v1', NOW)
     expect(state.stale).toBe(true)
   })
+
+  it('probes only live owning venue configs (#424)', async () => {
+    await runParkingHealthChecks({ now: NOW })
+    expect(configMock.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          enabled: true,
+          deletedAt: null,
+          venue: { deletedAt: null, isActive: true, sharedFtpVenueId: null },
+        },
+      }),
+    )
+  })
 })

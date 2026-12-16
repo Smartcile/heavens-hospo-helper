@@ -7,8 +7,8 @@ const { getKioskSession, registerParking, prisma } = vi.hoisted(() => ({
   prisma: {
     ftpSettings: { findUnique: vi.fn() },
     parkingConfig: { findUnique: vi.fn() },
-    venue: { findUnique: vi.fn() },
-    parkingRegistration: { create: vi.fn() },
+    venue: { findUnique: vi.fn(), findFirst: vi.fn() },
+    parkingRegistration: { create: vi.fn(), findMany: vi.fn() },
     parkingKioskEvent: { create: vi.fn() },
   },
 }))
@@ -67,7 +67,18 @@ beforeEach(() => {
   prisma.ftpSettings.findUnique.mockResolvedValue(SETTINGS)
   prisma.parkingConfig.findUnique.mockResolvedValue(CONFIG)
   prisma.venue.findUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
+  prisma.venue.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+    id: where.id,
+    name: 'VENUE ONE',
+    timezone: 'Pacific/Auckland',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: false,
+    sharingScopes: null,
+    sharedFtpVenueId: null,
+  }))
   prisma.parkingKioskEvent.create.mockResolvedValue({})
+  prisma.parkingRegistration.findMany.mockResolvedValue([])
   registerParking.mockResolvedValue({
     status: 'CONFIRMED',
     ok: true,
@@ -196,6 +207,153 @@ describe('POST /api/public/parking/kiosk/register', () => {
   it('reports no existing kind for a fresh registration', async () => {
     const body = await (await POST(req({ licensePlate: 'QUZ69' }))).json()
     expect(body.existingKind).toBeNull()
+  })
+
+  it('resolves a shared receiver at the source but stamps the kiosk event at the source (#424)', async () => {
+    getKioskSession.mockResolvedValue({ venueId: 'REC', codeHash: 'hash' })
+    prisma.venue.findFirst.mockResolvedValueOnce({
+      id: 'REC',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+      sharedFtpVenueId: 'SRC',
+      sharedFtpVenue: {
+        id: 'SRC',
+        name: 'SOURCE',
+        timezone: 'Australia/Sydney',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: { ftp: true },
+        sharedFtpVenueId: null,
+      },
+    })
+    prisma.ftpSettings.findUnique.mockResolvedValue({ ...SETTINGS, venueId: 'SRC' })
+    prisma.parkingConfig.findUnique.mockResolvedValue({ ...CONFIG, venueId: 'SRC' })
+
+    const res = await POST(req({ licensePlate: 'QUZ69' }))
+    expect(res.status).toBe(200)
+    expect(prisma.ftpSettings.findUnique).toHaveBeenCalledWith({ where: { venueId: 'SRC' } })
+    expect(prisma.parkingConfig.findUnique).toHaveBeenCalledWith({ where: { venueId: 'SRC' } })
+    const event = prisma.parkingKioskEvent.create.mock.calls[0][0].data
+    expect(event.venueId).toBe('SRC')
+    expect((await res.json()).timezone).toBe('Australia/Sydney')
+  })
+
+  it('fails closed when the shared FTP link is revoked/scope off/inactive (#424)', async () => {
+    getKioskSession.mockResolvedValue({ venueId: 'REC', codeHash: 'hash' })
+    prisma.venue.findFirst.mockResolvedValueOnce({
+      id: 'REC',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+      sharedFtpVenueId: 'SRC',
+      sharedFtpVenue: {
+        id: 'SRC',
+        name: 'SOURCE',
+        timezone: 'Pacific/Auckland',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: { ftp: false },
+        sharedFtpVenueId: null,
+      },
+    })
+    const res = await POST(req({ licensePlate: 'QUZ69' }))
+    expect(res.status).toBe(401)
+    expect(registerParking).not.toHaveBeenCalled()
+  })
+
+  it('sees a shared registration created through another consumer and returns ALREADY_ACTIVE without calling Scan2Pay (#424)', async () => {
+    const now = new Date()
+    const sourceRegistration = {
+      id: 'reg-source',
+      venueId: 'SRC',
+      licensePlate: 'QUZ69',
+      status: 'CONFIRMED',
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+    }
+    const consumerLegacy = {
+      id: 'reg-legacy',
+      venueId: 'REC',
+      licensePlate: 'OTHER',
+      status: 'CONFIRMED',
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + 60 * 60 * 1000),
+    }
+    getKioskSession.mockResolvedValue({ venueId: 'REC', codeHash: 'hash' })
+    prisma.venue.findFirst.mockResolvedValueOnce({
+      id: 'REC',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+      sharedFtpVenueId: 'SRC',
+      sharedFtpVenue: {
+        id: 'SRC',
+        name: 'SOURCE',
+        timezone: 'Australia/Sydney',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: { ftp: true },
+        sharedFtpVenueId: null,
+      },
+    })
+    prisma.ftpSettings.findUnique.mockResolvedValue({ ...SETTINGS, venueId: 'SRC' })
+    prisma.parkingConfig.findUnique.mockResolvedValue({ ...CONFIG, venueId: 'SRC' })
+    // Only the effective/source venue's rows are returned, like the real query.
+    prisma.parkingRegistration.findMany.mockImplementation(
+      async ({ where }: { where: { venueId: string; licensePlate: string } }) =>
+        where.venueId === 'SRC' && where.licensePlate === 'QUZ69' ? [sourceRegistration] : [consumerLegacy],
+    )
+
+    const res = await POST(req({ licensePlate: 'quz 69' }))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.status).toBe('ALREADY_ACTIVE')
+    expect(body.alreadyActive).toBe(true)
+    expect(body.existingKind).toBe('LIVE')
+    expect(body.existingExpiry).toMatch(/^\d{2}-\d{2}-\d{4} \d{2}:\d{2}$/)
+    // The consumer's own legacy registration is never queried while shared.
+    expect(prisma.parkingRegistration.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { venueId: 'SRC', licensePlate: 'QUZ69', deletedAt: null },
+      }),
+    )
+    // No second vendor session / registration is created.
+    expect(registerParking).not.toHaveBeenCalled()
+    expect(prisma.parkingRegistration.create).not.toHaveBeenCalled()
+    const event = prisma.parkingKioskEvent.create.mock.calls[0][0].data
+    expect(event).toMatchObject({ venueId: 'SRC', status: 'ALREADY_ACTIVE' })
+  })
+
+  it('blocks an overlapping CONFIRMED session from yesterday local time via the shared registration (#424)', async () => {
+    const now = new Date()
+    prisma.parkingRegistration.findMany.mockResolvedValue([
+      {
+        id: 'reg-yesterday',
+        venueId: 'v1',
+        licensePlate: 'QUZ69',
+        status: 'CONFIRMED',
+        createdAt: new Date(now.getTime() - 23 * 60 * 60 * 1000),
+        expiresAt: new Date(now.getTime() + 30 * 60 * 1000),
+      },
+    ])
+    const body = await (await POST(req({ licensePlate: 'QUZ69' }))).json()
+    expect(body.status).toBe('ALREADY_ACTIVE')
+    expect(body.existingKind).toBe('LIVE')
+    expect(registerParking).not.toHaveBeenCalled()
   })
 
   it('reports an upstream failure as a 200 result for the kiosk UI', async () => {

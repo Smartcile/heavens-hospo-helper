@@ -46,14 +46,18 @@ export function ftpTypeAdminView(
   },
   usage: FtpTypeUsageView = EMPTY_USAGE,
   pipeline: FtpPipelineCheckView | null = null,
+  options: { redactSecrets?: boolean } = {},
 ) {
+  // Shared receiver reads must never leak the source's vPermit credential
+  // (claimUrl/claimCode) or PIN hints (#424).
+  const redacted = options.redactSecrets === true
   return {
     id: row.id,
     name: row.name,
     windowLabel: row.windowLabel,
     durationMinutes: row.durationMinutes,
-    claimUrl: row.claimUrl,
-    claimCode: row.claimCode,
+    claimUrl: redacted ? null : row.claimUrl,
+    claimCode: redacted ? null : row.claimCode,
     contactName: row.contactName,
     contactEmail: row.contactEmail,
     contactPhone: row.contactPhone,
@@ -64,10 +68,10 @@ export function ftpTypeAdminView(
     showOnKiosk: row.showOnKiosk,
     adminPinEnabled: row.adminPinEnabled,
     adminPinSet: Boolean(row.adminPinHash),
-    adminPinHint: row.adminPinHint,
+    adminPinHint: redacted ? null : row.adminPinHint,
     credentialMode: row.credentialMode === 'PIN' ? 'PIN' : 'MEMBER',
     kioskPinSet: Boolean(row.kioskPinHash),
-    kioskPinHint: row.kioskPinHint,
+    kioskPinHint: redacted ? null : row.kioskPinHint,
     availableFrom: parkingDateKey(row.availableFrom),
     availableUntil: parkingDateKey(row.availableUntil),
     slotLimit: row.slotLimit,
@@ -78,7 +82,7 @@ export function ftpTypeAdminView(
     guestEntryEnabled: row.guestEntryEnabled,
     guestEntryLabel: row.guestEntryLabel,
     guestEntryPinSet: Boolean(row.guestEntryPinHash),
-    guestEntryPinHint: row.guestEntryPinHint,
+    guestEntryPinHint: redacted ? null : row.guestEntryPinHint,
     guestPlateLimitEnabled: row.guestPlateLimitEnabled,
     guestPlateLimit: row.guestPlateLimit,
     guestLimit: guest.limit,
@@ -134,7 +138,10 @@ export function ftpMemberAdminView(
   }
 }
 
-export function ftpClaimAdminView(row: FtpClaim) {
+export function ftpClaimAdminView(
+  row: FtpClaim,
+  options: { redactSecrets?: boolean } = {},
+) {
   return {
     id: row.id,
     typeId: row.typeId,
@@ -146,7 +153,7 @@ export function ftpClaimAdminView(row: FtpClaim) {
     contactName: row.contactName,
     contactEmail: row.contactEmail,
     contactPhone: row.contactPhone,
-    claimCode: row.claimCode,
+    claimCode: options.redactSecrets ? null : row.claimCode,
     status: row.status,
     message: row.message,
     httpStatus: row.httpStatus,

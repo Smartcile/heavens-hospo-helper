@@ -59,6 +59,10 @@ interface FtpData {
   guestEntryBaseSet: boolean
   kioskUrl: string
   guestEntryUrl: string
+  /** #424: shared receiver flags + source label. */
+  shared?: boolean
+  canEdit?: boolean
+  sharedFrom?: { venueId: string; venueName: string } | null
 }
 
 const EMPTY: FtpSettings = {
@@ -189,7 +193,15 @@ export function FtpSettingsClient({
     setForm((current) => ({ ...current, [key]: value }))
   }
 
+  const readOnly = data?.shared === true || data?.canEdit === false
+  const sharedName = data?.sharedFrom?.venueName ?? null
+  const sharedBanner =
+    readOnly && sharedName
+      ? `SHARED FROM ${sharedName} - MANAGE FREE THE PARKING IN ${sharedName}`
+      : null
+
   async function save() {
+    if (readOnly) return
     setSaving(true)
     setMessage('')
     setError('')
@@ -226,6 +238,7 @@ export function FtpSettingsClient({
   // Save a manually typed code. Nothing is generated on save; GENERATE only
   // fills the input so the admin sees the value before saving.
   async function saveCode() {
+    if (readOnly) return
     const code = codeInput.trim()
     if (!code) {
       setMessage('')
@@ -259,6 +272,7 @@ export function FtpSettingsClient({
   }
 
   function generateCode() {
+    if (readOnly) return
     setMessage('')
     setError('')
     setNewCode('')
@@ -266,6 +280,7 @@ export function FtpSettingsClient({
   }
 
   async function revealCode() {
+    if (readOnly) return
     setRevealBusy(true)
     setMessage('')
     setError('')
@@ -337,6 +352,14 @@ export function FtpSettingsClient({
         <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
       ) : (
         <div className="space-y-6" data-testid="ftp-sections">
+          {sharedBanner && (
+            <div
+              data-testid="ftp-shared-banner"
+              className="border border-warning/50 bg-warning/10 px-3 py-2 font-mono text-xs uppercase text-warning"
+            >
+              {sharedBanner}
+            </div>
+          )}
           {/* ACCESS SUMMARY */}
           <section
             className="border border-grey-mid p-4 space-y-3"
@@ -488,7 +511,8 @@ export function FtpSettingsClient({
                 type="checkbox"
                 checked={form.kioskEnabled}
                 onChange={(e) => patch('kioskEnabled', e.target.checked)}
-                className="h-4 w-4 accent-white"
+                disabled={readOnly}
+                className="h-4 w-4 accent-white disabled:opacity-40"
               />
               <span className="font-mono text-xs uppercase text-white">ENABLE THE KIOSK</span>
             </label>
@@ -503,8 +527,8 @@ export function FtpSettingsClient({
                 type="checkbox"
                 checked={form.kioskRequireCode}
                 onChange={(e) => patch('kioskRequireCode', e.target.checked)}
-                disabled={!form.kioskCodeHint}
-                className="h-4 w-4 accent-white"
+                disabled={!form.kioskCodeHint || readOnly}
+                className="h-4 w-4 accent-white disabled:opacity-40"
               />
               <span className="font-mono text-xs uppercase text-white">REQUIRE KIOSK CODE</span>
             </label>
@@ -517,12 +541,13 @@ export function FtpSettingsClient({
 
             <div className="grid gap-3 md:grid-cols-2">
               <Input
-                label={`Auto-reset seconds (${MIN_KIOSK_RESET_SECONDS}–${MAX_KIOSK_RESET_SECONDS})`}
+                label={`Auto-reset seconds (${MIN_KIOSK_RESET_SECONDS}—${MAX_KIOSK_RESET_SECONDS})`}
                 type="number"
                 min={MIN_KIOSK_RESET_SECONDS}
                 max={MAX_KIOSK_RESET_SECONDS}
                 value={String(form.kioskAutoResetSeconds)}
                 onChange={(e) => patch('kioskAutoResetSeconds', Number(e.target.value))}
+                disabled={readOnly}
               />
               <div className="space-y-2">
                 <p className="font-mono text-xs uppercase text-grey-light">Kiosk code</p>
@@ -537,6 +562,7 @@ export function FtpSettingsClient({
                         loading={revealBusy}
                         size="sm"
                         variant="ghost"
+                        disabled={readOnly}
                       >
                         REVEAL
                       </Button>
@@ -554,17 +580,29 @@ export function FtpSettingsClient({
                     <div className="flex flex-wrap items-end gap-2 border-t border-grey-mid pt-2">
                       <div className="min-w-[12rem] flex-1">
                         <Input
-                          label="New kiosk code (6–24 letters/numbers)"
+                          label="New kiosk code (6—24 letters/numbers)"
                           value={codeInput}
                           onChange={(e) => setCodeInput(e.target.value)}
                           placeholder="ABCD2345"
                           autoComplete="off"
+                          disabled={readOnly}
                         />
                       </div>
-                      <Button type="button" size="sm" variant="ghost" onClick={generateCode}>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={generateCode}
+                        disabled={readOnly}
+                      >
                         GENERATE
                       </Button>
-                      <Button onClick={() => void saveCode()} loading={codeBusy} size="sm">
+                      <Button
+                        onClick={() => void saveCode()}
+                        loading={codeBusy}
+                        size="sm"
+                        disabled={readOnly}
+                      >
                         SAVE CODE
                       </Button>
                     </div>
@@ -624,13 +662,14 @@ export function FtpSettingsClient({
               value={form.contactEmail ?? ''}
               onChange={(e) => patch('contactEmail', e.target.value || null)}
               placeholder="carpark@venue.nz"
+              disabled={readOnly}
             />
             <p className="font-mono text-2xs uppercase text-grey-light">
               {data?.parking.carparkName
                 ? `CONNECTED TO ${data.parking.carparkName}`
                 : 'NOT CONNECTED YET'}
             </p>
-            <GuestParkingSettings venueId={venueId} role={role} />
+            <GuestParkingSettings venueId={venueId} role={role} readOnly={readOnly} />
           </section>
 
           {/* 4 HOUR TYPES */}
@@ -650,7 +689,7 @@ export function FtpSettingsClient({
             >
               MANAGE PARKING MEMBERS IN CUSTOMERS →
             </a>
-            <FtpFourHourPanel venueId={venueId} role={role} />
+            <FtpFourHourPanel venueId={venueId} role={role} readOnly={readOnly} />
           </section>
 
           {/* GUEST LINKS */}
@@ -669,7 +708,8 @@ export function FtpSettingsClient({
                 type="checkbox"
                 checked={form.customerEntryEnabled}
                 onChange={(e) => patch('customerEntryEnabled', e.target.checked)}
-                className="h-4 w-4 accent-white"
+                disabled={readOnly}
+                className="h-4 w-4 accent-white disabled:opacity-40"
               />
               <span className="font-mono text-xs uppercase text-white">
                 ENABLE GUEST LINKS
@@ -685,6 +725,7 @@ export function FtpSettingsClient({
               value={form.customerEntryLabel}
               onChange={(e) => patch('customerEntryLabel', e.target.value)}
               placeholder={DEFAULT_CUSTOMER_ENTRY_LABEL}
+              disabled={readOnly}
             />
             <p className="font-mono text-2xs uppercase text-grey-light">
               THIS IS THE BUTTON UNDER START ON THE PARKING LANDING PAGE, AND THE PAGE TITLE.
@@ -726,7 +767,8 @@ export function FtpSettingsClient({
                 type="checkbox"
                 checked={form.staffParkingEnabled}
                 onChange={(e) => patch('staffParkingEnabled', e.target.checked)}
-                className="h-4 w-4 accent-white"
+                disabled={readOnly}
+                className="h-4 w-4 accent-white disabled:opacity-40"
               />
               <span className="font-mono text-xs uppercase text-white">
                 ENABLE STAFF NUMBER PLATES
@@ -738,16 +780,18 @@ export function FtpSettingsClient({
                 value={form.staffCarparkName}
                 onChange={(e) => patch('staffCarparkName', e.target.value)}
                 placeholder={DEFAULT_STAFF_CARPARK_NAME}
+                disabled={readOnly}
               />
               <Input
                 label="Note for staff (optional)"
                 value={form.staffCarparkNotes ?? ''}
                 onChange={(e) => patch('staffCarparkNotes', e.target.value || null)}
-                placeholder="REAR GATE — SPACES 1–6"
+                placeholder="REAR GATE — SPACES 1—6"
+                disabled={readOnly}
               />
             </div>
             <div className="border-t border-grey-mid pt-3">
-              <StaffPlatesPanel venueId={venueId} />
+              <StaffPlatesPanel venueId={venueId} readOnly={readOnly} />
             </div>
           </section>
 
@@ -758,11 +802,11 @@ export function FtpSettingsClient({
               90 MINUTE HEALTH IS SHOWN IN THE 90 MINUTE SECTION ABOVE. THIS SECTION CHECKS THE
               4 HOUR VPERMIT CLAIM PAGE AND THE APP&apos;S OWN CLAIM PIPELINE.
             </p>
-            <FtpHealthPanel venueId={venueId} />
+            <FtpHealthPanel venueId={venueId} readOnly={readOnly} />
           </section>
 
           <div className="border-t border-grey-mid pt-3 flex flex-wrap items-center gap-2">
-            <Button onClick={() => void save()} loading={saving}>
+            <Button onClick={() => void save()} loading={saving} disabled={readOnly}>
               SAVE FTP SETTINGS
             </Button>
             <Button onClick={() => void load()} variant="ghost" size="sm">

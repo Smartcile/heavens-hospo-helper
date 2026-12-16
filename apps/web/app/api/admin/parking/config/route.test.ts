@@ -17,6 +17,26 @@ vi.mock('@/lib/scan2pay.server', () => ({ fetchCarparkName }))
 vi.mock('@/lib/parking-health.server', () => ({ parkingHealthForVenue }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 
+const { resolveFtpContext } = vi.hoisted(() => ({ resolveFtpContext: vi.fn() }))
+vi.mock('@/lib/ftp-source.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ftp-source.server')>()
+  return { ...actual, resolveFtpContext }
+})
+
+function ownFtpContext(venueId: string) {
+  return {
+    consumerVenueId: venueId,
+    consumerVenueName: venueId,
+    effectiveVenueId: venueId,
+    effectiveVenueName: venueId,
+    shared: false,
+    sourceVenueId: null,
+    sourceVenueName: null,
+    sourceVenue: null,
+    timezone: 'Pacific/Auckland',
+    sharedFrom: null,
+  }
+}
 import { GET, PUT } from './route'
 
 const ADMIN = {
@@ -41,6 +61,10 @@ const HEALTH = { ok: false, stale: true, message: 'NO CHECK HAS RUN YET' }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resolveFtpContext.mockImplementation(async (venueId: string) => ({
+    ok: true,
+    context: ownFtpContext(venueId),
+  }))
   getServerSession.mockResolvedValue(ADMIN)
   fetchCarparkName.mockResolvedValue('The Landing Carpark - Vehicle Parking')
   parkingHealthForVenue.mockResolvedValue(HEALTH)

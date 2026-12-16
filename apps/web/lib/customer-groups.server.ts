@@ -1,4 +1,5 @@
 import { prisma, type Prisma } from '@hospo-ops/db'
+import { ftpSharedWriteMessage, resolveFtpContext } from './ftp-source.server'
 import {
   GIFT_CARD_GROUP_AREAS,
   GIFT_CARD_GROUP_NAME,
@@ -61,6 +62,16 @@ export async function validateParkingTypeLink(
   groupId?: string,
 ): Promise<ParkingLinkValidation> {
   if (!parkingTypeId) return { ok: true }
+
+  // #424: parking types are shared config — a receiving venue cannot link a
+  // customer group to one (the sync would write invisible receiver rows).
+  const ftpContext = await resolveFtpContext(venueId)
+  if (!ftpContext.ok) {
+    return { ok: false, status: ftpContext.status, error: ftpContext.error }
+  }
+  if (ftpContext.context.shared) {
+    return { ok: false, status: 409, error: ftpSharedWriteMessage(ftpContext.context) }
+  }
 
   const type = await prisma.ftpParkingType.findFirst({
     where: { id: parkingTypeId, venueId, deletedAt: null },

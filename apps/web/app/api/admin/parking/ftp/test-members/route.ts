@@ -6,6 +6,11 @@ import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseTestMemberInput } from '@/lib/ftp-parking'
 import { ftpMemberAdminView } from '@/lib/ftp-admin-views'
+import {
+  ftpContextFlags,
+  ftpReadOnlyError,
+  resolveFtpContext,
+} from '@/lib/ftp-source.server'
 
 // Temporary TEST MEMBERS list for the 4-hour kiosk. These are real Member rows
 // (the future Members area will manage the same table); the panel exists so the
@@ -24,24 +29,30 @@ export async function GET(req: NextRequest) {
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
+
   const [members, types, venue] = await Promise.all([
     prisma.member.findMany({
-      where: { venueId: scoped.venueId, deletedAt: null },
+      where: { venueId: effectiveVenueId, deletedAt: null },
       orderBy: [{ isActive: 'desc' }, { lastName: 'asc' }, { firstName: 'asc' }],
       include: memberInclude,
     }),
     prisma.ftpParkingType.findMany({
-      where: { venueId: scoped.venueId, deletedAt: null },
+      where: { venueId: effectiveVenueId, deletedAt: null },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       select: { id: true, name: true, isActive: true },
     }),
-    prisma.venue.findUnique({ where: { id: scoped.venueId }, select: { timezone: true } }),
+    prisma.venue.findUnique({ where: { id: effectiveVenueId }, select: { timezone: true } }),
   ])
 
   return NextResponse.json({
     members: members.map((member) => ftpMemberAdminView(member)),
     types,
-    timezone: venue?.timezone || 'Pacific/Auckland',
+    timezone: venue?.timezone || ctx.timezone,
+    ...ftpContextFlags(ctx),
   })
 }
 
@@ -58,13 +69,19 @@ export async function POST(req: NextRequest) {
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) return NextResponse.json({ error: readOnly.error }, { status: readOnly.status })
+  const effectiveVenueId = resolved.context.effectiveVenueId
+
   const input = normaliseTestMemberInput(body)
   if (!input.ok) return NextResponse.json({ error: input.error }, { status: 422 })
 
   const type = await prisma.ftpParkingType.findFirst({
     where: {
       id: input.value.parkingTypeId,
-      venueId: scoped.venueId,
+      venueId: effectiveVenueId,
       deletedAt: null,
     },
     select: { id: true, name: true },
@@ -73,7 +90,7 @@ export async function POST(req: NextRequest) {
 
   const existing = await prisma.member.findFirst({
     where: {
-      venueId: scoped.venueId,
+      venueId: effectiveVenueId,
       membershipNumber: input.value.membershipNumber,
     },
     include: memberInclude,
@@ -87,7 +104,7 @@ export async function POST(req: NextRequest) {
   }
 
   const data = {
-    venueId: scoped.venueId,
+    venueId: effectiveVenueId,
     membershipNumber: input.value.membershipNumber,
     firstName: input.value.firstName,
     lastName: input.value.lastName,

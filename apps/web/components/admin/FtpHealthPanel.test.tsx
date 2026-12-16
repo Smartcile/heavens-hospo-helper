@@ -95,6 +95,28 @@ describe('FtpHealthPanel', () => {
     })
   })
 
+  it('shows the shared-from banner and disables manual health runs for a shared receiver (#424)', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        types: [TYPE],
+        timezone: 'Pacific/Auckland',
+        shared: true,
+        canEdit: false,
+        sharedFrom: { venueId: 'SRC', venueName: 'SOURCE VENUE' },
+      }),
+    )
+    render(<FtpHealthPanel venueId="v1" />)
+    expect(
+      await screen.findByText('SHARED FROM SOURCE VENUE - MANAGE FREE THE PARKING IN SOURCE VENUE'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'CHECK ALL (BROWSER)' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'CHECK ALL (FULL — USES SLOTS)' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'BROWSER CHECK' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'FULL CHECK (USES A SLOT)' })).toBeDisabled()
+    // RELOAD stays usable (read-only).
+    expect(screen.getByRole('button', { name: /RELOAD/ })).not.toBeDisabled()
+  })
+
   it('shows an empty state when there are no parking types', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ types: [], timezone: 'Pacific/Auckland' }))
     render(<FtpHealthPanel venueId="v1" />)

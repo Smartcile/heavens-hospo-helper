@@ -203,6 +203,63 @@ describe('VenueSharingClient', () => {
     })
   })
 
+  it('shows the FTP toggle (default OFF), FTP source selector and detaches incoming FTP (#424)', async () => {
+    const withFtp = {
+      ...SUMMARY,
+      scopes: { ...SUMMARY.scopes, ftp: false },
+      incoming: [
+        ...SUMMARY.incoming,
+        {
+          direction: 'INCOMING',
+          scope: 'FTP',
+          venueId: 'v7',
+          venueName: 'SEVEN',
+          itemCount: 1,
+          activeCount: 1,
+          status: 'ACTIVE',
+          lastAction: 'GRANT',
+          lastActionAt: '2026-12-10T15:00:00.000Z',
+          lastActorName: 'ADMIN',
+        },
+      ],
+    }
+    const venuesWithFtp = [
+      { ...VENUES[0], sharedFtpVenueId: null },
+      { ...VENUES[1], sharedFtpVenueId: null },
+    ]
+    fetchMock.mockImplementation((url: string) => {
+      if (url.startsWith('/api/admin/venue-shares?')) return jsonResponse(withFtp)
+      if (url === '/api/admin/venues') return jsonResponse(venuesWithFtp)
+      return jsonResponse(withFtp)
+    })
+    render(<VenueSharingClient venueId="v1" />)
+    await screen.findByText('SHARING')
+    expect(screen.getByRole('button', { name: /FREE THE PARKING OFF/ })).toBeTruthy()
+    expect(screen.getAllByRole('combobox')).toHaveLength(5)
+    expect(screen.getAllByRole('button', { name: 'DETACH' }).length).toBe(2)
+
+    fireEvent.click(screen.getByRole('button', { name: /FREE THE PARKING OFF/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE SHARING' }))
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find((call) => call[1]?.method === 'PUT')
+      expect(put).toBeTruthy()
+      const body = JSON.parse((put as [string, { body: string }])[1].body)
+      expect(body).toMatchObject({ venueId: 'v1', scopes: { ftp: true } })
+    })
+
+    const combos = screen.getAllByRole('combobox')
+    fireEvent.change(combos[4], { target: { value: 'v2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE FTP SOURCE' }))
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        (call) => call[1]?.method === 'PUT' && String(call[0]).includes('/api/admin/venues/v1'),
+      )
+      expect(put).toBeTruthy()
+      const body = JSON.parse((put as [string, { body: string }])[1].body)
+      expect(body).toEqual({ sharedFtpVenueId: 'v2' })
+    })
+  })
+
   it('labels incoming SWIFTPOS and LOCATION shares as DETACH (#423)', async () => {
     const withNew = {
       ...SUMMARY,
