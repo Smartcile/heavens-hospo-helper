@@ -689,6 +689,36 @@ describe('GET /api/admin/dashboard/covers location filter (#443)', () => {
     expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(2)
   })
 
+  it('caps multi-location fan-out at 4 concurrent vendor calls', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    mocks.fetchCoversReport.mockImplementation(
+      async (_connection: unknown, query: { location: number | null }) => {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await Promise.resolve()
+        inFlight -= 1
+        const location = query.location ?? 1
+        return {
+          ...REPORT,
+          rows: [],
+          totals: { ...TOTALS, covers: location, receipts: 1, gross: location * 10 },
+        }
+      },
+    )
+    const query = Array.from({ length: 6 }, (_, i) => `location=${i + 1}`).join('&')
+    const res = await GET(request(`${url}?${query}`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(mocks.fetchCoversReport).toHaveBeenCalledTimes(6)
+    expect(maxInFlight).toBeLessThanOrEqual(4)
+    expect(maxInFlight).toBeGreaterThan(1)
+    expect(body.appliedLocations).toEqual([1, 2, 3, 4, 5, 6])
+    expect(body.posCovers).toBe(21)
+  })
+
   it('marks one failed location call partial and never complete', async () => {
     mocks.fetchCoversReport.mockImplementation(
       (_connection: unknown, query: { location: number | null }) => {

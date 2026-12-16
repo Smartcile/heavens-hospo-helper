@@ -12,6 +12,7 @@ import {
   normaliseLocationIdList,
   parseLocationFilterParams,
   parseVenueLocationIdsInput,
+  restrictGroupedSalesToLocations,
   selectVenueSwiftPosLocations,
   type ClerkSalesCallResult,
   type CoversCallResult,
@@ -394,6 +395,55 @@ describe('filterSwiftPosClocksByLocations', () => {
     )
     expect(result.clocks.map((clock) => clock.id)).toEqual(['x'])
     expect(result.untagged).toBe(1)
+  })
+})
+
+describe('restrictGroupedSalesToLocations', () => {
+  const rows = [
+    { key: '1', label: 'MAIN BAR', gross: 100, net: 86.96, gst: 13.04, receipts: 4, qty: 8, avg: 25 },
+    { key: '2', label: 'UPSTAIRS', gross: 50, net: 43.48, gst: 6.52, receipts: 2, qty: 4, avg: 25 },
+    { key: '3', label: 'OUTSIDE', gross: 70, net: 60.87, gst: 9.13, receipts: 1, qty: 2, avg: 70 },
+  ]
+  const report = {
+    rows,
+    totals: { gross: 220, net: 191.31, gst: 28.69, receipts: 7, qty: 14, avg: 31.43 },
+    truncated: false,
+    partial: false,
+    complete: true,
+  }
+
+  it('leaves rows and vendor totals untouched when no locations are configured', () => {
+    const out = restrictGroupedSalesToLocations(report, [])
+    expect(out.rows).toEqual(rows)
+    expect(out.totals).toEqual(report.totals)
+    expect(out.truncated).toBe(false)
+    expect(out.partial).toBe(false)
+    expect(out.complete).toBe(true)
+  })
+
+  it('drops out-of-config rows and recomputes totals from the kept rows', () => {
+    const out = restrictGroupedSalesToLocations(report, ['2', '1'])
+    expect(out.rows.map((row) => row.key)).toEqual(['1', '2'])
+    expect(out.totals).toEqual({
+      gross: 150,
+      net: 130.44,
+      gst: 19.56,
+      receipts: 6,
+      qty: 12,
+      avg: 25,
+    })
+    expect(out.complete).toBe(true)
+  })
+
+  it('marks a truncated vendor page partial/incomplete for the configured subset', () => {
+    const out = restrictGroupedSalesToLocations(
+      { ...report, truncated: true, complete: false },
+      ['1'],
+    )
+    expect(out.rows.map((row) => row.key)).toEqual(['1'])
+    expect(out.truncated).toBe(true)
+    expect(out.partial).toBe(true)
+    expect(out.complete).toBe(false)
   })
 })
 

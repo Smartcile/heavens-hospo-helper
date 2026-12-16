@@ -619,14 +619,17 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
 - **Dashboard → SALES TODAY — BY LOCATION** (`SWIFTPOS_SALES`, half-width, after
   TODAY'S ORDERS): today's SwiftPOS sales grouped by POS location from
   SwiftDOSnet `GET /api/analytics/sales?groupBy=location&from=<trading-day>&to=<trading-day>`.
-  Shows the vendor full-set total gross (GST inclusive), net, receipts and
-  average plus per-location rows. Location chips come from the cached
-  `/api/lookups` options and filter the card client-side; the selection is
-  persisted per user in `Staff.dashboardLayout.settings.swiftposSales.locations`
-  (empty = all). Filtered totals are summed from the selected rows only, never
-  from the all-location vendor totals. `COMPLETE` / `PARTIAL` / `TRUNCATED` is
-  shown honestly: a truncated row page still uses the vendor `totals` for the
-  all-locations figures, and a truncated page missing vendor totals is marked
+  Shows total gross (GST inclusive), net, receipts and average plus per-location
+  rows. **#443 supersedes the original per-card chips**: the shared dashboard
+  location filter sends repeated `location=` params, rows/totals are limited to
+  the venue's configured locations (out-of-config rows dropped, totals
+  recomputed from kept rows), and the selection persists in
+  `Staff.dashboardLayout.settings.swiftposLocations.locations` (legacy
+  `swiftposSales.locations` fallback; empty = all). Filtered totals are summed
+  from the selected rows only, never from the all-location vendor totals.
+  `COMPLETE` / `PARTIAL` / `TRUNCATED` is shown honestly: a truncated row page
+  still uses the vendor `totals` for the all-locations figures (unconfigured
+  venues), and a truncated page missing vendor totals is marked
   partial/incomplete. Hidden without `ops.inventory.view`; ADMIN on ALL VENUES
   sees SELECT A VENUE; no URL, identity blocked, auth failure and vendor outage
   states are handled without fake empty sales. `LAST UPDATED` is the vendor
@@ -804,18 +807,27 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   in **Settings → SWIFT POS → SALES** as **VENUE LOCATIONS** chips with **SAVE
   VENUE LOCATIONS**; `PUT /api/admin/venues/[id]` validates whole location
   numbers 1–32767 (422 otherwise). `sales/summary` `locationOptions` and the
-  `SWIFT POS_SALES` rows are limited to configured locations; shared SwiftPOS
-  venues keep their own configured locations (consumer-scoped).
+  `SWIFT POS_SALES` rows/totals are limited to configured locations: even with
+  no `location=` selection, out-of-config vendor rows are dropped and totals
+  are recomputed from the kept rows (a truncated vendor page marks the subset
+  partial); an empty config leaves all vendor rows/totals unchanged. The
+  configured list scopes the returned summary rows/totals even for an explicit
+  `location=` selection (an out-of-config location yields no row); `location=`
+  params are still validated 1–32767 on every route. Shared SwiftPOS venues
+  keep their own configured locations (consumer-scoped).
 - **Query contract + fan-out.** The four SwiftPOS dashboard routes accept
   repeated `location=` params (`Location_Number` 1–32767, max 16, strict 422 on
   blank/non-numeric/out-of-range/over-cap — never silently dropped; deduped and
   sorted for cache keys): `sales/summary` (location, hour and month-to-date
   `groupBy=day` reads), `dashboard/covers`, `dashboard/live-staff` and
   `swiftpos/dockets`. SwiftDOSnet takes one location per call, so multi-select
-  fans out one vendor call per location at concurrency 4, caches per location /
-  selection, merges rows/totals (averages and ratios recomputed, null at zero
-  denominators) and propagates `partial`/`truncated` — one failed location call
-  never becomes a complete total. Responses add additive `appliedLocations`.
+  fans out one vendor call per location, strictly bounded to **4 concurrent**
+  calls (`mapWithConcurrency(..., SWIFTPOS_REPORT_CONCURRENCY, ...)` in
+  `sales/summary`, `dashboard/covers` and `dashboard/live-staff`), caches per
+  location / selection, merges rows/totals (averages and ratios recomputed,
+  null at zero denominators) and propagates `partial`/`truncated` — one failed
+  location call never becomes a complete total. Responses add additive
+  `appliedLocations`.
 - **Widget scope.** `SWIFTPOS_SALES` and `SALES_PACE` scope sales by the
   selection while the budget stays venue-wide (`SALES: <locations> · BUDGET:
   VENUE-WIDE (NO PER-LOCATION BUDGET)`); `COVERS` scopes POS covers while local

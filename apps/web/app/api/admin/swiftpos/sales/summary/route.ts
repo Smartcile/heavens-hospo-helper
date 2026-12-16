@@ -33,10 +33,15 @@ import {
 import {
   mergeGroupedSalesCalls,
   parseLocationFilterParams,
+  restrictGroupedSalesToLocations,
   type LocationCallFailure,
   type MergedGroupedSales,
 } from '@/lib/swiftpos-location-filter'
-import { venueSwiftPosLocations } from '@/lib/swiftpos-location-filter.server'
+import {
+  venueConfiguredLocationIds,
+  venueSwiftPosLocations,
+} from '@/lib/swiftpos-location-filter.server'
+import { SWIFTPOS_REPORT_CONCURRENCY, mapWithConcurrency } from '@/lib/swiftpos-multi'
 import type {
   SwiftPosGroupedSalesRow,
   SwiftPosGroupedSalesTotals,
@@ -187,6 +192,7 @@ export async function GET(req: NextRequest) {
   const paceRequested = req.nextUrl.searchParams.get('pace') === '1'
   const fingerprint = resolved.context.fingerprint
   // Configured venue locations only (#443): empty config = all lookup locations.
+  const configuredLocationIds = venueConfiguredLocationIds(venue)
   const locationOptions = venueSwiftPosLocations(venue).map((option) => ({
     id: option.id,
     name: option.name,
@@ -227,16 +233,19 @@ export async function GET(req: NextRequest) {
       return runCachedGrouped({ query: args.query, run: () => args.run(null) })
     }
     // One vendor call per selected location (cached per location so another
-    // selection reuses the per-location vendor read), merged with partial /
-    // truncated propagation — one failed call is never a complete total.
-    const perLocation = await Promise.all(
-      appliedLocations.map(async (location) => ({
+    // selection reuses the per-location vendor read), capped at 4 concurrent
+    // calls and merged with partial / truncated propagation — one failed call
+    // is never a complete total.
+    const perLocation = await mapWithConcurrency(
+      appliedLocations,
+      SWIFTPOS_REPORT_CONCURRENCY,
+      async (location) => ({
         ...(await runCachedGrouped({
           query: { ...args.query, location },
           run: () => args.run(location),
         })),
         location,
-      })),
+      }),
     )
     const merged = mergeGroupedSalesCalls(perLocation.map((entry) => entry.result))
     return {
@@ -255,17 +264,18 @@ export async function GET(req: NextRequest) {
     const loaded = await locationLoad
     const { result, fetchedAt } = loaded
     if (!result.ok) return failureResponse(base, result)
+    const scoped = restrictGroupedSalesToLocations(result, configuredLocationIds)
     return json({
       state: 'OK',
       ...base,
       fetchedAt: new Date(fetchedAt).toISOString(),
       cached: loaded.cached,
-      rows: result.rows,
-      totals: result.totals,
+      rows: scoped.rows,
+      totals: scoped.totals,
       locationOptions,
-      truncated: result.truncated,
-      partial: result.partial,
-      complete: result.complete,
+      truncated: scoped.truncated,
+      partial: scoped.partial,
+      complete: scoped.complete,
     })
   }
 
@@ -325,11 +335,12 @@ export async function GET(req: NextRequest) {
   let locationPartial = false
   let locationComplete = true
   if (locResult.ok) {
-    rows = locResult.rows
-    totals = locResult.totals
-    truncated = locResult.truncated
-    locationPartial = locResult.partial
-    locationComplete = locResult.complete
+    const scoped = restrictGroupedSalesToLocations(locResult, configuredLocationIds)
+    rows = scoped.rows
+    totals = scoped.totals
+    truncated = scoped.truncated
+    locationPartial = scoped.partial
+    locationComplete = scoped.complete
   } else if (hrResult.ok) {
     // One half unavailable → PARTIAL with the available half: hourly totals
     // are the vendor full-set totals for the same day.

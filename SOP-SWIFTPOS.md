@@ -882,9 +882,15 @@ refresh.
   lookup location (legacy). `PUT /api/admin/venues/[id]` validates whole
   location numbers 1–32767 (422 on anything else; deduped/sorted).
   `GET /api/admin/dashboard/widgets` returns `swiftPosLocationOptions` limited
-  to that list; `sales/summary` `locationOptions` and the `SALES TODAY — BY
-  LOCATION` rows are limited the same way. Shared SwiftPOS venues keep their
-  own configured locations (consumer-scoped).
+  to that list; `sales/summary` `locationOptions`, rows and totals are limited
+  the same way. With a non-empty configured list and no `location=` selection,
+  out-of-config vendor rows are dropped and totals are recomputed from the kept
+  rows (a truncated vendor page marks the subset partial); an empty config
+  leaves all vendor rows/totals unchanged. The configured list scopes the
+  returned summary rows/totals even for an explicit `location=` selection (an
+  out-of-config location yields no row); `location=` params are still validated
+  1–32767 on every route. Shared SwiftPOS venues keep their own configured
+  locations (consumer-scoped).
 - **Query contract + fan-out.** Repeated `location=` params (`Location_Number`
   1–32767, deduped/sorted, max 16) are accepted on
   `GET /api/admin/swiftpos/sales/summary` (location, hour and month-to-date
@@ -892,11 +898,13 @@ refresh.
   `GET /api/admin/dashboard/live-staff` and `GET /api/admin/swiftpos/dockets`.
   Blank, non-numeric, out-of-range or over-cap values are a strict **422**
   (never silently dropped). Because SwiftDOSnet takes one location per call, a
-  multi-location selection fans out one vendor call per location (concurrency
-  4), caches per location/selection, merges rows/totals (averages and ratios
-  recomputed, null at zero denominators) and propagates `partial`/`truncated` —
-  one failed location call never becomes a complete total. Responses add
-  `appliedLocations`.
+  multi-location selection fans out one vendor call per location, strictly
+  bounded to **4 concurrent** calls (`mapWithConcurrency` with
+  `SWIFTPOS_REPORT_CONCURRENCY` in the summary, covers and live-staff
+  fan-outs), caches per location/selection, merges rows/totals (averages and
+  ratios recomputed, null at zero denominators) and propagates
+  `partial`/`truncated` — one failed location call never becomes a complete
+  total. Responses add `appliedLocations`.
 - **Scope per widget.** `SALES TODAY — BY LOCATION` and `SALES VS BUDGET` scope
   sales while the budget stays venue-wide (`SALES: <locations> · BUDGET:
   VENUE-WIDE (NO PER-LOCATION BUDGET)`); `COVERS VS BOOKINGS` scopes POS covers
@@ -910,8 +918,9 @@ refresh.
   stay unfiltered with an `OPEN DOCKETS NOT LOCATION-SCOPED` note
   (SwiftDOSnet#82 adds vendor location to `kitchen-dockets`); `DATA HEALTH` is
   connection/warehouse-wide with a `CONNECTION HEALTH — VENUE-WIDE` caption
-  when a filter is active. With no location selected the rendering is
-  unchanged.
+  when a filter is active. With no location selected and no configured location
+  list the rendering is unchanged; with a configured list the `SALES TODAY — BY
+  LOCATION` rows/totals stay limited to those locations (see above).
 
 ---
 

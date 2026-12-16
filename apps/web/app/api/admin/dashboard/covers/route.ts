@@ -36,6 +36,7 @@ import {
   type CoversCallResult,
   type LocationCallFailure,
 } from '@/lib/swiftpos-location-filter'
+import { SWIFTPOS_REPORT_CONCURRENCY, mapWithConcurrency } from '@/lib/swiftpos-multi'
 
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
@@ -249,13 +250,16 @@ export async function GET(req: NextRequest) {
         cached: loaded.cached,
       }
     }
-    // One vendor call per selected location (cached per location), merged with
-    // partial / truncated propagation — one failed call is never complete.
-    const perLocation = await Promise.all(
-      appliedLocations.map(async (location) => {
+    // One vendor call per selected location (cached per location), capped at
+    // 4 concurrent calls and merged with partial / truncated propagation — one
+    // failed call is never complete.
+    const perLocation = await mapWithConcurrency(
+      appliedLocations,
+      SWIFTPOS_REPORT_CONCURRENCY,
+      async (location) => {
         const loaded = await loadCoversForLocation(location)
         return { loaded, report: loaded.value.report, fetchedAt: loaded.value.fetchedAt }
-      }),
+      },
     )
     const calls: CoversCallResult[] = perLocation.map((entry) =>
       entry.report.ok

@@ -13,9 +13,10 @@
 
 import type { SwiftPosClerkSale, SwiftPosClerkSalesTotals } from './swiftpos'
 import type { SwiftPosLookupOption } from './swiftpos-connection'
-import type {
-  SwiftPosGroupedSalesRow,
-  SwiftPosGroupedSalesTotals,
+import {
+  sumGroupedSalesRows,
+  type SwiftPosGroupedSalesRow,
+  type SwiftPosGroupedSalesTotals,
 } from './swiftpos-grouped'
 import type { CoversRow } from './swiftpos-covers'
 import { SWIFTPOS_MAX_REPORT_CALLS, parseLocationValues } from './swiftpos-multi'
@@ -199,6 +200,55 @@ export function appendLocationParams(
   const separator = path.includes('?') ? '&' : '?'
   const query = ids.map((id) => `location=${encodeURIComponent(id)}`).join('&')
   return `${path}${separator}${query}`
+}
+
+export interface LocationScopedGroupedSales {
+  rows: SwiftPosGroupedSalesRow[]
+  totals: SwiftPosGroupedSalesTotals
+  truncated: boolean
+  partial: boolean
+  complete: boolean
+}
+
+/**
+ * Restrict unfiltered location-grouped sales rows to the venue's configured
+ * locations (#443). Empty configured ids = all lookup locations (unchanged):
+ * rows, vendor totals and flags are returned untouched. With configured ids,
+ * rows for any other location are dropped and totals are recomputed from the
+ * kept rows — the vendor all-location totals include out-of-config locations,
+ * so they must not be shown as the configured venue total. A truncated vendor
+ * row page makes the configured subset partial/incomplete.
+ */
+export function restrictGroupedSalesToLocations(
+  report: {
+    rows: readonly SwiftPosGroupedSalesRow[]
+    totals: SwiftPosGroupedSalesTotals
+    truncated: boolean
+    partial: boolean
+    complete: boolean
+  },
+  configuredIds: readonly (string | number)[],
+): LocationScopedGroupedSales {
+  const configured = normaliseLocationIdList(configuredIds)
+  if (configured.length === 0) {
+    return {
+      rows: [...report.rows],
+      totals: report.totals,
+      truncated: report.truncated,
+      partial: report.partial,
+      complete: report.complete,
+    }
+  }
+  const wanted = new Set(configured)
+  const rows = report.rows.filter((row) => wanted.has(numericLocationKey(row.key)))
+  const partial = report.partial || report.truncated
+  return {
+    rows,
+    totals: sumGroupedSalesRows(rows),
+    truncated: report.truncated,
+    partial,
+    complete: report.complete && !partial && !report.truncated,
+  }
 }
 
 // ── Per-location fan-out merge helpers ───────────────────────────────────────

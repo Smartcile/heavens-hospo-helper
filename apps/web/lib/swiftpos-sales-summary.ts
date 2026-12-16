@@ -11,6 +11,7 @@ import {
   type SwiftPosGroupedSalesTotals,
 } from './swiftpos-grouped'
 import { parseSalesPacePayload, type SalesPacePayload } from './sales-pace'
+import { normaliseAppliedLocationIds } from './swiftpos-location-filter'
 
 export type SwiftPosSalesSummaryState =
   | 'OK'
@@ -120,17 +121,6 @@ function normaliseTotals(raw: unknown): SwiftPosGroupedSalesTotals {
   }
 }
 
-function normaliseAppliedLocations(raw: unknown): number[] {
-  if (!Array.isArray(raw)) return []
-  const ids = new Set<number>()
-  for (const entry of raw) {
-    const n = typeof entry === 'number' ? entry : Number(String(entry).trim())
-    if (!Number.isSafeInteger(n) || n < 1) continue
-    ids.add(n)
-  }
-  return [...ids].sort((a, b) => a - b)
-}
-
 function normaliseLocationOptions(raw: unknown): SwiftPosLocationOption[] {
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
@@ -154,7 +144,7 @@ function normaliseView(o: Record<string, unknown>): SwiftPosSalesSummaryView {
     label: text(tradingDayRaw.label) || `TRADING DAY ${date}`,
   }
   const pace = parseSalesPacePayload(o.pace)
-  const appliedLocations = normaliseAppliedLocations(o.appliedLocations)
+  const appliedLocations = normaliseAppliedLocationIds(o.appliedLocations)
   return {
     venueId: text(o.venueId),
     venueName: text(o.venueName),

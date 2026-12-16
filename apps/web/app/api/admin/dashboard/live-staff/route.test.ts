@@ -1245,6 +1245,46 @@ describe('GET /api/admin/dashboard/live-staff location filter (#443)', () => {
     ])
   })
 
+  it('filters timeclock unmatched clerks by location for clocks-only viewers without team.staff.view', async () => {
+    withLocationData()
+    allowedKeys = new Set(['team.clocks.view'])
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'live', note: null } },
+        live: [
+          {
+            id: 51,
+            clockingGuid: 'GUID-UNMATCHED-3',
+            source: 'live',
+            clerk: '55',
+            clerkName: 'Unlinked Two',
+            clockOn: '2026-12-15 08:00:00',
+            clockOff: null,
+            breaks: [],
+          },
+          {
+            id: 52,
+            clockingGuid: 'GUID-UNMATCHED-4',
+            source: 'live',
+            clerk: '56',
+            clerkName: 'Unlinked One',
+            clockOn: '2026-12-15 08:05:00',
+            clockOff: null,
+            breaks: [],
+          },
+        ],
+      }),
+    )
+    const res = await GET(request('/api/admin/dashboard/live-staff?location=1'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(mocks.fetchLookups).toHaveBeenCalledTimes(1)
+    expect(body.timeClock.unmatchedClerks.map((clerk: { clerk: string }) => clerk.clerk)).toEqual([
+      '56',
+    ])
+    expect('unlinkedClerks' in body).toBe(false)
+  })
+
   it('returns a partial clerk-sales result when one selected location fails, never a complete total', async () => {
     withLocationData()
     mocks.fetchClerkSales.mockImplementation(

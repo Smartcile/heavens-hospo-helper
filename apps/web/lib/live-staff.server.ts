@@ -208,7 +208,9 @@ async function loadLiveStaffPos(args: {
   })
 
   const needsSales = access.pos
-  const needsLookups = access.staff
+  // Clerks also feed the timeclock unmatched-clerk location filter when a
+  // location selection is active, even without team.staff.view (#443).
+  const needsLookups = access.staff || (access.clocks && locations.length > 0)
   if (!needsSales && !needsLookups) return empty('NO_ACCESS')
 
   if (!args.resolved.ok) {
@@ -515,17 +517,20 @@ export async function loadLiveStaffDashboard(
   // immediately; never mutate the cached lookup array. When dashboard
   // locations are selected, unlinked clerks are further scoped by the venue's
   // location -> security-group map (#444) — an unmapped location shows all.
+  // Lookups are also fetched for clocks-only viewers with a location selection
+  // so timeclock unmatched clerks follow the same mapping.
+  const filterLookups = access.staff || (access.clocks && locations.length > 0)
   const unignoredLookups =
-    access.staff && Array.isArray(pos.lookups)
+    filterLookups && Array.isArray(pos.lookups)
       ? pos.lookups.filter((clerk) => {
           const key = String(clerk.clerkId ?? '').trim().toUpperCase()
           return key === '' || !ignoredKeys.has(key)
         })
-      : access.staff
+      : filterLookups
         ? pos.lookups
         : null
   const groupScopedLookups =
-    access.staff && Array.isArray(unignoredLookups) && locations.length > 0
+    filterLookups && Array.isArray(unignoredLookups) && locations.length > 0
       ? filterClerksForLocations(
           unignoredLookups,
           venue.swiftPosClerkGroupMap,
@@ -533,11 +538,11 @@ export async function loadLiveStaffDashboard(
         )
       : unignoredLookups
   const groupRestricted =
-    access.staff &&
+    filterLookups &&
     Array.isArray(unignoredLookups) &&
     Array.isArray(groupScopedLookups) &&
     groupScopedLookups.length !== unignoredLookups.length
-  const visibleLookups = groupScopedLookups
+  const visibleLookups = access.staff ? groupScopedLookups : null
 
   // Filter SwiftPOS clocks to the selected locations (vendor timeclock has no
   // location filter); untagged rows stay visible and are counted for the note.

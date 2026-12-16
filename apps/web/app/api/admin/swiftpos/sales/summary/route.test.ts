@@ -1380,6 +1380,109 @@ describe('GET /api/admin/swiftpos/sales/summary location filter (#443)', () => {
     expect(body.locationOptions).toEqual(LOOKUP_CHECK.options.locations)
   })
 
+  it('restricts unfiltered location rows and totals to the venue configured locations', async () => {
+    const outsideRow = {
+      key: '3',
+      label: 'OUTSIDE',
+      gross: 900,
+      net: 782.61,
+      gst: 117.39,
+      receipts: 9,
+      qty: 18,
+      avg: 100,
+    }
+    const vendorReport = {
+      ...REPORT,
+      rows: [...ROWS, outsideRow],
+      totals: {
+        gross: 2300,
+        net: 2000,
+        gst: 300,
+        receipts: 59,
+        qty: 118,
+        avg: 38.98,
+      },
+    }
+    mocks.prisma.venue.findUnique.mockResolvedValueOnce(
+      venue('A', { swiftPosLastCheck: LOOKUP_CHECK, swiftPosLocationIds: ['1'] }),
+    )
+    mocks.fetchGroupedSales.mockResolvedValueOnce(vendorReport)
+    let body = await (await GET(request(url))).json()
+    expect(body.state).toBe('OK')
+    expect(body.locationOptions).toEqual([{ id: '1', name: 'MAIN BAR' }])
+    expect(body.rows).toEqual([ROWS[0]])
+    expect(body.rows.some((row: { key: string }) => row.key === '3')).toBe(false)
+    expect(body.totals).toEqual({
+      gross: 1000,
+      net: 869.57,
+      gst: 130.43,
+      receipts: 40,
+      qty: 80,
+      avg: 25,
+    })
+    expect(body.complete).toBe(true)
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(1)
+
+    // Empty configuration keeps the vendor rows and totals untouched.
+    resetSwiftPosRouteCaches()
+    mocks.prisma.venue.findUnique.mockResolvedValueOnce(
+      venue('A', { swiftPosLastCheck: LOOKUP_CHECK, swiftPosLocationIds: [] }),
+    )
+    mocks.fetchGroupedSales.mockResolvedValueOnce(vendorReport)
+    body = await (await GET(request(url))).json()
+    expect(body.rows).toEqual([...ROWS, outsideRow])
+    expect(body.totals).toEqual(vendorReport.totals)
+  })
+
+  it('caps multi-location fan-out at 4 concurrent vendor calls', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    mocks.fetchGroupedSales.mockImplementation(
+      async (_connection: unknown, query: { location?: number }) => {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await Promise.resolve()
+        inFlight -= 1
+        const location = query.location ?? 1
+        return {
+          ...REPORT,
+          rows: [
+            {
+              key: String(location),
+              label: `LOC ${location}`,
+              gross: location * 10,
+              net: location * 8,
+              gst: location * 2,
+              receipts: 1,
+              qty: 1,
+              avg: location * 10,
+            },
+          ],
+          totals: {
+            gross: location * 10,
+            net: location * 8,
+            gst: location * 2,
+            receipts: 1,
+            qty: 1,
+            avg: location * 10,
+          },
+        }
+      },
+    )
+    const query = Array.from({ length: 6 }, (_, i) => `location=${i + 1}`).join('&')
+    const res = await GET(request(`${url}?${query}`))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.state).toBe('OK')
+    expect(mocks.fetchGroupedSales).toHaveBeenCalledTimes(6)
+    expect(maxInFlight).toBeLessThanOrEqual(4)
+    expect(maxInFlight).toBeGreaterThan(1)
+    expect(body.appliedLocations).toEqual([1, 2, 3, 4, 5, 6])
+    expect(body.rows).toHaveLength(6)
+    expect(body.totals.gross).toBe(210)
+  })
+
   it('marks one failed location call partial instead of returning a complete total', async () => {
     mocks.fetchGroupedSales.mockImplementation((_connection: unknown, query: { location?: number }) => {
       if (query.location === 2) return Promise.reject(new Error('connection refused'))
