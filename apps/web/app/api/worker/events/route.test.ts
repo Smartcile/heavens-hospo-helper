@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
 import { NextRequest } from 'next/server'
 
 const { prisma, getWorkerSession, workerMayManageEvents, areaVisible, guardRoomOccupancy, findSetupForVenue } =

@@ -1,5 +1,6 @@
 import type { WorkerSession } from '@hospo-ops/types'
 import { effectiveGrants } from './permissions'
+import { workerProfileAllows } from './worker-access.server'
 
 // Worker gift-card issuing is gated by the SAME access-control grants an
 // admin sets on the Staff page (ACCESS → PERFORMANCE → GIFT CARDS → ISSUE).
@@ -14,7 +15,10 @@ export async function workerMayIssueGiftCards(session: WorkerSession | null): Pr
 
   const access = await effectiveGrants(session.staffId, session.venueId)
   if (session.role === 'MANAGER' && !access.restricted) return true
-  return access.grants.includes('performance.giftcards.issue')
+  const allowed = access.grants.includes('performance.giftcards.issue')
+  if (!allowed) return false
+  // Profiles only narrow the baseline (#450).
+  return workerProfileAllows(session, 'worker.giftcards.issue')
 }
 
 /**
@@ -31,5 +35,8 @@ export async function workerMayManageGiftCards(session: WorkerSession | null): P
 
   const access = await effectiveGrants(session.staffId, session.venueId)
   if (!access.restricted) return true
-  return access.grants.includes('performance.giftcards.redeem')
+  const allowed = access.grants.includes('performance.giftcards.redeem')
+  if (!allowed) return false
+  // Profiles only narrow the baseline (#450).
+  return workerProfileAllows(session, 'worker.giftcards.issue')
 }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { normalisePlate } from '@/lib/parking'
 import { plateSubmissionError } from '@/lib/staff-parking'
 import { ftpSettingsView } from '@/lib/ftp-settings'
@@ -14,6 +15,8 @@ const areaSelect = { select: { id: true, name: true } } as const
 
 export async function GET() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.parking.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   // #424: resolve the worker's venue to the effective FTP source; fail closed
@@ -114,6 +117,8 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.parking.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const resolved = await resolveFtpContext(session.venueId)

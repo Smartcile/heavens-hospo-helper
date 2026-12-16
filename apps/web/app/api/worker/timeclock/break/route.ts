@@ -1,12 +1,15 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { recalcBreaksMinutes } from '@/lib/timeclock-breaks'
 
 // POST: start a break on the active session (409 when not clocked in or
 // already on break). PATCH: end the active break.
 export async function POST() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.timeclock.punch')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const active = await prisma.timeClock.findFirst({
@@ -32,6 +35,8 @@ export async function POST() {
 
 export async function PATCH() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.timeclock.punch')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const active = await prisma.timeClock.findFirst({

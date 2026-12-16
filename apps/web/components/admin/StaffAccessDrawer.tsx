@@ -10,8 +10,21 @@ import {
   completeGrantSet,
 } from '@/lib/permissions/registry'
 import { normaliseWorkProfile, workProfileBadgeLabel } from '@/lib/staff-profile'
+import { describeWorkerProfile } from '@/lib/worker-profiles'
+import {
+  baselineWorkerKeys,
+  intersectWorkerProfileKeys,
+} from '@/lib/worker-access'
 
 interface AccessRoleOption {
+  id: string
+  venueId: string
+  name: string
+  description?: string | null
+  permissionKeys: string[]
+}
+
+interface WorkerProfileOption {
   id: string
   venueId: string
   name: string
@@ -31,6 +44,12 @@ interface AccessData {
   roles?: AccessRoleOption[]
   /** Live per-venue custom role assignments (#451). */
   roleByVenue?: { venueId: string; roleId: string }[]
+  /** Worker-app access profiles for the staff member's venues (#450). */
+  workerProfiles?: WorkerProfileOption[]
+  /** Live per-venue worker profile assignments (#450). */
+  workerProfileByVenue?: { venueId: string; profileId: string }[]
+  /** Legacy worker baseline (role/grant) keys per venue for the preview (#450). */
+  workerBaselineKeysByVenue?: { venueId: string; keys: string[] }[]
 }
 
 interface VenueRef { id: string; name: string }
@@ -43,6 +62,8 @@ interface StaffAccessDrawerProps {
   /** The left panel's active venue; '' means ALL VENUES (read-only). */
   activeVenueId: string
   onClose: () => void
+  /** Opens the venue's WORKER PROFILES panel (#450). */
+  onOpenWorkerProfiles?: () => void
 }
 
 export function StaffAccessDrawer({
@@ -52,12 +73,14 @@ export function StaffAccessDrawer({
   venues,
   activeVenueId,
   onClose,
+  onOpenWorkerProfiles,
 }: StaffAccessDrawerProps) {
   const [data, setData] = useState<AccessData | null>(null)
   const [selectedVenueId, setSelectedVenueId] = useState(activeVenueId)
   const [keysByVenue, setKeysByVenue] = useState<Record<string, string[]>>({})
   const [roleDefaultsByVenue, setRoleDefaultsByVenue] = useState<Record<string, string[]>>({})
   const [roleByVenue, setRoleByVenue] = useState<Record<string, string>>({})
+  const [workerProfileByVenue, setWorkerProfileByVenue] = useState<Record<string, string>>({})
   const [newRoleOpen, setNewRoleOpen] = useState(false)
   const [newRoleName, setNewRoleName] = useState('')
   const [savingRole, setSavingRole] = useState(false)
@@ -90,6 +113,11 @@ export function StaffAccessDrawer({
           if (assignment.roleId) assigned[assignment.venueId] = assignment.roleId
         }
         setRoleByVenue(assigned)
+        const workerAssigned: Record<string, string> = {}
+        for (const assignment of d.workerProfileByVenue ?? []) {
+          if (assignment.profileId) workerAssigned[assignment.venueId] = assignment.profileId
+        }
+        setWorkerProfileByVenue(workerAssigned)
       })
       .catch(() => {
         if (!cancelled) setError('FAILED TO LOAD ACCESS SETTINGS')
@@ -109,10 +137,27 @@ export function StaffAccessDrawer({
   const selectedRoleId = roleByVenue[selectedVenueId] ?? ''
   const venueRoles = (data?.roles ?? []).filter((role) => role.venueId === selectedVenueId)
   const selectedRole = venueRoles.find((role) => role.id === selectedRoleId) ?? null
+  const venueWorkerProfiles = (data?.workerProfiles ?? []).filter(
+    (profile) => profile.venueId === selectedVenueId,
+  )
+  const selectedWorkerProfileId = workerProfileByVenue[selectedVenueId] ?? ''
+  const selectedWorkerProfile =
+    venueWorkerProfiles.find((profile) => profile.id === selectedWorkerProfileId) ?? null
+  const baselineKeysForVenue =
+    data?.workerBaselineKeysByVenue?.find((row) => row.venueId === selectedVenueId)?.keys ??
+    baselineWorkerKeys({
+      role: staffRole,
+      restricted: restricted && staffRole === 'MANAGER',
+      grants: selectedRole ? selectedRole.permissionKeys : activeKeys,
+    })
+  const effectiveWorkerKeys = selectedWorkerProfile
+    ? intersectWorkerProfileKeys(baselineKeysForVenue, selectedWorkerProfile)
+    : baselineKeysForVenue
   // Any live role assignment makes the account effectively restricted (even
   // at a venue where no role is assigned), mirroring effectiveGrants.
   const hasAssignedRole = Object.values(roleByVenue).some((roleId) => Boolean(roleId))
   const effectiveRestricted = restricted || (staffRole !== 'STAFF' && hasAssignedRole)
+  const adminOverride = staffRole === 'ADMIN' || (staffRole === 'MANAGER' && !effectiveRestricted)
 
   function setKeysForVenue(next: string[]) {
     setKeysByVenue((prev) => ({ ...prev, [selectedVenueId]: next }))
@@ -177,6 +222,10 @@ export function StaffAccessDrawer({
         roleId: roleByVenue[venueId] || null,
       }))
     }
+    payload.workerProfileByVenue = venueTabs.map((venueId) => ({
+      venueId,
+      profileId: workerProfileByVenue[venueId] || null,
+    }))
     const res = await fetch(`/api/admin/staff/${staffId}/permissions`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -374,6 +423,61 @@ export function StaffAccessDrawer({
               {roleError && <p className="font-mono text-xs text-danger">{roleError}</p>}
             </div>
           )}
+
+          <div className="border border-grey-mid p-4 space-y-2" aria-label="Worker app access">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">
+                WORKER APP ACCESS
+              </div>
+              {onOpenWorkerProfiles && (
+                <Button size="sm" variant="ghost" onClick={onOpenWorkerProfiles}>
+                  WORKER PROFILES
+                </Button>
+              )}
+            </div>
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              ONE PROFILE PER STAFF MEMBER PER VENUE. PROFILES ONLY NARROW THE EXISTING ROLE/GRANT
+              ACCESS FOR THE WORKER APP; ADMIN AND UNRESTRICTED MANAGERS ALWAYS KEEP FULL WORKER
+              ACCESS.
+            </p>
+            <select
+              aria-label="WORKER APP PROFILE"
+              value={selectedWorkerProfileId}
+              onChange={(e) => {
+                const value = e.target.value
+                setWorkerProfileByVenue((prev) => ({ ...prev, [selectedVenueId]: value }))
+              }}
+              className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
+            >
+              <option value="">DEFAULT — ALL ALLOWED</option>
+              {venueWorkerProfiles.map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name}
+                </option>
+              ))}
+            </select>
+            {selectedWorkerProfile ? (
+              <div className="space-y-1">
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  PROFILE: <span className="text-white">{selectedWorkerProfile.name}</span>
+                  {selectedWorkerProfile.description ? ` — ${selectedWorkerProfile.description}` : ''}
+                </p>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  PROFILE ALLOWS: <span className="text-white">{describeWorkerProfile(selectedWorkerProfile.permissionKeys)}</span>
+                </p>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  EFFECTIVE KEYS: <span className="text-white">{effectiveWorkerKeys.length}</span>
+                  {adminOverride ? ' — ADMIN / UNRESTRICTED MANAGER OVERRIDE (ALL WORKER FUNCTIONS)' : ''}
+                </p>
+              </div>
+            ) : (
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                DEFAULT — ALL ALLOWED (EXISTING ROLE/GRANT ACCESS UNCHANGED). EFFECTIVE KEYS:{' '}
+                <span className="text-white">{effectiveWorkerKeys.length}</span>
+                {adminOverride ? ' — ADMIN / UNRESTRICTED MANAGER OVERRIDE (ALL WORKER FUNCTIONS)' : ''}
+              </p>
+            )}
+          </div>
 
           <div className="flex flex-wrap gap-2">
             {PERMISSION_PRESETS.map((preset) => (

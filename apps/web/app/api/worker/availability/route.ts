@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
 import { keyOfDay } from '@/lib/date-nav'
@@ -25,6 +26,8 @@ function venueTodayKey(timezone?: string | null): string {
 // series summaries and any pending edit requests the worker has filed.
 export async function GET(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.availability.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const url = req.nextUrl
@@ -73,6 +76,8 @@ export async function GET(req: NextRequest) {
 // server-side.
 export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.availability.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = await req.json().catch(() => null) as {

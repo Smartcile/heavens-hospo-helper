@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { getTodayDate } from '@/lib/utils'
 import { checkUntrainedOnCompletion } from '@/lib/followups'
 import { reconcileSectionWork } from '@/lib/section-work.server'
@@ -21,6 +22,8 @@ interface Params {
 
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   // Stamp the completion against the venue's local calendar day.
@@ -219,6 +222,8 @@ export async function POST(req: NextRequest, { params }: Params) {
 // soft-deleted (kept for audit) so every live read must filter deletedAt.
 export async function DELETE(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const venue = await prisma.venue.findUnique({

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerMayIssueGiftCards } from '@/lib/worker-gift-access'
 import { prisma } from '@hospo-ops/db'
 import fs from 'fs'
@@ -7,6 +8,8 @@ import fs from 'fs'
 /** GET /api/worker/giftcards/[id]/pdf — the issued card's PDF for printing. */
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.giftcards.view')
+  if (guardDenied) return guardDenied
   if (!(await workerMayIssueGiftCards(session))) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }

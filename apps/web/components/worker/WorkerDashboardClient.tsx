@@ -46,12 +46,24 @@ interface DashData {
   tipsAllowed: boolean
 }
 
+interface WorkerAccessPayload {
+  allowedKeys: string[]
+  profileName?: string | null
+  isDefault?: boolean
+  isAdminOverride?: boolean
+  firstName?: string
+}
+
 export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
   const router = useRouter()
   const [data, setData] = useState<DashData | null>(null)
   const [loading, setLoading] = useState(true)
   const [view, setView] = useState<Widget>('dashboard')
   const [immersive, setImmersive] = useState(false)
+  // Worker-profile access map (#450): null = legacy default (everything today
+  // allowed, keeps old payloads/tests working). A resolved map hides the tiles
+  // and skips the fetches for screens the profile excludes.
+  const [access, setAccess] = useState<WorkerAccessPayload | null>(null)
 
   // The worker pages are rendered in an iframe. When one opens a full-screen
   // task / availability day / guide view it posts `worker-immersive`, so the
@@ -96,6 +108,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
   }
 
   async function loadTaskSummary() {
+    if (access && !access.allowedKeys.includes('worker.tasks.view')) return
     try {
       const r = await fetch('/api/worker/tasks')
       if (r.status === 401) { router.push('/w/login'); return }
@@ -122,22 +135,61 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
   }
 
   async function load() {
+    const accessR = await fetch('/api/worker/access').catch(() => ({ ok: false, status: 500 } as Response))
+    if (accessR.status === 401) { router.push('/w/login'); return }
+    let accessPayload: WorkerAccessPayload | null = null
+    if (accessR.ok) {
+      const parsed = await accessR.json().catch(() => null)
+      if (parsed && Array.isArray(parsed.allowedKeys)) {
+        accessPayload = parsed as WorkerAccessPayload
+      }
+    }
+    setAccess(accessPayload)
+    const keyAllowed = (key: string) => !accessPayload || accessPayload.allowedKeys.includes(key)
+    const firstNameFromAccess = accessPayload?.firstName ?? ''
+
     // Floor staff never request the tips payload at all.
-    const mayRequestTips = role === 'ADMIN' || role === 'MANAGER'
+    const mayRequestTips =
+      (role === 'ADMIN' || role === 'MANAGER') && keyAllowed('worker.tips.view')
+    const mayRequestCalendar = keyAllowed('worker.calendar.view') || keyAllowed('worker.shifts.view')
     const [tasksR, noticesR, calR, guidesR, pathwayR, stocktakeR, clockR, eventsR, giftCardsR, parkingR, breachAccessR, staffBreachAccessR, tipsR] = await Promise.all([
-      fetch('/api/worker/tasks'),
-      fetch('/api/worker/notices'),
-      fetch('/api/worker/calendar'),
-      fetch('/api/worker/guides'),
-      fetch('/api/worker/pathway'),
-      fetch('/api/worker/stocktake'),
-      fetch('/api/worker/timeclock/status'),
-      fetch('/api/worker/events/access'),
+      keyAllowed('worker.tasks.view')
+        ? fetch('/api/worker/tasks').catch(() => ({ ok: false, status: 500 } as Response))
+        : Promise.resolve(null),
+      keyAllowed('worker.notices.view')
+        ? fetch('/api/worker/notices').catch(() => ({ ok: false, status: 500 } as Response))
+        : Promise.resolve(null),
+      mayRequestCalendar
+        ? fetch('/api/worker/calendar').catch(() => ({ ok: false, status: 500 } as Response))
+        : Promise.resolve(null),
+      keyAllowed('worker.guides.view')
+        ? fetch('/api/worker/guides').catch(() => ({ ok: false, status: 500 } as Response))
+        : Promise.resolve(null),
+      keyAllowed('worker.guides.view')
+        ? fetch('/api/worker/pathway').catch(() => ({ ok: false, status: 500 } as Response))
+        : Promise.resolve(null),
+      keyAllowed('worker.stocktake.view')
+        ? fetch('/api/worker/stocktake').catch(() => ({ ok: false, status: 500 } as Response))
+        : Promise.resolve(null),
+      keyAllowed('worker.timeclock.view')
+        ? fetch('/api/worker/timeclock/status').catch(() => ({ ok: false, status: 500 } as Response))
+        : Promise.resolve(null),
+      keyAllowed('worker.events.view')
+        ? fetch('/api/worker/events/access').catch(() => ({ ok: false } as Response))
+        : Promise.resolve(null),
       // A failed capability check must not hang the dashboard.
-      fetch('/api/worker/giftcards/access').catch(() => ({ ok: false } as Response)),
-      fetch('/api/worker/parking/access').catch(() => ({ ok: false } as Response)),
-      fetch('/api/worker/breach-notices/access').catch(() => ({ ok: false } as Response)),
-      fetch('/api/worker/breaches/access').catch(() => ({ ok: false } as Response)),
+      keyAllowed('worker.giftcards.view')
+        ? fetch('/api/worker/giftcards/access').catch(() => ({ ok: false } as Response))
+        : Promise.resolve(null),
+      keyAllowed('worker.parking.view')
+        ? fetch('/api/worker/parking/access').catch(() => ({ ok: false } as Response))
+        : Promise.resolve(null),
+      keyAllowed('worker.breach-notices.view')
+        ? fetch('/api/worker/breach-notices/access').catch(() => ({ ok: false } as Response))
+        : Promise.resolve(null),
+      keyAllowed('worker.breaches.view')
+        ? fetch('/api/worker/breaches/access').catch(() => ({ ok: false } as Response))
+        : Promise.resolve(null),
       // Tips are never requested for floor staff. The payload is status-only
       // here; no monetary value ever reaches this screen.
       mayRequestTips
@@ -145,26 +197,32 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
         : Promise.resolve(null),
     ])
 
-    if (tasksR.status === 401) { router.push('/w/login'); return }
+    if (tasksR && tasksR.status === 401) { router.push('/w/login'); return }
 
-    const tasks = await tasksR.json()
-    const notices = await noticesR.json()
-    const cal = await calR.json()
-    const guides = await guidesR.json()
-    const pathway = pathwayR.ok ? await pathwayR.json() : { pathway: null }
-    const stocktakes = stocktakeR.ok ? await stocktakeR.json() : []
-    const clock = clockR.ok ? await clockR.json() : { isClockedIn: false }
-    const eventsAccess = eventsR.ok ? await eventsR.json() : { allowed: false }
-    const giftCardsAccess = giftCardsR.ok
+    const tasks = tasksR && tasksR.ok
+      ? await tasksR.json().catch(() => ({ tasks: [], firstName: firstNameFromAccess }))
+      : { tasks: [], firstName: firstNameFromAccess }
+    const notices = noticesR && noticesR.ok
+      ? await noticesR.json().catch(() => ({ unackedRequired: 0, items: [] }))
+      : { unackedRequired: 0, items: [] }
+    const cal = calR && calR.ok
+      ? await calR.json().catch(() => ({ shifts: [], openShiftCount: 0 }))
+      : { shifts: [], openShiftCount: 0 }
+    const guides = guidesR && guidesR.ok ? await guidesR.json().catch(() => ({ items: [] })) : { items: [] }
+    const pathway = pathwayR && pathwayR.ok ? await pathwayR.json().catch(() => ({ pathway: null })) : { pathway: null }
+    const stocktakes = stocktakeR && stocktakeR.ok ? await stocktakeR.json().catch(() => []) : []
+    const clock = clockR && clockR.ok ? await clockR.json().catch(() => ({ isClockedIn: false })) : { isClockedIn: false }
+    const eventsAccess = eventsR && eventsR.ok ? await eventsR.json().catch(() => ({ allowed: false })) : { allowed: false }
+    const giftCardsAccess = giftCardsR && giftCardsR.ok
       ? await giftCardsR.json().catch(() => ({ allowed: false }))
       : { allowed: false }
-    const parkingAccess = parkingR.ok
+    const parkingAccess = parkingR && parkingR.ok
       ? await parkingR.json().catch(() => ({ enabled: false, staffParkingEnabled: false, health: null }))
       : { enabled: false, staffParkingEnabled: false, health: null }
-    const breachAccess = breachAccessR.ok
+    const breachAccess = breachAccessR && breachAccessR.ok
       ? await breachAccessR.json().catch(() => ({ allowed: false }))
       : { allowed: false }
-    const staffBreachAccess = staffBreachAccessR.ok
+    const staffBreachAccess = staffBreachAccessR && staffBreachAccessR.ok
       ? await staffBreachAccessR.json().catch(() => ({ allowed: false, canViewAll: false }))
       : { allowed: false, canViewAll: false }
     const tipsData = tipsR && tipsR.ok ? await tipsR.json().catch(() => ({ periods: [] })) : { periods: [] }
@@ -185,7 +243,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
     const newGuides = guideItems.filter((t: { completed: boolean }) => !t.completed).length
 
     setData({
-      firstName: tasks.firstName ?? '',
+      firstName: tasks.firstName || firstNameFromAccess || '',
       tasksPending: pending,
       tasksDone: done,
       tasksTotal: progress.total,
@@ -225,9 +283,10 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
   // Keep the TASKS tile live while the dashboard is on screen (SSE, with the
   // 30 s interval as fallback), and refresh immediately when the tab becomes
   // visible or the window regains focus. Paused while a tile view is open.
+  const tasksAllowed = !access || access.allowedKeys.includes('worker.tasks.view')
   useLiveRefresh(loadTaskSummary, {
-    enabled: view === 'dashboard',
-    streamUrl: '/api/worker/tasks/live',
+    enabled: view === 'dashboard' && tasksAllowed,
+    streamUrl: tasksAllowed ? '/api/worker/tasks/live' : undefined,
   })
 
   async function handleSignOut() {
@@ -261,6 +320,9 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
   const tasksTotal = data?.tasksTotal ?? 0
   const tasksPending = data?.tasksPending ?? 0
   const allTasksDone = tasksTotal > 0 && tasksPending === 0
+
+  // Worker profile gate (#450): null = legacy default (all allowed today).
+  const keyAllowed = (key: string) => !access || access.allowedKeys.includes(key)
 
   const card = (
     title: string,
@@ -339,7 +401,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
       </div>
 
       <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {card(
+        {keyAllowed('worker.notices.view') && card(
           'NOTICES',
           data?.unackedNotices && data.unackedNotices > 0
             ? `${data.unackedNotices} UNACKNOWLEDGED`
@@ -355,7 +417,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('notices')
         )}
 
-        {card(
+        {keyAllowed('worker.tasks.view') && card(
           'TASKS',
           tasksTotal > 0
             ? `${tasksPending} PENDING · ${Math.round((tasksDone / tasksTotal) * 100)}% DONE`
@@ -369,7 +431,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('tasks')
         )}
 
-        {card(
+        {keyAllowed('worker.kitchen.view') && card(
           'KITCHEN',
           'LIVE ORDER PASS',
           <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -381,7 +443,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('kitchen')
         )}
 
-        {card(
+        {keyAllowed('worker.calendar.view') && card(
           'MY SCHEDULE',
           data && data.upcomingShifts > 0
             ? `${data.upcomingShifts} UPCOMING SHIFT${data.upcomingShifts !== 1 ? 'S' : ''}`
@@ -395,7 +457,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('calendar')
         )}
 
-        {card(
+        {keyAllowed('worker.availability.view') && card(
           'MY AVAILABILITY',
           'SET WHEN YOU CAN WORK',
           <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -407,7 +469,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('availability')
         )}
 
-        {card(
+        {keyAllowed('worker.shifts.view') && card(
           'AVAILABLE SHIFTS',
           data && data.openShifts > 0
             ? `${data.openShifts} SHIFT${data.openShifts !== 1 ? 'S' : ''} TO PICK UP`
@@ -421,7 +483,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('shifts')
         )}
 
-        {card(
+        {keyAllowed('worker.guides.view') && card(
           'MY GUIDES',
           data && data.newTraining > 0
             ? `${data.newTraining} GUIDE${data.newTraining !== 1 ? 'S' : ''} TO COMPLETE`
@@ -437,7 +499,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('guides')
         )}
 
-        {(role === 'ADMIN' || role === 'MANAGER') && card(
+        {keyAllowed('worker.training-status.view') && (role === 'ADMIN' || role === 'MANAGER') && card(
           'TRAINING STATUS',
           'STAFF TRAINING OVERVIEW',
           <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -449,7 +511,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('training-status')
         )}
 
-        {data?.tipsAllowed && card(
+        {keyAllowed('worker.tips.view') && data?.tipsAllowed && card(
           'TIPS',
           data && data.tipsTotal > 0
             ? `${data.tipsIssued}/${data.tipsTotal} ISSUED · ${data.tipsPercent}%`
@@ -463,7 +525,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('tips')
         )}
 
-        {card(
+        {keyAllowed('worker.guides.view') && card(
           'MY POINTS',
           data && data.sopCount > 0
             ? `${data.sopCount} POINTS EARNED ON YOUR TREE`
@@ -477,7 +539,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('guides')
         )}
 
-        {card(
+        {keyAllowed('worker.help.view') && card(
           'HEAVENLY HELP',
           'HOW TO USE THE APP',
           <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -489,7 +551,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('help')
         )}
 
-        {card(
+        {keyAllowed('worker.floorplan.view') && card(
           'FLOOR PLAN',
           'VENUE LAYOUT',
           <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -501,7 +563,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('floorplan')
         )}
 
-        {card(
+        {keyAllowed('worker.stocktake.view') && card(
           'STOCKTAKE',
           data && data.pendingStocktakes > 0
             ? `${data.pendingStocktakes} STOCKTAKE${data.pendingStocktakes !== 1 ? 'S' : ''} TO COMPLETE`
@@ -515,7 +577,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('stocktake')
         )}
 
-        {card(
+        {keyAllowed('worker.deliveries.view') && card(
           'DELIVERIES',
           'GOODS IN & TEMPERATURES',
           <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -527,7 +589,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('deliveries')
         )}
 
-        {data?.parkingAllowed && card(
+        {keyAllowed('worker.parking.view') && data?.parkingAllowed && card(
           'PARKING',
           data.parkingWarning
             ? 'SERVICE WARNING — LAST CHECK FAILED'
@@ -543,7 +605,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('parking')
         )}
 
-        {data?.breachesAllowed && card(
+        {keyAllowed('worker.breach-notices.view') && data?.breachesAllowed && card(
           'BREACH NOTICES',
           'HAND IN A PARKING OR INFRINGEMENT NOTICE',
           <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -555,7 +617,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('breach-notices')
         )}
 
-        {data?.staffBreachesAllowed && card(
+        {keyAllowed('worker.breaches.view') && data?.staffBreachesAllowed && card(
           'STAFF BREACHES',
           data.staffBreachesViewAll ? 'CONDUCT REGISTER' : 'BREACHES RECORDED AGAINST YOU',
           <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -567,7 +629,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('breaches')
         )}
 
-        {card(
+        {keyAllowed('worker.timeclock.view') && card(
           'TIME CLOCK',
           data?.isClockedIn ? 'YOU ARE CLOCKED IN' : 'CLOCK IN / OUT',
           <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -579,7 +641,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('timeclock')
         )}
 
-        {data?.giftcardsAllowed && card(
+        {keyAllowed('worker.giftcards.view') && data?.giftcardsAllowed && card(
           'GIFT CARDS',
           'ISSUE A CARD',
           <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -591,7 +653,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           () => openView('giftcards')
         )}
 
-        {data?.eventsAllowed && card(
+        {keyAllowed('worker.events.view') && data?.eventsAllowed && card(
           'EVENTS',
           'BUILD & EDIT BEOS',
           <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">

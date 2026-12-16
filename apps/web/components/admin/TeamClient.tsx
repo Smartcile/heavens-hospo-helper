@@ -28,6 +28,7 @@ interface TeamClientProps {
   canManageMeetings?: boolean
   canViewLicences?: boolean
   canEditLicences?: boolean
+  canManageWorkerProfiles?: boolean
 }
 
 export function TeamClient({
@@ -43,6 +44,7 @@ export function TeamClient({
   canManageMeetings = false,
   canViewLicences = false,
   canEditLicences = false,
+  canManageWorkerProfiles = false,
 }: TeamClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -73,6 +75,7 @@ export function TeamClient({
             {...venueProps}
             canViewLicences={canViewLicences}
             canEditLicences={canEditLicences}
+            canManageWorkerProfiles={canManageWorkerProfiles}
           />
         )}
         {tab === 'licences' && (

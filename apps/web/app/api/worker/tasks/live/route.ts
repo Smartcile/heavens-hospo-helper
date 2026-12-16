@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { getTaskLiveHub } from '@/lib/task-live.server'
 
 // Long-lived streaming response: Node runtime (Prisma), no caching, no
@@ -13,6 +14,8 @@ const HEARTBEAT_MS = 15_000
 
 export async function GET(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const hub = getTaskLiveHub()

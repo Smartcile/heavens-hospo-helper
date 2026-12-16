@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerNoticeAccess } from '@/lib/worker-notice-access.server'
 import {
   materialiseStaffEventInvites,
@@ -21,6 +22,8 @@ interface Params {
  */
 export async function POST(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.notices.manage')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const access = await workerNoticeAccess(session)

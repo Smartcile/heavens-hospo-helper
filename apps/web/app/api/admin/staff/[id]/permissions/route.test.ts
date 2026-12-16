@@ -6,7 +6,9 @@ const mocks = vi.hoisted(() => {
     staff: { findUnique: vi.fn(), update: vi.fn() },
     staffPermission: { deleteMany: vi.fn(), createMany: vi.fn() },
     staffAccessRole: { upsert: vi.fn(), updateMany: vi.fn() },
+    staffWorkerProfile: { upsert: vi.fn(), updateMany: vi.fn() },
     accessRole: { findMany: vi.fn() },
+    workerProfile: { findMany: vi.fn() },
     $transaction: vi.fn(),
   }
   return { prisma, getServerSession: vi.fn() }
@@ -50,7 +52,10 @@ beforeEach(() => {
   mocks.prisma.staffPermission.createMany.mockResolvedValue({ count: 1 })
   mocks.prisma.staffAccessRole.upsert.mockResolvedValue({})
   mocks.prisma.staffAccessRole.updateMany.mockResolvedValue({ count: 1 })
+  mocks.prisma.staffWorkerProfile.upsert.mockResolvedValue({})
+  mocks.prisma.staffWorkerProfile.updateMany.mockResolvedValue({ count: 1 })
   mocks.prisma.accessRole.findMany.mockResolvedValue([])
+  mocks.prisma.workerProfile.findMany.mockResolvedValue([])
   mocks.prisma.$transaction.mockImplementation(async (fn: (tx: typeof mocks.prisma) => unknown) =>
     fn(mocks.prisma),
   )
@@ -101,6 +106,46 @@ describe('GET /api/admin/staff/[id]/permissions', () => {
       },
     ])
     expect(body.permissions).toEqual([{ venueId: 'v1', permissionKey: 'team.staff.view' }])
+  })
+
+  it('returns worker profiles, the per-venue assignment and the baseline keys (#450)', async () => {
+    mocks.prisma.staff.findUnique.mockResolvedValue({
+      role: 'STAFF',
+      restricted: false,
+      workProfile: 'OPERATIONAL',
+      venueId: 'v1',
+      staffVenues: [],
+      permissions: [],
+      accessRoles: [],
+      workerProfileAssignments: [
+        { venueId: 'v1', profileId: 'p1', profile: { deletedAt: null, isActive: true } },
+      ],
+      positions: [],
+    })
+    mocks.prisma.workerProfile.findMany.mockResolvedValue([
+      {
+        id: 'p1',
+        venueId: 'v1',
+        name: 'TASKS ONLY',
+        description: null,
+        permissions: [{ permissionKey: 'worker.tasks.view' }],
+      },
+    ])
+    const res = await GET(getRequest(), { params: { id: 's1' } })
+    const body = await res.json()
+    expect(body.workerProfileByVenue).toEqual([{ venueId: 'v1', profileId: 'p1' }])
+    expect(body.workerProfiles).toEqual([
+      {
+        id: 'p1',
+        venueId: 'v1',
+        name: 'TASKS ONLY',
+        description: null,
+        permissionKeys: ['worker.tasks.view'],
+      },
+    ])
+    expect(body.workerBaselineKeysByVenue[0].venueId).toBe('v1')
+    expect(body.workerBaselineKeysByVenue[0].keys).toContain('worker.tasks.view')
+    expect(body.workerBaselineKeysByVenue[0].keys).not.toContain('worker.tips.view')
   })
 })
 
@@ -233,5 +278,79 @@ describe('PUT /api/admin/staff/[id]/permissions', () => {
         )
       ).status,
     ).toBe(422)
+  })
+
+  it('assigns a worker profile per venue and revives a soft-deleted row (#450)', async () => {
+    mocks.prisma.workerProfile.findMany.mockResolvedValue([{ id: 'p1', venueId: 'v1' }])
+    const res = await PUT(
+      putRequest({
+        restricted: false,
+        grants: [],
+        workerProfileByVenue: [{ venueId: 'v1', profileId: 'p1' }],
+      }),
+      { params: { id: 's1' } },
+    )
+    expect(res.status).toBe(200)
+    expect(mocks.prisma.workerProfile.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: { in: ['p1'] }, deletedAt: null, isActive: true },
+      }),
+    )
+    expect(mocks.prisma.staffWorkerProfile.upsert).toHaveBeenCalledWith({
+      where: { staffId_venueId: { staffId: 's1', venueId: 'v1' } },
+      create: { staffId: 's1', venueId: 'v1', profileId: 'p1' },
+      update: { profileId: 'p1', deletedAt: null },
+    })
+  })
+
+  it('clears a worker profile assignment by soft-deleting it (#450)', async () => {
+    const res = await PUT(
+      putRequest({
+        restricted: false,
+        grants: [],
+        workerProfileByVenue: [{ venueId: 'v1', profileId: null }],
+      }),
+      { params: { id: 's1' } },
+    )
+    expect(res.status).toBe(200)
+    expect(mocks.prisma.staffWorkerProfile.updateMany).toHaveBeenCalledWith({
+      where: { staffId: 's1', venueId: 'v1', deletedAt: null },
+      data: { deletedAt: expect.any(Date) },
+    })
+    expect(mocks.prisma.staffWorkerProfile.upsert).not.toHaveBeenCalled()
+  })
+
+  it('rejects an unknown worker profile, a foreign venue and malformed lists (#450)', async () => {
+    mocks.prisma.workerProfile.findMany.mockResolvedValue([])
+    const unknown = await PUT(
+      putRequest({ workerProfileByVenue: [{ venueId: 'v1', profileId: 'missing' }] }),
+      { params: { id: 's1' } },
+    )
+    expect(unknown.status).toBe(422)
+    expect((await unknown.json()).error).toBe('UNKNOWN PROFILE')
+    expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
+
+    const outside = await PUT(
+      putRequest({ workerProfileByVenue: [{ venueId: 'v9', profileId: 'p1' }] }),
+      { params: { id: 's1' } },
+    )
+    expect(outside.status).toBe(422)
+    expect((await outside.json()).error).toBe("PROFILE VENUE IS NOT THIS STAFF MEMBER'S VENUE")
+
+    const malformed = await PUT(putRequest({ workerProfileByVenue: 'nope' }), {
+      params: { id: 's1' },
+    })
+    expect(malformed.status).toBe(422)
+  })
+
+  it('rejects a worker profile that belongs to another venue (#450)', async () => {
+    mocks.prisma.workerProfile.findMany.mockResolvedValue([{ id: 'p1', venueId: 'v2' }])
+    const res = await PUT(
+      putRequest({ workerProfileByVenue: [{ venueId: 'v1', profileId: 'p1' }] }),
+      { params: { id: 's1' } },
+    )
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toBe('PROFILE DOES NOT BELONG TO THIS VENUE')
+    expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
   })
 })

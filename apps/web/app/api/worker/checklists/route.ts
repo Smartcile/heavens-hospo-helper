@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { normaliseOutcomes } from '@/lib/task-outcomes'
 import { normalisePushAlertAfter } from '@/lib/task-push'
 import { workerTaskAccess } from '@/lib/worker-task-access.server'
@@ -24,6 +25,8 @@ import {
 
 export async function GET() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const access = await workerTaskAccess(session)
   if (!access.canAuthor) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -116,6 +119,8 @@ export async function GET() {
 
 export async function POST(req: Request) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const access = await workerTaskAccess(session)
   if (!access.canCreateList) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

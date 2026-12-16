@@ -23,6 +23,7 @@ import {
   managerChangeDashboardWarnings,
   type ManagerChangeWarnings,
 } from '@/lib/manager-changes.server'
+import { computeWorkerPermissionReview } from '@/lib/worker-permission-review'
 
 // Data for the draggable dashboard modules that the core /api/admin/dashboard
 // payload doesn't carry: today's bookings/orders, upcoming events, open
@@ -38,7 +39,12 @@ export async function GET(req: NextRequest) {
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: { timezone: true, swiftPosLastCheck: true, swiftPosLocationIds: true },
+    select: {
+      timezone: true,
+      swiftPosLastCheck: true,
+      swiftPosLocationIds: true,
+      workerPermissionsReviewedKeys: true,
+    },
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
   // Shared dashboard SwiftPOS location filter options (#443): the venue's
@@ -236,6 +242,17 @@ export async function GET(req: NextRequest) {
     ])
   }
 
+  // New worker-permission review prompt (#450): per-venue reviewed-key state;
+  // only for a viewer with team.staff.access at the venue whose data is shown.
+  let workerPermissionReview: { unreviewedKeys: string[]; unreviewedCount: number } | null = null
+  if (await canAccessAtVenue(session, venueId, 'team.staff.access')) {
+    const review = computeWorkerPermissionReview(venue.workerPermissionsReviewedKeys ?? [])
+    workerPermissionReview = {
+      unreviewedKeys: review.unreviewedKeys,
+      unreviewedCount: review.unreviewedKeys.length,
+    }
+  }
+
   return NextResponse.json({
     date: today.toISOString().slice(0, 10),
     bookings: { count: bookingCount, next: bookings },
@@ -254,6 +271,7 @@ export async function GET(req: NextRequest) {
     ...(backupHealth ? { backupHealth } : {}),
     ...(licenceWarnings ? { licenceWarnings } : {}),
     ...(managerChangeWarnings ? { managerChangeWarnings } : {}),
+    ...(workerPermissionReview ? { workerPermissionReview } : {}),
     roomClashes,
   })
 }

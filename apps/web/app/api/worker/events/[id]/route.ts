@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerMayManageEvents } from '@/lib/worker-event-access'
 import { buildEventData, eventInclude, logEventEvent } from '@/lib/events.server'
 import { areaVisibleToVenue } from '@/lib/area-scope.server'
@@ -14,6 +15,8 @@ type Params = { params: { id: string } }
 /** GET /api/worker/events/[id] — one event for the worker's venue. */
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.events.manage')
+  if (guardDenied) return guardDenied
   if (!(await workerMayManageEvents(session))) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }
@@ -29,6 +32,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
 /** PUT /api/worker/events/[id] — edit an event for the worker's venue. */
 export async function PUT(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.events.manage')
+  if (guardDenied) return guardDenied
   if (!(await workerMayManageEvents(session))) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }

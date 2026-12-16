@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
 import { NextRequest } from 'next/server'
 
 const { getWorkerSession, workerBreachAccess, reviewBreachNotice } = vi.hoisted(() => ({

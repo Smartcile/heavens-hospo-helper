@@ -69,6 +69,16 @@ describe('content pack', () => {
     }
   })
 
+  it('documents worker access profiles and the new-permission review prompt (#450)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'worker-access-profiles')
+    expect(article?.audience).toBe('ADMIN')
+    expect(article?.bodyHtml).toContain('WORKER PROFILES')
+    expect(article?.bodyHtml).toContain('MARK REVIEWED')
+    expect(article?.bodyHtml).toContain('literal override')
+    const workerArticle = HELP_ARTICLES.find((a) => a.slug === 'worker-app')
+    expect(workerArticle?.bodyHtml).toContain('Worker access profile')
+  })
+
   it('documents the locked-days pop-up instead of UNLOCK SERIES (#264)', () => {
     const article = HELP_ARTICLES.find((a) => a.slug === 'team-roster-availability')
     expect(article?.bodyHtml).toContain('LOCKED NOW')

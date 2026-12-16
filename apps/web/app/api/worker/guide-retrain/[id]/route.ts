@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerMayAssignTraining } from '@/lib/worker-guide-access'
 import { resolveRetrainRequest } from '@/lib/guide-warnings.server'
 
@@ -9,6 +10,8 @@ import { resolveRetrainRequest } from '@/lib/guide-warnings.server'
 // the retraining); everything else needs the ASSIGN grant.
 export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = (await req.json()) as { action?: string; note?: string | null }

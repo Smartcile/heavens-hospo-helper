@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { prisma } from '@hospo-ops/db'
 import { resolvePlacedFurniture } from '@/lib/furniture-server'
 import { normaliseRoomSetupInput } from '@/lib/room-setup'
@@ -12,6 +13,8 @@ function canManage(role: string | undefined): boolean {
 
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.floorplan.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const setup = await prisma.floorPlanSetup.findFirst({
@@ -88,6 +91,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
  */
 export async function PUT(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.floorplan.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   if (!canManage(session.role)) {
     return NextResponse.json({ error: 'MANAGERS ONLY' }, { status: 403 })

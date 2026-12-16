@@ -1,4 +1,6 @@
 import { getWorkerSession } from '@/lib/worker-session'
+import { workerPageAllowed } from '@/lib/worker-access.server'
+import { WorkerAccessDenied } from '@/components/worker/WorkerAccessDenied'
 import { workerTipsAccess } from '@/lib/worker-tips-access.server'
 import { WorkerTipsClient } from '@/components/worker/WorkerTipsClient'
 
@@ -6,6 +8,9 @@ export const dynamic = 'force-dynamic'
 
 export default async function WorkerTipsPage() {
   const session = await getWorkerSession()
+  if (!(await workerPageAllowed(session, 'worker.tips.view'))) {
+    return <WorkerAccessDenied title="TIPS" />
+  }
   const access = await workerTipsAccess(session)
   if (!access.allowed) {
     return (

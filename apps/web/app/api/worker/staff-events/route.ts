@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { cleanNoticeAudiences } from '@/lib/notice-audience'
 import { validateNoticeTargets } from '@/lib/notice-audiences.server'
 import { workerNoticeAccess } from '@/lib/worker-notice-access.server'
@@ -30,6 +31,8 @@ function eventWithAudiences(
  */
 export async function GET() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.notices.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const access = await workerNoticeAccess(session)
@@ -87,6 +90,8 @@ export async function GET() {
  */
 export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.notices.manage')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const access = await workerNoticeAccess(session)

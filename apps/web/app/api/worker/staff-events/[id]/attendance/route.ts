@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { attendanceFor } from '@/lib/staff-events'
 import { canViewNoticeResponses } from '@/lib/notice-visibility'
 
@@ -13,6 +14,8 @@ interface Params {
 // role is read from the worker session and the venue is always forced.
 export async function GET(_req: Request, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.notices.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const event = await prisma.staffEvent.findFirst({

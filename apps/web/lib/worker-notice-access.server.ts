@@ -1,5 +1,6 @@
 import type { WorkerSession } from '@hospo-ops/types'
 import { effectiveGrants } from '@/lib/permissions'
+import { resolveWorkerAccessForSession } from '@/lib/worker-access.server'
 import {
   EMPTY_WORKER_NOTICE_ACCESS,
   FULL_WORKER_NOTICE_ACCESS,
@@ -16,5 +17,15 @@ export async function workerNoticeAccess(session: WorkerSession | null): Promise
   }
 
   const access = await effectiveGrants(session.staffId, session.venueId)
-  return resolveWorkerNoticeAccess(session.role, access.restricted, access.grants)
+  const result = resolveWorkerNoticeAccess(session.role, access.restricted, access.grants)
+  if (session.role === 'MANAGER' && !access.restricted) return result
+  if (!result.canView && !result.canPost && !result.canDelete) return result
+  // Profiles only narrow the baseline (#450).
+  const profile = await resolveWorkerAccessForSession(session)
+  const allowed = new Set(profile.allowedKeys)
+  return {
+    canView: result.canView && allowed.has('worker.notices.view'),
+    canPost: result.canPost && allowed.has('worker.notices.manage'),
+    canDelete: result.canDelete && allowed.has('worker.notices.manage'),
+  }
 }

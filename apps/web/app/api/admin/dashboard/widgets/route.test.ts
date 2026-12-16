@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { localDateKey } from '@/lib/weather'
+import { WORKER_PERMISSION_KEYS } from '@/lib/worker-permissions/registry'
 
 const {
   prisma,
@@ -669,5 +670,49 @@ describe('GET /api/admin/dashboard/widgets SwiftPOS location options (#443)', ()
     const res = await GET(req())
     const body = await res.json()
     expect(body.swiftPosLocationOptions).toEqual([])
+  })
+})
+
+describe('GET /api/admin/dashboard/widgets worker permission review (#450)', () => {
+  it('returns the per-venue unreviewed diff when the viewer may manage staff access', async () => {
+    prisma.venue.findUnique.mockResolvedValueOnce({
+      timezone: 'Pacific/Auckland',
+      swiftPosLastCheck: null,
+      swiftPosLocationIds: [],
+      workerPermissionsReviewedKeys: ['worker.tasks.view'],
+    })
+    const res = await GET(req())
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.workerPermissionReview.unreviewedKeys).toContain('worker.kitchen.view')
+    expect(body.workerPermissionReview.unreviewedKeys).not.toContain('worker.tasks.view')
+    expect(body.workerPermissionReview.unreviewedCount).toBe(
+      body.workerPermissionReview.unreviewedKeys.length,
+    )
+  })
+
+  it('returns an empty review list once every current key is reviewed', async () => {
+    prisma.venue.findUnique.mockResolvedValueOnce({
+      timezone: 'Pacific/Auckland',
+      swiftPosLastCheck: null,
+      swiftPosLocationIds: [],
+      workerPermissionsReviewedKeys: [...WORKER_PERMISSION_KEYS],
+    })
+    const res = await GET(req())
+    const body = await res.json()
+    expect(body.workerPermissionReview).toEqual({ unreviewedKeys: [], unreviewedCount: 0 })
+  })
+
+  it('omits the field for a viewer without team.staff.access', async () => {
+    canAccessAtVenue.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    prisma.venue.findUnique.mockResolvedValueOnce({
+      timezone: 'Pacific/Auckland',
+      swiftPosLastCheck: null,
+      swiftPosLocationIds: [],
+      workerPermissionsReviewedKeys: [],
+    })
+    const res = await GET(req())
+    const body = await res.json()
+    expect(body.workerPermissionReview).toBeUndefined()
   })
 })

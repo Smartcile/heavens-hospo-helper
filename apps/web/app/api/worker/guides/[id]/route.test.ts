@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
 
 const { db, getWorkerSession, workerGuideAccess, workerMayAssignTraining, previewGuideRetrain } = vi.hoisted(() => ({
   db: {

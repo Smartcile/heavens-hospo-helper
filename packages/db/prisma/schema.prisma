@@ -679,6 +679,12 @@ model Venue {
   staffPermissions    StaffPermission[]
   accessRoles         AccessRole[]
   staffAccessRoles    StaffAccessRole[]
+  // Worker-app access profiles (#450). Additive; profiles only narrow the
+  // existing worker role/grant baseline. `workerPermissionsReviewedKeys` is the
+  // per-venue new-key review marker for the worker-profiles panel prompt.
+  workerProfiles      WorkerProfile[]
+  workerProfileAssignments StaffWorkerProfile[]
+  workerPermissionsReviewedKeys String[] @default([])
   events              Event[]
   menuItemServes      MenuItemServe[]
   beoTemplates        BeoTemplate[]
@@ -925,6 +931,7 @@ model Staff {
   reviewedDeliveryCaptures DeliveryCapture[] @relation("DeliveryCaptureReviewedBy")
   permissions          StaffPermission[]
   accessRoles          StaffAccessRole[]
+  workerProfileAssignments StaffWorkerProfile[]
   openShiftsFilled     OpenShift[]      @relation("OpenShiftFilledBy")
   openShiftClaims      OpenShiftClaim[]
   updateConfirmations  UpdateConfirmation[]
@@ -1028,6 +1035,69 @@ model StaffAccessRole {
 
   @@unique([staffId, venueId])
   @@index([roleId])
+  @@index([venueId])
+}
+
+// Venue-owned worker-app access profile (#450): a named allow-list of
+// `worker.<area>.<fn>` keys from `lib/worker-permissions/registry.ts`. Profiles
+// only NARROW the existing worker role/grant baseline; unassigned staff keep
+// the legacy default. The unique key spans soft deletes so recreating a deleted
+// name revives the existing row in place.
+model WorkerProfile {
+  id          String   @id @default(uuid())
+  venueId     String
+  name        String // ALL CAPS
+  description String?
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
+  venue       Venue                     @relation(fields: [venueId], references: [id])
+  permissions WorkerProfilePermission[]
+  assignments StaffWorkerProfile[]
+
+  @@unique([venueId, name])
+  @@index([venueId])
+}
+
+// One allowed worker permission key on a WorkerProfile (#450). Replace-set on
+// save; removed rows are soft-deleted so re-adding the same key revives the
+// row in place (unique pair spans soft-deleted rows).
+model WorkerProfilePermission {
+  id            String    @id @default(uuid())
+  profileId     String
+  permissionKey String // e.g. "worker.tasks.view" - must exist in the worker registry
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  profile WorkerProfile @relation(fields: [profileId], references: [id])
+
+  @@unique([profileId, permissionKey])
+  @@index([profileId])
+}
+
+// One worker profile per staff member per venue (#450). A shared staff member
+// can have a different profile at each venue. Soft delete clears the assignment
+// (no row = legacy default all-allowed); unique spans soft-deleted rows so
+// re-assigning revives the same row in place.
+model StaffWorkerProfile {
+  id        String    @id @default(uuid())
+  staffId   String
+  venueId   String
+  profileId String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  staff   Staff         @relation(fields: [staffId], references: [id])
+  venue   Venue         @relation(fields: [venueId], references: [id])
+  profile WorkerProfile @relation(fields: [profileId], references: [id])
+
+  @@unique([staffId, venueId])
+  @@index([profileId])
   @@index([venueId])
 }
 

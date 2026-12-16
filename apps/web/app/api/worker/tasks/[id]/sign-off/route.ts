@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerTaskAccess } from '@/lib/worker-task-access.server'
 import { loadWorkerThreadTask, setThreadClosed, workerCanSignOff } from '@/lib/task-comments.server'
 
@@ -14,6 +15,8 @@ interface Params {
  */
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const task = await loadWorkerThreadTask(session, params.id)

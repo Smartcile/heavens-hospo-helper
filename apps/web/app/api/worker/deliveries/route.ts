@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { deliveryLineVerdict, vehicleVerdict, deliveryAlertSeverity } from '@/lib/food-safety'
 import { withEvidencePhotoCount } from '@/lib/delivery-captures'
 
@@ -9,6 +10,8 @@ import { withEvidencePhotoCount } from '@/lib/delivery-captures'
 // receiver come from the JWT — staff can only record for their own venue.
 export async function GET(_req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.deliveries.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const [deliveries, catalog, suppliers, captures] = await Promise.all([
@@ -85,6 +88,8 @@ export async function GET(_req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.deliveries.record')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = await req.json()

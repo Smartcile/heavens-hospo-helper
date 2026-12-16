@@ -1,5 +1,6 @@
 import type { WorkerSession } from '@hospo-ops/types'
 import { effectiveGrants } from './permissions'
+import { workerProfileAllows } from './worker-access.server'
 
 // Worker-side Playbook authoring mirrors the EVENTS/GIFT CARD pattern: the same
 // effective grants an admin sets on the Staff page (ACCESS → TRAINING /
@@ -28,10 +29,14 @@ export async function workerGuideAccess(session: WorkerSession | null): Promise<
     return { canEdit: true, canPublish: true }
   }
   const set = new Set(access.grants)
-  return {
-    canEdit: EDIT_KEYS.some((key) => set.has(key)),
-    canPublish: PUBLISH_KEYS.some((key) => set.has(key)),
+  const canEdit = EDIT_KEYS.some((key) => set.has(key))
+  const canPublish = PUBLISH_KEYS.some((key) => set.has(key))
+  if (!canEdit && !canPublish) return { canEdit: false, canPublish: false }
+  // Profiles only narrow the baseline (#450).
+  if (!(await workerProfileAllows(session, 'worker.guides.author'))) {
+    return { canEdit: false, canPublish: false }
   }
+  return { canEdit, canPublish }
 }
 
 /**
@@ -46,7 +51,9 @@ export async function workerMayAssignTraining(session: WorkerSession | null): Pr
   const access = await effectiveGrants(session.staffId, session.venueId)
   if (session.role === 'MANAGER' && !access.restricted) return true
   const set = new Set(access.grants)
-  return ASSIGN_KEYS.some((key) => set.has(key))
+  const allowed = ASSIGN_KEYS.some((key) => set.has(key))
+  if (!allowed) return false
+  return workerProfileAllows(session, 'worker.guides.author')
 }
 
 /**
@@ -61,5 +68,7 @@ export async function workerMayViewAllTraining(session: WorkerSession | null): P
   const access = await effectiveGrants(session.staffId, session.venueId)
   if (session.role === 'MANAGER' && !access.restricted) return true
   const set = new Set(access.grants)
-  return VIEW_KEYS.some((key) => set.has(key))
+  const allowed = VIEW_KEYS.some((key) => set.has(key))
+  if (!allowed) return false
+  return workerProfileAllows(session, 'worker.guides.view')
 }

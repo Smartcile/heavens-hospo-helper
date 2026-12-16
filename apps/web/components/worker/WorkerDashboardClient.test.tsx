@@ -471,3 +471,111 @@ describe('WorkerDashboardClient tips tile', () => {
     expect(screen.queryByText('TIPS')).toBeNull()
   })
 })
+
+describe('WorkerDashboardClient worker profile tiles (#450)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('hides tiles outside the assigned profile and skips their fetches', async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/access') {
+        return json({
+          allowedKeys: ['worker.tasks.view', 'worker.notices.view', 'worker.calendar.view'],
+          profileName: 'TASKS ONLY',
+          isDefault: false,
+          isAdminOverride: false,
+          firstName: 'ALEX',
+        })
+      }
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      if (u === '/api/worker/notices') return json({ unackedRequired: 0, items: [] })
+      if (u === '/api/worker/calendar') return json({ shifts: [], openShiftCount: 0 })
+      return json({})
+    })
+    vi.spyOn(global, 'fetch').mockImplementation(fetchMock as unknown as typeof fetch)
+
+    render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+    expect(screen.getByText('NOTICES')).toBeDefined()
+    expect(screen.getByText('MY SCHEDULE')).toBeDefined()
+
+    for (const hidden of [
+      'KITCHEN',
+      'MY AVAILABILITY',
+      'AVAILABLE SHIFTS',
+      'MY GUIDES',
+      'MY POINTS',
+      'HEAVENLY HELP',
+      'FLOOR PLAN',
+      'STOCKTAKE',
+      'DELIVERIES',
+      'TIME CLOCK',
+      'GIFT CARDS',
+      'EVENTS',
+      'PARKING',
+      'BREACH NOTICES',
+      'STAFF BREACHES',
+      'TRAINING STATUS',
+      'TIPS',
+    ]) {
+      expect(screen.queryByText(hidden)).toBeNull()
+    }
+
+    const called = fetchMock.mock.calls.map(([u]) => String(u))
+    for (const skipped of [
+      '/api/worker/guides',
+      '/api/worker/pathway',
+      '/api/worker/stocktake',
+      '/api/worker/timeclock/status',
+      '/api/worker/events/access',
+      '/api/worker/giftcards/access',
+      '/api/worker/parking/access',
+      '/api/worker/breach-notices/access',
+      '/api/worker/breaches/access',
+      '/api/worker/tips?status=1',
+    ]) {
+      expect(called).not.toContain(skipped)
+    }
+  })
+
+  it('skips the tasks fetch and live poll when the profile excludes tasks and still greets the worker', async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/access') {
+        return json({
+          allowedKeys: ['worker.notices.view'],
+          profileName: 'NOTICES ONLY',
+          isDefault: false,
+          isAdminOverride: false,
+          firstName: 'ALEX',
+        })
+      }
+      if (u === '/api/worker/notices') return json({ unackedRequired: 0, items: [] })
+      return json({})
+    })
+    vi.spyOn(global, 'fetch').mockImplementation(fetchMock as unknown as typeof fetch)
+
+    render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('NOTICES')).toBeDefined())
+    expect(screen.getByText(/ALEX/)).toBeDefined()
+    expect(screen.queryByText('TASKS')).toBeNull()
+    expect(fetchMock.mock.calls.map(([u]) => String(u))).not.toContain('/api/worker/tasks')
+  })
+
+  it('keeps every tile when the access payload has no worker profile restriction (legacy default)', async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/access') return json({})
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      return json({})
+    })
+    vi.spyOn(global, 'fetch').mockImplementation(fetchMock as unknown as typeof fetch)
+
+    render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+    expect(screen.getByText('KITCHEN')).toBeDefined()
+    expect(screen.getByText('DELIVERIES')).toBeDefined()
+  })
+})

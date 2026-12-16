@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerBreachAccess } from '@/lib/worker-breach-access'
 import { createBreachNotice } from '@/lib/breach-notices.server'
 import { getTodayDate } from '@/lib/utils'
@@ -33,6 +34,8 @@ function shape(row: {
 /** GET /api/worker/breach-notices — own rows for staff, venue queue for managers. */
 export async function GET(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.breach-notices.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const access = await workerBreachAccess(session)
@@ -65,6 +68,8 @@ export async function GET(req: NextRequest) {
 /** POST /api/worker/breach-notices — submit a notice. */
 export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.breach-notices.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const access = await workerBreachAccess(session)

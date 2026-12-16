@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerGuideAccess, workerMayAssignTraining } from '@/lib/worker-guide-access'
 import { diffGuideContent, guideChangeSnapshot } from '@/lib/guide-change'
 import { previewGuideRetrain } from '@/lib/guide-retrain.server'
@@ -34,6 +35,8 @@ const FULL_INCLUDE = {
 // Full guide for the worker editor (managers / granted staff).
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const access = await workerGuideAccess(session)
   if (!access.canEdit) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -47,6 +50,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
 export async function PUT(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const access = await workerGuideAccess(session)
   if (!access.canEdit) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

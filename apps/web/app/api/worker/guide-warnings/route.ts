@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { prisma } from '@hospo-ops/db'
 import { guideWarningsForVenue } from '@/lib/guide-warnings.server'
 import { workerMayAssignTraining, workerMayViewAllTraining } from '@/lib/worker-guide-access'
@@ -10,6 +11,8 @@ import { operationalStaffWhere } from '@/lib/staff-profile'
 // carries the person/guide picker options when the session may mark retraining.
 export async function GET() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const [canViewAll, canAssign] = await Promise.all([

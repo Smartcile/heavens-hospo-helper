@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import type { WorkerSession } from '@hospo-ops/types'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerTaskAccess } from '@/lib/worker-task-access.server'
 import type { WorkerTaskAccess } from '@/lib/worker-task-access'
 import {
@@ -21,6 +22,8 @@ async function loadTask(
   id: string,
 ): Promise<{ error: NextResponse } | { session: WorkerSession; task: ThreadTask; access: WorkerTaskAccess }> {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.view')
+  if (guardDenied) return { error: guardDenied }
   if (!session) return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   const task = await loadWorkerThreadTask(session, id)
   if (!task) return { error: NextResponse.json({ error: 'Not found' }, { status: 404 }) }

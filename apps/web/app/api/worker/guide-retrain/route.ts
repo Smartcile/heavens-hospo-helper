@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerMayAssignTraining } from '@/lib/worker-guide-access'
 import { createRetrainRequests } from '@/lib/guide-warnings.server'
 
@@ -8,6 +9,8 @@ import { createRetrainRequests } from '@/lib/guide-warnings.server'
 // venue — a worker cannot write into another venue.
 export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   if (!(await workerMayAssignTraining(session))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

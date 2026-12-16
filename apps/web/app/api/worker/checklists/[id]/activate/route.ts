@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerTaskAccess } from '@/lib/worker-task-access.server'
 import { getTodayDate } from '@/lib/utils'
 import type { WorkerSession } from '@hospo-ops/types'
@@ -28,6 +29,8 @@ async function loadChecklist(session: WorkerSession, params: { id: string }) {
 // returns automatically the next day — no cron needed.
 export async function POST(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const access = await workerTaskAccess(session)
   if (!access.canEditList) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -46,6 +49,8 @@ export async function POST(_req: NextRequest, { params }: Params) {
 // Undo today's activation — the list falls back to its appear-from time.
 export async function DELETE(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const access = await workerTaskAccess(session)
   if (!access.canEditList) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
