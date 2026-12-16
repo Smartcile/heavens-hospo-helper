@@ -264,10 +264,20 @@ describe('DateNav', () => {
     it('marks today (via the today prop) and leaves other days unmarked', () => {
       render(<DateNav date="2026-08-20" today="2026-08-09" onChange={() => {}} />)
       fireEvent.click(screen.getByText('SELECT'))
-      expect(dayCell(9, 0).className).toContain('border-dotted')
-      expect(dayCell(9, 0).className).toContain('font-bold')
-      expect(dayCell(9, 1).className).not.toContain('border-dotted')
-      expect(dayCell(10, 0).className).not.toContain('border-dotted')
+      const cell = dayCell(9, 0)
+      expect(cell.getAttribute('aria-current')).toBe('date')
+      expect(cell.getAttribute('title')).toBe('TODAY')
+      expect(cell.className).toContain('ring-warning')
+      expect(cell.className).toContain('ring-1')
+      expect(cell.className).toContain('bg-white/10')
+      expect(cell.className).toContain('font-bold')
+      // No extra text content inside today's cell (day number only).
+      expect(cell.textContent).toBe('9')
+      expect(dayCell(9, 1).getAttribute('aria-current')).toBeNull()
+      expect(dayCell(9, 1).className).not.toContain('ring-warning')
+      expect(dayCell(10, 0).getAttribute('aria-current')).toBeNull()
+      expect(dayCell(10, 0).className).not.toContain('ring-warning')
+      expect(document.querySelectorAll('[aria-current="date"]')).toHaveLength(1)
     })
 
     it('keeps today legible when it is the selected start/end', () => {
@@ -275,7 +285,11 @@ describe('DateNav', () => {
       fireEvent.click(screen.getByText('SELECT'))
       const cell = dayCell(9, 0)
       expect(cell.classList.contains('bg-info')).toBe(true)
-      expect(cell.className).toContain('border-dotted')
+      expect(cell.className).toContain('text-black')
+      expect(cell.className).toContain('font-bold')
+      expect(cell.getAttribute('aria-current')).toBe('date')
+      expect(cell.className).toContain('ring-warning')
+      expect(cell.className).toContain('ring-2')
     })
 
     it('keeps today legible inside a selected range', () => {
@@ -290,7 +304,10 @@ describe('DateNav', () => {
       fireEvent.click(screen.getByText('SELECT'))
       const cell = dayCell(12, 0)
       expect(cell.classList.contains('bg-info/25')).toBe(true)
-      expect(cell.className).toContain('border-dotted')
+      expect(cell.classList.contains('bg-info')).toBe(false)
+      expect(cell.getAttribute('aria-current')).toBe('date')
+      expect(cell.className).toContain('ring-warning')
+      expect(cell.className).toContain('ring-2')
     })
 
     it('shows no marker when today is outside the visible months and keeps the anchor', () => {
@@ -299,18 +316,29 @@ describe('DateNav', () => {
       expect(screen.getByText('AUG 2026')).toBeTruthy()
       expect(screen.getByText('SEP 2026')).toBeTruthy()
       expect(screen.getByText('OCT 2026')).toBeTruthy()
-      expect(document.querySelectorAll('.border-dotted')).toHaveLength(0)
+      expect(document.querySelectorAll('[aria-current="date"]')).toHaveLength(0)
+      expect(document.querySelectorAll('[title="TODAY"]')).toHaveLength(0)
+      expect(document.querySelectorAll('.ring-warning')).toHaveLength(0)
     })
 
     it('marks today after browsing the anchor forward, without moving the anchor back', () => {
       render(<DateNav date="2026-08-09" today="2026-12-25" onChange={() => {}} />)
       fireEvent.click(screen.getByText('SELECT'))
-      fireEvent.click(screen.getByText('›'))
+      fireEvent.click(screen.getByLabelText('NEXT MONTH'))
+      expect(screen.getByText('SEP 2026')).toBeTruthy()
+      expect(screen.getByText('OCT 2026')).toBeTruthy()
+      expect(screen.getByText('NOV 2026')).toBeTruthy()
+      expect(document.querySelectorAll('[aria-current="date"]')).toHaveLength(0)
+      // Two more one-month steps (three total): NOV / DEC / JAN.
+      fireEvent.click(screen.getByLabelText('NEXT MONTH'))
+      fireEvent.click(screen.getByLabelText('NEXT MONTH'))
       expect(screen.getByText('NOV 2026')).toBeTruthy()
       expect(screen.getByText('DEC 2026')).toBeTruthy()
       expect(screen.getByText('JAN 2027')).toBeTruthy()
-      expect(dayCell(25, 0).className).not.toContain('border-dotted') // NOV 25
-      expect(dayCell(25, 1).className).toContain('border-dotted') // DEC 25
+      expect(dayCell(25, 0).getAttribute('aria-current')).toBeNull() // NOV 25
+      expect(dayCell(25, 1).getAttribute('aria-current')).toBe('date') // DEC 25
+      expect(dayCell(25, 1).className).toContain('ring-warning')
+      expect(dayCell(25, 2).getAttribute('aria-current')).toBeNull() // JAN 25
     })
 
     it('defaults to the device-local today when no today prop is given', () => {
@@ -319,11 +347,141 @@ describe('DateNav', () => {
         vi.setSystemTime(new Date(2026, 7, 9, 12, 0, 0))
         render(<DateNav date="2026-08-20" onChange={() => {}} />)
         fireEvent.click(screen.getByText('SELECT'))
-        expect(dayCell(9, 0).className).toContain('border-dotted')
-        expect(dayCell(9, 1).className).not.toContain('border-dotted')
+        expect(dayCell(9, 0).getAttribute('aria-current')).toBe('date')
+        expect(dayCell(9, 0).className).toContain('ring-warning')
+        expect(dayCell(9, 1).getAttribute('aria-current')).toBeNull()
       } finally {
         vi.useRealTimers()
       }
+    })
+  })
+
+  describe('popover month stepping', () => {
+    it('steps the month window one month at a time forward and back', () => {
+      render(<DateNav date="2026-08-09" onChange={() => {}} />)
+      fireEvent.click(screen.getByText('SELECT'))
+      expect(screen.getByText('AUG 2026')).toBeTruthy()
+      expect(screen.getByText('SEP 2026')).toBeTruthy()
+      expect(screen.getByText('OCT 2026')).toBeTruthy()
+
+      fireEvent.click(screen.getByLabelText('NEXT MONTH'))
+      expect(screen.queryByText('AUG 2026')).toBeNull()
+      expect(screen.getByText('SEP 2026')).toBeTruthy()
+      expect(screen.getByText('OCT 2026')).toBeTruthy()
+      expect(screen.getByText('NOV 2026')).toBeTruthy()
+
+      fireEvent.click(screen.getByLabelText('PREVIOUS MONTH'))
+      expect(screen.getByText('AUG 2026')).toBeTruthy()
+      expect(screen.getByText('SEP 2026')).toBeTruthy()
+      expect(screen.getByText('OCT 2026')).toBeTruthy()
+      expect(screen.queryByText('NOV 2026')).toBeNull()
+    })
+
+    it('labels the arrows and keeps the glyph text', () => {
+      render(<DateNav date="2026-08-09" onChange={() => {}} />)
+      fireEvent.click(screen.getByText('SELECT'))
+      const prev = screen.getByLabelText('PREVIOUS MONTH')
+      const next = screen.getByLabelText('NEXT MONTH')
+      expect(prev.textContent).toBe('‹')
+      expect(prev.getAttribute('title')).toBe('PREVIOUS MONTH')
+      expect(next.textContent).toBe('›')
+      expect(next.getAttribute('title')).toBe('NEXT MONTH')
+      expect(screen.getByTitle('PREVIOUS MONTH')).toBe(prev)
+      expect(screen.getByTitle('NEXT MONTH')).toBe(next)
+    })
+
+    it('wraps across the year boundary in both directions', () => {
+      render(<DateNav date="2026-12-15" onChange={() => {}} />)
+      fireEvent.click(screen.getByText('SELECT'))
+      const blocks = () => Array.from(document.querySelectorAll('[data-month-index]'))
+      expect(blocks()).toHaveLength(3)
+      expect(blocks()[0].textContent).toContain('DEC 2026')
+      expect(blocks()[1].textContent).toContain('JAN 2027')
+      expect(blocks()[2].textContent).toContain('FEB 2027')
+
+      fireEvent.click(screen.getByLabelText('NEXT MONTH'))
+      expect(blocks()[0].textContent).toContain('JAN 2027')
+      expect(blocks()[1].textContent).toContain('FEB 2027')
+      expect(blocks()[2].textContent).toContain('MAR 2027')
+
+      fireEvent.click(screen.getByLabelText('PREVIOUS MONTH'))
+      fireEvent.click(screen.getByLabelText('PREVIOUS MONTH'))
+      expect(blocks()[0].textContent).toContain('NOV 2026')
+      expect(blocks()[1].textContent).toContain('DEC 2026')
+      expect(blocks()[2].textContent).toContain('JAN 2027')
+    })
+  })
+
+  describe('alternating month shading', () => {
+    it('alternates the month block tints and keeps day selection/hover classes', () => {
+      render(<DateNav date="2026-08-09" onChange={() => {}} />)
+      fireEvent.click(screen.getByText('SELECT'))
+      const blocks = Array.from(document.querySelectorAll('[data-month-index]'))
+      expect(blocks).toHaveLength(3)
+      expect(blocks.map((b) => b.getAttribute('data-month-index'))).toEqual(['0', '1', '2'])
+      expect(blocks[0].className).toContain('bg-grey-dark/50')
+      expect(blocks[1].className).toContain('bg-grey-dark/20')
+      expect(blocks[2].className).toContain('bg-grey-dark/50')
+      expect(blocks[0].className).not.toContain('bg-grey-dark/20')
+      expect(blocks[1].className).not.toContain('bg-grey-dark/50')
+      // The month row lives inside a clipping/scrolling left column so narrow
+      // popovers scroll horizontally instead of painting behind the right panel.
+      const leftColumn = blocks[0].closest('.overflow-x-auto')
+      expect(leftColumn).not.toBeNull()
+      expect(leftColumn?.className).toContain('min-w-0')
+
+      // Selected day stays bg-info; a normal day keeps its muted + hover classes.
+      const selected = screen.getAllByText('9')[0]
+      expect(selected.classList.contains('bg-info')).toBe(true)
+      const normal = screen.getAllByText('14')[0]
+      expect(normal.className).toContain('hover:text-white')
+      expect(normal.className).toContain('text-grey-light')
+    })
+  })
+
+  describe('popover dismissal', () => {
+    it('closes on Escape without applying', () => {
+      const onChange = vi.fn()
+      render(<DateNav date="2026-08-09" onChange={onChange} />)
+      fireEvent.click(screen.getByText('SELECT'))
+      expect(screen.getByText('AUG 2026')).toBeTruthy()
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(screen.queryByText('AUG 2026')).toBeNull()
+      expect(onChange).not.toHaveBeenCalled()
+    })
+
+    it('closes on an outside mousedown and stays open on an inside mousedown', () => {
+      render(<DateNav date="2026-08-09" onChange={() => {}} />)
+      fireEvent.click(screen.getByText('SELECT'))
+      expect(screen.getByText('AUG 2026')).toBeTruthy()
+      fireEvent.mouseDown(screen.getByText('AUG 2026'))
+      expect(screen.getByText('AUG 2026')).toBeTruthy()
+      fireEvent.mouseDown(document.body)
+      expect(screen.queryByText('AUG 2026')).toBeNull()
+    })
+  })
+
+  describe('quick-nav year wrap', () => {
+    it('steps a December month range forward into January 2027 and back', () => {
+      const onChange = vi.fn()
+      render(
+        <DateNav
+          date="2026-12-01"
+          range={{ start: '2026-12-01', end: '2026-12-31' }}
+          onChange={onChange}
+        />,
+      )
+      expect(screen.queryByText('<< MONTH')).toBeNull()
+      fireEvent.click(screen.getByText('MONTH >'))
+      expect(onChange).toHaveBeenCalledWith('2027-01-01', {
+        start: '2027-01-01',
+        end: '2027-01-31',
+      })
+      fireEvent.click(screen.getByText('< MONTH'))
+      expect(onChange).toHaveBeenCalledWith('2026-11-01', {
+        start: '2026-11-01',
+        end: '2026-11-30',
+      })
     })
   })
 })
