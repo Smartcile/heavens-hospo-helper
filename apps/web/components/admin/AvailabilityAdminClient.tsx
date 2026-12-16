@@ -29,6 +29,16 @@ import { AvailabilityLocksModal } from '@/components/admin/AvailabilityLocksModa
 import { TimeOffToProcessModal } from '@/components/admin/TimeOffToProcessModal'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
 import { moveItem } from '@/lib/array'
+import {
+  DEFAULT_ZOOM,
+  GRID_VIEW_KEY,
+  ZOOM_LEVELS,
+  defaultFitForRange,
+  gridMetrics,
+  parseGridView,
+  stepZoom,
+  zoomLabel,
+} from '@/lib/availability-grid'
 import { describeHistoryRequest } from '@/lib/availability-history'
 import { dayRange, fillRect, fillTargets, inFillRect, toggleSelection } from '@/lib/cell-fill'
 import { useScrollRestore } from '@/lib/use-scroll-restore'
@@ -58,8 +68,6 @@ import {
 } from '@/lib/availability'
 
 const WEEKDAY = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
-const NAME_COL = 200
-const MIN_DAY_COL = 96
 
 interface AdminPosition {
   id: string
@@ -194,10 +202,15 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
   const [groupByPosition, setGroupByPosition] = useState(true)
   const [draggingGroup, setDraggingGroup] = useState<string | null>(null)
   const [overGroup, setOverGroup] = useState<string | null>(null)
+  // Grid view (FIT TO SCREEN / zoom) is a per-browser client preference.
+  const [fitToScreen, setFitToScreen] = useState(false)
+  const [zoom, setZoom] = useState(DEFAULT_ZOOM)
+  const [gridViewHydrated, setGridViewHydrated] = useState(false)
 
   const groupHeaderRefs = useRef<Map<string, HTMLElement>>(new Map())
   const groupDragRef = useRef<{ key: string; x: number; y: number; moved: boolean } | null>(null)
   const overGroupRef = useRef<string | null>(null)
+  const gridPreferenceStoredRef = useRef(false)
 
   // Drag-fill — copy one day's settings across the row.
   const [fill, setFill] = useState<{ staffId: string; from: number; to: number } | null>(null)
@@ -217,6 +230,61 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     [range],
   )
   const today = data?.today ?? localDayKey()
+  const metrics = useMemo(
+    () => gridMetrics({ dayCount: days.length, fit: fitToScreen, zoom }),
+    [days.length, fitToScreen, zoom],
+  )
+  const compact = metrics.compact
+  const showNotes = metrics.showNotes
+
+  // Hydrate the stored grid view after mount so SSR and the first paint agree.
+  // A blocked localStorage (private mode) just leaves the in-session defaults.
+  useEffect(() => {
+    try {
+      const raw = typeof window === 'undefined' ? null : window.localStorage.getItem(GRID_VIEW_KEY)
+      if (raw != null) {
+        const saved = parseGridView(raw)
+        gridPreferenceStoredRef.current = true
+        setFitToScreen(saved.fit)
+        setZoom(saved.zoom)
+      }
+    } catch {
+      // ignore — defaults apply in-session
+    }
+    setGridViewHydrated(true)
+  }, [])
+
+  // First visit: long ranges (more than two weeks) open fitted to the screen.
+  // Once the user toggles FIT or zooms, the stored preference wins.
+  useEffect(() => {
+    if (!gridViewHydrated || gridPreferenceStoredRef.current) return
+    setFitToScreen(defaultFitForRange(days.length))
+  }, [gridViewHydrated, days.length])
+
+  function persistGridView(next: { fit: boolean; zoom: number }) {
+    gridPreferenceStoredRef.current = true
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(GRID_VIEW_KEY, JSON.stringify(next))
+      }
+    } catch {
+      // Private mode can refuse storage; the in-session view still works.
+    }
+  }
+
+  function toggleFitToScreen() {
+    const next = !fitToScreen
+    setFitToScreen(next)
+    persistGridView({ fit: next, zoom })
+  }
+
+  function changeZoom(direction: 1 | -1) {
+    if (fitToScreen) return
+    const next = stepZoom(zoom, direction)
+    if (next === zoom) return
+    setZoom(next)
+    persistGridView({ fit: false, zoom: next })
+  }
 
   // A soft reload keeps the previous payload mounted (and restores scroll), so
   // a save never blanks the grid. A hard load is user navigation.
@@ -1419,35 +1487,89 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
               type="button"
               data-fill-col={di}
               onClick={(e) => onCellClick(e, s.id, d)}
-              className={`group/day relative border-b border-r border-grey-mid min-h-[64px] p-1.5 text-left hover:bg-black/30 transition-colors flex flex-col ${entry ? '' : 'bg-black/10'} ${inFill ? 'ring-1 ring-inset ring-accent/70 bg-accent/10' : ''} ${selected ? 'ring-2 ring-inset ring-accent bg-accent/20' : ''}`}
+              className={`group/day relative border-b border-r border-grey-mid ${compact ? 'min-h-[40px] p-0.5 overflow-hidden' : 'min-h-[64px] p-1.5'} text-left hover:bg-black/30 transition-colors flex flex-col ${entry ? '' : 'bg-black/10'} ${inFill ? 'ring-1 ring-inset ring-accent/70 bg-accent/10' : ''} ${selected ? 'ring-2 ring-inset ring-accent bg-accent/20' : ''}`}
             >
               {entry ? (
-                <div className="flex-1 flex flex-col min-h-0 gap-1">
-                  <AvailabilityBar
-                    windows={entry.windows}
-                    isAllDay={entry.isAllDay}
-                    type={entry.type}
-                    labelled
-                    fill
-                    series={entry.seriesId ? { endDate: entry.seriesEndDate } : null}
-                  />
-                  <div className="flex flex-wrap gap-1 items-center">
-                    {entry.lockedAt && (
+                <div className={`flex-1 flex flex-col min-h-0 ${compact ? 'gap-0.5' : 'gap-1'}`}>
+                  {compact ? (
+                    <div title={describeWindows(entry.windows, entry.isAllDay, entry.type)} className="w-full">
+                      <AvailabilityBar
+                        windows={entry.windows}
+                        isAllDay={entry.isAllDay}
+                        type={entry.type}
+                        height="h-2"
+                        labelled={false}
+                      />
+                    </div>
+                  ) : (
+                    <AvailabilityBar
+                      windows={entry.windows}
+                      isAllDay={entry.isAllDay}
+                      type={entry.type}
+                      labelled
+                      fill
+                      series={entry.seriesId ? { endDate: entry.seriesEndDate } : null}
+                    />
+                  )}
+                  <div className={`flex flex-wrap items-center ${compact ? 'gap-0.5' : 'gap-1'}`}>
+                    {entry.lockedAt && (compact ? (
+                      <span
+                        title={entry.lockedReason ? `LOCKED — ${entry.lockedReason}` : 'LOCKED BY A MANAGER'}
+                        aria-label="LOCKED"
+                        className="font-mono text-2xs uppercase leading-none text-warning"
+                      >
+                        🔒
+                      </span>
+                    ) : (
                       <span title={entry.lockedReason ?? 'LOCKED BY A MANAGER'} className="font-mono text-2xs uppercase text-warning">🔒 LOCKED</span>
-                    )}
-                    {entry.status !== 'APPROVED' && (
+                    ))}
+                    {entry.status !== 'APPROVED' && (compact ? (
+                      <span
+                        title={statusMeta(entry.status).label}
+                        aria-label={statusMeta(entry.status).label}
+                        className={`font-mono text-2xs uppercase border px-0.5 leading-none ${statusMeta(entry.status).badge}`}
+                      >
+                        {entry.status === 'PENDING' ? 'PEND' : 'DECL'}
+                      </span>
+                    ) : (
                       <span className={`font-mono text-2xs uppercase border px-1 ${statusMeta(entry.status).badge}`}>{entry.status}</span>
-                    )}
-                    {entry.declinedAt && entry.status !== 'DECLINED' && (
+                    ))}
+                    {entry.declinedAt && entry.status !== 'DECLINED' && (compact ? (
+                      <span
+                        title={`DECLINED ${formatDateDMY(localDayKey(new Date(entry.declinedAt)))}`}
+                        aria-label={`DECLINED ${formatDateDMY(localDayKey(new Date(entry.declinedAt)))}`}
+                        className="font-mono text-2xs uppercase border border-danger px-0.5 leading-none text-danger"
+                      >
+                        ↺
+                      </span>
+                    ) : (
                       <span className="font-mono text-2xs uppercase border border-danger px-1 text-danger">
                         DECLINED {formatDateDMY(localDayKey(new Date(entry.declinedAt)))}
                       </span>
-                    )}
-                    {entry.timeOff && <span className="font-mono text-2xs uppercase text-warning">TO</span>}
+                    ))}
+                    {entry.timeOff && (compact ? (
+                      <span
+                        title="TIME OFF"
+                        aria-label="TIME OFF"
+                        className="font-mono text-2xs uppercase leading-none text-warning"
+                      >
+                        TO
+                      </span>
+                    ) : (
+                      <span className="font-mono text-2xs uppercase text-warning">TO</span>
+                    ))}
                   </div>
-                  {entry.notes && (
+                  {entry.notes && (showNotes ? (
                     <p title={entry.notes} className="font-mono text-2xs uppercase text-grey-light truncate">NOTE: {entry.notes}</p>
-                  )}
+                  ) : (
+                    <span
+                      title={entry.notes}
+                      aria-label={`NOTE: ${entry.notes}`}
+                      className="font-mono text-2xs uppercase leading-none text-grey-light"
+                    >
+                      ✎
+                    </span>
+                  ))}
                 </div>
               ) : (
                 <span className="font-mono text-2xs uppercase text-grey-mid">—</span>
@@ -1460,7 +1582,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
                   onPointerUp={onFillPointerUp}
                   onPointerCancel={onFillPointerCancel}
                   onClick={(e) => e.stopPropagation()}
-                  className="absolute top-0.5 right-0.5 z-10 flex h-3.5 w-3.5 items-center justify-center border border-white/80 bg-black/70 font-mono text-2xs leading-none text-white cursor-copy opacity-0 transition-opacity group-hover/day:opacity-100"
+                  className={`absolute top-0.5 right-0.5 z-10 flex ${compact ? 'h-3 w-3' : 'h-3.5 w-3.5'} items-center justify-center border border-white/80 bg-black/70 font-mono text-2xs leading-none text-white cursor-copy opacity-0 transition-opacity group-hover/day:opacity-100`}
                   style={{ touchAction: 'none' }}
                 >
                   ⤡
@@ -1755,6 +1877,46 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
               </button>
             </>
           )}
+          <span className="ml-2 font-mono text-2xs uppercase tracking-wider text-grey-light">GRID VIEW</span>
+          <button
+            type="button"
+            onClick={toggleFitToScreen}
+            aria-pressed={fitToScreen}
+            aria-label="FIT TO SCREEN"
+            title="FIT TO SCREEN"
+            className={`font-mono text-xs uppercase px-3 py-1.5 border transition-colors ${
+              fitToScreen ? 'bg-white text-black border-white' : 'text-grey-light border-grey-mid hover:border-white hover:text-white'
+            }`}
+          >
+            FIT TO SCREEN
+          </button>
+          <button
+            type="button"
+            onClick={() => changeZoom(-1)}
+            disabled={fitToScreen || zoom <= ZOOM_LEVELS[0]}
+            aria-label="ZOOM OUT"
+            title="ZOOM OUT"
+            className="font-mono text-xs uppercase px-2 py-1.5 border border-grey-mid text-grey-light hover:border-white hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            −
+          </button>
+          <span
+            title="CURRENT GRID ZOOM"
+            aria-live="polite"
+            className="w-10 text-center font-mono text-xs uppercase text-white"
+          >
+            {zoomLabel(fitToScreen, zoom)}
+          </span>
+          <button
+            type="button"
+            onClick={() => changeZoom(1)}
+            disabled={fitToScreen || zoom >= ZOOM_LEVELS[ZOOM_LEVELS.length - 1]}
+            aria-label="ZOOM IN"
+            title="ZOOM IN"
+            className="font-mono text-xs uppercase px-2 py-1.5 border border-grey-mid text-grey-light hover:border-white hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            +
+          </button>
         </div>
         {selectMode ? (
           <p className="font-mono text-2xs uppercase text-accent">
@@ -1839,8 +2001,8 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
           <div
             className="grid"
             style={{
-              gridTemplateColumns: `${NAME_COL}px repeat(${days.length}, minmax(${MIN_DAY_COL}px, 1fr))`,
-              minWidth: NAME_COL + days.length * MIN_DAY_COL,
+              gridTemplateColumns: metrics.template,
+              minWidth: metrics.minWidth,
             }}
           >
             {/* Weather strip aligned with the day columns (#446); hidden until the venue enables it. */}
@@ -1848,8 +2010,8 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
               weather={weather}
               days={days}
               todayKey={today}
-              nameColumnWidth={NAME_COL}
-              minDayColumnWidth={MIN_DAY_COL}
+              nameColumnWidth={metrics.nameCol}
+              minDayColumnWidth={metrics.dayMin}
             />
             <div className="sticky top-0 left-0 z-30 bg-black border-b border-r border-grey-mid font-mono text-2xs uppercase text-white px-3 py-2">TEAM</div>
             {days.map((d) => {
@@ -1861,12 +2023,19 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
                   type="button"
                   onClick={() => setPinnedDay(pinned ? null : d)}
                   title={pinned ? 'CLEAR THE AVAILABLE-FIRST PIN' : 'PIN AVAILABLE STAFF FOR THIS DAY'}
-                  className={`sticky top-0 z-20 border-b border-r border-grey-mid px-2 py-2 text-left transition-colors ${
+                  className={`sticky top-0 z-20 border-b border-r border-grey-mid ${compact ? 'px-1 py-1 overflow-hidden' : 'px-2 py-2'} text-left transition-colors ${
                     pinned ? 'bg-black border-t-2 border-t-success' : d === today ? 'bg-black border-t-2 border-t-accent' : 'bg-black hover:bg-grey-dark'
                   }`}
                 >
                   <div className={`font-mono text-2xs uppercase ${pinned ? 'text-success font-bold' : 'text-white'}`}>
-                    {WEEKDAY[dobj.getUTCDay()]} {dobj.getUTCDate()}
+                    {compact ? (
+                      <>
+                        <span className="block leading-tight">{WEEKDAY[dobj.getUTCDay()]}</span>
+                        <span className="block leading-tight">{dobj.getUTCDate()}</span>
+                      </>
+                    ) : (
+                      <>{WEEKDAY[dobj.getUTCDay()]} {dobj.getUTCDate()}</>
+                    )}
                   </div>
                   {pinned && <div className="font-mono text-2xs uppercase text-success">● AVAILABLE FIRST</div>}
                   {!pinned && d === today && <div className="font-mono text-2xs uppercase text-accent">TODAY</div>}
