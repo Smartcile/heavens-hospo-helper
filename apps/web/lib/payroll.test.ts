@@ -105,6 +105,40 @@ describe('generatePayPeriod', () => {
     expect(createCalls[0][0].data).toMatchObject({ staffId: 's1', payPeriodId: 'pp1' })
   })
 
+  it('still pays a switched ADMIN_ONLY person whose sessions were worked, including on a re-close (#421)', async () => {
+    mockSettings.mockResolvedValue(null)
+    mockHolidays.mockResolvedValue([])
+    mockTimeClock.mockResolvedValue([
+      { staffId: 'switched', clockIn: baseClockIn, clockOut: baseClockOut, breaksMinutes: 0 },
+    ])
+    // Emulate the query filter: if payroll filtered staff by workProfile, the
+    // switched person would vanish from the pay run.
+    mockStaff.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
+      const rows = [
+        {
+          id: 'switched', workProfile: 'ADMIN_ONLY', hourlyRate: 25, employmentType: 'FULL_TIME',
+          taxCode: 'M', kiwiSaverRate: null, studentLoan: false, positions: [],
+        },
+      ]
+      return rows.filter((s) => !where.workProfile || s.workProfile === where.workProfile)
+    })
+
+    const first = await generatePayPeriod('pp1', 'v1', new Date('2026-07-01'), new Date('2026-07-05'))
+    expect(first).toBe(1)
+    const createMock = prisma.payrollEntry.create as unknown as ReturnType<typeof vi.fn>
+    expect(createMock).toHaveBeenCalledTimes(1)
+    expect(createMock.mock.calls[0][0].data).toMatchObject({ staffId: 'switched' })
+    expect(createMock.mock.calls[0][0].data.totalHours).toBeGreaterThan(0)
+
+    // Re-closing replaces entries: the delete must be followed by a recreate.
+    createMock.mockClear()
+    const second = await generatePayPeriod('pp1', 'v1', new Date('2026-07-01'), new Date('2026-07-05'))
+    expect(second).toBe(1)
+    expect(prisma.payrollEntry.deleteMany).toHaveBeenCalledTimes(2)
+    expect(createMock).toHaveBeenCalledTimes(1)
+    expect(createMock.mock.calls[0][0].data).toMatchObject({ staffId: 'switched' })
+  })
+
   it('pays a session at its role rate', async () => {
     mockSettings.mockResolvedValueOnce(null)
     mockHolidays.mockResolvedValueOnce([])

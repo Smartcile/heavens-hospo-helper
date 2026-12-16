@@ -6,7 +6,7 @@ const { prisma } = vi.hoisted(() => ({
     foodSafetyRecord: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     menuItem: { findFirst: vi.fn(), findMany: vi.fn() },
     supplier: { findMany: vi.fn() },
-    staff: { findMany: vi.fn() },
+    staff: { findMany: vi.fn(), findFirst: vi.fn() },
     inventoryItem: { findMany: vi.fn() },
     foodSafetyMethod: { findMany: vi.fn() },
   },
@@ -134,6 +134,36 @@ describe('createFoodSafetyRecord', () => {
     const data = prisma.foodSafetyRecord.create.mock.calls[0][0].data
     expect(data.recordedById).toBe('u9')
     expect(data.recordedByName).toBe('ACTOR NAME')
+  })
+
+  it('rejects linking an ADMIN_ONLY staff member (#421)', async () => {
+    // Emulate the query filter: an ADMIN_ONLY row is excluded by the where.
+    prisma.staff.findFirst.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
+      const rows = [{ id: 'adm', workProfile: 'ADMIN_ONLY', firstName: 'ADMIN', lastName: 'ONLY' }]
+      return rows.find((s) => s.id === where.id && (!where.workProfile || s.workProfile === where.workProfile)) ?? null
+    })
+
+    const result = await createFoodSafetyRecord({
+      venueId: 'v1',
+      input: {
+        type: 'FRIDGE_TEMP',
+        recordDate: '2026-12-10',
+        staffId: 'adm',
+        data: { fridgeName: 'F1', storageKind: 'CHILLED', temperatureC: 3 },
+      },
+      actorId: 'u9',
+      actorName: 'Actor Name',
+      defaultDate: '2026-12-15',
+    })
+
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.status).toBe(400)
+    expect(prisma.foodSafetyRecord.create).not.toHaveBeenCalled()
+    expect(prisma.staff.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'adm', workProfile: 'OPERATIONAL' }),
+      }),
+    )
   })
 })
 

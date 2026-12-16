@@ -222,7 +222,12 @@ async function venueCheck(
   }
   if (kind === 'staff') {
     return prisma.staff.findFirst({
-      where: { id, deletedAt: null, OR: [{ venueId }, { staffVenues: { some: { venueId, deletedAt: null } } }] },
+      where: {
+        id,
+        deletedAt: null,
+        ...operationalStaffWhere(),
+        OR: [{ venueId }, { staffVenues: { some: { venueId, deletedAt: null } } }],
+      },
       select: { id: true, firstName: true, lastName: true },
     })
   }

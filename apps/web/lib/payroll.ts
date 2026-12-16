@@ -1,5 +1,4 @@
 import { prisma } from '@hospo-ops/db'
-import { operationalStaffWhere } from '@/lib/staff-profile'
 import { formatDateKey } from '@/lib/scheduling'
 import { resolveStaffRate } from '@/lib/staff-rate'
 import {
@@ -101,8 +100,11 @@ export async function generatePayPeriod(
       },
       select: { staffId: true, clockIn: true, clockOut: true, breaksMinutes: true, positionId: true },
     }),
+    // Deliberately unfiltered by work profile: this is staff resolution for the
+    // pay run, not a picker. Someone switched to ADMIN_ONLY after working a
+    // period must still be paid (and survive a re-close) (#421).
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null, ...operationalStaffWhere() },
+      where: { venueId, deletedAt: null },
       select: {
         id: true,
         hourlyRate: true,

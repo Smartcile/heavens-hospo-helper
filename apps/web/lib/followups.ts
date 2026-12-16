@@ -9,6 +9,7 @@
 // which meant a competency set in the Playbook raised no follow-up at all.
 
 import { prisma } from '@hospo-ops/db'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { getTodayDate } from '@/lib/utils'
 import { isTaskDueOnDate, formatDateKey } from '@/lib/scheduling'
 import { isProgressLive } from '@/lib/task-progress'
@@ -118,7 +119,18 @@ export async function generateVenueFollowUps(venueId: string): Promise<number> {
   })
   if (tasks.length === 0) return 0
 
-  const taskIds = tasks.map((t) => t.id)
+  // #421: a task retained against a person switched to ADMIN_ONLY must not
+  // raise MISSED follow-ups or auto-assign guides.
+  const assignedIds = [...new Set(tasks.map((t) => t.assignedToStaffId).filter((id): id is string => !!id))]
+  const operationalAssignees = await prisma.staff.findMany({
+    where: { id: { in: assignedIds }, ...operationalStaffWhere() },
+    select: { id: true },
+  })
+  const operationalIds = new Set(operationalAssignees.map((s) => s.id))
+  const eligibleTasks = tasks.filter((t) => !!t.assignedToStaffId && operationalIds.has(t.assignedToStaffId))
+  if (eligibleTasks.length === 0) return 0
+
+  const taskIds = eligibleTasks.map((t) => t.id)
   const [completions, inProgress, multiDayLinks, pushes] = await Promise.all([
     prisma.taskCompletion.findMany({
       where: {
@@ -157,7 +169,7 @@ export async function generateVenueFollowUps(venueId: string): Promise<number> {
   const multiDayTaskIds = new Set(multiDayLinks.map((l) => l.taskId))
 
   let created = 0
-  for (const task of tasks) {
+  for (const task of eligibleTasks) {
     const staffId = task.assignedToStaffId!
     const createdDay = formatDateKey(task.createdAt)
     const multiDay = multiDayTaskIds.has(task.id)
