@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 
 import { AvailabilityAdminClient } from '@/components/admin/AvailabilityAdminClient'
 import { DEFAULT_AVAILABILITY_PRESET_SECTIONS } from '@/lib/availability'
+import { GRID_VIEW_KEY } from '@/lib/availability-grid'
 import { formatDateDMY, formatDateDayDMY, localDayKey, mondayOf, shiftDay } from '@/lib/date-nav'
 
 const monday = mondayOf(localDayKey())
@@ -56,6 +57,7 @@ describe('AvailabilityAdminClient', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint
+    localStorage.clear()
   })
 
   it('lists pending people and confirms a declaration by id', async () => {
@@ -177,6 +179,14 @@ describe('AvailabilityAdminClient', () => {
     expect(cells[1].textContent).toContain('12°/21°C')
     expect(cells[2].textContent).toContain('13°/22°C')
     expect(cells[3].textContent).toContain('—')
+
+    // #447: the strip follows the active grid metrics — FIT narrows the team
+    // column to 160px and the day floor to 18px, and the strip must match.
+    fireEvent.click(screen.getByRole('button', { name: 'FIT TO SCREEN' }))
+    expect(grid.style.gridTemplateColumns).toBe('160px repeat(7, minmax(18px, 1fr))')
+    expect(grid.style.minWidth).toBe('286px')
+    expect(stripGrid.style.gridTemplateColumns).toBe(grid.style.gridTemplateColumns)
+    expect(stripGrid.style.minWidth).toBe(grid.style.minWidth)
   })
 
   it('warns that an edit request removes time off (#266)', async () => {
@@ -1792,7 +1802,10 @@ describe('AvailabilityAdminClient', () => {
 })
 
 describe('AvailabilityAdminClient overlap confirmation (#264)', () => {
-  afterEach(() => { vi.restoreAllMocks() })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+  })
 
   it('shows the 409 conflict and re-sends the plan with MERGE', async () => {
     let posts = 0
@@ -1907,5 +1920,294 @@ describe('AvailabilityAdminClient overlap confirmation (#264)', () => {
       const takeOver = JSON.parse((postCalls[3][1] as RequestInit).body as string)
       expect(takeOver).toMatchObject({ confirmOverlap: true, overlapAction: 'KEEP_BOTH' })
     })
+  })
+})
+
+describe('AvailabilityAdminClient grid view (#447)', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint
+    localStorage.clear()
+  })
+
+  const gridEntry = (overrides: Record<string, unknown> = {}) => ({
+    id: 'e1', staffId: 'st1', date: monday, type: 'AVAILABLE', isAllDay: true,
+    startTime: null, endTime: null, windows: [], status: 'APPROVED', timeOff: false,
+    notes: null, reason: null, reviewNote: null, seriesId: null, seriesEndDate: null,
+    lockedAt: null, lockedById: null, lockedReason: null, declinedAt: null,
+    leaveProcessedAt: null, leaveProcessedById: null, leaveProcessedNote: null,
+    ...overrides,
+  })
+
+  const gridData = (entries: unknown[] = []) => ({
+    ...data,
+    entries,
+    queue: { pending: [], requests: [] },
+  })
+
+  function mockGridFetch(entries: unknown[] = []) {
+    return vi.spyOn(global, 'fetch').mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === 'POST') return { ok: true, status: 200, json: async () => ({ success: true }) } as Response
+      return { ok: true, status: 200, json: async () => gridData(entries) } as Response
+    })
+  }
+
+  async function renderGrid(entries: unknown[] = []) {
+    const spy = mockGridFetch(entries)
+    const utils = render(<AvailabilityAdminClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findAllByText('TAYLOR REED')
+    return { ...utils, spy }
+  }
+
+  function gridOf(container: HTMLElement): HTMLElement | null {
+    const scroller = container.querySelector('[data-scroll-key="availability-grid"]') as HTMLElement | null
+    return (scroller?.querySelector('.grid') as HTMLElement | null) ?? null
+  }
+
+  function fitButton(): HTMLButtonElement {
+    return screen.getByRole('button', { name: 'FIT TO SCREEN' }) as HTMLButtonElement
+  }
+
+  function zoomOutButton(): HTMLButtonElement {
+    return screen.getByRole('button', { name: 'ZOOM OUT' }) as HTMLButtonElement
+  }
+
+  function zoomInButton(): HTMLButtonElement {
+    return screen.getByRole('button', { name: 'ZOOM IN' }) as HTMLButtonElement
+  }
+
+  function zoomReadout(): string {
+    return screen.getByTitle('CURRENT GRID ZOOM').textContent ?? ''
+  }
+
+  it('defaults to 100% fixed columns with FIT off and notes visible', async () => {
+    const { container } = await renderGrid([gridEntry({ notes: 'SCHOOL PICKUP' })])
+    const grid = gridOf(container) as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('200px repeat(7, minmax(96px, 1fr))')
+    expect(grid.style.minWidth).toBe('872px')
+    expect(fitButton().getAttribute('aria-pressed')).toBe('false')
+    expect(zoomReadout()).toBe('100%')
+    expect(zoomOutButton().disabled).toBe(false)
+    expect(zoomInButton().disabled).toBe(false)
+    expect(screen.getByText('NOTE: SCHOOL PICKUP')).toBeDefined()
+    expect(screen.queryByLabelText('NOTE: SCHOOL PICKUP')).toBeNull()
+  })
+
+  it('FIT TO SCREEN fits the columns, hides notes behind a marker and toggles back', async () => {
+    const { container } = await renderGrid([gridEntry({ notes: 'SCHOOL PICKUP' })])
+    fireEvent.click(fitButton())
+
+    expect(fitButton().getAttribute('aria-pressed')).toBe('true')
+    expect(zoomReadout()).toBe('FIT')
+    let grid = gridOf(container) as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('160px repeat(7, minmax(18px, 1fr))')
+    expect(grid.style.minWidth).toBe('286px')
+    expect(screen.queryByText('NOTE: SCHOOL PICKUP')).toBeNull()
+    const marker = screen.getByLabelText('NOTE: SCHOOL PICKUP')
+    expect(marker.getAttribute('title')).toBe('SCHOOL PICKUP')
+
+    // A compact cell still opens the day editor.
+    const cell = container.querySelectorAll('[data-fill-col]')[0]
+    fireEvent.click(cell)
+    expect(await screen.findByText('AVAILABILITY — TAYLOR REED')).toBeDefined()
+    fireEvent.click(screen.getByText('[ESC]'))
+    await waitFor(() => expect(screen.queryByText('AVAILABILITY — TAYLOR REED')).toBeNull())
+
+    fireEvent.click(fitButton())
+    expect(fitButton().getAttribute('aria-pressed')).toBe('false')
+    expect(zoomReadout()).toBe('100%')
+    grid = gridOf(container) as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('200px repeat(7, minmax(96px, 1fr))')
+    expect(grid.style.minWidth).toBe('872px')
+    expect(screen.getByText('NOTE: SCHOOL PICKUP')).toBeDefined()
+  })
+
+  it('zooms out to 75% hiding notes and zooms in to 125%/150% restoring them', async () => {
+    const { container } = await renderGrid([gridEntry({ notes: 'SCHOOL PICKUP' })])
+
+    fireEvent.click(zoomOutButton())
+    expect(zoomReadout()).toBe('75%')
+    let grid = gridOf(container) as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('200px repeat(7, minmax(72px, 1fr))')
+    expect(grid.style.minWidth).toBe('704px')
+    expect(screen.queryByText('NOTE: SCHOOL PICKUP')).toBeNull()
+    expect(screen.getByLabelText('NOTE: SCHOOL PICKUP')).toBeDefined()
+
+    fireEvent.click(zoomInButton())
+    expect(zoomReadout()).toBe('100%')
+    expect(screen.getByText('NOTE: SCHOOL PICKUP')).toBeDefined()
+
+    fireEvent.click(zoomInButton())
+    expect(zoomReadout()).toBe('125%')
+    grid = gridOf(container) as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('200px repeat(7, minmax(120px, 1fr))')
+    expect(grid.style.minWidth).toBe('1040px')
+    expect(screen.getByText('NOTE: SCHOOL PICKUP')).toBeDefined()
+
+    fireEvent.click(zoomInButton())
+    expect(zoomReadout()).toBe('150%')
+    expect(zoomInButton().disabled).toBe(true)
+    expect(zoomOutButton().disabled).toBe(false)
+    grid = gridOf(container) as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('200px repeat(7, minmax(144px, 1fr))')
+  })
+
+  it('disables ZOOM OUT at the 50% floor', async () => {
+    const { container } = await renderGrid()
+    fireEvent.click(zoomOutButton())
+    fireEvent.click(zoomOutButton())
+    expect(zoomReadout()).toBe('50%')
+    expect(zoomOutButton().disabled).toBe(true)
+    expect(zoomInButton().disabled).toBe(false)
+    const grid = gridOf(container) as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('200px repeat(7, minmax(48px, 1fr))')
+    expect(grid.style.minWidth).toBe('536px')
+  })
+
+  it('disables zoom while FIT is on and restores the last zoom when FIT turns off', async () => {
+    const { container } = await renderGrid()
+    fireEvent.click(zoomOutButton())
+    expect(zoomReadout()).toBe('75%')
+
+    fireEvent.click(fitButton())
+    expect(fitButton().getAttribute('aria-pressed')).toBe('true')
+    expect(zoomReadout()).toBe('FIT')
+    expect(zoomOutButton().disabled).toBe(true)
+    expect(zoomInButton().disabled).toBe(true)
+    fireEvent.click(zoomInButton())
+    expect(zoomReadout()).toBe('FIT')
+
+    fireEvent.click(fitButton())
+    expect(fitButton().getAttribute('aria-pressed')).toBe('false')
+    expect(zoomReadout()).toBe('75%')
+    const grid = gridOf(container) as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('200px repeat(7, minmax(72px, 1fr))')
+  })
+
+  it('hydrates a stored FIT preference on mount', async () => {
+    localStorage.setItem(GRID_VIEW_KEY, JSON.stringify({ fit: true, zoom: 125 }))
+    const { container } = await renderGrid([gridEntry({ notes: 'SCHOOL PICKUP' })])
+    expect(fitButton().getAttribute('aria-pressed')).toBe('true')
+    expect(zoomReadout()).toBe('FIT')
+    const grid = gridOf(container) as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('160px repeat(7, minmax(18px, 1fr))')
+    expect(screen.queryByText('NOTE: SCHOOL PICKUP')).toBeNull()
+  })
+
+  it('hydrates a stored fixed zoom on mount', async () => {
+    localStorage.setItem(GRID_VIEW_KEY, JSON.stringify({ fit: false, zoom: 75 }))
+    const { container } = await renderGrid()
+    expect(fitButton().getAttribute('aria-pressed')).toBe('false')
+    expect(zoomReadout()).toBe('75%')
+    const grid = gridOf(container) as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('200px repeat(7, minmax(72px, 1fr))')
+  })
+
+  it('writes the grid preference on FIT and zoom changes, keeping the last zoom', async () => {
+    await renderGrid()
+    fireEvent.click(zoomOutButton())
+    expect(JSON.parse(localStorage.getItem(GRID_VIEW_KEY) ?? 'null')).toEqual({ fit: false, zoom: 75 })
+    fireEvent.click(fitButton())
+    expect(JSON.parse(localStorage.getItem(GRID_VIEW_KEY) ?? 'null')).toEqual({ fit: true, zoom: 75 })
+    fireEvent.click(fitButton())
+    expect(JSON.parse(localStorage.getItem(GRID_VIEW_KEY) ?? 'null')).toEqual({ fit: false, zoom: 75 })
+  })
+
+  it('falls back to defaults when stored grid preference is malformed', async () => {
+    localStorage.setItem(GRID_VIEW_KEY, '{not json')
+    const { container } = await renderGrid([gridEntry({ notes: 'SCHOOL PICKUP' })])
+    expect(fitButton().getAttribute('aria-pressed')).toBe('false')
+    expect(zoomReadout()).toBe('100%')
+    const grid = gridOf(container) as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('200px repeat(7, minmax(96px, 1fr))')
+    expect(screen.getByText('NOTE: SCHOOL PICKUP')).toBeDefined()
+  })
+
+  it('auto-fits a month range on first visit with empty storage', async () => {
+    const { container } = await renderGrid([gridEntry({ notes: 'SCHOOL PICKUP' })])
+    expect(fitButton().getAttribute('aria-pressed')).toBe('false')
+
+    fireEvent.click(screen.getByTitle('SELECT DATE'))
+    fireEvent.click(screen.getByRole('button', { name: 'MONTH' }))
+    fireEvent.click(screen.getByRole('button', { name: 'APPLY' }))
+
+    await waitFor(() => {
+      expect(fitButton().getAttribute('aria-pressed')).toBe('true')
+      const grid = gridOf(container)
+      expect(grid).not.toBeNull()
+      const match = (grid as HTMLElement).style.gridTemplateColumns.match(/^160px repeat\((\d+), minmax\(18px, 1fr\)\)$/)
+      expect(match).not.toBeNull()
+      expect(Number(match![1])).toBeGreaterThan(14)
+    })
+    expect(zoomReadout()).toBe('FIT')
+    expect(screen.queryByText('NOTE: SCHOOL PICKUP')).toBeNull()
+    // First visit auto-fit must not count as a stored user preference.
+    expect(localStorage.getItem(GRID_VIEW_KEY)).toBeNull()
+  })
+
+  it('keeps shift-range selection and drag-fill working in compact FIT mode', async () => {
+    const { spy } = await renderGrid([gridEntry()])
+    fireEvent.click(fitButton())
+
+    const cells = document.querySelectorAll('[data-fill-col]')
+    fireEvent.click(cells[0], { shiftKey: true })
+    expect(screen.getByText('CLEAR SELECTED (1)')).toBeDefined()
+    expect(screen.queryByText('AVAILABILITY — TAYLOR REED')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
+
+    const handle = await screen.findByTitle('DRAG TO COPY THIS DAY')
+    const target = document.querySelector('[data-fill-col="1"]') as HTMLElement
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => target })
+
+    fireEvent(handle, new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 }))
+    fireEvent(handle, new MouseEvent('pointermove', { bubbles: true, clientX: 60, clientY: 60 }))
+    fireEvent(handle, new MouseEvent('pointerup', { bubbles: true, clientX: 60, clientY: 60 }))
+
+    expect(await screen.findByText('COPY AVAILABILITY')).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: 'CONFIRM' }))
+
+    await waitFor(() => {
+      const post = spy.mock.calls.find((c) =>
+        String(c[0]).endsWith('/api/admin/availability') && (c[1] as RequestInit | undefined)?.method === 'POST')
+      expect(post).toBeDefined()
+      expect(JSON.parse((post![1] as RequestInit).body as string)).toMatchObject({
+        staffId: 'st1',
+        date: shiftDay(monday, 1),
+      })
+    })
+  })
+
+  it('uses compact badges and note marker with full wording in titles in FIT mode', async () => {
+    const declinedAt = '2026-12-04T12:00:00.000Z'
+    const declinedLabel = `DECLINED ${formatDateDMY(localDayKey(new Date(declinedAt)))}`
+    const { container } = await renderGrid([
+      gridEntry({
+        lockedAt: '2026-10-20T01:00:00.000Z',
+        lockedById: 'admin1',
+        lockedReason: 'CONFIRMED',
+        status: 'PENDING',
+        timeOff: true,
+        notes: 'SCHOOL PICKUP',
+        declinedAt,
+      }),
+    ])
+
+    fireEvent.click(fitButton())
+
+    expect(screen.queryByText('🔒 LOCKED')).toBeNull()
+    const locked = screen.getByLabelText('LOCKED')
+    expect(locked.getAttribute('title')).toBe('LOCKED — CONFIRMED')
+    expect(screen.getByLabelText('PENDING').textContent).toBe('PEND')
+    expect(screen.getByLabelText('TIME OFF').textContent).toBe('TO')
+    expect(screen.getByLabelText(declinedLabel).textContent).toBe('↺')
+    expect(screen.queryByText('NOTE: SCHOOL PICKUP')).toBeNull()
+    const marker = screen.getByLabelText('NOTE: SCHOOL PICKUP')
+    expect(marker.getAttribute('title')).toBe('SCHOOL PICKUP')
+    const grid = gridOf(container) as HTMLElement
+    expect(grid.querySelector('[title="ALL DAY"]')).not.toBeNull()
   })
 })
