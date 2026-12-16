@@ -20,10 +20,9 @@ import {
 import {
   loadSwiftPosTimeClock,
   SwiftPosTimeClockImportError,
-  SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE,
 } from '@/lib/swiftpos-timeclock.server'
 import {
-  swiftPosTimeClockAuthMessage,
+  swiftPosTimeClockFailureMessage,
   validateTimeClockRange,
   type SwiftPosTimeClockFailureResponse,
   type SwiftPosTimeClockResponse,
@@ -132,7 +131,7 @@ export async function GET(req: NextRequest) {
     if (e instanceof SwiftPosHttpError && e.status === 404) {
       const body: SwiftPosTimeClockFailureResponse = {
         state: 'NOT_AVAILABLE',
-        error: SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE,
+        error: swiftPosTimeClockFailureMessage('NOT_AVAILABLE', identity.build),
       }
       return NextResponse.json(body, { status: 200, headers: NO_STORE })
     }
@@ -140,7 +139,7 @@ export async function GET(req: NextRequest) {
       const authCode = e instanceof SwiftPosHttpError ? e.authCode : null
       const body: SwiftPosTimeClockFailureResponse = {
         state: 'AUTH_FAILED',
-        error: swiftPosTimeClockAuthMessage(authCode),
+        error: swiftPosTimeClockFailureMessage(authCode, identity.build),
         authFailed: true,
         ...(authCode ? { vendorCode: authCode } : {}),
       }

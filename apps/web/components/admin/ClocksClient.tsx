@@ -102,7 +102,9 @@ function posErrorFrom(
   if (status === 200 && (state === 'AUTH_FAILED' || body.authFailed === true)) {
     return {
       kind: 'AUTH_FAILED',
-      message: codeMessage || raw || swiftPosTimeClockAuthMessage(null),
+      // The 200 envelope carries the server's build-aware copy (#435) — prefer
+      // it over the code-only base message; fall back to the code copy.
+      message: raw || codeMessage || swiftPosTimeClockAuthMessage(null),
     }
   }
   if (status === 200 && (state === 'NOT_AVAILABLE' || state === 'UNAVAILABLE')) {

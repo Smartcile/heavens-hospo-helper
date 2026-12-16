@@ -302,7 +302,7 @@ describe('loadSwiftPosLiveStaffClocks — read-only live staff clocks (#419)', (
     const missing = await loadSwiftPosLiveStaffClocks(baseArgs())
     expect(missing.timeClock).toMatchObject({
       status: 'NOT_AVAILABLE',
-      message: SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE,
+      message: `${SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE} — SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)`,
     })
 
     mocks.fetchTimeClock.mockRejectedValueOnce(
@@ -342,12 +342,45 @@ describe('loadSwiftPosLiveStaffClocks — read-only live staff clocks (#419)', (
     expect(scoped.timeClock).toEqual({
       status: 'AUTH_FAILED',
       vendorCode: 'SCOPE_DENIED',
-      message: 'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)',
+      message:
+        'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED) — SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)',
     })
     const serialised = JSON.stringify(scoped)
     expect(serialised).not.toContain('swift-secret-host')
     expect(serialised).not.toContain('sdos_TimeClockSecretToken')
     expect(serialised).not.toContain('Forbidden')
+  })
+
+  it('names the vendor build on 404 and SCOPE_DENIED copy without leaking token or host (#435)', async () => {
+    const connection = {
+      baseUrl: 'http://swift-secret-host:5080',
+      authMode: 'TOKEN' as const,
+      authToken: 'sdos_TimeClockSecretToken',
+    }
+    mocks.resolveSwiftPosIdentity.mockResolvedValue({ ...IDENTITY_OK, build: 'V2.2.1' })
+
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(404, 'SwiftDOSnet returned 404 Not Found'),
+    )
+    const missing = await loadSwiftPosLiveStaffClocks(baseArgs({ connection }))
+    expect(missing.timeClock).toEqual({
+      status: 'NOT_AVAILABLE',
+      message: `${SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE} — BUILD V2.2.1`,
+    })
+
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden', 'SCOPE_DENIED'),
+    )
+    const scoped = await loadSwiftPosLiveStaffClocks(baseArgs({ connection }))
+    expect(scoped.timeClock).toEqual({
+      status: 'AUTH_FAILED',
+      vendorCode: 'SCOPE_DENIED',
+      message:
+        'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED) — BUILD V2.2.1',
+    })
+    const serialised = JSON.stringify(scoped)
+    expect(serialised).not.toContain('swift-secret-host')
+    expect(serialised).not.toContain('sdos_TimeClockSecretToken')
   })
 
   it('maps an auth failure with no vendor code to the generic token message (#427)', async () => {

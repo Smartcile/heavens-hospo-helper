@@ -861,7 +861,8 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS clocks (#419)', () => {
     expect(body.clockedIn[0]).toMatchObject({ id: 'c1', source: 'HOSPO' })
     expect(body.timeClock).toMatchObject({
       status: 'NOT_AVAILABLE',
-      message: 'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD',
+      message:
+        'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD — SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)',
     })
 
     resetSwiftPosRouteCaches()
@@ -914,9 +915,46 @@ describe('GET /api/admin/dashboard/live-staff SwiftPOS clocks (#419)', () => {
     expect(body.timeClock).toEqual({
       status: 'AUTH_FAILED',
       vendorCode: 'SCOPE_DENIED',
-      message: 'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)',
+      message:
+        'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED) — SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)',
     })
     expect(JSON.stringify(body)).not.toContain('Forbidden')
+  })
+
+  it('names the running vendor build on timeclock 404 / SCOPE_DENIED without breaking local clocks (#435)', async () => {
+    withClocks()
+    mocks.resolveSwiftPosIdentity.mockResolvedValue({ ...IDENTITY_OK, build: 'V2.2.1' })
+    mocks.fetchClerkSales.mockResolvedValue({
+      rows: [],
+      totals: { gross: 0, net: 0, receipts: 0 },
+      truncated: false,
+    })
+
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(403, 'SwiftDOSnet returned 403 Forbidden', 'SCOPE_DENIED'),
+    )
+    let res = await GET(request('/api/admin/dashboard/live-staff'))
+    let body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.posStatus).toBe('OK')
+    expect(body.timeClock).toEqual({
+      status: 'AUTH_FAILED',
+      vendorCode: 'SCOPE_DENIED',
+      message:
+        'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED) — BUILD V2.2.1',
+    })
+
+    resetSwiftPosRouteCaches()
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(404, 'SwiftDOSnet returned 404 Not Found'),
+    )
+    res = await GET(request('/api/admin/dashboard/live-staff'))
+    body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.timeClock).toEqual({
+      status: 'NOT_AVAILABLE',
+      message: 'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD — BUILD V2.2.1',
+    })
   })
 
   it('keeps the timeclock read when sales fail', async () => {

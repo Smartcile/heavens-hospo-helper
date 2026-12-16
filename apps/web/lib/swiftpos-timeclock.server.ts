@@ -41,7 +41,7 @@ import {
   classifyTimeClockReport,
   clockingKey,
   planTimeClockImport,
-  swiftPosTimeClockAuthMessage,
+  swiftPosTimeClockFailureMessage,
   type ExistingTimeClockImportRow,
   type SwiftPosClockStaffRef,
   type SwiftPosImportSkippedRow,
@@ -50,6 +50,8 @@ import {
   type SwiftPosTimeClockReport,
   type SwiftPosUnmatchedClerk,
 } from '@/lib/swiftpos-timeclock'
+
+export { SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE } from '@/lib/swiftpos-timeclock'
 
 /** A local DB/import failure (never a SwiftDOSnet reachability problem). */
 export class SwiftPosTimeClockImportError extends Error {
@@ -143,9 +145,6 @@ export async function fetchSwiftPosTimeClockReport(
   }
 }
 
-export const SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE =
-  'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD'
-
 export interface LoadSwiftPosLiveStaffClocksInput {
   venueId: string
   /** Null when the venue has no SwiftDOSnet URL configured. */
@@ -184,8 +183,12 @@ export async function loadSwiftPosLiveStaffClocks(
   if (!input.connection) {
     return { clocks: [], timeClock: { status: 'NOT_CONNECTED', message: null } }
   }
+  // Captured before the vendor read so the 404 / SCOPE_DENIED copy can name
+  // the build that answered (#435).
+  let identityBuild: string | null = null
   try {
     const identity = await resolveSwiftPosIdentity(input.connection)
+    identityBuild = identity.build ?? null
     if (!identity.canProceed) {
       return {
         clocks: [],
@@ -263,7 +266,10 @@ export async function loadSwiftPosLiveStaffClocks(
     if (error instanceof SwiftPosHttpError && error.status === 404) {
       return {
         clocks: [],
-        timeClock: { status: 'NOT_AVAILABLE', message: SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE },
+        timeClock: {
+          status: 'NOT_AVAILABLE',
+          message: swiftPosTimeClockFailureMessage('NOT_AVAILABLE', identityBuild),
+        },
       }
     }
     if (isSwiftPosAuthFailure(error)) {
@@ -273,7 +279,7 @@ export async function loadSwiftPosLiveStaffClocks(
         timeClock: {
           status: 'AUTH_FAILED',
           vendorCode: authCode ?? null,
-          message: swiftPosTimeClockAuthMessage(authCode),
+          message: swiftPosTimeClockFailureMessage(authCode, identityBuild),
         },
       }
     }

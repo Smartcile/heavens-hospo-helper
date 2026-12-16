@@ -12,11 +12,13 @@ import {
   maskSwiftPosToken,
   normaliseSwiftPosAuthMode,
   normaliseSwiftPosBaseUrl,
+  normaliseSwiftPosBuild,
   normaliseSwiftPosToken,
   parseHealthCheckedAt,
   parseHealthSources,
   parseLookupOptions,
   parseSwiftPosAuthError,
+  parseSwiftPosAuthProbe,
   parseSwiftPosVersion,
   probeAvailable,
   summariseHealthProbe,
@@ -193,6 +195,107 @@ describe('parseSwiftPosVersion', () => {
     expect(identity.canProceed).toBe(true)
     expect(identity.message).toBe('COULD NOT REACH SWIFTDOSNET — fetch failed')
   })
+
+  it('preserves additive v2.2.1 diagnostics (camel/Pascal) and appends BUILD only when present', () => {
+    const camel = parseSwiftPosVersion(
+      {
+        service: 'SwiftDOSNet',
+        apiVersion: '1',
+        authMode: 'token',
+        build: '  v2.2.1  ',
+        loginRequired: true,
+        apiTokensConfigured: true,
+        readTokens: 1,
+        adminTokens: 2,
+      },
+      { tokenConfigured: true },
+    )
+    expect(camel.status).toBe('OK')
+    expect(camel.canProceed).toBe(true)
+    expect(camel.message).toBe('SWIFTDOSNET — API 1 — AUTH TOKEN — BUILD V2.2.1')
+    expect(camel).toMatchObject({
+      build: 'V2.2.1',
+      loginRequired: true,
+      apiTokensConfigured: true,
+      readTokens: 1,
+      adminTokens: 2,
+    })
+
+    const pascal = parseSwiftPosVersion({
+      Service: 'SwiftDOSNet',
+      ApiVersion: '1',
+      AuthMode: 'none',
+      Build: 'v2.2.2\n beta',
+      LoginRequired: false,
+      ApiTokensConfigured: false,
+      ReadTokens: '3',
+      AdminTokens: 4,
+    })
+    expect(pascal.message).toBe('SWIFTDOSNET — API 1 — AUTH NONE — BUILD V2.2.2 BETA')
+    expect(pascal).toMatchObject({
+      build: 'V2.2.2 BETA',
+      loginRequired: false,
+      apiTokensConfigured: false,
+      readTokens: 3,
+      adminTokens: 4,
+    })
+  })
+
+  it('keeps the legacy payload shape and message unchanged when additive fields are absent', () => {
+    const identity = parseSwiftPosVersion({
+      service: 'SwiftDOSNet',
+      apiVersion: '1',
+      authMode: 'none',
+    })
+    expect(identity).toEqual({
+      status: 'OK',
+      service: 'SwiftDOSNet',
+      apiVersion: '1',
+      authMode: 'none',
+      message: 'SWIFTDOSNET — API 1 — AUTH NONE',
+      canProceed: true,
+    })
+  })
+
+  it('sanitises, uppercases and bounds the vendor build for display', () => {
+    const long = parseSwiftPosVersion({
+      service: 'SwiftDOSNet',
+      apiVersion: '1',
+      authMode: 'none',
+      build: `  ${'x'.repeat(200)}  `,
+    })
+    expect(long.build).toBe('X'.repeat(80))
+    expect(normaliseSwiftPosBuild('  v2.2.1\t build  ')).toBe('V2.2.1 BUILD')
+    expect(normaliseSwiftPosBuild(null)).toBeNull()
+  })
+})
+
+describe('parseSwiftPosAuthProbe (#435)', () => {
+  it('parses the path decision tolerantly (camel/Pascal)', () => {
+    expect(parseSwiftPosAuthProbe({ path: '/api/timeclock', pathDecision: 'Pass' })).toEqual({
+      path: '/api/timeclock',
+      pathDecision: 'PASS',
+    })
+    expect(
+      parseSwiftPosAuthProbe({ Path: '/api/timeclock', PathDecision: 'ScopeDenied' }),
+    ).toEqual({ path: '/api/timeclock', pathDecision: 'SCOPE_DENIED' })
+    expect(parseSwiftPosAuthProbe({ pathDecision: 'AUTH_REQUIRED' })?.pathDecision).toBe(
+      'AUTH_REQUIRED',
+    )
+    expect(parseSwiftPosAuthProbe({ pathDecision: 'AuthInvalid' })?.pathDecision).toBe(
+      'AUTH_INVALID',
+    )
+  })
+
+  it('treats an unknown decision or non-object body as absent', () => {
+    expect(
+      parseSwiftPosAuthProbe({ path: '/api/timeclock', pathDecision: 'SOMETHING_ELSE' }),
+    ).toBeNull()
+    expect(parseSwiftPosAuthProbe({ path: '/api/timeclock' })).toBeNull()
+    expect(parseSwiftPosAuthProbe(null)).toBeNull()
+    expect(parseSwiftPosAuthProbe([])).toBeNull()
+    expect(parseSwiftPosAuthProbe('<html></html>')).toBeNull()
+  })
 })
 
 describe('SwiftDOSnet auth helpers', () => {
@@ -308,6 +411,23 @@ describe('lookup counts + health snapshot', () => {
       latencyMs: 5,
     })
     expect(snapshot.options).toEqual({ locations: [], terminals: [] })
+    expect(snapshot.timeclockPath).toBeNull()
+  })
+
+  it('stores the optional timeclock path diagnostic without affecting ok', () => {
+    const snapshot = buildSwiftPosHealthSnapshot({
+      checkedAt: '2026-11-30T00:00:00.000Z',
+      baseUrl: 'http://swift:5080',
+      identity: SWIFTPOS_IDENTITY_MISSING,
+      counts: { locations: 0, terminals: 0, clerks: 0 },
+      latencyMs: 5,
+      timeclockPath: { path: '/api/timeclock', pathDecision: 'SCOPE_DENIED' },
+    })
+    expect(snapshot.timeclockPath).toEqual({
+      path: '/api/timeclock',
+      pathDecision: 'SCOPE_DENIED',
+    })
+    expect(snapshot.ok).toBe(true)
   })
 
   it('parses location/terminal options tolerantly and in numeric order', () => {

@@ -183,11 +183,23 @@ export function parseSwiftPosAuthError(
 
 export type SwiftPosIdentityStatus = 'OK' | 'MISSING' | 'MISMATCH' | 'AUTH_REQUIRED' | 'UNREACHABLE'
 
+/** Vendor build text is display-only metadata — bound it so a bad payload cannot bloat the UI. */
+export const SWIFTPOS_BUILD_MAX_LENGTH = 80
+
 export interface SwiftPosIdentity {
   status: SwiftPosIdentityStatus
   service: string | null
   apiVersion: string | null
   authMode: string | null
+  /**
+   * Additive SwiftDOSnet v2.2.1+ diagnostics from `/api/version` (#435).
+   * Absent on older payloads — never used to gate data routes.
+   */
+  build?: string | null
+  loginRequired?: boolean | null
+  apiTokensConfigured?: boolean | null
+  readTokens?: number | null
+  adminTokens?: number | null
   /** Plain-English, all-caps explanation shown by the UI / returned by routes. */
   message: string
   /**
@@ -206,6 +218,41 @@ function str(value: unknown): string {
 function pick(o: Record<string, unknown>, ...keys: string[]): unknown {
   for (const k of keys) if (o[k] !== undefined && o[k] !== null) return o[k]
   return undefined
+}
+
+/**
+ * Sanitise a vendor build for display: trim, collapse whitespace/control
+ * characters, uppercase and bound to {@link SWIFTPOS_BUILD_MAX_LENGTH}. Empty
+ * or missing returns null.
+ */
+export function normaliseSwiftPosBuild(raw: unknown): string | null {
+  const text = str(raw)
+    .replace(/[\u0000-\u001F\u007F]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase()
+    .slice(0, SWIFTPOS_BUILD_MAX_LENGTH)
+    .trim()
+  return text || null
+}
+
+function optionalBool(value: unknown): boolean | null {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase()
+    if (text === 'true') return true
+    if (text === 'false') return false
+  }
+  return null
+}
+
+function optionalCount(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, Math.trunc(value))
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value.trim())
+    if (Number.isFinite(parsed)) return Math.max(0, Math.trunc(parsed))
+  }
+  return null
 }
 
 /** A build that predates the `/api/version` endpoint — amber, but allowed. */
@@ -230,13 +277,43 @@ export function unreachableSwiftPosIdentity(detail: string): SwiftPosIdentity {
   }
 }
 
+interface SwiftPosIdentityFields {
+  service: string | null
+  apiVersion: string | null
+  authMode: string | null
+  build?: string | null
+  loginRequired?: boolean | null
+  apiTokensConfigured?: boolean | null
+  readTokens?: number | null
+  adminTokens?: number | null
+}
+
 function identity(
   status: SwiftPosIdentityStatus,
   message: string,
   canProceed: boolean,
-  fields: { service: string | null; apiVersion: string | null; authMode: string | null },
+  fields: SwiftPosIdentityFields,
 ): SwiftPosIdentity {
-  return { status, message, canProceed, ...fields }
+  const out: SwiftPosIdentity = {
+    status,
+    service: fields.service,
+    apiVersion: fields.apiVersion,
+    authMode: fields.authMode,
+    message,
+    canProceed,
+  }
+  // Keep the additive diagnostic keys only when the vendor supplied them, so
+  // an older `/api/version` payload keeps its exact legacy shape.
+  if (fields.build !== undefined && fields.build !== null) out.build = fields.build
+  if (fields.loginRequired !== undefined && fields.loginRequired !== null) {
+    out.loginRequired = fields.loginRequired
+  }
+  if (fields.apiTokensConfigured !== undefined && fields.apiTokensConfigured !== null) {
+    out.apiTokensConfigured = fields.apiTokensConfigured
+  }
+  if (fields.readTokens !== undefined && fields.readTokens !== null) out.readTokens = fields.readTokens
+  if (fields.adminTokens !== undefined && fields.adminTokens !== null) out.adminTokens = fields.adminTokens
+  return out
 }
 
 /**
@@ -263,11 +340,24 @@ export function parseSwiftPosVersion(
   const service = str(pick(o, 'service', 'Service'))
   const apiVersion = str(pick(o, 'apiVersion', 'ApiVersion'))
   const authModeRaw = str(pick(o, 'authMode', 'AuthMode'))
-  const fields = {
+  const build = normaliseSwiftPosBuild(pick(o, 'build', 'Build'))
+  const loginRequired = optionalBool(pick(o, 'loginRequired', 'LoginRequired'))
+  const apiTokensConfigured = optionalBool(
+    pick(o, 'apiTokensConfigured', 'ApiTokensConfigured'),
+  )
+  const readTokens = optionalCount(pick(o, 'readTokens', 'ReadTokens'))
+  const adminTokens = optionalCount(pick(o, 'adminTokens', 'AdminTokens'))
+  const fields: SwiftPosIdentityFields = {
     service: service || null,
     apiVersion: apiVersion || null,
     authMode: authModeRaw || null,
+    ...(build ? { build } : {}),
+    ...(loginRequired !== null ? { loginRequired } : {}),
+    ...(apiTokensConfigured !== null ? { apiTokensConfigured } : {}),
+    ...(readTokens !== null ? { readTokens } : {}),
+    ...(adminTokens !== null ? { adminTokens } : {}),
   }
+  const buildSuffix = build ? ` — BUILD ${build}` : ''
 
   if (service.toLowerCase() !== SWIFTPOS_SERVICE_NAME.toLowerCase()) {
     return identity('MISMATCH', 'NOT A SWIFTDOSNET ENDPOINT', false, fields)
@@ -288,7 +378,7 @@ export function parseSwiftPosVersion(
     }
     return identity(
       'OK',
-      `SWIFTDOSNET — API ${apiVersion} — AUTH TOKEN`,
+      `SWIFTDOSNET — API ${apiVersion} — AUTH TOKEN${buildSuffix}`,
       true,
       fields,
     )
@@ -304,7 +394,7 @@ export function parseSwiftPosVersion(
 
   return identity(
     'OK',
-    `SWIFTDOSNET — API ${apiVersion} — AUTH ${authMode.toUpperCase()}`,
+    `SWIFTDOSNET — API ${apiVersion} — AUTH ${authMode.toUpperCase()}${buildSuffix}`,
     true,
     fields,
   )
@@ -374,6 +464,48 @@ export interface SwiftPosProbeResponse {
   httpStatus: number | null
   /** Parsed JSON, or null when the body was empty / not JSON. */
   body: unknown
+}
+
+/**
+ * Read-only vendor diagnostic from `GET /api/auth?path=/api/timeclock` (#435).
+ * Explicitly outside the HHH contract: the connection check calls it
+ * best-effort and only stores the decision — it never gates a data route.
+ */
+export const SWIFTPOS_AUTH_PROBE_PATH = '/api/auth?path=%2Fapi%2Ftimeclock'
+
+export type SwiftPosAuthPathDecision =
+  | 'PASS'
+  | 'SCOPE_DENIED'
+  | 'AUTH_REQUIRED'
+  | 'AUTH_INVALID'
+
+export interface SwiftPosAuthProbe {
+  /** The normalised path echoed by the vendor (e.g. `/api/timeclock`). */
+  path: string | null
+  pathDecision: SwiftPosAuthPathDecision
+}
+
+/**
+ * Parse the `/api/auth?path=...` diagnostic body (`{ path, pathDecision }`,
+ * camel/Pascal tolerant). Any unknown shape or decision is absent (`null`).
+ */
+export function parseSwiftPosAuthProbe(raw: unknown): SwiftPosAuthProbe | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  const decisionRaw = str(pick(o, 'pathDecision', 'PathDecision')).toUpperCase().replace(/[^A-Z]/g, '')
+  const pathDecision: SwiftPosAuthPathDecision | null =
+    decisionRaw === 'PASS'
+      ? 'PASS'
+      : decisionRaw === 'SCOPEDENIED'
+        ? 'SCOPE_DENIED'
+        : decisionRaw === 'AUTHREQUIRED'
+          ? 'AUTH_REQUIRED'
+          : decisionRaw === 'AUTHINVALID'
+            ? 'AUTH_INVALID'
+            : null
+  if (!pathDecision) return null
+  const path = str(pick(o, 'path', 'Path'))
+  return { path: path || null, pathDecision }
 }
 
 export type SwiftPosHealthSource = 'HEALTH' | 'STATUS' | 'NONE'
@@ -787,6 +919,12 @@ export interface SwiftPosHealthSnapshot {
    * no `options` key, and the picker says so instead of guessing.
    */
   options?: SwiftPosLookupOptions
+  /**
+   * Best-effort `/api/auth?path=/api/timeclock` diagnostic (#435). Additive:
+   * old snapshots / builds without the probe have no key or `null`, and it
+   * never affects `ok` or tone.
+   */
+  timeclockPath?: SwiftPosAuthProbe | null
 }
 
 export interface SwiftPosHealthInput {
@@ -801,6 +939,8 @@ export interface SwiftPosHealthInput {
   health?: SwiftPosHealthDetail | null
   /** Location/terminal labels cached beside the counts. */
   options?: SwiftPosLookupOptions | null
+  /** Best-effort timeclock path diagnostic. Never affects `ok` or tone. */
+  timeclockPath?: SwiftPosAuthProbe | null
 }
 
 function countLabel(n: number, singular: string, plural: string): string {
@@ -830,6 +970,7 @@ export function buildSwiftPosHealthSnapshot(input: SwiftPosHealthInput): SwiftPo
     counts: input.counts,
     health: input.health ?? SWIFTPOS_HEALTH_UNAVAILABLE,
     options: input.options ?? EMPTY_LOOKUP_OPTIONS,
+    timeclockPath: input.timeclockPath ?? null,
   }
 }
 

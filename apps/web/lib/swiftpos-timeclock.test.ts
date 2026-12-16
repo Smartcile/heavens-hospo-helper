@@ -9,7 +9,11 @@ import {
   parseTimeClockReport,
   parseWallClockInstant,
   planTimeClockImport,
+  SWIFTPOS_TIMECLOCK_BUILD_UNKNOWN_SUFFIX,
+  SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE,
   swiftPosTimeClockAuthMessage,
+  swiftPosTimeClockBuildSuffix,
+  swiftPosTimeClockFailureMessage,
   validateTimeClockRange,
   workedMinutesFromSpan,
   type ExistingTimeClockImportRow,
@@ -678,5 +682,51 @@ describe('swiftPosTimeClockAuthMessage (#427)', () => {
     expect(
       swiftPosTimeClockAuthMessage('SOMETHING_ELSE' as Parameters<typeof swiftPosTimeClockAuthMessage>[0]),
     ).toBe('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')
+  })
+})
+
+describe('build-aware timeclock failure copy (#435)', () => {
+  it('appends the running build to NOT_AVAILABLE and SCOPE_DENIED copy', () => {
+    expect(swiftPosTimeClockBuildSuffix('v2.2.1')).toBe('— BUILD V2.2.1')
+    expect(swiftPosTimeClockFailureMessage('NOT_AVAILABLE', 'v2.2.1')).toBe(
+      `${SWIFTPOS_TIMECLOCK_NOT_AVAILABLE_MESSAGE} — BUILD V2.2.1`,
+    )
+    expect(swiftPosTimeClockFailureMessage('SCOPE_DENIED', 'v2.2.1')).toBe(
+      'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED) — BUILD V2.2.1',
+    )
+  })
+
+  it('uses the stale-build hint when the build is unknown', () => {
+    expect(swiftPosTimeClockBuildSuffix(null)).toBe(
+      '— SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)',
+    )
+    expect(SWIFTPOS_TIMECLOCK_BUILD_UNKNOWN_SUFFIX).toBe(
+      '— SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)',
+    )
+    for (const unknown of [undefined, null, '', '   ']) {
+      expect(swiftPosTimeClockFailureMessage('NOT_AVAILABLE', unknown)).toBe(
+        'SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD — SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)',
+      )
+      expect(swiftPosTimeClockFailureMessage('SCOPE_DENIED', unknown)).toBe(
+        'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED) — SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)',
+      )
+    }
+  })
+
+  it('keeps AUTH_INVALID / AUTH_REQUIRED / unknown copy unchanged', () => {
+    expect(swiftPosTimeClockFailureMessage('AUTH_INVALID', 'v2.2.1')).toBe(
+      'TIME CLOCK REJECTED THE SWIFTPOS TOKEN — CHECK OR ROTATE IT (AUTH_INVALID)',
+    )
+    expect(swiftPosTimeClockFailureMessage('AUTH_REQUIRED', 'v2.2.1')).toBe(
+      'TIME CLOCK REQUIRES A SWIFTPOS TOKEN — SET IT IN SETTINGS → SWIFT POS (AUTH_REQUIRED)',
+    )
+    expect(swiftPosTimeClockFailureMessage(null, 'v2.2.1')).toBe(
+      'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+    )
+  })
+
+  it('sanitises and bounds the build text in the suffix', () => {
+    expect(swiftPosTimeClockBuildSuffix('  v2.2.1\t beta  ')).toBe('— BUILD V2.2.1 BETA')
+    expect(swiftPosTimeClockBuildSuffix('x'.repeat(200))).toBe(`— BUILD ${'X'.repeat(80)}`)
   })
 })

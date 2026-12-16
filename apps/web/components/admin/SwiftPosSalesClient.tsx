@@ -788,10 +788,21 @@ export function SwiftPosSalesClient({
         identityStatus,
         identity?.apiVersion ? `API ${identity.apiVersion}` : null,
         identity?.authMode ? `AUTH ${identity.authMode.toUpperCase()}` : null,
+        identity?.build ? `BUILD ${identity.build}` : null,
       ]
         .filter(Boolean)
         .join(' — ')
     : 'UNKNOWN'
+  const timeclockPathDecision = snapshot?.timeclockPath?.pathDecision ?? null
+  const timeclockPathLine = timeclockPathDecision
+    ? `PATH /api/timeclock: ${timeclockPathDecision}`
+    : 'DIAGNOSTICS NOT AVAILABLE'
+  const tokenCount = (value: number | null | undefined): string =>
+    typeof value === 'number' && Number.isFinite(value) ? String(value) : '—'
+  const tokensLine =
+    typeof identity?.readTokens === 'number' || typeof identity?.adminTokens === 'number'
+      ? `TOKENS: READ ${tokenCount(identity?.readTokens)} / ADMIN ${tokenCount(identity?.adminTokens)}`
+      : null
   const lookupsLine = snapshot
     ? snapshot.ok
       ? describeLookupCounts(snapshot.counts)
@@ -916,6 +927,8 @@ export function SwiftPosSalesClient({
             <span className="sm:col-span-2">
               {healthLine}
             </span>
+            <span className="sm:col-span-2">{timeclockPathLine}</span>
+            {tokensLine && <span className="sm:col-span-2">{tokensLine}</span>}
             <span>
               LAST CHECKED: <span className="text-white">{lastChecked ?? 'NEVER'}</span>
             </span>

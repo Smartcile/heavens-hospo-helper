@@ -668,6 +668,31 @@ describe('ClocksClient', () => {
     })
   })
 
+  it('renders the server build-aware timeclock message instead of replacing it with the base scope copy (#435)', async () => {
+    mockFetch(
+      routes(
+        [row],
+        [],
+        reply(200, {
+          state: 'AUTH_FAILED',
+          error:
+            'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED) — BUILD V2.2.1',
+          authFailed: true,
+          vendorCode: 'SCOPE_DENIED',
+        }),
+      ),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('AUTH FAILED')).toBeDefined()
+    expect(
+      screen.getByText(
+        'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED) — BUILD V2.2.1',
+      ),
+    ).toBeDefined()
+  })
+
   it('prefers the vendor code copy on a legacy 502 JSON auth failure (#427)', async () => {
     mockFetch(
       routes(
