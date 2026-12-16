@@ -3,8 +3,22 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import bcrypt from 'bcryptjs'
-import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
+import { parseHourTarget } from '@/lib/roster-hours'
+import { isStaffReasonPolicy } from '@/lib/task-outcomes'
+import { encryptSecret } from '@/lib/secret-encryption.server'
+import {
+  validateStaffVenueAssignments,
+  syncStaffVenueAssignments,
+  auditStaffVenueChanges,
+  staffShareSourceVenueIds,
+  staffVenueAccessWhere,
+} from '@/lib/staff-venues.server'
+import {
+  normaliseWorkProfile,
+  validateStaffProfileChange,
+} from '@/lib/staff-profile'
 
 const STAFF_SELECT = {
   id: true,
@@ -12,12 +26,20 @@ const STAFF_SELECT = {
   lastName: true,
   email: true,
   role: true,
+  workProfile: true,
   venueId: true,
   departmentId: true,
   profilePhotoUrl: true,
   isActive: true,
   restricted: true,
+  outcomeReasonPolicy: true,
+  hourlyRate: true,
+  employmentType: true,
+  minHoursPerWeek: true,
+  wantedHoursPerWeek: true,
+  targetHoursPerWeek: true,
   swiftPosId: true,
+  employeeNumber: true,
   myHrId: true,
   loadedReportsId: true,
   createdAt: true,
@@ -31,7 +53,10 @@ const STAFF_SELECT = {
       position: { select: { id: true, name: true, hourlyRate: true } },
     },
   },
-  staffVenues: { select: { venueId: true } },
+  staffVenues: {
+    where: { deletedAt: null },
+    select: { venueId: true, venue: { select: { id: true, name: true } } },
+  },
 } as const
 
 export async function GET(req: NextRequest) {
@@ -43,31 +68,42 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url)
   const venueId = searchParams.get('venueId')
   const accessibleVenueIds = getAccessibleVenueIds(session)
+  const sourceVenueIds = await staffShareSourceVenueIds()
 
-  const where: Record<string, unknown> = {
-    deletedAt: null,
-    ...(venueId ? { venueId } : {}),
-    ...(session.user.role === 'MANAGER'
-      ? { venueId: { in: accessibleVenueIds } }
-      : !venueId ? { venue: { NOT: { isDemo: true, isActive: false } } } : {}),
+  // #423: a venue-scoped list includes live shared staff (home venue shares
+  // STAFF and a StaffVenue link points at the requested venue). One row per
+  // person; `homeVenueId` / `shared` let the UI label borrowed records.
+  const where: Record<string, unknown> = { deletedAt: null }
+  if (session.user.role === 'MANAGER') {
+    Object.assign(where, staffVenueAccessWhere(accessibleVenueIds, sourceVenueIds))
+  } else if (venueId) {
+    Object.assign(where, staffVenueAccessWhere([venueId], sourceVenueIds))
+  } else {
+    where.venue = { NOT: { isDemo: true, isActive: false } }
   }
 
   const staff = await prisma.staff.findMany({
     where,
-    select: STAFF_SELECT,
+    select: { ...STAFF_SELECT, pin: true },
     orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
   })
 
-  return NextResponse.json(staff)
+  const scopeVenueId = venueId ?? (session.user.role === 'MANAGER' ? session.user.venueId : null)
+
+  // Never return the PIN hash; the UI only needs to know whether one is set
+  // (and therefore whether REVEAL can be offered).
+  return NextResponse.json(
+    staff.map(({ pin, ...row }) => ({
+      ...row,
+      pinSet: Boolean(pin),
+      homeVenueId: row.venueId,
+      shared: Boolean(scopeVenueId && row.venueId !== scopeVenueId),
+    })),
+  )
 }
 
 async function syncStaffVenues(staffId: string, venueIds: string[]) {
-  await prisma.staffVenue.deleteMany({ where: { staffId } })
-  if (venueIds.length > 0) {
-    await prisma.staffVenue.createMany({
-      data: venueIds.map((venueId) => ({ staffId, venueId })),
-    })
-  }
+  return syncStaffVenueAssignments(staffId, venueIds)
 }
 
 export async function POST(req: NextRequest) {
@@ -84,9 +120,17 @@ export async function POST(req: NextRequest) {
     email,
     password,
     role,
+    workProfile,
     venueId,
     departmentId,
+    hourlyRate,
+    employmentType,
+    outcomeReasonPolicy,
+    minHoursPerWeek,
+    wantedHoursPerWeek,
+    targetHoursPerWeek,
     swiftPosId,
+    employeeNumber,
     myHrId,
     loadedReportsId,
     sectionIds,
@@ -100,6 +144,20 @@ export async function POST(req: NextRequest) {
   if (!firstName?.trim() || !lastName?.trim() || !venueId) {
     return NextResponse.json({ error: 'First name, last name and venue are required' }, { status: 400 })
   }
+
+  // #421: the work profile is an ADMIN-only write. A manager can only create
+  // floor STAFF (checked below), so any explicit non-operational profile is
+  // refused before validation.
+  if (workProfile !== undefined && session.user.role !== 'ADMIN') {
+    if (normaliseWorkProfile(workProfile) !== 'OPERATIONAL') {
+      return NextResponse.json({ error: 'ONLY AN ADMIN CAN CHANGE THE WORK PROFILE' }, { status: 403 })
+    }
+  }
+  const profileCheck = validateStaffProfileChange({ role: finalRole, workProfile })
+  if (!profileCheck.ok) {
+    return NextResponse.json({ error: profileCheck.error }, { status: 422 })
+  }
+  const finalWorkProfile = profileCheck.workProfile
 
   // Admin/manager profiles log into the web panel → need email + password.
   // Floor staff log in via QR + PIN → need a PIN.
@@ -120,9 +178,39 @@ export async function POST(req: NextRequest) {
   }
 
   if (session.user.role === 'MANAGER') {
-    if (session.user.venueId !== venueId || finalRole !== 'STAFF') {
+    // A manager creates floor staff at their validated active venue only — a
+    // stale home-venue check would ignore the left-panel selection and let a
+    // manager reach another venue (#317).
+    if (getManagerVenueId(session, req) !== venueId || finalRole !== 'STAFF') {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
+  }
+
+  if (!getAccessibleVenueIds(session).includes(venueId)) {
+    return NextResponse.json({ error: 'VENUE NOT AVAILABLE TO THIS SESSION' }, { status: 403 })
+  }
+  const homeVenue = await prisma.venue.findFirst({
+    where: { id: venueId, deletedAt: null, isActive: true },
+    select: { id: true },
+  })
+  if (!homeVenue) {
+    return NextResponse.json({ error: 'VENUE IS UNKNOWN OR INACTIVE' }, { status: 422 })
+  }
+
+  // Extra venue assignments are ADMIN-only and validated (exists, active,
+  // accessible, source venue sharing enabled) before the create (#317).
+  let checkedVenueIds: string[] | null = null
+  if (venueIds !== undefined && session.user.role === 'ADMIN') {
+    const checked = await validateStaffVenueAssignments({
+      session,
+      requestedVenueIds: venueIds,
+      homeVenueId: venueId,
+      workProfile: finalWorkProfile,
+    })
+    if (!checked.ok) {
+      return NextResponse.json({ error: checked.error }, { status: checked.status })
+    }
+    checkedVenueIds = checked.venueIds
   }
 
   // Roles + optional per-role rates. `positions` (objects) supersedes `positionIds`.
@@ -141,6 +229,16 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  const minHours = parseHourTarget(minHoursPerWeek)
+  const wantedHours = parseHourTarget(wantedHoursPerWeek)
+  const targetHours = parseHourTarget(targetHoursPerWeek)
+  if (!minHours.ok || !wantedHours.ok || !targetHours.ok) {
+    return NextResponse.json({ error: 'HOUR TARGETS MUST BE NON-NEGATIVE NUMBERS' }, { status: 400 })
+  }
+  if (outcomeReasonPolicy !== undefined && !isStaffReasonPolicy(outcomeReasonPolicy)) {
+    return NextResponse.json({ error: 'INVALID REASON POLICY' }, { status: 400 })
+  }
+
   const normalisedEmail = email?.trim().toLowerCase() || null
   if (normalisedEmail) {
     const clash = await prisma.staff.findFirst({
@@ -157,12 +255,21 @@ export async function POST(req: NextRequest) {
       firstName: String(firstName).toUpperCase().trim(),
       lastName: String(lastName).toUpperCase().trim(),
       pin: pin ? await bcrypt.hash(String(pin), 10) : null,
+      pinEncrypted: pin ? encryptSecret(String(pin)) : null,
       email: normalisedEmail,
       password: password ? await bcrypt.hash(String(password), 10) : null,
       role: finalRole,
+      workProfile: finalWorkProfile,
       venueId,
       departmentId: departmentId ?? null,
+      hourlyRate: hourlyRate != null ? Number(hourlyRate) : null,
+      employmentType: employmentType || null,
+      outcomeReasonPolicy: outcomeReasonPolicy ?? 'INHERIT',
+      minHoursPerWeek: minHours.value,
+      wantedHoursPerWeek: wantedHours.value,
+      targetHoursPerWeek: targetHours.value,
       swiftPosId: swiftPosId?.trim() || null,
+      employeeNumber: employeeNumber?.trim() || null,
       myHrId: myHrId?.trim() || null,
       loadedReportsId: loadedReportsId?.trim() || null,
       sections: Array.isArray(sectionIds) && sectionIds.length
@@ -173,9 +280,12 @@ export async function POST(req: NextRequest) {
     select: STAFF_SELECT,
   })
 
-  // Sync additional venue assignments
-  if (Array.isArray(venueIds) && venueIds.length > 0) {
-    await syncStaffVenues(staff.id, venueIds)
+  // Sync additional venue assignments (already validated above).
+  if (checkedVenueIds && checkedVenueIds.length > 0) {
+    const changes = await syncStaffVenues(staff.id, checkedVenueIds)
+    if (changes?.grantedVenueIds?.length || changes?.revokedVenueIds?.length) {
+      await auditStaffVenueChanges({ session, homeVenueId: venueId, changes, workProfile: finalWorkProfile })
+    }
   }
 
   return NextResponse.json(staff, { status: 201 })

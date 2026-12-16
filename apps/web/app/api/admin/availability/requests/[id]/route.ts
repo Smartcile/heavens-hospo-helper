@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { applyEditRequest, discardEditRequest, markEditRequestApplied } from '@/lib/availability.server'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 // Apply, discard or mark applied a worker's edit request to an approved
 // availability day or series. APPLY executes the stored plan with manager
@@ -33,12 +34,45 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const ok = action === 'APPLY'
-    ? await applyEditRequest(params.id, session.user.id, body?.reviewNote)
-    : action === 'MARK_APPLIED'
-      ? await markEditRequestApplied(params.id, session.user.id, body?.reviewNote)
-      : await discardEditRequest(params.id, session.user.id, body?.reviewNote)
+  // #421: an ADMIN_ONLY profile is not rostered — its availability requests
+  // cannot be applied or resolved.
+  if (request.staffId) {
+    const staff = await prisma.staff.findFirst({
+      where: { id: request.staffId, deletedAt: null },
+      select: { workProfile: true },
+    })
+    if (staff && !isOperationalWorkProfile(staff.workProfile)) {
+      return NextResponse.json({ error: 'ADMIN ACCESS ONLY PROFILES ARE NOT ROSTERED' }, { status: 400 })
+    }
+  }
+
+  if (action === 'APPLY') {
+    const result = await applyEditRequest(params.id, session.user.id, body?.reviewNote)
+    if (!result.applied) {
+      if (result.reason === 'LOCKED') {
+        return NextResponse.json(
+          { error: 'LOCKED — UNLOCK FIRST', locked: result.skipped, skipped: result.skipped },
+          { status: 409 },
+        )
+      }
+      if (result.reason === 'PAST') {
+        return NextResponse.json(
+          { error: 'ALL DAYS ARE IN THE PAST — DISCARD THIS REQUEST', skipped: result.skipped },
+          { status: 409 },
+        )
+      }
+      return NextResponse.json({ error: 'REQUEST ALREADY RESOLVED' }, { status: 409 })
+    }
+    return NextResponse.json({ success: true, skipped: result.skipped, wrote: result.wrote })
+  }
+
+  let ok = false
+  if (action === 'MARK_APPLIED') {
+    ok = await markEditRequestApplied(params.id, session.user.id, body?.reviewNote)
+  } else {
+    ok = await discardEditRequest(params.id, session.user.id, body?.reviewNote)
+  }
 
   if (!ok) return NextResponse.json({ error: 'REQUEST ALREADY RESOLVED' }, { status: 409 })
-  return NextResponse.json({ success: true })
+  return NextResponse.json({ success: true, skipped: [] })
 }

@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
 
 // Publish (or unpublish) every shift in a date range — the roster's
 // PUBLISHED/DRAFT dropdown. Published shifts become visible to workers.
@@ -13,11 +14,22 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = await req.json()
-  const { venueId, start, end, published } = body as { venueId: string; start: string; end: string; published: boolean }
+  const { start, end, published } = body as { venueId?: string; start: string; end: string; published: boolean }
 
-  if (!venueId || !start || !end) {
+  if (!start || !end) {
     return NextResponse.json({ error: 'VENUE, START AND END ARE REQUIRED' }, { status: 400 })
   }
+
+  // A manager can only publish their validated active venue; ADMIN must name a
+  // venue they can access (#326).
+  const scoped = requireScopedVenueId(session, req, typeof body.venueId === 'string' ? body.venueId : null)
+  if ('error' in scoped) {
+    return NextResponse.json(
+      { error: scoped.error === 'VENUE_REQUIRED' ? 'VENUE IS REQUIRED' : 'Forbidden' },
+      { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 },
+    )
+  }
+  const venueId = scoped.venueId
 
   const startDate = new Date(`${start}T00:00:00Z`)
   const endDate = new Date(`${end}T23:59:59Z`)

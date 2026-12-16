@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { postRetrainNotice } from '@/lib/retrain'
+import { diffGuideContent, guideChangeSnapshot } from '@/lib/guide-change'
+import { previewGuideRetrain } from '@/lib/guide-retrain.server'
 import { resolveStepLinks } from '@/lib/guide-links.server'
 import { loadMenuItemIndex } from '@/lib/reference-table.server'
 import type { ReferenceColumn } from '@/lib/reference-table'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess } from '@/lib/permissions'
+import { isSupplierInfo } from '@/lib/guide-types'
 import {
   cleanAudiences,
   cleanBodyHtml,
@@ -79,7 +81,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, req, 'training.playbook.edit')
   if (denied) return denied
 
-  const existing = await prisma.guide.findUnique({ where: { id: params.id } })
+  const existing = await prisma.guide.findUnique({
+    where: { id: params.id },
+    include: { steps: { orderBy: { order: 'asc' }, include: { links: true } } },
+  })
   if (!existing || existing.deletedAt) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
@@ -104,6 +109,24 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (body.isTracked !== undefined) updates.isTracked = !!body.isTracked
   if (body.isOnboarding !== undefined) updates.isOnboarding = !!body.isOnboarding
   if (body.requiresSignOff !== undefined) updates.requiresSignOff = !!body.requiresSignOff
+
+  // A supplier guide is reference-only — never tracked and never signed off,
+  // even when an older client still sends the flags.
+  const effectiveGuideType = body.guideType !== undefined ? guideTypeValue(body.guideType) : existing.guideType
+  if (isSupplierInfo(effectiveGuideType)) {
+    updates.isTracked = false
+    updates.requiresSignOff = false
+  } else if (isSupplierInfo(existing.guideType)) {
+    // A linked supplier guide must not be re-typed away from SUPPLIER_INFO:
+    // /w/deliveries would keep offering it while the supplier picker rejects it.
+    const linked = await prisma.supplier.count({ where: { dropOffGuideId: params.id } })
+    if (linked > 0) {
+      return NextResponse.json(
+        { error: 'UNLINK THIS GUIDE FROM ITS SUPPLIERS BEFORE CHANGING ITS TYPE' },
+        { status: 409 },
+      )
+    }
+  }
 
   // Steps are diffed by id rather than deleted and recreated, so step ids stay
   // stable across saves. Anything hanging off a step (links, completions) would
@@ -152,14 +175,30 @@ export async function PUT(req: NextRequest, { params }: Params) {
     updates.tableRows = tableRowsWrite(cleanRows, existingRowIds)
   }
 
-  // "Significant change" → bump version + post a re-train notice to the group.
-  const requireRetrain = !!body.requireRetrain
-  if (requireRetrain) updates.version = { increment: 1 }
+  // "Edited" is not "significant": the diff decides whether this save changed
+  // content a person must re-read (body, steps, step media/links, guide PDF).
+  // Cosmetic saves (title, folder, audiences, task links, step order, reference
+  // table data) never prompt and never touch the retraining clock.
+  const changeDiff = diffGuideContent(
+    guideChangeSnapshot(existing),
+    guideChangeSnapshot({
+      bodyHtml: 'bodyHtml' in updates ? (updates.bodyHtml as string | null) : existing.bodyHtml,
+      pdfPath: 'pdfPath' in updates ? (updates.pdfPath as string | null) : existing.pdfPath,
+      pdfUrl: 'pdfUrl' in updates ? (updates.pdfUrl as string | null) : existing.pdfUrl,
+      steps: cleanSteps ?? existing.steps,
+    }),
+  )
+  if (changeDiff.significant) updates.lastContentChangeAt = new Date()
 
   const guide = await prisma.guide.update({
     where: { id: params.id },
     data: updates,
-    include: { steps: { orderBy: { order: 'asc' } }, tableRows: { orderBy: { sortOrder: 'asc' } }, taskGuides: true },
+    include: {
+      steps: { orderBy: { order: 'asc' } },
+      tableRows: { orderBy: { sortOrder: 'asc' } },
+      taskGuides: true,
+      audiences: { select: { kind: true, targetId: true } },
+    },
   })
 
   // Links are synced after the step diff, because a newly created step has no id
@@ -170,19 +209,19 @@ export async function PUT(req: NextRequest, { params }: Params) {
     await syncStepLinks(guide.steps, cleanSteps)
   }
 
-  if (requireRetrain) {
-    try {
-      await postRetrainNotice({
-        venueId: guide.venueId,
-        departmentId: guide.departmentId,
-        title: guide.title,
-        summary: body.changeSummary ?? null,
-        createdById: session.user.id,
-      })
-    } catch { /* never block the save */ }
+  // A significant change never schedules by itself. The editor is prompted, and
+  // a schedule only happens when the manager confirms it (see the /retrain route,
+  // which is what actually bumps the version and stamps the significant change).
+  const retrain = { significant: changeDiff.significant, canSchedule: false, summaryText: changeDiff.summaryText }
+  if (changeDiff.significant && guide.status === 'PUBLISHED' && guide.isTracked) {
+    const canAssign = await canAccess(session, req, 'training.playbook.assign')
+    if (canAssign) {
+      const preview = await previewGuideRetrain({ venueId: guide.venueId, guideId: guide.id })
+      retrain.canSchedule = !!preview?.canSchedule
+    }
   }
 
-  return NextResponse.json(guide)
+  return NextResponse.json({ ...guide, retrain })
 }
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
@@ -202,10 +241,18 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  await prisma.guide.update({
-    where: { id: params.id },
-    data: { deletedAt: new Date() },
-  })
+  // A supplier must never point at a deleted guide. Clear the links in the same
+  // transaction as the soft delete so no supplier is left with a dead page.
+  await prisma.$transaction([
+    prisma.supplier.updateMany({
+      where: { dropOffGuideId: params.id },
+      data: { dropOffGuideId: null },
+    }),
+    prisma.guide.update({
+      where: { id: params.id },
+      data: { deletedAt: new Date() },
+    }),
+  ])
 
   return NextResponse.json({ success: true })
 }

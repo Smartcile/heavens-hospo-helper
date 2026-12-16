@@ -39,7 +39,7 @@ function ScopeTag({ scope }: { scope: string }) {
   return <span className={`font-mono text-xs uppercase ${cls}`}>{scope}</span>
 }
 
-export function StructureClient({ role }: { role: string }) {
+export function StructureClient({ role, venueId }: { role: string; venueId?: string }) {
   const [venues, setVenues] = useState<VenueNode[]>([])
   const [loading, setLoading] = useState(true)
   const [open, setOpen] = useState<Set<string>>(new Set())
@@ -201,7 +201,7 @@ export function StructureClient({ role }: { role: string }) {
       </p>
 
       {view === 'map' ? (
-        <StructureGraph />
+        <StructureGraph venueId={venueId} />
       ) : loading ? (
         <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
       ) : venues.length === 0 ? (

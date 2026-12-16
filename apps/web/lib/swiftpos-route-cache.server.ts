@@ -1,0 +1,43 @@
+// Route-level short TTL caches for SwiftPOS vendor reads (#374).
+//
+// Sales summaries are shared for ~60 s and live kitchen dockets for ~4 s, so
+// several managers polling the dashboard / dockets tab do not multiply vendor
+// calls. The cache is per app process (no Redis / new table); keys are built
+// from the resolved venue + normalised query + a non-secret connection
+// fingerprint so a token/mode change always misses.
+//
+// Server-only: imported by route handlers, never client components.
+
+import { createTtlCache } from '@/lib/server-ttl-cache'
+
+export const SWIFTPOS_SALES_CACHE_TTL_MS = 60_000
+/** Guest covers stay stable for about a minute; repeated Settings/Metrics reads share one call. */
+export const SWIFTPOS_COVERS_CACHE_TTL_MS = 60_000
+export const SWIFTPOS_DOCKETS_CACHE_TTL_MS = 4_000
+/** Live staff widget POS pull (clerk sales + lookups) — shares the ~60 s cadence (#369). */
+export const SWIFTPOS_LIVE_STAFF_CACHE_TTL_MS = 60_000
+/** SwiftPOS time clocks (#397): short shared vendor read; the local import runs after the cache. */
+export const SWIFTPOS_TIMECLOCK_CACHE_TTL_MS = 15_000
+/**
+ * Best-effort `/api/health` probe cached just behind the dockets read (#312).
+ * 10 s keeps several 5 s-polling browsers from multiplying the probe while the
+ * source state still updates on the next docket cache miss.
+ */
+export const SWIFTPOS_DOCKETS_HEALTH_CACHE_TTL_MS = 10_000
+
+export const swiftPosSalesCache = createTtlCache()
+export const swiftPosCoversCache = createTtlCache()
+export const swiftPosDocketsCache = createTtlCache()
+export const swiftPosDocketsHealthCache = createTtlCache()
+export const swiftPosLiveStaffCache = createTtlCache()
+export const swiftPosTimeClockCache = createTtlCache()
+
+/** Test helper — module-level caches must not leak between route tests. */
+export function resetSwiftPosRouteCaches(): void {
+  swiftPosSalesCache.clear()
+  swiftPosCoversCache.clear()
+  swiftPosDocketsCache.clear()
+  swiftPosDocketsHealthCache.clear()
+  swiftPosLiveStaffCache.clear()
+  swiftPosTimeClockCache.clear()
+}

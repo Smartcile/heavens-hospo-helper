@@ -34,7 +34,19 @@ export const PERMISSION_TREE: PermissionArea[] = [
   {
     key: 'dashboard',
     label: 'DASHBOARD',
-    subAreas: [{ key: 'overview', label: 'OVERVIEW', functions: [{ key: 'view', label: 'VIEW' }] }],
+    subAreas: [
+      {
+        key: 'overview',
+        label: 'OVERVIEW',
+        functions: [
+          { key: 'view', label: 'VIEW' },
+          // Venue-level settings the dashboard area owns: location + the weather
+          // rule set (#234). Masters the venue-settings write, mirroring the
+          // existing "settings are ungated" behaviour for unrestricted managers.
+          { key: 'edit', label: 'EDIT VENUE SETTINGS' },
+        ],
+      },
+    ],
   },
   {
     key: 'calendar',
@@ -46,6 +58,9 @@ export const PERMISSION_TREE: PermissionArea[] = [
         functions: [
           { key: 'view', label: 'VIEW' },
           { key: 'edit', label: 'EDIT SHIFTS & TIME OFF' },
+          // A separate function so a restricted manager can edit the roster
+          // without being able to post a venue-wide notification (#269).
+          { key: 'notify', label: 'POST CALENDAR NOTIFICATIONS' },
         ],
       },
     ],
@@ -106,6 +121,31 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'create', label: 'CREATE' },
           { key: 'review', label: 'REVIEW' },
           { key: 'signoff', label: 'SIGN-OFF' },
+        ],
+      },
+      {
+        key: 'purchasing',
+        label: 'PURCHASING',
+        functions: [
+          { key: 'view', label: 'VIEW' },
+          { key: 'create', label: 'CREATE' },
+          { key: 'edit', label: 'EDIT' },
+          { key: 'delete', label: 'DELETE' },
+          { key: 'approve', label: 'APPROVE / ACKNOWLEDGE' },
+        ],
+      },
+      {
+        // Supplier-document automation (#231). VIEW = jobs, runs, change sets
+        // and audit. CREATE = job definitions + saving an import preview as a
+        // change set. RUN and APPROVE exist for the later capture/apply
+        // phases and are deliberately not used by the Phase A routes.
+        key: 'automation',
+        label: 'AUTOMATION',
+        functions: [
+          { key: 'view', label: 'VIEW JOBS & CHANGE SETS' },
+          { key: 'create', label: 'CREATE / EDIT JOBS' },
+          { key: 'run', label: 'RUN PLANS & APPLY' },
+          { key: 'approve', label: 'APPROVE CHANGE SETS' },
         ],
       },
     ],
@@ -225,6 +265,17 @@ export const PERMISSION_TREE: PermissionArea[] = [
         ],
       },
       {
+        // Manager meetings (#269 Phase 2/3). The page is gated by view; every
+        // write (meeting, minutes, attendance, action, template) is manage. The
+        // metric groups inside a meeting stay gated by their own area grants.
+        key: 'meetings',
+        label: 'MEETINGS',
+        functions: [
+          { key: 'view', label: 'VIEW MEETINGS & METRICS' },
+          { key: 'manage', label: 'CREATE / EDIT / COMPLETE' },
+        ],
+      },
+      {
         key: 'clocks',
         label: 'CLOCKS',
         functions: [
@@ -241,6 +292,34 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'close', label: 'CLOSE PERIOD' },
           { key: 'markpaid', label: 'MARK PAID' },
           { key: 'export', label: 'EXPORT' },
+        ],
+      },
+      {
+        key: 'breaches',
+        label: 'BREACH NOTICES',
+        functions: [
+          { key: 'view', label: 'VIEW' },
+          { key: 'review', label: 'WAIVE / DECLINE / MARK PAID' },
+        ],
+      },
+      {
+        key: 'staffbreaches',
+        label: 'STAFF BREACHES',
+        functions: [
+          { key: 'view', label: 'VIEW' },
+          { key: 'create', label: 'RECORD A BREACH' },
+          { key: 'resolve', label: 'RESOLVE / REOPEN / DELETE' },
+        ],
+      },
+      {
+        // Staff licence / certificate register (#341). Certificate PDFs are
+        // manager-only: view grants the register, calendar lane, dashboard
+        // count and the private PDF; edit grants the catalogue and records.
+        key: 'licences',
+        label: 'LICENCES',
+        functions: [
+          { key: 'view', label: 'VIEW THE LICENCE REGISTER' },
+          { key: 'edit', label: 'ADD / EDIT / DELETE LICENCES & TYPES' },
         ],
       },
     ],
@@ -337,6 +416,19 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'resolve', label: 'RESOLVE' },
         ],
       },
+      {
+        // NZ MPI SSS food-safety records, proven methods, reports and the
+        // food-safety import (#398). Supplier certificates stay on the
+        // inventory grants because they live with the supplier.
+        key: 'records',
+        label: 'FOOD SAFETY RECORDS',
+        functions: [
+          { key: 'view', label: 'VIEW RECORDS, METHODS & REPORTS' },
+          { key: 'create', label: 'CREATE RECORDS, METHODS & IMPORT' },
+          { key: 'edit', label: 'EDIT RECORDS, METHODS & MPI LOOKUP' },
+          { key: 'delete', label: 'DELETE RECORDS' },
+        ],
+      },
     ],
   },
   {
@@ -360,6 +452,14 @@ export const PERMISSION_TREE: PermissionArea[] = [
         ],
       },
       {
+        key: 'parking',
+        label: 'PARKING',
+        functions: [
+          { key: 'view', label: 'VIEW' },
+          { key: 'export', label: 'EXPORT' },
+        ],
+      },
+      {
         key: 'giftcards',
         label: 'GIFT CARDS',
         functions: [
@@ -376,6 +476,8 @@ export const PERMISSION_TREE: PermissionArea[] = [
           { key: 'create', label: 'CREATE PERIOD' },
           { key: 'edit', label: 'EDIT' },
           { key: 'delete', label: 'DELETE' },
+          { key: 'approve', label: 'APPROVE SHARES' },
+          { key: 'issue', label: 'ISSUE PAYOUTS' },
         ],
       },
     ],
@@ -433,6 +535,7 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('ops', 'inventory', 'edit'),
       keyFor('ops', 'stocktake', 'view'),
       keyFor('ops', 'stocktake', 'create'),
+      keyFor('ops', 'purchasing', 'view'),
       keyFor('bookings', 'bookings', 'view'),
       keyFor('bookings', 'bookings', 'create'),
       keyFor('bookings', 'bookings', 'edit'),
@@ -447,8 +550,12 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('team', 'availability', 'view'),
       keyFor('team', 'availability', 'edit'),
       keyFor('team', 'availability', 'approve'),
+      keyFor('team', 'breaches', 'view'),
+      keyFor('team', 'staffbreaches', 'view'),
+      keyFor('team', 'staffbreaches', 'create'),
       keyFor('compliance', 'tasks', 'view'),
       keyFor('compliance', 'alerts', 'view'),
+      keyFor('compliance', 'records', 'view'),
       keyFor('floorplans', 'plans', 'view'),
       keyFor('notices', 'notices', 'view'),
       keyFor('notices', 'notices', 'post'),
@@ -469,9 +576,16 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('ops', 'stocktake', 'create'),
       keyFor('ops', 'stocktake', 'review'),
       keyFor('ops', 'stocktake', 'signoff'),
+      keyFor('ops', 'purchasing', 'view'),
+      keyFor('ops', 'purchasing', 'edit'),
       keyFor('orders', 'orders', 'view'),
       keyFor('orders', 'orders', 'status'),
       keyFor('team', 'clocks', 'view'),
+      keyFor('team', 'breaches', 'view'),
+      keyFor('team', 'staffbreaches', 'view'),
+      keyFor('team', 'staffbreaches', 'create'),
+      keyFor('team', 'licences', 'view'),
+      keyFor('team', 'licences', 'edit'),
       keyFor('compliance', 'tasks', 'view'),
       keyFor('compliance', 'tasks', 'create'),
       keyFor('compliance', 'tasks', 'edit'),
@@ -479,6 +593,9 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('compliance', 'deliveries', 'create'),
       keyFor('compliance', 'alerts', 'view'),
       keyFor('compliance', 'alerts', 'resolve'),
+      keyFor('compliance', 'records', 'view'),
+      keyFor('compliance', 'records', 'create'),
+      keyFor('compliance', 'records', 'edit'),
       keyFor('floorplans', 'plans', 'view'),
       keyFor('notices', 'notices', 'view'),
     ],
@@ -510,10 +627,19 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('team', 'availability', 'view'),
       keyFor('team', 'availability', 'edit'),
       keyFor('team', 'availability', 'approve'),
+      keyFor('team', 'breaches', 'view'),
+      keyFor('team', 'breaches', 'review'),
+      keyFor('team', 'staffbreaches', 'view'),
+      keyFor('team', 'staffbreaches', 'create'),
+      keyFor('team', 'licences', 'view'),
+      keyFor('team', 'licences', 'edit'),
+      keyFor('compliance', 'records', 'view'),
       keyFor('floorplans', 'plans', 'view'),
       keyFor('performance', 'tips', 'view'),
       keyFor('performance', 'tips', 'create'),
       keyFor('performance', 'tips', 'edit'),
+      keyFor('performance', 'tips', 'approve'),
+      keyFor('performance', 'tips', 'issue'),
       keyFor('notices', 'notices', 'view'),
       keyFor('notices', 'notices', 'post'),
     ],
@@ -531,6 +657,11 @@ export const PERMISSION_PRESETS: PermissionPreset[] = [
       keyFor('compliance', 'alerts', 'view'),
       keyFor('compliance', 'alerts', 'raise'),
       keyFor('compliance', 'alerts', 'resolve'),
+      keyFor('compliance', 'records', 'view'),
+      keyFor('compliance', 'records', 'create'),
+      keyFor('compliance', 'records', 'edit'),
+      keyFor('compliance', 'records', 'delete'),
+      keyFor('team', 'licences', 'view'),
       keyFor('ops', 'inventory', 'view'),
       keyFor('notices', 'notices', 'view'),
     ],

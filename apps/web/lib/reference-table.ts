@@ -8,6 +8,8 @@
 //
 // Pure and Prisma-free: imported by both the admin editor and the worker reader.
 
+import { variationSizes } from './menu-lines'
+
 export type ReferenceColumnType =
   | 'MENU_ITEM'
   | 'MENU_FIELD'
@@ -29,6 +31,8 @@ export type MenuField =
   | 'VINTAGE'
   | 'HOW_TO_SERVE'
   | 'EQUIPMENT'
+  | 'BUILD'
+  | 'SIZES'
 
 export const REFERENCE_COLUMN_TYPES: ReferenceColumnType[] = [
   'MENU_ITEM',
@@ -42,7 +46,7 @@ export const REFERENCE_COLUMN_TYPES: ReferenceColumnType[] = [
   'SELECT',
 ]
 
-export const MENU_FIELDS: MenuField[] = ['NAME', 'PRICE', 'DESCRIPTION', 'IMAGE', 'DIETARY', 'TASTING_NOTES', 'VINTAGE', 'HOW_TO_SERVE', 'EQUIPMENT']
+export const MENU_FIELDS: MenuField[] = ['NAME', 'PRICE', 'DESCRIPTION', 'IMAGE', 'DIETARY', 'TASTING_NOTES', 'VINTAGE', 'HOW_TO_SERVE', 'EQUIPMENT', 'BUILD', 'SIZES']
 
 export const REFERENCE_COLUMN_TYPE_LABELS: Record<ReferenceColumnType, string> = {
   MENU_ITEM: 'LINKED PRODUCT',
@@ -71,6 +75,8 @@ export const MENU_FIELD_LABELS: Record<MenuField, string> = {
   VINTAGE: 'VINTAGE / YEAR',
   HOW_TO_SERVE: 'HOW TO SERVE',
   EQUIPMENT: 'GLASSWARE / EQUIPMENT',
+  BUILD: 'RECIPE BUILD',
+  SIZES: 'PRICE BY SIZE',
 }
 
 export type ColumnWidth = 'S' | 'M' | 'L'
@@ -104,6 +110,10 @@ export interface ReferenceMenuItem {
   /** Derived from the product's serves (see lib/menu-serves.ts). */
   serveMethod?: string | null
   serveSummary?: string | null
+  /** Recipe name + its direct ingredient lines, one per line (see formatRecipeBuild). */
+  build?: string | null
+  /** Every saved size with its price, one per line (see formatSizePrices). */
+  sizes?: string | null
 }
 
 /** Summary of a product's equipment links, in link order. */
@@ -112,6 +122,58 @@ export function formatEquipment(links: { name: string; qty?: number | null }[]):
     .filter((l) => l.name)
     .map((l) => `${l.qty && l.qty > 1 ? `${l.qty}x ` : ''}${l.name}`)
   return parts.length ? parts.join(', ') : null
+}
+
+/** One direct line of a product's recipe build (a `RecipeLineItem`). */
+export interface ReferenceRecipeLine {
+  qty: number
+  notes?: string | null
+  uom?: { name: string } | null
+  inventoryItem?: { name: string } | null
+  childRecipe?: { name: string } | null
+  ingredientReference?: { name: string } | null
+}
+
+/** The recipe a product is built from, reduced to what a table displays. */
+export interface ReferenceRecipe {
+  name: string
+  lineItems: readonly ReferenceRecipeLine[]
+}
+
+/** "1.50" → "1.5", "2.00" → "2" — a recipe quantity without float noise. */
+export function formatRecipeQty(qty: number): string {
+  const n = Number(qty)
+  if (!Number.isFinite(n)) return ''
+  return String(Math.round(n * 1000) / 1000)
+}
+
+/**
+ * The product's build: the recipe name, then its DIRECT ingredient lines — never
+ * exploded, so a sub-recipe stays one line instead of dumping its own
+ * ingredients. A line with no target is skipped. Null when there is no recipe.
+ */
+export function formatRecipeBuild(recipe: ReferenceRecipe | null | undefined): string | null {
+  if (!recipe || !recipe.name?.trim()) return null
+  const lines: string[] = []
+  for (const line of recipe.lineItems) {
+    const target = line.inventoryItem?.name ?? line.childRecipe?.name ?? line.ingredientReference?.name ?? null
+    if (!target) continue
+    const head = [formatRecipeQty(line.qty), line.uom?.name?.trim(), target].filter(Boolean).join(' ')
+    const note = line.notes?.trim()
+    lines.push(note ? `${head} (${note})` : head)
+  }
+  return [recipe.name.trim(), ...lines].join('\n')
+}
+
+/**
+ * Every size on its own line — "GLASS $12.00" / "BOTTLE $48.00". Null when the
+ * product has no sizes (a single base price is not a size, so there is no
+ * fallback to it).
+ */
+export function formatSizePrices(variations: unknown): string | null {
+  const sizes = variationSizes(variations)
+  if (!sizes.length) return null
+  return sizes.map((s) => `${s.label} ${formatMoney(s.price)}`).join('\n')
 }
 
 export interface ReferenceRowLike {
@@ -141,6 +203,8 @@ export const PRODUCT_REFERENCE_DEFAULT_COLUMNS: ReferenceColumn[] = [
   { key: 'item', label: 'ITEM', type: 'MENU_ITEM', width: 'L' },
   { key: 'price', label: 'PRICE', type: 'MENU_FIELD', menuField: 'PRICE', width: 'S' },
   { key: 'description', label: 'DESCRIPTION', type: 'MENU_FIELD', menuField: 'DESCRIPTION', width: 'L' },
+  { key: 'build', label: 'RECIPE BUILD', type: 'MENU_FIELD', menuField: 'BUILD', width: 'L' },
+  { key: 'sizes', label: 'PRICE BY SIZE', type: 'MENU_FIELD', menuField: 'SIZES', width: 'M' },
   { key: 'equipment', label: 'GLASSWARE / EQUIPMENT', type: 'MENU_FIELD', menuField: 'EQUIPMENT', width: 'M' },
   { key: 'serve_measure', label: 'SERVE MEASURE', type: 'SERVE', width: 'S' },
   { key: 'how_to_serve', label: 'HOW TO SERVE', type: 'MENU_FIELD', menuField: 'HOW_TO_SERVE', width: 'L' },
@@ -258,6 +322,10 @@ export function menuFieldValue(menuItem: ReferenceMenuItem | null | undefined, f
       return menuItem.howToServe || null
     case 'EQUIPMENT':
       return menuItem.equipment || null
+    case 'BUILD':
+      return menuItem.build || null
+    case 'SIZES':
+      return menuItem.sizes || null
   }
 }
 

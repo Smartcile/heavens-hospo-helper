@@ -12,7 +12,9 @@ import {
   stripBoundFields,
   type BlockLibrary,
 } from '@/lib/beo-blocks'
-import { computeEventTotals, type EventBlockLike } from '@/lib/event-pricing'
+import { computeEventTotals, type EventBlockLike, type EventPricingOptions, type MenuPrice } from '@/lib/event-pricing'
+import { loadPricedMenuItemsForVenue } from '@/lib/venue-sharing.server'
+import { findSetupForVenue } from '@/lib/floorplan-scope.server'
 // Type-only — keeps jspdf out of every route that imports this module.
 import type { BeoPdfData } from '@/lib/beo-pdf'
 
@@ -27,7 +29,7 @@ export function generateShareToken(): string {
 /** The include shape for a customer-share lookup (no internal-only columns). */
 export const shareEventInclude = {
   venue: { select: { id: true, name: true } },
-  menu: { select: { name: true } },
+  menu: { select: { id: true, name: true, pricingMode: true, pricePerPerson: true, deletedAt: true } },
   setup: { select: { name: true } },
   customer: { select: { name: true } },
   blocks: { where: { deletedAt: null }, orderBy: { sortOrder: 'asc' } },
@@ -69,16 +71,90 @@ export const BEO_REQUEST_STATUS_VALUES = ['PENDING', 'ACCEPTED', 'DECLINED'] as 
 
 /** Everything the admin/worker event detail needs in one round trip. */
 export const eventInclude = {
+  venue: { select: { name: true } },
   customer: { select: { id: true, name: true, email: true, phone: true } },
   menu: { select: { id: true, name: true } },
   service: { select: { id: true, name: true } },
   setup: { select: { id: true, name: true } },
+  area: { select: { id: true, name: true } },
   booking: { select: { id: true, date: true, startTime: true, partySize: true } },
   template: { select: { id: true, name: true } },
   blocks: { where: { deletedAt: null }, orderBy: { sortOrder: 'asc' } },
 } satisfies Prisma.EventInclude
 
 export type EventWithBlocks = Prisma.EventGetPayload<{ include: typeof eventInclude }>
+
+/** The menu shape the pricing helper needs (the event's bound set menu). */
+export interface EventPricingMenu {
+  id: string
+  name: string
+  pricingMode: string | null
+  pricePerPerson: number | null
+  /** Soft-deleted menus are returned by the relation — treat them as purged. */
+  deletedAt?: Date | string | null
+}
+
+/**
+ * Pricing inputs for an event (#192): the effective product list (a menu line's
+ * `minQty` is authoritative when the product is on the event's menu), the
+ * bound PER_PERSON menu as an automatic package line, its choice groups for
+ * min/max validation, and a purged-menu report. Callers opt in by passing these
+ * options — the pre-order path does not.
+ */
+export async function buildEventPricing(
+  event: { menuId: string | null; menu?: EventPricingMenu | null },
+  products: MenuPrice[],
+): Promise<{ menuItems: MenuPrice[]; options: EventPricingOptions }> {
+  const boundMenu = event.menu && !event.menu.deletedAt ? event.menu : null
+  const menuGone = !!event.menuId && !boundMenu
+
+  const minByItem = new Map<string, number>()
+  if (event.menuId) {
+    const lines = await prisma.menuMenuItem.findMany({
+      where: { menuId: event.menuId, menuItemId: { not: null }, minQty: { not: null } },
+      select: { menuItemId: true, minQty: true },
+    })
+    for (const line of lines) {
+      if (line.menuItemId && line.minQty != null) minByItem.set(line.menuItemId, line.minQty)
+    }
+  }
+
+  const menuItems = products.map((p) => ({
+    ...p,
+    minQty: minByItem.get(p.id) ?? p.minQty ?? null,
+  }))
+
+  const options: EventPricingOptions = {}
+
+  if (boundMenu && boundMenu.pricingMode === 'PER_PERSON' && boundMenu.pricePerPerson != null) {
+    const pkg = { id: boundMenu.id, name: boundMenu.name, price: boundMenu.pricePerPerson }
+    options.package = pkg
+    // Also resolve an explicitly authored `packageId` line for the same menu.
+    options.packages = [pkg]
+  }
+
+  if (menuGone) {
+    options.missingPackage = { id: event.menuId as string, name: event.menu?.name }
+  }
+
+  if (boundMenu) {
+    const groups = await prisma.menuGroup.findMany({
+      where: { menuId: boundMenu.id, deletedAt: null },
+      select: { id: true, name: true, minSelect: true, maxSelect: true },
+      orderBy: { sortOrder: 'asc' },
+    })
+    if (groups.length > 0) {
+      options.choiceGroups = groups.map((g) => ({
+        id: g.id,
+        name: g.name,
+        minSelect: g.minSelect,
+        maxSelect: g.maxSelect,
+      }))
+    }
+  }
+
+  return { menuItems, options }
+}
 
 /** Append an entry to an event's append-only history log. */
 export async function logEventEvent(eventId: string, type: string, note: string): Promise<void> {
@@ -169,7 +245,11 @@ export function buildEventData(
   if (body.contactPhone !== undefined) data.contactPhone = nullableStr(body.contactPhone)
   if (body.menuId !== undefined) data.menuId = nullableStr(body.menuId)
   if (body.serviceId !== undefined) data.serviceId = nullableStr(body.serviceId)
+  // Convenience mapping only: every caller must resolve this id against the
+  // event's venue (`findSetupForVenue`) before writing (#318) — a foreign
+  // layout would seat the BEO on another venue's tables.
   if (body.setupId !== undefined) data.setupId = nullableStr(body.setupId)
+  if (body.areaId !== undefined) data.areaId = nullableStr(body.areaId)
   if (body.notes !== undefined) data.notes = nullableStr(body.notes)
   if (body.internalNotes !== undefined) data.internalNotes = nullableStr(body.internalNotes)
   if (body.pushToBookings !== undefined) data.pushToBookings = !!body.pushToBookings
@@ -265,6 +345,8 @@ export interface CreateFromTemplateOverrides {
   contactName?: string | null
   contactEmail?: string | null
   contactPhone?: string | null
+  /** Customer record resolved from the contact (#119); omitted when unresolved. */
+  customerId?: string | null
   /** Lifecycle the new event starts in. Defaults to DRAFT. */
   status?: (typeof EVENT_STATUS_VALUES)[number]
 }
@@ -290,6 +372,13 @@ export async function createEventFromTemplate(
     (b) => typeof b.type === 'string' && invalidBlockTypes([b], library).length === 0,
   )
 
+  // A template's default layout already names a room — carry that room onto the
+  // created event so its space view is correct immediately (#189). #318: only a
+  // layout this venue may use is copied — never a foreign plan or its room.
+  const defaultSetup = tpl.defaultSetupId
+    ? await findSetupForVenue(tpl.defaultSetupId, venueId)
+    : null
+
   return prisma.event.create({
     data: {
       venueId,
@@ -300,11 +389,13 @@ export async function createEventFromTemplate(
       diningStyle: overrides.diningStyle ?? tpl.defaultStyle ?? null,
       menuId: tpl.defaultMenuId ?? null,
       serviceId: tpl.defaultServiceId ?? null,
-      setupId: tpl.defaultSetupId ?? null,
+      setupId: defaultSetup?.id ?? null,
+      areaId: defaultSetup?.areaId ?? null,
       templateId: tpl.id,
       contactName: overrides.contactName ?? null,
       contactEmail: overrides.contactEmail ?? null,
       contactPhone: overrides.contactPhone ?? null,
+      customerId: overrides.customerId ?? null,
       status: overrides.status ?? 'DRAFT',
       history: [
         {
@@ -384,7 +475,7 @@ export async function buildBeoPdfData(eventId: string, venueId: string): Promise
     where: { id: eventId, venueId, deletedAt: null },
     include: {
       venue: { select: { name: true } },
-      menu: { select: { name: true } },
+      menu: { select: { id: true, name: true, pricingMode: true, pricePerPerson: true, deletedAt: true } },
       setup: { select: { name: true } },
       customer: { select: { name: true } },
       blocks: { where: { deletedAt: null }, orderBy: { sortOrder: 'asc' } },
@@ -392,14 +483,13 @@ export async function buildBeoPdfData(eventId: string, venueId: string): Promise
   })
   if (!event) return null
 
-  const menuItems = await prisma.menuItem.findMany({
-    where: { venueId, deletedAt: null },
-    select: { id: true, name: true, price: true },
-  })
+  const menuItems = await loadPricedMenuItemsForVenue(venueId)
+  const pricing = await buildEventPricing(event, menuItems)
   const totals = computeEventTotals(
     event.blocks as unknown as EventBlockLike[],
-    menuItems,
+    pricing.menuItems,
     event.depositAmount,
+    { ...pricing.options, guestCount: event.guestCount, eventDate: event.eventDate.toISOString().slice(0, 10) },
   )
 
   return {
@@ -424,12 +514,25 @@ export async function buildBeoPdfData(eventId: string, venueId: string): Promise
       title: b.title,
       config: (b.config && typeof b.config === 'object' ? b.config : {}) as Record<string, unknown>,
     })),
-    menuItems: menuItems.map((m) => ({ id: m.id, name: m.name })),
+    menuItems: [
+      ...pricing.menuItems.map((m) => ({ id: m.id, name: m.name })),
+      ...(pricing.options.packages ?? []).map((p) => ({ id: p.id, name: p.name })),
+    ],
     totals: {
       subtotal: totals.subtotal,
       deposit: totals.deposit,
       balance: totals.balance,
-      lines: totals.lines.map((l) => ({ name: l.name, qty: l.qty, total: l.total })),
+      byUnit: totals.byUnit,
+      lines: totals.lines.map((l) => ({
+        name: l.name,
+        qty: l.qty,
+        unit: l.unit,
+        servesMin: l.servesMin,
+        servesMax: l.servesMax,
+        unitPrice: l.unitPrice,
+        total: l.total,
+        choices: l.choices,
+      })),
     },
   }
 }

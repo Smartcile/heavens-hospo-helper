@@ -10,6 +10,10 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Textarea } from '@/components/ui/Textarea'
 import { isOverCapacity } from '@/lib/manual-event'
+import { areaOptionLabel } from '@/lib/area-combinations'
+import { useDirty } from '@/lib/use-dirty'
+import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
+import { inlinePdfUrl } from '@/lib/pdf-actions'
 import {
   draftFromStaffingLine,
   newStaffingDraft,
@@ -23,6 +27,7 @@ interface AreaOption {
   name: string
   capacity: number | null
   floorPlanName: string | null
+  components?: Array<{ id: string; name: string }>
 }
 
 interface PositionOption {
@@ -78,6 +83,16 @@ export function CalendarEventFormModal({
   const [pdfFile, setPdfFile] = useState<File | null>(null)
   const [removePdf, setRemovePdf] = useState(false)
   const [draftLines, setDraftLines] = useState<StaffingDraftLine[]>([newStaffingDraft()])
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
+  const { dirty, markClean } = useDirty(
+    { title, description, areaId, date, allDay, startTime, endTime, pax, pdfUrl, pdfPath, pdfFile, removePdf, draftLines },
+    { enabled: !loading },
+  )
+  const requestClose = () => {
+    if (dirty) setConfirmDiscard(true)
+    else onClose()
+  }
 
   useEffect(() => {
     let alive = true
@@ -93,11 +108,12 @@ export function CalendarEventFormModal({
         setAreas(
           (areasD?.areas ?? [])
             .filter((a: { isActive?: boolean }) => a.isActive !== false)
-            .map((a: { id: string; name: string; capacity: number | null; floorPlan?: { name: string } | null }) => ({
+            .map((a: { id: string; name: string; capacity: number | null; floorPlan?: { name: string } | null; components?: Array<{ id: string; name: string }> }) => ({
               id: a.id,
               name: a.name,
               capacity: a.capacity,
               floorPlanName: a.floorPlan?.name ?? null,
+              components: a.components ?? [],
             })),
         )
         setPositions(Array.isArray(posD) ? posD.map((p: { id: string; name: string }) => ({ id: p.id, name: p.name })) : [])
@@ -193,6 +209,7 @@ export function CalendarEventFormModal({
         const ud = await up.json().catch(() => ({}))
         setBusy(false)
         setError((ud.error ?? 'PDF UPLOAD FAILED').toUpperCase())
+        markClean()
         onSaved()
         return
       }
@@ -200,11 +217,12 @@ export function CalendarEventFormModal({
       await fetch(`/api/admin/calendar-events/${id}/attachment`, { method: 'DELETE' })
     }
     setBusy(false)
+    markClean()
     onSaved()
   }
 
   return (
-    <div className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4" onClick={requestClose}>
       <div className="bg-grey-dark border border-grey-mid p-5 w-full max-w-2xl space-y-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
         <h2 className="font-mono text-xs uppercase tracking-widest text-white">
           {editing ? 'EDIT EVENT' : 'NEW EVENT'}
@@ -220,7 +238,7 @@ export function CalendarEventFormModal({
                 label="Area"
                 value={areaId}
                 onChange={(e) => setAreaId(e.target.value)}
-                options={[{ value: '', label: 'NO AREA' }, ...areas.map((a) => ({ value: a.id, label: a.name }))]}
+                options={[{ value: '', label: 'NO AREA' }, ...areas.map((a) => ({ value: a.id, label: areaOptionLabel(a) }))]}
               />
               <Input label="Date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
             </div>
@@ -268,9 +286,21 @@ export function CalendarEventFormModal({
               />
               {pdfPath && !pdfFile && (
                 <div className="flex items-center gap-2">
-                  <a href={pdfPath} target="_blank" rel="noreferrer" className="font-mono text-2xs uppercase text-accent hover:text-white">
-                    CURRENT PDF ↗
-                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const downloadUrl = pdfPath as string
+                      setPdfTarget({
+                        url: inlinePdfUrl(downloadUrl),
+                        downloadUrl,
+                        filename: `${title || 'Event'}.pdf`,
+                        title: title || 'EVENT PDF',
+                      })
+                    }}
+                    className="font-mono text-2xs uppercase text-accent hover:text-white"
+                  >
+                    CURRENT PDF
+                  </button>
                   {!removePdf ? (
                     <button type="button" onClick={() => setRemovePdf(true)} className="font-mono text-2xs uppercase text-grey-light hover:text-danger">
                       REMOVE
@@ -303,6 +333,27 @@ export function CalendarEventFormModal({
           <Button size="sm" variant="ghost" onClick={onClose}>CANCEL</Button>
         </div>
       </div>
+
+      {confirmDiscard && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/80 flex items-center justify-center p-4"
+          onClick={(e) => {
+            e.stopPropagation()
+            if (e.target === e.currentTarget) setConfirmDiscard(false)
+          }}
+        >
+          <div className="bg-grey-dark border border-grey-mid p-4 w-full max-w-sm space-y-4" onClick={(e) => e.stopPropagation()}>
+            <h2 className="font-mono font-semibold uppercase tracking-wider text-sm">DISCARD CHANGES?</h2>
+            <p className="font-mono text-xs uppercase text-grey-light">YOU HAVE UNSAVED CHANGES. CLOSE WITHOUT SAVING?</p>
+            <div className="flex gap-2">
+              <Button size="sm" variant="danger" onClick={onClose}>DISCARD</Button>
+              <Button size="sm" variant="ghost" onClick={() => setConfirmDiscard(false)}>KEEP EDITING</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pdfTarget && <PdfViewerModal target={pdfTarget} onClose={() => setPdfTarget(null)} />}
     </div>
   )
 }

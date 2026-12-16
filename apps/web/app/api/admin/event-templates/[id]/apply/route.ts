@@ -4,6 +4,9 @@ import { authOptions } from '@/lib/auth'
 import { guardAccess } from '@/lib/permissions'
 import { createEventFromTemplate } from '@/lib/events.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { resolveEventCustomerId } from '@/lib/customer-link.server'
 
 type Params = { params: { id: string } }
 
@@ -19,9 +22,13 @@ export async function POST(req: NextRequest, { params }: Params) {
   if (denied) return denied
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
-  const venueId = typeof body.venueId === 'string' ? body.venueId : undefined
-  const scopedVenueId = session.user.role === 'MANAGER' ? session.user.venueId : venueId
-  if (!scopedVenueId) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
+  const scoped = requireScopedVenueId(
+    session,
+    req,
+    typeof body.venueId === 'string' ? body.venueId : null,
+  )
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const scopedVenueId = scoped.venueId
 
   const name = String(body.name ?? '').trim()
   if (!name) return NextResponse.json({ error: 'Name is required' }, { status: 400 })
@@ -32,6 +39,11 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
 
   const library = await loadBlockLibrary(scopedVenueId)
+  const customerId = await resolveEventCustomerId(scopedVenueId, {
+    contactName: (body.contactName as string | undefined) ?? null,
+    contactEmail: (body.contactEmail as string | undefined) ?? null,
+    contactPhone: (body.contactPhone as string | undefined) ?? null,
+  })
   const event = await createEventFromTemplate(
     params.id,
     scopedVenueId,
@@ -44,6 +56,7 @@ export async function POST(req: NextRequest, { params }: Params) {
       contactName: (body.contactName as string | undefined) ?? null,
       contactEmail: (body.contactEmail as string | undefined) ?? null,
       contactPhone: (body.contactPhone as string | undefined) ?? null,
+      customerId,
     },
     library,
   )

@@ -55,4 +55,25 @@ describe('ReportsClient', () => {
     expect(screen.getByText('DONE')).toBeDefined()
     expect(screen.getByText(/DONE ONLY/)).toBeDefined()
   })
+
+  it('falls back to the session venue only when the page omits the prop', async () => {
+    render(<ReportsClient role="ADMIN" sessionVenueId="home" />)
+
+    await waitFor(() => {
+      const calls = vi.mocked(global.fetch).mock.calls
+      expect(
+        calls.some(([url]) => String(url).startsWith('/api/admin/reports?') && String(url).includes('venueId=home')),
+      ).toBe(true)
+    })
+  })
+
+  it('aggregates with an ALL VENUES chip when the page passes an empty venue', async () => {
+    render(<ReportsClient role="ADMIN" sessionVenueId="home" defaultVenueId="" />)
+
+    await waitFor(() => expect(screen.getByText('ALL VENUES — READ ONLY')).toBeDefined())
+    const reportsCall = vi.mocked(global.fetch).mock.calls.find(([url]) =>
+      String(url).startsWith('/api/admin/reports?'),
+    )
+    expect(String(reportsCall?.[0])).not.toContain('venueId=')
+  })
 })

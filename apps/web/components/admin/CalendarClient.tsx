@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { Select } from '@/components/ui/Select'
@@ -8,8 +8,26 @@ import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
 import { CalendarEventFormModal } from '@/components/admin/CalendarEventFormModal'
+import {
+  CalendarNotificationFormModal,
+  type CalendarNotificationEntry,
+} from '@/components/admin/CalendarNotificationFormModal'
+import { IvvyBeoPanel } from '@/components/admin/IvvyBeoPanel'
+import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
+import { inlinePdfUrl } from '@/lib/pdf-actions'
 import { formatBreaks } from '@/lib/breaks'
+import { calendarNotificationKind, describeNotificationRecurrence } from '@/lib/calendar-notifications'
 import { getActiveVenueId } from '@/lib/active-venue'
+import { formatDateDMY, localDayKey } from '@/lib/date-nav'
+import {
+  managerChangeKindLabel,
+  type ManagerChangeCalendarPhase,
+  type ManagerChangeKind,
+  type ManagerChangeRecipient,
+  type NotificationDeadlineStatus,
+} from '@/lib/manager-changes'
+import { groupEventsByBooking, type EventGroup } from '@/lib/event-groups'
+import { WeatherDayIcon, WeatherStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
 
 interface ShiftItem { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }
 interface TimeOffItem { id: string; staffId: string; staffName: string; status: string }
@@ -29,12 +47,62 @@ interface EventItem {
   pdfUrl: string | null
   startsAt: string
   endsAt: string | null
+  /** iVvy booking behind this session — opens the BEO panel. */
+  ivvyBookingId?: number | null
+  /** iVvy room blockout (`BLOCKED — <name>`). */
+  blockout?: boolean
+  /** A live clash row references this imported iVvy event (#306). */
+  clash?: boolean
   floorPlanSlug?: string | null
   floorPlanName?: string | null
 }
 
+interface StaffEventItem {
+  id: string
+  title: string
+  time: string | null
+  allDay: boolean
+  location: string | null
+  attendanceRequired: boolean
+  startsAt: string
+  endsAt: string | null
+}
+
+interface MeetingItem {
+  id: string
+  title: string
+  time: string | null
+  allDay: boolean
+  location: string | null
+  status: string
+  startsAt: string
+  endsAt: string | null
+}
+
+interface LicenceExpiryItem {
+  id: string
+  /** STAFF certificate or VENUE liquor licence (#431). Missing = STAFF. */
+  kind?: 'STAFF' | 'VENUE'
+  staffId?: string | null
+  staffName?: string | null
+  typeName: string
+  expiresOn: string
+}
+
+interface ManagerChangeItem {
+  id: string
+  staffName: string
+  kind: ManagerChangeKind
+  phase: ManagerChangeCalendarPhase
+  effectiveFrom: string
+  effectiveTo: string | null
+  deadline: string | null
+  deadlineStatus: NotificationDeadlineStatus
+  outstanding: ManagerChangeRecipient[]
+}
+
 interface FloorPlanLite { slug: string; name: string }
-interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; dutiesRequired: boolean }
+interface DayData { shifts: ShiftItem[]; timeOff: TimeOffItem[]; events: EventItem[]; staffEvents: StaffEventItem[]; notifications: CalendarNotificationEntry[]; meetings?: MeetingItem[]; licenceExpiries?: LicenceExpiryItem[]; managerChanges?: ManagerChangeItem[]; dutiesRequired: boolean }
 
 interface Venue {
   id: string
@@ -55,11 +123,56 @@ function keyOf(year: number, month: number, day: number) {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
 
-export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
+function notificationToneClass(kind: string): string {
+  const tone = calendarNotificationKind(kind).tone
+  return tone === 'danger' ? 'text-danger' : tone === 'success' ? 'text-success' : 'text-grey-light'
+}
+
+function describeRecurrenceLabel(n: { startsAt: string; recurrenceRule: string | null }): string {
+  return describeNotificationRecurrence({
+    startsAt: new Date(n.startsAt),
+    recurrenceRule: n.recurrenceRule,
+  }) ?? 'REPEATS'
+}
+
+/** Venue wall-clock end `HH:mm` for an event row (UTC parts, same as `time`). */
+function eventEndClock(ev: EventItem): string | null {
+  if (ev.allDay || !ev.endsAt) return null
+  const d = new Date(ev.endsAt)
+  if (Number.isNaN(d.getTime())) return null
+  return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
+}
+
+function eventRoomLabel(ev: EventItem): string {
+  return ev.areaName?.trim() || ev.location?.trim() || 'OTHER'
+}
+
+function eventTimeRange(ev: EventItem): string {
+  if (ev.allDay) return 'ALL DAY'
+  const end = eventEndClock(ev)
+  if (ev.time && end && end !== ev.time) return `${ev.time}–${end}`
+  return ev.time ?? end ?? ''
+}
+
+export function CalendarClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  canNotify = false,
+  canViewMeetings = false,
+  canViewLicences = false,
+}: {
+  role: string
+  sessionVenueId: string
+  defaultVenueId?: string
+  canNotify?: boolean
+  canViewMeetings?: boolean
+  canViewLicences?: boolean
+}) {
   const now = new Date()
   const [year, setYear] = useState(now.getFullYear())
   const [month, setMonth] = useState(now.getMonth() + 1) // 1-12
-  const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
+  const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [days, setDays] = useState<Record<string, DayData>>({})
   const [pendingCount, setPendingCount] = useState(0)
   const [venues, setVenues] = useState<Venue[]>([])
@@ -82,6 +195,21 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
   const [error, setError] = useState('')
   const [editEventId, setEditEventId] = useState<string | null>(null)
   const [createEventOpen, setCreateEventOpen] = useState(false)
+  const [notificationOpen, setNotificationOpen] = useState(false)
+  const [editNotification, setEditNotification] = useState<CalendarNotificationEntry | null>(null)
+  const [showNotifications, setShowNotifications] = useState(true)
+  const pendingNotificationRef = useRef<string | null>(null)
+  const pendingDayRef = useRef<string | null>(null)
+  const [queryReady, setQueryReady] = useState(false)
+  const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
+  const [beoBookingId, setBeoBookingId] = useState<number | null>(null)
+  // Selected day for the compact weather strip. Empty = the venue-local today
+  // from the forecast payload (falling back to the device day only while the
+  // payload is loading), so a device in another timezone does not start on a
+  // day with no forecast. A day-cell click pins that date.
+  const [weatherDay, setWeatherDay] = useState('')
+  const { weather } = useWeatherForecast('/api/admin/weather', { venueId, days: 16 })
+  const weatherDayKey = weatherDay || weather?.days[0]?.day.date || localDayKey()
 
   async function load() {
     setLoading(true)
@@ -97,6 +225,10 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
 
   // Pull external feeds (Google / iCal) into the planner, then reload the grid.
   async function syncNow(silent = false) {
+    if (!venueId) {
+      if (!silent) setError('SELECT A VENUE IN THE LEFT PANEL')
+      return
+    }
     if (!silent) setSyncing(true)
     try {
       await fetch('/api/admin/calendar/sync', {
@@ -174,7 +306,7 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
   // On the planner: import external feeds on open / venue change, then re-sync
   // on the venue's chosen interval so changed events stay current.
   useEffect(() => {
-    if (view !== 'planner' || venues.length === 0) return
+    if (view !== 'planner' || venues.length === 0 || !venueId) return
     syncNow(true)
     const v = venues.find((x) => x.id === venueId) ?? (venues.length === 1 ? venues[0] : undefined)
     const mins = v?.externalRefreshMinutes ?? 0
@@ -223,12 +355,85 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
     load()
   }
 
+  async function deleteNotification(id: string) {
+    if (!confirm('DELETE THIS NOTIFICATION? THE LINKED NOTICE IS REMOVED TOO.')) return
+    setBusy(true); setError('')
+    const r = await fetch(`/api/admin/calendar-notifications/${id}`, { method: 'DELETE' })
+    setBusy(false)
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}))
+      setError((d.error ?? 'DELETE FAILED').toUpperCase())
+      return
+    }
+    setOpenDay(null)
+    load()
+  }
+
+  // OPEN IN CALENDAR from the Notices hub: `?notification=<id>&month=YYYY-MM`.
+  // A room-clash link also carries `?day=YYYY-MM-DD`, which opens that day's
+  // modal once the month has loaded.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const monthParam = params.get('month')
+    if (monthParam && /^\d{4}-\d{2}$/.test(monthParam)) {
+      const [y, m] = monthParam.split('-').map(Number)
+      if (y && m >= 1 && m <= 12) {
+        setYear(y)
+        setMonth(m)
+      }
+    }
+    const dayParam = params.get('day')
+    if (dayParam && /^\d{4}-\d{2}-\d{2}$/.test(dayParam)) {
+      const [y, m] = dayParam.split('-').map(Number)
+      if (y && m >= 1 && m <= 12) {
+        setYear(y)
+        setMonth(m)
+      }
+      pendingDayRef.current = dayParam
+    }
+    pendingNotificationRef.current = params.get('notification')
+    setQueryReady(true)
+  }, [])
+
+  useEffect(() => {
+    if (!queryReady || !pendingDayRef.current || loading) return
+    const day = pendingDayRef.current
+    if (days[day]) {
+      pendingDayRef.current = null
+      setOpenDay(day)
+    }
+  }, [days, loading, queryReady])
+
+  useEffect(() => {
+    if (!queryReady || !pendingNotificationRef.current || loading) return
+    const id = pendingNotificationRef.current
+    for (const day of Object.values(days)) {
+      const hit = day.notifications.find((n) => n.id === id)
+      if (hit) {
+        pendingNotificationRef.current = null
+        setEditNotification(hit)
+        setNotificationOpen(true)
+        return
+      }
+    }
+  }, [days, loading, queryReady])
+
+  // Group each day's iVvy sessions by booking for the month cell and day modal
+  // (#376). Storage rows stay per session; cross-day sessions group per day.
+  const groupedEventsByDay = useMemo(() => {
+    const out: Record<string, EventGroup<EventItem>[]> = {}
+    for (const [dayKey, day] of Object.entries(days)) {
+      out[dayKey] = groupEventsByBooking(day.events)
+    }
+    return out
+  }, [days])
+
   const daysInMonth = new Date(year, month, 0).getDate()
   const firstDow = new Date(year, month - 1, 1).getDay()
   const cells: (number | null)[] = [...Array(firstDow).fill(null), ...Array.from({ length: daysInMonth }, (_, i) => i + 1)]
   while (cells.length % 7 !== 0) cells.push(null)
 
-  const venueOptions = [{ value: '', label: 'ALL VENUES' }, ...venues.map((v) => ({ value: v.id, label: v.name }))]
   const staffOptions = staff
     .filter((s) => !venueId || s.venueId === venueId)
     .map((s) => ({ value: s.id, label: `${s.firstName} ${s.lastName}` }))
@@ -241,15 +446,190 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
   const refreshMins = embedVenue?.externalRefreshMinutes ?? 0
   const embedUrl = view === 'loaded' ? embedVenue?.loadedRosterUrl : view === 'events' ? embedVenue?.googleCalendarUrl : null
 
+  // Single events (including single-room iVvy bookings) render exactly as
+  // before — grouping only changes the JSX when a booking has 2+ sessions.
+  function renderEventCard(ev: EventItem, key: string) {
+    const manual = ev.source === 'MANUAL'
+    const ivvy = ev.source === 'IVVY'
+    return (
+      <div
+        key={key}
+        className={`border p-2 space-y-1 ${ev.blockout ? 'border-dashed border-grey-mid' : 'border-grey-mid'}`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div
+            className={`font-mono text-xs truncate ${ev.blockout ? 'text-grey-light' : ev.clash ? 'text-danger' : 'text-accent'}`}
+          >
+            {ev.blockout ? '⛔' : '◆'} {ev.allDay ? 'ALL DAY' : ev.time} · {ev.title}
+          </div>
+          {manual ? (
+            <div className="flex items-center gap-2 shrink-0">
+              <button onClick={() => { setEditEventId(ev.id); setOpenDay(null) }} className="font-mono text-2xs uppercase text-grey-light hover:text-white transition-colors">EDIT</button>
+              <button onClick={() => deleteEvent(ev.id)} className="font-mono text-2xs uppercase text-grey-light hover:text-danger transition-colors">DEL</button>
+            </div>
+          ) : (
+            <span className={`font-mono text-2xs uppercase shrink-0 ${ev.blockout ? 'text-warning' : 'text-grey-light'}`}>
+              {ivvy ? (ev.blockout ? 'IVVY · BLOCKOUT' : 'IVVY') : ev.source === 'GOOGLE' ? 'GOOGLE' : 'ICAL'}
+              {ev.clash && (
+                <span className="ml-1 border border-danger px-1 text-danger">CLASH</span>
+              )}
+            </span>
+          )}
+        </div>
+        {(ev.areaName || ev.location) && (
+          <div className="font-mono text-xs text-grey-light">
+            {ev.areaName && <span style={ev.areaColour ? { color: ev.areaColour } : undefined}>{ev.areaName}</span>}
+            {ev.areaName && ev.location && ev.location !== ev.areaName ? ' · ' : ''}
+            {ev.location && ev.location !== ev.areaName ? ev.location : ''}
+          </div>
+        )}
+        {(typeof ev.pax === 'number' || ev.pdfPath || ev.pdfUrl || ev.ivvyBookingId != null) && (
+          <div className="flex items-center gap-3 flex-wrap">
+            {typeof ev.pax === 'number' && (
+              <span className="font-mono text-2xs uppercase text-grey-light">{ev.pax} PAX</span>
+            )}
+            {ev.ivvyBookingId != null && (
+              <button
+                type="button"
+                onClick={() => setBeoBookingId(ev.ivvyBookingId as number)}
+                className="font-mono text-2xs uppercase text-accent hover:text-white"
+              >
+                📄 BEO
+              </button>
+            )}
+            {ev.pdfPath ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const downloadUrl = ev.pdfPath as string
+                  setPdfTarget({
+                    url: inlinePdfUrl(downloadUrl),
+                    downloadUrl,
+                    filename: `${ev.title}.pdf`,
+                    title: ev.title,
+                  })
+                }}
+                className="font-mono text-2xs uppercase text-accent hover:text-white"
+              >
+                📄 PDF
+              </button>
+            ) : ev.pdfUrl ? (
+              // pdf-download-ok: external PDF URL
+              <a
+                href={ev.pdfUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-2xs uppercase text-accent hover:text-white"
+              >
+                📄 PDF ↗
+              </a>
+            ) : null}
+          </div>
+        )}
+        {ev.description && <p className="font-mono text-2xs text-grey-light whitespace-pre-line">{ev.description}</p>}
+        {!manual && !ev.blockout && (
+          <div className="flex items-center gap-2">
+            <select value={ev.floorPlanSlug ?? ''}
+              onChange={(e) => {
+                const fp = floorPlans.find((f) => f.slug === e.target.value)
+                linkEventToPlan(ev.id, e.target.value, fp?.name ?? '')
+              }}
+              className="bg-grey-dark border border-grey-mid text-white font-mono text-xs p-1 flex-1">
+              <option value="">NO FLOOR PLAN</option>
+              {floorPlans.map((fp) => (
+                <option key={fp.slug} value={fp.slug}>{fp.name}</option>
+              ))}
+            </select>
+            {ev.floorPlanSlug && <span className="font-mono text-xs text-success uppercase">LINKED</span>}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // One card per iVvy booking whose sessions span 2+ rooms (#376): a single
+  // BEO button and group-level clash (OR of members), with the rooms inline.
+  function renderGroupedEventCard(group: EventGroup<EventItem>) {
+    const primary = group.members[0]
+    const clash = group.members.some((member) => member.clash)
+    return (
+      <div key={group.key} className="border border-grey-mid p-2 space-y-1">
+        <div className="flex items-center justify-between gap-2">
+          <div className={`font-mono text-xs truncate ${clash ? 'text-danger' : 'text-accent'}`}>
+            ◆ {primary.allDay ? 'ALL DAY' : primary.time} · {primary.title}
+          </div>
+          <span className="font-mono text-2xs uppercase shrink-0 text-grey-light">
+            IVVY
+            {clash && (
+              <span className="ml-1 border border-danger px-1 text-danger">CLASH</span>
+            )}
+          </span>
+        </div>
+        {group.bookingId != null && (
+          <div className="flex items-center gap-3 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setBeoBookingId(group.bookingId as number)}
+              className="font-mono text-2xs uppercase text-accent hover:text-white"
+            >
+              📄 BEO
+            </button>
+          </div>
+        )}
+        {primary.description && (
+          <p className="font-mono text-2xs text-grey-light whitespace-pre-line">{primary.description}</p>
+        )}
+        <div className="space-y-1 border-t border-grey-mid pt-1">
+          {group.members.map((member) => {
+            const range = eventTimeRange(member)
+            return (
+              <div key={member.id} data-testid="event-group-session" className="space-y-0.5">
+                <div className="flex items-center gap-2 flex-wrap font-mono text-2xs uppercase">
+                  <span
+                    className="text-white"
+                    style={member.areaColour ? { color: member.areaColour } : undefined}
+                  >
+                    {eventRoomLabel(member)}
+                  </span>
+                  {range && <span className="text-grey-light">{range}</span>}
+                  {typeof member.pax === 'number' && (
+                    <span className="text-grey-light">{member.pax} PAX</span>
+                  )}
+                  {member.clash && (
+                    <span className="text-danger" title="ROOM CLASH" aria-label="ROOM CLASH">⚠</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <select value={member.floorPlanSlug ?? ''}
+                    onChange={(e) => {
+                      const fp = floorPlans.find((f) => f.slug === e.target.value)
+                      linkEventToPlan(member.id, e.target.value, fp?.name ?? '')
+                    }}
+                    className="bg-grey-dark border border-grey-mid text-white font-mono text-xs p-1 flex-1">
+                    <option value="">NO FLOOR PLAN</option>
+                    {floorPlans.map((fp) => (
+                      <option key={fp.slug} value={fp.slug}>{fp.name}</option>
+                    ))}
+                  </select>
+                  {member.floorPlanSlug && <span className="font-mono text-xs text-success uppercase">LINKED</span>}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="p-6 space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest">CALENDAR</h1>
         <div className="flex items-center gap-2 flex-wrap">
-          {role === 'ADMIN' && (
-            <div className="w-44">
-              <Select value={venueId} onChange={(e) => setVenueId(e.target.value)} options={venueOptions} />
-            </div>
+          {!venueId && (
+            <span className="font-mono text-2xs uppercase border border-warning px-2 py-1 text-warning">
+              ALL VENUES — READ ONLY
+            </span>
           )}
           <button onClick={prevMonth} className="font-mono text-xs uppercase border border-grey-mid px-3 py-2 text-white hover:border-white transition-colors">← PREV</button>
           <span className="font-mono text-sm uppercase text-white w-28 text-center">{MONTHS[month - 1]} {year}</span>
@@ -302,6 +682,14 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
           {lastSyncedAt ? `IMPORTED EVENTS LAST SYNCED ${new Date(lastSyncedAt).toLocaleString('en-NZ')}` : 'IMPORTED EVENTS — NOT YET SYNCED'}
         </span>
         <div className="flex items-center gap-2">
+          {canNotify && venueId && (
+            <button
+              onClick={() => { setEditNotification(null); setNotificationOpen(true) }}
+              className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-white hover:border-white transition-colors"
+            >
+              + NEW NOTIFICATION
+            </button>
+          )}
           {canCreateEvent && (
             <button
               onClick={() => setCreateEventOpen(true)}
@@ -312,7 +700,8 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
           )}
           <button
             onClick={() => syncNow(false)}
-            disabled={syncing}
+            disabled={!venueId || syncing}
+            title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}
             className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-white hover:border-white transition-colors disabled:opacity-40"
           >
             {syncing ? 'SYNCING_' : 'SYNC NOW'}
@@ -328,6 +717,19 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
         >
           {pendingCount} AVAILABILITY / TIME-OFF DAY{pendingCount === 1 ? '' : 'S'} AWAITING CONFIRMATION → REVIEW IN TEAM → AVAILABILITY
         </Link>
+      )}
+
+      {/* Weather + deck strip for the selected day (#234). Hidden entirely when
+          the venue has no coordinates or WEATHER is off. */}
+      {view === 'planner' && (
+        <div className="space-y-1">
+          <WeatherStrip weather={weather} day={weatherDayKey} />
+          {weather && (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              CLICK A DAY TO SEE ITS FORECAST · WIND IS THE DIRECTION IT COMES FROM
+            </p>
+          )}
+        </div>
       )}
 
       {/* Live floor */}
@@ -366,15 +768,19 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
               if (day === null) return <div key={i} className="min-h-24 border-b border-r border-grey-mid bg-black/20" />
               const k = keyOf(year, month, day)
               const data = days[k]
+              const dayEventGroups = groupedEventsByDay[k] ?? []
               return (
                 <button
                   key={i}
-                  onClick={() => { setOpenDay(k); setError(''); setNewStaffId('') }}
+                  onClick={() => { setOpenDay(k); setWeatherDay(k); setError(''); setNewStaffId('') }}
                   className="min-h-24 border-b border-r border-grey-mid p-1.5 text-left align-top hover:bg-grey-dark transition-colors flex flex-col gap-0.5"
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-xs text-white">{day}</span>
-                    {data?.dutiesRequired && <span className="w-1.5 h-1.5 bg-accent" title="Duties due" />}
+                    <span className="flex items-center gap-1">
+                      <WeatherDayIcon summary={weather?.days.find((d) => d.day.date === k)} />
+                      {data?.dutiesRequired && <span className="w-1.5 h-1.5 bg-accent" title="Duties due" />}
+                    </span>
                   </div>
                   {data?.shifts.slice(0, 3).map((s) => (
                     <div key={s.id} className="font-mono text-xs text-success truncate leading-tight">
@@ -389,13 +795,90 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
                       OFF {t.staffName.split(' ')[0]}{t.status === 'PENDING' ? '?' : ''}
                     </div>
                   ))}
-                  {data?.events.slice(0, 2).map((ev) => (
-                    <div key={ev.id} className="font-mono text-xs text-accent truncate leading-tight">
-                      ◆ {ev.time ? `${ev.time} ` : ''}{ev.title}
+                  {dayEventGroups.slice(0, 2).map((group) => {
+                    if (group.members.length === 1) {
+                      const ev = group.members[0]
+                      return (
+                        <div key={ev.id} className={`font-mono text-xs truncate leading-tight ${ev.clash ? 'text-danger' : 'text-accent'}`}>
+                          {ev.clash ? '⚠' : '◆'} {ev.time ? `${ev.time} ` : ''}{ev.title}
+                        </div>
+                      )
+                    }
+                    const primary = group.members[0]
+                    const clash = group.members.some((member) => member.clash)
+                    const roomTimes = group.members
+                      .map((member) => {
+                        const label = member.allDay ? 'ALL DAY' : member.time ?? ''
+                        return `${eventRoomLabel(member)}${label ? ` ${label}` : ''}`
+                      })
+                      .join(' · ')
+                    return (
+                      <div key={group.key} className="min-w-0 leading-tight">
+                        <div className={`font-mono text-xs truncate ${clash ? 'text-danger' : 'text-accent'}`}>
+                          {clash ? '⚠' : '◆'} {primary.time ? `${primary.time} ` : ''}{primary.title}
+                        </div>
+                        <div className={`font-mono text-2xs truncate ${clash ? 'text-danger' : 'text-grey-light'}`}>
+                          {roomTimes}
+                        </div>
+                      </div>
+                    )
+                  })}
+                  {dayEventGroups.length > 2 && (
+                    <div className="font-mono text-xs text-accent">+{dayEventGroups.length - 2} EVENT{dayEventGroups.length - 2 > 1 ? 'S' : ''}</div>
+                  )}
+                  {data?.staffEvents.slice(0, 2).map((ev) => (
+                    <div key={ev.id} className="font-mono text-xs text-warning truncate leading-tight">
+                      ▲ {ev.time ? `${ev.time} ` : ''}{ev.title}
                     </div>
                   ))}
-                  {data && data.events.length > 2 && (
-                    <div className="font-mono text-xs text-accent">+{data.events.length - 2} EVENT{data.events.length - 2 > 1 ? 'S' : ''}</div>
+                  {data && data.staffEvents.length > 2 && (
+                    <div className="font-mono text-xs text-warning">+{data.staffEvents.length - 2} STAFF EVENT{data.staffEvents.length - 2 > 1 ? 'S' : ''}</div>
+                  )}
+                  {showNotifications && data?.notifications.slice(0, 1).map((n) => (
+                    <div key={`${n.id}-${k}`} className={`font-mono text-xs truncate leading-tight ${notificationToneClass(n.kind)}`}>
+                      ▬ {n.time ? `${n.time} ` : ''}{n.title}{n.repeats ? ' ↻' : ''}
+                    </div>
+                  ))}
+                  {showNotifications && data && data.notifications.length > 1 && (
+                    <div className="font-mono text-xs text-grey-light">+{data.notifications.length - 1} NOTIFICATION{data.notifications.length - 1 > 1 ? 'S' : ''}</div>
+                  )}
+                  {canViewMeetings && data?.meetings?.slice(0, 1).map((m) => (
+                    <div key={m.id} className="font-mono text-xs text-accent truncate leading-tight">
+                      ◊ {m.time ? `${m.time} ` : ''}{m.title}
+                    </div>
+                  ))}
+                  {canViewMeetings && data && (data.meetings?.length ?? 0) > 1 && (
+                    <div className="font-mono text-xs text-grey-light">+{(data.meetings?.length ?? 0) - 1} MEETING{(data.meetings?.length ?? 0) - 1 > 1 ? 'S' : ''}</div>
+                  )}
+                  {canViewLicences && data?.licenceExpiries?.slice(0, 1).map((lic) => (
+                    <div
+                      key={`${lic.kind ?? 'STAFF'}-${lic.id}`}
+                      className="font-mono text-xs text-danger truncate leading-tight"
+                    >
+                      ⚠ LIC · {lic.kind === 'VENUE' ? lic.typeName : (lic.staffName ?? '').split(' ')[0]}
+                    </div>
+                  ))}
+                  {canViewLicences && data && (data.licenceExpiries?.length ?? 0) > 1 && (
+                    <div className="font-mono text-xs text-danger">+{(data.licenceExpiries?.length ?? 0) - 1} LICENCE EXPIR{(data.licenceExpiries?.length ?? 0) - 1 === 1 ? 'Y' : 'IES'}</div>
+                  )}
+                  {canViewLicences && data?.managerChanges?.slice(0, 1).map((mc) => (
+                    <div
+                      key={`${mc.phase}-${mc.id}`}
+                      className={`font-mono text-xs truncate leading-tight ${
+                        mc.phase === 'DEADLINE' ? 'text-danger' : 'text-accent'
+                      }`}
+                    >
+                      {mc.phase === 'DEADLINE' ? '⚠ DUTY MGR DUE' : '◆ DUTY MGR'}
+                      {' · '}
+                      {(mc.staffName ?? '').trim().split(/\s+/)[0]}
+                    </div>
+                  ))}
+                  {canViewLicences && data && (data.managerChanges?.length ?? 0) > 1 && (
+                    <div className="font-mono text-xs text-grey-light">
+                      {`+${(data.managerChanges?.length ?? 0) - 1} DUTY MGR CHANGE${
+                        (data.managerChanges?.length ?? 0) - 1 === 1 ? '' : 'S'
+                      }`}
+                    </div>
                   )}
                 </button>
               )
@@ -410,6 +893,18 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
         <span><span className="text-warning">▮</span> OFF (PENDING)</span>
         <span><span className="text-accent">▮</span> DUTIES DUE</span>
         <span><span className="text-accent">◆</span> IMPORTED EVENT</span>
+        <span><span className="text-warning">▲</span> STAFF EVENT</span>
+        {canViewMeetings && <span><span className="text-accent">◊</span> MEETING</span>}
+        {canViewLicences && <span><span className="text-danger">⚠</span> LICENCE EXPIRY</span>}
+        {canViewLicences && <span><span className="text-accent">◆</span> DUTY MANAGER CHANGE</span>}
+        {canViewLicences && <span><span className="text-danger">⚠</span> DUTY MANAGER DUE</span>}
+        <button
+          type="button"
+          onClick={() => setShowNotifications((v) => !v)}
+          className={`uppercase transition-colors ${showNotifications ? 'text-grey-light hover:text-white' : 'text-grey-light line-through hover:text-white'}`}
+        >
+          <span className={showNotifications ? 'text-danger' : 'text-grey-light'}>▬</span> NOTIFICATION
+        </button>
       </div>
       </>
       )}
@@ -439,6 +934,143 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
 
             <div>
               <div className="flex items-center justify-between mb-2">
+                <div className="font-mono text-xs uppercase tracking-wider text-grey-light">NOTIFICATIONS</div>
+                {canNotify && venueId && (
+                  <button
+                    onClick={() => { setEditNotification(null); setNotificationOpen(true) }}
+                    className="font-mono text-2xs uppercase text-accent hover:text-white transition-colors"
+                  >
+                    + NEW NOTIFICATION
+                  </button>
+                )}
+              </div>
+              {!openDayData || openDayData.notifications.length === 0 ? (
+                <p className="font-mono text-xs text-grey-light">NO NOTIFICATIONS.</p>
+              ) : (
+                <div className="space-y-1">
+                  {openDayData.notifications.map((n) => (
+                    <div key={`${n.id}-${openDay}`} className="border border-grey-mid p-2 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className={`font-mono text-xs truncate ${notificationToneClass(n.kind)}`}>
+                          ▬ {n.allDay ? 'ALL DAY' : n.time} · {n.title}
+                          {n.repeats && <span className="text-grey-light"> ↻ REPEATS</span>}
+                        </div>
+                        {canNotify && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button onClick={() => { setEditNotification(n); setNotificationOpen(true); setOpenDay(null) }} className="font-mono text-2xs uppercase text-grey-light hover:text-white transition-colors">EDIT</button>
+                            <button onClick={() => deleteNotification(n.id)} className="font-mono text-2xs uppercase text-grey-light hover:text-danger transition-colors">DEL</button>
+                          </div>
+                        )}
+                      </div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        {calendarNotificationKind(n.kind).label}
+                        {n.location ? ` · ${n.location}` : ''}
+                        {` · ${n.visibility}`}
+                        {n.requiresAck ? ' · GOT IT REQUIRED' : ''}
+                        {n.recurrenceRule ? ` · ${describeRecurrenceLabel(n)}` : ''}
+                      </div>
+                      {n.body && <p className="font-mono text-2xs text-grey-light whitespace-pre-line">{n.body}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {openDayData?.meetings?.length ? (
+              <div>
+                <div className="font-mono text-xs uppercase tracking-wider text-grey-light mb-2">MEETINGS</div>
+                <div className="space-y-1">
+                  {openDayData.meetings.map((m) => (
+                    <Link
+                      key={`${m.id}-${openDay}`}
+                      href={`/admin/team?tab=meetings&meeting=${m.id}`}
+                      className="block border border-grey-mid p-2 hover:border-white transition-colors"
+                    >
+                      <div className="font-mono text-xs text-accent truncate">
+                        ◊ {m.allDay ? 'ALL DAY' : m.time} · {m.title}
+                      </div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        {m.status}
+                        {m.location ? ` · ${m.location}` : ''}
+                        {' · OPEN IN TEAM → MEETINGS'}
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {canViewLicences && openDayData?.licenceExpiries?.length ? (
+              <div>
+                <div className="font-mono text-xs uppercase tracking-wider text-grey-light mb-2">
+                  LICENCES EXPIRING
+                </div>
+                <div className="space-y-1">
+                  {openDayData.licenceExpiries.map((lic) => {
+                    const isVenue = lic.kind === 'VENUE'
+                    return (
+                      <Link
+                        key={`${lic.kind ?? 'STAFF'}-${lic.id}-${openDay}`}
+                        href={
+                          isVenue
+                            ? `/admin/team?tab=licences&venueLicence=${lic.id}`
+                            : `/admin/team?tab=licences&licence=${lic.id}`
+                        }
+                        className="block border border-grey-mid p-2 hover:border-white transition-colors"
+                      >
+                        <div className="font-mono text-xs text-danger truncate">
+                          ⚠ {isVenue ? `VENUE · ${lic.typeName}` : `${lic.staffName ?? ''} · ${lic.typeName}`}
+                        </div>
+                        <div className="font-mono text-2xs uppercase text-grey-light">
+                          EXPIRES {formatDateDMY(lic.expiresOn)} · OPEN THE LICENCE REGISTER
+                        </div>
+                      </Link>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {canViewLicences && openDayData?.managerChanges?.length ? (
+              <div>
+                <div className="font-mono text-xs uppercase tracking-wider text-grey-light mb-2">
+                  DUTY MANAGER CHANGES
+                </div>
+                <div className="space-y-1">
+                  {openDayData.managerChanges.map((mc) => {
+                    const isDeadline = mc.phase === 'DEADLINE'
+                    const when = isDeadline
+                      ? `${mc.deadlineStatus === 'OVERDUE' ? 'OVERDUE — ' : ''}DUE ${
+                          mc.deadline ? formatDateDMY(mc.deadline) : '—'
+                        }`
+                      : mc.effectiveTo
+                        ? `EFFECTIVE ${formatDateDMY(mc.effectiveFrom)} → ${formatDateDMY(mc.effectiveTo)}`
+                        : `EFFECTIVE ${formatDateDMY(mc.effectiveFrom)}`
+                    return (
+                      <Link
+                        key={`${mc.id}-${mc.phase}-${openDay}`}
+                        href={`/admin/team?tab=licences&change=${mc.id}`}
+                        className="block border border-grey-mid p-2 hover:border-white transition-colors"
+                      >
+                        <div
+                          className={`font-mono text-xs truncate ${
+                            isDeadline ? 'text-danger' : 'text-accent'
+                          }`}
+                        >
+                          {isDeadline ? '⚠ DUTY MGR DUE' : '◆ DUTY MGR'} · {mc.staffName}
+                        </div>
+                        <div className="font-mono text-2xs uppercase text-grey-light">
+                          {managerChangeKindLabel(mc.kind)} · {when} · OPEN THE LICENCE REGISTER
+                        </div>
+                      </Link>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            <div>
+              <div className="flex items-center justify-between mb-2">
                 <div className="font-mono text-xs uppercase tracking-wider text-grey-light">EVENTS</div>
                 {canCreateEvent && (
                   <button
@@ -453,65 +1085,36 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
                 <p className="font-mono text-xs text-grey-light">NO EVENTS.</p>
               ) : (
                 <div className="space-y-1">
-                  {openDayData.events.map((ev) => {
-                    const manual = ev.source === 'MANUAL'
-                    const pdf = ev.pdfPath || ev.pdfUrl
-                    return (
-                      <div key={ev.id} className="border border-grey-mid p-2 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="font-mono text-xs text-accent truncate">
-                            ◆ {ev.allDay ? 'ALL DAY' : ev.time} · {ev.title}
-                          </div>
-                          {manual ? (
-                            <div className="flex items-center gap-2 shrink-0">
-                              <button onClick={() => { setEditEventId(ev.id); setOpenDay(null) }} className="font-mono text-2xs uppercase text-grey-light hover:text-white transition-colors">EDIT</button>
-                              <button onClick={() => deleteEvent(ev.id)} className="font-mono text-2xs uppercase text-grey-light hover:text-danger transition-colors">DEL</button>
-                            </div>
-                          ) : (
-                            <span className="font-mono text-2xs uppercase text-grey-light shrink-0">
-                              {ev.source === 'GOOGLE' ? 'GOOGLE' : 'ICAL'}
-                            </span>
-                          )}
-                        </div>
-                        {(ev.areaName || ev.location) && (
-                          <div className="font-mono text-xs text-grey-light">
-                            {ev.areaName && <span style={ev.areaColour ? { color: ev.areaColour } : undefined}>{ev.areaName}</span>}
-                            {ev.areaName && ev.location && ev.location !== ev.areaName ? ' · ' : ''}
-                            {ev.location && ev.location !== ev.areaName ? ev.location : ''}
-                          </div>
-                        )}
-                        {(typeof ev.pax === 'number' || pdf) && (
-                          <div className="flex items-center gap-3">
-                            {typeof ev.pax === 'number' && (
-                              <span className="font-mono text-2xs uppercase text-grey-light">{ev.pax} PAX</span>
-                            )}
-                            {pdf && (
-                              <a href={pdf} target="_blank" rel="noreferrer" className="font-mono text-2xs uppercase text-accent hover:text-white">
-                                📄 PDF ↗
-                              </a>
-                            )}
-                          </div>
-                        )}
-                        {ev.description && <p className="font-mono text-2xs text-grey-light">{ev.description}</p>}
-                        {!manual && (
-                          <div className="flex items-center gap-2">
-                            <select value={ev.floorPlanSlug ?? ''}
-                              onChange={(e) => {
-                                const fp = floorPlans.find((f) => f.slug === e.target.value)
-                                linkEventToPlan(ev.id, e.target.value, fp?.name ?? '')
-                              }}
-                              className="bg-grey-dark border border-grey-mid text-white font-mono text-xs p-1 flex-1">
-                              <option value="">NO FLOOR PLAN</option>
-                              {floorPlans.map((fp) => (
-                                <option key={fp.slug} value={fp.slug}>{fp.name}</option>
-                              ))}
-                            </select>
-                            {ev.floorPlanSlug && <span className="font-mono text-xs text-success uppercase">LINKED</span>}
-                          </div>
-                        )}
+                  {(groupedEventsByDay[openDay] ?? []).map((group) =>
+                    group.members.length === 1
+                      ? renderEventCard(group.members[0], group.members[0].id)
+                      : renderGroupedEventCard(group),
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <div className="font-mono text-xs uppercase tracking-wider text-grey-light">STAFF EVENTS</div>
+                <Link href="/admin/notices?tab=staff" className="font-mono text-2xs uppercase text-grey-light hover:text-white transition-colors">
+                  MANAGE →
+                </Link>
+              </div>
+              {!openDayData || openDayData.staffEvents.length === 0 ? (
+                <p className="font-mono text-xs text-grey-light">NO STAFF EVENTS.</p>
+              ) : (
+                <div className="space-y-1">
+                  {openDayData.staffEvents.map((ev) => (
+                    <div key={ev.id} className="border border-grey-mid p-2">
+                      <div className="font-mono text-xs text-warning truncate">
+                        ▲ {ev.allDay ? 'ALL DAY' : ev.time} · {ev.title}
                       </div>
-                    )
-                  })}
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        {ev.location?.trim() || 'LOCATION TBC'} · {ev.attendanceRequired ? 'ATTENDANCE REQUIRED' : 'OPTIONAL'}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -551,6 +1154,27 @@ export function CalendarClient({ role, sessionVenueId, defaultVenueId }: { role:
           defaultDate={openDay ?? undefined}
           onClose={() => { setCreateEventOpen(false); setEditEventId(null) }}
           onSaved={() => { setCreateEventOpen(false); setEditEventId(null); load() }}
+        />
+      )}
+
+      {notificationOpen && venueId && (
+        <CalendarNotificationFormModal
+          venueId={venueId}
+          role={role}
+          notification={editNotification}
+          defaultDate={openDay ?? undefined}
+          onClose={() => { setNotificationOpen(false); setEditNotification(null) }}
+          onSaved={() => { setNotificationOpen(false); setEditNotification(null); load() }}
+        />
+      )}
+
+      {pdfTarget && <PdfViewerModal target={pdfTarget} onClose={() => setPdfTarget(null)} />}
+      {beoBookingId != null && (
+        <IvvyBeoPanel
+          role={role}
+          venueId={venueId}
+          bookingId={beoBookingId}
+          onClose={() => setBeoBookingId(null)}
         />
       )}
     </div>

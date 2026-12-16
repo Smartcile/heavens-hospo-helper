@@ -4,7 +4,24 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { monthDays, formatDateKey, dateKeysBetween } from '@/lib/calendar'
 import { isTaskDueOnDate } from '@/lib/scheduling'
-import { guardAccess } from '@/lib/permissions'
+import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
+import { bookingIdFromUid, IVVY_BLOCKOUT_UID_PREFIX, IVVY_SESSION_UID_PREFIX } from '@/lib/ivvy'
+import { licenceExpiryLane, type LicenceExpiryEntry } from '@/lib/licences.server'
+import { venueLicenceExpiryLane } from '@/lib/venue-licences.server'
+import {
+  managerChangeCalendarLane,
+  managerChangeTodayForVenue,
+  venueHolidayKeys,
+} from '@/lib/manager-changes.server'
+import type { ManagerChangeCalendarEntry } from '@/lib/manager-changes'
+import {
+  calendarNotificationOccurrences,
+  notificationVisibleToRole,
+  type CalendarVisibilityValue,
+} from '@/lib/calendar-notifications'
+import { meetingAccessFor } from '@/lib/meetings-access.server'
+import { areaScopeWhereForVenue } from '@/lib/venue-sharing.server'
+import { redactSharedRoomEvent } from '@/lib/room-sharing'
 
 interface DayData {
   shifts: { id: string; staffId: string; staffName: string; departmentName: string | null; startTime: string; endTime: string }[]
@@ -25,7 +42,58 @@ interface DayData {
     pdfUrl: string | null
     startsAt: string
     endsAt: string | null
+    /** iVvy booking behind this session (opens the BEO panel). */
+    ivvyBookingId: number | null
+    /** True for an iVvy room blockout — rendered `BLOCKED — <name>`. */
+    blockout: boolean
+    /** A live clash row references this imported iVvy event (#306). */
+    clash: boolean
   }[]
+  staffEvents: {
+    id: string
+    title: string
+    time: string | null
+    allDay: boolean
+    location: string | null
+    attendanceRequired: boolean
+    startsAt: string
+    endsAt: string | null
+  }[]
+  notifications: {
+    id: string
+    noticeId: string
+    kind: string
+    title: string
+    body: string
+    time: string | null
+    allDay: boolean
+    location: string | null
+    visibility: CalendarVisibilityValue
+    priority: string
+    pinned: boolean
+    requiresAck: boolean
+    recurrenceRule: string | null
+    repeats: boolean
+    audiences: { kind: string; targetId: string }[]
+    recipientIds: string[]
+    startsAt: string
+    endsAt: string | null
+  }[]
+  /** Present only when the viewer has team.meetings.view. */
+  meetings?: {
+    id: string
+    title: string
+    time: string | null
+    allDay: boolean
+    location: string | null
+    status: string
+    startsAt: string
+    endsAt: string | null
+  }[]
+  /** Present only when the viewer has team.licences.view (read-only lane). */
+  licenceExpiries?: LicenceExpiryEntry[]
+  /** Duty manager change dates + deadlines (#438) — present only with team.licences.view. */
+  managerChanges?: ManagerChangeCalendarEntry[]
   dutiesRequired: boolean
 }
 
@@ -48,8 +116,74 @@ export async function GET(req: NextRequest) {
   const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId || undefined
 
   const { first, last, days } = monthDays(year, month)
+  const areaScope = venueScope ? await areaScopeWhereForVenue(venueScope) : null
 
-  const [shifts, timeOff, tasks, events] = await Promise.all([
+  // Meetings get their own lane, only for viewers with team.meetings.view.
+  // ADMIN sees every accessible venue's meetings; a manager their active venue.
+  const meetingAccess = await meetingAccessFor(session, venueScope ?? session.user.venueId)
+  const canViewMeetings = meetingAccess.canView
+  const meetingsPromise = canViewMeetings
+    ? prisma.managerMeeting.findMany({
+        where: {
+          deletedAt: null,
+          status: { not: 'CANCELLED' },
+          startsAt: { lte: new Date(last.getTime() + 86400000) },
+          ...(venueScope ? { venueId: venueScope } : {}),
+          OR: [{ endsAt: null, startsAt: { gte: first } }, { endsAt: { gte: first } }],
+        },
+        orderBy: { startsAt: 'asc' },
+      })
+    : Promise.resolve([])
+
+  // Licence expiries are a read-only lane and are OMITTED entirely without
+  // team.licences.view (or without a venue scope). The grant is checked against
+  // the venue whose data the calendar returns (not the sidebar cookie), so a
+  // restricted multi-venue manager only sees grants from the right venue. No
+  // derived rows are ever written to CalendarEvent — this is a projection of
+  // StaffLicence.expiresOn (kind STAFF) plus VenueLicence.expiresOn (kind
+  // VENUE, recording-venue only, even when sellsAlcohol is off).
+  const canViewLicences = venueScope
+    ? await canAccessAtVenue(session, venueScope, 'team.licences.view')
+    : false
+  const licenceLanePromise = canViewLicences && venueScope
+    ? Promise.all([
+        licenceExpiryLane({ venueId: venueScope, first, last }),
+        venueLicenceExpiryLane({ venueId: venueScope, first, last }),
+      ]).then(([staffLane, venueLane]) => {
+        const merged: Record<string, LicenceExpiryEntry[]> = {}
+        for (const lane of [staffLane, venueLane]) {
+          for (const [key, entries] of Object.entries(lane)) {
+            if (!merged[key]) merged[key] = []
+            merged[key].push(...entries)
+          }
+        }
+        return merged
+      })
+    : Promise.resolve({} as Record<string, LicenceExpiryEntry[]>)
+
+  // Duty manager change dates + the 2-working-day notification deadline (#438)
+  // are another read-only lane behind the SAME grant and venue scope. Omitted
+  // entirely without team.licences.view or a venue scope; no CalendarEvent
+  // rows are written.
+  const managerChangeLanePromise =
+    canViewLicences && venueScope
+      ? Promise.all([managerChangeTodayForVenue(venueScope), venueHolidayKeys(venueScope)]).then(
+          ([today, holidays]) =>
+            managerChangeCalendarLane({ venueId: venueScope, first, last, today, holidays }),
+        )
+      : Promise.resolve({} as Record<string, ManagerChangeCalendarEntry[]>)
+
+  const [
+    shifts,
+    timeOff,
+    tasks,
+    events,
+    staffEvents,
+    notifications,
+    meetings,
+    licenceLane,
+    managerChangeLane,
+  ] = await Promise.all([
     prisma.shift.findMany({
       where: { deletedAt: null, date: { gte: first, lte: last }, ...(venueScope ? { venueId: venueScope } : {}) },
       include: {
@@ -76,7 +210,18 @@ export async function GET(req: NextRequest) {
       where: {
         deletedAt: null,
         startsAt: { lte: new Date(last.getTime() + 86400000) },
-        ...(venueScope ? { venueId: venueScope } : {}),
+        // Own events + events in a room shared into this venue, so the planner
+        // matches the roster/space views (#322).
+        ...(venueScope
+          ? {
+              OR: [
+                { venueId: venueScope },
+                ...(areaScope
+                  ? [{ area: { deletedAt: null, ...areaScope } }]
+                  : []),
+              ],
+            }
+          : {}),
       },
       orderBy: { startsAt: 'asc' },
       include: {
@@ -84,8 +229,48 @@ export async function GET(req: NextRequest) {
         feed: { select: { area: { select: { id: true, name: true, colour: true } } } },
       },
     }),
+    prisma.staffEvent.findMany({
+      where: {
+        deletedAt: null,
+        status: 'PUBLISHED',
+        startsAt: { lte: new Date(last.getTime() + 86400000) },
+        ...(venueScope ? { venueId: venueScope } : {}),
+        OR: [{ endsAt: null, startsAt: { gte: first } }, { endsAt: { gte: first } }],
+      },
+      orderBy: { startsAt: 'asc' },
+    }),
+    prisma.calendarNotification.findMany({
+      where: {
+        deletedAt: null,
+        startsAt: { lte: new Date(last.getTime() + 86400000) },
+        ...(venueScope ? { venueId: venueScope } : {}),
+        notice: { deletedAt: null, isActive: true },
+        OR: [
+          { recurrenceRule: { not: null } },
+          { endsAt: null },
+          { endsAt: { gte: first } },
+        ],
+      },
+      orderBy: { startsAt: 'asc' },
+      include: {
+        notice: {
+          select: {
+            id: true,
+            title: true,
+            body: true,
+            priority: true,
+            pinned: true,
+            requiresAck: true,
+            audiences: { select: { kind: true, targetId: true } },
+            recipients: { select: { staffId: true } },
+          },
+        },
+      },
+    }),
+    meetingsPromise,
+    licenceLanePromise,
+    managerChangeLanePromise,
   ])
-
   // Build empty day map
   const dayMap: Record<string, DayData> = {}
   for (const d of days) {
@@ -93,8 +278,24 @@ export async function GET(req: NextRequest) {
       shifts: [],
       timeOff: [],
       events: [],
+      staffEvents: [],
+      notifications: [],
+      ...(canViewMeetings ? { meetings: [] } : {}),
+      ...(canViewLicences ? { licenceExpiries: [], managerChanges: [] } : {}),
       dutiesRequired: tasks.some((t) => isTaskDueOnDate(t, d)),
     }
+  }
+
+  for (const [key, entries] of Object.entries(licenceLane)) {
+    const day = dayMap[key]
+    if (!day?.licenceExpiries) continue
+    day.licenceExpiries.push(...entries)
+  }
+
+  for (const [key, entries] of Object.entries(managerChangeLane)) {
+    const day = dayMap[key]
+    if (!day?.managerChanges) continue
+    day.managerChanges.push(...entries)
   }
 
   for (const s of shifts) {
@@ -121,31 +322,160 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // One extra query: live clash rows for this month's imported iVvy events.
+  // Resolved rows drop the marker; acknowledged-but-open rows keep it.
+  const ivvyEventIds = events.filter((ev) => ev.source === 'IVVY').map((ev) => ev.id)
+  const clashRows = ivvyEventIds.length
+    ? await prisma.roomClash.findMany({
+        where: { status: 'OPEN', deletedAt: null, ivvyEventId: { in: ivvyEventIds } },
+        select: { ivvyEventId: true },
+      })
+    : []
+  const clashEventIds = new Set(clashRows.map((row) => row.ivvyEventId))
+
   for (const ev of events) {
     // DTEND is exclusive for all-day events — pull the last day back by one.
     let rangeEnd = ev.endsAt ?? ev.startsAt
     if (ev.allDay && ev.endsAt) rangeEnd = new Date(ev.endsAt.getTime() - 86400000)
     if (rangeEnd.getTime() < ev.startsAt.getTime()) rangeEnd = ev.startsAt
     const area = ev.area ?? ev.feed?.area ?? null
-    const entry = {
-      id: ev.id,
-      title: ev.title,
-      description: ev.description,
-      time: ev.allDay ? null : utcTime(ev.startsAt),
-      allDay: ev.allDay,
-      location: ev.location,
-      source: ev.source,
-      areaId: area?.id ?? null,
-      areaName: area?.name ?? null,
-      areaColour: area?.colour ?? null,
-      pax: ev.pax,
-      pdfPath: ev.pdfPath,
-      pdfUrl: ev.pdfUrl,
-      startsAt: ev.startsAt.toISOString(),
-      endsAt: ev.endsAt ? ev.endsAt.toISOString() : null,
-    }
+    // #321: another venue's event in a shared room exposes occupancy only —
+    // never its BEO PDF link or feed identity.
+    const entry = venueScope && ev.venueId !== venueScope
+      ? redactSharedRoomEvent(
+          {
+            id: ev.id,
+            title: ev.title,
+            description: ev.description,
+            time: ev.allDay ? null : utcTime(ev.startsAt),
+            allDay: ev.allDay,
+            location: ev.location,
+            source: ev.source,
+            areaId: area?.id ?? null,
+            areaName: area?.name ?? null,
+            areaColour: area?.colour ?? null,
+            pax: ev.pax,
+            pdfPath: ev.pdfPath,
+            pdfUrl: ev.pdfUrl,
+            startsAt: ev.startsAt.toISOString(),
+            endsAt: ev.endsAt ? ev.endsAt.toISOString() : null,
+            ivvyBookingId:
+              ev.source === 'IVVY' && ev.uid.startsWith(IVVY_SESSION_UID_PREFIX)
+                ? bookingIdFromUid(ev.uid)
+                : null,
+            blockout: ev.source === 'IVVY' && ev.uid.startsWith(IVVY_BLOCKOUT_UID_PREFIX),
+            clash: clashEventIds.has(ev.id),
+          },
+          false,
+        )
+      : {
+          id: ev.id,
+          title: ev.title,
+          description: ev.description,
+          time: ev.allDay ? null : utcTime(ev.startsAt),
+          allDay: ev.allDay,
+          location: ev.location,
+          source: ev.source,
+          areaId: area?.id ?? null,
+          areaName: area?.name ?? null,
+          areaColour: area?.colour ?? null,
+          pax: ev.pax,
+          pdfPath: ev.pdfPath,
+          pdfUrl: ev.pdfUrl,
+          startsAt: ev.startsAt.toISOString(),
+          endsAt: ev.endsAt ? ev.endsAt.toISOString() : null,
+          ivvyBookingId:
+            ev.source === 'IVVY' && ev.uid.startsWith(IVVY_SESSION_UID_PREFIX)
+              ? bookingIdFromUid(ev.uid)
+              : null,
+          blockout: ev.source === 'IVVY' && ev.uid.startsWith(IVVY_BLOCKOUT_UID_PREFIX),
+          clash: clashEventIds.has(ev.id),
+        }
     for (const key of dateKeysBetween(ev.startsAt, rangeEnd)) {
       if (dayMap[key]) dayMap[key].events.push(entry)
+    }
+  }
+
+  for (const key of Object.keys(dayMap)) {
+    const entries = staffEvents.filter((ev) => {
+      const rangeEnd = ev.endsAt ?? ev.startsAt
+      return dateKeysBetween(ev.startsAt, rangeEnd).includes(key)
+    })
+    for (const ev of entries) {
+      dayMap[key].staffEvents.push({
+        id: ev.id,
+        title: ev.title,
+        time: ev.allDay ? null : utcTime(ev.startsAt),
+        allDay: ev.allDay,
+        location: ev.location,
+        attendanceRequired: ev.attendanceRequired,
+        startsAt: ev.startsAt.toISOString(),
+        endsAt: ev.endsAt ? ev.endsAt.toISOString() : null,
+      })
+    }
+  }
+
+  // Calendar notifications expand inside the visible month. A recurring block
+  // keeps its first occurrence's duration; the same wrapper can appear on
+  // several days. ADMIN-only rows never reach a non-ADMIN viewer.
+  const notificationWindowEnd = new Date(last.getTime() + 86400000)
+  for (const n of notifications) {
+    const visibility = n.visibility as CalendarVisibilityValue
+    if (!notificationVisibleToRole(visibility, session.user.role)) continue
+    const occurrences = calendarNotificationOccurrences(
+      { startsAt: n.startsAt, endsAt: n.endsAt, recurrenceRule: n.recurrenceRule },
+      first,
+      notificationWindowEnd,
+    )
+    const firstByDay = new Map<string, (typeof occurrences)[number]>()
+    for (const occurrence of occurrences) {
+      const end = occurrence.endsAt ?? occurrence.startsAt
+      for (const key of dateKeysBetween(occurrence.startsAt, end)) {
+        if (!dayMap[key]) continue
+        if (!firstByDay.has(key)) firstByDay.set(key, occurrence)
+      }
+    }
+    for (const [key, occurrence] of firstByDay) {
+      dayMap[key].notifications.push({
+        id: n.id,
+        noticeId: n.noticeId,
+        kind: n.kind,
+        title: n.notice.title,
+        body: n.notice.body,
+        time: n.allDay ? null : utcTime(occurrence.startsAt),
+        allDay: n.allDay,
+        location: n.location,
+        visibility,
+        priority: n.notice.priority,
+        pinned: n.notice.pinned,
+        requiresAck: n.notice.requiresAck,
+        recurrenceRule: n.recurrenceRule,
+        repeats: !!n.recurrenceRule,
+        audiences: n.notice.audiences,
+        recipientIds: n.notice.recipients.map((r) => r.staffId),
+        startsAt: occurrence.startsAt.toISOString(),
+        endsAt: occurrence.endsAt ? occurrence.endsAt.toISOString() : null,
+      })
+    }
+  }
+
+  // Meetings: one entry per covered day. Minutes stay on the Team page — the
+  // calendar only ever carries the title/time/location/status projection.
+  for (const meeting of meetings) {
+    const rangeEnd = meeting.endsAt ?? meeting.startsAt
+    for (const key of dateKeysBetween(meeting.startsAt, rangeEnd)) {
+      const day = dayMap[key]
+      if (!day?.meetings) continue
+      day.meetings.push({
+        id: meeting.id,
+        title: meeting.title,
+        time: meeting.allDay ? null : utcTime(meeting.startsAt),
+        allDay: meeting.allDay,
+        location: meeting.location,
+        status: meeting.status,
+        startsAt: meeting.startsAt.toISOString(),
+        endsAt: meeting.endsAt ? meeting.endsAt.toISOString() : null,
+      })
     }
   }
 

@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
 }))
 
 import { ClocksClient } from '@/components/admin/ClocksClient'
+import { localDayKey } from '@/lib/date-nav'
+import type { SwiftPosTimeClockResponse } from '@/lib/swiftpos-timeclock'
 
 const row = {
   id: 'tc1',
@@ -28,18 +30,74 @@ const row = {
   },
 }
 
+const EMPTY_SWIFTPOS: SwiftPosTimeClockResponse = {
+  venueId: 'v1',
+  venueName: 'VENUE V1',
+  from: '2026-08-10',
+  to: '2026-08-10',
+  timezone: 'Pacific/Auckland',
+  fetchedAt: '2026-08-10T00:00:00.000Z',
+  cached: false,
+  touch: { state: 'live', note: null },
+  live: [],
+  liveTruncated: false,
+  finished: [],
+  finishedTruncated: false,
+  finishedSupported: true,
+  unmatchedClerks: [],
+  import: {
+    committed: 0,
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    skipped: [],
+    pending: [],
+    truncated: false,
+  },
+}
+
+type MockReply = { __reply: true; status: number; body: unknown; rawText?: string }
+function reply(status: number, body: unknown): MockReply {
+  return { __reply: true, status, body }
+}
+function rawReply(status: number, rawText: string): MockReply {
+  return { __reply: true, status, body: null, rawText }
+}
+function isReply(value: unknown): value is MockReply {
+  return Boolean(value && typeof value === 'object' && (value as MockReply).__reply === true)
+}
+
 function mockFetch(routes: Record<string, unknown>) {
   return vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown) => {
     const u = String(url)
     const hit = Object.entries(routes).find(([key]) => u.includes(key))
-    return { ok: true, json: async () => (hit ? hit[1] : []) } as Response
+    const value = hit ? hit[1] : []
+    if (isReply(value)) {
+      const rawText = value.rawText ?? JSON.stringify(value.body)
+      return {
+        ok: value.status >= 200 && value.status < 300,
+        status: value.status,
+        text: async () => rawText,
+        json: async () => {
+          if (value.rawText !== undefined) throw new Error('NOT JSON')
+          return value.body
+        },
+      } as Response
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(value),
+      json: async () => value,
+    } as Response
   })
 }
 
-const routes = (clocks: unknown, positions: unknown = []) => ({
+const routes = (clocks: unknown, positions: unknown = [], swiftpos: unknown = EMPTY_SWIFTPOS) => ({
   '/api/admin/staff': [],
   '/api/admin/positions': positions,
   '/api/admin/timeclock?': clocks,
+  '/api/admin/swiftpos/timeclock': swiftpos,
 })
 
 describe('ClocksClient', () => {
@@ -95,6 +153,17 @@ describe('ClocksClient', () => {
     })
   })
 
+  it('counts a rest break as paid time (10m break on an 8h shift)', async () => {
+    mockFetch(routes([{ ...row, breaksMinutes: 10, approvalStatus: 'APPROVED' }]))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await waitFor(() => {
+      // TIME WORKED cell shows the full 8h span — the 10m rest break is paid.
+      expect(screen.getByText('8H 0M')).toBeDefined()
+    })
+  })
+
   it('groups clock sessions under position headers and toggles the grouped view', async () => {
     mockFetch(routes([row, { ...row, id: 'tc2' }], [{ id: 'p1', name: 'BARISTA', colour: '#60A5FA' }]))
 
@@ -106,5 +175,701 @@ describe('ClocksClient', () => {
 
     fireEvent.click(screen.getByText('GROUP'))
     await waitFor(() => expect(screen.getAllByText('BARISTA').length).toBe(2))
+  })
+
+  it('shows the SwiftPOS live ON SHIFT NOW strip with elapsed, break state and source marker', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      live: [
+        {
+          id: '12',
+          clockingGuid: 'guid-live',
+          source: 'live',
+          clerk: '17',
+          clerkName: 'JANE DOE',
+          staffId: 's9',
+          staffName: 'JANE DOE',
+          clockOn: '2026-08-09T20:00:00.000Z',
+          clockOnLocal: '08:00',
+          elapsedMinutes: 125,
+          breakState: 'ON_BREAK',
+          breakSinceLocal: '10:00',
+          breaksMinutes: 0,
+          payRate: null,
+          location: '1',
+          locationName: 'MAIN BAR',
+          role: 'BARISTA',
+          roleId: '2',
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/ON SHIFT NOW \(SWIFTPOS\) — 1/)).toBeDefined()
+    expect(screen.getByText('JANE DOE')).toBeDefined()
+    expect(screen.getByText(/CLOCK ON 08:00/)).toBeDefined()
+    expect(screen.getByText(/ELAPSED 2H 5M/)).toBeDefined()
+    expect(screen.getByText(/MAIN BAR · BARISTA/)).toBeDefined()
+    expect(screen.getByText(/ON BREAK SINCE 10:00/)).toBeDefined()
+    expect(screen.getByText('LIVE')).toBeDefined()
+  })
+
+  it('flags a snapshot fallback and never presents it as live', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      touch: { state: 'snapshot', note: 'live touch unavailable' },
+      live: [
+        {
+          id: '13',
+          clockingGuid: null,
+          source: 'snapshot',
+          clerk: '17',
+          clerkName: 'JANE DOE',
+          staffId: 's9',
+          staffName: 'JANE DOE',
+          clockOn: '2026-08-09T20:00:00.000Z',
+          clockOnLocal: '08:00',
+          elapsedMinutes: 60,
+          breakState: 'WORKING',
+          breakSinceLocal: null,
+          breaksMinutes: 0,
+          payRate: null,
+          location: null,
+          locationName: null,
+          role: null,
+          roleId: null,
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('SNAPSHOT — NOT LIVE')).toBeDefined()
+    expect(screen.getByText(/SOURCE SNAPSHOT/)).toBeDefined()
+    expect(screen.getByText('SNAPSHOT')).toBeDefined()
+    expect(screen.queryByText('LIVE')).toBeNull()
+  })
+
+  it('shows the empty-committed notice when SwiftPOS has no live or committed clocks', async () => {
+    mockFetch(routes([]))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(
+      await screen.findByText('NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)'),
+    ).toBeDefined()
+  })
+
+  it('shows a SWIFTPOS source badge on imported rows and filters local clocks by source', async () => {
+    const swiftRow = {
+      ...row,
+      id: 'tc2',
+      source: 'SWIFTPOS',
+      staff: {
+        ...row.staff,
+        firstName: 'SWIFT',
+        lastName: 'CLOCK',
+      },
+    }
+    mockFetch(routes([row, swiftRow]))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findByText('SWIFT CLOCK')
+    const swiftTr = screen.getByText('SWIFT CLOCK').closest('tr') as HTMLElement
+    const liamTr = screen.getByText('LIAM HEAVEN').closest('tr') as HTMLElement
+    expect(within(swiftTr).getByText('SWIFTPOS')).toBeDefined()
+    expect(within(liamTr).queryByText('SWIFTPOS')).toBeNull()
+
+    fireEvent.click(screen.getByText('HOSPO'))
+    await waitFor(() => {
+      expect(screen.queryByText('SWIFT CLOCK')).toBeNull()
+      expect(screen.getByText('LIAM HEAVEN')).toBeDefined()
+      expect(screen.getByText(/TOTAL ROWS: 1/)).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByText('SWIFTPOS'))
+    await waitFor(() => {
+      expect(screen.getByText('SWIFT CLOCK')).toBeDefined()
+      expect(screen.queryByText('LIAM HEAVEN')).toBeNull()
+    })
+  })
+
+  it('lists unmatched clerks with the Staff Sync shortcut', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      unmatchedClerks: [
+        {
+          clerk: '55',
+          clerkName: 'NEW PERSON',
+          sources: ['live', 'committed'],
+          reason: 'UNMATCHED',
+          candidateCount: 0,
+        },
+        {
+          clerk: '99',
+          clerkName: 'DUP PERSON',
+          sources: ['live'],
+          reason: 'AMBIGUOUS',
+          candidateCount: 2,
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('UNMATCHED CLERKS — 2')).toBeDefined()
+    expect(screen.getByText(/CLERK #55 — NEW PERSON/)).toBeDefined()
+    expect(screen.getByText(/LIVE \+ COMMITTED/)).toBeDefined()
+    expect(screen.getByText(/AMBIGUOUS — 2 STAFF MATCH/)).toBeDefined()
+    const link = screen.getByText('SETTINGS → SWIFT POS → STAFF SYNC')
+    expect(link.getAttribute('href')).toBe('/admin/settings?tab=swiftpos')
+  })
+
+  it('keeps local clocks working and shows NOT CONNECTED when SwiftPOS is unconfigured', async () => {
+    mockFetch(
+      routes(
+        [row],
+        [],
+        reply(400, { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' }),
+      ),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('NOT CONNECTED')).toBeDefined()
+    expect(screen.getByText(/LOCAL HOSPO CLOCKS ARE UNAFFECTED/)).toBeDefined()
+    await waitFor(() => {
+      expect(screen.getByText(/LIAM HEAVEN/)).toBeDefined()
+    })
+  })
+
+  it('shows AUTH FAILED and UNAVAILABLE notices on SwiftPOS errors', async () => {
+    mockFetch(
+      routes(
+        [],
+        [],
+        reply(502, { error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN', authFailed: true }),
+      ),
+    )
+    const first = render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    expect(await screen.findByText('AUTH FAILED')).toBeDefined()
+    expect(screen.getByText('AUTH FAILED — CHECK THE SWIFTPOS TOKEN')).toBeDefined()
+    first.unmount()
+    vi.restoreAllMocks()
+
+    mockFetch(routes([], [], reply(502, { error: 'COULD NOT REACH SWIFTDOSNET: refused' })))
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    expect(await screen.findByText('UNAVAILABLE')).toBeDefined()
+    expect(screen.getByText(/COULD NOT REACH SWIFTDOSNET/)).toBeDefined()
+  })
+
+  it('shows the import summary + skipped rows and refreshes local clocks after a new import', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      import: {
+        committed: 1,
+        created: 1,
+        updated: 0,
+        unchanged: 0,
+        skipped: [
+          {
+            swiftPosClockId: 'guid-app',
+            clerk: '18',
+            clerkName: 'JOHN SMITH',
+            staffName: 'JOHN SMITH',
+            reason: 'APPROVED',
+          },
+        ],
+        pending: [],
+        truncated: false,
+      },
+    }
+    const fetchSpy = mockFetch(routes([row], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(
+      await screen.findByText(/IMPORT — 1 NEW · 0 UPDATED · 0 UNCHANGED · 1 SKIPPED \(1 APPROVED\)/),
+    ).toBeDefined()
+    expect(screen.getByText(/SKIPPED APPROVED — JOHN SMITH/)).toBeDefined()
+
+    await waitFor(() => {
+      const localCalls = fetchSpy.mock.calls.filter(([url]) =>
+        String(url).includes('/api/admin/timeclock?'),
+      )
+      expect(localCalls.length).toBeGreaterThanOrEqual(2)
+    })
+  })
+
+  it('opens on the local calendar day, not the UTC day', async () => {
+    const fetchSpy = mockFetch(routes([]))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await waitFor(() => {
+      const call = fetchSpy.mock.calls
+        .map(([url]) => String(url))
+        .find((url) => url.includes('/api/admin/timeclock?'))
+      expect(call).toBeDefined()
+      const parsed = new URL(`http://localhost${call}`)
+      expect(parsed.searchParams.get('from')).toBe(localDayKey())
+      expect(parsed.searchParams.get('to')).toBe(localDayKey())
+    })
+  })
+
+  it('shows a note when the live clock list is truncated', async () => {
+    mockFetch(routes([], [], { ...EMPTY_SWIFTPOS, liveTruncated: true }))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/LIVE CLOCK LIST TRUNCATED/)).toBeDefined()
+  })
+
+  it('reports committed rows still awaiting ClockOff as pending', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      import: {
+        committed: 0,
+        created: 0,
+        updated: 0,
+        unchanged: 0,
+        skipped: [],
+        pending: [
+          {
+            swiftPosClockId: 'guid-p',
+            clerk: '18',
+            clerkName: 'JOHN SMITH',
+            staffName: 'JOHN SMITH',
+            clockIn: '2026-12-15T20:00:00.000Z',
+            staffId: 's2',
+            role: null,
+            locationName: null,
+            clockOnLocal: '09:00',
+            breaksMinutes: 0,
+            breakState: 'WORKING',
+            breakSinceLocal: null,
+            payRate: null,
+          },
+        ],
+        truncated: false,
+      },
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/1 AWAITING CLOCK-OFF/)).toBeDefined()
+    expect(screen.getByText(/AWAITING CLOCK-OFF — JOHN SMITH/)).toBeDefined()
+    // Pending rows are not the empty-committed state.
+    expect(screen.queryByText('NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)')).toBeNull()
+  })
+
+  it('shows ALL VENUES hints and makes no clocks vendor fetch when no venue is selected (#419)', async () => {
+    const fetchSpy = mockFetch(routes([]))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)
+
+    expect(
+      await screen.findByText('SELECT A VENUE IN THE LEFT PANEL TO VIEW CLOCKS.'),
+    ).toBeDefined()
+    expect(screen.getByText('SWIFTPOS CLOCKS')).toBeDefined()
+    expect(
+      screen.getByText('SELECT A VENUE IN THE LEFT PANEL TO VIEW SWIFTPOS CLOCKS'),
+    ).toBeDefined()
+    const urls = fetchSpy.mock.calls.map(([url]) => String(url))
+    expect(urls.some((url) => url.includes('/api/admin/swiftpos/timeclock'))).toBe(false)
+    expect(urls.some((url) => url.includes('/api/admin/timeclock?'))).toBe(false)
+  })
+
+  it('uses the venue-local today prop for the initial from/to date (#419)', async () => {
+    const fetchSpy = mockFetch(routes([]))
+
+    render(
+      <ClocksClient
+        role="ADMIN"
+        sessionVenueId="v1"
+        defaultVenueId="v1"
+        venueToday="2026-12-16"
+      />,
+    )
+
+    await waitFor(() => {
+      const call = fetchSpy.mock.calls
+        .map(([url]) => String(url))
+        .find((url) => url.includes('/api/admin/timeclock?'))
+      expect(call).toBeDefined()
+      const parsed = new URL(`http://localhost${call}`)
+      expect(parsed.searchParams.get('from')).toBe('2026-12-16')
+      expect(parsed.searchParams.get('to')).toBe('2026-12-16')
+    })
+    const swiftPosCall = fetchSpy.mock.calls
+      .map(([url]) => String(url))
+      .find((url) => url.includes('/api/admin/swiftpos/timeclock'))
+    expect(swiftPosCall).toBeDefined()
+    const parsedSwift = new URL(`http://localhost${swiftPosCall}`)
+    expect(parsedSwift.searchParams.get('from')).toBe('2026-12-16')
+    expect(parsedSwift.searchParams.get('to')).toBe('2026-12-16')
+  })
+
+  it('silently refreshes SwiftPOS clocks every 30 s (no LOADING flash) and reloads local clocks when an import lands', async () => {
+    const originalVisibility = document.visibilityState
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    vi.useFakeTimers()
+    try {
+      let swiftPosCalls = 0
+      let localCalls = 0
+      let releaseSecond: (() => void) | null = null
+      vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown) => {
+        const u = String(url)
+        if (u.includes('/api/admin/swiftpos/timeclock')) {
+          swiftPosCalls += 1
+          if (swiftPosCalls === 2) {
+            await new Promise<void>((resolve) => {
+              releaseSecond = resolve
+            })
+            const body = {
+              ...EMPTY_SWIFTPOS,
+              import: { ...EMPTY_SWIFTPOS.import, committed: 1, created: 1 },
+            }
+            return {
+              ok: true,
+              status: 200,
+              text: async () => JSON.stringify(body),
+              json: async () => body,
+            } as Response
+          }
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify(EMPTY_SWIFTPOS),
+            json: async () => EMPTY_SWIFTPOS,
+          } as Response
+        }
+        if (u.includes('/api/admin/timeclock?')) localCalls += 1
+        return { ok: true, status: 200, text: async () => '[]', json: async () => [] } as Response
+      })
+
+      render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(swiftPosCalls).toBe(1)
+      expect(localCalls).toBe(1)
+      expect(screen.queryByText('LOADING')).toBeNull()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+      expect(swiftPosCalls).toBe(2)
+      // Silent poll: no LOADING flash while the request is in flight.
+      expect(screen.queryByText('LOADING')).toBeNull()
+
+      await act(async () => {
+        releaseSecond?.()
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(localCalls).toBe(2)
+      expect(screen.getByText(/IMPORT — 1 NEW/)).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: originalVisibility,
+      })
+    }
+  })
+
+  it('refreshes SwiftPOS clocks on window focus while visible (#419)', async () => {
+    const originalVisibility = document.visibilityState
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    vi.useFakeTimers()
+    try {
+      let swiftPosCalls = 0
+      vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown) => {
+        const u = String(url)
+        if (u.includes('/api/admin/swiftpos/timeclock')) {
+          swiftPosCalls += 1
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify(EMPTY_SWIFTPOS),
+            json: async () => EMPTY_SWIFTPOS,
+          } as Response
+        }
+        return { ok: true, status: 200, text: async () => '[]', json: async () => [] } as Response
+      })
+
+      render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(swiftPosCalls).toBe(1)
+
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(swiftPosCalls).toBe(2)
+    } finally {
+      vi.useRealTimers()
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: originalVisibility,
+      })
+    }
+  })
+
+  it('shows a live row with no clerk number as a missing-clerk entry', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      unmatchedClerks: [
+        {
+          clerk: '',
+          clerkName: 'MYSTERY PERSON',
+          sources: ['live'],
+          reason: 'MISSING_CLERK',
+          candidateCount: 0,
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/UNMATCHED CLERKS — 1/)).toBeDefined()
+    expect(screen.getByText(/MISSING CLERK NUMBER — MYSTERY PERSON/)).toBeDefined()
+  })
+
+  it('shows the vendor scope message from a 200 failure envelope and keeps local clocks (#427)', async () => {
+    mockFetch(
+      routes(
+        [row],
+        [],
+        reply(200, {
+          state: 'AUTH_FAILED',
+          error: 'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)',
+          authFailed: true,
+          vendorCode: 'SCOPE_DENIED',
+        }),
+      ),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('AUTH FAILED')).toBeDefined()
+    expect(
+      screen.getByText('TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED)'),
+    ).toBeDefined()
+    expect(screen.getByText(/LOCAL HOSPO CLOCKS ARE UNAFFECTED/)).toBeDefined()
+    await waitFor(() => {
+      expect(screen.getByText(/LIAM HEAVEN/)).toBeDefined()
+    })
+  })
+
+  it('renders the server build-aware timeclock message instead of replacing it with the base scope copy (#435)', async () => {
+    mockFetch(
+      routes(
+        [row],
+        [],
+        reply(200, {
+          state: 'AUTH_FAILED',
+          error:
+            'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED) — BUILD V2.2.1',
+          authFailed: true,
+          vendorCode: 'SCOPE_DENIED',
+        }),
+      ),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('AUTH FAILED')).toBeDefined()
+    expect(
+      screen.getByText(
+        'TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE (SCOPE_DENIED) — BUILD V2.2.1',
+      ),
+    ).toBeDefined()
+  })
+
+  it('prefers the vendor code copy on a legacy 502 JSON auth failure (#427)', async () => {
+    mockFetch(
+      routes(
+        [],
+        [],
+        reply(502, {
+          error: 'AUTH FAILED — CHECK THE SWIFTPOS TOKEN',
+          authFailed: true,
+          vendorCode: 'AUTH_INVALID',
+        }),
+      ),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('AUTH FAILED')).toBeDefined()
+    expect(
+      screen.getByText('TIME CLOCK REJECTED THE SWIFTPOS TOKEN — CHECK OR ROTATE IT (AUTH_INVALID)'),
+    ).toBeDefined()
+  })
+
+  it('renders finished Touch clocks awaiting commit read-only with times, worked duration and source badges (#445)', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      finished: [
+        {
+          id: '51',
+          clockingGuid: 'guid-fin',
+          source: 'snapshot',
+          clerk: '17',
+          clerkName: 'JANE DOE',
+          staffId: 's9',
+          staffName: 'JANE DOE',
+          clockOn: '2026-12-15T09:00:00.000Z',
+          clockOff: '2026-12-15T17:30:00.000Z',
+          clockOnLocal: '22:00',
+          clockOffLocal: '06:30',
+          breaksMinutes: 30,
+          workedMinutes: 480,
+          location: '1',
+          locationName: 'MAIN BAR',
+          role: 'BARISTA',
+          roleId: '2',
+          noGuid: false,
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('FINISHED — AWAITING COMMIT — 1')).toBeDefined()
+    expect(screen.getByText('JANE DOE')).toBeDefined()
+    expect(screen.getByText(/CLOCK ON 22:00 · CLOCK OFF 06:30 · WORKED 8H 0M/)).toBeDefined()
+    expect(screen.getByText(/MAIN BAR · BARISTA/)).toBeDefined()
+    expect(screen.getByText('SNAPSHOT')).toBeDefined()
+    expect(screen.getByText('AWAITING COMMIT')).toBeDefined()
+    expect(screen.queryByText('NO GUID — MAY DUPLICATE')).toBeNull()
+    // Read-only: the finished list carries no action buttons.
+    const section = screen.getByText('FINISHED — AWAITING COMMIT — 1').closest('div') as HTMLElement
+    expect(within(section).queryAllByRole('button')).toHaveLength(0)
+  })
+
+  it('flags a finished row without a ClockingGUID as NO GUID — MAY DUPLICATE (#445)', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      finished: [
+        {
+          id: '52',
+          clockingGuid: null,
+          source: 'live',
+          clerk: '18',
+          clerkName: null,
+          staffId: 's2',
+          staffName: 'JOHN SMITH',
+          clockOn: '2026-12-15T20:00:00.000Z',
+          clockOff: '2026-12-16T00:00:00.000Z',
+          clockOnLocal: '09:00',
+          clockOffLocal: '13:00',
+          breaksMinutes: 0,
+          workedMinutes: 240,
+          location: null,
+          locationName: null,
+          role: null,
+          roleId: null,
+          noGuid: true,
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('NO GUID — MAY DUPLICATE')).toBeDefined()
+    expect(screen.getByText('LIVE')).toBeDefined()
+    expect(screen.getByText('AWAITING COMMIT')).toBeDefined()
+  })
+
+  it('shows the unsupported-build notice when finishedSupported is false and no finished rows (#445)', async () => {
+    mockFetch(routes([], [], { ...EMPTY_SWIFTPOS, finishedSupported: false }))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(
+      await screen.findByText('CLOCKED-OUT TOUCH SHIFTS NOT REPORTED BY THIS SWIFTDOSNET BUILD'),
+    ).toBeDefined()
+    expect(screen.queryByText(/FINISHED — AWAITING COMMIT/)).toBeNull()
+  })
+
+  it('shows a truncation warning for the finished list (#445)', async () => {
+    mockFetch(routes([], [], { ...EMPTY_SWIFTPOS, finishedTruncated: true }))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/FINISHED CLOCK LIST TRUNCATED/)).toBeDefined()
+  })
+
+  it('tolerates a legacy payload missing finished fields (#445)', async () => {
+    const legacy: Record<string, unknown> = { ...EMPTY_SWIFTPOS }
+    delete legacy.finished
+    delete legacy.finishedTruncated
+    delete legacy.finishedSupported
+    mockFetch(routes([], [], legacy))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/ON SHIFT NOW \(SWIFTPOS\) — 0/)).toBeDefined()
+    expect(
+      screen.getByText('CLOCKED-OUT TOUCH SHIFTS NOT REPORTED BY THIS SWIFTDOSNET BUILD'),
+    ).toBeDefined()
+  })
+
+  it('renders the FINISHED source label for an unmatched clerk (#445)', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      unmatchedClerks: [
+        {
+          clerk: '55',
+          clerkName: 'NEW PERSON',
+          sources: ['live', 'finished'],
+          reason: 'UNMATCHED',
+          candidateCount: 0,
+        },
+      ],
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText(/UNMATCHED CLERKS — 1/)).toBeDefined()
+    expect(screen.getByText(/LIVE \+ FINISHED/)).toBeDefined()
+  })
+
+  it('shows a proxy-rejected message for a non-JSON 502 HTML page and never renders raw HTML (#427)', async () => {
+    mockFetch(
+      routes(
+        [row],
+        [],
+        rawReply(502, '<html><body><h1>Bad gateway</h1><p>cloudflare</p></body></html>'),
+      ),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('UNAVAILABLE')).toBeDefined()
+    expect(
+      screen.getByText(
+        'SWIFTDOSNET REJECTED THE REQUEST (502 — PROXY ERROR PAGE) — CHECK THE TOKEN AND ITS SCOPE',
+      ),
+    ).toBeDefined()
+    expect(screen.queryByText(/Bad gateway/)).toBeNull()
+    expect(screen.queryByText(/cloudflare/i)).toBeNull()
+    await waitFor(() => {
+      expect(screen.getByText(/LIAM HEAVEN/)).toBeDefined()
+    })
   })
 })

@@ -11,7 +11,7 @@
 // server (authoritative validation), so the worker calendar and the admin
 // overlay can never disagree about what a colour means.
 
-import { mondayOf, shiftDay } from '@/lib/date-nav'
+import { formatDateDayDMY, mondayOf, shiftDay } from '@/lib/date-nav'
 
 export type AvailabilityType = 'UNAVAILABLE' | 'PREFERRED' | 'AVAILABLE'
 export type AvailabilityState = 'UNAVAILABLE' | 'AVAILABLE' | 'PARTIAL' | 'DEFAULT'
@@ -54,6 +54,15 @@ export interface AvailabilityEntry {
   lockedAt: string | null
   lockedById: string | null
   lockedReason: string | null
+  /** When this day was last declined (ISO). Kept after a restore so the day
+   *  shows a "was declined" marker; cleared by a later write/approval. */
+  declinedAt: string | null
+  /** Approved time off only (#270): stamped when a manager marks the day paid or
+   *  logged externally. Operational checklist, not payroll. Cleared when the
+   *  day's leave content changes. */
+  leaveProcessedAt: string | null
+  leaveProcessedById: string | null
+  leaveProcessedNote: string | null
 }
 
 export interface AvailabilitySeries {
@@ -196,6 +205,10 @@ export function proposalToEntry(input: {
     lockedAt: null,
     lockedById: null,
     lockedReason: null,
+    declinedAt: null,
+    leaveProcessedAt: null,
+    leaveProcessedById: null,
+    leaveProcessedNote: null,
   }
 }
 
@@ -205,9 +218,9 @@ export function isEntryLocked(entry: { lockedAt?: string | null } | null | undef
 }
 
 /**
- * The lock columns stamped by a manager review. APPROVE locks the day;
- * DECLINE never does. Keep the rule here so the review route and its tests
- * cannot drift.
+ * The lock columns stamped by a manager review. A **single-day** APPROVE locks
+ * the day; DECLINE and a series/multi-day approval never do. Keep the rule here
+ * so the review route and its tests cannot drift.
  */
 export function approvalLockFields(
   approve: boolean,
@@ -215,6 +228,171 @@ export function approvalLockFields(
   at: Date = new Date(),
 ): { lockedAt: Date; lockedById: string; lockedReason: null } | Record<string, never> {
   return approve ? { lockedAt: at, lockedById: actorId, lockedReason: null } : {}
+}
+
+/**
+ * Every day an edit request targets (its write and remove dates), sorted and
+ * deduped. An empty array means the payload carried no plan dates — callers
+ * fall back to the request's anchor day.
+ */
+export function requestTargetDates(
+  payload: { writeDates?: string[] | null; removeDates?: string[] | null } | null | undefined,
+): string[] {
+  const dates = [...(payload?.writeDates ?? []), ...(payload?.removeDates ?? [])].filter(Boolean)
+  return [...new Set(dates)].sort()
+}
+
+/** The minimal state compared by `availabilitySignature` / `sameAvailability`. */
+export interface AvailabilityComparable {
+  isAllDay: boolean
+  type: AvailabilityType
+  startTime?: string | null
+  endTime?: string | null
+  windows?: AvailabilityWindow[] | null
+  timeOff: boolean
+}
+
+/**
+ * A canonical signature for a day's availability: which of the 96 quarter-hour
+ * slots are free, plus the time-off flag. An all-day declaration maps to its
+ * full-day equivalent and a windowed day runs through the free-window algebra,
+ * so a legacy partial segment and its auto-complemented form compare equal.
+ * `notes` is deliberately excluded — it mirrors the comment thread and must
+ * never make a re-save look like a change. PREFERRED (the legacy casual opt-in)
+ * is marked so it never silently becomes plain AVAILABLE.
+ */
+export function availabilitySignature(entry: AvailabilityComparable): string {
+  const free = freeWindows(entry)
+  let slots = ''
+  for (let start = 0; start < MINUTES_PER_DAY; start += SLOT_MINUTES) {
+    const end = start + SLOT_MINUTES
+    const isFree = free.some((w) => minutesOfTime(w.startTime) < end && start < minutesOfTime(w.endTime))
+    slots += isFree ? '1' : '0'
+  }
+  return `${entry.type === 'PREFERRED' ? 'P' : '-'}${entry.timeOff ? '1' : '0'}:${slots}`
+}
+
+/**
+ * True when the proposed entry changes nothing about the current one. A
+ * missing current entry is always a change. Callers compare per write date so
+ * an identical resubmission can be rejected before filing a request (or
+ * rewriting a row).
+ */
+export function sameAvailability(
+  current: AvailabilityComparable | null | undefined,
+  next: AvailabilityComparable,
+): boolean {
+  if (!current) return false
+  return availabilitySignature(current) === availabilitySignature(next)
+}
+
+/**
+ * The part of an APPROVED day a DECLINE restores. Only the availability fields,
+ * the time-off flag and the approved status — never the lock, series membership,
+ * notes or review stamps (restoring those would resurrect a manager action).
+ */
+export interface AvailabilitySnapshot {
+  status: 'APPROVED'
+  type: AvailabilityType
+  isAllDay: boolean
+  windows: AvailabilityWindow[]
+  timeOff: boolean
+}
+
+/**
+ * True only for an existing APPROVED row: a PENDING declaration is the one that
+ * must capture what it replaces, a PENDING row keeps the earliest snapshot it
+ * already carries, and a DECLINED row's "original" is DEFAULT (nothing to
+ * restore).
+ */
+export function shouldCapturePrevious(row: { status?: string | null } | null | undefined): boolean {
+  return !!row && row.status === 'APPROVED'
+}
+
+/**
+ * Snapshot an APPROVED day before a PENDING declaration overwrites it. Windows
+ * go through the shared normaliser (legacy single-window rows are included), so
+ * a restored day renders and conflicts exactly like any other day.
+ */
+export function availabilitySnapshot(row: {
+  type: AvailabilityType
+  isAllDay: boolean
+  startTime?: string | null
+  endTime?: string | null
+  windows?: AvailabilityWindow[] | null
+  timeOff: boolean
+}): AvailabilitySnapshot {
+  return {
+    status: 'APPROVED',
+    type: row.type,
+    isAllDay: row.isAllDay,
+    windows: entryWindows(row),
+    timeOff: row.timeOff,
+  }
+}
+
+/**
+ * Read a stored `previousState` snapshot. Only an APPROVED snapshot is ever
+ * restored — a PENDING/DECLINED proposal is not a previous state — and a
+ * windowed day with no readable windows is treated as unreadable (null), so a
+ * malformed snapshot can never wipe a day.
+ */
+export function restoreSnapshot(value: unknown): AvailabilitySnapshot | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const raw = value as Record<string, unknown>
+  if (raw.status !== 'APPROVED') return null
+  if (raw.type !== 'AVAILABLE' && raw.type !== 'UNAVAILABLE' && raw.type !== 'PREFERRED') return null
+  if (typeof raw.isAllDay !== 'boolean' || typeof raw.timeOff !== 'boolean') return null
+  const windows = raw.isAllDay ? [] : normaliseWindows(raw.windows)
+  if (!raw.isAllDay && windows.length === 0) return null
+  return { status: 'APPROVED', type: raw.type, isAllDay: raw.isAllDay, windows, timeOff: raw.timeOff }
+}
+
+export interface RequestPayloadWithDates {
+  writeDates?: string[] | null
+  removeDates?: string[] | null
+}
+
+export interface TrimRequestResult<T extends RequestPayloadWithDates> {
+  /** Every target was covered, so the older request should be retired. */
+  superseded: boolean
+  /** The trimmed payload (dates replaced), or null when superseded. */
+  payload: (T & { writeDates: string[]; removeDates: string[] }) | null
+  /** True when dates were removed, so the caller should persist the payload. */
+  changed: boolean
+}
+
+/**
+ * Trim an older pending request's target dates so the dates a newer request
+ * now covers are removed from it while the rest of its plan is kept.
+ *
+ * - every target covered (or no dates at all) → superseded;
+ * - partial overlap → a smaller `writeDates` / `removeDates` set;
+ * - no overlap → returned untouched.
+ *
+ * Anchor, scope, seriesId and action are preserved so the trimmed request still
+ * applies exactly what is left.
+ */
+export function trimRequestTargets<T extends RequestPayloadWithDates>(
+  payload: T | null | undefined,
+  coveredDates: string[],
+): TrimRequestResult<T> {
+  const covered = new Set(coveredDates.filter(Boolean))
+  const writeDates = (payload?.writeDates ?? []).filter(Boolean)
+  const removeDates = (payload?.removeDates ?? []).filter(Boolean)
+  if (writeDates.length === 0 && removeDates.length === 0) {
+    return { superseded: true, payload: null, changed: true }
+  }
+  const keptWrite = writeDates.filter((d) => !covered.has(d))
+  const keptRemove = removeDates.filter((d) => !covered.has(d))
+  if (keptWrite.length === 0 && keptRemove.length === 0) {
+    return { superseded: true, payload: null, changed: true }
+  }
+  const changed = keptWrite.length !== writeDates.length || keptRemove.length !== removeDates.length
+  if (!changed) {
+    return { superseded: false, changed: false, payload: payload ? { ...payload, writeDates, removeDates } : null }
+  }
+  return { superseded: false, changed: true, payload: { ...(payload as T), writeDates: keptWrite, removeDates: keptRemove } }
 }
 
 export interface AvailabilityMeta {
@@ -631,6 +809,71 @@ export function describeFreeWindows(
   return free.length === 1 ? `FREE ${first}` : `FREE ${first} +${free.length - 1}`
 }
 
+// ── Time off blocks time (#266) ───────────────────────────────────────────
+
+/**
+ * True when a day is fully free (its free time covers 00:00–24:00), so it
+ * blocks no time at all. A time-off day must not be in this state: the blocked
+ * windows are the leave.
+ */
+export function freeTimeCoversDay(entry: Parameters<typeof freeWindows>[0]): boolean {
+  const free = freeWindows(entry)
+  return free.length === 1
+    && minutesOfTime(free[0].startTime) === 0
+    && minutesOfTime(free[0].endTime) === MINUTES_PER_DAY
+}
+
+/** The invariant's message — one wording authority for the route and the editor. */
+export const TIME_OFF_BLOCKS_ERROR = 'TIME OFF MUST BLOCK SOME OF THE DAY — UNTICK TIME OFF OR MARK TIME UNAVAILABLE'
+
+/**
+ * The time-off invariant: a time-off day must block at least some time — the
+ * blocked windows are the leave. Days without the flag always pass (a fully
+ * available day is normal). A half day (morning AVAILABLE + afternoon
+ * UNAVAILABLE) passes because the blocked window is the leave.
+ */
+export function timeOffBlocksTime(entry: Parameters<typeof freeWindows>[0] & { timeOff?: boolean }): boolean {
+  if (!entry.timeOff) return true
+  return !freeTimeCoversDay(entry)
+}
+
+/** The editor state the time-off toggle reads and writes. */
+export interface TimeOffDraftLike {
+  isAllDay: boolean
+  type: AvailabilityType
+  windows: AvailabilityWindow[]
+  timeOff: boolean
+}
+
+/**
+ * Editor-only transform for the false→true time-off toggle edge: a fully free
+ * day becomes all-day UNAVAILABLE (leave must block time), while a partially
+ * blocked day is left untouched (its blocked windows already are the leave).
+ * Unticking — or a day that already blocks time — never changes the windows:
+ * only the toggle transition may rewrite a draft, never a loaded row.
+ */
+export function applyTimeOffToDraft(draft: TimeOffDraftLike): TimeOffDraftLike {
+  if (!draft.timeOff || !freeTimeCoversDay(draft)) return draft
+  return { ...draft, isAllDay: true, type: 'UNAVAILABLE', windows: [] }
+}
+
+/**
+ * True when a manager-facing edit-request proposal takes a day's leave away:
+ * the current day is live time off and the proposal either clears the day or
+ * leaves it fully free. A DECLINED current row is not live leave (the server
+ * treats it the same way), so it never warns. Used on the request card — it
+ * never blocks anything.
+ */
+export function requestRemovesTimeOff(
+  current: { timeOff?: boolean; status?: AvailabilityStatus | string | null } | null | undefined,
+  proposed: Parameters<typeof freeWindows>[0] | null | undefined,
+  action: 'SET' | 'CLEAR',
+): boolean {
+  if (!current?.timeOff || current.status === 'DECLINED') return false
+  if (action === 'CLEAR') return true
+  return !!proposed && freeTimeCoversDay(proposed)
+}
+
 // ── Conflicts + locks ─────────────────────────────────────────────────────
 
 /**
@@ -654,6 +897,32 @@ export function conflictsWithShift(
   if (entry.isAllDay !== false) return entry.type === 'UNAVAILABLE'
   const shift = { startTime, endTime }
   return entryWindows(entry).some((w) => w.type === 'UNAVAILABLE' && windowsOverlap(w, shift))
+}
+
+/** Every scope a day editor may offer. */
+export const ALL_AVAILABILITY_SCOPES: AvailabilityScope[] = ['THIS', 'FROM', 'ALL']
+
+/**
+ * The scopes a worker may choose. A series edit can detach one day (THIS) or
+ * apply from the clicked day onwards (FROM). ALL is deliberately excluded —
+ * past days are never editable, so FROM already covers the useful range, and a
+ * hand-crafted ALL must not be able to widen an edit.
+ */
+export const WORKER_EDIT_SCOPES: AvailabilityScope[] = ['THIS', 'FROM']
+
+/**
+ * Clamp a requested scope to the scopes the caller is allowed to use. A
+ * missing or disallowed scope falls back to THIS (the narrowest change), so a
+ * stale client can never widen an edit.
+ */
+export function clampAvailabilityScope(
+  scope: AvailabilityScope | null,
+  allowedScopes?: AvailabilityScope[],
+): AvailabilityScope {
+  const allowed = allowedScopes && allowedScopes.length > 0 ? allowedScopes : ALL_AVAILABILITY_SCOPES
+  const requested = scope ?? 'THIS'
+  if (allowed.includes(requested)) return requested
+  return allowed.includes('THIS') ? 'THIS' : (allowed[0] ?? 'THIS')
 }
 
 /** A date before today (venue-local) is history — workers never edit it. */
@@ -720,6 +989,56 @@ export function isPastCutoff(
   return nowMinutes >= minutesOfTime(cutoff.time)
 }
 
+/**
+ * Venue-local "now": the wall-clock date key and minutes since local midnight.
+ * The one place a route reads the clock for the cut-off gate, so the worker
+ * save gate and the admin warning chips cannot disagree.
+ */
+export function venueNow(timezone?: string | null): { key: string; minutes: number } {
+  const now = new Date()
+  const tz = timezone || 'Pacific/Auckland'
+  const dateFmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
+  const timeFmt = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false })
+  const p = dateFmt.formatToParts(now)
+  const t = timeFmt.formatToParts(now)
+  const y = p.find((x) => x.type === 'year')?.value
+  const m = p.find((x) => x.type === 'month')?.value
+  const d = p.find((x) => x.type === 'day')?.value
+  const hh = Number(t.find((x) => x.type === 'hour')?.value ?? '0') % 24
+  const mm = Number(t.find((x) => x.type === 'minute')?.value ?? '0')
+  return { key: `${y}-${m}-${d}`, minutes: hh * 60 + mm }
+}
+
+export type RequestCutoffState = 'NONE' | 'NEXT_ROSTER_WEEK' | 'PAST_CUTOFF'
+
+/**
+ * How a pending request's target dates sit against the weekly roster cut-off.
+ * PAST_CUTOFF means the roster for at least one target week may already be
+ * built; NEXT_ROSTER_WEEK means a target lands in the upcoming roster week
+ * currently being built. Warning only — it never blocks a manager.
+ *
+ * Note on the week window: `cutoffDeadlineKey` puts a week's deadline in the
+ * week *before* it, so a target in the calendar week containing `nowKey` is
+ * always past its own deadline and PAST_CUTOFF reports it first. The week a
+ * manager is actually rostering is therefore the upcoming Monday–Sunday, and
+ * that is what NEXT_ROSTER_WEEK flags.
+ */
+export function requestCutoffState(
+  targetDates: string[],
+  cutoff: AvailabilityCutoff | null,
+  nowKey: string,
+  nowMinutes: number,
+): RequestCutoffState {
+  const dates = targetDates.filter(Boolean)
+  if (!cutoff || dates.length === 0) return 'NONE'
+  if (dates.some((d) => isPastCutoff(d, cutoff, nowKey, nowMinutes))) return 'PAST_CUTOFF'
+  const weekStart = mondayOf(nowKey)
+  const upcomingStart = shiftDay(weekStart, 7)
+  const upcomingEnd = shiftDay(weekStart, 13)
+  if (dates.some((d) => d >= upcomingStart && d <= upcomingEnd)) return 'NEXT_ROSTER_WEEK'
+  return 'NONE'
+}
+
 /** "THURSDAY 17:00" — the settings + worker hint label. */
 export function describeAvailabilityCutoff(cutoff: AvailabilityCutoff): string {
   return `${AVAILABILITY_WEEKDAYS[cutoff.day]} ${cutoff.time}`
@@ -759,6 +1078,20 @@ export function describeSeriesEnd(endDate: string | null): string {
   return `ENDS ${String(d).padStart(2, '0')} ${months[(m || 1) - 1]} ${y}`
 }
 
+/**
+ * The exact days an operation skipped, day-first and capped so a 104-week
+ * series can never flood a phone flash — `THU 04-12-2026, FRI 05-12-2026`
+ * (+N MORE past the cap). Shared by the worker save/removal flashes, the admin
+ * save/apply notices and the overlap confirmation so the wording cannot drift.
+ */
+export function describeSkippedDates(dates: string[], cap = 5): string {
+  const sorted = [...new Set(dates.filter(Boolean))].sort()
+  if (sorted.length === 0) return ''
+  const shown = sorted.slice(0, Math.max(1, cap)).map((d) => formatDateDayDMY(d))
+  const extra = sorted.length - shown.length
+  return extra > 0 ? `${shown.join(', ')} +${extra} MORE` : shown.join(', ')
+}
+
 /** Summarise a series' dates into start/end/count for display + editing. */
 export function summariseSeries(id: string, dates: string[]): AvailabilitySeries {
   const sorted = [...dates].filter(Boolean).sort()
@@ -772,7 +1105,23 @@ export function summariseSeries(id: string, dates: string[]): AvailabilitySeries
 
 // ── Venue presets ─────────────────────────────────────────────────────────
 
-export const AVAILABILITY_PRESET_KEYS = ['MORNING', 'AFTERNOON', 'EVENING'] as const
+/** Which availability editor a preset section belongs to. */
+export type AvailabilityPresetAudience = 'BOTH' | 'ADMIN' | 'WORKER'
+
+export const AVAILABILITY_PRESET_AUDIENCES: AvailabilityPresetAudience[] = ['BOTH', 'ADMIN', 'WORKER']
+
+/** One named group of quick-pick presets shown in the day editor. */
+export interface AvailabilityPresetSection {
+  id: string
+  name: string
+  sortOrder: number
+  audience: AvailabilityPresetAudience
+  presets: AvailabilityPreset[]
+}
+
+/** Keep the Settings editor (and a phone) usable — see #249. */
+export const MAX_AVAILABILITY_PRESET_SECTIONS = 12
+export const MAX_AVAILABILITY_PRESETS_TOTAL = 20
 
 export const DEFAULT_AVAILABILITY_PRESETS: AvailabilityPreset[] = [
   { key: 'MORNING', label: 'MORNING', startTime: '07:00', endTime: '12:00' },
@@ -780,27 +1129,196 @@ export const DEFAULT_AVAILABILITY_PRESETS: AvailabilityPreset[] = [
   { key: 'EVENING', label: 'EVENING', startTime: '17:00', endTime: '23:00' },
 ]
 
+/** The built-in one-section config, used when a venue has none saved. */
+export const DEFAULT_AVAILABILITY_PRESET_SECTIONS: AvailabilityPresetSection[] = [
+  {
+    id: 'quick-picks',
+    name: 'QUICK PICKS',
+    sortOrder: 0,
+    audience: 'BOTH',
+    presets: DEFAULT_AVAILABILITY_PRESETS.map((p) => ({ ...p })),
+  },
+]
+
+function defaultPresetSections(): AvailabilityPresetSection[] {
+  return DEFAULT_AVAILABILITY_PRESET_SECTIONS.map((section) => ({
+    ...section,
+    presets: section.presets.map((p) => ({ ...p })),
+  }))
+}
+
+function slugPresetKey(label: string, index: number): string {
+  const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  return slug || `preset-${index + 1}`
+}
+
+/** One stored preset → a valid preset, or null when the row is unusable. */
+function normalisePresetRow(raw: unknown, index: number): AvailabilityPreset | null {
+  if (!raw || typeof raw !== 'object') return null
+  const row = raw as Partial<AvailabilityPreset>
+  const start = typeof row.startTime === 'string' ? row.startTime : ''
+  const end = typeof row.endTime === 'string' ? row.endTime : ''
+  if (!isQuarterTime(start) || !isValidWindowEnd(end)) return null
+  if (minutesOfTime(end) <= minutesOfTime(start)) return null
+  const label = typeof row.label === 'string' && row.label.trim()
+    ? row.label.trim().toUpperCase()
+    : (typeof row.key === 'string' && row.key.trim() ? row.key.trim().toUpperCase() : `PRESET ${index + 1}`)
+  const key = typeof row.key === 'string' && row.key.trim()
+    ? row.key.trim()
+    : slugPresetKey(label, index)
+  return { key, label, startTime: start, endTime: end }
+}
+
+interface RawPresetSection {
+  id?: unknown
+  name?: unknown
+  sortOrder?: unknown
+  audience?: unknown
+  presets?: unknown
+}
+
 /**
- * The venue's morning/afternoon/evening quick-picks: editable in Settings →
- * GENERAL, validated against the 15-minute grid, falling back to the defaults
- * for anything missing or invalid.
+ * The stored `Venue.availabilityPresets` JSON in its sectioned shape. A legacy
+ * flat array (the old morning/afternoon/evening list) is read as one `BOTH`
+ * section named `QUICK PICKS`, so old venues keep their presets.
+ *
+ * Invalid times are dropped, labels/keys fall back sensibly, and the total is
+ * capped so the Settings editor and the phone stay usable.
  */
-export function resolveAvailabilityPresets(raw: unknown): AvailabilityPreset[] {
-  const rows = Array.isArray(raw) ? raw : []
-  return DEFAULT_AVAILABILITY_PRESETS.map((def) => {
-    const found = rows.find((r) => r && typeof r === 'object' && (r as AvailabilityPreset).key === def.key)
-    if (!found) return def
-    const row = found as Partial<AvailabilityPreset>
-    const start = row.startTime
-    const end = row.endTime
-    if (typeof start !== 'string' || typeof end !== 'string') return def
-    if (!isQuarterTime(start) || !isValidWindowEnd(end)) return def
-    if (minutesOfTime(end) <= minutesOfTime(start)) return def
-    return { ...def, startTime: start, endTime: end, label: def.label }
-  })
+function normalisePresetSections(raw: unknown): AvailabilityPresetSection[] {
+  const legacy = Array.isArray(raw)
+  let rows: unknown[]
+  if (legacy) {
+    rows = [{ id: 'quick-picks', name: 'QUICK PICKS', sortOrder: 0, audience: 'BOTH', presets: raw }]
+  } else if (raw && typeof raw === 'object' && Array.isArray((raw as { sections?: unknown }).sections)) {
+    rows = (raw as { sections: unknown[] }).sections
+  } else {
+    return defaultPresetSections()
+  }
+
+  const parsed: AvailabilityPresetSection[] = []
+  const seenIds = new Set<string>()
+  let totalPresets = 0
+  for (let i = 0; i < rows.length && parsed.length < MAX_AVAILABILITY_PRESET_SECTIONS; i++) {
+    const source = rows[i]
+    if (!source || typeof source !== 'object') continue
+    const row = source as RawPresetSection
+    const name = typeof row.name === 'string' && row.name.trim()
+      ? row.name.trim().toUpperCase()
+      : `SECTION ${parsed.length + 1}`
+    const baseId = typeof row.id === 'string' && row.id.trim()
+      ? row.id.trim()
+      : slugPresetKey(name, parsed.length)
+    // Ids key the editor's rows; a duplicated stored id would collide. The
+    // counter is bounded, so a candidate that is itself taken (`x`, `x-3`, `x`)
+    // can never spin forever.
+    let id = baseId
+    let n = 2
+    while (seenIds.has(id)) id = `${baseId}-${n++}`
+    seenIds.add(id)
+    const audience = AVAILABILITY_PRESET_AUDIENCES.includes(row.audience as AvailabilityPresetAudience)
+      ? row.audience as AvailabilityPresetAudience
+      : 'BOTH'
+    const sortOrder = typeof row.sortOrder === 'number' && Number.isFinite(row.sortOrder)
+      ? row.sortOrder
+      : i
+
+    const presets: AvailabilityPreset[] = []
+    const seenKeys = new Set<string>()
+    const presetRows = Array.isArray(row.presets) ? row.presets : []
+    for (const presetRow of presetRows) {
+      if (totalPresets >= MAX_AVAILABILITY_PRESETS_TOTAL) break
+      const preset = normalisePresetRow(presetRow, presets.length)
+      if (!preset || seenKeys.has(preset.key)) continue
+      seenKeys.add(preset.key)
+      presets.push(preset)
+      totalPresets++
+    }
+
+    parsed.push({ id, name, sortOrder, audience, presets })
+  }
+
+  if (parsed.length === 0) return defaultPresetSections()
+  // A legacy flat array whose every row was invalid is corrupt rather than a
+  // deliberate empty config — keep the built-in picks working.
+  if (legacy && totalPresets === 0) return defaultPresetSections()
+
+  // Honour the stored ordering (Settings writes both the array order and the
+  // sortOrder) and renumber so the next save is deterministic.
+  return parsed
+    .map((section, index) => ({ section, index }))
+    .sort((a, b) => a.section.sortOrder - b.section.sortOrder || a.index - b.index)
+    .map(({ section }, index) => ({ ...section, sortOrder: index }))
+}
+
+/**
+ * The venue's quick-pick preset sections, validated against the 15-minute
+ * grid. With an `audience`, only sections shown to that editor are returned
+ * (`BOTH` + that audience) and empty groups are dropped; without one every
+ * section is returned for the Settings editor.
+ */
+export function resolveAvailabilityPresets(
+  raw: unknown,
+  audience?: AvailabilityPresetAudience,
+): AvailabilityPresetSection[] {
+  const sections = normalisePresetSections(raw)
+  if (!audience) return sections
+  return sections.filter((section) =>
+    (section.audience === 'BOTH' || section.audience === audience) && section.presets.length > 0)
 }
 
 /** A preset as an AVAILABLE window ready to add to a day. */
 export function presetWindow(preset: AvailabilityPreset): AvailabilityWindow {
   return { type: 'AVAILABLE', startTime: preset.startTime, endTime: preset.endTime }
+}
+
+/** Is the preset's whole window already AVAILABLE? Drives the toggle state. */
+export function presetIsApplied(windows: AvailabilityWindow[], preset: AvailabilityPreset): boolean {
+  const start = minutesOfTime(preset.startTime)
+  const end = minutesOfTime(preset.endTime)
+  if (end <= start) return false
+  const available = normaliseWindows(windows)
+    .filter((w) => w.type === 'AVAILABLE')
+    .map((w) => [minutesOfTime(w.startTime), minutesOfTime(w.endTime)] as const)
+    .sort((a, b) => a[0] - b[0])
+  let cursor = start
+  for (const [s, e] of available) {
+    if (e <= cursor) continue
+    if (s > cursor) return false
+    cursor = Math.max(cursor, e)
+    if (cursor >= end) return true
+  }
+  return cursor >= end
+}
+
+/**
+ * Stackable quick-pick toggle. Not applied → add the preset as an AVAILABLE
+ * window (the 15-minute normalisation merges it with adjacent AVAILABLE
+ * blocks). Fully applied → remove that AVAILABLE coverage again, so tapping a
+ * selected pick clears it.
+ */
+export function togglePresetWindow(windows: AvailabilityWindow[], preset: AvailabilityPreset): AvailabilityWindow[] {
+  const start = minutesOfTime(preset.startTime)
+  const end = minutesOfTime(preset.endTime)
+  if (end <= start) return normaliseWindows(windows)
+  if (!presetIsApplied(windows, preset)) return addWindow(windows, presetWindow(preset))
+
+  const remaining: AvailabilityWindow[] = []
+  for (const w of normaliseWindows(windows)) {
+    const s = minutesOfTime(w.startTime)
+    const e = minutesOfTime(w.endTime)
+    if (w.type !== 'AVAILABLE' || e <= start || s >= end) {
+      remaining.push(w)
+      continue
+    }
+    if (s < start) remaining.push({ ...w, endTime: preset.startTime })
+    if (e > end) remaining.push({ ...w, startTime: preset.endTime })
+  }
+  // A list with no AVAILABLE window is a partial block-out (the rest of the
+  // day reads as free), so the removed interval needs an explicit UNAVAILABLE
+  // window when it was the last available coverage.
+  if (!remaining.some((w) => w.type === 'AVAILABLE')) {
+    remaining.push({ type: 'UNAVAILABLE', startTime: preset.startTime, endTime: preset.endTime })
+  }
+  return autoComplement(remaining)
 }

@@ -1,9 +1,15 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerMayManageEvents } from '@/lib/worker-event-access'
 import { isGiftCardCategorized } from '@/lib/gift-cards-woo'
 import { loadCustomDefRows } from '@/lib/beo-block-defs.server'
+import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
+import {
+  liveProductSharesForVenue,
+  loadPricedMenuItemsForVenue,
+} from '@/lib/venue-sharing.server'
 
 /**
  * GET /api/worker/events/refs — the picker data the worker BEO builder needs
@@ -13,23 +19,21 @@ import { loadCustomDefRows } from '@/lib/beo-block-defs.server'
  */
 export async function GET() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.events.manage')
+  if (guardDenied) return guardDenied
   if (!(await workerMayManageEvents(session))) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }
 
   const venueId = session!.venueId
 
-  const [menus, items, services, setups, venue, blockDefs] = await Promise.all([
+  const [rawMenus, itemRows, services, setups, venue, blockDefs] = await Promise.all([
     prisma.menu.findMany({
       where: { venueId, deletedAt: null },
-      select: { id: true, name: true },
+      include: menuInclude,
       orderBy: { name: 'asc' },
     }),
-    prisma.menuItem.findMany({
-      where: { venueId, deletedAt: null },
-      select: { id: true, name: true, wooCategoryId: true },
-      orderBy: { name: 'asc' },
-    }),
+    loadPricedMenuItemsForVenue(venueId),
     prisma.service.findMany({
       where: { venueId, deletedAt: null },
       select: { id: true, name: true },
@@ -40,15 +44,47 @@ export async function GET() {
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
     }),
-    prisma.venue.findUnique({ where: { id: venueId }, select: { giftCardWooCategoryId: true } }),
+    prisma.venue.findUnique({ where: { id: venueId }, select: { giftCardWooCategoryId: true, timezone: true } }),
     loadCustomDefRows(venueId),
   ])
 
   // Gift card products are managed on the Gift Cards page only — keep them out
   // of the event menu picker, the same rule the recipes/menus lists follow.
-  const menuItems = items
+  // Products arrive at their EFFECTIVE price (own + live shared, #320).
+  const menuItems = itemRows
     .filter((i) => !isGiftCardCategorized(i.wooCategoryId, venue?.giftCardWooCategoryId))
-    .map((i) => ({ id: i.id, name: i.name }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((i) => ({
+      id: i.id,
+      name: i.name,
+      price: i.price,
+      pricingMode: i.pricingMode,
+      servesMin: i.servesMin,
+      servesMax: i.servesMax,
+      minQty: i.minQty,
+      leadTimeDays: i.leadTimeDays,
+    }))
 
-  return NextResponse.json({ menus, menuItems, services, setups, blockDefs })
+  // Full menus (groups + shaped lines) so the worker editor can default the
+  // pricing unit, author set-menu picks and show the right minimums (#192).
+  // Revoked/disabled shared products are dropped; live overrides are applied.
+  const menuProductIds = rawMenus.flatMap((m) =>
+    m.items.map((i) => i.menuItemId).filter((id): id is string => !!id),
+  )
+  const { live, overrides } = await liveProductSharesForVenue(venueId, menuProductIds)
+  const menus = rawMenus.map((m) => ({
+    ...m,
+    items: filterVisibleMenuItems(m.items, venueId, live).map((i) =>
+      shapeMenuLine(i, i.menuItemId ? overrides.get(i.menuItemId) ?? null : null),
+    ),
+  }))
+
+  return NextResponse.json({
+    menus,
+    menuItems,
+    services,
+    setups,
+    blockDefs,
+    venueTimezone: venue?.timezone ?? null,
+  })
 }

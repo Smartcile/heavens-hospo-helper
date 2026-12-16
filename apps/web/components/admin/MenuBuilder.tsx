@@ -12,21 +12,24 @@ import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
+import { Modal } from '@/components/ui/Modal'
 import { pushToast } from '@/components/ui/Toast'
 import { MenuPreview } from '@/components/admin/MenuPreview'
 import { MenuLineEditor } from '@/components/admin/MenuLineEditor'
+import { MenuItemOptionsEditor } from '@/components/admin/MenuItemOptionsEditor'
 import { cleanSizes, variationSizes, formatSizePrice, type MenuShape, type ShapedMenuLine, type MenuLineDraft, type MenuGroupDraft } from '@/lib/menu-lines'
+import { normaliseOptionGroups, type MenuOptionGroup } from '@/lib/menu-options'
 import { priceExGst, grossMarginPct, type CogsResult } from '@/lib/menu-cogs'
 
 export interface MenuOptionProduct {
   id: string
   name: string
   price: number
-  wooCategoryId: string | null
   imageUrl: string | null
   dietaryInfo: string | null
   isActive: boolean
   variations: unknown
+  optionGroups?: MenuOptionGroup[]
 }
 
 export interface MenuOptionStock {
@@ -53,6 +56,7 @@ function toDraftLine(l: ShapedMenuLine, key: string): MenuLineDraft {
     unit: l.unit,
     sizes: l.sizes,
     sizesDirty: false,
+    options: l.options ?? [],
     minQty: l.minQty != null ? String(l.minQty) : '',
     maxQty: l.maxQty != null ? String(l.maxQty) : '',
   }
@@ -64,20 +68,30 @@ export function MenuBuilder({
   venueName,
   products,
   inventory,
-  wooCategories,
   onClose,
   onSaved,
   onOpenServes,
+  canViewGuides = true,
+  canCreateGuides = true,
+  hasReferenceTable = true,
+  onOpenReferenceTable,
 }: {
   menu: MenuShape | null
   venueId: string
   venueName?: string | null
   products: MenuOptionProduct[]
   inventory: MenuOptionStock[]
-  wooCategories: { id: string; name: string }[]
   onClose: () => void
   onSaved: () => void
   onOpenServes: (line: { id: string; name: string }) => void
+  /** Hide the playbook shortcut for a restricted manager without the grant. */
+  canViewGuides?: boolean
+  /** Without CREATE a view-only manager must not be sent to a prefilled new table. */
+  canCreateGuides?: boolean
+  /** True when this menu already has a product-reference table (openable read-only). */
+  hasReferenceTable?: boolean
+  /** Set on a saved menu — jumps to its product-reference table (or a prefilled new one). */
+  onOpenReferenceTable?: (menuId: string) => void
 }) {
   const isNew = !menu
   const [name, setName] = useState(menu?.name ?? '')
@@ -85,16 +99,26 @@ export function MenuBuilder({
   const [paxEnabled, setPaxEnabled] = useState(!!menu && (menu.minPax != null || menu.maxPax != null))
   const [minPax, setMinPax] = useState(menu?.minPax?.toString() ?? '')
   const [maxPax, setMaxPax] = useState(menu?.maxPax?.toString() ?? '')
+  const [perPerson, setPerPerson] = useState(menu?.pricingMode === 'PER_PERSON')
+  const [pricePerPerson, setPricePerPerson] = useState(menu?.pricePerPerson?.toString() ?? '')
   const [isActive, setIsActive] = useState(menu?.isActive ?? true)
-  const [categoryId, setCategoryId] = useState(menu?.wooCategoryId ?? '')
 
-  const [groups, setGroups] = useState<MenuGroupDraft[]>(() => (menu?.groups ?? []).map((g) => ({ key: g.id, id: g.id, name: g.name })))
+  const [groups, setGroups] = useState<MenuGroupDraft[]>(() =>
+    (menu?.groups ?? []).map((g) => ({
+      key: g.id,
+      id: g.id,
+      name: g.name,
+      minSelect: g.minSelect ?? null,
+      maxSelect: g.maxSelect ?? null,
+    })),
+  )
   const [lines, setLines] = useState<MenuLineDraft[]>(() => (menu?.items ?? []).map((l) => toDraftLine(l, uid())))
 
   const [search, setSearch] = useState('')
   const [addGroupKey, setAddGroupKey] = useState<string | null>(groups[0]?.key ?? null)
   const [saving, setSaving] = useState(false)
   const [editingKey, setEditingKey] = useState<string | null>(null)
+  const [optionsLine, setOptionsLine] = useState<{ menuItemId: string; name: string; options: MenuOptionGroup[] } | null>(null)
   const [dragKey, setDragKey] = useState<string | null>(null)
   const [cogs, setCogs] = useState<Record<string, CogsResult | null>>({})
 
@@ -167,6 +191,7 @@ export function MenuBuilder({
         unit: null,
         sizes: variationSizes(p.variations),
         sizesDirty: false,
+        options: normaliseOptionGroups(p.optionGroups),
         minQty: '',
         maxQty: '',
       },
@@ -189,6 +214,7 @@ export function MenuBuilder({
         unit: s.unit,
         sizes: [],
         sizesDirty: false,
+        options: [],
         minQty: '',
         maxQty: '',
       },
@@ -201,6 +227,11 @@ export function MenuBuilder({
   }
   function removeLine(key: string) {
     setLines((l) => l.filter((x) => x.key !== key))
+  }
+  function openOptions(line: MenuLineDraft) {
+    if (!line.menuItemId) return
+    setEditingKey(null)
+    setOptionsLine({ menuItemId: line.menuItemId, name: line.name, options: line.options })
   }
 
   // Drop a line just before/after another — adopting the target's group.
@@ -247,9 +278,24 @@ export function MenuBuilder({
       pushToast('MIN PAX CANNOT EXCEED MAX PAX', 'error')
       return
     }
+    if (groups.some((g) => (g.minSelect != null && g.minSelect < 0) || (g.maxSelect != null && g.maxSelect < 0))) {
+      pushToast('GROUP MIN/MAX SELECT CANNOT BE NEGATIVE', 'error')
+      return
+    }
+    if (perPerson && pricePerPerson !== '' && (parseFloat(pricePerPerson) || 0) < 0) {
+      pushToast('PRICE PER PERSON CANNOT BE NEGATIVE', 'error')
+      return
+    }
 
     setSaving(true)
-    const groupsPayload = groups.map((g, i) => ({ id: g.id, _clientId: g.key, name: g.name.toUpperCase().trim(), sortOrder: i }))
+    const groupsPayload = groups.map((g, i) => ({
+      id: g.id,
+      _clientId: g.key,
+      name: g.name.toUpperCase().trim(),
+      sortOrder: i,
+      minSelect: g.minSelect ?? null,
+      maxSelect: g.maxSelect ?? null,
+    }))
     const itemsPayload = lines.map((l, i) => {
       const group = groups.find((g) => g.key === l.groupKey)
       return {
@@ -269,8 +315,9 @@ export function MenuBuilder({
       description: description || null,
       minPax: min,
       maxPax: max,
+      pricingMode: perPerson ? 'PER_PERSON' : null,
+      pricePerPerson: perPerson && pricePerPerson !== '' ? parseFloat(pricePerPerson) || 0 : null,
       isActive,
-      wooCategoryId: categoryId || null,
       ...(venueId ? { venueId } : {}),
       groups: groupsPayload,
       items: itemsPayload,
@@ -336,6 +383,7 @@ export function MenuBuilder({
     sortOrder: i,
     dietaryInfo: l.dietaryInfo,
     unit: l.unit,
+    options: l.options,
   }))
 
   function priceText(l: MenuLineDraft): string {
@@ -407,7 +455,14 @@ export function MenuBuilder({
           >
             ← BACK TO MENUS
           </button>
-          <Button size="sm" onClick={save} loading={saving}>SAVE MENU</Button>
+          <div className="flex items-center gap-2">
+            {menu && canViewGuides && onOpenReferenceTable && (hasReferenceTable || canCreateGuides) && (
+              <Button size="sm" variant="ghost" onClick={() => onOpenReferenceTable(menu.id)}>
+                REFERENCE TABLE →
+              </Button>
+            )}
+            <Button size="sm" onClick={save} loading={saving}>SAVE MENU</Button>
+          </div>
         </div>
 
         {/* Menu details */}
@@ -426,20 +481,8 @@ export function MenuBuilder({
               </button>
             </div>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="md:col-span-2">
-              <Input label="DESCRIPTION" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="OPTIONAL" />
-            </div>
-            <Select
-              label="WOO CATEGORY"
-              value={categoryId}
-              onChange={(e) => setCategoryId(e.target.value)}
-              options={[
-                { value: '', label: 'LOCAL ONLY' },
-                { value: '__new__', label: 'CREATE NEW (MENU NAME)' },
-                ...wooCategories.map((c) => ({ value: c.id, label: c.name.toUpperCase() })),
-              ]}
-            />
+          <div className="grid grid-cols-1 gap-3">
+            <Input label="DESCRIPTION" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="OPTIONAL" />
           </div>
           <div className="flex items-end gap-3 flex-wrap">
             <button
@@ -453,6 +496,23 @@ export function MenuBuilder({
                 <div className="w-28"><Input label="MIN PAX" type="number" value={minPax} onChange={(e) => setMinPax(e.target.value)} placeholder="ANY" /></div>
                 <div className="w-28"><Input label="MAX PAX" type="number" value={maxPax} onChange={(e) => setMaxPax(e.target.value)} placeholder="ANY" /></div>
               </>
+            )}
+            <button
+              onClick={() => setPerPerson((v) => !v)}
+              className={`font-mono text-xs uppercase px-3 py-2 border ${perPerson ? 'border-info text-info' : 'border-grey-mid text-grey-light hover:border-white hover:text-white'}`}
+            >
+              PER PERSON: {perPerson ? 'ON' : 'OFF'}
+            </button>
+            {perPerson && (
+              <div className="w-32">
+                <Input
+                  label="PRICE PER PERSON"
+                  type="number"
+                  value={pricePerPerson}
+                  onChange={(e) => setPricePerPerson(e.target.value)}
+                  placeholder="0.00"
+                />
+              </div>
             )}
           </div>
         </div>
@@ -531,6 +591,24 @@ export function MenuBuilder({
                   <div className="flex-1 min-w-0">
                     <Input value={g.name} onChange={(e) => patchGroup(g.key, { name: e.target.value.toUpperCase() })} placeholder="GROUP NAME" />
                   </div>
+                  <div className="w-20 shrink-0">
+                    <Input
+                      label="MIN SEL"
+                      type="number"
+                      value={g.minSelect ?? ''}
+                      onChange={(e) => patchGroup(g.key, { minSelect: e.target.value === '' ? null : Number(e.target.value) })}
+                      placeholder="ANY"
+                    />
+                  </div>
+                  <div className="w-20 shrink-0">
+                    <Input
+                      label="MAX SEL"
+                      type="number"
+                      value={g.maxSelect ?? ''}
+                      onChange={(e) => patchGroup(g.key, { maxSelect: e.target.value === '' ? null : Number(e.target.value) })}
+                      placeholder="ANY"
+                    />
+                  </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button onClick={() => moveGroup(i, -1)} className="font-mono text-xs border border-grey-mid px-1.5 py-1 text-grey-light hover:border-white hover:text-white">↑</button>
                     <button onClick={() => moveGroup(i, 1)} className="font-mono text-xs border border-grey-mid px-1.5 py-1 text-grey-light hover:border-white hover:text-white">↓</button>
@@ -580,9 +658,31 @@ export function MenuBuilder({
           cogs={editingLine.menuItemId ? cogs[editingLine.menuItemId] ?? null : null}
           onPatch={patchLine}
           onOpenServes={onOpenServes}
+          onOpenOptions={openOptions}
           onClose={() => setEditingKey(null)}
         />
       )}
+
+      <Modal
+        isOpen={!!optionsLine}
+        onClose={() => setOptionsLine(null)}
+        title={optionsLine ? `OPTIONS — ${optionsLine.name}` : 'OPTIONS'}
+        size="lg"
+      >
+        {optionsLine && (
+          <MenuItemOptionsEditor
+            menuItemId={optionsLine.menuItemId}
+            menuItemName={optionsLine.name}
+            initialOptions={optionsLine.options}
+            onSaved={(saved) => {
+              setLines((prev) =>
+                prev.map((l) => (l.menuItemId === optionsLine.menuItemId ? { ...l, options: saved } : l)),
+              )
+              setOptionsLine(null)
+            }}
+          />
+        )}
+      </Modal>
     </div>
   )
 }

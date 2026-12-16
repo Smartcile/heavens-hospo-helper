@@ -9,10 +9,18 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
-import { BeoBlockEditor } from '@/components/admin/BeoBlockEditor'
+import { BeoBlockEditor, type BeoChoiceGroup } from '@/components/admin/BeoBlockEditor'
 import { useWorkerImmersive } from '@/components/worker/useWorkerImmersive'
+import { venueNow } from '@/lib/availability'
+import { localDayKey } from '@/lib/date-nav'
 import { BeoBlockLibrary } from '@/components/admin/BeoBlockLibrary'
 import { BeoBlockReferences } from '@/components/admin/BeoBlockReferences'
+import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
+import { inlinePdfUrl } from '@/lib/pdf-actions'
+import {
+  RoomBlockersPanel,
+  type RoomBlockedPayload,
+} from '@/components/admin/RoomBlockersPanel'
 import {
   BEO_BLOCKS,
   blockLabel,
@@ -54,11 +62,41 @@ interface WorkerEvent {
 }
 
 interface Refs {
-  menus: { id: string; name: string }[]
-  menuItems: { id: string; name: string }[]
+  menus: {
+    id: string
+    name: string
+    pricingMode?: string | null
+    pricePerPerson?: number | null
+    groups?: {
+      id: string
+      name: string
+      sortOrder: number
+      minSelect?: number | null
+      maxSelect?: number | null
+    }[]
+    items?: {
+      id: string
+      menuItemId: string | null
+      name: string
+      groupId: string | null
+      sortOrder: number
+      minQty?: number | null
+    }[]
+  }[]
+  menuItems: {
+    id: string
+    name: string
+    price?: number
+    pricingMode?: string | null
+    servesMin?: number | null
+    servesMax?: number | null
+    minQty?: number | null
+    leadTimeDays?: number | null
+  }[]
   services: { id: string; name: string }[]
   setups: { id: string; name: string }[]
   blockDefs: Parameters<typeof defRowToBlockDef>[0][]
+  venueTimezone?: string | null
 }
 
 const STATUSES = ['ENQUIRY', 'DRAFT', 'TENTATIVE', 'CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED']
@@ -99,6 +137,7 @@ export function WorkerEventsClient() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [blockers, setBlockers] = useState<RoomBlockedPayload | null>(null)
   const [showLibrary, setShowLibrary] = useState(false)
   const [pushing, setPushing] = useState(false)
   const [pushMsg, setPushMsg] = useState('')
@@ -111,6 +150,7 @@ export function WorkerEventsClient() {
   const [creating, setCreating] = useState(false)
   const [view, setView] = useState<'ENQUIRIES' | 'EVENTS' | 'ALL'>('ENQUIRIES')
   const [converting, setConverting] = useState(false)
+  const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
 
   useWorkerImmersive(!!draft || createOpen || showLibrary)
 
@@ -145,6 +185,7 @@ export function WorkerEventsClient() {
           services: d.services ?? [],
           setups: d.setups ?? [],
           blockDefs: d.blockDefs ?? [],
+          venueTimezone: d.venueTimezone ?? null,
         })
       } catch { /* pickers degrade to empty */ }
     })()
@@ -153,6 +194,24 @@ export function WorkerEventsClient() {
 
   function patch(p: Partial<WorkerEvent>) {
     setDraft((d) => (d ? { ...d, ...p } : d))
+  }
+
+  /** Changing the bound menu invalidates authored set-menu picks (#192). */
+  function changeMenu(menuId: string | null) {
+    setDraft((d) =>
+      d
+        ? {
+            ...d,
+            menuId,
+            blocks: d.blocks.map((b) => {
+              if (!b.config || !('packageChoices' in b.config)) return b
+              const config = { ...b.config }
+              delete config.packageChoices
+              return { ...b, config }
+            }),
+          }
+        : d,
+    )
   }
 
   function addBlock(type: string) {
@@ -192,6 +251,7 @@ export function WorkerEventsClient() {
     if (!draft) return false
     setSaving(true)
     setError('')
+    setBlockers(null)
     const eventRes = await fetch(`/api/worker/events/${draft.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -218,6 +278,7 @@ export function WorkerEventsClient() {
     if (!eventRes.ok) {
       const d = await eventRes.json().catch(() => ({}))
       setSaving(false)
+      if (d.code === 'ROOM_BLOCKED') { setBlockers(d as RoomBlockedPayload); return false }
       setError(d.error ?? 'COULD NOT SAVE')
       return false
     }
@@ -263,6 +324,7 @@ export function WorkerEventsClient() {
     setConverting(false)
     if (!r.ok) {
       const d = await r.json().catch(() => ({}))
+      if (d.code === 'ROOM_BLOCKED') { setBlockers(d as RoomBlockedPayload); return }
       setError(d.error ?? 'COULD NOT CONVERT')
       return
     }
@@ -299,7 +361,9 @@ export function WorkerEventsClient() {
       }),
     })
     if (!eventRes.ok) {
+      const d = await eventRes.json().catch(() => ({}))
       setPushing(false)
+      if (d.code === 'ROOM_BLOCKED') { setBlockers(d as RoomBlockedPayload); return }
       setPushMsg('FIX THE SAVE ERROR FIRST')
       return
     }
@@ -307,6 +371,7 @@ export function WorkerEventsClient() {
     setPushing(false)
     const d = await r.json().catch(() => ({}))
     if (!r.ok) {
+      if (d.code === 'ROOM_BLOCKED') { setBlockers(d as RoomBlockedPayload); return }
       setPushMsg(d.error ?? 'COULD NOT PUSH')
       return
     }
@@ -340,6 +405,26 @@ export function WorkerEventsClient() {
 
   if (draft) {
     const eventValues = draft as unknown as Record<string, unknown>
+    const boundMenu = draft.menuId ? refs.menus.find((m) => m.id === draft.menuId) : undefined
+    const minQtyByItem: Record<string, number | null> = {}
+    for (const line of boundMenu?.items ?? []) {
+      if (line.menuItemId) minQtyByItem[line.menuItemId] = line.minQty ?? null
+    }
+    const menuChoiceGroups: BeoChoiceGroup[] = [...(boundMenu?.groups ?? [])]
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((g) => ({
+        id: g.id,
+        name: g.name,
+        minSelect: g.minSelect ?? null,
+        maxSelect: g.maxSelect ?? null,
+        choices: [...(boundMenu?.items ?? [])]
+          .filter((l) => !!l.menuItemId && l.groupId === g.id)
+          .sort((a, b) => a.sortOrder - b.sortOrder)
+          .map((l) => ({ id: l.menuItemId as string, name: l.name })),
+      }))
+      .filter((g) => g.choices.length > 0)
+    const today = refs.venueTimezone ? venueNow(refs.venueTimezone).key : localDayKey()
+    const eventDate = draft.eventDate.slice(0, 10)
     return (
       <div className="min-h-screen bg-black pb-24">
         <div className="sticky top-0 z-20 bg-black border-b border-grey-mid px-3 py-2 flex items-center gap-2">
@@ -353,6 +438,12 @@ export function WorkerEventsClient() {
         </div>
 
         <div className="p-3 space-y-3">
+          {blockers && (
+            <RoomBlockersPanel
+              payload={blockers}
+              onCancel={() => setBlockers(null)}
+            />
+          )}
           {error && <p className="font-mono text-xs text-danger uppercase">{error}</p>}
           {pushMsg && <p className="font-mono text-xs text-accent uppercase">{pushMsg}</p>}
 
@@ -380,17 +471,26 @@ export function WorkerEventsClient() {
               ['FULL', 'BEO'],
               ['CLIENT', 'CLIENT'],
               ['KITCHEN', 'KITCHEN'],
-            ] as const).map(([variant, label]) => (
-              <a
-                key={variant}
-                href={`/api/worker/events/${draft.id}/pdf?variant=${variant}`}
-                target="_blank"
-                rel="noreferrer"
-                className="font-mono text-xs uppercase tracking-wider border border-grey-mid text-white px-2 py-1 hover:border-white transition-colors"
-              >
-                {label}
-              </a>
-            ))}
+            ] as const).map(([variant, label]) => {
+              const downloadUrl = `/api/worker/events/${draft.id}/pdf?variant=${variant}`
+              return (
+                <button
+                  key={variant}
+                  type="button"
+                  onClick={() =>
+                    setPdfTarget({
+                      url: inlinePdfUrl(downloadUrl),
+                      downloadUrl,
+                      filename: `${draft.name} - ${label}.pdf`,
+                      title: `${draft.name} — ${label}`,
+                    })
+                  }
+                  className="font-mono text-xs uppercase tracking-wider border border-grey-mid text-white px-2 py-1 hover:border-white transition-colors"
+                >
+                  {label}
+                </button>
+              )
+            })}
           </div>
 
           <div className="space-y-2 pt-2">
@@ -431,8 +531,22 @@ export function WorkerEventsClient() {
                         menuItems={refs.menuItems}
                         setups={refs.setups}
                         library={library}
+                        guestCount={draft.guestCount}
+                        eventDate={eventDate}
+                        today={today}
+                        choiceGroups={menuChoiceGroups}
+                        minQtyByItem={minQtyByItem}
+                        boundPackage={
+                          boundMenu && boundMenu.pricingMode === 'PER_PERSON' && boundMenu.pricePerPerson != null
+                            ? { name: boundMenu.name, pricePerPerson: Number(boundMenu.pricePerPerson) }
+                            : null
+                        }
                         onConfigChange={(config) => setDraft((d) => (d ? { ...d, blocks: d.blocks.map((x) => (x.id === b.id ? { ...x, config } : x)) } : d))}
-                        onEventFieldChange={(field, value) => patch({ [field]: value } as Partial<WorkerEvent>)}
+                        onEventFieldChange={(field, value) =>
+                          field === 'menuId'
+                            ? changeMenu((value as string) || null)
+                            : patch({ [field]: value } as Partial<WorkerEvent>)
+                        }
                       />
                     </div>
                   )}
@@ -527,6 +641,8 @@ export function WorkerEventsClient() {
           </div>
         </div>
       </Modal>
+
+      {pdfTarget && <PdfViewerModal target={pdfTarget} onClose={() => setPdfTarget(null)} />}
     </div>
   )
 }

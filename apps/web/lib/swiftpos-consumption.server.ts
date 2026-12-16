@@ -62,6 +62,14 @@ export async function computeSwiftPosConsumption(
   const tally = new Map<string, number>()
   const errors: string[] = []
 
+  // A code carried by several products is never guessed: the sale stays out of
+  // the drawdown and is reported so the mapping can be fixed.
+  for (const ambiguous of match.ambiguous) {
+    errors.push(
+      `${ambiguous.sale.inventoryCode} — ${ambiguous.candidates.length} PRODUCTS SHARE THIS SWIFTPOS CODE (NOT DRAWN DOWN)`,
+    )
+  }
+
   for (const sale of match.matched) {
     const item = sale.itemId ? byId.get(sale.itemId) : null
     if (!item) continue

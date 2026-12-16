@@ -13,14 +13,26 @@ import { MultiImagePicker } from '@/components/ui/MultiImagePicker'
 import { VideoPicker } from '@/components/ui/VideoPicker'
 import { RichTextEditor } from '@/components/ui/RichTextEditor'
 import { GuideReaderContent, type GuideReaderGuide } from '@/components/GuideReaderContent'
+import { ScheduleRetrainModal } from '@/components/guides/ScheduleRetrainModal'
 import { ReferenceTableEditor, type ReferenceRowDraft, type ReferenceProductOption } from '@/components/admin/ReferenceTableEditor'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { moveItem } from '@/lib/array'
 import { downloadFile } from '@/lib/download-file'
+import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
+import { inlinePdfUrl } from '@/lib/pdf-actions'
 import { mergeStepImages } from '@/lib/guide-media'
 import { guideStepUsageKey } from '@/lib/image-annotations'
 import { groupGuidesByFolder } from '@/lib/guide-folders'
 import { GUIDE_TYPES, GUIDE_TYPE_LABELS, guideTypeLabel } from '@/lib/guide-types'
+import { ImportModal } from '@/components/import/ImportModal'
+import {
+  buildGuideImportPrompt,
+  matchGuideRows,
+  parseGuideImportAnswer,
+  resolveGuideImportRefs,
+  type GuideImportRefs,
+  type GuideImportValues,
+} from '@/lib/import/guide'
 import { PRODUCT_REFERENCE_DEFAULT_COLUMNS, mergeMenuRows, sanitiseColumns, type ReferenceColumn, type ReferenceMenuItem } from '@/lib/reference-table'
 
 type LinkKind = 'ITEM' | 'TASK' | 'CHECKLIST' | 'GUIDE' | 'SECTION' | 'RECIPE'
@@ -121,7 +133,6 @@ interface Guide {
   _count?: { tableRows: number }
 }
 
-interface Venue { id: string; name: string }
 interface Folder { id: string; name: string; venueId: string; sortOrder: number }
 interface Department { id: string; name: string; venueId: string }
 interface TaskLite { id: string; title: string; venueId: string }
@@ -133,17 +144,38 @@ function emptyStep(): Step {
   return { id: crypto.randomUUID(), heading: '', content: '', imageUrls: [], videoUrl: '', videoPath: null, links: [] }
 }
 
-export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string }) {
+export function GuidesClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  initialMenuId,
+  onInitialMenuHandled,
+  canCreateGuides = true,
+}: {
+  role: string
+  sessionVenueId: string
+  defaultVenueId?: string
+  /** `?menu=<id>` from the menu builder's REFERENCE TABLE → shortcut. */
+  initialMenuId?: string | null
+  /** Called once the shortcut has been consumed, so the URL can drop `menu`. */
+  onInitialMenuHandled?: () => void
+  /** The shortcut may only prefill a new table when the session can save one. */
+  canCreateGuides?: boolean
+}) {
   const [guides, setGuides] = useState<Guide[]>([])
   const [folders, setFolders] = useState<Folder[]>([])
+  const [importOpen, setImportOpen] = useState(false)
+  const [importRefs, setImportRefs] = useState<GuideImportRefs | null>(null)
+  const [importError, setImportError] = useState('')
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set())
-  const [venues, setVenues] = useState<Venue[]>([])
   const [departments, setDepartments] = useState<Department[]>([])
   const [positions, setPositions] = useState<Position[]>([])
   const [tasks, setTasks] = useState<TaskLite[]>([])
   const [loading, setLoading] = useState(true)
+  const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
 
   const [open, setOpen] = useState(false)
+  const [menuNotice, setMenuNotice] = useState<string | null>(null)
   const [editing, setEditing] = useState<Guide | null>(null)
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
@@ -153,12 +185,10 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
   const [pdfPath, setPdfPath] = useState<string | null>(null)
   const [pdfUrl, setPdfUrl] = useState('')
   const [pdfUploading, setPdfUploading] = useState(false)
-  const [departmentId, setDepartmentId] = useState('')
   const [folderId, setFolderId] = useState('')
   const [isTracked, setIsTracked] = useState(true)
-  const [isOnboarding, setIsOnboarding] = useState(false)
   const [requiresSignOff, setRequiresSignOff] = useState(false)
-  const [venueId, setVenueId] = useState('')
+  const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
   const [linkedTaskIds, setLinkedTaskIds] = useState<string[]>([])
   const [competencyTaskIds, setCompetencyTaskIds] = useState<string[]>([])
   const [steps, setSteps] = useState<Step[]>([emptyStep()])
@@ -170,8 +200,16 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
   const [sourceMenuId, setSourceMenuId] = useState('')
   const [audiences, setAudiences] = useState<Audience[]>([])
   const [linkTargets, setLinkTargets] = useState<LinkTargets>(EMPTY_TARGETS)
+  const [linkTargetsLoaded, setLinkTargetsLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  // The retraining prompt. NOT NOW writes nothing; SCHEDULE RETRAINING declares
+  // this change and asks only the people the guide applies to.
+  const [retrainPrompt, setRetrainPrompt] = useState<{
+    guideTitle: string
+    endpoint: string
+    summary: string | null
+  } | null>(null)
   const linkedRef = useRef<ComboboxHandle>(null)
   const compRef = useRef<ComboboxHandle>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
@@ -198,14 +236,16 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
     )
   }
 
-  // Fetch + blob save — more reliable than window.open for an authed route.
-  async function downloadSinglePdf(g: Guide) {
+  // Open the single-guide PDF in the in-app viewer (BACK always present).
+  function downloadSinglePdf(g: Guide) {
     setPdfError('')
-    try {
-      await downloadFile(`/api/admin/guides/${g.id}/pdf`, `${g.title}.pdf`)
-    } catch {
-      setPdfError('PDF DOWNLOAD FAILED')
-    }
+    const downloadUrl = `/api/admin/guides/${g.id}/pdf`
+    setPdfTarget({
+      url: inlinePdfUrl(downloadUrl),
+      downloadUrl,
+      filename: `${g.title}.pdf`,
+      title: g.title,
+    })
   }
 
   async function downloadBulkPdf() {
@@ -213,6 +253,7 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
     setPdfError('')
     const venueParam = effectiveVenueId ? `&venueId=${encodeURIComponent(effectiveVenueId)}` : ''
     try {
+      // pdf-download-ok: guide bulk PDF
       await downloadFile(`/api/admin/guides/pdf?ids=${[...selectedIds].join(',')}${venueParam}`)
     } catch {
       setPdfError('PDF DOWNLOAD FAILED')
@@ -261,6 +302,7 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
   }
 
   async function addFolder() {
+    if (!effectiveVenueId) { setError('SELECT A VENUE IN THE LEFT PANEL'); return }
     const name = prompt('FOLDER NAME')
     if (!name?.trim()) return
     await fetch('/api/admin/guide-folders', {
@@ -331,8 +373,9 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
           setProductOptions(Array.isArray(d.MENU_ITEM) ? d.MENU_ITEM : [])
           setMenuOptions(Array.isArray(d.MENU) ? d.MENU : [])
         }
+        setLinkTargetsLoaded(true)
       })
-      .catch(() => { /* picker just stays empty */ })
+      .catch(() => { setLinkTargetsLoaded(true) /* picker just stays empty */ })
   }, [])
 
   useEffect(() => {
@@ -349,29 +392,47 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
   }, [role, venueId, sessionVenueId])
 
   useEffect(() => {
-    if (role === 'ADMIN') {
-      fetch('/api/admin/venues')
-        .then((r) => r.json())
-        .then((v: Venue[]) => {
-          setVenues(v)
-          if (!venueId && v.length > 0) {
-            const active = getActiveVenueId(role, sessionVenueId, defaultVenueId)
-            setVenueId(active || v[0].id)
-          }
-        })
-    }
+    // The left panel is the only venue selector (#325); no per-page venue list.
   }, [role])
 
   function openCreate() {
+    if (!getActiveVenueId(role, sessionVenueId, defaultVenueId)) { setError('SELECT A VENUE IN THE LEFT PANEL'); return }
     setEditing(null)
     setTitle(''); setDescription(''); setCategory('')
     setGuideType('HOW_TO'); setBodyHtml('')
     setPdfPath(null); setPdfUrl('')
-    setDepartmentId(''); setFolderId(''); setIsTracked(true); setIsOnboarding(false); setRequiresSignOff(false)
+    setFolderId(''); setIsTracked(true); setRequiresSignOff(false)
     setLinkedTaskIds([]); setCompetencyTaskIds([])
     setSteps([emptyStep()]); setTableColumns([]); setTableRows([]); setSourceMenuId(''); setAudiences([])
     setVenueId(getActiveVenueId(role, sessionVenueId, defaultVenueId))
     setError(''); setOpen(true)
+  }
+
+  // REFERENCE TABLE → from a saved menu with no matching table: an empty
+  // PRODUCT_REFERENCE guide, titled after the menu and prefilled with its
+  // products. It is never saved until the manager clicks SAVE GUIDE.
+  function openCreateFromMenu(menuId: string) {
+    openCreate()
+    const menu = menuOptions.find((m) => m.value === menuId)
+    setGuideType('PRODUCT_REFERENCE')
+    setTitle(menu?.label ?? 'PRODUCT REFERENCE')
+    setSourceMenuId(menuId)
+    setTableColumns(PRODUCT_REFERENCE_DEFAULT_COLUMNS)
+    setTableRows(menu ? mergeMenuRows([], menu.itemIds) : [])
+  }
+
+  async function openImport() {
+    setImportError('')
+    const vid = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+    if (!vid) { setImportError('SELECT A VENUE FIRST'); return }
+    try {
+      const r = await fetch(`/api/admin/import/guides?venueId=${encodeURIComponent(vid)}`)
+      if (!r.ok) { setImportError('COULD NOT LOAD IMPORT TARGETS'); return }
+      setImportRefs(await r.json())
+      setImportOpen(true)
+    } catch {
+      setImportError('COULD NOT CONNECT')
+    }
   }
 
   function openEdit(g: Guide) {
@@ -379,8 +440,8 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
     setTitle(g.title); setDescription(g.description ?? ''); setCategory(g.category ?? '')
     setGuideType(g.guideType ?? ''); setBodyHtml(g.bodyHtml ?? '')
     setPdfPath(g.pdfPath ?? null); setPdfUrl(g.pdfUrl ?? '')
-    setDepartmentId(g.departmentId ?? ''); setFolderId(g.folderId ?? ''); setSourceMenuId(g.sourceMenuId ?? '')
-    setIsTracked(g.isTracked); setIsOnboarding(g.isOnboarding); setRequiresSignOff(g.requiresSignOff)
+    setFolderId(g.folderId ?? ''); setSourceMenuId(g.sourceMenuId ?? '')
+    setIsTracked(g.isTracked); setRequiresSignOff(g.requiresSignOff)
     setVenueId(g.venueId)
 
     const tgs = g.taskGuides ?? []
@@ -457,9 +518,8 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
       pdfPath: pdfPath || null,
       pdfUrl: pdfUrl || null,
       venueId: role === 'ADMIN' ? venueId : undefined,
-      departmentId: departmentId || null,
       folderId: folderId || null,
-      isTracked, isOnboarding, requiresSignOff,
+      isTracked, requiresSignOff,
       steps: cleanSteps.map((s) => ({
         id: s.id,
         heading: s.heading || null,
@@ -488,10 +548,31 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
     })
     setSaving(false)
     if (!r.ok) { const d = await r.json(); setError(d.error ?? 'SAVE FAILED'); return }
-    setOpen(false); load()
+    const saved = await r.json().catch(() => null)
+    setOpen(false)
+    // A significant content change PROMPTS; it never retrains by itself. The
+    // server decides both flags so a cosmetic save cannot open this.
+    if (editing && saved?.retrain?.significant && saved?.retrain?.canSchedule) {
+      setRetrainPrompt({
+        guideTitle: saved.title ?? title,
+        endpoint: `/api/admin/guides/${editing.id}/retrain`,
+        summary: saved.retrain.summaryText ?? null,
+      })
+    }
+    load()
     // A guide created or renamed just now must appear in other guides' `+ LINK →
     // GUIDE` picker immediately — the initial fetch predates it.
     loadLinkTargets(role === 'ADMIN' ? venueId : sessionVenueId)
+  }
+
+  // Re-open the prompt later (deferred decision, or a change a floor editor
+  // saved without permission to schedule).
+  function openScheduleRetrain(g: Guide) {
+    setRetrainPrompt({
+      guideTitle: g.title,
+      endpoint: `/api/admin/guides/${g.id}/retrain`,
+      summary: null,
+    })
   }
 
   async function handleDelete(g: Guide) {
@@ -526,6 +607,26 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
   }
 
   const effectiveVenueId = role === 'ADMIN' ? venueId : sessionVenueId
+
+  // REFERENCE TABLE → from a saved menu. Open the table already linked to that
+  // menu, else a prefilled new one — never create or sync on arrival. One shot
+  // per page load, so closing/saving the popup cannot reopen it.
+  const initialMenuHandled = useRef<string | null>(null)
+  useEffect(() => {
+    if (!initialMenuId || loading || !linkTargetsLoaded) return
+    if (initialMenuHandled.current === initialMenuId) return
+    initialMenuHandled.current = initialMenuId
+    const existing = guides.find((g) => g.sourceMenuId === initialMenuId)
+    if (existing) openEdit(existing)
+    else if (canCreateGuides) openCreateFromMenu(initialMenuId)
+    // View-only: a prefilled editor's SAVE would 403 — explain instead.
+    else setMenuNotice(menuOptions.find((m) => m.value === initialMenuId)?.label ?? 'THIS MENU')
+    onInitialMenuHandled?.()
+    // The two openers are re-created every render by design; the ref guard
+    // above (not the dependency list) is what makes this one-shot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialMenuId, loading, linkTargetsLoaded, guides, menuOptions, canCreateGuides, onInitialMenuHandled])
+
   const filteredDepartments = departments.filter((d) => !effectiveVenueId || d.venueId === effectiveVenueId)
   const filteredTasks = tasks.filter((t) => !effectiveVenueId || t.venueId === effectiveVenueId)
   const filteredGuides = guides.filter((g) => !effectiveVenueId || g.venueId === effectiveVenueId)
@@ -567,11 +668,6 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
     setSteps((prev) => prev.map((s, i) => (i === stepIndex ? { ...s, links: next } : s)))
   }
 
-  const deptOptions = [
-    { value: '', label: 'ALL STAFF (NOT DEPT-SPECIFIC)' },
-    ...filteredDepartments.map((d) => ({ value: d.id, label: d.name })),
-  ]
-  const venueOptions = venues.map((v) => ({ value: v.id, label: v.name }))
   const taskOptions = filteredTasks.map((t) => ({ value: t.id, label: t.title }))
   const filteredFolders = folders.filter((f) => !effectiveVenueId || f.venueId === effectiveVenueId)
   const folderGroups = groupGuidesByFolder(filteredGuides, filteredFolders)
@@ -615,7 +711,6 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
         <div className="flex flex-wrap items-center gap-1.5">
           {g.isTracked && <Badge variant="default">TRACKED</Badge>}
           {!g.isTracked && <Badge variant="default">REFERENCE</Badge>}
-          {g.isOnboarding && <Badge variant="warning">ONBOARDING</Badge>}
           {guideTypeLabel(g.guideType) && <Badge variant="default">{guideTypeLabel(g.guideType)}</Badge>}
           {g.department && <Badge>{g.department.name}</Badge>}
           {g.category && <Badge>{g.category}</Badge>}
@@ -667,12 +762,14 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
               ⬇ PDF ({selectedIds.size})
             </Button>
           )}
-          <Button size="sm" variant="ghost" onClick={addFolder}>+ NEW FOLDER</Button>
-          <Button size="sm" onClick={openCreate}>+ NEW GUIDE</Button>
+          <Button size="sm" variant="ghost" onClick={addFolder} disabled={!effectiveVenueId} title={!effectiveVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW FOLDER</Button>
+          <Button size="sm" variant="ghost" onClick={openImport} disabled={!effectiveVenueId} title={!effectiveVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>⬆ IMPORT</Button>
+          <Button size="sm" onClick={openCreate} disabled={!effectiveVenueId} title={!effectiveVenueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW GUIDE</Button>
         </div>
       </div>
 
       {pdfError && <p className="font-mono text-xs text-danger">{pdfError}</p>}
+      {importError && <p className="font-mono text-xs text-danger">{importError}</p>}
       {showFolders && !loading && (
         <p className="font-mono text-xs text-grey-light">TIP: DRAG A GUIDE CARD ONTO A FOLDER TO FILE IT.</p>
       )}
@@ -741,9 +838,6 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
         <div className="space-y-4">
           <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="HOW TO CLEAN THE COFFEE MACHINE" />
           <Textarea label="Description (optional)" value={description} onChange={(e) => setDescription(e.target.value)} />
-          {role === 'ADMIN' && !editing && (
-            <Select label="Venue" value={venueId} onChange={(e) => setVenueId(e.target.value)} options={venueOptions} />
-          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <Select
               label="Type"
@@ -759,7 +853,6 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
               options={[{ value: '', label: '— NONE —' }, ...GUIDE_TYPES.map((t) => ({ value: t, label: GUIDE_TYPE_LABELS[t] }))]}
             />
             <Select label="Folder" value={folderId} onChange={(e) => setFolderId(e.target.value)} options={folderSelectOptions} />
-            <Select label="Auto-assign to department" value={departmentId} onChange={(e) => setDepartmentId(e.target.value)} options={deptOptions} />
             <Input label="Category (optional)" value={category} onChange={(e) => setCategory(e.target.value)} placeholder="BAR" />
           </div>
 
@@ -832,14 +925,21 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
               <input type="checkbox" checked={requiresSignOff} onChange={(e) => setRequiresSignOff(e.target.checked)} className="w-4 h-4 accent-white" disabled={!isTracked} />
               <span className={`font-mono text-xs uppercase ${!isTracked ? 'text-grey-light' : 'text-white'}`}>REQUIRES MANAGER SIGN-OFF</span>
             </label>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input type="checkbox" checked={isOnboarding} onChange={(e) => setIsOnboarding(e.target.checked)} className="w-4 h-4 accent-white" disabled={!isTracked} />
-              <span className={`font-mono text-xs uppercase ${!isTracked ? 'text-grey-light' : 'text-white'}`}>PART OF ONBOARDING</span>
-            </label>
           </div>
 
           {!isTracked && (
-            <p className="font-mono text-xs text-grey-light">REFERENCE GUIDES ARE NOT TRACKED. SIGN-OFF AND ONBOARDING DO NOT APPLY.</p>
+            <p className="font-mono text-xs text-grey-light">REFERENCE GUIDES ARE NOT TRACKED. SIGN-OFF DOES NOT APPLY.</p>
+          )}
+
+          {editing && editing.status === 'PUBLISHED' && isTracked && (role === 'ADMIN' || role === 'MANAGER') && (
+            <div className="border-l-4 border-l-warning pl-3 space-y-2">
+              <Button size="sm" variant="ghost" onClick={() => openScheduleRetrain(editing)}>
+                SCHEDULE RETRAINING
+              </Button>
+              <p className="font-mono text-xs uppercase text-grey-light">
+                DECLARING A SIGNIFICANT CHANGE ASKS ONLY THE PEOPLE THIS GUIDE APPLIES TO. NOTHING IS SENT UNTIL YOU CONFIRM IT.
+              </p>
+            </div>
           )}
 
           <div className="border border-grey-mid p-3 space-y-1">
@@ -852,7 +952,7 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
                   : 'VISIBLE TO WORKERS — REFERENCE ONLY (SHOWS IN THE BIBLE AS READ-ONLY, NOTHING IS TRACKED).'}
             </div>
             <p className="font-mono text-xs uppercase text-grey-light leading-tight">
-              A WORKER SEES A PUBLISHED GUIDE WHEN IT APPLIES TO THEM: ONBOARDING · DEPARTMENT · SECTION/POSITION TAG · OR A DIRECT ASSIGNMENT.
+              A WORKER SEES A PUBLISHED GUIDE WHEN IT IS TAGGED (SECTION / POSITION / DEPARTMENT) OR DIRECTLY ASSIGNED.
             </p>
           </div>
 
@@ -883,9 +983,21 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
               {!editing && <span className="font-mono text-xs uppercase text-grey-light">SAVE THE GUIDE FIRST TO ATTACH A PDF</span>}
               {pdfPath && (
                 <>
-                  <a href={pdfPath} target="_blank" rel="noopener noreferrer" className="font-mono text-xs uppercase text-info hover:text-white transition-colors">
-                    OPEN UPLOADED PDF ↗
-                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const downloadUrl = pdfPath as string
+                      setPdfTarget({
+                        url: inlinePdfUrl(downloadUrl),
+                        downloadUrl,
+                        filename: `${title || 'Guide'}.pdf`,
+                        title: title || 'GUIDE PDF',
+                      })
+                    }}
+                    className="font-mono text-xs uppercase text-info hover:text-white transition-colors"
+                  >
+                    OPEN UPLOADED PDF
+                  </button>
                   <button type="button" onClick={() => setPdfPath(null)} className="font-mono text-xs uppercase text-grey-light hover:text-danger transition-colors">
                     REMOVE
                   </button>
@@ -900,7 +1012,13 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
                 className="flex-1 bg-black border border-grey-mid text-white font-mono text-xs px-3 py-2 outline-none focus:border-white placeholder:text-grey-light"
               />
               {pdfUrl && (
-                <a href={pdfUrl} target="_blank" rel="noopener noreferrer" className="font-mono text-xs uppercase text-info hover:text-white transition-colors shrink-0">
+                // pdf-download-ok: external PDF URL
+                <a
+                  href={pdfUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono text-xs uppercase text-info hover:text-white transition-colors shrink-0"
+                >
                   OPEN ↗
                 </a>
               )}
@@ -1030,6 +1148,22 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
         </div>
       </Modal>
 
+      {/* View-only shortcut arrival: no table for this menu, and creating one
+          needs training.playbook.create (a prefilled SAVE would 403). */}
+      <Modal isOpen={!!menuNotice} onClose={() => setMenuNotice(null)} title="NO REFERENCE TABLE">
+        <div className="space-y-3">
+          <p className="font-mono text-xs uppercase text-grey-light">
+            {menuNotice} HAS NO REFERENCE TABLE YET.
+          </p>
+          <p className="font-mono text-xs uppercase text-grey-light">
+            CREATING ONE NEEDS PLAYBOOK CREATE ACCESS — ASK A MANAGER TO BUILD IT.
+          </p>
+          <div className="flex justify-end">
+            <Button size="sm" onClick={() => setMenuNotice(null)}>CLOSE</Button>
+          </div>
+        </div>
+      </Modal>
+
       {/* Worker-view preview — the same reader a worker sees on the phone. */}
       <Modal isOpen={!!viewing} onClose={() => setViewing(null)} title={viewing?.title} size="lg">
         {viewing && (
@@ -1038,6 +1172,61 @@ export function GuidesClient({ role, sessionVenueId, defaultVenueId }: { role: s
           </div>
         )}
       </Modal>
+
+      {importOpen && importRefs && (
+        <ImportModal<GuideImportValues>
+          title="IMPORT GUIDES"
+          prompt={buildGuideImportPrompt()}
+          existing={filteredGuides.map((g) => ({ id: g.id, name: g.title }))}
+          endpoint="/api/admin/import/guides"
+          venueId={effectiveVenueId || undefined}
+          fields={[
+            { key: 'title', label: 'TITLE' },
+            { key: 'description', label: 'DESCRIPTION', kind: 'textarea' },
+            { key: 'category', label: 'CATEGORY' },
+            { key: 'bodyHtml', label: 'BODY (HTML)', kind: 'textarea' },
+          ]}
+          parse={(text, existing) => {
+            const parsed = parseGuideImportAnswer(text)
+            if ('error' in parsed) return parsed
+            const matched = matchGuideRows(parsed.rows, existing)
+            return { ...parsed, rows: resolveGuideImportRefs(matched, importRefs) }
+          }}
+          renderSummary={(v) => ({
+            title: v.title,
+            meta: `${v.guideType ?? 'KEEP EXISTING / DEFAULT'} · ${v.steps.length} STEP${v.steps.length === 1 ? '' : 'S'} · DRAFT`,
+          })}
+          renderRowControls={(row, patch) => (
+            row.action === 'UPDATE' || row.action === 'REVIVE'
+              ? (
+                <label className="flex items-center gap-1 font-mono text-xs uppercase text-grey-light">
+                  <input
+                    type="checkbox"
+                    checked={row.values.replaceSteps}
+                    onChange={(e) => patch({ replaceSteps: e.target.checked })}
+                    className="accent-white"
+                  />
+                  REPLACE STEPS
+                </label>
+              )
+              : null
+          )}
+          onClose={() => setImportOpen(false)}
+          onImported={load}
+        />
+      )}
+
+      {pdfTarget && <PdfViewerModal target={pdfTarget} onClose={() => setPdfTarget(null)} />}
+
+      {retrainPrompt && (
+        <ScheduleRetrainModal
+          guideTitle={retrainPrompt.guideTitle}
+          endpoint={retrainPrompt.endpoint}
+          initialSummary={retrainPrompt.summary}
+          onClose={() => setRetrainPrompt(null)}
+          onScheduled={load}
+        />
+      )}
     </div>
   )
 }

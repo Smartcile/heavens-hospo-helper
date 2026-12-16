@@ -1,6 +1,6 @@
 # HOSPO OPS — AI CODING CONTEXT
 
-HOSPO OPS is a self-hosted hospitality ERP and operations platform. It manages venues, staff, tasks, inventory, recipes, floor plans, budgets, and WooCommerce integration with auto-seating, recipe explosion, and inventory deduction.
+HOSPO OPS is a self-hosted hospitality ERP and operations platform. It manages venues, staff, tasks, inventory, recipes, floor plans, budgets, local menus/orders, and auto-seating with recipe explosion and inventory deduction. The WooCommerce integration is **frozen** (Phase 0 of #60 — no traffic is sent to or pulled from a store; the historical models/columns and the `lib/woo-*` helpers remain dormant for a future re-integration).
 
 > **NOTE (2026-10-09):** This file was formerly `CLAUDE.md`. The original was deleted from the repo in commit `daed88c` (2026-08-10) and has been recovered from git history (last version: commit `5a97fad`, 2026-08-06) into `AGENTS.md`, which is now the canonical AI context doc — use this from now on. The recovered snapshot was then **audited and updated against the code at commit `c429869`** (2026-10-09); everything below reflects the current codebase. If code and doc disagree, the code wins — and fix the doc.
 
@@ -57,7 +57,7 @@ hospo-ops/
 ├── packages/
 │   ├── db/                         # Prisma 7 schema + PG adapter + seed
 │   │   ├── prisma/
-│   │   │   ├── schema.prisma       # 134 models (as of 2026-10)
+│   │   │   ├── schema.prisma       # 211 models (as of 2026-12)
 │   │   │   ├── seed.ts             # Idempotent demo/sample data
 │   │   │   ├── migrate-*.ts        # One-off migrations wired into docker-entrypoint.sh
 │   │   │   └── migrations/         # Legacy 0_init migration (kept for reference)
@@ -66,7 +66,8 @@ hospo-ops/
 │   ├── types/                      # Shared TypeScript types/interfaces
 │   └── config/                     # Lightweight package (tailwind.config.ts migrated to CSS @theme)
 ├── .github/workflows/
-│   └── docker-build.yml            # CI: lint + turbo test, builds image, pushes to GHCR
+│   ├── ci.yml                      # manual check: lint, type-check, test, Next build
+│   └── docker-build.yml            # Push develop/main + v* tag: checks, builds image, pushes GHCR
 ├── apps/web/Dockerfile             # Single-stage image (node:22-alpine + openssl + ffmpeg)
 ├── apps/web/docker-entrypoint.sh   # prisma generate → migrations → db push → seed → `next start`
 ├── docker-compose.yml              # Canonical production stack — PULLS image from GHCR
@@ -116,11 +117,14 @@ hot reload). Both publish port 3000, so stop one before starting the other.
 
 ## HOW TO RUN WITH DOCKER
 
-The image is built by GitHub Actions (`.github/workflows/docker-build.yml`) and
-published to `ghcr.io/smartcile/heavens-hospo-helper` on every push to
-`master`/`develop` and on `v*` tags (CI runs `npm run lint` + `turbo run test`
-first). The root `docker-compose.yml` PULLS that image — nothing is built on
-the server.
+The image is built and published to `ghcr.io/smartcile/heavens-hospo-helper`
+by GitHub Actions. A push to `develop` runs the checks and pushes `:develop`;
+a push to `main` pushes `:latest` (+ `:main`); a `v*` tag pushes the semver
+image. Pull requests do **not** run CI; local checks via
+`scripts/agent/check.ps1` are the gate, and `ci.yml` is manual-only
+(`gh workflow run ci.yml --ref <branch>`). `scripts/agent/publish.ps1` remains
+an optional local fallback. The root `docker-compose.yml` PULLS that image —
+nothing is built on the server.
 
 ```bash
 # From the repo root
@@ -136,8 +140,14 @@ On container start, `apps/web/docker-entrypoint.sh` runs, in order:
 BudgetDayAllocation shape) → `prisma db push --accept-data-loss` (with a
 `--force-reset` fallback for ancient DBs) → `db:migrate-furniture` →
 `db:migrate-uom` → `db:migrate-step-links` + `db:backfill-guide-audiences` →
-`db:migrate-timeoff` → `db:migrate-calendar-feeds` → `db:migrate-areas` →
-`db:seed` (idempotent) → `next start -H 0.0.0.0 -p 3000`.
+`db:migrate-timeoff` → `db:migrate-areas` →
+`db:migrate-availability-comments` → `db:migrate-availability-series-start` →
+`db:migrate-tips-shares` →
+`db:migrate-guide-retrain` → `db:migrate-staff-parking-areas` →
+`db:migrate-booking-customers` → `db:seed`
+(idempotent) →
+`db:seed-help` (Heavenly Help sync, writes only
+changed articles) → `next start -H 0.0.0.0 -p 3000`.
 Every migration step is non-fatal (`|| echo …`) except the db push reset. No
 manual migrate/seed step is needed.
 
@@ -176,10 +186,23 @@ cd packages/db && npx prisma studio
 **One-off migration/backfill scripts** (idempotent; wired into
 `docker-entrypoint.sh` unless noted): `db:migrate-budget`,
 `db:migrate-furniture`, `db:migrate-uom`, `db:migrate-step-links`,
-`db:backfill-guide-audiences`, `db:migrate-timeoff`, `db:migrate-calendar-feeds`,
-`db:migrate-areas`. Manual/dev-only:
+`db:backfill-guide-audiences`, `db:migrate-timeoff`,
+`db:migrate-areas`, `db:migrate-availability-comments`,
+`db:migrate-availability-series-start` (backfills the stored series start per
+staff+series), `db:migrate-tips-shares`,
+`db:migrate-guide-retrain` (stamps `lastSignificantChangeAt = updatedAt` for
+guides with `version > 1`), `db:migrate-staff-parking-areas` (assigns null-area
+staff plates/requests to a default area; never overwrites a non-null area),
+`db:migrate-booking-customers` (links existing bookings/events to Customers
+oldest-first, creating one Customer per unmatched contact; NULL-only updates,
+skips SPACE HOLD; wired after `db push` before seed).
+Manual/dev-only:
 `db:migrate-to-guides` (not wired — the legacy Training models now only exist
-to keep old deployments migratable), `db:backfill-orders`,
+to keep old deployments migratable), `db:migrate-calendar-feeds` (no longer
+booted since #252; it now reuses `googleEmbedToIcal` and skips venues with
+`calendarImportEnabled: false`), `db:migrate-timeoff-blocks` (deliberately
+never booted — it rewrites manager-approved evidence; run it once by hand to
+normalise legacy "time off but fully available" rows), `db:backfill-orders`,
 `db:mock-furniture`, `db:mock-menu`, `db:verify-furniture`.
 
 ## ENVIRONMENT VARIABLES
@@ -192,7 +215,7 @@ to keep old deployments migratable), `db:backfill-orders`,
 | `APP_NAME` | App display name (white-label) |
 | `APP_URL` | Public URL used for QR code generation |
 | `DEFAULT_TIMEZONE` | Fallback timezone (e.g. Pacific/Auckland) |
-| `INTERNAL_CRON` | Built-in scheduler (Woo product pull + expiry scan). Default true; `false` = use external scheduler |
+| `INTERNAL_CRON` | Built-in scheduler (daily expiry scan). Default true; `false` = use external scheduler |
 | `CRON_SECRET` | Bearer token for the /api/cron endpoints (external schedulers only) |
 | `WORKER_SESSION_SECRET` | JWT secret for worker PIN sessions |
 | `WORKER_SESSION_EXPIRY_MINUTES` | Fallback worker idle timeout when a venue leaves `workerSessionTimeoutMinutes` blank/0 (default: 15) |
@@ -257,12 +280,14 @@ A guide has:
 - `bodyHtml: String?` — sanitised rich text shown above the steps (`lib/rich-text.ts` allowlist; re-sanitised on read).
 - `folderId` — flat one-level `GuideFolder` for BIBLE organisation.
 - `isTracked: boolean` — replaces the old `kind` enum. When true, the guide shows
-  in the worker's "My Guides" list, tracks completions, and supports sign-off and
-  onboarding. When false, it's a reference-only document (old SOP/FAQ/HOWTO).
+  in the worker's "My Guides" list, tracks completions, and supports sign-off.
+  When false, it's a reference-only document (old SOP/FAQ/HOWTO).
 - `requiresSignOff: boolean` — when true, a manager must sign off via the Staff
   page modal. When false, the worker self-completes.
-- `isOnboarding: boolean` — applies to ALL staff regardless of department.
-- `departmentId: String?` — deprecated in favour of `GuideAudience`; still honoured by the resolver.
+- `isOnboarding: boolean` — legacy onboarding flag; no longer edited in the UI
+  (onboarding is modelled as a pathway), but still honoured by the resolver.
+- `departmentId: String?` — deprecated in favour of `GuideAudience` and no longer
+  edited in the UI; still honoured by the resolver.
 
 A guide applies to a person when any of (precedence ASSIGNED > ONBOARDING > SECTION > POSITION > DEPARTMENT):
 1. Individually assigned via `GuideAssignment` (with `reason`)
@@ -286,7 +311,7 @@ guide card onto a folder to file it; deleting a folder unfiles its guides in one
 transaction, never deletes them), DRAFT/PUBLISHED badges + PUBLISH, guide-type
 labels, rich-text body (`RichTextEditor`), audiences editor (DEPARTMENT /
 SECTION / POSITION), linked tasks + competency tasks comboboxes,
-isTracked/requiresSignOff/isOnboarding checkboxes, steps (heading, content,
+isTracked/requiresSignOff checkboxes, steps (heading, content,
 video, multi-image gallery with annotator), and **⬇ PDF** (single + multi-select
 bulk) via `lib/guide-pdf.ts`.
 
@@ -307,8 +332,11 @@ in different places.
 **Worker guide editing** — floor staff with the `training.playbook.create` /
 `.edit` / `.publish` grants get an in-app DRAFT editor (`WorkerGuideEditor`) and
 folder management: create/edit their own venue guides and PATCH publish via
-`/api/worker/guides` (`lib/worker-guide-access.ts` gates). The worker editor
-omits `links` so a worker save can never wipe admin-authored step links.
+`/api/worker/guides` (`lib/worker-guide-access.ts` gates). The editor mirrors the
+admin form — title/type/category → **Applies To** audiences → linked tasks →
+tracked/sign-off → instructions → steps last — and each step has the same
+**Links** picker. Saving replaces audiences and step links, exactly like the
+admin editor; a client that omits `audiences` leaves them untouched.
 
 **Downloads from a guide** — PDFs are admin-side (`GET /api/admin/guides/[id]/pdf`,
 `GET /api/admin/guides/pdf?ids=`); the worker reader has no PDF button.
@@ -508,6 +536,99 @@ show inline. The Staff edit modal shows pending sections as outlined
 `GET /api/admin/training/status` no longer returns or reconciles section reviews —
 the section-work queue is the single path.
 
+### Guide warnings + retraining (#130, built 2026-11)
+
+The actionable layer on top of `Guide.version` / the stale completion badge. A
+**warning** is one of: a stale completion, a missing required guide, a pending
+manager sign-off (sign-off guide with no completion), an explicit retrain
+request, an overdue retrain request (pending > 14 days), or an open
+`FollowUp`. Dismissing closes the REQUEST only — it never deletes a completion.
+
+- **`GuideRetrainRequest`** (additive model) — `venueId`, `staffId`, `guideId`,
+  `reason String?`, `status PENDING|DONE|DISMISSED`, `requestedById`,
+  `resolvedById?`, `resolvedAt?`, `note?`, timestamps + `deletedAt`; indexes
+  `(venueId,status)`, `staffId`, `guideId`. Creating one also upserts a
+  `GuideAssignment(reason: 'RETRAIN REQUEST')` so the guide lands in that
+  person's My Guides/training list even when it did not previously apply.
+- **Pure brain — `lib/guide-warnings.ts`** (Prisma-free, client-safe):
+  `buildWarnings` (`MISSING | STALE | SIGN_OFF_PENDING | RETRAIN_REQUESTED |
+  OVERDUE | FOLLOW_UP`), `warningReasonText` (plain English, deterministic
+  dates), `filterWarnings`, `sortWarnings`, `groupWarningsByFolder`,
+  `guideTrainingState` (one guide's red-highlight state, shared by the sign-off
+  modal and worker card) and `warningSummary`. An explicit request always wins
+  over the inferred stale/missing warning for the same guide — no duplicates.
+- **Server — `lib/guide-warnings.server.ts`** does batched reads (fixed query
+  count) reusing the same `guideSource` applicability predicate as the guide
+  lists. `createRetrainRequests` validates venue + staff, only accepts
+  PUBLISHED + tracked guides, skips an already-PENDING request
+  (`ALREADY REQUESTED`), and writes request + assignment in one transaction.
+  `resolveRetrainRequest` enforces PENDING → DONE/DISMISSED (409 otherwise).
+- **Routes:** `GET /api/admin/guide-warnings` (`training.playbook.view`,
+  MANAGER venue-locked to `session.user.venueId` — the SAME effective venue the
+  write routes use; returns `canAssign` + `canSignOff`), `POST
+  /api/admin/guide-retrain` and `PATCH /api/admin/guide-retrain/[id]`
+  (`training.playbook.assign`). Worker mirrors: `GET
+  /api/worker/guide-warnings` (all venue for managers/`training.playbook.view`,
+  otherwise only the session person's own), `POST /api/worker/guide-retrain` and
+  `PATCH /api/worker/guide-retrain/[id]` (managers/admins or
+  `training.playbook.assign`, except the TARGET worker may always RESOLVE their
+  own request; DISMISS still needs ASSIGN). `POST` on the admin route derives
+  the venue from the target person when an ADMIN omits `venueId`.
+  `retrainOptions` carries the person/guide picker for authorised staff, and an
+  unresolvable guide is labelled `GUIDE REMOVED` with no OPEN GUIDE action.
+- **UI:** `TrainingStatusClient` has a filterable/sortable **WARNINGS** section
+  (kind, severity, folder, person; most-urgent/oldest/person/guide) with a
+  FLAT / BY FOLDER toggle (`groupWarningsByFolder`), OPEN GUIDE, MARK RETRAINED
+  (only with `training.playbook.signoff`; reuses the completion route and
+  resolves the request), MARK FOR RETRAINING and DISMISS (both only with
+  `training.playbook.assign`). `StaffGuidesModal` groups by folder with an
+  **ALL GUIDES** flat toggle, red row + plain-English reason for
+  stale/requested guides, and grant-gated MARK RETRAINED / MARK FOR RETRAINING /
+  DISMISS WARNING (`canSignOff` / `canAssign` come from the staff-guides GET).
+  `WorkerGuidesClient` (`/w/guides`) is now the bible/tree only — it has no
+  warnings strip and no training-status link. It still shows a red guide card +
+  red RETRAIN NEEDED reason where the guide is marked off. Warnings and
+  training now live on the training status board (`TrainingStatusClient` /
+  `/w/training-status`). The worker `/api/worker/guide-warnings` and
+  `/api/worker/guide-retrain` routes still exist but have **no live worker UI**
+  after this change (a staff own-training view remains out of scope).
+- **Significant-change staleness (#114, built 2026-11).** `Guide.lastContentChangeAt`
+  / `Guide.lastSignificantChangeAt`. STALE now means
+  `completion.completedAt < lastSignificantChangeAt`; a `null` significant stamp
+  means no significant change was ever declared, so edits alone never make a
+  guide stale. `lib/guide-change.ts` (pure) defines **significant** — body, step
+  add/remove/heading/content/photos/video/links, and the guide PDF — vs
+  **cosmetic**: title, description, category, type, folder, audiences, task
+  links, tracked/sign-off flags, step order and reference-table data.
+- **The save prompts; scheduling is explicit.** `PUT /api/admin/guides/[id]`
+  returns `retrain { significant, canSchedule, summaryText }`; cosmetic saves
+  never prompt. `requireRetrain` / `changeSummary` are ignored for guides (the
+  old "Re-train on significant change" checkbox is gone — tasks still use
+  theirs). `ScheduleRetrainModal` offers NOT NOW (writes nothing) / SCHEDULE
+  RETRAINING through `GET/POST /api/admin/guides/[id]/retrain` (+ worker
+  mirror). Scheduling resolves the same applicability union (assigned ∪
+  onboarding ∪ section ∪ position ∪ department ∪ legacy), skips already-current
+  and already-pending people, then in one transaction bumps the version, writes
+  one `GuideRetrainRequest` per person and one pinned must-ack notice to exactly
+  those people; only PUBLISHED + tracked guides can schedule, an empty set
+  writes nothing, and a race is a 409.
+- **Advisory `NoticeRecipient`.** `NoticeRecipient` (`noticeId`, `staffId`, a
+  unique pair) plus recipient-aware `lib/notice-audience.ts`: explicit
+  recipients always apply, recipient-only is **not** whole-venue, and worker
+  notices, the admin ack list and applicable counts honour them.
+- **Migration + release note.** `db:migrate-guide-retrain` backfills
+  `lastSignificantChangeAt = updatedAt` only for guides with `version > 1`.
+  **Version-1 guides deliberately lose their old STALE badges** (a significant
+  change was never declared); MISSING and SIGN_OFF_PENDING are unaffected.
+- **Help:** the `guide-warnings` Heavenly Help article (TEAM / EVERYONE,
+  sortOrder 620) covers the admin warnings list, folder grouping, retrain
+  reasons and the red guide highlight. It ships with two screenshots:
+  `/help/guide-warnings-admin.png` and `/help/guide-warnings-modal.png`. The
+  article also covers significant-change retraining and the schedule prompt; its
+  schedule-modal screenshot is **pending**.
+- **Deploy note:** additive only. `prisma db push` creates the enum + table; no
+  data migration or backfill is required.
+
 ### External embeds + calendar import + NZ breaks
 Per-venue integration links live on `Venue` (`loadedRosterUrl`,
 `googleCalendarUrl`, `icalFeedUrl`, `externalRefreshMinutes`,
@@ -539,6 +660,92 @@ Two mechanisms:
 (`formatBreaks(start,end)`), shown on each roster shift and as a reference table
 in Settings.
 
+### iVvy — read-only events sync (built 2026-12, hardened #251/#253)
+
+A per-venue, **read-only** iVvy connection imports bookings, sessions and room
+blockouts into the existing calendar and caches BEO PDFs. Nothing is ever written
+back to iVvy. Settings → **IVVY** (ADMIN for the connection and room map) stores
+`host`, `ivvyVenueId`, `apiKey`, `apiSecret` (write-only), `isActive`,
+`syncPastDays` / `syncFutureDays`, `includeStatuses` (explicit allow-list; empty =
+import nothing; cancelled is always skipped), `lastSyncAt` / `lastError`, and the
+room map (`Area.ivvySpaceId`, `@@unique([venueId, ivvySpaceId])`).
+
+**API contract (#251).** Every call is
+`POST https://{host}/api/1.0/venue?action=…`, signed with **hex HMAC-SHA1**
+(`X-Api-Authorization: IWS <key>:<sig>`), `Content-MD5`, `IVVY-Date`
+(`YYYY-MM-DD HH:mm:ss` UTC) and `X-Api-Version: 1.0`. Collections return
+`{ meta: { totalResults, start, perPage, count }, results: [...] }`.
+`getBookingList`, `getBookingSessionList` and `getBookingBeoList` **require
+`perPage`** (100) alongside `start`; `getBookingBeoList` also requires `venueId`.
+Filters are flat `field__GREATERTHAN` / `field__LESSTHAN` keys
+(`ivvyDateRangeFilter`): `dateEventStart` for bookings, `startDate` for sessions.
+Booking status is `currentStatus`. Sessions carry `startDate` / `endDate` +
+`startTime` / `endTime` and attendee counts (pax: expected → agreed → guaranteed →
+set → actual → `booking.guestCount`). Blockouts carry `startDate` / `startTime` /
+`endDate` / `endTime`. BEOs expose `file.filename`; `beoType` is stored as a label
+(3/6/11/12 → BOOKING/SESSION/E-BOOKING/E-SESSION BEO). Times are venue wall clock
+stored in UTC parts — never `new Date(value)`.
+
+**Sync.** Window = `syncPastDays`/`syncFutureDays` in the venue timezone. One
+`CalendarEvent` per session (`uid = ivvy-session-<bookingId>-<sessionId>`) and per
+blockout (`uid = ivvy-blockout-<id>`), source `IVVY`, area from the mapped room.
+Unmapped spaces with activity are reported, never silently dropped; a venue with
+**no** mapping imports everything and warns. Sweeps soft-delete IVVY rows only for
+a dataset whose every page fetched cleanly; the session sweep additionally requires
+a clean booking read and every session matched. BEOs are cached under
+`UPLOAD_PATH/ivvy/beo/<venueId>/<bookingId>/` (latest version only; the pre-signed
+URL is never stored). An explicit IMPORT creates one BEO-planner `Event` per
+`(venueId, ivvyBookingId)`. Sync is manual + daily; iVvy bills per call, never poll.
+
+**Rooms from unmapped spaces (#253).** `POST /api/admin/areas` accepts an optional
+`ivvySpaceId` (integer > 0, else 422). Attaching a mapping is **ADMIN-only** (403);
+a manager can still create a plain room. A space already mapped to a live room the
+venue can see (owned or shared) returns 409
+`SPACE #<id> IS ALREADY MAPPED TO <ROOM>`; a soft-deleted room's stale unique key
+is cleared in the create transaction. Settings → IVVY → ROOMS lists **IVVY SPACES
+NOT MAPPED** after LOAD IVVY SPACES, with **CREATE ROOM** opening a room form
+modal (#459 — name, pax max, colour, table plan, setup notes) that posts
+`{ venueId, name, colour, capacity, floorPlanId, notes, ivvySpaceId }`.
+
+Combined rooms (#304): additive `AreaCombinationItem` join on `Area` (`combinationAreaId`, `componentAreaId`, sortOrder, soft delete, unique pair spanning deleted rows); no `isCombination` flag — combined = 2+ live components, 1 renders `INCOMPLETE`. A component may belong to several combinations; one level only. `componentAreaIds` is replace-set on area POST/PUT (omitted/null untouched, `[]` clears, array replaces; re-adding revives the soft-deleted row). Read payloads add `components`/`usedIn` (areas, areas/[id], calendar-feeds), `components` on IVVY rooms and `components` on space-availability lanes. Both room delete paths (`DELETE /areas/[id]`, `POST /areas/cleanup` REHOME/REMOVE) detach links and report `combinationsAffected`/`incomplete`; REHOME never moves links. The iVvy sync needs no change — a mapped combined Area imports sessions/blockouts like a plain room; components receive nothing. Deploy: additive `prisma db push` only, no backfill.
+
+#305 save-time occupancy blocking: additive 5 nullable `occupancyOverrideAt/ById/ByName/Reason/Blockers Json?` columns on both `Booking` and `Event` (`db push` only, no override backfill). New boot step `db:migrate-booking-areas` (after `db push`, before seed; NULL `Booking.areaId` only) stamps the seating setup's live room. New pure `lib/room-occupancy.ts` + server `lib/room-occupancy.server.ts`; `occupancyFamily()` in `lib/area-combinations.ts` defines the blocking scope (self + components + combinations; siblings never block). Every booking/BEO write (admin + worker, convert, push, restore, orders→booking, public booking widget) now 409s `ROOM_BLOCKED` before any write; only ADMIN may override with a 10–500 char reason stamped on the record, and every later save re-checks. Event PUT/worker PUT re-check only on an effective room/time/setup change or a non-occupying→occupying transition. Pushing a BEO re-checks; if blocked, it only proceeds when the event's stamped blocker snapshot covers every current blocker (stamps copied to the booking). New shared UI `components/admin/RoomBlockersPanel.tsx`; public bookings cannot override. No #306 sync-time alert in this PR.
+
+iVvy room-clash alerts (#306): additive `RoomClash` (enums `RoomClashKind SESSION|BLOCKOUT`, `RoomClashLocalKind BOOKING|EVENT`, `RoomClashStatus OPEN|RESOLVED`) with unique `[venueId, ivvyEventId, localKind, localId]` spanning soft deletes; `Venue`/`CalendarEvent` relations; no FK to `Booking`/`Event`. Detection runs in `syncIvvyVenue` after both sweeps, against the target venue and only for clean session/blockout datasets (batched, try/catch, never mutates or delays the sync); additive `IvvySyncResult.roomClashes`. New pure `lib/room-clashes.ts` + server `lib/room-clashes.server.ts`; family anchored on the iVvy row's area (self + components + parents); iVvy-only sessions/blockouts; local booking statuses per #305; BEO CONFIRMED/IN_PROGRESS with `bookingId: null`; same-iVvy-booking exclusion. Dashboard `ROOM_CLASHES` widget + ATTENTION line, ACK/UNACK + DB-only RESCAN; past clashes never auto-resolve — ACK on a past clash resolves as `ACKNOWLEDGED_PAST`, ACK on a live clash only stamps; auto-resolve only when the conflict genuinely disappears. Calendar `CLASH` badge + month/day, booking-date and event deep links. Additive `db push` only, no backfill, no iVvy writes or local mutations.
+
+**Routes:** `/api/admin/ivvy` (GET/PUT config), `/api/admin/ivvy/test` (POST),
+`/api/admin/ivvy/sync` (POST, one venue), `/api/admin/ivvy/rooms` (GET/PUT),
+`/api/admin/ivvy/beos` (+ `/[id]/pdf`, `/import`), `/api/cron/ivvy`
+(`CRON_SECRET`).
+
+### Calendar room feeds + per-venue import switch (#252, #254)
+
+`lib/room-names.ts` `isHumanRoomName` strips a trailing `" <number>"` (including
+repeats) before judging a name and rejects any whitespace-separated token over 24
+characters, so base64 calendar ids with a `" 1"` suffix are flagged as junk. Both
+the **LIKELY JUNK ROOMS** panel (Settings → ROOMS) and the boot `migrate-areas`
+use it. `lib/ical.ts` `googleEmbedToIcal` decodes standard/URL-safe base64
+(padded or not) `src` values to the real calendar id before building the `.ics`
+URL; a plain `name@domain` src is untouched and a non-id decode falls back to the
+raw value. `migrate-calendar-feeds` reuses that helper and is **no longer wired
+into `docker-entrypoint.sh`** (manual-only; the script stays in
+`packages/db/package.json`), so a reboot cannot resurrect room feeds from the
+legacy `Venue.googleCalendarUrl`.
+
+`Venue.calendarImportEnabled Boolean @default(true)` (Settings → GENERAL →
+INTEGRATIONS, admin or the venue's own manager) stops **new** imports only. When
+off, `lib/external-sync.ts` `loadFeeds` fails closed and returns `[]` before any
+query/fetch (no feed rows and no legacy `googleCalendarUrl` / `icalFeedUrl`
+fallback), `syncAllVenues` filters disabled venues, and the manual
+`db:migrate-calendar-feeds` skips the venue via the pure
+`packages/db/prisma/calendar-feed-migration.ts` planner. Existing `CalendarFeed`
+rows and imported `CalendarEvent`s are never deleted by the switch. The same block
+shows/edits `googleCalendarUrl`, shows `icalFeedUrl` read-only when set, and has
+**REMOVE GOOGLE CALENDAR LINK**, which confirms and saves `googleCalendarUrl: ''`
+**and** `icalFeedUrl: ''` (it also removes the Calendar → EVENTS iframe); the PUT
+response is merged into the venue list so switching venue cannot resurrect the
+links.
+
 ### Calendar (roster + time off)
 `Shift` (per-staff, per-date, `startTime`/`endTime` as local "HH:mm" strings) drives a
 month calendar. `/api/admin/calendar?year=&month=&venueId=` returns a per-day map
@@ -566,8 +773,9 @@ CLOCKS · PAYROLL** (`lib/hub-tabs.ts` `TEAM_TABS`). `/admin/staff`, `/admin/ros
 `@@unique([staffId,date])`) is the unified availability/time-off store:
 15-minute `segments` windows, `type AVAILABLE | UNAVAILABLE | PREFERRED`
 (PREFERRED = legacy casual opt-in), `timeOff` flag, `status PENDING | APPROVED |
-DECLINED`, optional `seriesId`/`seriesEndDate` for weekly repeats (materialised
-one row per occurrence, 104-week horizon when "no end"). Pure logic in
+DECLINED`, optional `seriesId`/`seriesStartDate`/`seriesEndDate` for weekly
+repeats (materialised one row per occurrence, 104-week horizon when "no end").
+Pure logic in
 `lib/availability.ts` (70 tests — window algebra, `autoComplement` = anything
 not AVAILABLE is UNAVAILABLE, free-window algebra (`freeWindows` /
 `freeWindowsFrom` / `describeFreeWindows`), series helpers, presets, the weekly
@@ -586,7 +794,10 @@ DISCARD. A **THIS** edit on a series day **detaches** it: the row is written
 with `seriesId: null` as a standalone day, so later FROM/ALL changes to the
 series no longer override it (detaching the final occurrence re-pins the
 remaining series end via `AvailabilityPlan.syncSeriesId`). `/admin/team?tab=availability` (`AvailabilityAdminClient`) is the
-review grid. Approvals are person-centred: only staff with pending work are
+review grid. The GET returns `today` computed in the **venue timezone** so the
+TODAY marker / opening week are correct even when the venue is ahead of UTC; both
+availability clients fall back to `localDayKey()` (`lib/date-nav.ts`, device-local)
+— never the UTC `keyOfDay()` — for the initial default. Approvals are person-centred: only staff with pending work are
 listed, and opening a person shows their declarations and edit requests with the
 current day next to the proposed one. A request can target a day outside the
 visible range: the GET also returns that day's current row, so the panel always
@@ -597,57 +808,177 @@ SET proposal to an entry) and save an admin override; a `MARK_APPLIED` action on
 its stored plan. FILTER STAFF narrows the grid only (never the approvals queue)
 and groups with no matching staff are hidden. Notes show on worker month/week
 cells, the admin grid, edit-request previews and worker pending-request cards.
-Routes: `/api/admin/availability` (+ `/clear`, `/review`, `/[id]` PATCH
-notes/lock, `/requests/[id]`), `/api/worker/availability` (`/[id]` PATCH notes;
+Routes: `/api/admin/availability` (+ `/clear`, `/review` incl. `NOTE`, `/[id]`
+PATCH notes/reviewNote/lock/leave-processed, `/requests/[id]`, `/delete-series`,
+`/series`, `/locks`, `/locks/unlock`, `/time-off`), `/api/worker/availability`
+(`/[id]` PATCH notes;
 the worker `/clear` and `/[id]` DELETE both return 403 — clearing is a manager
 action — plus `/requests/[id]`). Guards:
 `team.availability.view|edit|approve`.
 
-**Day-level lock (#12/#14)** — `StaffAvailability.lockedAt` / `lockedById` /
-`lockedReason` (all nullable). Set manually from the admin day editor (`LOCK` /
-`UNLOCK`, optional reason) and **automatically** when a manager CONFIRMs a
-declaration (`/review` APPROVE) or APPLYs an edit request — every written day is
-locked, and applying an admin override opened from a declaration/request sends
-`lock: true`. A plain grid override does not change the lock; auto-approved
-pure-AVAILABLE worker saves never lock. A locked day:
+**Day-level lock (#12/#14, narrowed #159)** — `StaffAvailability.lockedAt` /
+`lockedById` / `lockedReason` (all nullable). Set manually from the admin day
+editor (`LOCK` / `UNLOCK`, optional reason) and **automatically only for a
+single day**: a `/review` APPROVE locks when it targets exactly one day (no
+series), and applying a single-day `THIS` edit request locks that day. A series
+or multi-day approval/apply never locks — series/future days are protected by the
+weekly cut-off gate and the approved-UNAVAILABLE edit-request path instead, and
+individual locks stay manual, single-day, detached rows. Applying an admin
+override opened from a single-day declaration/request sends `lock: true` (a
+series write never honours it). A plain grid override does not change the lock;
+auto-approved pure-AVAILABLE worker saves never lock. A locked day:
 
 - files a worker save as an `AvailabilityEditRequest` (same path as an
   approved block-out) — see `rowsTouchedByPlan` in `lib/availability.server.ts`;
 - is **stripped** from admin writes and reported in `skipped`; a single-day
   write that only touched locked dates returns 409 `{ error: 'LOCKED — UNLOCK FIRST', locked: [...] }`;
 - keeps **notes editable** via the notes-only PATCH (admin `/[id]` = `{ notes?,
-  locked?, lockedReason? }`, worker `/[id]` = `{ notes }` only), which never
-  touches availability/status/lock fields;
+  reviewNote?, locked?, lockedReason? }`, worker `/[id]` = `{ notes }` only),
+  which never touches availability/status/lock fields;
 - is skipped by drag-fill and bulk clear client-side (and by
   `cancelPendingAvailability`).
 
 The shared `AvailabilityDayEditor` renders locked days read-only for admins
-(`LOCKED — UNLOCK TO EDIT`, `SAVE NOTE`, `UNLOCK`) and lets workers submit a
-change request (`SEND CHANGE REQUEST`).
+(`LOCKED — UNLOCK TO EDIT`, `UNLOCK`, comments still writable) and lets workers
+submit a change request (`SEND CHANGE REQUEST`).
 
-**Worker series edits (#20) + admin bulk clear (#13) + weekly default (#7) +
-in-place refresh (#16)** - worker writes pass `forceScopeThis: true`, so a
-series edit always detaches **just the clicked day** (`seriesId: null`,
-`syncSeriesId` keeps the remaining series end correct); the worker editor hides
-FROM/ALL and CHANGE SERIES END and says `THIS DAY LEAVES THE SERIES`. **Workers
-edit a day, they never clear it**: the worker UI has no per-day `CLEAR` and no
-`SELECT DAYS` bulk clear, and `/api/worker/availability/clear` plus
-`DELETE /api/worker/availability/[id]` return 403. Only the admin grid supports
+**Day-level locks only + lock history (#264, built 2026-12).** There is no
+series-lock concept: `UNLOCK SERIES` and `GET/POST
+/api/admin/availability/unlock-series` are removed. Every lock writer records an
+`AvailabilityLockEvent` (`LOCK | UNLOCK`, actor, reason, soft delete; indexes
+`(venueId, date)` / `(staffId, date)`) — the series/admin write lock, a
+single-day review APPROVE, the `/[id]` PATCH, `unlockAvailabilityDays` and the
+bulk unlock. The `🔒 LOCKS` pop-up beside HISTORY has LOCKED NOW (grouped by
+person) + HISTORY (every lock/unlock event), filters, `LOCKED BY/AT/REASON`,
+`LOCKED n× · LAST UNLOCKED …`, and multi-select bulk unlock (cap 200). A lock
+from before this change shows `LOCKED SINCE <lockedAt>`. `GET
+/api/admin/availability/locks` feeds it; the series read side moved to `GET
+/api/admin/availability/series`, so DELETE SERIES keeps its per-date review.
+
+**Legacy review notes (#61).** `StaffAvailability.reviewNote` and
+`AvailabilityEditRequest.reviewNote` are historical columns. The old separate
+REVIEW NOTE inputs, the `✎ REVIEW` grid marker and the declaration card's
+notes-only actions are gone; existing values are backfilled into the comment
+thread. `POST /api/admin/availability/review` still accepts `action: 'NOTE'`
+for compatibility, and `PATCH /api/admin/availability/[id]` still accepts
+`reviewNote`, but the UI no longer calls either. A save that moves a row back to
+`PENDING` (`executeSet` with `status: 'PENDING'`) clears
+`reviewNote`/`reviewedAt`/`reviewedById`; admin overrides are `APPROVED` and
+leave the review stamp alone.
+
+**Comments replace the note areas (#152, built 2026-11).** Each staff member +
+day now has one history thread in `AvailabilityComment` (`venueId`, `staffId`,
+`date @db.Date`, optional `seriesId`, `body`, `source WORKER_APP | MANAGER |
+SYSTEM`, optional `authorId`, unique `legacyRef` for the backfill, soft delete;
+indexes `(staffId, date)` and `(venueId, date)`). The UI (`AvailabilityCommentThread`)
+replaces the old WORKER NOTE / REVIEW NOTE inputs on the declaration card, edit
+request card and `AvailabilityDayEditor`; rows are one line until expanded, show
+author · source · time · body, and offer delete when the server allows it.
+Sources are stamped automatically (`VIA APP` for workers, `MANAGER` for admin).
+`StaffAvailability.notes` stays the current/latest comment (the grid, roster
+overlay and worker month cells keep their cheap read) and every comment write
+mirrors the newest live body back onto it. Managers can always delete; staff can
+only delete their own when `Venue.staffCanDeleteAvailabilityComments` is true
+(**default false** = managers only; toggled in Settings → GENERAL → ROSTER
+AVAILABILITY). A multi-day declaration posts its comment to every affected day;
+a restricted manager without `team.availability.edit` gets a read-only thread
+(`canAdd` / `canDelete` from the GET), and an old request `reason` with no
+matching comment is shown as a `LEGACY REASON` line. The confirm/decline review
+flow, locks and the edit-request pipeline are unchanged.
+
+Routes: `GET/POST/DELETE /api/admin/availability/comments` (GET
+`team.availability.view`, writes `team.availability.edit`; MANAGER venue-locked,
+ADMIN uses the `admin-active-venue` cookie; `?staffId=&date=`) and
+`GET/POST/DELETE /api/worker/availability/comments` (worker JWT, own staff only,
+`?date=`; DELETE 403 unless the venue toggle allows deleting their own comment).
+`GET` returns newest-first comments + the effective per-comment `canDelete`; POST
+caps the body at 500 characters. The idempotent `db:migrate-availability-comments`
+(wired after `db push`, so it runs on every boot) converts the old `notes` /
+`reason` / `reviewNote` columns on `StaffAvailability` and `AvailabilityEditRequest`
+into comment rows with their original author + timestamp. It plans against every
+existing comment (live **and** soft-deleted): an existing `legacyRef` is skipped;
+a seed whose staff + day + body already exists is written as a soft-deleted
+**tombstone** carrying its `legacyRef` (so a later boot can never duplicate a
+normal comment or resurrect a deleted one); otherwise it creates a live comment.
+**The boot pass never writes `StaffAvailability.notes`** — runtime comment writes
+call `mirrorAvailabilityCommentNotes`, and a boot re-mirror would overwrite a
+newer series note on a non-anchor day. Worker series saves store the comment on
+the anchor day and show a caption that the latest note is applied to every day
+the save writes.
+
+**Dates are day-first (#152).** `lib/date-nav.ts` adds `formatDateDMY`
+(`12-11-2026`) and `formatDateDayDMY` (`THU 12-11-2026`), and `formatDateShort`
+is now DD-MM-YYYY (never `AUG 9, 2026`). The request popup shows the weekday +
+DMY. Locale-less `toLocaleDateString()` calls were replaced with the shared
+day-first helper so a US device cannot render `MM/DD/YYYY`.
+
+**Worker series edits + removal requests (#59) + admin bulk clear (#13) +
+weekly default (#7) + in-place refresh (#16)** - worker writes pass
+`allowedScopes: WORKER_EDIT_SCOPES` (`THIS`/`FROM`), so a worker may detach one
+day (`THIS`, `seriesId: null`, `syncSeriesId` keeps the remaining series end
+correct) or apply the change to every occurrence from the clicked day onwards
+(`FROM`, rows rewritten in place with the same `seriesId`; earlier days are
+never touched). `ALL` is outside the worker policy and is clamped to `THIS`,
+and an anchor before the venue-local today is rejected with a 400. The worker
+editor hides `ALL` and `CHANGE SERIES END` and defaults a series edit to
+`JUST THIS DAY` (`THIS`, the one-off detach); choosing `FROM` is a deliberate
+series edit and shows `FROM <date> ONWARDS — PAST DAYS UNCHANGED`. A series day
+also offers **`REQUEST REMOVAL`**, which
+posts to `POST /api/worker/availability/series-request`: it validates the
+series belongs to the session's staff member, files a `CLEAR`/`FROM`
+`AvailabilityEditRequest` for future occurrences only, skips manager-locked days
+into `skipped`, and **never deletes anything** (a duplicate pending removal for
+the same series returns 409). `applyEditRequest` re-checks at APPLY time: a
+target that is now past or manager-locked is left alone and reported in
+`skipped`. If **every** target is skipped it writes nothing, keeps the request
+`PENDING` and reports `LOCKED — UNLOCK FIRST` (or `ALL DAYS ARE IN THE PAST`)
+instead of silently retiring it; a partial apply writes the remaining days and
+reports `skipped` + `wrote`. A newer pending request for the same day+action (or
+series+action) marks the older ones `SUPERSEDED` (`SUPERSEDED` was added to
+`AvailabilityRequestStatus`), and confirming a declaration supersedes any pending
+request whose whole target set it covers. **Workers edit a day, they never clear it**: the worker UI has no
+per-day `CLEAR` and no `SELECT DAYS` bulk clear, and
+`/api/worker/availability/clear` plus `DELETE /api/worker/availability/[id]`
+stay 403. Only the admin grid supports
 **bulk clear** (shift-click a range on one staff row, or `SELECT DAYS`, then
 `CLEAR SELECTED (n)` with confirmation); clearing loops the existing `/clear`
 route one day at a time with `scope: 'THIS'` (no bulk API). Users with
 `team.availability.edit` also get **`LOCK SELECTED (n)`** and
 **`UNLOCK SELECTED (n)`** beside clear: a small confirmation modal takes an
-optional reason for locking, then loops
-`PATCH /api/admin/availability/[id]` with `{ locked: true, lockedReason }` (or
-`{ locked: false, lockedReason: null }` to unlock) for each populated selected
-day (blank and already in the target state are skipped and counted). There is
-no bulk-lock/bulk-unlock API and no worker-side lock action.
+optional reason for locking, then LOCK SELECTED loops
+`PATCH /api/admin/availability/[id]` with `{ locked: true, lockedReason }`
+while UNLOCK SELECTED uses the bulk
+`POST /api/admin/availability/locks/unlock` (`{ ids, reason? }`, cap 200) — for
+populated selected days only (blank and already in the target state are skipped
+and counted) — and every lock/unlock writes a lock event. There is no bulk-lock
+API and no worker-side lock action.
 Selection is one row/range and clears on navigation. `+ ADD WINDOW` uses
 `addWorkingWindow` so a day whose windows already cover all 24 hours (where a
 plain `addWindow` would silently no-op) gains an editable row. A non-normalised
 split is edited through `addWindow`, so moving the new row's edge opens a real
 gap that persists instead of merging straight back.
+
+**Popup has no CLEAR; series actions.** The day editor
+(`AvailabilityDayEditor`) no longer renders a CLEAR button (worker or admin) —
+clearing is main-screen only (`SELECT DAYS` → `CLEAR SELECTED (n)`). A series day
+gets **`DELETE SERIES`** (ADMIN or `team.availability.edit`). DELETE uses the
+same per-date review modal and keeps `JUST THIS DAY` / `FROM THIS DAY ONWARDS` /
+`WHOLE SERIES`; the dates the manager selected are sent as `unlockDates`, so
+**UNLOCK & DELETE** actually removes them instead of silently skipping. It posts
+to `POST /api/admin/availability/delete-series` (reuses `clearAvailability` with
+`bypass`, soft-deletes) and unlocks only the selected in-scope dates through
+`unlockAvailabilityDays` (recording lock events); it still reports any locked day
+the manager did **not** select in `skipped`, and dismisses pending
+`AvailabilityEditRequest` rows for the removed dates. Nothing is unlocked unless
+the client sends `unlockDates`.
+Managers keep the grid clear; the old `/clear` route is unchanged. The
+admin review card labels a CLEAR request by its scope — `CLEAR THIS DAY` /
+`REMOVE SERIES FROM THIS DAY` / `REMOVE WHOLE SERIES`. A pending request whose
+target days are still locked shows **`UNLOCK & APPLY`**: it unlocks the
+request's exact locked target rows by id through `unlockAvailabilityDays`
+(recording lock events) and then applies the request, so an accepted request
+really happens; if the apply still returns 409 the request stays pending.
+
 The worker view
 defaults to **WEEKLY** and remembers the toggle in
 `sessionStorage['hospo-worker-availability-view']` (validated, falls back to
@@ -669,6 +1000,16 @@ an `AvailabilityEditRequest` even when no protected row is touched
 The worker GET returns `cutoff` and the phone shows a deadline banner. Admin
 writes bypass it.
 
+**Cut-off warning chips (#157, warning only).** The admin GET also returns
+`cutoff` and `nowMinutes` (venue-local, from the shared `venueNow` clock). For
+every pending declaration and edit request `requestCutoffState(...)` marks
+`PAST_CUTOFF` or `NEXT_ROSTER_WEEK` and the queue shows a compact chip plus a
+"CHECK THE ROSTER BEFORE APPLYING" strip. It is advisory only — APPLY / CONFIRM
+are never blocked and server behaviour is unchanged. (`cutoffDeadlineKey` puts a
+week's deadline in the previous week, so the calendar week containing today is
+always past its own deadline; `NEXT_ROSTER_WEEK` therefore flags the upcoming
+Monday–Sunday week that is actually being rostered.)
+
 **Worker session timeout** — `Venue.workerSessionTimeoutMinutes Int? @default(15)`
 is the phone inactivity limit, set in Settings → GENERAL → WORKER SESSION
 (5–480 minutes; blank/0 = env fallback). It drives the JWT `exp`, the cookie
@@ -685,7 +1026,99 @@ weekly series, the modal also offers **JUST THESE DAYS** (standalone copies) or
 worker availability view has no drag-fill — workers tap a day to edit. Rectangle
 hit-testing is the shared `lib/cell-fill.ts`.
 
-**Roster** — `/admin/team?tab=roster` (`RosterClient`, 13 tests): week/day grid,
+**Declined declarations restore (#250, built 2026-12).** `StaffAvailability`
+gains `previousState Json?` (the APPROVED day a PENDING declaration replaces) and
+`declinedAt DateTime?` (the "was declined" stamp kept on a restored day).
+`availabilitySnapshot` captures only an existing APPROVED row; a
+PENDING-over-PENDING write keeps the earliest snapshot, a DECLINED/new row
+captures nothing, and an identical write returns `UNCHANGED` without clearing the
+marker. DECLINE restores `type`/`isAllDay`/`segments`/`timeOff` + `APPROVED`
+with a `status: 'PENDING'` guard, keeps the manager as the review audit, and
+**never** restores the lock, series membership, notes or review stamps. A day
+with no snapshot keeps the DECLINED proposal + `declinedAt`. One `SYSTEM`
+comment per restored day records `DECLINED <day> — REQUESTED …, REVERTED TO …`
+plus the manager note (not mirrored onto `notes`), and the review response gains
+`reverted: string[]`. The marker clears on a later approval or successful write;
+CANCEL still just soft-deletes (a manager who cancels rather than declines keeps
+the old behaviour — open follow-up).
+
+**Time off blocks availability (#266, built 2026-12).** The invariant is
+`timeOff ⇒ at least one blocked window`, enforced in `buildAvailabilityPayload`
+for **both** worker and admin saves (400
+`TIME OFF MUST BLOCK SOME OF THE DAY …`). Ticking TIME OFF on a fully free day
+flips it to all-day UNAVAILABLE on the toggle edge only; a half day keeps the
+available windows and blocks the leave part. A worker save that would make a
+live PENDING/APPROVED time-off day fully available is filed as an
+`AvailabilityEditRequest` instead of overwriting the leave; changing your own
+leave window still saves directly, and admin writes never file a request. The
+approval queue chip reads `TIME OFF — CHECK PAY / EXTERNAL ENTRY`, and the
+request card warns `REMOVES TIME OFF` (including CLEAR requests; declined rows
+are not treated as live leave). Legacy "time off + fully available" rows are
+normalised by the **manual** `db:migrate-timeoff-blocks` script (never wired into
+boot — it rewrites manager-approved evidence); until it runs, re-saving such a
+row is rejected with the invariant message.
+
+**Time off to process (#270, built 2026-12).** `StaffAvailability` gains
+`leaveProcessedAt` / `leaveProcessedById` / `leaveProcessedNote` — an
+operational checklist marker, **not payroll**. The admin availability toolbar has
+`TIME OFF TO PROCESS (n)` beside HISTORY, backed by
+`GET /api/admin/availability/time-off` (`team.availability.view`; venue-local
+last 90 → next 90 days, person/state filters, 500-row cap + `truncated`).
+`PATCH /api/admin/availability/[id]` accepts
+`{ leaveProcessed, leaveProcessedNote }`: PROCESS requires an APPROVED time-off
+day (400 otherwise) and stamps the actor; UNDO clears all three. Each action
+writes a `SYSTEM` comment in the same transaction and deliberately does **not**
+mirror onto `notes`. The marker survives an identical/no-op write (lock, re-tag,
+unchanged series day) and clears when the leave content changes, time off is
+removed or a soft-deleted row is revived; #250's snapshot excludes it. The
+toolbar badge is venue-wide and unwindowed, so existing approved leave shows as
+TO PROCESS until handled. The day editor shows
+`PAY / EXTERNAL ENTRY: TO PROCESS` / `PROCESSED <date> — <note>` with MARK
+PROCESSED / UNDO (admin only; workers never see it).
+
+**Overlapping series safety (#264 PR 1, built 2026-12).** A series is the rows
+tagged with its `seriesId`; `seriesStartDate DateTime? @db.Date` now stores the
+declared start (backfilled by the boot-wired
+`db:migrate-availability-series-start`, min date per staff+series, never moved
+forward). A FROM edit expands `[anchor, declared end]` (or the 104-week horizon);
+ALL expands `[seriesStartDate, end]`; `repeat` only changes the end. Before any
+write, `lib/availability-series.ts` detects overlapping series and standalone
+cadence days; an unconfirmed request returns **409**
+`{ error: 'OVERLAPPING SERIES', conflicts, takeoverDates, locked, needs:
+'OVERLAP' | 'LOCKED' | 'BOTH' }`. The confirmation offers **MERGE** (admin only;
+one series over the union and the edited availability applied to every day),
+**TAKE OVER** (keep both; this series owns the shared dates, the other is trimmed
+and re-pinned) or **ADJUST**; workers may only take over/cancel, and a locked
+target turns the whole worker plan into an edit request. `unlockOnly` +
+`confirmUnlock: true` clears exactly the planned locked dates in one transaction
+and never writes availability. A taken-over series is re-pinned (start/end
+recomputed; no rows = gone) inside the write transaction; stored edit requests
+carry `takeoverSeriesIds` so APPLY re-pins too. Notices list the exact
+skipped/taken-over dates (`describeSkippedDates`, 5 + `+N MORE`). Drag-fill
+SERIES now hard-fails on an overlap with an instruction to open the day and
+confirm; a deliberate one-off inside an expanded range is absorbed (the
+confirmation says so).
+
+**Sticky admin grid headers (#265, built 2026-12).** The roster and availability
+grids are both capped inner scrollers (`max-h-[70vh]`, `overscroll-contain`,
+`data-scroll-key`), so the day-of-week row pins while the grid scrolls. Stacking
+is corner 30 > day header 20 > pinned staff/shift content 10, and the pinned
+header background is opaque. Scroll restore, drag-fill and in-place refresh are
+unchanged; the worker phone month header is untouched.
+
+**Quick-pick presets (#249, built 2026-12).** `Venue.availabilityPresets` stores
+sectioned presets `{ sections: [{ id, name, sortOrder, audience: BOTH|ADMIN|WORKER,
+presets: [{ key, label, startTime, endTime }] }] }` (legacy flat arrays resolve as
+one BOTH section named QUICK PICKS; null/corrupt/empty falls back to
+MORNING/AFTERNOON/EVENING). Caps: 12 sections / 20 presets. The day editor renders
+collapsible sections of toggle picks (`aria-pressed`; tapping a fully applied
+preset removes it; the selected state derives from the windows so manual edits
+stay in sync). The worker GET returns BOTH+WORKER only; the admin grid returns
+BOTH+ADMIN only; Settings → GENERAL → ROSTER AVAILABILITY has the full editor
+(sections add/rename/reorder/delete + audience, presets label/start/end, RESET,
+live preview). No schema change.
+
+**Roster** — `/admin/team?tab=roster` (`RosterClient`, 14 tests): week/day grid,
 staff grouped by derived Position (drag headers; persisted `Position.sortOrder`),
 DRAFT/MIXED/PUBLISHED week status (`ShiftStatus`; only PUBLISHED shifts reach
 workers) with bulk publish via `POST /api/admin/roster/publish`, shift modal
@@ -708,13 +1141,59 @@ loads the shift's own role and note (the roster payload now carries `note`).
 Rectangle math in `lib/cell-fill.ts`. Routes: `GET /api/admin/roster`,
 `POST /api/admin/roster/publish`, `POST/PUT/DELETE /api/admin/shifts(+/[id])`.
 
+**Roster hour targets (#139, built 2026-11).** `Staff.minHoursPerWeek` (contract
+minimum), `Staff.wantedHoursPerWeek` (casual requested) and
+`Staff.targetHoursPerWeek` (admin aim) are additive `Float?` columns edited in
+the Staff form under ROSTER HOURS PER WEEK. The roster staff column shows the
+scheduled paid hours against them: red under the minimum, warning under the
+highest soft goal, green when met/over. The status chip is shown in **WEEK
+view only** — a day-view total is one day, not a week, so it would be
+misleading. `lib/roster-hours.ts` (pure) owns `hourGoals`, `hourTargetStatus`
+(none / under-min / under-goal / met / over), `describeHourTargets`,
+`parseHourTarget` and `hourStatusTone`. **These values never affect payroll** —
+planning visibility only.
+
+**Roster week templates + copy (#139, built 2026-11).** `RosterTemplate`
+(venueId, name, notes) + `RosterTemplateShift` (staffId, positionId, `dayIndex`
+0=Monday…6=Sunday, times, break, colour/tag/note, sortOrder, soft delete).
+Deleting a template stamps `deletedAt` on its shifts in the same transaction.
+Staff/position ids are plain strings so a purged person degrades to a reported
+skip. **TEMPLATES** saves the displayed week normalised to Monday–Sunday;
+**APPLY** writes DRAFT shifts into a target week in **ADD** or **REPLACE** mode
+(REPLACE asks for confirmation, soft-deletes the target week — including
+published shifts — and releases its open-shift seats). **COPY WEEK** does the
+same directly from the displayed week. Missing/inactive staff are skipped and
+reported; a template position that no longer exists is nulled and reported as
+`clearedPositionIds`. `lib/roster-template.ts` is the pure mapping
+(`dayIndexFromDate`, `dateForDayIndex`, `normaliseWeekToTemplate`,
+`buildTemplateWeekRows`, `buildCopyWeekRows`); `lib/roster-week.server.ts` owns
+the transactional write. Routes: `GET/POST /api/admin/roster/templates`,
+`DELETE /api/admin/roster/templates/[id]`,
+`POST /api/admin/roster/templates/[id]/apply`, `POST /api/admin/roster/copy`.
+
+**Working slots (#139, built 2026-11).** `RosterSlot` (venueId, name,
+positionId?, start/end, break, `headcount` 1–50, colour/tag, isActive,
+sortOrder) is a reusable shift preset — role + time + headcount, **not** an
+unassigned requirement layer. **SLOTS** in the roster toolbar creates/edits/
+deletes them and **PLACE** puts one on a chosen day for the selected staff,
+creating one DRAFT shift per person. Fewer staff than the headcount leaves
+unfilled seats (reported); more is rejected. A slot position that no longer
+exists is nulled on the created shifts and reported as `clearedPositionId`.
+`lib/roster-slot.ts` (pure) owns
+`validateRosterSlot`, `planSlotPlacement` and `describeRosterSlot`. Routes:
+`GET/POST /api/admin/roster/slots`, `PUT/DELETE /api/admin/roster/slots/[id]`,
+`POST /api/admin/roster/slots/[id]/place`. All roster template/slot writes use
+`team.roster.edit`; reads use `team.roster.view`.
+
 **Areas + event staffing + open shifts (built 2026-10, reworked 2026-10).**
 `Area` is a physical event space (name, colour, optional floor-plan link,
 optional capacity, order, notes) that **exists without a calendar**: zero or
-more `CalendarFeed` rows attach via `CalendarFeed.areaId`. Areas are created in
-Settings → GENERAL → INTEGRATIONS (`/api/admin/areas` CRUD + `/reorder`), where
-each feed row also picks its area; a multi-`src` Google embed still expands to
-one feed per calendar. `db:migrate-areas` (wired into `docker-entrypoint.sh`
+more `CalendarFeed` rows attach via `CalendarFeed.areaId`. Areas are managed in
+**Events → ROOMS & PLANS → ROOMS** (`RoomsPanel`, `/api/admin/areas` CRUD +
+`/reorder`), where each feed row also picks its area; a multi-`src` Google embed
+still expands to one feed per calendar. (The old Settings → GENERAL → INTEGRATIONS
+block still renders for compatibility; the Events panel is the canonical home.)
+`db:migrate-areas` (wired into `docker-entrypoint.sh`
 after db push) creates one area per existing feed and backfills
 `CalendarEvent.areaId`; `external-sync.ts` stamps `areaId` on imported events
 and prefers the area's floor plan, so the worker floor plan auto-switches.
@@ -846,15 +1325,46 @@ bin-packer keyed by `furnitureKey`). Admin editor at
 `GET /api/public/config` + `GET /api/public/availability` expose them to the
 Woo plugin; `POST /api/public/bookings` is the booking-only widget path.
 
-**Backup/export:** `GET /api/admin/backup` streams a tar.gz containing `data.json` (all
-venue-scoped models, active and soft-deleted) plus `uploads/` files. `GET /api/admin/seed-export`
-returns a SQL-like dump of active venue data for seeding new instances. Both exclude demo venue
-data and are admin-only.
+**Backup/restore (#296, built 2026-12).** `GET /api/admin/backup` returns a
+**JSON-only** export (`hospo-ops-backup-YYYY-MM-DD.json`; `?uploads=1` adds every
+file under `UPLOAD_PATH` recursively, base64, root-relative paths). There is no
+`pg_dump`/`tar`/`psql` dependency in the image — the Prisma JSON export is
+canonical, and an empty export returns a clear 500. `POST
+/api/admin/backup/restore` accepts JSON only: SQL is refused 422 (`SQL RESTORE
+NEEDS psql`); rows are added by id (the venue row updates), existing rows are not
+deleted, `String[]`/array columns restore as PostgreSQL arrays, uploads are
+written under `UPLOAD_PATH` with traversal/reserved-name guards, and
+table/upload failures are reported (`failed`/`skipped`) instead of silently
+dropped. The download sets `X-Backup-Failed-Tables` when a table could not be
+read and `Cache-Control: no-store`. `GET /api/admin/seed-export` is unchanged.
 
-**Customer database:** `/admin/ops?tab=customers` — searchable table by phone or name, detail
-popup with contact info and booking history per customer. This view still groups bookings by
-phone; the richer `Customer` model (see "Orders Rework — Phase 1") is used by orders, not yet
-by this page. Past bookings show status, date, party size, and tables.
+**Scheduled backups (#296 Phase 2, built 2026-12).** A global, ADMIN-only
+`BackupSettings` singleton (`id "global"`; disabled by default, `02:00`
+`DEFAULT_TIMEZONE`, keep 7, uploads off) drives a once-a-day internal-cron job
+that writes `backup-YYYY-MM-DD-HHmm.json` to `UPLOAD_PATH/backups` via a unique
+`.tmp` + atomic rename, records `lastRunAt/Status/Error/Path/Bytes/Warning`, and
+prunes older valid archives (never the newest) only after a successful write. The
+claim is a conditional `updateMany` (a scheduled run also requires a new local
+day; a `RUNNING` row older than 2 h is reclaimed), so restarts and second
+instances do not duplicate a day; a partial export stores a warning and still
+records OK. Routes: `GET/PUT /api/admin/backup/settings`, `POST
+/api/admin/backup/run` (409 BUSY, 500 FAILED), `GET /api/cron/backup`
+(`CRON_SECRET`). Settings → GENERAL → BACKUP & RESTORE has SCHEDULED BACKUPS
+(enable/time/uploads/keep, SAVE, BACK UP NOW, last status + partial-archive
+warning, VIEW IN FILES → BACKUPS). Dashboard ATTENTION shows a red `BACKUP
+FAILED` when enabled or the failure is <36 h, amber for stale (>36 h),
+never-run, or a stale `RUNNING`. `lastBytes` is clamped to the Int range. Phase 3
+(external/S3 destination) is deferred; README documents a host-level
+`rsync`/`restic`/`borg` hook on the uploads volume.
+
+**Customer database:** `/admin/ops?tab=customers` — the Customers hub (sub-tab
+label `CUSTOMERS`; id stays `bookings`) now reads **real `Customer` records**
+(orders, events, memberships and bookings linked via `Booking.customerId`),
+with batched counts, last activity, unified timeline, edit, MERGE INTO…,
+per-record UNLINK, HIDE/RESTORE and an UNLINKED BOOKINGS panel (LINK / CREATE);
+`PARKING MEMBERS` lives beside it. Bookings link to Customers on write and via
+the boot backfill `db:migrate-booking-customers`. See "Customers page on real
+Customer records" in the 2026-12-15/16 batch section.
 
 ### Events / BEO (Banquet Event Orders) — built 2026-08
 
@@ -926,6 +1436,217 @@ the same SAVE / CONVERT / PUSH / PDF actions, calling `/api/worker/events*`.
 (+ `[id]`), `beo-block-links`, `beo-references`, `services` (+ `[id]`). Public
 `events/[token]` + `/request`. Worker mirrors of the above under
 `/api/worker/events*` + `/api/worker/enquiries`.
+
+### Staff attendance events — RSVP + calendar invites (#131, built 2026-11)
+
+A **staff event** (staff get-together, training, briefing) is deliberately
+separate from the customer/BEO `Event` and from `Shift`/`OpenShift`. Accepting an
+invite **never** creates or changes a roster shift.
+
+**Models (3):** `StaffEvent` (`venueId`, title, description, location, `startsAt`,
+`endsAt`, `allDay`, `attendanceRequired`, `allowMaybe`, `requireDeclineReason`,
+optional `responseDeadline`, notes, `status DRAFT|PUBLISHED|CANCELLED`,
+`createdById`, `reminderSentAt`, soft delete), `StaffEventAudience`
+(`kind` = the shared `AudienceKind` DEPARTMENT/SECTION/POSITION + `targetId`),
+`StaffEventInvite` (`staffEventId` + `staffId` unique, `response PENDING|ACCEPTED|
+DECLINED|MAYBE`, `respondedAt`, `reason`, `reminderSentAt`, soft delete).
+`Notice.staffEventId` is a **unique nullable** link: one Notice per event.
+
+**Publishing is the delivery step.** Create/update materialises one
+`StaffEventInvite` per targeted active staff member via the pure
+`resolveStaffEventTargets` (audiences unioned with explicit invitees; no
+audiences and no explicit people = whole venue). A DRAFT stores invites but
+sends nothing. Publishing sets `PUBLISHED`, creates/updates the linked Notice —
+**pinned, IMPORTANT, `requiresAck: false`** (the RSVP is the acknowledgement)
+with `endsAt` = the event end, mirrors `StaffEventAudience` to `NoticeAudience`,
+and materialises invites. The worker notices route delivers a staff-event
+notice **only to people with a live invite**, so a whole-venue notice cannot
+leak an explicit-only invite.
+
+**Invites are snapshots of who was targeted at save/publish time.** A person
+hired *after* an event is published is **not** invited automatically: edit and
+re-save the event (or publish again) to materialise them. Every admin save
+re-materialises invites, including a DRAFT, so editing specific people is not
+deferred to publish.
+
+**Audience changes retain people.** Responded invites are never removed.
+When a manager saves a changed target set, PENDING invitees who are no longer in
+an audience or the explicit list are soft-deleted; leaving the explicit list
+unspecified on an API call derives it from the rows already present so
+historical clients do not drop people. Clearing **all** specific people on an
+audience-less event falls back to whole-venue targeting.
+
+**Responses.** Accept/Decline always; Maybe only when `allowMaybe`. The window
+is `responseDeadline`, else `endsAt`, else `startsAt`; staff can change their
+answer until it closes. `requireDeclineReason` makes a reason mandatory for
+DECLINE. **Dates are venue-local wall clock stored in UTC fields** (the roster
+convention), so window/notice comparisons use `wallClockNow(now, venue.timezone)`
+— never a real-UTC `new Date()` against a stored wall-clock deadline. All of this
+is pure in `lib/staff-events.ts` (`buildStaffEventFields`,
+`validateStaffEventResponse`, `wallClockNow`, `attendanceFor`,
+`resolveStaffEventTargets`, `buildStaffEventIcs`) and is re-validated
+server-side.
+
+**Worker UI.** `/w/notices` renders a first-class staff-event card
+(`StaffEventNoticeCard`) with the full details inline, large ACCEPT / DECLINE
+buttons (MAYBE only when allowed), the current answer, a change-until-deadline
+hint, reminder treatment and **ADD TO CALENDAR** once accepted. Opening
+**FULL DETAILS →** goes to `/w/staff-events/[id]` (same card, standalone).
+`/w/calendar` lists upcoming staff events with the person's response; admin
+`/admin/calendar` shows staff events as a separate `▲ STAFF EVENT` chip, its day
+modal lists them, and both calendars keep shifts/imported events untouched.
+
+**`.ics` invite.** `GET /api/worker/staff-events/[id]/ics` is worker-session and
+invite-checked; it emits title, times (all-day = DATE values with exclusive
+DTEND), location, description and organiser. Timestamps are **floating local**
+(no Z) because the stored values are venue wall clock. Accepting never writes a
+Shift.
+
+**Admin UI.** **Team & execution → Notices** gains a **STAFF EVENTS** tab
+(`StaffEventsPanel`): create/edit (title, description, location, date/times,
+all-day, required/optional, Maybe, decline reason, response deadline, notes,
+audiences + specific people), DRAFT/PUBLISHED, attendance counts
+(YES/NO/MAYBE/NO REPLY), a per-person attendance popup with decline reasons,
+**REMIND NO-REPLIES** (in-app only: stamps `reminderSentAt` on the event and
+every pending invite), delete, and **⬆ IMPORT FROM EMAIL**. Changing the
+audience later keeps existing invites so a response is never lost; PENDING
+invites for people no longer targeted are soft-deleted. No new sidebar entry —
+it lives in the existing Notices hub.
+
+**Import from email (#89 framework).** `lib/import/staff-event.ts` builds the
+copy-paste LLM prompt and tolerantly parses the answer (title, date, times,
+all-day, location, description, required/Maybe/decline flags, optional
+audience `DEPARTMENT:` / `SECTION:` / `POSITION:` name). `ImportModal` previews
+and inline-edits the row, matching an existing event by **title + date**.
+`GET/POST /api/admin/import/staff-events` resolves audience names against the
+venue and creates **DRAFT** events (never published automatically), reporting
+unknown audiences as warnings. Imported events are created with **no invite
+rows**: publishing materialises a known audience. An unrecognised or missing
+audience gets a loud `NOBODY WILL BE INVITED` warning and publish is blocked
+(`409 SET WHO IS INVITED BEFORE PUBLISHING`) until the manager sets an audience
+or specific people, so a typo can never invite the whole venue. One suggested
+audience per imported event is supported (`DEPARTMENT:`, `SECTION:` or
+`POSITION:` name); specific people and extra audiences can be added in the
+editor after import. The manager reviews the list and clicks PUBLISH.
+
+| Route | Methods | Purpose |
+|-------|---------|---------|
+| `/api/admin/staff-events` | GET, POST | List with attendance counts / create (publishes by default, `publish: false` = draft) |
+| `/api/admin/staff-events/[id]` | GET, PUT, DELETE | Detail + invites / edit + resync notice+invites / soft-delete event+notice+invites |
+| `/api/admin/staff-events/[id]/publish` | POST | Publish a draft, materialise invites, send the notice |
+| `/api/admin/staff-events/[id]/remind` | POST | Stamp `reminderSentAt` on the event and every pending invite |
+| `/api/worker/staff-events/[id]` | GET | Invited worker's event view |
+| `/api/worker/staff-events/[id]/respond` | POST | Accept/Decline/Maybe with server-side window + reason validation |
+| `/api/worker/staff-events/[id]/ics` | GET | Downloadable `.ics` for an invited worker |
+| `/api/admin/import/staff-events` | GET, POST | Import refs + existing events / create DRAFT events from reviewed rows |
+
+**Guards:** admin routes reuse `notices.notices.view` (GET) and
+`notices.notices.post` / `.delete` (writes), because the feature lives in the
+Notices hub; MANAGER is venue-locked. Worker routes use the worker JWT and the
+invite row, not a manager grant. **Deploy note:** additive schema only — let
+`prisma db push` create the three tables and the unique `Notice.staffEventId`
+column; no data migration is needed.
+
+**Worker notice management + response visibility (#268 PR 1, built 2026-12).**
+`Venue.noticeResponseVisibility Json?` (null = defaults) controls who can read
+response lists **in the worker app**: `noticeAcks` and `staffEventRsvps`, each
+ADMIN/MANAGER/STAFF (ADMIN always forced on; MANAGER on; STAFF off). It is a
+venue-level JSON setting (admin Notices hub → NOTICE RESPONSES), not a permission
+key. Worker notices gain manage mode (create/edit/delete) for
+`notices.notices.post`/`.delete`, an all-notices `?manage=1` list, venue-validated
+audiences, and generated staff-event notices are read-only (409). Response reads
+(`/api/worker/notices/[id]/acks`, `/api/worker/staff-events/[id]/attendance`, the
+invitee GET summary) are gated by the role visibility; the access helper is
+`lib/worker-notice-access.ts` (+ `.server.ts`), and `lib/notice-responses.ts`
+shares the applicable-staff resolver. The admin acks route now includes audiences
+and uses the same resolver, so `READ n/m` and the modal agree for
+section/position notices. **PR 2 (full staff-event management on the phone) is
+merged (#294, 2026-12-09) — see below.**
+
+**Worker staff-event management (#268 PR 2, built 2026-12).** The worker app can
+now create/edit/publish/remind/delete staff events from `/w/notices` → **STAFF
+EVENTS** (tab visible with `notices.notices.view`), with the phone-first editor
+(title, description, location, dates/times, all-day, required/Maybe/decline
+reason, response deadline, notes, audiences + specific people, PUBLISH & NOTIFY),
+an attendance list and per-person responses. Routes: `GET/POST
+/api/worker/staff-events`, `GET .../refs`, `GET .../[id]?manage=1`,
+`PUT`/`DELETE .../[id]`, `POST .../[id]/publish`, `POST .../[id]/remind` and
+`GET .../[id]/attendance`; every route forces the session venue and validates
+audiences/specific staff. Writes use the existing `notices.notices.*` grants
+(ADMIN always, unrestricted MANAGER, restricted MANAGER / STAFF only with the
+grant — deliberately stricter than older worker helpers); response visibility
+stays role-gated by `Venue.noticeResponseVisibility`. Deleting an event cascades
+its linked notice + invites; a generated staff-event notice still 409s `DELETE
+THE EVENT INSTEAD`; import-from-email and the attendance PDF stay admin-only. No
+schema change.
+
+### Calendar notifications (#269 Phase 0+1, built 2026-12)
+
+A **calendar notification** places a dated closure/activation/notice on the
+calendar **and** delivers it as a Notice. `CalendarNotification` wraps a `Notice`
+(`noticeId @unique`): the notice owns title/body/priority/pinned/requires-ack/
+audiences/recipients; the wrapper owns `kind`
+(`ACCESS_CLOSURE | ACTIVATION | NOTICE`), `startsAt`/`endsAt`, `allDay`,
+`location`, `visibility` (`EVERYONE | MANAGERS | ADMIN`) and an RRULE subset
+(`FREQ=DAILY|WEEKLY`, `INTERVAL`, `BYDAY`, `UNTIL`, `COUNT`). New guard key:
+`calendar.calendar.notify`. Create/update writes the notice + wrapper in one
+transaction. Targeting: **EVERYONE** keeps the notice's own audiences/recipients;
+**MANAGERS** resolves matching managers/admins into `NoticeRecipient` and writes
+**no NoticeAudience**; **ADMIN** resolves admins only; an empty manager/admin
+target is 422 (never whole-venue); explicit people win when no audience is set.
+`visibility: ADMIN` may only be authored by an ADMIN. Recurrence is expanded on
+read within the requested window (no materialised rows/cron); a date-only `UNTIL`
+is inclusive to end of day, and multi-day blocks repeat as blocks. The admin
+calendar shows a notification line + `+N`/REPEATS/legend; the worker calendar
+shows only applicable notifications (never ADMIN rows) with NEEDS GOT IT linking
+to Notices. A linked notice is managed from the calendar: the admin notices list
+shows a CALENDAR badge + OPEN IN CALENDAR, a generic notices PUT returns 409
+`MANAGE IN CALENDAR`, and deleting the notice cascades the wrapper.
+
+Phase 0 (no schema) extracted `lib/recurrence.ts` (iCal now delegates),
+`lib/swiftpos-sales.server.ts`, `lib/missed-tasks.ts` and
+`lib/roster-metrics.server.ts`. **Meetings (Phases 2–3) are built (see below);
+Phase 4 (`MeetingBlockDef`) is not shipped.** Deploy: additive `db push` only.
+
+### Manager meetings (#269 Phases 2–3, built 2026-12)
+
+Five additive models: `ManagerMeeting` (venue, title/description/location,
+startsAt/endsAt, allDay, `MeetingStatus SCHEDULED|COMPLETED|CANCELLED`,
+templateId?, minutes, createdBy, completedAt), `MeetingAttendee` (unique
+meeting+staff, `present`, note), `MeetingBlock` (`type String` library key, title,
+`config Json`, sortOrder — the `BeoBlock` pattern), `MeetingTemplate` (venueId null
+= built-in, `blocks Json`, `defaultAttendees Json`, duration, sortOrder) and
+`MeetingAction` (text, owner snapshot, dueDate, `MeetingActionStatus OPEN|DONE`,
+`taskId @unique`). `Task` gains only the back-relation; `CalendarNotification` is
+unchanged (meetings have their own calendar lane).
+
+Pure libs `lib/meeting-blocks.ts` (seven blocks `ATTENDEES/METRICS/AGENDA/
+DISCUSSION/NOTES/ACTIONS/CUSTOM_FIELDS`, normalisation, server-side permission
+stripping), `lib/meeting-metrics.ts` (snapshot shape, seven group defs, filter,
+per-group refresh merge, `CAPTURED` in the venue timezone) and
+`lib/meeting-actions.ts` (validation, overdue, task-field mapping); server halves
+`meeting-metrics.server.ts` (ROSTER, BUDGETED REVENUE, SWIFTPOS SALES, LOCAL
+ORDERS, BOOKINGS/COVERS, TASKS, TRAINING; SwiftPOS best-effort `UNAVAILABLE`,
+366-day window cap), `meetings.server.ts` and `meeting-templates.server.ts`.
+Metrics are **snapshotted at create** and on explicit REFRESH; every group is
+permission-stripped server-side (never CSS-hidden), and a refresh only updates
+groups the caller can access. `MAKE TASK` creates a one-off `Task` (due date
+required) in one transaction with a conditional `taskId` stamp (409 on a double
+click) and needs both `team.meetings.manage` and `execution.tasks.create`.
+
+UI: **Team & execution → Roster & Pay → MEETINGS** (`TEAM_TABS`; the tab is
+filtered before `resolveTab`, and a hidden URL falls back to STAFF);
+`MeetingsClient` (list/editor, blocks, templates, attendees, minutes, METRICS +
+REFRESH, actions, SAVE AS TEMPLATE), `MeetingTemplatesPanel` (CRUD/duplicate/
+reorder, built-ins read-only) and `MeetingActionsPanel`. The admin calendar gains
+a `meetings` lane only with `team.meetings.view`; the worker calendar shows
+attendee-only meetings read-only. Help: new `meetings` article +
+`team-roster-availability` legend.
+
+Guards `team.meetings.view|manage`; MANAGER venue-locked, ADMIN venue-access
+checked. Deploy: additive `db push` creates the five tables + two enums; the
+global `WEEKLY MANAGERS` built-in template is an idempotent seed row. **Phase 4
+(`MeetingBlockDef` / venue-authored field definitions) is not shipped.**
 
 ### Floor planner (Phase 1 + 2, built)
 To-scale venue layout editor using **PixiJS v7** canvas (migrated from Konva 2026-06 — Konva's
@@ -1105,13 +1826,18 @@ records. Available/pool
 counts are shown as badges (`3/5`). Canvas rubber-band selection works for setup items.
 
 **Room setups (photo-backed, built 2026-11).** A room setup is a `FloorPlanSetup`
-with presentation metadata — `roomName`, `guestCapacity`, `setupStyle` and
-`imageUrls String[]` — while the setup geometry stays the single table plan.
+with presentation metadata — `roomName`, `areaId`, `guestCapacity`, `setupStyle`
+and `imageUrls String[]` — while the setup geometry stays the single table plan.
 `lib/room-setup.ts` (pure) renders the label (`[ROOM] - 22PAX SIT DOWN`, falling
 back to the setup name), normalises the editor payload and sanitises photo URLs.
 The admin editor's `+ NEW SETUP` / `EDIT SETUP` open the shared
 `RoomSetupModal` (name, room, pax, style, notes, photos via `MultiImagePicker`)
 instead of the old `window.prompt`; the setup bar shows the label and thumbnails.
+**Events → ROOMS & PLANS** (`RoomsPanel` / `RoomSetupsPanel`) is the canonical
+home: TABLE PLANS embeds `FloorPlansClient`, ROOMS edits Areas + calendar feeds,
+and ROOM SETUPS is a venue-wide list (`GET /api/admin/floorplan-setups`) that
+links each setup to a room via `FloorPlanSetup.areaId` and edits presentation
+fields. `/admin/floorplan` and `/admin/settings?tab=floorplans` redirect there.
 Events carry `setupId` as before; the event header and the BEO `ROOM_SETUP` block
 render a `RoomSetupCard` (label, pax/style, photos, and a read-only
 `SetupPlanThumbnail` SVG of the linked layout). Customer share pages stay
@@ -1121,6 +1847,68 @@ Managers (ADMIN/MANAGER) can also edit a room setup from the worker floor plan:
 managers, saving through `PUT /api/worker/floorplan/setups/[id]` (venue-checked,
 presentation fields only; floor staff get 403). The worker session GET returns
 `role` so the UI can hide the write affordance.
+
+**Floor plan / room setup delete protection (#122, built 2026-12).** Deleting a
+`FloorPlan` or `FloorPlanSetup` that anything still resolves through is refused
+with **409 `{ error: 'IN USE', blockers: [{ kind, count, label, href }] }`** (the
+same contract as the inventory delete protection). `lib/floorplan-usage.ts`
+(pure) + `lib/floorplan-usage.server.ts` `findFloorPlanBlockers` /
+`findFloorPlanSetupBlockers` count live ROOM (`Area.floorPlanId`), CALENDAR_FEED,
+SAVED_LAYOUT (non-default live layouts), EVENT (`Event.setupId`), SERVICE
+(`Service.tablePlanSetupId`), BOOKING (`Booking.seatingSetupId` or a
+`BookingTable.setupItem` in the layout, excluding CANCELLED/NO_SHOW),
+EVENT_TEMPLATE (`BeoTemplate.defaultSetupId`) and MANUAL CALENDAR_EVENT
+(`floorPlanSlug`) references; soft-deleted parents never block. The plan's
+**default layout is excluded from the SAVED_LAYOUT blocker** (every opened plan
+owns one and it can never be deleted) but its references still block, and plan
+DELETE soft-deletes the plan, elements, section boundaries, live setups and their
+items/groups in one transaction. Plan DELETE now also enforces the venue check
+and 404s a missing plan; setup DELETE is plan-scoped and gets the same venue
+check. The shared `InUseBlockersModal` (OPEN links) is wired into
+`FloorPlansClient` and `FloorPlanEditor`; the `rooms-plans` help article covers
+it. No schema change. Follow-ups filed as #290–#292 (setup calendar-event refs,
+booking-generated calendar events, restore `isActive`).
+
+### Floor-plan delete blockers and restore (#290–#292, built 2026-12)
+
+Follow-ups from #122. A layout's pinned live `FloorPlanSetup.calendarEventId`
+now counts as a `CALENDAR_EVENT` deletion blocker (same kind/label/href; no UI
+change), and plan-level `findFloorPlanBlockers` dedupes it against MANUAL
+`floorPlanSlug` references in one `calendarEvent.findMany`, so an event
+reachable both ways counts once. The setup-level blocker counts its pinned
+event only while the event is live — a soft-deleted pin never blocks, because
+nothing clears the pin on event delete and a dead pin must not make a layout
+permanently undeletable. Additive `@@index([calendarEventId])`; `db push` only,
+no backfill. The pin can only come from the layouts API or the dormant Woo
+auto-seat path (no admin UI sends it), so a future pinning UI must clear the pin
+when its event is deleted; blockers count distinct events, not layouts.
+
+The slug-collision restore in `POST /api/admin/floorplan` is the precise
+inverse of delete: `isActive: true`, the `getAccessibleVenueIds` venue gate, and
+a transactional child revive keyed on the plan's shared delete stamp (elements,
+section boundaries, layouts, items, table groups). Rows deleted individually
+before the plan delete carry a different stamp and stay deleted. If the restored
+plan was the venue default and another live default exists it returns
+non-default; the incumbent is never demoted (the count runs inside the restore
+transaction). The response adds `restored: true` + `restoredLayouts`, and
+`FloorPlansClient` banners `RESTORED <NAME> — N SAVED LAYOUTS BACK` (or `— NO
+SAVED LAYOUTS MATCHED; A DEFAULT WAS CREATED`) and clears it on venue change or
+the next create. Older-format deletes match no cascade and fall back to a blank
+default. A restored plan is immediately `isActive` (it reappears on the worker
+floor plan); `Booking.seatingSetupId`/`BookingTable` rows re-resolve to the
+revived layout without re-seating. The explicit SHOW DELETED list + restore
+route remains deferred.
+
+Booking `DELETE` now also soft-deletes the booking's linked live MANUAL calendar
+event in the same transaction — only when no other live booking and no live
+`WooOrder` references it (order→booking conversion shares the event, so hiding
+it would take the kitchen's table numbers). The write is conditional (`source:
+'MANUAL'`, `deletedAt: null`), shares the booking's delete stamp, and booking
+restore revives the event in place (`deletedAt: { not: null }` only) — it is
+never regenerated, so manual edits (title/time/room) survive. Follow-ups: a
+pushed BEO `Event.calendarEventId` is not in the live-reference guard yet, and
+historical ghost events from older booking deletes are not backfilled. No schema
+change.
 
 **Magnetic Edge Snapping + auto-join:** When a `SetupItem` is dragged close to another
 same-furniture item, the canvas detects edge proximity (parallelism, distance, facing, overlap)
@@ -1248,8 +2036,8 @@ Full inventory management system: `InventoryCategory` (**20** built-in: 6 FOOD,
 quantity. `StocktakeRecord` + `StocktakeLineItem` for periodic stock counts.
 
 **Admin pages:** `/admin/ops?tab=inventory` (the `/admin/inventory` stub
-redirects) — `OpsClient` renders **INVENTORY · PANTRY BIBLE · STOCKTAKE** sub-tabs
-(`lib/hub-tabs.ts`). `InventoryClient` is a master-detail layout — left column
+redirects) — `OpsClient` renders **INVENTORY · RECIPES · MENU ITEMS · PANTRY BIBLE · STOCKTAKE**
+sub-tabs (`lib/hub-tabs.ts`). `InventoryClient` is a master-detail layout — left column
 (vertical CATEGORIES nav + INVENTORY SUMMARY tree), right column (item list with
 real AVAIL column + compact PROPERTIES form). Dynamic headers
 (`FURNITURE STOCK`/`STANDARD STOCK`) and buttons (`+ ADD TABLE`/`+ ADD ITEM`)
@@ -1260,6 +2048,44 @@ based on the selected category. Items can be edited (PUT) and duplicated, and
 **Stock-aware tracking:** `InventoryItem.totalQty` is the physical count of items
 owned. `GET /api/admin/inventory` returns `placedCount` (from
 `_count.elements`) so the UI computes `availableQty = totalQty - placedCount`.
+
+**Delete protection (#117).** `DELETE /api/admin/inventory/[id]` refuses to
+soft-delete or permanently purge an item that a live record still references. It
+returns **409** `{ error: 'IN USE', blockers: [{ kind, count, label, href }] }`
+instead of deleting; `label` is plain English ("Used in 2 recipes") and `href`
+is the admin page that owns the link. No override exists — the user removes the
+link and retries, or cancels. Blockers are counted by
+`lib/inventory-usage.server.ts` `findInventoryBlockers()` for: floor plan
+elements and setup placements (`ElementInventoryItem`, `SetupItem`), stocktakes
+(`StocktakeLineItem`), recipes (`RecipeLineItem`), task item links
+(`Task.linkedItemId`), product equipment links (`MenuItemInventoryItem`), POS
+serves (`MenuItemServe`), product option drawdowns (`MenuItemOptionChoice`),
+menu stock lines (`MenuMenuItem`), supplier codes and
+aliases (`SupplierItemCode`, `SupplierItemAlias`), purchasing history
+(`PurchaseOrderLine`, `SupplierInvoiceLine`, `SupplierPriceMovement`), deliveries
+(`DeliveryItem`) and furniture BOM children (`FurnitureBomItem`). Soft-deleted
+parents are ignored (a deleted stocktake/recipe/task is not "in use"); the
+owner's own child rows (storage locations, maintenance logs, a furniture item's
+own BOM) do not block. **A permanent purge (`?permanent=1`) calls the helper
+with `{ includeDeletedParents: true }`**, which counts every physical row — a
+soft-deleted supplier code/alias/price movement/delivery or stocktake line still
+carries a required FK, so ignoring it would let `inventoryItem.delete()` throw
+P2003. `DELETE /api/admin/furniture/[id]` uses the same helper (setup
+placements are the furniture-specific case) and returns the same 409 shape. The
+pure formatting/sorting helpers live in `lib/inventory-usage.ts`; the inventory
+UI shows the blockers in a modal (`ITEM IS STILL IN USE`) with an `OPEN →` link
+per row. Legacy `TableProfileItem`/`StepInventoryItem` rows are cascade-only and
+not treated as live usage.
+
+**Recipes vs Menu Items (built 2026-11).** They are separate authoring surfaces
+under Inventory & Stocktake. **RECIPES** (`RecipesClient`) is the prep/BOM
+editor only: ingredients, PANTRY BIBLE references, sub-recipes, yield,
+instructions. **MENU ITEMS** (`MenuItemsClient`) is the sold product: optional
+recipe attach (`recipeId` nullable), price, descriptions/image, allergens,
+SWIFT POS code via PRODUCT INFO, ITEM LINKS (serves/drawdown) and EQUIPMENT.
+`POST/PUT /api/admin/recipes` no longer create or update `MenuItem` rows;
+`POST /api/admin/menu-items` accepts `recipeId: null`. Old
+`/admin/recipes` and `/admin/menu-items` links redirect into the inventory tabs.
 
 **Worker page:** `/w/stocktake` — scrollable count list, submit IN_PROGRESS or
 COMPLETED. Dashboard stocktake card with pending count.
@@ -1320,11 +2146,10 @@ or deduction. `/api/admin/ingredient-references` GET/POST/DELETE (no PUT).
 Egg, Fish, Gluten, Hazelnut, Lupin, Macadamia, Milk, Mollusc, Oats, Peanut, Pecan, Pine nut,
 Pistachio, Rye, Sesame, Soy, Sulphites, Walnut, Wheat) managed via `AllergenPicker`
 component with grouped buttons (DAIRY, NUTS, GRAINS, etc.). Allergens are stored as
-comma-separated `dietaryInfo` on `MenuItem`. The `GET /api/admin/menu-items` endpoint
-resolves inherited allergens by walking the recursive recipe BOM — a menu item shows
-its own allergens PLUS any allergens from sub-recipes, with inherited ones locked (⚿)
-and showing the source recipe in a popup. The recipe editor has an ITEM LINKS /
-LINK TO MENU toggle; linked products show up as inherited allergen sources.
+comma-separated `dietaryInfo` on `MenuItem` and edited in the **MENU ITEMS** editor
+(Recipes are prep-only and do not carry allergens). Recipe-derived allergens are
+computed from the linked recipe's line items where shown; `AllergenPicker` accepts
+an `inherited` list so derived allergens render as locked.
 
 **Alternative suppliers:** `InventoryItem.alternativeSupplierIds Json` holds an
 ordered array of backup supplier UUIDs. `SupplierItemCode` links each supplier to
@@ -1364,6 +2189,264 @@ inventory deduction is still not built.
 Inventory Items tree in one query. `GET /api/admin/structure` extends with
 `floorPlan { tables, chairs, equip }` per section.
 
+### Delivery photo capture (#316, built 2026-12)
+
+A delivery can be photo-logged at the door and completed later at a desk.
+Additive `DeliveryCapture` (`venueId`, `staffId`, `capturedAt`, `supplierId?`,
+`supplierName?`, `note?`, `photoUrls String[]`, status
+`PENDING | COMPLETED | DISMISSED`, `deliveryId?`, `reviewedById/At`,
+`reviewNote?`, soft delete; indexes
+`(venueId,status)`, `(staffId,capturedAt)`, `(deliveryId)`) plus additive
+`Delivery.photoUrls String[]`. Worker `/w/deliveries` gains **📷 QUICK LOG**
+(`accept="image/*" capture="environment"`, up to 6 compressed photos, optional
+supplier/note) which creates a PENDING capture only — no `Delivery`, no
+temperature, no verdict and no `HsAlert`.
+
+Photos are stored privately under
+`UPLOAD_PATH/delivery-captures/<venueId>/<venue-local day>/` and served ONLY by
+session-gated routes (`/api/worker/delivery-captures/[id]/photos/[index]`,
+`/api/admin/delivery-captures/[id]/photos/[index]`,
+`/api/admin/deliveries/[id]/photos/[index]`) with
+`Cache-Control: private, no-store`; API payloads carry `photoCount`, never
+storage paths, and `/api/upload` is never used. Compliance → DELIVERIES shows a
+separate **PENDING CAPTURES** strip: **COMPLETE** opens the normal delivery form
+prefilled with the photos/supplier/date/note (an explicit `null` clears a
+prefill) and `POST /api/admin/deliveries` with `fromCaptureId` copies the photos
+onto `Delivery.photoUrls` and then conditionally claims the capture COMPLETED (a
+lost race is a 409 with the delivery rolled back) — verdicts/alerts are only
+written after that claim. **DISMISS** archives it with a mandatory reason (409 on
+a double review). Guards: worker session + venue; admin
+`compliance.deliveries.view` / `.create` (complete) / `.edit` (dismiss), MANAGER
+venue-locked. **Incidental fix:** `DeliveriesClient` now sends `venueId` on POST
+(the API always required it for non-MANAGER roles, so ADMIN creation previously
+400'd). Deploy: additive `prisma db push` only, no backfill.
+
+Follow-ups: COMPLETE scoping can mismatch (the deliveries POST uses
+`session.user.venueId` for MANAGER but `body.venueId` for ADMIN, while the
+GET/photo routes use the active-venue cookie — align on `resolveScopedVenueId`);
+create + items + claim are not one transaction (the claim rollback is a
+compensating soft delete); no server-side "at least one line" check (UI-only);
+`lib/file-usage.ts` does not track `delivery-captures/**` evidence, so the admin
+FILES delete is not blocked; HEIC is accepted and passes through uncompressed;
+small test gaps (admin `deliveries/[id]` GET/PUT shaping, the photos 404 path and
+capture-photo removal).
+
+### Food safety records, supplier certificates, proven methods, reports + MPI lookup (#398, built 2026-12)
+
+Additive schema (`prisma db push` only, no backfill): `FoodSafetyRecord` + `FoodSafetyRecordType` (33 SSS blanks incl. `ALLERGEN_CHECK`, `BILTONG_WEIGHT_LOSS_SETUP`, `BILTONG_BATCH`; `recordDate`/`recordTime`, `title`, `summary`, computed `result`, `isProof`, `notes`, `data Json?`, `recordedById/ByName`, optional links `methodId/supplierId/deliveryId/staffId/menuItemId/inventoryItemId`, `temperatureC`; indexes `(venueId, recordDate)`, `(venueId, type)`, `(methodId)`), `FoodSafetyMethod` + `FoodSafetyMethodType` (13 types, dish snapshot `menuItemName`), `SupplierCertificate` + `SupplierCertificateKind` (`sourceUrl String?`, private `filePath`/`fileName`), and `HsAlertKind.RECORD_FAIL` + nullable `HsAlert.recordId`. No seed changes.
+
+Pure brains: `lib/food-safety-records.ts` (field catalogue, 9 categories, normalisation, all critical-limit evaluators — fridge/freezer, cook 65/70/75, reheat, cool incl. sushi 15°C and time checks, rice pH, aw, acid pH, duck, transport, delivery note, calibration, sous-vide holding table, pest, checklists — summary, `needsAttention`; verdict stored on save), `lib/food-safety-methods.ts` (3 consecutive PASS proof runs → PROVEN, FAIL resets to 0/3, weekly batch check due after 7 days, failed batch check flags attention), `lib/supplier-certificates.ts` (expiry status/summary, PDF/JPG/PNG/WEBP 25 MB validation), `lib/food-safety-report.ts` + `food-safety-report.server.ts` (scopes `full|category|type|methods|suppliers`, default 90 venue-local days, max 366, per-section truncation, supplier section omitted without `ops.inventory.view`), `lib/food-safety-report-pdf.ts` (A4 multi-page jsPDF, venue/period/generated header, FAIL tint, page footer), `lib/mpi-register.ts` / `.server.ts` (Visualforce GET form + POST with keyword + `AJAXREQUEST=_viewRoot`, importer + FCP/NP row parsing, same-origin action check, 5-min cache, per-register failure isolation), `lib/mpi-recalls.ts` / `.server.ts` (recall anchor/heading parse + conservative token matching, 10-min cache), and `lib/import/food-safety.ts` (JSON/fenced/Markdown-table prompt+parser+match+ref resolver; duplicates and unknown refs skip; import only CREATE/SKIP).
+
+Routes: `/api/admin/food-safety/records` (+`[id]`), `/api/admin/food-safety/methods` (+`[id]`), `/api/admin/food-safety/report/pdf`, `/api/admin/food-safety/mpi-lookup`, `/api/admin/food-safety/recalls/check`, `/api/admin/supplier-certificates` (+`[id]`, `/attachment`, `/file`), `/api/admin/import/food-safety`. New permissions `compliance.records.view|create|edit|delete` (OWNER all, KITCHEN view/create/edit, H&S all four, FOH/BAR view). Supplier cert routes use `ops.inventory.view|edit`. Writes are MANAGER venue-locked; import POST uses `requireScopedVenueId`. FAIL record saves raise a best-effort WARNING `HsAlert(kind: RECORD_FAIL)`; import never raises alerts/notices. Supplier certificate files are private under `UPLOAD_PATH/supplier-certificates/<venueId>/<id>/`, served only by the session-gated file route (`?inline=1`, `Cache-Control: private, no-store`, content type from extension); replacing removes the old file, deleting keeps the file.
+
+UI: `COMPLIANCE_TABS` is now `tasks · deliveries · records · methods · certificates · alerts · loggers`. `FoodSafetyRecordsClient` (+ schema-driven `FoodSafetyRecordFormModal`, `RecallWatchPanel`) — filters category/type/date/result + `?methodId=`, live verdict, `+ ADD RECORD`, `⬆ IMPORT` via shared `ImportModal`, `⬇ FULL REPORT` + per-category PDFs (`download` anchors, no raw PDF navigation), RESOURCES links. `DeliveriesClient` adds `MANUAL NOTE` (locked `DELIVERY_NOTE` record). `ProvenMethodsClient` — attach dish, n/3 + PROVEN/DUE WEEKLY badge, `+ BATCH CHECK` pre-linked, HISTORY, PDF. `SupplierCertificatesPanel` / `SupplierCertificatesClient` — expiry status, filters, CRUD/upload/private view, supplier register summary, MPI lookup modal multi-select adding `FOOD_REGISTRATION` certs, PDF; embedded per supplier in `SuppliersClient`. Menu Items API attaches venue-scoped `foodSafetyMethods` (own + shared dish ids) and `MenuItemsClient` shows the compact badge/list. Docs updated: `README.md`, `NAVIGATION.md`, help `compliance` + new `food-safety-records` article.
+
+Deploy: additive `prisma db push` only. Follow-ups: `lib/file-usage.ts` does not track `supplier-certificates/**`; no worker records screen; no CSV/JSON export; no CRITICAL notice for record FAILs; import does not resolve recipes/recipe links; recalls parsing is heuristic and MPI lookup was not live-smoke-tested.
+
+### Stock ledger — preview only (#116 P0, built 2026-12)
+
+The ledger that will deduct stock from sales/orders. **P0 ships the models and a
+read-only preview — nothing posts stock.** Additive `StockPosting` (`venueId`,
+`source ORDER|SWIFTPOS_SALES|STOCKTAKE|RECEIPT|WASTE|MANUAL|REVERSAL`, optional
+`sourceId`, unique `idempotencyKey`, `status POSTED|REVERSED`, `postedById/At`,
+`reversesId` unique, soft delete), `StockMovement` (`postingId`,
+`inventoryItemId`, **signed Float** `qty`, `unit` snapshot, `balanceAfter`,
+timestamps) and `StockBalance` (`inventoryItemId @unique`, `qty`, `unit`,
+`lastPostingId`). `InventoryItem.totalQty` stays the furniture / physical-count
+field and is **never** decremented by a posting.
+
+`lib/stock-ledger.ts` (pure) owns the canonical unit (grams through the density /
+unit-weight bridge, else base units — the same rule as `explodeRecipe` /
+`canonicalQty`), `openingBalanceQty` (converts `totalQty` into that unit,
+`known: false` when it cannot be converted), the movement sign per source,
+aggregation, idempotency keys `stock:<venue>:<SOURCE>:<ref>` and the preview
+shape. `lib/stock-posting.ts` (pure) holds the warning rules and preview builder:
+furniture never deducted, shared products skipped (owner-venue stock),
+recipe-less products fall back only to an unambiguous single serve, negative
+stock warned not clamped, unknown opening balance reported.
+
+`GET /api/admin/stock-posting/preview?source=ORDER|SWIFTPOS_SALES|STOCKTAKE`
+(guard `ops.inventory.view`, venue-scoped, `no-store`) is the only route. Order
+content is exploded **live** (`explodeRecipe` plus
+`loadChoiceDrawdowns`/`mergeDrawdown`) — **never** from
+`WooOrderItem.explodedIngredients` — and the balance comes from `StockBalance`
+when a row exists, else the converted `totalQty`. A stocktake delta converts the
+Int count through `openingBalanceQty` before comparing and skips the line when
+the opening balance is unknown; a partial/truncated SwiftPOS report raises
+`INCOMPLETE_SALES`. UI: Inventory → **STOCK PREVIEW**
+(`StockPostingPreviewDrawer`) — preview only, no POST/apply action.
+
+**P0 boundaries (deliberate):** no writer, posting or reversal route and **no
+writes at all** (`totalQty` untouched); `/api/admin/inventory/reconcile` still
+tallies the stored `explodedIngredients` blob; `lib/inventory-usage.server.ts`
+does not count `StockMovement` rows; no `ops.inventory.movements`/`.adjust` keys;
+stocktake counts are still Int; negative stock is warned, never clamped. Deploy:
+additive `prisma db push` only, no backfill.
+
+P1+ stays gated on the decision list: the trigger point (FINALISED / COMPLETED /
+PAID), the double-count rule (ORDER xor SWIFTPOS_SALES per venue), the
+negative-stock policy, refunds/voids, who may reverse, the opening-balance seed,
+the recipe-less fallback, and whether unresolved lines post what resolves or
+block the whole order.
+
+### Purchasing (purchase orders, supplier invoices, 3-way match, price movements)
+
+Phase 1 of #105. **New, additive models:** `PurchaseOrder` (+ `PurchaseOrderLine`
+with `receivedQty`), `SupplierInvoice` (+ `SupplierInvoiceLine` with
+`matchStatus UNMATCHED | MATCHED | VARIANCE` and optional PO/receipt links),
+`SupplierItemAlias` (normalised line text → item — the learned recognition
+memory), `SupplierInvoiceTemplate` (versioned `config Json`,
+`status DRAFT | ACTIVE`, `sampleFingerprint`) and `SupplierPriceMovement`
+(old/new/delta/percent, `acknowledgedAt`). `Delivery` / `DeliveryItem` gained
+optional `purchaseOrderId` / `purchaseOrderLineId` / `invoiceId`, so a goods
+receipt is the existing H&S record, linked. `SupplierItemCode` is now live
+(SKU → inventory item + purchase price). Tables are additive (`db push`).
+
+**Pure libs** (Prisma-free, Vitest): `lib/purchasing.ts` (PO totals incl. 15%
+GST, status transitions, partial-receipt maths), `lib/invoice-import.ts`
+(deterministic anchor/column/date parser + template validation + LEARN prompt),
+`lib/invoice-match.ts` (SKU → alias → fuzzy → NEW, plus qty/price variance),
+`lib/supplier-template.ts` (config normalise/version/fingerprint),
+`lib/price-movements.ts` (delta/percent/severity) and `lib/purchasing-api.ts`
+(venue resolution, money helpers). `lib/pdf-text.server.ts` extracts PDF text
+server-side (`pdfjs-dist`); scanned PDFs are out of scope.
+
+**Flow.** Create PO → SEND (DRAFT only) → RECEIVE (full or partial). A receipt
+creates the `Delivery` / `DeliveryItem` rows, applies each received price to
+`InventoryItem.costPrice` / `SupplierItemCode.purchasePrice`, and writes a
+`SupplierPriceMovement` for every change (an alert is raised on any change —
+default is any change). Invoices never change prices; they only flag variance.
+
+**Invoice import is fully offline.** Pick a supplier + an ACTIVE template, feed
+a digital PDF (text extracted server-side) or pasted text → **preview** (header,
+lines, per-line item match, issues) → **commit**. Matching runs
+`SupplierItemCode.supplierSku` → `SupplierItemAlias` →
+`lib/import/similarity` fuzzy → NEW. An unmatched line is never dropped: it
+stays in the payload with `inventoryItemId: null` and commits as `UNMATCHED`.
+Commit upserts confirmed `SupplierItemCode` / `SupplierItemAlias` rows (so repeat
+imports need no manual matching), links PO lines, and sets the invoice status
+MATCHED / VARIANCE / PENDING_MATCH. A duplicate supplier invoice number is 409.
+
+**Template learning is copy-paste, never at import time.** `LEARN TEMPLATE`
+posts a sample to `/supplier-templates/learn-prompt`, which returns a markdown
+prompt to paste into an external LLM; the JSON it returns is validated and saved
+as a new version. Import time never calls an LLM and needs no network.
+
+**UI.** Ops → Inventory → **PURCHASING** (`PurchaseOrdersClient`) and
+**INVOICES** (`SupplierInvoicesClient`); both tabs render `PriceMovementsPanel`.
+Settings → **SUPPLIERS** gains `SupplierPurchasingPanel` (SKUs, aliases,
+templates) under the selected supplier.
+
+**Routes** (guards `ops.purchasing.view | create | edit | delete | approve`;
+MANAGER venue-locked, ADMIN across accessible venues):
+`/api/admin/purchase-orders` (+ `/[id]`, `/[id]/send`, `/[id]/receive`),
+`/api/admin/supplier-invoices` (+ `/[id]`, `/import`, `/import/commit`),
+`/api/admin/supplier-templates` (+ `/[id]`, `/[id]/test`, `/learn-prompt`),
+`/api/admin/supplier-item-codes` (+ `/[id]`),
+`/api/admin/supplier-aliases` (+ `/[id]`) and
+`/api/admin/price-movements` (+ `/[id]`).
+
+**Tests:** `lib/purchasing.test.ts`, `invoice-import.test.ts`,
+`invoice-match.test.ts`, `supplier-template.test.ts`, `price-movements.test.ts`,
+`pdf-text.test.ts`, route tests (`purchase-orders/[id]/receive`,
+`supplier-invoices/import/commit`) and component tests
+`InvoiceImportModal.test.tsx` / `PurchaseOrdersClient.test.tsx`.
+
+**Deferred:** OCR / scanned PDFs, accounting ledger / payment runs, spend
+reports and price-history reporting (Phase 2), and automatic stock deduction
+(not built anywhere).
+
+### Supplier-document automation — Phases A, B, D1 + E1 (built 2026-12)
+
+The foundation for the plan/approve/apply supplier-document automation in #231.
+**Phases A, B, D1 and E1 are shipped** — the durable change-set/audit model and
+UI shell (A), the Vaultwarden secret broker (B), per-change approval (D1) and a
+verified apply for invoice creates (E1). **No browser, adapter or rules engine
+yet** (Phases C/F and E2 remain gated).
+
+**Models (additive).** `AutomationJob` (venue, name, description, status
+`DRAFT|ACTIVE|PAUSED`, `scope` restricted to `{ from?, to? }`, soft delete),
+`AutomationJobRun`,
+`AutomationChangeSet` (status, summary, soft delete),
+`AutomationChange` (target kind `SUPPLIER_INVOICE | DELIVERY | INVENTORY_PRICE |
+INVENTORY_STOCK | PURCHASE_ORDER`, action `CREATE | UPDATE | ADJUST`, before/after
+JSON, exception/status, nullable `parentChangeId` for later children),
+`AutomationAuditEvent` (append-only, **no `deletedAt`** by design) and
+`AutomationRecordClaim` (unique `[venueId, lockKey]`, soft delete/reclaimable;
+keys like `invoice:<supplierId>:<number>`, `invoice:<id>`, `delivery:<id>`,
+`inventory:<id>`). Pure brains: `lib/automation/change-set.ts` (diff, transitions,
+parent/child grouping incl. depth>1, partial-approval plan), `audit.ts`
+(redaction, newest-first) and `lock.ts` (claim planning).
+
+**Permissions + UI.** `ops.automation.view | create | run | approve` (OWNER
+inherits; `approve` gates the approval route and `run` + `ops.purchasing.edit`
+gate apply). Ops → Inventory gains an **AUTOMATION** sub-tab: jobs → runs →
+change sets (parent/child rows, before/after, exceptions) → audit drawer;
+read-only except job create/edit, approval and apply. The manual invoice
+import preview can be stored with **SAVE AS CHANGE SET** (`from-import`,
+`ops.automation.create`): it writes only the change set + one `SUPPLIER_INVOICE`
+CREATE change (plus a `POSSIBLE_DUPLICATE` exception when the same supplier+number
+already exists) and **never creates or modifies an invoice, item code, alias,
+stock or delivery**. The manual COMMIT path is unchanged.
+
+**Secret broker (Phase B).** `lib/automation/secret-broker.ts` is the pure
+`SecretBroker` contract (`vaultwarden://item/<id|name>` refs, typed errors,
+redaction); `vaultwarden.server.ts` drives the pinned `bw` CLI
+(`login --apikey` → `unlock --passwordenv` → `get item` → `lock` in `finally`,
+fresh appdata dir, in-memory session only, 20 s timeout, serialised, fail closed).
+`AUTOMATION_SECRET_BROKER=none|vaultwarden` (default none) plus
+`VAULTWARDEN_URL`/`BW_CLIENTID`/`BW_CLIENTSECRET`/`BW_PASSWORD`; an optional
+`docker-compose.vaultwarden.yml` stack (pinned, signups off, hashed admin token,
+internal network, no published port) is documented with TLS/backups/warnings.
+`POST /api/admin/automation/secret-broker/test` and `GET .../status` are
+ADMIN-only, metadata-only and `no-store`; `lastError` is per-process. Name lookups
+cover the personal vault only (organisation items need the item id). The image
+installs the pinned `bw` CLI; the dev image does not. **Deploy:** additive
+`db push`; the Alpine CLI install is proven by the image build (`bw --version`
+fails loudly), not by `check.ps1`.
+
+### Approval and verified apply (#231 D1+E1, built 2026-12)
+
+**D1 — approve/reject.** `POST /api/admin/automation/change-sets/[id]/approve`
+(`ops.automation.approve`, MANAGER venue-locked) drives the existing pure
+`planChangeApproval` / `deriveApprovalStatus` through
+`lib/automation/approval.server.ts`: it accepts only `PENDING_APPROVAL` (409
+otherwise), 422s an exception row, a child without its approved parent, an
+overlap or an empty batch, 404s cross-venue, writes APPROVED/REJECTED per change
+with the actor + timestamp, the set status, and one audit event per decision plus
+a set-level event. `AutomationClient` adds include toggles (exceptions and
+unsettled parents disabled, the safe batch preselected), a decision note, APPROVE
+SELECTED / REJECT SET confirmation, inline errors and a read-only settled state.
+
+**E1 — verified apply.** The manual invoice commit is extracted into
+**`apps/web/lib/automation/supplier-invoice-commit.server.ts`** (inside
+`lib/automation`, not at `lib/` root); the manual import/commit route is a thin
+caller and its existing tests — including zero inventory writes — stay green.
+`lib/automation/verify.ts` (pure) re-reads the target and compares the approved
+`afterJson`; invoice lines are an **unordered multiset** (canonical per-line key
+plus multiset counts, 2dp money, per-field diagnostics) because every line shares
+the transaction `createdAt` and Postgres order is not stable.
+`lib/automation/apply.server.ts` applies only `APPROVED`/`PARTIALLY_APPROVED`
+sets and APPROVED `SUPPLIER_INVOICE` CREATE roots: claim via `planClaim`, one
+transaction per invoice group, re-read + verify, `APPLIED`/`FAILED`, continue the
+other groups, adopt a matching existing invoice idempotently (external key +
+unique invoice number; P2002 handled), and never retry a verification mismatch.
+`POST /api/admin/automation/change-sets/[id]/apply` requires **both**
+`ops.automation.run` and `ops.purchasing.edit`. `AutomationClient` adds the apply
+confirmation and APPLIED/FAILED badges. No schema change, no env var.
+
+Follow-ups: approved non-root/child changes are silently unapplied (E1 applies
+approved invoice roots only); a partial approval strands the remaining `PENDING`
+rows because D1 then only accepts `PENDING_APPROVAL`; a thrown write is terminal
+(`FAILED`, no retry path); rejections carry no per-row actor/timestamp
+(`AutomationChange` has `approvedAt/ById` only — attribution lives in
+`AutomationAuditEvent`); claims keep the Phase A 120-minute TTL with no stale
+sweep, so a crash mid-apply blocks re-apply until expiry; structured apply
+failures (`errorCode`/`mismatches`) are not surfaced in the UI; grant-venue vs
+write-venue remains the pre-existing pattern (`guardAccess` active-venue cookie
+vs `resolvePurchasingVenue`); and a line comparison is vacuous when the approved
+lines share no recognised field (every key `[]`, compared only by count).
+
 ### SwiftPOS integration (sales + staff sync + menu links + dockets, 2026-10)
 `Venue.swiftPosBaseUrl` + `MenuItem.swiftPosId` (SwiftPOS `Inventory_Code`).
 For a local Docker stack, point the venue at the host-published SwiftDOSnet
@@ -1379,9 +2462,9 @@ clerks/medias/print groups), `/api/products` (paged product master) and
 turns sales into drawdown — MADE serves go through `explodeRecipe`,
 pour/bottle via `canonicalQty` — and reports variance vs on-hand for BASE items.
 **Read-only report; nothing mutates stock** (auto-deduct not built). Admin UI at
-Settings → SWIFT POS (`SwiftPosSalesClient`, **SALES / STAFF SYNC / MENU LINKS**
-sub-tabs); route `GET /api/admin/swiftpos/sales[?drawdown=1]` (guard
-`ops.inventory.view`).
+Settings → SWIFT POS (`SwiftPosSalesClient`, **SALES / COVERS / STAFF SYNC /
+MENU LINKS / MEMBERS** sub-tabs); route `GET /api/admin/swiftpos/sales[?drawdown=1]`
+(guard `ops.inventory.view`).
 
 **Staff sync** (`2026-10-22`) pulls SwiftPOS clerks from SwiftDOSnet
 `GET /api/lookups` and links them to venue staff via `Staff.swiftPosId`.
@@ -1428,19 +2511,532 @@ local product already holds the code).
 minutes)` builds **unzoned venue-local** `YYYY-MM-DD HH:mm` strings (the feed's
 timestamps are unzoned wall-clock, so they are never `new Date()`-parsed).
 `KitchenDocketsClient` lives at `/admin/ops?tab=orders&sub=dockets` (`DOCKETS`
-tab in `OPS_SUB_TABS.orders`, no sidebar entry), polls every 30 s while visible,
-pauses when the tab is hidden, and offers 30 / 60 / 120 min / ALL LINES windows.
-Route: `GET /api/admin/swiftpos/dockets?venueId=&minutes=` (guard
-`orders.orders.view`; default 60; 400 when not connected, 502 with the
-SwiftDOSnet problem `detail`/`title`).
+tab in `OPS_SUB_TABS.orders`, no sidebar entry), polls every
+`swiftPosDocketRefreshSeconds` (default 5 s via `useLiveRefresh`, server-cached
+~4 s) while visible, pauses when the tab is hidden, and offers 30 / 60 / 120
+min / ALL LINES windows. Route: `GET /api/admin/swiftpos/dockets?venueId=&minutes=`
+(guard `orders.orders.view`; default 60; additive `freshness`/`refreshSeconds`/
+`fetchedAt`/`cached`; 400 when not connected, 502 with the SwiftDOSnet problem
+`detail`/`title`). Freshness badges, the configurable refresh setting and the
+shared route cache are in the 2026-12-15/16 batch section.
 
+**Contract, identity + URL hardening (Phase 1 of #221, built 2026-11).** HHH
+only ever connects HTTP to SwiftDOSnet — **never** to the real SQL Server. The
+venue URL accepts `http`/`https` only and rejects `sqlserver:` / `mssql:` /
+`tcp:` / `file:`, userinfo and ports 1433/1434 (`PUT /api/admin/venues/[id]`
+returns 422). `/api/version` reports identity (`{ service: "SwiftDOSNet",
+apiVersion: "1", authMode: "none" | "token" }`); the service name is matched
+case-insensitively, the result is cached for 5 minutes, and the guard sits on
+sales, staff, menu-links and dockets. `MISSING` is amber and data proceeds (the
+AUTH NONE stage); `MISMATCH` or an unsupported `authMode` is a 409 that fails
+closed, and `authMode: token` while HHH is AUTH NONE short-circuits with `AUTH
+REQUIRED — TOKEN NOT CONFIGURED`. `GET/POST /api/admin/swiftpos/health` checks
+identity + `/api/lookups` only (`/api/diagnostics` is **never** part of the
+contract); `Venue.swiftPosLastCheckAt` / `swiftPosLastCheckOk` /
+`swiftPosLastCheck Json?` cache the snapshot (additive, no backfill), it is
+cleared when the normalised URL changes, and the POST force-refreshes the
+identity cache. The sales route uses `resolveScopedVenueId`, validates
+`YYYY-MM-DD` and from/to, and reports duplicate `swiftPosId` codes as
+`duplicates`/`ambiguous` — it never silently picks a product, and drawdown
+reports the ambiguity. Setup is documented in `SOP-SWIFTPOS.md` (README/MENUS
+updated). PR 5 (the Bearer auth client) is merged (#289, 2026-12-09). The joint
+Stage 2 live smoke test passed 2026-12-09 over **Tailscale**; #308, #314 and
+#221 are closed, and PR 4's WireGuard/SSH design is superseded by the
+`SOP-SWIFTPOS.md` §8 Tailscale onboarding + API-only filter runbook. Cloudflare
+stays prohibited. Vendor USB kit/wizard work is tracked at
+Smartcile/SwiftDOSnet#42 / #61 / #62. See "SwiftPOS transport + onboarding" in
+the 2026-12-15/16 batch section.
+
+**Bearer auth client (PR 5 of #221, built 2026-12).** SwiftDOSnet v1 token mode
+is now consumed end-to-end. Additive schema: `enum SwiftPosAuthMode { NONE TOKEN }`,
+`Venue.swiftPosAuthMode @default(NONE)` and `Venue.swiftPosAuthToken String?`,
+stored AES-256-GCM-encrypted via `lib/secret-encryption.server.ts` (an
+undecryptable/rotated-key token reads as "not configured"). One
+`SwiftPosConnection { baseUrl, authMode, authToken }` injects
+`Authorization: Bearer` on every call (version/health/status, lookups, products,
+sales, dockets); the token never appears in URLs, logs, errors or API responses.
+`/api/version` stays unauthenticated; the identity handshake reconciles the
+vendor's `authMode` with HHH's saved token (token + token = OK, token + no token
+= AUTH_REQUIRED, none = OK) and the 5-minute cache is fingerprinted by mode + a
+SHA-256 token prefix so a save misses it. 401 `AUTH_REQUIRED`/`AUTH_INVALID` and
+403 `SCOPE_DENIED` surface as **`AUTH FAILED — CHECK THE SWIFTPOS TOKEN`** on
+health/sales/staff/menu-links/dockets; dockets pause their poll until a
+successful refresh. Settings → SWIFT POS adds AUTH MODE + a write-only token
+field (`****1234` hint; blank keeps; CLEAR TOKEN also sets NONE); rotation is
+documented in `SOP-SWIFTPOS.md` §5 (`hhh-a`/`hhh-b`; HHH stores one). Deploy:
+additive `db push`; existing venues stay `NONE`; rotating
+`PARKING_SECRET_KEY`/`NEXTAUTH_SECRET` invalidates stored tokens (set a new one).
+
+
+**SwiftPOS health + docket hardening (#255, #256, built 2026-12).**
+`lib/swiftpos-connection.ts` `summariseHealthProbe` now parses the pinned v1
+`/api/health` shape - top-level `ok`, `sources[].state`, `watermarkAt` and
+`lastSuccess.finishedAt` - instead of scanning for `lastSyncAt`.
+`SwiftPosHealthDetail` gains optional `ok` / `degraded` / `unreadable`; cached
+snapshots without them keep the old path. `HEALTH: OK` is shown only when the
+vendor is not degraded; a stale or unknown expected source renders
+`HEALTH: ATTENTION - <SOURCE> <STATE>` and an all-unreadable set renders
+`HEALTH: UNAVAILABLE - <SOURCE> UNREADABLE`. `swiftPosHealthTone` makes a
+reachable-but-degraded link amber (`ATTENTION`); all sources unreadable is red
+`DATA UNAVAILABLE` while identity is OK. `running` counts as healthy, and the
+`/api/status?limit=1` fallback is unchanged. `lib/swiftpos-dockets.ts` drops
+`quantity < 0` reversal lines (counted in the additive `hiddenReversals`, shown
+as `N REVERSAL(S) HIDDEN` on the dockets header) and drops a docket left with no
+lines; zero-qty/instruction lines are kept. The dashboard ATTENTION widget
+remains connectivity-based for link warnings (the `DATA_HEALTH` / `LIVE_DOCKETS`
+widgets and the SwiftPOS sales-pull line landed in the 2026-12 batch). Vendor
+companions merged in SwiftDOSnet:
+#37 covers projection order, #38 negative-quantity docket filter, #40 additive
+`degraded` on `/api/health`; #39 documents that mirror-snapshot lookups can
+differ from live SQL.
+
+### Live kitchen dockets KVS — table-0 sales, line states, dietary (#396, built 2026-12)
+
+`GET /api/admin/swiftpos/dockets` (guard `orders.orders.view`) is now a dual-feed KVS board. `dockets` stays the open-table array from SwiftDOSnet `GET /api/table-tracking/kitchen-dockets`; additive `straightDockets` holds completed table-0 / straight sales from `GET /api/table-tracking/paid-dockets` (paged 100/page to a bounded cap, `truncated` reported, query sends only `from`/`to`/`limit`/`page` — never `includeCleared`, `/clear` or `/restore`). `minutes=0` (ALL LINES) caps paid receipts to a rolling 24 h (venue-local) while open-table dockets stay all open. Straight tickets normalise to the same client shape with `source: STRAIGHT` and are labelled `COUNTER / TAKEAWAY` (never `TABLE 0`); the parser accepts camel/Pascal (bare-array fallback) and drops refunds/negative-qty lines. Paid source **fails soft** (404/500/auth → open dockets still render, `straight.available: false` + `straight.error`, board shows `STRAIGHT SALES UNAVAILABLE`). **Contract gap:** `paid-dockets` is currently excluded from the SwiftDOSnet v1 contract §11; the interim shape is pinned by paired issue Smartcile/SwiftDOSnet#63 — update the parser if that contract PR changes the envelope/lines.
+
+**Line states (HHH-local only).** Additive model `SwiftPosDocketLineState` (`venueId`, `source` `OPEN_TABLE|STRAIGHT`, `transactionId`, `lineKey` — all strings, vendor txn ids are 64-bit; `lineKey` = open `detailId` or paid `lineCounter`; `status` reuses `KitchenStatus` `PENDING/COOKING/READY/SERVED`, `statusAt`, plain `statusById` attribution, soft delete; `@@unique([venueId, source, transactionId, lineKey])` spans deleted rows so upsert/revive works; indexes `(venueId, source, transactionId)` and `(venueId, updatedAt)`). New `PATCH /api/admin/swiftpos/dockets/status` (guard `orders.orders.status`, MANAGER venue-locked via `requireScopedVenueId`; reads stay `orders.orders.view`) validates source/transactionId/lineKey/status, is a no-op when the status is unchanged (keeps timestamp/actor), and soft-deletes on `PENDING` (undo). States are merged **after** the ~4 s vendor cache so a bump lands on the next 5 s poll. A straight ticket hides once every dish line is `SERVED` (instructions ignored); open-table tickets stay visible and show DONE on the ticket filter. Nothing is posted to SwiftPOS; stock deduction stays separate (#116).
+
+**Dietary/allergen map.** Pure `lib/docket-dietary.ts` + `lib/docket-dietary.server.ts` batch-load live local venue `MenuItem` rows matched on `swiftPosId` (trim, case-insensitive), union `dietaryInfo` (`parseAllergens`) with recipe-derived allergens (`inheritedAllergensFromRecipe`) across duplicate codes, and skip deleted items; unknown/unlinked codes stay neutral. Route adds an additive `dietary` map.
+
+**KVS UI.** `KitchenDocketsClient` keeps the #312 freshness badge, refresh setting and 5 s `useLiveRefresh`, and adds per-line COOK/READY/SERVED buttons (optimistic write with rollback + error, who/when, waiting age via `lib/kitchen-status.ts`), ALL/OPEN/DONE ticket filter, station/print-group filter (blank = UNSTATIONED), ticket age from the wall-clock anchor (`opened`; paid falls back to `opened`→`saleCompleted`), allergen chips, indented instruction lines with no status buttons, and unavailable/truncated notices. `canUpdate` hides the status controls when the viewer lacks `orders.orders.status`. Docs updated: `MENUS.md`, `SOP-SWIFTPOS.md`, `README.md`, `NAVIGATION.md`, help article `ops-orders-bookings`. **Deploy:** additive `prisma db push` only (one new table reusing `KitchenStatus`); no backfill or migration script.
+
+### SwiftPOS staff clocks in the Clocks tab (#397, built 2026-12)
+
+- **Schema (additive, `prisma db push` only, no backfill):** `ClockSource` gains `SWIFTPOS`; `TimeClock.swiftPosClockId String?` stores the vendor identity (`ClockingGUID`, fallback vendor `ID`) with `@@unique([venueId, swiftPosClockId])`.
+- **Vendor dependency:** Smartcile/SwiftDOSnet#64 adds `GET /api/timeclock?from=&to=` (live Touch open clocks + committed main-DB rows with `clockingGuid`/`id`). `fetchTimeClock` in `lib/swiftpos.server.ts` uses the shared connection/auth stack. HHH reads tolerantly and fails soft until live (vendor 404 → 502 `SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS SWIFTDOSNET BUILD`; Clocks tab shows UNAVAILABLE / NOT CONNECTED / AUTH FAILED without breaking local clocks).
+- **Pure brain — `lib/swiftpos-timeclock.ts`:** tolerant camel/Pascal parse, unzoned wall-clock → venue-local via `zonedTimeToUtc`, break pairs → unpaid minutes via `classifyBreakMinutes`, live+committed merge/dedupe, range validation (cap 366 days), clerk↔staff matching on trimmed uppercase `Staff.swiftPosId` (duplicate = AMBIGUOUS, never silently picked), unmatched/missing-clerk list, and `planTimeClockImport`.
+- **Server — `lib/swiftpos-timeclock.server.ts` + `GET /api/admin/swiftpos/timeclock`** (guard `team.clocks.view`, `requireScopedVenueId`, connection + identity guard before the 15 s fingerprint-keyed `swiftPosTimeClockCache`, `?refresh=1` bypass, `no-store`). Returns `live` Touch open clocks (read-only), `unmatchedClerks`, `liveTruncated`, `touch` state, and imports closed committed rows after the cache: new rows `source: SWIFTPOS`, `approvalStatus: PENDING`; existing PENDING rows update in place (clockOut/breaks/note) only without a manager `TimeClockEdit`; APPROVED/REJECTED/soft-deleted/edited rows are skipped and reported; still-open committed rows wait for `ClockOff` (reported pending); concurrent-create `P2002` tolerated. Never writes to SwiftPOS; payroll/approval untouched.
+- **UI — `ClocksClient`:** **SWIFTPOS CLOCKS** strip with read-only **ON SHIFT NOW (SWIFTPOS)** (clock-on, elapsed, location/role, break state, `LIVE`/`SNAPSHOT — NOT LIVE`), **UNMATCHED CLERKS** strip with STAFF SYNC shortcut (`/admin/settings?tab=swiftpos`), `ALL / HOSPO / SWIFTPOS` filter and `SWIFTPOS` badge on imported rows, soft POS error notices, empty copy `NO LIVE CLOCKS — COMMIT IN TOUCH (POS KEY #145)`. Imported rows render from local `TimeClock` and stay editable/approvable.
+- **Venue-local day fix:** `GET /api/admin/timeclock` now interprets `YYYY-MM-DD` `from`/`to` bounds in the venue timezone (`zonedTimeToUtc`) so imported early-morning NZ clocks appear under the right local day; `ClocksClient` opens on `localDayKey()`. Explicit timestamp bounds unchanged.
+- **Docs/help:** `SOP-SWIFTPOS.md`, `README.md`, `NAVIGATION.md` and the `team-roster-availability` help article updated. Tests: `lib/swiftpos-timeclock.test.ts`, `lib/swiftpos.server.test.ts`, `app/api/admin/swiftpos/timeclock/route.test.ts`, `app/api/admin/timeclock/route.test.ts`, `ClocksClient.test.tsx`.
+
+### Guest parking (Scan2Pay) — optional, OFF by default (built 2026-11)
+
+Registers a guest's number plate with the Scan2Pay carpark so they get the
+**free 90-minute** window instead of the 15-minute grace. The integration is
+**disabled and invisible by default** so a FOSS install cannot accidentally use
+it: nothing is shown to workers and no outbound traffic is sent until an admin
+saves a `scan2pay.nz` carpark URL and enables it in **Settings → FTP →
+90 MINUTE CAR PARK**.
+
+- **Config** — `ParkingConfig` (one per venue, `@@unique([venueId])`):
+  `enabled`, `entryUrl` (the `…/Parking/Scan?carparkId=…` URL — the only input),
+  derived `carparkId`/`carparkName`, `durationMinutes` (default 90),
+  `healthCheckMode READINESS|FULL|OFF`, `healthPlate` (default `STELLA`) and the
+  cached `lastCheckAt/lastCheckOk/lastCheckMessage`. Only `scan2pay.nz` URLs are
+  accepted; the carpark name is read from the Scan page on save.
+- **Registration** — `ParkingRegistration` is the audit row per attempt
+  (`status CONFIRMED | FAILED | ALREADY_ACTIVE`, window, confirmation ref, HTTP
+  status, snippet, who registered). Duplicate protection is per plate per
+  venue-local day; an existing session is never resubmitted (the site allows one
+  free claim per plate per day) and the UI offers the pay-for-time-used /
+  extend actions described in the next section instead.
+- **Flow** — server-side only (`lib/scan2pay.server.ts`): GET the SelectTime page
+  with a manual cookie jar, read the ASP.NET antiforgery token, then POST
+  `/Parking/CreateSession` with `EntryTime`/`ExitTime` as venue-local
+  `yyyy-MM-ddTHH:mm:ss`. CreateSession redirects to a Payment page; the server
+  extracts its `token`, POSTs `/Parking/ProcessPayment?token=…`
+  (`{ CustomerEmail }` — the venue's FTP custom email when set, else blank) and
+  follows the returned Confirmation page
+  (`Payment Successful!`). A Stripe `sessionId` (a paid flow) is reported as
+  `PAYMENT REQUIRED` instead of being silently confirmed. Times come from the
+  arrival instant formatted in `Venue.timezone`; beyond 90 minutes is a Scan2Pay
+  Stripe flow we link to, not automate. No official API exists — this is HTML
+  form automation.
+- **Worker** — **PARKING** tile (shown when guest parking OR staff plates are
+  enabled) → `/w/parking` (`WorkerParkingClient` + `WorkerStaffPlateCard`): the
+  guest form is the big plate input, arrival defaults to now with
+  `-30/-15/-5/NOW` and a full `datetime-local` picker, one SUBMIT, success card
+  with paid-until + confirmation + extend link, and an `ALREADY REGISTERED` card
+  whose actions branch on the vendor session state (see the next section), and
+  today's registrations. `/api/worker/parking/access` gates the tile and returns
+  `{ enabled, staffParkingEnabled, health }`.
+- **Health check** — `lib/parking-health.server.ts` runs daily at **05:00**
+  (venue-local via the internal cron) and records `ParkingHealthCheck` rows.
+  `READINESS` (default) only GETs the form with the fake plate — no session is
+  created; `FULL` submits it end-to-end (a real $0 fake session); `OFF` disables
+  it. A failed/stale (>36h) check warns in Settings, the admin dashboard
+  **ATTENTION** widget and a **SERVICE WARNING** strip on the worker tile.
+  `GET /api/cron/parking-health` (`CRON_SECRET`, `?force=1`) is the external
+  fallback; `POST /api/admin/parking/health` is the manual RUN CHECK NOW.
+
+| Route | Methods | Purpose |
+|---|---|---|
+| `/api/admin/parking/config` | GET, PUT | Read/save the venue config (admin or own-venue manager) |
+| `/api/admin/parking/health` | POST | Run a check now |
+| `/api/admin/parking/registrations` | GET | Recent registrations (admin history) |
+| `/api/worker/parking/access` | GET | `{ enabled, health }` for the dashboard tile |
+| `/api/worker/parking` | GET, POST | Today's registrations; register a plate |
+| `/api/cron/parking-health` | GET | External scheduler fallback |
+
+**Deploy note:** additive only — `prisma db push` creates the three tables; no
+data migration. The demo seed does not enable it. **Risk:** HTML automation and
+one free claim per plate/day; treat the URL as private.
+
+### Kiosk pay/extend options for the 90-minute car park (#346, built 2026-12)
+
+The Scan2Pay 90-minute flow now branches on the vendor session state. There is
+**no per-intent URL**: the same `/Parking/SelectTime?…&LicensePlate=…` page is
+**LIVE** (opens in extension mode and charges only the extra time) or
+**EXPIRED** (`Previous Session Found` with **New Session** / **Extend Previous**;
+Extend Previous pays from the old expiry time, New Session starts fresh and does
+**not** pay for time already used). `lib/parking.ts` exposes
+`ExistingSession.existingKind?: 'LIVE' | 'EXPIRED' | null` from
+`detectExistingSession` (the expired notice wins over the extension flags) and the
+pure `resolveExistingKind` fallback (the vendor state wins; the app window is a
+best-effort fallback that can be stale after a vendor-side extension).
+`formatVendorExpiry` in `lib/parking-kiosk.ts` day-firsts the raw vendor expiry.
+
+Kiosk `/park`, **ALREADY_ACTIVE only**: LIVE → one `EXTEND MY SESSION` card then
+the QR (PAID UNTIL = leave time); EXPIRED → two choices (`PAY FOR TIME USED` /
+`EXTEND MY SESSION`) then one QR instructing **EXTEND PREVIOUS**, PAID UNTIL =
+now / leave time, warning that **NEW SESSION** does not pay for used time;
+unknown state → neutral two-choice fallback. A fresh CONFIRMED registration keeps
+the single view/extend QR. Countdown, START AGAIN, reset and the silent exit are
+unchanged.
+
+Worker `/w/parking`: success keeps the single `EXTEND ON SCAN2PAY`; duplicate +
+EXPIRED shows both actions with “ON SCAN2PAY CHOOSE EXTEND PREVIOUS — NEW SESSION
+STARTS A NEW VISIT — IT DOES NOT PAY FOR TIME ALREADY USED.” plus the vendor
+expiry; duplicate + LIVE shows the single extend link plus vendor-accurate
+`FREE UNTIL …`. The stored registration window is not printed for a duplicate.
+
+API is additive: the kiosk register route returns `existingKind`; the worker 409
+returns `existingKind` + `existingExpiry` from a read-only 4 s `fetchSelectTime`
+probe. No schema change. The `free-the-carpark` help article, README and
+NAVIGATION already describe the branching.
+
+
+### Free the Parking (FTP) — customer kiosk + staff plates (built 2026-11)
+
+The public-facing layer on top of the guest-parking automation. Everything is
+configured in **Settings → FTP** (a new `SETTINGS_TABS` entry, between SWIFT POS
+and FILES).
+**Access:** `canManageFtp(session)` — ADMIN, or a MANAGER with
+`Staff.restricted === false`; floor STAFF never. Restricted managers do not see
+the tab (a direct `?tab=ftp` redirects) and every `/api/admin/parking/ftp/**`,
+`/config`, `/staff-plates/**`, `/registrations` and `/health` route returns 403
+for them (Customers → Parking Members shows `ADMIN + UNRESTRICTED MANAGERS ONLY`).
+`metrics` and `live` keep `performance.parking.view`. The page is one column:
+**ACCESS SUMMARY** (read-only who-uses-what with SET/NOT SET, no secrets) → KIOSK
+→ 90 MINUTE CAR PARK → 4 HOUR PARKING TYPES → GUEST LINKS → STAFF PLATES → HEALTH.
+PIN rules: kiosk code, kiosk event PIN and guest-link PIN are ADMIN set + reveal;
+the per-type admin PIN is set by FTP editors via SAVE TYPE and revealed by ADMIN
+only (the `/types/[id]/admin-pin` route is deleted).
+`FtpSettings` is one row per venue (`@@unique([venueId])`).
+
+**Customer kiosk (`/park`, public).**
+- A small **car icon** on the landing page (`/`) opens `/park`. The kiosk code is
+  **opt-in** (`FtpSettings.kioskRequireCode`, default **OFF**): with it off the
+  page resolves the venue from `?venue=` (the COPY URL) or the most recently
+  updated open kiosk and goes straight to the plate screen. With it on, the iPad
+  is unlocked once with a random code. The code is stored as a **sha256 hash**
+  (`kioskCodeHash`) and the raw value is shown only once when set/rotated. The
+  signed HTTP-only cookie (`hospo-parking-kiosk`, 30 days, JWT via
+  `lib/parking-kiosk.server.ts`) carries `venueId` + the current `codeHash`, so
+  **rotating the code invalidates every iPad**. Requiring the code without
+  setting one returns 422.
+- The customer flow uses a **custom on-screen keypad** (`PlateKeypad`), not a
+  native input: no autocorrect and the layout never jumps. Plate boxes are 1–6
+  alphanumeric. Register calls `POST /api/public/parking/kiosk/register` with the
+  session cookie (or `venueId` when the code is off), reuses `registerParking`,
+  and **writes nothing to the database** — the plate lives only in memory and in
+  Scan2Pay's session.
+- Result: big plate, `FREE PARKING UNTIL HH:MM` (or `ALREADY REGISTERED` with the
+  existing expiry), a **large QR code** for the Scan2Pay `SelectTime` URL
+  (“SCAN ME WITH YOUR PHONE CAMERA TO VIEW OR EXTEND”), and a **visible
+  countdown** (`kioskAutoResetSeconds`, 15–300) with **START AGAIN**. At zero the
+  plate/QR/result are wiped and the entry screen returns.
+- The footer is a bordered instruction box: **SPEAK WITH STAFF IF YOU NEED
+  HELP**. It is not a popup. A **silent 5-second hold** exits to `/` — no
+  animation, no progress bar, no prompt, no kiosk code. A short tap does
+  nothing. It works on both tabs. Settings recommends iPad **Guided Access** as
+  the outer lock.
+- The kiosk shows `90 MINUTE` and `4 HOUR` tabs. The 4 HOUR tab lists the venue's
+  active parking types and uses membership numbers / an optional per-type admin
+  PIN — see the next section.
+- `/park/layout.tsx` is `force-dynamic`, `noindex`, fixed full-screen, and the
+  page/API responses set `Cache-Control: no-store`.
+
+**Staff number plates (worker app only).**
+- `StaffParkingArea` (venueId, name ALL CAPS, notes, isActive, sortOrder, soft
+  delete) is a named staff carpark; `StaffParkingPlate` / `StaffParkingPlateRequest`
+  carry a nullable `staffParkingAreaId`. One plate belongs to exactly one area;
+  retired rows keep their historical area; a manager **MOVE**
+  (`PATCH /api/admin/parking/staff-plates/[id]`) is the only way to change it.
+- Duplicate/owner checks are **venue-wide** (a plate can be ACTIVE/PENDING for only
+  one staff member, in any area); the first ACTIVE plate in the target area needs
+  no reason, an add/change does. Area CRUD lives at Settings → FTP → STAFF PLATES
+  (`staff-areas` routes; delete 409 only while ACTIVE plates or PENDING requests
+  reference it), and the list is filterable/grouped by area with MOVE per plate.
+- The worker card renders one section per active area, an `UNASSIGNED` bucket for
+  live null-area rows (upgrade safety), and `ASK A MANAGER TO SET UP A PARKING
+  AREA` when none exist. `staffParkingEnabled` still gates the tile.
+- **Backfill:** `db:migrate-staff-parking-areas` runs after `db push` on every boot,
+  assigns only null-area rows to a default area named from `staffCarparkName`
+  (else STAFF CARPARK), never overwrites a non-null area (a MOVE survives), revives
+  a soft-deleted name, and skips venues with no staff data.
+
+**Custom email.** `FtpSettings.contactEmail` is passed to
+`registerParking({ customerEmail })` → `completePayment` as `CustomerEmail`, so
+a form that asks for an email gets the venue's address without the guest typing
+it. The flat 4-hour settings columns (`fourHourName`, `fourHourEnabled`,
+`fourHourEntryUrl`, `fourHourDurationMinutes`) are legacy and no longer read or
+written by the app; they remain in the schema for a later cleanup release. The
+live 4-hour configuration lives on `FtpParkingType`. `staffCarparkName` /
+`staffCarparkNotes` are retained only as the default-area seed/fallback.
+
+**Pure libs.** `lib/parking-kiosk.ts` (cookie name, code formatting, plate
+keypad, countdown; client-safe), `lib/parking-kiosk.server.ts` (sha256, random
+code, signed cookie), `lib/staff-parking.ts` (submission/review rules,
+replace-vs-add planning), `lib/ftp-settings.ts` (email/URL/duration validation +
+view defaults) and `lib/rate-limit.ts` (in-memory fixed window for the public
+routes).
+
+| Route | Methods | Purpose |
+|---|---|---|
+| `/api/public/parking/kiosk/unlock` | POST | Verify the kiosk code, set the signed cookie |
+| `/api/public/parking/kiosk/lock` | POST | Verify the code again and clear the cookie (exit) |
+| `/api/public/parking/kiosk/register` | POST | Register a plate (session cookie, or `venueId` when the code is off; no DB write) |
+| `/api/admin/parking/ftp` | GET, PUT | Read/save the FTP settings |
+| `/api/admin/parking/ftp/kiosk-code` | POST | Mint/rotate the kiosk code (ADMIN only; raw shown once) |
+| `/api/admin/parking/staff-plates` | GET | Requests + plates + counts for the admin list |
+| `/api/admin/parking/staff-areas` | GET, POST | List/create staff parking areas |
+| `/api/admin/parking/staff-areas/[id]` | PUT, DELETE | Edit/soft-delete (delete 409 while ACTIVE plates or PENDING requests reference it) |
+| `/api/admin/parking/staff-plates/[id]/review` | POST | APPROVE / REJECT a request |
+| `/api/admin/parking/staff-plates/[id]` | PATCH | MOVE a plate to another area, or set the ENTERED IN SYSTEM tick (explicit boolean) |
+| `/api/worker/parking/staff-plate` | GET, POST | Own plates + requests; submit an add/change |
+
+**Help.** The `free-the-carpark` Heavenly Help article (ADMIN / EVERYONE,
+sortOrder 640) is a plain-English guide to setup, the customer flow, the exit,
+staff plates and privacy. It ships with five screenshots:
+`/help/ftp-settings.png`, `/help/ftp-kiosk.png`, `/help/ftp-kiosk-result.png`,
+`/help/ftp-staff-plates.png` and `/help/ftp-worker-staff-plate.png`.
+
+**Deploy note:** additive only — `prisma db push` creates `FtpSettings`,
+`StaffParkingPlate` and `StaffParkingPlateRequest`; no data migration. The demo
+seed does not enable the kiosk or staff plates.
+
+
+### FTP 4-hour parking types, members + plate log (built 2026-11)
+
+The 4 HOUR kiosk tab is driven by `FtpParkingType` rows. Each type has a name,
+window label, duration, vPermit claim URL/code, contact name/email/phone, a
+`logPlates` switch, an optional bcrypt admin PIN, `plateRemovalRequiresPin`,
+health settings and a sort order. The kiosk shows the active types first;
+selecting one asks for a membership number (or the type’s admin PIN).
+
+- **Members** — `Member` (unique membership number per venue, name/email/phone,
+  one `parkingTypeId`, `isActive`, `isTest`, `savePlates`) + `MemberPlate`
+  (plate, default, `ACTIVE|RETIRED`). The membership number is the credential;
+  the member must match the selected type. Plates are added by the kiosk on the
+  first confirmed claim and saved plates render as an easy select. The temporary
+  **Settings → FTP → 4 HOUR → TEST MEMBERS** panel creates these rows until the
+  full Members hub exists; the same tables are the future store.
+- **Per-member plate saving + kiosk plate management (#174, built 2026-11).**
+  `Member.savePlates` (default `true`) is the per-member switch: when off the
+  kiosk still claims a plate but never remembers it and shows `PLATES ARE NOT
+  SAVED - THIS PLATE IS NOT REMEMBERED`; a write returns 409 `PLATE SAVING IS
+  OFF - SPEAK WITH STAFF`. Existing plates are hidden from the kiosk but kept
+  for the admin to manage. The kiosk lists the member's saved plates and offers
+  **SET DEFAULT** / **REMOVE** via `POST
+  /api/public/parking/kiosk/member/plates` (`{ token, plateId, action }`),
+  re-checking the credential token, kiosk lock and venue/member/type scope on
+  every write. Removal soft-deletes and sets `RETIRED`; when the default is
+  removed the oldest remaining ACTIVE plate is promoted inside the same
+  transaction (`lib/ftp-member-plates.server.ts` — there is no unique index on
+  one default). `FtpParkingType.plateRemovalRequiresPin` (default `false`)
+  requires the type's bcrypt admin PIN for REMOVE only (setting a default is
+  unaffected); the admin editor refuses to enable it without an admin PIN. The
+  admin member list gains a **SAVE NUMBER PLATES** toggle and a **NOT SAVED**
+  badge, and the 4-hour credential token is now **10 minutes**
+  (`CREDENTIAL_TTL`). Additive columns only — `prisma db push`, no backfill.
+- **Admin PIN** — per type, optional, enabled with `adminPinEnabled`; bcrypt hash
+  + last-two hint. FTP editors set/rotate it via SAVE TYPE; ADMIN reveals it. It is
+  a staff/testing fallback, not the primary credential.
+- **Claim flow** — `POST /api/public/parking/kiosk/credential` resolves the
+  number/PIN into a 10-minute signed token. `POST
+  /api/public/parking/kiosk/claim` re-resolves the type/member, applies a
+  per-plate/type/venue-day duplicate guard, writes a `FtpClaim` audit row and
+  drives the real **headless Chromium** vPermit form. The stealth setup is
+  load-bearing: hidden `navigator.webdriver`, `window.chrome`,
+  `navigator.languages`, a real Chrome UA,
+  `--disable-blink-features=AutomationControlled` and human-paced typing. The
+  same flow is rejected by reCAPTCHA without it (`lib/vpermit.server.ts`).
+- **Evidence** — a confirmed claim stores the vendor confirmation screenshot +
+  HTML and a generated PDF (`lib/ftp-evidence.server.ts`) under
+  `UPLOAD_PATH/evidence/ftp/<claimId>/`. The admin PLATE LOG filters by type,
+  status, date and plate, exports CSV, downloads a merged evidence pack, serves
+  one claim’s PDF/PNG privately, and supports an admin note. The claim row keeps
+  the vendor validity window/locations and the submitted contact snapshot.
+- **Fallback** — if the browser/captcha fails, the kiosk offers **OPEN PARKING
+  PAGE** in a new tab (vPermit blocks iframes). On return it asks **DID THE
+  PARKING START?** and records `MANUAL_CONFIRMED` / `MANUAL_UNCONFIRMED`; no
+  vendor evidence exists on that path. `POST
+  /api/public/parking/kiosk/claim/manual` uses a 30-minute token.
+- **Health** — `lib/ftp-health.server.ts` runs daily 05:00 and on demand:
+  `BROWSER` loads the form/reCAPTCHA with no slot, `FULL` submits the health
+  plate and uses a real slot (opt-in), `OFF` disables. State is cached on the
+  type and in `ParkingHealthCheck` (`source: FTP_CLAIM`), and feeds the
+  dashboard ATTENTION widget. `/api/cron/parking-health` runs both Scan2Pay and
+  FTP checks.
+- **Deploy** — additive `prisma db push`: `FtpParkingType`, `Member`,
+  `MemberPlate`, `FtpClaim`, `ParkingHealthCheck.source/typeId`. The runner
+  image installs Alpine `chromium`; `playwright-core` is an `apps/web` runtime
+  dependency. If no browser is installed, the kiosk falls back to the vendor
+  page. Set `FTP_BROWSER_PATH` / `CHROMIUM_PATH` to override the executable.
+
+| Route | Methods | Purpose |
+|---|---|---|
+| `/api/public/parking/kiosk/credential` | POST | Membership number/admin PIN → public type/member view + 10-minute token |
+| `/api/public/parking/kiosk/member/plates` | POST | Member `SET_DEFAULT` / `REMOVE` a saved plate (soft delete + transactional default promotion; PIN-gated removal when configured) |
+| `/api/public/parking/kiosk/claim` | POST | Re-resolve, guard duplicates, claim via Chromium, write audit/evidence |
+| `/api/public/parking/kiosk/claim/manual` | POST | Record OPENED / CONFIRMED / NOT_CONFIRMED for the fallback |
+| `/api/admin/parking/ftp/types` | GET, POST | List/create parking types (with member/claim counts) |
+| `/api/admin/parking/ftp/types/[id]` | PUT, DELETE | Edit/soft-delete a type |
+| `/api/admin/parking/ftp/test-members` | GET, POST | Test member list/types / create (revives a deleted number) |
+| `/api/admin/parking/ftp/test-members/[id]` | PUT, DELETE | Edit/soft-delete a test member |
+| `/api/admin/parking/ftp/test-members/[id]/plates/[plateId]` | DELETE | Remove a remembered plate (test cleanup) |
+| `/api/admin/parking/ftp/claims` | GET | Plate log with type/status/date/plate filters |
+| `/api/admin/parking/ftp/claims/[id]` | PATCH | Admin note |
+| `/api/admin/parking/ftp/claims/[id]/evidence` | GET | Private PDF/PNG/raw-text evidence |
+| `/api/admin/parking/ftp/claims/export` | GET | CSV of the filtered log |
+| `/api/admin/parking/ftp/claims/evidence-pack` | GET | Merge selected evidence PDFs |
+| `/api/admin/parking/ftp/health` | POST | Browser or FULL health check (FULL needs `confirm`) |
+
+The **silent hold** replaced `KioskStaffSheet`: the bottom instruction box exits
+to `/` after five seconds with no visual feedback, no popup and no code.
+`lib/parking-kiosk-access.server.ts` is the shared kiosk-session/venue resolver
+for the public 4-hour routes. The kiosk page now opens when either the 90-minute
+integration or at least one active 4-hour type is configured.
+
+### Live parking board (#215, built 2026-12)
+
+Performance → Parking has a **LIVE** tab (same page as REPORT; no new nav item).
+`GET /api/admin/parking/live` (guard `performance.parking.view`, MANAGER
+venue-locked, `no-store`) uses exactly two queries — one `ftpParkingType.findMany`
+plus one `ftpClaim.findMany` since the earlier of `now - max(durationMinutes)` and
+venue-local midnight — and groups in memory. Per type it returns the parked cars
+(`CONFIRMED`/`MANUAL_CONFIRMED` with `createdAt + durationMinutes > now`; a fresh
+`PENDING` renders STARTING; the vendor `validUntil` is shown when present),
+used/remaining/full/nextFreeAt via the shared `parking-capacity` rule, and today's
+plus last-hour `SLOT_LIMIT`/`EXHAUSTED` counts (unmet demand; `CAPTCHA_BLOCKED`/
+`FAILED` are not capacity). The 90-minute Scan2Pay path is excluded (no
+`FtpClaim`); `logPlates=false` types never serialise a plate and never expose the
+vendor hard-limit text; deleted types are excluded; an inactive type stays visible
+while a car is still parked across midnight. The tab polls every 30 s while
+visible (no SSE) with a manual REFRESH. Deploy: no schema change.
+
+### Event guest entry links + real parking members (built 2026-11)
+
+A second public flow for event guests. `FtpParkingType` gains `guestEntryEnabled`,
+`guestEntryLabel`, `guestEntryPinHash`/`Hint`, `guestPlateLimitEnabled` and
+`guestPlateLimit`; `FtpSettings` gains `customerEntryEnabled` + `customerEntryLabel`.
+The link's shared PIN is bcrypt-hashed and set via
+`POST /api/admin/parking/ftp/types/[id]/guest-pin` (ADMIN only, raw PIN shown once).
+The landing page shows the configured label under START; the standalone site's
+`/guest` page lets a guest choose a link, enter the PIN, then add plates one after
+another. Every plate is submitted to that link's vPermit claim URL with
+`credentialKind: 'GUEST'`.
+
+**Rolling limit** — a confirmed guest claim occupies one slot for the type's
+`durationMinutes`. `lib/ftp-guest-entry.ts` computes used/remaining/full and the
+oldest expiry (`nextFreeAt`); the page shows `NEXT SLOT FREES AT HH:mm` when full.
+The limit is a pre-check, so a race can briefly overshoot; vPermit remains the
+authority on the actual slot count.
+
+**Public routes** (`lib/ftp-guest-entry.server.ts`):
+`GET /api/public/parking/kiosk/guest/bootstrap?venue=&type=`,
+`POST .../guest/unlock` (PIN → 2h signed token) and `POST .../guest/plate`.
+Exit (`{ exit: true }` on `.../kiosk/lock`) clears the kiosk cookie so the next
+START asks for the kiosk code again.
+
+**Members moved to Ops → Customers → PARKING MEMBERS** (`CustomersClient`;
+`OPS_SUB_TABS.customers = bookings | parking`). `ParkingMembersPanel` uses the
+existing member routes; new members default `isTest: false` (real records), with
+an explicit TEST toggle and badge. Settings → FTP still has a shortcut and the
+4-hour type editor, but Customers is the canonical member list.
+
+| Route | Methods | Purpose |
+|---|---|---|
+| `/api/public/parking/kiosk/guest/bootstrap` | GET | Public link config/slot state (no secrets) |
+| `/api/public/parking/kiosk/guest/unlock` | POST | Shared PIN → short-lived guest token |
+| `/api/public/parking/kiosk/guest/plate` | POST | Add one plate to the link's vPermit claim |
+| `/api/admin/parking/ftp/types/[id]/guest-pin` | POST | Set/rotate the shared guest PIN |
+
+**Deploy note:** additive only — `prisma db push` adds the eight columns/index;
+no backfill. Tests: `ftp-guest-entry.test.ts`, the three guest route tests,
+`guest-pin/route.test.ts` and `ParkingMembersPanel.test.tsx`.
+
+### Staff licence register (#341 Phase 1, built 2026-12)
+
+Additive models only: `LicenceType` (venue catalogue — ALL-CAPS `name`,
+`category` ALCOHOL|FOOD_SAFETY|OTHER, optional `issuingAuthority`,
+`requiresExpiry`, `reminderDays` 0–365 default 30, `isActive`, `sortOrder`, soft
+delete) and `StaffLicence` (`venueId` = the recording venue, `staffId`,
+`licenceTypeId`, `licenceNumber` preserved exactly as typed, `issuedOn`/
+`expiresOn` `@db.Date`, private `filePath`/`fileName`, `notes`,
+`verifiedById`/`verifiedAt`, soft delete). One row per certificate or renewal —
+renewals add a row, they never overwrite. `Venue`/`Staff` gained relation fields
+only; there is no `PositionLicenceRequirement`/`LicenceReminder` yet.
+
+**Routes.** `/api/admin/licence-types` (GET/POST; `[id]` PUT/DELETE — DELETE is
+409 while live licences use the type), `/api/admin/licences` (GET returns rows +
+`summary`, `typeOptions`, `staffOptions`, `canEdit`, venue-local `today` and
+`timezone`; POST), `/api/admin/licences/[id]` (GET/PUT/DELETE), `[id]/attachment`
+(POST/DELETE) and `[id]/file` (GET). All MANAGER venue-locked through
+`resolveScopedVenueId`; writes use the acting venue.
+
+**Private certificate storage.** PDFs live under
+`UPLOAD_PATH/licences/<venueId>/<licenceId>/` as a storage-relative path and are
+served only by the session-gated `[id]/file` route with `Cache-Control: private,
+no-store` (`?inline=1` for the in-app viewer) — never the public `/api/upload`
+route. PDF-only, 25MB, type/size validated from File metadata before buffering;
+`resolveWithinRoot` guards traversal. Replacing the PDF removes the previous
+file; deleting a licence keeps the file (guide-attachment policy).
+
+**Visibility/sharing.** A licence is person-owned and visible at every venue the
+person currently works at (home venue plus live `StaffVenue` links whose home
+venue still enables sharing and the STAFF scope — `staffVenueAccessWhere` /
+`staffShareSourceVenueIds`), while the recording venue always sees its own rows.
+A row recorded at another venue is read-only (`writable: false`; PUT/DELETE 409
+`THIS LICENCE IS RECORDED AT ANOTHER VENUE`).
+
+**Statuses** (`lib/licences.ts`, venue-local `getTodayDate`): `EXPIRED` (<0
+days), `EXPIRES_TODAY` (0), `EXPIRING` (1..`type.reminderDays`), `VALID`, and
+`NO_EXPIRY` (null expiry). The expiry day is still valid but flagged; summary
+buckets and an EXPIRING-SOONEST sort apply, with client-side filters. Type names
+are ALL CAPS; licence numbers are never uppercased.
+
+**Calendar/dashboard gating.** `/api/admin/calendar` gains `licenceExpiries`
+only for viewers with `team.licences.view`, and `/api/admin/dashboard/widgets`
+gains `licenceWarnings` only with the grant. Both use the new
+`canAccessAtVenue(session, venueId, key)` in `lib/permissions.ts`, which checks
+the grant at the venue whose data is returned (not the active-venue cookie), so
+a restricted multi-venue manager only gets licence data for the venue where the
+grant applies. A failure omits the field; nothing is written to `CalendarEvent`.
+
+**Permissions + UI.** New `team.licences.view|edit` under TEAM & PAY: OWNER
+inherits, FOH/KITCHEN presets get view+edit, H&S gets view. The Team hub adds a
+**LICENCES** tab after STAFF (`TEAM_TABS`), with `LicenceRegisterClient`
+(summary strip, filters, + NEW LICENCE, **MANAGE TYPES** incl. **ADD SUGGESTED
+TYPES** reporting ADDED/SKIPPED/FAILED), a staff-row **LICENCES** action opening
+`StaffLicencesModal`, the calendar month line/legend and a LICENCES EXPIRING day
+deep link (`/admin/team?tab=licences&licence=<id>`, opens once), plus the
+dashboard ATTENTION line. A hidden `?tab=licences` falls back to STAFF. Help
+article `staff-licences` (screenshots pending) and NAVIGATION.md updated.
+
+**Deploy:** additive `prisma db push` only; no backfill or seed. Phase 2 (role
+requirements/readiness, roster warning, MISSING FOR ROLE) and Phase 3 (reminder
+rows/cron/notices, worker own-licence view) are deliberately not built.
 
 ### Unified staff identity
 A single `Staff` profile carries external-system link IDs — `swiftPosId`,
-`myHrId`, `loadedReportsId` — so one person maps across SwiftPOS, MyHR, and
-LoadedReports. These are editable in the Staff form; SwiftPOS links sync from
-Settings → SWIFT POS → STAFF SYNC, while MyHR/LoadedReports remain manual.
-`email` doubles as a natural cross-system match key.
+`myHrId`, `loadedReportsId` and `employeeNumber` (added #311; used by the
+SwiftPOS staff-sync suggestion ladder) — so one person maps across SwiftPOS,
+MyHR, and LoadedReports. These are editable in the Staff form; SwiftPOS links
+sync from Settings → SWIFT POS → STAFF SYNC, while MyHR/LoadedReports remain
+manual. `email` doubles as a natural cross-system match key.
 
 ### Live structure map
 `/admin/settings?tab=structure` (the `/admin/structure` stub redirects;
@@ -1473,12 +3069,16 @@ backdrop tap). The protected layout adds `pt-14 md:pt-0` so content clears the
 fixed mobile bar.
 
 Nav groups: **Dashboard** (Overview, Calendar, Kitchen) · **Ops hub** (Menu &
-Services, Bookings, Orders, Customers, Inventory & Stocktake) · **Events** (BEO
-Planner, Event Templates, Requests) · **Team & execution** (Roster & Pay, Daily
+Services, Bookings, Orders, Customers, Inventory & Stocktake) · **Events**
+(Enquiries, BEO Planner, Pipeline, Event Templates, Requests, Block Library,
+Rooms & Plans) · **Team & execution** (Roster & Pay, Daily
 Tasks, Training, Notices) · **Compliance** (Food Safety) · **Performance**
-(Reports, Budget, Tips, Gift Cards) · **Setup & config** (Floor Plans, Settings).
+(Reports, Budget, Tips, Gift Cards) · **Setup & config** (Settings).
 Nav items are filtered by permission area when the session is a restricted
-manager (`NAV_ITEM_AREAS` + `sessionGrantedAreas`).
+manager (`NAV_ITEM_AREAS` + `sessionGrantedAreas`); the ops items map to their
+real areas (`bookings` / `orders` / `customers`, not `ops`), and a filtered
+group header follows its first visible item so it never deep-links to an
+ungranted page. Overview and Settings stay deliberately ungated.
 
 `lib/hub-tabs.ts` defines every hub's tabs (`OPS_AREAS`/`OPS_SUB_TABS`,
 `TEAM_TABS`, `EXECUTION_TABS`, `TRAINING_TABS`, `SETTINGS_TABS`,
@@ -1487,6 +3087,31 @@ preserves non-tab query params. Old standalone URLs (`/admin/recipes`,
 `/admin/orders`, `/admin/staff`, `/admin/review`, `/admin/guides`, …) are thin
 redirect stubs into their hub — **add new pages as hub tabs, not new sidebar
 entries**.
+
+### Heavenly Help (#50)
+
+The in-app user help is a **global, read-only catalogue**, not per-venue guides.
+
+- `HelpArticle` (`slug @unique`, `title`, `summary`, `category`, `audience
+  EVERYONE|ADMIN|WORKER`, `sortOrder`, `bodyHtml`, `contentHash`, soft delete) is
+  global — no `venueId`.
+- Content is the repo pack `apps/web/content/help/articles.ts`. **Edit the
+  matching article in the same PR as a feature** (the coverage test asserts every
+  required slug exists). `packages/db/prisma/seed-help.ts`
+  (`npm run db:seed-help`, wired into `docker-entrypoint.sh` after `db:seed`)
+  upserts by slug and writes only when `helpContentHash` changes; removed slugs
+  are soft-deleted.
+- `lib/help.ts` (pure) is the single audience/search/group/hash authority.
+  `helpVisibleTo`: admins see EVERYONE + ADMIN, workers EVERYONE + WORKER.
+- `GET /api/admin/help` (session) and `GET /api/worker/help` (worker session) are
+  auth-only — no `training.playbook.view` grant, so restricted managers still get
+  help. Both re-sanitise `bodyHtml` with `lib/rich-text.ts` `sanitiseHelpRichText`,
+  which additionally allows `<img>` only for shipped `/help/...` screenshots (guide
+  rich text still has no images).
+- `HelpClient` renders `/admin/help` and `/w/help`. `AdminNav` has a bottom
+  `✕ HEAVENLY HELP` link; the worker dashboard has a HEAVENLY HELP tile.
+
+
 
 ### Checklists (live task references) + re-train
 - **Merged Tasks + Checklists.** The old copy-based `TaskTemplate` is retired from
@@ -1509,13 +3134,78 @@ entries**.
   sticky (`lg:sticky lg:top-6 lg:self-start lg:max-h-… lg:overflow-y-auto`) so it
   follows long task lists; the "add a task" dropdown is scoped to the checklist's
   department/section; the task list has search + section + usage filters.
-- **Timed lists.** `Checklist.appearFromTime` ("HH:mm" venue-local). The worker
-  tasks API also returns the floor's checklists (`{id,name,appearFromTime,taskIds}`,
-  department + whole-venue scoped). `WorkerTasksClient` groups pending tasks by
-  **list** first — a list shows once `now >= appearFromTime` and stays until all
-  its tasks are done (no expiry) — then falls back to dept → section for tasks in
-  no list, with an "opens later" note for not-yet-open lists. Time compared
-  against the device clock (staff are on-site).
+- **Timed lists.** `Checklist.appearFromTime` ("HH:mm" venue-local) is the legacy
+  every-day time gate. **Custom schedules** use `ChecklistSchedule` rows
+  (`dayOfWeek` 0–6, `fromTime`, optional `toTime`; multiple windows per day
+  allowed; soft-deleted wholesale on replace). When rows exist they replace
+  `appearFromTime`; from/to compare as venue-local `HH:mm` and a null `toTime`
+  means end of day (`23:59`). No rows = every day at `appearFromTime`, no time =
+  always. `lib/checklist-activation.ts` is the single pure rule
+  (`isChecklistOpen` / `isScheduleOpen` / `describeNextOpen` / `validateSchedules`)
+  and `lib/task-outcomes.ts` uses the same `isChecklistOpen`, so a closed list is
+  ignored for outcome policy too (falling back to DEFAULT rather than leaking a
+  hidden list's defaults).
+  The worker `GET /api/worker/tasks` computes `openNow` + an `opensNext` label
+  (`OPENS THU 06:00`) **server-side** from `Venue.timezone`; the phone uses that
+  verdict for grouping and the `OPENS LATER` badge and never derives custom days
+  from its own clock. Both list editors (admin `TasksClient`, worker
+  `WorkerTasksClient`) have a SCHEDULE section (SUN–SAT enable checkbox,
+  FROM/TO time inputs, add/remove window) and save the whole `schedules` array;
+  the legacy `appearFromTime` field stays visible as the fallback. Admin/worker
+  checklist POST/PUT validate day 0–6 + `HH:mm` and replace the schedule
+  wholesale (soft-deleting the old rows).
+- **Task groups + bulk NOT_REQUIRED (#104).** `ChecklistTask.groupLabel`
+  (`String?`) is a **checklist-scoped** free-text group ("OUTSIDE"). The same
+  task can be ungrouped, or in another group, on a different list. `lib/task-groups.ts`
+  (pure) owns `normaliseGroupLabel` / `parseTaskGroups` / `groupChecklistTasks`
+  / `planBulkNotRequired`; `lib/task-groups.server.ts` resolves one list's group,
+  re-checks every task against the same outcome policy the worker saw (due today
+  or carrying a live multi-day PARTIAL, NOT REQUIRED allowed, reason requirement)
+  and writes one normal `NOT_REQUIRED` `TaskCompletion` per eligible task plus
+  deletes their `TaskProgress` rows in one transaction. Already-settled,
+  off-schedule and policy-blocked tasks are reported as `skipped`; a required
+  reason missing returns 422 and writes nothing. The worker list renders each
+  group with a header and **MARK NOT REQUIRED** (confirmation popup required),
+  and both checklist editors have a per-task `GROUP` input. `taskGroups` is an
+  additive checklist POST/PUT field (`{taskId: label|null}`); GETs return
+  `groupLabel` per task. Single-task undo/reopen stays per task (#87); a bulk
+  group reopens together (#125). Route:
+  `POST /api/worker/checklists/[id]/not-required`.
+- **Group reopen (#125).** `TaskCompletion.groupActionId String?` carries one
+  UUID per bulk MARK NOT REQUIRED action. `POST
+  /api/worker/checklists/[id]/not-required/reopen` soft-deletes that group's
+  **today**, live, stamped `NOT_REQUIRED` rows (the usual undo stamp; the reason
+  is kept for audit) and reports `reopened` + `untouched`, so a fully settled
+  group keeps its **`REOPEN GROUP (n)`** action. Pure `isBulkSettled` /
+  `planGroupReopen` in `lib/task-groups.ts`; additive `db push`, no backfill;
+  help `tasks-groups` updated.
+- **Per-staff outcome reason policy (#126).** `OutcomeReasonPolicy { INHERIT,
+  REQUIRE, WAIVE }` + `Staff.outcomeReasonPolicy @default(INHERIT)` are applied
+  **last** in the shared outcome resolver (`lib/task-outcomes.ts`). `REQUIRE`
+  makes a non-DONE reason mandatory (`reasonSource: 'STAFF'`); `WAIVE` clears a
+  list requirement but **never** an explicit `overrideOutcomes +
+  requireOutcomeReason` task rule. The Staff form edits the setting, and the
+  worker shows a hint when the requirement is staff-driven. Additive `db push`,
+  no backfill.
+- **Event-linked lists (Phase 3 of #68).** `ChecklistEvent` links a list to one
+  or more `CalendarEvent` rows (`@@unique([checklistId, calendarEventId])`,
+  soft-deleted wholesale on replace; the unique key spans deleted rows, so a
+  re-selected event revives its link instead of failing). A linked list opens
+  across each event's date/window (`startsAt`–`endsAt`, all-day = whole day,
+  multi-day = each covered date, no end = end of day) and closes when no linked
+  event is active — unless `activatedOn` force-opens it or a custom schedule
+  window also opens it. Event times follow the existing venue-local wall-clock
+  convention (UTC parts, as `event-roster`/`manual-event` do). Soft-deleted
+  events are closed (CalendarEvent has no cancelled flag; the pure helper also
+  accepts `cancelled` for future callers). `lib/checklist-activation.ts` gains
+  `isEventActive` / `eventWindowOnDay` / `hasActiveEvent` / `summariseCalendarEvent`
+  and `isChecklistOpen` / `describeNextOpen` take the linked events, so the
+  worker verdict, `task-outcomes` policy and both list editors agree.
+  `lib/checklist-events.server.ts` validates venue scope and performs the
+  replace. Both checklist route sets accept `eventIds` (omitted = leave links
+  untouched, empty array = clear) and return `events` on GET; the pickers load
+  options from `GET /api/admin/calendar-events` / `GET /api/worker/calendar-events`
+  and cards show an `EVENT: <title>` badge.
 - **Printable PDF export.** A `⬇ PDF` button in the Tasks page header opens a
   modal listing every checklist; each row's DOWNLOAD hits
   `GET /api/admin/checklists/[id]/pdf` (session auth, MANAGER scoped to own
@@ -1529,14 +3219,19 @@ entries**.
   let a legacy training/SOP step embed a whole checklist; the guide reader shows
   live task titles as an in-session tick-off list. Legacy — the Training UI is
   gone and the guide system owns this now.
-- **Re-train on significant change.** `Task.version` / `TrainingModule.version`
-  bump when a save includes `requireRetrain: true` (a "Require re-training"
-  toggle on the Task and Training edit forms, with an optional `changeSummary`).
-  `lib/retrain.ts:postRetrainNotice` then auto-creates a must-acknowledge
-  `Notice` (priority IMPORTANT, pinned) targeted at the item's department (null =
-  whole venue). Staff acknowledge via the existing `/w/notices` GOT IT flow;
-  managers track acks on `/admin/notices`. Reuses notice/ack infra — no new
-  worker screen. Best-effort (never blocks the save).
+- **Re-train on significant change (tasks).** `Task.version` /
+  `TrainingModule.version` bump when a save includes `requireRetrain: true` (the
+  "Require re-training" toggle on the Task edit form, with an optional
+  `changeSummary`). `lib/retrain.ts:postRetrainNotice` then auto-creates a
+  must-acknowledge `Notice` (priority IMPORTANT, pinned) targeted at the item's
+  department (null = whole venue) — `NoticeAudience` mirrors the guide
+  audiences. **Guides no longer use this flag**: a save that changes significant
+  content prompts SCHEDULE RETRAINING instead (see "Guide warnings + retraining
+  (#130)"), only ADMIN/MANAGER can schedule, a DRAFT bumps the version but
+  posts nothing until PUBLISHED, and the audience is resolved per person. Staff
+  acknowledge via the existing `/w/notices` GOT IT flow; managers track acks on
+  `/admin/notices`. Reuses notice/ack infra - no new worker screen. Best-effort
+  (never blocks the save).
 - **Task filter "NOT IN THIS LIST".** When creating or editing a checklist, a
   dynamic `'notinthis'` usage filter appears showing all tasks except the LIVE
   `clSelected` set — allowing tasks already used elsewhere to be added, and
@@ -1549,6 +3244,53 @@ entries**.
   list; a list with no audiences keeps the legacy department scoping. The
   gated-lists panel with ACTIVATE/DEACTIVATE lives on the Execution → TASKS page.
   Note: the audience editor is API + resolver only — not surfaced in the UI yet.
+- **Multi-day (side work) lists.** `Checklist.multiDay` (default false) marks a
+  list whose tasks run over several days; its PARTIALs stay live until a terminal
+  outcome (see "Carry-over details"). Toggled in both list editors; see issue #94.
+
+### Linked subtasks (Phase 4 of #68, built 2026-11)
+
+`Task.parentTaskId` + `subtaskOrder` (`@relation("TaskSubtasks")`, `@@index([parentTaskId])`)
+lets one task be extended into linked children (the newspaper requirement: grab them
+on one list, throw them away on another). **Max depth 1** — a task with a parent can
+never be given a parent, and a task with children cannot become a subtask. Self-parent
+and cross-venue parents are rejected. The parent stays a **normal completable task**;
+parent and children keep independent `TaskCompletion` / `TaskProgress` rows and each
+child can sit in any checklist independently. `lib/task-subtasks.ts` (pure, client-safe)
+holds `validateParentTask`, `availableParentTasks`, `orderTasksWithChildren` and
+`subtasksOutsideList`; `lib/task-subtasks.server.ts` does the Prisma lookups
+(`parentLinkError`, `nextSubtaskOrder`, `hasLiveSubtasks`, `softDeleteTask`).
+
+**Delete rule.** Soft-deleting a parent first clears its children's `parentTaskId`
+(they stay usable as top-level tasks), then soft-deletes the parent. Deleting a child
+only soft-deletes that child. Never hard-delete.
+
+**API.** Admin/worker task `POST`/`PUT` accept `parentTaskId` (validated, order
+computed); the admin task GET, worker task GET (including `?edit=1`) return
+`parentTaskId`, `parentTitle`, `subtaskOrder` and `subtasks` (id/title/isActive plus
+completion state where cheap). The admin DELETE uses `softDeleteTask(id, true)`; the
+worker DELETE uses `softDeleteTask(id)`.
+
+**UI.** Both task forms (`TasksClient`, `TaskEditModal`, worker task modal) have a
+**PARENT TASK** picker and **+ ADD SUBTASK** (creates a child prefilled with the
+parent's department/section/schedule/completion type, then opens it for editing), and
+link to edit existing children. The admin task list indents children under their parent
+with a collapse toggle. The worker list indents a child when the parent is in the same
+open list; otherwise the child shows `PART OF <PARENT>` and the parent shows
+`SUBTASKS IN OTHER LISTS`. A child in a closed list is never duplicated.
+
+### Task item links + rich descriptions (built 2026-11)
+
+`Task.linkedItemId` (previously only used by H&S READING tasks) is now exposed
+on every task. The admin Tasks page and `TaskEditModal` have a searchable item
+picker, and the worker task card/detail show the item plus its
+`ItemStorageLocation` path (e.g. `BAR → UNDER SINK · TOP SHELF`).
+`GET /api/admin/tasks/item-options?venueId=` is a narrow `execution.tasks.view`
+endpoint (active items for one venue only). `Task.description` is now sanitised
+rich text (`lib/rich-text.ts`), so bullet lists work in all four task editors
+(admin `TasksClient`, `TaskEditModal`, `ComplianceTasksClient`, worker task
+modal); existing plain-text rows remain valid. The formatter lives in the pure
+`lib/item-location.ts`, and reads are re-sanitised on render.
 
 ### Section ecosystem (Phases A–D, built)
 A layer between department and the work, plus a follow-up trigger loop. The
@@ -1559,8 +3301,9 @@ old deployments can migrate.
 - **Sections** — `Section` (under `Department`; denormalised `venueId`). `Task.sectionId`
   + `TaskSection` (a task can cover several sections; a section implies its
   department — enforced in the task API). `Staff ⇄ Section` many-to-many
-  (`StaffSection`). CRUD at `/admin/sections`; section pickers on the Task and
-  Staff forms; rendered on the structure tree.
+  (`StaffSection`). CRUD at `/admin/sections` (also embedded, venue-scoped, in
+  Settings → VENUE SETUP via `SectionsClient` with a `scopeVenueId`); section
+  pickers on the Task and Staff forms; rendered on the structure tree.
 - **Legacy resources** — `TrainingModule.kind` (`ResourceKind`: TRAINING | SOP | FAQ | HOWTO),
   `ResourceSection`, `ResourceLink`. Authored on the old Training page — the
   guide system now owns all of this.
@@ -1626,7 +3369,125 @@ Per-venue opt-in via `Venue.sharingEnabled`. When enabled for a venue:
 | WooCommerce source | `Venue.sharedWooVenueId` (self-FK) | A venue can point to another venue's WooCommerce integration. `lib/woo-sync.ts`, `lib/woo-orders-sync.ts`, `lib/woo-push.ts` all call `resolveWooVenueId()` before sync/push. Settings WooCommerce GET returns the source venue's data read-only; PUT is blocked. |
 | Product sharing | `MenuItemVenue` (menuItemId, venueId, priceOverride, @@unique) | Products can be shared to other venues with optional price overrides. `GET /api/admin/menu-items` returns local + shared items. `PATCH /api/admin/menu-item-venues/[id]` updates overrides. Shared items show blue `(SHARED FROM X)` badge in the menu items list. |
 
-Key helpers in `lib/venue-scope.ts`: `getManagerVenueId(session, req)` returns the effective venue ID from the `admin-active-venue` cookie, and `getAccessibleVenueIds(session)` returns all venue IDs the user can access.
+Key helpers in `lib/venue-scope.ts`: `getManagerVenueId(session, req)` returns the effective venue ID from the `admin-active-venue` cookie, and `getAccessibleVenueIds(session)` returns all venue IDs the user can access. The #319–#322 rework recorded below supersedes the enforcement details here: `sharingEnabled` is now a master gate and every share requires a live scope.
+
+### Venue sharing control surface + scoped sharing (#319–#322, built 2026-12)
+
+`Venue.sharingEnabled` is the master gate; `Venue.sharingScopes Json?` adds
+per-scope switches (`staff`, `products`, `rooms`, `woo`, `ivvy`; `null` = all
+scopes on, the legacy behaviour). Settings → SHARING (`VenueSharingClient`,
+ADMIN + unrestricted MANAGER) lists every outgoing and incoming share
+(scope × venue × count × actor × status), with per-scope toggles, revoke/mute and
+the audit trail. `VenueShareEvent` is the append-only audit
+(`GRANT | REVOKE | MUTE | UNMUTE | SCOPE`, plus `MASTER` for gate changes; no
+`deletedAt`).
+
+Every sharing resolver fails closed on source/target `deletedAt`/`isActive`, the
+scope switch and item status. `lib/venue-sharing.ts` is the pure policy and
+`lib/venue-sharing.server.ts` the DB half; `areaScopeWhereForVenue` is the only
+room where-fragment and `liveProductSharesForVenue` the product read path. STAFF
+shares are honoured only while the home venue still shares STAFF (worker login,
+session refresh and breach pickers). Product revoke and staff removal are soft
+(`MenuItemVenue.deletedAt`, `StaffVenue.deletedAt`) and revive in place; incoming
+PRODUCTS/ROOMS can be muted (`AreaVenue.isActive`), while incoming STAFF/WOO/IVVY
+are removed, not muted.
+
+Shared product pricing is charged at `priceOverride ?? price` in menu lines,
+order create/edit and option pricing, and BEO pricing/PDF (shared products load
+into the BEO picker). Shared rooms expose occupancy only — never the owner's
+staffing, contact names, feed URLs or table plan — and the worker floor plan
+intentionally excludes shared rooms. iVvy sharing is settable in Settings and the
+consumer must map its own rooms. Deploy: additive `db push` only
+(`Venue.sharingScopes`, `VenueShareEvent`, the soft-revoke/mute columns); no
+backfill. `CustomerVenue` remains unused and documented.
+
+**Share actions require only the acting venue (#350/#352, built 2026-12).**
+Incoming mute/detach needs the receiving venue and outgoing revoke needs the
+source venue; the other venue is validated for existence/live state only (404
+when missing or soft-deleted, while an inactive target stays revocable). Grants
+are unchanged and still require both venues (`validateProductShareTargets`).
+`PUT /api/admin/venue-shares` writes `sharingEnabled` only when the field is
+present (`enabledProvided`), so a scopes-only save cannot disable the master
+gate and never appends a `MASTER` audit row; an explicit boolean still writes
+and audits. An outgoing WOO/IVVY revoke clears the receiving venue's
+`sharedWooVenueId`/`sharedIvvyVenueId` only when it points at the acting venue,
+and a source manager may do that without access to the target. WOO/IVVY stay
+revoke-only on both sides (removed, never muted) while PRODUCTS/ROOMS remain
+mute/unmute.
+
+**Product re-share (#351, built 2026-12).** `GET /api/admin/menu-items` adds
+`sharedToVenueIds` per **local** item (one batched `MenuItemVenue` query grouped
+in memory; revoked rows excluded, muted rows included because they are still live
+shares). `PUT /api/admin/menu-items/[id]` accepts `sharedVenueIds` as a
+replace-set — omitted/null leaves shares untouched, `[]` revokes every outgoing
+share, an array replaces the set — validating the whole list with
+`validateProductShareTargets` **before any write**, then diffing: additions via
+`grantProductShares` + a GRANT audit, removals via `applyVenueShareAction`
+(`OUTGOING`/`PRODUCTS`, which now takes an optional `menuItemIds` filter so one
+product's revoke cannot revoke the venue's other shares) + a REVOKE audit. A
+no-op save never re-grants a live target, so it preserves a receiver's MUTE and
+`priceOverride`; a revoked link revived by re-sharing also keeps the override.
+`MenuItemsClient` shows the picker in edit mode (prefilled; confirm + warning on
+untick), hides it for shared-incoming products and only sends `sharedVenueIds`
+when the selection changed, so a failed prefill cannot send `[]`. A malformed
+(non-array) list is a 400. Deploy: no schema change —
+`@@unique([menuItemId, venueId])` makes revive in place safe.
+
+Follow-ups: with PRODUCTS scope off a *partial* removal validates the whole list
+and 422s (`[]` and Settings → SHARING still clean up); a phantom prefill target
+(a target venue the session can no longer access) blocks a picker save with 403;
+the product update lands before the share diff, so a post-validation share
+failure can 4xx after the save; `menuItemIds` is ignored for non-PRODUCTS
+scopes; revokes are sequential per target (no batch call).
+
+Known follow-ups: guide PRODUCT_REFERENCE PRICE display still shows the source
+price; the worker floor plan consistency item is intentionally deferred.
+
+### Shared-room payload + blocker redaction (#353/#354, built 2026-12)
+
+`/api/admin/areas` and `/api/admin/calendar-feeds` shape every room through
+`lib/room-sharing.ts` `sharedAreaPayload`. A receiving venue gets only the
+documented set — `id, name, colour, capacity, floorPlanId,
+floorPlan{id,slug,name}, isActive, sortOrder, ownerVenueId, ownerVenueName,
+isOwner` plus explicit `components`/`usedIn` links. Owner-only, never leaked to
+a receiver: `notes`, `ivvySpaceId`, the raw `venueLinks` (replaced by
+`sharedWith`), `sharedWith`, the owner venue relation, timestamps, other-target
+names and the owner's `eventCount` (the key is omitted); `feedCount` fails
+closed to 0. Room/link fields are picked explicitly so a future Prisma include
+cannot leak through a relation. `RoomsPanel` shows `SHARED FROM
+<ownerVenueName>`.
+
+`GET /api/admin/floorplan-setups` returns `isOwner` per row and `imageUrls: []`
+for a foreign plan; `RoomSetupsPanel` renders those rows read-only (EDIT SETUP
+and the room link disabled). The setup PUT is plan-scoped like GET/DELETE
+(`id + floorPlanId + deletedAt`) and writes `imageUrls` only when the acting
+venue owns the plan — **ADMIN included** — and never returns the owner's photos
+to a foreign save. A manager's home-venue plan counts as owned regardless of
+the active-venue cookie (prevents a multi-venue silent no-op).
+`FloorPlansClient`/`FloorPlanEditor` carry the plan's `venueId` on setup saves.
+`GET /api/admin/ivvy/rooms` returns `ivvySpaceId: null` for a shared room; the
+mapping stays owner-only.
+
+Room occupancy blockers are redacted per blocker by its own venue:
+`findRoomBlockers` (`lib/room-occupancy.server.ts`) keys on `blocker.venueId ===
+actingVenueId` rather than the room owner, so each side reads its own booking's
+contact label and never the other's (bookings via `sharedBookingContactLabel`;
+event/iVvy titles stay owner-only `BLOCKED`). An omitted `actingVenueId` redacts
+everything (fail closed). `RoomBlockerQuery.canViewBookings` exists (optional,
+default `true`) but no call site threads the `bookings.bookings.view` grant yet.
+`occupancyOverrideBlockers` snapshots are historical and never rendered.
+
+Deferred area-link follow-up: the setup PUT still accepts a foreign plan's
+`areaId`, so a foreign caller passing another venue's room id can null the
+owner's room link (the panel select is disabled, the server is not denied).
+Deploy: no schema change.
+
+### Floor-plan and booking setup venue scoping (#318, built 2026-12)
+
+Floor-plan element/section saves, setup reads/writes, booking setup ids and event
+conversions resolve furniture/setup ids against the acting venue and reject a
+foreign id. Bulk element saves also validate `inventoryLinks` against the acting
+venue. No schema change.
 
 ### Department linking
 
@@ -1634,6 +3495,7 @@ Key helpers in `lib/venue-scope.ts`: `getManagerVenueId(session, req)` returns t
 
 - **Worker task list** (`/api/worker/tasks`): resolves linked departments from `DepartmentLink`, includes their tasks/checklists via `departmentId: { in: [...linkedIds] }`
 - **Admin task list** (`/api/admin/tasks`): same resolution when filtering by department
+- **List applicability** (`lib/checklist-applicability.server.ts`): a `ChecklistAudience` of kind `DEPARTMENT` matches the staff member's home department **and every linked department** (pure `checklistApplicabilityWhere` in `lib/checklist-applicability.ts`) — the same scope the worker task query uses. Without this, a list scoped to a linked department was hidden while its tasks still appeared, so they rendered in the worker's Department -> Section bucket instead of inside the list.
 - **Department UI** (`OrganisationClient`): SearchSelect-style inline picker in the EDIT modal; selected departments appear as removable tags
 - **Structure tree** (`StructureClient`): shows `→ DEPT1, DEPT2` arrows on department nodes
 
@@ -1704,6 +3566,24 @@ aren't flagged retroactively. Surfaced on the dashboard as "MISSED — LAST 7 DA
 
 `TaskCompletion.scheduledDate` is the **calendar date** the task was for (not when it was submitted), allowing completion tracking across timezones.
 
+### Undoing a task completion (#87, built 2026-11)
+
+A completion is a **shared** row (`taskId + scheduledDate`, any worker). `TaskCompletion`
+now carries `deletedAt`, `undoneById`, `undoneAt` (nullable) so an accidental tick can
+be retracted without losing the audit row. `DELETE /api/worker/tasks/[id]/complete`
+soft-deletes **today's** active completion, records who undid it, resolves an open
+`UNTRAINED` follow-up for that task/staff/day and re-runs `reconcileSectionWork`
+(best-effort). Any authenticated worker in the venue may undo, mirroring "anyone can
+complete". Historical retraction is out of scope.
+
+Every live `TaskCompletion` read filters `deletedAt: null` — worker list/rollover/subtasks,
+the complete route's duplicate check, dashboard, review, overdue, reports
+(`lib/report-filters.ts`), compliance summary, `followups`, and pathway progress. The
+worker payload gains `canUndo: true` for today's active completion. `/w/tasks` keeps
+**settled tasks inside their list at the bottom** (outcome badge + `UNTICK` for DONE /
+`REOPEN` for non-DONE) instead of separate global COMPLETED/HANDLED sections; an all-done
+day shows a banner above the list, never a full-page replacement.
+
 ### Shared floor task list (worker view)
 The worker task view (`/w/tasks`, `WorkerTasksClient`) shows the **whole
 department's** due tasks for the day (the assignee filter was removed — everyone
@@ -1714,6 +3594,32 @@ route blocks a second completion by checking `taskId + scheduledDate` (not
 staffId). So once anyone ticks a job it's done for the team (the list shows "BY
 <name>"), preventing double-ups. Personally-assigned tasks still show, tagged
 `FOR <name>`, but anyone can complete them.
+
+**Live refresh (#96 / #146, built 2026-11).** The dashboard TASKS tile and the
+open `/w/tasks` list update from **server-sent events** (`GET
+/api/worker/tasks/live`), so another person's change lands within ~3 s instead
+of waiting for a poll. One in-memory hub per process polls a cheap venue
+revision (~3 s) over `Task`, `TaskCompletion`, `TaskProgress`, `Checklist`,
+`ChecklistTask`, `Department`, `Section`, `ChecklistAudience` and
+`DepartmentLink`, and fans out **only** when the revision changes. Queries run
+only while the venue has a subscriber; the timer stops and the venue entry is
+removed when the last phone disconnects. The revision is order-independent
+(the `ChecklistTask` rows are hashed because they have no timestamp). The
+route is worker-session gated, Node runtime, `no-cache`, `X-Accel-Buffering:
+no`, with a 15 s `: ping` heartbeat; the subscription is torn down on
+`req.signal` abort and stream cancel. DB-poll based, so it works across
+multiple app instances sharing one database.
+
+The 30 s poll remains the **unconditional fallback** and still refreshes
+immediately on `visibilitychange` → visible / window `focus` and (dashboard) on
+returning from an iframe tile or browser back, updating in place without a
+LOADING flash. Both mechanisms **pause** while a task/checklist editor, a task
+completion modal or edit mode is open so an in-flight form is never clobbered.
+The `EventSource` closes after three consecutive errors without an `open` and
+the interval carries on. The shared hook is `lib/use-live-refresh.ts`
+(`shouldPoll` + `useLiveRefresh` + optional `streamUrl`); the pure revision/hub
+brain is `lib/task-live.ts` (Prisma-free) and the Prisma binding is
+`lib/task-live.server.ts`.
 
 ### Task outcomes, PARTIAL carry-over & admin hierarchy (built 2026-10)
 
@@ -1761,13 +3667,35 @@ NOT DONE", review list). `DID_NOT_COMPLETE` is **not** treated as handled by
 the floor is still working on it), and pathway task nodes only count `DONE`
 completions.
 
-**Carry-over details.** `TaskProgress.taskId` is unique, so there is one
-shared in-progress state per task. The worker GET includes any task with a
-progress row even when `isTaskDueOnDate` is false for today. A terminal outcome
-deletes the progress row in the same transaction as the completion. The worker
-card shows `IN PROGRESS · <name>` with the latest note; a list stays visible
-until every task is **settled** (DONE / NOT_REQUIRED / DID_NOT_COMPLETE), not
-only DONE.
+**Carry-over details (day-aware, #94).** `TaskProgress.taskId` is unique, so
+there is one shared in-progress state per task, and `TaskProgress.progressDate`
+(venue-local `@db.Date`) records the day it was reported. `lib/task-progress.ts`
+is the single pure rule: a PARTIAL carries into today only when its
+`progressDate` is today **or** the task sits in a multi-day list. A PARTIAL left
+on a daily list therefore **resets the next venue day**; a null `progressDate`
+(legacy row) is stale. The worker GET filters on `carryTaskToday`, only exposes
+`inProgress` for a live row, and best-effort `deleteMany`s stale today-only
+rows for the venue (never a multi-day task's row). `lib/followups.ts` treats a
+partial as in-progress **per day** (multi-day always live), so yesterday's
+partial no longer suppresses MISSED. A terminal outcome deletes the progress
+row in the same transaction as the completion. The worker card shows
+`IN PROGRESS · <name>` with the latest note; a list stays visible until every
+task is **settled** (DONE / NOT_REQUIRED / DID_NOT_COMPLETE), not only DONE.
+
+**Multi-day lists (#94).** `Checklist.multiDay` (default false) is the
+SIDE WORK / MULTI-DAY flag, edited in both list editors and persisted through
+the admin + worker checklist POST/PUT. When true, its tasks' PARTIALs stay live
+across days until a terminal outcome.
+
+**Finished work collapse (#95).** The worker list hides settled tasks by
+default; each list (and each non-list department/section) has a
+`SHOW FINISHED (n)` / `HIDE FINISHED` toggle, a fully-settled list sorts to the
+bottom and stays collapsed (header/`ALL FINISHED · TAP TO VIEW` toggles it), and
+#87 UNTICK/REOPEN still work once revealed. Settled cards are greyed
+(`opacity-60`, `cursor-default`); status boxes are coloured — green tick (DONE),
+dark box + `—` with a black strike (NOT_REQUIRED), red `✕`
+(DID_NOT_COMPLETE), warning border (in progress), grey (pending). The progress
+bar still counts **DONE only**.
 
 **Completion resilience (#33).** The worker completion POST is bounded by a 20 s
 `AbortController` and always resets the button; a timeout/network failure shows
@@ -1787,14 +3715,16 @@ bordered (`border border-grey-mid`) so they read as buttons.
 ### Budget (Phase 4, built)
 Weighted multi-category monthly budget tool with department-linked breakdowns.
 
-**Models (4):** `BudgetPeriod` (venueId, year, month, totalBudget, dailyWeights Json), `BudgetCategory` (name, percentage, optional departmentId), `BudgetDay` (date @db.Date, isWorkingDay), `BudgetDayAllocation` (amount, note). Categories link to departments via `departmentId String?` with `'__venue__'` sentinel for venue-wide items. REVENUE is a special-cased category at 100% — always present, never removable. Soft-delete on BudgetPeriod and BudgetCategory.
+**Models (4):** `BudgetPeriod` (venueId, year, month, totalBudget, dailyWeights Json), `BudgetCategory` (name, percentage, optional departmentId), `BudgetDay` (date @db.Date, isWorkingDay, label, pinnedAmount), `BudgetDayAllocation` (amount, note). Categories link to departments via `departmentId String?` with `'__venue__'` sentinel for venue-wide items. REVENUE is a special-cased category at 100% — always present, never removable. Soft-delete on BudgetPeriod and BudgetCategory.
 
-**Math engine (`lib/budget-math.ts`):** `generateDailyBudgetsNormalized(totalBudget, categories, dailyWeights, days, existingAllocations?)` — normalizes weekday weight profile against actual working days in the month, rounds per-day REVENUE to nearest $500, and applies post-rounding correction (never under budget). `computeBreakdowns(result, breakdownCategories)` takes the REVENUE-only result and computes sub-amounts per category as `revenue × cat%` rounded $500. `BreakdownInput`, `DailyBudgetWithBreakdowns`, `BudgetMathResultWithBreakdowns` types are exported.
+**Math engine (`lib/budget-math.ts`):** `generateDailyBudgetsNormalized(totalBudget, categories, dailyWeights, days, existingAllocations?, pinnedAmounts?)` — normalizes the weekday weight profile against the open days, rounds per-day REVENUE to nearest $100, and applies a $100-step post-rounding correction. With a pinned-amounts map, pinned open days keep their exact amount (no rounding), are excluded from the pool, and the remainder is distributed over open/unpinned days; the $100-rounded residual is placed on the highest-weight open day, so the month lands on the nearest $100 to the total (the real difference shows as VARIANCE when pins ≤ total). Closed days are always 0.
+
+#334 day rounding: `DAY_ROUND_TO = 100` for generated daily REVENUE and the residual; the month lands on the nearest $100 with the difference shown as VARIANCE (≤$50 plus pin cents); pins stay exact; visible BEV/REM breakdown lines stay whole-dollar + REMAINDER; existing $500 months prompt KEEP AS PINS / REGENERATE on first open; no schema/API change.
 
 **API routes:**
-- `GET /api/admin/budget?year=&month=&venueId=` — returns `{ period }` with allocations flattened, or `{ period: null, defaults: { categories } }` when empty — defaults auto-copied from most recent period WITH categories (`categories.some` filter skips empty periods)
+- `GET /api/admin/budget?year=&month=&venueId=` — returns `{ period }` with allocations flattened, or `{ period: null, defaults: { categories } }` when empty — defaults auto-copied from most recent period WITH categories (`categories.some` filter skips empty periods). Also returns a derived, read-only `events` summary (per-day and month totals by `Area`) for the grid overlay.
 - `POST /api/admin/budget` — create/upsert period + generate BudgetDay rows for all calendar days via `monthDays()`
-- `PUT /api/admin/budget/[id]` — bulk save via `$transaction`: upserts categories (by id with `deletedAt` restore), updates day working flags, upserts BudgetDayAllocation (by `budgetDayId_budgetCategoryId` composite key). Sanitises `departmentId`: `'__venue__'` and `''` → `null` before DB to avoid FK constraint violations
+- `PUT /api/admin/budget/[id]` — bulk save via `$transaction`: upserts categories (by id with `deletedAt` restore), updates day flags plus `label`/`pinnedAmount` (only fields present in the payload; `null` clears; a closed day forces `pinnedAmount: null`), upserts BudgetDayAllocation (by `budgetDayId_budgetCategoryId` composite key), and zeroes REVENUE allocations for closed days. Day updates are period-scoped. Sanitises `departmentId`: `'__venue__'` and `''` → `null` before DB to avoid FK constraint violations
 - `DELETE /api/admin/budget/[id]` — soft-delete via `deletedAt`
 - `POST /api/admin/budget/sync-breakdowns` — receives `{ venueId, sourceCategories }`, iterates all periods for venue, upserts categories by name match, soft-deletes unmatched
 
@@ -1802,8 +3732,8 @@ Weighted multi-category monthly budget tool with department-linked breakdowns.
 - `BudgetMonthSelector` — DateNav-styled month bar (`<< YEAR · < MONTH · THIS MONTH · MONTH > · YEAR >>`) for `/admin/budget/[year]/[month]`. The old 12-month grid landing is gone; `/admin/budget` redirects to the current month. Venue selector inline, auto-defaults to first venue for admins.
 - `BudgetSetupPanel` — 2-column dashboard: left = ALLOCATION (total budget, REVENUE locked at 100%, indented breakdown rows with department Select + `VENUE` option, auto-REMAINDER read-only row, progress bar); right = DAILY WEIGHTING (MON-SUN with 100% validation bar) + SUMMARY (TARGET/ALLOCATED/VARIANCE stats + GENERATE/SAVE/DELETE buttons). `↻ SYNC BREAKDOWNS` pushes categories to all venue months. Has a top tab bar — **ALLOCATION** (this panel) / **P&L LINES** (see below).
 - `BudgetLinesPanel` + `BudgetImportModal` — see "P&L budget lines" below.
-- `BudgetDailyGrid` — ISO week grouping into `lg:grid-cols-2` card grid. Week headers show date range + summed total. Single editable REVENUE input per day (no NOTE). Inline read-only breakdown text `BEV: $945 | REM: $2,205`. State lifted to parent — edits update `allocations` → stats recompute in SUMMARY panel.
-- `BudgetPageClient` — state coordinator. Computes `budgetStats` from `allocations` state. Manages venue selection, API load/save/delete/generate/sync flows.
+- `BudgetDailyGrid` — ISO week grouping into `lg:grid-cols-2` card grid. Week headers show date range + summed total. Each day has a CLOSED toggle, a free-text label, a REVENUE/pin input (`AUTO` when unpinned), and event chips by area with expandable title/time/pax; a month area-totals strip sits above the grid. Inline read-only breakdown text `BEV: $945 | REM: $2,205`. The legacy saved-amount banner offers KEEP AS PINS / REGENERATE. State lifted to parent — edits update `allocations` → stats recompute in SUMMARY panel.
+- `BudgetPageClient` — state coordinator. `dayState` is the single source for closed/label/pin meta; computes `budgetStats` from `allocations`; blocks SAVE/GENERATE while legacy differences are unresolved; manages venue selection, API load/save/delete/generate/sync flows.
 
 ### P&L budget lines (built 2026-08)
 
@@ -1846,6 +3776,20 @@ workbook layout; verified against the actual `mock_data/Eatery.xlsx`.
 | `/api/admin/budget-lines/import` | POST | base64 xlsx + venueId + year → parse preview (no writes) |
 | `/api/admin/budget-lines/import/commit` | POST | Preview selections → create periods + lines (transaction) |
 
+### Budget closed days, pins, labels + event overlay (#295, built 2026-12)
+
+`BudgetDay.isWorkingDay` is now editable from the grid: a per-day **CLOSED** toggle (persisted; reopening returns the day to automatic). Closed days hold $0 and their weight leaves the pool, so the month's share is re-spread across the open days by weekday weight. `BudgetDay.label String?` stores a free-text day label (trimmed, uppercased, 80 chars; e.g. `CHRISTMAS DAY — CLOSED`), kept when a day is closed.
+
+`BudgetDay.pinnedAmount Float?` is a custom day amount: null = automatic, a number = pinned. Pins keep their exact amount (including cents; never rounded) and are excluded from the pool; `remaining = max(0, totalBudget − Σpins)` is distributed over open, unpinned days. Pins survive GENERATE GRID and SAVE; clearing the field unpins. The generator places the $100-rounded residual so the month lands on the nearest $100 to the target when pins ≤ total (the difference shows as VARIANCE); pins > total give unpinned days 0 and a positive (overspend) variance, never a silent scale-down. Closed days clear their pin. The legacy no-pin path keeps its $100-step top-up.
+
+`GET /api/admin/budget` adds the derived, read-only `events` summary (per-day and month totals by `Area`, via `lib/budget-events.ts` + `CalendarEvent`). It reuses the roster's `resolveAreaForEvent`/`eventDayKeysInRange`, scopes shared rooms with `areaWhereForVenues`, treats an all-day end as exclusive, clips multi-day events to the month, and puts unresolved areas in `OTHER`. The grid shows per-day chips (`2× BAR · 1× RESTAURANT`) with expandable title/time/pax and month totals. No writes to events/areas.
+
+`PUT /api/admin/budget/[id]` accepts `days[].label` and `days[].pinnedAmount`; omitted fields are left untouched (an older client sending only `{ id, isWorkingDay }` cannot wipe them), `null` clears, a closed day forces `pinnedAmount: null`, day updates are period-scoped, and closed-day REVENUE allocations are zeroed after the allocation pass. Guards stay `performance.budget.view|edit`.
+
+**Legacy amounts (`lib/budget-legacy.ts`).** A month saved under the old grid may hold hand-edited REVENUE amounts. On load, open/unpinned days whose stored amount differs from the regenerated amount (> $0.005) raise a banner with **KEEP AS PINS** (persists those exact amounts as pins) or **REGENERATE** (overwrites with the weight result). SAVE and GENERATE are blocked until a choice; the chosen result is persisted immediately. Months saved by the new grid never prompt.
+
+**Deploy:** additive `db push` only (`BudgetDay.label`, `BudgetDay.pinnedAmount`), no backfill. Tests: `budget-math`, `budget-events`, `budget-legacy`, both budget route tests, `BudgetDailyGrid`, `BudgetPageClient`.
+
 
 _The old `TaskTemplate` copy-based templates section is retired from the UI —
 `/admin/templates` redirects to Execution → TASKS, which manages live
@@ -1854,6 +3798,560 @@ still exist for backup compatibility, and applying a template
 (`POST /api/admin/templates/[id]/apply`) bulk-creates `Task` rows in a chosen
 department, skipping duplicates. `POST /api/admin/templates/from-department`
 snapshots a department's active tasks into a new template._
+
+## 2026-12-15/16 SWIFTPOS + DASHBOARD + CUSTOMERS BATCH (PR #377–#394)
+
+Sixteen PRs merged between #377 and #394 (2026-12-15/16). Everything is
+additive; deploy is `prisma db push` plus the new idempotent boot backfill
+`db:migrate-booking-customers` unless stated otherwise. No SwiftPOS writes and
+no stock posting anywhere in the batch.
+
+### SwiftPOS transport + onboarding (#221, #308, #314 — PR #377)
+
+**Tailscale is the documented private transport** — HHH + venue nodes on one
+dedicated/tagged tailnet → venue-side API-only nginx filter (only `^/api/`, `/`
+→ 404, bound to `<tailnet-ip>:8081`) → SwiftDOSnet with `authMode: token`. GUI
+on loopback, `ALLOW_LAN_CONTROL=0`; Windows Firewall allows inbound TCP
+`<filter-port>` from `100.64.0.0/10`; no public inbound. Direct LAN preferred,
+DERP relay still E2E encrypted (coordination sees metadata only; Headscale is
+the self-hosted option). SSH reverse tunnel + HHH proxy and WireGuard hub/spoke
+are fallbacks only. **Cloudflare stays prohibited** (edge TLS can see the bearer
+token and payload). The joint **Stage 2 smoke test passed 2026-12-09** over
+Tailscale (identity `OK`/`token`, no-token 401, read token 403 on `/api/settings`,
+health fresh, sales/staff/menu-links/dockets answered, `/` → 404, failure/
+recovery): **#221, #308 and #314 are closed** and PR 4's WireGuard/SSH design is
+superseded by the `SOP-SWIFTPOS.md` §8 Tailscale onboarding + API-only filter
+runbook. Vendor USB kit/wizard work stays at Smartcile/SwiftDOSnet#42 / #61 /
+#62. Only code change: the Settings → SWIFT POS base-URL link
+(`TAILSCALE ONBOARDING + API-ONLY FILTER - SEE SOP-SWIFTPOS.MD SECTION 8`,
+`target="_blank"`), tested.
+
+### Shared dashboard refresh coordinator + server TTL cache (#374 — PR #378)
+
+**`lib/dashboard-refresh.ts` (pure):** `LOCAL_REFRESH_INTERVAL_MS = 60_000`;
+SwiftPOS default 5 min, `clampSwiftPosRefreshMinutes` (1–60 read clamp),
+`swiftPosRefreshIntervalMs`, `parseSwiftPosRefreshMinutes` (blank → 5, whole
+1–60, else 422 message), `resolveRefreshIntervals`, `isLiveSource`,
+`fastestRefreshIntervalMs` (tick = shortest live interval), `selectDueSources`
+(one-shots never due; backwards clock never due), `formatLastUpdated`, and
+`sourceSuccess`/`sourceFailure`.
+
+**`lib/use-dashboard-refresh.ts`:** one `useDashboardRefresh` coordinator for
+every dashboard source — settle-anchored recursive `setTimeout`; hidden tab
+stops the timer (`shouldPoll`), visibility/focus refresh only due sources;
+`blockInitialPaint: false` launches slow vendor sources in parallel without
+holding first paint or stretching the blocking cadence; manual `refreshAll()`
+force-refreshes every live source (aborts in-flight, passes `{ force: true }` →
+`?refresh=1`); one-shot sources (`intervalMs: null`, layout) load once and are
+never polled/refreshed; per-source `AbortController` + sequence guard drops
+stale/aborted responses, unmount aborts; a failure keeps last-good data + error
+(`REFRESH FAILED — SHOWING HH:mm DATA`); slower vendor widgets stamp their own
+LAST UPDATED while the header follows `fastestRefreshIntervalMs`.
+
+**`lib/server-ttl-cache.ts` (pure):** bounded in-memory `createTtlCache`
+(default 200, oldest evicted); `normaliseCacheQuery` (lowercase keys, trim,
+drop empty + `refresh`, code-point sort); `buildCacheKey`
+(`scope|venueId|query|fingerprint`); single-flight `getOrLoad`; success-only
+(or `cacheIf`); `force` skips a hit but stores; TTL ≤ 0 not stored;
+generation-guarded `clear()` blocks pre-clear in-flight repopulation;
+injectable clock; `delete`/`size`.
+
+**`lib/swiftpos-route-cache.server.ts`:** `swiftPosSalesCache` 60 s,
+`swiftPosCoversCache` 60 s, `swiftPosDocketsCache` 4 s,
+`swiftPosDocketsHealthCache` 10 s, `swiftPosLiveStaffCache` 60 s, plus
+`resetSwiftPosRouteCaches()`. Keys include resolved venue + normalised query +
+`swiftPosConnectionFingerprint` (`lib/swiftpos-auth.server.ts`: base URL + auth
+mode + SHA-256 token prefix, **never the raw token**). Routes run the identity
+guard **before** the cache and add `fetchedAt` (original vendor read time) +
+`cached`; `?refresh=1` bypasses. Per app instance only (no Redis/new table).
+Wired on sales + dockets, then summary / covers / live-staff / dockets health.
+
+### SwiftPOS token rotation + docket freshness (#313, #312 — PR #380)
+
+**Token rotation (#313).** Additive `Venue.swiftPosTokenUpdatedAt DateTime?` —
+stamped only on a non-blank token write in `PUT /api/admin/venues/[id]`, cleared
+on `clearSwiftPosAuthToken: true`, untouched by mode-only/blank/URL saves.
+Exposed as `tokenUpdatedAt` (ISO/null, never the token) on venues GET/PUT and
+health GET/POST via `swiftPosAuthStatus` / `publicSwiftPosVenue`.
+`lib/swiftpos-connection.ts`: `SWIFTPOS_TOKEN_ROTATION_DAYS = 90` and
+`swiftPosTokenRotationState(tokenUpdatedAt, now, thresholdDays = 90)`. Settings
+→ SWIFT POS **TOKEN ROTATION** panel: `LAST UPDATED: DD-MM-YYYY (N DAYS AGO)`,
+`UNKNOWN — RE-SAVE THE TOKEN TO START TRACKING` for legacy null stamps, amber
+past 90 days, and the numbered `hhh-a` → `hhh-b` runbook (create `hhh-b` first;
+SAVE AUTH overwrites `hhh-a`; blank keeps; confirm green/`AUTH TOKEN`; only then
+remove `hhh-a` vendor-side).
+
+**Docket freshness (#312).** Additive `Venue.swiftPosDocketRefreshSeconds Int
+@default(5)` — `PUT /api/admin/venues/[id]` validates whole 5–60 via
+`parseDocketRefreshSeconds` (blank/malformed 422; omission untouched), reads
+clamp with `clampDocketRefreshSeconds`; `DOCKET REFRESH (S)` in Settings.
+`lib/swiftpos-dockets.server.ts` `loadKitchenDockets` reuses
+`swiftPosDocketsCache` (~4 s) + best-effort `/api/health` probe cache (~10 s):
+success-only, single-flight, fingerprint keyed, `force` bypasses both, probe
+failure → UNKNOWN and dockets still return. Route adds `fetchedAt`, `freshness`,
+`refreshSeconds`, `cached` (keeps `generatedAt`/`from`/`to`/`minutes`,
+`no-store`). `docketFreshness(healthBody, now)` maps **only** the vendor
+`/api/health` `sources[]` `tabletracking` row (never top-level `ok`, never docket
+dates): fresh/running → `LIVE`; stale or unknown+error → `STALE`; unknown
+without error → `UNKNOWN`; disabled → `SNAPSHOT`; missing/health unavailable →
+`UNKNOWN`. `summariseHealthProbe` persists sanitised `SwiftPosHealthDetail.sources`
+(`name`, `state`, `expected`, `watermarkAt`, `finishedAt`, `lastSuccess`,
+`hasError`); raw vendor `lastError` is never persisted/exported.
+`KitchenDocketsClient` polls every `refreshSeconds` (default 5 s) via
+`useLiveRefresh`, shows LIVE/SNAPSHOT/STALE/UNKNOWN badges + warning strip,
+`UPDATED` from `fetchedAt`, manual REFRESH `?refresh=1`, keeps auth-failure
+pause. Deploy: additive `prisma db push` only (two columns; no backfill).
+
+### Dashboard live dockets + data health widgets (#372, #373 — PR #381)
+
+Both widgets are hidden when SwiftPOS is unconfigured (`swiftPosHealth === null`
+/ `dataHealth` omitted) and registered as non-blocking #374 coordinator sources
+(`blockInitialPaint: false`; skip polling when unconfigured).
+
+- **`DATA_HEALTH`** (`SWIFTPOS DATA HEALTH`, half) reads only the cached
+  `Venue.swiftPosLastCheck*` snapshot via `lib/data-health.server.ts`
+  `swiftPosDataHealthForVenue` — zero network in the widgets route, `null` when
+  no URL, `.catch(() => null)` isolation, never token/hint/base URL/vendor
+  `lastError` (`authConfigured` boolean only). `lib/data-health.ts` (pure:
+  `formatVenueClock`, `parseCachedHealth`, `dataHealthView`,
+  `describeCompleteness` → `PARTIAL`/`TRUNCATED`/`COMPLETE`/`LAST UPDATED`/
+  `MAY BE STALE`) + shared `DataFreshness.tsx` chip row + `DataHealthWidget.tsx`
+  (identity, auth, last check, per-source rows, warehouse age, settings link).
+  `GET /api/admin/dashboard/widgets` adds `dataHealth` beside `swiftPosHealth`.
+- **`LIVE_DOCKETS`** (`LIVE KITCHEN DOCKETS`, half) reuses guarded
+  `GET /api/admin/swiftpos/dockets?minutes=60` as a coordinator source (60 s
+  dashboard cadence; manual REFRESH forces `?refresh=1`; auth pause until manual
+  refresh; last-good on error). `lib/live-dockets.ts` (`parseDocketsResponse`),
+  `summariseDockets` / `describeDocketsFreshness` / `formatDocketAge` in
+  `lib/swiftpos-dockets.ts`; `LiveDocketsWidget.tsx` shows open/lines, oldest
+  ticket age (unzoned wall-clock `opened`, `addedAt` fallback), top cards,
+  LIVE/SNAPSHOT/STALE/UNKNOWN + LAST FETCHED fallback, OPEN DOCKETS link.
+
+### SwiftPOS covers report (#310 — PR #382)
+
+Read-only consumer for SwiftDOSnet `GET /api/analytics/covers`. Pure
+`lib/swiftpos-covers.ts`: `parseCoversReport`, `parseCoversQuery` /
+`coversQueryError` / `buildCoversQueryParams`, `mergeCoversComparison`,
+`coversUnsupportedFilterError`, types. Contract: `groupBy` ∈ `day` (default) |
+`month` | `dow` | `hour` | `location` | `terminal` | `clerk`; day/month/dow
+buckets use the **05:00 trading window** (hour = receipt local hour); covers
+are a **receipt-header fact** (`adultCovers + childCovers`, summed once per
+receipt header `SaleType = 0`; split-bill blank parts 0; takeaway/PLU 705
+excluded); `coversPerReceipt`/`avgSpendPerCover` are `null` at a zero
+denominator; `totals` covers the full filtered set independent of the row cap;
+`truncated` only for `location`/`terminal`/`clerk` (1,000-row cap; temporal
+uncapped/`false`). Strict 400s before any vendor call: unknown `groupBy`
+(stricter than the vendor `day` fallback), repeated/comma filters, unsupported
+`media`/`category`/`product`, invalid dates or `from > to`, single-valued
+bounds (`location` 1–32767, `terminal`/`clerk` 1–2147483647, `table` 0–2147483647),
+comparison pair/order/overlap/unbounded-current rules. Blank `from`/`to` →
+**venue-local today**.
+
+`lib/swiftpos-covers.server.ts` `runSwiftPosCoversReport` (reused by #371):
+venue 404, not connected 400, query 400, identity 409, auth 401/403 → 502
+`authFailed`, vendor 400 `{ error }` → 400, vendor 404 → 502 `COVERS REPORT NOT
+AVAILABLE ON THIS SWIFTDOSNET BUILD`, other/500 → 502 (never an empty report).
+`fetchCoversReport` in `lib/swiftpos.server.ts`. Route
+`GET /api/admin/swiftpos/covers` — session → `ops.inventory.view` →
+`resolveScopedVenueId` (MANAGER venue-locked, ADMIN accessible venue) → venue
+404 → today → validate → not connected → **identity before cache** → 60 s
+`swiftPosCoversCache` (`swiftpos:covers`, success-only, single-flight,
+`?refresh=1`) → `no-store`; returns `{ venueId, venueName, from, to, groupBy,
+filter, compare, rows, totals, comparison, truncated, durationMs, fetchedAt,
+cached }`. `SwiftPosCoversPanel.tsx` (COVERS sub-tab): dates, groupBy, single
+location/terminal from cached lookups, numeric clerk/table, compare range, RUN,
+summary strip (`—` for null ratios), comparison block + row deltas, empty/
+truncated/error states, receipt-header caveat. Settings tabs are SALES ·
+COVERS · STAFF SYNC · MENU LINKS · MEMBERS. No schema change, no local writes.
+
+### LIVE_STAFF widget — replaces LIVE_FLOOR (#369 — PR #383)
+
+`LIVE_STAFF` (`LIVE STAFF`, full) replaces `LIVE_FLOOR` in
+`lib/dashboard-widgets.ts`; `parseDashboardLayout` maps legacy `LIVE_FLOOR` →
+`LIVE_STAFF` in `order` and `hidden` (`canonicalWidgetId`). `clockedIn` stays
+on `/api/admin/dashboard/widgets`; the old renderer is gone.
+
+Pure `lib/live-staff.ts` (`buildLiveStaffView`, `stripLiveStaffView`,
+`parseLiveStaffResponse`, `LIVE_STAFF_LATE_GRACE_MINUTES = 10`): active clocks
+(`isActive`, `clockOut: null`), paid/elapsed hours, estimated cost via
+`resolveStaffRate` (StaffPosition → Position → Staff precedence; excludes
+overtime/public-holiday/penal rates and an unended break — labelled not
+payroll); today's PUBLISHED shifts with `LATE` (clock-in after start + 10 min),
+`NO_SHOW` (no overlapping session; skipped without a roster) and `OUTSIDE
+ROSTER` (half-open overlap); rostered vs actual hours/cost, variance, **SPLH =
+attributed gross ÷ actual paid hours** (null at 0 hours), **labour % = actual
+cost ÷ total gross**; clerk sales matched by `swiftPosId` (case-insensitive);
+unlinked clerks from `/api/lookups`.
+
+`lib/live-staff.server.ts` + `GET /api/admin/dashboard/live-staff` (session,
+`no-store`, `?refresh=1`): strict `requireScopedVenueId` — ADMIN ALL VENUES gets
+200 `{ needsVenue: true, code: 'VENUE_REQUIRED', error: 'SELECT A VENUE IN THE
+LEFT PANEL' }`. Grants resolved server-side at the **resolved** venue via
+`canAccessAtVenue` and stripped field-by-field: wage/cost/rate/variance/labour %
+need `team.payroll.view`; roster `team.roster.view`; clocks `team.clocks.view`;
+POS clerk sales/SPLH `ops.inventory.view`; lookups/unlinked count
+`team.staff.view` (lookups fetch is independent of `ops.inventory.view`).
+`totals.labourPercent` is stripped unless wages + clocks + POS + sales are all
+present. `fetchClerkSales` + `parseClerkSalesReport` (`groupBy=clerk`, today)
+cache ~60 s in `swiftPosLiveStaffCache` (identity before cache, failures not
+cached, token never returned). Statuses (not connected/identity/auth/vendor)
+never throw. `LiveStaffWidget.tsx` renders clocked-in list + flags, roster,
+totals, clerk sales/SPLH, unlinked count + Settings shortcut, and plugs into
+the #374 coordinator (60 s local cadence, non-blocking, manual REFRESH
+`?refresh=1`). No schema change; read-only SwiftPOS GETs.
+
+### Flaky async UI tests stabilised (#384 — PR #385)
+
+Test-only (no product code/mocks/timers). `StaffAccessDrawer.test.tsx`,
+`DeliveriesClient.test.tsx` and `ComplianceTasksClient.test.tsx` awaited
+unconditional headings before mocked data loaded; each now waits on its first
+data-dependent assertion (`FULL ACCESS`, `BIDFOOD` before opening the modal,
+`PASS: 2/3`) and uses `findBy*` for data-dependent clicks.
+
+### SwiftPOS staff sync automation (#311 — PR #386)
+
+Additive schema (no backfill): `Staff.employeeNumber String?` (nullable,
+non-unique; Staff form + staff create/update routes), `SwiftPosStaffSyncRun`
+(venue, source `MANUAL|CRON`, status `OK|FAILED`, actor, clerk/new/renamed/
+missing counts, error, `clerks Json?`, `changes Json?`, timings, soft delete),
+`SwiftPosStaffLinkEvent` (venue, staff/clerk snapshots, action
+`LINK|UNLINK|CREATE`, actor, `pinSet`, note, before/after JSON, timestamps, soft
+delete; plain-string attribution).
+
+Pure `lib/swiftpos-staff.ts`: `parseClerks` tolerantly reads optional `email`/
+`employeeNumber`; suggestion ladder **EMAIL MATCH (HIGH) → EMPLOYEE NUMBER
+MATCH (HIGH) → EXACT NAME MATCH (MEDIUM)** for active unlinked staff, one staff
+per clerk, ambiguity → `AMBIGUOUS — n STAFF MATCH` + `suggestNote`;
+`diffClerks` (normalised names) → baseline/added/renamed/missing;
+`planBulkLinkPairs` cap `BULK_LINK_MAX = 20`; `forecastLinkPin`. Server
+`lib/swiftpos-staff.server.ts`: `loadVenueClerks`, `recordStaffSyncRun`
+(baseline = latest OK run; first OK run = baseline saved; **empty clerk list
+over a non-empty baseline → FAILED `EMPTY CLERK LIST — BASELINE KEPT`**,
+baseline untouched), `runVenueStaffSync`, `runSwiftPosStaffSyncAll` (active/
+non-demo/URL venues only; per-venue isolation; same-day dedupe only blocks on
+latest `OK` run; **cron never links/creates/unlinks**), `loadStaffSyncHistory`,
+audited `linkClerkToStaff`/`unlinkStaff`/`createStaffFromClerk`/
+`bulkLinkSuggested` (actor + timestamp; masked PIN `****`, never raw PIN). PIN
+policy unchanged: never overwrite; clash links without PIN and reports.
+
+Routes: `GET /api/admin/swiftpos/staff` adds `hasPin`, `employeeNumber`,
+`lastRun`/`runs`/`recentEvents` (history still returned on lookup failure); POST
+adds `REFRESH` (`team.staff.view`) and `BULK_LINK` (`team.staff.edit`,
+`{ clerkIds }`, fresh server re-resolve, per-row skips, cap 20), LINK/UNLINK/
+CREATE audited. `GET/POST /api/cron/swiftpos-staff` (`CRON_SECRET`,
+`?force=1`); internal daily 07:00 (`SWIFTPOS_STAFF_SYNC_HOUR = 7`) snapshot
+only. `SwiftPosStaffSync.tsx`: REFRESH NOW, LAST SYNC panel (source/time/status,
+`NEW n · RENAMED n · NO LONGER LISTED n`, BASELINE SAVED, error), confidence
+chips, LINK ALL SUGGESTED (n) modal with PIN forecast, RECENT CHANGES.
+`StaffEditModal` adds EMPLOYEE NUMBER. Deploy: additive `prisma db push` only.
+
+### SwiftPOS bulk menu-code linking + unmatched reports (#309 — PR #387)
+
+Pure `lib/swiftpos-link-planner.ts` (re-exports `codeKey` from
+`swiftpos-products.ts`): `findCodeHolder`, `codeConflictMessage`,
+`planBulkLinks` (`READY|REPLACE|NOOP|CONFLICT`; issues `CODE_TAKEN` +
+`CODE_REPEATED`/`ITEM_REPEATED`/`UNKNOWN_ITEM`/`BLANK_CODE`; `canApply` false
+on any conflict), `suggestProductLinks` (`CODE_AS_NAME` → `NAME` → `SIMILAR`;
+ambiguous ties never preselected; orphan relink candidates only when the
+catalogue is not truncated), `unmatchedProductsCsv`/`orphanCodesCsv`/
+`menuLinkCsvFilename`, `MAX_BULK_LINKS = 200`.
+
+`POST /api/admin/swiftpos/menu-links/bulk` (`ops.menus.edit`, MANAGER venue
+locked via `resolveScopedVenueId`): 422 malformed/empty/over-cap/blank; **409
+`CODE CONFLICT` with zero writes**; otherwise one all-or-nothing `$transaction`
+writing only `MenuItem.swiftPosId` (NOOP skipped; vanished row skipped, not
+409); no vendor call/Woo push. The single `PUT` uses the same conflict helper
+and 409 message. `SwiftPosBulkLinkModal.tsx` (search, per-row local picker,
+SUGGEST MATCHES fills non-ambiguous only, ambiguous left blank, live
+`N READY · M REPLACE · K CONFLICT`, APPLY disabled on conflicts, per-row 409
+holder) + `SwiftPosMenuLinks.tsx` (BULK LINK, per-row `SUGGESTED` preselect
+with explicit LINK, UNMATCHED SWIFT POS PRODUCTS (n) / ORPHAN CODES (n) reports
+with CSV; orphan CSV disabled when truncated). `MenuItem.swiftPosId` stays
+non-unique. No schema change.
+
+### SwiftPOS product import — recipes or stock items (#379 — PR #388)
+
+Pure `lib/swiftpos-import-planner.ts`: `suggestLocalName` (UPPERCASE
+description or code fallback), `normaliseImportPrice`,
+`suggestInventoryCategoryId` (exact case-insensitive category match),
+`planProductImports` (target `RECIPE|STOCK`; conflicts `BLANK_CODE`,
+`CODE_TAKEN`, `CODE_REPEATED`, `NAME_REPEATED`, `RECIPE_NAME_EXISTS`,
+`INVENTORY_NAME_EXISTS`, `MENU_ITEM_NAME_EXISTS` with link-instead hint,
+`CATEGORY_REQUIRED`, `UNKNOWN_CATEGORY`; warnings `DISCONTINUED`/`INACTIVE`;
+`canApply` false on any conflict).
+
+`POST /api/admin/swiftpos/menu-links/import`: sequential guards
+`ops.menus.create` + per-target `ops.recipes.create` / `ops.inventory.create`;
+strict `requireScopedVenueId`; 422 malformed/empty/over-cap
+(`MAX_BULK_LINKS` = 200)/blank code/invalid target/STOCK without category;
+all-or-nothing `$transaction`; **409 `IMPORT CONFLICTS`, zero writes**;
+idempotent replay hits `CODE_TAKEN`; no vendor call, no Woo push. Creates a
+`MenuItem` **always** (UPPERCASE name, POS price, `swiftPosId`, `recipeId`,
+`isActive: true`, not on a menu, `wooProductId` null) plus for RECIPE a new
+`Recipe` (`yieldQty: 1`, ensured built-in `EACH`, no lines) or for STOCK a new
+`InventoryItem` (chosen live category, unit `EA`, `totalQty: 0`). No serves/
+equipment/menu membership. Additive GET `/api/admin/swiftpos/menu-links`
+context `import: { canCreateRecipe, canCreateStock, recipes, inventoryItems,
+categories }` via `canAccessAtVenue`. Extracted `lib/uom-builtins.server.ts`
+(`ensureBuiltInUoms`, `resolveYieldUnit`) and
+`lib/inventory-category-defaults.server.ts` (`ensureBuiltInInventoryCategories`),
+shared with the uoms/categories routes; import route in `GATE_WRITE_ROUTES`.
+`SwiftPosImportModal.tsx` + IMPORT action on selected unlinked rows: preview
+with per-row/batch RECIPE/STOCK, required batch inventory category (prefilled
+from exact name match), SHOW DISCONTINUED toggle (hidden by default), INACTIVE
+warning, READY/CONFLICT strip, 409 list, reload on success. No schema change.
+
+### Trading-day range + scheduled morning sales pull (#123 — PR #389)
+
+Additive: `Venue.swiftPosTradingDayStart String @default("06:00")`,
+`Venue.swiftPosSalesPullTime String @default("06:05")` (PUT validates HH:mm;
+blank → default; malformed → 422 no write) and `SwiftPosSalesRun` (venue,
+`tradingDay @db.Date`, `attempts`, `startedAt`/`finishedAt`/`durationMs`,
+`calls`, complete/partial/truncated, `warnings[]`, `error`, `triggeredBy
+CRON|MANUAL`, `triggeredById`, `report Json?`, soft delete; enum
+`SwiftPosSalesRunStatus RUNNING|COMPLETE|PARTIAL|FAILED`; unique
+`[venueId, tradingDay]` spanning soft deletes).
+
+Pure `lib/swiftpos-trading-day.ts` (injected clock, venue-local `Intl` only):
+`tradingDayKey`, `lastCompletedTradingDayKey`, `isSalesPullDue`,
+`salesPullHealthWindow` (start-relative overdue/health window with 15-min
+grace, wrap-safe near midnight), normalisers/resolvers, captions/date maths.
+`lib/swiftpos-sales-pull.server.ts`: `runVenueSalesPull`,
+`loadSwiftPosSalesRuns`, `runScheduledSalesPulls`, `swiftPosSalesHealthForVenue`.
+The run row is the idempotency claim (unique insert or conditional reclaim of a
+stale `RUNNING` row >30 min, max 2 attempts; manual stale retry continues at
+the cap). **FAILED is never auto-retried**; manual RETRY re-runs FAILED/PARTIAL
+in place, keeps the last good report on failure; cron never revives a deleted
+run (manual revive clears the cached report); PARTIAL is not auto-retried
+either. Gap catch-up = one missing day per venue per tick (within the last 7
+trading days). Skips demo/inactive/no-URL venues, isolates per-venue errors, no
+network calls when unconfigured. Shared `buildSalesReportPayload` in
+`lib/swiftpos-sales.server.ts` (`drawdown: true`); 16-call cap/4-concurrency/
+partial semantics unchanged; zero-sales day = COMPLETE. Sales route blank
+`from`/`to` = current trading day + additive `tradingDay` metadata; explicit
+dates unchanged; `?drawdown` excluded from the cache key.
+
+`GET/POST /api/admin/swiftpos/sales/runs` (`ops.inventory.view`, MANAGER
+venue-locked; POST manual retry of the last completed trading day; 409
+`ALREADY PULLED`; records actor) and `GET/POST /api/cron/swiftpos-sales`
+(`CRON_SECRET`, `?force=1`). Internal cron runs `runScheduledSalesPulls` every
+tick, self-gated per venue from the DB by `swiftPosSalesPullTime`. Settings →
+SWIFT POS → SALES adds TRADING DAY START / SALES PULL TIME editors, `BLANK
+DATES = CURRENT TRADING DAY`, and the LAST PULL strip (status, trading day, age,
+calls/duration, warnings, error, RETRY LAST TRADING DAY, DUE AT, expected-day
+empty copy, stored report with `AS PULLED`). Dashboard ATTENTION adds DB-only
+`swiftPosSalesHealth` (no network): red FAILED, amber PARTIAL/TRUNCATED/stale/
+missing once overdue (15-min grace), quiet never-run, suppressed under the link
+warning. Deploy: additive `prisma db push` only; no SwiftDOSnet writes/stock
+posting. **Caveat:** vendor `from`/`to` are date-only and cannot re-bucket
+00:00–06:00 lines (follow-up).
+
+### iVvy booking grouping (#376 — PR #390)
+
+Presentation-only grouping; storage stays one `CalendarEvent` per session, so
+occupancy and clashes are untouched. Pure/client-safe `lib/event-groups.ts`
+`groupEventsByBooking<T>(events)`: only `source === 'IVVY' && !blockout` rows
+with a numeric `ivvyBookingId` merge (`ivvy-booking:<id>`); everything else
+stays a singleton; ordered start → room → id; exact room+start+end duplicates
+collapse with `clash` ORed; **PAX never summed**; day-sliced by callers;
+singletons render the existing JSX unchanged.
+
+`ivvyBookingId` is derived server-side from the uid contract (`bookingIdFromUid`:
+`ivvy-session-<bookingId>-<sessionId>`); components never parse uid.
+`/api/admin/event-roster` adds `ivvyBookingId` for own IVVY sessions **before**
+`redactSharedRoomEvent`, so foreign/shared-room events stay ungrouped with no
+booking metadata. `CalendarClient` month cell + grouped day-modal card (inline
+session rows, room colours, times, per-room PAX, clash marker, floor-plan
+selector, single BEO button) and `RosterClient` EVENTS chips use the helper;
+`ivvyBookingPanel` lists distinct rooms joined with ` + `.
+
+Sync safety net: `dedupeIvvySessions` in `lib/ivvy.ts` collapses exact booking +
+space + start/end duplicates (lowest session id kept) and reports additive
+`IvvySyncResult.duplicateSessions` (shown in `IvvySettingsClient` when > 0);
+dropped uids are excluded from the sweep seen set so a clean sweep removes old
+duplicates. Blockouts/BEO import/clash scan unchanged. No schema change; no iVvy
+writes.
+
+### SwiftPOS sales-by-location widget + refresh setting (#315 — PR #391)
+
+Additive `Venue.swiftPosSalesRefreshMinutes Int? @default(5)` —
+`parseSwiftPosRefreshMinutes` (blank → 5, integer 1–60, else 422) and read
+clamp `clampSwiftPosRefreshMinutes`; `SALES REFRESH (MIN)` + SAVE SALES REFRESH
+in Settings. Pure `lib/swiftpos-grouped.ts` (`parseGroupedSales` validates the
+response `groupBy`, keeps vendor `totals` separate — **totals always win**, a
+truncated row set is never summed into a complete total; `summariseGroupedSales`)
++ `fetchGroupedSales` in `lib/swiftpos.server.ts`. `lib/swiftpos-sales-summary.ts`
+/ `.server.ts`: `parseSalesSummaryResponse`, `toggleLocationFilter`,
+`selectLocationSales`, `averagePerReceipt`, `runSwiftPosLocationSales`,
+`runSwiftPosHourSales`, `loadSwiftPosBudgetRevenue`.
+
+`GET /api/admin/swiftpos/sales/summary` — session → `ops.inventory.view` →
+strict `requireScopedVenueId` (ALL VENUES → 200 `{ state: 'SELECT_VENUE',
+needsVenue: true, code: 'VENUE_REQUIRED', error: 'SELECT A VENUE IN THE LEFT
+PANEL' }`) → `canAccessAtVenue` at the resolved venue (403 before vendor calls)
+→ venue → venue-local trading day → **identity before cache** → 60 s
+success-only `swiftPosSalesCache` (`?refresh=1`) → `no-store`. 200 states `OK` /
+`NOT_CONFIGURED` / `SELECT_VENUE` / `AUTH_FAILED` / `ERROR`; OK payload carries
+date/timezone, `fetchedAt`, `cached`, `refreshMinutes`, `rows`, `totals`,
+`locationOptions` (cached lookups), `truncated`, `partial`, `complete` (+ pace
+block).
+
+`SWIFTPOS_SALES` widget (`SALES TODAY — BY LOCATION`, half,
+`SwiftPosSalesWidget.tsx`): gross/net/receipts/avg, per-location rows,
+client-side location chips persisted in
+`Staff.dashboardLayout.settings.swiftposSales.locations` (`parseDashboardSettings`
+drops unknown keys; backward-compatible `parseDashboardLayout`;
+`isDefaultDashboardLayout` includes settings so a settings-only save persists),
+COMPLETE/PARTIAL/TRUNCATED + LAST UPDATED via `DataFreshness`, every state
+branch. Non-blocking coordinator source following `refreshMinutes`; hidden → no
+polling; unconfigured gate; page adds `SWIFTPOS_SALES`/`SALES_PACE`/`COVERS` to
+`unavailableWidgetIds` without `ops.inventory.view`. Deploy: additive `prisma
+db push` only.
+
+### Sales vs budget pace widget (#370 — PR #392)
+
+Pure `lib/sales-pace.ts`: `tradingDayElapsedFraction` (24 h from trading-day
+start; NZST/DST/00:00 tested), `computeSalesPace` — expected-to-date = budget ×
+elapsed fraction; ±5% (`SALES_PACE_ON_TRACK_BAND_PCT = 5`) → `AHEAD`/`ON_TRACK`/
+`BEHIND`; `NO_BUDGET` (no BudgetDay) / `ZERO_BUDGET` (variance = actual, no %);
+elapsed 0 with actual > 0 is `AHEAD`; `buildHourlySalesSeries` (24 buckets,
+current venue-local hour flagged), `parseHourBucket`, `parseSalesPacePayload`,
+`SALES_PACE_ASSUMPTION`.
+
+`?pace=1` on the sales summary adds a **separately cached** `groupBy=hour` read
+(same guards, identity before cache, ~60 s, `?refresh=1` bypasses both; one half
+failing → `partial: true`; hourly truncation folded into top-level
+`truncated`/`complete`) and the `pace` block (hourly rows, current hour, elapsed
+fraction, trading-day start, `budgetAccess`, `budget`). Budget = local
+`BudgetDay` + `BudgetDayAllocation` REVENUE for the trading-day date, scoped to
+the venue + live `BudgetPeriod` + live REVENUE category (closed/zero day = 0;
+missing day = null), gated server-side by `canAccessAtVenue(..., 'performance.
+budget.view')` (omitted without grant; gate errors degrade to null budget).
+Single `now` per summary request.
+
+`SALES_PACE` widget (`SALES VS BUDGET`, half, `SalesPaceWidget.tsx`; shares the
+summary source with `SWIFTPOS_SALES`, enabled when either is visible):
+budget/actual/variance/pace, hourly SVG chart with current hour highlighted,
+no-budget/no-access/zero-budget/error states, stated trading-day + linear-pace
+assumptions. No schema change; no SwiftPOS writes.
+
+### Budget achievement + month-to-date on the sales vs budget widget (#442)
+
+`BUDGET USED` renamed `BUDGET ACHIEVED` (`budgetUsedPercent` →
+`budgetAchievedPercent`); the existing `computeSalesPace` variance is unchanged.
+`lib/sales-pace.ts` gains `computeBudgetAchievement` (today's full-budget
+achievement: budget / actual / variance / % achieved, with `NO_BUDGET` /
+`ZERO_BUDGET` rules) and `monthToDateCaption`; `SalesPaceWidget` adds `TODAY
+— BUDGET ACHIEVEMENT` and `MONTH TO DATE` blocks. Month-to-date budget =
+live `REVENUE` allocations from the venue-local trading-day month start
+(`monthStartKeyForTradingDay` — pre-06:00 on the 1st stays in the prior
+month) through today (closed days $0; `loadSwiftPosBudgetMonthToDate`). MTD
+actual = one additive cached (~60 s, single-flight, success-only) read-only
+`GET /api/admin/analytics/sales?groupBy=day&from=<monthStart>&to=<tradingDay>`
+(`runSwiftPosDaySales`), issued only when `pace=1`, the viewer has
+`performance.budget.view`, and a month budget exists. Failure/drift sets
+`pace.monthToDate.actualGross: null` (`salesOk: false`) and shows a local
+`MONTH-TO-DATE SALES UNAVAILABLE` note without flipping the widget to PARTIAL.
+`?refresh=1` bypasses all three cached reads; `parseSalesPacePayload` tolerates
+an absent/malformed `monthToDate` (null). No schema change.
+
+### Customers page on real Customer records + merge/unlink/backfill (#119 — PR #393)
+
+**Schema (additive):** `Booking.customerId String?` + `Customer.bookings` +
+`@@index([customerId])`; `CustomerMergeEvent` audit model (venue, winner/loser,
+actor, snapshot, moved counts, timestamps, soft delete). `phoneKey` stays
+**non-unique**: same phone = same person via the write resolver's normalised
+keys; household split = UNLINK + edit phone. No auto-merge pass; no un-merge UI.
+
+**Linking.** Pure `lib/customer-link.ts` (`isSpaceHold`, contact identities,
+`hasContactIdentity`) + `lib/customer-link.server.ts` (`resolveBookingCustomerId`,
+`resolveEventCustomerId`, `resolveChangedEventCustomer`). Write-time linking on
+admin/public booking POST, booking PUT/restore, order→booking, Woo
+order-book-table, BEO push/convert, admin/worker event POST/PUT, template apply
+and enquiry create; SPACE HOLD skipped; effective-contact change guard so an
+unchanged save never re-links after UNLINK; resolver failure keeps the existing
+link, clears only on empty contact; explicit `customerId` venue-validated (404
+`UNKNOWN CUSTOMER`). `lib/order-booking-link.ts` selects `booking.customerId`
+so the CUSTOMER rank fires.
+
+**Merge.** Pure `lib/customer-merge.ts` + `lib/customer-merge.server.ts`
+`mergeCustomers`: same-venue only, explicit venue, one transaction re-pointing
+WooOrder/Event/Booking/CustomerMembership (soft-deleted rows included), dropping
+loser CustomerVenue rows, clearing loser keys before filling blank winner
+fields, hiding loser, writing `CustomerMergeEvent`. Soft delete clears
+`emailKey` (unique `[venueId, emailKey]` spans deleted rows); restore re-derives
+keys and 409s on email conflict; PUT rejects non-string/null name (422).
+
+**Boot backfill.** `packages/db/prisma/booking-customer-migration.ts` (planner)
++ `migrate-booking-customers.ts` (`db:migrate-booking-customers`), wired in
+`docker-entrypoint.sh` after `db push` before seed (non-fatal, idempotent):
+oldest-first, NULL-only conditional updates, skips SPACE HOLD, email → phone →
+exact name only when no email/phone, creates one Customer per distinct unmatched
+contact, also links `Event.customerId`; logs counts.
+
+**Routes** (guards `customers.customers.view` / `.edit`, MANAGER venue-locked,
+ALL VENUES limited to accessible venues): `GET /api/admin/customers` (real list
++ batched counts bookings/orders/events/memberships, last activity, membership
+names, search raw/normalised, `showHidden`, `canEdit`, 500 cap + `truncated`,
+UNLINKED BOOKINGS groups cap 200, SPACE HOLD excluded); `GET/PUT/DELETE
+/api/admin/customers/[id]` (timeline 100/kind; edit re-derives keys, 409 email
+conflict; hide clears `emailKey`); `POST /api/admin/customers/[id]/restore`;
+`PATCH /api/admin/customers/[id]/links` (UNLINK
+booking/order/event/membership); `POST /api/admin/customers/merge` (same-venue,
+403 cross-venue, 409 hidden); `POST /api/admin/customers/link-bookings`
+(`bookingIds`, optional `customerId` or `createNew: true`, cap 200).
+
+**UI.** `CustomersClient.tsx` rewritten (real customers + UNLINKED BOOKINGS
+LINK/CREATE); `CustomerDrawer` unified timeline + edit + MERGE INTO… confirm +
+per-record UNLINK + HIDE/RESTORE + contact-search fallback;
+`BookingClient`/`OrderDetailDrawer` pass `customerId` (`projectOrders` too);
+sub-tab label `CUSTOMERS` (id stays `bookings`); `NAVIGATION.md` + help
+`customer-databases` updated. Deploy: additive `prisma db push` + the idempotent
+boot migration.
+
+### Covers vs bookings dashboard widget (#371 — PR #394)
+
+Pure `lib/covers-vs-bookings.ts`: `buildCoversOverview`, `spendPerCover` (null
+at 0 covers), `walkInDifference` (signed, never clamped), `bookedPaxBookingWhere`
+(excludes CANCELLED/NO_SHOW and `source: 'EVENT'`), `bookedPaxEventWhere`
+(CONFIRMED/IN_PROGRESS/COMPLETED only), `sumBookedPax`, `parseCoversResponse`
+(200 states `OK`/`SELECT_VENUE`/`NOT_CONFIGURED`/`AUTH_FAILED`/`ERROR`; 401/403
+→ `NO_ACCESS`; malformed OK → `ERROR`; `refreshMinutes` default 5).
+
+`GET /api/admin/dashboard/covers` — session → `ops.inventory.view` → strict
+`requireScopedVenueId` (ALL VENUES → 200 `{ state: 'SELECT_VENUE', needsVenue:
+true, code: 'VENUE_REQUIRED' }`) → `canAccessAtVenue` at resolved venue →
+venue-local trading day → **identity before cache** → reuses
+`runSwiftPosCoversReport` + the **same** `swiftPosCoversCache` key/conventions
+(`swiftpos:covers`, ~60 s, success-only, single-flight, `?refresh=1`). Local
+booked pax read failure degrades to `bookedPax: null, partial: true`; vendor
+failures are 502 `{ state: 'ERROR' }`, auth failure 200 `{ state: 'AUTH_FAILED'
+}` — never fake empty numbers; `no-store`; no token/base-URL leak.
+
+`COVERS` widget (`COVERS VS BOOKINGS`, half, after `SALES_PACE`,
+`CoversWidget.tsx`): booked pax, POS covers, signed walk-ins (warning tone when
+negative), receipts, spend/cover (`—` when null), shared `DataFreshness` /
+`describeCompleteness` chip (COMPLETE/PARTIAL/TRUNCATED + LAST UPDATED),
+counter/takeaway-only state, booked-pax caption, SELECT A VENUE / not
+configured / NO ACCESS / error states. Non-blocking coordinator source on the
+venue `refreshMinutes` cadence; hidden → no polling (`coversHiddenRef` updated
+on render + layout hidden gate waits for the layout before fetching); manual
+REFRESH `?refresh=1`; last-good on failure; unconfigured gate. Page adds
+`COVERS` to `unavailableWidgetIds` without `ops.inventory.view`. No schema
+change, no SwiftPOS writes, no new env var.
+
+### Batch follow-ups (2026-12)
+
+- Vendor `from`/`to` are date-only and cannot re-bucket 00:00–06:00 lines; the
+  trading-day boundary needs a #221 smoke-test/vendor check.
+- `FtpSettingsClient.test.tsx` and other async UI tests may share the
+  `findBy`-on-unconditional-heading pattern #384 fixed (only three suites).
+- The `LIVE_DOCKETS` coordinator source polls on the dashboard's 60 s cadence
+  while `KitchenDocketsClient` polls at the 5 s docket setting.
+- The customers backfill also creates Customers for soft-deleted booking/event
+  contacts (idempotent; revisit if the directory gets noisy).
+- Vendor USB kit/wizard work is still tracked at Smartcile/SwiftDOSnet#42 /
+  #61 / #62.
 
 ## NAMING CONVENTIONS
 
@@ -1888,7 +4386,8 @@ separate from real user data and can be disabled in **Settings → DEMO VENUE** 
 New demo entities use UUID pattern `00000000-0000-0000-00dX-XXXXXXXXXXXX` (prefix `00dX`).
 The helper `d(id)` in seed.ts generates these: `d('000000000020')` → demo admin staff UUID.
 Current demo prefixes: `00d0` venue/staff/tasks/QR, `00d1` checklists + guides,
-`00d2` pathways, `00d3` pathway nodes, `00d4` events/BEO, `00d5` event templates.
+`00d2` pathways, `00d3` pathway nodes, `00d4` events/BEO, `00d5` event templates,
+`00d9` tips, `00da` demo menu product + option groups/choices.
 
 ### Fixed IDs for reproducibility
 Every seed entity uses a hardcoded UUID in the `00000000-0000-0000-XXXX-0000000000YY` pattern where `XXXX` is an entity-group prefix and `YY` is a zero-padded counter. This makes upserts idempotent and safe to re-run.
@@ -1903,6 +4402,8 @@ Every seed entity uses a hardcoded UUID in the `00000000-0000-0000-XXXX-00000000
 | `00a0` | Task templates |
 | `00b0` | Training modules |
 | `00d0`-`00d5` | Demo-venue entities (venue/staff, checklists+guides, pathways, nodes, events, templates) |
+| `00d9` | Demo tips period |
+| `00da` | Demo menu product + option groups/choices |
 
 ### Staff seeding pattern
 ```typescript
@@ -2084,6 +4585,26 @@ Active:     border-[#60A5FA] (blue border) when a non-default value is selected 
 
 Sizes: `sm` (text-xs px-3 py-1.5), `md` (text-sm px-4 py-2 — default), `lg` (text-base px-6 py-3)
 
+### Unsaved-changes guard (#47)
+
+`components/ui/Modal` (and `Drawer`) accept `dirty?: boolean`. When true,
+backdrop click, Escape and `[ESC]` open a themed `DISCARD CHANGES?` confirm
+(`DISCARD` / `KEEP EDITING`) instead of closing; only DISCARD calls `onClose`.
+Explicit `CANCEL`/`CLOSE` buttons still call `onClose` directly (two-click
+cancel is worse UX). Body scroll lock is reference-counted so a nested confirm
+never unlocks the page under an open modal.
+
+Editors opt in with `lib/use-dirty.ts`:
+- `useDirty(value, { enabled })` → `{ dirty, markClean }`. Pass
+  `enabled: !loading` so the baseline is captured with the loaded values (an
+  async load never looks dirty); call `markClean()` after a successful save.
+- `useBeforeUnload(dirty)` prompts on browser refresh/close.
+
+Wired so far: `StaffEditModal`, `TaskEditModal`, `MenuItemDetailsModal`,
+`CalendarEventFormModal`. Bespoke `fixed inset-0` editors do not use the shared
+primitive; wire them (or migrate them to `Modal`) with the same pattern. Read-only
+pickers/previews must not set `dirty`.
+
 ### Layout patterns
 
 **2-column dashboard** — use for setup/configuration pages:
@@ -2189,7 +4710,21 @@ Child:   <input onChange={(e) => onEdit(e.target.value)} />
 
 ## ERP & WOOCOMMERCE (BUILT 2026-07)
 
-### Schema: 134 models (as of 2026-10)
+> **WOOCOMMERCE FROZEN — Phase 0 of #60 (2026-11).** The integration is dormant:
+> nothing in the running app pushes to or pulls from a store. Removed/deleted in
+> Phase 0: the Woo webhook, cron sync routes, plugin connect, `/api/admin/sync`,
+> `/admin/settings?tab=sync`, `/api/admin/settings/woocommerce`,
+> `/api/admin/woocommerce/categories`, the Woo settings block, all `push*` /
+> `ensureWooCategory` / `renameWooCategory` / `syncMenuItemCategory` calls, and the
+> background product/order pull jobs (the daily expiry scan still runs). Gift-card
+> Woo-order/product routes remain but **no UI calls them**. The `lib/woo-*.ts`
+> files, their tests, and every Woo model/column/enum are intentionally kept
+> (**no schema change**) for a future re-integration; treat the sections below as
+> historical design notes, not current behaviour. Local menus, products, sizes
+> (`MenuItem.variations`), orders (`WooOrder` as the local order store), gift
+> cards, SwiftPOS and `ApiKey` public routes are unaffected.
+
+### Schema: 211 models (as of 2026-12)
 Core ERP models: `Supplier`, `UnitOfMeasure`, `SupplierItemCode`, `Recipe`,
 `RecipeLineItem` (recursive BOM), `IngredientReference` (Pantry Bible),
 `WooIntegration`, `MenuItem` (+ `MenuItemServe`, `MenuItemVenue`), `Menu`,
@@ -2234,7 +4769,8 @@ from `status` (which mirrors WooCommerce and is payment/store-centric):
 `explodedIngredients` (shape: `{ recipeId, recipeName, orderQty, ingredients[] }`),
 freeing `notes` for genuine operator notes and adding `customerNote` +
 `allergenNote` for per-line allergy requests. `/api/admin/inventory/reconcile`
-reads the new column.
+reads the new column. `options Json?` (added in #118) snapshots the customer's
+product-option choices for the line — see "Order option selection + drawdown".
 
 **Backfill** — `packages/db/prisma/backfill-orders-phase1.ts`
 (`npm run db:backfill-orders` in `packages/db`). Builds customers from existing
@@ -2352,10 +4888,14 @@ best-effort, and only when not already linked so a manual correction sticks.
 ### Recipe Explosion Engine (`lib/inventory-engine.ts`)
 Recursive BOM parser: walks `RecipeLineItem` tree, converts all quantities to base units via UOM conversion ratios, returns flattened `Map<inventoryItemId, requiredBaseQty>`. DAG-safe cycle detection via visited set. 5 Vitest tests with mocked PrismaClient.
 
-### WooCommerce Webhook (`/api/webhooks/woocommerce`)
+### WooCommerce Webhook (REMOVED in Phase 0 — `/api/webhooks/woocommerce` deleted)
 Receives `order.created` / `order.updated` AND `product.created` / `product.updated` / `product.deleted` (branched on `x-wc-webhook-topic`). HMAC-SHA256 signature auth. Echo guard: pushes stamp `_updated_by: hospo-ops` + `_hospo_ops_pushed_at`; `isSelfEcho()` (lib/woo-push.ts) skips webhooks arriving within 2 min of our own push — genuine later edits still sync. Orders: upserts `WooOrder` + `WooOrderItem` in transaction, runs `explodeRecipe` per line item, stores exploded ingredients as JSON on order items. Products: `upsertProductFromWoo()` / soft-delete on `product.deleted`. Auto-seating engine: greedy first-fit bin-packing on partySize → `CalendarEvent` → `FloorPlanSetup` → `SetupItem` → `TableGroup`. Every event logs to `SyncLog`.
 
 ### Two-Way Sync (built 2026-07, refined 2026-07)
+
+> **Dormant since Phase 0 of #60 (2026-11).** The pull/push helpers below still
+> exist and are unit-tested, but no live route, component, cron job or webhook
+> calls them. Keep them for reference until the replacement integration is built.
 
 **Pull (Woo → app):**
 - `lib/woo-sync.ts` `runProductPull(venueId?)` — paginated product fetch, upserts `MenuItem`s, logs to `SyncLog`
@@ -2379,11 +4919,11 @@ Receives `order.created` / `order.updated` AND `product.created` / `product.upda
 
 **Auto-generated Woo Product ID:**
 - When creating a menu item via POST (both `/api/admin/menu-items` and the recipe ITEM LINKS flow) without providing a `wooProductId`, the API queries `max(existing wooProductId) + 1` for the venue and auto-assigns it. This gives new products an ID to push with — the push then creates the product on WooCommerce if it doesn't exist yet.
-- **Sync dashboard:** `/admin/settings?tab=sync` (`SyncClient`) — PULL PRODUCTS / PULL ORDERS / PUSH PRODUCTS NOW buttons (`POST /api/admin/sync/pull|pull-orders|push`), live `SyncLog` feed (`GET /api/admin/sync/log`, 10s auto-refresh, direction/status filters, errors in red). `/admin/sync` redirects here.
+- **Sync dashboard (REMOVED in Phase 0):** the `SYNC` settings tab, `/admin/sync`, `/api/admin/sync/*` and `SyncClient` were deleted. `SyncLog` rows remain in the database as historical data.
 
 | Route | Methods | Purpose |
 |-------|---------|---------|
-| `/api/admin/woocommerce/categories` | GET | Returns all WooCommerce categories for the venue's store (used by the category picker in both the recipe editor and menu items) |
+| `/api/admin/woocommerce/categories` | — | **REMOVED in Phase 0.** The category pickers are gone from recipes, menu items and the menu builder. |
 | `/api/admin/orders` | GET, POST | Orders for a service date (4 fixed queries, all four views) / create a manual order |
 | `/api/admin/orders/[id]` | PATCH, PUT, DELETE | Lifecycle + fields / replace line items / soft-delete |
 | `/api/admin/menus` | GET, POST | List/create menus |
@@ -2392,13 +4932,14 @@ Receives `order.created` / `order.updated` AND `product.created` / `product.upda
 | `/api/admin/order-views/[id]` | PUT, DELETE | Saved view CRUD |
 
 ### Internal Cron Scheduler (`instrumentation.ts` + `lib/internal-cron.ts`)
-Started once on server boot via Next's `instrumentationHook` (enabled in next.config.mjs). Minute tick; pure `dueJobs(state, now, tz)` decides what fires (Vitest-covered). Jobs: product pull every 15 min (`runProductPull`), order pull every 15 min (`runOrderPull`), expiry scan daily 03:00 in `DEFAULT_TIMEZONE` (`runExpiryScan` in `lib/expiry-scan.ts`). Fully self-contained — no host crontab. Disable with `INTERNAL_CRON=false`. Dev hot-reload guarded via `globalThis.__hospoInternalCron`.
+Started once on server boot via Next's `instrumentationHook` (enabled in next.config.mjs). Minute tick; pure `dueJobs(state, now, tz)` decides what fires (Vitest-covered). Jobs: expiry scan daily 03:00 (`runExpiryScan` in `lib/expiry-scan.ts`), SwiftPOS health daily 04:00 (`runSwiftPosHealthChecks`), guest-parking health daily 05:00 (`runParkingHealthChecks`, enabled venues only; READINESS GET-only by default), iVvy sync daily 06:00 per venue-local day, SwiftPOS staff sync daily 07:00 (`runSwiftPosStaffSyncAll`, snapshot only), the scheduled backup at the admin-set time, and the SwiftPOS morning sales pull every tick (self-gated per venue from the DB by `swiftPosSalesPullTime`). The Woo product/order pull jobs were removed in Phase 0. Fully self-contained — no host crontab. Disable with `INTERNAL_CRON=false`. Dev hot-reload guarded via `globalThis.__hospoInternalCron`.
 
 ### Cron Endpoints (`/api/cron/`) — external scheduler fallback
-- `woocommerce-sync`: thin wrapper over `runProductPull()`
-- `woocommerce-orders-sync`: thin wrapper over `runOrderPull()`
-- `expiry-scan`: thin wrapper over `runExpiryScan()` — sweeps expired `InventoryItem`s, traces BOM to parent WooCommerce products, applies `fallbackCategoryId`
+- `expiry-scan`: thin wrapper over `runExpiryScan()` — sweeps expired `InventoryItem`s, traces BOM to parent products, applies `fallbackCategoryId`
+- `swiftpos-sales` (GET/POST): `runScheduledSalesPulls()` — morning sales-pull fallback; `?force=1` bypasses the pull-time gate but never duplicates a day or auto-retries a FAILED day
+- `swiftpos-staff` (GET/POST): `runSwiftPosStaffSyncAll()` — daily clerk-snapshot fallback; `?force=1` re-runs a venue already refreshed today
 - All authenticated via `Authorization: Bearer <CRON_SECRET>` header
+- `woocommerce-sync` / `woocommerce-orders-sync` were deleted in Phase 0.
 
 ### Menus, serves & COGS (built 2026-08/09)
 
@@ -2410,15 +4951,194 @@ to the product. `lib/menu-serves.ts` (10 tests) validates one target / qty > 0 /
 unit-kind consistency; `/api/admin/menu-items/[id]/serves` GET/PUT (PUT replaces
 the set). Editor `MenuItemServesEditor` inside ITEM LINKS.
 
+**Product option groups (Phase 2 of #71, built 2026-11)** — `MenuItemOptionGroup`
+→ `MenuItemOptionChoice` (name, `minSelect`/`maxSelect`, `priceDelta`,
+`isDefault`, sortOrder, soft delete) model customer choices shared across every
+menu the product is on ("SIDE: FRIES / SALAD / FRIES + SALAD +$3"). Upcharges
+are additive only. `lib/menu-options.ts` (pure) owns
+`normaliseOptionGroups` / `validateOptionGroups` (`min <= max`, `max <= choices`,
+one default when single-select) and display helpers (`describeOptionGroup`,
+`formatPriceDelta`, `summariseOptionChoices`). `GET/PUT
+/api/admin/menu-items/[id]/options` (view/edit, MANAGER venue-locked); PUT is a
+replace-set that soft-deletes removed rows and **revives a returning row by its
+unique key**. `MenuItemOptionsEditor` opens from a product menu line's
+**OPTIONS** button; options ride on `ShapedMenuLine.options` and render in
+`MenuLineEditor` + `MenuPreview`. The PDF import maps parsed options onto these
+rows (Phase 3, below).
+
+**Order option selection + drawdown (#118, built 2026-11)** — an order line can
+now record the customer's choices and price them. `WooOrderItem.options` is an
+**additive `Json?` snapshot**: `[{ groupId, groupName, choiceId, choiceName,
+priceDelta }]` (a snapshot, not a join, so editing a choice later never rewrites
+order history). `MenuItemOptionChoice` gained additive
+`inventoryItemId?`/`qty?`/`uomId?` (mirroring `MenuItemServe`) for an optional
+stock drawdown per choice. **These drawdown fields have no authoring UI yet** —
+they are phase-2 plumbing so the reconcile path can compute what #116 will post;
+editing them on a choice is a follow-up. `lib/order-options.ts` is the pure,
+Prisma-free brain:
+`normaliseOrderOptions`, `describeOrderLineOptions`, `optionPriceDelta`,
+`toggleOptionSelection`, `sortOrderOptions` and `validateOptionSelection`
+(unknown group/choice, `minSelect`/`maxSelect`, single-select cap, and one
+default are enforced; the resolved snapshot uses the **live** group/choice
+ids + `priceDelta`, not the submitted ones; the one-default rule only applies to
+single-select groups, so an untouched multi-select group cannot 422).
+`lib/order-options.server.ts`
+`loadOptionGroupsForItems` loads the live groups (own **and** shared/venue
+products) and their list prices in two queries.
+
+`POST /api/admin/orders` and `PUT /api/admin/orders/[id]` accept `options` per
+line, re-validate server-side and return **422** `{ error, violations:
+[{ lineIndex, … }] }` on a bad selection. On a line that supplies `options`,
+the submitted `unitPrice` is the **base** product price and the server folds
+the live `priceDelta` into the stored `unitPrice` and line total. A null
+`unitPrice` falls back to the product's `MenuItem.price` (never just the
+upcharge). A line that
+**omits** `options` keeps its stored snapshot and final price untouched, so
+editing one line never rewrites an untouched legacy line. The GET payload
+projects both `options` (snapshot) and `optionGroups` (live, for the drawer's
+picker). The UI uses `OrderOptionPicker` in `NewOrderModal` (new lines, defaults
+pre-selected) and `OrderDetailDrawer` (edit a line's choices via PUT; sends the
+base = stored price − old upcharges, or the product price when the stored price
+is null). `NewOrderModal` reads the **shaped** menu lines returned by
+`/api/admin/menus` (`menuItemId`/`name`/`price`/`options`, no nested `menuItem`),
+so the picker works for both the free-item and menu paths.
+KITCHEN/FOH/PRODUCTION show the choices per line (`DishTotal.optionBreakdown`)
+while `aggregateDishTotals` still keys on product **name**, and the
+allergen-alert logic is unchanged.
+
+`lib/order-drawdown.ts` is the pure drawdown merge: a base `explodeRecipe` map
+**plus** each selected choice's drawdown via `mergeDrawdown`, gram-aware through
+`canonicalQty` (same rule as the recipe explosion); an unmapped choice is a
+no-op. `lib/order-drawdown.server.ts` `loadChoiceDrawdowns` resolves the live
+choice rows, and `POST /api/admin/inventory/reconcile` now consumes it — this
+only **computes** the implied stock; nothing writes a count or posts a deduction
+(that is #116).
+
+**Deploy note:** additive only. `prisma db push` creates `WooOrderItem.options`
+and the three `MenuItemOptionChoice` columns/indexes; no data migration or
+backfill is required.
+
 **Menu builder** — `/admin/ops?tab=menu&sub=menus` (`MenusClient` +
-`MenuBuilder` / `MenuLineEditor` / `MenuPreview`): groups + drag-reorder lines,
-product **and stock** lines (polymorphic `MenuMenuItem`: `menuItemId` XOR
-`inventoryItemId`), per-line min/max, stock `sizeOptions`, live plain-text
-preview. A menu **is** a WooCommerce category (`Menu.wooCategoryId`; contract
-`'__new__'` match-or-create / `''` local-only / numeric id). `lib/menu-lines(.server).ts`
-(9 tests) is the single read shape (`shapeMenuLine`; purged targets render
-REMOVED). `lib/menu-sync.ts` (9 tests) keeps `MenuItem.wooCategoryId` = the
-union of its live menus' categories and only pushes when it actually changed.
+`MenuBuilder` / `MenuLineEditor` / `MenuPreview`): local menus with groups +
+drag-reorder lines, product **and stock** lines (polymorphic `MenuMenuItem`:
+`menuItemId` XOR `inventoryItemId`), per-line min/max, stock `sizeOptions`, live
+plain-text preview. **Since Phase 0 of #60 a menu is purely local** — no Woo
+category is created, looked up or re-synced (the deployed DB may still carry
+legacy `Menu.wooCategoryId` values). `lib/menu-lines(.server).ts` (9 tests) is
+the single read shape (`shapeMenuLine`; purged targets render REMOVED).
+`lib/menu-sync.ts` (9 tests) remains dormant.
+
+**Menu import from a PDF (#49; Phase 1 of #71 — contract, editable preview &
+idempotency, 2026-11)** — `⬆ IMPORT MENU` on `/admin/ops?tab=menu&sub=menus`
+opens `MenuImportModal`. `lib/menu-import.ts` (pure) builds a copy-paste LLM
+prompt (`buildMenuImportPrompt`) and tolerantly parses the pasted answer
+(`parseMenuImportAnswer` — plain/fenced/prose-wrapped JSON, `$16.50` → `16.5`).
+Each item carries `name`, `price`, `description`, optional `sizes`
+(`[{ label, price }]`) and optional `options`
+(`[{ name, required, min, max, choices: [{ name, priceDelta }] }]`); groups carry
+`name` + `area`, and a **flat** answer may put `group`/`area` on each item instead.
+Names are normalised (trimmed, whitespace collapsed, uppercased) and one product
+is kept per normalised name. The parser returns **structured issues** (missing
+price/description/size price/group, duplicates) plus `MATCH` / `NEW` / `AMBIGUOUS`
+via `matchImportItems`. **Dietary is no longer imported** — allergens come from
+the product/recipe; new products start blank and the preview/summary show
+`DIETARY NOT IMPORTED`. **Options are imported** (Phase 3): each parsed group
+is sanitised/validated with `lib/menu-options.ts`, new products get every valid
+group + choice, and matched products are **additive upsert by name** — missing
+groups/choices are created, soft-deleted rows are revived, and curated rows are
+never overwritten or removed. Invalid groups are skipped and reported in the
+summary (`optionGroupsAdded / optionChoicesAdded / optionsSkipped`). The preview is editable
+through draft helpers (`createImportDraft`, `renameImportGroup`,
+`renameImportItem`, `moveImportGroup`, `moveImportItem`, `reorderImportItem`,
+`draftToImportData`) with stable draft ids, so selection survives rename/move/
+reorder. `POST /api/admin/menus/import` (guard `ops.menus.create`) re-validates
+server-side and, in one transaction, matches products by normalised name
+(reporting `AMBIGUOUS` and skipping instead of guessing), creates missing products
+with `sizes` → `MenuItem.variations` (`isVariable: true`), **upserts the
+`(menuId, menuItemId)` line** so a re-import re-files/reorders instead of
+duplicating, and revives a soft-deleted menu. Options are written to
+`MenuItemOptionGroup` / `MenuItemOptionChoice` (additive for matched products,
+never duplicate on re-import). It never writes `dietaryInfo`, never calls
+`pushProduct` (`wooProductId` stays null) and returns a summary
+(`created / matched / linesAdded / linesUpdated / skipped / optionGroupsAdded /
+optionChoicesAdded / optionsSkipped / warnings`). New products are `recipeId:
+null` and appear in **INVENTORY → MENU ITEMS**, where a recipe can be attached
+or a serve/stock drawdown added later.
+The demo seed also creates `FISH & CHIPS` with a required `SIDE` option group
+(`FRIES / SALAD / FRIES + SALAD +$3.00`) using fixed `00da…` demo UUIDs.
+
+**Shared import framework (#89, built 2026-11).** A generic copy-paste-LLM →
+preview → commit path lives in `lib/import/` and is being rolled out to products,
+recipes, tasks and guides. `types.ts` defines the row/action/match contract
+(`CREATE | UPDATE | REVIVE | SKIP`, `NEW | MATCH | AMBIGUOUS |
+DUPLICATE_IN_FILE | SIMILAR`); `similarity.ts` normalises names and flags
+near-copies via token Jaccard + Levenshtein; `framework.ts` owns
+include/action/summary plus `patchRowValues` (per-row value edits).
+
+`ImportModal` is the shared three-step UI (prompt copy/download, paste or load a
+`.md`/`.json` file, then an editable preview). It is generic (`ImportModal<T>`)
+and takes `endpoint`, an optional `renderSummary` (default = name + `$price`,
+which keeps the MENU_ITEM row byte-for-byte), an optional `renderRowControls`
+for per-row toggles, and an optional `fields` list (`ImportField<T>[]`) that
+renders an **EDIT** panel per row for inline correction of scalar values
+(name/title, price, yield, description, department/section/checklist names, …)
+**before** importing. Collections (recipe lines, guide steps, options) are not
+inline-edited; they use the explicit `REPLACE LINES` / `REPLACE STEPS` gates.
+
+**MENU_ITEM adapter (PR 1)** — `lib/import/menu-item.ts` reuses
+`parseMenuImportAnswer` (a flat `{ products: [...] }` answer is wrapped into the
+existing menu shape), flattens it and matches existing products.
+`GET/POST /api/admin/import/menu-items` (guards `ops.menus.view` / `.create`,
+MANAGER venue-locked) lists products and applies rows: CREATE makes a local
+`recipeId: null` product (sizes → `variations`), UPDATE/REVIVE patch by id,
+options are additive. Nothing is deleted or pushed to Woo.
+
+**RECIPE adapter (PR 2, built 2026-11)** — `lib/import/recipe.ts` (pure) builds
+the LLM prompt and parses name / `yieldQty` / `yieldUnit` / `prepTime` /
+`instructions` / `lines`. A line targets `ITEM` (InventoryItem), `RECIPE`
+(sub-recipe) or `PANTRY` (IngredientReference) **by name**, with `qty` and `uom`
+by name. `matchRecipeRows` gives exact/ambiguous/similar matching;
+`resolveRecipeImportRefs` maps every name against the venue's items, recipes,
+UOMs and Pantry entries and calls the shared pure `unitKindMismatch` (same
+VOLUME/MASS/COUNT + density-bridge rule as `checkRecipeLineUnits`). An unknown
+target or unit is a row **ERROR** and defaults the row to SKIP — it is never
+invented. `GET/POST /api/admin/import/recipes` (guards `ops.recipes.view`,
+`ops.recipes.create`, plus `ops.recipes.edit` when any row is UPDATE/REVIVE;
+MAX 400 rows; MANAGER venue-locked) re-validates every name/id against the venue
+and applies the rows in one `$transaction`. CREATE checks the name and skips a
+duplicate; UPDATE/REVIVE patch the scalars; **`REPLACE LINES` is an explicit
+per-row tick, default OFF** — because `RecipeLineItem` has no `deletedAt`,
+replacing lines is `deleteMany` + recreate and only happens when ticked.
+Recipes are prep/BOM only: nothing creates a `MenuItem` or pushes to Woo. Entry
+point: `⬆ IMPORT` on `/admin/ops?tab=inventory&sub=recipes` (`RecipesClient`).
+
+**TASK adapter (PR 3, built 2026-11)** — `lib/import/task.ts` (pure) parses
+title / description (Markdown → sanitised HTML) / department / section /
+checklist **by name** / completion type / schedule. DAY names (`MON`) and
+numbers (0-6) are both accepted; WEEKLY with no days and MONTHLY without a valid
+option are row ERRORs. `matchTaskRows` gives exact/ambiguous/similar matching;
+`resolveTaskImportRefs` maps department/section/checklist names and defaults the
+row to SKIP on an unknown name. `GET/POST /api/admin/import/tasks` (guards
+`execution.tasks.view` / `.create`, plus `.edit` for UPDATE/REVIVE; MANAGER
+venue-locked) resolves the same names server-side. **Every imported task is
+created `status: DRAFT`** (UPDATE preserves the existing status; REVIVE returns
+to DRAFT) and the optional checklist name links it via `ChecklistTask`.
+
+**GUIDE adapter (PR 3, built 2026-11)** — `lib/import/guide.ts` (pure) accepts
+either the JSON prompt or a **Markdown document** (`lib/import/markdown.ts`:
+H1 → title, H2 → steps, paragraphs/lists → sanitised HTML). Parse title /
+description / category / guideType / body / folder / audiences / tracked /
+sign-off / steps (heading, content, video) / step links. Audiences
+(DEPARTMENT/SECTION/POSITION) and links (ITEM/TASK/CHECKLIST/GUIDE/SECTION/
+RECIPE) are referenced **by name**; unknown names are row ERRORs. A guide with no
+resolved audience gets a loud **`NOBODY WILL SEE THIS`** warning (still DRAFT).
+`GET/POST /api/admin/import/guides` (guards `training.playbook.view` /
+`.create`, plus `.edit` for UPDATE/REVIVE; MANAGER venue-locked) re-validates
+names, creates a missing folder by name, and writes DRAFT guides. UPDATE
+replaces audiences; **`REPLACE STEPS` is an explicit per-row tick, default
+OFF** (deleteMany + recreate only when ticked). PRODUCT_REFERENCE guides are
+rejected here. Entry points: `⬆ IMPORT` on `/admin/execution?tab=tasks`
+(`TasksClient`) and `/admin/training?tab=playbook` (`GuidesClient`).
 
 **COGS** — `lib/menu-cogs.ts` (8 tests, pure): `costPrice` is per ONE stock
 `unit`; `costExploded` converts to grams via the density bridge;
@@ -2427,8 +5147,9 @@ union of its live menus' categories and only pushes when it actually changed.
 row via `POST /api/admin/menus/cogs` and in `MenuLineEditor` vs ex-GST price
 (`priceExGst`, `grossMarginPct`).
 
-**Product sizes** — pushed to Woo as variations (`PUT /api/admin/menu-items/[id]/sizes`
-merges by name so `wooVariationId` survives).
+**Product sizes** — local price points stored on `MenuItem.variations`
+(`PUT /api/admin/menu-items/[id]/sizes` merges by name). Since Phase 0 they are
+**not** pushed to Woo as variations.
 
 ### Gift cards (built 2026-08/09)
 
@@ -2468,15 +5189,176 @@ replace / void / reset / delete (voided only). Guards:
 
 **Worker issue** — `/w/giftcards` (`WorkerGiftCardsClient`) for floor staff with
 `performance.giftcards.issue` (`lib/worker-gift-access.ts`) — issue next premade
-+ print. ⚠️ Known bug: the client POSTs to `/api/worker/giftcards/issue`, which
-does not exist (the issuer is `POST /api/worker/giftcards`) — verify before
-relying on it.
++ print. The dashboard exposes a **GIFT CARDS** tile only when
+`GET /api/worker/giftcards/access` allows it, and the client issues via
+`POST /api/worker/giftcards` (the old dead `/issue` URL was fixed in #73).
 
-### Tips (built 2026-09)
-`TipsPeriod` (`fromDate`/`toDate`, `cashCounts Json`, `posTotal`,
-`shares Json`, `notes`) + `lib/tips.ts` (tested) allocate pooled tips across
-staff. `/admin/tips` (`TipsClient`) creates periods, enters cash/pos totals and
-shares, and shows each person's accrued amount. Seeded with one mock period.
+**Lookup, balance, redemption & reuse (#110, built 2026-11).** `GiftCard` gains
+**`redeemedAmount Float @default(0)`** and **`redeemedAt DateTime?`** (additive —
+`db push`). The spendable value is `amount - redeemedAmount`. Partial
+redemptions are supported; the card stays `ISSUED`/`SENT` until the balance hits
+zero, then becomes `REDEEMED` and stamps `redeemedAt`. Each redemption appends a
+`REDEEMED` event (including who did it) to the existing `history` JSON in the
+same write — never rewritten, never hard-deleted. The write is an optimistic
+CONDITIONAL `updateMany` on `status IN (ISSUED, SENT)` + the read
+`redeemedAmount`; a lost race returns 409 rather than double-spending. A card
+past `expiresAt` is stamped `EXPIRED` conditionally and cannot be redeemed.
+Pure rules live in `lib/gift-card-redemption.ts` (`remainingBalance`,
+`isCardExpired`, `validateRedemption`, `nextRedemptionState`); the server half
+`lib/gift-card-redemption.server.ts` `redeemGiftCard()` is shared by the worker
+and admin routes so both enforce the same venue-scoped rules. The phone detail
+select (`lib/gift-card-select.ts`) never returns admin-private `notes`.
+
+The worker app is now a phone-first workflow (`WorkerGiftCardsClient`): search
+ANY card by number, customer name or email (case-insensitive, venue-scoped,
+`deletedAt: null`), open it for number / amount / remaining balance / status /
+issued & expiry dates / customer / message / full history, then redeem part or
+all of the balance with thumb-sized controls. The same page sells a card and can
+**PICK a specific DRAFT** (or take the next number), and managers/admins can
+**RESET a card to a blank DRAFT with the SAME number and full history** (reuse;
+the shared `resetGiftCardToDraft()` also backs the admin reset route, and is an
+optimistic conditional write like redemption). A restricted manager needs the
+`performance.giftcards.redeem` grant; an unrestricted manager keeps legacy full
+access and ADMIN bypasses. The page uses `pb-28` so its actions clear the worker
+bottom bar.
+
+| Route | Methods | Purpose |
+|-------|---------|---------|
+| `/api/worker/giftcards` | GET, POST | GET with no query = module state; `?search=` / `?status=` / `?list=1` = venue-scoped lookup. POST accepts `cardId` to issue that specific DRAFT (else the next premade) |
+| `/api/worker/giftcards/[id]` | GET | Full card + `balance` for the phone detail view |
+| `/api/worker/giftcards/[id]/redeem` | POST | Redeem part or all (`{ amount }`); 400/409 on invalid/over-balance/void/expired |
+| `/api/worker/giftcards/[id]/reset` | POST | Managers/admins only (restricted manager needs `performance.giftcards.redeem`) — reset to DRAFT for reuse, same number, history kept |
+| `/api/admin/gift-cards/[id]/redeem` | POST | Same partial/full redemption from the admin card popup |
+| `/api/admin/gift-cards/[id]/pdf` | GET, POST | GET streams the stored PDF (`?inline=1` for the viewer); POST reprints from the current row (ISSUED/SENT only, appends `PDF_UPDATED`) |
+
+The admin gift-card popup shows the remaining balance and a redeem amount
+(blank = full balance). `resetGiftCardToDraft()` also clears the new redemption
+fields so a reused card starts clean.
+
+**Reprint (#175, built 2026-11).** `POST /api/admin/gift-cards/[id]/pdf`
+regenerates the card PDF from the **current** row through the same
+template-resolution path as issue (`issueGiftCardPdf` → active template, else
+the built-in design), overwrites `pdfPath` and appends a `PDF_UPDATED` history
+event. Guard `performance.giftcards.issue`. Only `ISSUED` / `SENT` cards with an
+existing PDF can reprint (409 otherwise) — DRAFT was never issued, and
+REDEEMED / VOIDED / EXPIRED must not return to circulation. A straight reprint:
+**no statement page**, and redemptions never trigger it automatically. The
+popup's viewer/download URLs carry a `v=<updatedAt>` query so the in-app PDF
+viewer reloads the regenerated file; the REPRINT button is disabled while the
+amount field has unsaved edits. **No schema change.**
+
+**In-app PDFs (`PdfDocumentView` + `PdfActionBar`).** Every gift-card PDF opens
+*inside* the app — worker issued card (`GiftCardPdfView`, which calls
+`useWorkerImmersive(true)`), the admin card popup, the admin template PREVIEW and
+the template live preview. `components/ui/PdfDocumentView` stacks
+`PdfCanvasViewer` over `PdfActionBar`, whose bottom bar is the only way out:
+**BACK** (shown whenever `onBack` is passed, and always in a standalone/PWA),
+**PRINT** (a hidden same-origin iframe with `?inline=1`), **SHARE** (Web Share
+API level 2 with the actual PDF `File`, prefetched so iOS keeps the user
+gesture; `canShareFiles()` hides the button when unsupported), **DOWNLOAD** and
+**OPEN**. `showOpen` / `showDownload` (default `true`) gate the last two buttons;
+the worker gift-card PDF passes both `false` so it stays in the app, while admin
+gift-card surfaces keep the full bar. The pure, testable helpers live in `lib/pdf-actions.ts`
+(`sanitisePdfFilename`, `canShareFiles`, `sharePdfFile`, `printPdfUrl`,
+`downloadPdfUrl`, `isStandaloneApp`). On phones the viewer also pinch-zooms and
+double-taps between fit and 2× (`lib/pdf-zoom.ts`; one-finger scrolling stays
+native), and the action bar uses 44px buttons (`min-h-11`) with safe-area
+padding so the controls clear the home indicator. **Rule:** never `window.open` a PDF a
+worker must return from; any full-screen document/webpage view needs a back
+affordance. PDF routes accept `?inline=1` for the viewer/print iframe (default
+stays `attachment`); bulk card printing remains a direct download, which is the
+right action for a stack.
+
+### Tips (built 2026-09; approval + issuance 2026-11)
+
+`TipsPeriod` (`fromDate`/`toDate`, `cashCounts Json`, `posTotal`, `label`,
+`fullyIssuedAt`) + one `TipsShare` row per person (`name`, `hours`,
+`shareWeight`, `status`, approval/issue stamp + note, soft delete;
+`@@unique([tipsPeriodId, staffId])`). The split is **computed on read** by
+`lib/tips.ts` and never stored, so a corrected hour or total reconciles live.
+The legacy `shares` JSON column is kept as `legacyShares @map("shares")` and is
+read only by the backfill; new writes only touch `TipsShare`.
+
+**Share weight + cash rounding.** Payout is proportional to `shareWeight`
+(seeded from hours, editable per person), then `distributeCashRounded` rounds
+each amount to the nearest **10c** and reconciles the 10c units with the
+largest-remainder method, so the payouts add up exactly to the pool (never a
+cent lost or invented). `suggestedAmount` stays advisory/unrounded.
+
+**Status flow.** `TipsShareStatus` = `PLANNED → APPROVED → ISSUED →
+FULLY_ISSUED`. Approval is per person from admin (`PATCH
+/api/admin/tips/[id]/shares/[shareId]` `{ action: 'APPROVE', note? }`;
+`performance.tips.approve`; conditional `updateMany`, so a double tap is a 409)
+or from the phone (`POST /api/worker/tips/[shareId]/approve`, optional note
+≤500), and `POST /api/worker/tips/periods/[periodId]/approve-all` approves the
+batch after a confirmation (`{ approved, skipped }`; an idempotent double tap
+returns 200 with `approved: 0`). Issuance is `POST
+/api/worker/tips/[shareId]/issue` `{ note? }` (APPROVED only, 409 otherwise)
+with `performance.tips.issue`. Once **any** live share is `ISSUED` /
+`FULLY_ISSUED` the period is locked: approval (single or bulk, admin or worker)
+returns **409 `PERIOD IS LOCKED`**. `maybeFullyIssuePeriod` still stamps
+`TipsPeriod.fullyIssuedAt` and flips every row to `FULLY_ISSUED` automatically
+once the last person is paid. An accidental `MARK ISSUED` is reversible — see
+the Tips issue revert subsection below.
+
+**Access + UI.** Tips are **not** a floor-staff feature:
+`lib/worker-tips-access.ts` `resolveWorkerTipsAccess({ role, restricted,
+grants })` returns `{ allowed, canApprove, canIssue }` — `allowed` is the
+`performance.tips.view` grant, approve/issue are independent grants, ADMIN and
+an unrestricted MANAGER bypass, and floor STAFF get nothing.
+`lib/worker-tips-access.server.ts` backs the routes, and `GET
+/api/worker/tips/access` returns the three flags; the dashboard tile renders
+only when the status route answers 200. A restricted manager now needs the
+grants (behaviour change). The new `performance.tips.issue` key is in the FOH
+preset and `OWNER` inherits it; no schema change. The admin
+`/admin/tips` page (`TipsClient`) creates periods, enters cash/pos totals and
+shares, approves with notes and renders the **admin-only** distribution PDF
+(`GET /api/admin/tips/[id]/pdf`, `lib/tips-pdf.ts`). Both dashboards show a
+**status-only** widget (issued / total / percent + PLANNED·APPROVED·ISSUED) —
+no monetary value on the worker dashboard. The demo seed creates one sample
+period.
+
+**Deploy note:** additive only. `prisma db push` creates `TipsShare` + the
+`TipsShareStatus` enum and adds `TipsPeriod.label`/`fullyIssuedAt`; the
+idempotent `db:migrate-tips-shares` runs **after** `db push` (before seed) to
+rebuild each period's people from `legacyShares` once. No other backfill.
+
+### Tips issue revert (#345, built 2026-12)
+
+Tips issuance gained a reversible step: an accidental `MARK ISSUED` can be
+reverted from `ISSUED` / `FULLY_ISSUED` back to `APPROVED`.
+
+- `lib/tips.ts` — pure `canRevertTipsShareIssue(from)` is true only for
+  `ISSUED` / `FULLY_ISSUED`. `canTransitionTipsShare()` stays forward-only (the
+  revert is a separate rule).
+- `lib/tips.server.ts` `revertTipsShareIssue({ tipsPeriodId, shareId,
+  actionById, reason })` runs in one interactive `$transaction`: it filters
+  `tipsShare.deletedAt: null` + `tipsPeriod.deletedAt: null`, conditionally
+  `updateMany`es the target `ISSUED|FULLY_ISSUED → APPROVED` clearing `issuedAt`
+  / `issuedById` / `issueNote` (count 0 → `NOT_ISSUED`), demotes every other live
+  `FULLY_ISSUED` row in the period to `ISSUED`, clears `TipsPeriod.fullyIssuedAt`,
+  and writes one `TipsShareNote` (`source: MANAGER`, `authorId` = actor) with body
+  `ISSUE REVERTED TO APPROVED - <reason>` plus `(WAS: <previous issue note>)` when
+  present. Re-issuing the last person re-runs `maybeFullyIssuePeriod()` and
+  re-stamps.
+- Routes: worker `POST /api/worker/tips/[shareId]/revert-issue` (`canIssue`,
+  mandatory reason, venue-scoped 404, 409 `SHARE IS NOT ISSUED`) and admin
+  `PATCH /api/admin/tips/[id]/shares/[shareId]` `{ action: 'REVERT_ISSUE',
+  reason }` with per-action guards (`APPROVE → performance.tips.approve`,
+  `REVERT_ISSUE → performance.tips.issue`). A lost race / double tap is a 409,
+  never a double revert.
+- UI: worker `/w/tips` issued rows show `REVERT TO APPROVED` with a confirm modal
+  naming the person and amount, a required reason and the warning `ONLY IF THE
+  MONEY WAS NOT HANDED OUT`. Admin `/admin/tips` issued rows show `REVERT` in
+  ACTIONS — deliberately **not** disabled by the period `locked` flag (an issued
+  row is exactly what locks the period) — using the existing confirm + required
+  `window.prompt` reason pattern with a double-tap guard.
+- Only the target row's issue stamps are cleared; other people's `issuedAt` /
+  `issuedById`, money, hours and weights are never touched. No hard delete; the
+  audit is the existing `TipsShareNote` thread.
+- Deploy: **no schema change, no migration, no backfill** (additive
+  routes/actions only). Undoing an accidental APPROVE (`APPROVED → PLANNED`) is
+  out of scope.
 
 ### Public API + API keys (built 2026-09)
 `ApiKey` (venue-scoped, `keyHash` sha256, `lastUsedAt`; raw `ho_…` shown once)
@@ -2508,8 +5390,42 @@ Usage keys: `guide-step:<id>`, `guide-row:<id>:<col>`, `menu-item:<id>`,
 `inventory-item:<id>`. Routes: `/api/admin/image-annotations` GET/PUT (PUT with
 empty data soft-deletes the layer).
 
+### Release update verification (#76, built 2026-11)
+An ADMIN-only **Settings → UPDATES** tab (no sidebar entry) is the
+"verify every shipped change in production" worklist. Content is the committed
+GitHub snapshot `apps/web/content/release-updates.json`, so production never
+calls GitHub and no token is needed.
+
+- **Snapshot** — `scripts/sync-github-updates.mjs` (`npm run sync:updates`)
+  runs `gh issue list --state all --limit 500 --json
+  number,title,state,labels,url,closedAt`, writes the snapshot with
+  `version` from `apps/web/version.json` (fallback: timestamp) plus
+  `generatedAt`/`repo`. Review the JSON diff in the PR before shipping; the page
+  shows `RELEASE <version>` + `GENERATED <date>`.
+- **State** — `UpdateConfirmation` (global, no `venueId`): `version`,
+  `issueNumber`, `staffId`, `confirmedAt`, optional `note`, soft delete,
+  `@@unique([version, issueNumber, staffId])`, index `(staffId, version)` +
+  `Staff.updateConfirmations`. Per-admin (mirrors `NoticeAck`), so one admin's
+  tick never hides work from another. Ticks stay keyed to the version they were
+  made against; a new snapshot starts a new batch and old ticks remain audit
+  data.
+- **Pure helpers** — `lib/release-updates.ts`: `parseArea` (`[AREA]` title
+  prefix → uppercase; no prefix = `OTHER`), `normaliseSnapshot` (tolerant parse,
+  drops bad/duplicate rows), `filterReleaseIssues` (CLOSED/OPEN + search),
+  `groupReleaseIssues` (workflow order, OTHER last), `releaseProgress`,
+  `versionMatches`, `confirmedIssueSet`.
+- **Routes** — `GET /api/admin/updates` returns the snapshot + this admin's
+  confirmations + progress over CLOSED issues; a stale `?version=` returns 409.
+  `PUT /api/admin/updates/[issueNumber]` `{ version, confirmed, note? }`
+  validates the issue exists, upserts on confirm (reviving a soft-deleted row)
+  and soft-deletes on untick. Both are ADMIN-only (401/403).
+- **UI** — `ReleaseUpdatesClient`: grouped by `[AREA]`, CLOSED by default with
+  an OPEN toggle, search, progress bar, issue links, live per-row checkbox
+  (optimistic tick → `SAVING…`/`SAVED`, revert + inline error on failure).
+  `START NEW RELEASE` re-fetches the current committed snapshot.
+
 ### EOD Reconciliation (`/api/admin/inventory/reconcile`)
-Aggregates exploded ingredients from completed orders, tallies `requiredBaseQty` per inventory item. Returned as reconciliation report. Deferred inventory deduction (Phase 5).
+Aggregates exploded ingredients from completed orders, tallies `requiredBaseQty` per inventory item, and (since #118) adds each selected product option's optional drawdown via `lib/order-drawdown.ts`/`order-drawdown.server.ts` (gram-aware; unmapped choice is a no-op). Returned as reconciliation report. **Read-only** — deferred inventory deduction is still not built (#116).
 
 ### FOH Operations View — superseded by the Orders rework
 The old ORDERS / FOH VIEW two-tab layout is gone. FOH is now one of the four
@@ -2522,7 +5438,15 @@ view renderers on `/admin/orders` (see "Orders Rework — Phase 4"), fed by
 > depends on it.
 
 ### Kitchen Worker View (`/w/kitchen`)
-`GET /api/worker/kitchen` (JWT via `jose`) returns today's order items grouped by table with dietary badges, unassigned items section, and prep totals grid. Auto-refreshes every 15s. The worker dashboard has a KITCHEN tile (the old `WorkerHamburgerMenu.tsx` is **dead code** — no longer imported anywhere). Admin nav has KITCHEN under Dashboard. Groundwork for future live service mode: `KitchenStatus` enum (PENDING/COOKING/READY/SERVED) on `WooOrderItem.kitchenStatus`.
+`GET /api/worker/kitchen` (JWT via `jose`) returns today's order items grouped by table with dietary badges, unassigned items section, and prep totals grid. Auto-refreshes every 15s. The worker dashboard has a KITCHEN tile (the old `WorkerHamburgerMenu.tsx` is **dead code** — no longer imported anywhere). Admin nav has KITCHEN under Dashboard.
+
+**Live status tracking (#120, built 2026-11).** The `KitchenStatus` enum (PENDING/COOKING/READY/SERVED) already sat on `WooOrderItem.kitchenStatus` but was dormant; it now has writers and reads.
+
+- `WooOrderItem.kitchenStatusAt DateTime?` + `kitchenStatusById String?` (a plain Staff id, attribution only) — additive `db push`, no backfill.
+- `lib/kitchen-status.ts` is the single pure rule: statuses/labels/tones, qty-weighted `counts` deduped by line id, and the waiting flags READY > 5 min / COOKING > 20 min.
+- `GET /api/worker/kitchen` is venue-local (`getTodayDate(venue.timezone)`) — `serviceDate` primary with a legacy `fulfillmentDate` fallback — excludes cancelled and soft-deleted orders, and returns per-line `id`, `orderRef`, `kitchenStatusAt`, `byName` plus root `counts`.
+- `PATCH /api/worker/kitchen/[id]` `{ status }` is the only writer: any authenticated worker in the venue, 400/404/409, and an unchanged status is a no-op. Status follows the order until it is finalised (no daily reset).
+- `WorkerKitchenClient` gives each line COOK/READY/SERVED (44 px, `aria-pressed`) with a 15 s live refresh, an optimistic write + rollback and waiting colour; PREP TOTALS is unchanged. Help `ops-orders-bookings` updated.
 
 ## 2026-10-10 UI/UX PASS (all built)
 
@@ -2546,17 +5470,16 @@ view renderers on `/admin/orders` (see "Orders Rework — Phase 4"), fed by
   `/admin/budget/[year]/[month]`; the 12-month landing (`BudgetLandingClient`)
   is deleted. `BudgetMonthSelector` is now a DateNav-styled month bar
   (`<< YEAR · < MONTH · THIS MONTH · MONTH > · YEAR >>`) — no grid.
-- **Recipes: Woo imports moved behind a popup.** The recipe list only shows
-  local recipes; `⬇ IMPORT PRODUCTS (n)` opens a modal of Woo-synced products
-  with missing fields flagged red (`lib/recipe-import.ts` `missingProductFields`).
-  Picking one opens the new-recipe editor pre-filled (existing `populateOrphan`).
+- **Recipes are prep-only.** The RECIPES tab authors recipes/BOM; the MENU ITEMS
+  tab lists every sold product, including `recipeId: null` products from menu
+  import / Woo sync. There is no LINK TO MENU control in the recipe editor.
 - **Product detail fields + equipment links.** `MenuItem.tastingNotes`,
   `vintage`, `howToServe` + `MenuItemInventoryItem.qty/note/deletedAt` (the
-  long-orphaned model is now live). Edited from the Recipes page ITEM LINKS
-  block and from a menu line via PRODUCT INFO (`MenuItemDetailsModal` +
-  `MenuItemEquipmentEditor`, routes `GET/PUT /api/admin/menu-items/[id]/equipment`).
-  Product-reference tables gain derived MENU_FIELD columns TASTING_NOTES /
-  VINTAGE / HOW_TO_SERVE / EQUIPMENT (defaults updated).
+  long-orphaned model is now live). Edited from the Menu Items page PRODUCT INFO
+  (`MenuItemDetailsModal` + `MenuItemEquipmentEditor`, routes
+  `GET/PUT /api/admin/menu-items/[id]/equipment`) and from a menu line via
+  PRODUCT INFO. Product-reference tables gain derived MENU_FIELD columns
+  TASTING_NOTES / VINTAGE / HOW_TO_SERVE / EQUIPMENT (defaults updated).
 - **Guide-level PDF + external URL.** `Guide.pdfPath` (uploaded via
   `POST /api/admin/guides/[id]/attachment`, merged into the guide PDF download)
   and `Guide.pdfUrl` (external link). Both surface in the admin editor and the
@@ -2565,8 +5488,8 @@ view renderers on `/admin/orders` (see "Orders Rework — Phase 4"), fed by
   .../gift-card-templates/[id]/preview` accepts `values` so the issue popup
   previews the data being typed (debounced). All gift-card previews render in
   `components/ui/PdfCanvasViewer` (pdf.js, no toolbar; scroll, ctrl+wheel
-  zoom, drag-pan; worker at `public/pdf.worker.min.mjs`, copied by
-  `scripts/copy-pdf-worker.mjs` on predev/prebuild). New dep: `pdfjs-dist`.
+  zoom, pinch/double-tap zoom, drag-pan; worker at `public/pdf.worker.min.mjs`,
+  copied by `scripts/copy-pdf-worker.mjs` on predev/prebuild). New dep: `pdfjs-dist`.
 - **Seamless admin ⇄ worker switching.** `POST /api/worker/switch` mints a
   worker session for the signed-in admin/manager (no PIN); AdminNav has
   WORKER VIEW →, the worker dashboard has ADMIN → for managers. Explicit
@@ -2585,14 +5508,18 @@ view renderers on `/admin/orders` (see "Orders Rework — Phase 4"), fed by
   availability/roster) with on-shift people first inside each group. Each row
   has **MANAGE GUIDES →**, which opens the existing `StaffGuidesModal` (mark
   trained / sign off / revoke / assign) so training can be completed without
-  leaving the board. It also renders the **SECTION REVIEWS** strip
+  leaving the board, plus **SHOW GUIDES ▼** to expand that person's guides
+  grouped by folder with a TRAINED / TO DO / RETRAIN state per guide (lazy
+  loaded from `GET /api/admin/staff/[id]/guides`). It also renders the
+  **SECTION REVIEWS** strip
   (confirm/dismiss/reopen pending section-work reviews — see "Section-work
   reviews"). Staff rows come from `GET /api/admin/training/status` backed by
   `lib/training-status.server.ts` (pure rules + sort in `lib/training-status.ts`);
   reviews come from
   `GET /api/admin/section-work?status=ALL` (the single reconcile path). Managers
-  get a TRAINING STATUS → button on the worker `/w/guides` header; it opens
-  `/w/training-status`, the same board rendered inside the worker chrome.
+  reach the same board via the dashboard **TRAINING STATUS** tile or
+  `/w/training-status` (rendered inside the worker chrome); it is no longer
+  linked from the worker `/w/guides` header.
 - **Notices grouping.** Worker notices split into PINNED (top) / unread /
   READ / ACKNOWLEDGED (bottom group) via `lib/notice-groups.ts`.
 - **Drag-reorder lists.** Guide steps reorder by drag or ↑/↓ in both editors
@@ -2628,6 +5555,17 @@ view renderers on `/admin/orders` (see "Orders Rework — Phase 4"), fed by
   scope now previews the resulting `ENDS dd MON yyyy` date, as a new series does.
   While CHANGE SERIES END is armed, JUST THIS DAY is disabled and the scope
   auto-moves to FROM — a single-day edit cannot carry an end change.
+
+### Weather week strip aligned with the grids (#446)
+
+`WeatherWeekStrip` (`components/admin/WeatherStrip.tsx`) supports an aligned
+mode (`nameColumnWidth`, `minDayColumnWidth`): a full-width first grid row
+(`gridColumn: '1 / -1'`) whose inner grid uses the host grid's template and
+minWidth, non-sticky, so each day cell lines up with its Mon–Sun column
+inside the existing capped scroller. Rendered as the first grid child in
+`RosterClient` (220/140) and `AvailabilityAdminClient` (`NAME_COL`/`MIN_DAY_COL`);
+out-of-forecast days show `—`; hidden when weather is unconfigured;
+worker `/w/availability` unchanged. No schema/API change.
 
 ## 2026-10-27 TASKS AUTHORING PASS (#8, #19, #4 gaps, #16 — built)
 
@@ -2692,7 +5630,6 @@ view renderers on `/admin/orders` (see "Orders Rework — Phase 4"), fed by
 | Passkeys / WebAuthn login | Admin + worker login upgrade (alongside email/password + PIN) | 2 |
 | Push notifications | Not yet wired | 2 |
 | S3 file uploads | `UPLOAD_PROVIDER=s3` env var stub | 2 |
-| Inventory delete protection | API check against ElementInventoryItem + StocktakeLineItem | 2 |
 | Sensor loggers (ESP32) | LOGGERS tab is a placeholder; no `/api/sensors/*` | 5 |
 | SwiftPOS deep sync | Roster data → automatic task assignment | 5 |
 | Auto inventory deduction | EOD reconcile is read-only; nothing mutates stock | 5 |
@@ -2710,8 +5647,8 @@ view renderers on `/admin/orders` (see "Orders Rework — Phase 4"), fed by
 > registry), public API (`ApiKey`), food-safety diary (delivery + reading
 > tasks), SwiftPOS sales/drawdown reporting, SwiftPOS staff sync
 > (Settings → SWIFT POS → STAFF SYNC), SwiftPOS menu-item linking
-> (Settings → SWIFT POS → MENU LINKS) and live kitchen dockets
-> (Ops → Orders → DOCKETS).
+> (Settings → SWIFT POS → MENU LINKS), live kitchen dockets
+> (Ops → Orders → DOCKETS) and inventory delete protection (#117).
 
 ## TESTING
 
@@ -2722,7 +5659,7 @@ regression test. No test, no merge.
 **Config:** `apps/web/vitest.config.ts`, setup via `apps/web/vitest-setup.ts`
 **Location:** test files live alongside components (e.g. `FloorPlanEditor.test.tsx`
 next to `FloorPlanEditor.tsx`).
-**Scale (2026-10):** 228 test files / 2,076 cases across `lib`, route handlers and components.
+**Scale (2026-11):** 377 test files / 3,278 cases across `lib`, route handlers and components.
 
 ```bash
 npm run test          # runs all tests once (also: npm run test in root via turbo)
@@ -2737,17 +5674,17 @@ resulting React #310 error ("Rendered more hooks than during the previous render
 as an unhandled render exception and fails the test.
 
 **Pre-push checklist:**
-```bash
-npm run lint && npm run test
-```
-If either fails, the GitHub Actions CI pipeline (`docker-build.yml`) will also fail
-and the Docker image won't be built. Broken code never ships.
+Local checks are the gate. Run `scripts/agent/check.ps1` (add `-Build` when the
+change could affect the Next.js build). GitHub does not gate merges: `develop`
+has no branch protection and pull requests do not run `CI`. The
+`Build and publish image` workflow re-runs lint, type-check and tests on every
+push to `develop`/`main` before it publishes, so it is the backstop.
 
 ## TEST COVERAGE
 
 Every new pure function or hook-bearing component MUST have a corresponding
-`*.test.ts` (lib) or `*.test.tsx` (component) file alongside it. Before
-pushing, run: `npm run lint && npm run test`.
+`*.test.ts` (lib) or `*.test.tsx` (component) file alongside it. Run the suite
+locally with `scripts/agent/check.ps1`; that is the gate.
 
 ### Lib Files
 
@@ -2755,18 +5692,33 @@ pushing, run: `npm run lint && npm run test`.
 |---|---|
 | `lib/array.ts` — `moveItem` | ✅ |
 | `lib/cell-fill.ts` — `fillRect`, `fillTargets`, `inFillRect` (drag-fill rectangles), `dayRange`, `toggleSelection` (bulk-clear selection) | ✅ (11 tests) |
+| `lib/availability-comments.ts` / `availability-comments.server.ts` - source/limit + real calendar-date validation; mirror the newest live body onto notes | ✅ (2 + 2 tests) |
+| `lib/availability-series.test.ts` — declared series start/range expansion (FROM/ALL), overlap detection, takeover/merge planning, re-pinning | ✅ (17 tests) |
+| `lib/availability-leave.test.ts` — time-off invariant helpers, leave comment bodies, approval/request chips, processed-marker rules | ✅ (13 tests) |
+| `lib/availability-locks.test.ts` — lock counts, `LOCKED n× · LAST UNLOCKED`, history labels, caps + filters | ✅ (14 tests) |
+| `packages/db/prisma/availability-comment-backfill.ts` - legacy column conversion, deterministic refs, tombstone/legacyRef boot planner | ✅ (11 tests) |
 | `lib/use-scroll-restore.ts` — `captureScroll`, `restoreScroll`, `useScrollRestore` (in-place refresh) | ✅ (4 tests) |
+| `lib/use-live-refresh.ts` — `shouldPoll` + `useLiveRefresh` (visibility-gated interval, focus/visibility refresh, SSE `streamUrl` open/message debounce/error fallback, cleanup) | ✅ (13 tests) |
+| `lib/task-live.ts` — revision part/format, order-independent `ChecklistTask` hash, per-venue hub (fan-out only on change, timer stop on last unsubscribe, injectable compute/timers) | ✅ (14 tests) |
 | `lib/booth-trace.ts` — `traceBoothPerimeter` | ✅ |
 | `lib/breaks.ts` — `nzBreakEntitlement`, `shiftHours`, `formatBreaks` | ✅ |
 | `lib/budget-math.ts` — `generateDailyBudgetsNormalized`, `computeBreakdowns` | ✅ |
 | `lib/dashboard-widgets.ts` — registry, `parseDashboardLayout`, `moveWidget`, `visibleWidgets` | ✅ (6 tests) |
 | `lib/training-status.ts` — `trainingLevel`, `sortTrainingRows` | ✅ (5 tests) |
+| `lib/guide-warnings.ts` — warning kinds, plain-English reasons, filter/sort/folder grouping, per-guide training state | ✅ (12 tests) |
+| `lib/guide-warnings.server.ts` — create filters (PUBLISHED/tracked/duplicate/inactive/cross-venue), assignment upsert, resolve transitions + 409 | ✅ (9 tests) |
 | `lib/notice-groups.ts` — `groupWorkerNotices` | ✅ (4 tests) |
+| `lib/notice-visibility.test.ts` / `worker-notice-access.test.ts` / `notice-responses.test.ts` / `notice-audiences.server.test.ts` — visibility defaults + role gates, worker notice access matrix, shared applicable-staff resolver | ✅ (40 tests) |
+| `lib/staff-events.ts` — event field builder, response window/validation, wall-clock now, attendee resolution, attendance counts, ICS escaping, UTF-8 octet folding, UTC DTSTAMP | ✅ (29 tests) |
+| `lib/staff-events.server.ts` — invite materialisation (audience ∪ explicit, retire pending, explicit-empty → whole venue), linked Notice sync | ✅ (11 tests) |
+| `lib/import/staff-event.ts` — email prompt, tolerant event parse, title+date match | ✅ (8 tests) |
 | `lib/recipe-import.ts` — `missingProductFields` | ✅ (3 tests) |
 | `lib/budget-lines-import.ts` — `parsePnlRows`, `findMonthRow`, `assignParentIndexes`, `monthYearForName`, `buildLineTree`, `treeTotal` | ✅ (18 tests) |
 | `lib/calendar.ts` — `monthDays`, `isValidTime`, `dateKeysBetween` | ✅ |
+| `lib/recurrence.test.ts` / `calendar-notifications.test.ts` — RRULE subset expansion (daily/weekly/interval/byday/until/count, date-only UNTIL, block repeats), notification targeting/visibility rules | ✅ (38 tests) |
 | `lib/checklist-pdf.ts` — `generateChecklistPdf` (A4 printable checkbox list), `checklistPdfToBuffer` | ✅ (4 tests) |
 | `lib/ical.ts` — `feedsForVenue`, `googleEmbedToIcal` | ✅ |
+| `lib/room-names.ts` — human vs calendar-identifier names, feed name suggestion | ✅ |
 | `lib/scheduling.ts` — `isTaskDueOnDate`, `describeSchedule`, `formatDateKey` | ✅ |
 | `lib/utils.ts` — all 8 exports | ✅ |
 | `lib/training.ts` — REMOVED with the legacy training UI | — |
@@ -2774,12 +5726,15 @@ pushing, run: `npm run lint && npm run test`.
 | `lib/demo-block.ts` — `shouldBlockDemoWrite` | ✅ (14 tests) |
 | `lib/worker-session.ts` — `workerCookieSecure`, `createWorkerSession` / `getWorkerSession` round-trip, cookie maxAge | ✅ |
 | `lib/worker-session-timeout.ts` — venue timeout clamp/fallback, `expiresAt`, refresh interval + throttle | ✅ |
-| `lib/followups.ts` — `checkUntrainedOnCompletion` (reads `TaskGuide`) | ✅ (5 tests) |
+| `lib/followups.ts` — `checkUntrainedOnCompletion` (reads `TaskGuide`) + day-aware MISSED progress | ✅ (9 tests) |
+| `lib/task-progress.ts` — `progressDayKey`, `isProgressLive`, `isStaleProgress`, `carryTaskToday` (day-aware PARTIAL / multi-day) | ✅ (15 tests) |
 | `lib/guides.ts` — `guideSource`, `guideAppliesTo`, `guideWhereOr` | ✅ (25 tests) |
 | `lib/guide-links.ts` — `groupTargetIdsByKind`, `attachTargets`, `targetKey` | ✅ (14 tests) |
 | `lib/pathway-progress.ts` — `resolvePathwayProgress`, `findPathwayCycle`, `levelForPoints`, `nextLevelThreshold` | ✅ (28 tests) |
 | `lib/training.ts` — REMOVED with the legacy training UI | — |
-| `lib/external-sync.ts` — `syncVenueCalendar` | ✅ |
+| `lib/external-sync.ts` — `syncVenueCalendar`, disabled `calendarImportEnabled` no-op | ✅ |
+| `lib/ivvy.ts` / `lib/ivvy.server.ts` — signing/paging/parsers, request bodies (`perPage`, BEO `venueId`), flat filters, sync/sweep/BEO cache | ✅ (65 tests) |
+| `lib/calendar-feed-migration.ts` — disabled/existing/legacy feed planning | ✅ (5 tests) |
 | `lib/floorplan-inventory.ts` — `calculateSetupInventory`, `computeSetupSectionTotals`, `pointInPolygon`, geometry fns | ✅ (49 tests) |
 | `lib/furniture.ts` — `outlineOf`, `logicalEdges`, `pointAtPerimeter`, `projectToPerimeter`, `defaultChairSlots`, `chairWorldPlacements`, `chairTFromWorld`, `validatePolygon`, chair-set editing | ✅ (66 tests) |
 | `lib/furniture.ts` — `setupItemFurnitureKey` (null-key trap) | ✅ (6 tests) |
@@ -2789,37 +5744,55 @@ pushing, run: `npm run lint && npm run test`.
 | `lib/customer-match.ts` — `normaliseEmail`, `normalisePhone`, `buildCustomerKeys`, `findMatch`, `fieldsToEnrich`, `resolveCustomer` | ✅ (27 tests) |
 | `lib/woo-meta-map.ts` — `resolveMetaMap`, `readMeta`, `parseServiceDate/Time`, `parsePartySize`, `parseFulfillmentType`, `resolveOrderMeta` | ✅ (30 tests) |
 | `lib/menu-rules.ts` — `validateOrderAgainstMenu`, `menuAllowsPartySize`, `describePaxRange` | ✅ (19 tests) |
-| `lib/order-views.ts` — `aggregateDishTotals`, `aggregateCategoryTotals`, `collectAllergenAlerts`, `groupByTable`, `groupByTimeSlot`, `summarise`, `applyFilters` | ✅ (34 tests) |
+| `lib/order-views.ts` — `aggregateDishTotals` (incl. option breakdown), `aggregateCategoryTotals`, `collectAllergenAlerts`, `groupByTable`, `groupByTimeSlot`, `summarise`, `applyFilters` | ✅ (38 tests) |
+| `lib/order-options.ts` — snapshot normalise, price delta, describe, toggle, sort, live validate (required/min/max/default/unknown, multi-select defaults) | ✅ (19 tests) |
+| `lib/order-options.server.ts` — own/shared/missing product load, price map, empty short-circuit | ✅ (3 tests) |
+| `lib/order-drawdown.ts` — choice qty, gram-aware base units, merge with recipe explosion, unmapped no-op | ✅ (11 tests) |
+| `lib/order-drawdown.server.ts` — choice-id mapping, UOM/density passthrough, dedupe/empty | ✅ (2 tests) |
 | `lib/order-booking-link.ts` — `findBookingForOrder`, `autoLinkBooking` | ✅ (11 tests) |
 | `lib/beo-blocks.ts` — `BEO_BLOCKS`, `blockDef`, `normaliseConfig`, `stripBoundFields`, `makeBlock`, `moveBlock` | ✅ (32 tests) |
 | `lib/beo-links.ts` / `beo-pdf.ts` — link grouping / BEO PDF variants | ✅ (8 + 11) |
 | `lib/event-flow.ts` / `event-pricing.ts` / `event-share.ts` | ✅ (6 + 10 + 8) |
 | `lib/service-schedule.ts` / `service-windows.ts` / `service-seating.ts` | ✅ (19 + 20 + 11) |
-| `lib/availability.ts` / `availability.server.ts` — window algebra, free-window state (PARTIAL) + plan→execute + weekly cut-off gate + series-day detach + edit-proposal→entry mapping + add-window splitting | ✅ (78 + 43) |
+| `lib/availability.ts` / `availability.server.ts` — window algebra, free-window state (PARTIAL) + plan→execute + weekly cut-off gate + series-day detach + edit-proposal→entry mapping + add-window splitting + quick-pick preset sections/audience filtering/toggle | ✅ (129 + 127 tests) |
 | `lib/event-roster.ts` — area resolution + per-day event buckets | ✅ (11 tests) |
 | `lib/manual-event.ts` — validation, UTC date/time mapping, capacity check | ✅ (9 tests) |
 | `lib/calendar-feeds.ts` — feed URL expansion, room naming | ✅ (9 tests) |
 | `lib/open-shifts.ts` / `open-shifts.server.ts` — seat expansion, claimable rules, find/claim/approve/cancel | ✅ (12 + 19 tests) |
 | `lib/event-roster.ts` — room/day grid, multi-day + all-day mapping, room matching | ✅ (10 tests) |
 | `lib/roster-math.ts` / `roster-pdf.ts` / `staff-rate.ts` | ✅ (14 + 2 + 5) |
+| `lib/roster-hours.ts` — goal collection, hour-target status (none/under-min/under-goal/met/over), labels, tone, hour-target parsing | ✅ (12 tests) |
+| `lib/roster-template.ts` — day-index mapping, week normalisation, template apply/copy planning, staff skips, date/mode validation | ✅ (10 tests) |
+| `lib/roster-slot.ts` — slot validation (name/times/break/headcount), seat planning (dedupe/skips/unfilled/max), description | ✅ (11 tests) |
 | `lib/nz-payroll.ts` / `payroll.ts` — PAYE/ACC/KiwiSaver engine + payrun bridge | ✅ (26 + 6) |
 | `lib/food-safety.ts` — verdicts, GFMP defaults, health metrics | ✅ (37 tests) |
 | `lib/unit-convert.ts` — grams canonicalisation + UOM kind helpers | ✅ (37 tests) |
 | `lib/ingredient`/`llm-prompt.ts` — density prompt build/parse | ✅ (8 tests) |
 | `lib/menu-cogs.ts` / `menu-lines.ts` / `menu-serves.ts` / `menu-sync.ts` | ✅ (8 + 9 + 10 + 9) |
+| `lib/import/similarity.ts` / `menu-item.ts` — normalisation, Jaccard/Levenshtein, near-copy match, flat-product parse, CREATE/UPDATE/SKIP defaults | ✅ (12 tests) |
+| `lib/import/recipe.ts` — prompt, tolerant recipe parse (duplicates, missing yield unit), exact/ambiguous/similar matching, reference resolution (unknown target/unit → row ERROR), pure `unitKindMismatch` | ✅ (15 tests) |
+| `lib/import/markdown.ts` — MD subset → sanitised HTML (headings/lists/bold/italic/links/escaping), guide H1/H2 split, plain-text title fallback | ✅ (9 tests) |
+| `lib/import/task.ts` — prompt, day-name/number parsing, completion/schedule/monthly validation, matching, department/section/checklist resolution | ✅ (12 tests) |
+| `lib/import/guide.ts` — JSON + Markdown guide parse, audiences/links parsing, PRODUCT_REFERENCE rejection, matching, audience/link/folder resolution, NOBODY WILL SEE THIS warning | ✅ (14 tests) |
 | `lib/gift-card-numbers.ts` / `gift-card-template.ts` / `gift-card-history.ts` / `gift-cards-woo.ts` / `gift-cards.ts` | ✅ (10 + 16 + 3 + 8 + 9) |
+| `lib/pdf-zoom.ts` — scale clamp, pinch ratio, zoom-around-point scroll, double-tap toggle | ✅ (14 tests) |
 | `lib/guide-pdf.ts` / `guide-types.ts` / `guide-folders.ts` / `guides.server.ts` / `guide-media.ts` | ✅ (13 + 4 + 7 + 3 + 6) |
 | `lib/reference-table.ts` — derived MENU_FIELD columns + sanitisation | ✅ (19 tests) |
 | `lib/rich-text.ts` — `sanitiseRichText` allowlist | ✅ (13 tests) |
+| `lib/item-location.ts` — storage-location / linked-item formatting | ✅ (8 tests) |
+| `lib/menu-item-allergens.ts` — recipe-derived allergens | ✅ (3 tests) |
 | `lib/room-setup.ts` — room label, pax/style, photo URL sanitising, input normalisation | ✅ (9 tests) |
-| `lib/checklist-activation.ts` — venue-local date activation | ✅ (6 tests) |
+| `lib/checklist-activation.ts` — venue-local date activation, custom schedules, event windows (timed/all-day/multi-day/closed), next-open labels | ✅ (24 tests) |
 | `lib/task-outcomes.ts` — outcome hierarchy, DONE-always, reason validation, open-list policy | ✅ (12 tests) |
+| `lib/task-subtasks.ts` — max-depth-1 parent validation, parent options, parent/child ordering, cross-list labels | ✅ (11 tests) |
+| `lib/task-groups.ts` / `task-groups.server.ts` — label normalisation/grouping, bulk NOT_REQUIRED plan (eligibility, skips, reason gate), checklist-scoped write | ✅ (pure + server tests) |
 | `lib/position-requirements.ts` — required guides + readiness resolver | ✅ (6 tests) |
 | `lib/section-work.ts` / `section-work.server.ts` — section eligibility, evidence signatures, reconcile/confirm/dismiss/reopen, transition guards, soft-delete restore | ✅ (8 + 21 tests) |
 | `lib/staff-groups.ts` — derived position grouping | ✅ (14 tests) |
 | `lib/permissions/registry.ts` — `PERMISSION_TREE`, presets, `completeGrantSet` | ✅ (16 tests) |
 | `lib/image-annotations.ts` / `image-thumb.ts` | ✅ (24 + 4) |
 | `lib/tips.ts` / `swiftpos.ts` / `swiftpos-staff.ts` / `woo-pairing.ts` / `woo-oauth.ts` / `woo-categories.ts` | ✅ (tested) |
+| `lib/worker-tips-access.test.ts` — `resolveWorkerTipsAccess` grant matrix (`allowed` = view, independent approve/issue, ADMIN + unrestricted MANAGER bypass, floor STAFF denied) | ✅ (8 tests) |
 | `lib/swiftpos-products.ts` — product parsing, link/orphan/duplicate report, category grouping | ✅ (7 tests) |
 | `lib/swiftpos-dockets.ts` — docket parsing (unzoned timestamps), window + supported minutes | ✅ (8 tests) |
 | `lib/swiftpos.server.ts` — paged `fetchProducts` cap, `fetchKitchenDockets` window, problem-detail errors | ✅ (6 tests) |
@@ -2827,6 +5800,18 @@ pushing, run: `npm run lint && npm run test`.
 | `lib/woo-push.ts` — `mapStatusToWoo`, `buildProductPushPayload` (images, categories, variable products), `pushVariationPrices`, `isSelfEcho` echo guard | ✅ |
 | `lib/woo-sync.ts` — `runProductPull`, `upsertProductFromWoo`, `fetchWooCategories`, `fetchProductVariations` | ✅ |
 | `lib/internal-cron.ts` — `dueJobs`, `localParts` (scheduler due-checks) | ✅ |
+| `lib/parking.ts` — URL/plate validation, venue-local 90-minute window, antiforgery/session/result parsers, cookie jar, health state | ✅ (38 tests) |
+| `lib/scan2pay.server.ts` — cookie-jar GET, antiforgery POST, existing-session short-circuit, redirects, payment/confirmation step, failures | ✅ (18 tests) |
+| `lib/parking-health.server.ts` — enabled-only runs, daily dedupe, READINESS/FULL/OFF, failure recording | ✅ (11 tests) |
+| `lib/parking-kiosk.ts` — kiosk code normalise/validate, plate keypad, countdown/clock formatting | ✅ (9 tests) |
+| `lib/parking-kiosk.server.ts` — sha256 hashing, code generation/hint, signed cookie round-trip, tamper rejection | ✅ (6 tests) |
+| `lib/staff-parking.ts` — submission errors (plate, duplicate, pending, owner, reason, length), review transitions, add-vs-replace planning, sorting | ✅ (14 tests) |
+| `lib/ftp-settings.ts` — email/URL/duration validation, FTP input normalisation, view defaults, kiosk URL | ✅ (10 tests) |
+| `lib/rate-limit.ts` — fixed-window allow/block/reset, independent keys, client key | ✅ (5 tests) |
+| `lib/parking-live.test.ts` / `parking-live.server.test.ts` — board projection, two-query loader, plate privacy, overnight/inactive handling | ✅ (23 tests) |
+| `lib/staff-parking-areas-migration.test.ts` — backfill idempotency, MOVE survives, rename, no-staff-data skip, soft-deleted revive | ✅ (10 tests) |
+| `lib/automation/change-set.ts` / `audit.ts` / `lock.ts` / `job.ts` — diff/transitions/parent-child grouping, redaction, claim planning, job scope | ✅ (43 tests) |
+| `lib/automation/secret-broker.ts` / `secret-broker.server.ts` / `vaultwarden.server.ts` — contract/typed errors/redaction, opaque refs, CLI flow/fail-closed/timeouts | ✅ (56 tests) |
 | `lib/auth.ts` — `authOptions` | ⬜ TODO |
 
 ### Component Regression Tests
@@ -2838,14 +5823,27 @@ pushing, run: `npm run lint && npm run test`.
 | `AdminNav.test.tsx` — renders nav groups | ✅ |
 | `FloorPlanEditor.tsx` — 30+ hooks, useMemo, loading gate | ✅ |
 | `BudgetPageClient.tsx` — useCallback + useEffect chain | ✅ |
-| `PdfCanvasViewer.tsx` — pdf.js viewer source + error fallback | ✅ (1 test) |
+| `PdfCanvasViewer.tsx` — pdf.js viewer source + error fallback, double-tap toggle, two-finger pinch, mouse drag-pan, zoom memory | ✅ (6 tests) |
 | `BudgetLinesPanel.tsx` — tree render, totals, add/import flows | ✅ (5 tests) |
 | `BudgetImportModal.tsx` — parse preview, include toggles, commit | ✅ (4 tests) |
 | `CalendarClient.tsx` — 22 useState | ✅ |
-| `DateNav.tsx` — mode-aware quick nav (day/week/month), whole-period ranges, popover opens in the displayed mode | ✅ (19 tests) |
-| `WorkerTasksClient.tsx` — outcomes, PARTIAL/in-progress, handled section, grant-gated authoring, direct add-to-list, TaskGuide picker, ON/OFF, list activation, dual early-return paths | ✅ (16 tests) |
-| `TasksClient.test.tsx` — #19 live available filter (existing + new list), usage reset, stale PARTIAL clear, scroll restore after load | ✅ (5 tests) |
-| `WorkerDashboardClient.test.tsx` — iframe bottom-bar hiding + browser-back history guard | ✅ (2 tests) |
+| `CalendarNotificationFormModal.test.tsx` / `CalendarClient.test.tsx` / `WorkerCalendarClient.test.tsx` / `AudiencePicker.test.tsx` — create/edit + recurrence fields, admin notification line/`+N`/legend, worker applicable-only + NEEDS GOT IT, audience selection | ✅ (4 + 5 + 5 + 2 tests) |
+| `DateNav.tsx` — mode-aware quick nav (day/week/month), whole-period ranges, popover opens in the displayed mode | ✅ (21 tests) |
+| `WorkerTasksClient.tsx` — outcomes, PARTIAL/in-progress, finished collapse + SHOW FINISHED, coloured status boxes, finished-list sort, multi-day editor, settled UNTICK/REOPEN, grant-gated authoring, direct add-to-list, TaskGuide picker, ON/OFF, list activation, subtask grouping/ADD SUBTASK, dual early-return paths, live-refresh on focus + SSE stream message refresh + pause while an editor is open, task groups + bulk NOT_REQUIRED confirmation | ✅ (39 tests) |
+| `TasksClient.test.tsx` — #19 live available filter (existing + new list), usage reset, stale PARTIAL clear, multi-day list flag, subtask indent/add/parent picker, scroll restore after load, linked item + rich description | ✅ (15 tests) |
+| `MenuItemsClient.test.tsx` — recipe-less product listed and saved with `recipeId: null` | ✅ (1 test) |
+| `RecipesClient.test.tsx` — volume/weight display + header opens the shared recipe importer | ✅ (5 tests) |
+| `components/import/ImportModal.test.tsx` — generic rows + custom summary, per-row value patch (`REPLACE LINES`) posted to the given endpoint, default menu-item summary, inline field edit posted with the row, parse error | ✅ (4 tests) |
+| `WorkerDashboardClient.test.tsx` — iframe bottom-bar hiding + browser-back history guard + live TASKS tile refresh (tile return + window focus + SSE stream message) + new worker tiles (Kitchen, Deliveries, Gift Cards gating, Parking gating/warning + staff-plate-only tile, Training Status manager-only) | ✅ (13 tests) |
+| `WorkerParkingClient.tsx` — plate input, arrival quick-adjust, success/duplicate/error cards, service warning, today's list | ✅ (6 tests) |
+| `GuestParkingSettings.tsx` — config load/save, toggle, RUN CHECK NOW, health warning, save error | ✅ (5 tests) |
+| `KioskParkingClient.tsx` — plate entry, success/already/failed, QR + countdown reset, START AGAIN, staff sheet, 4 hour disabled | ✅ (6 tests) |
+| `PlateKeypad.tsx` — letters/digits/edit keys, callbacks, disabled state | ✅ (3 tests) |
+| `KioskUnlock.tsx` — code submit, error, changed-code note | ✅ (3 tests) |
+| `FtpSettingsClient.tsx` — four areas, kiosk URL/code, save, 4 hour disabled | ✅ (4 tests) |
+| `StaffPlatesPanel.tsx` — pending request list, approve with note, entered tick | ✅ (3 tests) |
+| `WorkerStaffPlateCard.tsx` — hidden when off, current plate/system state, add/change request | ✅ (3 tests) |
+| `ParkingMetricsClient.test.tsx` — REPORT/LIVE tabs, type/status filters, 30 s poll, manual refresh | ✅ (6 tests) |
 | `ReportsClient.tsx` — OUTCOME badge distinguishes non-DONE rows | ✅ (1 test) |
 | `WorkerSessionGuard.tsx` — idle logout/redirect, activity refresh, refresh throttle, iframe activity relay | ✅ (6 tests) |
 | `lib/worker-task-access.ts` — grant matrix (ADMIN/MANAGER bypass, CREATE/EDIT/DELETE, list OR mapping) | ✅ (6 tests) |
@@ -2867,43 +5865,128 @@ pushing, run: `npm run lint && npm run test`.
 | `PositionsPanel.tsx` — list, ALL DEPARTMENTS, empty state, blank-name guard, POST body | ✅ (5 tests) |
 | `GuidesClient.tsx` — folders, publish, product-reference rows, PDF actions | ✅ (10 tests) |
 | `ReferenceTableEditor.tsx` — column kinds, derived cells, row editing | ✅ (5 tests) |
-| `WorkerGuidesClient.tsx` — BIBLE / MY TREE, folder grouping, edit gating | ✅ (11 tests) |
+| `WorkerGuidesClient.tsx` — BIBLE / MY TREE, folder grouping + drag, edit gating, red guide card + guide reader; no training-status link and no needs-attention strip | ✅ (13 tests) |
 | `EventBuilder.tsx` / `PipelinePanel.tsx` / `EnquiriesPanel.tsx` — BEO builder, pipeline board, intake | ✅ (5 + 2 + 4) |
-| `AvailabilityBar.tsx` / `AvailabilityDayEditor.tsx` / `WorkerAvailabilityClient.tsx` / `AvailabilityAdminClient.tsx` | ✅ (4 + 16 + 15 + 33) |
-| `RosterClient.tsx` / `ClocksClient.tsx` / `PayrollClient.tsx` | ✅ (13 + 5 + 4) |
+| `AvailabilityBar.tsx` / `AvailabilityDayEditor.tsx` / `WorkerAvailabilityClient.tsx` / `AvailabilityAdminClient.tsx` | ✅ (4 + 30 + 20 + 53) |
+| `RosterClient.tsx` / `ClocksClient.tsx` / `PayrollClient.tsx` | ✅ (15 + 5 + 4) |
+| `RosterTemplatesModal.tsx` — template list, save current week, apply to target week, REPLACE confirmation, next-week default | ✅ (5 tests) |
+| `RosterCopyWeekModal.tsx` — ADD copy, REPLACE confirmation, next-week default | ✅ (3 tests) |
+| `RosterSlotsModal.tsx` — slot list, create slot, place slot for selected staff | ✅ (3 tests) |
 | `StaffingLinesEditor.tsx` — payload mapping, unnamed-row filter, rows, remove | ✅ (5 tests) |
+| `OrderOptionPicker.tsx` — group/choice render, single-select replace, snapshot payload, summary + upcharge, no-groups empty | ✅ (5 tests) |
+| `NewOrderModal.test.tsx` — default preselected, total = base + upcharge, POST sends the base unitPrice + snapshot, shaped menu line picker | ✅ (4 tests) |
+| `OrderDetailDrawer.test.tsx` — booking controls; chosen options shown; PUT edits snapshot; stored-price base; null-price product fallback | ✅ (8 tests) |
 | `EventStaffingModal.tsx` — event info, linked shifts CLAIMED/ASSIGNED, listed-seat lock, FIND STAFF, claims review | ✅ (5 tests) |
 | `CalendarEventFormModal.tsx` — create + staffing POST, capacity warning, edit load/PUT | ✅ (2 tests) |
 | `WorkerShiftsClient.tsx` — pickup grid, claim/withdraw, conflict warning, confirmed panel | ✅ (5 tests) |
-| `TrainingStatusClient.tsx` — status rows + SECTION REVIEWS strip, CONFIRM/DISMISS/error surfacing, position grouping, guide titles, MANAGE GUIDES modal | ✅ (6 tests) |
+| `TrainingStatusClient.tsx` — status rows + WARNINGS list (flat/folder, grant-gated mark retrained / dismiss) + SECTION REVIEWS strip, CONFIRM/DISMISS/error surfacing, position grouping, guide titles, MANAGE GUIDES modal, `SHOW GUIDES ▼` person → folder-grouped expansion (trained/to-do/retrain, always refetched on expand and after the modal closes) | ✅ (15 tests) |
+| `StaffGuidesModal.tsx` — folder grouping + ALL GUIDES flat view, stale red warning reason, mark-for-retraining flow, grant-gated actions | ✅ (3 tests) |
+| `StaffEventNoticeCard.tsx` — full inline details, Accept/Decline/Maybe gating, required decline reason, current answer, Add to calendar, closed window, reminder, close-time label fallback | ✅ (9 tests) |
+| `StaffEventsPanel.tsx` — event/attendance counts, remind action, attendance popup with decline reasons, forbidden-picker warning | ✅ (3 tests) |
+| `WorkerNoticesClient.tsx` staff-event branch — inline details, no GOT IT, accept posts to respond | ✅ (2 tests) |
+| `WorkerStaffEventClient.tsx` — detail load, required decline reason, respond payload | ✅ (1 test) |
 | `RoomSetupModal.tsx` / `RoomSetupCard.tsx` — editor payload, label preview, photo card, table-plan thumbnail | ✅ (3 + 3 tests) |
 | `StaffAccessDrawer.tsx` / `OpsClient.tsx` / `MenusClient` builder components | ✅ (4 + 7 + tested) |
 | `SwiftPosMenuLinks.tsx` / `KitchenDocketsClient.tsx` / `MenuItemDetailsModal.tsx` / `SwiftPosStaffSync.tsx` | ✅ (4 + 4 + 1 + 2) |
 | `EventShareClient.tsx` / `WorkerEventsClient.tsx` / `WorkerTimeclockClient.tsx` | ✅ (4 + tested) |
 | `ImageAnnotator` / `ImagePicker` / `AnnotatedImage` / `MediaLibraryModal` / `Panel` / `Combobox` | ✅ (co-located tests) |
+| `AutomationClient.test.tsx` / `InvoiceImportModal.test.tsx` — jobs/runs/change sets/audit drawer, SAVE AS CHANGE SET bridge | ✅ (6 + 4 tests) |
 
 ### Route Tests
 
 | Target | Coverage |
 |---|---|
 | `app/api/admin/availability/route.test.ts` — GET includes the off-range edit request's current row; POST returns the locked-day 409 | ✅ (2 tests) |
-| `app/api/worker/tasks/[id]/complete/route.test.ts` — completion responds without waiting for the best-effort follow-ups | ✅ (1 test) |
+| `app/api/admin/availability/review/route.test.ts` — NOTE actions; APPROVE locks only a single day and writes a lock event only when a pending row was approved; only APPROVED rows supersede pending requests (a DECLINED occurrence never covers one); DECLINE restores a captured APPROVED state, writes the revert comment and keeps the proposal when there is no snapshot | ✅ (18 tests) |
+| `app/api/admin/availability/requests/[id]/route.test.ts` — APPLY 409 LOCKED/PAST/RESOLVED + partial apply; DISCARD/MARK_APPLIED | ✅ (6 tests) |
+| `app/api/admin/availability/series/route.test.ts` — series read for DELETE SERIES, admin venue selection, malformed dates | ✅ (7 tests) |
+| `app/api/admin/availability/locks/route.test.ts` — locked rows + history, person/status filters, caps, admin venue selection | ✅ (14 tests) |
+| `app/api/admin/availability/locks/unlock/route.test.ts` — auth/grant, id/venue filtering, cap 200, reason, delegated unlock | ✅ (8 tests) |
+| `app/api/admin/availability/time-off/route.test.ts` — approved-leave window, person/state filters, 500-row cap + `truncated`, admin venue selection | ✅ (10 tests) |
+| `app/api/admin/availability/delete-series/route.test.ts` — scope filtering, `unlockDates` constrained to the requested scope, ADMIN venue access, all-locked 409 | ✅ (10 tests) |
+| `app/api/admin/availability/comments/route.test.ts` - auth, venue scope + explicit venueId, restricted-manager canAdd/canDelete, MANAGER stamping, delete, impossible date | ✅ (13 tests) |
+| `app/api/worker/availability/comments/route.test.ts` - auth, own-day scope, WORKER_APP stamping, toggle-gated own delete, impossible date | ✅ (9 tests) |
+| `app/api/worker/availability/series-request/route.test.ts` — auth, required date/series, request delegation, 404/409 passthrough | ✅ (5 tests) |
+| `app/api/worker/availability/route.test.ts` — auth, past-anchor 400, FROM + worker scope policy passthrough | ✅ (3 tests) |
+| `app/api/worker/checklists/[id]/not-required/route.test.ts` — auth, body mapping (group/taskIds/note), error status passthrough | ✅ (3 tests) |
+| `app/api/worker/tasks/[id]/complete/route.test.ts` — completion responds without waiting for the best-effort follow-ups; PARTIAL stamps `progressDate`; retracted rows are ignored; DELETE soft-deletes, records the undo and resolves UNTRAINED; venue rejection | ✅ (6 tests) |
+| `app/api/worker/tasks/route.test.ts` — stale today-only PARTIAL dropped + swept, multi-day partial carried and never swept, today partial carried | ✅ (3 tests) |
+| `app/api/worker/tasks/live/route.test.ts` — 401 without a session, SSE headers (`text/event-stream`, `no-cache`, `X-Accel-Buffering: no`), subscribe by venue, unsubscribe on cancel and `req.signal` abort, heartbeat cleared | ✅ (4 tests) |
+| `app/api/admin/tasks/[id]/route.test.ts` — GET parent/children + linked item, parent validation 400s, linked-item validation/sanitisation, DELETE unparents children | ✅ (8 tests) |
+| `app/api/admin/tasks/item-options/route.test.ts` — auth, grant, manager venue scope, active/non-deleted items | ✅ (4 tests) |
+| `app/api/admin/menu-items/route.test.ts` — null recipe, cross-venue recipe, recipe-derived allergens | ✅ (3 tests) |
+| `app/api/admin/recipes/route.test.ts` — a recipe save never writes a MenuItem | ✅ (1 test) |
+| `app/api/admin/import/recipes/route.test.ts` — GET candidates + MANAGER scope; POST resolves line ids, skips unknown targets, UPDATE without/with REPLACE LINES, skips CREATE of an existing name, requires `ops.recipes.edit` for UPDATE, MANAGER venue lock, empty payload | ✅ (10 tests) |
+| `app/api/admin/import/tasks/route.test.ts` — GET refs + MANAGER scope; POST creates DRAFT tasks with resolved dept/section + checklist link, skips unknown department / invalid weekly, UPDATE preserves status, edit-permission gate, MANAGER venue lock, empty payload | ✅ (9 tests) |
+| `app/api/admin/import/guides/route.test.ts` — GET refs + MANAGER scope; POST creates DRAFT guides with audiences/steps/links, creates a missing folder, skips unknown audience/link, warns NOBODY WILL SEE THIS, rejects PRODUCT_REFERENCE, UPDATE with/without REPLACE STEPS, edit-permission gate, MANAGER lock, empty payload | ✅ (13 tests) |
 | `app/api/admin/swiftpos/staff/route.test.ts` — LINK sets the PIN from the clerk id, keeps an existing PIN, and links without a PIN on a clash | ✅ (3 tests) |
+| `app/api/admin/roster/templates/route.test.ts` — auth/guard, list with names, save week normalised to day indexes, empty-week 422 | ✅ (7 tests) |
+| `app/api/admin/roster/templates/[id]/route.test.ts` — delete soft-deletes the template and its shifts, 404/403 | ✅ (5 tests) |
+| `app/api/admin/roster/templates/[id]/apply/route.test.ts` — ADD creates DRAFT rows + skips staff, REPLACE soft-deletes/releases, missing position cleared, no-active-staff 422, cross-venue 403, bad date 400, 401/404 | ✅ (8 tests) |
+| `app/api/admin/roster/copy/route.test.ts` — ADD copy, REPLACE clear/release, inactive-staff 422, same-week/invalid-date 400, 401 | ✅ (6 tests) |
+| `app/api/admin/roster/slots/route.test.ts` — list with position names, create, invalid input, cross-venue position | ✅ (5 tests) |
+| `app/api/admin/roster/slots/[id]/route.test.ts` — update, invalid input, 404/403, soft delete | ✅ (6 tests) |
+| `app/api/admin/roster/slots/[id]/place/route.test.ts` — DRAFT shifts + unfilled seats, missing position cleared, over-headcount 422, inactive 409, missing date 400, no staff 422, cross-venue 403, 401/404 | ✅ (9 tests) |
+| `app/api/admin/staff/[id]/route.test.ts` — section-review dismiss + weekly hour-target validation (negative rejected, two-decimal rounding) | ✅ (4 tests) |
+| `app/api/admin/orders/route.test.ts` — option snapshot persisted, upcharge folded into price/total, default applied, null-price product fallback, 422 on required/unknown, no-group line stores none | ✅ (6 tests) |
+| `app/api/admin/orders/[id]/route.test.ts` — PUT re-validates options, folds upcharge, clears snapshot, preserves a line when options are omitted, null-price fallback, 422 on unknown / cross-venue product | ✅ (6 tests) |
+| `app/api/admin/inventory/reconcile/route.test.ts` — choice drawdown × line qty + gram-aware merge; read-only (no stock writes) | ✅ (2 tests) |
+| `app/api/admin/automation/jobs/route.test.ts` — list/create with scope validation and venue lock | ✅ (10 tests) |
+| `app/api/admin/automation/jobs/[id]/route.test.ts` — edit/soft-delete, 404/403 | ✅ (7 tests) |
+| `app/api/admin/automation/change-sets/route.test.ts` / `change-sets/[id]/route.test.ts` — list/detail, parent/child grouping, transition guards | ✅ (5 + 6 tests) |
+| `app/api/admin/automation/change-sets/from-import/route.test.ts` — SAVE AS CHANGE SET writes only the set + one CREATE change, duplicate exception, no invoice/item writes | ✅ (8 tests) |
+| `app/api/admin/automation/secret-broker/status/route.test.ts` / `test/route.test.ts` — ADMIN-only, metadata-only, no-store, broker errors | ✅ (3 + 6 tests) |
+| `app/api/admin/guide-warnings/route.test.ts` — auth, view guard, manager venue lock, admin venue param, assign/sign-off flags, 404 | ✅ (6 tests) |
+| `app/api/admin/guide-retrain/route.test.ts` — assign guard, missing staff, venue access/derivation, manager lock, create payload, server error passthrough | ✅ (6 tests) |
+| `app/api/admin/guide-retrain/[id]/route.test.ts` — assign guard, invalid action, request-venue resolution, venue access, RESOLVE/DISMISS mapping, closed-request 409 | ✅ (6 tests) |
+| `app/api/worker/guide-retrain/route.test.ts` — auth, assign grant, session-venue lock, missing staff | ✅ (4 tests) |
+| `app/api/worker/guide-retrain/[id]/route.test.ts` — target self-resolve, non-target denied, target dismiss denied, assign-grant path, invalid action, venue 404, 409 | ✅ (7 tests) |
+| `app/api/worker/guide-warnings/route.test.ts` — auth, own-only warnings for staff, whole venue + picker for managers | ✅ (3 tests) |
+| `app/api/worker/notices/route.test.ts` — manage view grant, venue-scoped target validation, audience cleaning, access flags + effective visibility | ✅ (10 tests) |
+| `app/api/worker/notices/[id]/route.test.ts` — PUT/DELETE grant + venue scope, generated staff-event notice 409, audience validation, legacy department target retention | ✅ (13 tests) |
+| `app/api/worker/notices/[id]/acks/route.test.ts` — venue scope, role-gated ack visibility (ADMIN forced on), section-targeted applicable people | ✅ (6 tests) |
+| `app/api/worker/staff-events/[id]/attendance/route.test.ts` — PUBLISHED-only venue scope, role-gated RSVP visibility, per-person decline reasons | ✅ (5 tests) |
+| `app/api/admin/calendar-notifications/route.test.ts` — notify grant, notice+wrapper transaction, ADMIN-only authorship, MANAGERS/ADMIN recipient resolution, empty-target 422 | ✅ (8 tests) |
+| `app/api/admin/calendar-notifications/[id]/route.test.ts` — update both rows, 404, manager ADMIN visibility guards, recipient prefill retention, soft-delete both | ✅ (7 tests) |
+| `app/api/admin/staff-events/route.test.ts` — create publishes + materialises invites/notice, draft stays private, manager venue lock, explicit invitee validation, invalid times | ✅ (6 tests) |
+| `app/api/admin/staff-events/[id]/route.test.ts` — GET/PUT/DELETE, DRAFT resync, published notice sync, audience retention, explicit-empty whole-venue fallback, manager venue block | ✅ (7 tests) |
+| `app/api/admin/staff-events/[id]/publish/route.test.ts` — publish materialises + sends notice, audience-less/no-invite 409, whole-venue draft publish, manager block | ✅ (4 tests) |
+| `app/api/admin/staff-events/[id]/remind/route.test.ts` — stamps pending invites + event, draft 409, manager venue block | ✅ (3 tests) |
+| `app/api/worker/staff-events/[id]/route.test.ts` — PUBLISHED-only lookup, invite check, explicit vs effective deadline | ✅ (5 tests) |
+| `app/api/worker/staff-events/[id]/respond/route.test.ts` — auth, invite/venue 404, Maybe gate, required decline reason, Accept save + counts, closed deadline 409 | ✅ (6 tests) |
+| `app/api/worker/staff-events/[id]/ics/route.test.ts` — auth, PUBLISHED-only lookup, invite check, calendar headers + body, UTC DTSTAMP | ✅ (4 tests) |
+| `app/api/admin/import/staff-events/route.test.ts` — refs + manager scope, DRAFT create with resolved audience, no invites on import, unknown audience NOBODY warning, invalid row skip, UPDATE skip, empty payload | ✅ (7 tests) |
+| `app/api/admin/parking/config/route.test.ts` — auth, defaults, host/path validation, enable-requires-URL, create/update/revive, duration clamp, manager venue lock | ✅ (10 tests) |
+| `app/api/worker/parking/route.test.ts` — auth, disabled 403, plate/arrival validation, duplicate 409 + extend link, success persistence, upstream 502 | ✅ (9 tests) |
+| `app/api/cron/parking-health/route.test.ts` — CRON_SECRET auth, summary counts, `?force=1` | ✅ (3 tests) |
+| `app/api/admin/parking/live/route.test.ts` — auth, `performance.parking.view` guard, venue access, `no-store` | ✅ (4 tests) |
+| `app/api/public/parking/kiosk/unlock/route.test.ts` — short code, wrong code, parking disabled, success cookie | ✅ (4 tests) |
+| `app/api/public/parking/kiosk/lock/route.test.ts` — no session, wrong code, correct code clears | ✅ (3 tests) |
+| `app/api/public/parking/kiosk/register/route.test.ts` — open mode without a session, code-required/rotated, plate validation, success + QR, no DB write, ALREADY_ACTIVE, upstream failure | ✅ (8 tests) |
+| `app/api/admin/parking/ftp/route.test.ts` — auth, defaults, manager lock, email/4h validation, kiosk requires parking, require-code needs a code, save | ✅ (10 tests) |
+| `app/api/admin/parking/ftp/kiosk-code/route.test.ts` — admin-only, hashed code once, venue selection | ✅ (3 tests) |
+| `app/api/admin/parking/staff-plates/route.test.ts` — auth, lists + counts, manager venue lock | ✅ (2 tests) |
+| `app/api/admin/parking/staff-areas/route.test.ts` — restricted-manager 403, list counts, blank/duplicate 422/409, soft-deleted revive, uppercase | ✅ (7 tests) |
+| `app/api/admin/parking/staff-areas/[id]/route.test.ts` — PUT 404/403/422/409, DELETE 409 while ACTIVE plates or PENDING requests reference it | ✅ (10 tests) |
+| `app/api/admin/parking/staff-plates/[id]/review/route.test.ts` — 404/403, invalid action, double review 409, reject, approve replaces plate | ✅ (6 tests) |
+| `app/api/admin/parking/staff-plates/[id]/route.test.ts` — 404/403, entered tick (explicit boolean), clear stamp, MOVE 422/409 + cross-venue/inactive area | ✅ (12 tests) |
+| `app/api/worker/parking/staff-plate/route.test.ts` — auth, disabled, own plates, note required, add/change, other owner | ✅ (8 tests) |
+| `app/api/worker/tips/[shareId]/approve/route.test.ts` — grants + venue, note cap, PERIOD IS LOCKED 409, atomic per-row approval | ✅ (8 tests) |
+| `app/api/worker/tips/periods/[periodId]/approve-all/route.test.ts` — grants + venue, PERIOD IS LOCKED 409, idempotent double tap (`approved: 0`) | ✅ (7 tests) |
 
 ## PRE-COMMIT CHECKLIST
 
 When the user signals intent to commit and test (e.g. "I'm going to commit",
 "time to push", "ready to test on live", "let's ship this"):
 
-1. **Run the quality gates:** `npm run lint && npm run build && npm run test`
-   - Lint: 0 errors expected (warnings are ok if pre-existing)
-   - Build: must compile all pages
-   - Tests: all passing (8 `@hospo-ops/db` failures in local vitest are a known
-     monorepo issue — they pass in CI with turborepo)
+1. **Run the local gate.** `scripts/agent/check.ps1` runs Prisma generate, lint,
+   type-check and the full test suite (add `-Build` for the Next.js build). Pull
+   requests do not run `CI`, and `ci.yml` is manual-only
+   (`gh workflow run ci.yml --ref <branch>`).
 
-2. **Offer to prebuild the Docker image** so GitHub Actions only runs lint+test
-   as a gate, skipping the slow Docker build. Run `build-and-push.ps1` (gitignored)
-   if the user wants to push directly to GHCR. (Requires Docker running + GHCR login.)
+2. **The image build is automatic.** Merging/pushing to `develop` builds and
+   pushes `:develop` via `Build and publish image`; `main` gets `:latest`.
+   Nothing is built locally. `scripts/agent/publish.ps1` is a fallback only.
 
 3. **Produce a test checklist** — write it into `.test-checklist.md` (gitignored)
    as a markdown checkbox list. Group items by page using path-style navigation
@@ -2925,14 +6008,19 @@ When the user signals intent to commit and test (e.g. "I'm going to commit",
    during testing. Only write to it at the start of a new session or when
    generating a fresh checklist for a new round of changes.
 
-4. **Update the docs** (AGENTS.md, README.md, NAVIGATION.md, MENUS.md) to reflect
-   any new models, API routes, design conventions, or feature phases.
+4. **Docs are single-writer.** Do NOT edit `AGENTS.md` in a feature PR - every
+   PR appending to the same long file is what made merges conflict. Put the note
+   in the issue comment (the handoff); the orchestrator appends it to `AGENTS.md`
+   on `develop` after the merge. `README.md`, `NAVIGATION.md` and `MENUS.md` are
+   still updated in the PR that changes the behaviour they describe.
    (`ROADMAP.md` / `ECOSYSTEM.md` no longer exist — `scripts/check-docs.mjs`
    should be updated to drop them.)
 
-5. **GitHub Actions CI** — remind the user of the workflow fixes if relevant
-   (Prisma generate step, turbo test command). If the workflow file was changed
-   in this session, flag it.
+5. **Checks** - run `scripts/agent/check.ps1` before shipping; that is the gate.
+   Pull requests do not trigger `CI` (manual-only via
+   `gh workflow run ci.yml --ref <branch>`). The image workflow re-runs
+   lint/type-check/tests on every push to `develop`/`main`. If a workflow file
+   changed in this session, flag it.
 
 ## WHAT NOT TO DO
 
@@ -2945,3 +6033,788 @@ When the user signals intent to commit and test (e.g. "I'm going to commit",
 - **NO storing session tokens in `localStorage`** — HTTP-only cookies only.
 - **NO Prisma imports in a client-imported `lib/*.ts`** — split the server half into `*.server.ts` (page loads / client bundles fail on `Can't resolve 'fs'` otherwise). This applies to guide-links, reference-table, menu-lines, etc.
 - **NO module-level React Flow/PixiJS imports in server components** — load canvases with `next/dynamic { ssr: false }` (`FloorPlanPixiCanvas`, `StructureGraph`).
+
+## 2026-12-16 BATCH — LICENCES, DUTY MANAGER CHANGES, VENUE SHARING, STAFF PROFILES, UI AND PARKING (PR #425–#475)
+
+Sixteen PRs merged on 2026-12-16 (PR #425–#475; excludes the docs-only #468 and
+the separate #474). All schema additions are additive `prisma db push` only —
+no backfill, no seed change, no migration script. No SwiftPOS/Woo/iVvy writes,
+no SMTP or automatic email sending anywhere in the batch; stock posting is
+untouched.
+
+### Live SwiftPOS clocks on LIVE_STAFF and the Clocks tab (#419 — PR #425)
+
+No schema change; read-only vendor `GET /api/timeclock` only.
+
+- `lib/live-staff.ts`: `LiveStaffClockSource = 'HOSPO' | 'SWIFTPOS'`,
+  `LiveStaffSwiftPosClockSource = 'LIVE' | 'SNAPSHOT' | 'COMMITTED'`,
+  `LiveStaffBreakState = 'WORKING' | 'ON_BREAK'`; `LiveStaffSwiftPosClockInput`
+  + additive `swiftPosClocks`/`timeClock` on `BuildLiveStaffInput`;
+  `LiveStaffClockedRow` gains `source`, `posSource`, `breakState`,
+  `breakSinceLocal`, `locationName`. `LiveStaffTimeClockState` (`status:
+  OK | NOT_CONNECTED | IDENTITY_BLOCKED | AUTH_FAILED | UNAVAILABLE |
+  NOT_AVAILABLE`, `message`, `vendorCode`, `touchState` = `live|snapshot|
+  unavailable|unknown`, `touchNote`, `fetchedAt`, `liveCount`,
+  `committedOpenCount`, `matchedCount`, `truncatedLive`, `unmatchedClerks`)
+  rides `LiveStaffView.timeClock` and is present only for `team.clocks.view`
+  viewers (`stripLiveStaffView` omits it without the grant and still strips
+  wages; tolerant parser accepts old payloads).
+- Merge rules: a local active HOSPO clock always wins for the same person;
+  duplicate vendor keys collapse preferring LIVE > SNAPSHOT > COMMITTED; at most
+  one SwiftPOS row per staff (priority, then earliest `clockIn`, id tiebreak);
+  invalid `clockIn` skipped. Row ids are `swiftpos:live:<key>` /
+  `swiftpos:committed:<key>`. Surviving rows feed the same session pipeline
+  (paid time clipped to the venue-local day, completed breaks deducted; HOSPO
+  rate via an exact position-role name match → Position → Staff ladder, vendor
+  `payRate` only as fallback), so `actualHours`, `actualCost`, variance, labour
+  %, SPLH and roster LATE/NO_SHOW/OUTSIDE_ROSTER count them once. Open breaks
+  are not deducted (completed pairs only); live Touch rows are not date-clipped
+  and an open committed row started before venue-local midnight is outside
+  `from=dayKey`.
+- `lib/swiftpos-timeclock.server.ts`: extracted shared cached
+  `fetchSwiftPosTimeClockReport` (15 s `swiftpos:timeclock` cache keyed on venue
+  + range + connection fingerprint, success-only, `force` bypass) used by both
+  `loadSwiftPosTimeClock` and the new read-only `loadSwiftPosLiveStaffClocks`
+  (never calls `planTimeClockImport`, resolves positions or writes `TimeClock`).
+  Failure mapping mirrors the Clocks route.
+- `lib/live-staff.server.ts`: loads SwiftPOS clocks only when the viewer has
+  `team.clocks.view`, in parallel and independently of the sales/lookups read
+  (either failure leaves the other intact); `needStaff` now includes the clocks
+  grant so clerk ↔ `Staff.swiftPosId` matching and rates work.
+- `LiveStaffWidget`: `SWIFTPOS` badge, source chip (`LIVE`/`SNAPSHOT` warning/
+  `COMMITTED`), `ON BREAK SINCE HH:mm`, location; `SWIFTPOS CLOCKS` section
+  shows `● LIVE` / `SNAPSHOT — NOT LIVE` / `TOUCH UNAVAILABLE` / `SOURCE
+  UNCONFIRMED`, live + open-committed counts, truncation, unmatched clerks
+  (`NOT LINKED TO A STAFF MEMBER` / `AMBIGUOUS — n STAFF MATCH` / `MISSING
+  CLERK NUMBER`) with a STAFF SYNC link, failure states with Settings link and
+  `LOCAL HOSPO CLOCKS ARE UNAFFECTED.`; hidden without the clocks grant.
+- `ClocksClient`: ALL VENUES renders the SWIFTPOS strip hint `SELECT A VENUE IN
+  THE LEFT PANEL TO VIEW SWIFTPOS CLOCKS` (no vendor fetch; local empty state
+  becomes `SELECT A VENUE IN THE LEFT PANEL TO VIEW CLOCKS.`); the Team page
+  passes venue-local `venueToday` (`getTodayDate(venue.timezone)`) so the `from`/
+  `to` bounds use the venue day; silent 30 s `useLiveRefresh` poll (skips while
+  in flight) reloads the local table when import created+updated > 0; manual
+  `↻ REFRESH POS` still forces `?refresh=1`.
+
+### Venue setup departments scoped to the selected venue (#422 — PR #426)
+
+No schema change.
+
+- `DepartmentsClient` fetches `/api/admin/departments?venueId=` and refetches
+  when `venueId` changes (request-sequence guard drops stale responses; modal
+  resets/closes so a department can never save against the old venue); the
+  repeated venue line is hidden when scoped. ALL VENUES (`venueId === ''`)
+  fetches all departments and keeps `+ NEW DEPARTMENT` disabled.
+- `PositionsPanel` sends `?venueId=` on positions, departments and (when set)
+  readiness; `+ ADD` is disabled with `SELECT A VENUE IN THE LEFT PANEL` and
+  `create()` refuses without a venue.
+- Route hardening on `GET /api/admin/departments`, `/positions` and `/sections`:
+  a MANAGER's effective venue comes from `getManagerVenueId(session, req)`
+  (honours a shared manager's validated active-venue cookie) and an ADMIN
+  `?venueId=` outside `getAccessibleVenueIds(session)` returns 403.
+
+### Share SwiftPOS, location and staff across venues (#423 — PR #428)
+
+Deploy: additive `prisma db push` only.
+
+- **Schema:** `Venue.sharedSwiftPosVenueId` (+ `sharedSwiftPosVenue` /
+  `swiftPosSourceFor`) and `Venue.sharedLocationVenueId` (+
+  `sharedLocationVenue` / `locationSourceFor`). `ShareScope` gains `SWIFTPOS`
+  (`swiftpos`) and `LOCATION` (`location`). `resolveSharingScopes` keeps the
+  five original scopes legacy-ON for null/partial JSON but **`swiftpos`,
+  `location` (and later `ftp`) default OFF unless explicitly `true`** — a
+  legacy all-on venue never starts sharing credentials or coordinates.
+- **SwiftPOS resolver — `lib/swiftpos-source.server.ts` `resolveSwiftPosVenue`.**
+  One resolver for every SwiftPOS consumer (sales, covers, dockets, health,
+  staff sync, timeclock, menu-links, live staff, data health, dashboard covers,
+  sales pull, cron). With a link the source supplies base URL, auth mode +
+  decrypted token (server-side only), trading-day start, sales pull time, sales
+  refresh and docket refresh; the consumer keeps its own timezone, health
+  snapshot, caches, menu links, staff clerk links, sync runs, sales runs,
+  docket states, dietary map and timeclock imports — so source and receivers
+  each run their own pulls/syncs against the same connection. Single hop, fail
+  closed **409** on self-link, consumer master sharing off, source
+  missing/deleted/inactive/sharing off/scope off or a chained source — never a
+  silent fallback. `SWIFTPOS_CONSUMER_SELECT` / `SWIFTPOS_SOURCE_FIELDS` and
+  `publicSwiftPosSourceState` expose only non-secret state; a receiver never
+  gets the source `authHint` or `tokenUpdatedAt`.
+- **Location resolver — `lib/location-source.server.ts`
+  `resolveVenueLocationSource`.** Shares latitude / longitude / locationLabel
+  only; `weatherEnabled`, deck rules, timezone and alerts stay local.
+  `getVenueWeather` / `runWeatherSync` resolve effective coordinates (including
+  shared receivers); source coordinate changes and link changes clear receiver
+  `weatherLastFetchedAt` and soft-delete `WeatherCache`.
+- **Serialisation — `lib/venue-admin-serialization.server.ts`
+  `serializeVenueForAdmin`.** Venues GET returns effective shared connection/
+  config or coordinates plus additive `sharedSwiftPosVenueName` /
+  `swiftPosShared` and `sharedLocationVenueName` / `locationShared`; a broken
+  share serialises blank/none rather than the receiver's own values, and the
+  source token hint is never shown to a receiver.
+- **Two-way live sync:** `PUT /api/admin/venues/[id]` accepts both pointers
+  (`getAccessibleVenueIds`, `canShareFromVenue(source, scope)`, self-link
+  clears, GRANT/REVOKE `VenueShareEvent` audit only on a real change, restricted
+  manager 403). When the venue has a live shared source, edits to shared fields
+  are written to the single **source** record (invalidating receiver snapshots/
+  weather caches) so every shared venue sees the change on its next request —
+  there is no copy/sync job. A broken share 409s on save.
+- **Sharing core:** `buildVenueShareSummary` adds outgoing/incoming SWIFTPOS and
+  LOCATION rows (itemCount 1, scope order STAFF, PRODUCTS, ROOMS, WOO, IVVY,
+  SWIFTPOS, LOCATION [+ FTP]); `applyVenueShareAction` treats SWIFTPOS/LOCATION
+  as single-link scopes (MUTE/UNMUTE rejected 422); SWIFTPOS revoke/detach clears
+  the receiver's `swiftPosLastCheck*` snapshot, LOCATION clears
+  `weatherLastFetchedAt` and soft-deletes `WeatherCache`.
+- **Staff:** `GET /api/admin/staff` venue-scoped lists include live shared staff
+  (`staffShareSourceVenueIds` + `staffVenueAccessWhere`) one row per person
+  with `homeVenueId` / `shared`. Non-admin receiving-venue edits/deletes to a
+  shared staff member are **403** (`SHARED STAFF CAN ONLY BE EDITED AT THEIR
+  HOME VENUE OR BY AN ADMIN`); `swiftpos-staff.server.ts` likewise blocks
+  non-admin shared-staff writes (`SHARED STAFF ARE MANAGED AT THEIR HOME
+  VENUE`). SwiftPOS staff sync, timeclock and live staff match shared staff at
+  the receiving venue, so one `Staff.swiftPosId` clerk code works at both.
+- **UI:** `VenueSharingClient` gains SWIFTPOS + LOCATION scope toggles and
+  source selectors; `SwiftPosSalesClient` shows `SHARED FROM <VENUE> — CHANGES
+  APPLY TO ALL SHARED VENUES` with effective settings (menu links/staff
+  links/runs/snapshots/docket states stay local); `VenueLocationPanel` shows
+  `LOCATION SHARED FROM <VENUE>` (coordinates read-only, local `WEATHER ENABLED`
+  still editable); `StaffClient` shows `SHARED · <HOME VENUE>` badges and
+  `EDIT AT HOME VENUE` for non-admins. Help/README/`SOP-SWIFTPOS.md` updated.
+
+### SwiftPOS time-clock vendor auth code surfaced (#427 — PR #429)
+
+No schema change. The vendor `/api/timeclock` 401/403 remains tracked at
+Smartcile/SwiftDOSnet#75; HHH now shows which reason it got.
+
+- `lib/swiftpos-timeclock.ts`: `swiftPosTimeClockAuthMessage(code)` —
+  `SCOPE_DENIED` → `TOKEN NOT ALLOWED FOR TIME CLOCK — CHECK ITS SCOPE
+  (SCOPE_DENIED)`; `AUTH_INVALID` → `TIME CLOCK REJECTED THE SWIFTPOS TOKEN —
+  CHECK OR ROTATE IT (AUTH_INVALID)`; `AUTH_REQUIRED` → `TIME CLOCK REQUIRES A
+  SWIFTPOS TOKEN — SET IT IN SETTINGS → SWIFT POS (AUTH_REQUIRED)`; null/unknown
+  keeps `AUTH FAILED — CHECK THE SWIFTPOS TOKEN`. Added
+  `SwiftPosTimeClockFailureResponse` (`state: AUTH_FAILED | NOT_AVAILABLE |
+  UNAVAILABLE`, `error`, `authFailed?`, `vendorCode?`) and
+  `isSwiftPosTimeClockFailureResponse`. `swiftPosFailureResponse` stays
+  generic for every other SwiftPOS route.
+- `GET /api/admin/swiftpos/timeclock`: **vendor failures now answer HTTP 200**
+  with the failure envelope and `Cache-Control: no-store` (404 → NOT_AVAILABLE,
+  auth → AUTH_FAILED + `vendorCode` + code copy, outage → UNAVAILABLE) so an
+  edge proxy cannot swap the JSON for an HTML error page; request/guard/
+  identity 400/403/409 and 500 keep their statuses (also `no-store`).
+- `loadSwiftPosLiveStaffClocks` sets `AUTH_FAILED` + `vendorCode` + code copy;
+  `LiveStaffTimeClockState.vendorCode` is copied through `copyTimeClockState`
+  and parsed by `normaliseTimeClockState` (only the three codes accepted, old
+  payloads fine). `LiveStaffWidget` renders `state.message ||
+  swiftPosTimeClockAuthMessage(state.vendorCode)`.
+- `ClocksClient`: reads the response as text and parses defensively; non-JSON
+  502/503/504 → `SWIFTDOSNET REJECTED THE REQUEST (<status> — PROXY ERROR
+  PAGE) — CHECK THE TOKEN AND ITS SCOPE`; handles the 200 envelope, prefers
+  `vendorCode` copy, and still understands a legacy 502 JSON body.
+
+### Create product or recipe from a SwiftPOS menu-links row (#420 — PR #430)
+
+No schema change; `MenuItem.swiftPosId` stays non-unique (app-level conflict
+check in the transaction — same race window as bulk/import). No SwiftDOSnet or
+Woo calls, no stock writes.
+
+- Pure `lib/swiftpos-create.ts`: `prefillProductFromSwiftPosRow`,
+  `prefillRecipeFromSwiftPosRow`, `validateProductCreate`,
+  `validateRecipeCreate` (reusing `findCodeHolder`/`codeConflictMessage`,
+  `suggestLocalName`, `normaliseImportPrice`; codes NAME_REQUIRED,
+  INVALID_PRICE, code/name conflicts, yield/line completeness).
+- `POST /api/admin/menu-items` accepts optional `swiftPosId`: when present it
+  also requires `ops.menus.edit` and, inside one `$transaction`, 409s a code
+  holder or a live duplicate normalised product name (`A LOCAL PRODUCT WITH
+  THIS NAME ALREADY EXISTS — LINK IT INSTEAD`) with zero writes; otherwise it
+  creates with `swiftPosId` and the existing auto `wooProductId`. Requests
+  without `swiftPosId` are unchanged.
+- New `POST /api/admin/swiftpos/menu-links/create-recipe`: guards
+  `ops.menus.create` + `ops.recipes.create` + `ops.menus.edit`; strict
+  `requireScopedVenueId`; 422 validation (name, price, yield qty/unit,
+  `checkRecipeLineUnits`); 409 code/recipe-name/menu-item-name conflicts with
+  zero writes; one transaction creates the `Recipe` (nested lines, yield unit
+  via `resolveYieldUnit`, EACH default) and the linked `MenuItem` (`recipeId`,
+  `swiftPosId`, `wooProductId: null`); returns `{ ok: true, recipeId,
+  menuItemId }`.
+- `GET /api/admin/swiftpos/menu-links` adds `canLink` and widens the context
+  (`uoms`, inventory items with unit/density/allergen data,
+  `ingredientReferences`, recipes with `yieldUnit.kind`, `canCreateProduct` /
+  `canCreateRecipe`).
+- UI: unlinked rows in `SwiftPosMenuLinks` gain `CREATE PRODUCT` / `CREATE
+  RECIPE` (gated by `canLink` + the matching create grant) opening
+  `SwiftPosCreateProductModal` (name, price, description, short description,
+  attach recipe, allergens, image, sizes) and `SwiftPosCreateRecipeModal`
+  (name, price, yield, prep, instructions, ingredient lines). Both use
+  `Modal` + `useDirty`, show 409s inline, close and reload on success.
+  `MENUS.md` §8, README and help updated.
+
+### Licence register: PDF extraction, import, report, email template (#417 — PR #432)
+
+Deploy: additive `prisma db push` (two nullable `Venue` columns).
+
+- **Schema:** `Venue.dlcNotificationEmail String?` and
+  `Venue.policeNotificationEmail String?`; pure `lib/licence-email.ts`
+  `parseLicenceNotificationEmail` (blank clears, malformed → 422 in
+  `PUT /api/admin/venues/[id]`); `GET /api/admin/licences` gains additive
+  `notificationEmails { dlc, police }` and `venue { name, address }`.
+- **Extraction — `lib/licence-extract.ts`:** `parseLicenceText(text)` →
+  `{ layout: DUTY_MANAGER | DLC | POLICE | UNKNOWN, licenceNumber, issuedOn,
+  expiresOn, holderName, licenceTypeName, issuingAuthority, warnings }` with
+  day-first `parseLicenceDate` (DD/MM/YYYY, D Month YYYY, ISO; validated) and
+  `matchUniqueLicenceOption`; unknown fields stay `null`, licence numbers are
+  never uppercased, `issuingAuthority` is hint-only. Anonymised text fixtures
+  live in `lib/__fixtures__/licence-text.ts`. `POST
+  /api/admin/licences/extract` (`team.licences.edit`, scoped venue): multipart
+  file checked by `licenceFileError` before buffering → `extractPdfText`
+  (`lib/pdf-text.server.ts`) → `parseLicenceText`; 200 `{ extraction }`, 422
+  unreadable/no text; writes nothing to disk or DB. No `[id]/extract` route.
+  `LicenceRegisterClient` auto-extracts on the NEW LICENCE file picker,
+  prefills only still-empty fields (token guards a slow extract), shows `READ
+  FROM PDF — CHECK BEFORE SAVING`; saving remains explicit.
+- **Import — `lib/import/licence.ts` + `lib/import/markdown-table.ts`** (Markdown
+  table helper extracted from `food-safety.ts`): `buildLicenceImportPrompt`,
+  `parseLicenceImportAnswer` (JSON/fenced/table), `licenceImportDuplicateKey`
+  (staff + type + number + expiry), `matchLicenceImportRows`,
+  `resolveLicenceImportRefs` (unknown/ambiguous staff or type → row error +
+  SKIP, never invented); `ImportEntity` gains `'LICENCE'`. `GET/POST
+  /api/admin/import/licences`: guards `team.licences.view` / `.edit`; strict
+  `requireScopedVenueId` (ADMIN ALL VENUES must name an accessible venue); GET
+  returns active operational/shared venue staff, active types and existing
+  keys; POST re-validates in one transaction (row cap 400), CREATE only
+  (duplicates/unknown refs skipped, renewals are new rows), stamps
+  `verifiedById`/`verifiedAt` from the session. `⬆ IMPORT` on the register uses
+  the shared `ImportModal`.
+- **Report — `lib/licence-report.ts` + `lib/licence-report-pdf.ts`**
+  (`LICENCE_REPORT_MAX_ROWS = 1000`, jsPDF A4 multi-page status-tinted rows);
+  `GET /api/admin/licences/report/pdf?venueId=&staffId=&licenceTypeId=&status=
+  &venueLicenceType=&inline=1` (`team.licences.view`, scoped venue,
+  `application/pdf`, `private, no-store`). The register's `⬇ PDF` is a plain
+  `<a download>` anchor carrying the current filters.
+- **Email template — `lib/licence-email.ts`**
+  `buildLicenceNotificationEmail({ recipient: 'DLC' | 'POLICE', licence, venue,
+  recipientEmail })` → `{ to, subject, body, mailto }`; nothing is sent
+  automatically. `LicenceEmailTemplateModal` (DLC / POLICE tabs, COPY subject,
+  COPY body, `mailto:`; blank recipient shows SET IN SETTINGS). `LicenceRegisterClient`
+  shows `EMAIL TEMPLATE` in the licence detail.
+- Settings → GENERAL gains the licence notification recipients block (later
+  extended to **ALCOHOL / LICENSING** by #431/#434). Help `staff-licences`,
+  `NAVIGATION.md`, README updated.
+
+### Venue-wide liquor licence, four types + calendar lane (#431 — PR #433)
+
+Deploy: additive `prisma db push` only (`Venue.sellsAlcohol` + `VenueLicence`).
+
+- **Schema:** `Venue.sellsAlcohol Boolean @default(false)`; `VenueLicence`
+  (`venueId`, `licenceType String`, `licenceNumber?`, `licenseeName?`,
+  `premisesName?`, `premisesAddress?`, `issuedOn/expiresOn @db.Date?`,
+  private `filePath`/`fileName`, `notes?`, `verifiedById/At`, soft delete;
+  `@@index([venueId, expiresOn])`, `@@index([venueId, licenceType])`). One row
+  per issued/renewed licence — a renewal is a new row, never an overwrite.
+  Recording-venue only (not person-shared).
+- **Pure `lib/venue-licences.ts`:** four types stored as exact uppercase string
+  keys (`ON-LICENCE`, `OFF-LICENCE`, `CLUB LICENCE`, `SPECIAL LICENCE`) with
+  tolerant normalise, `VENUE_LICENCE_REMINDER_DAYS = 30`,
+  `normaliseVenueLicenceInput` (type required, number preserved exactly, dates
+  validated, expiry not before issue, expiry optional → `NO_EXPIRY`), reuses
+  `licenceStatus`/`licenceFileError`, `pickCurrentVenueLicence`,
+  `sortVenueLicencesByExpiry`, `parseVenueLicenceFilters` (`venueLicenceType`),
+  `venueLicenceTypeSummary`, `VENUE_LICENCE_DISABLED_NOTICE`.
+- **Server `lib/venue-licences.server.ts`:** recording-venue-scoped CRUD
+  (`listVenueLicences`, `getVenueLicence`, `createVenueLicence`,
+  `updateVenueLicence`, `softDeleteVenueLicence`), verifier stamps, private
+  attachment helpers under `UPLOAD_PATH/venue-licences/<venueId>/<id>/`
+  (replace removes old file, delete keeps file), `venueLicenceExpiryLane`.
+- **Routes** (`team.licences.view` / `.edit`, MANAGER venue-locked):
+  `GET/POST /api/admin/venue-licences`, `GET/PUT/DELETE
+  /api/admin/venue-licences/[id]`, `POST/DELETE .../[id]/attachment`, `GET
+  .../[id]/file?venueId=&inline=1` (`private, no-store`, default attachment).
+  `PUT /api/admin/venues/[id]` accepts `sellsAlcohol` only when present.
+- **UI:** `VenueLicencePanel` on Team → LICENCES above the staff register:
+  when `sellsAlcohol` is off it shows the off-state notice and keeps existing
+  history read-only (rows are never deleted); when on it shows the current
+  licence + history, four-type select, number/licensee/premises/address/dates/
+  notes, private PDF upload/OPEN PDF/DELETE and the `?venueLicence=<id>` deep
+  link (opens once). Settings → GENERAL → **ALCOHOL / LICENSING** saves
+  `{ sellsAlcohol, dlcNotificationEmail, policeNotificationEmail }`.
+- **Report:** additive optional `venueLicences` block (`default []`) rendered
+  above the staff table plus a `venueLicenceType` facet/filter.
+- **Calendar:** `LicenceExpiryEntry.kind: 'STAFF' | 'VENUE'` (staff fields
+  nullable); `licenceExpiryLane` stamps `STAFF`, `venueLicenceExpiryLane`
+  merges under the same `canAccessAtVenue(..., 'team.licences.view')` + venue
+  scope gate; no `CalendarEvent` writes; worker calendar untouched. Calendar
+  month line `⚠ LIC · <type|first name>`, day modal `LICENCES EXPIRING` links
+  staff → `/admin/team?tab=licences&licence=<id>` and venue →
+  `/admin/team?tab=licences&venueLicence=<id>`. Venue licence expiry lines
+  still show when `sellsAlcohol` is off. Help/README/NAVIGATION updated.
+
+### Duty manager change notices, notifications + status (#418 Phase 1 — PR #436)
+
+Deploy: additive `prisma db push` only. Records only — nothing is sent
+automatically and nothing here verifies legal compliance.
+
+- **Schema:** enums `DutyManagerChangeKind` (`NEW_CERTIFICATE_HOLDER |
+  TEMPORARY_MANAGER | ACTING_MANAGER | TERMINATION`) and
+  `ManagerChangeRecipient` (`DLC | POLICE`); `DutyManagerChange` (`venueId`,
+  `staffId`, `kind`, `effectiveFrom`, `effectiveTo?`, `replacedStaffId?`/
+  `replacesName?`, `reason?`, `licenceId?` → `StaffLicence`, `certificateNumber?`
+  /`certificateExpiry?` snapshot, **server-only** `dateOfBirth?`/
+  `residentialAddress?`, `notes?`, `recordedById`, soft delete) and
+  `ManagerChangeNotification` (`changeId`, `recipient`, `notifiedAt?`,
+  `notifiedById?`, `method?`, `reference?`, `note?`, soft delete,
+  `@@unique([changeId, recipient])` spanning deleted rows so re-notifying
+  revives the row). "Still employed as duty manager" is derived from the event
+  history (latest live `TERMINATION` closes it), not a Staff flag.
+- **Pure `lib/manager-changes.ts`:** `MANAGER_CHANGE_WORKING_DAYS = 2`,
+  `DEFAULT_DLC_NOTIFICATION_EMAIL` / `DEFAULT_POLICE_NOTIFICATION_EMAIL`,
+  `normaliseManagerChangeInput` (per-kind rules — temp/acting need
+  `effectiveTo`, replacement and reason; dates valid, end ≥ start),
+  `redactManagerChange`, `outstandingRecipients`, `addWorkingDays` (Mon–Fri
+  skipping holiday keys), `notificationDeadline` (anchor `effectiveFrom`,
+  `MET | DUE | OVERDUE`; `MET` when nothing is outstanding — label `DUE
+  DD-MM-YYYY` / `OVERDUE — DUE …`), `resolveManagerChangeRecipient`,
+  `buildManagerChangeEmail`, `deriveDutyManagerStates`.
+- **Server `lib/manager-changes.server.ts`:** CRUD, `notifyManagerChange`
+  (recipient `DLC|POLICE|BOTH`, actor from session), `managerChangeTodayForVenue`,
+  `venueHolidayKeys` (national + venue `PublicHoliday`; regional anniversary
+  days are not included), `managerChangePickerOptions` (operational staff via
+  `operationalStaffWhere`), `managerChangeDashboardWarnings`
+  (`outstandingChanges`/overdue). List payloads omit DOB/residential; the
+  edit-gated detail returns them.
+- **Routes** (`team.licences.view` / `.edit`, MANAGER venue-locked):
+  `GET/POST /api/admin/manager-changes`, `GET/PUT/DELETE
+  /api/admin/manager-changes/[id]`, `POST .../[id]/notify` (`recipient`, optional
+  `method`/`reference`/`note`). `GET /api/admin/dashboard/widgets` adds
+  `managerChangeWarnings` beside `licenceWarnings` under `team.licences.view`
+  (omitted without; a read failure omits only that field).
+- **UI:** `LicenceRegisterClient` renders `DutyManagerChangesPanel` (DUTY
+  MANAGERS / CHANGES): current duty managers, change history with
+  `ALL / OUTSTANDING / OVERDUE` filter, add/edit modal, `MARK DLC NOTIFIED` /
+  `MARK POLICE NOTIFIED` (method/reference/note), copyable email template
+  (COPY SUBJECT/BODY + `mailto:`; addresses from Settings, council/police
+  defaults apply when blank; attach any downloaded form manually). Help
+  `staff-licences`, NAVIGATION, README updated.
+
+### SwiftDOSnet build + timeclock path diagnostics (#435 — PR #437)
+
+No schema change.
+
+- `lib/swiftpos-connection.ts`: `SwiftPosIdentity` / `parseSwiftPosVersion`
+  tolerate and preserve additive `/api/version` fields `build`, `loginRequired`,
+  `apiTokensConfigured`, `readTokens`, `adminTokens`;
+  `normaliseSwiftPosBuild` trims/uppercases/bounds to 80 chars; the identity
+  message appends ` — BUILD <build>` only when present (older payloads keep
+  their exact shape and `status`/`canProceed` are unchanged).
+- `parseSwiftPosAuthProbe` reads the best-effort `/api/auth?path=%2Fapi%2Ftimeclock`
+  probe (`pathDecision`: `PASS | SCOPE_DENIED | AUTH_REQUIRED | AUTH_INVALID`);
+  the health snapshot stores it as additive `timeclockPath` (old snapshots /
+  absent endpoint → null) and it never affects `ok` or tone. `/api/diagnostics`
+  is still never called.
+- `lib/swiftpos-timeclock.ts`: `swiftPosTimeClockBuildSuffix` (`— BUILD <build>`
+  or `— SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)`) and
+  `swiftPosTimeClockFailureMessage` — only `NOT_AVAILABLE` (404) and
+  `SCOPE_DENIED` append the suffix; `AUTH_INVALID`/`AUTH_REQUIRED` copy is
+  unchanged. Used by the admin timeclock route and `loadSwiftPosLiveStaffClocks`.
+- Settings → SWIFT POS strip (`SwiftPosSalesClient`) adds `BUILD <build>` to
+  the identity line, `PATH /api/timeclock: <decision>` (or `DIAGNOSTICS NOT
+  AVAILABLE`) and `TOKENS: READ n / ADMIN n` when present. `SOP-SWIFTPOS.md`
+  and help updated. Deploy note: the actual missing-route symptom is fixed by
+  updating the venue's SwiftDOSnet build (Smartcile/SwiftDOSnet#77); the
+  `/api/auth?path=` probe is diagnostic-only, outside the HHH contract, and
+  never gates data routes.
+
+### Council Notice of Management Change PDF + signatory settings (#434 PR A — PR #439)
+
+Deploy: additive `prisma db push` (four nullable `Venue` columns).
+
+- **Schema:** `Venue.alcoholContactPhone`, `Venue.alcoholContactFax`,
+  `Venue.alcoholSignatoryName`, `Venue.alcoholSignatoryPosition` (string?);
+  pure `lib/alcohol-settings.ts` (`parseAlcoholVenueSettings`, trim/collapse
+  whitespace, caps phone/fax 40 and signatory 120, blank → null, omitted keys
+  untouched); `PUT /api/admin/venues/[id]` + Settings → GENERAL → **ALCOHOL /
+  LICENSING** (now one save for `sellsAlcohol`, DLC/police emails and these four
+  fields).
+- **Template asset:** `apps/web/content/forms/notice-management-change.pdf` —
+  sanitised copy of the 2019 Auckland Council A4 form (595.32×842.04): the six
+  prefilled FreeText annotations, appearance streams and metadata were stripped;
+  one `mailto` Link annotation remains; a regression test (`lib/management-change-pdf.test.ts`)
+  asserts 1 A4 page, 0 form fields, no `FreeText`/`/Widget`/`/AcroForm`/`/Metadata`
+  and no prefilled venue tokens. Never commit a filled copy.
+- **Pure `lib/management-change-pdf.ts`:** coordinate overlay on the flat
+  template (`NOTICE_TICK_BOXES` per kind, `buildManagementChangeNoticeData`,
+  `missingManagementChangeFields`, `sanitiseWinAnsi`, `splitPhoneForForm`,
+  `wrapNoticeText`/`layoutNoticeText`, `noticeDrawOps`,
+  `renderManagementChangeNoticePdf`, `noticePdfFilename`); exactly one tick per
+  kind; signature and date are left blank for hand-signing; header comes from
+  the current `VenueLicence` (`pickCurrentVenueLicence`) plus the four venue
+  settings. Server `lib/management-change-pdf.server.ts` reads the template
+  from `process.cwd()/content/forms/notice-management-change.pdf` (`/app/apps/web`
+  in Docker) — packaged in the image.
+- **Route:** `GET /api/admin/manager-changes/[id]/notice.pdf?venueId=&inline=1`
+  — session + `team.licences.view`, venue-scoped (cross-venue 404); reads the
+  edit-gated detail incl. DOB/residential address **server-side only** (never
+  logged, never in JSON/filename); 422 `{ error: 'MISSING FORM FIELDS', missing:
+  [labels] }` when required venue/licence/change data is absent; 200
+  `application/pdf`, `private, no-store`, filename
+  `notice-of-management-change-<name>-<date>.pdf`; streamed, never persisted.
+- **UI:** `DutyManagerChangesPanel` detail gains **DOWNLOAD COUNCIL FORM**
+  (fetch → blob download so the 422 missing list shows inline) and the email
+  template note that the downloaded form must be attached manually (`mailto`
+  cannot attach).
+
+### Duty manager change dates + deadlines on the calendar (#438 PR B — PR #440)
+
+No schema change; completes #434/#418. No `CalendarEvent` writes; worker
+calendar untouched.
+
+- `lib/manager-changes.ts`: `managerChangeCalendarEntries(rows, { firstKey,
+  lastKey })` → day map of `ManagerChangeCalendarEntry` (`id`, `staffName`,
+  `kind`, `phase: 'EFFECTIVE' | 'DEADLINE'`, `effectiveFrom`, `effectiveTo`,
+  `deadline`, `deadlineStatus`, `outstanding: ManagerChangeRecipient[]`).
+  `EFFECTIVE` on `effectiveFrom` for new-holder/termination and on every
+  covered day for temporary/acting spans (clipped to the window; missing
+  `effectiveTo` falls back to the single day); `DEADLINE` only on the computed
+  2-working-day day while something is outstanding and status is not `MET`;
+  entries sort `EFFECTIVE` before `DEADLINE`, then staff name, then id.
+  `lib/manager-changes.server.ts` adds `managerChangeCalendarLane` reusing
+  `listManagerChanges`.
+- `GET /api/admin/calendar`: additive `DayData.managerChanges?` gated by the
+  same `canAccessAtVenue(session, venueScope, 'team.licences.view')` + venue
+  scope check as `licenceExpiries` (omitted without the grant or under ALL
+  VENUES; both arrays present for granted days).
+- `CalendarClient`: month cell first entry `◆ DUTY MGR · <FIRST>` or
+  `⚠ DUTY MGR DUE · <FIRST>` plus `+N DUTY MGR CHANGE(S)`; legend `◆ DUTY
+  MANAGER CHANGE` / `⚠ DUTY MANAGER DUE`; day-modal `DUTY MANAGER CHANGES`
+  section linking `/admin/team?tab=licences&change=<id>`. All hidden without
+  `canViewLicences`.
+- `DutyManagerChangesPanel`: `?change=<id>` deep link opens the detail once per
+  id (handled ref; closing does not reopen on list reload; a new id opens
+  again; unknown id is a no-op). Overdue deadlines whose deadline day fell in a
+  previous month are not pinned onto the current month — they stay on the
+  change list and dashboard ATTENTION.
+
+### Non-rostered multi-venue admin staff profile (#421 — PR #441)
+
+Deploy: additive `prisma db push` only (existing staff default `OPERATIONAL`,
+no backfill).
+
+- **Schema + pure lib:** enum `StaffWorkProfile { OPERATIONAL ADMIN_ONLY }`
+  and `Staff.workProfile StaffWorkProfile @default(OPERATIONAL)`. Pure
+  `lib/staff-profile.ts`: `operationalStaffWhere()` (returns `{ workProfile:
+  'OPERATIONAL' }` — spread into every eligibility/selection query),
+  `normaliseWorkProfile`, `isOperationalWorkProfile`,
+  `isAdminOnlyWorkProfile`, `validateStaffProfileChange` (`ADMIN_ONLY` requires
+  role ADMIN or MANAGER; bad value or ADMIN_ONLY+STAFF → 422), labels
+  `ADMIN ACCESS ONLY — NOT ROSTERED` / `ADMIN ACCESS`.
+- **Staff API:** `workProfile` on `GET/POST/PUT /api/admin/staff*`; changing it
+  is ADMIN-only (a manager sending non-operational gets 403); ADMIN_ONLY skips
+  requiring a PIN (any stored PIN stays unchanged and inert). `GET
+  /api/admin/staff` still returns the whole directory (including ADMIN_ONLY).
+- **Exclusions (`...operationalStaffWhere()`):** roster list, metrics, copy/
+  templates/slots; shifts target rejection (400); availability grids, writes,
+  time-off, locks staff picker (actor name lookups stay unfiltered), history;
+  manual timeclock create/edit, live-staff staff rows, SwiftPOS timeclock
+  matching, SwiftPOS staff-sync list, payroll staff rows; training status,
+  guide warnings/retrain targets, section-work reconcile, position
+  requirements; task assignees pickers/validation + review; tips auto-add and
+  staff options; staff-event audiences/refs/validation; notices applicable
+  staff/acks and calendar-notification staff; licence pickers and
+  `staffWorksAtVenue`/`licenceStaffIdsForVenue`; food-safety staff options;
+  breach picker; structure tree/graph; meeting-metrics staff count. Historical
+  attribution names (docket status author, availability lock/comment authors,
+  task authors, kitchen names) and management-meeting pickers stay unfiltered.
+  Existing shifts/availability/clocks/payroll/tasks/tip shares/licences/event
+  invites are never deleted when someone is switched to ADMIN_ONLY.
+- **Worker app:** `POST /api/worker/login` adds `operationalStaffWhere()` to the
+  PIN lookup; `POST /api/worker/switch` returns 403 `WORKER APP IS NOT
+  AVAILABLE FOR ADMIN ACCESS ONLY PROFILES`. An already-issued worker JWT
+  survives until the venue idle timeout.
+- **Multi-venue admin access:** `StaffVenue` links for an ADMIN_ONLY profile
+  bypass the home-venue `sharingEnabled` + STAFF-scope gate in
+  `liveSharedVenueIdsForStaff`/`validateStaffVenueAssignments` (still live
+  target venues and actor access; still ADMIN-only to write; bypass applies in
+  `lib/staff-venues.server.ts`). `auditStaffVenueChanges` skips ADMIN_ONLY links
+  (no `VenueShareEvent`). `buildVenueShareSummary` counts and `applyVenueShareAction`
+  STAFF revokes are scoped to `workProfile: 'OPERATIONAL'`, so a sharing revoke
+  never strips admin access. Session `availableVenueIds` updates at next login.
+- **UI:** `StaffClient` adds the `ADMIN ACCESS` badge, `ALL / OPERATIONAL /
+  ADMIN ACCESS` filter and shared-venue chips; `StaffEditModal` adds the WORK
+  PROFILE selector and hides/disables operational fields for ADMIN_ONLY while
+  preserving stored values (copy: admin-access venues do not need venue sharing
+  enabled); `StaffAccessDrawer` shows the profile badge + explainer. Help adds
+  the `staff-profiles` article; NAVIGATION/README updated.
+
+### DateNav popover: today marker, one-month paging, shading (#448 — PR #469)
+
+Client-only (`DateNav.tsx`); no schema/API change.
+
+- Popover header arrows now step the three-month anchor **one month** per click
+  (`shiftMonth ±1`, year wraps) and carry `aria-label`/`title` `PREVIOUS
+  MONTH` / `NEXT MONTH` (glyph text unchanged). The top quick-nav strip is
+  unchanged (already one unit).
+- Today cell gets `aria-current="date"`, `title="TODAY"`, and an amber
+  `ring-warning` marker: unselected today is `bg-white/10 font-bold ring-1
+  ring-inset ring-warning`; today as selected start/end or mid-range keeps
+  `bg-info` / `bg-info/25` and adds `ring-2 ring-inset ring-warning`. No inner
+  text is added (day-number queries unaffected).
+- The three month blocks are wrapped with `data-month-index={i}` and
+  alternating tints `bg-grey-dark/50` (even) / `bg-grey-dark/20` (odd), with
+  each `MON YYYY` header centred above its own block.
+
+### Availability month view: fit-to-screen + zoom (#447 — PR #472)
+
+Client-only (`localStorage` preference); no schema/API/route/dependency change.
+
+- Pure `lib/availability-grid.ts`: `NAME_COL = 200`, `MIN_DAY_COL = 96`,
+  `FIT_NAME_COL = 160`, `FIT_MIN_DAY_COL = 18`, `ZOOM_LEVELS = [50, 75, 100,
+  125, 150]`, `DEFAULT_ZOOM = 100`, `GRID_VIEW_KEY =
+  'hospo-availability-grid-view:v1'`, `AUTO_FIT_AFTER_DAYS = 14`, `gridMetrics`
+  (fixed `200px repeat(n, minmax(round(96×zoom/100)px, 1fr))` vs fit `160px
+  repeat(n, minmax(18px, 1fr))`), `compact = fit || zoom < 100`,
+  `showNotes = !compact`, `parseGridView` (tolerant), `stepZoom`,
+  `normaliseZoom`, `zoomLabel`, `defaultFitForRange`.
+- `AvailabilityAdminClient`: `fitToScreen` + `zoom` hydrated from
+  `localStorage` after mount (SSR-safe; private mode still works in-session);
+  toolbar `GRID VIEW` cluster `FIT TO SCREEN` (`aria-pressed`) / `ZOOM OUT` (−)
+  / readout `FIT` or `NN%` / `ZOOM IN` (+); zoom buttons disabled while FIT is
+  on; a first visit with >14 days auto-fits in-session until the user toggles
+  (not persisted until then). Compact mode hides `NOTE:` lines (note marker with
+  `title` remains), renders `AvailabilityBar` unlabelled, collapses badges to
+  glyphs with `title`/`aria-label`, tightens cells/drag handle and stacks day
+  headers; drag-fill/selection/click-to-edit unchanged. The #446 weather strip
+  consumes `metrics.nameCol` / `metrics.dayMin` so it stays aligned in FIT and
+  every zoom level.
+- `useScrollRestore` (`lib/use-scroll-restore.ts`): snapshot gains additive
+  `elementsLeft` (`scrollLeft` per `[data-scroll-key]`), restored under the
+  same drift guard; pre-#447 snapshots remain valid. Fixes horizontal jumps
+  after soft refresh on the availability grid.
+- Worker `/w/availability` unchanged. Help `team-roster-availability` updated.
+
+### iVvy unmapped space → room form (#459 — PR #473)
+
+Client-only (`IvvySettingsClient`); no schema/API change.
+
+- `CREATE ROOM` on an unmapped iVvy space now opens a `Modal` (`NEW ROOM —
+  SPACE #<id>`) instead of a confirm prompt: room name (prefilled uppercased
+  from the space name), pax max (optional), colour picker (default display
+  `#0E7490`; untouched sends `null`), table plan select (loaded best-effort from
+  `GET /api/admin/areas?venueId=` → `floorPlans`, `NO FLOOR PLAN` default) and
+  setup notes. `SAVE ROOM` posts `{ venueId, name, colour, capacity,
+  floorPlanId, notes, ivvySpaceId }` to `POST /api/admin/areas`; success shows
+  `CREATED <NAME>`, closes the modal and reloads rooms only (the loaded iVvy
+  space list is kept so the space leaves the unmapped list). Validation/API
+  errors render inline. Help `events-rooms-plans` updated.
+
+### Share Free the Parking (FTP) across venues (#424 — PR #475)
+
+Deploy: additive `prisma db push` only (`Venue.sharedFtpVenueId` + relation);
+no backfill. Same-site / same-timezone assumption: the source venue's timezone
+governs claim windows and date keys.
+
+- **Schema + scope:** `Venue.sharedFtpVenueId String?` (+ `sharedFtpVenue` /
+  `ftpSourceFor`). `ShareScope` gains `FTP` (`ftp` key, label `FREE THE
+  PARKING`); `resolveSharingScopes` defaults `ftp` (with `swiftpos`/`location`)
+  to **OFF** when absent — legacy `sharingEnabled: true` + null scopes never
+  share parking. `VenueShareEvent.scope` is a plain string (no enum migration).
+  Single hop only.
+- **Resolver — `lib/ftp-source.server.ts` `resolveFtpContext(venueId, {
+  venue? })`** → `FtpContext { consumerVenueId, consumerVenueName,
+  effectiveVenueId, effectiveVenueName, shared, sourceVenueId, sourceVenueName,
+  sourceVenue, timezone, sharedFrom }`; exports `FTP_SOURCE_SELECT`,
+  `FTP_CONSUMER_SELECT`, `FTP_OWNING_VENUE_WHERE` (`deletedAt: null,
+  isActive: true, sharedFtpVenueId: null`), `ftpSharedWriteMessage` (`SHARED
+  FROM <VENUE> - MANAGE FREE THE PARKING IN <VENUE>`), `ftpReadOnlyError` (409),
+  `ftpContextFlags` → `{ shared, canEdit, sharedFrom }`, `ftpSharedFrom`.
+  No pointer = own rows. Pointer set = requires consumer master sharing on,
+  source live/active/sharing-enabled/FTP scope on, no self-link, no chained
+  source; otherwise **fail closed 409 and never fall back to the consumer's own
+  rows**. Resolution is deliberately **not memoised** — every read is DB-live
+  and routes are `no-store`/`force-dynamic`, so an owner edit or revoke applies
+  at every receiver on the next request; any future cache must key on consumer
+  + effective + source `updatedAt`.
+- **Shared at source (live, one dataset):** `FtpSettings`, `ParkingConfig`,
+  `FtpParkingType`, `Member`/`MemberPlate`, `FtpClaim` + evidence,
+  `StaffParkingArea`/`StaffParkingPlate`/`StaffParkingPlateRequest`,
+  `ParkingRegistration`, `ParkingKioskEvent` and `ParkingHealthCheck` all read
+  and write at `effectiveVenueId`; runtime writes (claims, registrations, staff
+  plates, kiosk events, health rows) are stamped with the **source** `venueId`
+  so the duplicate guard, slot pools and live board are shared across every
+  receiver — a plate cannot register/claim twice by moving venues. Owner admin
+  writes only: receivers get read-only views; receiver writes/reveals return
+  409 with the shared message, and secrets (`kioskCodeEncrypted`, PIN hashes,
+  claim URL/code, code/PIN hints) are redacted (`lib/ftp-admin-views.ts`,
+  `ftpSettingsView(..., { redactSecrets: ctx.shared })`).
+- **Consumer identity kept public:** `/park?venue=<receiver>`, guest links, the
+  kiosk cookie, credential token, guest token and manual token keep the
+  **consumer** venue id so revoking/inactivating the source fails closed per
+  receiver; kiosk `unlock` accepts `?venue=` (threaded from `ParkPage`), checks
+  the code against the effective `kioskCodeHash`, sets the cookie with the
+  consumer id, and with no venue param matches only owning kiosks. The
+  open-kiosk fallback excludes receiver rows via `FTP_OWNING_VENUE_WHERE`.
+  Public routes map resolver failures to their existing fail-closed responses
+  (kiosk locked / guest disabled / 403).
+- **Routes:** every admin FTP/parking route resolves the context (`ftp` +
+  `kiosk-code`, `types(+[id])`, `guest-pin`, `kiosk-pin`, `pins`, `test-members
+  (+[id], plates)`, `claims(+[id], evidence, evidence-pack, export)`, `health`,
+  `config`, `registrations`, `metrics`, `live`, `staff-areas(+[id])`,
+  `staff-plates(+[id], review)`); GETs read the effective venue and add
+  `{ shared, canEdit, sharedFrom }`; writes return 409 on a receiver before any
+  mutation. Worker routes resolve `session.venueId` → context, read/write at the
+  effective venue, fail closed (`enabled: false` / 403) and return additive
+  `sharedFrom`. `POST /api/admin/customer-groups/[id]/sync-parking` and
+  customer-group → parking-type links are blocked 409 on a shared receiver
+  (`lib/customer-group-parking.server.ts` / `customer-groups.server.ts`).
+  `lib/breach-notices.server.ts` `autoFileBreachPlateRequest` resolves the FTP
+  context and writes the staff plate request at the source (fail closed; fix
+  commit from review).
+- **Cron/health:** `runParkingHealthChecks`, `runFtpHealthChecks` and the claim
+  pipeline health check select owning venues only (`venue: FTP_OWNING_VENUE_WHERE`)
+  so shared config is probed once at the owner; receivers view shared health
+  but cannot run checks. Admin health runs are owner-only.
+- **Sharing core:** `SHARING_VENUE_SELECT` adds `sharedFtpVenueId`;
+  `buildVenueShareSummary` adds outgoing/incoming FTP rows (itemCount 1, last
+  in scope order); `applyVenueShareAction` treats FTP as a single-link scope
+  (MUTE/UNMUTE 422; REVOKE/detach clears `sharedFtpVenueId` without deleting
+  the receiver's own legacy rows — they resume when the link is cleared).
+  `PUT /api/admin/venues/[id]` accepts `sharedFtpVenueId` (accessible source,
+  `canShareFromVenue(source, 'FTP')`, chained source 409, self-link clears,
+  GRANT/REVOKE audit only on real change, restricted manager 403).
+- **UI:** `VenueSharingClient` adds the `FTP` scope toggle, `FREE THE PARKING
+  SOURCE` selector and detach; `FtpSettingsClient`, `GuestParkingSettings`,
+  `FtpFourHourPanel`, `FtpHealthPanel`, `StaffPlatesPanel`, `ParkingMembersPanel`
+  and `ParkingMetricsClient` show `SHARED FROM <VENUE> - MANAGE FREE THE
+  PARKING IN <VENUE>` and disable editing/reveal/health actions when shared;
+  worker `WorkerParkingClient`/`WorkerStaffPlateCard` show a small shared-from
+  note. Help `free-the-carpark` + `settings`, README, NAVIGATION updated.
+
+## 2026-12-16 BATCH — SHARED ROOMS, SWIFTPOS CLERK GROUPS, LOCATION FILTER, TOUCH CLOCK-OUTS (PR #474, #476, #478, #480)
+
+Four PRs merged after the #425–#475 batch. Schema additions are additive
+`prisma db push` only; no backfill or migration script. Read-only vendor calls
+only (no SwiftPOS/iVvy writes).
+
+### SwiftPOS unmatched clerks — ignore list + security groups (#444 — PR #474)
+
+Additive schema: `SwiftPosIgnoredClerk` (`venueId`, `clerkId`, `clerkName`
+snapshot, `reason`, `createdById`/`createdByName`, timestamps + soft delete,
+`@@unique([venueId, clerkId])` spanning soft-deleted rows, `@@index([venueId])`)
++ `Venue.swiftPosIgnoredClerks` relation, and `Venue.swiftPosClerkGroupMap
+Json?` (per-venue location → clerk security group mapping, consumed by
+#443). `SwiftPosStaffLinkEvent` action `IGNORE_CLERK | UNIGNORE_CLERK` (plain
+string, no enum). `lib/swiftpos-staff.ts`: optional `groupId`/`groupName` on
+`SwiftPosClerk` (tolerant camel/Pascal keys; old SwiftDOSnet builds →
+`UNGROUPED`; paired Smartcile/SwiftDOSnet#80), `IGNORED` status in
+`buildClerkRows` (removed before the suggestion ladder), `planBulkLinkPairs` /
+`diffClerks` exclude ignored clerks (raw snapshot still stored), helpers
+`ignoredClerkKeySet` / `isIgnoredClerkId` / `clerkGroupKey` / `clerkGroupLabel`
+/ `normaliseClerkGroupMap` / `summariseClerkGroups` / `filterClerksByGroup` /
+`filterClerksForLocations` (unmapped = all groups; ungrouped only unfiltered) /
+`buildClerkGroupOptions` / `suggestClerkGroupForLocation` /
+`findClerkGroupMapSuggestions`. Server: `loadIgnoredClerks`,
+`loadIgnoredClerkKeys`, `loadVenueClerkGroupMap`, `ignoreClerk` (revives the
+soft-deleted row in place), `unignoreClerk` (soft delete; 404 if not ignored),
+`saveClerkGroupMap`; ignore/unignore audited in `SwiftPosStaffLinkEvent` in the
+same transaction. `GET /api/admin/swiftpos/staff` adds `ignored`,
+`clerkGroupMap`, `locations`, per-row group fields; `POST` adds `IGNORE_CLERK` /
+`UNIGNORE_CLERK` / `SAVE_CLERK_GROUP_MAP` (guard `team.staff.edit`,
+venue-scoped). Ignored clerks are excluded everywhere unmatched/unlinked are
+counted/listed, applied AFTER the vendor caches so changes apply immediately:
+LIVE STAFF unlinked + timeclock unmatched (`loadIgnoredClerkKeys` read per
+request; clocks-only viewers with a location selection fetch lookups too),
+`classifyTimeClockReport` (`ignoredClerkIds`), sync run changes / NEW /
+bulk-link suggestions. UI (`SwiftPosStaffSync`): GROUP badge, group filter +
+`UNLINKED BY GROUP` breakdown, `IGNORE` (confirm + optional reason), `IGNORED
+(n)` section with `UNIGNORE`, location — clerk group mapping editor with
+`USE SUGGESTED` + `SAVE MAPPING`, `RECENT CHANGES` renders ignore/unignore
+events. Docs: `SOP-SWIFTPOS.md`, `NAVIGATION.md`, help
+`team-roster-availability` / `settings`.
+
+### Shared-in iVvy rooms + cached BEOs (#456 — PR #476)
+
+`GET /api/admin/ivvy/rooms` exposes `ownerVenueId` / `ownerVenueName` and the
+owner's `ivvySpaceId` read-only for shared rooms (narrowing #353 —
+never host/key/secret/ivvyVenueId); `PUT` stays own-rooms-only and 409s a space
+already mapped to a visible shared room (`SPACE #N IS ALREADY MAPPED TO <ROOM>
+(<OWNER>)`). `IvvySettingsClient` renders shared rows as `SHARED`, `SHARED FROM
+<OWNER>`, read-only `MAPPED TO SPACE #N` / `NOT MAPPED BY <OWNER>` text (no
+`<select>`); `syncIvvyVenue` keeps own-rooms-only import and excludes
+shared-mapped spaces from `unmappedSpaces`. Shared-room iVvy bookings resolve
+via `areaScopeWhereForVenue` in `ivvyBookingPanel` / `ivvyBookingInVenue` /
+`importIvvyBookingToEvent`: the panel returns `sharedRoom: true`, masks
+`contact` (`RESERVED`), reads cached `IvvyBeo` rows from the owner/cache venue,
+`canRefresh: false` (403 on `refresh=1`), and `IMPORT TO BEO PLANNER` is allowed
+(receiver-owned event on the shared room from the cached PDF, no iVvy call); the
+PDF route allows shared-room bookings for the receiving manager and keeps
+foreign-venue 403s. `redactSharedRoomEvent` keeps `ivvyBookingId` (still strips
+`uid`, `feedId`, `pdfPath`, `pdfUrl`, `description`, `location`, staffing/open
+shifts/shifts). Room sharing accepts any live venue target (owner check + ROOMS
+scope gate + audit kept) and the `RoomsPanel` share picker lists all live
+venues. `IvvyBeoPanel` shows the shared-room banner, masked contact, no
+refresh, import available. Docs: `README.md`, `NAVIGATION.md`, help
+`rooms-plans` / `settings`.
+
+### Shared dashboard SwiftPOS location filter (#443 — PR #478)
+
+Additive `Venue.swiftPosLocationIds String[] @default([])` (edited in Settings
+→ SWIFT POS → SALES → VENUE LOCATIONS; empty = all
+lookups; consumer-scoped for shared SwiftPOS) populates the shared
+`SwiftPosLocationFilter` bar on `/admin` (options from `GET
+/api/admin/dashboard/widgets` `swiftPosLocationOptions`, persisted per user in
+`Staff.dashboardLayout.settings.swiftposLocations.locations`, legacy
+`swiftposSales.locations` fallback). Repeated `location=` params
+(`Location_Number` 1—32767, dedupe/sort, max 16, strict 422) are
+accepted by `swiftpos/sales/summary` (incl. `groupBy=hour` and month-to-date
+`groupBy=day`), `dashboard/covers`, `dashboard/live-staff` and
+`swiftpos/dockets`; multi-select fans out one vendor call per location
+(concurrency 4 via `mapWithConcurrency`, per-selection caches, merge with
+partial/truncated propagation) and responses add `appliedLocations`. `SALES
+TODAY — BY LOCATION` rows/totals are restricted to the configured
+locations (`restrictGroupedSalesToLocations`; empty config = unchanged;
+truncated vendor page marks the subset partial/incomplete). `SWIFTPOS_SALES` /
+`SALES_PACE` scope sales while budget stays venue-wide; `COVERS` scopes POS
+covers while booked pax stays venue-wide; `LIVE_STAFF` scopes SwiftPOS clocks /
+clerk sales / unlinked clerks (ignored clerks + `swiftPosClerkGroupMap` filters
+apply; untagged SwiftPOS clocks stay with a note) while local HOSPO
+clocks/roster/cost stay venue-wide; `LIVE_DOCKETS` filters paid/straight by
+`Receipt.LocationNumber` with open dockets unfiltered + `OPEN DOCKETS NOT
+LOCATION-SCOPED` note (Smartcile/SwiftDOSnet#82); `DATA_HEALTH` shows
+`CONNECTION HEALTH — VENUE-WIDE` when filtered. Docs: `MENUS.md`,
+`NAVIGATION.md`, `SOP-SWIFTPOS.md`, help `dashboard` / `ops-orders-bookings`.
+Deploy: additive `prisma db push` only, no backfill.
+
+### Clocked-off Touch clocks awaiting commit (#445 — PR #480)
+
+`GET /api/admin/swiftpos/timeclock` + `lib/swiftpos-timeclock(.server).ts` parse
+the additive vendor `finished` list + `truncated.finished` from paired
+Smartcile/SwiftDOSnet#81 (`finishedSupported=false` when absent, so HHH
+tolerates old builds). `ClocksClient` renders a read-only `FINISHED —
+AWAITING COMMIT` list under `ON SHIFT NOW (SWIFTPOS)` (clock on/off, worked
+minutes with the NZ break rule, location/role, `LIVE`/`SNAPSHOT`, `AWAITING
+COMMIT`; never imported as `TimeClock`), with truncation and unsupported-build
+notes; unmatched FINISHED-source clerks keep the `FINISHED` label. Range rule =
+overlap (clockOn or clockOff venue-local day in range, for overnight shifts);
+dedupe by non-zero lowercased `ClockingGUID` against any committed row and local
+`TimeClock.swiftPosClockId` (finished GUIDs added to the same local lookup; no
+Touch-id vs committed-id comparisons); no-GUID rows flagged `NO GUID —
+MAY DUPLICATE` and deduped on normalised clerk + `clockOn`. No schema change;
+docs/help/README/NAVIGATION updated.
+
+## 2026-12-16 BATCH — CUSTOMIZABLE ACCESS ROLES (#451 — PR #486)
+
+### Customizable access roles built from permissions (#451 — PR #486)
+
+- **Schema (additive, `prisma db push` only):** `AccessRole` (`venueId`, ALL-CAPS `name` unique per venue spanning soft deletes, `description`, `isActive`, `sortOrder`, timestamps, `deletedAt`), `AccessRolePermission` (`roleId`, `permissionKey`), `StaffAccessRole` (`staffId`, `venueId`, `roleId`, unique staff+venue spanning soft deletes, `deletedAt`). One custom role per staff per venue.
+- **Resolver — `lib/permissions.ts` `effectiveGrants(staffId, venueId)`:** role keys at the assigned venue union live manual `StaffPermission` keys; any live role assignment makes the account effectively restricted (computed, never written to `Staff.restricted`); ADMIN bypasses; unrestricted manager with no role unchanged; role/key edits are live on the next request; fail-closed on missing staff. All direct `StaffPermission` readers, admin page prop gating, meetings access and worker helpers (`tips`, `task`, `notice`, `staff-breach`, `breach`, `gift`, `guide`, `event`) now use it. Restricted managers now honour effective grants in those worker helpers instead of the old manager bypass (e.g. gift-card issue, guide/event authoring, task authoring).
+- **ADMIN-only routes:** `GET/POST /api/admin/access-roles` (list with venue name + holder counts, create with venueId, sanitised via `completeGrantSet`, duplicate 409, revive deleted name) and `PUT/DELETE /api/admin/access-roles/[id]` (rename/replace keys, soft-delete role + live assignments). Extended `GET/PUT /api/admin/staff/[id]/permissions` with optional `roleByVenue: [{ venueId, roleId | null }]` (legacy `restricted`/`grants` payload unchanged; GET returns live `roleByVenue` + `roles`); role assignment validated against the target venue scope and role venue, rejected for floor STAFF, revives via upsert / clears via soft delete.
+- **UI:** shared `PermissionTreeChecklist`; `StaffAccessDrawer` adds a per-venue custom role selector (NONE / role), effective RESTRICTED badge, SAVE AS NEW ROLE and union note (hidden for floor STAFF); new ADMIN-only `AccessRolesPanel` (opened from Team → STAFF → ACCESS ROLES header button, scoped to the active venue, create/edit with permission tree, delete, holder counts); `StaffClient` entry point. `PositionPermission`/Positions untouched. Custom roles apply to web-login ADMIN/MANAGER accounts only.
+- **Docs/help:** README, NAVIGATION.md and new `staff-access-roles` help article updated.
+- **Deploy:** additive `prisma db push` only; no backfill/migration/seed. No change to login, JWT, worker auth or floor STAFF admin access. FTP/venue-sharing settings remain restricted-manager blocked (a Calendar + Parking role grants `performance.parking.view` only).
+
+## 2026-12-16 BATCH — WORKER ACCESS PROFILES (#450 — PR #488)
+
+### Worker access profiles and per-staff worker app permissions (#450 — PR #488)
+
+- **Additive schema (`prisma db push` only, no backfill/seed):** `WorkerProfile` (venue-owned, ALL-CAPS name unique per venue spanning soft deletes, description, isActive, sortOrder), `WorkerProfilePermission` (profileId + permissionKey, unique pair spanning soft deletes, replace-set with revive), `StaffWorkerProfile` (staffId + venueId unique one profile per person per venue, soft delete/revive), and `Venue.workerPermissionsReviewedKeys String[] @default([])` (per-venue new-key review marker). Relations on `Venue`/`Staff`.
+- **Worker permission registry + resolver:** `apps/web/lib/worker-permissions/registry.ts` (`worker.<area>.<fn>` tree for 19 worker areas + action keys, implied area `view`, presets, health errors). `apps/web/lib/worker-access.ts` (pure) + `.server.ts` (DB): ADMIN and unrestricted MANAGER always get every worker key (literal override even with a profile); a restricted MANAGER's access = effective role/grant baseline AND assigned profile; floor STAFF are narrow-only (tips and training-status stay manager-only; profiles cannot widen baseline); no assignment = legacy baseline unchanged (`isDefault: true`); missing/deleted profile fails closed; unknown keys dropped; ADMIN_ONLY gets none. Read from DB per request, so edits apply next request — no WorkerSession JWT shape change.
+- **Enforcement:** `lib/worker-route-guard.ts` `requireWorkerKey(session, key)` returns 401/403 `ACCESS DENIED` and is applied to every non-infra `/api/worker/**` route (coverage test asserts it). Infra allowlist (unguarded): `login`, `logout`, `session`, `session/refresh`, `switch`, `upload`, `upload-video`, `weather`, `access`. New `GET /api/worker/access` returns `{ allowedKeys, profileName, isDefault, isAdminOverride, firstName }` (`no-store`). Worker pages gate server-side and render shared ACCESS DENIED; dashboard hides disallowed tiles, skips their fetches and task live polling. Existing worker helpers intersect profile action keys with the existing baseline.
+- **Admin API/UI:** `/api/admin/worker-profiles` GET/POST and `/[id]` PUT/DELETE guarded by `team.staff.access` + venue lock; delete returns 409 `IN USE` (assigned count + holder names, no silent fallback); `team.staff.access` CRUD UI is `WorkerProfilesPanel` in Team → STAFF (header button / drawer link). `GET/PUT /api/admin/staff/[id]/permissions` extended with `workerProfileByVenue` (validated venue-scoped upsert/soft-clear), `workerProfiles`, `workerProfileByVenue`, `workerBaselineKeysByVenue`; `StaffAccessDrawer` adds per-venue `WORKER APP ACCESS` (DEFAULT — ALL ALLOWED / profile selector / effective-keys preview).
+- **New-key review prompt:** `lib/worker-permission-review.ts` computes `unreviewed = WORKER_PERMISSION_KEYS \ reviewedKeys`; `GET/POST /api/admin/worker-profiles/review` (`team.staff.access` + venue lock) returns/marks the per-venue state; `MARK REVIEWED` persists the full current key set. `WorkerProfilesPanel` shows the review strip (new keys, missing profiles, legacy-default reminder); `/api/admin/dashboard/widgets` adds `workerPermissionReview` (gated by `team.staff.access` at the venue) and Dashboard ATTENTION shows a yellow line until reviewed. Note: default reviewed list is `[]`, so existing venues see the initial key set as unreviewed until marked (no backfill by design).
+- **Docs/help:** README “WORKER ACCESS PROFILES”, NAVIGATION Team row + Worker App note, new help article `worker-access-profiles` (ADMIN/TEAM) and `worker-app` worker note; required slug list updated.
+- **Deploy:** additive `prisma db push` only; no backfill/seed. No `WorkerSession` JWT shape change; ADMIN/unrestricted managers unaffected; existing workers with no profile assignment keep today's access.

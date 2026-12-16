@@ -4,14 +4,18 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { formatDateKey } from '@/lib/scheduling'
 import { normaliseWindows } from '@/lib/availability'
-import { rosterWeekSummary, type RosterShift } from '@/lib/roster-math'
+import { loadRosterWeekMetrics } from '@/lib/roster-metrics.server'
 import { resolveStaffRate } from '@/lib/staff-rate'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 // The week grid payload for the Roster Editor: staff (with rates, positions,
 // departments), their shifts (with position colours), approved time-off that
 // blocks days, and the Budget module's daily REVENUE allocations for the
-// "Budgeted Sales" footer.
+// "Budgeted Sales" footer. The shift/rate/summary read is shared with meeting
+// metrics through `lib/roster-metrics.server.ts` (Phase 0 of #269).
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -19,21 +23,28 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const url = req.nextUrl
-  const venueId = url.searchParams.get('venueId') || session.user.venueId
+  // ?venueId= is a request, not a grant: a manager only reads their active
+  // venue and an admin only reads a venue they can access (#326/B3).
+  const scoped = requireScopedVenueId(session, req, url.searchParams.get('venueId'))
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const venueId = scoped.venueId
   const startKey = url.searchParams.get('start') || formatDateKey(new Date())
   const endKey = url.searchParams.get('end') || startKey
   const start = new Date(`${startKey}T00:00:00Z`)
   const end = new Date(`${endKey}T23:59:59Z`)
 
-  const [staff, shifts, availability, budgetDays] = await Promise.all([
+  const [staff, availability, metrics] = await Promise.all([
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null, isActive: true },
+      where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: {
         id: true,
         firstName: true,
         lastName: true,
         hourlyRate: true,
         employmentType: true,
+        minHoursPerWeek: true,
+        wantedHoursPerWeek: true,
+        targetHoursPerWeek: true,
         department: { select: { name: true } },
         positions: {
           select: {
@@ -45,29 +56,11 @@ export async function GET(req: NextRequest) {
       },
       orderBy: { firstName: 'asc' },
     }),
-    prisma.shift.findMany({
-      where: { venueId, deletedAt: null, date: { gte: start, lte: end } },
-      include: { position: { select: { name: true, colour: true } } },
-      orderBy: { startTime: 'asc' },
-    }),
     prisma.staffAvailability.findMany({
       where: { venueId, deletedAt: null, date: { gte: start, lte: end } },
     }),
-    prisma.budgetDay.findMany({
-      where: { date: { gte: start, lte: end } },
-      include: {
-        allocations: { include: { category: { select: { name: true } } } },
-      },
-    }),
+    loadRosterWeekMetrics(venueId, start, end),
   ])
-
-  const budgetedSalesByDate: Record<string, number> = {}
-  for (const day of budgetDays) {
-    const key = formatDateKey(day.date)
-    budgetedSalesByDate[key] = day.allocations
-      .filter((a) => a.category.name.toUpperCase() === 'REVENUE')
-      .reduce((sum, a) => sum + a.amount, 0)
-  }
 
   // Approved time-off (the unified availability calendar) blocks day cells.
   const blockedDays: Record<string, string[]> = {} // staffId -> date keys
@@ -105,40 +98,6 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  const shiftsOut: RosterShift[] = shifts.map((s) => ({
-    id: s.id,
-    staffId: s.staffId,
-    date: formatDateKey(s.date),
-    startTime: s.startTime,
-    endTime: s.endTime,
-    breakMinutes: s.breakMinutes,
-    colour: s.colour,
-    tag: s.tag,
-    note: s.note,
-    status: s.status,
-    positionId: s.positionId,
-    positionName: s.position?.name ?? null,
-    positionColour: s.position?.colour ?? null,
-    calendarEventId: s.calendarEventId,
-  }))
-
-  // Role-resolved rates for the labour-cost footer.
-  const rates = staff.map((s) => ({
-    staffId: s.id,
-    hourlyRate: s.hourlyRate,
-    positions: s.positions
-      .map((sp) => ({
-        positionId: sp.positionId,
-        rate: resolveStaffRate({
-          staffPositionRate: sp.hourlyRate,
-          positionRate: sp.position.hourlyRate,
-          staffRate: s.hourlyRate,
-        }),
-      }))
-      .filter((p): p is { positionId: string; rate: number } => p.rate != null),
-  }))
-  const summary = rosterWeekSummary(shiftsOut, rates, budgetedSalesByDate)
-
   return NextResponse.json({
     staff: staff.map((s) => ({
       id: s.id,
@@ -146,6 +105,9 @@ export async function GET(req: NextRequest) {
       lastName: s.lastName,
       hourlyRate: s.hourlyRate,
       employmentType: s.employmentType,
+      minHoursPerWeek: s.minHoursPerWeek,
+      wantedHoursPerWeek: s.wantedHoursPerWeek,
+      targetHoursPerWeek: s.targetHoursPerWeek,
       departmentName: s.department?.name ?? null,
       positions: s.positions.map((sp) => ({
         id: sp.position.id,
@@ -158,10 +120,10 @@ export async function GET(req: NextRequest) {
         }),
       })),
     })),
-    shifts: shiftsOut,
+    shifts: metrics.shifts,
     blockedDays,
     availability: availabilityByStaff,
-    budgetedSalesByDate,
-    summary,
+    budgetedSalesByDate: metrics.budgetedSalesByDate,
+    summary: metrics.summary,
   })
 }

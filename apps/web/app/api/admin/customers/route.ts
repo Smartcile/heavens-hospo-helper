@@ -1,9 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { canAccess, guardAccess } from '@/lib/permissions'
+import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
+import { ALL_VENUES } from '@/lib/active-venue'
+import { listCustomerDirectory } from '@/lib/customers.server'
 
+/**
+ * GET /api/admin/customers?venueId=&search=&showHidden=1
+ *
+ * The real Customer directory plus the UNLINKED BOOKINGS panel (#119). An
+ * ADMIN may read one accessible venue or ALL VENUES (limited to their
+ * accessible venues — never any arbitrary venueId); a MANAGER is venue-locked
+ * to their effective venue. Counts are batched, caps are 500 customers / 200
+ * unlinked groups.
+ */
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -11,59 +22,43 @@ export async function GET(req: NextRequest) {
   if (denied) return denied
 
   const { searchParams } = new URL(req.url)
-  const search = searchParams.get('search') || ''
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : (searchParams.get('venueId') || undefined)
+  const search = searchParams.get('search') ?? ''
+  const showHidden = searchParams.get('showHidden') === '1' || searchParams.get('hidden') === '1'
 
-  const where: any = { deletedAt: null }
-  if (venueId) where.venueId = venueId
-  if (session.user.role === 'MANAGER') where.venueId = session.user.venueId
+  let venueId: string | null
+  let venueIds: string[]
+  let requested: string | null = null
 
-  const bookings = await prisma.booking.findMany({
-    where,
-    select: { contactName: true, contactPhone: true, contactEmail: true, date: true, partySize: true },
-    orderBy: { date: 'desc' },
-  })
-
-  // Group by phone (or name if no phone)
-  const customerMap = new Map<string, { name: string; phone: string; email: string | null; dates: string[]; pax: number; count: number }>()
-
-  for (const b of bookings) {
-    const key = b.contactPhone || b.contactName.toUpperCase()
-    const existing = customerMap.get(key)
-    if (existing) {
-      existing.count++
-      existing.pax += b.partySize
-      if (!existing.dates.includes(String(b.date).slice(0, 10))) existing.dates.push(String(b.date).slice(0, 10))
+  if (session.user.role === 'MANAGER') {
+    const effective = getManagerVenueId(session, req)
+    if (!effective) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    venueId = effective
+    venueIds = [effective]
+  } else {
+    const accessible = getAccessibleVenueIds(session)
+    const raw = searchParams.get('venueId')?.trim() ?? ''
+    requested = raw && raw !== ALL_VENUES && raw !== 'all' ? raw : null
+    if (requested) {
+      if (!accessible.includes(requested)) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+      }
+      venueId = requested
+      venueIds = [requested]
     } else {
-      customerMap.set(key, {
-        name: b.contactName,
-        phone: b.contactPhone || '',
-        email: b.contactEmail,
-        dates: [String(b.date).slice(0, 10)],
-        pax: b.partySize,
-        count: 1,
-      })
+      venueId = null
+      venueIds = accessible
     }
   }
 
-  let customers = Array.from(customerMap.values()).map((c) => ({
-    phone: c.phone,
-    name: c.name,
-    email: c.email,
-    lastBooking: c.dates.sort().reverse()[0],
-    totalBookings: c.count,
-    totalPax: c.pax,
-  }))
+  const directory = await listCustomerDirectory({ venueIds, venueId, search, showHidden })
+  const canEdit = await canAccess(session, req, 'customers.customers.edit')
 
-  if (search) {
-    const s = search.toLowerCase()
-    customers = customers.filter((c) =>
-      c.phone.includes(s) || c.name.toLowerCase().includes(s) || (c.email && c.email.toLowerCase().includes(s))
-    )
-  }
-
-  // Sort by recent first
-  customers.sort((a, b) => b.lastBooking.localeCompare(a.lastBooking))
-
-  return NextResponse.json(customers)
+  return NextResponse.json({
+    venueId,
+    customers: directory.customers,
+    unlinked: directory.unlinked,
+    truncated: directory.truncated,
+    unlinkedTruncated: directory.unlinkedTruncated,
+    canEdit,
+  })
 }

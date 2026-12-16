@@ -12,6 +12,50 @@ enum Role {
   STAFF
 }
 
+// Whether a staff member is part of the operational floor (roster, availability,
+// clocks, payroll, training, tasks, tips, events) or exists only to use the admin
+// panel across venues (#421). Additive: existing staff default to OPERATIONAL.
+enum StaffWorkProfile {
+  OPERATIONAL
+  ADMIN_ONLY
+}
+
+// A breach / infringement notice handed in by staff (or recorded for a client).
+enum BreachNoticeStatus {
+  SUBMITTED
+  WAIVED
+  DECLINED
+  PAID
+  WITHDRAWN
+}
+
+enum BreachKind {
+  PARKING
+  VEHICLE
+  CONDUCT
+  OTHER
+}
+
+enum BreachSubjectType {
+  STAFF
+  CLIENT
+}
+
+// A staff CONDUCT breach (a manager's record against another person) — NOT an
+// infringement notice. `StaffBreach` is the register; `BreachNotice` above is
+// the parking/vehicle ticket queue. They are separate on purpose.
+enum StaffBreachStatus {
+  OPEN
+  RESOLVED
+}
+
+// Where the breach was recorded from. Stamped server-side from the route, never
+// taken from a request body.
+enum StaffBreachSource {
+  ADMIN
+  WORKER
+}
+
 enum CompletionType {
   TICK
   TICK_NOTE
@@ -28,6 +72,16 @@ enum TaskOutcome {
   PARTIAL
   NOT_REQUIRED
   DID_NOT_COMPLETE
+}
+
+// Per-person rule for the note a worker must give on a non-DONE outcome.
+// INHERIT keeps the checklist / task setting (today's behaviour); REQUIRE always
+// asks; WAIVE stops asking — except where a task explicitly authored its own
+// requirement, which a person-level waiver never erases.
+enum OutcomeReasonPolicy {
+  INHERIT
+  REQUIRE
+  WAIVE
 }
 
 // A reading task's pass verdict, denormalised onto the completion at write time
@@ -63,11 +117,85 @@ enum HsAlertKind {
   DELIVERY_TEMP // received goods outside the storage temperature rule
   MAINTENANCE_DUE // equipment service interval reached (future)
   SENSOR_OFFLINE // a logger stopped reporting (future)
+  RECORD_FAIL // a FoodSafetyRecord saved with a FAIL verdict (#398)
+}
+
+// NZ MPI Simply Safe & Suitable (SSS) record blanks (#398). One value per
+// template record type plus the three blanks the original list omitted.
+enum FoodSafetyRecordType {
+  OPENING_CHECK
+  CLOSING_CHECK
+  INTERNAL_AUDIT
+  TRAINING
+  STAFF_SICKNESS
+  FRIDGE_TEMP
+  DELIVERY_NOTE
+  COOK_CHECK
+  REHEAT_CHECK
+  COOL_CHECK
+  RICE_ACIDIFY_CHECK
+  WATER_ACTIVITY_CHECK
+  ACID_CHECK
+  HOT_SMOKE_COOK_CHECK
+  HOT_SMOKE_FLAVOUR_CHECK
+  TRANSPORT_TEMP_CHECK
+  CLEANING_SCHEDULE
+  CLEANING_TASK
+  MAINTENANCE_CHECK
+  THERMOMETER_CALIBRATION
+  INCIDENT
+  COMPLAINT
+  TRACEABILITY
+  SELL_TO_BUSINESS
+  SOUS_VIDE_CHECK
+  ROAST_DUCK_CHECK
+  DONER_CHECK
+  PEST_CHECK
+  WATER_TEST
+  RECALL
+  ALLERGEN_CHECK
+  BILTONG_WEIGHT_LOSS_SETUP
+  BILTONG_BATCH
+}
+
+// Proven-method tracking: attach a method to a dish and prove it with 3
+// consecutive PASS proof runs, then check one batch each week (#398).
+enum FoodSafetyMethodType {
+  COOK_POULTRY_MINCE_LIVER
+  REHEAT
+  COOL_COOKED
+  COOL_SUSHI_RICE
+  ACIDIFY_RICE
+  WATER_ACTIVITY
+  ACID_CONTROL
+  HOT_SMOKE_COOK
+  HOT_SMOKE_FLAVOUR
+  SOUS_VIDE
+  ROAST_DUCK
+  DONER
+  CUSTOM
+}
+
+enum SupplierCertificateKind {
+  FOOD_REGISTRATION
+  FOOD_CONTROL_PLAN
+  VERIFICATION
+  CERTIFICATE_OF_ANALYSIS
+  PUBLIC_LIABILITY
+  OTHER
 }
 
 enum HsAlertStatus {
   OPEN
   RESOLVED
+}
+
+// SwiftDOSnet authentication for the HHH consumer (#221 PR 5). NONE = the
+// vendor is unauthenticated; TOKEN = HHH sends `Authorization: Bearer <token>`
+// on every call. Unsupported vendor modes fail closed in the identity check.
+enum SwiftPosAuthMode {
+  NONE
+  TOKEN
 }
 
 // How received goods are stored — drives the delivery temperature rule
@@ -102,10 +230,44 @@ enum NoticePriority {
   URGENT
 }
 
+// A staff-attendance event (get-together, training, briefing) is separate from
+// a customer/BEO Event. It reaches staff through a linked Notice + calendar
+// entry, and attendance is tracked per invited person.
+enum StaffEventStatus {
+  DRAFT
+  PUBLISHED
+  CANCELLED
+}
+
+enum StaffEventResponse {
+  PENDING
+  ACCEPTED
+  DECLINED
+  MAYBE
+}
+
 enum CalendarSource {
   GOOGLE
   ICAL
   MANUAL
+  IVVY // read-only iVvy sessions + room blockouts (#233)
+}
+
+// Room clash detection (#306) — one imported iVvy row overlapping one live
+// local booking/BEO. Detection never changes either side; rows are history.
+enum RoomClashKind {
+  SESSION
+  BLOCKOUT
+}
+
+enum RoomClashLocalKind {
+  BOOKING
+  EVENT
+}
+
+enum RoomClashStatus {
+  OPEN
+  RESOLVED
 }
 
 enum BookingStatus {
@@ -202,6 +364,22 @@ enum AvailabilityRequestStatus {
   PENDING
   APPLIED
   DISCARDED
+  SUPERSEDED
+}
+
+// Who wrote an availability comment. Stamped automatically — workers write from
+// the app, managers from the admin panel, SYSTEM for backfilled/automated rows.
+enum AvailabilityCommentSource {
+  WORKER_APP
+  MANAGER
+  SYSTEM
+}
+
+// The lock/unlock audit action (#264 PR 2). Every lock or unlock writes one
+// AvailabilityLockEvent so the history survives the lock columns being cleared.
+enum AvailabilityLockAction {
+  LOCK
+  UNLOCK
 }
 
 // Time clock session approval — only APPROVED sessions count for payroll.
@@ -215,6 +393,7 @@ enum ApprovalStatus {
 enum ClockSource {
   WORKER // staff clocked in/out from the worker app
   ADMIN // manager entered/edited it manually
+  SWIFTPOS // committed SwiftPOS time-clock row imported (#397)
 }
 
 enum PayFrequency {
@@ -277,10 +456,42 @@ model Venue {
   timezone               String    @default("Pacific/Auckland")
   isActive               Boolean   @default(true)
   isDemo                 Boolean   @default(false) // seeded demo venue — read-only for non-admins, excluded from syncs
-  sharingEnabled         Boolean   @default(false) // venue can share/receive staff, products, and WooCommerce data
+  sharingEnabled         Boolean   @default(false) // master gate for sharing this venue's data (#322)
+  // Per-scope outgoing switches (#322/#423/#424): { staff, products, rooms, woo,
+  // ivvy, swiftpos, location, ftp }. Null = the legacy five scopes on while
+  // `sharingEnabled` is true; the newer scopes (swiftpos, location, ftp) default
+  // OFF when absent.
+  sharingScopes          Json?
   sharedWooVenueId       String? // source venue for WooCommerce sync (source-venue model)
   sharedWooVenue         Venue?    @relation("SharedWooVenue", fields: [sharedWooVenueId], references: [id])
   wooSourceFor           Venue[]   @relation("SharedWooVenue")
+  // Read-only iVvy connection (#233). Mirrors the WooCommerce source-venue
+  // model: null = this venue owns its own connection; otherwise credentials,
+  // sync and the BEO cache belong to the linked venue. Only meaningful when
+  // `sharingEnabled` is true.
+  sharedIvvyVenueId      String?
+  sharedIvvyVenue        Venue?    @relation("SharedIvvyVenue", fields: [sharedIvvyVenueId], references: [id])
+  ivvySourceFor          Venue[]   @relation("SharedIvvyVenue")
+  // Shared SwiftPOS connection (#423). Null = this venue owns its own
+  // SwiftDOSnet connection/config; otherwise every SwiftPOS consumer resolves
+  // the live source venue (single hop, fail closed when the source stops
+  // sharing). The decrypted token never leaves the server.
+  sharedSwiftPosVenueId  String?
+  sharedSwiftPosVenue    Venue?    @relation("SharedSwiftPosVenue", fields: [sharedSwiftPosVenueId], references: [id])
+  swiftPosSourceFor      Venue[]   @relation("SharedSwiftPosVenue")
+  // Shared weather location (#423). Shares latitude / longitude / locationLabel
+  // only; weatherEnabled, rules, timezone and alerts stay local.
+  sharedLocationVenueId  String?
+  sharedLocationVenue    Venue?    @relation("SharedLocationVenue", fields: [sharedLocationVenueId], references: [id])
+  locationSourceFor      Venue[]   @relation("SharedLocationVenue")
+  // Shared Free the Parking (FTP) configuration (#424): FtpSettings,
+  // ParkingConfig, FtpParkingType, members/plates, claims and staff parking all
+  // resolve live from the source venue. Single hop, fail closed when the source
+  // stops sharing. Operational rows are stamped with the source venueId.
+  sharedFtpVenueId       String?
+  sharedFtpVenue         Venue?    @relation("SharedFtpVenue", fields: [sharedFtpVenueId], references: [id])
+  ftpSourceFor           Venue[]   @relation("SharedFtpVenue")
+  ivvyIntegration        IvvyIntegration?
   autoSeat               Boolean   @default(false) // Woo order auto-seating (off by default — seat manually)
   // The WooCommerce category that holds this venue's gift card products.
   // Purchases in this category auto-create + auto-issue gift cards, and the
@@ -292,9 +503,51 @@ model Venue {
   loadedRosterUrl        String?
   googleCalendarUrl      String? // also imported into the planner via its derived iCal feed
   icalFeedUrl            String? // any .ics subscribe link (e.g. a Loaded/roster calendar feed) — imported
+  // Calendar import switch (#254). When false, the calendar-feeds migration
+  // creates no feeds and external-sync imports nothing (feed rows and the
+  // legacy URL fallback are both ignored). Existing imported events/feeds are
+  // left alone.
+  calendarImportEnabled  Boolean   @default(true)
   // SwiftDOSnet base URL (e.g. http://localhost:5080) — the SwiftPOS sales API
   // that drives stock consumption. Null = not connected. See MENUS.md §8.
+  // Validated as http/https only — HHH never talks to SQL Server (#221 PR 1).
   swiftPosBaseUrl        String?
+  // Auth for the SwiftDOSnet link (#221 PR 5). The token is write-only and
+  // stored AES-256-GCM encrypted (`lib/secret-encryption.server.ts`); a value
+  // that cannot be decrypted is treated as "not configured", never thrown or
+  // logged. No raw token ever leaves the server.
+  swiftPosAuthMode       SwiftPosAuthMode @default(NONE)
+  swiftPosAuthToken      String?
+  // When the stored token was last written/rotated (#313). Null on legacy rows
+  // and after CLEAR TOKEN; stamped only when a non-blank token is saved.
+  swiftPosTokenUpdatedAt DateTime?
+  // Live kitchen dockets client poll interval in seconds (#312). Additive; a
+  // hand-edited DB value is clamped to 5–60 on read and validated on write.
+  swiftPosDocketRefreshSeconds Int     @default(5)
+  // Dashboard SwiftPOS sales-by-location widget refresh cadence in minutes
+  // (#315). 1-60, default 5; validated on PUT /api/admin/venues/[id] and
+  // clamped on read.
+  swiftPosSalesRefreshMinutes Int?    @default(5)
+  // Cached result of the last SwiftDOSnet connection check (identity handshake
+  // + /api/lookups reachability). `swiftPosLastCheck` is the JSON snapshot;
+  // null = never checked. See SOP-SWIFTPOS.md.
+  swiftPosLastCheckAt    DateTime?
+  swiftPosLastCheckOk    Boolean?
+  swiftPosLastCheck      Json?
+  // Trading day + scheduled sales pull (#123). Additive: legacy/blank values
+  // resolve to the defaults on read; HH:mm validated on PUT /api/admin/venues/[id].
+  swiftPosTradingDayStart String  @default("06:00")
+  swiftPosSalesPullTime   String  @default("06:05")
+  // Per-venue SwiftPOS location -> security group mapping (#444): JSON object
+  // `{ "<locationId>": "<groupId>" }`. Null / empty = unmapped (dashboard
+  // location filtering shows all clerk groups). Edited in Settings → SWIFT POS
+  // → STAFF SYNC; consumed by the shared dashboard location filter (#443).
+  swiftPosClerkGroupMap   Json?
+  // Per-venue configured SwiftPOS locations (#443): `Location_Number` ids as
+  // text. Empty = every location from the cached `/api/lookups` (legacy).
+  // Consumer-scoped: edited in Settings → SWIFT POS → SALES; limits the
+  // dashboard location filter + SALES TODAY — BY LOCATION rows. Additive.
+  swiftPosLocationIds     String[]  @default([])
   externalRefreshMinutes Int       @default(0) // 0 = manual refresh only
   lastExternalSyncAt     DateTime? // last successful calendar import
   // Roster availability cut-off: staff cannot add/edit availability on dates
@@ -307,14 +560,46 @@ model Venue {
   // Custom morning/afternoon/evening quick-pick windows for the worker
   // availability editor: [{ key, label, startTime, endTime }]. Null = defaults.
   availabilityPresets    Json?
+  // Per-role visibility of notice acknowledgements and staff-event RSVPs in the
+  // worker app: { noticeAcks: { ADMIN, MANAGER, STAFF }, staffEventRsvps: {...} }.
+  // Null = defaults (ADMIN/MANAGER true, STAFF false; ADMIN always forced on).
+  // Controls the worker view only - the admin Notices hub stays permission-gated.
+  noticeResponseVisibility Json?
   // Worker phone-session inactivity timeout in minutes. Null / 0 = fall back
   // to the WORKER_SESSION_EXPIRY_MINUTES env. Clamped to 5–480 on read/write.
   workerSessionTimeoutMinutes Int?  @default(15)
+  // When true, floor staff may delete their own availability comments. Default
+  // false: managers only (staff still add comments; they just cannot remove them).
+  staffCanDeleteAvailabilityComments Boolean @default(false)
   // Geo-fence for timeclock punches (centre point + allowed radius in metres).
   // Null means geo-fencing is off for this venue.
   geoLat                 Float?
   geoLon                 Float?
   geoRadius              Int?
+  // Weather + deck outlook (#234). Additive: nothing is fetched and no module
+  // renders until a venue saves coordinates AND enables weather.
+  latitude               Float?
+  longitude              Float?
+  locationLabel          String?
+  weatherEnabled         Boolean   @default(false)
+  weatherLastFetchedAt   DateTime?
+  weatherLastError       String?
+  // Staff licence register notification template recipients (#417). Null = not
+  // configured (the email template shows SET IN SETTINGS). No email is sent
+  // automatically; these only prefill the mailto: link.
+  dlcNotificationEmail    String?
+  policeNotificationEmail String?
+  // Liquor licensing toggle (#431). Off by default: the VENUE LICENCE section
+  // shows an "tracking is off" notice and existing rows are kept; turning it
+  // off never deletes history and expiry reminders still include live rows.
+  sellsAlcohol           Boolean   @default(false)
+  // Council Notice of Management Change form settings (#434). Printed on the
+  // prefilled PDF; blank = not set (the notice.pdf route 422s when a required
+  // field is missing). Fax is optional. No email is sent automatically.
+  alcoholContactPhone     String?
+  alcoholContactFax       String?
+  alcoholSignatoryName    String?
+  alcoholSignatoryPosition String?
   createdAt              DateTime  @default(now())
   updatedAt              DateTime  @updatedAt
   deletedAt              DateTime?
@@ -327,15 +612,23 @@ model Venue {
   trainingModules     TrainingModule[]
   guides              Guide[]
   guideFolders        GuideFolder[]
+  guideRetrainRequests GuideRetrainRequest[]
   taskTemplates       TaskTemplate[]
   shiftNotes          ShiftNote[]
   shifts              Shift[]
+  rosterTemplates     RosterTemplate[]
+  rosterSlots         RosterSlot[]
   timeOffRequests     TimeOffRequest[]
   staffAvailabilities StaffAvailability[]
+  availabilityComments AvailabilityComment[]
+  availabilityLockEvents AvailabilityLockEvent[]
   notices             Notice[]
+  staffEvents         StaffEvent[]
   calendarEvents      CalendarEvent[]
   calendarFeeds       CalendarFeed[]
+  roomClashes         RoomClash[]
   areas               Area[]
+  areaVenues          AreaVenue[]
   eventStaffing       EventStaffing[]
   openShifts          OpenShift[]
   openShiftClaims     OpenShiftClaim[]
@@ -343,9 +636,11 @@ model Venue {
   sectionWorkReviews  SectionWorkReview[]
   followUps           FollowUp[]
   checklists          Checklist[]
+  taskPushes          TaskPush[]
   floorPlans          FloorPlan[]
   inventoryCategories InventoryCategory[]
   inventoryItems      InventoryItem[]
+  stockPostings       StockPosting[]
   paletteDefaults     PaletteDefault[]
   tableProfiles       TableProfile[]
   stocktakeRecords    StocktakeRecord[]
@@ -358,6 +653,7 @@ model Venue {
   menus               Menu[]
   orderViews          OrderView[]
   customers           Customer[]
+  customerMergeEvents CustomerMergeEvent[]
   customerLinks       CustomerVenue[]
   wooOrders           WooOrder[]
   giftCards           GiftCard[]
@@ -370,6 +666,8 @@ model Venue {
   syncLogs            SyncLog[]
   staffVenues         StaffVenue[]
   menuItemVenues      MenuItemVenue[]
+  shareEventsSource   VenueShareEvent[] @relation("VenueShareSource")
+  shareEventsTarget   VenueShareEvent[] @relation("VenueShareTarget")
   bookings            Booking[]
   positions           Position[]
   pathways            Pathway[]
@@ -377,13 +675,125 @@ model Venue {
   apiKeys             ApiKey[]
   hsAlerts            HsAlert[]
   deliveries          Delivery[]
+  deliveryCaptures    DeliveryCapture[]
   staffPermissions    StaffPermission[]
+  accessRoles         AccessRole[]
+  staffAccessRoles    StaffAccessRole[]
+  // Worker-app access profiles (#450). Additive; profiles only narrow the
+  // existing worker role/grant baseline. `workerPermissionsReviewedKeys` is the
+  // per-venue new-key review marker for the worker-profiles panel prompt.
+  workerProfiles      WorkerProfile[]
+  workerProfileAssignments StaffWorkerProfile[]
+  workerPermissionsReviewedKeys String[] @default([])
   events              Event[]
   menuItemServes      MenuItemServe[]
   beoTemplates        BeoTemplate[]
   beoBlockDefs        BeoBlockDef[]
   beoBlockLinks       BeoBlockLink[]
   tipsPeriods         TipsPeriod[]
+  purchaseOrders      PurchaseOrder[]
+  supplierInvoices    SupplierInvoice[]
+  supplierPriceMovements SupplierPriceMovement[]
+  parkingConfig       ParkingConfig?
+  parkingRegistrations ParkingRegistration[]
+  parkingKioskEvents  ParkingKioskEvent[]
+  parkingHealthChecks ParkingHealthCheck[]
+  ftpSettings         FtpSettings?
+  ftpParkingTypes     FtpParkingType[]
+  weatherCache        WeatherCache?
+  licenceTypes        LicenceType[]
+  staffLicences       StaffLicence[]
+  venueLicences       VenueLicence[]
+  dutyManagerChanges  DutyManagerChange[]
+  foodSafetyRecords   FoodSafetyRecord[]
+  foodSafetyMethods   FoodSafetyMethod[]
+  supplierCertificates SupplierCertificate[]
+  weatherRules        WeatherRule[]
+  weatherAlerts       WeatherAlert[]
+  members             Member[]
+  memberPlates        MemberPlate[]
+  ftpClaims           FtpClaim[]
+  staffParkingPlates  StaffParkingPlate[]
+  staffParkingPlateRequests StaffParkingPlateRequest[]
+  staffParkingAreas   StaffParkingArea[]
+  customerGroups      CustomerGroup[]
+  customerMemberships CustomerMembership[]
+  breachNotices       BreachNotice[]
+  staffBreaches       StaffBreach[]
+  ivvyBeos            IvvyBeo[]
+  calendarNotifications CalendarNotification[]
+  managerMeetings     ManagerMeeting[]
+  meetingTemplates    MeetingTemplate[]
+  meetingActions      MeetingAction[]
+  // Supplier-document automation (#231 Phase A). Additive only: jobs, runs,
+  // persisted change sets, an append-only audit and per-record claims.
+  automationJobs          AutomationJob[]
+  automationJobRuns       AutomationJobRun[]
+  automationChangeSets    AutomationChangeSet[]
+  automationChanges       AutomationChange[]
+  automationAuditEvents   AutomationAuditEvent[]
+  automationRecordClaims  AutomationRecordClaim[]
+  swiftPosStaffSyncRuns   SwiftPosStaffSyncRun[]
+  swiftPosStaffLinkEvents SwiftPosStaffLinkEvent[]
+  swiftPosIgnoredClerks   SwiftPosIgnoredClerk[]
+  swiftPosSalesRuns       SwiftPosSalesRun[]
+  swiftPosDocketLineStates SwiftPosDocketLineState[]
+}
+
+// One read-only iVvy connection per HHH venue (#233). HHH only ever reads
+// bookings/sessions/blockouts/BEOs — no write action is implemented. Keys are
+// stored server-side only and never returned by an API GET. `includeStatuses`
+// is the booking-status allow-list (1 prospective, 2 tentative, 3 confirmed,
+// 4 cancelled, 5 ordering, 8 not accepted, 9 prospective hold); cancelled is
+// always skipped regardless of this list.
+model IvvyIntegration {
+  id              String   @id @default(uuid())
+  venueId         String   @unique
+  host            String   @default("api.ap-southeast-2.ivvy.com")
+  ivvyVenueId     Int?
+  apiKey          String?
+  apiSecret       String?
+  isActive        Boolean  @default(false)
+  syncPastDays    Int      @default(30)
+  syncFutureDays  Int      @default(365)
+  includeStatuses Int[]    @default([1, 2, 3, 5])
+  lastSyncAt      DateTime?
+  lastError       String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  deletedAt       DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([isActive])
+}
+
+// The latest downloaded BEO per (cache venue, iVvy BEO). The file is cached
+// once on the source venue and served privately; superseded versions are
+// overwritten, never kept. `deletedAt` marks a BEO no longer returned by a
+// clean sync.
+model IvvyBeo {
+  id            String    @id @default(uuid())
+  venueId       String // cache owner (source venue for a shared connection)
+  ivvyBookingId Int
+  ivvyBeoId     Int
+  beoNumber     String
+  beoType       String?
+  templateName  String?
+  status        Int?
+  filename      String
+  storagePath   String // storage-root-relative, e.g. ivvy/beo/<venueId>/<bookingId>/<n>.pdf
+  ivvyVersion   String?
+  downloadedAt  DateTime?
+  lastSeenAt    DateTime  @default(now())
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, ivvyBeoId])
+  @@index([venueId, ivvyBookingId])
 }
 
 model Department {
@@ -431,9 +841,15 @@ model Staff {
   firstName       String
   lastName        String
   pin             String? // worker QR + PIN login (bcrypt). Optional: pure admins may have none.
+  // Encrypted copy of the floor PIN for the ADMIN-only reveal (#242). The
+  // bcrypt `pin` above remains the verification source; this is display only.
+  pinEncrypted    String?
   email           String?   @unique // admin/manager web login + cross-system match key
   password        String? // admin/manager web login (bcrypt)
   role            Role      @default(STAFF)
+  // OPERATIONAL = floor staff (default); ADMIN_ONLY = admin/manager access
+  // only, excluded from operational surfaces and the worker app (#421).
+  workProfile     StaffWorkProfile @default(OPERATIONAL)
   venueId         String
   departmentId    String?
   profilePhotoUrl String?
@@ -441,13 +857,25 @@ model Staff {
   // Granular access controls: when true, this admin/manager's access is the
   // granted StaffPermission set only (per venue). False = legacy full access.
   restricted      Boolean   @default(false)
+  // Does this person have to explain a non-DONE task outcome? INHERIT keeps the
+  // checklist / task rule; REQUIRE always asks; WAIVE stops asking unless a task
+  // explicitly overrides its own requirement.
+  outcomeReasonPolicy OutcomeReasonPolicy @default(INHERIT)
   // --- External system links (one profile, many systems). Sync is "coming soon";
   //     these IDs let an admin link a person across systems now. ---
   swiftPosId      String? // SwiftPOS staff id
+  // Employee number as printed on the POS / payroll system (#311). Some
+  // SwiftDOSnet lookups expose it; the staff-sync suggestion ladder only uses it
+  // when the vendor supplies one. Not unique (two systems may reuse a number).
+  employeeNumber  String?
   myHrId          String? // MyHR id
   loadedReportsId String? // LoadedReports id
   hourlyRate      Float? // pay rate per hour
   employmentType  String? // FULL_TIME | PART_TIME | CASUAL
+  // Weekly hour targets for roster planning visibility only. No payroll effect.
+  minHoursPerWeek    Float? // contractual minimum hours per week
+  wantedHoursPerWeek Float? // casual staff's requested hours per week
+  targetHoursPerWeek Float? // admin's target hours per week
   defaultVenueId  String? // admin's preferred default venue across all modules
   // Dashboard customisation: `{ order: string[], hidden: string[] }` of widget
   // ids — drag-to-reorder + show/hide on /admin. Null = default layout.
@@ -463,16 +891,28 @@ model Staff {
   venue                Venue                @relation(fields: [venueId], references: [id])
   department           Department?          @relation(fields: [departmentId], references: [id])
   taskCompletions      TaskCompletion[]
+  taskCompletionsUndone TaskCompletion[] @relation("TaskCompletionUndoneBy")
+  taskComments         TaskComment[]
   taskProgress         TaskProgress[]
+  taskPushes           TaskPush[]
   trainingAssignments  TrainingAssignment[]
   trainingCompletions  TrainingCompletion[]
   guideCompletions     GuideCompletion[]
   guideAssignments     GuideAssignment[]
+  tipsShares           TipsShare[]
+  guideRetrainRequests GuideRetrainRequest[] @relation("GuideRetrainStaff")
+  guideRetrainRequestsMade GuideRetrainRequest[] @relation("GuideRetrainRequestedBy")
+  guideRetrainRequestsResolved GuideRetrainRequest[] @relation("GuideRetrainResolvedBy")
   shiftNotes           ShiftNote[]
   shifts               Shift[]
   timeOffRequests      TimeOffRequest[]
   availabilities       StaffAvailability[]
+  availabilityComments AvailabilityComment[]
+  availabilityLockEvents AvailabilityLockEvent[]
   noticeAcks           NoticeAck[]
+  noticeRecipients     NoticeRecipient[]
+  staffEventsCreated   StaffEvent[]     @relation("StaffEventCreatedBy")
+  staffEventInvites    StaffEventInvite[]
   sections             StaffSection[]
   sectionWorkReviews   SectionWorkReview[] @relation("SectionWorkStaff")
   reviewedSectionWorkReviews SectionWorkReview[] @relation("SectionWorkReviewer")
@@ -487,9 +927,36 @@ model Staff {
   positions            StaffPosition[]
   resolvedAlerts       HsAlert[]
   receivedDeliveries   Delivery[]
+  deliveryCaptures     DeliveryCapture[] @relation("DeliveryCaptureStaff")
+  reviewedDeliveryCaptures DeliveryCapture[] @relation("DeliveryCaptureReviewedBy")
   permissions          StaffPermission[]
+  accessRoles          StaffAccessRole[]
+  workerProfileAssignments StaffWorkerProfile[]
   openShiftsFilled     OpenShift[]      @relation("OpenShiftFilledBy")
   openShiftClaims      OpenShiftClaim[]
+  updateConfirmations  UpdateConfirmation[]
+  parkingRegistrations ParkingRegistration[]
+  staffParkingPlates   StaffParkingPlate[]
+  staffParkingPlateRequests StaffParkingPlateRequest[]
+  breachNoticesSubmitted BreachNotice[] @relation("BreachNoticeSubmittedBy")
+  breachNoticesSubject   BreachNotice[] @relation("BreachNoticeSubject")
+  breachNoticesReviewed  BreachNotice[] @relation("BreachNoticeReviewedBy")
+  staffBreachesSubject   StaffBreach[]  @relation("StaffBreachSubject")
+  staffBreachesReported  StaffBreach[]  @relation("StaffBreachReportedBy")
+  staffBreachesAcknowledged StaffBreach[] @relation("StaffBreachAcknowledgedBy")
+  staffBreachesResolved  StaffBreach[]  @relation("StaffBreachResolvedBy")
+  staffLicences          StaffLicence[] @relation("StaffLicenceSubject")
+  staffLicencesVerified  StaffLicence[] @relation("LicenceVerifiedBy")
+  venueLicencesVerified  VenueLicence[] @relation("VenueLicenceVerifiedBy")
+  dutyManagerChanges          DutyManagerChange[] @relation("DutyManagerChangeStaff")
+  dutyManagerChangesReplacing DutyManagerChange[] @relation("DutyManagerChangeReplaced")
+  dutyManagerChangesRecorded  DutyManagerChange[] @relation("DutyManagerChangeRecordedBy")
+  managerChangeNotifications  ManagerChangeNotification[] @relation("ManagerChangeNotifiedBy")
+  foodSafetyRecords      FoodSafetyRecord[] @relation("FoodSafetyRecordStaff")
+  supplierCertificatesVerified SupplierCertificate[] @relation("SupplierCertificateVerifiedBy")
+  meetingsCreated         ManagerMeeting[] @relation("MeetingCreatedBy")
+  meetingAttendees        MeetingAttendee[]
+  meetingActionsOwned     MeetingAction[] @relation("MeetingActionOwner")
 }
 
 // A single granted function within the permission tree (area → sub-area →
@@ -511,6 +978,353 @@ model StaffPermission {
   @@unique([staffId, venueId, permissionKey])
 }
 
+// Named, reusable admin access role (user type) made from permission registry
+// keys (#451). Custom roles apply to web-login ADMIN/MANAGER accounts; floor
+// STAFF stay worker-app only. The unique key spans soft deletes so recreating
+// a deleted name revives the existing row in place.
+model AccessRole {
+  id          String   @id @default(uuid())
+  venueId     String
+  name        String // ALL CAPS
+  description String?
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
+  venue       Venue                  @relation(fields: [venueId], references: [id])
+  permissions AccessRolePermission[]
+  assignments StaffAccessRole[]
+
+  @@unique([venueId, name])
+  @@index([venueId])
+}
+
+// The chosen permission keys for an AccessRole. Mirrors PositionPermission:
+// join table so stale/unknown registry keys are visible rather than buried in
+// JSON. Unknown keys never match a guard and are sanitised on write.
+model AccessRolePermission {
+  id            String   @id @default(uuid())
+  roleId        String
+  permissionKey String // e.g. "calendar.calendar.view" — must exist in the registry
+  createdAt     DateTime @default(now())
+
+  role AccessRole @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionKey])
+  @@index([roleId])
+}
+
+// One custom access role per staff member per venue (#451). A live assignment
+// makes the account effectively restricted (computed in effectiveGrants, not
+// written to Staff.restricted); its keys union the manual StaffPermission rows.
+// The unique key spans soft deletes so re-assigning revives the row in place.
+model StaffAccessRole {
+  id        String    @id @default(uuid())
+  staffId   String
+  venueId   String
+  roleId    String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  staff Staff      @relation(fields: [staffId], references: [id])
+  venue Venue      @relation(fields: [venueId], references: [id])
+  role  AccessRole @relation(fields: [roleId], references: [id])
+
+  @@unique([staffId, venueId])
+  @@index([roleId])
+  @@index([venueId])
+}
+
+// Venue-owned worker-app access profile (#450): a named allow-list of
+// `worker.<area>.<fn>` keys from `lib/worker-permissions/registry.ts`. Profiles
+// only NARROW the existing worker role/grant baseline; unassigned staff keep
+// the legacy default. The unique key spans soft deletes so recreating a deleted
+// name revives the existing row in place.
+model WorkerProfile {
+  id          String   @id @default(uuid())
+  venueId     String
+  name        String // ALL CAPS
+  description String?
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
+  venue       Venue                     @relation(fields: [venueId], references: [id])
+  permissions WorkerProfilePermission[]
+  assignments StaffWorkerProfile[]
+
+  @@unique([venueId, name])
+  @@index([venueId])
+}
+
+// One allowed worker permission key on a WorkerProfile (#450). Replace-set on
+// save; removed rows are soft-deleted so re-adding the same key revives the
+// row in place (unique pair spans soft-deleted rows).
+model WorkerProfilePermission {
+  id            String    @id @default(uuid())
+  profileId     String
+  permissionKey String // e.g. "worker.tasks.view" - must exist in the worker registry
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  profile WorkerProfile @relation(fields: [profileId], references: [id])
+
+  @@unique([profileId, permissionKey])
+  @@index([profileId])
+}
+
+// One worker profile per staff member per venue (#450). A shared staff member
+// can have a different profile at each venue. Soft delete clears the assignment
+// (no row = legacy default all-allowed); unique spans soft-deleted rows so
+// re-assigning revives the same row in place.
+model StaffWorkerProfile {
+  id        String    @id @default(uuid())
+  staffId   String
+  venueId   String
+  profileId String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  staff   Staff         @relation(fields: [staffId], references: [id])
+  venue   Venue         @relation(fields: [venueId], references: [id])
+  profile WorkerProfile @relation(fields: [profileId], references: [id])
+
+  @@unique([staffId, venueId])
+  @@index([profileId])
+  @@index([venueId])
+}
+
+// A staff conduct breach: a manager records it against ANOTHER staff member
+// (subject) from the admin panel or the worker app. Repeat breaches are
+// legitimate, so there is deliberately no unique key — the app warns when an
+// OPEN breach of the same kind already exists for that person on the same day.
+// The subject can ACKNOWLEDGE their own record from the phone; the manager
+// resolves (with a note) independently of the acknowledgement.
+//
+// Not to be confused with `BreachNotice` (a parking/vehicle infringement
+// ticket). Different table, different lifecycle, different permissions.
+model StaffBreach {
+  id               String            @id @default(uuid())
+  venueId          String
+  staffId          String // subject
+  kind             String // registry key in apps/web/lib/staff-breach.ts
+  severity         String            @default("MINOR") // MINOR | SERIOUS | CRITICAL
+  occurredOn       DateTime          @db.Date
+  summary          String // ALL CAPS, one line
+  detail           String?
+  status           StaffBreachStatus @default(OPEN)
+  source           StaffBreachSource @default(ADMIN) // stamped by the route
+  reportedById     String?
+  // Optional correction training handed to the person at record time.
+  linkedGuideId    String?
+  acknowledgedAt   DateTime?
+  acknowledgedById String?
+  resolvedById     String?
+  resolvedAt       DateTime?
+  resolutionNote   String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  deletedAt        DateTime?
+
+  venue          Venue  @relation(fields: [venueId], references: [id])
+  staff          Staff  @relation("StaffBreachSubject", fields: [staffId], references: [id])
+  reportedBy     Staff? @relation("StaffBreachReportedBy", fields: [reportedById], references: [id])
+  acknowledgedBy Staff? @relation("StaffBreachAcknowledgedBy", fields: [acknowledgedById], references: [id])
+  resolvedBy     Staff? @relation("StaffBreachResolvedBy", fields: [resolvedById], references: [id])
+  linkedGuide    Guide? @relation(fields: [linkedGuideId], references: [id])
+
+  @@index([venueId, status])
+  @@index([staffId, occurredOn])
+  @@index([staffId, status])
+  @@index([staffId, acknowledgedAt])
+}
+
+// A venue-defined licence / certificate CATALOGUE entry (e.g. "NZ MANAGERS
+// CERTIFICATE", "LCQ", "FOOD SAFETY CERTIFICATE"). Plain labels only — the app
+// never implies it verifies legal compliance. `category` is a registry key in
+// apps/web/lib/licences.ts (ALCOHOL | FOOD_SAFETY | OTHER), so a new category
+// is a library entry, not a migration. Name is stored ALL CAPS.
+model LicenceType {
+  id               String   @id @default(uuid())
+  venueId          String
+  name             String // ALL CAPS
+  category         String   @default("ALCOHOL")
+  issuingAuthority String?
+  requiresExpiry   Boolean  @default(true)
+  reminderDays     Int      @default(30) // EXPIRING window before expiresOn
+  isActive         Boolean  @default(true)
+  sortOrder        Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  deletedAt        DateTime?
+
+  venue    Venue          @relation(fields: [venueId], references: [id])
+  licences StaffLicence[]
+
+  @@index([venueId, category])
+  @@index([venueId, isActive])
+}
+
+// One row per issued certificate. A renewal is a NEW row (never an overwrite),
+// so the register keeps its history; the current licence is the live row with
+// the latest expiresOn. `expiresOn` null = never expires (type.requiresExpiry
+// false). `filePath` is a storage-relative path under UPLOAD_PATH — the
+// certificate is served only by the session-gated file route, never through the
+// public /api/upload helper.
+model StaffLicence {
+  id            String    @id @default(uuid())
+  venueId       String // the venue that recorded it (writes are scoped there)
+  staffId       String
+  licenceTypeId String
+  licenceNumber String?
+  issuedOn      DateTime? @db.Date
+  expiresOn     DateTime? @db.Date
+  filePath      String?
+  fileName      String?
+  notes         String?
+  verifiedById  String?
+  verifiedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  venue       Venue       @relation(fields: [venueId], references: [id])
+  staff       Staff       @relation("StaffLicenceSubject", fields: [staffId], references: [id])
+  licenceType LicenceType @relation(fields: [licenceTypeId], references: [id])
+  verifiedBy  Staff?      @relation("LicenceVerifiedBy", fields: [verifiedById], references: [id])
+  managerChanges DutyManagerChange[]
+
+  @@index([venueId, expiresOn])
+  @@index([staffId, licenceTypeId])
+  @@index([licenceTypeId])
+}
+
+// Venue-wide liquor licence (#431) - Sale and Supply of Alcohol Act 2012
+// types (ON-LICENCE / OFF-LICENCE / CLUB LICENCE / SPECIAL LICENCE) stored as
+// the exact uppercase label in `licenceType` (string key, no enum). One row per
+// issued/renewed licence; a renewal is a NEW row, never an overwrite. Visible
+// and writable only at the recording venue (not person-shared). `expiresOn`
+// null = NO_EXPIRY. `filePath` is a storage-relative path under UPLOAD_PATH,
+// served only by the session-gated file route (never /api/upload).
+model VenueLicence {
+  id              String    @id @default(uuid())
+  venueId         String
+  licenceType     String
+  licenceNumber   String?
+  licenseeName    String?
+  premisesName    String?
+  premisesAddress String?
+  issuedOn        DateTime? @db.Date
+  expiresOn       DateTime? @db.Date
+  filePath        String?
+  fileName        String?
+  notes           String?
+  verifiedById    String?
+  verifiedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  venue      Venue  @relation(fields: [venueId], references: [id])
+  verifiedBy Staff? @relation("VenueLicenceVerifiedBy", fields: [verifiedById], references: [id])
+
+  @@index([venueId, expiresOn])
+  @@index([venueId, licenceType])
+}
+
+// ── DUTY MANAGER CHANGE NOTICES (#418 Phase 1) ──
+
+// The four Notice of Management Change sections (Sale and Supply of Alcohol
+// Act 2012 s.231): new certificate holder, temporary manager (s.229), acting
+// manager (s.230) and termination/cancellation of appointment.
+enum DutyManagerChangeKind {
+  NEW_CERTIFICATE_HOLDER
+  TEMPORARY_MANAGER
+  ACTING_MANAGER
+  TERMINATION
+}
+
+// Who a management-change notice must be forwarded to.
+enum ManagerChangeRecipient {
+  DLC
+  POLICE
+}
+
+// One duty manager appointment/transition event at a licensed venue. The
+// change event drives the notification workflow, the 2-working-day deadline
+// (effectiveFrom + 2 working days skipping weekends and PublicHoliday rows)
+// and the Phase 3 calendar lane. A renewal/transition is a NEW row; history is
+// never overwritten. "Still employed as duty manager" is derived from these
+// events (the latest live TERMINATION closes the appointment), not a Staff flag.
+//
+// `dateOfBirth` and `residentialAddress` are server-only: stored for the
+// council notice form, omitted from list payloads/logs, and returned only by
+// the edit-gated detail endpoint. `certificateNumber`/`certificateExpiry` are a
+// snapshot of what was recorded at the time (`licenceId` optionally links the
+// manager's StaffLicence row).
+model DutyManagerChange {
+  id                 String                 @id @default(uuid())
+  venueId            String
+  staffId            String
+  kind               DutyManagerChangeKind
+  effectiveFrom      DateTime               @db.Date
+  effectiveTo        DateTime?              @db.Date
+  replacedStaffId    String?
+  replacesName       String?
+  reason             String?
+  licenceId          String?
+  certificateNumber  String?
+  certificateExpiry  DateTime?              @db.Date
+  dateOfBirth        DateTime?              @db.Date
+  residentialAddress String?
+  notes              String?
+  recordedById       String
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
+  deletedAt          DateTime?
+
+  venue         Venue                     @relation(fields: [venueId], references: [id])
+  staff         Staff                     @relation("DutyManagerChangeStaff", fields: [staffId], references: [id])
+  replacedStaff Staff?                    @relation("DutyManagerChangeReplaced", fields: [replacedStaffId], references: [id])
+  recordedBy    Staff                     @relation("DutyManagerChangeRecordedBy", fields: [recordedById], references: [id])
+  licence       StaffLicence?             @relation(fields: [licenceId], references: [id])
+  notifications ManagerChangeNotification[]
+
+  @@index([venueId, effectiveFrom])
+  @@index([staffId])
+}
+
+// Per-change notification record for the DLC (council) and NZ Police. One row
+// per recipient; the unique pair spans soft-deleted rows so re-notifying
+// revives the same row (the MenuItemVenue/AvailabilityComment pattern).
+// `notifiedAt` null = not yet notified.
+model ManagerChangeNotification {
+  id           String                 @id @default(uuid())
+  changeId     String
+  recipient    ManagerChangeRecipient
+  notifiedAt   DateTime?
+  notifiedById String?
+  method       String?
+  reference    String?
+  note         String?
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+  deletedAt    DateTime?
+
+  change     DutyManagerChange @relation(fields: [changeId], references: [id])
+  notifiedBy Staff?             @relation("ManagerChangeNotifiedBy", fields: [notifiedById], references: [id])
+
+  @@unique([changeId, recipient])
+  @@index([changeId])
+}
+
 model Task {
   id                String         @id @default(uuid())
   title             String
@@ -528,6 +1342,9 @@ model Task {
   monthlyDay        Int? // MONTHLY + SPECIFIC_DAY: day of month (1-31, clamped)
   isActive          Boolean        @default(true)
   sortOrder         Int            @default(0)
+  // --- Linked subtasks (max depth 1; a parent stays a normal task) ---
+  parentTaskId      String?
+  subtaskOrder      Int            @default(0)
   // One-off / side-work task
   isOneOff          Boolean        @default(false) // ad-hoc task (not recurring)
   dueDate           DateTime?      @db.Date // must be completed by this date
@@ -551,6 +1368,10 @@ model Task {
   readingMax        Float?
   criticalMin       Float?
   criticalMax       Float?
+  // --- Threads (#145 Wave B) ---
+  isThread          Boolean        @default(false) // comments + sign-off on the task
+  threadClosedAt    DateTime?
+  threadClosedById  String? // Staff id of the person who signed off (no relation, like ShiftNote.authorId)
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
   deletedAt         DateTime?
@@ -558,9 +1379,12 @@ model Task {
   venue            Venue                  @relation(fields: [venueId], references: [id])
   department       Department?            @relation(fields: [departmentId], references: [id])
   section          Section?               @relation(fields: [sectionId], references: [id])
+  parent           Task?                  @relation("TaskSubtasks", fields: [parentTaskId], references: [id])
+  subtasks         Task[]                 @relation("TaskSubtasks")
   linkedItem       InventoryItem?         @relation("TaskLinkedItem", fields: [linkedItemId], references: [id])
   taskCompletions  TaskCompletion[]
   progress         TaskProgress?
+  pushes           TaskPush[]
   hsAlerts         HsAlert[]
   trainingSteps    TrainingStep[]         @relation("StepLinkedTask")
   stepTasks        StepTask[]
@@ -571,6 +1395,28 @@ model Task {
   followUps        FollowUp[]
   moduleTasks      ModuleTask[]
   sections         TaskSection[]
+  comments         TaskComment[]
+  meetingAction    MeetingAction?
+
+  @@index([parentTaskId])
+}
+
+// A comment in a task thread (#145 Wave B). Soft-delete only; photos live as
+// uploaded URLs (same shape as GuideStep.imageUrls).
+model TaskComment {
+  id        String   @id @default(uuid())
+  taskId    String
+  staffId   String
+  body      String
+  imageUrls String[] @default([])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
+
+  task  Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  staff Staff @relation(fields: [staffId], references: [id])
+
+  @@index([taskId, createdAt])
 }
 
 model TaskCompletion {
@@ -584,14 +1430,24 @@ model TaskCompletion {
   // What actually happened. Only DONE counts as complete in progress metrics;
   // NOT_REQUIRED / DID_NOT_COMPLETE still settle the task for the day.
   outcome       TaskOutcome   @default(DONE)
+  // Set when a row was written by the bulk "mark group NOT REQUIRED" action.
+  // Every row from one action shares one id, so REOPEN GROUP can retract
+  // exactly those rows and never a normally-completed task. Null = not bulk.
+  groupActionId String?
   // READING completions: the recorded measurement + pass verdict (denormalised).
   value         Float?
   valueStatus   ReadingVerdict @default(NA)
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
+  // Undo audit. A retracted completion is soft-deleted so it stays in history
+  // but no longer counts for any live metric/list.
+  deletedAt     DateTime?
+  undoneById    String?
+  undoneAt      DateTime?
 
-  task  Task  @relation(fields: [taskId], references: [id])
-  staff Staff @relation(fields: [staffId], references: [id])
+  task    Task  @relation(fields: [taskId], references: [id])
+  staff   Staff @relation(fields: [staffId], references: [id])
+  undoneBy Staff? @relation("TaskCompletionUndoneBy", fields: [undoneById], references: [id])
 }
 
 // The current in-progress state of a task. One row per task (shared across the
@@ -599,16 +1455,54 @@ model TaskCompletion {
 // across refreshes and day rollovers; a terminal outcome deletes it in the same
 // transaction as the completion.
 model TaskProgress {
-  id        String      @id @default(uuid())
-  taskId    String      @unique
-  staffId   String
-  note      String?
-  outcome   TaskOutcome @default(PARTIAL)
-  createdAt DateTime    @default(now())
-  updatedAt DateTime    @updatedAt
+  id           String      @id @default(uuid())
+  taskId       String      @unique
+  staffId      String
+  note         String?
+  outcome      TaskOutcome @default(PARTIAL)
+  // Venue-local day the partial was reported. Null = legacy row, treated stale
+  // for a today-only list; a multi-day list keeps it live regardless.
+  progressDate DateTime?   @db.Date
+  // FINISH TOMORROW (#143) — the day a deliberate push revives the task. A
+  // future date hides the task from today's floor list without settling it; no
+  // TaskCompletion / follow-up / report row is written for a push.
+  pushedToDate DateTime?   @db.Date
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
 
   task  Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
   staff Staff @relation(fields: [staffId], references: [id])
+}
+
+// A deliberate "finish tomorrow" push (#143). The audit row is append-only
+// (soft delete only) so a repeat-push streak can alert managers, and because a
+// push must never look like a completion: no completion, follow-up, report or
+// section-work row is written. `fromDate` is the venue-local day the push was
+// made, `toDate` the day the task returns.
+model TaskPush {
+  id        String    @id @default(uuid())
+  taskId    String
+  staffId   String
+  venueId   String
+  fromDate  DateTime  @db.Date
+  toDate    DateTime  @db.Date
+  note      String?
+  // True when THIS push is what created the shared TaskProgress row. Undo then
+  // removes the row; when an earlier PARTIAL already existed it is kept (only
+  // `pushedToDate` is cleared).
+  createdProgress Boolean @default(false)
+  // Set when this push (or the streak it belongs to) raised the manager alert.
+  alertedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  task  Task  @relation(fields: [taskId], references: [id])
+  staff Staff @relation(fields: [staffId], references: [id])
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([taskId, fromDate])
+  @@index([venueId, createdAt])
 }
 
 // A Food Health & Safety alert — raised automatically when a reading is
@@ -620,6 +1514,7 @@ model HsAlert {
   venueId         String
   taskId          String? // the reading task that raised it (null for delivery-only alerts)
   deliveryItemId  String? // the failed delivery line (when kind = DELIVERY_TEMP)
+  recordId        String? // the failed food-safety record (when kind = RECORD_FAIL, #398)
   severity        HsSeverity    @default(WARNING)
   kind            HsAlertKind   @default(OUT_OF_RANGE)
   message         String
@@ -635,11 +1530,112 @@ model HsAlert {
   venue          Venue           @relation(fields: [venueId], references: [id])
   task           Task?           @relation(fields: [taskId], references: [id])
   deliveryItem   DeliveryItem?   @relation(fields: [deliveryItemId], references: [id])
+  record         FoodSafetyRecord? @relation(fields: [recordId], references: [id])
   resolvedBy     Staff?          @relation(fields: [resolvedById], references: [id])
 
   @@index([venueId])
   @@index([taskId])
   @@index([status])
+  @@index([recordId])
+}
+
+// One digital SSS record blank (#398). The generic columns hold the common
+// facts (date, result, links, temperature); type-specific fields live in `data`
+// validated by the pure catalogue in `lib/food-safety-records.ts`. `result` is
+// computed on save and stored so later limit edits never rewrite history.
+model FoodSafetyRecord {
+  id              String               @id @default(uuid())
+  venueId         String
+  type            FoodSafetyRecordType
+  recordDate      DateTime             @db.Date
+  recordTime      String?
+  title           String?
+  summary         String?
+  result          ReadingVerdict       @default(NA)
+  isProof         Boolean              @default(false)
+  notes           String?
+  data            Json?
+  recordedById    String?
+  recordedByName  String?
+  methodId        String?
+  supplierId      String?
+  deliveryId      String?
+  staffId         String?
+  menuItemId      String?
+  inventoryItemId String?
+  temperatureC    Float?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+  deletedAt       DateTime?
+
+  venue         Venue             @relation(fields: [venueId], references: [id])
+  method        FoodSafetyMethod? @relation(fields: [methodId], references: [id])
+  supplier      Supplier?         @relation(fields: [supplierId], references: [id])
+  delivery      Delivery?         @relation(fields: [deliveryId], references: [id])
+  staff         Staff?            @relation("FoodSafetyRecordStaff", fields: [staffId], references: [id])
+  menuItem      MenuItem?         @relation(fields: [menuItemId], references: [id])
+  inventoryItem InventoryItem?    @relation(fields: [inventoryItemId], references: [id])
+  alerts        HsAlert[]
+
+  @@index([venueId, recordDate])
+  @@index([venueId, type])
+  @@index([methodId])
+}
+
+// A proven method attached to a dish (#398). Proof status is computed on read
+// from the linked FoodSafetyRecord rows (`isProof` runs + weekly batch checks).
+model FoodSafetyMethod {
+  id           String                @id @default(uuid())
+  venueId      String
+  name         String
+  methodType   FoodSafetyMethodType
+  description  String?
+  menuItemId   String?
+  menuItemName String?
+  recipeId     String?
+  isActive     Boolean               @default(true)
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+  deletedAt    DateTime?
+
+  venue    Venue              @relation(fields: [venueId], references: [id])
+  menuItem MenuItem?          @relation(fields: [menuItemId], references: [id])
+  recipe   Recipe?            @relation(fields: [recipeId], references: [id])
+  records  FoodSafetyRecord[]
+
+  @@index([venueId, isActive])
+  @@index([menuItemId])
+}
+
+// A supplier certificate / registration document (#398). Files live privately
+// under UPLOAD_PATH/supplier-certificates/<venueId>/<id>/ and are served only
+// by the session-gated file route; `sourceUrl` records an MPI register link.
+model SupplierCertificate {
+  id           String                  @id @default(uuid())
+  venueId      String
+  supplierId   String
+  kind         SupplierCertificateKind @default(FOOD_REGISTRATION)
+  title        String
+  reference    String?
+  issuedOn     DateTime?               @db.Date
+  expiresOn    DateTime?               @db.Date
+  reminderDays Int                     @default(30)
+  filePath     String?
+  fileName     String?
+  sourceUrl    String?
+  notes        String?
+  verifiedById String?
+  verifiedAt   DateTime?
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+  deletedAt    DateTime?
+
+  venue      Venue    @relation(fields: [venueId], references: [id])
+  supplier   Supplier @relation(fields: [supplierId], references: [id])
+  verifiedBy Staff?   @relation("SupplierCertificateVerifiedBy", fields: [verifiedById], references: [id])
+
+  @@index([venueId, expiresOn])
+  @@index([supplierId])
 }
 
 // An incoming supplier delivery — the H&S receipt record. Products arrive with
@@ -655,7 +1651,13 @@ model Delivery {
   vehicleTemp   Float?
   vehicleVerdict ReadingVerdict @default(NA)
   invoiceRef    String?
+  purchaseOrderId String?
+  invoiceId     String?
   notes         String?
+  // Private H&S evidence photos (storage-relative paths under
+  // delivery-captures/). Copied from a DeliveryCapture at completion; served
+  // only by the session-gated delivery photo routes, never /api/upload.
+  photoUrls     String[] @default([])
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
   deletedAt     DateTime?
@@ -663,10 +1665,16 @@ model Delivery {
   venue       Venue           @relation(fields: [venueId], references: [id])
   supplier    Supplier?       @relation(fields: [supplierId], references: [id])
   receivedBy  Staff?          @relation(fields: [receivedById], references: [id])
+  purchaseOrder PurchaseOrder?  @relation(fields: [purchaseOrderId], references: [id])
+  invoice       SupplierInvoice? @relation(fields: [invoiceId], references: [id])
   items       DeliveryItem[]
+  captures    DeliveryCapture[]
+  foodSafetyRecords FoodSafetyRecord[]
 
   @@index([venueId])
   @@index([supplierId])
+  @@index([purchaseOrderId])
+  @@index([invoiceId])
 }
 
 model DeliveryItem {
@@ -681,16 +1689,62 @@ model DeliveryItem {
   verdict           ReadingVerdict      @default(NA)
   disposition       DeliveryDisposition @default(ACCEPTED)
   note              String?
+  purchaseOrderLineId String?
   createdAt         DateTime            @default(now())
   updatedAt         DateTime            @updatedAt
   deletedAt         DateTime?
 
   delivery      Delivery       @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
   inventoryItem InventoryItem  @relation(fields: [inventoryItemId], references: [id])
+  purchaseOrderLine PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id])
+  invoiceLines  SupplierInvoiceLine[]
   alerts        HsAlert[]
 
   @@index([deliveryId])
   @@index([inventoryItemId])
+  @@index([purchaseOrderLineId])
+}
+
+// A worker's photo-only goods-in log (#316). The photos are the delivery
+// docket/packing slip; a manager completes the normal Delivery later, which
+// copies the photos onto the receipt as H&S evidence. A capture on its own
+// never creates a temperature, verdict, Delivery or HsAlert — it is only a
+// PENDING reminder in Compliance → DELIVERIES.
+model DeliveryCapture {
+  id           String                @id @default(uuid())
+  venueId      String
+  staffId      String
+  capturedAt   DateTime              @default(now())
+  supplierId   String?
+  supplierName String? // snapshot / free-text label when no supplier row matched
+  note         String?
+  // Storage-relative paths under delivery-captures/<venueId>/<date>/. Private:
+  // served only by the session-gated photo routes, never /api/upload.
+  photoUrls    String[]              @default([])
+  status       DeliveryCaptureStatus @default(PENDING)
+  deliveryId   String?
+  reviewedById String?
+  reviewedAt   DateTime?
+  reviewNote   String?
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+  deletedAt    DateTime?
+
+  venue      Venue     @relation(fields: [venueId], references: [id])
+  staff      Staff     @relation("DeliveryCaptureStaff", fields: [staffId], references: [id])
+  supplier   Supplier? @relation(fields: [supplierId], references: [id])
+  delivery   Delivery? @relation(fields: [deliveryId], references: [id])
+  reviewedBy Staff?    @relation("DeliveryCaptureReviewedBy", fields: [reviewedById], references: [id])
+
+  @@index([venueId, status])
+  @@index([staffId, capturedAt])
+  @@index([deliveryId])
+}
+
+enum DeliveryCaptureStatus {
+  PENDING
+  COMPLETED
+  DISMISSED
 }
 
 model QRCode {
@@ -909,15 +1963,99 @@ model Notice {
   endsAt       DateTime? // active-window end (null = no expiry)
   isActive     Boolean        @default(true)
   createdById  String?
+  // Set when this notice is the in-app face of a staff event. The RSVP on the
+  // event is the acknowledgement, so staff-event notices set requiresAck false.
+  staffEventId String?        @unique
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
   deletedAt    DateTime?
 
   venue      Venue       @relation(fields: [venueId], references: [id])
   department Department? @relation(fields: [departmentId], references: [id])
+  staffEvent StaffEvent? @relation("StaffEventNotice", fields: [staffEventId], references: [id])
   acks       NoticeAck[]
   // Who a notice targets. Empty = whole venue (like departmentId null).
   audiences  NoticeAudience[]
+  // Individual recipients. Unlike audiences these are per-person targeting, so a
+  // notice with recipients is NOT whole-venue even when it has no audiences.
+  recipients NoticeRecipient[]
+  weatherAlerts WeatherAlert[]
+  calendarNotification CalendarNotification?
+}
+
+// --- STAFF ATTENDANCE EVENTS ---
+//
+// A manager-created staff event: a staff get-together, training session or
+// briefing. It is NOT a Shift/OpenShift and accepting never changes the roster.
+// Publishing creates one linked Notice (so it reaches the existing Notices
+// area) and materialises one StaffEventInvite per targeted active staff member.
+model StaffEvent {
+  id                    String            @id @default(uuid())
+  venueId               String
+  title                 String // ALL CAPS
+  description           String?
+  location              String?
+  startsAt              DateTime
+  endsAt                DateTime?
+  allDay                Boolean           @default(false)
+  attendanceRequired    Boolean           @default(false)
+  allowMaybe            Boolean           @default(false)
+  requireDeclineReason  Boolean           @default(false)
+  responseDeadline      DateTime?
+  notes                 String? // dress code, what to bring
+  status                StaffEventStatus  @default(DRAFT)
+  createdById           String?
+  reminderSentAt        DateTime?
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+  deletedAt             DateTime?
+
+  venue     Venue                @relation(fields: [venueId], references: [id])
+  createdBy Staff?               @relation("StaffEventCreatedBy", fields: [createdById], references: [id])
+  notice    Notice?              @relation("StaffEventNotice")
+  audiences StaffEventAudience[]
+  invites   StaffEventInvite[]
+
+  @@index([venueId, startsAt])
+  @@index([status])
+}
+
+// Who a staff event targets (mirrors GuideAudience / NoticeAudience). Empty
+// audiences + no invite rows means the whole venue.
+model StaffEventAudience {
+  id           String       @id @default(uuid())
+  staffEventId String
+  kind         AudienceKind
+  targetId     String
+  createdAt    DateTime     @default(now())
+
+  staffEvent StaffEvent @relation(fields: [staffEventId], references: [id], onDelete: Cascade)
+
+  @@unique([staffEventId, kind, targetId])
+  @@index([staffEventId])
+}
+
+// One per invited person. Materialised when the event is published/created so
+// attendance is a single indexed read and an explicit-staff invite survives a
+// narrow audience.
+model StaffEventInvite {
+  id             String             @id @default(uuid())
+  staffEventId   String
+  staffId        String
+  response       StaffEventResponse @default(PENDING)
+  respondedAt    DateTime?
+  reason         String? // decline reason (required only when the event says so)
+  reminderSentAt DateTime?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  deletedAt      DateTime?
+
+  staffEvent StaffEvent @relation(fields: [staffEventId], references: [id], onDelete: Cascade)
+  staff      Staff      @relation(fields: [staffId], references: [id])
+
+  @@unique([staffEventId, staffId])
+  @@index([staffId])
+  @@index([staffEventId, response])
 }
 
 // A notice audience — mirrors GuideAudience (kind + polymorphic targetId). Lets
@@ -945,6 +2083,180 @@ model NoticeAck {
   staff  Staff  @relation(fields: [staffId], references: [id])
 
   @@unique([noticeId, staffId])
+}
+
+// One person a notice is delivered to. Audiences (department/section/position)
+// describe a group; a recipient names exactly one person — the only way to reach
+// someone a guide applies to only via an individual assignment.
+model NoticeRecipient {
+  id        String   @id @default(uuid())
+  noticeId  String
+  staffId   String
+  createdAt DateTime @default(now())
+
+  notice Notice @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+  staff  Staff  @relation(fields: [staffId], references: [id])
+
+  @@unique([noticeId, staffId])
+  @@index([staffId])
+}
+
+// --- CALENDAR NOTIFICATIONS (#269 Phase 1) ---
+//
+// A dated, targeted calendar placement over a Notice. The Notice owns the
+// title/body/targeting/ack; this wrapper owns the kind, displayed date range,
+// recurrence, location and visibility. It is deliberately not a CalendarEvent:
+// a notification must never appear as a booking in space availability, open
+// shifts, the checklist event picker or the worker floor plan.
+enum CalendarVisibility {
+  EVERYONE
+  MANAGERS
+  ADMIN
+}
+
+model CalendarNotification {
+  id             String             @id @default(uuid())
+  venueId        String
+  noticeId       String             @unique
+  kind           String             @default("NOTICE") // library key: ACCESS_CLOSURE | ACTIVATION | NOTICE
+  startsAt       DateTime
+  endsAt         DateTime? // null = open-ended single occurrence
+  allDay         Boolean            @default(false)
+  location       String?
+  visibility     CalendarVisibility @default(EVERYONE)
+  recurrenceRule String? // RRULE subset; null = one-off
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  deletedAt      DateTime?
+
+  venue  Venue  @relation(fields: [venueId], references: [id])
+  notice Notice @relation(fields: [noticeId], references: [id])
+
+  @@index([venueId, startsAt])
+}
+
+// --- MANAGER MEETINGS (#269 Phase 2) ---
+//
+// A manager meeting is separate from StaffEvent (an invitation with RSVP and a
+// linked notice) and from Event/BEO (a customer event with a pipeline). It owns
+// agenda blocks, an attendee list with present/absent, minutes and action items.
+// Metrics are snapshotted into a METRICS block, never live-bound, so a historic
+// meeting stays reproducible.
+enum MeetingStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+}
+
+enum MeetingActionStatus {
+  OPEN
+  DONE
+}
+
+model ManagerMeeting {
+  id          String        @id @default(uuid())
+  venueId     String
+  title       String
+  description String?
+  location    String?
+  startsAt    DateTime
+  endsAt      DateTime?
+  allDay      Boolean       @default(false)
+  status      MeetingStatus @default(SCHEDULED)
+  templateId  String?
+  minutes     String? // sanitised rich text
+  createdById String?
+  completedAt DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  deletedAt   DateTime?
+
+  venue     Venue            @relation(fields: [venueId], references: [id])
+  template  MeetingTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  createdBy Staff?           @relation("MeetingCreatedBy", fields: [createdById], references: [id])
+  blocks    MeetingBlock[]
+  attendees MeetingAttendee[]
+  actions   MeetingAction[]
+
+  @@index([venueId, startsAt])
+}
+
+model MeetingAttendee {
+  id        String    @id @default(uuid())
+  meetingId String
+  staffId   String
+  present   Boolean? // null = not yet recorded
+  note      String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  meeting ManagerMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  staff   Staff          @relation(fields: [staffId], references: [id])
+
+  @@unique([meetingId, staffId])
+}
+
+// One agenda block. `type` is a library key in lib/meeting-blocks.ts, so a new
+// block type is a code change, not a migration (the BeoBlock pattern).
+model MeetingBlock {
+  id        String    @id @default(uuid())
+  meetingId String
+  type      String
+  title     String?
+  config    Json      @default("{}")
+  sortOrder Int       @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  meeting ManagerMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+
+  @@index([meetingId])
+}
+
+model MeetingTemplate {
+  id                     String    @id @default(uuid())
+  venueId                String? // null = built-in
+  isBuiltIn              Boolean   @default(false)
+  name                   String
+  description            String?
+  blocks                 Json      @default("[]") // [{ type, title, config }]
+  defaultAttendees       Json? // { audiences: [{ kind, targetId }], staffIds: [] }
+  defaultDurationMinutes Int?
+  isActive               Boolean   @default(true)
+  sortOrder              Int       @default(0)
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+  deletedAt              DateTime?
+
+  venue    Venue?           @relation(fields: [venueId], references: [id])
+  meetings ManagerMeeting[]
+
+  @@index([venueId])
+}
+
+model MeetingAction {
+  id           String              @id @default(uuid())
+  meetingId    String
+  venueId      String
+  text         String
+  ownerStaffId String?
+  ownerName    String? // snapshot so minutes survive a purged person
+  dueDate      DateTime?           @db.Date
+  status       MeetingActionStatus @default(OPEN)
+  completedAt  DateTime?
+  taskId       String?             @unique
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  deletedAt    DateTime?
+
+  meeting ManagerMeeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  venue   Venue          @relation(fields: [venueId], references: [id])
+  owner   Staff?         @relation("MeetingActionOwner", fields: [ownerStaffId], references: [id])
+  task    Task?          @relation(fields: [taskId], references: [id])
+
+  @@index([meetingId])
 }
 
 // --- CALENDAR: roster + time off ---
@@ -982,6 +2294,74 @@ model Shift {
   @@index([calendarEventId])
 }
 
+// A reusable weekly roster template. Captures a week's shifts normalised to
+// Monday-Sunday day indexes so it can be re-applied to any other week. Staff
+// and position ids are stored as plain strings: a purged person degrades to a
+// reported skip at apply time rather than blocking the template.
+model RosterTemplate {
+  id        String    @id @default(uuid())
+  venueId   String
+  name      String
+  notes     String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  venue  Venue                 @relation(fields: [venueId], references: [id])
+  shifts RosterTemplateShift[]
+
+  @@index([venueId])
+  @@index([venueId, name])
+}
+
+// One shift inside a RosterTemplate. `dayIndex` is 0 = Monday … 6 = Sunday.
+model RosterTemplateShift {
+  id           String   @id @default(uuid())
+  templateId   String
+  staffId      String
+  positionId   String?
+  dayIndex     Int
+  startTime    String // "HH:mm"
+  endTime      String // "HH:mm"
+  breakMinutes Int      @default(0)
+  colour       String?
+  tag          String?
+  note         String?
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  deletedAt    DateTime?
+
+  template RosterTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@index([templateId])
+}
+
+// A reusable shift preset: role + time window + headcount. Placing one on a
+// chosen day creates the matching DRAFT shifts for the selected staff.
+model RosterSlot {
+  id           String   @id @default(uuid())
+  venueId      String
+  name         String
+  positionId   String?
+  startTime    String // "HH:mm"
+  endTime      String // "HH:mm"
+  breakMinutes Int      @default(0)
+  headcount    Int      @default(1)
+  colour       String?
+  tag          String?
+  isActive     Boolean  @default(true)
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  deletedAt    DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId])
+  @@index([venueId, sortOrder])
+}
+
 // A physical space in the venue — "MEETING ROOM 1", "FUNCTION ROOM". Created in
 // Venue Setup, it exists whether or not it has a calendar: zero or more
 // CalendarFeeds attach to it (CalendarFeed.areaId), a floor plan auto-points
@@ -993,7 +2373,10 @@ model Area {
   name        String // ALL CAPS
   colour      String?
   floorPlanId String?
-  capacity    Int? // soft max pax — the event form warns when exceeded
+  capacity    Int? // soft max pax - the event form warns when exceeded
+  // iVvy function-space id (#233). Maps an iVvy room to this HHH Area for the
+  // room-scoped read-only sync. Null = not mapped.
+  ivvySpaceId Int?
   sortOrder   Int      @default(0)
   isActive    Boolean  @default(true)
   notes       String?
@@ -1001,13 +2384,69 @@ model Area {
   updatedAt   DateTime @updatedAt
   deletedAt   DateTime?
 
-  venue     Venue           @relation(fields: [venueId], references: [id])
-  floorPlan FloorPlan?      @relation(fields: [floorPlanId], references: [id])
-  feeds     CalendarFeed[]
-  events    CalendarEvent[]
+    venue     Venue           @relation(fields: [venueId], references: [id])
+    floorPlan FloorPlan?      @relation(fields: [floorPlanId], references: [id])
+    feeds     CalendarFeed[]
+    events    CalendarEvent[]
+    setups    FloorPlanSetup[]
+    // Room sharing (#189). `venueId` above is still the owner; these rows add
+    // the venues the room is shared with (and an owner row for uniform reads).
+    venueLinks AreaVenue[]
+    bookings   Booking[]
+    beoEvents  Event[]
+    // Deck/weather rules scoped to this room (#234).
+    weatherRules WeatherRule[]
+    // Combined rooms (#304). A component may belong to several combinations;
+    // one level only, so a combination can never itself be a component.
+    components         AreaCombinationItem[] @relation("AreaCombinationComponents")
+    partOfCombinations AreaCombinationItem[] @relation("AreaCombinationParent")
 
   @@index([venueId])
   @@index([venueId, sortOrder])
+  @@unique([venueId, ivvySpaceId])
+}
+
+// A combined room (#304): a normal Area composed of two or more component
+// rooms. One level only — a combined area can never itself be a component.
+// A component may belong to several combinations. Links are soft-deleted, so
+// the unique key spans deleted rows and a re-add must revive the row.
+model AreaCombinationItem {
+  id                String    @id @default(uuid())
+  combinationAreaId String
+  componentAreaId   String
+  sortOrder         Int       @default(0)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  deletedAt         DateTime?
+
+  combinationArea Area @relation("AreaCombinationComponents", fields: [combinationAreaId], references: [id], onDelete: Cascade)
+  componentArea   Area @relation("AreaCombinationParent", fields: [componentAreaId], references: [id], onDelete: Cascade)
+
+  @@unique([combinationAreaId, componentAreaId])
+  @@index([componentAreaId])
+}
+
+// A venue a room (Area) is shared with. The Area's own `venueId` stays the
+// owner, so every existing single-venue read keeps working; reads that need
+// the union use `areaWhereForVenues()` in apps/web/lib/area-scope.ts.
+model AreaVenue {
+  id        String    @id @default(uuid())
+  areaId    String
+  venueId   String
+  isOwner   Boolean   @default(false)
+  // Incoming MUTE for a shared room (#322): the receiving venue hides the room
+  // without touching the owner's grant. Reviving sets it back to true.
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  area  Area  @relation(fields: [areaId], references: [id], onDelete: Cascade)
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([areaId, venueId])
+  @@index([venueId])
+  @@index([areaId])
 }
 
 // An event imported from an external calendar feed (Google Calendar / any iCal).
@@ -1046,11 +2485,54 @@ model CalendarEvent {
   staffing  EventStaffing[]
   openShifts OpenShift[]
   shifts    Shift[]
+  checklistEvents ChecklistEvent[]
+  roomClashes   RoomClash[]
 
   @@unique([venueId, source, uid])
   @@index([venueId, startsAt])
   @@index([feedId])
   @@index([areaId])
+}
+
+// One imported iVvy calendar row overlapping one live local booking/BEO (#306).
+// Detection never changes either side. `signature` fingerprints the compared
+// facts: an unchanged pair keeps its acknowledgement, a changed pair reopens,
+// a gone pair flips to RESOLVED (rows are never deleted). `venueId` is the HHH
+// venue whose calendar holds the IVVY row (the sync TARGET, not the credentials
+// source); the local record may belong to a venue it shares a room with.
+model RoomClash {
+  id                 String              @id @default(uuid())
+  venueId            String
+  ivvyEventId        String
+  ivvyKind           RoomClashKind
+  ivvyBookingId      Int? // parsed from the session uid; null = blockout
+  localKind          RoomClashLocalKind
+  localId            String
+  localVenueId       String? // owning venue (shared rooms can differ)
+  ivvyAreaId         String?
+  localAreaId        String?
+  startsAt           DateTime // iVvy window snapshot (venue wall clock, UTC parts)
+  endsAt             DateTime?
+  signature          String
+  status             RoomClashStatus     @default(OPEN)
+  detectedAt         DateTime            @default(now()) // start of this occurrence
+  lastSeenAt         DateTime            @default(now())
+  acknowledgedAt     DateTime?
+  acknowledgedById   String? // plain Staff id (attribution only)
+  acknowledgedByName String?
+  resolvedAt         DateTime?
+  resolution         String?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  deletedAt          DateTime?
+
+  venue     Venue         @relation(fields: [venueId], references: [id], onDelete: Cascade)
+  ivvyEvent CalendarEvent @relation(fields: [ivvyEventId], references: [id], onDelete: Cascade)
+
+  @@unique([venueId, ivvyEventId, localKind, localId]) // spans soft-deleted rows; upsert revives
+  @@index([venueId, status])
+  @@index([ivvyEventId])
+  @@index([localKind, localId])
 }
 
 // A room's calendar feed — each event space has its own Google/iCal feed, so
@@ -1069,6 +2551,9 @@ model CalendarFeed {
   isActive     Boolean        @default(true)
   lastSyncedAt DateTime?
   notes        String?
+  // A manager removed this feed's room (or deliberately left it unassigned).
+  // The boot area migration must never re-infer a room for it.
+  roomDismissed Boolean       @default(false)
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
   deletedAt    DateTime?
@@ -1183,19 +2668,35 @@ model Booking {
   contactName     String
   contactPhone    String?
   contactEmail    String?
+  // Deduped Customer record for the booking contact (#119). Set by the write
+  // paths (best-effort) and by the boot backfill; NULL means the booking sits
+  // in the UNLINKED BOOKINGS panel until a manager links it.
+  customerId      String?
   source          BookingSource @default(PHONE)
   status          BookingStatus @default(CONFIRMED)
   notes           String?
   calendarEventId String? // links to CalendarEvent for calendar display
   floorPlanSlug   String? // which floor plan layout this booking uses
   seatingSetupId  String? // FK to FloorPlanSetup for the generated table layout
+  areaId          String? // the room this booking occupies (#189)
   serviceId       String? // which dated Service this booking was made for
+  // Room occupancy override (#305). Every save re-runs the occupancy check;
+  // these stamps are a historical audit of an ADMIN override, never a licence
+  // for future saves. `occupancyOverrideById` is a plain Staff id (attribution
+  // only); the name is snapshotted so the record renders without a join.
+  occupancyOverrideAt       DateTime?
+  occupancyOverrideById     String?
+  occupancyOverrideByName   String?
+  occupancyOverrideReason   String?
+  occupancyOverrideBlockers Json?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
   deletedAt       DateTime?
 
   venue         Venue          @relation(fields: [venueId], references: [id])
+  customer      Customer?      @relation(fields: [customerId], references: [id])
   calendarEvent CalendarEvent? @relation(fields: [calendarEventId], references: [id])
+  area          Area?          @relation(fields: [areaId], references: [id], onDelete: SetNull)
   service       Service?       @relation(fields: [serviceId], references: [id])
   tables        BookingTable[]
   orders        WooOrder[]
@@ -1203,6 +2704,8 @@ model Booking {
 
   @@index([venueId, date])
   @@index([venueId])
+  @@index([areaId])
+  @@index([customerId])
 }
 
 model BookingTable {
@@ -1266,16 +2769,40 @@ model StaffAvailability {
   reviewNote    String? // manager's note on approve/decline
   reviewedById  String?
   reviewedAt    DateTime?
-  // Day-level lock. Set manually by a manager (via the day editor) or
-  // automatically when a manager approves a declaration / applies an edit
-  // request. Worker saves/clears touching a locked day become edit requests;
-  // admin writes skip locked days until they are unlocked. Notes stay editable.
+  // A worker's PENDING declaration overwrites the row in place. `previousState`
+  // snapshots the APPROVED day it replaced (windows + timeOff only) so a
+  // DECLINE can restore the day to the state immediately before the
+  // declaration. Cleared by any APPROVED write (approval, admin override).
+  previousState Json?
+  // When this day was last declined. A restored day keeps this stamp so the
+  // UI can show a "was declined" marker; a later write/approval clears it and
+  // the permanent record stays in the SYSTEM revert comment / history.
+  declinedAt    DateTime?
+  // Day-level lock. Stamped on a SINGLE-DAY approval / apply only; a series
+  // (or any multi-day write) is never locked, so its days stay protected by
+  // the weekly cut-off gate and the edit-request path instead. Can also be set
+  // manually by a manager via the day editor. Worker saves/clears touching a
+  // locked day become edit requests; admin writes skip locked days until they
+  // are unlocked. Notes stay editable.
   lockedAt      DateTime?
   lockedById    String?
   lockedReason  String?
+  // Operational marker that this APPROVED time-off day has been paid or logged
+  // in an external system (e.g. a contract-staff platform). NOT payroll — no
+  // amounts or pay codes; it is only the "still to process" reminder a manager
+  // clears. Stamped/cleared by the admin day PATCH and cleared automatically
+  // when the day's leave content changes. `leaveProcessedById` is a plain staff
+  // id (attribution only, like `lockedById`).
+  leaveProcessedAt   DateTime?
+  leaveProcessedById String?
+  leaveProcessedNote String?
   // Weekly series membership (materialised occurrences share this id).
-  seriesId      String?
-  seriesEndDate DateTime?          @db.Date // last occurrence; null = no end
+  seriesId        String?
+  // The date the series was declared to start. Survives a takeover that
+  // removes the first rows, so an ALL edit still expands from the true start
+  // (#264). Backfilled once from the earliest row per series.
+  seriesStartDate DateTime?        @db.Date
+  seriesEndDate   DateTime?        @db.Date // last occurrence; null = no end
   notes         String?
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
@@ -1287,6 +2814,30 @@ model StaffAvailability {
   @@unique([staffId, date])
   @@index([venueId, date])
   @@index([seriesId])
+}
+
+// Append-only audit of every day-level lock/unlock (#264 PR 2). The lock
+// columns on StaffAvailability say whether a day is locked NOW; this table keeps
+// who locked/unlocked it and why after an unlock clears those columns. Written
+// by the shared lock/unlock helpers so a writer cannot miss an event. Locks made
+// before this table existed have no events — the popup shows LOCKED SINCE.
+model AvailabilityLockEvent {
+  id        String                 @id @default(uuid())
+  venueId   String
+  staffId   String
+  date      DateTime               @db.Date
+  action    AvailabilityLockAction
+  actorId   String? // attribution only (a plain Staff id)
+  reason    String?
+  createdAt DateTime               @default(now())
+  updatedAt DateTime               @updatedAt
+  deletedAt DateTime?
+
+  staff Staff @relation(fields: [staffId], references: [id])
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId, date])
+  @@index([staffId, date])
 }
 
 // A worker's requested change to an APPROVED availability day or series. The
@@ -1315,6 +2866,31 @@ model AvailabilityEditRequest {
   @@index([staffId, date])
 }
 
+// Free-text comment history for one staff member's availability day. The
+// current/latest body is mirrored onto StaffAvailability.notes so the grids and
+// month cells keep their cheap read; every row remains for the full history.
+// `legacyRef` is set only by the idempotent backfill (old notes / review notes).
+model AvailabilityComment {
+  id        String                    @id @default(uuid())
+  venueId   String
+  staffId   String
+  date      DateTime                  @db.Date
+  seriesId  String?
+  body      String
+  source    AvailabilityCommentSource @default(WORKER_APP)
+  authorId  String?
+  legacyRef String?                   @unique
+  createdAt DateTime                  @default(now())
+  updatedAt DateTime                  @updatedAt
+  deletedAt DateTime?
+
+  staff Staff @relation(fields: [staffId], references: [id])
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([staffId, date])
+  @@index([venueId, date])
+}
+
 // ── TIME CLOCK + PAYROLL ──
 
 // A single clock-in/out session (one shift's worth of actual time).
@@ -1338,6 +2914,10 @@ model TimeClock {
   geoValid       Boolean        @default(true)
   note           String?
   source         ClockSource    @default(WORKER)
+  // Vendor identity for an imported committed SwiftPOS clock (#397):
+  // ClerkTimeClockTable.ClockingGUID (fallback ID). Unique per venue so a
+  // re-sync updates in place and never duplicates.
+  swiftPosClockId String?
   // --- Approval (only APPROVED sessions feed payroll) ---
   approvalStatus ApprovalStatus @default(PENDING)
   approvedById   String? // Staff id (no relation — mirrors ShiftNote.authorId)
@@ -1355,6 +2935,7 @@ model TimeClock {
   breaks         TimeClockBreak[]
   timeClockEdits TimeClockEdit[]
 
+  @@unique([venueId, swiftPosClockId])
   @@index([staffId, clockIn])
   @@index([venueId, clockIn])
   @@index([isActive])
@@ -1578,6 +3159,11 @@ model BudgetDay {
   budgetPeriodId String
   date           DateTime @db.Date
   isWorkingDay   Boolean  @default(true)
+  // Day context ("CHRISTMAS DAY — CLOSED", "PRIVATE FUNCTION") shown in the grid.
+  label          String?
+  // Durable per-day override (#295). null = automatic (weekday weight),
+  // a number (including 0) = pinned. Closed days always pin to null.
+  pinnedAmount   Float?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -1645,6 +3231,16 @@ model Checklist {
   // DONE is always allowed. A task can override these (Task.overrideOutcomes).
   allowedOutcomes       TaskOutcome[] @default([])
   requireOutcomeReason  Boolean       @default(false)
+  // SIDE WORK / MULTI-DAY — a PARTIAL stays live across days until a terminal
+  // outcome. Default false = today-only (a stale partial resets the next day).
+  multiDay       Boolean   @default(false)
+  // #143 — keep this list out of the day progress bar (e.g. side work).
+  excludeFromProgress Boolean @default(false)
+  // #143 — FINISH TOMORROW is offered for tasks in this list. A push writes no
+  // completion; after `pushAlertAfter` consecutive pushes on one task a pinned
+  // manager Notice is raised.
+  allowPushToTomorrow Boolean @default(false)
+  pushAlertAfter      Int     @default(3)
   sortOrder      Int       @default(0)
   isActive       Boolean   @default(true)
   createdAt      DateTime  @default(now())
@@ -1657,8 +3253,41 @@ model Checklist {
   tasks         ChecklistTask[]
   trainingSteps TrainingStep[]
   audiences     ChecklistAudience[]
+  schedules     ChecklistSchedule[]
+  events        ChecklistEvent[]
 
   @@index([venueId])
+}
+
+model ChecklistSchedule {
+  id          String    @id @default(uuid())
+  checklistId String
+  dayOfWeek   Int       // 0 = Sunday .. 6 = Saturday
+  fromTime    String    // "HH:mm"
+  toTime      String?   // "HH:mm"; null = open to end of day
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+  checklist   Checklist @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+
+  @@index([checklistId])
+}
+
+// Event activation — a list opens for the date/window of any linked calendar
+// event. Soft-deleting a link (deletedAt) removes it without losing history.
+model ChecklistEvent {
+  id              String        @id @default(uuid())
+  checklistId     String
+  calendarEventId String
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  deletedAt       DateTime?
+  checklist       Checklist     @relation(fields: [checklistId], references: [id], onDelete: Cascade)
+  calendarEvent   CalendarEvent @relation(fields: [calendarEventId], references: [id], onDelete: Cascade)
+
+  @@unique([checklistId, calendarEventId])
+  @@index([checklistId])
+  @@index([calendarEventId])
 }
 
 model ChecklistTask {
@@ -1666,6 +3295,11 @@ model ChecklistTask {
   checklistId String
   taskId      String
   sortOrder   Int      @default(0)
+  // Optional checklist-scoped group label (e.g. "OUTSIDE"). Tasks sharing a
+  // label can be marked NOT_REQUIRED together from the worker list. Null =
+  // ungrouped. The group belongs to this list, not the task, so the same task
+  // can sit ungrouped (or in another group) on a different checklist.
+  groupLabel  String?
   createdAt   DateTime @default(now())
 
   checklist Checklist @relation(fields: [checklistId], references: [id], onDelete: Cascade)
@@ -1774,11 +3408,15 @@ model StaffVenue {
   // Optional per-venue base rate (a person may be paid differently per site).
   hourlyRate Float?
   createdAt DateTime @default(now())
+  // Soft revoke (#322): a sharing revoke/removal never hard-deletes the row,
+  // and re-sharing revives it in place.
+  deletedAt DateTime?
 
   staff Staff @relation(fields: [staffId], references: [id], onDelete: Cascade)
   venue Venue @relation(fields: [venueId], references: [id], onDelete: Cascade)
 
   @@unique([staffId, venueId])
+  @@index([venueId])
 }
 
 // A job title — distinct from Section, which is a place. "DUTY MANAGER" spans
@@ -1961,6 +3599,10 @@ enum GuideType {
   // steps; its columns are admin-defined in `Guide.tableColumns`, its rows are
   // GuideTableRow. Still a normal Guide: folders, audiences, bible, PDF.
   PRODUCT_REFERENCE
+  // Supplier drop-off / delivery instructions. Reference-only (untracked); a
+  // Supplier points at one via `Supplier.dropOffGuideId`, and the worker
+  // delivery screen opens it read-only once published.
+  SUPPLIER_INFO
 }
 
 model Guide {
@@ -1992,7 +3634,14 @@ model Guide {
   isOnboarding    Boolean     @default(false)
   requiresSignOff Boolean     @default(false)
   legacyToolsNote String?
-  version         Int         @default(1) // bumped on a "significant change" (drives re-train)
+  version         Int         @default(1) // bumped when a retraining event is declared
+  // "Edited" is not "significant". lastContentChangeAt is stamped by any save
+  // whose content actually changed (a typo included). lastSignificantChangeAt is
+  // stamped ONLY when a manager schedules retraining, and is the single clock the
+  // STALE badge is derived from — so a rename, folder move or audience change can
+  // never mass-retrain the floor. Null = no significant change declared.
+  lastContentChangeAt     DateTime?
+  lastSignificantChangeAt DateTime?
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
   deletedAt       DateTime?
@@ -2006,9 +3655,14 @@ model Guide {
   taskGuides  TaskGuide[]
   completions GuideCompletion[]
   assignments GuideAssignment[]
+  retrainRequests GuideRetrainRequest[]
   followUps   FollowUp[]
   audiences   GuideAudience[]
   positionRequirements PositionGuideRequirement[]
+  // Correction guides handed out on a staff conduct breach.
+  staffBreaches StaffBreach[]
+  // Suppliers that use this guide as their drop-off / delivery instructions.
+  supplierDropOffFor Supplier[] @relation("SupplierDropOffGuide")
 
   @@index([venueId])
   @@index([venueId, status])
@@ -2188,6 +3842,45 @@ model GuideAssignment {
   @@unique([guideId, staffId])
 }
 
+// An explicit "mark this person for retraining on this guide" request. This is
+// the actionable layer on top of the inferred stale-completion warning: it
+// stores WHY someone was flagged, who asked, and whether a manager has closed
+// it out. Soft-delete only — resolving/dismissing keeps the row for the audit
+// trail (and so a dismissed request does not immediately reappear).
+enum GuideRetrainStatus {
+  PENDING
+  DONE
+  DISMISSED
+}
+
+model GuideRetrainRequest {
+  id            String             @id @default(uuid())
+  venueId       String
+  staffId       String
+  guideId       String
+  // Plain-English reason captured when the request was raised ("MENU CHANGED",
+  // "TRAINED BEFORE THE UPDATE", etc.). Null = manager left it blank.
+  reason        String?
+  status        GuideRetrainStatus @default(PENDING)
+  requestedById String?
+  resolvedById  String?
+  resolvedAt    DateTime?
+  note          String?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  deletedAt     DateTime?
+
+  venue       Venue @relation(fields: [venueId], references: [id])
+  staff       Staff @relation("GuideRetrainStaff", fields: [staffId], references: [id])
+  guide       Guide @relation(fields: [guideId], references: [id], onDelete: Cascade)
+  requestedBy Staff? @relation("GuideRetrainRequestedBy", fields: [requestedById], references: [id])
+  resolvedBy  Staff? @relation("GuideRetrainResolvedBy", fields: [resolvedById], references: [id])
+
+  @@index([venueId, status])
+  @@index([staffId])
+  @@index([guideId])
+}
+
 // --- PATHWAYS (the authored onboarding / progression tree) ---
 //
 // A pathway stores SHAPE only — which guides/tasks sit where, and what unlocks
@@ -2306,6 +3999,12 @@ model FloorPlan {
   roomDepth Float     @default(1500) // real-world cm
   gridUnit  Float     @default(50) // snap grid in cm
   zones     Json? // section zone rectangles [{id,x,y,w,h,sectionId}]
+  // Scaled reference-image underlay (editor only; never shown outside the builder)
+  backgroundImageUrl String? // uploaded drawing under the plan
+  backgroundOpacity  Float   @default(0.35)
+  backgroundOffsetX  Float   @default(0) // cm from the room's left edge
+  backgroundOffsetY  Float   @default(0) // cm from the room's top edge
+  backgroundScale    Float   @default(1) // cm per image pixel
   isActive  Boolean   @default(true)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -2370,8 +4069,11 @@ model FloorPlanSetup {
   /// pax it seats, the service style, and photos of the dressed room. The setup
   /// geometry (SetupItem) remains the single table plan — these fields only
   /// describe how the room looks so events can show a photo card.
-  roomName        String?
-  guestCapacity   Int?
+    roomName        String?
+    /// Optional link to the physical room (Area) this setup is for. A room can
+    /// own many named setups; the free-text roomName stays for legacy rows.
+    areaId          String?
+    guestCapacity   Int?
   setupStyle      String?
   imageUrls       String[]  @default([])
   /// Every floor plan has exactly one default layout: the venue's everyday
@@ -2386,14 +4088,17 @@ model FloorPlanSetup {
   updatedAt       DateTime  @updatedAt
   deletedAt       DateTime?
 
-  floorPlan FloorPlan    @relation(fields: [floorPlanId], references: [id])
-  items     SetupItem[]
-  groups    TableGroup[]
-  services  Service[] // a dated Service can use this layout as its table plan
-  events    Event[] // an Event can pin this layout as its room setup
+      floorPlan FloorPlan    @relation(fields: [floorPlanId], references: [id])
+      area      Area?        @relation(fields: [areaId], references: [id], onDelete: SetNull)
+      items     SetupItem[]
+    groups    TableGroup[]
+    services  Service[] // a dated Service can use this layout as its table plan
+    events    Event[] // an Event can pin this layout as its room setup
 
-  @@index([floorPlanId])
-}
+    @@index([floorPlanId])
+    @@index([areaId])
+    @@index([calendarEventId])
+  }
 
 model SetupItem {
   id              String    @id @default(uuid())
@@ -2718,7 +4423,17 @@ model InventoryItem {
   hsTasks           Task[]       @relation("TaskLinkedItem")
   deliveryItems     DeliveryItem[]
   serves            MenuItemServe[]
+  optionChoices     MenuItemOptionChoice[]
   menuLines         MenuMenuItem[]
+  purchaseOrderLines   PurchaseOrderLine[]
+  supplierInvoiceLines SupplierInvoiceLine[]
+  supplierItemAliases  SupplierItemAlias[]
+  foodSafetyRecords    FoodSafetyRecord[]
+  supplierPriceMovements SupplierPriceMovement[]
+  // Stock ledger (#116 Phase 0). Movements are append-only; the balance is a
+  // per-item cache. `totalQty` is deliberately NOT decremented by a posting.
+  stockMovements  StockMovement[]
+  stockBalance    StockBalance?
 
   // --- Furniture relations ---
   chairItem       InventoryItem?     @relation("FurnitureChair", fields: [chairItemId], references: [id])
@@ -2875,18 +4590,31 @@ model Supplier {
   email     String?
   phone     String?
   notes     String?
+  // Optional SUPPLIER_INFO guide with this supplier's drop-off instructions.
+  // One guide per supplier; the same guide can be reused across suppliers.
+  dropOffGuideId String?
   isActive  Boolean   @default(true)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   venue     Venue              @relation(fields: [venueId], references: [id])
+  dropOffGuide Guide?          @relation("SupplierDropOffGuide", fields: [dropOffGuideId], references: [id])
   itemCodes SupplierItemCode[]
   items     InventoryItem[]
   deliveries Delivery[]
+  deliveryCaptures DeliveryCapture[]
   assetServiceLinks AssetServiceSupplier[]
+  purchaseOrders           PurchaseOrder[]
+  supplierInvoices         SupplierInvoice[]
+  supplierItemAliases      SupplierItemAlias[]
+  supplierInvoiceTemplates SupplierInvoiceTemplate[]
+  supplierPriceMovements   SupplierPriceMovement[]
+  certificates             SupplierCertificate[]
+  foodSafetyRecords        FoodSafetyRecord[]
 
   @@index([venueId])
+  @@index([dropOffGuideId])
 }
 
 model UnitOfMeasure {
@@ -2910,6 +4638,9 @@ model UnitOfMeasure {
   recipeLineItems   RecipeLineItem[]
   supplierItemCodes SupplierItemCode[]
   serves            MenuItemServe[]
+  optionChoices     MenuItemOptionChoice[]
+  purchaseOrderLines   PurchaseOrderLine[]
+  supplierInvoiceLines SupplierInvoiceLine[]
 
   @@unique([venueId, name])
   @@index([venueId])
@@ -2949,6 +4680,7 @@ model SupplierItemCode {
   notes           String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+  deletedAt       DateTime?
 
   supplier      Supplier       @relation(fields: [supplierId], references: [id])
   inventoryItem InventoryItem  @relation(fields: [inventoryItemId], references: [id])
@@ -2981,6 +4713,7 @@ model Recipe {
   parentOf  RecipeLineItem[] @relation("ChildRecipe")
   menuItems MenuItem[]
   serves    MenuItemServe[]
+  foodSafetyMethods FoodSafetyMethod[]
 
   @@index([venueId])
 }
@@ -3069,6 +4802,18 @@ model MenuItem {
   tastingNotes     String?
   vintage          String?
   howToServe       String?
+  // Event / catering pricing metadata (#192). All nullable and additive -
+  // null = today's behaviour (EACH, no yield, no minimum, no lead time).
+  // pricingMode: EACH | PER_PERSON | PER_PLATTER (plain text, no enum change).
+  pricingMode      String?
+  // "serves 4-6" yield on a platter product.
+  servesMin        Int?
+  servesMax        Int?
+  // Product default minimum for a direct event line. A menu line's own
+  // MenuMenuItem.minQty is authoritative when the product is on a menu.
+  minQty           Int?
+  // Days of notice required before the event date.
+  leadTimeDays     Int?
   isActive         Boolean   @default(true)
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
@@ -3082,6 +4827,9 @@ model MenuItem {
   guideTableRows GuideTableRow[]
   inventoryLinks MenuItemInventoryItem[]
   serves         MenuItemServe[]
+  optionGroups   MenuItemOptionGroup[]
+  foodSafetyRecords FoodSafetyRecord[]
+  foodSafetyMethods FoodSafetyMethod[]
 
   @@index([venueId])
   @@index([wooProductId])
@@ -3152,6 +4900,58 @@ model MenuItemServe {
   @@index([venueId])
   @@index([recipeId])
   @@index([inventoryItemId])
+}
+
+// A customer-facing choice group on a product — "SIDE: FRIES / SALAD /
+// FRIES + SALAD (+$3)". Product-level, so every menu the product appears on
+// shares the same options. `minSelect`/`maxSelect` describe the selection rule
+// (0/1 = optional single choice, 1/1 = required single choice, 1/3 = choose up
+// to three). Upcharges are additive only (`priceDelta >= 0`).
+model MenuItemOptionGroup {
+  id         String    @id @default(uuid())
+  menuItemId String
+  name       String
+  minSelect  Int       @default(0)
+  maxSelect  Int       @default(1)
+  sortOrder  Int       @default(0)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  deletedAt  DateTime?
+
+  menuItem MenuItem               @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  choices  MenuItemOptionChoice[]
+
+  @@unique([menuItemId, name])
+  @@index([menuItemId])
+}
+
+// One choice inside a product option group, with its upcharge.
+// `inventoryItemId` / `qty` / `uomId` are the optional stock drawdown for the
+// choice (mirrors MenuItemServe) — selecting it additively draws the linked
+// stock item. A choice with no target is a no-op for stock. Computed only in
+// #118; nothing posts a deduction yet (that is #116).
+model MenuItemOptionChoice {
+  id              String   @id @default(uuid())
+  groupId         String
+  name            String
+  priceDelta      Float    @default(0)
+  isDefault       Boolean  @default(false)
+  sortOrder       Int      @default(0)
+  inventoryItemId String?
+  qty             Float?
+  uomId           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  deletedAt       DateTime?
+
+  group         MenuItemOptionGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  inventoryItem InventoryItem?      @relation(fields: [inventoryItemId], references: [id])
+  uom           UnitOfMeasure?      @relation(fields: [uomId], references: [id])
+
+  @@unique([groupId, name])
+  @@index([groupId])
+  @@index([inventoryItemId])
+  @@index([uomId])
 }
 
 // ── Multiple-link junctions (a thing that applies to several things) ─────────
@@ -3248,12 +5048,39 @@ model MenuItemVenue {
   priceOverride Float? // venue-specific price (null = use menuItem.price)
   isActive      Boolean  @default(true)
   createdAt     DateTime @default(now())
+  // Real soft revoke (#319): revoking a product share never hard-deletes the
+  // row; re-sharing revives it in place.
+  deletedAt     DateTime?
 
   menuItem MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
   venue    Venue    @relation(fields: [venueId], references: [id], onDelete: Cascade)
 
   @@unique([menuItemId, venueId])
   @@index([venueId])
+}
+
+// Append-only audit of every venue-to-venue grant, revoke and mute (#322).
+// No `deletedAt`: audit history is never edited or removed.
+model VenueShareEvent {
+  id            String   @id @default(uuid())
+  // STAFF | PRODUCTS | ROOMS | WOO | IVVY
+  scope         String
+  // GRANT | REVOKE | MUTE | UNMUTE | SCOPE
+  action        String
+  sourceVenueId String
+  targetVenueId String
+  itemCount     Int      @default(0)
+  reason        String?
+  actorId       String?
+  actorName     String?
+  createdAt     DateTime @default(now())
+
+  sourceVenue Venue @relation("VenueShareSource", fields: [sourceVenueId], references: [id], onDelete: Cascade)
+  targetVenue Venue @relation("VenueShareTarget", fields: [targetVenueId], references: [id], onDelete: Cascade)
+
+  @@index([sourceVenueId, createdAt])
+  @@index([targetVenueId, createdAt])
+  @@index([scope])
 }
 
 // --- MENUS ---
@@ -3270,6 +5097,11 @@ model Menu {
   // Null on either side means unbounded in that direction.
   minPax        Int?
   maxPax        Int?
+  // How the menu is sold at an event (#192). EACH = a list of priced products;
+  // PER_PERSON = a set menu charged per head (pricePerPerson). Null = EACH.
+  // Reuses Menu + MenuGroup as the "package" model - no separate package tables.
+  pricingMode    String?
+  pricePerPerson Float?
   isActive      Boolean   @default(true)
   sortOrder     Int       @default(0)
   // The WooCommerce category this menu is synced to. Menus and categories are
@@ -3300,6 +5132,10 @@ model MenuGroup {
   id        String    @id @default(uuid())
   menuId    String
   name      String
+  // Choice-group selection rules for a per-person set menu (#192): how many
+  // lines the guest must / may pick from this group. Null = no limit.
+  minSelect Int?
+  maxSelect Int?
   sortOrder Int       @default(0)
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -3485,17 +5321,162 @@ model Customer {
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
-  venue  Venue      @relation(fields: [venueId], references: [id])
-  orders WooOrder[]
-  events Event[]
-  venues CustomerVenue[]
+  venue       Venue                @relation(fields: [venueId], references: [id])
+  orders      WooOrder[]
+  events      Event[]
+  bookings    Booking[]
+  venues      CustomerVenue[]
+  memberships CustomerMembership[]
+  mergeEventsAsWinner CustomerMergeEvent[] @relation("CustomerMergeWinner")
+  mergeEventsAsLoser  CustomerMergeEvent[] @relation("CustomerMergeLoser")
 
-  // Email is a strong identity — enforced at the DB so a duplicate is impossible.
+  // Email is a strong identity - enforced at the DB so a duplicate is impossible.
   // Phone is only indexed, not unique: households legitimately share a landline,
-  // so it is a matching heuristic rather than a constraint.
+  // so it is a matching heuristic rather than a constraint. (Same phone = same
+  // person is enforced in the write resolver; see #119.)
   @@unique([venueId, emailKey])
   @@index([venueId])
   @@index([venueId, phoneKey])
+}
+
+// Append-only audit of a manager-triggered customer merge (#119). Merge has no
+// un-merge UI, so this row is the trace: who merged which loser into which
+// winner, what the loser looked like, and how many records moved. Soft delete
+// is declared for model convention; nothing deletes an audit row.
+model CustomerMergeEvent {
+  id                 String   @id @default(uuid())
+  venueId            String
+  winnerId           String
+  loserId            String
+  actorId            String?
+  actorName          String?
+  loserSnapshot      Json
+  bookingsMoved      Int      @default(0)
+  ordersMoved        Int      @default(0)
+  eventsMoved        Int      @default(0)
+  membershipsMoved   Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  deletedAt          DateTime?
+
+  venue  Venue    @relation(fields: [venueId], references: [id])
+  winner Customer @relation("CustomerMergeWinner", fields: [winnerId], references: [id])
+  loser  Customer @relation("CustomerMergeLoser", fields: [loserId], references: [id])
+
+  @@index([venueId])
+  @@index([winnerId])
+  @@index([loserId])
+}
+
+// --- CUSTOMER DATABASES / MEMBERSHIPS ---
+
+enum CustomerGroupKind {
+  MEMBER_DATABASE
+  GIFT_CARD
+}
+
+enum CustomerGroupAreaKind {
+  CUSTOMERS
+  BOOKINGS
+  ORDERS
+  EVENTS
+  PARKING
+  GIFT_CARDS
+}
+
+enum CustomerMembershipSource {
+  HUBSPOT
+  GIFT_CARD
+  MANUAL
+}
+
+// A named customer database: RAYC members, Yacht Club, Trust, Gift Cards.
+// Groups share ONE venue-wide membership number space because they all live in
+// the same SwiftPOS MemberTable.
+model CustomerGroup {
+  id         String            @id @default(uuid())
+  venueId    String
+  name       String
+  slug       String
+  kind       CustomerGroupKind @default(MEMBER_DATABASE)
+  description String?
+  colour     String?
+  isActive   Boolean           @default(true)
+  sortOrder  Int               @default(0)
+  // SwiftPOS MemberTable export mapping. Active and inactive (removed) rows use
+  // different Membership_Type / Membership_Status values; editable in Settings.
+  swiftPosTypeActive    Int    @default(3)
+  swiftPosStatusActive  Int    @default(1)
+  swiftPosTypeRemoved   Int    @default(9)
+  swiftPosStatusRemoved Int    @default(0)
+  exportEncoding        String @default("UTF8_BOM")
+  // Optional parking link. When set, this group feeds the parking type's
+  // member list; the kiosk still reads the existing Member table.
+  parkingTypeId String? @unique
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+  deletedAt  DateTime?
+
+  venue          Venue                @relation(fields: [venueId], references: [id])
+  memberships    CustomerMembership[]
+  areas          CustomerGroupArea[]
+  parkingType    FtpParkingType?      @relation(fields: [parkingTypeId], references: [id])
+  parkingMembers Member[]
+
+  @@unique([venueId, slug])
+  @@index([venueId])
+}
+
+// Which parts of the app may search/link a group. Per-area, not per-staff.
+model CustomerGroupArea {
+  id        String                 @id @default(uuid())
+  groupId   String
+  area      CustomerGroupAreaKind
+  createdAt DateTime               @default(now())
+
+  group CustomerGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, area])
+  @@index([area])
+}
+
+// One membership record inside a group. `membershipNumber` is the SwiftPOS
+// number (base number for a family). `isActive` is the only status the app
+// stores - HubSpot's richer taxonomy never reaches this table.
+model CustomerMembership {
+  id               String                   @id @default(uuid())
+  venueId          String
+  groupId          String
+  customerId       String?
+  membershipNumber String
+  externalId       String?
+  firstName        String
+  lastName         String
+  memberType       String?
+  isActive         Boolean                  @default(true)
+  isFamily         Boolean                  @default(false)
+  isPrimary        Boolean                  @default(true)
+  familySurnames   String?
+  email            String?
+  phone            String?
+  memberInterests  String?
+  company          String?
+  source           CustomerMembershipSource @default(HUBSPOT)
+  giftCardId       String?                  @unique
+  lastImportedAt   DateTime?
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+  deletedAt        DateTime?
+
+  venue    Venue        @relation(fields: [venueId], references: [id])
+  group    CustomerGroup @relation(fields: [groupId], references: [id])
+  customer Customer?    @relation(fields: [customerId], references: [id])
+  giftCard GiftCard?    @relation(fields: [giftCardId], references: [id])
+
+  @@unique([venueId, membershipNumber])
+  @@index([venueId, isActive])
+  @@index([groupId])
+  @@index([customerId])
 }
 
 // --- ORDERS & AUTO-SEATING ---
@@ -3578,9 +5559,17 @@ model WooOrderItem {
   notes               String?
   productName         String? // line-item name exactly as it was ordered
   explodedIngredients Json? // recursive recipe BOM result for this line
+  // Snapshot of the customer's product-option choices for this line:
+  // [{ groupId, groupName, choiceId, choiceName, priceDelta }]. Snapshot, not a
+  // join, so later edits to a choice never rewrite order history.
+  options             Json?
   customerNote        String? // customer request against this line
   allergenNote        String? // allergy requirement for this line — kitchen alert
   kitchenStatus       KitchenStatus @default(PENDING)
+  // Attribution for the worker pass (#120): who moved the line, and when.
+  // Plain Staff id with no relation, like ShiftNote.authorId.
+  kitchenStatusAt     DateTime?
+  kitchenStatusById   String?
   createdAt           DateTime      @default(now())
   updatedAt           DateTime      @updatedAt
 
@@ -3608,6 +5597,11 @@ model GiftCard {
   issuedAt      DateTime?
   sentAt        DateTime?
   expiresAt     DateTime?
+  // Partial redemptions are supported: remaining balance is amount -
+  // redeemedAmount, and the card only becomes REDEEMED once the balance hits
+  // zero. Additive for #110 (gift-card lookup / balance / reuse on iPhone).
+  redeemedAmount Float     @default(0)
+  redeemedAt     DateTime?
   pdfPath       String?
   notes         String?
   // Append-only lifecycle log: [{ at, type, note }] — created/issued/sent/
@@ -3617,8 +5611,9 @@ model GiftCard {
   updatedAt     DateTime       @updatedAt
   deletedAt     DateTime?
 
-  venue    Venue     @relation(fields: [venueId], references: [id])
-  wooOrder WooOrder? @relation(fields: [wooOrderId], references: [id])
+  venue              Venue               @relation(fields: [venueId], references: [id])
+  wooOrder           WooOrder?           @relation(fields: [wooOrderId], references: [id])
+  customerMembership CustomerMembership?
   // A replacement points at the card it replaced; the replaced card's
   // `replacedBy` holds any cards issued in its place.
   replaces   GiftCard?  @relation("GiftCardReplacement", fields: [replacesId], references: [id])
@@ -3701,9 +5696,17 @@ model Event {
   menuId          String?
   serviceId       String?
   setupId         String? // FloorPlanSetup — the room layout for this event
+  areaId          String? // the physical room this event occupies (#189)
   bookingId       String? // the seated reservation, when one exists
   calendarEventId String?
   templateId      String? // provenance — which BeoTemplate this was built from
+  // The iVvy booking this event was explicitly imported from (#233). Re-import
+  // updates in place; the unique key is per HHH venue (one iVvy booking may be
+  // imported into two venues).
+  ivvyBookingId   Int?
+  // Attached BEO document (copied from the iVvy cache on import).
+  pdfPath         String? // stored file, served via /api/upload/<file>
+  pdfName         String?
   // Per-event switch: when true (and the event is CONFIRMED) the event pushes
   // into a Booking + CalendarEvent + FloorPlanSetup. Off by default so a BEO can
   // be a planning doc without touching the floor.
@@ -3723,6 +5726,13 @@ model Event {
   // created, status changes, block edits, customer link shared, requests
   // raised/resolved, template applied. Rendered by the HISTORY block.
   history         Json        @default("[]")
+  // Room occupancy override (#305) — audit stamps on the event and on the
+  // booking it pushes. Same shape as Booking.occupancyOverride*.
+  occupancyOverrideAt       DateTime?
+  occupancyOverrideById     String?
+  occupancyOverrideByName   String?
+  occupancyOverrideReason   String?
+  occupancyOverrideBlockers Json?
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
   deletedAt       DateTime?
@@ -3732,6 +5742,7 @@ model Event {
   menu          Menu?              @relation(fields: [menuId], references: [id])
   service       Service?           @relation(fields: [serviceId], references: [id])
   setup         FloorPlanSetup?    @relation(fields: [setupId], references: [id])
+  area          Area?              @relation(fields: [areaId], references: [id], onDelete: SetNull)
   booking       Booking?           @relation(fields: [bookingId], references: [id])
   calendarEvent CalendarEvent?     @relation(fields: [calendarEventId], references: [id])
   template      BeoTemplate?       @relation(fields: [templateId], references: [id])
@@ -3743,6 +5754,8 @@ model Event {
   @@index([venueId])
   @@index([customerId])
   @@index([status])
+  @@index([areaId])
+  @@unique([venueId, ivvyBookingId])
 }
 
 // One composable section of a BEO. `type` is a library key defined in
@@ -3871,30 +5884,1415 @@ model BeoChangeRequest {
   @@index([status])
 }
 
-// --- TIPS (staff tip pooling + period settlement) ---
+// --- TIPS (staff tip pooling + approval + issuance) ---
 // One settlement period: the cash counted from the till (denomination → qty),
 // the EFTPOS/POS holding figure requested from finance, the date range it
-// covers, and one share row per person with their hours and share weighting.
-// The payout split is computed on read by `lib/tips.ts` and never stored — a
+// covers, and one TipsShare row per person with their hours and share weight.
+// The payout split is computed on read by `lib/tips.ts` and never stored - a
 // corrected hour or total immediately flows through and the reconciliation
-// check is always live. `shares` is a settlement snapshot (no cross-references),
-// so it is a JSON list rather than a child table.
+// check is always live. The legacy `shares` JSON column is kept (mapped as
+// `legacyShares`) so the one-off backfill can rebuild the rows; new writes only
+// touch TipsShare.
 model TipsPeriod {
-  id         String   @id @default(uuid())
-  venueId    String
-  label      String? // e.g. "FEBRUARY 2026"
-  fromDate   DateTime @db.Date
-  toDate     DateTime @db.Date
-  cashCounts Json     @default("{}") // { "100": 5, "50": 1, ... } denomination → qty
-  posTotal   Float    @default(0) // EFTPOS / holding tips requested from finance
-  shares     Json     @default("[]") // [{ name, hours, shareWeight }]
-  notes      String?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-  deletedAt  DateTime?
+  id            String    @id @default(uuid())
+  venueId       String
+  label         String? // e.g. "FEBRUARY 2026"
+  fromDate      DateTime  @db.Date
+  toDate        DateTime  @db.Date
+  cashCounts    Json      @default("{}") // { "100": 5, "50": 1, ... } denomination → qty
+  posTotal      Float     @default(0) // EFTPOS / holding tips requested from finance
+  legacyShares  Json      @default("[]") @map("shares") // legacy [{ name, hours, shareWeight }] — read by the backfill only
+  notes         String?
+  fullyIssuedAt DateTime? // set automatically when every live share reaches ISSUED
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
 
-  venue Venue @relation(fields: [venueId], references: [id])
+  venue  Venue       @relation(fields: [venueId], references: [id])
+  shares TipsShare[]
 
   @@index([venueId])
   @@index([venueId, fromDate])
 }
+
+enum TipsShareStatus {
+  PLANNED
+  APPROVED
+  ISSUED
+  FULLY_ISSUED
+}
+
+// One person's tip share in a period. `staffId` is null for a manual (non-
+// system) person; the unique key allows any number of those because Postgres
+// treats NULLs as distinct. Approval/issuance are per row; FULLY_ISSUED is
+// applied to every row automatically once the last person is marked ISSUED.
+model TipsShare {
+  id             String          @id @default(uuid())
+  tipsPeriodId   String
+  staffId        String?
+  name           String // snapshot display name (uppercased)
+  hours          Float           @default(0)
+  shareWeight    Float           @default(1)
+  sortOrder      Int             @default(0)
+  status         TipsShareStatus @default(PLANNED)
+  approvedAt     DateTime?
+  approvedById   String?
+  approvalNote   String?
+  issuedAt       DateTime?
+  issuedById     String?
+  issueNote      String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  deletedAt      DateTime?
+
+  tipsPeriod TipsPeriod       @relation(fields: [tipsPeriodId], references: [id])
+  staff      Staff?           @relation(fields: [staffId], references: [id])
+  notes      TipsShareNote[]
+
+  @@unique([tipsPeriodId, staffId])
+  @@index([tipsPeriodId, status])
+  @@index([staffId])
+}
+
+// One history thread per share (person x period). Anchored to the SHARE rather
+// than the staff link so a manual (staffId: null) person keeps their notes, and
+// so a re-added staff member revives the row and keeps its history. Additive
+// (#180) - `venueId` is denormalised for scoping, the same shape and source
+// labels as AvailabilityComment so both threads render identically.
+model TipsShareNote {
+  id           String                    @id @default(uuid())
+  venueId      String
+  tipsPeriodId String
+  tipsShareId  String
+  body         String
+  source       AvailabilityCommentSource @default(MANAGER)
+  authorId     String?
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+  deletedAt    DateTime?
+
+  share TipsShare @relation(fields: [tipsShareId], references: [id])
+
+  @@index([tipsShareId, createdAt])
+  @@index([venueId, tipsPeriodId])
+}
+
+// -- HEAVENLY HELP (#50) -------------------------------------------------
+// A global, read-only user-help catalogue. Not venue-scoped: every install
+// reads the same repo-authored content pack, synced on deploy by db:seed-help.
+enum HelpAudience {
+  EVERYONE
+  ADMIN
+  WORKER
+}
+
+model HelpArticle {
+  id          String       @id @default(uuid())
+  slug        String       @unique
+  title       String
+  summary     String?
+  category    String
+  audience    HelpAudience @default(EVERYONE)
+  sortOrder   Int          @default(0)
+  bodyHtml    String?
+  contentHash String
+  isActive    Boolean      @default(true)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  deletedAt   DateTime?
+
+  @@index([audience, category])
+  @@index([sortOrder])
+}
+
+// -- RELEASE UPDATE VERIFICATION (#76) --------------------------------
+// A global, per-admin tick for every GitHub issue in the committed release
+// snapshot (`apps/web/content/release-updates.json`). Content lives in the
+// snapshot, so there is no ReleaseUpdate/ReleaseBatch table. `version` is the
+// snapshot build: ticks stay stored against the release they were made for.
+model UpdateConfirmation {
+  id          String    @id @default(uuid())
+  version     String
+  issueNumber Int
+  staffId     String
+  confirmedAt DateTime  @default(now())
+  note        String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  staff Staff @relation(fields: [staffId], references: [id])
+
+  @@unique([version, issueNumber, staffId])
+  @@index([staffId, version])
+}
+
+// --- PURCHASING (issue #105) ---
+
+enum PurchaseOrderStatus {
+  DRAFT
+  SENT
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+enum SupplierInvoiceStatus {
+  DRAFT
+  PENDING_MATCH
+  MATCHED
+  VARIANCE
+  APPROVED
+  PAID
+  CANCELLED
+}
+
+enum InvoiceLineMatchStatus {
+  UNMATCHED
+  MATCHED
+  VARIANCE
+}
+
+enum SupplierAliasSource {
+  IMPORT
+  MANUAL
+}
+
+model PurchaseOrder {
+  id          String              @id @default(uuid())
+  venueId     String
+  supplierId  String
+  number      String
+  status      PurchaseOrderStatus @default(DRAFT)
+  orderedAt   DateTime?
+  expectedAt  DateTime?
+  notes       String?
+  subtotal    Float               @default(0)
+  gst         Float               @default(0)
+  total       Float               @default(0)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  deletedAt   DateTime?
+
+  venue      Venue               @relation(fields: [venueId], references: [id])
+  supplier   Supplier            @relation(fields: [supplierId], references: [id])
+  lines      PurchaseOrderLine[]
+  invoices   SupplierInvoice[]
+  deliveries Delivery[]
+
+  @@unique([venueId, number])
+  @@index([venueId])
+  @@index([supplierId])
+}
+
+model PurchaseOrderLine {
+  id              String    @id @default(uuid())
+  purchaseOrderId String
+  inventoryItemId String?
+  description     String
+  qty             Float
+  uomId           String?
+  unitPrice       Float
+  lineTotal       Float
+  receivedQty     Float     @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  purchaseOrder  PurchaseOrder        @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  inventoryItem  InventoryItem?       @relation(fields: [inventoryItemId], references: [id])
+  uom            UnitOfMeasure?       @relation(fields: [uomId], references: [id])
+  receiptItems   DeliveryItem[]
+  invoiceLines   SupplierInvoiceLine[]
+
+  @@index([purchaseOrderId])
+  @@index([inventoryItemId])
+}
+
+model SupplierInvoice {
+  id              String                @id @default(uuid())
+  venueId         String
+  supplierId      String
+  number          String
+  invoiceDate     DateTime?
+  dueDate         DateTime?
+  status          SupplierInvoiceStatus @default(DRAFT)
+  subtotal        Float                 @default(0)
+  gst             Float                 @default(0)
+  total           Float                 @default(0)
+  currency        String                @default("NZD")
+  fileUrl         String?
+  purchaseOrderId String?
+  notes           String?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  deletedAt       DateTime?
+
+  venue         Venue                @relation(fields: [venueId], references: [id])
+  supplier      Supplier             @relation(fields: [supplierId], references: [id])
+  purchaseOrder PurchaseOrder?       @relation(fields: [purchaseOrderId], references: [id])
+  lines         SupplierInvoiceLine[]
+  deliveries    Delivery[]
+
+  @@unique([venueId, supplierId, number])
+  @@index([venueId])
+  @@index([supplierId])
+}
+
+model SupplierInvoiceLine {
+  id                  String                @id @default(uuid())
+  invoiceId           String
+  inventoryItemId     String?
+  supplierSku         String?
+  description         String
+  qty                 Float
+  uomId               String?
+  unitPrice           Float
+  lineTotal           Float
+  matchStatus         InvoiceLineMatchStatus @default(UNMATCHED)
+  purchaseOrderLineId String?
+  deliveryItemId      String?
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+  deletedAt           DateTime?
+
+  invoice           SupplierInvoice    @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  inventoryItem     InventoryItem?     @relation(fields: [inventoryItemId], references: [id])
+  uom               UnitOfMeasure?     @relation(fields: [uomId], references: [id])
+  purchaseOrderLine PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id])
+  deliveryItem      DeliveryItem?      @relation(fields: [deliveryItemId], references: [id])
+
+  @@index([invoiceId])
+  @@index([inventoryItemId])
+}
+
+model SupplierItemAlias {
+  id                String              @id @default(uuid())
+  supplierId        String
+  normalisedTextKey String
+  inventoryItemId   String
+  source            SupplierAliasSource @default(MANUAL)
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  deletedAt         DateTime?
+
+  supplier      Supplier      @relation(fields: [supplierId], references: [id])
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id])
+
+  @@unique([supplierId, normalisedTextKey])
+  @@index([supplierId])
+  @@index([inventoryItemId])
+}
+
+model SupplierInvoiceTemplate {
+  id                String    @id @default(uuid())
+  supplierId        String
+  version           Int       @default(1)
+  name              String
+  config            Json
+  sampleFingerprint String?
+  status            String    @default("DRAFT") // DRAFT | ACTIVE
+  lastVerifiedAt    DateTime?
+  notes             String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  deletedAt         DateTime?
+
+  supplier Supplier @relation(fields: [supplierId], references: [id])
+
+  @@unique([supplierId, name, version])
+  @@index([supplierId])
+}
+
+model SupplierPriceMovement {
+  id              String    @id @default(uuid())
+  venueId         String
+  supplierId      String?
+  inventoryItemId String
+  source          String // RECEIPT | INVOICE | MANUAL
+  sourceId        String?
+  oldPrice        Float?
+  newPrice        Float
+  delta           Float
+  percent         Float?
+  note            String?
+  acknowledgedAt  DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  venue         Venue         @relation(fields: [venueId], references: [id])
+  supplier      Supplier?     @relation(fields: [supplierId], references: [id])
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id])
+
+  @@index([venueId])
+  @@index([inventoryItemId])
+}
+
+// --- GUEST PARKING (Scan2Pay) ---
+// Per-venue config for the optional guest-parking automation. Disabled and
+// silent by default; nothing is shown to workers or called outbound until an
+// admin saves a Scan2Pay carpark URL and enables it. See AGENTS.md.
+model ParkingConfig {
+  id               String    @id @default(uuid())
+  venueId          String    @unique
+  enabled          Boolean   @default(false)
+  entryUrl         String? // e.g. https://scan2pay.nz/Parking/Scan?carparkId=19
+  carparkId        Int?
+  carparkName      String?
+  durationMinutes  Int       @default(90)
+  healthCheckMode  String    @default("READINESS") // READINESS | FULL | OFF
+  healthPlate      String    @default("STELLA")
+  lastCheckAt      DateTime?
+  lastCheckOk      Boolean?
+  lastCheckMessage String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  deletedAt        DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+}
+
+// One row per guest-plate registration attempt (audit + worker "today" list).
+model ParkingRegistration {
+  id              String    @id @default(uuid())
+  venueId         String
+  staffId         String?
+  licensePlate    String
+  carparkId       Int
+  carparkName     String?
+  arrivedAt       DateTime
+  startsAt        DateTime
+  expiresAt       DateTime
+  durationMinutes Int       @default(90)
+  status          String    @default("SUBMITTED") // CONFIRMED | FAILED | ALREADY_ACTIVE
+  confirmationRef String?
+  responseSnippet String?
+  httpStatus      Int?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  venue Venue  @relation(fields: [venueId], references: [id])
+  staff Staff? @relation(fields: [staffId], references: [id])
+
+  @@index([venueId, createdAt])
+  @@index([venueId, licensePlate, createdAt])
+}
+
+// Anonymous 90-minute kiosk attempt. Deliberately stores NO plate or plate
+// hash: it exists only to count attempts and successes at the kiosk.
+model ParkingKioskEvent {
+  id          String    @id @default(uuid())
+  venueId     String
+  system      String    @default("SCAN2PAY_90")
+  status      String // CONFIRMED | ALREADY_ACTIVE | FAILED
+  reason      String?
+  httpStatus  Int?
+  durationMs  Int?
+  carparkId   Int?
+  carparkName String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId, createdAt])
+  @@index([venueId, status, createdAt])
+}
+
+// Daily readiness/full health-check history for the parking integration.
+model ParkingHealthCheck {
+  id         String    @id @default(uuid())
+  venueId    String
+  source     String    @default("SCAN2PAY") // SCAN2PAY | FTP_CLAIM | FTP_CLAIM_PIPELINE
+  typeId     String? // FtpParkingType id for FTP_CLAIM rows
+  mode       String // READINESS | BROWSER | FULL | PIPELINE
+  ok         Boolean
+  httpStatus Int?
+  message    String
+  durationMs Int?
+  checkedAt  DateTime  @default(now())
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  deletedAt  DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId, checkedAt])
+  @@index([venueId, typeId, checkedAt])
+}
+
+// --- FREE THE PARKING (FTP) ---
+// Venue-level settings for the customer kiosk, the custom email inserted when a
+// carpark flow requires one, the (not-yet-connected) 4-hour carpark and the
+// staff carpark. See AGENTS.md → "Free the Parking (FTP)".
+model FtpSettings {
+  id                        String    @id @default(uuid())
+  venueId                   String    @unique
+  // Email inserted automatically wherever the carpark form requires one.
+  contactEmail              String?
+  // Customer kiosk (public /park). The code is stored hashed (sha256) and the
+  // raw value is only ever shown once when it is set or rotated.
+  kioskEnabled              Boolean   @default(false)
+  // OFF by default: the kiosk opens straight to the plate screen. Turn this on
+  // to require the kiosk code on the iPad.
+  kioskRequireCode          Boolean   @default(false)
+  kioskCodeHash             String?
+  kioskCodeHint             String?
+  // Encrypted copy for the ADMIN-only reveal (#242); the sha256 hash stays the
+  // verification source. Null on rows set before the encrypted copy existed.
+  kioskCodeEncrypted        String?
+  kioskAutoResetSeconds     Int       @default(60)
+  // Event guest entry (public /guest). Guests open a link with a shared PIN and
+  // enter plates for a 4-hour parking type one after another.
+  customerEntryEnabled      Boolean   @default(false)
+  customerEntryLabel        String?
+  // 4-hour carpark — settings only until a flow/URL is available.
+  fourHourName              String?
+  fourHourEnabled           Boolean   @default(false)
+  fourHourEntryUrl          String?
+  fourHourDurationMinutes   Int?
+  // Staff carpark + staff plate workflow (worker app only).
+  staffParkingEnabled       Boolean   @default(false)
+  staffCarparkName          String?
+  staffCarparkNotes         String?
+  createdAt                 DateTime  @default(now())
+  updatedAt                 DateTime  @updatedAt
+  deletedAt                 DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+}
+
+// A named place staff are allowed to park (#240 PR 2). Staff carparks are
+// deliberately separate from FtpParkingType (customer 4-hour areas) and from
+// venue Area (rooms/floor plans). A plate row belongs to exactly one area.
+model StaffParkingArea {
+  id        String    @id @default(uuid())
+  venueId   String
+  name      String // ALL CAPS
+  notes     String?
+  isActive  Boolean   @default(true)
+  sortOrder Int       @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  venue    Venue                     @relation(fields: [venueId], references: [id])
+  plates   StaffParkingPlate[]
+  requests StaffParkingPlateRequest[]
+
+  // Spans soft-deleted rows too, so the boot backfill revives an area by name
+  // rather than duplicating it.
+  @@unique([venueId, name])
+  @@index([venueId, isActive])
+}
+
+// The approved plate(s) a staff member currently holds. Multiple rows per
+// person are allowed (e.g. two cars). Retiring keeps the history.
+model StaffParkingPlate {
+  id              String    @id @default(uuid())
+  venueId         String
+  staffId         String
+  staffParkingAreaId String?
+  plate           String
+  status          String    @default("ACTIVE") // ACTIVE | RETIRED
+  enteredInSystem Boolean   @default(false)
+  enteredAt       DateTime?
+  enteredById     String?
+  approvedAt      DateTime?
+  approvedById    String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+  staff Staff @relation(fields: [staffId], references: [id])
+  area  StaffParkingArea? @relation(fields: [staffParkingAreaId], references: [id])
+
+  @@index([venueId, staffId])
+  @@index([venueId, plate])
+  @@index([venueId, enteredInSystem])
+  @@index([venueId, staffParkingAreaId])
+}
+
+// Append-only submission for a first plate, an extra plate or a change. A
+// manager approves/rejects; nothing changes on the staff member's record until
+// approved. `reason` is required once the person already has a plate in the
+// target area.
+model StaffParkingPlateRequest {
+  id              String    @id @default(uuid())
+  venueId         String
+  staffId         String
+  staffParkingAreaId String?
+  plate           String
+  previousPlate   String?
+  reason          String?
+  status          String    @default("PENDING") // PENDING | APPROVED | REJECTED
+  reviewedById    String?
+  reviewedAt      DateTime?
+  reviewNote      String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+  staff Staff @relation(fields: [staffId], references: [id])
+  area  StaffParkingArea? @relation(fields: [staffParkingAreaId], references: [id])
+
+  @@index([venueId, status])
+  @@index([venueId, staffId])
+  @@index([venueId, staffParkingAreaId])
+}
+
+// A breach / infringement notice. Staff submit their own parking/vehicle
+// notices and a manager records WAIVED / DECLINED / PAID. CLIENT notices are
+// recorded by a manager (no staff subject). Attachments are photo/PDF upload
+// URLs; a generated in-app PDF is built from the row on demand.
+model BreachNotice {
+  id               String             @id @default(uuid())
+  venueId          String
+  submittedById    String
+  subjectStaffId   String?
+  subjectType      BreachSubjectType  @default(STAFF)
+  kind             BreachKind         @default(PARKING)
+  numberplate      String
+  noticeDetails    String
+  breachDate       DateTime           @db.Date
+  location         String?
+  issuingAuthority String?
+  fineAmount       Float?
+  paymentDueDate   DateTime?          @db.Date
+  notes            String?
+  clientName       String?
+  clientReference  String?
+  attachmentUrls   Json               @default("[]")
+  status           BreachNoticeStatus @default(SUBMITTED)
+  reviewedById     String?
+  reviewedAt       DateTime?
+  reviewNote       String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  deletedAt        DateTime?
+
+  venue       Venue @relation(fields: [venueId], references: [id])
+  submittedBy Staff @relation("BreachNoticeSubmittedBy", fields: [submittedById], references: [id])
+  subjectStaff Staff? @relation("BreachNoticeSubject", fields: [subjectStaffId], references: [id])
+  reviewedBy  Staff? @relation("BreachNoticeReviewedBy", fields: [reviewedById], references: [id])
+
+  @@index([venueId, status])
+  @@index([venueId, submittedById])
+  @@index([venueId, subjectStaffId])
+  @@index([venueId, numberplate])
+}
+
+// --- FTP 4 HOUR PARKING TYPES + MEMBERS ---
+
+// One row per 4-hour parking offering (RAYC, TRUST, an event, ...). The
+// membership number (or the optional per-type admin PIN) selects the type on
+// the kiosk. The claim URL is the vendor's claimable-event page.
+model FtpParkingType {
+  id               String    @id @default(uuid())
+  venueId          String
+  name             String
+  windowLabel      String?
+  durationMinutes  Int       @default(240)
+  claimUrl         String?
+  claimCode        String?
+  contactName      String?
+  contactEmail     String?
+  contactPhone     String?
+  // When true, every claim uses this type's contact email/phone and ignores the
+  // member's own email/phone. Both default on so the venue's contact details
+  // are used consistently.
+  useContactEmail  Boolean   @default(true)
+  useContactPhone  Boolean   @default(true)
+  // Per-type switch: when false, claims are still logged but the plate is not stored.
+  logPlates        Boolean   @default(true)
+  // Optional: when true, removing a remembered member plate at the kiosk
+  // requires this type's admin PIN. Setting a default plate is unaffected.
+  plateRemovalRequiresPin Boolean @default(false)
+  // When false the type is hidden from the public kiosk's 4 HOUR tab but still
+  // works for event guest-entry links and the admin/test flows.
+  showOnKiosk      Boolean   @default(true)
+  // Optional shared fallback credential for staff/testing. The membership
+  // number is the primary credential; this is disabled by default.
+  adminPinEnabled  Boolean   @default(false)
+  adminPinHash     String?
+  adminPinHint     String?
+  // Encrypted copies for the ADMIN-only reveal (#242). The bcrypt hashes stay
+  // the verification source; a legacy row has no encrypted copy and must be set
+  // again before it can be revealed.
+  adminPinEncrypted String?
+  // How the public kiosk authenticates this type. MEMBER (default) asks for a
+  // membership number; PIN asks for one shared event PIN (kioskPinHash) and
+  // rejects a membership number. The kiosk PIN is set from Settings -> FTP via
+  // its own route and is separate from the customer-entry PIN.
+  credentialMode   String    @default("MEMBER") // MEMBER | PIN
+  kioskPinHash     String?
+  kioskPinHint     String?
+  kioskPinEncrypted String?
+  // Optional one-off availability window (inclusive venue-local dates). Both
+  // null = always available. Event types use this so the extra vPermit spaces
+  // are only offered on the event day.
+  availableFrom    DateTime? @db.Date
+  availableUntil   DateTime? @db.Date
+  // App-side soft cap on cars parked at once. One shared pool per type: member,
+  // EVENT_PIN, ADMIN_PIN and guest-entry claims all consume the same slots.
+  // null = no app limit; vPermit remains the hard authority.
+  slotLimit        Int?
+  // Event guest entry for this link. A shared PIN opens the public page and
+  // every plate is submitted to this type's vPermit claim URL. The rolling
+  // limit counts confirmed guest claims inside the type's duration window.
+  guestEntryEnabled      Boolean @default(false)
+  guestEntryLabel        String?
+  guestEntryPinHash      String?
+  guestEntryPinHint      String?
+  guestEntryPinEncrypted String?
+  guestPlateLimitEnabled Boolean @default(false)
+  guestPlateLimit        Int?
+  healthCheckMode  String    @default("BROWSER") // BROWSER | FULL | OFF
+  healthPlate      String    @default("STELLA")
+  lastCheckAt      DateTime?
+  lastCheckOk      Boolean?
+  lastCheckMessage String?
+  sortOrder        Int       @default(0)
+  isActive         Boolean   @default(true)
+  notes            String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  deletedAt        DateTime?
+
+  venue         Venue          @relation(fields: [venueId], references: [id])
+  members       Member[]
+  customerGroup CustomerGroup?
+  claims        FtpClaim[]
+
+  @@index([venueId, isActive])
+  @@index([venueId, sortOrder])
+  @@index([venueId, guestEntryEnabled])
+}
+
+// A member profile. The membership number is the kiosk credential; plates are
+// added by the kiosk on the first confirmed claim and can be selected later.
+// Members are managed in Ops -> Customers -> Parking members. `isTest` is kept
+// for historical rows created from the old Settings -> FTP test panel.
+model Member {
+  id               String    @id @default(uuid())
+  venueId          String
+  membershipNumber String
+  firstName        String
+  lastName         String
+  email            String?
+  phone            String?
+  parkingTypeId    String?
+  // Set when this parking member was last synced from a customer database.
+  customerGroupId  String?
+  isActive         Boolean   @default(true)
+  isTest           Boolean   @default(false)
+  // When false, the kiosk stops saving new plates for this member and hides
+  // existing saved plates. Existing plates are kept for the admin to manage.
+  savePlates       Boolean   @default(true)
+  notes            String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  deletedAt        DateTime?
+
+  venue         Venue           @relation(fields: [venueId], references: [id])
+  parkingType   FtpParkingType? @relation(fields: [parkingTypeId], references: [id])
+  customerGroup CustomerGroup?  @relation(fields: [customerGroupId], references: [id])
+  plates        MemberPlate[]
+  claims        FtpClaim[]
+
+  @@unique([venueId, membershipNumber])
+  @@index([venueId, isActive])
+  @@index([venueId, parkingTypeId])
+  @@index([venueId, customerGroupId])
+}
+
+// A plate remembered for a member. The unique key spans soft-deleted rows, so
+// a re-added plate is revived in place rather than duplicated.
+model MemberPlate {
+  id        String    @id @default(uuid())
+  venueId   String
+  memberId  String
+  plate     String
+  isDefault Boolean   @default(false)
+  status    String    @default("ACTIVE") // ACTIVE | RETIRED
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  venue  Venue  @relation(fields: [venueId], references: [id])
+  member Member @relation(fields: [memberId], references: [id])
+
+  @@unique([memberId, plate])
+  @@index([venueId, plate])
+  @@index([venueId, memberId])
+}
+
+// Audit row for every 4-hour claim attempt. A CONFIRMED row carries the vendor's
+// validity window, locations and a private evidence PDF/screenshot. The plate
+// is null when the type's logPlates switch is off.
+model FtpClaim {
+  id                String    @id @default(uuid())
+  venueId           String
+  typeId            String?
+  typeName          String
+  memberId          String?
+  membershipNumber  String?
+  credentialKind    String    @default("MEMBER") // MEMBER | ADMIN_PIN | GUEST | EVENT_PIN | HEALTH
+  licensePlate      String?
+  contactName       String?
+  contactEmail      String?
+  contactPhone      String?
+  claimCode         String?
+  status            String    @default("PENDING") // PENDING | CONFIRMED | FAILED | ALREADY_CLAIMED | EXHAUSTED | CAPTCHA_BLOCKED | SLOT_LIMIT | MANUAL_OPENED | MANUAL_CONFIRMED | MANUAL_UNCONFIRMED
+  message           String?
+  httpStatus        Int?
+  validFrom         String?
+  validUntil        String?
+  locations         Json?
+  confirmationText  String?
+  evidencePdfPath   String?
+  evidenceImagePath String?
+  evidenceHtmlPath  String?
+  durationMs        Int?
+  note              String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  deletedAt         DateTime?
+
+  venue  Venue           @relation(fields: [venueId], references: [id])
+  type   FtpParkingType? @relation(fields: [typeId], references: [id])
+  member Member?         @relation(fields: [memberId], references: [id])
+
+  @@index([venueId, createdAt])
+  @@index([venueId, typeId, createdAt])
+  @@index([venueId, licensePlate, createdAt])
+  @@index([venueId, memberId])
+  @@index([venueId, status])
+}
+
+// --- WEATHER + DECK OUTLOOK (#234) ---
+//
+// A venue optionally stores a location (lat/lon), fetches a forecast from
+// Open-Meteo and evaluates simple deck rules. Everything is additive and OFF
+// until `Venue.weatherEnabled` is true with coordinates saved.
+
+enum WeatherMetric {
+  WIND_DIRECTION
+  WIND_SPEED
+  PRECIPITATION
+}
+
+enum WeatherVerdict {
+  GOOD
+  BAD
+}
+
+enum WeatherAlertStatus {
+  OPEN
+  DISMISSED
+}
+
+// One cached Open-Meteo payload per venue. Survives restarts, so the calendar
+// keeps showing the last forecast when the provider is unavailable.
+model WeatherCache {
+  id        String   @id @default(uuid())
+  venueId   String   @unique
+  fetchedAt DateTime
+  expiresAt DateTime
+  payload   Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+}
+
+// A configurable deck rule. `areaId` null = the venue-wide set (also the
+// fallback for an Area with no rule of its own). Directions are 16-point
+// compass values for the wind's meteorological "from" direction.
+model WeatherRule {
+  id            String        @id @default(uuid())
+  venueId       String
+  areaId        String?
+  name          String
+  metric        WeatherMetric
+  verdict       WeatherVerdict
+  directions    String[]      @default([])
+  minSpeedKph   Float?
+  maxSpeedKph   Float?
+  minLeadHours  Int           @default(0)
+  isActive      Boolean       @default(true)
+  sortOrder     Int           @default(0)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  deletedAt     DateTime?
+
+  venue  Venue         @relation(fields: [venueId], references: [id])
+  area   Area?         @relation(fields: [areaId], references: [id])
+  alerts WeatherAlert[]
+
+  @@index([venueId, isActive])
+  @@index([venueId, areaId])
+}
+
+// One evaluated rule for one venue-local day. The unique key makes a repeated
+// evaluation idempotent: a forecast change updates the row but never posts a
+// second notice. `noticeId` is the linked in-app Notice (all staff).
+model WeatherAlert {
+  id          String             @id @default(uuid())
+  venueId     String
+  ruleId      String
+  date        DateTime           @db.Date
+  // The venue-local day window this alert covers (UTC instants).
+  windowStart DateTime?
+  windowEnd   DateTime?
+  verdict     WeatherVerdict
+  payload     Json
+  noticeId    String?
+  status      WeatherAlertStatus @default(OPEN)
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+  deletedAt   DateTime?
+
+  venue  Venue       @relation(fields: [venueId], references: [id])
+  rule   WeatherRule @relation(fields: [ruleId], references: [id])
+  notice Notice?     @relation(fields: [noticeId], references: [id])
+
+  @@unique([ruleId, date])
+  @@index([venueId, date])
+}
+
+// --- SUPPLIER-DOCUMENT AUTOMATION (#231 Phase A) ---
+//
+// Phase A is persistence + review only: jobs and runs are defined and listed,
+// a manual invoice-import preview can be stored as a change set, and every
+// action lands in an append-only audit. There is no browser, no secret broker,
+// no approval action and no apply/write to a domain record in this phase.
+//
+// A change set is immutable once submitted; later phases add approval and
+// apply. `AutomationChange.parentChangeId` groups an invoice with its future
+// cost/stock children. Claims are keyed by `venueId + lockKey` and are revived
+// on re-acquire (soft-deleted rows keep the unique key).
+
+enum AutomationJobStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+}
+
+enum AutomationRunStatus {
+  QUEUED
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum AutomationChangeSetStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  PARTIALLY_APPROVED
+  REJECTED
+  APPLIED
+  FAILED
+}
+
+enum AutomationChangeSetSource {
+  JOB
+  MANUAL_IMPORT
+}
+
+// Forward-compatible target kinds: Phase E writes invoices, delivery dates,
+// inventory cost/stock and links purchase orders. Phase A only persists the
+// SUPPLIER_INVOICE kind (the manual-import bridge).
+enum AutomationTargetKind {
+  SUPPLIER_INVOICE
+  DELIVERY
+  INVENTORY_PRICE
+  INVENTORY_STOCK
+  PURCHASE_ORDER
+}
+
+enum AutomationChangeAction {
+  CREATE
+  UPDATE
+  ADJUST
+}
+
+enum AutomationChangeStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  APPLIED
+  FAILED
+}
+
+model AutomationJob {
+  id          String              @id @default(uuid())
+  venueId     String
+  name        String
+  description String?
+  status      AutomationJobStatus @default(DRAFT)
+  // Free-form run scope, e.g. { from: "2026-11-01", to: "2026-11-30" }. Never
+  // holds a credential or secret — a job stores no secret value at all.
+  scope       Json?
+  lastRunAt   DateTime?
+  createdById String? // attribution only (a plain Staff id)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  deletedAt   DateTime?
+
+  venue       Venue                 @relation(fields: [venueId], references: [id])
+  runs        AutomationJobRun[]
+  changeSets  AutomationChangeSet[]
+  auditEvents AutomationAuditEvent[]
+
+  @@index([venueId, status])
+  @@index([venueId, createdAt])
+}
+
+model AutomationJobRun {
+  id             String              @id @default(uuid())
+  venueId        String
+  jobId          String
+  status         AutomationRunStatus @default(QUEUED)
+  mode           String              @default("PLAN") // PLAN | APPLY (apply arrives in a later phase)
+  triggeredById  String?
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  errorCode      String?
+  errorMessage   String?
+  // Redacted structured log only. Credentials, cookies and session tokens are
+  // never written here.
+  logJson        Json?
+  screenshotPath String?
+  changeSetId    String? // set when the run produced a change set
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  deletedAt      DateTime?
+
+  venue       Venue                 @relation(fields: [venueId], references: [id])
+  job         AutomationJob         @relation(fields: [jobId], references: [id])
+  changeSet   AutomationChangeSet?  @relation(fields: [changeSetId], references: [id])
+  auditEvents AutomationAuditEvent[]
+
+  @@index([venueId, jobId, createdAt])
+  @@index([venueId, status])
+}
+
+model AutomationChangeSet {
+  id           String                    @id @default(uuid())
+  venueId      String
+  jobId        String?
+  status       AutomationChangeSetStatus @default(DRAFT)
+  source       AutomationChangeSetSource @default(MANUAL_IMPORT)
+  title        String
+  note         String?
+  // Display snapshot (supplier, invoice number, totals) for the list without
+  // loading every change.
+  summary      Json?
+  supersedesId String?
+  submittedAt  DateTime?
+  approvedAt   DateTime?
+  approvedById String?
+  rejectedAt   DateTime?
+  rejectedById String?
+  appliedAt    DateTime?
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+  deletedAt    DateTime?
+
+  venue       Venue                 @relation(fields: [venueId], references: [id])
+  job         AutomationJob?        @relation(fields: [jobId], references: [id])
+  supersedes  AutomationChangeSet?  @relation("AutomationChangeSetSupersedes", fields: [supersedesId], references: [id])
+  superseded  AutomationChangeSet[] @relation("AutomationChangeSetSupersedes")
+  changes     AutomationChange[]
+  runs        AutomationJobRun[]
+  auditEvents AutomationAuditEvent[]
+
+  @@index([venueId, status])
+  @@index([venueId, createdAt])
+  @@index([jobId])
+}
+
+model AutomationChange {
+  id               String                  @id @default(uuid())
+  venueId          String
+  changeSetId      String
+  // An invoice change is the parent; future inventory cost/stock changes are
+  // its children. A child can never be approved ahead of its parent.
+  parentChangeId   String?
+  targetKind       AutomationTargetKind
+  targetRecordId   String? // existing record id for UPDATE; null for CREATE
+  externalKey      String? // stable idempotency key, e.g. invoice:<supplierId>:<number>
+  action           AutomationChangeAction
+  summary          String?
+  beforeJson       Json?
+  afterJson        Json?
+  status           AutomationChangeStatus @default(PENDING)
+  // Non-null = surfaced for a person, never approvable (e.g. AMBIGUOUS_ITEM).
+  exceptionCode    String?
+  exceptionMessage String?
+  approvedAt       DateTime?
+  approvedById     String?
+  appliedAt        DateTime?
+  sortOrder        Int                     @default(0)
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+  deletedAt        DateTime?
+
+  venue       Venue                   @relation(fields: [venueId], references: [id])
+  changeSet   AutomationChangeSet     @relation(fields: [changeSetId], references: [id])
+  parent      AutomationChange?       @relation("AutomationChangeChildren", fields: [parentChangeId], references: [id])
+  children    AutomationChange[]      @relation("AutomationChangeChildren")
+  auditEvents AutomationAuditEvent[]
+  claims      AutomationRecordClaim[]
+
+  @@index([changeSetId, sortOrder])
+  @@index([venueId, status])
+  @@index([targetKind, targetRecordId])
+  @@index([parentChangeId])
+}
+
+// Append-only: no updatedAt/deletedAt. Every row records who did what, to
+// which job/run/set/change, with the before/after value where applicable.
+model AutomationAuditEvent {
+  id          String   @id @default(uuid())
+  venueId     String
+  action      String // JOB_CREATED | JOB_UPDATED | CHANGE_SET_CREATED | ...
+  actorId     String? // attribution only (a plain Staff id)
+  jobId       String?
+  runId       String?
+  changeSetId String?
+  changeId    String?
+  field       String?
+  beforeJson  Json?
+  afterJson   Json?
+  note        String?
+  createdAt   DateTime @default(now())
+
+  venue     Venue                 @relation(fields: [venueId], references: [id])
+  job       AutomationJob?        @relation(fields: [jobId], references: [id])
+  run       AutomationJobRun?     @relation(fields: [runId], references: [id])
+  changeSet AutomationChangeSet?  @relation(fields: [changeSetId], references: [id])
+  change    AutomationChange?     @relation(fields: [changeId], references: [id])
+
+  @@index([venueId, createdAt])
+  @@index([changeSetId, createdAt])
+  @@index([jobId, createdAt])
+}
+
+// One concurrent holder per record. Phase E re-checks a claim before writing;
+// a released/expired/soft-deleted claim can be reclaimed (revived in place).
+model AutomationRecordClaim {
+  id             String                @id @default(uuid())
+  venueId        String
+  lockKey        String // invoice:<supplierId>:<number> | invoice:<id> | delivery:<id> | inventory:<id>
+  targetKind     AutomationTargetKind?
+  targetRecordId String?
+  changeId       String?
+  acquiredById   String?
+  acquiredAt     DateTime              @default(now())
+  expiresAt      DateTime?
+  releasedAt     DateTime?
+  note           String?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  deletedAt      DateTime?
+
+  venue  Venue             @relation(fields: [venueId], references: [id])
+  change AutomationChange? @relation(fields: [changeId], references: [id])
+
+  @@unique([venueId, lockKey])
+  @@index([venueId, expiresAt])
+  @@index([targetKind, targetRecordId])
+}
+
+// --- SCHEDULED BACKUPS (#296 Phase 2) ---
+// Install-wide (the database is shared by every venue), so this is a singleton
+// row with a fixed id. Every write goes through
+// `upsert({ where: { id: 'global' } })`. Archives are written to
+// UPLOAD_PATH/backups as `backup-YYYY-MM-DD-HHmm.json` and pruned by
+// `retainCount` (the newest archive is never deleted). `lastRunAt` is stamped
+// at the start of a run so a restart or a second instance cannot run twice in
+// one local day; `lastStatus` is RUNNING while a run is in progress.
+model BackupSettings {
+  id             String    @id @default("global")
+  enabled        Boolean   @default(false)
+  timeOfDay      String    @default("02:00") // HH:mm in DEFAULT_TIMEZONE
+  includeUploads Boolean   @default(false)
+  retainCount    Int       @default(7)
+  lastRunAt      DateTime?
+  lastStatus     String? // RUNNING | OK | FAILED
+  lastError      String? // truncated + sanitised — never a secret; failures only
+  lastWarning    String? // sanitised warning from the last OK run (e.g. "2 TABLES SKIPPED")
+  lastPath       String? // storage-root-relative, e.g. backups/backup-....json
+  lastBytes      Int?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  deletedAt      DateTime?
+}
+
+// --- STOCK LEDGER (#116 Phase 0) ---
+// Additive ledger for stock deducted from sales/orders. Phase 0 ships the
+// models plus a READ-ONLY preview — nothing in the app writes a posting, a
+// movement or a balance yet (that is P1: manager-approved day-close posting).
+//
+// Shape: `StockPosting` is ONE atomic, reversible event (a closed venue day, a
+// POS period, a stocktake, a receipt, waste, or a reversal); `StockMovement` is
+// one SIGNED line per stock item in the item's canonical unit (grams when the
+// item has a density / unit-weight bridge, else base units — the same rule as
+// `explodeRecipe`/`canonicalQty`); `StockBalance` is a per-item cache updated in
+// the same transaction as the movements. The ledger stays authoritative.
+//
+// `InventoryItem.totalQty` is NEVER decremented by a posting — it stays the
+// furniture / physical-count field (it drives furniture availability).
+// Corrections are a new REVERSAL posting; the app never edits or deletes a
+// movement (the soft-delete column is the repo-wide table convention only).
+enum StockPostingSource {
+  ORDER
+  SWIFTPOS_SALES
+  STOCKTAKE
+  RECEIPT
+  WASTE
+  MANUAL
+  REVERSAL
+}
+
+enum StockPostingStatus {
+  POSTED
+  REVERSED
+}
+
+model StockPosting {
+  id             String             @id @default(uuid())
+  venueId        String
+  source         StockPostingSource
+  // What the posting derives from: an order id, a stocktake record id, a
+  // receipt id, or a `from:to` range for a POS period. Free-form — the unique
+  // idempotency key is the dedupe authority, never this field.
+  sourceId       String?
+  // Stable dedupe key (`stock:<venueId>:ORDER:<orderId>` etc, built by
+  // `lib/stock-ledger.ts`). A duplicate post hits this unique constraint and
+  // becomes a 409 instead of double-deducting.
+  idempotencyKey String             @unique
+  status         StockPostingStatus @default(POSTED)
+  note           String?
+  postedById     String? // attribution only — a plain Staff id, no relation
+  postedAt       DateTime           @default(now())
+  // A reversal is its own posting (source REVERSAL) pointing back at the one it
+  // undoes. At most one reversal per posting.
+  reversesId     String?            @unique
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  deletedAt      DateTime?
+
+  venue      Venue           @relation(fields: [venueId], references: [id])
+  reverses   StockPosting?   @relation("StockPostingReversal", fields: [reversesId], references: [id])
+  reversedBy StockPosting?   @relation("StockPostingReversal")
+  movements  StockMovement[]
+
+  @@index([venueId, status])
+  @@index([venueId, source])
+  @@index([venueId, postedAt])
+  @@index([sourceId])
+}
+
+model StockMovement {
+  id              String   @id @default(uuid())
+  postingId       String
+  inventoryItemId String
+  // SIGNED quantity in the item's canonical unit: negative = a deduction,
+  // positive = a receipt or a reversal credit. Never edited.
+  qty             Float
+  // The canonical unit label the qty was recorded in ("G", "ML", "EA", ...).
+  // Snapshotted so a later density edit cannot rewrite history.
+  unit            String?
+  // The item's ledger balance immediately after this movement (cache read).
+  balanceAfter    Float    @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  deletedAt       DateTime?
+
+  posting       StockPosting  @relation(fields: [postingId], references: [id])
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id])
+
+  @@index([postingId])
+  @@index([inventoryItemId, createdAt])
+}
+
+// One row per inventory item: the ledger's running on-hand in the item's
+// canonical unit. A cache only — the movements sum stays authoritative, and
+// nothing writes this until P1 posts a movement in the same transaction.
+model StockBalance {
+  id              String    @id @default(uuid())
+  inventoryItemId String    @unique
+  qty             Float     @default(0)
+  unit            String?
+  // The last posting that touched this balance (plain id, no relation).
+  lastPostingId   String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  deletedAt       DateTime?
+
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id])
+
+  @@index([updatedAt])
+}
+
+// --- SWIFTPOS STAFF SYNC AUTOMATION (#311) ---
+// One row per clerk-list refresh (manual SYNC NOW or the daily 07:00 cron). The
+// latest OK run's `clerks` snapshot is the baseline the next run diffs against;
+// a FAILED run keeps `clerks` null so it can never wipe that baseline. Counts
+// are denormalised for the UI; `changes` holds the added/renamed/missing rows.
+model SwiftPosStaffSyncRun {
+  id           String    @id @default(uuid())
+  venueId      String
+  source       String // MANUAL | CRON
+  status       String // OK | FAILED
+  actorId      String? // attribution only (a plain Staff id)
+  clerkCount   Int       @default(0)
+  newCount     Int       @default(0)
+  renamedCount Int       @default(0)
+  missingCount Int       @default(0)
+  error        String?
+  clerks       Json? // last OK clerk snapshot (never a secret)
+  changes      Json? // { added, renamed, missing } since the previous OK run
+  startedAt    DateTime  @default(now())
+  finishedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId, startedAt])
+}
+
+// --- SWIFTPOS SALES PULL + TRADING DAY (#123) ---
+// One row per venue per trading day: the morning sales pull's idempotency
+// claim and report cache. `status` RUNNING | COMPLETE | PARTIAL | FAILED;
+// `report` holds the exact sales payload from `buildSalesReportPayload` (null
+// until a run succeeds; a failed retry never clears a previous good report).
+// `@@unique([venueId, tradingDay])` spans soft-deleted rows, so a soft-deleted
+// row is revived in place rather than duplicated.
+enum SwiftPosSalesRunStatus {
+  RUNNING
+  COMPLETE
+  PARTIAL
+  FAILED
+}
+
+model SwiftPosSalesRun {
+  id            String   @id @default(uuid())
+  venueId       String
+  tradingDay    DateTime @db.Date
+  status        SwiftPosSalesRunStatus
+  attempts      Int      @default(1)
+  startedAt     DateTime @default(now())
+  finishedAt    DateTime?
+  durationMs    Int?
+  calls         Int?
+  complete      Boolean  @default(false)
+  partial       Boolean  @default(false)
+  truncated     Boolean  @default(false)
+  warnings      String[] @default([])
+  error         String?
+  triggeredBy   String // CRON | MANUAL
+  triggeredById String? // attribution only (a plain Staff id)
+  report        Json?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  deletedAt     DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, tradingDay])
+  @@index([venueId, startedAt])
+}
+
+// Per-venue list of SwiftPOS clerks to ignore (#444) — admin API logins, POS
+// vendor clerks and other non-staff logins. Ignored clerks are excluded from
+// every unmatched/unlinked clerk count and from staff-sync NEW/suggestion rows;
+// the clerk snapshot still keeps them for the baseline. The unique key spans
+// soft-deleted rows, so re-ignoring revives the row in place. `clerkName` is a
+// snapshot for the IGNORED list / audit (clerk numbers can be reused).
+model SwiftPosIgnoredClerk {
+  id            String    @id @default(uuid())
+  venueId       String
+  clerkId       String // trimmed clerk number (case-insensitive compare)
+  clerkName     String?
+  reason        String?
+  createdById   String? // attribution only (a plain Staff id)
+  createdByName String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, clerkId])
+  @@index([venueId])
+}
+
+// Append-only audit of every manual staff link change (LINK | UNLINK | CREATE),
+// written in the same transaction as the Staff write. Ids/names are attribution
+// snapshots (no FK) so a soft-deleted person still resolves; the PIN is only
+// ever recorded as `pinSet` — never a hash or plaintext.
+model SwiftPosStaffLinkEvent {
+  id         String    @id @default(uuid())
+  venueId    String
+  staffId    String? // attribution only (a plain Staff id)
+  staffName  String?
+  clerkId    String?
+  clerkName  String?
+  action     String // LINK | UNLINK | CREATE | IGNORE_CLERK | UNIGNORE_CLERK
+  actorId    String? // attribution only (a plain Staff id)
+  actorName  String?
+  pinSet     Boolean   @default(false)
+  note       String?
+  beforeJson Json?
+  afterJson  Json?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  deletedAt  DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId, createdAt])
+  @@index([staffId, createdAt])
+}
+
+// --- SWIFTPOS KVS DOCKET LINE STATES (#396) ---
+// HHH-local per-dish kitchen state for the live SwiftDOSnet dockets. SwiftDOSnet
+// has no KVS ticket data; nothing is ever posted back to the POS. `source` is
+// OPEN_TABLE | STRAIGHT, `transactionId` / `lineKey` are strings (vendor
+// Transaction_Number is 64-bit; lineKey is detailId for open tables or
+// lineCounter for paid receipts). The unique key spans soft-deleted rows, so a
+// status set again (or an undo then re-confirm) revives the row in place.
+model SwiftPosDocketLineState {
+  id            String        @id @default(uuid())
+  venueId       String
+  source        String // OPEN_TABLE | STRAIGHT
+  transactionId String
+  lineKey       String
+  status        KitchenStatus @default(PENDING)
+  statusAt      DateTime?
+  statusById    String? // attribution only (a plain Staff id)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  deletedAt     DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, source, transactionId, lineKey])
+  @@index([venueId, source, transactionId])
+  @@index([venueId, updatedAt])
+}
+

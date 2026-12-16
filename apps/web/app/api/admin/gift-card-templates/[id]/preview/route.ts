@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { fillGiftCardTemplate, discoverPdfFields, GiftCardFieldMapping, GIFT_CARD_DATA_KEYS, GIFT_CARD_AMOUNT_FORMATS } from '@/lib/gift-card-template'
 import { formatDate } from '@/lib/utils'
 import { readFileSync, existsSync } from 'fs'
@@ -37,7 +39,10 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const denied = await guardAccess(session, req, 'performance.giftcards.view')
   if (denied) return denied
 
-  const loaded = await loadTemplate(params.id, session.user.venueId)
+  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
+  const loaded = await loadTemplate(params.id, scoped.venueId)
   if ('error' in loaded) return NextResponse.json({ error: loaded.error }, { status: loaded.status })
   const { template } = loaded
 
@@ -66,7 +71,10 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const denied = await guardAccess(session, req, 'performance.giftcards.view')
   if (denied) return denied
 
-  const loaded = await loadTemplate(params.id, session.user.venueId)
+  const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+
+  const loaded = await loadTemplate(params.id, scoped.venueId)
   if ('error' in loaded) return NextResponse.json({ error: loaded.error }, { status: loaded.status })
   const { template } = loaded
 

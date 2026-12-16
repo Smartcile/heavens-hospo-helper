@@ -5,6 +5,9 @@ import { prisma } from '@hospo-ops/db'
 import { isValidTime } from '@/lib/calendar'
 import { syncShiftSeatLinks } from '@/lib/open-shifts.server'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -37,11 +40,16 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Times must be HH:mm' }, { status: 400 })
   }
 
-  const staff = await prisma.staff.findUnique({ where: { id: staffId }, select: { venueId: true, departmentId: true } })
+  const staff = await prisma.staff.findUnique({ where: { id: staffId }, select: { venueId: true, departmentId: true, workProfile: true } })
   if (!staff) return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
-  if (session.user.role === 'MANAGER' && staff.venueId !== session.user.venueId) {
-    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  if (!isOperationalWorkProfile(staff.workProfile)) {
+    return NextResponse.json({ error: 'ADMIN ACCESS ONLY PROFILES CANNOT BE ROSTERED' }, { status: 400 })
   }
+  // The shift lands in the staff member's venue: a manager must be acting on
+  // that venue, an admin must be able to access it (#326/B3). This replaces
+  // the old home-venue comparison, which 403'd a manager on a shared venue.
+  const scoped = requireScopedVenueId(session, req, staff.venueId)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   if (calendarEventId) {
     const event = await prisma.calendarEvent.findFirst({

@@ -10,6 +10,18 @@ import {
 import { seatPartyOnServicePlan, seatFailureMessage } from '@/lib/service-seating.server'
 import { bookableSlotsForService } from '@/lib/service-windows'
 import { guardAccess } from '@/lib/permissions'
+import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import {
+  findSetupForVenue,
+  floorPlanSetupWhereForVenue,
+  setupItemsUsableByVenue,
+  type SetupScopeWhere,
+  type VenueSetup,
+} from '@/lib/floorplan-scope.server'
+import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { resolveBookingCustomerId } from '@/lib/customer-link.server'
 
 function timeToMins(t: string) { const [h, m] = t.split(':').map(Number); return h * 60 + m }
 
@@ -44,6 +56,7 @@ export async function GET(req: NextRequest) {
     include: {
       tables: { include: { setupItem: { select: { id: true, assignedNumber: true, label: true } } } },
       service: { select: { id: true, name: true } },
+      area: { select: { id: true, name: true } },
       orders: {
         where: { deletedAt: null },
         select: {
@@ -71,74 +84,176 @@ export async function POST(req: NextRequest) {
   const body = await req.json()
   const {
     date, startTime, endTime, partySize, contactName, contactPhone, contactEmail,
-    source, notes, setupId, floorPlanSlug, tableIds, serviceId,
+    source, notes, setupId, floorPlanSlug, tableIds, serviceId, areaId, hold,
   } = body
 
   if (!date || !startTime || !endTime || !partySize || !contactName) {
     return NextResponse.json({ error: 'date, startTime, endTime, partySize, and contactName are required' }, { status: 400 })
   }
 
-  const scopedVenueId = session.user.role === 'MANAGER' ? session.user.venueId : body.venueId
-  if (!scopedVenueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
+  // #324/#318: MANAGER is bound to their validated active venue; ADMIN must
+  // name a venue they can access (ALL VENUES is a read-only aggregate). This is
+  // the same gate the rest of the wave uses.
+  const scoped = requireScopedVenueId(
+    session,
+    req,
+    typeof body.venueId === 'string' ? body.venueId : null,
+  )
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const scopedVenueId = scoped.venueId
+
+  const isHold = hold === true
+  const requestedAreaId = typeof areaId === 'string' && areaId.trim() ? areaId.trim() : null
+  if (requestedAreaId && !(await areaVisibleToVenue(requestedAreaId, scopedVenueId))) {
+    return NextResponse.json({ error: 'UNKNOWN ROOM' }, { status: 400 })
+  }
+
+  // The ROOMS sharing graph is resolved once per request, lazily, and reused by
+  // every layout lookup below (#318 review — the hot path must not fan out).
+  let setupScope: SetupScopeWhere | null = null
+  const getSetupScope = async (): Promise<SetupScopeWhere> => {
+    if (!setupScope) setupScope = await floorPlanSetupWhereForVenue(scopedVenueId)
+    return setupScope
+  }
+
+  // The chosen layout must belong to this venue or to a room explicitly shared
+  // into it (#318). A foreign layout would seat the booking on another venue's
+  // tables, so it is refused before anything is written.
+  let chosenSetup: VenueSetup | null = null
+  if (typeof setupId === 'string' && setupId.trim()) {
+    chosenSetup = await findSetupForVenue(setupId.trim(), scopedVenueId, await getSetupScope())
+    if (!chosenSetup) return NextResponse.json({ error: 'UNKNOWN LAYOUT' }, { status: 404 })
+  }
+
+  // Manual table selection is pinned to a layout this venue may use — and to
+  // the chosen layout when one was sent — so a foreign table id can never be
+  // attached to the booking.
+  const manualTableIds = Array.isArray(tableIds)
+    ? (tableIds as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+    : []
+  const manualSetup: VenueSetup | null = manualTableIds.length > 0 ? chosenSetup : null
+  if (manualTableIds.length > 0) {
+    if (!manualSetup) return NextResponse.json({ error: 'UNKNOWN LAYOUT' }, { status: 404 })
+    if (!(await setupItemsUsableByVenue(manualTableIds, scopedVenueId, manualSetup.id, await getSetupScope()))) {
+      return NextResponse.json({ error: 'UNKNOWN TABLE' }, { status: 404 })
+    }
+  }
 
   // Bookings are made against a dated service — its windows define the only
   // times a booking can be placed (the modal's clickable boxes show exactly
-  // these). The internal order/booking paths create via Prisma directly and
-  // are unaffected.
-  if (!serviceId) return NextResponse.json({ error: 'serviceId is required' }, { status: 400 })
+  // these). A room HOLD (group/section space use) may stand alone without a
+  // service; the internal order/event paths create via Prisma directly and are
+  // unaffected.
+  if (!serviceId && !isHold) return NextResponse.json({ error: 'serviceId is required' }, { status: 400 })
 
   const bookingStartMins = timeToMins(startTime)
   const bookingEndMins = timeToMins(endTime)
 
-  const service = await prisma.service.findFirst({
-    where: { id: serviceId, venueId: scopedVenueId, isActive: true, deletedAt: null },
-    select: {
-      slots: { select: { dayOfWeek: true, startTime: true, endTime: true } },
-      exceptions: { select: { date: true, closed: true, startTime: true, endTime: true } },
-      bookingIntervalMinutes: true,
-      bookableTimes: true,
-    },
-  })
-  if (!service) return NextResponse.json({ error: 'Service not found or inactive' }, { status: 400 })
+  const service = serviceId
+    ? await prisma.service.findFirst({
+        where: { id: serviceId, venueId: scopedVenueId, isActive: true, deletedAt: null },
+        select: {
+          slots: { select: { dayOfWeek: true, startTime: true, endTime: true } },
+          exceptions: { select: { date: true, closed: true, startTime: true, endTime: true } },
+          bookingIntervalMinutes: true,
+          bookableTimes: true,
+          tablePlanSetupId: true,
+        },
+      })
+    : null
+  if (serviceId) {
+    if (!service) return NextResponse.json({ error: 'Service not found or inactive' }, { status: 400 })
 
-  // The service's bookable slots are the only start times accepted — the
-  // window may be the full service length (walk-ins → last calls → clock-out),
-  // while bookability is the interval/times configured on the service.
-  const slots = bookableSlotsForService({
-    slots: service.slots,
-    exceptions: service.exceptions.map((e) => ({ ...e, date: e.date.toISOString().slice(0, 10) })),
-    bookingIntervalMinutes: service.bookingIntervalMinutes,
-    bookableTimes: Array.isArray(service.bookableTimes) ? service.bookableTimes as string[] : null,
-  }, String(date))
-  const slot = slots.find((s) => s.startMins === bookingStartMins)
-  if (!slot) {
-    return NextResponse.json({ error: 'That time is not bookable for this service' }, { status: 409 })
+    // The service's bookable slots are the only start times accepted — the
+    // window may be the full service length (walk-ins → last calls → clock-out),
+    // while bookability is the interval/times configured on the service.
+    const slots = bookableSlotsForService({
+      slots: service.slots,
+      exceptions: service.exceptions.map((e) => ({ ...e, date: e.date.toISOString().slice(0, 10) })),
+      bookingIntervalMinutes: service.bookingIntervalMinutes,
+      bookableTimes: Array.isArray(service.bookableTimes) ? service.bookableTimes as string[] : null,
+    }, String(date))
+    const slot = slots.find((s) => s.startMins === bookingStartMins)
+    if (!slot) {
+      return NextResponse.json({ error: 'That time is not bookable for this service' }, { status: 409 })
+    }
+    if (bookingEndMins > slot.endMins) {
+      return NextResponse.json({ error: 'Booking end time is outside the service window' }, { status: 409 })
+    }
   }
-  if (bookingEndMins > slot.endMins) {
-    return NextResponse.json({ error: 'Booking end time is outside the service window' }, { status: 409 })
+
+  // #318: the service's table plan only contributes its room when this venue
+  // may use it. A legacy plan from another venue behaves like NO_PLAN — it
+  // must not leak its room into the booking or its calendar event.
+  const servicePlan = service?.tablePlanSetupId
+    ? await findSetupForVenue(service.tablePlanSetupId, scopedVenueId, await getSetupScope())
+    : null
+
+  // Fall back to the chosen layout's room when no explicit room was picked,
+  // then to the service's table-plan room. Resolving it BEFORE the seating
+  // branches means a blocked save never creates an orphan MANUAL calendar event.
+  let resolvedAreaId = requestedAreaId
+  if (!resolvedAreaId && chosenSetup) {
+    resolvedAreaId = chosenSetup.areaId
+  }
+  if (!resolvedAreaId && servicePlan?.areaId) {
+    resolvedAreaId = servicePlan.areaId
+  }
+
+  // Room occupancy (#305) — every save re-checks; a stored stamp is audit, not
+  // a licence. The check runs before the table-clash/seating branches and
+  // before any calendar event / booking row is written.
+  let occupancyStamps: OccupancyStamps | null = null
+  if (resolvedAreaId) {
+    const guard = await guardRoomOccupancy({
+      areaId: resolvedAreaId,
+      actingVenueId: scopedVenueId,
+      dateKey: String(date),
+      startTime,
+      endTime,
+      role: session.user.role,
+      actorId: session.user.id,
+      actorName: session.user.name ?? null,
+      reason: body.occupancyOverrideReason,
+    })
+    if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+    occupancyStamps = guard.stamps
   }
 
   const bookingDate = new Date(date)
+  const normalizedName = String(contactName).toUpperCase().trim()
+  const normalizedNotes = isHold ? 'SPACE HOLD' : (notes || null)
+  // Best-effort customer link (#119): room holds are skipped inside the helper
+  // and a resolver failure can never block the booking save.
+  const customerId = await resolveBookingCustomerId(scopedVenueId, {
+    contactName: normalizedName,
+    contactPhone: contactPhone || null,
+    contactEmail: contactEmail || null,
+    notes: normalizedNotes,
+  })
   const bookingData: any = {
     venueId: scopedVenueId,
     date: bookingDate,
     startTime, endTime,
     partySize: parseInt(String(partySize)),
-    contactName: String(contactName).toUpperCase().trim(),
+    contactName: normalizedName,
     contactPhone: contactPhone || null,
     contactEmail: contactEmail || null,
-    source: source || 'PHONE',
+    customerId,
+    source: isHold ? 'PHONE' : (source || 'PHONE'),
     status: 'CONFIRMED',
-    notes: notes || null,
+    notes: normalizedNotes,
     floorPlanSlug: floorPlanSlug || null,
+    areaId: resolvedAreaId,
     serviceId: serviceId || null,
+    ...(occupancyStamps ?? {}),
   }
 
   // Manual table selection — use directly, skip auto-seat. Still guard against
   // double-booking: the tables the operator picked may already be held by an
   // overlapping booking (the UI filters, but a stale screen or a second admin
   // must not double-book a table).
-  if (Array.isArray(tableIds) && tableIds.length > 0) {
+  if (manualTableIds.length > 0 && manualSetup) {
     const slotStart = timeToMins(startTime)
     const slotEnd = timeToMins(endTime)
 
@@ -161,17 +276,12 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const clash = (tableIds as string[]).find((id) => occupiedIds.has(id))
+    const clash = manualTableIds.find((id) => occupiedIds.has(id))
     if (clash) {
       return NextResponse.json({ error: 'One or more selected tables are already booked for this time' }, { status: 409 })
     }
 
-    const setup = await prisma.floorPlanSetup.findFirst({
-      where: { id: setupId, deletedAt: null },
-      select: { name: true, floorPlan: { select: { slug: true } } },
-    })
-
-    const eventTitle = `${contactName.toUpperCase().trim()} — ${partySize} PAX`
+    const eventTitle = `${normalizedName} — ${partySize} PAX`
     const calEvent = await prisma.calendarEvent.create({
       data: {
         venueId: scopedVenueId,
@@ -180,20 +290,21 @@ export async function POST(req: NextRequest) {
         title: eventTitle,
         startsAt: new Date(`${date}T${startTime}:00`),
         endsAt: new Date(`${date}T${endTime}:00`),
-        floorPlanSlug: floorPlanSlug || setup?.floorPlan?.slug || undefined,
-        floorPlanName: setup?.name,
+        areaId: resolvedAreaId,
+        floorPlanSlug: floorPlanSlug || manualSetup.floorPlan.slug || undefined,
+        floorPlanName: manualSetup.name,
       },
     })
 
     bookingData.calendarEventId = calEvent.id
-    bookingData.seatingSetupId = setupId || null
-    bookingData.tables = { create: tableIds.map((id: string) => ({ setupItemId: id })) }
+    bookingData.seatingSetupId = manualSetup.id
+    bookingData.tables = { create: manualTableIds.map((id: string) => ({ setupItemId: id })) }
   }
 
   // Auto-seat: use existing tables from the selected setup
-  if (!(Array.isArray(tableIds) && tableIds.length > 0) && setupId && partySize > 0) {
+  if (manualTableIds.length === 0 && chosenSetup && partySize > 0) {
     const setup = await prisma.floorPlanSetup.findFirst({
-      where: { id: setupId, deletedAt: null },
+      where: { id: chosenSetup.id, ...(await getSetupScope()) },
       include: {
         items: {
           where: { deletedAt: null },
@@ -250,7 +361,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: message }, { status: 409 })
     }
 
-    const eventTitle = `${contactName.toUpperCase().trim()} — ${partySize} PAX`
+    const eventTitle = `${normalizedName} — ${partySize} PAX`
     const calEvent = await prisma.calendarEvent.create({
       data: {
         venueId: scopedVenueId,
@@ -259,13 +370,14 @@ export async function POST(req: NextRequest) {
         title: eventTitle,
         startsAt: new Date(`${date}T${startTime}:00`),
         endsAt: new Date(`${date}T${endTime}:00`),
+        areaId: resolvedAreaId,
         floorPlanSlug: floorPlanSlug || undefined,
         floorPlanName: setup.name,
       },
     })
 
     bookingData.calendarEventId = calEvent.id
-    bookingData.seatingSetupId = setupId
+    bookingData.seatingSetupId = setup.id
     bookingData.tables = { create: plan.itemIds.map((id) => ({ setupItemId: id })) }
   }
 
@@ -273,7 +385,7 @@ export async function POST(req: NextRequest) {
   // and no explicit setup/table choice was made, seat against the plan's
   // physical tables. A plan that cannot seat the party rejects the booking —
   // the venue configured the plan, so its capacity is the constraint.
-  if (!(Array.isArray(tableIds) && tableIds.length > 0) && !setupId && serviceId && partySize > 0) {
+  if (manualTableIds.length === 0 && !chosenSetup && serviceId && partySize > 0) {
     const seat = await seatPartyOnServicePlan({
       serviceId,
       venueId: scopedVenueId,
@@ -283,7 +395,7 @@ export async function POST(req: NextRequest) {
     })
 
     if (seat.ok) {
-      const eventTitle = `${contactName.toUpperCase().trim()} — ${partySize} PAX`
+      const eventTitle = `${normalizedName} — ${partySize} PAX`
       const calEvent = await prisma.calendarEvent.create({
         data: {
           venueId: scopedVenueId,
@@ -292,6 +404,7 @@ export async function POST(req: NextRequest) {
           title: eventTitle,
           startsAt: new Date(`${date}T${startTime}:00`),
           endsAt: new Date(`${date}T${endTime}:00`),
+          areaId: resolvedAreaId,
           floorPlanSlug: seat.floorPlanSlug || undefined,
           floorPlanName: seat.setupName,
         },
@@ -302,6 +415,24 @@ export async function POST(req: NextRequest) {
       bookingData.tables = { create: seat.itemIds.map((id) => ({ setupItemId: id })) }
     } else if (seat.reason !== 'NO_PLAN') {
       return NextResponse.json({ error: seatFailureMessage(seat.reason, parseInt(String(partySize))) }, { status: 409 })
+    }
+  }
+
+  // Any seating path that resolved a layout also resolves its room, so the
+  // booking and its calendar event land in the same room's occupancy list.
+  if (!bookingData.areaId && bookingData.seatingSetupId) {
+    const seatSetup = await prisma.floorPlanSetup.findFirst({
+      where: { id: bookingData.seatingSetupId, deletedAt: null },
+      select: { areaId: true },
+    })
+    if (seatSetup?.areaId) {
+      bookingData.areaId = seatSetup.areaId
+      if (bookingData.calendarEventId) {
+        await prisma.calendarEvent.update({
+          where: { id: bookingData.calendarEventId },
+          data: { areaId: seatSetup.areaId },
+        })
+      }
     }
   }
 

@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 async function requireManager(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -18,6 +20,10 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
   const existing = await prisma.timeClock.findUnique({ where: { id: params.id } })
   if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  // A manager may only edit clocks at their active venue; an admin only at an
+  // accessible venue (#326).
+  const scoped = requireScopedVenueId(session, req, existing.venueId)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   const body = await req.json()
   const { clockIn, clockOut, note, breaksMinutes } = body
@@ -89,6 +95,8 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
 
   const existing = await prisma.timeClock.findUnique({ where: { id: params.id } })
   if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  const scoped = requireScopedVenueId(session, _req, existing.venueId)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   await prisma.timeClock.update({ where: { id: params.id }, data: { deletedAt: new Date() } })
   return NextResponse.json({ success: true })

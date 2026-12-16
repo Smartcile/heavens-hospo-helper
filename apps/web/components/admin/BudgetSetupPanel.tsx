@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { BudgetLinesPanel } from '@/components/admin/BudgetLinesPanel'
+import { formatBudgetMoney as money } from '@/lib/budget-math'
 import type { DayWeight } from '@/lib/budget-math'
 
 interface Department { id: string; name: string; venueId: string }
@@ -41,13 +42,10 @@ interface Props {
   onDelete: () => void
   generating: boolean
   saving: boolean
+  legacyBlocked?: boolean
   message: string
   year: number
   month: number
-}
-
-function money(n: number) {
-  return n.toLocaleString('en-NZ', { style: 'currency', currency: 'NZD', maximumFractionDigits: 0 })
 }
 
 const DAY_LABELS: { key: keyof DayWeight; label: string }[] = [
@@ -80,6 +78,7 @@ export function BudgetSetupPanel({
   onDelete,
   generating,
   saving,
+  legacyBlocked = false,
   message,
   year,
   month,
@@ -99,13 +98,29 @@ export function BudgetSetupPanel({
   useEffect(() => { setLocalBreakdowns(savedBreakdowns) }, [savedBreakdowns])
 
   useEffect(() => {
-    if (selectedVenueId) {
-      fetch(`/api/admin/departments?venueId=${selectedVenueId}`)
-        .then((r) => r.json())
-        .then((deps) => { setDepartments(deps); onDepartmentsLoad(deps) })
-    } else {
+    if (!selectedVenueId) {
       setDepartments([])
       onDepartmentsLoad([])
+      return
+    }
+    // The lookup is non-critical: abort on unmount/venue change and swallow a
+    // stale, aborted or failed response so it can never update an unmounted
+    // panel or surface as an unhandled rejection (#339).
+    const controller = new AbortController()
+    let cancelled = false
+    fetch(`/api/admin/departments?venueId=${selectedVenueId}`, { signal: controller.signal })
+      .then((r) => r.json())
+      .then((deps: Department[]) => {
+        if (cancelled) return
+        setDepartments(deps)
+        onDepartmentsLoad(deps)
+      })
+      .catch(() => {
+        // Leave the picker as-is; a failed department lookup is not fatal.
+      })
+    return () => {
+      cancelled = true
+      controller.abort()
     }
   }, [selectedVenueId])
 
@@ -146,7 +161,7 @@ export function BudgetSetupPanel({
   }
 
   function handleGenerateClick() { commitBreakdowns(); onGenerate() }
-  const canGenerate = weightOk && periodId
+  const canGenerate = weightOk && periodId && !legacyBlocked
 
   return (
     <div className="space-y-4">
@@ -287,10 +302,15 @@ export function BudgetSetupPanel({
 
               <div className="flex items-center gap-2 flex-wrap">
                 <Button onClick={handleGenerateClick} disabled={!canGenerate} loading={generating}>GENERATE GRID</Button>
-                <Button size="sm" variant="ghost" onClick={onSave} loading={saving}>SAVE</Button>
+                <Button size="sm" variant="ghost" onClick={onSave} loading={saving} disabled={legacyBlocked}>SAVE</Button>
                 <Button size="sm" variant="danger" onClick={onDelete}>DELETE</Button>
+                {legacyBlocked && (
+                  <span className="font-mono text-xs text-warning">
+                    CHOOSE KEEP AS PINS OR REGENERATE BEFORE SAVING.
+                  </span>
+                )}
                 {message && (
-                  <span className={`font-mono text-xs ${message === 'SAVED' || message === 'GENERATED' || message.startsWith('SYNCED') ? 'text-success' : 'text-danger'}`}>{message}</span>
+                  <span className={`font-mono text-xs ${message.startsWith('SAVED') || message.startsWith('GENERATED') || message.startsWith('REGENERATED') || message.startsWith('SYNCED') ? 'text-success' : 'text-danger'}`}>{message}</span>
                 )}
               </div>
             </div>

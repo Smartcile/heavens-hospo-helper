@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { pushProduct } from '@/lib/woo-push'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { checkRecipeLineUnits } from '@/lib/recipe-line-kinds.server'
 
 export async function GET(req: NextRequest) {
@@ -19,7 +20,7 @@ export async function GET(req: NextRequest) {
   const recipes = await prisma.recipe.findMany({
     where: { venueId, deletedAt: null },
     include: {
-      yieldUnit: { select: { id: true, name: true } },
+      yieldUnit: { select: { id: true, name: true, kind: true } },
       lineItems: {
         include: {
           inventoryItem: { select: { id: true, name: true, unit: true, allergyInfo: true } },
@@ -58,7 +59,9 @@ export async function POST(req: NextRequest) {
   const lineError = await checkRecipeLineUnits(lineItems)
   if (lineError) return NextResponse.json({ error: lineError }, { status: 400 })
 
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : (bodyVenueId || session.user.venueId)
+  const scoped = requireScopedVenueId(session, req, typeof bodyVenueId === 'string' ? bodyVenueId : null)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const venueId = scoped.venueId
 
   const recipe = await prisma.$transaction(async (tx) => {
     const r = await tx.recipe.create({
@@ -80,75 +83,12 @@ export async function POST(req: NextRequest) {
           })),
         } : undefined,
       },
-      include: { lineItems: true, yieldUnit: { select: { id: true, name: true } } },
+      include: { lineItems: true, yieldUnit: { select: { id: true, name: true, kind: true } } },
     })
-    if (linkToMenu) {
-      // Auto-generate wooProductId as max existing + 1 when not provided
-      let effectiveWooProductId = wooProductId || null
-      if (!effectiveWooProductId) {
-        const max = await tx.menuItem.findFirst({
-          where: { wooProductId: { not: null }, venueId, deletedAt: null },
-          orderBy: { wooProductId: 'desc' },
-          select: { wooProductId: true },
-        })
-        if (max?.wooProductId) {
-          const num = parseInt(max.wooProductId, 10)
-          if (!isNaN(num)) effectiveWooProductId = String(num + 1)
-        }
-      }
-
-      if (existingMenuItemId) {
-        await tx.menuItem.update({
-          where: { id: existingMenuItemId },
-          data: {
-            recipeId: r.id,
-            price: parseFloat(String(price)) || 0,
-            wooCategoryId: wooCategoryId || null,
-            imageUrl: imageUrl || null,
-            shortDescription: shortDescription || null,
-            isVariable: isVariable || false,
-            variations: variations || null,
-            dietaryInfo: dietaryInfo || null,
-            swiftPosId: swiftPosId || null,
-            tastingNotes: tastingNotes || null,
-            vintage: vintage ? String(vintage).trim() : null,
-            howToServe: howToServe || null,
-          },
-        })
-      } else {
-        await tx.menuItem.create({
-          data: {
-            venueId,
-            name: name.toUpperCase().trim(),
-            recipeId: r.id,
-            price: parseFloat(String(price)) || 0,
-            wooProductId: effectiveWooProductId,
-            wooCategoryId: wooCategoryId || null,
-            imageUrl: imageUrl || null,
-            shortDescription: shortDescription || null,
-            isVariable: isVariable || false,
-            variations: variations || null,
-            dietaryInfo: dietaryInfo || null,
-            swiftPosId: swiftPosId || null,
-            tastingNotes: tastingNotes || null,
-            vintage: vintage ? String(vintage).trim() : null,
-            howToServe: howToServe || null,
-          },
-        })
-      }
-    }
-
+    // Recipes are prep/BOM only. Menu items (the sold products) are authored
+    // separately in INVENTORY -> MENU ITEMS.
     return r
   })
-
-  // Push the linked menu item to WooCommerce (best-effort)
-  if (linkToMenu) {
-    const linked = await prisma.menuItem.findFirst({
-      where: { recipeId: recipe.id, deletedAt: null },
-      select: { id: true },
-    })
-    if (linked) await pushProduct(linked.id)
-  }
 
   return NextResponse.json(recipe, { status: 201 })
 }

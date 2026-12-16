@@ -13,6 +13,12 @@ import { CustomerDrawer } from '@/components/admin/CustomerDrawer'
 import { planAutoSeat } from '@/lib/auto-seat'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { serviceWindowsForDate, bookableSlotsForService, type ServiceWindow } from '@/lib/service-windows'
+import { areaOptionLabel } from '@/lib/area-combinations'
+import {
+  RoomBlockersPanel,
+  type RoomBlockedPayload,
+} from '@/components/admin/RoomBlockersPanel'
+import { occupancyOverrideLabel } from '@/lib/room-occupancy'
 
 interface BookingTable { id: string; setupItem: { id: string; assignedNumber: string | null; label: string | null } }
 interface BookingOrderItem { id: string; menuItemId: string; productName: string | null; qty: number; unitPrice: number | null; allergenNote: string | null; customerNote: string | null }
@@ -20,11 +26,23 @@ interface BookingOrder { id: string; orderNumber: string | null; source: string;
 interface Booking {
   id: string; date: string; startTime: string; endTime: string; partySize: number
   contactName: string; contactPhone: string | null; contactEmail: string | null
+  customerId?: string | null
   source: string; status: string; notes: string | null
   deletedAt: string | null
+  areaId?: string | null
   tables: BookingTable[]
   service: { id: string; name: string } | null
   orders: BookingOrder[]
+  /** Room occupancy override audit (#305) — every save still re-checks. */
+  occupancyOverrideAt?: string | null
+  occupancyOverrideByName?: string | null
+  occupancyOverrideReason?: string | null
+}
+
+interface AreaLite {
+  id: string
+  name: string
+  components?: Array<{ id: string; name: string }>
 }
 
 /** "HOUSE BURGER ×2" lines for the linked pre-order(s), null when none. */
@@ -47,7 +65,6 @@ interface ServiceLite {
   exceptions: { date: string; closed: boolean; startTime: string | null; endTime: string | null }[]
   tablePlanSetup: { id: string; name: string } | null
 }
-interface VenueLite { id: string; name: string }
 interface TableRow { id: string; assignedNumber: string | null; label: string | null; profile: { id: string; name: string; capacity: number; colour: string | null }; section: { id: string; name: string; colour: string | null; department: { id: string; name: string; colour: string | null } } | null; setupId: string; setupName: string }
 interface TableBooking { id: string; startTime: string; endTime: string; partySize: number; contactName: string; status: string; tableIds: string[] }
 
@@ -90,11 +107,11 @@ function todayStr() {
 export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { role: string; sessionVenueId: string; defaultVenueId?: string | null; sub?: string }) {
   const [bookings, setBookings] = useState<Booking[]>([])
   const [loading, setLoading] = useState(true)
-  const [date, setDate] = useState(todayStr())
-  const [venues, setVenues] = useState<VenueLite[]>([])
-  const [venueId, setVenueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
+  const [date, setDate] = useState(todayStr)
+  const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [setups, setSetups] = useState<SetupLite[]>([])
   const [services, setServices] = useState<ServiceLite[]>([])
+  const [areas, setAreas] = useState<AreaLite[]>([])
   const [error, setError] = useState('')
 
   // DIARY / TABLE / DELETED is URL-driven (`sub` on /admin/ops) — the Ops Hub
@@ -113,8 +130,10 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
   const [formSource, setFormSource] = useState('PHONE')
   const [formSetupId, setFormSetupId] = useState('')
   const [formServiceId, setFormServiceId] = useState('')
+  const [formAreaId, setFormAreaId] = useState('')
   const [formNotes, setFormNotes] = useState('')
   const [saving, setSaving] = useState(false)
+  const [blockers, setBlockers] = useState<RoomBlockedPayload | null>(null)
 
   // Pre-order editor (edit the linked WooCommerce order's line items)
   const [preOrderEdit, setPreOrderEdit] = useState<BookingOrder | null>(null)
@@ -150,7 +169,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
   const [movePreviewTableId, setMovePreviewTableId] = useState<string | null>(null)
   const [movePreviewStartMins, setMovePreviewStartMins] = useState<number | null>(null)
   const [timeChangeConfirm, setTimeChangeConfirm] = useState<{ bookingId: string; targetTableId?: string; originalStart: string; originalEnd: string; newStart: string; newEnd: string } | null>(null)
-  const [customerDrawer, setCustomerDrawer] = useState<{ name: string; phone: string | null; email: string | null } | null>(null)
+  const [customerDrawer, setCustomerDrawer] = useState<{ customerId: string | null; name: string; phone: string | null; email: string | null } | null>(null)
   const [selectedSetupId, setSelectedSetupId] = useState('')
   const tableWrapperRef = useRef<HTMLDivElement>(null)
 
@@ -241,19 +260,13 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     setSelectedSetupId((prev) => (list.some((s) => s.id === prev) ? prev : (list[0]?.id ?? '')))
   }, [tableRows])
 
+  // `?date=YYYY-MM-DD` from the room-clash alert. Read after mount so the
+  // server render and first client render both start on today (no hydration
+  // mismatch); the load effect picks up the new date immediately.
   useEffect(() => {
-    fetch('/api/admin/venues').then((r) => r.json()).then((data: VenueLite[]) => {
-      const vs = Array.isArray(data) ? data : []
-      setVenues(vs)
-      // The sidebar selection (admin-active-venue cookie) or the user's
-      // default venue wins; fall back to the first venue only when neither
-      // is part of the list.
-      const preferred = getActiveVenueId(role, sessionVenueId, defaultVenueId) || vs[0]?.id || ''
-      const effective = vs.some((v) => v.id === preferred) ? preferred : (vs[0]?.id ?? '')
-      // Setting the venue re-runs the load effect below — no direct calls here,
-      // or every endpoint is fetched twice on mount.
-      setVenueId((prev) => (vs.some((v) => v.id === prev) ? prev : effective))
-    })
+    if (typeof window === 'undefined') return
+    const param = new URLSearchParams(window.location.search).get('date')
+    if (param && /^\d{4}-\d{2}-\d{2}$/.test(param)) setDate(param)
   }, [])
 
   // Services with their table plans, for the SERVICE picker in the modal.
@@ -262,6 +275,15 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     fetch(`/api/admin/services?venueId=${venueId}`).then((r) => (r.ok ? r.json() : [])).then((data: ServiceLite[]) => {
       setServices(Array.isArray(data) ? data : [])
     })
+  }, [venueId])
+
+  // Rooms available to this venue (owned + shared), for the ROOM picker.
+  useEffect(() => {
+    if (!venueId) { setAreas([]); return }
+    fetch(`/api/admin/areas?venueId=${venueId}`)
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((data: { areas?: AreaLite[] }) => setAreas(data.areas ?? []))
+      .catch(() => setAreas([]))
   }, [venueId])
 
   // AVAILABLE windows on the selected date — the union of every active
@@ -348,9 +370,10 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     setEditing(null)
     setFormName(''); setFormPhone(''); setFormEmail('')
     setFormPartySize('2'); setFormStartTime('18:00'); setFormEndTime('20:00')
-    setFormSource('PHONE'); setFormSetupId(selectedSetupId || (setups.length > 0 ? setups[0].id : '')); setFormServiceId(''); setFormNotes(''); setAvailMsg('')
+    setFormSource('PHONE'); setFormSetupId(selectedSetupId || (setups.length > 0 ? setups[0].id : '')); setFormServiceId(''); setFormAreaId(''); setFormNotes(''); setAvailMsg('')
     setCreateSelectedTableIds([])
     setCreateTableSearchValue('')
+    setBlockers(null)
     setShowModal(true)
   }
 
@@ -360,7 +383,9 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     setFormPartySize(String(b.partySize)); setFormStartTime(b.startTime); setFormEndTime(b.endTime)
     setFormSource(b.source); setFormNotes(b.notes ?? '')
     setFormServiceId(b.service?.id ?? '')
+    setFormAreaId(b.areaId ?? '')
     setEditSelectedTableIds(b.tables.map((t) => t.setupItem.id))
+    setBlockers(null)
     setEditTableSearchValue('')
     setAvailMsg('')
     setShowModal(true)
@@ -448,7 +473,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
   function openCreateOnTable(startMins: number, endMins: number, sid?: string) {
     setEditing(null)
     setFormName(''); setFormPhone(''); setFormEmail('')
-    setFormPartySize('2'); setFormSource('PHONE'); setFormSetupId(sid ?? ''); setFormServiceId(''); setFormNotes(''); setAvailMsg('')
+    setFormPartySize('2'); setFormSource('PHONE'); setFormSetupId(sid ?? ''); setFormServiceId(''); setFormAreaId(''); setFormNotes(''); setAvailMsg('')
     setCreateSelectedTableIds([])
     setCreateTableSearchValue('')
     setFormStartTime(minsToTime(startMins)); setFormEndTime(minsToTime(endMins))
@@ -462,6 +487,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
       if (svc.tablePlanSetup?.id) setFormSetupId(svc.tablePlanSetup.id)
       setTimeout(checkAvailability, 200)
     }
+    setBlockers(null)
     setShowModal(true)
   }
 
@@ -507,7 +533,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     if (r.ok) refresh()
   }
 
-  async function handleSave() {
+  async function handleSave(overrideReason?: string) {
     if (saving) return
     if (!formName) { setError('NAME REQUIRED'); return }
     if (!editing) {
@@ -516,20 +542,33 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
       if (!timeBoxes.some((b) => b.startMins === timeToMins(formStartTime))) { setError('PICK AN AVAILABLE TIME'); return }
     }
     setSaving(true); setError('')
+    const extra = overrideReason !== undefined ? { occupancyOverrideReason: overrideReason } : {}
     if (editing) {
       const r = await fetch(`/api/admin/bookings/${editing.id}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contactName: formName, contactPhone: formPhone || null, contactEmail: formEmail || null, partySize: formPartySize, startTime: formStartTime, endTime: formEndTime, source: formSource, notes: formNotes || null, serviceId: formServiceId || null, tableIds: editSelectedTableIds }),
+        body: JSON.stringify({ contactName: formName, contactPhone: formPhone || null, contactEmail: formEmail || null, partySize: formPartySize, startTime: formStartTime, endTime: formEndTime, source: formSource, notes: formNotes || null, serviceId: formServiceId || null, areaId: formAreaId || null, tableIds: editSelectedTableIds, ...extra }),
       })
-      if (!r.ok) { setError('SAVE FAILED'); setSaving(false); return }
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) {
+        setSaving(false)
+        if (d.code === 'ROOM_BLOCKED') { setBlockers(d); return }
+        setError((d.error ?? 'SAVE FAILED').toUpperCase())
+        return
+      }
     } else {
       const r = await fetch('/api/admin/bookings', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ date, startTime: formStartTime, endTime: formEndTime, partySize: parseInt(formPartySize), contactName: formName, contactPhone: formPhone || null, contactEmail: formEmail || null, source: formSource, notes: formNotes || null, venueId, serviceId: formServiceId || undefined, setupId: formSetupId || null, floorPlanSlug: formSetupId ? setups.find((s) => s.id === formSetupId)?.floorPlan?.slug ?? null : null, tableIds: createSelectedTableIds.length > 0 ? createSelectedTableIds : undefined }),
+        body: JSON.stringify({ date, startTime: formStartTime, endTime: formEndTime, partySize: parseInt(formPartySize), contactName: formName, contactPhone: formPhone || null, contactEmail: formEmail || null, source: formSource, notes: formNotes || null, venueId, serviceId: formServiceId || undefined, areaId: formAreaId || null, setupId: formSetupId || null, floorPlanSlug: formSetupId ? setups.find((s) => s.id === formSetupId)?.floorPlan?.slug ?? null : null, tableIds: formSetupId && createSelectedTableIds.length > 0 ? createSelectedTableIds : undefined, ...extra }),
       })
-      if (!r.ok) { const d = await r.json(); setError(d.error ?? 'SAVE FAILED'); setSaving(false); return }
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) {
+        setSaving(false)
+        if (d.code === 'ROOM_BLOCKED') { setBlockers(d); return }
+        setError((d.error ?? 'SAVE FAILED').toUpperCase())
+        return
+      }
     }
-    setSaving(false); setShowModal(false)
+    setSaving(false); setBlockers(null); setShowModal(false)
     refresh()
   }
 
@@ -622,16 +661,22 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
     <div className="space-y-4 pb-12">
       <div className="flex items-center justify-between">
         <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">BOOKINGS</h1>
-        <Button size="sm" onClick={openCreate}>+ NEW BOOKING</Button>
+        <Button size="sm" onClick={openCreate} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW BOOKING</Button>
       </div>
+      {!venueId && (
+        <div className="border border-warning px-3 py-2">
+          <span className="font-mono text-2xs uppercase tracking-wider text-warning">
+            ALL VENUES — READ ONLY
+          </span>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {' '}· SELECT A VENUE IN THE LEFT PANEL TO MANAGE BOOKINGS
+          </span>
+        </div>
+      )}
 
       {/* Date bar — same navigation as the Orders page */}
       <Panel variant="outline" padding="md" className="flex items-start justify-between gap-4 flex-wrap">
         <div className="flex items-center gap-4 font-mono text-xs pt-2">
-          {venues.length > 1 && (
-            <Select label="VENUE" value={venueId} onChange={(e) => setVenueId(e.target.value)}
-              options={venues.map((v) => ({ value: v.id, label: v.name.toUpperCase() }))} />
-          )}
           <span className="text-grey-light">
             BOOKINGS <span className="text-white">{bookings.length}</span>
           </span>
@@ -693,7 +738,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
                     </div>
                     <div className="flex items-center gap-2 mt-0.5 font-mono text-2xs text-grey-light">
                       <button
-                        onClick={(e) => { e.stopPropagation(); setCustomerDrawer({ name: b.contactName, phone: b.contactPhone, email: b.contactEmail }) }}
+                        onClick={(e) => { e.stopPropagation(); setCustomerDrawer({ customerId: b.customerId ?? null, name: b.contactName, phone: b.contactPhone, email: b.contactEmail }) }}
                         className="font-mono text-2xs uppercase text-grey-light hover:text-white border border-grey-mid px-1 py-0.5 shrink-0"
                         title="VIEW CUSTOMER"
                       >CUSTOMER</button>
@@ -1148,6 +1193,8 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
             <Select label={editing ? 'SERVICE' : 'SERVICE (REQUIRED)'} value={formServiceId} onChange={(e) => pickService(e.target.value)}
               options={[{ value: '', label: '— SELECT A SERVICE —' }, ...services.map((s) => ({ value: s.id, label: s.name }))]} />
           )}
+          <Select label="ROOM (OPTIONAL)" aria-label="Room" value={formAreaId} onChange={(e) => setFormAreaId(e.target.value)}
+            options={[{ value: '', label: '— NO ROOM —' }, ...areas.map((a) => ({ value: a.id, label: areaOptionLabel(a) }))]} />
           {!editing && formServiceId && (
             <Panel variant="outline" padding="xs" className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -1188,10 +1235,27 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
               </p>
             )}
             {setups.length > 0 && (
-              <Select label="ROOM / SETUP" value={formSetupId} onChange={(e) => { setFormSetupId(e.target.value); setTimeout(checkAvailability, 200) }}
+              <Select label="ROOM / SETUP" value={formSetupId} onChange={(e) => { setFormSetupId(e.target.value); setCreateSelectedTableIds([]); setTimeout(checkAvailability, 200) }}
                 options={[{ value: '', label: '— NO AUTO-SEAT —' }, ...setups.map((s) => ({ value: s.id, label: s.name }))]} />
             )}
           </div>
+          {blockers && (
+            <RoomBlockersPanel
+              payload={blockers}
+              busy={saving}
+              onSubmit={(reason) => void handleSave(reason)}
+              onCancel={() => setBlockers(null)}
+            />
+          )}
+          {editing?.occupancyOverrideAt && (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              {occupancyOverrideLabel(
+                editing.occupancyOverrideAt,
+                editing.occupancyOverrideByName ?? null,
+                editing.occupancyOverrideReason ?? null,
+              )}
+            </p>
+          )}
           {availMsg && (
             <Panel variant="outline" padding="none" className="px-3 py-1.5 font-mono text-2xs uppercase"
               style={{ color: availMsg.includes('NOT') || availMsg.includes('NO ') ? '#F87171' : '#4ADE80' }}>
@@ -1283,7 +1347,12 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
               </div>
             )
           })()}
-          {!editing && (() => {
+          {!editing && !formSetupId && tableRows.length > 0 && (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              CHOOSE A ROOM / SETUP TO SELECT TABLES — OTHERWISE THE SERVICE TABLE PLAN SEATS THE PARTY.
+            </p>
+          )}
+          {!editing && formSetupId && (() => {
             const csStart = timeToMins(formStartTime)
             const csEnd = timeToMins(formEndTime)
             const conflictingIds = new Set<string>()
@@ -1297,7 +1366,9 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
             const selectedSet = new Set(createSelectedTableIds)
             const sectionMap = new Map<string, { name: string; tables: TableRow[] }>()
             for (const t of tableRows) {
-              if (formSetupId && t.setupId !== formSetupId) continue
+              // Only the chosen setup is selectable — an unscoped table pick is
+              // refused by the API (#318).
+              if (t.setupId !== formSetupId) continue
               const key = t.section?.id ?? '_unsorted'
               if (!sectionMap.has(key)) sectionMap.set(key, { name: t.section?.name ?? 'UNSORTED', tables: [] })
               sectionMap.get(key)!.tables.push(t)
@@ -1345,7 +1416,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
                   <button onClick={() => {
                     const ps = parseInt(formPartySize)
                     if (!ps || ps <= 0) return
-                    const available = tableRows.filter((t) => !conflictingIds.has(t.id))
+                    const available = tableRows.filter((t) => t.setupId === formSetupId && !conflictingIds.has(t.id))
                     const seatProfiles = available.map((t) => ({
                       id: t.profile.id, capacity: t.profile.capacity, chairCount: 0, width: 100, depth: 100,
                       tableNumbers: t.assignedNumber ? [t.assignedNumber] : [],
@@ -1368,8 +1439,8 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
           })()}
           {editing ? (
             <div className="flex gap-2 pt-2">
-              <Button onClick={handleSave} loading={saving}>SAVE</Button>
-              <Button variant="danger" onClick={() => { if (confirm('CANCEL THIS BOOKING?')) deleteBooking(editing.id); setShowModal(false) }}>CANCEL BOOKING</Button>
+              <Button onClick={() => void handleSave()} loading={saving}>SAVE</Button>
+              <Button variant="danger" onClick={() => { if (confirm('CANCEL THIS BOOKING? ITS CALENDAR ENTRY IS REMOVED WHEN NOTHING ELSE USES IT — RECOVERING THE BOOKING PUTS IT BACK.')) deleteBooking(editing.id); setShowModal(false) }}>CANCEL BOOKING</Button>
               <Button variant="ghost" onClick={() => setShowModal(false)}>CLOSE</Button>
             </div>
           ) : (
@@ -1377,7 +1448,7 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
           )}
           {!editing && (
             <div className="flex gap-2 pt-2">
-              <Button onClick={handleSave} loading={saving} disabled={!formName || createSelectedTableIds.length === 0}>CREATE BOOKING</Button>
+              <Button onClick={() => void handleSave()} loading={saving} disabled={!formName || createSelectedTableIds.length === 0}>CREATE BOOKING</Button>
               <Button variant="ghost" onClick={() => setShowModal(false)}>CANCEL</Button>
             </div>
           )}
@@ -1553,10 +1624,12 @@ export function BookingClient({ role, sessionVenueId, defaultVenueId, sub }: { r
       <CustomerDrawer
         isOpen={customerDrawer != null}
         onClose={() => setCustomerDrawer(null)}
+        customerId={customerDrawer?.customerId}
         name={customerDrawer?.name ?? ''}
         phone={customerDrawer?.phone}
         email={customerDrawer?.email}
         venueId={venueId}
+        onChanged={() => { void loadBookings(date, venueId) }}
       />
     </div>
   )

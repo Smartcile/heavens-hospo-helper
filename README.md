@@ -16,10 +16,10 @@ A self-hosted hospitality operations platform for venue managers and floor staff
 
 ### With Docker (recommended)
 
-The app image is built automatically by GitHub Actions and published to the
-GitHub Container Registry (GHCR). You don't build anything yourself — Docker
-just pulls the image. On first start, the container automatically runs database
-migrations and seeds the demo data (safe to re-run on redeploys).
+The app image is published to the GitHub Container Registry (GHCR) by the
+maintainers. You don't build anything yourself — Docker just pulls the image.
+On first start, the container automatically runs database migrations and seeds
+the demo data (safe to re-run on redeploys).
 
 #### Option A — Portainer (Stacks → Add stack → Repository)
 
@@ -153,16 +153,105 @@ evaluate the app immediately. On an existing install with real venues it is crea
 
 ### Venue sharing
 
-Venues can opt into sharing via **Settings → VENUE SHARING**. When enabled:
+Venues can opt into sharing via **Settings → SHARING**. That page is the control surface: a master
+**SHARING ENABLED** gate plus per-scope switches (**STAFF / PRODUCTS / ROOMS / WOO / IVVY /
+SWIFTPOS / FREE THE PARKING / LOCATION**), every outgoing and incoming share (venue, item count,
+status, last action) with **REVOKE** / **MUTE** / **DETACH**, and an append-only audit of grants,
+revokes and mutes. The **SWIFTPOS**, **FREE THE PARKING** and **LOCATION** scopes default **OFF**
+when a venue has never saved scope switches (the five original scopes keep the legacy default ON),
+so an upgraded venue never starts sharing its POS connection, parking setup or coordinates by
+accident. When enabled:
 
-- **Staff** can be assigned to multiple venues (**Staff → Edit → SHARED VENUES**). Workers
-  can then clock in at any assigned venue. Multi-venue managers see a venue dropdown in the
-  sidebar instead of a single-venue label.
+- **Staff** can be assigned to multiple venues (**Team → STAFF → Edit → SHARED VENUES**; for
+  operational staff both venues need the master gate on and the home venue must enable the
+  **STAFF** scope). A staff member can instead be given the **ADMIN ACCESS ONLY — NOT ROSTERED**
+  work profile (ADMIN or MANAGER role): they use the admin panel and their per-venue permission
+  grants across their home and shared venues, are excluded from every operational surface (roster,
+  availability, clocks, payroll, live staff, training, tasks, tips, staff events and the worker app)
+  and can be linked to extra venues without enabling staff sharing — admin-access links are not
+  counted or revoked by Settings → SHARING. The staff list shows an `ADMIN ACCESS` badge, shared
+  venue chips and an ALL / OPERATIONAL / ADMIN ACCESS filter. Switching someone to admin access
+  keeps their existing operational records in history. The shared
+  person can then sign in with their PIN at either venue, use the worker app (tasks, clocks) there,
+  and a manager with access to both venues sees them in the venue's staff list (marked shared with
+  their home venue). Roster, availability, payroll and shift planning stay venue-scoped — a shared
+  staff member is **login / task / clock-in access only**, not a cross-venue roster record.
+  Multi-venue managers see a venue dropdown in the sidebar. A receiving venue sees shared staff
+  read-only: changes and deletes are only allowed at the home venue (or by an ADMIN), and shared
+  staff are matched by their SwiftPOS clerk code at both venues (SwiftPOS staff sync, clocks and
+  live staff include them; two different people still cannot share a clerk code). A revoke is
+  soft: the assignment disappears and a later re-share revives it.
 - **Products (menu items)** can be shared to other venues with optional per-venue price
-  overrides. Shared items appear with a blue `(SHARED FROM X)` badge on the **Menu Items** page.
+  overrides. The share list is edited on the product itself — **Menu Items → + ADD** to share on
+  create, or open an existing product and tick/untick **SHARE TO VENUES** to change it later;
+  unticking revokes that venue's share. Shared items appear with a blue `(SHARED FROM X)` badge
+  on the **Menu Items** page, and the **override applies to the base product price** — it is the
+  price charged in menus, orders and BEO pricing (no override = the source price;
+  variation/size prices are unchanged). A revoked or disabled source fails closed - the product
+  (and its existing menu lines) disappears. Removing a share also drops the product from the
+  receiving venue's **menu builder**, so the next menu save deletes that line; re-sharing revives
+  the same share (keeping the receiving venue's price override) but does not restore its menu
+  line - it has to be added again.
+- **Rooms** can be shared to other venues from the room's **SHARE THIS ROOM WITH** picker in
+  **Settings → ROOMS**, which lists every live venue (a manager at the owning venue can share
+  with any live venue, not only ones assigned to their login). A receiving venue sees the room
+  and its occupancy only - never the owner's staffing lines, open shifts/claims, roster names,
+  booking contact names or calendar feed URLs. The owner's table plan stays private too: a
+  shared room appears on the calendar, roster, space-availability view and budget, but the
+  receiving venue's worker floor plan never opens the owner's layout (and a receiving venue
+  cannot attach its own calendar feed to the owner's room). In **Settings → IVVY → ROOMS** the
+  receiving venue sees the shared room with a `SHARED` badge, `SHARED FROM <venue>` and the
+  owner's mapped iVvy space read-only (`MAPPED TO SPACE #N` / `NOT MAPPED BY <venue>`) so it
+  never re-maps or re-imports the room. Shared-room iVvy bookings show the **BEO** button: the
+  owner's cached PDFs open read-only (contact masked as `RESERVED`, `REFRESH FROM IVVY`
+  disabled, no new iVvy call), and **IMPORT TO BEO PLANNER** creates the receiving venue's own
+  event on the shared room from that cached PDF.
 - **WooCommerce** uses a **source-venue model** — one venue connects to WooCommerce, other
-  venues pull products and orders through it by setting a **WooCommerce Source Venue** in
-  Settings. The sync dashboard, webhooks, and push all route through the source venue.
+  venues pull products and orders through it by linking the source in **Settings → SHARING**
+  (the source must also share the WOO scope). The sync dashboard, webhooks, and push all route
+  through the source venue.
+- **iVvy** follows the same source-venue link model, settable from **Settings → SHARING**.
+  A venue using another venue's iVvy connection must map at least one of its own rooms before
+  a sync, so a shared connection can never re-import every unmapped space a second time. A
+  space mapped to a visible shared-in room is left to the owner's sync: the receiving venue's
+  room map shows that mapping read-only, rejects mapping the same space to one of its own
+  rooms, and does not report it as unmapped after a sync.
+- **SwiftPOS** uses the same **source-venue link model** (**Settings → SHARING → SWIFTPOS
+  SOURCE**). The receiving venue resolves the source's connection (base URL, auth mode and
+  decrypted token server-side only — the receiver never sees the source token or its masked
+  hint) plus the shared settings: trading-day start, sales-pull time, sales refresh and docket
+  refresh. Menu links, staff clerk links, sync runs, sales runs, docket line states, dietary
+  map, timeclock imports and the health snapshot stay local to each venue. The receiver's
+  SwiftPOS settings show a **SHARED FROM &lt;venue&gt;** banner, and an edit saved from either
+  venue writes the single shared source record so every shared venue sees it immediately.
+  A source that disables sharing, turns the SWIFTPOS scope off, is deactivated or is deleted
+  fails closed (409 / clear error, never a silent fallback), while clearing the link is always
+  allowed. Revoking from either side detaches the receiver and clears its cached health.
+- **Free the Parking (FTP)** uses the same **source-venue link model** (**Settings → SHARING →
+  FREE THE PARKING SOURCE**; single hop only). The receiver resolves the owner's whole FTP setup
+  live on every request: kiosk settings and code, 90-minute Scan2Pay config, 4-hour parking types,
+  members, guest links, staff parking areas/plates and health checks. The owner remains the only
+  writer — the receiver shows a `SHARED FROM <venue> - MANAGE FREE THE PARKING IN <venue>` banner,
+  every admin write/reveal/health-run returns 409, and secret fields (claim URL/code, kiosk code
+  hint, PIN hints) are redacted for receivers even for admins. Public kiosk URLs, guest links,
+  credential/guest/manual tokens and the kiosk cookie keep the **receiving venue's id** while claims,
+  registrations, staff plates and health rows are stamped at the owner; the owner's timezone, slot
+  pools, daily claim limits and same-plate duplicate/overlap guards are shared by every receiver
+  (a plate cannot register or claim twice by hopping between venues). Clearing the link or detaching falls
+  back to the receiver's own FTP setup; disabling sharing, turning the scope off, deactivating or
+  deleting the owner fails closed (a broken link never falls back). Daily parking health and
+  claim-pipeline probes run only for live owning venues, and customer-group parking sync/link is
+  refused on a shared receiver.
+- **Location** (for weather sync) shares only the source venue's **latitude, longitude and
+  location label** (**Settings → SHARING → LOCATION SOURCE**). `WEATHER ENABLED`, deck rules,
+  timezone and alerts stay per venue; the receiving venue's weather fetch uses the source
+  coordinates and label while still bucketing days in its own timezone. Changing the source
+  coordinates or linking/unlinking invalidates the receiving venue's cached forecast. The
+  receiving Location panel shows **LOCATION SHARED FROM &lt;venue&gt;** and edits there update
+  the shared source record, like SwiftPOS settings. Revoking or disabling fails closed.
+
+The legacy `CustomerVenue` model is **unused** (no API, no UI; kept in the schema only for
+backup/restore compatibility). Customer-directory sharing is not implemented.
 
 ### Department linking
 
@@ -210,6 +299,15 @@ DARK MODE** toggle in the admin sidebar footer (or the mobile top bar), and in t
 worker hamburger menu. Dark is the default; the light theme uses white surfaces
 with dark-blue accents and borders. The preference is stored per browser, so it
 never flashes the wrong theme on load.
+
+### Heavenly Help
+
+The in-app help catalogue lives at **✕ HEAVENLY HELP** in the admin sidebar footer
+(and as a dashboard tile for workers). It is searchable, split into admin and
+worker audiences, and covers getting started through every hub. The content is
+shipped with the app and re-synced on deploy, so it always matches the version
+you are running — no per-venue setup.
+
 
 ---
 
@@ -305,17 +403,39 @@ department-level splits of the daily revenue, not peers of the total.
 SAT=25%, MON=5%. This drives how the monthly REVENUE distributes across working days.
 
 Click **GENERATE GRID** to compute the daily allocations. The grid shows weeks as card
-boxes with each day's REVENUE amount (editable) and an inline breakdown of department
-splits (read-only). The **SUMMARY** panel in the setup area shows live TARGET / ALLOCATED
-/ VARAINCE stats that update as you edit days.
+boxes with each day's REVENUE amount, a free-text day label (e.g. `CHRISTMAS DAY —
+CLOSED`) and an inline breakdown of department splits (read-only). **CLOSED** marks a
+day non-working — its share is re-spread across the open days by weekday weight and the
+day carries $0. Type a custom amount in a day's **pin** field (blank = **AUTO**) to
+override just that day; pinned amounts are kept exactly (no $100 rounding). The
+**SUMMARY** panel in the setup area shows live TARGET / ALLOCATED / VARIANCE stats that
+update as you edit days.
+
+The grid also shows **event counts by room** for each day (from the venue calendar),
+with an expandable list of titles, times and pax, plus month totals by room, so busy
+days can be weighted. Multi-day and all-day events are handled; soft-deleted events are
+ignored.
+
+If a month was saved by the old editor (custom per-day amounts before pins existed), a
+banner offers **KEEP AS PINS** (turn each saved amount into an exact day pin) or
+**REGENERATE** (replace them with the weight/pin-derived grid). Either choice is saved
+immediately, so reopening the month never silently changes it. A month saved under the
+old $500 grid shows the same banner on first open — REGENERATE applies the new $100
+result, while KEEP AS PINS preserves the old amounts exactly.
 
 **Sync breakdowns** across months: set up categories once, click **↻ SYNC BREAKDOWNS**
 to copy them to all months in the venue. Percentages sync too. When browsing to a month
 without a budget, the API auto-copies breakdowns from the most recent period that has them.
 
-All amounts are rounded to the nearest $500. The math engine normalises weekday weights
-against actual working days and applies post-rounding correction so the total never falls
-below budget.
+Automatic amounts are rounded to the nearest $100, including the post-rounding
+residual, so every generated day is on the $100 grid. The math engine normalises
+weekday weights against the open, unpinned days, then puts the $100-rounded remainder
+on the highest-weight open day; the month therefore lands on the nearest $100 to the
+target. Pins stay exact (cents included): when the target is not a multiple of $100, or
+a pin carries cents, the real difference is shown as the SUMMARY **VARIANCE** (within
+±$50 plus any pin cents) instead of being forced into an odd day. If the pinned days
+alone exceed the budget, the overspend is shown as a warning, never silently scaled
+down.
 
 
 The app includes a full inventory management system. Go to **Admin → OPS HUB → INVENTORY & STOCKTAKE** to create
@@ -402,14 +522,96 @@ they change annually.
 minutes deduct from paid time, and the payroll engine splits them into paid rest
 (10-min) vs unpaid meal (30-min) breaks per NZ entitlement.
 
+### STAFF LICENCE REGISTER
+
+**Team → LICENCES** (`/admin/team?tab=licences`) records each person's certificates
+(type catalogue, licence number preserved exactly as printed, issue/expiry dates,
+notes and a private certificate PDF). Expiry status is judged against the venue-local
+day (EXPIRED / EXPIRES TODAY / EXPIRING / VALID / NO EXPIRY), with person/type/status
+filters and EXPIRING-SOONEST ordering; expiries also appear on the admin calendar and
+the dashboard ATTENTION line. Records are person-owned and visible at every venue the
+person works at, but only the recording venue can edit or delete them.
+
+- **PDF extraction** — picking a certificate PDF in **+ NEW LICENCE** extracts the
+  text server-side (offline `pdfjs-dist`, no OCR/no writes), parses licence number,
+  issue/expiry dates (day-first), holder, type and issuing-authority hint, and
+  prefills only still-empty fields after review (`READ FROM PDF — CHECK BEFORE
+  SAVING`). Unmatched fields stay blank; SAVE LICENCE still creates the record.
+- **Import** — **⬆ IMPORT** opens the shared copy-paste LLM importer (JSON, fenced
+  JSON or Markdown table). Imports only create new rows; unknown/ambiguous staff or
+  licence types and duplicates are skipped as row errors (never invented).
+- **PDF report** — **⬇ PDF** downloads the current filtered register as an A4
+  multi-page PDF (venue header, generated date, filters, status-tinted rows,
+  page-numbered footer); capped at 1000 rows with a truncation notice.
+- **DLC / police email template** — a licence's **EMAIL TEMPLATE** action builds a
+  copyable DLC or POLICE subject/body and `mailto:` link from the licence + venue
+  details. Recipient addresses and the venue alcohol toggle are configured in
+  **Settings → GENERAL → ALCOHOL / LICENSING** (`Venue.sellsAlcohol`,
+  `Venue.dlcNotificationEmail` / `policeNotificationEmail`, plus the council form
+  `alcoholContactPhone` / `alcoholContactFax` / `alcoholSignatoryName` /
+  `alcoholSignatoryPosition`; blank clears, malformed email rejects). Nothing is
+  sent automatically.
+- **Venue liquor licence** — the **VENUE LICENCE** section at the top of Team →
+  LICENCES records the venue-wide licence under the Sale and Supply of Alcohol
+  Act 2012 (`VenueLicence`, recording-venue only — never person-shared). The
+  four types are `ON-LICENCE`, `OFF-LICENCE`, `CLUB LICENCE` and `SPECIAL
+  LICENCE`; a renewal is a new row, expiry is optional (NO EXPIRY), and the
+  fixed reminder window is 30 days. Each row holds number, licensee, premises
+  name/address, issue/expiry dates, notes and a private PDF served only by the
+  session-gated file route. With **SELLS ALCOHOL** off the section shows
+  `ALCOHOL LICENCE TRACKING IS OFF — TURN ON IN SETTINGS` and keeps existing
+  history (expiry lines still show on the calendar). Venue licence expiries share
+  the calendar licence lane (`kind: 'VENUE'`, `&venueLicence=<id>` deep link);
+  the register PDF report adds a venue-licence block with a per-type summary and
+  supports a `venueLicenceType` filter/facet.
+
+- **Duty manager changes** — the **DUTY MANAGERS / CHANGES** section on Team →
+  LICENCES records Notice of Management Change events under the Sale and Supply of
+  Alcohol Act 2012 (`DutyManagerChange`: new certificate holder, temporary manager
+  s.229, acting manager s.230, termination) with effective dates, who they are
+  replacing, reason, certificate number/expiry snapshot, optional linked licence
+  and notes. Current duty-manager appointments and employment state are derived
+  from the change history (the latest termination closes the appointment; a
+  temporary/acting period past its end date reads PERIOD ENDED). Each change
+  tracks the DLC and NZ Police notifications separately (`ManagerChangeNotification`
+  — when, who, method, email reference, note; one row per change + recipient,
+  revived on re-notify) with outstanding/overdue badges, an outstanding/overdue
+  filter, the **2-working-day deadline** from the effective date (weekends and
+  `PublicHoliday` rows skipped), a copyable DLC/POLICE email template (venue
+  notification emails with council/police form-footer defaults, `mailto:` link,
+  no automatic send), a **DOWNLOAD COUNCIL FORM** action and a dashboard
+  ATTENTION line. The council form is the prefilled 2019 Auckland Council Notice
+  of Management Change PDF (`GET /api/admin/manager-changes/[id]/notice.pdf`,
+  `Cache-Control: private, no-store`, inline or attachment): header details come
+  from the current `VenueLicence` plus the venue's contact phone/fax and
+  signatory name/position (Settings → GENERAL → ALCOHOL / LICENSING), the chosen
+  section is ticked, and Signature/Date are left blank for hand-signing. Missing
+  required fields return 422 with the list (`MISSING FORM FIELDS`). The template
+  is committed sanitised (`apps/web/content/forms/notice-management-change.pdf`,
+  no prefilled annotations); nothing is stored or uploaded, and the downloaded
+  form must be attached to the email manually (no SMTP/auto-attach). Date of birth
+  and residential address are server-only private fields returned only by the
+  edit-gated detail endpoint and read again server-side for the temporary/acting
+  form sections (never in list payloads, the email or the PDF filename); deleting
+  a change soft-deletes its notification rows too.
+
+`Venue.dlcNotificationEmail`, `Venue.policeNotificationEmail`,
+`Venue.sellsAlcohol`, `Venue.alcoholContactPhone`, `Venue.alcoholContactFax`,
+`Venue.alcoholSignatoryName`, `Venue.alcoholSignatoryPosition` plus the
+`VenueLicence` table are additive (`prisma db push` only; no backfill).
+`DutyManagerChange` and `ManagerChangeNotification` (#418) are additive too (no
+backfill).
+
 ### FOOD HEALTH & SAFETY (COMPLIANCE HUB)
 
 A Chomp-style H&S area (**Admin → Compliance → Food Safety**, `/admin/compliance`)
-built around the shared task system — fridge/freezer temperatures, cooking/cooling
-checks, probe calibration, cleaning and pest control are all **Tasks**, so they
-appear on the same worker floor list as everything else. NZ GFMP defaults are
-seeded (fridge ≤ 5°C, freezer ≤ −18°C, hot hold ≥ 60°C, cook ≥ 75°C…), with each
-check having a **PASS band** and a wider **critical danger band**.
+covering NZ GFMP tasks and the NZ MPI **Simply Safe & Suitable (SSS)** record
+blanks. Reading tasks (fridge/freezer temperatures, cooking/cooling checks, probe
+calibration, cleaning and pest control) remain shared **Tasks** on the worker
+floor list; the seven hub tabs are TASKS · DELIVERIES · RECORDS · PROVEN
+METHODS · SUPPLIER CERTS · ALERTS · LOGGERS. NZ GFMP defaults are seeded
+(fridge ≤ 5°C, freezer ≤ −18°C, hot hold ≥ 60°C, cook ≥ 75°C…), with each check
+having a **PASS band** and a wider **critical danger band**.
 
 - **TASKS** — the Task Manager: a health widget (TASKS PROVED / TASKS WITH ALERTS),
   ACTIVE · DRAFT · ARCHIVED tabs, TABLE/GRID views, tasks grouped into
@@ -422,15 +624,42 @@ check having a **PASS band** and a wider **critical danger band**.
   (set per product under **Inventory**); failing lines can be rejected and
   automatically raise an alert. Workers record deliveries from their phone at
   `/w/deliveries`.
-- **ALERTS** — every out-of-range reading or failed delivery line becomes an alert
-  (WARNING or CRITICAL). CRITICAL readings also post an URGENT notice to the floor.
-  Managers resolve alerts with a note.
+- **RECORDS** — every SSS record blank as a digital record type (opening/closing
+  checks, fridge/freezer temperatures, manual delivery notes, cooking/reheating/
+  cooling checks, rice pH, water activity, acid control, hot smoking, transport,
+  cleaning/maintenance, thermometer calibration, training, staff sickness,
+  incidents, complaints, traceability, selling to other businesses, allergens,
+  pest checks, water tests, recalls, plus the specialist sushi/duck/doner/
+  sous-vide/biltong methods). Pick a type and the form renders its template
+  fields; critical-limit verdicts are computed live and stored on save, and FAIL
+  records raise a WARNING `RECORD_FAIL` alert (best-effort). Filter by category/
+  type/date/result, add a manual delivery note from DELIVERIES, import historical
+  records/suppliers/certificates/methods through the shared ImportModal
+  (MD/LLM prompt → preview → commit), and download a printable **FULL REPORT** or
+  one PDF per category.
+- **PROVEN METHODS** — attach a method to a dish and prove it with 3 consecutive
+  PASS proof runs; a FAIL resets the progress to 0/3. Once proven, one PASS batch
+  check is due every 7 days. Methods can be created/edited, batch-checked with a
+  pre-linked record, and their proof badges show on Menu Items.
+- **SUPPLIER CERTS** — supplier registrations and certificates with expiry
+  tracking (EXPIRED / EXPIRES TODAY / EXPIRING / VALID / NO EXPIRY), private PDF
+  or image storage (25 MB, served only to signed-in staff), a supplier register
+  summary, **MPI LOOKUP** searching the MPI Food Importer and FCP/NP public
+  registers (multi-select adds one certificate per registration), and a PDF
+  report. The same FOOD SAFETY CERTIFICATES panel is embedded against each
+  supplier under **Settings → SUPPLIERS**.
+- **ALERTS** — every out-of-range reading, failed delivery line or FAIL
+  food-safety record becomes an alert (WARNING or CRITICAL). CRITICAL readings
+  also post an URGENT notice to the floor. Managers resolve alerts with a note.
 - **LOGGERS** — reserved for the upcoming sensor phase (ESP32 fridge/freezer
   loggers with automatic min/max per day).
 
 Out-of-range readings are raised automatically when a worker logs the number on
 their phone — the verdict is computed on the server, so nothing can be silently
-recorded as a pass.
+recorded as a pass. The RECORDS tab also carries a **RECALL WATCH** panel that
+cross-checks suppliers, inventory and menu items against the live MPI
+recalled-food-products list (read-only — the MPI list is the authority) and links
+to the MPI registers and the Australia NZ Food Standards Code.
 
 ---
 
@@ -454,6 +683,20 @@ Plan a banquet event end to end under **EVENTS → BEO Planner**
 - **Push to the floor.** **PUSH NOW** creates the booking, seats the party on
   the service's table plan (or the layout you chose) and raises the pre-order,
   all linked together.
+- **Room occupancy.** A booking or BEO cannot be saved into a room that is
+  already occupied. The check covers the room family (a combined room and its
+  components, or a component and its combinations), and treats imported iVvy
+  sessions/blockouts, live bookings and live BEOs as occupants. The ROOM BLOCKED
+  panel names each blocker; an ADMIN may override with a reason, which is
+  stamped on the record. Pushing a BEO re-checks; if the room is now blocked,
+  the push only proceeds when the event already carries an override covering
+  those blockers, and the booking inherits the stamp.
+- **Room clash alerts.** An iVvy sync can still import a session or blockout
+  that overlaps a live local booking or BEO. Nothing is cancelled or moved: the
+  dashboard raises a **ROOM CLASHES** alert listing both records with links, and
+  the calendar marks the imported row. Move/cancel the local booking (or let a
+  later sync replace the iVvy event) and the alert clears; a clash whose time
+  has passed stays until an admin **ACK**s it.
 - **Share with the customer.** **SHARE** mints a private link (`/e/<token>`).
   The customer sees the room setup, menu and drinks, dining style, guest count,
   dietary needs, run sheet and pricing — but never your internal notes or
@@ -468,20 +711,301 @@ Plan a banquet event end to end under **EVENTS → BEO Planner**
 ### SWIFTPOS INTEGRATION
 
 HOSPO OPS can read a **SwiftPOS** feed through **SwiftDOSnet**, a separate local
-service that mirrors the POS. It never talks to SwiftPOS directly.
+service that mirrors the POS. It never talks to SwiftPOS directly, and the
+base URL is validated as http/https only — the app will not accept a SQL Server
+scheme or port. Setup, the contract split, the identity handshake and the
+smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
 
 - **Settings → SWIFT POS** — set the SwiftDOSnet base URL. For a local Docker
   stack use `http://host.docker.internal:<port>`; `localhost` inside the app
   container is not the host.
+- **Private transport** — the deployed path is **Tailscale (WireGuard-based)**
+  with a venue-side API-only nginx filter; Cloudflare is prohibited (it
+  terminates TLS at its edge and would see the bearer token and payload). The
+  venue onboarding checklist — install, ACL tags, Windows firewall, filter,
+  verification and rotation — is in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md) §8.
+- **Connection check** - `GET/POST /api/admin/swiftpos/health` verifies the
+  target is SwiftDOSnet (`/api/version`) and that `/api/lookups` answers, then
+  caches the result on the venue. The Settings strip shows the identity, lookups
+  counts, `/api/health` detail (falling back to `/api/status?limit=1`, or
+  `HEALTH: NOT AVAILABLE`) and `LAST CHECKED`, with TEST CONNECTION (tests the
+  saved URL). A missing `/api/version` is an amber warning for older builds; a
+  wrong service or version blocks the data routes. A daily 04:00 check (app
+  `DEFAULT_TIMEZONE`) refreshes it, and the dashboard ATTENTION widget warns
+  when the last check failed or is older than 36 hours.
+- **Authentication** — Settings → SWIFT POS stores the SwiftDOSnet bearer token
+  (write-only, AES-256-GCM encrypted, masked `****1234`). `AUTH MODE` is `NONE`
+  or `TOKEN`; saving a new token overwrites the old one, leaving the field blank
+  keeps it, and **CLEAR TOKEN** removes it. Every call carries
+  `Authorization: Bearer <token>`; a rejected token shows
+  `AUTH FAILED — CHECK THE SWIFTPOS TOKEN` on health, sales, covers, staff, menu
+  links and dockets (dockets pause their 30 s refresh). Rotation uses two vendor
+  tokens (`hhh-a` / `hhh-b`) — see [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md) §5.
+- **Sharing the connection between venues** — **Settings → SHARING** enables the
+  **SWIFTPOS** scope on the source venue (OFF by default for existing venues) and the
+  receiving venue picks that source under **SWIFTPOS SOURCE**. Every SwiftPOS surface
+  (health, sales, covers, dockets, menu links, staff sync, clocks, live staff,
+  scheduled sales pull, dashboard widgets) then uses the source connection and its
+  shared trading-day / pull-time / refresh / docket-refresh settings. The receiver
+  never receives the source token or masked hint, and its local data (menu links,
+  clerk links, runs, docket states, timeclocks, health snapshot) stays local. Saving
+  shared settings from either venue updates the shared source record. A broken share
+  (source scope off, source inactive/deleted, sharing disabled, self-link or chained
+  source) fails closed with a clear error; clearing the link always works.
 - **SALES** — pull a date range and see matched/unmatched products plus the
-  stock drawdown. Read-only; nothing is deducted.
+  stock drawdown. Read-only; nothing is deducted. **Locations & terminals** can
+  be multi-selected: each location/terminal combination is one POS call (max 16,
+  4 at a time) merged by product code, with combined totals plus a per-call
+  table. A failed combination is shown as partial and left out of the totals, and
+  a report that hits the POS 1,000-row cap or a range wider than 31 days is never
+  presented as complete. The venue sets its **trading-day start** (default 06:00)
+  and **sales pull time** (default 06:05) per venue: blank dates use the current
+  trading day instead of calendar today, and a scheduled morning pull fetches the
+  just-closed trading day into `SwiftPosSalesRun` (one row per venue + day, the
+  cached report and idempotency claim). A failed pull shows in dashboard
+  ATTENTION and the SALES **LAST PULL** strip with a manual **RETRY** (no
+  auto-retry; a crashed `RUNNING` row is reclaimed once). Vendor `from`/`to` are
+  date-only, so HHH picks the day but cannot re-bucket 00:00–06:00 lines (see
+  [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md) §6).
+- **COVERS** — guest covers from SwiftDOSnet `/api/analytics/covers` for a
+  date range, grouped by day / month / day of week / hour / location / terminal /
+  clerk, with optional location/terminal/clerk/table filters, an optional
+  comparison window and a previous/delta table. Covers are a receipt-header
+  fact (counter and takeaway receipts carry none); null ratios show as `—`.
+- **Dashboard sales by location / SALES REFRESH (MIN)** — the dashboard
+  **SALES TODAY — BY LOCATION** widget shows today's SwiftPOS sales per POS
+  location (gross GST inclusive, net, receipts, average) with client-side
+  location chips saved per login. The venue sets **SALES REFRESH (MIN)** in
+  Settings → SWIFT POS (default 5, 1–60 minutes); manual REFRESH bypasses the
+  ~60 s server cache and the widget shows PARTIAL/TRUNCATED honestly. Hidden
+  without `ops.inventory.view`; ADMIN on ALL VENUES sees SELECT A VENUE.
 - **STAFF SYNC** — pull the POS clerks and LINK them to staff (setting
   `Staff.swiftPosId`, and the worker PIN from the clerk id when the staff has no
-  PIN) or CREATE a floor profile (clerk number as the PIN).
+  PIN) or CREATE a floor profile (clerk number as the PIN). A daily 07:00
+  snapshot records NEW / RENAMED / NO LONGER LISTED clerks (it never links or
+  unlinks anyone), and suggestions use email, employee number (when the POS
+  supplies it) or an exact name. Bulk link confirms up to 20 pairs and every
+  manual change is audited.
+- **STAFF CLOCKS** — **Team & execution → Roster & Pay → CLOCKS** shows a
+  **SWIFTPOS CLOCKS** strip: live Touch open clocks (read-only, with clock-on,
+  elapsed, location/role, break state and a `LIVE` / `SNAPSHOT` source marker),
+  a read-only **FINISHED — AWAITING COMMIT** list of clocked-out Touch shifts
+  not yet committed (clock-on/off, worked duration, location/role, `LIVE` /
+  `SNAPSHOT` and `AWAITING COMMIT`; deduped against committed rows and local
+  `TimeClock.swiftPosClockId` by `ClockingGUID`; no-GUID rows flagged `NO GUID —
+  MAY DUPLICATE`; older vendor builds show a not-reported notice — never
+  imported) and an idempotent import of closed committed SwiftPOS clocks into
+  HOSPO `TimeClock` (`source: SWIFTPOS`, approval `PENDING` — approve/edit like
+  any clock; re-syncs never duplicate and never overwrite approved/rejected rows
+  or manager-edited rows; still-open committed rows wait for ClockOff and are
+  shown as pending). The selected day is filtered in the venue timezone. Clerks
+  are matched by `Staff.swiftPosId`; unmatched, ambiguous or missing-clerk
+  entries (live, committed or finished) are listed with a **SETTINGS → SWIFT POS
+  → STAFF SYNC** shortcut. If SwiftPOS is not connected, auth fails or the
+  vendor endpoint is unavailable the strip shows a notice while local clocks
+  keep working; empty committed data reads `NO LIVE CLOCKS — COMMIT IN TOUCH
+  (POS KEY #145)`. Backed by `GET /api/admin/swiftpos/timeclock` (SwiftDOSnet
+  `GET /api/timeclock`).
 - **MENU LINKS** — map each SwiftPOS product to the local product carrying its
-  code; orphans and duplicate codes are flagged.
-- **Kitchen dockets** — **Ops → Orders → DOCKETS** shows live open sales,
-  refreshing every 30 seconds while visible (30/60/120 min / ALL LINES windows).
+  code; orphans and duplicate codes are flagged. Unlinked rows also offer
+  **CREATE PRODUCT** and **CREATE RECIPE** (gated by `ops.menus.edit` plus the
+  matching create grants): each opens a prefilled editor (product fields with
+  optional recipe attach; recipe with yield, instructions and ingredient lines)
+  and creates the local record with the SwiftPOS code linked in one step. A
+  taken code or duplicate name is refused with a 409 and writes nothing — use
+  the row's picker/LINK instead. The batch **IMPORT** modal stays available.
+- **Kitchen dockets (KVS)** — **Ops → Orders → DOCKETS** shows live open-table
+  sales **and** straight / table-0 sales (`COUNTER / TAKEAWAY`), refreshing
+  every 5 seconds by default while visible (venue setting 5–60 s; 30/60/120 min
+  / ALL LINES windows, with ALL LINES capped to the last 24 h for paid
+  receipts). Each dish can be moved COOK → READY → SERVED with who/when and a
+  waiting age; state lives in HOSPO OPS only (nothing is posted back to
+  SwiftPOS). A straight ticket hides once every dish line is SERVED. Allergen
+  badges come from matching the local menu item by SwiftPOS code, and the pass
+  can be filtered by ALL/OPEN/DONE and station/print group. If the straight
+  sales feed is unavailable the open dockets still render with a clear
+  `STRAIGHT SALES UNAVAILABLE` notice.
+
+### IVVY (READ-ONLY)
+
+iVvy bookings, sessions and room blockouts are imported into the existing
+Calendar; BEO PDFs are cached and can be opened on demand. **Nothing is written
+back to iVvy**, and no BEO is created in the planner unless a manager explicitly
+imports it.
+
+- **Settings → IVVY** — enter the iVvy host (AU/US/UK), API key + secret, pick
+  the iVvy venue with TEST CONNECTION, choose the sync window (30 days back /
+  365 forward by default) and which booking statuses to import. Cancelled
+  bookings are never imported; **selecting no statuses imports nothing** (the
+  page warns, and existing IVVY calendar rows are removed on the next clean
+  sync). A venue can share another venue's connection (Settings → SHARING: link the source; the
+  source must also share its WOO / IVVY scope), which is read-only here.
+- **Sync** — SYNC NOW, or automatically once a day at 06:00 (iVvy bills per
+  call, so it never runs more often). Sessions become calendar events with the
+  booking code, status, contact, pax and BEO numbers; blockouts show as
+  `BLOCKED — <name>` on the planner and the roster EVENTS tab.
+- **Rooms** — map each HHH room to an iVvy function space. A shared room appears
+  in both venues' calendars with a `SHARED` badge, `SHARED FROM <venue>` and the
+  owner's mapped iVvy space shown read-only (`MAPPED TO SPACE #N` /
+  `NOT MAPPED BY <venue>`) — the receiving venue does not re-map it, and mapping a
+  space already mapped to a visible shared room is refused (409). An unmapped iVvy
+  space is reported after a sync (except spaces mapped to a visible shared room,
+  which the owner's sync already covers). A **combined room** (e.g. RESTAURANT =
+  MAIN DINING + BAR + DECK) is an ordinary room made of components and maps to
+  one space too — **CREATE COMBINATION** on an unmapped space builds it and maps
+  it in one step. Components stay individually bookable, and imported sessions
+  land on the combined room only. With no mapping at all the first sync imports
+  everything and warns you.
+- **BEOs** — open a booking on the calendar and click **BEO**. The cached PDF
+  opens in the in-app viewer. **IMPORT TO BEO PLANNER** creates one `Event` per
+  booking per venue (re-import updates it and replaces the PDF); blocks are
+  authored in HHH. A booking visible only through a shared-in room shows the
+  owner's cached BEOs read-only: the contact is masked as `RESERVED`,
+  `REFRESH FROM IVVY` is disabled (no new iVvy call) and **IMPORT TO BEO
+  PLANNER** creates the receiving venue's own event on the shared room from the
+  cached PDF.
+
+### FREE THE PARKING (FTP)
+
+The customer-facing parking layer. Everything lives in **Settings → FTP**. The
+page opens with a read-only **ACCESS SUMMARY** (parking option · kind · who can
+use it · credential · public surfaces · configured — **SET / NOT SET** only, never
+a secret), then **KIOSK · 90 MINUTE · 4 HOUR PARKING TYPES · GUEST LINKS · STAFF
+PLATES · HEALTH**. FTP settings are **ADMIN + unrestricted managers only**; a
+restricted manager does not see the tab (no new permission key) and the parking
+routes return 403. A venue can share FTP from another venue via **Settings →
+SHARING → FREE THE PARKING / FREE THE PARKING SOURCE** (#424); a receiving venue
+is read-only and shows the `SHARED FROM <venue> - MANAGE FREE THE PARKING IN
+<venue>` banner.
+
+- **Customer kiosk** — run `/park` on an iPad. The small **car icon** on the
+  landing page opens it. Unlock the iPad once with the kiosk code (an admin sets
+  it and can reveal it later), and for the hardest lock turn on iPad **Guided
+  Access**. A guest taps their plate on the big keypad, sees the end time and a
+  large QR code to view or extend, and the screen clears itself on a visible
+  timer. A plate that is already registered gets the matching choice: one
+  **EXTEND MY SESSION** card while the free session is still running, or
+  **PAY FOR TIME USED** / **EXTEND MY SESSION** once it has ended (both use
+  Scan2Pay&rsquo;s **EXTEND PREVIOUS**; **NEW SESSION** starts a fresh visit and
+  does not pay for time already used).
+- **Five credentials** — the kiosk code, a member's membership number, the
+  per-type **kiosk event PIN**, the per-type **guest link PIN**, and the per-type
+  **admin PIN**. Admins set and reveal every PIN/code except the admin PIN;
+  FTP editors (admin + unrestricted managers) set that one through **SAVE TYPE**,
+  and only an admin reveals it. Nothing is “shown once and lost”.
+- **Privacy** — the **90-minute** kiosk does **not** store guest plates; the
+  plate disappears when the timer ends. The **4-hour** flow deliberately logs
+  the plate, type, time and vendor confirmation so you have evidence for
+  infringements (per-type **LOG PLATES** switch; see below).
+- **Custom email** — set one in the 90 MINUTE CAR PARK area. It is inserted
+  automatically whenever the Scan2Pay form asks for an email.
+- **Leaving the kiosk** — the bottom instruction box exits to the landing page
+  after a silent 5-second hold. No popup, no prompt.
+- **4 hour carpark** — add one or more **PARKING TYPES** (e.g. RAYC, TRUST) in
+  Settings → FTP → **4 HOUR PARKING TYPES**. Each has its own vPermit claim URL,
+  contact name/email/phone and optional admin PIN. Staff/guests enter a **2–5
+  digit membership number** on the kiosk, pick a saved plate or add one, and the
+  app drives the vPermit form in a headless browser. The number is never shown on
+  screen. If the browser or reCAPTCHA fails, the kiosk offers **OPEN PARKING
+  PAGE** so the guest can finish it in Safari and come back.
+- **Guest links (customer entry)** — the separate FreeTheCarpark site. Turn on a
+  type’s guest link and set its **guest link PIN**; guests scan the type’s QR
+  code, enter the PIN once, then add plates. The address comes from the server’s
+  **`PARKING_PUBLIC_URL`**; when it is unset the page warns instead of producing
+  a dead `/guest` link. Section: **Settings → FTP → GUEST LINKS**.
+- **Admin PIN** — tap **SPEAK WITH STAFF IF YOU NEED HELP** five times. The
+  screen turns red, the PIN stays hidden, and only the type’s admin PIN is
+  accepted.
+- **Plate log + evidence** — every 4-hour claim is listed under **PLATE LOG**
+  with its validity window and a private evidence PDF/screenshot. Filter by
+  type/status/date/plate, download CSV or a merged evidence pack, and add a
+  follow-up note.
+- **Health** — **Settings → FTP → HEALTH** checks the 4-hour claim page (BROWSER
+  uses no slot; FULL submits a real test claim) and shows the 5-minute claim
+  pipeline. The 90-minute Scan2Pay health stays in its own section.
+- **Parking metrics** — **Performance → Parking** shows successful plate
+  entries, already-registered and failed attempts, success rate, 90-minute
+  kiosk vs worker counts, 4-hour counts by type, staff plates entered, member
+  plates and health checks.
+- **Members** — the canonical list is **Ops → Customers → PARKING MEMBERS**.
+  Plates are added by the kiosk on the first confirmed claim, then shown as an
+  easy select. Members are no longer edited on the FTP settings page.
+- **Staff number plates** — staff parking is split into named **PARKING AREAS**
+  (for example BACK LOT and BASEMENT), each managed under Settings → FTP →
+  **STAFF PLATES**. A plate belongs to exactly one area. Staff open the worker
+  app (**Parking → MY NUMBER PLATE**), see one section per area, add the first
+  plate in an area without a note, and need a note for an additional or changed
+  plate. Managers approve/reject, tick **ENTERED IN SYSTEM**, and use **MOVE** to
+  put a plate in another area (the status and entered tick are kept; retired
+  plates keep their historical area). Add, edit or delete areas in the same
+  section; an area with an **active plate or pending request** cannot be deleted.
+  On upgrade, the boot backfill (`db:migrate-staff-parking-areas`) puts every
+  existing plate and request into one default area named from the old staff
+  carpark name (fallback **STAFF CARPARK**). It only fills empty areas, so a
+  later MOVE survives every reboot and a renamed area is never duplicated.
+
+### SUPPLIER-DOCUMENT AUTOMATION — SECRET BROKER (OPTIONAL, #231)
+
+Automation **Phase B** ships the secret broker only: supplier-portal logins are
+resolved at run time from a self-hosted **Vaultwarden** vault by reference
+(`vaultwarden://item/<item-id-or-name>`). No credential is ever stored in the
+HOSPO OPS database, logs or job output. Portal capture (Phase C) is not shipped
+yet, so the broker has no job using it — the ADMIN-only diagnostic routes below
+are the only current surface.
+
+The broker is **off by default** and fails closed. With
+`AUTOMATION_SECRET_BROKER=none` (or a vault that is unreachable, locked or
+missing the item) every lookup fails with a typed error — there is no cached
+credential and no fallback value. The manual invoice upload path remains the
+fallback for capture.
+
+**Enable it**
+
+1. Deploy the optional vault: set `INSTANCE_NAME`, `VAULTWARDEN_PUBLIC_URL`
+   (the vault's own private TLS hostname — or the internal Docker URL if that
+   is all you use), `VAULTWARDEN_URL` (the URL the app uses) and a **hashed**
+   `VAULTWARDEN_ADMIN_TOKEN` in `.env`, then
+   `docker compose -f docker-compose.vaultwarden.yml up -d`. No host port is
+   published. The app reaches it at
+   `http://<instance>-vaultwarden:80` (Docker network) or through a private TLS
+   hostname.
+2. Create a **dedicated machine account** (set `VAULTWARDEN_SIGNUPS=true` for
+   the first run only, create the account, then return it to `false`). Never use
+   a personal Bitwarden account — this vault is infrastructure and must be
+   treated as such.
+3. Add a vault item with the supplier-portal **username/password** (and TOTP if
+   the portal needs it), then create the account's **personal API key**
+   (Settings → Security → Keys). Name references
+   (`vaultwarden://item/<name>`) search that account's **personal vault only**;
+   a TOTP stored on the item is returned as-is for the adapter to generate.
+   Organisation items must be referenced by item **id**
+   (`vaultwarden://item/<uuid>`).
+4. Set the app stack env: `AUTOMATION_SECRET_BROKER=vaultwarden`,
+   `VAULTWARDEN_URL`, `BW_CLIENTID`, `BW_CLIENTSECRET` and `BW_PASSWORD` (the
+   account's master password), then redeploy the app.
+
+The `bw` CLI is pinned in the app image. Each lookup runs
+`bw config server` → `bw login --apikey` → `bw unlock --passwordenv` →
+`bw get item` → `bw lock`, in a fresh temporary CLI data directory that is
+deleted afterwards. The session key is held in memory only — rotating a vault
+item takes effect on the next run with no redeploy.
+
+**Deployment secret + backups.** `BW_PASSWORD` is the vault account's master
+password and must be treated as a deployment secret (never committed, never
+logged). Back up the `vw_data` volume (SQLite database + attachments) and keep
+the master password somewhere safe: losing either the volume or the master
+password breaks every automation run. The vault must not be exposed publicly.
+
+**Diagnostics (ADMIN only).** `GET /api/admin/automation/secret-broker/status`
+reports the mode, whether the env is complete, the missing variable names, the
+server URL and the last redacted error. `lastError` is kept in memory **per app
+process**, so a multi-instance deploy may show a different status on each
+instance. `POST /api/admin/automation/secret-broker/test` with `{ "secretRef":
+"vaultwarden://item/<id|name>" }` resolves one item and returns `{ ok, fields }`
+— presence flags only, never a username, password or TOTP secret. It is
+throttled to one test every 5 seconds per process (each test is a full vault
+login). The broker never puts the session key on the command line and gives the
+`bw` binary only a minimal env, never the app's own variables.
 
 ---
 
@@ -518,6 +1042,62 @@ Set the venue's payroll defaults (minimum wage, ACC, tax code, overtime…) at
 
 ---
 
+## CUSTOM ACCESS ROLES
+
+**Team > Roster & Pay > STAFF > ACCESS ROLES** (ADMIN only) lets you define
+named user roles from the permission tree — for example a **CALENDAR + PARKING** role granting
+only the Calendar area and the Parking page (`performance.parking.view`). Each role belongs to one
+venue, shows its permission summary and holder count, and can be created, edited, renamed or
+archived; recreating a deleted name restores the record.
+
+Assign a role per venue in a staff member's **ACCESS** drawer (Team > STAFF > ACCESS):
+one custom role per staff member per venue, combined with any manual permission grants. A live role
+assignment makes the account effectively **RESTRICTED** (shown in the drawer) without changing the
+stored RESTRICTED flag; removing the role restores the previous behaviour. Role edits take effect on
+the holder's next request — no re-login. **SAVE AS NEW ROLE** in the drawer turns the current
+permission ticks into a reusable role and assigns it.
+
+Custom roles apply to web-login **ADMIN / MANAGER** accounts only; floor STAFF PIN accounts stay
+worker-app only. ADMIN always bypasses every guard. Position role defaults (Settings > VENUE
+SETUP > ROLES) are separate and unchanged. Free the Parking settings/kiosk/staff plates/plate
+log and venue sharing stay restricted-manager blocked regardless of role keys.
+
+---
+
+## WORKER ACCESS PROFILES
+
+**Team > Roster & Pay > STAFF > WORKER PROFILES** lets a venue create and manage named
+allow-lists for the **worker app**: each profile is a set of `worker.<area>.<function>` keys
+covering the worker screens/tiles (tasks, notices, guides, schedule, availability, shifts,
+time clock, floor plan, stocktake, deliveries, kitchen, events, gift cards, parking, breach
+notices, staff breaches, training status, tips, help) and key actions (e.g. task/guide/event
+authoring, notice management, delivery recording, stocktake counting, clocking in, kitchen
+status, gift-card issue, tips approve/issue). Profiles are venue-owned, created from a preset
+or the grouped checklist, and editable/archived; deleting a profile still assigned to staff
+returns **409 IN USE** (unassign or move people first).
+
+Assign one profile per staff member per venue in the staff **ACCESS** drawer →
+**WORKER APP ACCESS** (`DEFAULT — ALL ALLOWED` + a profile selector/effective-keys preview).
+No assignment keeps the legacy default (everything the worker can see today). Profiles only
+**narrow** the existing role/grant baseline; they can never grant capabilities floor staff
+lack today (tips, the training-status board and the staff-breach register stay manager-only).
+**ADMIN and unrestricted MANAGER accounts bypass worker profiles** (every worker function is
+always available); a restricted manager's worker access is the existing baseline **and** the
+assigned profile. Profile edits apply on the next request (no worker JWT change).
+
+Enforcement is server-side: every non-infrastructure `/api/worker/**` route calls the shared
+`requireWorkerKey` guard (with a coverage test), each worker page renders **ACCESS DENIED** when
+its profile excludes the area, and `/api/worker/access` feeds the dashboard so disallowed tiles
+are hidden and their fetches skipped. The worker routes for login/logout/switch, session,
+uploads, weather and `/api/worker/access` are the documented infrastructure allowlist.
+
+**New-permission review prompt:** a release that adds a worker key leaves it unreviewed per
+venue; the worker-profiles panel shows a review strip (new keys, profiles missing them, and a
+reminder that the legacy default grants them) and the admin dashboard ATTENTION block shows a
+yellow line until **MARK REVIEWED** persists the current key set for that venue.
+
+---
+
 ## ENVIRONMENT VARIABLE REFERENCE
 
 These are the only variables you set (in Portainer's stack env, or in `.env`
@@ -529,6 +1109,7 @@ for plain compose). Everything else is derived automatically.
 | `DB_PASSWORD` | **Yes** | — | PostgreSQL password |
 | `NEXTAUTH_SECRET` | **Yes** | — | Admin session signing secret (`openssl rand -base64 32`) |
 | `WORKER_SESSION_SECRET` | **Yes** | — | Worker PIN session signing secret (`openssl rand -base64 32`) |
+| `PARKING_SECRET_KEY` | No | derived from `NEXTAUTH_SECRET` | Key for the ADMIN-only PIN/code reveal (parking kiosk code, parking type PINs, staff floor PIN). Values are stored as a hash **plus** an AES-256-GCM encrypted copy; rotating this key — or rotating `NEXTAUTH_SECRET` while this is blank — makes existing copies unrevealable. The old PIN still verifies, and an admin sets a new one to reveal it again |
 | `APP_URL` | **Yes** | — | The one public URL (incl. port if not 80/443). Drives admin login **and** QR codes |
 | `APP_PORT` | No | `3000` | Host port the app is published on. **Must be unique per stack** for multi-instance deploys |
 | `APP_NAME` | No | `HOSPO OPS` | Display / white-label name |
@@ -536,8 +1117,13 @@ for plain compose). Everything else is derived automatically.
 | `DB_DATA` | No | `postgres_data` | Where PostgreSQL stores its data. Default is a named Docker volume (auto-scoped per stack). Set to a host path (e.g. `/mnt/data/db`) for a bind mount |
 | `UPLOADS_DATA` | No | `uploads_data` | Where task photos / uploads are stored. Default is a named Docker volume (auto-scoped per stack). Set to a host path (e.g. `/mnt/data/uploads`) for a bind mount |
 | `WORKER_SESSION_EXPIRY_MINUTES` | No | `15` | Fallback worker idle timeout when a venue leaves its WORKER SESSION setting blank/0 |
-| `INTERNAL_CRON` | No | `true` | Built-in scheduler (WooCommerce product sync every 15 min + daily expiry scan). Set `false` to use an external scheduler instead |
+| `INTERNAL_CRON` | No | `true` | Built-in scheduler (daily expiry scan, SwiftPOS + parking health checks, daily iVvy sync at 06:00, daily SwiftPOS staff snapshot at 07:00, per-venue SwiftPOS sales pull at each venue's pull time, hourly weather sync for venues with a saved location). Set `false` to use an external scheduler instead (`/api/cron/weather`, `/api/cron/ivvy`, `/api/cron/swiftpos-staff` and `/api/cron/swiftpos-sales` cover weather, iVvy, the clerk snapshot and the sales pull) |
 | `CRON_SECRET` | No | — | Bearer token for the `/api/cron/*` endpoints — only needed for external schedulers or manual triggers |
+| `AUTOMATION_SECRET_BROKER` | No | `none` | `none` disables the supplier-document automation secret broker. `vaultwarden` resolves portal logins from the optional Vaultwarden stack (`docker-compose.vaultwarden.yml`). Fails closed |
+| `VAULTWARDEN_URL` | No | — | URL the app uses to reach the Vaultwarden vault (private TLS hostname or `http://<instance>-vaultwarden:80`). Must be http(s) |
+| `BW_CLIENTID` | No | — | Personal API key **client id** of the dedicated vault machine account |
+| `BW_CLIENTSECRET` | No | — | Personal API key **client secret** of that machine account |
+| `BW_PASSWORD` | No | — | Master password of that vault account — a **deployment secret**. Unattended runs unlock with it; never commit or log it |
 
 > `DATABASE_URL` and `NEXTAUTH_URL` are **not** set by hand — the compose file
 > builds `DATABASE_URL` from `DB_USER`/`DB_PASSWORD` and derives `NEXTAUTH_URL`
@@ -567,7 +1153,9 @@ rotates the credentials.
   tells HOSPO OPS which WooCommerce custom fields hold the service date, time slot,
   party size and allergy note. Needed before the Orders page can group by day.
 - Kitchen view: workers access **Menu → KITCHEN** (`/w/kitchen`) for today's orders
-  grouped by table with dietary badges.
+  grouped by table with dietary badges. Each dish has **COOK / READY / SERVED**
+  buttons, the header counts outstanding/ready/served, and a dish waiting too long
+  shows **WAITING n M** in amber.
 
 ### Orders
 
@@ -679,3 +1267,33 @@ docker compose exec -T db psql -U $DB_USER hospo_ops < backup-20240101.sql
 ```
 
 Set up a cron job to run the dump command daily and copy it off-server.
+
+### In-app scheduled backups
+
+**Settings → GENERAL → BACKUP & RESTORE → SCHEDULED BACKUPS** (admin only) can
+also write a backup inside the app every day. Choose the time (`DEFAULT_TIMEZONE`,
+02:00 by default), whether uploaded files are included, and how many archives to
+keep. Archives are JSON exports written to the `backups/` folder on the
+`UPLOADS_DATA` volume as `backup-YYYY-MM-DD-HHmm.json`, visible under
+**Settings → FILES → BACKUPS** and accepted by the normal restore flow. Old
+archives are pruned after a successful run; the newest is never deleted. A failed
+run is shown on the Settings panel and in the dashboard **ATTENTION** widget.
+
+If you run with `INTERNAL_CRON=false`, call `GET /api/cron/backup` with
+`Authorization: Bearer $CRON_SECRET` from your own scheduler — it runs the same
+once-per-day due check.
+
+Copy the volume off the host with your usual tool. The app never executes
+arbitrary commands and does not ship an S3 client:
+
+```bash
+# rsync the uploads volume (media + kept backups) to another machine
+rsync -a user@host:/path/to/uploads/ /backups/hospo/uploads/
+
+# or snapshot the archives with restic / borg
+restic backup /path/to/uploads/backups
+borg create /backups::hospo-{now} /path/to/uploads
+```
+
+Set `UPLOADS_DATA` to a host path (bind mount) if the host should see the
+archives directly rather than through `docker compose cp`.

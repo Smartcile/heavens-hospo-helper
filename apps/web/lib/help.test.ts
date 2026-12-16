@@ -1,0 +1,132 @@
+import { describe, it, expect } from 'vitest'
+import {
+  groupHelpArticles,
+  helpContentHash,
+  helpVisibleTo,
+  searchHelpArticles,
+  visibleHelpArticles,
+  HELP_REQUIRED_SLUGS,
+} from '@/lib/help'
+import { sanitiseHelpRichText } from '@/lib/rich-text'
+import { HELP_ARTICLES } from '../content/help/articles'
+
+const sample = [
+  { slug: 'a', title: 'ALPHA', summary: 'first', category: 'START', audience: 'EVERYONE' as const, sortOrder: 10, bodyHtml: '<p>HELLO</p>' },
+  { slug: 'b', title: 'BETA', summary: null, category: 'ADMIN', audience: 'ADMIN' as const, sortOrder: 20, bodyHtml: '<p>SECRET</p>' },
+  { slug: 'c', title: 'GAMMA', summary: null, category: 'WORK', audience: 'WORKER' as const, sortOrder: 30, bodyHtml: '<p>TASKS</p>' },
+]
+
+describe('help visibility', () => {
+  it('shows EVERYONE to both viewers and scopes ADMIN/WORKER', () => {
+    expect(helpVisibleTo('EVERYONE', 'ADMIN')).toBe(true)
+    expect(helpVisibleTo('EVERYONE', 'WORKER')).toBe(true)
+    expect(helpVisibleTo('ADMIN', 'ADMIN')).toBe(true)
+    expect(helpVisibleTo('ADMIN', 'WORKER')).toBe(false)
+    expect(helpVisibleTo('WORKER', 'WORKER')).toBe(true)
+    expect(helpVisibleTo('WORKER', 'ADMIN')).toBe(false)
+  })
+
+  it('filters and sorts by sortOrder', () => {
+    expect(visibleHelpArticles(sample, 'ADMIN').map((a) => a.slug)).toEqual(['a', 'b'])
+    expect(visibleHelpArticles(sample, 'WORKER').map((a) => a.slug)).toEqual(['a', 'c'])
+  })
+})
+
+describe('grouping and search', () => {
+  it('groups by category in category sort order', () => {
+    expect(groupHelpArticles(sample).map((g) => g.category)).toEqual(['START', 'ADMIN', 'WORK'])
+  })
+
+  it('searches title, summary and body text', () => {
+    expect(searchHelpArticles(sample, 'hello').map((a) => a.slug)).toEqual(['a'])
+    expect(searchHelpArticles(sample, 'first').map((a) => a.slug)).toEqual(['a'])
+    expect(searchHelpArticles(sample, 'TASKS').map((a) => a.slug)).toEqual(['c'])
+    expect(searchHelpArticles(sample, '   ')).toHaveLength(3)
+  })
+})
+
+describe('content hash', () => {
+  it('is stable and changes with content', () => {
+    const base = { ...sample[0] }
+    const hash = helpContentHash(base)
+    expect(helpContentHash({ ...base })).toBe(hash)
+    expect(helpContentHash({ ...base, bodyHtml: '<p>CHANGED</p>' })).not.toBe(hash)
+  })
+})
+
+describe('content pack', () => {
+  it('contains every required feature article with unique slugs', () => {
+    const slugs = HELP_ARTICLES.map((a) => a.slug)
+    expect(new Set(slugs).size).toBe(slugs.length)
+    for (const slug of HELP_REQUIRED_SLUGS) expect(slugs).toContain(slug)
+  })
+
+  it('has a title, category and body for every article', () => {
+    for (const article of HELP_ARTICLES) {
+      expect(article.title.trim().length).toBeGreaterThan(0)
+      expect(article.category.trim().length).toBeGreaterThan(0)
+      expect(article.bodyHtml.length).toBeGreaterThan(20)
+    }
+  })
+
+  it('documents worker access profiles and the new-permission review prompt (#450)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'worker-access-profiles')
+    expect(article?.audience).toBe('ADMIN')
+    expect(article?.bodyHtml).toContain('WORKER PROFILES')
+    expect(article?.bodyHtml).toContain('MARK REVIEWED')
+    expect(article?.bodyHtml).toContain('literal override')
+    const workerArticle = HELP_ARTICLES.find((a) => a.slug === 'worker-app')
+    expect(workerArticle?.bodyHtml).toContain('Worker access profile')
+  })
+
+  it('documents the locked-days pop-up instead of UNLOCK SERIES (#264)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'team-roster-availability')
+    expect(article?.bodyHtml).toContain('LOCKED NOW')
+    expect(article?.bodyHtml).toContain('UNLOCK SELECTED')
+    expect(article?.bodyHtml).not.toContain('UNLOCK SERIES')
+  })
+
+  it('documents sectioned quick-pick presets and audiences (#249)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'team-roster-availability')
+    expect(article?.bodyHtml).toContain('QUICK PICK PRESETS')
+    expect(article?.bodyHtml).toContain('RESET TO DEFAULTS')
+    expect(article?.bodyHtml).toContain('WORKER')
+    expect(article?.bodyHtml).toContain('ADMIN')
+  })
+
+  it('documents the current Team & pay tab set', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'team-roster-availability')
+    expect(article?.bodyHtml).toContain('eight tabs')
+    for (const label of [
+      'STAFF',
+      'ROSTER',
+      'MEETINGS',
+      'AVAILABILITY',
+      'CLOCKS',
+      'BREACHES',
+      'STAFF BREACHES',
+      'PAYROLL',
+    ]) {
+      expect(article?.bodyHtml).toContain(label)
+    }
+    expect(article?.bodyHtml).not.toContain('five tabs')
+  })
+
+  it('names the meetings hub by its real nav label', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'meetings')
+    expect(article?.bodyHtml).toContain('ROSTER &amp; PAY')
+    expect(article?.bodyHtml).not.toContain('Team &amp; pay')
+  })
+
+  it('uses lists, not tables, in every body (the sanitiser drops table tags)', () => {
+    for (const article of HELP_ARTICLES) {
+      expect(article.bodyHtml).not.toMatch(/<table|<thead|<td/i)
+    }
+  })
+
+  it('survives the help sanitiser unchanged (allowlisted tags and attributes only)', () => {
+    for (const article of HELP_ARTICLES) {
+      expect(sanitiseHelpRichText(article.bodyHtml)).toBe(article.bodyHtml)
+    }
+  })
+})

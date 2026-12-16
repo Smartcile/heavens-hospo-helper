@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   createWorkerSession: vi.fn(),
   setWorkerSessionCookie: vi.fn(),
   venueFindFirst: vi.fn(),
+  venueFindMany: vi.fn(),
   staffFindFirst: vi.fn(),
 }))
 
@@ -18,7 +19,7 @@ vi.mock('@/lib/worker-session', () => ({
 
 vi.mock('@hospo-ops/db', () => ({
   prisma: {
-    venue: { findFirst: mocks.venueFindFirst },
+    venue: { findFirst: mocks.venueFindFirst, findMany: mocks.venueFindMany },
     staff: { findFirst: mocks.staffFindFirst },
   },
 }))
@@ -34,7 +35,8 @@ type StaffRow = {
   role: string
   isActive: boolean
   deletedAt: Date | null
-  staffVenues: { venueId: string }[]
+  workProfile?: string
+  staffVenues: { venueId: string; deletedAt?: Date | null }[]
 }
 
 let staffRow: StaffRow | null = null
@@ -48,6 +50,7 @@ function setStaff(overrides: Partial<StaffRow> = {}) {
     role: 'STAFF',
     isActive: true,
     deletedAt: null,
+    workProfile: 'OPERATIONAL',
     staffVenues: [],
     ...overrides,
   }
@@ -74,27 +77,52 @@ beforeEach(() => {
     isActive: true,
     workerSessionTimeoutMinutes: 30,
   })
+  mocks.venueFindMany.mockResolvedValue([
+    {
+      id: 'venue-2',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+    },
+  ])
 
-  // Minimal in-memory evaluation of the route's staff query so the four
-  // negative cases (inactive / deleted / wrong venue / shared venue) really
-  // exercise the where clause rather than a blanket null.
+  // Minimal in-memory evaluation of the route's staff query so the negative
+  // cases (inactive / deleted / wrong venue / revoked link / source gate off)
+  // really exercise the where clause rather than a blanket null.
   mocks.staffFindFirst.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
-    if (!staffRow || staffRow.id !== where.id) return null
-    if (where.deletedAt === null && staffRow.deletedAt !== null) return null
-    if (where.isActive === true && !staffRow.isActive) return null
+    const row = staffRow
+    if (!row || row.id !== where.id) return null
+    if (where.deletedAt === null && row.deletedAt !== null) return null
+    if (where.isActive === true && !row.isActive) return null
+    if (where.workProfile && row.workProfile !== where.workProfile) return null
 
     const or = (where.OR ?? []) as Record<string, unknown>[]
-    const home = or.find((c) => 'venueId' in c)?.venueId
-    const homeVenue = typeof home === 'string' ? home : undefined
-    const shared = or.find((c) => 'staffVenues' in c)?.staffVenues as
-      | { some?: { venueId?: string } }
-      | undefined
-    const sharedVenue = shared?.some?.venueId
-    const linked =
-      (homeVenue !== undefined && staffRow.venueId === homeVenue) ||
-      (sharedVenue !== undefined && staffRow.staffVenues.some((v) => v.venueId === sharedVenue))
+    const matches = (filter: unknown, id: string) => {
+      if (filter === undefined) return false
+      if (typeof filter === 'string') return id === filter
+      if (filter && typeof filter === 'object' && 'in' in filter) {
+        return ((filter as { in?: string[] }).in ?? []).includes(id)
+      }
+      return false
+    }
+    const linked = or.some((branch) => {
+      const homeFilter = branch.venueId
+      if (homeFilter !== undefined) return matches(homeFilter, row.venueId)
+      const some = (branch.staffVenues as { some?: {
+        venueId?: unknown
+        deletedAt?: Date | null
+        staff?: { venueId?: unknown; workProfile?: string }
+      } } | undefined)?.some
+      if (!some || !matches(some.venueId, session().venueId)) return false
+      if (some.staff?.workProfile === 'ADMIN_ONLY' && row.workProfile !== 'ADMIN_ONLY') return false
+      if (some.staff?.venueId !== undefined && !matches(some.staff.venueId, row.venueId)) return false
+      return row.staffVenues.some(
+        (v) => matches(some.venueId, v.venueId) && !(some.deletedAt === null && v.deletedAt != null),
+      )
+    })
 
-    return linked ? staffRow : null
+    return linked ? row : null
   })
 })
 
@@ -131,6 +159,29 @@ describe.each([
     const res = await call()
     expect(res.status).toBe(200)
     expect(mocks.clearWorkerSessionCookie).not.toHaveBeenCalled()
+  })
+
+  it('returns 401 when the shared link is soft-revoked', async () => {
+    setStaff({ venueId: 'venue-2', staffVenues: [{ venueId: 'venue-1', deletedAt: new Date() }] })
+    const res = await call()
+    expect(res.status).toBe(401)
+    expect(mocks.clearWorkerSessionCookie).toHaveBeenCalled()
+  })
+
+  it('returns 401 when the HOME venue no longer shares STAFF', async () => {
+    setStaff({ venueId: 'venue-2', staffVenues: [{ venueId: 'venue-1' }] })
+    mocks.venueFindMany.mockResolvedValue([])
+    const res = await call()
+    expect(res.status).toBe(401)
+    expect(mocks.clearWorkerSessionCookie).toHaveBeenCalled()
+  })
+
+  it('returns 401 for a staff member switched to ADMIN_ONLY (#421)', async () => {
+    setStaff({ workProfile: 'ADMIN_ONLY' })
+    const res = await call()
+    expect(res.status).toBe(401)
+    expect(mocks.clearWorkerSessionCookie).toHaveBeenCalled()
+    expect(mocks.createWorkerSession).not.toHaveBeenCalled()
   })
 })
 

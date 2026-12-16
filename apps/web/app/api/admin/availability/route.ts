@@ -5,7 +5,8 @@ import { prisma } from '@hospo-ops/db'
 import { getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
-import { resolveAvailabilityPresets } from '@/lib/availability'
+import { getTodayDate } from '@/lib/utils'
+import { parseAvailabilityCutoff, requestTargetDates, resolveAvailabilityPresets, venueNow } from '@/lib/availability'
 import {
   loadSeriesSummaries,
   mapAvailabilityEntry,
@@ -14,6 +15,7 @@ import {
   parseScope,
   saveAvailability,
 } from '@/lib/availability.server'
+import { isOperationalWorkProfile, operationalStaffWhere } from '@/lib/staff-profile'
 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/
 
@@ -44,10 +46,13 @@ export async function GET(req: NextRequest) {
   const start = new Date(`${startKey}T00:00:00Z`)
   const end = new Date(`${endKey}T23:59:59Z`)
 
-  const [venue, staff, positions, rows, pendingRows, requests] = await Promise.all([
-    prisma.venue.findUnique({ where: { id: venueId }, select: { availabilityPresets: true } }),
+  const [venue, staff, positions, rows, pendingRows, requests, leaveToProcessCount] = await Promise.all([
+    prisma.venue.findUnique({
+      where: { id: venueId },
+      select: { availabilityPresets: true, availabilityCutoff: true, timezone: true },
+    }),
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null, isActive: true },
+      where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: {
         id: true,
         firstName: true,
@@ -76,18 +81,31 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: 'asc' },
       take: 100,
     }),
+    // #270 — approved time off that still has no paid / external-entry marker,
+    // so the toolbar can badge the TIME OFF TO PROCESS list.
+    prisma.staffAvailability.count({
+      where: { venueId, deletedAt: null, timeOff: true, status: 'APPROVED', leaveProcessedAt: null },
+    }),
   ])
 
-  // Edit requests can target a date outside the visible range. Load the current
-  // row for those days too, so the review panel can show what is being replaced
-  // instead of "not in range". Deduped by id against the in-range rows.
+  // Edit requests can target dates outside the visible range. Load the current
+  // row for every target day too, so the review panel can show what is being
+  // replaced (and UNLOCK & APPLY can unlock exactly those rows) instead of
+  // "not in range". Deduped by staff + date against the in-range rows.
   const inRangeKeys = new Set(rows.map((r) => `${r.staffId}:${formatDateKey(r.date)}`))
-  const requestTargets = requests
-    .filter((r) => !inRangeKeys.has(`${r.staffId}:${formatDateKey(r.date)}`))
-    .map((r) => ({ staffId: r.staffId, date: r.date }))
-  const requestRows = requestTargets.length
+  const requestedRows = new Map<string, { staffId: string; date: Date }>()
+  for (const request of requests) {
+    const targets = requestTargetDates(request.payload as { writeDates?: string[] | null; removeDates?: string[] | null } | null)
+    const dates = targets.length > 0 ? targets : [formatDateKey(request.date)]
+    for (const date of dates) {
+      const key = `${request.staffId}:${date}`
+      if (inRangeKeys.has(key) || requestedRows.has(key)) continue
+      requestedRows.set(key, { staffId: request.staffId, date: new Date(`${date}T00:00:00Z`) })
+    }
+  }
+  const requestRows = requestedRows.size
     ? await prisma.staffAvailability.findMany({
-        where: { venueId, deletedAt: null, OR: requestTargets },
+        where: { venueId, deletedAt: null, OR: [...requestedRows.values()] },
       })
     : []
   const entries = [...rows]
@@ -102,9 +120,18 @@ export async function GET(req: NextRequest) {
     .map((r) => r.seriesId)
     .filter((x): x is string => !!x)
   const series = await loadSeriesSummaries(staff.map((s) => s.id), seriesIds)
+  // The venue-local clock for the cut-off warning chips. Spec is to reuse the
+  // exact computation the worker save gate uses (`venueNow`), so the admin view
+  // and the phone agree on whether a week is past its deadline.
+  const now = venueNow(venue?.timezone || 'Pacific/Auckland')
 
   return NextResponse.json({
     venueId,
+    // Venue-local today (not UTC) — the grid must mark the correct day even when
+    // the venue timezone is ahead of the server/viewer.
+    today: formatDateKey(getTodayDate(venue?.timezone || 'Pacific/Auckland')),
+    cutoff: parseAvailabilityCutoff(venue?.availabilityCutoff),
+    nowMinutes: now.minutes,
     staff: staff.map((s) => ({
       id: s.id,
       firstName: s.firstName,
@@ -119,11 +146,12 @@ export async function GET(req: NextRequest) {
     positions,
     entries: entries.map(mapAvailabilityEntry),
     series,
-    presets: resolveAvailabilityPresets(venue?.availabilityPresets),
+    presets: resolveAvailabilityPresets(venue?.availabilityPresets, 'ADMIN'),
     queue: {
       pending: pendingRows.map(mapAvailabilityEntry),
       requests: requests.map(mapEditRequest),
     },
+    leaveToProcessCount,
   })
 }
 
@@ -146,6 +174,10 @@ export async function POST(req: NextRequest) {
     seriesId?: string | null
     lock?: boolean
     lockReason?: string | null
+    confirmOverlap?: boolean
+    overlapAction?: unknown
+    confirmUnlock?: boolean
+    unlockOnly?: boolean
   } | null
 
   const venueId = getManagerVenueId(session, req) ?? body?.venueId ?? session.user.venueId
@@ -155,9 +187,12 @@ export async function POST(req: NextRequest) {
 
   const staff = await prisma.staff.findFirst({
     where: { id: body.staffId, venueId, deletedAt: null },
-    select: { id: true },
+    select: { id: true, workProfile: true },
   })
   if (!staff) return NextResponse.json({ error: 'STAFF NOT FOUND' }, { status: 404 })
+  if (!isOperationalWorkProfile(staff.workProfile)) {
+    return NextResponse.json({ error: 'ADMIN ACCESS ONLY PROFILES ARE NOT ROSTERED' }, { status: 400 })
+  }
 
   const out = await saveAvailability(
     {
@@ -171,8 +206,13 @@ export async function POST(req: NextRequest) {
       reason: null,
       lockById: body.lock === true ? session.user.id : null,
       lockReason: typeof body.lockReason === 'string' ? body.lockReason.trim() || null : null,
+      confirmOverlap: body.confirmOverlap === true,
+      overlapAction: body.overlapAction === 'MERGE' || body.overlapAction === 'KEEP_BOTH' ? body.overlapAction : null,
+      confirmUnlock: body.confirmUnlock === true,
+      unlockOnly: body.unlockOnly === true,
+      actorId: session.user.id,
     },
-    { todayKey: formatDateKey(new Date()), lockDays: 0, bypass: true },
+    { todayKey: formatDateKey(new Date()), lockDays: 0, bypass: true, canMerge: true },
   )
 
   if ('error' in out) {
@@ -180,6 +220,21 @@ export async function POST(req: NextRequest) {
       { error: out.error, ...(out.locked ? { locked: out.locked } : {}) },
       { status: out.locked ? 409 : 400 },
     )
+  }
+  if (out.mode === 'CONFLICT') {
+    return NextResponse.json(
+      {
+        error: 'OVERLAPPING SERIES',
+        conflicts: out.conflicts,
+        takeoverDates: out.takeoverDates,
+        locked: out.locked,
+        needs: out.needs,
+      },
+      { status: 409 },
+    )
+  }
+  if (out.mode === 'UNLOCKED') {
+    return NextResponse.json({ mode: 'UNLOCKED', unlocked: out.unlocked })
   }
   return NextResponse.json({ mode: out.mode, skipped: out.skipped })
 }

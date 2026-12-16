@@ -5,6 +5,14 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { cleanNoticeAudiences } from '@/lib/notice-audience'
 import { normaliseOutcomes } from '@/lib/task-outcomes'
+import { parseTaskGroups } from '@/lib/task-groups'
+import { normalisePushAlertAfter } from '@/lib/task-push'
+import { summariseCalendarEvent, validateSchedules } from '@/lib/checklist-activation'
+import {
+  parseEventIds,
+  syncChecklistEvents,
+  validateChecklistEventIds,
+} from '@/lib/checklist-events.server'
 
 // A checklist is an ordered set of references to LIVE tasks. Reads return the
 // current task data, so edits to a task show up here automatically.
@@ -29,6 +37,23 @@ export async function GET(req: NextRequest) {
       department: { select: { id: true, name: true } },
       section: { select: { id: true, name: true } },
       audiences: { select: { kind: true, targetId: true } },
+      schedules: {
+        where: { deletedAt: null },
+        select: { dayOfWeek: true, fromTime: true, toTime: true },
+        orderBy: [{ dayOfWeek: 'asc' }, { fromTime: 'asc' }],
+      },
+      events: {
+        where: { deletedAt: null },
+        select: {
+          calendarEvent: {
+            select: {
+              id: true, venueId: true, title: true, startsAt: true, endsAt: true, allDay: true,
+              deletedAt: true,
+            },
+          },
+        },
+        orderBy: { calendarEvent: { startsAt: 'asc' } },
+      },
       tasks: {
         orderBy: { sortOrder: 'asc' },
         include: {
@@ -38,6 +63,7 @@ export async function GET(req: NextRequest) {
               isActive: true, version: true, deletedAt: true,
               department: { select: { name: true } },
               section: { select: { name: true } },
+              sections: { select: { sectionId: true } },
             },
           },
         },
@@ -58,9 +84,15 @@ export async function GET(req: NextRequest) {
       activatedOn: c.activatedOn,
       allowedOutcomes: c.allowedOutcomes,
       requireOutcomeReason: c.requireOutcomeReason,
+      multiDay: c.multiDay,
+      excludeFromProgress: c.excludeFromProgress,
+      allowPushToTomorrow: c.allowPushToTomorrow,
+      pushAlertAfter: c.pushAlertAfter,
       department: c.department,
       section: c.section,
       audiences: c.audiences,
+      schedules: c.schedules,
+      events: c.events.map((e) => summariseCalendarEvent(e.calendarEvent)),
       tasks: c.tasks
         .filter((ct) => ct.task && !ct.task.deletedAt)
         .map((ct) => ({
@@ -72,6 +104,8 @@ export async function GET(req: NextRequest) {
           version: ct.task.version,
           departmentName: ct.task.department?.name ?? null,
           sectionName: ct.task.section?.name ?? null,
+          sectionCount: ct.task.sections.length,
+          groupLabel: ct.groupLabel,
         })),
     }))
   )
@@ -84,15 +118,25 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = await req.json()
-  const { name, description, departmentId, sectionId, appearFromTime, taskIds, audiences, allowedOutcomes, requireOutcomeReason } = body
+  const { name, description, departmentId, sectionId, appearFromTime, taskIds, taskGroups, audiences, allowedOutcomes, requireOutcomeReason, multiDay, schedules, eventIds, excludeFromProgress, allowPushToTomorrow, pushAlertAfter } = body
   const venueId = session.user.role === 'MANAGER' ? session.user.venueId : body.venueId
   const cleanAud = cleanNoticeAudiences(audiences)
+  const scheduleCheck = validateSchedules(schedules)
+  if (!scheduleCheck.ok) {
+    return NextResponse.json({ error: scheduleCheck.error }, { status: 400 })
+  }
 
   if (!name?.trim() || !venueId) {
     return NextResponse.json({ error: 'Name and venue are required' }, { status: 400 })
   }
 
+  const parsedEvents = parseEventIds(eventIds)
+  if (!parsedEvents.ok) return NextResponse.json({ error: parsedEvents.error }, { status: 400 })
+  const eventError = await validateChecklistEventIds(venueId, parsedEvents.ids)
+  if (eventError) return NextResponse.json({ error: eventError }, { status: 400 })
+
   const ids: string[] = Array.isArray(taskIds) ? taskIds : []
+  const groups = parseTaskGroups(taskGroups)
   const checklist = await prisma.checklist.create({
     data: {
       name: String(name).toUpperCase().trim(),
@@ -103,10 +147,25 @@ export async function POST(req: NextRequest) {
       appearFromTime: appearFromTime?.trim() || null,
       allowedOutcomes: normaliseOutcomes(allowedOutcomes),
       requireOutcomeReason: !!requireOutcomeReason,
+      multiDay: !!multiDay,
+      excludeFromProgress: !!excludeFromProgress,
+      allowPushToTomorrow: !!allowPushToTomorrow,
+      pushAlertAfter: normalisePushAlertAfter(pushAlertAfter),
       audiences: cleanAud.length ? { create: cleanAud } : undefined,
-      tasks: { create: ids.map((taskId, i) => ({ taskId, sortOrder: i })) },
+      schedules: scheduleCheck.schedules.length ? { create: scheduleCheck.schedules } : undefined,
+      tasks: {
+        create: ids.map((taskId, i) => ({
+          taskId,
+          sortOrder: i,
+          groupLabel: groups[taskId] ?? null,
+        })),
+      },
     },
   })
+
+  if (parsedEvents.ids.length > 0) {
+    await syncChecklistEvents(checklist.id, parsedEvents.ids)
+  }
 
   return NextResponse.json(checklist, { status: 201 })
 }

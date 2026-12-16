@@ -14,37 +14,60 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { DateNav } from '@/components/admin/DateNav'
+import { WeatherWeekStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { AvailabilityBar } from '@/components/availability/AvailabilityBar'
+import { AvailabilityCommentThread } from '@/components/availability/AvailabilityCommentThread'
 import { AvailabilityDayEditor, type EditorDraft, type EditorSaveOptions } from '@/components/availability/AvailabilityDayEditor'
+import {
+  SeriesConflictModal,
+  type SeriesConflictAction,
+  type SeriesConflictState,
+} from '@/components/availability/SeriesConflictModal'
+import { AvailabilityHistoryModal } from '@/components/admin/AvailabilityHistoryModal'
+import { AvailabilityLocksModal } from '@/components/admin/AvailabilityLocksModal'
+import { TimeOffToProcessModal } from '@/components/admin/TimeOffToProcessModal'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
 import { moveItem } from '@/lib/array'
+import {
+  DEFAULT_ZOOM,
+  GRID_VIEW_KEY,
+  ZOOM_LEVELS,
+  defaultFitForRange,
+  gridMetrics,
+  parseGridView,
+  stepZoom,
+  zoomLabel,
+} from '@/lib/availability-grid'
+import { describeHistoryRequest } from '@/lib/availability-history'
 import { dayRange, fillRect, fillTargets, inFillRect, toggleSelection } from '@/lib/cell-fill'
 import { useScrollRestore } from '@/lib/use-scroll-restore'
 import { dateKeysBetween } from '@/lib/calendar'
-import { formatDateLong, keyOfDay, mondayOf, parseDay, shiftDay, type DateRange } from '@/lib/date-nav'
+import { formatDateDayDMY, formatDateDMY, formatDateLong, localDayKey, mondayOf, parseDay, shiftDay, type DateRange } from '@/lib/date-nav'
 import { nearestIndex, type Rect } from '@/lib/reorder'
 import { buildStaffGroups, insertSubset, sortByPinnedAvailability } from '@/lib/staff-groups'
 import {
   availabilityState,
   describeSeriesEnd,
+  describeSkippedDates,
   describeWindows,
   isEntryLocked,
   isFreeAt,
   proposalToEntry,
+  requestCutoffState,
+  requestRemovesTimeOff,
+  requestTargetDates,
   seriesEndDateKey,
   statusMeta,
   type AvailabilityEntry,
   type AvailabilityPayloadLike,
-  type AvailabilityPreset,
+  type AvailabilityPresetSection,
   type AvailabilityScope,
   type AvailabilitySeries,
   type Repeat,
 } from '@/lib/availability'
 
 const WEEKDAY = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
-const NAME_COL = 200
-const MIN_DAY_COL = 96
 
 interface AdminPosition {
   id: string
@@ -68,7 +91,7 @@ interface AdminEditRequest {
   scope: AvailabilityScope
   seriesId: string | null
   action: 'SET' | 'CLEAR'
-  payload: { availability?: AvailabilityPayloadLike | null } | null
+  payload: { availability?: AvailabilityPayloadLike | null; writeDates?: string[]; removeDates?: string[] } | null
   reason: string | null
   status: string
   reviewNote: string | null
@@ -77,15 +100,23 @@ interface AdminEditRequest {
 
 interface AdminData {
   venueId: string
+  /** Venue-local today (YYYY-MM-DD); falls back to the device day when absent. */
+  today?: string
+  /** Weekly request cut-off, when the venue has one. */
+  cutoff?: { day: number; time: string } | null
+  /** Venue-local minutes since midnight, for the cut-off warning. */
+  nowMinutes?: number
   staff: AdminStaff[]
   positions?: AdminPosition[]
   entries: AvailabilityEntry[]
   series: (AvailabilitySeries & { staffId: string })[]
-  presets: AvailabilityPreset[]
+  presets: AvailabilityPresetSection[]
   queue: {
     pending: AvailabilityEntry[]
     requests: AdminEditRequest[]
   }
+  /** Approved time off still missing the paid / external-entry marker (#270). */
+  leaveToProcessCount?: number
 }
 
 /** One person's still-pending work — declarations already grouped by series. */
@@ -107,17 +138,14 @@ interface EditorTarget {
   scope?: AvailabilityScope | null
   /** Edit request this override came from — marked APPLIED after a save. */
   requestId?: string | null
-  requestReviewNote?: string | null
   /** Opening from a declaration / edit request: saving re-locks the day. */
   lockOnSave?: boolean
 }
 
 function payloadSummary(req: AdminEditRequest): string {
-  if (req.action === 'CLEAR') return 'CLEAR THIS DAY'
-  const av = req.payload?.availability
-  if (!av) return '—'
-  if (av.isAllDay) return `ALL DAY ${av.type}`
-  return describeWindows(av.windows, false, av.type)
+  // Single wording authority — the history popup uses the same helper, so the
+  // approvals queue and the audit view cannot drift.
+  return describeHistoryRequest(req)
 }
 
 export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, canEdit = true }: {
@@ -128,8 +156,10 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
   canEdit?: boolean
 }) {
   const [venueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
+  // Weather is best-effort and invisible until the venue enables it (#234/#446).
+  const { weather } = useWeatherForecast('/api/admin/weather', { venueId, days: 16 })
   const [range, setRange] = useState<DateRange>(() => {
-    const monday = mondayOf(keyOfDay(new Date()))
+    const monday = mondayOf(localDayKey())
     return { start: monday, end: shiftDay(monday, 6) }
   })
   const [data, setData] = useState<AdminData | null>(null)
@@ -144,23 +174,43 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
   const [clearSelectionOpen, setClearSelectionOpen] = useState(false)
   const [lockSelectionOpen, setLockSelectionOpen] = useState(false)
   const [unlockSelectionOpen, setUnlockSelectionOpen] = useState(false)
+  const [seriesDeleteOpen, setSeriesDeleteOpen] = useState(false)
+  const [seriesReview, setSeriesReview] = useState<{ date: string; locked: boolean; lockedAt: string | null; lockedReason: string | null }[] | null>(null)
+  const [seriesSelected, setSeriesSelected] = useState<Set<string>>(new Set())
+  const [seriesLoading, setSeriesLoading] = useState(false)
+  const [unlockApply, setUnlockApply] = useState<{ req: AdminEditRequest; dates: string[] } | null>(null)
   const [lockReason, setLockReason] = useState('')
   const [notice, setNotice] = useState('')
   const { capture: captureScroll, restore: restoreScroll } = useScrollRestore()
   const [editor, setEditor] = useState<EditorTarget | null>(null)
+  // A 409 overlap / locked-days confirmation holds the pending plan so the
+  // manager can MERGE / TAKE OVER / UNLOCK & CONTINUE without retyping.
+  const [conflict, setConflict] = useState<{
+    state: SeriesConflictState
+    pending: { target: EditorTarget; draft: EditorDraft; options: EditorSaveOptions }
+    error: string
+  } | null>(null)
   const [openPersonId, setOpenPersonId] = useState<string | null>(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyStaffId, setHistoryStaffId] = useState<string | null>(null)
+  const [locksOpen, setLocksOpen] = useState(false)
+  const [timeOffOpen, setTimeOffOpen] = useState(false)
   const [filterOpen, setFilterOpen] = useState(false)
   const [visibleStaffIds, setVisibleStaffIds] = useState<Set<string> | null>(null)
   const [editStaffId, setEditStaffId] = useState<string | null>(null)
-  const [notes, setNotes] = useState<Record<string, string>>({})
   const [pinnedDay, setPinnedDay] = useState<string | null>(null)
   const [groupByPosition, setGroupByPosition] = useState(true)
   const [draggingGroup, setDraggingGroup] = useState<string | null>(null)
   const [overGroup, setOverGroup] = useState<string | null>(null)
+  // Grid view (FIT TO SCREEN / zoom) is a per-browser client preference.
+  const [fitToScreen, setFitToScreen] = useState(false)
+  const [zoom, setZoom] = useState(DEFAULT_ZOOM)
+  const [gridViewHydrated, setGridViewHydrated] = useState(false)
 
   const groupHeaderRefs = useRef<Map<string, HTMLElement>>(new Map())
   const groupDragRef = useRef<{ key: string; x: number; y: number; moved: boolean } | null>(null)
   const overGroupRef = useRef<string | null>(null)
+  const gridPreferenceStoredRef = useRef(false)
 
   // Drag-fill — copy one day's settings across the row.
   const [fill, setFill] = useState<{ staffId: string; from: number; to: number } | null>(null)
@@ -179,7 +229,62 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     () => dateKeysBetween(new Date(`${range.start}T00:00:00Z`), new Date(`${range.end}T00:00:00Z`)),
     [range],
   )
-  const today = keyOfDay(new Date())
+  const today = data?.today ?? localDayKey()
+  const metrics = useMemo(
+    () => gridMetrics({ dayCount: days.length, fit: fitToScreen, zoom }),
+    [days.length, fitToScreen, zoom],
+  )
+  const compact = metrics.compact
+  const showNotes = metrics.showNotes
+
+  // Hydrate the stored grid view after mount so SSR and the first paint agree.
+  // A blocked localStorage (private mode) just leaves the in-session defaults.
+  useEffect(() => {
+    try {
+      const raw = typeof window === 'undefined' ? null : window.localStorage.getItem(GRID_VIEW_KEY)
+      if (raw != null) {
+        const saved = parseGridView(raw)
+        gridPreferenceStoredRef.current = true
+        setFitToScreen(saved.fit)
+        setZoom(saved.zoom)
+      }
+    } catch {
+      // ignore — defaults apply in-session
+    }
+    setGridViewHydrated(true)
+  }, [])
+
+  // First visit: long ranges (more than two weeks) open fitted to the screen.
+  // Once the user toggles FIT or zooms, the stored preference wins.
+  useEffect(() => {
+    if (!gridViewHydrated || gridPreferenceStoredRef.current) return
+    setFitToScreen(defaultFitForRange(days.length))
+  }, [gridViewHydrated, days.length])
+
+  function persistGridView(next: { fit: boolean; zoom: number }) {
+    gridPreferenceStoredRef.current = true
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(GRID_VIEW_KEY, JSON.stringify(next))
+      }
+    } catch {
+      // Private mode can refuse storage; the in-session view still works.
+    }
+  }
+
+  function toggleFitToScreen() {
+    const next = !fitToScreen
+    setFitToScreen(next)
+    persistGridView({ fit: next, zoom })
+  }
+
+  function changeZoom(direction: 1 | -1) {
+    if (fitToScreen) return
+    const next = stepZoom(zoom, direction)
+    if (next === zoom) return
+    setZoom(next)
+    persistGridView({ fit: false, zoom: next })
+  }
 
   // A soft reload keeps the previous payload mounted (and restores scroll), so
   // a save never blanks the grid. A hard load is user navigation.
@@ -504,8 +609,9 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     setNotice(`${targets.length} DAY${targets.length === 1 ? '' : 'S'} LOCKED${skipped > 0 ? ` · ${skipped} SKIPPED` : ''}`)
   }
 
-  // Bulk unlock: every selected day that is currently locked is PATCHed back to
-  // unlocked. Blank and already-unlocked days are skipped and reported.
+  // Bulk unlock: every selected day that is currently locked goes through the
+  // one bulk route (one transaction per person, one lock event per day). Blank
+  // and already-unlocked days are skipped and reported.
   async function unlockSelected() {
     const targets = selectedEntries.filter((t) => isEntryLocked(t.entry))
     const skipped = selection.size - targets.length
@@ -524,29 +630,22 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     }
 
     setBusy(true); setError('')
-    const results = await Promise.all(targets.map((t) =>
-      fetch(`/api/admin/availability/${t.entry.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ locked: false, lockedReason: null }),
-      }),
-    ))
+    const r = await fetch('/api/admin/availability/locks/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ venueId, ids: targets.map((t) => t.entry.id) }),
+    })
+    const d = await r.json().catch(() => ({})) as { error?: string; count?: number }
     setBusy(false)
-    const failedResults = results.filter((r) => !r.ok)
     await load(true)
 
-    if (failedResults.length > 0) {
-      let detail = ''
-      for (const r of failedResults) {
-        const d = await r.json().catch(() => ({}))
-        if (!detail && typeof d.error === 'string') detail = d.error
-      }
-      const saved = targets.length - failedResults.length
-      setError(`${saved} UNLOCKED · ${failedResults.length} DAY${failedResults.length === 1 ? '' : 'S'} FAILED TO UNLOCK${detail ? ` — ${detail.toUpperCase()}` : ''}`)
+    if (!r.ok) {
+      setError(`FAILED TO UNLOCK${d.error ? ` — ${String(d.error).toUpperCase()}` : ''}`)
       return
     }
 
-    setNotice(`${targets.length} DAY${targets.length === 1 ? '' : 'S'} UNLOCKED${skipped > 0 ? ` · ${skipped} SKIPPED` : ''}`)
+    const unlocked = typeof d.count === 'number' ? d.count : targets.length
+    setNotice(`${unlocked} DAY${unlocked === 1 ? '' : 'S'} UNLOCKED${skipped > 0 ? ` · ${skipped} SKIPPED` : ''}`)
   }
 
   // Person-centred approvals: group pending declarations (by series) and edit
@@ -585,6 +684,44 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
 
   const openPerson = approvals.find((p) => p.staffId === openPersonId) ?? null
 
+  // #157 — warning-only flag: does a pending declaration / request touch the
+  // upcoming roster week or a week already past its cut-off?
+  const cutoffValue = data?.cutoff ?? null
+  const cutoffMinutes = data?.nowMinutes ?? 0
+  const flaggedApprovals = useMemo(() => {
+    if (!cutoffValue) return 0
+    let count = 0
+    for (const person of approvals) {
+      for (const decl of person.declarations) {
+        if (requestCutoffState(decl.rows.map((r) => r.date), cutoffValue, today, cutoffMinutes) !== 'NONE') count++
+      }
+      for (const req of person.requests) {
+        const targets = requestTargetDates(req.payload)
+        const dates = targets.length > 0 ? targets : [req.date]
+        if (requestCutoffState(dates, cutoffValue, today, cutoffMinutes) !== 'NONE') count++
+      }
+    }
+    return count
+  }, [approvals, cutoffValue, cutoffMinutes, today])
+
+  function cutoffBadge(dates: string[]) {
+    const state = requestCutoffState(dates, cutoffValue, today, cutoffMinutes)
+    if (state === 'NONE') return null
+    const past = state === 'PAST_CUTOFF'
+    return (
+      <span
+        title={past
+          ? 'THE ROSTER FOR THIS WEEK MAY ALREADY BE BUILT — CHECK BEFORE APPLYING.'
+          : 'THIS IS THE NEXT ROSTER WEEK.'}
+        className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${
+          past ? 'border-danger text-danger' : 'border-warning text-warning'
+        }`}
+      >
+        {past ? 'PAST CUT-OFF' : 'NEXT ROSTER WEEK'}
+      </span>
+    )
+  }
+
   const selectedStaffCount = visibleStaffIds
     ? (data?.staff ?? []).filter((s) => visibleStaffIds.has(s.id)).length
     : (data?.staff.length ?? 0)
@@ -612,9 +749,11 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     return s ? `${s.firstName} ${s.lastName}` : 'STAFF'
   }
 
-  async function review(kind: 'ids' | 'series', ids: string[], staffId: string, seriesId: string | null, action: 'APPROVE' | 'DECLINE' | 'DELETE', noteKey: string) {
+  async function review(kind: 'ids' | 'series', ids: string[], staffId: string, seriesId: string | null, action: 'APPROVE' | 'DECLINE' | 'DELETE', timeOff = false) {
     setBusy(true)
-    const body: Record<string, unknown> = { venueId, action, reviewNote: notes[noteKey] ?? null }
+    setError('')
+    setNotice('')
+    const body: Record<string, unknown> = { venueId, action, reviewNote: null }
     if (kind === 'series' && seriesId) { body.seriesId = seriesId; body.staffId = staffId }
     else body.ids = ids
     const r = await fetch('/api/admin/availability/review', {
@@ -624,18 +763,50 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     })
     setBusy(false)
     if (!r.ok) { const d = await r.json().catch(() => ({})); setError((d.error ?? 'REVIEW FAILED').toUpperCase()); return }
+    const d = await r.json().catch(() => ({})) as { superseded?: number; reverted?: string[] }
+    let msg = ''
+    if (typeof d.superseded === 'number' && d.superseded > 0) {
+      msg = `${d.superseded} PENDING REQUEST${d.superseded === 1 ? '' : 'S'} SUPERSEDED`
+    }
+    if (Array.isArray(d.reverted) && d.reverted.length > 0) {
+      const reverts = `${d.reverted.length} DAY${d.reverted.length === 1 ? '' : 'S'} DECLINED — REVERTED`
+      msg = msg ? `${msg} · ${reverts}` : reverts
+    }
+    // Approved leave still needs holiday pay or an external entry (e.g. contract
+    // staff on another platform). The chip is the standing reminder; this puts
+    // the same line in front of the manager at the moment they confirm it.
+    if (action === 'APPROVE' && timeOff) {
+      const reminder = 'TIME OFF — CHECK PAY / EXTERNAL ENTRY'
+      msg = msg ? `${msg} · ${reminder}` : reminder
+    }
+    if (msg) setNotice(msg)
     load(true)
   }
 
   async function resolveRequest(id: string, action: 'APPLY' | 'DISCARD') {
     setBusy(true)
+    setError('')
+    setNotice('')
     const r = await fetch(`/api/admin/availability/requests/${id}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, reviewNote: notes[`req:${id}`] ?? null }),
+      body: JSON.stringify({ action, reviewNote: null }),
     })
+    const d = await r.json().catch(() => ({})) as { error?: string; skipped?: string[]; wrote?: number }
     setBusy(false)
-    if (!r.ok) { const d = await r.json().catch(() => ({})); setError((d.error ?? 'REQUEST FAILED').toUpperCase()); return }
+    if (!r.ok) {
+      setError((d.error ?? 'REQUEST FAILED').toUpperCase())
+      return
+    }
+    if (action === 'APPLY') {
+      if (typeof d.wrote === 'number' && d.wrote === 0) {
+        setError('NOTHING WAS APPLIED — CHECK THE REQUEST')
+        return
+      }
+      if (Array.isArray(d.skipped) && d.skipped.length > 0) {
+        setNotice(`APPLIED — SKIPPED: ${describeSkippedDates(d.skipped)}`)
+      }
+    }
     load(true)
   }
 
@@ -734,8 +905,19 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
           }),
         ))
     setBusy(false)
-    const failed = results.filter((r) => !r.ok).length
-    if (failed) setError(`${failed} DAY${failed === 1 ? '' : 'S'} FAILED TO COPY`)
+    if (results.some((r) => !r.ok)) {
+      let reason = ''
+      for (const r of results) {
+        if (r.ok) continue
+        const d = await r.json().catch(() => ({})) as { error?: string }
+        reason = (d.error ?? '').toUpperCase()
+        if (reason) break
+      }
+      const hint = reason === 'OVERLAPPING SERIES'
+        ? ' — OPEN THE DAY AND CONFIRM THE SERIES TAKE-OVER'
+        : ''
+      setError(`${results.filter((r) => !r.ok).length} DAY${results.filter((r) => !r.ok).length === 1 ? '' : 'S'} FAILED TO COPY${hint}`)
+    }
     load(true)
   }
 
@@ -743,8 +925,14 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     return selection.has(`${staffId}:${date}`)
   }
 
-  async function save(target: EditorTarget, draft: EditorDraft, options: EditorSaveOptions) {
+  async function save(
+    target: EditorTarget,
+    draft: EditorDraft,
+    options: EditorSaveOptions,
+    confirm?: { overlap?: 'KEEP_BOTH' | 'MERGE'; unlock?: boolean; unlockOnly?: boolean },
+  ) {
     const entry = target.entry ?? entryFor(target.staffId, target.date)
+    if (!confirm) setConflict(null)
     setBusy(true); setError('')
     const r = await fetch('/api/admin/availability', {
       method: 'POST',
@@ -766,19 +954,69 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
         // Approving/overriding a declaration or request re-locks the day; a
         // plain grid override leaves the lock as it was.
         lock: target.lockOnSave === true,
+        confirmOverlap: confirm?.overlap !== undefined,
+        // Only send an action the caller actually chose; a plain retry keeps
+        // the plan unmerged.
+        overlapAction: confirm?.overlap === 'MERGE' ? 'MERGE' : confirm?.overlap === 'KEEP_BOTH' ? 'KEEP_BOTH' : null,
+        confirmUnlock: confirm?.unlock === true || confirm?.unlockOnly === true,
+        unlockOnly: confirm?.unlockOnly === true,
       }),
     })
+    const d = await r.json().catch(() => ({})) as {
+      error?: string
+      skipped?: unknown
+      needs?: 'OVERLAP' | 'LOCKED' | 'BOTH'
+      conflicts?: unknown
+      takeoverDates?: unknown
+      locked?: unknown
+    }
+    if (r.status === 409 && d.error === 'OVERLAPPING SERIES') {
+      // Nothing was written. Show the conflicts and re-send the same plan once
+      // the manager explicitly confirms an action.
+      setBusy(false)
+      setConflict({
+        state: {
+          needs: d.needs ?? 'OVERLAP',
+          conflicts: Array.isArray(d.conflicts) ? d.conflicts as SeriesConflictState['conflicts'] : [],
+          takeoverDates: Array.isArray(d.takeoverDates) ? d.takeoverDates as string[] : [],
+          locked: Array.isArray(d.locked) ? d.locked as string[] : [],
+        },
+        pending: { target, draft, options },
+        error: '',
+      })
+      return
+    }
     if (!r.ok) {
       setBusy(false)
-      const d = await r.json().catch(() => ({}))
-      setError((d.error ?? 'SAVE FAILED').toUpperCase())
+      const message = (d.error ?? 'SAVE FAILED').toUpperCase()
+      setError(message)
+      setConflict((prev) => (prev ? { ...prev, error: message } : prev))
+      return
+    }
+    // Step 1 of UNLOCK & CONTINUE: the listed locks are cleared and nothing
+    // else was written. Retry the same plan; a remaining overlap gets its own
+    // confirmation before anything is saved.
+    if (confirm?.unlockOnly) {
+      setBusy(false)
+      await save(target, draft, options)
+      return
+    }
+    const skipped = Array.isArray(d.skipped) ? d.skipped as string[] : []
+    if (skipped.length > 0) {
+      // A partial save already happened, but the locked days were not written.
+      // Do NOT retire the request — it must stay PENDING so those days are not
+      // silently treated as applied. The exact dates are always named.
+      setBusy(false)
+      setEditor(null)
+      setNotice(`SAVED — PROTECTED: ${describeSkippedDates(skipped)}`)
+      load(true)
       return
     }
     if (target.requestId) {
       const mark = await fetch(`/api/admin/availability/requests/${target.requestId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'MARK_APPLIED', reviewNote: target.requestReviewNote ?? null }),
+        body: JSON.stringify({ action: 'MARK_APPLIED', reviewNote: null }),
       })
       if (!mark.ok) {
         setBusy(false)
@@ -788,73 +1026,139 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
       }
     }
     setBusy(false)
+    setConflict(null)
     setEditor(null)
     load(true)
   }
 
-  async function clear(target: EditorTarget, options: { scope: AvailabilityScope | null }) {
+  // The manager confirmed the overlap / locked-days modal. Re-send the same
+  // plan with the matching flags; a fresh 409 (e.g. another unlocked conflict)
+  // replaces the modal content instead of writing anything.
+  async function resolveSaveConflict(action: SeriesConflictAction) {
+    if (!conflict) return
+    const { target, draft, options } = conflict.pending
+    if (action === 'MERGE') {
+      await save(target, draft, options, { overlap: 'MERGE', unlock: true })
+    } else if (action === 'TAKE_OVER') {
+      await save(target, draft, options, { overlap: 'KEEP_BOTH', unlock: true })
+    } else {
+      // Unlock exactly the listed days first, then retry. A remaining overlap
+      // re-opens this modal without having written the availability.
+      await save(target, draft, options, { unlockOnly: true })
+    }
+  }
+
+  // Open the DELETE SERIES per-date review and load every occurrence with its
+  // lock state. Locked dates are selected by default so an accepted delete
+  // really happens; the manager can untick a stray day.
+  async function openDeleteSeries() {
+    if (!editor) return
+    const entry = editor.entry ?? entryFor(editor.staffId, editor.date)
+    if (!entry?.seriesId) { setError('THIS DAY IS NOT PART OF A SERIES'); return }
+    setError(''); setNotice('')
+    setSeriesDeleteOpen(true)
+    setSeriesReview(null)
+    setSeriesSelected(new Set())
+    setSeriesLoading(true)
+    const qs = new URLSearchParams({ venueId, staffId: editor.staffId, seriesId: entry.seriesId })
+    const r = await fetch(`/api/admin/availability/series?${qs.toString()}`)
+    setSeriesLoading(false)
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}))
+      setError((d.error ?? 'COULD NOT LOAD THE SERIES').toUpperCase())
+      setSeriesDeleteOpen(false)
+      return
+    }
+    const d = await r.json().catch(() => ({})) as {
+      dates?: { date: string; locked: boolean; lockedAt: string | null; lockedReason: string | null }[]
+    }
+    const dates = d.dates ?? []
+    setSeriesReview(dates)
+    setSeriesSelected(new Set(dates.filter((x) => x.locked).map((x) => x.date)))
+  }
+
+  function toggleSeriesDate(date: string) {
+    setSeriesSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(date)) next.delete(date)
+      else next.add(date)
+      return next
+    })
+  }
+
+  function seriesDatesInScope(scope: AvailabilityScope): string[] {
+    const all = (seriesReview ?? []).map((d) => d.date).sort()
+    const anchor = editor?.date ?? ''
+    if (scope === 'THIS') return [anchor]
+    if (scope === 'FROM') return all.filter((d) => d >= anchor)
+    return all
+  }
+
+  // Delete a weekly series (this day / from this day / whole series). Locked
+  // days the manager selected are unlocked first so the delete really happens;
+  // any they left unselected are skipped and reported.
+  async function deleteSeries(target: EditorTarget, scope: AvailabilityScope) {
     const entry = target.entry ?? entryFor(target.staffId, target.date)
-    setBusy(true); setError('')
-    const r = await fetch('/api/admin/availability/clear', {
+    if (!entry?.seriesId) { setError('THIS DAY IS NOT PART OF A SERIES'); return }
+    const inScope = new Set(seriesDatesInScope(scope))
+    const unlockDates = [...seriesSelected].filter((d) => inScope.has(d))
+    setBusy(true); setError(''); setNotice('')
+    const r = await fetch('/api/admin/availability/delete-series', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         venueId,
         staffId: target.staffId,
         date: target.date,
-        scope: options.scope ?? target.scope ?? null,
-        seriesId: entry?.seriesId ?? null,
+        scope,
+        seriesId: entry.seriesId,
+        ...(unlockDates.length > 0 ? { unlockDates } : {}),
       }),
     })
     if (!r.ok) {
       setBusy(false)
       const d = await r.json().catch(() => ({}))
-      setError((d.error ?? 'CLEAR FAILED').toUpperCase())
+      const locked = Array.isArray(d.locked) && d.locked.length > 0
+        ? ` ${d.locked.length} LOCKED DAY${d.locked.length === 1 ? '' : 'S'} SKIPPED — UNLOCK FIRST.`
+        : ''
+      setError(((d.error ?? 'DELETE FAILED') + locked).toUpperCase())
       return
     }
-    if (target.requestId) {
-      const mark = await fetch(`/api/admin/availability/requests/${target.requestId}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'MARK_APPLIED', reviewNote: target.requestReviewNote ?? null }),
-      })
-      if (!mark.ok) {
-        setBusy(false)
-        await load(true)
-        setError('CLEARED — BUT THE REQUEST COULD NOT BE MARKED APPLIED. CHECK THE REQUEST IN THE QUEUE.')
-        return
-      }
-    }
+    const out = await r.json().catch(() => ({})) as { skipped?: string[]; unlockedCount?: number }
+    const skipped = Array.isArray(out.skipped) ? out.skipped : []
+    const unlockedCount = typeof out.unlockedCount === 'number' ? out.unlockedCount : 0
     setBusy(false)
+    setSeriesDeleteOpen(false)
+    setSeriesReview(null)
     setEditor(null)
+    if (skipped.length > 0) setNotice(`SKIPPED (LOCKED): ${describeSkippedDates(skipped)} — UNLOCK FIRST.`)
+    else if (unlockedCount > 0) setNotice(`${unlockedCount} LOCKED DAY${unlockedCount === 1 ? '' : 'S'} UNLOCKED AND DELETED`)
     load(true)
   }
 
-  // Notes-only PATCH: allowed on locked/past days, never touches availability.
-  async function saveNote(target: EditorTarget, notes: string | null) {
-    const entry = target.entry ?? entryFor(target.staffId, target.date)
-    if (!entry?.id) { setError('SAVE THE DAY BEFORE ADDING A NOTE'); return }
-    setBusy(true); setError('')
-    const r = await fetch(`/api/admin/availability/${entry.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ notes }),
-    })
-    setBusy(false)
-    if (!r.ok) {
-      const d = await r.json().catch(() => ({}))
-      setError((d.error ?? 'COULD NOT SAVE THE NOTE').toUpperCase())
+  // Owner rule: pressing accept must actually apply. Unlock the request's
+  // specific locked target days by row id through the bulk unlock route, then
+  // APPLY. No series-wide unlock — only the rows this request actually targets.
+  // A remaining 409 is surfaced and the request stays pending.
+  async function unlockAndApply(target: { req: AdminEditRequest; dates: string[] }) {
+    setBusy(true); setError(''); setNotice('')
+    const ids = target.dates
+      .map((date) => entryFor(target.req.staffId, date)?.id)
+      .filter((id): id is string => !!id)
+    if (ids.length === 0) {
+      setBusy(false)
+      setError('COULD NOT FIND THE LOCKED TARGET DAYS')
       return
     }
-    const d = await r.json().catch(() => ({}))
-    // A queue-opened editor holds its own snapshot entry — refresh it so the
-    // note shows without closing and reopening the day.
-    setEditor((prev) => (
-      prev && prev.staffId === target.staffId && prev.date === target.date && prev.entry
-        ? { ...prev, entry: { ...prev.entry, notes: d.notes ?? notes } }
-        : prev
-    ))
-    await load(true)
+    const r = await fetch('/api/admin/availability/locks/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ venueId, ids }),
+    })
+    setBusy(false)
+    if (!r.ok) { setError('COULD NOT UNLOCK THE REQUESTED DAYS'); return }
+    setUnlockApply(null)
+    await resolveRequest(target.req.id, 'APPLY')
   }
 
   // Lock/unlock one day. The modal stays open so the manager sees the result.
@@ -891,6 +1195,46 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     await load(true)
   }
 
+  // Mark / undo the approved leave's paid-or-external marker (#270). Only the
+  // marker fields are sent — availability, status and lock are untouched.
+  async function setLeaveProcessed(target: EditorTarget, processed: boolean, note: string | null) {
+    const entry = target.entry ?? entryFor(target.staffId, target.date)
+    if (!entry?.id) { setError('SAVE THE DAY BEFORE MARKING IT PROCESSED'); return }
+    setBusy(true); setError('')
+    const r = await fetch(`/api/admin/availability/${entry.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ leaveProcessed: processed, leaveProcessedNote: processed ? note : null }),
+    })
+    setBusy(false)
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}))
+      setError((d.error ?? (processed ? 'COULD NOT MARK THE LEAVE PROCESSED' : 'COULD NOT UNDO THE LEAVE MARKER')).toUpperCase())
+      return
+    }
+    const out = await r.json().catch(() => ({})) as {
+      leaveProcessedAt?: string | null
+      leaveProcessedById?: string | null
+      leaveProcessedNote?: string | null
+    }
+    // A queue-opened editor holds its own snapshot entry — flip the marker
+    // fields so the chip and MARK PROCESSED / UNDO actions update immediately.
+    setEditor((prev) => (
+      prev && prev.staffId === target.staffId && prev.date === target.date && prev.entry
+        ? {
+            ...prev,
+            entry: {
+              ...prev.entry,
+              leaveProcessedAt: out.leaveProcessedAt ?? null,
+              leaveProcessedById: out.leaveProcessedById ?? null,
+              leaveProcessedNote: out.leaveProcessedNote ?? null,
+            },
+          }
+        : prev
+    ))
+    await load(true)
+  }
+
   const editorEntry = editor ? (editor.entry ?? entryFor(editor.staffId, editor.date)) : null
   const editorSeries = editorEntry?.seriesId
     ? data?.series.find((s) => s.id === editorEntry.seriesId) ?? null
@@ -911,8 +1255,8 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
     const first = rows[0]
     const dates = rows.map((r) => r.date).sort()
     const rangeLabel = dates[0] === dates[dates.length - 1]
-      ? dates[0]
-      : `${dates[0]} → ${dates[dates.length - 1]}`
+      ? formatDateDayDMY(dates[0])
+      : `${formatDateDayDMY(dates[0])} → ${formatDateDayDMY(dates[dates.length - 1])}`
     return (
       <div key={key} className="border border-grey-mid p-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -921,7 +1265,8 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
             <span className="font-mono text-xs text-grey-light ml-2">{rangeLabel}{rows.length > 1 ? ` · ${rows.length} DAYS` : ''}</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {first.timeOff && <span className="font-mono text-2xs uppercase px-1.5 py-0.5 border border-warning text-warning">TIME OFF — CHECK LEAVE PAY</span>}
+            {cutoffBadge(dates)}
+            {first.timeOff && <span className="font-mono text-2xs uppercase px-1.5 py-0.5 border border-warning text-warning">TIME OFF — CHECK PAY / EXTERNAL ENTRY</span>}
             {first.seriesId && <span className="font-mono text-2xs uppercase px-1.5 py-0.5 border border-accent text-accent">{describeSeriesEnd(first.seriesEndDate)}</span>}
           </div>
         </div>
@@ -929,13 +1274,15 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
           <div className="flex-1"><AvailabilityBar windows={first.windows} isAllDay={first.isAllDay} type={first.type} labelled showType /></div>
           <span className="font-mono text-2xs uppercase text-grey-light">{describeWindows(first.windows, first.isAllDay, first.type)}</span>
         </div>
-        {first.notes && <p className="font-mono text-2xs uppercase text-grey-light">NOTE: {first.notes}</p>}
-        <input
-          value={notes[key] ?? ''}
-          onChange={(e) => setNotes({ ...notes, [key]: e.target.value })}
-          placeholder="REVIEW NOTE (OPTIONAL)"
-          aria-label="Review note for declaration"
-          className="field w-full"
+        <AvailabilityCommentThread
+          mode="admin"
+          staffId={first.staffId ?? ''}
+          venueId={venueId}
+          dateKey={first.date}
+          seriesId={first.seriesId}
+          dateKeys={dates}
+          caption={dates.length > 1 ? 'ADD APPLIES THE COMMENT TO EVERY DAY IN THIS DECLARATION.' : undefined}
+          onMutated={() => load(true)}
         />
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -951,11 +1298,11 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
           >
             OPEN / EDIT
           </button>
-          <button disabled={busy} onClick={() => review(first.seriesId ? 'series' : 'ids', rows.map((r) => r.id!).filter(Boolean), first.staffId ?? '', first.seriesId, 'APPROVE', key)}
+          <button disabled={busy} onClick={() => review(first.seriesId ? 'series' : 'ids', rows.map((r) => r.id!).filter(Boolean), first.staffId ?? '', first.seriesId, 'APPROVE', first.timeOff)}
             className="h-9 px-3 bg-success text-black font-mono text-xs uppercase font-bold hover:opacity-80 disabled:opacity-40">CONFIRM</button>
-          <button disabled={busy} onClick={() => review(first.seriesId ? 'series' : 'ids', rows.map((r) => r.id!).filter(Boolean), first.staffId ?? '', first.seriesId, 'DECLINE', key)}
+          <button disabled={busy} onClick={() => review(first.seriesId ? 'series' : 'ids', rows.map((r) => r.id!).filter(Boolean), first.staffId ?? '', first.seriesId, 'DECLINE')}
             className="h-9 px-3 border border-danger text-danger font-mono text-xs uppercase hover:bg-danger hover:text-black disabled:opacity-40">DECLINE</button>
-          <button disabled={busy} onClick={() => review(first.seriesId ? 'series' : 'ids', rows.map((r) => r.id!).filter(Boolean), first.staffId ?? '', first.seriesId, 'DELETE', key)}
+          <button disabled={busy} onClick={() => review(first.seriesId ? 'series' : 'ids', rows.map((r) => r.id!).filter(Boolean), first.staffId ?? '', first.seriesId, 'DELETE')}
             title="CANCEL THIS DECLARATION WITHOUT APPROVING OR DECLINING"
             className="h-9 px-3 border border-grey-mid text-grey-light font-mono text-xs uppercase hover:border-danger hover:text-danger disabled:opacity-40">CANCEL</button>
         </div>
@@ -973,15 +1320,51 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
       status: 'PENDING',
     })
     const proposedNote = req.payload?.availability?.notes ?? proposed?.notes ?? null
+    const targetDates = (() => {
+      const targets = requestTargetDates(req.payload)
+      return targets.length > 0 ? targets : [req.date]
+    })()
+    const lockedTargets = targetDates.filter((d) => isEntryLocked(entryFor(req.staffId, d)))
+    // #266 — the proposal would take approved leave away. Warning only: the
+    // manager can still apply it (a worker asking to come back early is valid).
+    const removesTimeOff = requestRemovesTimeOff(current, proposed, req.action)
     return (
       <div key={req.id} className="border border-accent/50 bg-accent/5 p-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <span className="font-mono text-sm text-white uppercase">EDIT REQUEST</span>
-            <span className="font-mono text-xs text-grey-light ml-2">{req.date} · {req.scope === 'THIS' ? 'JUST THIS DAY' : req.scope === 'FROM' ? 'FROM THIS DAY' : 'ALL IN SERIES'}</span>
+            <span className="font-mono text-xs text-grey-light ml-2">{formatDateDayDMY(req.date)} · {req.scope === 'THIS' ? 'JUST THIS DAY' : req.scope === 'FROM' ? 'FROM THIS DAY' : 'ALL IN SERIES'}</span>
           </div>
-          <span className="font-mono text-2xs uppercase text-accent">{req.action} · {payloadSummary(req)}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            {cutoffBadge(targetDates)}
+            <span className="font-mono text-2xs uppercase text-accent">{req.action} · {payloadSummary(req)}</span>
+          </div>
         </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="font-mono text-2xs uppercase tracking-wider text-grey-light">TARGET DAYS:</span>
+          {targetDates.map((d) => {
+            const locked = isEntryLocked(entryFor(req.staffId, d))
+            const past = d < today
+            return (
+              <span
+                key={d}
+                className={`inline-flex items-center gap-1 border px-1.5 py-0.5 font-mono text-2xs uppercase ${
+                  locked ? 'border-danger text-danger' : past ? 'border-grey-mid text-grey-light' : 'border-grey-mid text-white'
+                }`}
+              >
+                {formatDateDayDMY(d)}
+                {locked && <span className="text-danger">LOCKED</span>}
+                {past && <span className="text-grey-light">PAST</span>}
+              </span>
+            )
+          })}
+        </div>
+        {lockedTargets.length > 0 && (
+          <p className="font-mono text-2xs uppercase text-danger border border-danger/50 bg-danger/10 px-2 py-1.5">
+            LOCKED — UNLOCK FIRST BEFORE APPLYING
+          </p>
+        )}
 
         <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
           <div className="border border-grey-mid p-2 space-y-1">
@@ -999,7 +1382,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
           <div className="border border-grey-mid p-2 space-y-1">
             <div className="font-mono text-2xs uppercase tracking-wider text-accent">PROPOSED</div>
             {req.action === 'CLEAR' ? (
-              <p className="font-mono text-xs uppercase text-danger">CLEAR THIS DAY</p>
+              <p className="font-mono text-xs uppercase text-danger">{payloadSummary(req)}</p>
             ) : proposed ? (
               <>
                 <AvailabilityBar windows={proposed.windows} isAllDay={proposed.isAllDay} type={proposed.type} labelled showType />
@@ -1012,21 +1395,35 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
           </div>
         </div>
 
+        {removesTimeOff && (
+          <p className="font-mono text-2xs uppercase text-danger border border-danger/50 bg-danger/10 px-2 py-1.5">
+            REMOVES TIME OFF — THE CURRENT DAY IS LEAVE.
+          </p>
+        )}
+
         <p className="font-mono text-2xs uppercase text-warning border border-warning/50 bg-warning/10 px-2 py-1.5">
           APPLYING OR OVERRIDING REPLACES THE CURRENT APPROVED DAY.
         </p>
-        {req.reason && <p className="font-mono text-2xs uppercase text-grey-light">WORKER: {req.reason}</p>}
-
-        <input
-          value={notes[`req:${req.id}`] ?? ''}
-          onChange={(e) => setNotes({ ...notes, [`req:${req.id}`]: e.target.value })}
-          placeholder="REVIEW NOTE (OPTIONAL)"
-          aria-label="Review note for edit request"
-          className="field w-full"
+        <AvailabilityCommentThread
+          mode="admin"
+          staffId={req.staffId}
+          venueId={venueId}
+          dateKey={req.date}
+          seriesId={req.seriesId}
+          legacyReason={req.reason}
+          onMutated={() => load(true)}
         />
         <div className="flex flex-wrap items-center gap-2">
-          <button disabled={busy} onClick={() => resolveRequest(req.id, 'APPLY')}
-            className="h-9 px-3 bg-white text-black font-mono text-xs uppercase font-bold hover:bg-accent disabled:opacity-40">APPLY</button>
+          {lockedTargets.length > 0 ? (
+            <button disabled={busy} onClick={() => setUnlockApply({ req, dates: lockedTargets })}
+              title="UNLOCK THE LOCKED TARGET DAYS AND THEN APPLY THIS REQUEST"
+              className="h-9 px-3 bg-white text-black font-mono text-xs uppercase font-bold hover:bg-accent disabled:opacity-40">
+              UNLOCK &amp; APPLY
+            </button>
+          ) : (
+            <button disabled={busy} onClick={() => resolveRequest(req.id, 'APPLY')}
+              className="h-9 px-3 bg-white text-black font-mono text-xs uppercase font-bold hover:bg-accent disabled:opacity-40">APPLY</button>
+          )}
           <button disabled={busy} onClick={() => resolveRequest(req.id, 'DISCARD')}
             className="h-9 px-3 border border-grey-mid text-grey-light font-mono text-xs uppercase hover:border-white hover:text-white disabled:opacity-40">DISCARD</button>
           {req.action === 'CLEAR' ? (
@@ -1036,7 +1433,6 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
                 staffId: req.staffId,
                 date: req.date,
                 requestId: req.id,
-                requestReviewNote: notes[`req:${req.id}`] ?? null,
                 lockOnSave: true,
               })}
               className="h-9 px-3 border border-accent text-accent font-mono text-xs uppercase hover:bg-accent hover:text-black disabled:opacity-40"
@@ -1053,7 +1449,6 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
                 entry: proposed,
                 scope: req.scope,
                 requestId: req.id,
-                requestReviewNote: notes[`req:${req.id}`] ?? null,
                 lockOnSave: true,
               })}
               className="h-9 px-3 border border-accent text-accent font-mono text-xs uppercase hover:bg-accent hover:text-black disabled:opacity-40"
@@ -1092,30 +1487,89 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
               type="button"
               data-fill-col={di}
               onClick={(e) => onCellClick(e, s.id, d)}
-              className={`group/day relative border-b border-r border-grey-mid min-h-[64px] p-1.5 text-left hover:bg-black/30 transition-colors flex flex-col ${entry ? '' : 'bg-black/10'} ${inFill ? 'ring-1 ring-inset ring-accent/70 bg-accent/10' : ''} ${selected ? 'ring-2 ring-inset ring-accent bg-accent/20' : ''}`}
+              className={`group/day relative border-b border-r border-grey-mid ${compact ? 'min-h-[40px] p-0.5 overflow-hidden' : 'min-h-[64px] p-1.5'} text-left hover:bg-black/30 transition-colors flex flex-col ${entry ? '' : 'bg-black/10'} ${inFill ? 'ring-1 ring-inset ring-accent/70 bg-accent/10' : ''} ${selected ? 'ring-2 ring-inset ring-accent bg-accent/20' : ''}`}
             >
               {entry ? (
-                <div className="flex-1 flex flex-col min-h-0 gap-1">
-                  <AvailabilityBar
-                    windows={entry.windows}
-                    isAllDay={entry.isAllDay}
-                    type={entry.type}
-                    labelled
-                    fill
-                    series={entry.seriesId ? { endDate: entry.seriesEndDate } : null}
-                  />
-                  <div className="flex flex-wrap gap-1 items-center">
-                    {entry.lockedAt && (
-                      <span title={entry.lockedReason ?? 'LOCKED BY A MANAGER'} className="font-mono text-2xs uppercase text-warning">🔒 LOCKED</span>
-                    )}
-                    {entry.status !== 'APPROVED' && (
-                      <span className={`font-mono text-2xs uppercase border px-1 ${statusMeta(entry.status).badge}`}>{entry.status}</span>
-                    )}
-                    {entry.timeOff && <span className="font-mono text-2xs uppercase text-warning">TO</span>}
-                  </div>
-                  {entry.notes && (
-                    <p title={entry.notes} className="font-mono text-2xs uppercase text-grey-light truncate">NOTE: {entry.notes}</p>
+                <div className={`flex-1 flex flex-col min-h-0 ${compact ? 'gap-0.5' : 'gap-1'}`}>
+                  {compact ? (
+                    <div title={describeWindows(entry.windows, entry.isAllDay, entry.type)} className="w-full">
+                      <AvailabilityBar
+                        windows={entry.windows}
+                        isAllDay={entry.isAllDay}
+                        type={entry.type}
+                        height="h-2"
+                        labelled={false}
+                      />
+                    </div>
+                  ) : (
+                    <AvailabilityBar
+                      windows={entry.windows}
+                      isAllDay={entry.isAllDay}
+                      type={entry.type}
+                      labelled
+                      fill
+                      series={entry.seriesId ? { endDate: entry.seriesEndDate } : null}
+                    />
                   )}
+                  <div className={`flex flex-wrap items-center ${compact ? 'gap-0.5' : 'gap-1'}`}>
+                    {entry.lockedAt && (compact ? (
+                      <span
+                        title={entry.lockedReason ? `LOCKED — ${entry.lockedReason}` : 'LOCKED BY A MANAGER'}
+                        aria-label="LOCKED"
+                        className="font-mono text-2xs uppercase leading-none text-warning"
+                      >
+                        🔒
+                      </span>
+                    ) : (
+                      <span title={entry.lockedReason ?? 'LOCKED BY A MANAGER'} className="font-mono text-2xs uppercase text-warning">🔒 LOCKED</span>
+                    ))}
+                    {entry.status !== 'APPROVED' && (compact ? (
+                      <span
+                        title={statusMeta(entry.status).label}
+                        aria-label={statusMeta(entry.status).label}
+                        className={`font-mono text-2xs uppercase border px-0.5 leading-none ${statusMeta(entry.status).badge}`}
+                      >
+                        {entry.status === 'PENDING' ? 'PEND' : 'DECL'}
+                      </span>
+                    ) : (
+                      <span className={`font-mono text-2xs uppercase border px-1 ${statusMeta(entry.status).badge}`}>{entry.status}</span>
+                    ))}
+                    {entry.declinedAt && entry.status !== 'DECLINED' && (compact ? (
+                      <span
+                        title={`DECLINED ${formatDateDMY(localDayKey(new Date(entry.declinedAt)))}`}
+                        aria-label={`DECLINED ${formatDateDMY(localDayKey(new Date(entry.declinedAt)))}`}
+                        className="font-mono text-2xs uppercase border border-danger px-0.5 leading-none text-danger"
+                      >
+                        ↺
+                      </span>
+                    ) : (
+                      <span className="font-mono text-2xs uppercase border border-danger px-1 text-danger">
+                        DECLINED {formatDateDMY(localDayKey(new Date(entry.declinedAt)))}
+                      </span>
+                    ))}
+                    {entry.timeOff && (compact ? (
+                      <span
+                        title="TIME OFF"
+                        aria-label="TIME OFF"
+                        className="font-mono text-2xs uppercase leading-none text-warning"
+                      >
+                        TO
+                      </span>
+                    ) : (
+                      <span className="font-mono text-2xs uppercase text-warning">TO</span>
+                    ))}
+                  </div>
+                  {entry.notes && (showNotes ? (
+                    <p title={entry.notes} className="font-mono text-2xs uppercase text-grey-light truncate">NOTE: {entry.notes}</p>
+                  ) : (
+                    <span
+                      title={entry.notes}
+                      aria-label={`NOTE: ${entry.notes}`}
+                      className="font-mono text-2xs uppercase leading-none text-grey-light"
+                    >
+                      ✎
+                    </span>
+                  ))}
                 </div>
               ) : (
                 <span className="font-mono text-2xs uppercase text-grey-mid">—</span>
@@ -1128,7 +1582,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
                   onPointerUp={onFillPointerUp}
                   onPointerCancel={onFillPointerCancel}
                   onClick={(e) => e.stopPropagation()}
-                  className="absolute top-0.5 right-0.5 z-20 flex h-3.5 w-3.5 items-center justify-center border border-white/80 bg-black/70 font-mono text-2xs leading-none text-white cursor-copy opacity-0 transition-opacity group-hover/day:opacity-100"
+                  className={`absolute top-0.5 right-0.5 z-10 flex ${compact ? 'h-3 w-3' : 'h-3.5 w-3.5'} items-center justify-center border border-white/80 bg-black/70 font-mono text-2xs leading-none text-white cursor-copy opacity-0 transition-opacity group-hover/day:opacity-100`}
                   style={{ touchAction: 'none' }}
                 >
                   ⤡
@@ -1163,6 +1617,12 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
       {/* Approvals — one row per person with pending work */}
       <div className="border border-grey-mid p-4 space-y-4">
         <h2 className="font-mono text-xs uppercase tracking-wider text-grey-light">WAITING FOR CONFIRMATION</h2>
+
+        {flaggedApprovals > 0 && (
+          <p className="font-mono text-2xs uppercase text-warning border border-warning/50 bg-warning/10 px-2 py-1.5">
+            PAST CUT-OFF / NEXT ROSTER WEEK REQUESTS — CHECK THE ROSTER BEFORE APPLYING.
+          </p>
+        )}
 
         {approvals.length === 0 && (
           <p className="font-mono text-xs uppercase text-grey-light">NOTHING WAITING.</p>
@@ -1212,8 +1672,28 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
       >
         {openPerson && (
           <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                THE DECLARATIONS AND REQUESTS STILL WAITING FOR A DECISION.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  const staffId = openPerson.staffId
+                  setOpenPersonId(null)
+                  setHistoryStaffId(staffId)
+                  setHistoryOpen(true)
+                }}
+                className="h-8 px-3 border border-grey-mid text-grey-light font-mono text-2xs uppercase hover:border-white hover:text-white transition-colors"
+              >
+                HISTORY
+              </button>
+            </div>
             {error && (
               <p className="border border-danger/50 bg-danger/10 px-3 py-2 font-mono text-xs text-danger">{error}</p>
+            )}
+            {notice && (
+              <p className="border border-success/50 bg-success/10 px-3 py-2 font-mono text-xs text-success">{notice}</p>
             )}
             {openPerson.declarations.length > 0 && (
               <div className="space-y-2">
@@ -1231,6 +1711,79 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
         )}
       </Modal>
 
+      {/* Read-only history — every declaration day and edit request incl. resolved/withdrawn */}
+      <AvailabilityHistoryModal
+        isOpen={historyOpen}
+        onClose={() => { setHistoryOpen(false); setHistoryStaffId(null) }}
+        venueId={venueId}
+        initialStaffId={historyStaffId}
+        onOpenQueue={(staffId) => {
+          setHistoryOpen(false)
+          setHistoryStaffId(null)
+          setOpenPersonId(staffId)
+          void load(true)
+        }}
+      />
+
+      {/* Locked-days pop-up — day-level locks only, with multi-select unlock */}
+      <AvailabilityLocksModal
+        isOpen={locksOpen}
+        onClose={() => setLocksOpen(false)}
+        venueId={venueId}
+        canEdit={canEdit}
+        onChanged={() => void load(true)}
+        onOpenDay={(row) => setEditor({
+          staffId: row.staffId,
+          date: row.date,
+          entry: {
+            id: row.id,
+            staffId: row.staffId,
+            date: row.date,
+            type: row.type as AvailabilityEntry['type'],
+            isAllDay: row.isAllDay,
+            startTime: null,
+            endTime: null,
+            windows: row.windows,
+            status: row.status,
+            timeOff: row.timeOff ?? false,
+            notes: row.notes ?? null,
+            reason: null,
+            reviewNote: null,
+            seriesId: row.seriesId ?? null,
+            seriesEndDate: row.seriesEndDate ?? null,
+            lockedAt: row.lockedAt,
+            lockedById: row.lockedById ?? null,
+            lockedReason: row.lockedReason ?? null,
+            declinedAt: null,
+            leaveProcessedAt: null,
+            leaveProcessedById: null,
+            leaveProcessedNote: null,
+          },
+          scope: row.seriesId ? 'THIS' : null,
+        })}
+      />
+
+      {/* Approved time off still to pay / log externally (#270) */}
+      <TimeOffToProcessModal
+        isOpen={timeOffOpen}
+        onClose={() => setTimeOffOpen(false)}
+        venueId={venueId}
+        canEdit={canEdit}
+        onChanged={() => void load(true)}
+        onOpenDay={(row) => {
+          setTimeOffOpen(false)
+          setOpenPersonId(null)
+          setEditor({
+            staffId: row.staffId ?? '',
+            date: row.date,
+            entry: row,
+            // The series summary is not loaded for a day outside the grid
+            // range; keep the queue-snapshot rule (narrowest change) explicit.
+            scope: row.seriesId ? 'THIS' : null,
+          })
+        }}
+      />
+
       {/* Grid controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -1242,6 +1795,27 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
             }`}
           >
             GROUP BY POSITION
+          </button>
+          <button
+            type="button"
+            onClick={() => { setHistoryStaffId(null); setHistoryOpen(true) }}
+            className="font-mono text-xs uppercase px-3 py-1.5 border border-grey-mid text-grey-light hover:border-white hover:text-white transition-colors"
+          >
+            HISTORY
+          </button>
+          <button
+            type="button"
+            onClick={() => { setHistoryOpen(false); setHistoryStaffId(null); setLocksOpen(true) }}
+            className="font-mono text-xs uppercase px-3 py-1.5 border border-grey-mid text-grey-light hover:border-white hover:text-white transition-colors"
+          >
+            🔒 LOCKS
+          </button>
+          <button
+            type="button"
+            onClick={() => { setHistoryOpen(false); setHistoryStaffId(null); setTimeOffOpen(true) }}
+            className="font-mono text-xs uppercase px-3 py-1.5 border border-grey-mid text-grey-light hover:border-white hover:text-white transition-colors"
+          >
+            TIME OFF TO PROCESS ({data?.leaveToProcessCount ?? 0})
           </button>
           <button
             type="button"
@@ -1303,6 +1877,46 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
               </button>
             </>
           )}
+          <span className="ml-2 font-mono text-2xs uppercase tracking-wider text-grey-light">GRID VIEW</span>
+          <button
+            type="button"
+            onClick={toggleFitToScreen}
+            aria-pressed={fitToScreen}
+            aria-label="FIT TO SCREEN"
+            title="FIT TO SCREEN"
+            className={`font-mono text-xs uppercase px-3 py-1.5 border transition-colors ${
+              fitToScreen ? 'bg-white text-black border-white' : 'text-grey-light border-grey-mid hover:border-white hover:text-white'
+            }`}
+          >
+            FIT TO SCREEN
+          </button>
+          <button
+            type="button"
+            onClick={() => changeZoom(-1)}
+            disabled={fitToScreen || zoom <= ZOOM_LEVELS[0]}
+            aria-label="ZOOM OUT"
+            title="ZOOM OUT"
+            className="font-mono text-xs uppercase px-2 py-1.5 border border-grey-mid text-grey-light hover:border-white hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            −
+          </button>
+          <span
+            title="CURRENT GRID ZOOM"
+            aria-live="polite"
+            className="w-10 text-center font-mono text-xs uppercase text-white"
+          >
+            {zoomLabel(fitToScreen, zoom)}
+          </span>
+          <button
+            type="button"
+            onClick={() => changeZoom(1)}
+            disabled={fitToScreen || zoom >= ZOOM_LEVELS[ZOOM_LEVELS.length - 1]}
+            aria-label="ZOOM IN"
+            title="ZOOM IN"
+            className="font-mono text-xs uppercase px-2 py-1.5 border border-grey-mid text-grey-light hover:border-white hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            +
+          </button>
         </div>
         {selectMode ? (
           <p className="font-mono text-2xs uppercase text-accent">
@@ -1377,7 +1991,7 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
 
       {/* Grid — a soft save refresh keeps it mounted (REFRESHING…) so scroll
           position and expanded state survive. */}
-      <div className="border border-grey-mid overflow-auto" data-scroll-key="availability-grid">
+      <div className="border border-grey-mid overflow-auto overscroll-contain max-h-[70vh]" data-scroll-key="availability-grid">
         {refreshing && !loading && (
           <p className="px-4 py-1.5 font-mono text-2xs uppercase text-grey-light loading-cursor">REFRESHING…</p>
         )}
@@ -1387,10 +2001,18 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
           <div
             className="grid"
             style={{
-              gridTemplateColumns: `${NAME_COL}px repeat(${days.length}, minmax(${MIN_DAY_COL}px, 1fr))`,
-              minWidth: NAME_COL + days.length * MIN_DAY_COL,
+              gridTemplateColumns: metrics.template,
+              minWidth: metrics.minWidth,
             }}
           >
+            {/* Weather strip aligned with the day columns (#446); hidden until the venue enables it. */}
+            <WeatherWeekStrip
+              weather={weather}
+              days={days}
+              todayKey={today}
+              nameColumnWidth={metrics.nameCol}
+              minDayColumnWidth={metrics.dayMin}
+            />
             <div className="sticky top-0 left-0 z-30 bg-black border-b border-r border-grey-mid font-mono text-2xs uppercase text-white px-3 py-2">TEAM</div>
             {days.map((d) => {
               const dobj = parseDay(d)
@@ -1401,12 +2023,19 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
                   type="button"
                   onClick={() => setPinnedDay(pinned ? null : d)}
                   title={pinned ? 'CLEAR THE AVAILABLE-FIRST PIN' : 'PIN AVAILABLE STAFF FOR THIS DAY'}
-                  className={`sticky top-0 z-20 border-b border-r border-grey-mid px-2 py-2 text-left transition-colors ${
-                    pinned ? 'bg-success/20' : d === today ? 'bg-black border-t-2 border-t-accent' : 'bg-black hover:bg-grey-dark'
+                  className={`sticky top-0 z-20 border-b border-r border-grey-mid ${compact ? 'px-1 py-1 overflow-hidden' : 'px-2 py-2'} text-left transition-colors ${
+                    pinned ? 'bg-black border-t-2 border-t-success' : d === today ? 'bg-black border-t-2 border-t-accent' : 'bg-black hover:bg-grey-dark'
                   }`}
                 >
                   <div className={`font-mono text-2xs uppercase ${pinned ? 'text-success font-bold' : 'text-white'}`}>
-                    {WEEKDAY[dobj.getUTCDay()]} {dobj.getUTCDate()}
+                    {compact ? (
+                      <>
+                        <span className="block leading-tight">{WEEKDAY[dobj.getUTCDay()]}</span>
+                        <span className="block leading-tight">{dobj.getUTCDate()}</span>
+                      </>
+                    ) : (
+                      <>{WEEKDAY[dobj.getUTCDay()]} {dobj.getUTCDate()}</>
+                    )}
                   </div>
                   {pinned && <div className="font-mono text-2xs uppercase text-success">● AVAILABLE FIRST</div>}
                   {!pinned && d === today && <div className="font-mono text-2xs uppercase text-accent">TODAY</div>}
@@ -1466,17 +2095,148 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
             dateKey={editor.date}
             entry={editorEntry}
             series={editorSeries}
-            presets={data?.presets ?? []}
+            presetSections={data?.presets ?? []}
             canOverride
             initialScope={editor.scope ?? 'THIS'}
             busy={busy}
             error={error || null}
+            staffId={editor.staffId}
+            venueId={venueId}
             onSave={(draft, options) => save(editor, draft, options)}
-            onClear={(options) => clear(editor, options)}
-            onSaveNote={(notes) => saveNote(editor, notes)}
+            onCommentsMutated={() => load(true)}
             onToggleLock={(locked, reason) => toggleLock(editor, locked, reason)}
-            onClose={() => { if (!busy) setEditor(null) }}
+            onSetLeaveProcessed={canEdit
+              ? (processed, note) => void setLeaveProcessed(editor, processed, note)
+              : undefined}
+            canDeleteSeries={role === 'ADMIN' || canEdit}
+            onRequestDeleteSeries={() => void openDeleteSeries()}
+            onClose={() => { if (!busy) { setEditor(null); setSeriesDeleteOpen(false) } }}
           />
+        )}
+      </Modal>
+
+      {/* Overlap / locked-days confirmation. Nothing was written when this
+          opens; the same plan is re-sent with the chosen action. */}
+      <SeriesConflictModal
+        isOpen={!!conflict}
+        state={conflict?.state ?? null}
+        canMerge
+        canUnlock={role === 'ADMIN' || canEdit}
+        busy={busy}
+        error={conflict?.error ?? null}
+        onAction={(action) => void resolveSaveConflict(action)}
+        onAdjust={() => setConflict(null)}
+      />
+
+      {/* DELETE SERIES — per-date review; selected locked days unlock first */}
+      <Modal
+        isOpen={seriesDeleteOpen}
+        onClose={() => { if (!busy) { setSeriesDeleteOpen(false); setSeriesReview(null) } }}
+        title="DELETE AVAILABILITY SERIES"
+        size="sm"
+      >
+        {editor && seriesDeleteOpen && (
+          <div className="space-y-4">
+            <p className="font-mono text-sm text-white uppercase">
+              {staffName(editor.staffId)} — {formatDateLong(editor.date)}
+            </p>
+
+            {seriesLoading ? (
+              <p className="font-mono text-xs uppercase text-grey-light loading-cursor">LOADING</p>
+            ) : (
+              <>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  {(seriesReview ?? []).filter((d) => d.locked).length} OF {(seriesReview ?? []).length} DAYS LOCKED
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSeriesSelected(new Set((seriesReview ?? []).filter((d) => d.locked).map((d) => d.date)))}
+                    className="h-8 px-2 border border-grey-mid text-grey-light font-mono text-2xs uppercase hover:border-white hover:text-white"
+                  >SELECT ALL</button>
+                  <button
+                    type="button"
+                    onClick={() => setSeriesSelected(new Set())}
+                    className="h-8 px-2 border border-grey-mid text-grey-light font-mono text-2xs uppercase hover:border-white hover:text-white"
+                  >CLEAR</button>
+                </div>
+                <div className="max-h-56 overflow-y-auto border border-grey-mid divide-y divide-grey-mid">
+                  {(seriesReview ?? []).map((d) => (
+                    <label
+                      key={d.date}
+                      className={`flex items-center gap-2 px-2 py-1.5 ${d.locked ? 'cursor-pointer hover:bg-black/20' : 'opacity-60'}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={seriesSelected.has(d.date)}
+                        disabled={!d.locked}
+                        onChange={() => toggleSeriesDate(d.date)}
+                        aria-label={`Unlock ${d.date}`}
+                        className="accent-white"
+                      />
+                      <span className="font-mono text-2xs uppercase text-white">{formatDateDayDMY(d.date)}</span>
+                      {d.locked
+                        ? <span className="font-mono text-2xs uppercase text-warning ml-auto">LOCKED</span>
+                        : <span className="font-mono text-2xs uppercase text-grey-light ml-auto">OPEN</span>}
+                    </label>
+                  ))}
+                  {(seriesReview ?? []).length === 0 && (
+                    <p className="px-2 py-2 font-mono text-2xs uppercase text-grey-light">NO DAYS IN THIS SERIES.</p>
+                  )}
+                </div>
+
+                <p className="font-mono text-2xs uppercase text-danger border border-danger/60 bg-danger/10 px-2 py-1.5">
+                  WARNING: THIS DELETES THE AVAILABILITY PERMANENTLY. LOCKED DAYS ARE ONLY REMOVED WHEN YOU SELECT THEM.
+                </p>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  {seriesSelected.size > 0
+                    ? `UNLOCK & DELETE — ${seriesSelected.size} SELECTED LOCKED DAY${seriesSelected.size === 1 ? '' : 'S'} WILL BE UNLOCKED FIRST.`
+                    : 'LOCKED DAYS YOU DO NOT SELECT ARE SKIPPED AND REPORTED.'}
+                  {' '}CHOOSE HOW MUCH OF THE SERIES TO REMOVE:
+                </p>
+                <div className="grid grid-cols-1 gap-2">
+                  <Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteSeries(editor, 'THIS')}>
+                    {seriesSelected.has(editor.date) ? 'UNLOCK & DELETE THIS DAY' : 'JUST THIS DAY'}
+                  </Button>
+                  <Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteSeries(editor, 'FROM')}>FROM THIS DAY ONWARDS</Button>
+                  <Button size="sm" variant="danger" disabled={busy} onClick={() => void deleteSeries(editor, 'ALL')}>WHOLE SERIES</Button>
+                </div>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setSeriesDeleteOpen(false); setSeriesReview(null) }}>CANCEL</Button>
+              </>
+            )}
+            {error && <p className="font-mono text-xs text-danger">{error}</p>}
+          </div>
+        )}
+      </Modal>
+
+      {/* Unlock-and-apply confirmation for a locked edit request */}
+      <Modal
+        isOpen={!!unlockApply}
+        onClose={() => { if (!busy) setUnlockApply(null) }}
+        title="UNLOCK & APPLY REQUEST"
+        size="sm"
+      >
+        {unlockApply && (
+          <div className="space-y-4">
+            <p className="font-mono text-sm text-white uppercase">
+              {staffName(unlockApply.req.staffId)} — {formatDateLong(unlockApply.req.date)}
+            </p>
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              THIS REQUEST TARGETS {unlockApply.dates.length} LOCKED DAY{unlockApply.dates.length === 1 ? '' : 'S'}:
+            </p>
+            <div className="flex flex-wrap gap-1">
+              {unlockApply.dates.map((d) => (
+                <span key={d} className="border border-danger text-danger px-1.5 py-0.5 font-mono text-2xs uppercase">{formatDateDMY(d)}</span>
+              ))}
+            </div>
+            <p className="font-mono text-2xs uppercase text-warning border border-warning/50 bg-warning/10 px-2 py-1.5">
+              CONTINUING UNLOCKS THESE DAYS AND THEN APPLIES THE REQUEST. IF THE APPLY STILL FAILS, THE REQUEST STAYS PENDING.
+            </p>
+            <div className="flex gap-2">
+              <Button size="sm" variant="primary" loading={busy} onClick={() => void unlockAndApply(unlockApply)}>UNLOCK &amp; CONTINUE</Button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setUnlockApply(null)}>CANCEL</Button>
+            </div>
+          </div>
         )}
       </Modal>
 

@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -16,9 +18,28 @@ export async function GET(req: NextRequest) {
 
   const suppliers = await prisma.supplier.findMany({
     where: { venueId, deletedAt: null },
+    include: {
+      dropOffGuide: { select: { id: true, title: true, status: true, guideType: true, deletedAt: true } },
+    },
     orderBy: { name: 'asc' },
   })
-  return NextResponse.json(suppliers)
+  // Only a live SUPPLIER_INFO guide is drop-off info. A soft-deleted or
+  // re-typed guide must never make Settings advertise instructions the worker
+  // delivery screen would hide.
+  return NextResponse.json(
+    suppliers.map(({ dropOffGuide, ...supplier }) => ({
+      ...supplier,
+      dropOffGuide:
+        dropOffGuide && !dropOffGuide.deletedAt && dropOffGuide.guideType === 'SUPPLIER_INFO'
+          ? {
+              id: dropOffGuide.id,
+              title: dropOffGuide.title,
+              status: dropOffGuide.status,
+              guideType: dropOffGuide.guideType,
+            }
+          : null,
+    })),
+  )
 }
 
 export async function POST(req: NextRequest) {
@@ -30,7 +51,9 @@ export async function POST(req: NextRequest) {
   const { name, contact, email, phone, notes, venueId: bodyVenueId } = await req.json()
   if (!name?.trim()) return NextResponse.json({ error: 'name is required' }, { status: 400 })
 
-  const venueId = session.user.role === 'MANAGER' ? session.user.venueId : (bodyVenueId || session.user.venueId)
+  const scoped = requireScopedVenueId(session, req, typeof bodyVenueId === 'string' ? bodyVenueId : null)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const venueId = scoped.venueId
 
   const supplier = await prisma.supplier.create({
     data: {

@@ -16,6 +16,15 @@ import {
 } from '@/lib/service-seating.server'
 import { computeEventTotals, type EventBlockLike } from '@/lib/event-pricing'
 import { logEventEvent } from '@/lib/events.server'
+import { resolveEventCustomerId } from '@/lib/customer-link.server'
+import { blockersCoveredBySnapshot } from '@/lib/room-occupancy'
+import { loadPricedMenuItemsForVenue } from '@/lib/venue-sharing.server'
+import { findSetupForVenue, floorPlanSetupWhereForVenue, type SetupScopeWhere } from '@/lib/floorplan-scope.server'
+import {
+  findRoomBlockers,
+  occupancyStampsFromEvent,
+  type RoomBlocker,
+} from '@/lib/room-occupancy.server'
 
 export type PushEventResult =
   | {
@@ -26,6 +35,7 @@ export type PushEventResult =
       seatedTableIds: string[]
       warnings: string[]
     }
+  | { ok: false; reason: 'ROOM_BLOCKED'; areaName: string; blockers: RoomBlocker[] }
   | { ok: false; reason: string }
 
 export const PUSH_FAILURE_MESSAGES: Record<string, string> = {
@@ -53,17 +63,16 @@ function dateKey(d: Date): string {
 async function seatOnSetup(opts: {
   setupId: string
   venueId: string
+  scope: SetupScopeWhere
   date: Date
   startTime: string
   endTime: string
   partySize: number
 }): Promise<{ ok: true; itemIds: string[] } | { ok: false; message: string }> {
+  // Same venue scope as the caller's resolution (#318): the venue's own layout
+  // or one on a room explicitly shared into it.
   const setup = await prisma.floorPlanSetup.findFirst({
-    where: {
-      id: opts.setupId,
-      deletedAt: null,
-      floorPlan: { venueId: opts.venueId, deletedAt: null },
-    },
+    where: { id: opts.setupId, ...opts.scope },
     include: {
       items: {
         where: { deletedAt: null },
@@ -113,13 +122,81 @@ export async function pushEventToBookings(
     include: {
       blocks: { where: { deletedAt: null }, orderBy: { sortOrder: 'asc' } },
       customer: { select: { id: true, name: true } },
-      service: { select: { id: true, name: true, tablePlanSetupId: true } },
-      setup: { select: { id: true, name: true, floorPlan: { select: { slug: true } } } },
+      service: {
+        select: {
+          id: true,
+          name: true,
+          tablePlanSetupId: true,
+        },
+      },
     },
   })
   if (!event) return { ok: false, reason: 'NOT_FOUND' }
   if (!event.startTime || !event.endTime) return { ok: false, reason: 'NO_TIMES' }
   if (!event.guestCount || event.guestCount <= 0) return { ok: false, reason: 'NO_GUESTS' }
+
+  // Resolve the ROOMS sharing graph once for every layout lookup below (lazily:
+  // an event with no layout and no service plan pays nothing).
+  let setupScope: SetupScopeWhere | null = null
+  const getSetupScope = async (): Promise<SetupScopeWhere> => {
+    if (!setupScope) setupScope = await floorPlanSetupWhereForVenue(venueId)
+    return setupScope
+  }
+
+  // #318: the event's layout only counts when this venue may use it (its own
+  // plan, or a room explicitly shared into it). A legacy foreign link must
+  // never seat the booking, stamp `seatingSetupId`, or copy the source venue's
+  // room/plan onto the calendar event.
+  const setup = event.setupId
+    ? await findSetupForVenue(event.setupId, venueId, await getSetupScope())
+    : null
+
+  // The service's table plan is the same contract: a legacy foreign plan
+  // behaves like NO_PLAN and contributes no room.
+  const servicePlan = event.service?.tablePlanSetupId
+    ? await findSetupForVenue(event.service.tablePlanSetupId, venueId, await getSetupScope())
+    : null
+
+  // The room this event occupies: its own area, else the selected setup's area,
+  // else the service's table-plan room.
+  const roomId =
+    event.areaId ??
+    setup?.areaId ??
+    servicePlan?.areaId ??
+    null
+
+  // Occupancy (#305): a sync can introduce a clash after the event was saved,
+  // so push re-checks. An existing override only authorises the exact blockers
+  // it was granted for: every current blocker must appear in the stamped
+  // snapshot (source + id). A new clash needs the event re-saved with a fresh
+  // override. The stamps are copied onto the booking it creates/updates.
+  const eventStamps = occupancyStampsFromEvent(event)
+  if (roomId) {
+    const blocked = await findRoomBlockers({
+      areaId: roomId,
+      actingVenueId: venueId,
+      dateKey: dateKey(event.eventDate),
+      startTime: event.startTime,
+      endTime: event.endTime,
+      exclude: {
+        eventIds: [event.id],
+        bookingIds: event.bookingId ? [event.bookingId] : [],
+      },
+    })
+    if (blocked.blockers.length > 0) {
+      const stillCovered =
+        !!eventStamps &&
+        blockersCoveredBySnapshot(blocked.blockers, event.occupancyOverrideBlockers)
+      if (!stillCovered) {
+        return {
+          ok: false,
+          reason: 'ROOM_BLOCKED',
+          areaName: blocked.area?.name ?? 'ROOM',
+          blockers: blocked.blockers,
+        }
+      }
+    }
+  }
 
   const day = dateKey(event.eventDate)
   const contactName = (event.contactName || event.customer?.name || event.name).toUpperCase().trim()
@@ -134,8 +211,9 @@ export async function pushEventToBookings(
       title: event.name,
       startsAt,
       endsAt,
-      floorPlanSlug: event.setup?.floorPlan?.slug ?? null,
-      floorPlanName: event.setup?.name ?? null,
+      areaId: roomId,
+      floorPlanSlug: setup?.floorPlan.slug ?? null,
+      floorPlanName: setup?.name ?? null,
       deletedAt: null,
     },
     create: {
@@ -146,15 +224,16 @@ export async function pushEventToBookings(
       description: event.eventType ?? undefined,
       startsAt,
       endsAt,
-      floorPlanSlug: event.setup?.floorPlan?.slug ?? null,
-      floorPlanName: event.setup?.name ?? null,
+      areaId: roomId,
+      floorPlanSlug: setup?.floorPlan.slug ?? null,
+      floorPlanName: setup?.name ?? null,
     },
   })
 
   // ── 2. Seating — service table plan first, else the chosen layout ──
   let seatedTableIds: string[] = []
-  let seatingSetupId: string | null = event.setupId ?? null
-  let floorPlanSlug: string | null = event.setup?.floorPlan?.slug ?? null
+  let seatingSetupId: string | null = setup?.id ?? null
+  let floorPlanSlug: string | null = setup?.floorPlan.slug ?? null
 
   if (event.service?.tablePlanSetupId) {
     const seat = await seatPartyOnServicePlan({
@@ -172,10 +251,11 @@ export async function pushEventToBookings(
     } else {
       warnings.push(`NOT SEATED: ${seatFailureMessage(seat.reason, event.guestCount)}`)
     }
-  } else if (event.setupId) {
+  } else if (setup) {
     const seat = await seatOnSetup({
-      setupId: event.setupId,
+      setupId: setup.id,
       venueId,
+      scope: await getSetupScope(),
       date: event.eventDate,
       startTime: event.startTime,
       endTime: event.endTime,
@@ -187,6 +267,16 @@ export async function pushEventToBookings(
     warnings.push('NO SERVICE OR LAYOUT — BOOKING LEFT UNSEATED')
   }
 
+  // Resolve the event's customer if the event was created before customer
+  // linking existed (#119); the same id lands on the booking and pre-order.
+  const customerId =
+    event.customerId ??
+    (await resolveEventCustomerId(venueId, {
+      contactName: event.contactName,
+      contactEmail: event.contactEmail,
+      contactPhone: event.contactPhone,
+    }))
+
   // ── 3. Booking (create or update in place) ──
   const bookingData = {
     venueId,
@@ -197,14 +287,17 @@ export async function pushEventToBookings(
     contactName,
     contactPhone: event.contactPhone,
     contactEmail: event.contactEmail,
+    customerId,
     source: 'EVENT' as const,
     status: 'CONFIRMED' as const,
     notes: event.notes,
     serviceId: event.serviceId,
     seatingSetupId,
     floorPlanSlug,
+    areaId: roomId,
     calendarEventId: calEvent.id,
     deletedAt: null,
+    ...(eventStamps ?? {}),
   }
 
   const booking = event.bookingId
@@ -226,10 +319,9 @@ export async function pushEventToBookings(
   let orderId: string | null = null
   let orderNumber: string | null = null
 
-  const menuItems = await prisma.menuItem.findMany({
-    where: { venueId, deletedAt: null },
-    select: { id: true, name: true, price: true },
-  })
+  // Own products + products shared into this venue, priced at the receiving
+  // venue's override (#320).
+  const menuItems = await loadPricedMenuItemsForVenue(venueId)
   const totals = computeEventTotals(
     event.blocks as unknown as EventBlockLike[],
     menuItems,
@@ -245,7 +337,7 @@ export async function pushEventToBookings(
     const orderData = {
       venueId,
       source: 'MANUAL' as const,
-      customerId: event.customerId,
+      customerId,
       menuId: event.menuId,
       serviceId: event.serviceId,
       bookingId: booking.id,
@@ -289,7 +381,11 @@ export async function pushEventToBookings(
   // ── 5. Link back + log ──
   await prisma.event.update({
     where: { id: event.id },
-    data: { bookingId: booking.id, calendarEventId: calEvent.id },
+    data: {
+      bookingId: booking.id,
+      calendarEventId: calEvent.id,
+      ...(customerId && !event.customerId ? { customerId } : {}),
+    },
   })
   await logEventEvent(
     event.id,

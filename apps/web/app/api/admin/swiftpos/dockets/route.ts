@@ -2,15 +2,33 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
-import { guardAccess } from '@/lib/permissions'
+import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { fetchKitchenDockets } from '@/lib/swiftpos.server'
-import { docketWindow, normaliseDocketMinutes } from '@/lib/swiftpos-dockets'
+import { swiftPosFailureResponse } from '@/lib/swiftpos.server'
+import { resolveSwiftPosIdentity } from '@/lib/swiftpos-identity.server'
+import { clampDocketRefreshSeconds, normaliseDocketMinutes } from '@/lib/swiftpos-dockets'
+import {
+  SWIFTPOS_CONSUMER_SELECT,
+  resolveSwiftPosVenue,
+  type SwiftPosConsumerVenueRow,
+} from '@/lib/swiftpos-source.server'
+import { loadKitchenDockets } from '@/lib/swiftpos-dockets.server'
+import { parseLocationFilterParams } from '@/lib/swiftpos-location-filter'
 
-// Live kitchen dockets — the open sales SwiftDOSnet reads straight from the POS.
-// Proxied server-side (SwiftDOSnet has no auth and must never be called from the
-// browser). Default window is the last 60 minutes; `?minutes=0` returns every
-// line on the open sales. See MENUS.md §8.
+// Live kitchen dockets — the open-table sales PLUS straight / table-0 sales
+// (paid-dockets) SwiftDOSnet reads straight from the POS. Proxied server-side
+// with the venue's stored Bearer token when auth is configured (the browser
+// never calls SwiftDOSnet directly). Default window is the last 60 minutes;
+// `?minutes=0` returns every line on the open sales and the last 24 h of paid
+// receipts. `dockets` stays the open-table list (backward compatible) and
+// `straightDockets` adds the table-0 tickets; `straight` reports the paid
+// source's availability/truncation/cleared cutoff, `dietary` maps normalised
+// inventory codes to local menu allergens, and each line carries its HHH-local
+// KVS status/statusAt/who. The shared ~4 s vendor cache
+// (lib/swiftpos-dockets.server.ts) plus the additive `freshness` marker
+// (vendor /api/health `tabletracking` source) make a 5 s client poll safe;
+// line states are merged AFTER the cache. `?refresh=1` bypasses the cache.
+// See MENUS.md §8 and SOP-SWIFTPOS.md §6.
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -18,42 +36,96 @@ export async function GET(req: NextRequest) {
   const denied = await guardAccess(session, req, 'orders.orders.view')
   if (denied) return denied
 
+  const parsedLocations = parseLocationFilterParams(req.nextUrl.searchParams)
+  if (!parsedLocations.ok) {
+    return NextResponse.json(
+      { error: parsedLocations.error },
+      { status: 422, headers: { 'Cache-Control': 'no-store' } },
+    )
+  }
+  const appliedLocations = parsedLocations.locations
+
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const venueId = scoped.venueId
 
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: { id: true, name: true, swiftPosBaseUrl: true, timezone: true },
+    select: SWIFTPOS_CONSUMER_SELECT,
   })
   if (!venue) return NextResponse.json({ error: 'Venue not found' }, { status: 404 })
-  if (!venue.swiftPosBaseUrl) {
+  const resolved = await resolveSwiftPosVenue(venueId, {
+    venue: venue as unknown as SwiftPosConsumerVenueRow,
+  })
+  if (!resolved.ok) {
+    return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  }
+  if (!resolved.context.connection) {
     return NextResponse.json(
       { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
       { status: 400 },
     )
   }
 
-  const minutes = normaliseDocketMinutes(req.nextUrl.searchParams.get('minutes'))
-  const { from, to } = docketWindow(Date.now(), venue.timezone, minutes)
-
-  let dockets
-  try {
-    dockets = await fetchKitchenDockets(venue.swiftPosBaseUrl, from, to)
-  } catch (e) {
-    return NextResponse.json(
-      { error: `COULD NOT REACH SWIFTDOSNET: ${(e as Error).message}` },
-      { status: 502 },
-    )
+  const identity = await resolveSwiftPosIdentity(resolved.context.connection)
+  if (!identity.canProceed) {
+    return NextResponse.json({ error: identity.message, identity }, { status: 409 })
   }
 
-  return NextResponse.json({
-    venueId,
-    venueName: venue.name,
-    minutes,
-    from,
-    to,
-    generatedAt: new Date().toISOString(),
-    dockets,
-  })
+  const minutes = normaliseDocketMinutes(req.nextUrl.searchParams.get('minutes'))
+  const force = req.nextUrl.searchParams.get('refresh') === '1'
+
+  // ~4 s shared cache around the vendor read only — after every auth, grant,
+  // scope and identity guard. The relative window is computed inside the loader
+  // and the cached response keeps the original generatedAt/from/to metadata.
+  let loaded
+  try {
+    loaded = await loadKitchenDockets({
+      connection: resolved.context.connection,
+      venueId,
+      fingerprint: resolved.context.fingerprint,
+      minutes,
+      timezone: venue.timezone,
+      force,
+      locations: appliedLocations,
+    })
+  } catch (e) {
+    const failure = swiftPosFailureResponse(e)
+    return NextResponse.json(failure.body, { status: failure.status })
+  }
+
+  let canUpdate = false
+  try {
+    canUpdate = await canAccessAtVenue(session, venueId, 'orders.orders.status')
+  } catch {
+    canUpdate = false
+  }
+
+  const fetchedAtIso = new Date(loaded.fetchedAt).toISOString()
+  return NextResponse.json(
+    {
+      venueId,
+      venueName: venue.name,
+      minutes,
+      refreshSeconds: clampDocketRefreshSeconds(resolved.context.config.docketRefreshSeconds),
+      from: loaded.from,
+      to: loaded.to,
+      // Keep `generatedAt` for existing callers; `fetchedAt` is the vendor read time.
+      generatedAt: fetchedAtIso,
+      fetchedAt: fetchedAtIso,
+      freshness: loaded.freshness,
+      cached: loaded.cached,
+      canUpdate,
+      appliedLocations,
+      // Open-table dockets carry no location yet (SwiftDOSnet#82) — the UI
+      // shows a visible note when a location filter is active.
+      openDocketsNote:
+        appliedLocations.length > 0 ? 'OPEN DOCKETS NOT LOCATION-SCOPED' : null,
+      dockets: loaded.dockets,
+      straightDockets: loaded.straightDockets,
+      straight: loaded.straight,
+      dietary: loaded.dietary,
+    },
+    { headers: { 'Cache-Control': 'no-store' } },
+  )
 }

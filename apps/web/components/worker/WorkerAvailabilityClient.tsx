@@ -7,21 +7,28 @@ import { AvailabilityBar } from '@/components/availability/AvailabilityBar'
 import { useWorkerImmersive } from '@/components/worker/useWorkerImmersive'
 import { AvailabilityDayEditor, type EditorDraft, type EditorSaveOptions } from '@/components/availability/AvailabilityDayEditor'
 import {
+  SeriesConflictModal,
+  type SeriesConflictState,
+} from '@/components/availability/SeriesConflictModal'
+import {
   availabilityMeta,
   availabilityState,
   canWorkerEditDate,
   describeAvailabilityCutoff,
   describeSeriesEnd,
+  describeSkippedDates,
   describeWindows,
   type AvailabilityEntry,
-  type AvailabilityPreset,
+  type AvailabilityPresetSection,
   type AvailabilityScope,
   type AvailabilitySeries,
+  WORKER_EDIT_SCOPES,
 } from '@/lib/availability'
 import {
+  formatDateDMY,
   formatDateLong,
   firstOfMonthKey,
-  keyOfDay,
+  localDayKey,
   mondayOf,
   MONTH_ABBR,
   monthGrid,
@@ -52,6 +59,8 @@ interface WorkerRequest {
   scope: AvailabilityScope
   action: 'SET' | 'CLEAR'
   seriesId: string | null
+  /** Every day the request targets (server-computed; falls back to the anchor). */
+  targetDates?: string[]
   reason?: string | null
   payload?: { availability?: { notes?: string | null } | null } | null
 }
@@ -61,7 +70,7 @@ interface AvailabilityData {
   lockDays: number
   cutoff?: { day: number; time: string } | null
   today: string
-  presets: AvailabilityPreset[]
+  presets: AvailabilityPresetSection[]
   entries: AvailabilityEntry[]
   series: AvailabilitySeries[]
   requests: WorkerRequest[]
@@ -76,17 +85,23 @@ export function WorkerAvailabilityClient() {
   const [view, setView] = useState<'month' | 'week'>(initialView)
   const [data, setData] = useState<AvailabilityData | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
+  const [removalOpen, setRemovalOpen] = useState(false)
+  const [conflict, setConflict] = useState<{
+    state: SeriesConflictState
+    pending: { draft: EditorDraft; options: EditorSaveOptions }
+    error: string
+  } | null>(null)
 
   useWorkerImmersive(!!selected)
 
   const [month, setMonth] = useState(() => {
-    const d = parseDay(keyOfDay(new Date()))
+    const d = parseDay(localDayKey())
     return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 }
   })
-  const [weekStart, setWeekStart] = useState(() => mondayOf(keyOfDay(new Date())))
+  const [weekStart, setWeekStart] = useState(() => mondayOf(localDayKey()))
 
   const monthKey = `${month.year}-${String(month.month).padStart(2, '0')}`
-  const today = data?.today ?? keyOfDay(new Date())
+  const today = data?.today ?? localDayKey()
 
   const range = useMemo(() => {
     if (view === 'week') return { start: weekStart, end: shiftDay(weekStart, 6) }
@@ -113,7 +128,14 @@ export function WorkerAvailabilityClient() {
     return map
   }, [data])
 
-  const requestDates = useMemo(() => new Set((data?.requests ?? []).map((r) => r.date)), [data])
+  const requestDates = useMemo(() => {
+    const set = new Set<string>()
+    for (const req of data?.requests ?? []) {
+      const dates = req.targetDates && req.targetDates.length > 0 ? req.targetDates : [req.date]
+      for (const d of dates) if (d) set.add(d)
+    }
+    return set
+  }, [data])
   const cells = useMemo(() => monthGrid(month.year, month.month), [month])
   const weekDays = useMemo(() => (view === 'week' ? weekKeys(weekStart) : []), [view, weekStart])
   function changeView(next: 'month' | 'week') {
@@ -140,9 +162,10 @@ export function WorkerAvailabilityClient() {
     setFlash('')
   }
 
-  function resultMessage(mode: string, skipped: number) {
+  function resultMessage(mode: string, skipped: string[]) {
+    if (mode === 'UNCHANGED') return 'NOTHING CHANGED — YOUR AVAILABILITY STAYS AS IT IS'
     if (mode === 'REQUEST') return 'EDIT REQUEST SENT — YOUR MANAGER WILL CONFIRM'
-    if (skipped > 0) return `SAVED · ${skipped} PROTECTED DAY${skipped === 1 ? '' : 'S'} LEFT UNCHANGED`
+    if (skipped.length > 0) return `SAVED · PROTECTED: ${describeSkippedDates(skipped)}`
     return 'SAVED'
   }
 
@@ -155,9 +178,14 @@ export function WorkerAvailabilityClient() {
     load()
   }
 
-  async function save(draft: EditorDraft, options: EditorSaveOptions) {
+  async function save(
+    draft: EditorDraft,
+    options: EditorSaveOptions,
+    confirm?: { overlap?: 'KEEP_BOTH'; unlock?: boolean },
+  ) {
     if (!selected) return
     const entry = entryByDate.get(selected)
+    if (!confirm) setConflict(null)
     setSaving(true); setError('')
     const r = await fetch('/api/worker/availability', {
       method: 'POST',
@@ -175,33 +203,86 @@ export function WorkerAvailabilityClient() {
         scope: options.scope,
         seriesId: entry?.seriesId ?? null,
         reason: options.reason,
+        confirmOverlap: confirm?.overlap === 'KEEP_BOTH',
+        overlapAction: confirm?.overlap === 'KEEP_BOTH' ? 'KEEP_BOTH' : null,
+        // Workers never unlock a manager's lock.
+        confirmUnlock: false,
       }),
     })
+    const d = await r.json().catch(() => ({})) as {
+      error?: string
+      mode?: string
+      skipped?: unknown
+      needs?: 'OVERLAP' | 'LOCKED' | 'BOTH'
+      conflicts?: unknown
+      takeoverDates?: unknown
+      locked?: unknown
+    }
+    if (r.status === 409 && d.error === 'OVERLAPPING SERIES') {
+      // Nothing was written. The worker confirms taking over / sending the
+      // request (no MERGE, no unlock).
+      setSaving(false)
+      setConflict({
+        state: {
+          needs: d.needs ?? 'OVERLAP',
+          conflicts: Array.isArray(d.conflicts) ? d.conflicts as SeriesConflictState['conflicts'] : [],
+          takeoverDates: Array.isArray(d.takeoverDates) ? d.takeoverDates as string[] : [],
+          locked: Array.isArray(d.locked) ? d.locked as string[] : [],
+        },
+        pending: { draft, options },
+        error: '',
+      })
+      return
+    }
     setSaving(false)
-    if (!r.ok) { const d = await r.json().catch(() => ({})); setError((d.error ?? 'SAVE FAILED').toUpperCase()); return }
-    const out = await r.json()
+    if (!r.ok) {
+      const message = (d.error ?? 'SAVE FAILED').toUpperCase()
+      setError(message)
+      setConflict((prev) => (prev ? { ...prev, error: message } : prev))
+      return
+    }
+    const skipped = Array.isArray(d.skipped) ? d.skipped as string[] : []
+    setConflict(null)
     setSelected(null)
-    setFlash(resultMessage(out.mode, (out.skipped ?? []).length))
+    setFlash(resultMessage(d.mode ?? 'SAVED', skipped))
     load()
   }
 
-  // Notes-only PATCH — applies immediately, even on a manager-locked day.
-  async function saveNote(dateKey: string, notes: string | null) {
-    const entry = entryByDate.get(dateKey)
-    if (!entry?.id) { setError('SAVE THE DAY BEFORE ADDING A NOTE'); return }
+  // The worker confirmed the overlap / locked-days modal: re-send the same
+  // plan. A locked target becomes an edit request (the server decides); a
+  // take-over re-tags the shared days to this series.
+  async function resolveSaveConflict(action: 'TAKE_OVER' | 'UNLOCK') {
+    if (!conflict) return
+    const { draft, options } = conflict.pending
+    await save(draft, options, { overlap: action === 'TAKE_OVER' ? 'KEEP_BOTH' : undefined })
+  }
+
+  // Ask a manager to remove the weekly series from the selected day onwards.
+  // This is a request only — the server never deletes anything here.
+  async function requestSeriesRemoval() {
+    const entry = selected ? entryByDate.get(selected) : undefined
+    if (!selected || !entry?.seriesId) return
     setSaving(true); setError('')
-    const r = await fetch(`/api/worker/availability/${entry.id}`, {
-      method: 'PATCH',
+    const r = await fetch('/api/worker/availability/series-request', {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ notes }),
+      body: JSON.stringify({ date: selected, seriesId: entry.seriesId }),
     })
     setSaving(false)
     if (!r.ok) {
       const d = await r.json().catch(() => ({}))
-      setError((d.error ?? 'COULD NOT SAVE THE NOTE').toUpperCase())
+      setError((d.error ?? 'COULD NOT SEND THE REMOVAL REQUEST').toUpperCase())
       return
     }
-    setFlash('NOTE SAVED')
+    const out = await r.json().catch(() => ({})) as { skipped?: unknown }
+    const skipped = Array.isArray(out.skipped) ? out.skipped as string[] : []
+    setRemovalOpen(false)
+    setSelected(null)
+    setFlash(
+      skipped.length > 0
+        ? `REMOVAL REQUEST SENT · PROTECTED: ${describeSkippedDates(skipped)} — ASK A MANAGER TO UNLOCK THESE DAYS`
+        : 'SERIES REMOVAL REQUEST SENT — YOUR MANAGER WILL CONFIRM',
+    )
     load()
   }
 
@@ -279,7 +360,7 @@ export function WorkerAvailabilityClient() {
                 <div className="min-w-0">
                   <div className="font-mono text-xs text-white uppercase">{formatDateLong(req.date)}</div>
                   <div className="font-mono text-2xs uppercase text-grey-light">
-                    {req.action === 'CLEAR' ? 'CANCEL' : 'CHANGE'} · {req.scope === 'THIS' ? 'JUST THIS DAY' : req.scope === 'FROM' ? 'FROM THIS DAY' : 'ALL IN SERIES'}
+                    {req.action === 'CLEAR' ? (req.seriesId ? 'REMOVE SERIES' : 'CANCEL') : 'CHANGE'} · {req.scope === 'THIS' ? 'JUST THIS DAY' : req.scope === 'FROM' ? 'FROM THIS DAY' : 'ALL IN SERIES'}
                   </div>
                   {requestNote && (
                     <div title={requestNote} className="max-w-[16rem] truncate font-mono text-2xs uppercase text-grey-light">
@@ -339,7 +420,15 @@ export function WorkerAvailabilityClient() {
                       )}
                       <span className="flex flex-wrap gap-0.5">
                         {entry.status === 'PENDING' && <span className="font-mono text-2xs text-warning leading-none">PENDING</span>}
-                        {entry.status === 'DECLINED' && <span className="font-mono text-2xs text-danger leading-none">DECLINED</span>}
+                        {entry.status === 'DECLINED' ? (
+                          <span className="font-mono text-2xs text-danger leading-none">
+                            DECLINED{entry.declinedAt ? ` ${formatDateDMY(localDayKey(new Date(entry.declinedAt)))}` : ''}
+                          </span>
+                        ) : entry.declinedAt ? (
+                          <span className="font-mono text-2xs text-danger leading-none">
+                            DECLINED {formatDateDMY(localDayKey(new Date(entry.declinedAt)))}
+                          </span>
+                        ) : null}
                         {entry.timeOff && <span className="font-mono text-2xs text-warning leading-none">TO</span>}
                         {entry.lockedAt && <span title={entry.lockedReason ?? 'LOCKED BY A MANAGER'} className="font-mono text-2xs text-warning leading-none">🔒</span>}
                         {entry.seriesId && <span className="font-mono text-2xs text-accent leading-none">⟳</span>}
@@ -383,7 +472,15 @@ export function WorkerAvailabilityClient() {
                     {requested && <span className="font-mono text-2xs uppercase text-accent">REQ</span>}
                     {entry?.timeOff && <span className="font-mono text-2xs uppercase text-warning">TIME OFF</span>}
                     {entry?.status === 'PENDING' && <span className="font-mono text-2xs uppercase text-warning">PENDING</span>}
-                    {entry?.status === 'DECLINED' && <span className="font-mono text-2xs uppercase text-danger">DECLINED</span>}
+                    {entry?.status === 'DECLINED' ? (
+                      <span className="font-mono text-2xs uppercase text-danger">
+                        DECLINED{entry.declinedAt ? ` ${formatDateDMY(localDayKey(new Date(entry.declinedAt)))}` : ''}
+                      </span>
+                    ) : entry?.declinedAt ? (
+                      <span className="font-mono text-2xs uppercase text-danger">
+                        DECLINED {formatDateDMY(localDayKey(new Date(entry.declinedAt)))}
+                      </span>
+                    ) : null}
                     {entry?.lockedAt && <span title={entry.lockedReason ?? 'LOCKED BY A MANAGER'} className="font-mono text-2xs uppercase text-warning">🔒 LOCKED</span>}
                     <span className={`font-mono text-2xs uppercase ${meta.dot === 'bg-danger' ? 'text-danger' : meta.dot === 'bg-success' ? 'text-success' : 'text-grey-light'}`}>
                       {meta.label}
@@ -424,7 +521,7 @@ export function WorkerAvailabilityClient() {
       </div>
 
       <p className="px-4 font-mono text-2xs uppercase text-grey-light">
-        TIME OFF LIVES HERE: MARK THE DAYS UNAVAILABLE AND TICK “TIME OFF REQUEST”.
+        TIME OFF LIVES HERE: TICK “TIME OFF REQUEST” — A FULLY AVAILABLE DAY BECOMES UNAVAILABLE. FOR A HALF DAY, SET THE HOURS YOU CAN WORK.
       </p>
 
       {/* Editor */}
@@ -440,14 +537,68 @@ export function WorkerAvailabilityClient() {
             dateKey={selected}
             entry={selectedEntry}
             series={selectedSeries}
-            presets={data.presets}
-            allowSeriesScope={false}
+            presetSections={data.presets}
+            allowedScopes={WORKER_EDIT_SCOPES}
+            allowSeriesEnd={false}
+            initialScope="THIS"
+            pendingRequest={requestDates.has(selected)}
+            canRequestRemoval={!!selectedEntry?.seriesId}
+            onRequestSeriesRemoval={() => setRemovalOpen(true)}
             busy={saving}
             error={error || null}
             onSave={save}
-            onSaveNote={(notes) => saveNote(selected, notes)}
+            onCommentsMutated={load}
             onClose={() => { if (!saving) { setSelected(null); setError('') } }}
           />
+        )}
+      </Modal>
+
+      {/* Overlap / locked-days confirmation. Nothing has been written yet. */}
+      <SeriesConflictModal
+        isOpen={!!conflict}
+        state={conflict?.state ?? null}
+        canMerge={false}
+        canUnlock={false}
+        busy={saving}
+        error={conflict?.error ?? null}
+        onAction={(action) => void resolveSaveConflict(action === 'MERGE' ? 'TAKE_OVER' : action)}
+        onAdjust={() => setConflict(null)}
+      />
+
+      {/* Series-removal request confirmation */}
+      <Modal
+        isOpen={removalOpen}
+        onClose={() => { if (!saving) setRemovalOpen(false) }}
+        title="REQUEST SERIES REMOVAL"
+        size="sm"
+      >
+        {selected && (
+          <div className="space-y-4">
+            <p className="font-mono text-sm text-white uppercase">{formatDateLong(selected)}</p>
+            <p className="font-mono text-2xs uppercase text-warning border border-warning/50 bg-warning/10 px-2 py-1.5">
+              THIS ASKS A MANAGER TO REMOVE THE WEEKLY SERIES FROM THIS DAY ONWARDS. NOTHING IS DELETED
+              UNTIL THEY CONFIRM. PAST AND LOCKED DAYS ARE LEFT ALONE.
+            </p>
+            {error && <p className="font-mono text-xs text-danger">{error}</p>}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => void requestSeriesRemoval()}
+                disabled={saving}
+                className="flex-1 h-11 border border-danger text-danger font-mono font-bold text-xs uppercase hover:bg-danger hover:text-black transition-colors disabled:opacity-40"
+              >
+                {saving ? 'SENDING_' : 'SEND REMOVAL REQUEST'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRemovalOpen(false)}
+                disabled={saving}
+                className="h-11 px-4 border border-grey-mid text-grey-light font-mono text-xs uppercase hover:border-white hover:text-white transition-colors disabled:opacity-40"
+              >
+                CANCEL
+              </button>
+            </div>
+          </div>
         )}
       </Modal>
     </div>

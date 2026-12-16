@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   OPS_AREAS, OPS_SUB_TABS, resolveOps,
-  TEAM_TABS, EXECUTION_TABS, TRAINING_TABS, SETTINGS_TABS, COMPLIANCE_TABS,
+  TEAM_TABS, EXECUTION_TABS, TRAINING_TABS, SETTINGS_TABS, COMPLIANCE_TABS, EVENTS_TABS,
   resolveTab, forwardSearch, hubUrl,
 } from './hub-tabs'
 
@@ -13,26 +13,35 @@ describe('hub-tabs', () => {
     ])
   })
 
-  it('each ops area has its own fine-tab set for the top bar (customers is a leaf)', () => {
-    expect(OPS_SUB_TABS.menu.map((s) => s.id)).toEqual(['recipes', 'menus', 'services'])
+  it('each ops area has its own fine-tab set for the top bar', () => {
+    expect(OPS_SUB_TABS.menu.map((s) => s.id)).toEqual(['menus', 'services'])
     expect(OPS_SUB_TABS.bookings.map((s) => s.id)).toEqual(['diary', 'table', 'deleted'])
     expect(OPS_SUB_TABS.orders.map((s) => s.id)).toEqual(['all', 'service', 'kitchen', 'foh', 'production', 'dockets'])
     expect(OPS_SUB_TABS.orders.find((s) => s.id === 'all')?.title).toContain('EVERY SYNCED ORDER')
-    expect(OPS_SUB_TABS.inventory.map((s) => s.id)).toEqual(['inventory', 'pantry', 'stocktake'])
-    expect(OPS_SUB_TABS.customers).toBeUndefined()
+    expect(OPS_SUB_TABS.inventory.map((s) => s.id)).toEqual(['inventory', 'recipes', 'menu-items', 'pantry', 'stocktake', 'purchasing', 'invoices', 'automation'])
+    expect(OPS_SUB_TABS.customers.map((s) => s.id)).toEqual(['bookings', 'members', 'parking'])
   })
 
   it('the three team hubs have their tab sets', () => {
-    expect(TEAM_TABS.map((t) => t.id)).toEqual(['staff', 'roster', 'availability', 'clocks', 'payroll'])
+    expect(TEAM_TABS.map((t) => t.id)).toEqual(['staff', 'licences', 'roster', 'meetings', 'availability', 'clocks', 'breaches', 'staff-breaches', 'payroll'])
     expect(EXECUTION_TABS.map((t) => t.id)).toEqual(['tasks', 'review', 'followups'])
     expect(TRAINING_TABS.map((t) => t.id)).toEqual(['playbook', 'pathways', 'status'])
-    // FLOOR PLANS is grant-gated and FILES is admin-only — SettingsClient hides both.
-    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(['general', 'venue', 'structure', 'floorplans', 'uoms', 'suppliers', 'qrcodes', 'sync', 'swiftpos', 'files'])
+    // Floor plans moved to Events → Rooms & Plans; ROOMS lives in Settings;
+    // FILES and UPDATES are admin-only.
+    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(['general', 'sharing', 'venue', 'structure', 'rooms', 'weather', 'uoms', 'suppliers', 'qrcodes', 'swiftpos', 'ivvy', 'ftp', 'files', 'updates'])
+    expect(EVENTS_TABS.map((t) => t.id)).toContain('rooms')
+    expect(resolveTab(EVENTS_TABS, 'rooms', null)).toEqual({ tab: 'rooms', sub: 'table-plans' })
+    // The ROOMS sub-tab moved to Settings — a legacy URL falls back safely.
+    expect(resolveTab(EVENTS_TABS, 'rooms', 'rooms')).toEqual({ tab: 'rooms', sub: 'table-plans' })
   })
 
   it('COMPLIANCE has the Chomp-style tab set', () => {
-    expect(COMPLIANCE_TABS.map((t) => t.id)).toEqual(['tasks', 'deliveries', 'alerts', 'loggers'])
-    expect(COMPLIANCE_TABS.map((t) => t.label)).toEqual(['TASKS', 'DELIVERIES', 'ALERTS', 'LOGGERS'])
+    expect(COMPLIANCE_TABS.map((t) => t.id)).toEqual([
+      'tasks', 'deliveries', 'records', 'methods', 'certificates', 'alerts', 'loggers',
+    ])
+    expect(COMPLIANCE_TABS.map((t) => t.label)).toEqual([
+      'TASKS', 'DELIVERIES', 'RECORDS', 'PROVEN METHODS', 'SUPPLIER CERTS', 'ALERTS', 'LOGGERS',
+    ])
     expect(resolveTab(COMPLIANCE_TABS, null, null)).toEqual({ tab: 'tasks' })
     expect(resolveTab(COMPLIANCE_TABS, 'alerts', null)).toEqual({ tab: 'alerts' })
     expect(resolveTab(COMPLIANCE_TABS, 'bogus', null)).toEqual({ tab: 'tasks' })
@@ -45,17 +54,23 @@ describe('hub-tabs', () => {
   })
 
   it('resolveOps resolves the area and defaults the fine sub-tab', () => {
-    expect(resolveOps(null, null)).toEqual({ area: 'menu', sub: 'recipes' })
-    expect(resolveOps('bogus', null)).toEqual({ area: 'menu', sub: 'recipes' })
+    expect(resolveOps(null, null)).toEqual({ area: 'menu', sub: 'menus' })
+    expect(resolveOps('bogus', null)).toEqual({ area: 'menu', sub: 'menus' })
     expect(resolveOps('orders', 'x')).toEqual({ area: 'orders', sub: 'service' })
     expect(resolveOps('menu', 'services')).toEqual({ area: 'menu', sub: 'services' })
     expect(resolveOps('inventory', 'stocktake')).toEqual({ area: 'inventory', sub: 'stocktake' })
+    expect(resolveOps('inventory', 'recipes')).toEqual({ area: 'inventory', sub: 'recipes' })
+    expect(resolveOps('inventory', 'menu-items')).toEqual({ area: 'inventory', sub: 'menu-items' })
     expect(resolveOps('inventory', 'pantry')).toEqual({ area: 'inventory', sub: 'pantry' })
+    expect(resolveOps('inventory', 'automation')).toEqual({ area: 'inventory', sub: 'automation' })
     expect(resolveOps('inventory', 'bogus')).toEqual({ area: 'inventory', sub: 'inventory' })
+    // Legacy bookmark from when recipes lived in MENU & SERVICES.
+    expect(resolveOps('menu', 'recipes')).toEqual({ area: 'inventory', sub: 'recipes' })
     expect(resolveOps('bookings', null)).toEqual({ area: 'bookings', sub: 'table' })
     expect(resolveOps('bookings', 'diary')).toEqual({ area: 'bookings', sub: 'diary' })
-    // Leaf areas have no sub.
-    expect(resolveOps('customers', null)).toEqual({ area: 'customers' })
+    expect(resolveOps('customers', null)).toEqual({ area: 'customers', sub: 'bookings' })
+    expect(resolveOps('customers', 'members')).toEqual({ area: 'customers', sub: 'members' })
+    expect(resolveOps('customers', 'parking')).toEqual({ area: 'customers', sub: 'parking' })
   })
 
   it('forwardSearch keeps other params and drops tab/sub', () => {

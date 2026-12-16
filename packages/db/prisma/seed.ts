@@ -1,5 +1,5 @@
 import { prisma } from '../index'
-import { Role, CompletionType, ScheduleType, HsCategory, StorageType, Prisma } from '@prisma/client'
+import { Role, CompletionType, ScheduleType, HsCategory, StorageType, TipsShareStatus, Prisma } from '@prisma/client'
 import bcrypt from 'bcryptjs'
 
 // ── UUID helpers ──
@@ -1707,6 +1707,49 @@ async function main() {
     },
   })
 
+  // Built-in manager meeting template (#269 Phase 2/3). Global (venueId null),
+  // read-only in the UI and duplicable into a venue's own template library.
+  const weeklyManagersBlocks = [
+    { type: 'ATTENDEES', title: null, config: {} },
+    { type: 'METRICS', title: null, config: {} },
+    {
+      type: 'AGENDA',
+      title: null,
+      config: {
+        rows: [
+          { topic: 'REVENUE VS BUDGET', presenter: 'DUTY MANAGER', minutes: '10' },
+          { topic: 'ROSTER + LABOUR', presenter: 'DUTY MANAGER', minutes: '10' },
+          { topic: 'TRAINING + COMPLIANCE', presenter: 'H&S', minutes: '10' },
+          { topic: 'ACTIONS FROM LAST WEEK', presenter: 'ALL', minutes: '10' },
+        ],
+      },
+    },
+    { type: 'DISCUSSION', title: null, config: { text: '' } },
+    { type: 'NOTES', title: null, config: { text: '' } },
+    { type: 'ACTIONS', title: null, config: {} },
+  ]
+  await prisma.meetingTemplate.upsert({
+    where: { id: '00000000-0000-0000-00e0-000000000001' },
+    update: {
+      name: 'WEEKLY MANAGERS',
+      description: 'STANDARD WEEKLY MANAGER MEETING — METRICS, AGENDA, NOTES AND ACTIONS.',
+      isBuiltIn: true,
+      isActive: true,
+      blocks: weeklyManagersBlocks as Prisma.InputJsonValue,
+    },
+    create: {
+      id: '00000000-0000-0000-00e0-000000000001',
+      venueId: null,
+      isBuiltIn: true,
+      name: 'WEEKLY MANAGERS',
+      description: 'STANDARD WEEKLY MANAGER MEETING — METRICS, AGENDA, NOTES AND ACTIONS.',
+      defaultDurationMinutes: 60,
+      sortOrder: 0,
+      isActive: true,
+      blocks: weeklyManagersBlocks as Prisma.InputJsonValue,
+    },
+  })
+
   const demoEventId = d('00d400000001')
   await prisma.event.upsert({
     where: { id: demoEventId },
@@ -1821,10 +1864,86 @@ async function main() {
       toDate: new Date('2026-02-28T00:00:00.000Z'),
       cashCounts: mockTipsCashCounts as Prisma.InputJsonValue,
       posTotal: 1000,
-      shares: mockTipsShares as unknown as Prisma.InputJsonValue,
-      notes: 'MOCK DATA — from the 28/02/2026 tips workbook.',
+      legacyShares: mockTipsShares as unknown as Prisma.InputJsonValue,
+      notes: 'MOCK DATA - from the 28/02/2026 tips workbook.',
     },
   })
+
+  // The per-person tips rows. The boot backfill runs BEFORE the seed, so a
+  // fresh install would otherwise leave this seeded period with no rows until
+  // the next boot. The mock names are not demo staff, so these are manual
+  // people (staffId: null). The count guard (including soft-deleted rows) keeps
+  // every re-seed idempotent.
+  const mockTipsPeriodId = d('00d900000001')
+  const existingTipShares = await prisma.tipsShare.count({ where: { tipsPeriodId: mockTipsPeriodId } })
+  if (existingTipShares === 0) {
+    await prisma.tipsShare.createMany({
+      data: mockTipsShares.map((s, i) => ({
+        id: `00000000-0000-0000-00d9-${String(1000 + i).padStart(12, '0')}`,
+        tipsPeriodId: mockTipsPeriodId,
+        staffId: null,
+        name: s.name,
+        hours: s.hours,
+        shareWeight: s.shareWeight,
+        sortOrder: i,
+        status: TipsShareStatus.PLANNED,
+      })),
+    })
+  }
+
+  // ─── Phase 13: Demo product options (Fish & Chips side choice) ─────
+  // Product-level options (MenuItemOptionGroup → MenuItemOptionChoice) shared
+  // across every menu the product is on. Idempotent by fixed demo UUIDs; the
+  // `update` only revives soft-deleted rows so manual edits survive a re-seed.
+  // The seed does not create a demo Menu, so this is a standalone product +
+  // options (add it to a menu from Ops → Menus).
+  const demoFishChips = await prisma.menuItem.upsert({
+    where: { id: d('00da00000001') },
+    update: { deletedAt: null },
+    create: {
+      id: d('00da00000001'),
+      venueId: demoVenue.id,
+      name: 'FISH & CHIPS',
+      price: 24.5,
+      description: 'BEER-BATTERED FISH WITH YOUR CHOICE OF SIDE.',
+      recipeId: null,
+      wooProductId: null,
+      isActive: true,
+    },
+  })
+
+  const demoSideGroup = await prisma.menuItemOptionGroup.upsert({
+    where: { id: d('00da00000002') },
+    update: { deletedAt: null },
+    create: {
+      id: d('00da00000002'),
+      menuItemId: demoFishChips.id,
+      name: 'SIDE',
+      minSelect: 1,
+      maxSelect: 1,
+      sortOrder: 0,
+    },
+  })
+
+  const demoSideChoices = [
+    { id: d('00da00000003'), name: 'FRIES', priceDelta: 0, sortOrder: 0 },
+    { id: d('00da00000004'), name: 'SALAD', priceDelta: 0, sortOrder: 1 },
+    { id: d('00da00000005'), name: 'FRIES + SALAD', priceDelta: 3, sortOrder: 2 },
+  ]
+  for (const choice of demoSideChoices) {
+    await prisma.menuItemOptionChoice.upsert({
+      where: { id: choice.id },
+      update: { deletedAt: null },
+      create: {
+        id: choice.id,
+        groupId: demoSideGroup.id,
+        name: choice.name,
+        priceDelta: choice.priceDelta,
+        isDefault: false,
+        sortOrder: choice.sortOrder,
+      },
+    })
+  }
 
   console.log('Seed complete.')
   console.log(`Demo venue: ${demoVenue.name} [isDemo=${demoVenue.isDemo}, isActive=${demoVenue.isActive}]`)
@@ -1853,6 +1972,7 @@ async function main() {
   console.log(`  GUIDE COMPLETIONS: ${guideCompletions.length} · ASSIGNMENTS: ${guideAssignments.length}`)
   console.log(`  EVENTS: 1 confirmed BEO (SMITH WEDDING, 5 blocks) · TEMPLATES: 2 (1 built-in) · 1 pending request`)
   console.log(`  TIPS: 1 mock period (${mockTipsShares.length} staff, $1,587.90 accrued)`)
+  console.log(`  MENU DEMO: ${demoFishChips.name} with ${demoSideChoices.length} SIDE options (FRIES / SALAD / FRIES + SALAD +$3.00)`)
 }
 
 main()

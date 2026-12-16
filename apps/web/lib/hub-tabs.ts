@@ -22,7 +22,6 @@ export const OPS_AREAS: TabDef[] = [
 
 export const OPS_SUB_TABS: Record<string, TabDef[]> = {
   menu: [
-    { id: 'recipes', label: 'RECIPES' },
     { id: 'menus', label: 'MENUS & CATEGORIES' },
     { id: 'services', label: 'SERVICES' },
   ],
@@ -30,6 +29,11 @@ export const OPS_SUB_TABS: Record<string, TabDef[]> = {
     { id: 'diary', label: 'DIARY' },
     { id: 'table', label: 'TABLE' },
     { id: 'deleted', label: 'DELETED' },
+  ],
+  customers: [
+    { id: 'bookings', label: 'CUSTOMERS' },
+    { id: 'members', label: 'CUSTOMER DATABASES' },
+    { id: 'parking', label: 'PARKING MEMBERS' },
   ],
   orders: [
     { id: 'all', label: 'ALL', title: 'EVERY SYNCED ORDER — DEBUG' },
@@ -41,14 +45,20 @@ export const OPS_SUB_TABS: Record<string, TabDef[]> = {
   ],
   inventory: [
     { id: 'inventory', label: 'INVENTORY' },
+    { id: 'recipes', label: 'RECIPES' },
+    { id: 'menu-items', label: 'MENU ITEMS' },
     { id: 'pantry', label: 'PANTRY BIBLE' },
     { id: 'stocktake', label: 'STOCKTAKE' },
+    { id: 'purchasing', label: 'PURCHASING' },
+    { id: 'invoices', label: 'INVOICES' },
+    { id: 'automation', label: 'AUTOMATION', title: 'SUPPLIER-DOCUMENT JOBS, CHANGE SETS & AUDIT' },
   ],
 }
 
 const OPS_SUB_DEFAULTS: Record<string, string> = {
-  menu: 'recipes',
+  menu: 'menus',
   bookings: 'table',
+  customers: 'bookings',
   orders: 'service',
   inventory: 'inventory',
 }
@@ -58,6 +68,10 @@ export function resolveOps(
   tabParam: string | null | undefined,
   subParam: string | null | undefined,
 ): { area: string; sub?: string } {
+  // Legacy bookmark: recipes moved from MENU & SERVICES to INVENTORY.
+  if (tabParam === 'menu' && subParam === 'recipes') {
+    return { area: 'inventory', sub: 'recipes' }
+  }
   const area = OPS_AREAS.some((a) => a.id === tabParam)
     ? (tabParam as string)
     : OPS_AREAS[0].id
@@ -70,9 +84,21 @@ export function resolveOps(
 
 export const TEAM_TABS: TabDef[] = [
   { id: 'staff', label: 'STAFF' },
+  {
+    id: 'licences',
+    label: 'LICENCES',
+    title: 'STAFF LICENCE REGISTER — EXPIRY TRACKING',
+  },
   { id: 'roster', label: 'ROSTER' },
+  {
+    id: 'meetings',
+    label: 'MEETINGS',
+    title: 'MANAGER MEETINGS — AGENDA, METRICS, MINUTES & ACTIONS',
+  },
   { id: 'availability', label: 'AVAILABILITY', title: 'CONFIRM DECLARED AVAILABILITY + TIME OFF' },
   { id: 'clocks', label: 'CLOCKS' },
+  { id: 'breaches', label: 'BREACHES', title: 'BREACH / INFRINGEMENT NOTICES' },
+  { id: 'staff-breaches', label: 'STAFF BREACHES', title: 'STAFF CONDUCT REGISTER — MANAGER ONLY' },
   { id: 'payroll', label: 'PAYROLL' },
 ]
 
@@ -90,15 +116,19 @@ export const TRAINING_TABS: TabDef[] = [
 
 export const SETTINGS_TABS: TabDef[] = [
   { id: 'general', label: 'GENERAL' },
+  { id: 'sharing', label: 'SHARING' }, // venue-to-venue sharing (#322) - see SettingsClient
   { id: 'venue', label: 'VENUE SETUP' },
   { id: 'structure', label: 'STRUCTURE' },
-  { id: 'floorplans', label: 'FLOOR PLANS' }, // grant-gated — see SettingsClient
+  { id: 'rooms', label: 'ROOMS' }, // Areas + their calendars — see SettingsClient
+  { id: 'weather', label: 'WEATHER' }, // Location + deck rules (#234)
   { id: 'uoms', label: 'UNITS OF MEASURE' },
   { id: 'suppliers', label: 'SUPPLIERS' },
   { id: 'qrcodes', label: 'QR CODES' },
-  { id: 'sync', label: 'SYNC' },
   { id: 'swiftpos', label: 'SWIFT POS' },
+  { id: 'ivvy', label: 'IVVY' }, // read-only bookings/BEOs (#233) — see SettingsClient
+  { id: 'ftp', label: 'FTP' }, // Free the Parking — see SettingsClient
   { id: 'files', label: 'FILES' }, // admin-only — see SettingsClient
+  { id: 'updates', label: 'UPDATES' }, // admin-only — see SettingsClient
 ]
 
 // Food Health & Safety (NZ GFMP) — Chomp-style hub. LOGGERS arrives with the
@@ -106,6 +136,9 @@ export const SETTINGS_TABS: TabDef[] = [
 export const COMPLIANCE_TABS: TabDef[] = [
   { id: 'tasks', label: 'TASKS' },
   { id: 'deliveries', label: 'DELIVERIES' },
+  { id: 'records', label: 'RECORDS' },
+  { id: 'methods', label: 'PROVEN METHODS' },
+  { id: 'certificates', label: 'SUPPLIER CERTS' },
   { id: 'alerts', label: 'ALERTS' },
   { id: 'loggers', label: 'LOGGERS' },
 ]
@@ -119,6 +152,18 @@ export const EVENTS_TABS: TabDef[] = [
   { id: 'templates', label: 'TEMPLATES' },
   { id: 'requests', label: 'REQUESTS' },
   { id: 'library', label: 'BLOCK LIBRARY' },
+  {
+    id: 'rooms',
+    label: 'ROOMS & PLANS',
+    defaultSub: 'table-plans',
+    subTabs: [
+      { id: 'table-plans', label: 'TABLE PLANS' },
+      { id: 'room-setups', label: 'ROOM SETUPS' },
+      // Rooms themselves moved to Settings → ROOMS (issue #190). A legacy
+      // ?sub=rooms URL falls back to TABLE PLANS; the ROOMS link lives in the
+      // tab body.
+    ],
+  },
 ]
 
 /** The active tab + sub-tab for a URL's ?tab=/&sub= params, with fallbacks. */

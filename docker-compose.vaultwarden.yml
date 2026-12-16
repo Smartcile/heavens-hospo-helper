@@ -1,0 +1,74 @@
+# HOSPO OPS — optional Vaultwarden secrets vault for supplier-document
+# automation (#231 Phase B).
+#
+# This is a SEPARATE, OPTIONAL stack. HOSPO OPS never contacts a vault unless
+# the app is started with AUTOMATION_SECRET_BROKER=vaultwarden. It is kept out
+# of docker-compose.yml on purpose: a vault has its own storage, backup and
+# upgrade cycle, and a personal Bitwarden account must never be used for it.
+#
+# Setup
+#   1. Set the values below in .env (or the Portainer stack env):
+#        INSTANCE_NAME            the same value as the app stack
+#        VAULTWARDEN_PUBLIC_URL   the vault's own base URL (a private TLS
+#                                 hostname, or the internal Docker URL when
+#                                 that is all you use)
+#        VAULTWARDEN_URL          the URL the APP will use to reach this vault,
+#                                 e.g. https://vault.yourdomain.com (private
+#                                 hostname / Cloudflare Tunnel) or
+#                                 http://<instance>-vaultwarden:80 (Docker DNS)
+#        VAULTWARDEN_ADMIN_TOKEN  a HASHED admin token (see below)
+#   2. docker compose -f docker-compose.vaultwarden.yml up -d
+#   3. Attach the app container to the `${INSTANCE_NAME}-vaultwarden` network
+#      (or point VAULTWARDEN_URL at a private TLS reverse proxy / Cloudflare
+#      Tunnel that reaches this service). No host port is published.
+#   4. First run only: set VAULTWARDEN_SIGNUPS=true to create a DEDICATED
+#      machine account, then remove it (default false) and recreate the
+#      container.
+#   5. In that account create a vault item holding the supplier-portal login
+#      (username, password, optional TOTP), then create a personal API key
+#      (Settings -> Security -> Keys) and put BW_CLIENTID, BW_CLIENTSECRET and
+#      the account's master password (BW_PASSWORD) in the APP stack env.
+#
+# Admin token
+#   ADMIN_TOKEN must be the argon2 hash, not the plain text, so the token in
+#   this compose file / stack env cannot be replayed. Generate one with:
+#     docker run --rm -it vaultwarden/server:1.37.5-alpine /vaultwarden hash
+#
+# Backups
+#   Back up the `vw_data` volume (SQLite database + attachments + sends) and
+#   keep an offline copy. Losing the volume loses every stored credential.
+#   Losing the master password makes the vault unrecoverable by design.
+#
+# Not a personal instance
+#   This vault is infrastructure. Use a machine account that only holds the
+#   supplier-portal logins the automation needs — never the owner's personal
+#   Bitwarden account, collections or passwords.
+
+services:
+  vaultwarden:
+    image: vaultwarden/server:1.37.5-alpine
+    container_name: ${INSTANCE_NAME:-hospo-ops}-vaultwarden
+    restart: unless-stopped
+    environment:
+      # Advertised base URL — the vault's own private TLS hostname (or the
+      # internal Docker URL if that is the only way you reach it).
+      DOMAIN: ${VAULTWARDEN_PUBLIC_URL:?set VAULTWARDEN_PUBLIC_URL in the stack env}
+      # Hashed admin token — see "Admin token" above.
+      ADMIN_TOKEN: ${VAULTWARDEN_ADMIN_TOKEN:?set VAULTWARDEN_ADMIN_TOKEN (hashed) in the stack env}
+      # Invite-only after the dedicated machine account exists. Set
+      # VAULTWARDEN_SIGNUPS=true for the FIRST run only to create the machine
+      # account, then remove it (default false) and recreate the container.
+      SIGNUPS_ALLOWED: ${VAULTWARDEN_SIGNUPS:-false}
+      # SQLite in the vw_data volume is enough for one machine user.
+    volumes:
+      - vw_data:/data
+    networks:
+      - vaultwarden
+
+volumes:
+  vw_data:
+
+networks:
+  vaultwarden:
+    # The app reaches the vault by this name from inside the Docker network.
+    name: ${INSTANCE_NAME:-hospo-ops}-vaultwarden

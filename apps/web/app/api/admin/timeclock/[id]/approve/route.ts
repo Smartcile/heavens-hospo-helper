@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 // POST { status: 'APPROVED' | 'REJECTED', reason? } — approval workflow.
 // Only APPROVED sessions count toward payroll.
@@ -14,6 +16,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   const existing = await prisma.timeClock.findUnique({ where: { id: params.id } })
   if (!existing || existing.deletedAt) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  // Only the manager's active venue / an admin's accessible venue (#326).
+  const scoped = requireScopedVenueId(session, req, existing.venueId)
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
 
   const body = await req.json()
   const status = body?.status

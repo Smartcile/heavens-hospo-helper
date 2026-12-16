@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { guardAccess } from '@/lib/permissions'
 
 // End-of-day review summary: for a venue + date, each staff member's completed
@@ -25,6 +26,7 @@ export async function GET(req: NextRequest) {
     where: {
       deletedAt: null,
       isActive: true,
+      ...operationalStaffWhere(),
       ...(staffVenueFilter ? { venueId: staffVenueFilter } : {}),
     },
     select: {
@@ -40,7 +42,7 @@ export async function GET(req: NextRequest) {
 
   const [completions, notes] = await Promise.all([
     prisma.taskCompletion.findMany({
-      where: { staffId: { in: staffIds }, scheduledDate: date },
+      where: { staffId: { in: staffIds }, scheduledDate: date, deletedAt: null },
       select: {
         staffId: true,
         completedAt: true,

@@ -3,6 +3,10 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { setupItemsUsableByVenue } from '@/lib/floorplan-scope.server'
+import { isBookingOccupying } from '@/lib/room-occupancy'
+import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
+import { resolveBookingCustomerId } from '@/lib/customer-link.server'
 
 function timeToMins(t: string) { const [h, m] = t.split(':').map(Number); return h * 60 + m }
 
@@ -23,7 +27,23 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   const booking = await prisma.booking.findFirst({
     where: { id: params.id },
-    select: { id: true, venueId: true, date: true, startTime: true, endTime: true, deletedAt: true },
+    select: {
+      id: true,
+      venueId: true,
+      date: true,
+      startTime: true,
+      endTime: true,
+      areaId: true,
+      status: true,
+      deletedAt: true,
+      calendarEventId: true,
+      contactName: true,
+      contactPhone: true,
+      contactEmail: true,
+      notes: true,
+      customerId: true,
+      events: { select: { id: true } },
+    },
   })
   if (!booking) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (session.user.role === 'MANAGER' && booking.venueId !== session.user.venueId) {
@@ -35,8 +55,37 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   const body = await req.json().catch(() => ({}))
   const requestedIds = Array.isArray(body.tableIds)
-    ? (body.tableIds as unknown[]).filter((x): x is string => typeof x === 'string')
+    ? (body.tableIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.trim() !== '')
     : null
+
+  // #318: a re-seat must use this booking venue's tables. Checked before the
+  // restore writes anything; the old rows (no selection sent) are left alone.
+  if (requestedIds !== null && !(await setupItemsUsableByVenue(requestedIds, booking.venueId))) {
+    return NextResponse.json({ error: 'UNKNOWN TABLE' }, { status: 404 })
+  }
+
+  // Room occupancy (#305): restoring must not smuggle a booking back into an
+  // occupied room. Excludes this booking and its linked Event.
+  let occupancyStamps: OccupancyStamps | null = null
+  if (booking.areaId && isBookingOccupying(booking.status)) {
+    const guard = await guardRoomOccupancy({
+      areaId: booking.areaId,
+      actingVenueId: booking.venueId,
+      dateKey: booking.date.toISOString().slice(0, 10),
+      startTime: booking.startTime,
+      endTime: booking.endTime,
+      exclude: {
+        bookingIds: [booking.id],
+        eventIds: booking.events.map((event) => event.id),
+      },
+      role: session.user.role,
+      actorId: session.user.id,
+      actorName: session.user.name ?? null,
+      reason: body.occupancyOverrideReason,
+    })
+    if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+    occupancyStamps = guard.stamps
+  }
 
   // Target tables: the explicit selection, or the old rows when no selection
   // was sent (restore keeps the original seating).
@@ -81,8 +130,40 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     }
   }
 
+  // Legacy soft-deleted bookings with no customer link get linked on restore
+  // (#119); an existing link (or a hold) is left alone.
+  let customerId: string | null = booking.customerId ?? null
+  if (!customerId) {
+    customerId = await resolveBookingCustomerId(booking.venueId, {
+      contactName: booking.contactName ?? null,
+      contactPhone: booking.contactPhone ?? null,
+      contactEmail: booking.contactEmail ?? null,
+      notes: booking.notes ?? null,
+    })
+  }
+
   await prisma.$transaction([
-    prisma.booking.update({ where: { id: params.id }, data: { deletedAt: null } }),
+    prisma.booking.update({
+      where: { id: params.id },
+      data: {
+        deletedAt: null,
+        ...(occupancyStamps ?? {}),
+        ...(customerId && !booking.customerId ? { customerId } : {}),
+      },
+    }),
+    // Restore puts the booking's calendar entry back. The conditional
+    // `deletedAt: { not: null }` leaves a live event untouched, and the event
+    // is never regenerated — manual edits survive (#292).
+    ...(booking.calendarEventId
+      ? [prisma.calendarEvent.updateMany({
+          where: {
+            id: booking.calendarEventId,
+            source: 'MANUAL',
+            deletedAt: { not: null },
+          },
+          data: { deletedAt: null },
+        })]
+      : []),
     ...(requestedIds !== null
       ? [
           prisma.bookingTable.deleteMany({ where: { bookingId: params.id } }),

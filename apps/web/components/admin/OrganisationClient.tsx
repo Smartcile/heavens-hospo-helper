@@ -145,12 +145,9 @@ export function OrganisationClient({ role, sessionVenueId, defaultVenueId }: { r
     setVenues(venuesWithData)
     setLoading(false)
 
-    // Re-check cookie after data loads — it may have been set by the sidebar after initial render
-    const cookie = document.cookie
-      .split('; ')
-      .find((r) => r.startsWith('admin-active-venue='))
-      ?.split('=')[1]
-    const active = cookie || defaultVenueId || ''
+    // Re-check the shared venue cookie after data loads — it may have been set
+    // by the sidebar after the initial render.
+    const active = getActiveVenueId(role, sessionVenueId, defaultVenueId)
     if (active && venuesWithData.some((v: Venue) => v.id === active)) {
       setSelectedVenueId(active)
     }

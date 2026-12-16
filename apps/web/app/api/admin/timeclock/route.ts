@@ -4,6 +4,18 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveClockPosition } from '@/lib/clock-position.server'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { shiftDay } from '@/lib/date-nav'
+import { zonedTimeToUtc } from '@/lib/weather'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
+
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
+
+function isDateKey(value: string): boolean {
+  if (!DATE_KEY_RE.test(value)) return false
+  const parsed = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
+}
 
 const staffSelect = {
   select: {
@@ -24,7 +36,16 @@ export async function GET(req: NextRequest) {
   const activeOnly = url.searchParams.get('active') === '1'
   const showDeleted = url.searchParams.get('deleted') === '1'
   const statusFilter = url.searchParams.get('status') // PENDING | APPROVED | REJECTED
-  const venueId = url.searchParams.get('venueId') || session.user.venueId
+  // A manager reads only their validated active venue; ADMIN only a venue they
+  // can access (#326).
+  const scoped = requireScopedVenueId(session, req, url.searchParams.get('venueId'))
+  if ('error' in scoped) {
+    return NextResponse.json(
+      { error: scoped.error === 'VENUE_REQUIRED' ? 'VENUE IS REQUIRED' : 'Forbidden' },
+      { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 },
+    )
+  }
+  const venueId = scoped.venueId
   const from = url.searchParams.get('from')
   const to = url.searchParams.get('to')
   const limit = Number(url.searchParams.get('limit') ?? 500)
@@ -41,13 +62,31 @@ export async function GET(req: NextRequest) {
   if (statusFilter) {
     where.approvalStatus = statusFilter
   }
-  if (from) {
-    where.clockIn = { ...(where.clockIn as Record<string, unknown> ?? {}), gte: new Date(from) }
-  }
-  if (to) {
-    const toDate = new Date(to)
-    toDate.setHours(23, 59, 59, 999)
-    where.clockIn = { ...(where.clockIn as Record<string, unknown> ?? {}), lte: toDate }
+  if (from || to) {
+    // Day bounds are interpreted in the VENUE timezone, not UTC/server-local:
+    // a UTC `new Date('YYYY-MM-DD')` hides NZ morning sessions (an imported
+    // SwiftPOS 08:00 NZDT clock is 19:00Z the previous UTC day).
+    const venue = await prisma.venue.findUnique({
+      where: { id: venueId },
+      select: { timezone: true },
+    })
+    const timezone = venue?.timezone || process.env.DEFAULT_TIMEZONE || 'Pacific/Auckland'
+    if (from) {
+      const fromBound = isDateKey(from)
+        ? zonedTimeToUtc(from, '00:00', timezone)
+        : new Date(from)
+      where.clockIn = { ...(where.clockIn as Record<string, unknown> ?? {}), gte: fromBound }
+    }
+    if (to) {
+      let toBound: Date
+      if (isDateKey(to)) {
+        toBound = new Date(zonedTimeToUtc(shiftDay(to, 1), '00:00', timezone).getTime() - 1)
+      } else {
+        toBound = new Date(to)
+        toBound.setHours(23, 59, 59, 999)
+      }
+      where.clockIn = { ...(where.clockIn as Record<string, unknown> ?? {}), lte: toBound }
+    }
   }
 
   const sessions = await prisma.timeClock.findMany({
@@ -73,17 +112,31 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'STAFF AND CLOCK-IN TIME ARE REQUIRED' }, { status: 400 })
   }
 
-  const staff = await prisma.staff.findUnique({ where: { id: staffId }, select: { venueId: true } })
-  if (!staff || staff.venueId !== session.user.venueId) {
+  // A manager writes only their validated active venue (#326). The staff member
+  // must belong to that same venue.
+  const scoped = requireScopedVenueId(session, req as NextRequest)
+  if ('error' in scoped) {
+    return NextResponse.json(
+      { error: scoped.error === 'VENUE_REQUIRED' ? 'VENUE IS REQUIRED' : 'Forbidden' },
+      { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403 },
+    )
+  }
+  const venueId = scoped.venueId
+
+  const staff = await prisma.staff.findUnique({ where: { id: staffId }, select: { venueId: true, workProfile: true } })
+  if (!staff || staff.venueId !== venueId) {
     return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
+  }
+  if (!isOperationalWorkProfile(staff.workProfile)) {
+    return NextResponse.json({ error: 'ADMIN ACCESS ONLY PROFILES ARE NOT ROSTERED' }, { status: 400 })
   }
 
   const clockInDate = new Date(clockIn)
   const tc = await prisma.timeClock.create({
     data: {
       staffId,
-      venueId: session.user.venueId,
-      positionId: await resolveClockPosition(staffId, session.user.venueId, clockInDate),
+      venueId,
+      positionId: await resolveClockPosition(staffId, venueId, clockInDate),
       clockIn: clockInDate,
       clockOut: clockOut ? new Date(clockOut) : null,
       isActive: !clockOut,

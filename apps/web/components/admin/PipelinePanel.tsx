@@ -6,10 +6,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/Button'
-import { blockDef, type BlockLibrary } from '@/lib/beo-blocks'
+import { blockDef, blockStateSummary, type BlockLibrary } from '@/lib/beo-blocks'
+import { awaitingFromBlocks } from '@/lib/event-prompt'
 import { linkIdsFor } from '@/lib/beo-links'
 import { buildEventFlow, type EventFlowBlock } from '@/lib/event-flow'
 import { useBlockLibrary } from '@/lib/use-block-library'
+import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
+import { inlinePdfUrl } from '@/lib/pdf-actions'
+import { getActiveVenueId } from '@/lib/active-venue'
 
 interface EventItem {
   id: string
@@ -39,6 +43,17 @@ function collectLinkIds(blocks: EventFlowBlock[], library: BlockLibrary) {
   return { tasks: [...tasks], checklists: [...checklists] }
 }
 
+/** Block-state readout for a card — TODO is the default and is not shown. */
+function stateLabel(blocks: EventItem['blocks']): string {
+  const counts = blockStateSummary(blocks)
+  return [
+    counts.CONFIRMED ? `${counts.CONFIRMED} CONFIRMED` : '',
+    counts.SENT ? `${counts.SENT} SENT` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
 export function PipelinePanel({
   sessionVenueId,
   defaultVenueId,
@@ -48,7 +63,7 @@ export function PipelinePanel({
   defaultVenueId?: string | null
   onOpenEvent: (eventId: string) => void
 }) {
-  const venueId = defaultVenueId || sessionVenueId
+  const venueId = getActiveVenueId('', sessionVenueId, defaultVenueId)
   const library = useBlockLibrary(`/api/admin/beo-block-defs?venueId=${venueId}`)
 
   const [events, setEvents] = useState<EventItem[]>([])
@@ -56,6 +71,7 @@ export function PipelinePanel({
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<EventItem | null>(null)
   const [names, setNames] = useState<Record<string, string>>({})
+  const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -107,17 +123,26 @@ export function PipelinePanel({
           <span className="font-mono text-xs uppercase text-grey-light">{selected.status} · {dateKey(selected.eventDate)} · {selected.guestCount} PAX</span>
           <div className="flex-1" />
           <Button size="sm" variant="ghost" onClick={() => onOpenEvent(selected.id)}>OPEN BEO</Button>
-          {([['FULL', 'BEO PDF'], ['KITCHEN', 'KITCHEN'], ['CLIENT', 'CLIENT']] as const).map(([variant, label]) => (
-            <a
-              key={variant}
-              href={`/api/admin/events/${selected.id}/pdf?variant=${variant}`}
-              target="_blank"
-              rel="noreferrer"
-              className="font-mono text-xs uppercase tracking-wider border border-grey-mid text-white px-2 py-1 hover:border-white"
-            >
-              {label}
-            </a>
-          ))}
+          {([['FULL', 'BEO PDF'], ['KITCHEN', 'KITCHEN'], ['CLIENT', 'CLIENT']] as const).map(([variant, label]) => {
+            const downloadUrl = `/api/admin/events/${selected.id}/pdf?variant=${variant}`
+            return (
+              <button
+                key={variant}
+                type="button"
+                onClick={() =>
+                  setPdfTarget({
+                    url: inlinePdfUrl(downloadUrl),
+                    downloadUrl,
+                    filename: `${selected.name} - ${label}.pdf`,
+                    title: `${selected.name} — ${label}`,
+                  })
+                }
+                className="font-mono text-xs uppercase tracking-wider border border-grey-mid text-white px-2 py-1 hover:border-white"
+              >
+                {label}
+              </button>
+            )
+          })}
         </div>
 
         <div className="border border-grey-mid p-3">
@@ -150,6 +175,8 @@ export function PipelinePanel({
             ))}
           </div>
         </div>
+
+        {pdfTarget && <PdfViewerModal target={pdfTarget} onClose={() => setPdfTarget(null)} />}
       </div>
     )
   }
@@ -194,6 +221,22 @@ export function PipelinePanel({
                         {dateKey(e.eventDate)}{e.guestCount ? ` · ${e.guestCount} PAX` : ''}
                       </span>
                       {e.eventType && <span className="block font-mono text-xs uppercase text-grey-light truncate">{e.eventType}</span>}
+                      {stateLabel(e.blocks) && (
+                        <span className="block font-mono text-xs uppercase text-grey-light truncate">{stateLabel(e.blocks)}</span>
+                      )}
+                      {awaitingFromBlocks(e.blocks).length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {awaitingFromBlocks(e.blocks).map((a, i) => (
+                            <span
+                              key={`${a.label}-${i}`}
+                              data-testid="awaiting-chip"
+                              className="font-mono text-2xs uppercase text-warning border border-warning px-1"
+                            >
+                              AWAITING: {a.label}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </button>
                   ))}
                 </div>

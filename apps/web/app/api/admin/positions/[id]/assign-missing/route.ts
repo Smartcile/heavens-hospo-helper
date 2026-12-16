@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { requiredGuideIds } from '@/lib/position-requirements'
 import { loadPositionRequirements, sectionGuidesFor } from '@/lib/position-requirements.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 interface Params {
   params: { id: string }
@@ -37,7 +38,7 @@ export async function POST(_req: NextRequest, { params }: Params) {
   if (required.length === 0) return NextResponse.json({ assigned: 0, staff: 0 })
 
   const holders = await prisma.staffPosition.findMany({
-    where: { positionId: params.id, staff: { deletedAt: null } },
+    where: { positionId: params.id, staff: { deletedAt: null, ...operationalStaffWhere() } },
     select: { staffId: true },
   })
   const staffIds = holders.map((h) => h.staffId)

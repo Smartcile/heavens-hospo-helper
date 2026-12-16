@@ -1,0 +1,234 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret, validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere } = vi.hoisted(() => ({
+  prisma: {
+    staff: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
+    staffVenue: { deleteMany: vi.fn(), createMany: vi.fn() },
+    venue: { findFirst: vi.fn(), findMany: vi.fn() },
+  },
+  getServerSession: vi.fn(),
+  guardAccess: vi.fn(),
+  bcrypt: { hash: vi.fn() },
+  encryptSecret: vi.fn(() => 'v1:encrypted'),
+  validateStaffVenueAssignments: vi.fn(),
+  syncStaffVenueAssignments: vi.fn(),
+  auditStaffVenueChanges: vi.fn(),
+  staffShareSourceVenueIds: vi.fn(async () => []),
+  staffVenueAccessWhere: vi.fn(() => ({})),
+}))
+
+vi.mock('next-auth', () => ({ getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@hospo-ops/db', () => ({ prisma }))
+vi.mock('bcryptjs', () => ({ default: bcrypt }))
+vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret }))
+vi.mock('@/lib/staff-venues.server', () => ({ validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere }))
+
+import { GET, POST } from './route'
+
+function post(body: Record<string, unknown>, cookie?: string) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (cookie) headers.cookie = cookie
+  return new NextRequest('http://localhost/api/admin/staff', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  })
+}
+
+const ADMIN = {
+  user: { id: 'u1', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+}
+
+const MANAGER = {
+  user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  getServerSession.mockResolvedValue(ADMIN)
+  guardAccess.mockResolvedValue(null)
+  prisma.staff.findFirst.mockResolvedValue(null)
+  prisma.staff.create.mockResolvedValue({ id: 's1', pinSet: true })
+  prisma.venue.findFirst.mockResolvedValue({ id: 'v1' })
+  prisma.venue.findMany.mockResolvedValue([{ id: 'v2', name: 'TWO', sharingEnabled: true }])
+  bcrypt.hash.mockResolvedValue('hashed-pin')
+  validateStaffVenueAssignments.mockResolvedValue({ ok: true, venueIds: ['v2'] })
+  syncStaffVenueAssignments.mockResolvedValue({ revoked: 0, granted: 1 })
+})
+
+describe('POST /api/admin/staff', () => {
+  it('stores a new floor PIN as a hash plus an encrypted copy', async () => {
+    const res = await POST(
+      post({
+        firstName: 'Jane',
+        lastName: 'Smith',
+        venueId: 'v1',
+        role: 'STAFF',
+        pin: '1234',
+      }),
+    )
+
+    expect(res.status).toBe(201)
+    expect(encryptSecret).toHaveBeenCalledWith('1234')
+    expect(prisma.staff.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          pin: 'hashed-pin',
+          pinEncrypted: 'v1:encrypted',
+        }),
+      }),
+    )
+  })
+
+  it('refuses a manager creating staff in another venue (#317)', async () => {
+    getServerSession.mockResolvedValue(MANAGER)
+    const res = await POST(
+      post({ firstName: 'Jane', lastName: 'Smith', venueId: 'v2', role: 'STAFF', pin: '1234' }, 'admin-active-venue=v1'),
+    )
+    expect(res.status).toBe(403)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+  })
+
+  it('lets a manager create staff at their validated active venue', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+    })
+    prisma.venue.findFirst.mockResolvedValue({ id: 'v2' })
+    const res = await POST(
+      post({ firstName: 'Jane', lastName: 'Smith', venueId: 'v2', role: 'STAFF', pin: '1234' }, 'admin-active-venue=v2'),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.staff.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ venueId: 'v2' }) }),
+    )
+  })
+
+  it('refuses an unknown or inactive venue', async () => {
+    prisma.venue.findFirst.mockResolvedValue(null)
+    const res = await POST(
+      post({ firstName: 'Jane', lastName: 'Smith', venueId: 'v1', role: 'STAFF', pin: '1234' }),
+    )
+    expect(res.status).toBe(422)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+  })
+
+  it('validates admin venue grants before the create', async () => {
+    validateStaffVenueAssignments.mockResolvedValue({ ok: false, status: 422, error: 'SHARING OFF' })
+    const res = await POST(
+      post({ firstName: 'Jane', lastName: 'Smith', venueId: 'v1', role: 'STAFF', pin: '1234', venueIds: ['v2'] }),
+    )
+    expect(res.status).toBe(422)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+    expect(prisma.staffVenue.createMany).not.toHaveBeenCalled()
+  })
+
+  it('writes the validated admin venue grants after the create', async () => {
+    const res = await POST(
+      post({ firstName: 'Jane', lastName: 'Smith', venueId: 'v1', role: 'STAFF', pin: '1234', venueIds: ['v2'] }),
+    )
+    expect(res.status).toBe(201)
+    expect(validateStaffVenueAssignments).toHaveBeenCalledWith(
+      expect.objectContaining({ requestedVenueIds: ['v2'], homeVenueId: 'v1' }),
+    )
+    expect(syncStaffVenueAssignments).toHaveBeenCalledWith('s1', ['v2'])
+  })
+
+  it('creates an ADMIN_ONLY manager profile without a PIN and passes the profile to venue validation (#421)', async () => {
+    const res = await POST(
+      post({
+        firstName: 'Bea',
+        lastName: 'Admin',
+        venueId: 'v1',
+        role: 'MANAGER',
+        email: 'bea@example.com',
+        password: 'supersecret',
+        workProfile: 'ADMIN_ONLY',
+        venueIds: ['v2'],
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.staff.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          workProfile: 'ADMIN_ONLY',
+          role: 'MANAGER',
+          pin: null,
+        }),
+      }),
+    )
+    expect(validateStaffVenueAssignments).toHaveBeenCalledWith(
+      expect.objectContaining({ workProfile: 'ADMIN_ONLY', requestedVenueIds: ['v2'] }),
+    )
+  })
+
+  it('422s ADMIN_ONLY with a floor STAFF role (#421)', async () => {
+    const res = await POST(
+      post({
+        firstName: 'Bea',
+        lastName: 'Admin',
+        venueId: 'v1',
+        role: 'STAFF',
+        pin: '1234',
+        workProfile: 'ADMIN_ONLY',
+      }),
+    )
+    expect(res.status).toBe(422)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses a manager creating an ADMIN_ONLY profile (#421)', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    const res = await POST(
+      post({
+        firstName: 'Bea',
+        lastName: 'Admin',
+        venueId: 'v1',
+        role: 'MANAGER',
+        email: 'bea@example.com',
+        password: 'supersecret',
+        workProfile: 'ADMIN_ONLY',
+      }),
+    )
+    expect(res.status).toBe(403)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/admin/staff', () => {
+  it('reports pinSet and never returns the PIN hash', async () => {
+    prisma.staff.findMany.mockResolvedValue([
+      { id: 's1', firstName: 'JANE', lastName: 'SMITH', pin: 'bcrypt-hash', venueId: 'v1' },
+      { id: 's2', firstName: 'SAM', lastName: 'WILSON', pin: null, venueId: 'v1' },
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/staff'))
+    const body = await res.json()
+
+    expect(body[0]).toMatchObject({ id: 's1', pinSet: true })
+    expect(body[1]).toMatchObject({ id: 's2', pinSet: false })
+    expect(body[0].pin).toBeUndefined()
+  })
+
+  it('includes shared staff in a venue-scoped list with home venue + shared flag (#423)', async () => {
+    prisma.staff.findMany.mockResolvedValue([
+      { id: 's1', firstName: 'HOME', lastName: 'STAFF', pin: null, venueId: 'v1', venue: { id: 'v1', name: 'ONE' } },
+      { id: 's2', firstName: 'SHARED', lastName: 'STAFF', pin: null, venueId: 'v2', venue: { id: 'v2', name: 'TWO' } },
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/staff?venueId=v1'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(staffShareSourceVenueIds).toHaveBeenCalled()
+    expect(staffVenueAccessWhere).toHaveBeenCalledWith(['v1'], [])
+    expect(body).toEqual([
+      expect.objectContaining({ id: 's1', homeVenueId: 'v1', shared: false }),
+      expect.objectContaining({ id: 's2', homeVenueId: 'v2', shared: true }),
+    ])
+  })
+})

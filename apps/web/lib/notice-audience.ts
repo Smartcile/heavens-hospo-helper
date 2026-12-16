@@ -13,9 +13,15 @@ export interface NoticeTargeting {
   /** Legacy single-department targeting; still honoured. */
   departmentId: string | null
   audiences: readonly NoticeAudienceRow[]
+  /**
+   * Individual recipients (`NoticeRecipient`). Per-person targeting, so a notice
+   * with recipients is NOT whole-venue even when it carries no audiences.
+   */
+  recipientIds?: readonly string[] | null
 }
 
 export interface NoticeStaffContext {
+  staffId: string
   departmentId: string | null
   sectionIds: ReadonlySet<string>
   positionIds: ReadonlySet<string>
@@ -41,11 +47,13 @@ export function cleanNoticeAudiences(raw: unknown): NoticeAudienceRow[] {
 }
 
 /**
- * True when this notice applies to the person. Empty targeting (no audiences,
- * no department) = whole venue.
+ * True when this notice applies to the person. Empty targeting (no audiences, no
+ * department, no recipients) = whole venue. A recipient match always applies.
  */
 export function noticeAppliesTo(notice: NoticeTargeting, ctx: NoticeStaffContext): boolean {
-  if (notice.audiences.length === 0 && notice.departmentId == null) return true
+  const recipients = notice.recipientIds ?? []
+  if (notice.audiences.length === 0 && notice.departmentId == null && recipients.length === 0) return true
+  if (ctx.staffId && recipients.includes(ctx.staffId)) return true
   if (ctx.departmentId) {
     if (notice.departmentId === ctx.departmentId) return true
     if (notice.audiences.some((a) => a.kind === 'DEPARTMENT' && a.targetId === ctx.departmentId)) return true
@@ -58,7 +66,10 @@ export function noticeAppliesTo(notice: NoticeTargeting, ctx: NoticeStaffContext
 /** The Prisma `OR` matching `noticeAppliesTo`. Kept beside the predicate. */
 export function noticeWhereOr(ctx: NoticeStaffContext) {
   return [
-    { AND: [{ audiences: { none: {} } }, { departmentId: null }] },
+    // Whole venue: nothing narrows it. A recipient-only notice must NOT land in
+    // this clause, or a personally-addressed retrain notice would go to everyone.
+    { AND: [{ audiences: { none: {} } }, { departmentId: null }, { recipients: { none: {} } }] },
+    ...(ctx.staffId ? [{ recipients: { some: { staffId: ctx.staffId } } }] : []),
     ...(ctx.departmentId
       ? [
           { departmentId: ctx.departmentId },

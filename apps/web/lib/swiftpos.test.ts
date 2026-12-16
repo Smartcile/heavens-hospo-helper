@@ -1,5 +1,53 @@
 import { describe, it, expect } from 'vitest'
-import { parseSalesReport, matchSalesToItems, type MatchableItem } from './swiftpos'
+import {
+  SWIFTPOS_SALES_ROW_CAP,
+  SWIFTPOS_WIDE_RANGE_DAYS,
+  findDuplicateSwiftPosCodes,
+  isSalesDateKey,
+  matchSalesToItems,
+  parseClerkSalesReport,
+  parseSalesReport,
+  parseSalesReportEnvelope,
+  salesDateRangeError,
+  salesRangeDays,
+  salesRangeWarning,
+  type MatchableItem,
+} from './swiftpos'
+
+describe('parseSalesReportEnvelope', () => {
+  const row = (key: string) => ({ key, qty: 1 })
+  const page = (n: number) => Array.from({ length: n }, (_, i) => row(`P${i}`))
+
+  it('returns a declared flag as-is — false on a full page is still whole', () => {
+    expect(parseSalesReportEnvelope({ rows: page(10), truncated: true }).truncated).toBe(true)
+    expect(parseSalesReportEnvelope({ rows: page(10), Truncated: 'true' }).truncated).toBe(true)
+    // An explicit `false` wins even at exactly the vendor cap.
+    expect(
+      parseSalesReportEnvelope({ rows: page(SWIFTPOS_SALES_ROW_CAP), truncated: false }).truncated,
+    ).toBe(false)
+    expect(
+      parseSalesReportEnvelope({ rows: page(SWIFTPOS_SALES_ROW_CAP), Truncated: 'false' }).truncated,
+    ).toBe(false)
+  })
+
+  it('infers truncation from the raw page only when the flag is absent', () => {
+    expect(parseSalesReportEnvelope({ rows: page(SWIFTPOS_SALES_ROW_CAP) }).truncated).toBe(true)
+    expect(parseSalesReportEnvelope({ rows: page(SWIFTPOS_SALES_ROW_CAP - 1) }).truncated).toBe(false)
+    expect(parseSalesReportEnvelope({ rows: page(10) })).toEqual({
+      rows: page(10).map((r) => ({ inventoryCode: r.key, label: '', qty: 1, gross: 0, net: 0 })),
+      truncated: false,
+    })
+    // The raw page counts, so an unkeyed row cannot hide a capped response.
+    expect(
+      parseSalesReportEnvelope({ rows: [...page(SWIFTPOS_SALES_ROW_CAP - 1), { qty: 1 }] }).truncated,
+    ).toBe(true)
+  })
+
+  it('tolerates a bare array and junk', () => {
+    expect(parseSalesReportEnvelope([row('A')])).toMatchObject({ truncated: false })
+    expect(parseSalesReportEnvelope(null)).toEqual({ rows: [], truncated: false })
+  })
+})
 
 describe('parseSalesReport', () => {
   it('reads the { rows } shape (camelCase)', () => {
@@ -54,5 +102,128 @@ describe('matchSalesToItems', () => {
     const m = matchSalesToItems([{ inventoryCode: 'X', label: '', qty: 1, gross: 0, net: 0 }], ITEMS)
     expect(m.matched).toHaveLength(0)
     expect(m.unmatched).toHaveLength(1)
+    expect(m.ambiguous).toHaveLength(0)
+    expect(m.duplicates).toEqual([])
+  })
+
+  it('reports a duplicated code instead of silently picking one product', () => {
+    const items: MatchableItem[] = [
+      { id: 'm1', name: 'ASAHI TAP', swiftPosId: 'TAP ASAHI' },
+      { id: 'm2', name: 'ASAHI JUG', swiftPosId: 'tap asahi' },
+      { id: 'm3', name: 'HEINEKEN', swiftPosId: 'BTL HEINEKEN' },
+    ]
+    const sales = parseSalesReport({
+      rows: [
+        { key: 'TAP ASAHI', qty: 4, gross: 40 },
+        { key: 'BTL HEINEKEN', qty: 2, gross: 20 },
+      ],
+    })
+
+    const m = matchSalesToItems(sales, items)
+    expect(m.matched.map((s) => s.itemName)).toEqual(['HEINEKEN'])
+    expect(m.matchedQty).toBe(2)
+    expect(m.ambiguous).toHaveLength(1)
+    expect(m.ambiguous[0].candidates.map((c) => c.name)).toEqual(['ASAHI TAP', 'ASAHI JUG'])
+    expect(m.duplicates).toEqual([
+      {
+        code: 'TAP ASAHI',
+        items: [
+          { id: 'm1', name: 'ASAHI TAP' },
+          { id: 'm2', name: 'ASAHI JUG' },
+        ],
+      },
+    ])
+  })
+})
+
+describe('findDuplicateSwiftPosCodes', () => {
+  it('ignores blank codes and groups case-insensitively', () => {
+    const duplicates = findDuplicateSwiftPosCodes([
+      { id: 'a', name: 'A', swiftPosId: 'Code 1' },
+      { id: 'b', name: 'B', swiftPosId: 'code 1' },
+      { id: 'c', name: 'C', swiftPosId: '  ' },
+      { id: 'd', name: 'D', swiftPosId: null },
+    ])
+    expect(duplicates).toHaveLength(1)
+    expect(duplicates[0].items.map((i) => i.id)).toEqual(['a', 'b'])
+  })
+})
+
+describe('sales date range', () => {
+  it('accepts real YYYY-MM-DD dates', () => {
+    expect(isSalesDateKey('2026-11-30')).toBe(true)
+    expect(isSalesDateKey('2026-02-29')).toBe(false) // not a leap year
+    expect(isSalesDateKey('2026-13-01')).toBe(false)
+    expect(isSalesDateKey('30-11-2026')).toBe(false)
+    expect(isSalesDateKey('2026-1-1')).toBe(false)
+  })
+
+  it('returns a plain 400 message for a bad range', () => {
+    expect(salesDateRangeError('nope', '2026-11-30')).toBe('FROM MUST BE A YYYY-MM-DD DATE')
+    expect(salesDateRangeError('2026-11-30', 'nope')).toBe('TO MUST BE A YYYY-MM-DD DATE')
+    expect(salesDateRangeError('2026-11-30', '2026-11-01')).toBe('FROM MUST NOT BE AFTER TO')
+    expect(salesDateRangeError('2026-11-01', '2026-11-30')).toBeNull()
+    expect(salesDateRangeError('2026-11-30', '2026-11-30')).toBeNull()
+  })
+
+  it('counts inclusive days and ignores an invalid range', () => {
+    expect(salesRangeDays('2026-11-01', '2026-11-01')).toBe(1)
+    expect(salesRangeDays('2026-11-01', '2026-11-30')).toBe(30)
+    expect(salesRangeDays('2026-11-30', '2026-11-01')).toBe(0)
+    expect(salesRangeDays('nope', '2026-11-01')).toBe(0)
+  })
+
+  it(`warns on a range wider than ${SWIFTPOS_WIDE_RANGE_DAYS} days`, () => {
+    expect(salesRangeWarning('2026-11-01', '2026-12-01')).toBeNull() // 31 days
+    const warning = salesRangeWarning('2026-11-01', '2026-12-02') // 32 days
+    expect(warning).toContain('WIDE RANGE — 32 DAYS')
+    expect(warning).toContain('1,000 ROWS')
+    expect(salesRangeWarning('2026-12-02', '2026-11-01')).toBeNull()
+  })
+})
+
+describe('parseClerkSalesReport', () => {
+  it('reads camelCase rows, totals and truncation', () => {
+    const report = parseClerkSalesReport({
+      groupBy: 'clerk',
+      rows: [
+        { key: '1', label: 'Jane Doe', gross: 168, net: 146.09, receipts: 12 },
+        { key: 2, label: 'Bob Smith', gross: '30.5', net: '26.52', receipts: '3' },
+      ],
+      totals: { gross: 198.5, net: 172.61, receipts: 15 },
+      truncated: true,
+    })
+    expect(report).toEqual({
+      rows: [
+        { clerkId: '1', label: 'Jane Doe', gross: 168, net: 146.09, receipts: 12 },
+        { clerkId: '2', label: 'Bob Smith', gross: 30.5, net: 26.52, receipts: 3 },
+      ],
+      totals: { gross: 198.5, net: 172.61, receipts: 15 },
+      truncated: true,
+    })
+  })
+
+  it('tolerates PascalCase and a bare rows array, dropping rows with no clerk key', () => {
+    const report = parseClerkSalesReport([
+      { Key: '7', Label: 'Jane', Gross: '10', Net: '8.7', Receipts: 1 },
+      { Label: 'no key' },
+      null,
+    ])
+    expect(report.rows).toEqual([
+      { clerkId: '7', label: 'Jane', gross: 10, net: 8.7, receipts: 1 },
+    ])
+    expect(report.totals).toBeNull()
+    expect(report.truncated).toBe(false)
+  })
+
+  it('infers truncation from the raw 1,000-row cap only when the flag is absent', () => {
+    const page = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ key: String(i), gross: 1 }))
+    expect(parseClerkSalesReport({ rows: page(SWIFTPOS_SALES_ROW_CAP) }).truncated).toBe(true)
+    expect(
+      parseClerkSalesReport({ rows: page(SWIFTPOS_SALES_ROW_CAP), truncated: false }).truncated,
+    ).toBe(false)
+    expect(parseClerkSalesReport({ rows: page(10) }).truncated).toBe(false)
+    expect(parseClerkSalesReport(null)).toEqual({ rows: [], totals: null, truncated: false })
   })
 })

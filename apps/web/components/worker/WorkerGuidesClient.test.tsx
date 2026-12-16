@@ -1,5 +1,14 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeAll } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+
+// jsdom has no ResizeObserver; the pathway tree uses one to re-measure connectors.
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+})
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -68,6 +77,47 @@ const rect = (left: number, top: number, width: number, height: number): DOMRect
 
 describe('WorkerGuidesClient', () => {
   afterEach(() => { vi.restoreAllMocks() })
+
+  it('no longer shows a training status link or a needs-attention strip', async () => {
+    globalThis.fetch = mockFetch()
+    render(<WorkerGuidesClient role="ADMIN" />)
+
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+    expect(screen.queryByText(/TRAINING STATUS/)).toBeNull()
+    expect(screen.queryByText(/NEEDS ATTENTION/)).toBeNull()
+  })
+
+  it('switches between MY TREE and BIBLE', async () => {
+    globalThis.fetch = vi.fn((url: string) => {
+      const json = (data: unknown) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(data) })
+      if (String(url).startsWith('/api/worker/guides')) {
+        return json({ firstName: 'ALEX', items: [tracked], reference: [reference] })
+      }
+      if (String(url).startsWith('/api/worker/pathway')) {
+        return json({
+          pathway: {
+            id: 'p1',
+            name: 'ONBOARDING',
+            description: null,
+            nodes: [
+              { id: 'n1', kind: 'GUIDE', title: 'FOOD SAFETY BASICS NODE', stage: 0, points: 10, status: 'AVAILABLE', blockedBy: [], targetId: 'g1' },
+            ],
+            edges: [],
+            progress: { earnedPoints: 0, totalPoints: 10, level: 1, nextLevelAt: 20 },
+          },
+        })
+      }
+      return json(null)
+    }) as unknown as typeof fetch
+
+    render(<WorkerGuidesClient />)
+
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS NODE')).toBeTruthy())
+    expect(screen.getAllByText('ONBOARDING').length).toBeGreaterThanOrEqual(1)
+
+    fireEvent.click(screen.getByText('BIBLE'))
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+  })
 
   it('shows tracked guides and untracked reference guides in the bible', async () => {
     globalThis.fetch = mockFetch()

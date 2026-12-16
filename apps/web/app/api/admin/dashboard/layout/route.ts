@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { DEFAULT_WIDGET_ORDER, parseDashboardLayout } from '@/lib/dashboard-widgets'
+import {
+  isDefaultDashboardLayout,
+  parseDashboardLayout,
+} from '@/lib/dashboard-widgets'
 
 export async function GET() {
   const session = await getServerSession(authOptions)
@@ -19,12 +22,10 @@ export async function PUT(req: NextRequest) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = await req.json().catch(() => ({}))
-  // A layout with no order and no hidden list is just the default — store null.
+  // Only a fully-default layout (including widget settings) stores null —
+  // a settings-only save such as a location filter must persist.
   const clean = parseDashboardLayout(body)
-  const isDefault =
-    clean.hidden.length === 0 &&
-    clean.order.every((id, i) => id === DEFAULT_WIDGET_ORDER[i])
-  const layout = isDefault ? null : clean
+  const layout = isDefaultDashboardLayout(clean) ? null : clean
 
   await prisma.staff.update({
     where: { id: session.user.id },

@@ -1,8 +1,39 @@
 import { describe, it, expect } from 'vitest'
 import {
+  DOCKET_ALL_STATIONS,
+  DOCKET_REFRESH_DEFAULT_SECONDS,
+  DOCKET_REFRESH_MAX_SECONDS,
+  DOCKET_REFRESH_MIN_SECONDS,
+  DOCKET_UNSTATIONED,
+  STRAIGHT_DOCKET_ALL_LINES_HOURS,
+  STRAIGHT_DOCKET_LABEL,
+  clampDocketRefreshSeconds,
+  describeDocketsFreshness,
+  docketFreshness,
+  docketLineKey,
+  docketMatchesStation,
+  docketSourceOf,
+  docketStations,
+  docketStateKey,
+  docketTicketLabel,
+  docketTransactionKey,
   docketWindow,
+  formatDocketAge,
+  isDocketTicketDone,
+  matchesDocketTicketFilter,
   normaliseDocketMinutes,
+  normaliseWallClock,
+  paidDocketWindow,
+  parseDocketRefreshSeconds,
   parseKitchenDockets,
+  parsePaidDockets,
+  parsePaidDocketsPage,
+  parsePaidReceipt,
+  shouldHideStraightDocket,
+  summariseDockets,
+  wallClockMinutes,
+  wallClockNow,
+  type KitchenDocket,
 } from '@/lib/swiftpos-dockets'
 
 describe('parseKitchenDockets', () => {
@@ -20,6 +51,7 @@ describe('parseKitchenDockets', () => {
         lines: [
           { detailId: 1, addedAt: '2026-10-27 18:04:00', inventoryCode: 'STEAK', description: 'Steak', quantity: 2, value: 60, seat: 2, clerk: 7, printGroup: 'GRILL', pluText: 'STEAK', system: false, instruction: false },
           { detailId: 2, addedAt: '2026-10-27 18:04:00', inventoryCode: '', description: 'No sauce', quantity: 0, value: 0, seat: null, clerk: 7, printGroup: 'GRILL', pluText: '', system: false, instruction: true },
+          { detailId: 3, addedAt: '2026-10-27 18:05:00', inventoryCode: 'STEAK', description: 'Steak', quantity: -1, value: -30, seat: 2, clerk: 7, printGroup: 'GRILL', pluText: 'STEAK', system: false, instruction: false },
         ],
       },
     ])
@@ -27,6 +59,30 @@ describe('parseKitchenDockets', () => {
     expect(dockets[0]).toMatchObject({ transactionId: 9001, booking: 'SMITH', covers: 4, opened: '2026-10-27 18:03:12' })
     expect(dockets[0].lines[0]).toMatchObject({ description: 'Steak', quantity: 2, seat: 2, printGroup: 'GRILL' })
     expect(dockets[0].lines[1]).toMatchObject({ instruction: true, description: 'No sauce' })
+    // The reversal is never an ordered item — it is counted for diagnostics.
+    expect(dockets[0].lines).toHaveLength(2)
+    expect(dockets[0].hiddenReversals).toBe(1)
+  })
+
+  it('drops negative-quantity reversal lines and a docket with only reversals', () => {
+    const dockets = parseKitchenDockets([
+      {
+        transactionId: 10,
+        lines: [{ detailId: 1, description: 'LONG BLACK', quantity: -1, value: 5 }],
+      },
+      {
+        transactionId: 11,
+        lines: [
+          { detailId: 2, description: 'LONG BLACK', quantity: 1, value: 5 },
+          { detailId: 3, description: 'LONG BLACK', quantity: -1, value: 5 },
+        ],
+      },
+    ])
+    expect(dockets).toHaveLength(1)
+    expect(dockets[0].transactionId).toBe(11)
+    expect(dockets[0].lines).toHaveLength(1)
+    expect(dockets[0].hiddenReversals).toBe(1)
+    expect(dockets[0].lines.every((line) => line.quantity >= 0)).toBe(true)
   })
 
   it('reads PascalCase and keeps unzoned timestamps as strings', () => {
@@ -79,5 +135,664 @@ describe('normaliseDocketMinutes', () => {
     expect(normaliseDocketMinutes('30')).toBe(30)
     expect(normaliseDocketMinutes('999')).toBe(60)
     expect(normaliseDocketMinutes(null)).toBe(60)
+  })
+})
+
+describe('docket refresh setting (#312)', () => {
+  it('defaults to 5 s and clamps stored/hand-edited values to 5–60', () => {
+    expect(DOCKET_REFRESH_DEFAULT_SECONDS).toBe(5)
+    expect(DOCKET_REFRESH_MIN_SECONDS).toBe(5)
+    expect(DOCKET_REFRESH_MAX_SECONDS).toBe(60)
+    expect(clampDocketRefreshSeconds(null)).toBe(5)
+    expect(clampDocketRefreshSeconds(undefined)).toBe(5)
+    expect(clampDocketRefreshSeconds('')).toBe(5)
+    expect(clampDocketRefreshSeconds('abc')).toBe(5)
+    expect(clampDocketRefreshSeconds(3)).toBe(5)
+    expect(clampDocketRefreshSeconds(-10)).toBe(5)
+    expect(clampDocketRefreshSeconds(61)).toBe(60)
+    expect(clampDocketRefreshSeconds(999)).toBe(60)
+    expect(clampDocketRefreshSeconds('10')).toBe(10)
+    expect(clampDocketRefreshSeconds(5)).toBe(5)
+    expect(clampDocketRefreshSeconds(60)).toBe(60)
+  })
+
+  it('validates PUT values: whole seconds 5–60 only', () => {
+    expect(parseDocketRefreshSeconds(5)).toEqual({ ok: true, seconds: 5 })
+    expect(parseDocketRefreshSeconds(60)).toEqual({ ok: true, seconds: 60 })
+    expect(parseDocketRefreshSeconds('10')).toEqual({ ok: true, seconds: 10 })
+    for (const invalid of [4, 61, 5.5, 'abc', '', '4', '61', null, undefined, true]) {
+      const parsed = parseDocketRefreshSeconds(invalid)
+      expect(parsed.ok).toBe(false)
+      if (!parsed.ok) {
+        expect(parsed.error).toContain('BETWEEN 5 AND 60')
+      }
+    }
+  })
+})
+
+describe('docketFreshness (#312)', () => {
+  const NOW = new Date('2026-12-15T12:00:00Z')
+  const health = (sources: unknown[], overrides: Record<string, unknown> = {}) => ({
+    checkedAt: '2026-12-15T11:59:00Z',
+    ok: true,
+    sources,
+    ...overrides,
+  })
+  const tableTracking = (state: string, extra: Record<string, unknown> = {}) => ({
+    name: 'tabletracking',
+    state,
+    lastSuccess: { finishedAt: '2026-12-15T11:56:00Z' },
+    ...extra,
+  })
+
+  it('maps fresh → LIVE with the synced age', () => {
+    const freshness = docketFreshness(health([tableTracking('fresh')]), NOW)
+    expect(freshness).toMatchObject({
+      level: 'LIVE',
+      vendorState: 'fresh',
+      checkedAt: '2026-12-15T11:59:00Z',
+      lastSuccessAt: '2026-12-15T11:56:00Z',
+    })
+    expect(freshness.message).toBe('SYNCED 4 MIN AGO')
+  })
+
+  it('treats running as LIVE (healthy sync in progress)', () => {
+    const freshness = docketFreshness(health([tableTracking('running')]), NOW)
+    expect(freshness.level).toBe('LIVE')
+    expect(freshness.vendorState).toBe('running')
+    expect(freshness.message).toContain('SYNCING')
+  })
+
+  it('maps stale → STALE', () => {
+    const freshness = docketFreshness(health([tableTracking('stale')]), NOW)
+    expect(freshness.level).toBe('STALE')
+    expect(freshness.message).toContain('STALE')
+  })
+
+  it('maps unknown with lastError → STALE, unknown without → UNKNOWN', () => {
+    const unreadable = docketFreshness(
+      health([tableTracking('unknown', { lastError: 'SQL Server unreachable' })]),
+      NOW,
+    )
+    expect(unreadable.level).toBe('STALE')
+    expect(unreadable.message).not.toContain('SQL Server unreachable')
+
+    const neverRun = docketFreshness(health([tableTracking('unknown')]), NOW)
+    expect(neverRun.level).toBe('UNKNOWN')
+  })
+
+  it('maps disabled → SNAPSHOT (mirror only)', () => {
+    const freshness = docketFreshness(health([tableTracking('disabled')]), NOW)
+    expect(freshness.level).toBe('SNAPSHOT')
+    expect(freshness.message).toContain('MIRROR ONLY')
+  })
+
+  it('returns UNKNOWN when tabletracking is missing or health is unavailable', () => {
+    for (const body of [
+      null,
+      undefined,
+      'nope',
+      { ok: true, sources: [] },
+      { ok: true, sources: [{ name: 'raw', state: 'fresh' }] },
+    ]) {
+      const freshness = docketFreshness(body, NOW)
+      expect(freshness.level).toBe('UNKNOWN')
+      expect(freshness.vendorState).toBeNull()
+    }
+  })
+
+  it('never uses top-level ok or another source (raw) as the dockets verdict', () => {
+    // ok: false with a fresh tabletracking row is still LIVE.
+    const okFalse = docketFreshness(
+      health([tableTracking('fresh')], { ok: false }),
+      NOW,
+    )
+    expect(okFalse.level).toBe('LIVE')
+
+    // A stale raw source must not make fresh dockets stale; the reverse too.
+    const staleRaw = docketFreshness(
+      health([
+        { name: 'raw', state: 'stale' },
+        tableTracking('fresh'),
+      ]),
+      NOW,
+    )
+    expect(staleRaw.level).toBe('LIVE')
+    const freshRaw = docketFreshness(
+      health([
+        { name: 'raw', state: 'fresh' },
+        tableTracking('stale'),
+      ]),
+      NOW,
+    )
+    expect(freshRaw.level).toBe('STALE')
+  })
+
+  it('matches the tabletracking row case-insensitively and tolerates PascalCase', () => {
+    const freshness = docketFreshness(
+      {
+        CheckedAt: '2026-12-15T11:59:00Z',
+        Sources: [{ Name: 'TableTracking', State: 'Fresh', LastSuccess: { FinishedAt: '2026-12-15T11:56:00Z' } }],
+      },
+      NOW,
+    )
+    expect(freshness).toMatchObject({
+      level: 'LIVE',
+      vendorState: 'fresh',
+      checkedAt: '2026-12-15T11:59:00Z',
+      lastSuccessAt: '2026-12-15T11:56:00Z',
+    })
+  })
+})
+
+function docket(
+  transactionId: number,
+  opened: string,
+  lines: Partial<KitchenDocket['lines'][number]>[] = [],
+): KitchenDocket {
+  return {
+    transactionId,
+    tableNumber: transactionId,
+    tableName: `Table ${transactionId}`,
+    booking: '',
+    covers: 2,
+    clerk: '7',
+    terminal: 'BAR',
+    opened,
+    lines: lines.map((line, index) => ({
+      detailId: index + 1,
+      addedAt: line.addedAt ?? opened,
+      inventoryCode: line.inventoryCode ?? 'ITEM',
+      description: line.description ?? 'Item',
+      quantity: line.quantity ?? 1,
+      value: 10,
+      seat: null,
+      clerk: null,
+      printGroup: line.printGroup ?? 'GRILL',
+      pluText: '',
+      system: false,
+      instruction: line.instruction ?? false,
+      ...(line.status !== undefined ? { status: line.status } : {}),
+      ...(line.statusAt !== undefined ? { statusAt: line.statusAt } : {}),
+      ...(line.statusByName !== undefined ? { statusByName: line.statusByName } : {}),
+    })),
+  }
+}
+
+describe('wall-clock helpers', () => {
+  it('formats venue-local unzoned wall-clock stamps', () => {
+    const ms = Date.UTC(2026, 5, 1, 0, 30, 5) // June → NZST (UTC+12)
+    expect(wallClockNow('Pacific/Auckland', ms)).toBe('2026-06-01 12:30:05')
+    expect(wallClockNow('UTC', ms)).toBe('2026-06-01 00:30:05')
+  })
+
+  it('differences unzoned stamps without timezone parsing, across midnight/month boundaries', () => {
+    expect(wallClockMinutes('2026-12-31 23:50:00', '2027-01-01 00:05:00')).toBe(15)
+    expect(wallClockMinutes('2026-12-15 17:40:00', '2026-12-15 18:10:00')).toBe(30)
+    expect(wallClockMinutes('', '2026-12-15 18:10')).toBeNull()
+    expect(wallClockMinutes('2026-12-15 18:10', 'nope')).toBeNull()
+    expect(wallClockMinutes('2026-12-15 18:10:00', '2026-12-15 18:05:00')).toBe(-5)
+  })
+})
+
+describe('summariseDockets', () => {
+  it('counts open dockets, lines, items and print groups and sorts oldest-first', () => {
+    const dockets = [
+      docket(20, '2026-12-15 18:00:00', [
+        { printGroup: 'GRILL', addedAt: '2026-12-15 18:00:30' },
+        { description: 'No sauce', quantity: 0, instruction: true, printGroup: 'GRILL' },
+      ]),
+      docket(10, '2026-12-15 17:30:00', [{ printGroup: 'BAR' }]),
+      docket(30, '', [{ addedAt: '2026-12-15 17:45:00', printGroup: 'BAR' }, { addedAt: '2026-12-15 17:50:00' }]),
+    ]
+    const summary = summariseDockets(dockets, '2026-12-15 18:10:00', 2)
+
+    expect(summary.open).toBe(3)
+    expect(summary.lines).toBe(5)
+    expect(summary.oldestMinutes).toBe(40)
+    expect(summary.top.map((t) => t.transactionId)).toEqual([10, 30])
+    expect(summary.top[0].ageMinutes).toBe(40)
+    expect(summary.top[1].ageMinutes).toBe(25) // fallback to earliest line addedAt
+    expect(summary.top[0]).toMatchObject({ lineCount: 1, itemCount: 1 })
+    expect(summary.printGroups).toEqual([
+      { name: 'GRILL', lines: 3 },
+      { name: 'BAR', lines: 2 },
+    ])
+    const newest = summariseDockets(dockets, '2026-12-15 18:10:00').top[2]
+    expect(newest.transactionId).toBe(20)
+    expect(newest.itemCount).toBe(1)
+    expect(newest.lineCount).toBe(2)
+  })
+
+  it('clamps negative ages at 0 and leaves blank/invalid timestamps null (sorted last)', () => {
+    const summary = summariseDockets(
+      [
+        docket(1, '2026-12-15 18:20:00'), // ahead of nowStamp
+        docket(2, ''),
+        docket(3, 'not a time'),
+      ],
+      '2026-12-15 18:10:00',
+    )
+    expect(summary.oldestMinutes).toBe(0)
+    expect(summary.top.map((t) => t.transactionId)).toEqual([1, 2, 3])
+    expect(summary.top[0].ageMinutes).toBe(0)
+    expect(summary.top[1].ageMinutes).toBeNull()
+    expect(summary.top[2].ageMinutes).toBeNull()
+  })
+
+  it('returns null ages for an empty list or bad nowStamp', () => {
+    expect(summariseDockets([], '2026-12-15 18:10:00')).toMatchObject({
+      open: 0,
+      lines: 0,
+      oldestMinutes: null,
+      top: [],
+      printGroups: [],
+    })
+    const badNow = summariseDockets([docket(1, '2026-12-15 18:00:00')], 'invalid')
+    expect(badNow.top[0].ageMinutes).toBeNull()
+  })
+
+  it('handles midnight and year boundaries', () => {
+    const summary = summariseDockets(
+      [docket(1, '2026-12-31 23:50:00')],
+      '2027-01-01 00:05:00',
+    )
+    expect(summary.oldestMinutes).toBe(15)
+  })
+})
+
+describe('formatDocketAge', () => {
+  it('formats minutes and hours, and a dash for null', () => {
+    expect(formatDocketAge(null)).toBe('—')
+    expect(formatDocketAge(-5)).toBe('0 MIN')
+    expect(formatDocketAge(12)).toBe('12 MIN')
+    expect(formatDocketAge(60)).toBe('1H')
+    expect(formatDocketAge(65)).toBe('1H 05M')
+  })
+})
+
+describe('describeDocketsFreshness', () => {
+  it('falls back to LAST FETCHED HH:mm (never LIVE) when freshness fields are absent', () => {
+    const freshness = describeDocketsFreshness(
+      { fetchedAt: '2026-12-15T08:05:00Z', generatedAt: '2026-12-15T08:00:00Z' },
+      'Pacific/Auckland',
+    )
+    expect(freshness).toEqual({
+      kind: 'LAST_FETCHED',
+      label: 'LAST FETCHED 21:05',
+      warning: false,
+    })
+    expect(freshness.label).not.toContain('LIVE')
+    expect(
+      describeDocketsFreshness({ generatedAt: '2026-12-15T08:05:00Z' }, 'UTC'),
+    ).toEqual({ kind: 'LAST_FETCHED', label: 'LAST FETCHED 08:05', warning: false })
+    expect(describeDocketsFreshness({ generatedAt: '' })).toEqual({
+      kind: 'LAST_FETCHED',
+      label: 'LAST FETCHED —',
+      warning: false,
+    })
+  })
+
+  it('maps the #312 freshness marker levels to LIVE / SNAPSHOT / STALE / UNKNOWN badges', () => {
+    const marker = (level: string, extra: Record<string, unknown> = {}) => ({
+      freshness: {
+        level,
+        vendorState: 'fresh',
+        checkedAt: '2026-12-15T11:59:00Z',
+        lastSuccessAt: '2026-12-15T11:56:00Z',
+        message: 'SYNCED 4 MIN AGO',
+        ...extra,
+      },
+      fetchedAt: '2026-12-15T11:59:00Z',
+    })
+    expect(describeDocketsFreshness(marker('LIVE'))).toEqual({
+      kind: 'LIVE',
+      label: 'LIVE',
+      warning: false,
+    })
+    expect(describeDocketsFreshness(marker('SNAPSHOT'))).toEqual({
+      kind: 'SNAPSHOT',
+      label: 'SNAPSHOT',
+      warning: true,
+    })
+    expect(describeDocketsFreshness(marker('STALE'))).toEqual({
+      kind: 'STALE',
+      label: 'STALE',
+      warning: true,
+    })
+    expect(describeDocketsFreshness(marker('UNKNOWN'))).toEqual({
+      kind: 'UNKNOWN',
+      label: 'UNKNOWN',
+      warning: true,
+    })
+    // Unreadable marker object is still never treated as live.
+    expect(describeDocketsFreshness({ freshness: {} })).toEqual({
+      kind: 'UNKNOWN',
+      label: 'UNKNOWN',
+      warning: true,
+    })
+  })
+
+  it('still tolerates legacy string/shape freshness values', () => {
+    expect(describeDocketsFreshness({ freshness: 'live' })).toEqual({
+      kind: 'LIVE',
+      label: 'LIVE',
+      warning: false,
+    })
+    expect(describeDocketsFreshness({ freshness: { mode: 'stale' } })).toEqual({
+      kind: 'STALE',
+      label: 'STALE',
+      warning: true,
+    })
+    expect(describeDocketsFreshness({ freshness: 'nonsense', generatedAt: '' })).toEqual({
+      kind: 'LAST_FETCHED',
+      label: 'LAST FETCHED —',
+      warning: false,
+    })
+  })
+})
+
+describe('paid dockets parsing + normalisation (#396)', () => {
+  it('parses the camelCase envelope, receipt and lines into straight tickets', () => {
+    const page = parsePaidDocketsPage({
+      page: 1,
+      pageSize: 100,
+      total: 1,
+      totalPages: 1,
+      hasMore: false,
+      clearedBefore: '2026-12-16T09:00:00.123',
+      includeCleared: false,
+      source: 'sqlserver',
+      rows: [
+        {
+          transactionNumber: 123456789012,
+          receiptNumber: 12,
+          tableNumber: 0,
+          receiptDateTime: '2026-12-16T09:05:00',
+          saleTotal: 12.5,
+          saleCompleted: '2026-12-16T09:06:00',
+          opened: '2026-12-16T09:03:00',
+          clerkName: 'JANE',
+          terminalName: 'REG 1',
+          adultCovers: 0,
+          childCovers: 0,
+          lines: [
+            {
+              transactionNumber: 123456789012,
+              lineCounter: 1,
+              inventoryCode: 'COFFEE',
+              description: 'FLAT WHITE',
+              quantity: 2,
+              salesInc: 12,
+              printGroupDescription: 'DRINKS',
+              soldDateTime: '2026-12-16T09:04:30',
+              stringValue: 'M',
+            },
+            {
+              lineCounter: 2,
+              inventoryCode: 'COFFEE',
+              description: 'FLAT WHITE',
+              quantity: -1,
+              salesInc: -6,
+              printGroupDescription: 'DRINKS',
+            },
+          ],
+        },
+      ],
+    })
+
+    expect(page.clearedBefore).toBe('2026-12-16 09:00:00')
+    expect(page.hasMore).toBe(false)
+    expect(page.total).toBe(1)
+    expect(page.rows).toHaveLength(1)
+    const receipt = page.rows[0]
+    expect(receipt).toMatchObject({
+      transactionId: 123456789012,
+      transactionKey: '123456789012',
+      source: 'STRAIGHT',
+      tableNumber: 0,
+      receiptNumber: 12,
+      covers: 0,
+      clerk: 'JANE',
+      terminal: 'REG 1',
+      opened: '2026-12-16 09:03:00',
+      saleCompleted: '2026-12-16 09:06:00',
+      hiddenReversals: 1,
+    })
+    expect(receipt.lines).toHaveLength(1)
+    expect(receipt.lines[0]).toMatchObject({
+      detailId: 1,
+      lineKey: '1',
+      addedAt: '2026-12-16 09:04:30',
+      inventoryCode: 'COFFEE',
+      description: 'FLAT WHITE',
+      quantity: 2,
+      value: 12,
+      printGroup: 'DRINKS',
+      pluText: 'M',
+      instruction: false,
+    })
+    expect(parsePaidDockets({ rows: [] })).toEqual([])
+  })
+
+  it('tolerates PascalCase fields and falls back to receipt/line timestamps', () => {
+    const receipt = parsePaidReceipt({
+      TransactionNumber: '9223372036854775807',
+      ReceiptNumber: 7,
+      TableNumber: 0,
+      ReceiptDateTime: '2026-12-16T10:15:00',
+      SaleTotal: 6,
+      SaleCompleted: '2026-12-16T10:16:00',
+      ClerkNumber: 3,
+      RegisterId: 2,
+      Lines: [
+        {
+          LineCounter: 4,
+          InventoryCode: 'TEA',
+          Description: 'TEA',
+          Quantity: 1,
+          SalesInc: 6,
+          PrintGroupDescription: 'DRINKS',
+        },
+      ],
+    })
+
+    expect(receipt).toMatchObject({
+      transactionId: 9223372036854775807,
+      transactionKey: '9223372036854775807',
+      source: 'STRAIGHT',
+      receiptNumber: 7,
+      clerk: '3',
+      terminal: '2',
+      opened: '2026-12-16 10:15:00',
+      saleCompleted: '2026-12-16 10:16:00',
+    })
+    expect(receipt?.lines[0]).toMatchObject({
+      lineKey: '4',
+      detailId: 4,
+      addedAt: '2026-12-16 10:15:00',
+      printGroup: 'DRINKS',
+    })
+  })
+
+  it('drops refunds, negative-qty-only receipts and receipts with no lines', () => {
+    const rows = parsePaidDocketsPage({
+      rows: [
+        {
+          transactionNumber: 1,
+          saleTotal: -5,
+          lines: [{ lineCounter: 1, inventoryCode: 'COFFEE', description: 'COFFEE', quantity: 1 }],
+        },
+        {
+          transactionNumber: 2,
+          lines: [{ lineCounter: 1, inventoryCode: 'COFFEE', description: 'COFFEE', quantity: -1 }],
+        },
+        { transactionNumber: 3, lines: [] },
+        { transactionNumber: 4 },
+        { transactionNumber: 5, lines: [{ lineCounter: 1, inventoryCode: 'TEA', description: 'TEA', quantity: 1 }] },
+      ],
+    }).rows
+    expect(rows.map((row) => row.transactionKey)).toEqual(['5'])
+  })
+
+  it('handles bare arrays and malformed payloads tolerantly', () => {
+    const rows = parsePaidDockets([
+      { transactionNumber: 10, lines: [{ lineCounter: 1, description: 'COFFEE', quantity: 1 }] },
+      null,
+      'nope',
+      { lines: [] },
+    ])
+    expect(rows).toHaveLength(1)
+    expect(rows[0].transactionKey).toBe('10')
+    expect(parsePaidDocketsPage(null)).toMatchObject({
+      rows: [],
+      clearedBefore: null,
+      page: 1,
+      hasMore: false,
+    })
+    expect(parsePaidDocketsPage('nope').rows).toEqual([])
+  })
+
+  it('infers hasMore/total metadata when the envelope omits it', () => {
+    const page = parsePaidDocketsPage({
+      rows: [
+        { transactionNumber: 1, lines: [{ lineCounter: 1, description: 'A', quantity: 1 }] },
+        { transactionNumber: 2, lines: [{ lineCounter: 1, description: 'B', quantity: 1 }] },
+      ],
+    })
+    expect(page.total).toBe(2)
+    expect(page.pageSize).toBe(2)
+    expect(page.hasMore).toBe(false)
+  })
+
+  it('normalises wall-clock stamps without timezone parsing', () => {
+    expect(normaliseWallClock('2026-12-16T09:05:00.123')).toBe('2026-12-16 09:05:00')
+    expect(normaliseWallClock('2026-12-16 09:05')).toBe('2026-12-16 09:05:00')
+    expect(normaliseWallClock('')).toBe('')
+    expect(normaliseWallClock(null)).toBe('')
+    expect(normaliseWallClock('not a time')).toBe('not a time')
+  })
+})
+
+describe('paid docket window + ticket helpers (#396)', () => {
+  it('caps ALL LINES for paid receipts to a rolling 24 h', () => {
+    expect(STRAIGHT_DOCKET_ALL_LINES_HOURS).toBe(24)
+    const now = Date.UTC(2026, 11, 16, 12, 0, 0)
+    expect(paidDocketWindow(now, 'UTC', 60)).toEqual({
+      from: '2026-12-16 11:00',
+      to: '2026-12-16 12:00',
+    })
+    expect(paidDocketWindow(now, 'UTC', 0)).toEqual({
+      from: '2026-12-15 12:00',
+      to: '2026-12-16 12:00',
+    })
+    // Open-table dockets keep from: null for ALL LINES.
+    expect(docketWindow(now, 'UTC', 0)).toEqual({ from: null, to: '2026-12-16 12:00' })
+  })
+
+  it('labels straight / table-0 tickets COUNTER / TAKEAWAY and leaves open tables alone', () => {
+    expect(STRAIGHT_DOCKET_LABEL).toBe('COUNTER / TAKEAWAY')
+    expect(
+      docketTicketLabel({ source: 'STRAIGHT', tableNumber: 0, tableName: 'x', booking: 'y' }),
+    ).toBe('COUNTER / TAKEAWAY')
+    expect(
+      docketTicketLabel({ source: undefined, tableNumber: 0, tableName: '', booking: '' }),
+    ).toBe('COUNTER / TAKEAWAY')
+    expect(
+      docketTicketLabel({ source: 'OPEN_TABLE', tableNumber: 12, tableName: 'Table 12', booking: 'SMITH' }),
+    ).toBe('SMITH')
+    expect(
+      docketTicketLabel({ source: 'OPEN_TABLE', tableNumber: 12, tableName: 'Table 12', booking: '' }),
+    ).toBe('Table 12')
+    expect(
+      docketTicketLabel({ source: 'OPEN_TABLE', tableNumber: 3, tableName: '', booking: '' }),
+    ).toBe('TABLE 3')
+  })
+
+  it('treats table-0 legacy payloads as straight and derives state keys', () => {
+    expect(docketSourceOf({ source: 'STRAIGHT' })).toBe('STRAIGHT')
+    expect(docketSourceOf({ source: 'OPEN_TABLE', tableNumber: 0 })).toBe('OPEN_TABLE')
+    expect(docketSourceOf({ tableNumber: 0 })).toBe('STRAIGHT')
+    expect(docketSourceOf({ tableNumber: 9 })).toBe('OPEN_TABLE')
+    expect(docketTransactionKey({ transactionId: 9001 })).toBe('9001')
+    expect(docketTransactionKey({ transactionId: 1, transactionKey: ' 9223372036854775807 ' })).toBe(
+      '9223372036854775807',
+    )
+    expect(docketLineKey({ detailId: 3 })).toBe('3')
+    expect(docketLineKey({ detailId: 3, lineKey: ' 7 ' })).toBe('7')
+    expect(docketStateKey('STRAIGHT', '501', '2')).toBe('STRAIGHT:501:2')
+  })
+
+  function ticket(lines: Partial<KitchenDocket['lines'][number]>[]): KitchenDocket {
+    return docket(1, '2026-12-16 10:00:00', lines)
+  }
+
+  it('hides a straight ticket once every dish line is SERVED (instructions ignored)', () => {
+    expect(
+      shouldHideStraightDocket(
+        ticket([
+          { status: 'SERVED' },
+          { instruction: true, quantity: 0, status: 'PENDING' },
+        ]),
+      ),
+    ).toBe(true)
+    expect(
+      shouldHideStraightDocket(ticket([{ status: 'READY' }])),
+    ).toBe(false)
+    expect(shouldHideStraightDocket(ticket([]))).toBe(true)
+    expect(shouldHideStraightDocket(ticket([{ instruction: true, quantity: 0 }]))).toBe(true)
+    expect(isDocketTicketDone(ticket([{ status: 'SERVED' }]))).toBe(true)
+    expect(isDocketTicketDone(ticket([{ status: 'SERVED' }, { status: 'READY' }]))).toBe(false)
+    expect(isDocketTicketDone(ticket([]))).toBe(false)
+  })
+
+  it('filters tickets by ALL/OPEN/DONE and by station with UNSTATIONED', () => {
+    const done = ticket([{ status: 'SERVED', printGroup: 'GRILL' }])
+    const open = ticket([{ status: 'COOKING', printGroup: 'BAR' }])
+    const blank = ticket([{ status: 'PENDING', printGroup: '  ' }])
+    expect(matchesDocketTicketFilter(done, 'ALL')).toBe(true)
+    expect(matchesDocketTicketFilter(done, 'DONE')).toBe(true)
+    expect(matchesDocketTicketFilter(done, 'OPEN')).toBe(false)
+    expect(matchesDocketTicketFilter(open, 'OPEN')).toBe(true)
+
+    expect(docketStations([done, open, blank])).toEqual([
+      { value: DOCKET_ALL_STATIONS, label: 'ALL STATIONS' },
+      { value: 'BAR', label: 'BAR' },
+      { value: 'GRILL', label: 'GRILL' },
+      { value: DOCKET_UNSTATIONED, label: 'UNSTATIONED' },
+    ])
+    expect(docketMatchesStation(open, 'bar')).toBe(true)
+    expect(docketMatchesStation(open, DOCKET_UNSTATIONED)).toBe(false)
+    expect(docketMatchesStation(blank, DOCKET_UNSTATIONED)).toBe(true)
+    expect(docketMatchesStation(open, DOCKET_ALL_STATIONS)).toBe(true)
+  })
+})
+
+describe('paid receipt locationNumber (#443)', () => {
+  const receipt = {
+    transactionNumber: 501,
+    saleCompleted: '2026-12-15 12:00:00',
+    receiptNumber: 12,
+    locationNumber: 2,
+    lines: [{ description: 'Coffee', quantity: 1, salesInc: 6, lineCounter: 1 }],
+  }
+
+  it('reads Receipt.LocationNumber camelCase and PascalCase into a number or null', () => {
+    expect(parsePaidReceipt(receipt)?.locationNumber).toBe(2)
+    expect(
+      parsePaidReceipt({
+        TransactionNumber: 502,
+        SaleCompleted: '2026-12-15 12:00:00',
+        LocationNumber: '1',
+        Lines: [{ Description: 'Tea', Quantity: 1, SalesInc: 4, LineCounter: 1 }],
+      })?.locationNumber,
+    ).toBe(1)
+    expect(
+      parsePaidReceipt({
+        transactionNumber: 503,
+        saleCompleted: '2026-12-15 12:00:00',
+        lines: [{ description: 'Water', quantity: 1, salesInc: 3, lineCounter: 1 }],
+      })?.locationNumber,
+    ).toBeNull()
   })
 })

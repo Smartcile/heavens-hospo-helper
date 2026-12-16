@@ -1,14 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerMayManageEvents } from '@/lib/worker-event-access'
 import { buildEventData, eventInclude, logEventEvent } from '@/lib/events.server'
+import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import { findSetupForVenue } from '@/lib/floorplan-scope.server'
+import { isEventOccupying } from '@/lib/room-occupancy'
+import { guardRoomOccupancy } from '@/lib/room-occupancy.server'
+import { resolveChangedEventCustomer } from '@/lib/customer-link.server'
 
 type Params = { params: { id: string } }
 
 /** GET /api/worker/events/[id] — one event for the worker's venue. */
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.events.manage')
+  if (guardDenied) return guardDenied
   if (!(await workerMayManageEvents(session))) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }
@@ -24,19 +32,123 @@ export async function GET(_req: NextRequest, { params }: Params) {
 /** PUT /api/worker/events/[id] — edit an event for the worker's venue. */
 export async function PUT(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.events.manage')
+  if (guardDenied) return guardDenied
   if (!(await workerMayManageEvents(session))) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }
 
   const existing = await prisma.event.findFirst({
     where: { id: params.id, venueId: session!.venueId, deletedAt: null },
-    select: { id: true, status: true },
+    select: {
+      id: true,
+      status: true,
+      venueId: true,
+      areaId: true,
+      setupId: true,
+      eventDate: true,
+      startTime: true,
+      endTime: true,
+      bookingId: true,
+      contactName: true,
+      contactEmail: true,
+      contactPhone: true,
+      customerId: true,
+      setup: { select: { areaId: true } },
+    },
   })
   if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const { data, error } = buildEventData(body)
   if (error) return NextResponse.json({ error }, { status: 400 })
+
+  // Customer link (#119): an explicit id must belong to this venue and skips
+  // resolution; otherwise only a genuine contact change re-resolves, so a
+  // post-UNLINK / unchanged save never relinks and a resolver failure keeps
+  // the existing link.
+  if (body.customerId !== undefined) {
+    if (typeof data.customerId === 'string' && data.customerId) {
+      const customer = await prisma.customer.findFirst({
+        where: { id: data.customerId, venueId: existing.venueId, deletedAt: null },
+        select: { id: true },
+      })
+      if (!customer) return NextResponse.json({ error: 'UNKNOWN CUSTOMER' }, { status: 404 })
+    }
+  } else {
+    const link = await resolveChangedEventCustomer(existing.venueId, existing, {
+      contactName: data.contactName !== undefined ? (data.contactName as string | null) : undefined,
+      contactEmail: data.contactEmail !== undefined ? (data.contactEmail as string | null) : undefined,
+      contactPhone: data.contactPhone !== undefined ? (data.contactPhone as string | null) : undefined,
+    })
+    if (link.customerId !== undefined) data.customerId = link.customerId
+  }
+
+  if (typeof data.areaId === 'string' && data.areaId) {
+    if (!(await areaVisibleToVenue(data.areaId, existing.venueId))) {
+      return NextResponse.json({ error: 'UNKNOWN ROOM' }, { status: 400 })
+    }
+  }
+
+  // Occupancy (#305) — same effective-change trigger as the admin PUT (a
+  // builder save always sends every field, so presence alone must not
+  // re-check), but workers never override (allowOverride false).
+  const nextStatus = typeof data.status === 'string' ? data.status : existing.status
+  const nextDateKey =
+    data.eventDate instanceof Date
+      ? data.eventDate.toISOString().slice(0, 10)
+      : existing.eventDate.toISOString().slice(0, 10)
+  const nextStart =
+    body.startTime !== undefined
+      ? data.startTime == null ? null : String(data.startTime)
+      : existing.startTime
+  const nextEnd =
+    body.endTime !== undefined
+      ? data.endTime == null ? null : String(data.endTime)
+      : existing.endTime
+  const nextAreaId =
+    data.areaId !== undefined ? (data.areaId as string | null) : existing.areaId
+  // #318: the effective layout is resolved against the worker venue — the
+  // body's choice, else the event's current one. A foreign layout never
+  // contributes a room, and a body that names one is refused before any write.
+  const nextSetupId =
+    data.setupId !== undefined ? (data.setupId as string | null) : existing.setupId
+  let nextSetupAreaId: string | null = null
+  if (nextSetupId) {
+    const setup = await findSetupForVenue(nextSetupId, existing.venueId)
+    if (data.setupId !== undefined && !setup) {
+      return NextResponse.json({ error: 'UNKNOWN LAYOUT' }, { status: 404 })
+    }
+    nextSetupAreaId = setup?.areaId ?? null
+  }
+  const existingEffectiveAreaId = existing.areaId ?? existing.setup?.areaId ?? null
+  const nextEffectiveAreaId = nextAreaId ?? nextSetupAreaId
+  const roomOrTimeChanged =
+    nextDateKey !== existing.eventDate.toISOString().slice(0, 10) ||
+    nextStart !== existing.startTime ||
+    nextEnd !== existing.endTime ||
+    nextEffectiveAreaId !== existingEffectiveAreaId
+  const becameOccupying = !isEventOccupying(existing.status) && isEventOccupying(nextStatus)
+  if (
+    (roomOrTimeChanged || becameOccupying) &&
+    isEventOccupying(nextStatus) &&
+    nextEffectiveAreaId
+  ) {
+    const guard = await guardRoomOccupancy({
+      areaId: nextEffectiveAreaId,
+      actingVenueId: existing.venueId,
+      dateKey: nextDateKey,
+      startTime: nextStart,
+      endTime: nextEnd,
+      exclude: {
+        eventIds: [existing.id],
+        bookingIds: existing.bookingId ? [existing.bookingId] : [],
+      },
+      role: session!.role,
+      allowOverride: false,
+    })
+    if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+  }
 
   const event = await prisma.event.update({
     where: { id: params.id },

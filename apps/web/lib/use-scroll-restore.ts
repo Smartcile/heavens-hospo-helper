@@ -5,9 +5,10 @@
 // The page keeps its previous payload mounted while a save re-fetches, so the
 // only thing that can move is the scroll position when rows change height.
 // `captureScroll` snapshots the window scroll + every `[data-scroll-key]`
-// container; `restoreScroll` puts them back on the next animation frame. The
-// guard skips the window scroll when the user has scrolled since the snapshot
-// (an intentional scroll must never be reverted).
+// container (both vertical and horizontal offsets); `restoreScroll` puts them
+// back on the next animation frame. The guard skips any offset when the user
+// has scrolled since the snapshot (an intentional scroll must never be
+// reverted).
 
 import { useCallback, useRef } from 'react'
 
@@ -16,6 +17,8 @@ export const SCROLL_GUARD_PX = 8
 export interface ScrollSnapshot {
   windowY: number
   elements: Record<string, number>
+  /** Horizontal offsets per keyed container; absent on pre-#447 snapshots. */
+  elementsLeft?: Record<string, number>
 }
 
 type ScrollRoot = Document | HTMLElement
@@ -33,11 +36,14 @@ function readWindowY(root: ScrollRoot): number {
 /** Snapshot the window scroll and every keyed scroll container under `root`. */
 export function captureScroll(root: ScrollRoot = document): ScrollSnapshot {
   const elements: Record<string, number> = {}
+  const elementsLeft: Record<string, number> = {}
   root.querySelectorAll<HTMLElement>('[data-scroll-key]').forEach((el) => {
     const key = el.dataset.scrollKey
-    if (key) elements[key] = el.scrollTop
+    if (!key) return
+    elements[key] = el.scrollTop
+    elementsLeft[key] = el.scrollLeft
   })
-  return { windowY: readWindowY(root), elements }
+  return { windowY: readWindowY(root), elements, elementsLeft }
 }
 
 /**
@@ -54,11 +60,18 @@ export function restoreScroll(
   if (win && snapshot.windowY > 0 && Math.abs(win.scrollY - snapshot.windowY) <= guardPx) {
     win.scrollTo(0, snapshot.windowY)
   }
+  const left = snapshot.elementsLeft
   root.querySelectorAll<HTMLElement>('[data-scroll-key]').forEach((el) => {
     const key = el.dataset.scrollKey
-    if (!key || !(key in snapshot.elements)) return
-    const target = snapshot.elements[key]
-    if (target > 0 && Math.abs(el.scrollTop - target) <= guardPx) el.scrollTop = target
+    if (!key) return
+    if (key in snapshot.elements) {
+      const target = snapshot.elements[key]
+      if (target > 0 && Math.abs(el.scrollTop - target) <= guardPx) el.scrollTop = target
+    }
+    if (left && key in left) {
+      const targetLeft = left[key]
+      if (targetLeft > 0 && Math.abs(el.scrollLeft - targetLeft) <= guardPx) el.scrollLeft = targetLeft
+    }
   })
 }
 

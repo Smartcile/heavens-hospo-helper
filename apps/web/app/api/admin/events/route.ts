@@ -4,6 +4,13 @@ import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { EVENT_STATUS_VALUES, buildEventData, eventInclude } from '@/lib/events.server'
+import { areaVisibleToVenue } from '@/lib/area-scope.server'
+import { findSetupForVenue, type VenueSetup } from '@/lib/floorplan-scope.server'
+import { isEventOccupying } from '@/lib/room-occupancy'
+import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { resolveEventCustomerId } from '@/lib/customer-link.server'
 
 /** GET /api/admin/events — list events for a venue, optionally date/status filtered. */
 export async function GET(req: NextRequest) {
@@ -62,22 +69,101 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
-  const venueId = typeof body.venueId === 'string' ? body.venueId : undefined
-  const scopedVenueId = session.user.role === 'MANAGER' ? session.user.venueId : venueId
-  if (!scopedVenueId) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
+  const scoped = requireScopedVenueId(
+    session,
+    req,
+    typeof body.venueId === 'string' ? body.venueId : null,
+  )
+  if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+  const scopedVenueId = scoped.venueId
 
   const { data, error } = buildEventData(body)
   if (error) return NextResponse.json({ error }, { status: 400 })
   if (!data.name) return NextResponse.json({ error: 'Name is required' }, { status: 400 })
   if (!data.eventDate) return NextResponse.json({ error: 'Event date is required' }, { status: 400 })
 
+  if (typeof data.areaId === 'string' && data.areaId) {
+    if (!(await areaVisibleToVenue(data.areaId, scopedVenueId))) {
+      return NextResponse.json({ error: 'UNKNOWN ROOM' }, { status: 400 })
+    }
+  }
+
+  // #318: the chosen layout must belong to this venue or to a room explicitly
+  // shared into it — a foreign layout would seat the event on another venue's
+  // tables.
+  let chosenSetup: VenueSetup | null = null
+  if (typeof data.setupId === 'string' && data.setupId) {
+    chosenSetup = await findSetupForVenue(data.setupId, scopedVenueId)
+    if (!chosenSetup) return NextResponse.json({ error: 'UNKNOWN LAYOUT' }, { status: 404 })
+  }
+
+  // Occupancy (#305): a room resolves from the explicit area or the chosen
+  // setup. DRAFT/no-room creation stays free; a CONFIRMED create checks. The
+  // check runs before any write.
+  let resolvedAreaId = typeof data.areaId === 'string' ? data.areaId : null
+  if (!resolvedAreaId && chosenSetup) {
+    resolvedAreaId = chosenSetup.areaId
+  }
+
+  let occupancyStamps: OccupancyStamps | null = null
+  let occupancyAreaName: string | null = null
+  if (
+    resolvedAreaId &&
+    typeof data.status === 'string' &&
+    isEventOccupying(data.status)
+  ) {
+    const guard = await guardRoomOccupancy({
+      areaId: resolvedAreaId,
+      actingVenueId: scoped.venueId,
+      dateKey: (data.eventDate as Date).toISOString().slice(0, 10),
+      startTime: data.startTime == null ? null : String(data.startTime),
+      endTime: data.endTime == null ? null : String(data.endTime),
+      role: session.user.role,
+      actorId: session.user.id,
+      actorName: session.user.name ?? null,
+      reason: body.occupancyOverrideReason,
+    })
+    if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+    occupancyStamps = guard.stamps
+    occupancyAreaName = guard.areaName
+  }
+
+  // Customer link (#119): an explicit id must belong to this venue and skips
+  // resolution; otherwise resolve best-effort from the event's contact fields.
+  if (body.customerId !== undefined) {
+    if (typeof data.customerId === 'string' && data.customerId) {
+      const customer = await prisma.customer.findFirst({
+        where: { id: data.customerId, venueId: scopedVenueId, deletedAt: null },
+        select: { id: true },
+      })
+      if (!customer) return NextResponse.json({ error: 'UNKNOWN CUSTOMER' }, { status: 404 })
+    }
+  } else {
+    const customerId = await resolveEventCustomerId(scopedVenueId, {
+      contactName: typeof data.contactName === 'string' ? data.contactName : null,
+      contactEmail: typeof data.contactEmail === 'string' ? data.contactEmail : null,
+      contactPhone: typeof data.contactPhone === 'string' ? data.contactPhone : null,
+    })
+    data.customerId = customerId
+  }
+
+  const history: Array<{ at: string; type: string; note: string }> = [
+    { at: new Date().toISOString(), type: 'CREATED', note: 'EVENT CREATED' },
+  ]
+  if (occupancyStamps) {
+    history.push({
+      at: occupancyStamps.occupancyOverrideAt.toISOString(),
+      type: 'OCCUPANCY_OVERRIDE',
+      note: `ROOM OVERRIDE — ${occupancyAreaName ?? resolvedAreaId ?? ''} · ${occupancyStamps.occupancyOverrideReason}`,
+    })
+  }
+
   const event = await prisma.event.create({
     data: {
       ...(data as Prisma.EventUncheckedCreateInput),
+      ...(occupancyStamps ?? {}),
       venueId: scopedVenueId,
-      history: [
-        { at: new Date().toISOString(), type: 'CREATED', note: 'EVENT CREATED' },
-      ] as Prisma.InputJsonValue,
+      history: history as Prisma.InputJsonValue,
     },
     include: eventInclude,
   })

@@ -2,6 +2,9 @@ import { describe, it, expect } from 'vitest'
 import {
   PRODUCT_REFERENCE_DEFAULT_COLUMNS,
   formatEquipment,
+  formatRecipeBuild,
+  formatRecipeQty,
+  formatSizePrices,
   sanitiseColumns,
   sanitiseCells,
   formatMoney,
@@ -69,6 +72,13 @@ describe('sanitiseColumns', () => {
     expect(sanitiseColumns('nope')).toEqual([])
     expect(sanitiseColumns(null)).toEqual([])
   })
+
+  it('ships the recipe-build and size-price columns by default', () => {
+    const cols = sanitiseColumns(PRODUCT_REFERENCE_DEFAULT_COLUMNS)
+    expect(cols.find((c) => c.key === 'build')).toMatchObject({ label: 'RECIPE BUILD', menuField: 'BUILD' })
+    expect(cols.find((c) => c.key === 'sizes')).toMatchObject({ label: 'PRICE BY SIZE', menuField: 'SIZES' })
+    expect(cols.every((c) => isDerivedColumn(c) || c.type === 'MENU_ITEM')).toBe(true)
+  })
 })
 
 describe('sanitiseCells', () => {
@@ -104,6 +114,19 @@ describe('menuFieldValue / displayCellText', () => {
     expect(menuFieldValue(wine, 'DESCRIPTION')).toBe('Crisp, citrus-led.')
     expect(menuFieldValue(wine, 'DIETARY')).toBe('SULPHITES')
     expect(menuFieldValue(null, 'PRICE')).toBeNull()
+  })
+
+  it('reads the recipe build and the price-by-size lines from the product', () => {
+    const burger: ReferenceMenuItem = {
+      ...wine,
+      build: 'BEEF BURGER\n1.5 KILOGRAM BEEF MINCE',
+      sizes: 'GLASS $12.00\nBOTTLE $48.00',
+    }
+    expect(menuFieldValue(burger, 'BUILD')).toBe('BEEF BURGER\n1.5 KILOGRAM BEEF MINCE')
+    expect(menuFieldValue(burger, 'SIZES')).toBe('GLASS $12.00\nBOTTLE $48.00')
+    // A product with no recipe / no sizes renders a blank derived cell.
+    expect(menuFieldValue(wine, 'BUILD')).toBeNull()
+    expect(menuFieldValue(wine, 'SIZES')).toBeNull()
   })
 
   it('resolves the item column from the linked product', () => {
@@ -143,6 +166,68 @@ describe('formatEquipment', () => {
   it('returns null for empty or nameless links', () => {
     expect(formatEquipment([])).toBeNull()
     expect(formatEquipment([{ name: '' }])).toBeNull()
+  })
+})
+
+describe('formatRecipeBuild', () => {
+  it('lists the recipe name then each direct line, trimming trailing zeros', () => {
+    expect(
+      formatRecipeBuild({
+        name: 'BEEF BURGER',
+        lineItems: [
+          { qty: 1.5, uom: { name: 'KILOGRAM' }, inventoryItem: { name: 'BEEF MINCE' } },
+          { qty: 2, uom: { name: 'EACH' }, inventoryItem: { name: 'BRIOCHE BUN' } },
+        ],
+      }),
+    ).toBe('BEEF BURGER\n1.5 KILOGRAM BEEF MINCE\n2 EACH BRIOCHE BUN')
+  })
+
+  it('keeps a sub-recipe as one line and brackets its note', () => {
+    expect(
+      formatRecipeBuild({
+        name: 'CHICKEN STACK',
+        lineItems: [
+          { qty: 0.25, uom: { name: 'LITRE' }, childRecipe: { name: 'AIOLI' }, notes: 'house-made' },
+          { qty: 1, uom: null, ingredientReference: { name: 'SALT' } },
+        ],
+      }),
+    ).toBe('CHICKEN STACK\n0.25 LITRE AIOLI (house-made)\n1 SALT')
+  })
+
+  it('skips a line with no target, and returns null without a recipe', () => {
+    expect(formatRecipeBuild({ name: 'PLAIN', lineItems: [{ qty: 1 }] })).toBe('PLAIN')
+    expect(formatRecipeBuild(null)).toBeNull()
+    expect(formatRecipeBuild(undefined)).toBeNull()
+  })
+
+  it('formats quantities without float noise', () => {
+    expect(formatRecipeQty(2)).toBe('2')
+    expect(formatRecipeQty(1.5)).toBe('1.5')
+    expect(formatRecipeQty(0.1 + 0.2)).toBe('0.3')
+    expect(formatRecipeQty(Number.NaN)).toBe('')
+  })
+})
+
+describe('formatSizePrices', () => {
+  it('lists every size with its price, one per line', () => {
+    expect(
+      formatSizePrices([
+        { name: 'GLASS', price: 12 },
+        { name: 'BOTTLE', price: 48 },
+      ]),
+    ).toBe('GLASS $12.00\nBOTTLE $48.00')
+  })
+
+  it('tolerates a junk price and uppercases the label', () => {
+    expect(formatSizePrices([{ name: 's', price: '9.5' }, { name: 'M', price: 'nope' }])).toBe(
+      'S $9.50\nM $0.00',
+    )
+  })
+
+  it('returns null when there are no sizes — never the base price', () => {
+    expect(formatSizePrices(null)).toBeNull()
+    expect(formatSizePrices([])).toBeNull()
+    expect(formatSizePrices('nope')).toBeNull()
   })
 })
 

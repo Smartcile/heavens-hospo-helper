@@ -3,7 +3,10 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { cleanNoticeAudiences, noticeAppliesTo, type NoticeAudienceKind } from '@/lib/notice-audience'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -16,11 +19,22 @@ export async function GET(req: NextRequest) {
   const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId || undefined
 
   const notices = await prisma.notice.findMany({
-    where: { deletedAt: null, ...(venueScope ? { venueId: venueScope } : {}) },
+    where: { deletedAt: null, staffEventId: null, ...(venueScope ? { venueId: venueScope } : {}) },
     include: {
       department: { select: { id: true, name: true } },
       venue: { select: { id: true, name: true } },
       audiences: { select: { kind: true, targetId: true } },
+      recipients: { select: { staffId: true } },
+      calendarNotification: {
+        select: {
+          id: true,
+          kind: true,
+          visibility: true,
+          startsAt: true,
+          endsAt: true,
+          recurrenceRule: true,
+        },
+      },
       _count: { select: { acks: true } },
     },
     orderBy: [{ pinned: 'desc' }, { createdAt: 'desc' }],
@@ -28,8 +42,9 @@ export async function GET(req: NextRequest) {
 
   // How many staff each notice applies to (for "x of y acknowledged").
   const staff = await prisma.staff.findMany({
-    where: { deletedAt: null, isActive: true, ...(venueScope ? { venueId: venueScope } : {}) },
+    where: { deletedAt: null, isActive: true, ...operationalStaffWhere(), ...(venueScope ? { venueId: venueScope } : {}) },
     select: {
+      id: true,
       venueId: true,
       departmentId: true,
       sections: { select: { sectionId: true } },
@@ -40,13 +55,19 @@ export async function GET(req: NextRequest) {
     venueId: string
     departmentId: string | null
     audiences: { kind: string; targetId: string }[]
+    recipients: { staffId: string }[]
   }) =>
     staff.filter(
       (s) =>
         s.venueId === n.venueId &&
         noticeAppliesTo(
-          { departmentId: n.departmentId, audiences: n.audiences.map((a) => ({ kind: a.kind as NoticeAudienceKind, targetId: a.targetId })) },
           {
+            departmentId: n.departmentId,
+            audiences: n.audiences.map((a) => ({ kind: a.kind as NoticeAudienceKind, targetId: a.targetId })),
+            recipientIds: n.recipients.map((r) => r.staffId),
+          },
+          {
+            staffId: s.id,
             departmentId: s.departmentId,
             sectionIds: new Set(s.sections.map((x) => x.sectionId)),
             positionIds: new Set(s.positions.map((x) => x.positionId)),
@@ -70,6 +91,8 @@ export async function GET(req: NextRequest) {
       departmentId: n.departmentId,
       departmentName: n.department?.name ?? null,
       audiences: n.audiences,
+      recipientCount: n.recipients.length,
+      calendarNotification: n.calendarNotification,
       ackCount: n._count.acks,
       applicableCount: applicableCount(n),
       createdAt: n.createdAt,
@@ -90,12 +113,16 @@ export async function POST(req: NextRequest) {
   if (!title?.trim() || !text?.trim()) {
     return NextResponse.json({ error: 'Title and body are required' }, { status: 400 })
   }
-  const venueScope = session.user.role === 'MANAGER' ? session.user.venueId : venueId
-  if (!venueScope) return NextResponse.json({ error: 'Venue is required' }, { status: 400 })
+  const venueScope = requireScopedVenueId(
+    session,
+    req,
+    typeof venueId === 'string' ? venueId : null,
+  )
+  if ('error' in venueScope) return venueScopeErrorResponse(venueScope.error)
 
   const notice = await prisma.notice.create({
     data: {
-      venueId: venueScope,
+      venueId: venueScope.venueId,
       departmentId: departmentId || null,
       title: title.trim(),
       body: text.trim(),

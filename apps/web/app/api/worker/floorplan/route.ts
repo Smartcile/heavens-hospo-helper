@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 
 export async function GET(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.floorplan.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { searchParams } = new URL(req.url)
@@ -69,7 +72,14 @@ export async function GET(req: NextRequest) {
 
   if (!plan) return NextResponse.json({ plan: null, elements: [] })
 
+  // The reference underlay is an editor aid: never hand it to the worker view
+  // (or any future renderer) unless that surface explicitly opts in.
   const result: Record<string, unknown> = { ...plan }
+  delete result.backgroundImageUrl
+  delete result.backgroundOpacity
+  delete result.backgroundOffsetX
+  delete result.backgroundOffsetY
+  delete result.backgroundScale
   if (eventBanner) result.eventBanner = eventBanner
 
   return NextResponse.json(result)

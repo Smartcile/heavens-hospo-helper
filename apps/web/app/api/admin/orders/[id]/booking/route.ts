@@ -6,6 +6,8 @@ import { seatPartyOnServicePlan } from '@/lib/service-seating.server'
 import { slotEndForTime, addMinutesHHMM, type ServiceScheduleInput } from '@/lib/service-schedule'
 import { serviceWindowsForDate } from '@/lib/service-windows'
 import { guardAccess } from '@/lib/permissions'
+import { guardRoomOccupancy, type OccupancyStamps } from '@/lib/room-occupancy.server'
+import { resolveBookingCustomerId } from '@/lib/customer-link.server'
 
 /*
  * Create the table reservation for a dine-in order from the order detail
@@ -104,6 +106,17 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     }
   }
 
+  // Carry the order's customer record onto its booking (#119); a legacy order
+  // with no customerId resolves from its contact fields.
+  const customerId =
+    order.customerId ??
+    (await resolveBookingCustomerId(order.venueId, {
+      contactName: order.customerName ?? 'WOO ORDER',
+      contactPhone: order.customerPhone,
+      contactEmail: order.customerEmail,
+      notes: null,
+    }))
+
   const bookingData: Record<string, unknown> = {
     venueId: order.venueId,
     date: serviceDate,
@@ -113,6 +126,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     contactName: order.customerName ?? 'WOO ORDER',
     contactPhone: order.customerPhone,
     contactEmail: order.customerEmail,
+    customerId,
     source: order.source === 'WOO' ? 'WOOCOMMERCE' : 'PHONE',
     status: 'CONFIRMED',
     serviceId,
@@ -130,6 +144,30 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       partySize: order.partySize,
     })
     if (seat.ok) {
+      // The seated layout names the room this booking occupies (#189/#305).
+      const seatSetup = await prisma.floorPlanSetup.findFirst({
+        where: { id: seat.setupId, deletedAt: null },
+        select: { areaId: true },
+      })
+      const areaId = seatSetup?.areaId ?? null
+
+      // Occupancy (#305) — no override input on this path. A busy room keeps
+      // the order unbooked and the response tells the operator why.
+      let occupancyStamps: OccupancyStamps | null = null
+      if (areaId) {
+        const guard = await guardRoomOccupancy({
+          areaId,
+          actingVenueId: order.venueId,
+          dateKey,
+          startTime: serviceTime,
+          endTime,
+          role: session.user.role,
+          allowOverride: false,
+        })
+        if (!guard.ok) return NextResponse.json(guard.body, { status: guard.status })
+        occupancyStamps = guard.stamps
+      }
+
       const calEvent = await prisma.calendarEvent.create({
         data: {
           venueId: order.venueId,
@@ -138,13 +176,16 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
           title: `${(order.customerName ?? 'ORDER').toUpperCase()} — ${order.partySize} PAX`,
           startsAt: new Date(`${dateKey}T${serviceTime}:00`),
           endsAt: new Date(`${dateKey}T${endTime}:00`),
+          areaId,
           floorPlanSlug: seat.floorPlanSlug || undefined,
           floorPlanName: seat.setupName,
         },
       })
       bookingData.calendarEventId = calEvent.id
       bookingData.seatingSetupId = seat.setupId
+      bookingData.areaId = areaId
       bookingData.tables = { create: seat.itemIds.map((id) => ({ setupItemId: id })) }
+      if (occupancyStamps) Object.assign(bookingData, occupancyStamps)
     }
   }
 

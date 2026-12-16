@@ -7,19 +7,21 @@ import { Select } from '@/components/ui/Select'
 import { SearchSelect } from '@/components/ui/SearchSelect'
 import { ListBox, ListRow } from '@/components/ui/ListBox'
 import { Modal } from '@/components/ui/Modal'
-import { computeRecipeAllergens, type AllergenSource } from '@/lib/allergens'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { convertLine, convertQty, resolveItemKind, uomsForItem } from '@/lib/unit-convert'
-import { ImagePicker } from '@/components/ui/ImagePicker'
-import { menuItemUsageKey } from '@/lib/image-annotations'
-import { MenuItemServesEditor } from '@/components/admin/MenuItemServesEditor'
-import { MenuItemEquipmentEditor } from '@/components/admin/MenuItemEquipmentEditor'
-import { missingProductFields } from '@/lib/recipe-import'
+import { ImportModal } from '@/components/import/ImportModal'
+import {
+  buildRecipeImportPrompt,
+  matchRecipeRows,
+  parseRecipeImportAnswer,
+  resolveRecipeImportRefs,
+  type RecipeImportValues,
+} from '@/lib/import/recipe'
 
 interface Recipe {
   id: string; name: string; yieldQty: number; yieldUnitId: string; instructions: string | null
   prepTime: number | null; version: number; isActive: boolean
-  yieldUnit?: { id: string; name: string }
+  yieldUnit?: { id: string; name: string; kind?: string | null }
   lineItems?: LineItem[]
   menuItem?: { id: string; price: number; wooProductId: string | null; wooCategoryId: string | null; imageUrl: string | null; shortDescription: string | null; isVariable: boolean; variations: Variation[] | null; dietaryInfo: string | null; swiftPosId?: string | null; tastingNotes?: string | null; vintage?: string | null; howToServe?: string | null } | null
 }
@@ -42,10 +44,6 @@ interface RecipeBrief { id: string; name: string }
 interface PantryRef { id: string; name: string; densityGramsPerMl: number | null; weightPerUnitGrams: number | null; notes: string | null }
 interface Variation { name: string; price: number; wooVariationId?: number }
 
-interface OrphanMenuItem {
-  id: string; name: string; price: number; wooProductId: string | null; wooCategoryId: string | null; imageUrl: string | null; shortDescription: string | null; isVariable: boolean; variations: Variation[] | null; dietaryInfo: string | null; swiftPosId?: string | null; tastingNotes?: string | null; vintage?: string | null; howToServe?: string | null
-}
-
   function generateId() { return crypto.randomUUID() }
 
 /** Units valid for an inventory item — its own kind plus any density/weight
@@ -64,14 +62,13 @@ function uomOptionsFor(uoms: Uom[], inv?: InvItem) {
 export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string | null }) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [recipes, setRecipes] = useState<Recipe[]>([])
-  const [orphanItems, setOrphanItems] = useState<OrphanMenuItem[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [isCreating, setIsCreating] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
   const [recipeSearch, setRecipeSearch] = useState('')
   const [importOpen, setImportOpen] = useState(false)
-  const [importSearch, setImportSearch] = useState('')
 
   const [formName, setFormName] = useState('')
   const [formYieldQty, setFormYieldQty] = useState('1')
@@ -82,13 +79,10 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   // Menu item link
   const [linkToMenu, setLinkToMenu] = useState(false)
   const [formPrice, setFormPrice] = useState('0')
-  const [formWooProductId, setFormWooProductId] = useState('')
-  const [formWooCategories, setFormWooCategories] = useState<string[]>([])
   const [formExistingMenuItemId, setFormExistingMenuItemId] = useState<string | null>(null)
   const [formMenuItemId, setFormMenuItemId] = useState<string | null>(null)
   const [formSwiftPosId, setFormSwiftPosId] = useState('')
   const [formDietaryInfo, setFormDietaryInfo] = useState<string[]>([])
-  const [allergenPopout, setAllergenPopout] = useState<{ allergen: string; source: string } | null>(null)
 
   // Image upload for linked Woo product
   const [formImageUrl, setFormImageUrl] = useState<string | null>(null)
@@ -105,27 +99,16 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   const [newIngredientUomId, setNewIngredientUomId] = useState('')
   const [newIngredientCatId, setNewIngredientCatId] = useState('')
   const [addingIngredient, setAddingIngredient] = useState(false)
+  const [ingredientError, setIngredientError] = useState('')
 
   // Variable product variations
   const [formIsVariable, setFormIsVariable] = useState(false)
   const [formVariations, setFormVariations] = useState<Variation[]>([])
 
-  const ALLERGENS = ['ALMOND','BARLEY','BRAZIL NUT','CASHEW','CRUSTACEAN','EGG','FISH','GLUTEN','HAZELNUT','LUPIN','MACADAMIA','MILK','MOLLUSC','OATS','PEANUT','PECAN','PINE NUT','PISTACHIO','RYE','SESAME','SOY','SULPHITES','WALNUT','WHEAT']
-  const ALLERGEN_GROUPS: { label: string; items: string[] }[] = [
-    { label: 'DAIRY', items: ['MILK'] },
-    { label: 'EGGS', items: ['EGG'] },
-    { label: 'NUTS & SEEDS', items: ['ALMOND','BRAZIL NUT','CASHEW','HAZELNUT','LUPIN','MACADAMIA','PEANUT','PECAN','PINE NUT','PISTACHIO','WALNUT'] },
-    { label: 'GRAINS', items: ['BARLEY','GLUTEN','OATS','RYE','WHEAT'] },
-    { label: 'SEAFOOD', items: ['CRUSTACEAN','FISH','MOLLUSC'] },
-    { label: 'OTHER', items: ['SESAME','SOY','SULPHITES'] },
-  ]
-
   const [uoms, setUoms] = useState<Uom[]>([])
   const [inventoryItems, setInventoryItems] = useState<InvItem[]>([])
   const [allRecipes, setAllRecipes] = useState<RecipeBrief[]>([])
   const [pantryRefs, setPantryRefs] = useState<PantryRef[]>([])
-  const [wooCategories, setWooCategories] = useState<{ id: string; name: string }[]>([])
-  const [menus, setMenus] = useState<{ id: string; name: string; wooCategoryId: string | null }[]>([])
   const [categories, setCategories] = useState<{ id: string; name: string; tab: string | null }[]>([])
 
   const [lineItems, setLineItems] = useState<LineItem[]>([])
@@ -146,6 +129,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   async function handleAddIngredient() {
     if (!newIngredientName.trim() || !newIngredientUomId || !newIngredientCatId) return
     setAddingIngredient(true)
+    setIngredientError('')
     const r = await fetch('/api/admin/inventory', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -170,6 +154,9 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
         const u = uoms.find((um) => um.id === newIngredientUomId)
         if (u) setNewItemUomId(u.id)
       }
+    } else {
+      const d = await r.json().catch(() => ({}))
+      setIngredientError(String(d.error ?? 'COULD NOT CREATE INGREDIENT').toUpperCase())
     }
     setAddingIngredient(false)
   }
@@ -184,7 +171,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     setFormName(''); setFormYieldQty('1'); setFormYieldUnitId('')
     setFormInstructions(''); setFormPrepTime(''); setLineItems([])
     setNewItemId(''); setNewItemQty('1'); setNewItemUomId('')
-    setLinkToMenu(false); setFormPrice('0'); setFormWooProductId(''); setFormWooCategories([])
+    setLinkToMenu(false); setFormPrice('0')
     setFormDietaryInfo([]); setFormImageUrl(null); setFormShortDescription('')
     setFormTastingNotes(''); setFormVintage(''); setFormHowToServe('')
     setFormIsVariable(false); setFormVariations([])
@@ -210,8 +197,6 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
     if (r.menuItem) {
       setLinkToMenu(true)
       setFormPrice(String(r.menuItem.price))
-      setFormWooProductId(r.menuItem.wooProductId ?? '')
-      setFormWooCategories(r.menuItem.wooCategoryId ? r.menuItem.wooCategoryId.split(',').map((s: string) => s.trim()).filter(Boolean) : [])
       setFormDietaryInfo(r.menuItem.dietaryInfo ? r.menuItem.dietaryInfo.split(',').map((s: string) => s.trim()).filter(Boolean) : [])
       setFormImageUrl(r.menuItem.imageUrl ?? null)
       setFormShortDescription(r.menuItem.shortDescription ?? '')
@@ -223,42 +208,21 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
       setFormMenuItemId(r.menuItem.id)
       setFormSwiftPosId(r.menuItem.swiftPosId ?? '')
     } else {
-    setLinkToMenu(false); setFormPrice('0'); setFormWooProductId(''); setFormWooCategories([])
+    setLinkToMenu(false); setFormPrice('0')
     setFormDietaryInfo([]); setFormImageUrl(null); setFormShortDescription('')
     setFormTastingNotes(''); setFormVintage(''); setFormHowToServe('')
     setFormIsVariable(false); setFormVariations([]); setFormMenuItemId(null); setFormSwiftPosId('')
     }
   }
 
-  function populateOrphan(o: OrphanMenuItem) {
-    setIsCreating(true); setSelectedId(null)
-    setFormName(o.name); setFormYieldQty('1'); setFormYieldUnitId('')
-    setFormInstructions(''); setFormPrepTime(''); setLineItems([])
-    setLinkToMenu(true); setFormPrice(String(o.price))
-    setFormWooProductId(o.wooProductId ?? ''); setFormWooCategories(o.wooCategoryId ? o.wooCategoryId.split(',').map((s: string) => s.trim()).filter(Boolean) : [])
-    setFormDietaryInfo(o.dietaryInfo ? o.dietaryInfo.split(',').map((s: string) => s.trim()).filter(Boolean) : [])
-    setFormImageUrl(o.imageUrl ?? null)
-    setFormShortDescription(o.shortDescription ?? '')
-    setFormTastingNotes(o.tastingNotes ?? '')
-    setFormVintage(o.vintage ?? '')
-    setFormHowToServe(o.howToServe ?? '')
-    setFormIsVariable(o.isVariable ?? false)
-    setFormVariations(o.variations ?? [])
-    setFormExistingMenuItemId(o.id)
-    setFormMenuItemId(o.id)
-    setFormSwiftPosId(o.swiftPosId ?? '')
-  }
-
   async function load() {
     setLoading(true)
     const venueParam = venueId ? `?venueId=${venueId}` : ''
-    const [rRes, uRes, iRes, mRes, cRes, menuRes, pRes] = await Promise.all([
+    const [rRes, uRes, iRes, cRes, pRes] = await Promise.all([
       fetch(`/api/admin/recipes${venueParam}`),
       fetch(`/api/admin/uoms${venueParam}`),
       fetch(`/api/admin/inventory${venueParam}`),
-      fetch(`/api/admin/menu-items${venueParam}`),
       fetch(`/api/admin/inventory/categories${venueParam}`),
-      fetch(`/api/admin/menus${venueParam}`),
       fetch(`/api/admin/ingredient-references${venueParam}`),
     ])
     if (rRes.ok) {
@@ -274,33 +238,14 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
       const data = await iRes.json()
       setInventoryItems(Array.isArray(data) ? data : [])
     }
-    if (mRes.ok) {
-      const items = await mRes.json()
-      const arr = Array.isArray(items) ? items : []
-      // Filter: menu items whose recipe is null (no recipe linked)
-      const orphaned = arr.filter((m: any) => !m.recipe || !m.recipeId)
-      setOrphanItems(orphaned)
-    }
     if (cRes.ok) {
       const data = await cRes.json()
       setCategories(Array.isArray(data) ? data : [])
-    }
-    if (menuRes.ok) {
-      const data = await menuRes.json()
-      setMenus(Array.isArray(data) ? data.map((m: any) => ({ id: m.id, name: m.name, wooCategoryId: m.wooCategoryId ?? null })) : [])
     }
     if (pRes.ok) {
       const data = await pRes.json()
       setPantryRefs(Array.isArray(data) ? data : [])
     }
-    // Load WooCommerce categories for the category picker
-    try {
-      const wcRes = await fetch(`/api/admin/woocommerce/categories${venueParam}`)
-      if (wcRes.ok) {
-        const data = await wcRes.json()
-        setWooCategories((data.categories ?? []).map((c: { id: number; name: string }) => ({ id: String(c.id), name: c.name })))
-      }
-    } catch { /* best-effort */ }
     setLoading(false)
   }
 
@@ -366,6 +311,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
 
   async function handleSave() {
     if (!formName.trim()) return
+    setSaveError('')
     setSaving(true)
     const body: any = {
       name: formName.trim().toUpperCase(),
@@ -379,28 +325,22 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
         childRecipeId: li.childRecipeId ?? null,
         ingredientReferenceId: li.ingredientReferenceId ?? null,
       })),
-      linkToMenu,
-      price: linkToMenu ? parseFloat(formPrice) || 0 : undefined,
-      wooProductId: linkToMenu ? (formWooProductId || null) : undefined,
-      wooCategoryId: linkToMenu ? (formWooCategories.length > 0 ? formWooCategories.join(', ') : null) : undefined,
-      imageUrl: linkToMenu ? formImageUrl : undefined,
-      shortDescription: linkToMenu ? (formShortDescription || null) : undefined,
-      isVariable: linkToMenu ? formIsVariable : undefined,
-      variations: linkToMenu ? (formVariations.length > 0 ? formVariations : null) : undefined,
-      existingMenuItemId: formExistingMenuItemId || undefined,
-      swiftPosId: linkToMenu ? (formSwiftPosId || null) : undefined,
-      dietaryInfo: formDietaryInfo.length > 0 ? formDietaryInfo.join(',') : null,
-      tastingNotes: linkToMenu ? (formTastingNotes || null) : undefined,
-      vintage: linkToMenu ? (formVintage || null) : undefined,
-      howToServe: linkToMenu ? (formHowToServe || null) : undefined,
       ...(venueId ? { venueId } : {}),
     }
     if (isCreating) {
       const r = await fetch('/api/admin/recipes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       if (r.ok) { const created = await r.json(); setSelectedId(created.id); setIsCreating(false); await load() }
+      else {
+        const d = await r.json().catch(() => ({}))
+        setSaveError(String(d.error ?? 'SAVE FAILED').toUpperCase())
+      }
     } else if (selectedId) {
       const r = await fetch(`/api/admin/recipes/${selectedId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       if (r.ok) await load()
+      else {
+        const d = await r.json().catch(() => ({}))
+        setSaveError(String(d.error ?? 'SAVE FAILED').toUpperCase())
+      }
     }
     setSaving(false)
   }
@@ -435,20 +375,6 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   })()
 
   const filteredRecipes = recipes.filter(r => !recipeSearch || r.name.includes(recipeSearch))
-  const importList = orphanItems.filter(o => !importSearch || o.name.includes(importSearch))
-
-  // A menu's category id resolves to its name — the local, always-available
-  // source. Store categories are a fallback; a raw id means the id doesn't
-  // exist on the store or in any menu yet.
-  const categoryName = (id: string) =>
-    menus.find((m) => m.wooCategoryId === id)?.name ??
-    wooCategories.find((w) => w.id === id)?.name ??
-    id
-
-  // The menu whose category the linked item currently carries.
-  const selectedMenuId =
-    menus.find((m) => m.wooCategoryId && formWooCategories.includes(m.wooCategoryId))?.id ??
-    (formWooCategories.length === 0 ? '__none__' : '')
 
   if (loading) {
     return <div className="flex items-center justify-center h-64"><p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p></div>
@@ -457,20 +383,17 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">RECIPES & MENU ITEMS</h1>
-        {orphanItems.length > 0 && (
-          <Button variant="ghost" size="sm" onClick={() => { setImportSearch(''); setImportOpen(true) }}>
-            ⬇ IMPORT PRODUCTS ({orphanItems.length})
-          </Button>
-        )}
+        <h1 className="font-mono text-lg font-bold uppercase tracking-widest text-white">RECIPES</h1>
+        <Button size="sm" variant="ghost" onClick={() => setImportOpen(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>⬆ IMPORT</Button>
       </div>
+      {saveError && <p className="font-mono text-xs uppercase text-danger">{saveError}</p>}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-3">
           <ListBox
             title="ITEMS"
             count={recipes.length}
-            action={<Button size="sm" onClick={() => { setSelectedId(null); setIsCreating(true); resetForm() }}>+ ADD</Button>}
+            action={<Button size="sm" onClick={() => { setSelectedId(null); setIsCreating(true); resetForm() }} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ ADD</Button>}
           >
             <div className="p-2">
               <Input value={recipeSearch} onChange={(e) => setRecipeSearch(e.target.value.toUpperCase())} placeholder="SEARCH..." />
@@ -481,22 +404,9 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1">
                       <span className="block truncate flex-1 font-mono text-xs uppercase text-white">{r.name}</span>
-                      {r.menuItem && (() => {
-                        const cats = (r.menuItem.wooCategoryId ?? '').split(',').map((c: string) => c.trim()).filter(Boolean)
-                        const names = cats.length > 0 ? cats : ['UNCATEGORISED']
-                        return names.map((c) => {
-                          const resolved = c === 'UNCATEGORISED' ? 'UNCATEGORISED' : categoryName(c)
-                          const uncat = c === 'UNCATEGORISED'
-                          return (
-                            <span key={c} className={`font-mono text-xs border px-1 shrink-0 ${uncat ? 'text-grey-light border-grey-mid' : 'text-gold border-gold'}`}>
-                              {resolved}
-                            </span>
-                          )
-                        })
-                      })()}
                     </div>
                     <span className="block text-xs text-grey-light">
-                      v{r.version} · {r.yieldQty} {r.yieldUnit?.name ?? ''}{r.menuItem ? ` · $${r.menuItem.price.toFixed(2)}` : ''}
+                      v{r.version} · {r.yieldQty} {r.yieldUnit?.name ?? ''}
                     </span>
                   </div>
                 </ListRow>
@@ -537,40 +447,6 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                     <Input type="number" value={formPrepTime} onChange={(e) => setFormPrepTime(e.target.value)} />
                   </div>
                 </div>
-
-                {linkToMenu && (
-                  <div>
-                    <label className="font-mono text-xs uppercase text-grey-light block mb-1">MENU (WOO CATEGORY)</label>
-                    <Select
-                      value={selectedMenuId}
-                      onChange={(e) => {
-                        const menu = menus.find((m) => m.id === e.target.value)
-                        if (e.target.value === '__none__') setFormWooCategories([])
-                        else if (menu) setFormWooCategories(menu.wooCategoryId ? [menu.wooCategoryId] : [])
-                      }}
-                      options={[
-                        { value: '__none__', label: 'NO MENU — UNCATEGORISED' },
-                        ...menus.map((m) => ({
-                          value: m.id,
-                          label: m.wooCategoryId ? `${m.name} — ${categoryName(m.wooCategoryId)}` : `${m.name} — NO CATEGORY`,
-                        })),
-                      ]}
-                      placeholder="SELECT MENU..."
-                    />
-                    <p className="font-mono text-xs text-grey-light mt-1">
-                      THE MENU AND ITS WOO CATEGORY ARE THE SAME THING — SELECTING ONE SETS THE PRODUCT&apos;S CATEGORY.
-                    </p>
-                    {formWooCategories.length > 0 && (
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        {formWooCategories.map((c) => (
-                          <span key={c} className="font-mono text-xs text-gold border border-gold px-1">
-                            {categoryName(c)}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
 
                 <div>
                   <label className="font-mono text-xs uppercase text-grey-light block mb-1">INSTRUCTIONS</label>
@@ -649,7 +525,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                       }
                     }}
                       groups={searchGroups} placeholder="SEARCH INGREDIENT OR RECIPE..." className="flex-1"
-          footerAction={{ label: 'ADD INGREDIENT', onClick: () => setShowAddIngredient(true) }} />
+          footerAction={{ label: 'ADD INGREDIENT', onClick: () => { setIngredientError(''); setShowAddIngredient(true) } }} />
                     <Input type="number" step="0.01" value={newItemQty} onChange={(e) => setNewItemQty(e.target.value)} className="w-20" />
                     <Select value={newItemUomId} onChange={(e) => setNewItemUomId(e.target.value)}
                       options={uomOptionsFor(uoms, newItemType === 'inventory' ? inventoryItems.find((i) => i.id === newItemId) : undefined)} placeholder="UOM" className="w-28" />
@@ -669,173 +545,8 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
                   })()}
                 </div>
 
-                {/* Allergens */}
-                <div className="border border-grey-mid p-3 space-y-1.5">
-                  <label className="font-mono text-xs uppercase text-grey-light block">ALLERGENS</label>
-                  {(() => {
-                    const inherited = computeRecipeAllergens(
-                      lineItems.map((li) => ({
-                        type: li.inventoryItemId ? 'inventory' as const : 'recipe' as const,
-                        item: { id: li.inventoryItemId ?? li.childRecipeId ?? '', name: li.inventoryItemName ?? li.childRecipeName ?? '', allergyInfo: li.allergyInfo ?? null },
-                      })),
-                      null,
-                    ).filter((s) => s.inherited)
-                    const inheritedMap = new Map(inherited.map((s) => [s.allergen, s]))
-                    return (
-                      <div className="space-y-1.5">
-                        {ALLERGEN_GROUPS.map((grp) => (
-                          <div key={grp.label}>
-                            <div className="font-mono text-xs uppercase text-grey-light mb-0.5 pl-0.5">{grp.label}</div>
-                            <div className="flex flex-wrap gap-1">
-                              {grp.items.filter((a) => ALLERGENS.includes(a)).map((a) => {
-                                const inh = inheritedMap.get(a as any)
-                                const selected = formDietaryInfo.includes(a)
-                                if (inh) {
-                                  return (
-                                    <span key={a} onClick={() => setAllergenPopout({ allergen: a, source: inh.source })} className="inline-flex items-center gap-1 font-mono text-xs uppercase px-1.5 py-0.5 border cursor-pointer bg-gold/10 text-gold border-gold/50 hover:border-gold">
-                                      ⚿ {a}
-                                    </span>
-                                  )
-                                }
-                                return (
-                                  <button key={a} type="button"
-                                    onClick={() => setFormDietaryInfo((prev) => prev.includes(a) ? prev.filter((x) => x !== a) : [...prev, a])}
-                                    className={`font-mono text-xs uppercase px-1.5 py-0.5 border transition-colors ${selected ? 'bg-gold/10 text-gold border-gold/50' : 'bg-transparent text-grey-light border-grey-mid hover:border-white hover:text-white'
-                                      }`}>
-                                    {selected ? '✓ ' : ''}{a}
-                                  </button>
-                                )
-                              })}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )
-                  })()}
-                </div>
-
-                {/* Item links — the product's POS/WooCommerce link and serve spec */}
-                <div className="border border-grey-mid p-3 space-y-3">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input type="checkbox" checked={linkToMenu} onChange={(e) => setLinkToMenu(e.target.checked)}
-                      className="bg-black border border-grey-mid accent-white" />
-                    <span className="font-mono text-xs uppercase text-white">ITEM LINKS</span>
-                    {linkToMenu && <span className="font-mono text-xs text-grey-light">(POS CODE · SERVES · WOOCOMMERCE)</span>}
-                  </label>
-                  {linkToMenu && (
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      <div>
-                        <label className="font-mono text-xs uppercase text-grey-light block mb-1">PRICE</label>
-                        <Input type="number" step="0.01" value={formPrice} onChange={(e) => setFormPrice(e.target.value)} />
-                      </div>
-                      <div>
-                        <label className="font-mono text-xs uppercase text-grey-light block mb-1">WOO PRODUCT ID</label>
-                        <Input value={formWooProductId} onChange={(e) => setFormWooProductId(e.target.value)} placeholder="AUTO-GENERATED ON SAVE" disabled={true} />
-                      </div>
-                      <div>
-                        <label className="font-mono text-xs uppercase text-grey-light block mb-1">SWIFT POS CODE</label>
-                        <Input value={formSwiftPosId} onChange={(e) => setFormSwiftPosId(e.target.value)} placeholder="POS INVENTORY CODE" />
-                      </div>
-
-                      <div className="md:col-span-3">
-                        <label className="font-mono text-xs uppercase text-grey-light block mb-1">SHORT DESCRIPTION</label>
-                        <textarea value={formShortDescription} onChange={(e) => setFormShortDescription(e.target.value)}
-                          placeholder="BRIEF EXCERPT FOR PRODUCT LISTING..."
-                          rows={3}
-                          className="w-full bg-black border border-grey-mid text-white font-mono text-xs px-3 py-2 outline-none focus:border-white placeholder:text-grey-light resize-y" />
-                      </div>
-
-                      <div className="md:col-span-3">
-                        <label className="font-mono text-xs uppercase text-grey-light block mb-1">TASTING NOTES</label>
-                        <textarea value={formTastingNotes} onChange={(e) => setFormTastingNotes(e.target.value)}
-                          placeholder="CRISP, CITRUS, MINERAL FINISH…"
-                          rows={3}
-                          className="w-full bg-black border border-grey-mid text-white font-sans text-sm px-3 py-2 outline-none focus:border-white placeholder:text-grey-light resize-y" />
-                      </div>
-
-                      <div>
-                        <label className="font-mono text-xs uppercase text-grey-light block mb-1">VINTAGE / YEAR</label>
-                        <Input value={formVintage} onChange={(e) => setFormVintage(e.target.value.toUpperCase())} placeholder="2024 / NV" />
-                      </div>
-
-                      <div className="md:col-span-2">
-                        <label className="font-mono text-xs uppercase text-grey-light block mb-1">HOW TO SERVE</label>
-                        <textarea value={formHowToServe} onChange={(e) => setFormHowToServe(e.target.value)}
-                          placeholder="CHILLED, POUR 150ML, GARNISH WITH LIME…"
-                          rows={2}
-                          className="w-full bg-black border border-grey-mid text-white font-sans text-sm px-3 py-2 outline-none focus:border-white placeholder:text-grey-light resize-y" />
-                      </div>
-
-                      <div className="md:col-span-3">
-                        <label className="flex items-center gap-2">
-                          <input type="checkbox" checked={formIsVariable} onChange={(e) => { setFormIsVariable(e.target.checked); if (!e.target.checked) setFormVariations([]) }}
-                            className="bg-black border border-grey-mid accent-white" />
-                          <span className="font-mono text-xs uppercase text-white">VARIABLE PRODUCT</span>
-                          <span className="font-mono text-xs text-grey-light">(E.G. SMALL, MEDIUM, LARGE)</span>
-                        </label>
-                        {formIsVariable && (
-                          <div className="mt-3 ml-2 border-l border-grey-mid pl-4 space-y-3">
-                            <p className="font-mono text-xs text-grey-light leading-relaxed">
-                              EACH VARIATION CREATES A UNIQUE PRICE POINT ON WOOCOMMERCE.
-                              THE MAIN PRICE ABOVE IS THE DEFAULT (LOWEST) PRICE.<br />
-                              VARIATION PRICES ARE SYNCED BACK TO WOOCOMMERCE ON SAVE WHEN
-                              A WOO VARIATION ID IS PRESENT (PULLED FROM STORE).
-                            </p>
-                            <div className="space-y-2">
-                              {formVariations.map((v, i) => (
-                                <div key={i} className="flex items-center gap-2">
-                                  <input value={v.name} onChange={(e) => updateVariation(i, 'name', e.target.value.toUpperCase())}
-                                    placeholder="e.g. SMALL"
-                                    className="w-32 bg-black border border-grey-mid text-white font-mono text-xs px-3 py-2 outline-none focus:border-white placeholder:text-grey-light" />
-                                  <span className="font-mono text-xs text-grey-light">$</span>
-                                  <input type="number" step="0.01" value={v.price || ''} onChange={(e) => updateVariation(i, 'price', e.target.value)}
-                                    placeholder="0.00"
-                                    className="w-24 bg-black border border-grey-mid text-white font-mono text-xs px-3 py-2 outline-none focus:border-white placeholder:text-grey-light text-right" />
-                                  <button onClick={() => removeVariation(i)}
-                                    className="text-grey-light hover:text-danger font-mono text-xs">×</button>
-                                </div>
-                              ))}
-                              <button onClick={addVariation}
-                                className="font-mono text-xs uppercase text-info hover:text-white">
-                                + ADD VARIATION
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="md:col-span-3">
-                        <ImagePicker
-                          label="PRODUCT IMAGE"
-                          value={formImageUrl}
-                          onChange={setFormImageUrl}
-                          usageKey={formExistingMenuItemId ? menuItemUsageKey(formExistingMenuItemId) : undefined}
-                        />
-                      </div>
-
-                      <div className="md:col-span-3 border-t border-grey-mid pt-3">
-                        <label className="font-mono text-xs uppercase text-grey-light block mb-2">ITEM LINK — HOW SELLING THIS CONSUMES STOCK</label>
-                        {formMenuItemId ? (
-                          <MenuItemServesEditor menuItemId={formMenuItemId} menuItemName={formName} venueId={venueId ?? ''} />
-                        ) : (
-                          <p className="font-mono text-xs text-grey-light uppercase">SAVE FIRST TO SET THE ITEM LINK (SERVES, STOCK DRAWDOWN).</p>
-                        )}
-                      </div>
-
-                      <div className="md:col-span-3 border-t border-grey-mid pt-3">
-                        <label className="font-mono text-xs uppercase text-grey-light block mb-2">EQUIPMENT — WHAT IT IS SERVED IN / WITH</label>
-                        {formMenuItemId ? (
-                          <MenuItemEquipmentEditor menuItemId={formMenuItemId} venueId={venueId} />
-                        ) : (
-                          <p className="font-mono text-xs text-grey-light uppercase">SAVE FIRST TO LINK EQUIPMENT (GLASSWARE, TOOLS).</p>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
                 <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
-                  <Button onClick={handleSave} disabled={saving || !formName.trim()}>
+                  <Button onClick={handleSave} disabled={saving || !formName.trim() || !venueId}>
                     {saving ? 'SAVING...' : 'SAVE'}
                   </Button>
                   {!isCreating && <Button variant="danger" size="sm" onClick={handleDelete}>DELETE</Button>}
@@ -891,23 +602,7 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
         })()}
       </Modal>
 
-      <Modal isOpen={allergenPopout != null} onClose={() => setAllergenPopout(null)} title="ALLERGEN SOURCE" size="sm">
-        {allergenPopout && (
-          <div className="space-y-3">
-            <div className="border border-gold/50 bg-gold/10 px-3 py-2 font-mono text-sm uppercase text-gold">
-              ⚿ {allergenPopout.allergen}
-            </div>
-            <p className="font-mono text-xs text-grey-light">THIS ALLERGEN IS INHERITED FROM AN INGREDIENT AND CANNOT BE REMOVED.</p>
-            <div className="border border-grey-mid p-3">
-              <div className="font-mono text-xs uppercase text-grey-light mb-1">SOURCE CHAIN</div>
-              <div className="font-mono text-xs text-white">{allergenPopout.source}</div>
-            </div>
-            <Button variant="ghost" onClick={() => setAllergenPopout(null)}>CLOSE</Button>
-          </div>
-        )}
-      </Modal>
-
-      <Modal isOpen={showAddIngredient} onClose={() => { setShowAddIngredient(false); setNewIngredientName(''); setNewIngredientUomId(''); setNewIngredientCatId('') }} title="ADD INGREDIENT" size="sm">
+      <Modal isOpen={showAddIngredient} onClose={() => { setShowAddIngredient(false); setIngredientError(''); setNewIngredientName(''); setNewIngredientUomId(''); setNewIngredientCatId('') }} title="ADD INGREDIENT" size="sm">
         <div className="space-y-4">
           <div>
             <label className="font-mono text-xs uppercase text-grey-light block mb-1">NAME</label>
@@ -924,56 +619,73 @@ export function RecipesClient({ role, sessionVenueId, defaultVenueId }: { role: 
               options={uoms.map(u => ({ value: u.id, label: u.name }))} placeholder="SELECT UNIT" />
           </div>
           <div className="flex gap-2 pt-2">
+            {ingredientError && <p className="font-mono text-xs uppercase text-danger self-center">{ingredientError}</p>}
             <Button onClick={handleAddIngredient} disabled={addingIngredient || !newIngredientName.trim() || !newIngredientUomId || !newIngredientCatId}>
               {addingIngredient ? 'CREATING...' : 'CREATE'}
             </Button>
-            <Button variant="ghost" onClick={() => { setShowAddIngredient(false); setNewIngredientName(''); setNewIngredientUomId(''); setNewIngredientCatId('') }}>CANCEL</Button>
+            <Button variant="ghost" onClick={() => { setShowAddIngredient(false); setIngredientError(''); setNewIngredientName(''); setNewIngredientUomId(''); setNewIngredientCatId('') }}>CANCEL</Button>
           </div>
         </div>
       </Modal>
 
-      <Modal isOpen={importOpen} onClose={() => setImportOpen(false)} title={`IMPORT PRODUCTS (${orphanItems.length})`} size="lg">
-        <div className="space-y-3">
-          <p className="font-mono text-xs text-grey-light uppercase">
-            PRODUCTS SYNCED FROM WOOCOMMERCE WITH NO RECIPE YET. PICK ONE TO BUILD ITS RECIPE — MISSING FIELDS ARE FLAGGED IN RED.
-          </p>
-          <Input value={importSearch} onChange={(e) => setImportSearch(e.target.value.toUpperCase())} placeholder="SEARCH PRODUCTS..." />
-          <div className="divide-y divide-grey-mid border border-grey-mid max-h-[55vh] overflow-y-auto">
-            {importList.length === 0 ? (
-              <p className="font-mono text-xs text-grey-light px-3 py-2">NO MATCHING PRODUCTS.</p>
-            ) : (
-              importList.map((o) => {
-                const gaps = missingProductFields(o)
-                return (
-                  <button
-                    key={o.id}
-                    onClick={() => { populateOrphan(o); setImportOpen(false) }}
-                    className="w-full text-left px-3 py-2.5 hover:bg-black/40 transition-colors"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs uppercase text-gold truncate">{o.name}</span>
-                      <span className="font-mono text-xs text-grey-light shrink-0">
-                        ${o.price.toFixed(2)}{o.wooProductId ? ` · WOO #${o.wooProductId}` : ''}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-1 mt-1.5">
-                      {gaps.length === 0 ? (
-                        <span className="font-mono text-xs uppercase border border-success/60 text-success px-1.5 py-0.5">READY — FIELDS COMPLETE</span>
-                      ) : (
-                        gaps.map((g) => (
-                          <span key={g.key} className="font-mono text-xs uppercase border border-danger/60 text-danger px-1.5 py-0.5">
-                            {g.label} NEEDED
-                          </span>
-                        ))
-                      )}
-                    </div>
-                  </button>
-                )
-              })
-            )}
-          </div>
-        </div>
-      </Modal>
+      {importOpen && (
+        <ImportModal<RecipeImportValues>
+          title="IMPORT RECIPES"
+          prompt={buildRecipeImportPrompt()}
+          existing={recipes.map((r) => ({ id: r.id, name: r.name }))}
+          endpoint="/api/admin/import/recipes"
+          venueId={venueId}
+          fields={[
+            { key: 'name', label: 'NAME' },
+            { key: 'yieldQty', label: 'YIELD QTY', kind: 'number' },
+            { key: 'yieldUnit', label: 'YIELD UNIT' },
+            { key: 'prepTime', label: 'PREP TIME (MIN)', kind: 'number' },
+            { key: 'instructions', label: 'INSTRUCTIONS', kind: 'textarea' },
+          ]}
+          parse={(text, existing) => {
+            const parsed = parseRecipeImportAnswer(text)
+            if ('error' in parsed) return parsed
+            const matched = matchRecipeRows(parsed.rows, existing)
+            return {
+              ...parsed,
+              rows: resolveRecipeImportRefs(matched, {
+                items: inventoryItems.map((i) => ({
+                  id: i.id,
+                  name: i.name,
+                  unit: i.unit,
+                  densityGramsPerMl: i.densityGramsPerMl ?? null,
+                  weightPerUnitGrams: i.weightPerUnitGrams ?? null,
+                })),
+                recipes: recipes.map((r) => ({ id: r.id, name: r.name, yieldUnitKind: r.yieldUnit?.kind ?? null })),
+                uoms: uoms.map((u) => ({ id: u.id, name: u.name, baseUnit: u.baseUnit, conversionRatio: u.conversionRatio, kind: u.kind ?? null })),
+                pantry: pantryRefs.map((p) => ({ id: p.id, name: p.name })),
+              }),
+            }
+          }}
+          renderSummary={(v) => ({
+            title: v.name,
+            meta: `${v.yieldQty} ${v.yieldUnit || '?'} · ${v.lines.length} LINE${v.lines.length === 1 ? '' : 'S'}`,
+          })}
+          renderRowControls={(row, patch) => (
+            row.action === 'UPDATE' || row.action === 'REVIVE'
+              ? (
+                <label className="flex items-center gap-1 font-mono text-xs uppercase text-grey-light">
+                  <input
+                    type="checkbox"
+                    checked={row.values.replaceLines}
+                    onChange={(e) => patch({ replaceLines: e.target.checked })}
+                    className="accent-white"
+                  />
+                  REPLACE LINES
+                </label>
+              )
+              : null
+          )}
+          onClose={() => setImportOpen(false)}
+          onImported={load}
+        />
+      )}
+
     </div>
   )
 }

@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 
 // Notes are always writable by their owner — even on a locked or past day —
 // so the worker and manager can keep communicating. The body accepts `notes`
 // only; availability fields can never be smuggled through this route.
 export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.availability.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = await req.json().catch(() => null) as { notes?: string | null } | null
@@ -28,6 +31,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
 // unavailable) instead; the admin clear route remains the only delete path.
 export async function DELETE() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.availability.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   return NextResponse.json(

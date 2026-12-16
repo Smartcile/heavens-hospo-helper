@@ -46,4 +46,29 @@ describe('ReferenceTable', () => {
     fireEvent.change(screen.getByPlaceholderText('SEARCH ITEMS…'), { target: { value: 'zzz' } })
     expect(screen.getByText('NO MATCHING ITEMS.')).toBeTruthy()
   })
+
+  it('renders the recipe build and size prices as multi-line derived text', () => {
+    const buildColumns: ReferenceColumn[] = [
+      { key: 'item', label: 'ITEM', type: 'MENU_ITEM' },
+      { key: 'build', label: 'RECIPE BUILD', type: 'MENU_FIELD', menuField: 'BUILD' },
+      { key: 'sizes', label: 'PRICE BY SIZE', type: 'MENU_FIELD', menuField: 'SIZES' },
+    ]
+    const buildRows: ReferenceTableRow[] = [
+      {
+        id: 'r1',
+        menuItemId: 'm1',
+        menuItem: {
+          id: 'm1', name: 'BEEF BURGER', price: 24, description: null, imageUrl: null, dietaryInfo: null,
+          build: 'BEEF BURGER\n1.5 KILOGRAM BEEF MINCE',
+          sizes: 'GLASS $12.00\nBOTTLE $48.00',
+        },
+        // Derived values are never stored as cells.
+        cells: {},
+      },
+    ]
+    render(<ReferenceTable columns={buildColumns} rows={buildRows} />)
+    const hasText = (text: string) => (_: unknown, el: Element | null) => el?.textContent === text
+    expect(screen.getAllByText(hasText('BEEF BURGER\n1.5 KILOGRAM BEEF MINCE')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(hasText('GLASS $12.00\nBOTTLE $48.00')).length).toBeGreaterThan(0)
+  })
 })

@@ -17,25 +17,28 @@ const NAV_ITEM_AREAS: Record<string, string> = {
   '/admin/calendar': 'calendar',
   '/w/kitchen': 'orders',
   '/admin/ops?tab=menu': 'ops',
-  '/admin/ops?tab=bookings': 'ops',
-  '/admin/ops?tab=orders': 'ops',
-  '/admin/ops?tab=customers': 'ops',
+  '/admin/ops?tab=bookings': 'bookings',
+  '/admin/ops?tab=orders': 'orders',
+  '/admin/ops?tab=customers': 'customers',
   '/admin/ops?tab=inventory': 'ops',
+  '/admin/events?tab=enquiries': 'events',
   '/admin/events?tab=events': 'events',
+  '/admin/events?tab=pipeline': 'events',
   '/admin/events?tab=templates': 'events',
   '/admin/events?tab=requests': 'events',
+  '/admin/events?tab=library': 'events',
+  '/admin/events?tab=rooms': 'floorplans',
   '/admin/team': 'team',
   '/admin/execution': 'execution',
   '/admin/training': 'training',
   '/admin/notices': 'notices',
   '/admin/compliance': 'compliance',
   '/admin/reports': 'performance',
+  '/admin/parking': 'performance',
   '/admin/budget': 'performance',
   '/admin/gift-cards': 'performance',
   '/admin/tips': 'performance',
-  '/admin/settings?tab=floorplans': 'floorplans',
 }
-
 const NAV_GROUPS: NavGroup[] = [
   { label: 'Dashboard', href: '/admin', items: [
     { href: '/admin', label: 'Overview', exact: true },
@@ -44,17 +47,21 @@ const NAV_GROUPS: NavGroup[] = [
   ] },
   // Every group header deep-links to its first subpage (incl. the default
   // sub-tab where one exists); the ▸/▾ button beside it still collapses.
-  { label: 'Ops hub', href: '/admin/ops?tab=menu&sub=recipes', items: [
+  { label: 'Ops hub', href: '/admin/ops?tab=menu&sub=menus', items: [
     { href: '/admin/ops?tab=menu', label: 'Menu & Services' },
     { href: '/admin/ops?tab=bookings', label: 'Bookings' },
     { href: '/admin/ops?tab=orders', label: 'Orders' },
     { href: '/admin/ops?tab=customers', label: 'Customers' },
     { href: '/admin/ops?tab=inventory', label: 'Inventory & Stocktake' },
   ] },
-  { label: 'Events', href: '/admin/events?tab=events', items: [
+  { label: 'Events', href: '/admin/events?tab=enquiries', items: [
+    { href: '/admin/events?tab=enquiries', label: 'Enquiries' },
     { href: '/admin/events?tab=events', label: 'BEO Planner' },
+    { href: '/admin/events?tab=pipeline', label: 'Pipeline' },
     { href: '/admin/events?tab=templates', label: 'Event Templates' },
     { href: '/admin/events?tab=requests', label: 'Requests' },
+    { href: '/admin/events?tab=library', label: 'Block Library' },
+    { href: '/admin/events?tab=rooms', label: 'Rooms & Plans' },
   ] },
   { label: 'Team & execution', href: '/admin/team?tab=staff', items: [
     { href: '/admin/team', label: 'Roster & Pay' },
@@ -67,12 +74,12 @@ const NAV_GROUPS: NavGroup[] = [
   ] },
   { label: 'Performance', href: '/admin/reports', items: [
     { href: '/admin/reports', label: 'Reports' },
+    { href: '/admin/parking', label: 'Parking' },
     { href: '/admin/budget', label: 'Budget' },
     { href: '/admin/tips', label: 'Tips' },
     { href: '/admin/gift-cards', label: 'Gift Cards' },
   ] },
   { label: 'Setup & config', href: '/admin/settings?tab=general', items: [
-    { href: '/admin/settings?tab=floorplans', label: 'Floor Plans' },
     { href: '/admin/settings?tab=general', label: 'Settings' },
   ] },
 ]
@@ -223,6 +230,12 @@ async function switchToWorkerView() {
 function SignOutButton() {
   return (
     <div className="p-4 border-t border-grey-mid space-y-3">
+      <Link
+        href="/admin/help"
+        className="block w-full text-center font-mono text-xs uppercase border border-grey-mid px-2 py-1.5 text-grey-light hover:border-white hover:text-white transition-colors tracking-wider"
+      >
+        <span className="text-danger">✕</span> HEAVENLY HELP
+      </Link>
       <button
         onClick={switchToWorkerView}
         className="w-full font-mono text-xs uppercase border border-grey-mid px-2 py-1.5 text-grey-light hover:border-white hover:text-white transition-colors tracking-wider"
@@ -258,12 +271,18 @@ export function AdminNav({ role, venueId, defaultVenueId, availableVenueIds, gra
   const visibleGroups = useMemo(
     () =>
       grantedAreas
-        ? NAV_GROUPS.map((group) => ({
-            ...group,
-            items: group.items.filter(
+        ? NAV_GROUPS.map((group) => {
+            const items = group.items.filter(
               (item) => !NAV_ITEM_AREAS[item.href] || grantedAreas.includes(NAV_ITEM_AREAS[item.href]),
-            ),
-          })).filter((group) => group.items.length > 0)
+            )
+            return {
+              ...group,
+              items,
+              // Never keep a static header href that points at a filtered-out
+              // item — deep-link to the first item this manager can actually see.
+              href: group.href ? (items[0]?.href ?? group.href) : group.href,
+            }
+          }).filter((group) => group.items.length > 0)
         : NAV_GROUPS,
     [grantedAreas],
   )

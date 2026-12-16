@@ -2,6 +2,7 @@ import { NextAuthOptions } from 'next-auth'
 import CredentialsProvider from 'next-auth/providers/credentials'
 import bcrypt from 'bcryptjs'
 import { prisma } from '@hospo-ops/db'
+import { liveSharedVenueIdsForStaff } from '@/lib/staff-venues.server'
 
 export const authOptions: NextAuthOptions = {
   session: {
@@ -30,7 +31,6 @@ export const authOptions: NextAuthOptions = {
           },
           include: {
             venue: { select: { isDemo: true, isActive: true } },
-            staffVenues: { select: { venueId: true } },
           },
         })
 
@@ -45,19 +45,24 @@ export const authOptions: NextAuthOptions = {
         if (!isValid) return null
 
         // Build available venue IDs: home venue + shared assignments (for MANAGER);
-        // all non-deleted venues for ADMIN.
+        // all live venues for ADMIN. Shared rows are only honoured while the
+        // venue itself is active and not soft-deleted (#317) — a stale
+        // StaffVenue row must not keep granting access to a closed venue. The
+        // home venue is always kept so a person can still reach their own site.
         let availableVenueIds: string[] = [staff.venueId]
         if (staff.role === 'ADMIN') {
           const allVenues = await prisma.venue.findMany({
-            where: { deletedAt: null },
+            where: { deletedAt: null, isActive: true },
             select: { id: true },
           })
-          availableVenueIds = allVenues.map((v) => v.id)
+          availableVenueIds = [...new Set([staff.venueId, ...allVenues.map((v) => v.id)])]
         } else {
-          availableVenueIds = [
-            staff.venueId,
-            ...staff.staffVenues.map((sv) => sv.venueId),
-          ]
+          // Shared rows are honoured only while the HOME venue still shares
+          // STAFF (#322). The helper filters live links + live target venues, so
+          // turning the master gate or STAFF scope off removes the venue on the
+          // next login — no per-row queries.
+          const sharedVenueIds = await liveSharedVenueIdsForStaff(staff.id)
+          availableVenueIds = [staff.venueId, ...sharedVenueIds]
         }
 
         return {

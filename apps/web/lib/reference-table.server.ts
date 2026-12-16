@@ -2,16 +2,93 @@
 // table's rows point at, so a reference reads its derived price/description/
 // image in one query. Prisma-backed — never import from a client component.
 
-import { prisma } from '@hospo-ops/db'
+import { prisma, Prisma } from '@hospo-ops/db'
 import {
   displayCellImage,
   displayCellText,
   formatEquipment,
+  formatRecipeBuild,
+  formatSizePrices,
   type ReferenceColumn,
   type ReferenceMenuItem,
 } from '@/lib/reference-table'
 import { loadImageDataUrl, type GuidePdfTableItem } from '@/lib/guide-pdf'
 import { summariseMethods, summariseServes } from '@/lib/menu-serves'
+
+/**
+ * The product select both reference-table loaders share. `recipe` supplies the
+ * derived BUILD column (name + direct lines) and `variations` the SIZES column.
+ */
+export const REFERENCE_MENU_ITEM_SELECT = {
+  id: true,
+  name: true,
+  price: true,
+  description: true,
+  imageUrl: true,
+  dietaryInfo: true,
+  tastingNotes: true,
+  vintage: true,
+  howToServe: true,
+  variations: true,
+  // Recipe build — direct lines only, never exploded (see formatRecipeBuild).
+  recipe: {
+    select: {
+      name: true,
+      lineItems: {
+        orderBy: { sortOrder: 'asc' },
+        select: {
+          qty: true,
+          notes: true,
+          uom: { select: { name: true } },
+          inventoryItem: { select: { name: true } },
+          childRecipe: { select: { name: true } },
+          ingredientReference: { select: { name: true } },
+        },
+      },
+    },
+  },
+  // Equipment links drive the derived EQUIPMENT column.
+  inventoryLinks: {
+    where: { deletedAt: null },
+    select: { qty: true, inventoryItem: { select: { name: true } } },
+  },
+  // Serves drive the derived METHOD / SERVE columns.
+  serves: {
+    where: { deletedAt: null },
+    orderBy: { sortOrder: 'asc' },
+    select: {
+      method: true,
+      label: true,
+      qty: true,
+      uom: { select: { name: true } },
+      recipe: { select: { name: true } },
+      inventoryItem: { select: { name: true } },
+    },
+  },
+} satisfies Prisma.MenuItemSelect
+
+/** The exact row shape the shared select returns. */
+export type ReferenceMenuItemRow = Prisma.MenuItemGetPayload<{ select: typeof REFERENCE_MENU_ITEM_SELECT }>
+
+/** Shape one selected MenuItem row into the derived-cell contract. */
+export function toReferenceMenuItem(row: ReferenceMenuItemRow): ReferenceMenuItem {
+  return {
+    id: row.id,
+    name: row.name,
+    price: row.price,
+    description: row.description,
+    imageUrl: row.imageUrl,
+    dietaryInfo: row.dietaryInfo,
+    tastingNotes: row.tastingNotes,
+    vintage: row.vintage,
+    howToServe: row.howToServe,
+    equipment: formatEquipment(row.inventoryLinks.map((l) => ({ name: l.inventoryItem.name, qty: l.qty }))),
+    serveMethod: summariseMethods(row.serves),
+    serveSummary: summariseServes(row.serves),
+    build: formatRecipeBuild(row.recipe),
+    sizes: formatSizePrices(row.variations),
+  }
+}
 
 /**
  * Load every referenced MenuItem in one query. Missing/soft-deleted ids are
@@ -25,55 +102,9 @@ export async function loadMenuItemIndex(
   if (unique.length === 0) return new Map()
   const rows = await prisma.menuItem.findMany({
     where: { id: { in: unique }, deletedAt: null },
-    select: {
-      id: true,
-      name: true,
-      price: true,
-      description: true,
-      imageUrl: true,
-      dietaryInfo: true,
-      tastingNotes: true,
-      vintage: true,
-      howToServe: true,
-      // Equipment links drive the derived EQUIPMENT column.
-      inventoryLinks: {
-        where: { deletedAt: null },
-        select: { qty: true, inventoryItem: { select: { name: true } } },
-      },
-      // Serves drive the derived METHOD / SERVE columns.
-      serves: {
-        where: { deletedAt: null },
-        orderBy: { sortOrder: 'asc' },
-        select: {
-          method: true,
-          label: true,
-          qty: true,
-          uom: { select: { name: true } },
-          recipe: { select: { name: true } },
-          inventoryItem: { select: { name: true } },
-        },
-      },
-    },
+    select: REFERENCE_MENU_ITEM_SELECT,
   })
-  return new Map(
-    rows.map((r) => [
-      r.id,
-      {
-        id: r.id,
-        name: r.name,
-        price: r.price,
-        description: r.description,
-        imageUrl: r.imageUrl,
-        dietaryInfo: r.dietaryInfo,
-        tastingNotes: r.tastingNotes,
-        vintage: r.vintage,
-        howToServe: r.howToServe,
-        equipment: formatEquipment(r.inventoryLinks.map((l) => ({ name: l.inventoryItem.name, qty: l.qty }))),
-        serveMethod: summariseMethods(r.serves),
-        serveSummary: summariseServes(r.serves),
-      },
-    ]),
-  )
+  return new Map(rows.map((r) => [r.id, toReferenceMenuItem(r)]))
 }
 
 interface PdfTableRowInput {

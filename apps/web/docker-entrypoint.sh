@@ -68,13 +68,6 @@ echo "▸ Moving legacy time-off requests onto the availability calendar (post-s
 npm run db:migrate-timeoff || echo "⚠ Time-off migration step failed (see error above) — continuing to start the app."
 
 echo ""
-echo "▸ Moving legacy Google/iCal venue URLs onto room calendar feeds (post-sync)..."
-# Each event space now has its own CalendarFeed row so the event roster can
-# group imported events by room. Venues that already have feeds are skipped and
-# the legacy venue columns are left untouched (still the sync fallback).
-npm run db:migrate-calendar-feeds || echo "⚠ Calendar-feed migration step failed (see error above) — continuing to start the app."
-
-echo ""
 echo "▸ Linking room feeds to first-class Areas (post-sync)..."
 # Each live CalendarFeed gets its own Area (name/colour/floor-plan copied) and
 # imported events inherit their feed's area, so the event roster groups by area
@@ -82,9 +75,69 @@ echo "▸ Linking room feeds to first-class Areas (post-sync)..."
 npm run db:migrate-areas || echo "⚠ Area migration step failed (see error above) — continuing to start the app."
 
 echo ""
+echo "▸ Backfilling shared-room owner links + room on legacy uses (post-sync)..."
+# Adds an owner AreaVenue row for every live Area, then copies the linked
+# FloorPlanSetup's area onto Bookings/Events that have none. Idempotent.
+npm run db:migrate-area-sharing || echo "⚠ Area sharing backfill failed (see error above) — continuing to start the app."
+
+echo ""
+echo "▸ Backfilling availability notes into comment threads (post-sync)..."
+# Each old notes / reason / reviewNote value becomes one AvailabilityComment row
+# with its original author + timestamp. Deterministic legacyRef values make the
+# backfill idempotent, so re-running never duplicates a comment.
+npm run db:migrate-availability-comments || echo "⚠ Availability comment backfill failed (see error above) — continuing to start the app."
+
+echo ""
+echo "▸ Backfilling availability series start dates (post-sync)..."
+# Every live series row records the earliest date of its staff + series group
+# as the declared series start, so an ALL edit expands from the true start even
+# after an overlapping series has taken the early days. Only fills a missing /
+# later start; never moves a recorded start forward. Idempotent.
+npm run db:migrate-availability-series-start || echo "⚠ Availability series-start backfill failed (see error above) — continuing to start the app."
+
+echo ""
+echo "▸ Backfilling legacy tips JSON onto TipsShare rows (post-sync)..."
+# The old per-period JSON is kept as legacyShares; every period without any
+# TipsShare row gets its people rebuilt once. A period that already has rows
+# (live or soft-deleted) is skipped, so this is safe on every boot.
+npm run db:migrate-tips-shares || echo "⚠ Tips share backfill failed (see error above) — continuing to start the app."
+
+echo ""
+echo "▸ Backfilling declared guide retraining events (post-sync)..."
+# Staleness is now measured only against Guide.lastSignificantChangeAt. Guides a
+# manager previously flagged (version > 1) inherit their last update as the
+# significant stamp; everything else stops producing false STALE badges.
+npm run db:migrate-guide-retrain || echo "⚠ Guide retrain backfill failed (see error above) — continuing to start the app."
+
+echo ""
+echo "▸ Backfilling staff parking areas (post-sync)..."
+# Every existing venue-wide staff plate/request lands in one default
+# StaffParkingArea (named from the old staffCarparkName). Only NULL areas are
+# assigned, so a manager's later MOVE survives every reboot. Idempotent.
+npm run db:migrate-staff-parking-areas || echo "⚠ Staff parking area backfill failed (see error above) — continuing to start the app."
+
+echo ""
+echo "▸ Backfilling booking rooms (occupancy guard #305)..."
+# Legacy bookings with a seating setup but no room could never block a room.
+# Only NULL area ids are stamped (a staff re-save wins), deleted setups are
+# skipped. Idempotent.
+npm run db:migrate-booking-areas || echo "⚠ Booking area backfill failed (see error above) — continuing to start the app."
+
+echo ""
+echo "▸ Linking bookings and events to customer records (#119)..."
+# Every legacy booking/event with a NULL customerId is linked to an existing
+# Customer (email -> phone -> name only when neither) or a new one; SPACE HOLD
+# bookings are skipped. Only NULL links are stamped, so this is idempotent.
+npm run db:migrate-booking-customers || echo "⚠ Booking customer backfill failed (see error above) — continuing to start the app."
+
+echo ""
 echo "▸ Seeding database (safe to re-run)..."
 cd /app/packages/db
 npm run db:seed || echo "⚠ Seed step failed (see error above) — continuing to start the app."
+
+echo ""
+echo "▸ Syncing Heavenly Help (writes only changed articles)..."
+npm run db:seed-help || echo "⚠ Help sync step failed (see error above) — continuing to start the app."
 
 echo ""
 echo "▸ Starting Next.js on 0.0.0.0:${PORT:-3000}..."

@@ -46,7 +46,13 @@ interface GuideItem {
   isTracked: boolean
   source: string
   folderId: string | null
+  folderName?: string | null
   completed: boolean
+  needsAction?: boolean
+  stale?: boolean
+  severity?: 'WARNING' | 'CRITICAL' | null
+  reasonText?: string | null
+  retrainRequestId?: string | null
   department: { id: string; name: string } | null
   steps: Step[]
 }
@@ -317,13 +323,18 @@ function GuidesInner({ role }: { role: string }) {
 
   function renderGuideCard(it: GuideItem) {
     const isReference = !it.isTracked
+    const flagged = !isReference && (!!it.stale || !!it.retrainRequestId)
     return (
       <button
         key={it.id}
         type="button"
         onClick={() => setActive(it)}
         className={`relative w-full text-left bg-grey-dark border p-4 transition-colors active:bg-black ${
-          isReference ? 'border-grey-mid/60' : 'border-grey-mid'
+          flagged
+            ? 'border-danger border-l-4 border-l-danger bg-danger/10'
+            : isReference
+              ? 'border-grey-mid/60'
+              : 'border-grey-mid'
         } ${draggingGuideId === it.id ? 'opacity-40 border-white' : 'hover:border-white'}`}
       >
         {canEdit && (
@@ -357,7 +368,11 @@ function GuidesInner({ role }: { role: string }) {
               {it.department && <span className={`font-mono text-xs ${isReference ? 'text-grey-light/70' : 'text-grey-light'}`}>{it.department.name}</span>}
               <span className={`font-mono text-xs ${isReference ? 'text-grey-light/70' : 'text-grey-light'}`}>{it.steps.length} STEP{it.steps.length !== 1 ? 'S' : ''}</span>
               {!isReference && it.requiresSignOff && !it.completed && <span className="font-mono text-xs text-grey-light">· SIGN-OFF</span>}
+              {flagged && <span className="font-mono text-xs text-danger">{it.retrainRequestId ? 'RETRAIN REQUESTED' : 'RETRAIN'}</span>}
             </div>
+            {flagged && it.reasonText && (
+              <p className="mt-1 font-mono text-2xs text-danger">{it.reasonText}</p>
+            )}
           </div>
         </div>
       </button>
@@ -377,6 +392,7 @@ function GuidesInner({ role }: { role: string }) {
       <WorkerGuideEditor
         guideId={editor.id}
         canPublish={canPublish}
+        role={role}
         onClose={() => setEditor(null)}
         onSaved={() => { setEditor(null); load() }}
       />
@@ -402,11 +418,19 @@ function GuidesInner({ role }: { role: string }) {
         </div>
 
         <div className="px-4 pb-8 pt-4 border-t border-grey-mid">
+          {(active.stale || active.retrainRequestId) && (
+            <div className="border border-danger bg-danger/10 p-3 mb-3">
+              <p className="font-mono text-xs uppercase text-danger">RETRAIN NEEDED</p>
+              {active.reasonText && (
+                <p className="font-mono text-xs text-danger mt-1">{active.reasonText}</p>
+              )}
+            </div>
+          )}
           {!active.isTracked ? (
             <div className="status-bar-success pl-3">
               <p className="font-mono text-sm text-grey-light uppercase">REFERENCE GUIDE — READ ONLY</p>
             </div>
-          ) : active.completed ? (
+          ) : active.completed && !active.stale && !active.retrainRequestId ? (
             <div className="status-bar-success pl-3">
               <p className="font-mono text-sm text-success uppercase">COMPLETED</p>
             </div>
@@ -441,14 +465,6 @@ function GuidesInner({ role }: { role: string }) {
             </p>
           </div>
           <div className="flex items-center gap-2">
-            {(role === 'ADMIN' || role === 'MANAGER') && (
-              <a
-                href="/w/training-status"
-                className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-grey-light hover:border-white hover:text-white transition-colors"
-              >
-                TRAINING STATUS →
-              </a>
-            )}
             {canEdit && (
               <button onClick={() => setEditor({ id: null })} className="font-mono text-xs uppercase border border-grey-mid px-3 py-1.5 text-white hover:border-white transition-colors">+ NEW</button>
             )}
@@ -576,6 +592,7 @@ function GuidesInner({ role }: { role: string }) {
           </div>
         )}
       </div>
+
     </div>
   )
 }

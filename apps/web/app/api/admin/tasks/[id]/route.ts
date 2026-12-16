@@ -2,9 +2,15 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { postRetrainNotice } from '@/lib/retrain'
 import { guardAccess } from '@/lib/permissions'
 import { normaliseOutcomes } from '@/lib/task-outcomes'
+import { parentLinkError, nextSubtaskOrder, hasLiveSubtasks, softDeleteTask } from '@/lib/task-subtasks.server'
+import { syncTaskLists } from '@/lib/task-lists.server'
+import { sanitiseRichText } from '@/lib/rich-text'
+import { linkedItemSelect, linkedItemError } from '@/lib/task-linked-item.server'
+import { parseDueDate } from '@/lib/custom-tasks'
 
 interface Params {
   params: { id: string }
@@ -23,16 +29,33 @@ export async function GET(_req: NextRequest, { params }: Params) {
       assignedToStaffId: true,
       completionType: true, scheduleType: true, scheduleDays: true, customCron: true,
       intervalMonths: true, monthlyOption: true, monthlyDay: true, isActive: true,
+      isOneOff: true, dueDate: true, rolloverEnabled: true, rolledOverFrom: true,
+      isThread: true, threadClosedAt: true, threadClosedById: true,
       status: true, hsCategory: true, linkedItemId: true,
+      linkedItem: { select: linkedItemSelect },
       readingUnit: true, readingMin: true, readingMax: true, criticalMin: true, criticalMax: true,
       allowedOutcomes: true, overrideOutcomes: true, requireOutcomeReason: true,
+      parentTaskId: true, subtaskOrder: true,
       sections: { select: { sectionId: true } },
       requiredTraining: { select: { moduleId: true } },
       taskGuides: { select: { guideId: true, isRequiredForCompetency: true } },
+      parent: { select: { id: true, title: true, deletedAt: true } },
+      checklistLinks: { select: { checklistId: true } },
+      subtasks: {
+        where: { deletedAt: null },
+        select: { id: true, title: true, isActive: true, subtaskOrder: true },
+        orderBy: [{ subtaskOrder: 'asc' }, { title: 'asc' }],
+      },
     },
   })
   if (!task) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  return NextResponse.json({ ...task, sectionIds: task.sections.map((s) => s.sectionId) })
+  const { parent, checklistLinks, ...rest } = task
+  return NextResponse.json({
+    ...rest,
+    sectionIds: task.sections.map((s) => s.sectionId),
+    parentTitle: parent && !parent.deletedAt ? parent.title : null,
+    checklistIds: (checklistLinks ?? []).map((l) => l.checklistId),
+  })
 }
 
 export async function PUT(req: NextRequest, { params }: Params) {
@@ -44,8 +67,61 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const body = await req.json()
   const updates: Record<string, unknown> = {}
 
+  const existing = await prisma.task.findUnique({
+    where: { id: params.id },
+    select: { id: true, venueId: true, parentTaskId: true, linkedItemId: true },
+  })
+  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  // List membership + assignee are validated against this task's venue before
+  // anything is written.
+  let listIds: string[] | null = null
+  if (body.checklistIds !== undefined) {
+    listIds = Array.isArray(body.checklistIds) ? [...new Set(body.checklistIds as string[])] : []
+    if (listIds.length) {
+      const count = await prisma.checklist.count({
+        where: { id: { in: listIds }, venueId: existing.venueId, deletedAt: null },
+      })
+      if (count !== listIds.length) {
+        return NextResponse.json({ error: 'ONE OR MORE LISTS ARE NOT IN THIS VENUE' }, { status: 400 })
+      }
+    }
+  }
+  if (body.assignedToStaffId !== undefined) {
+    if (body.assignedToStaffId) {
+      const assignee = await prisma.staff.count({
+        where: { id: body.assignedToStaffId, venueId: existing.venueId, deletedAt: null, ...operationalStaffWhere() },
+      })
+      if (assignee !== 1) {
+        return NextResponse.json({ error: 'ASSIGNEE IS NOT IN THIS VENUE' }, { status: 400 })
+      }
+    }
+    updates.assignedToStaffId = body.assignedToStaffId || null
+  }
+
+  // Parent link (max depth 1). Clearing a parent resets its child ordering.
+  if (body.parentTaskId !== undefined) {
+    const parentId = body.parentTaskId ? String(body.parentTaskId) : null
+    const childHasSubtasks = parentId ? await hasLiveSubtasks(params.id) : false
+    const parentError = await parentLinkError({
+      parentTaskId: parentId,
+      taskId: params.id,
+      taskVenueId: existing.venueId,
+      childHasSubtasks,
+    })
+    if (parentError) return NextResponse.json({ error: parentError }, { status: 400 })
+    updates.parentTaskId = parentId
+    if (parentId && parentId !== existing.parentTaskId) {
+      updates.subtaskOrder = await nextSubtaskOrder(parentId)
+    } else if (!parentId) {
+      updates.subtaskOrder = 0
+    }
+  }
+
   if (body.title !== undefined) updates.title = String(body.title).toUpperCase().trim()
-  if (body.description !== undefined) updates.description = body.description?.trim() ?? null
+  if (body.description !== undefined) {
+    updates.description = body.description ? (sanitiseRichText(String(body.description)) || null) : null
+  }
   if (body.departmentId !== undefined) updates.departmentId = body.departmentId ?? null
   if (body.assignedToStaffId !== undefined) updates.assignedToStaffId = body.assignedToStaffId ?? null
   if (body.completionType !== undefined) updates.completionType = body.completionType
@@ -57,10 +133,31 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (body.monthlyDay !== undefined) updates.monthlyDay = body.monthlyDay != null ? (Number(body.monthlyDay) || 1) : null
   if (body.isActive !== undefined) updates.isActive = body.isActive
   if (body.sortOrder !== undefined) updates.sortOrder = body.sortOrder
+  // --- Ad-hoc / one-off fields ---
+  if (body.isOneOff !== undefined) updates.isOneOff = !!body.isOneOff
+  if (body.rolloverEnabled !== undefined) updates.rolloverEnabled = !!body.rolloverEnabled
+  if (body.dueDate !== undefined) {
+    const due = parseDueDate(body.dueDate)
+    if (!due.ok) return NextResponse.json({ error: 'INVALID DUE DATE' }, { status: 400 })
+    updates.dueDate = due.value
+  }
+  // --- Threads (#145 Wave B) ---
+  if (body.isThread !== undefined) {
+    updates.isThread = !!body.isThread
+    // Turning a thread off also clears its sign-off stamp.
+    if (!body.isThread) {
+      updates.threadClosedAt = null
+      updates.threadClosedById = null
+    }
+  }
   // --- Food Health & Safety fields ---
   if (body.status !== undefined) updates.status = body.status
   if (body.hsCategory !== undefined) updates.hsCategory = body.hsCategory ?? null
-  if (body.linkedItemId !== undefined) updates.linkedItemId = body.linkedItemId || null
+  if (body.linkedItemId !== undefined) {
+    const itemError = await linkedItemError(existing.venueId, body.linkedItemId, existing.linkedItemId)
+    if (itemError) return NextResponse.json({ error: itemError }, { status: 400 })
+    updates.linkedItemId = body.linkedItemId || null
+  }
   if (body.readingUnit !== undefined) updates.readingUnit = body.readingUnit ?? null
   if (body.readingMin !== undefined) updates.readingMin = body.readingMin != null && Number.isFinite(body.readingMin) ? Number(body.readingMin) : null
   if (body.readingMax !== undefined) updates.readingMax = body.readingMax != null && Number.isFinite(body.readingMax) ? Number(body.readingMax) : null
@@ -126,6 +223,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
     data: updates,
   })
 
+  if (listIds) {
+    const listError = await syncTaskLists({ taskId: params.id, venueId: existing.venueId, checklistIds: listIds })
+    if (listError) return NextResponse.json({ error: listError }, { status: 400 })
+  }
+
   if (requireRetrain) {
     try {
       await postRetrainNotice({
@@ -147,10 +249,9 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   const denied = await guardAccess(session, _req, 'execution.tasks.delete')
   if (denied) return denied
 
-  await prisma.task.update({
-    where: { id: params.id },
-    data: { deletedAt: new Date(), isActive: false },
-  })
+  // Soft-delete the task; its children are unparented and stay usable as
+  // top-level tasks. Never hard-delete.
+  await softDeleteTask(params.id, true)
 
   return NextResponse.json({ success: true })
 }

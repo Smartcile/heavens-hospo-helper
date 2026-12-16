@@ -79,6 +79,19 @@ describe('reconcileSectionWork', () => {
     expect(db.staffSection.upsert).not.toHaveBeenCalled()
   })
 
+  it('early-returns for an ADMIN_ONLY profile without touching sections or reviews (#421)', async () => {
+    db.staff.findFirst.mockResolvedValue({
+      id: 's1',
+      venueId: 'v1',
+      workProfile: 'ADMIN_ONLY',
+      sections: [],
+    })
+    const result = await reconcileSectionWork('s1')
+    expect(result).toMatchObject({ created: 0, reopened: 0, updated: 0, dismissed: 0 })
+    expect(db.section.findMany).not.toHaveBeenCalled()
+    expect(db.sectionWorkReview.findMany).not.toHaveBeenCalled()
+  })
+
   it('does not create a review for a section with zero guides', async () => {
     db.guideAudience.findMany.mockResolvedValue([])
     const result = await reconcileSectionWork('s1')

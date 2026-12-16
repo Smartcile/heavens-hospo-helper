@@ -5,7 +5,12 @@
 // allowed, so a task can never be left un-finishable. PARTIAL is not terminal —
 // it lives in TaskProgress and keeps the task on the floor across refreshes.
 
-import { isChecklistOpen } from '@/lib/checklist-activation'
+import {
+  isChecklistOpen,
+  weekdayOf,
+  type ChecklistEventWindow,
+  type ChecklistScheduleWindow,
+} from '@/lib/checklist-activation'
 
 export const TASK_OUTCOMES = ['DONE', 'PARTIAL', 'NOT_REQUIRED', 'DID_NOT_COMPLETE'] as const
 
@@ -27,6 +32,15 @@ export const OUTCOME_DESCRIPTIONS: Record<TaskOutcome, string> = {
 
 export function isTaskOutcome(value: unknown): value is TaskOutcome {
   return typeof value === 'string' && (TASK_OUTCOMES as readonly string[]).includes(value)
+}
+
+/** Per-person rule for the note required on a non-DONE outcome. */
+export const STAFF_REASON_POLICIES = ['INHERIT', 'REQUIRE', 'WAIVE'] as const
+
+export type StaffReasonPolicy = (typeof STAFF_REASON_POLICIES)[number]
+
+export function isStaffReasonPolicy(value: unknown): value is StaffReasonPolicy {
+  return typeof value === 'string' && (STAFF_REASON_POLICIES as readonly string[]).includes(value)
 }
 
 /** Every outcome is valid, in display order, always including DONE. */
@@ -56,20 +70,54 @@ export interface OutcomePolicyChecklist extends OutcomePolicyList {
   name: string
   appearFromTime?: string | null
   activatedOn?: Date | string | null
+  schedules?: readonly ChecklistScheduleWindow[] | null
+  events?: readonly ChecklistEventWindow[] | null
 }
 
 export interface ResolvedOutcomePolicy {
   allowed: TaskOutcome[]
   requireReason: boolean
   source: 'TASK' | 'LIST' | 'DEFAULT'
+  /**
+   * Why the final `requireReason` is what it is. `'STAFF'` only when the
+   * person's own policy made the reason mandatory (REQUIRE on a rule that did
+   * not ask). WAIVE leaves the underlying source in place.
+   */
+  reasonSource: 'TASK' | 'LIST' | 'DEFAULT' | 'STAFF'
 }
 
 /**
  * Resolve the effective outcome policy. A task with `overrideOutcomes` wins;
  * otherwise the first applicable checklist supplies the defaults; otherwise all
- * outcomes are available and no reason is required.
+ * outcomes are available and no reason is required. The person's own
+ * `staffPolicy` is applied last, so the worker list, the completion endpoint
+ * and the bulk group action cannot disagree.
  */
 export function resolveOutcomePolicy(
+  task: OutcomePolicyTask,
+  list?: OutcomePolicyList | null,
+  staffPolicy?: StaffReasonPolicy | null,
+): ResolvedOutcomePolicy {
+  const base = resolveBaseOutcomePolicy(task, list)
+  if (!staffPolicy || staffPolicy === 'INHERIT') return base
+
+  if (staffPolicy === 'WAIVE') {
+    // A person-level waiver never erases a requirement the TASK was authored
+    // with (H&S / compliance intent). A list default can be waived.
+    if (task.overrideOutcomes && task.requireOutcomeReason) return base
+    return { ...base, requireReason: false }
+  }
+
+  // REQUIRE only adds a requirement. When the list/task already asks, that is
+  // still the visible reason, so the worker hint line stays truthful.
+  // Deliberately asymmetric with WAIVE: REQUIRE may add friction even to a task
+  // authored with `overrideOutcomes + requireOutcomeReason: false`, whereas
+  // WAIVE can never remove an explicit authored requirement.
+  if (base.requireReason) return base
+  return { ...base, requireReason: true, reasonSource: 'STAFF' }
+}
+
+function resolveBaseOutcomePolicy(
   task: OutcomePolicyTask,
   list?: OutcomePolicyList | null,
 ): ResolvedOutcomePolicy {
@@ -78,6 +126,7 @@ export function resolveOutcomePolicy(
       allowed: normaliseOutcomes(task.allowedOutcomes),
       requireReason: !!task.requireOutcomeReason,
       source: 'TASK',
+      reasonSource: 'TASK',
     }
   }
   if (list) {
@@ -89,12 +138,14 @@ export function resolveOutcomePolicy(
         : normaliseOutcomes(null),
       requireReason: !!list.requireOutcomeReason,
       source: 'LIST',
+      reasonSource: 'LIST',
     }
   }
   return {
     allowed: normaliseOutcomes(null),
     requireReason: false,
     source: 'DEFAULT',
+    reasonSource: 'DEFAULT',
   }
 }
 
@@ -111,23 +162,35 @@ export function isDoneOutcome(outcome: TaskOutcome | null | undefined): boolean 
 /**
  * Pick the checklist whose policy applies to a task. The worker groups a task
  * under the first OPEN list (earliest appear-from, then name), so policy follows
- * the same rule. If no list is open yet, fall back to the first list by time.
+ * the same rule. A closed list is ignored; when no list is open the task uses
+ * the default policy (all outcomes), matching the floor where a closed list is
+ * not shown at all.
  */
 export function resolveOutcomePolicyForChecklists(
   task: OutcomePolicyTask,
   checklists: readonly OutcomePolicyChecklist[],
-  ctx: { today: Date | string; nowHHmm: string },
+  ctx: { today: Date | string; nowHHmm: string; staffPolicy?: StaffReasonPolicy | null },
 ): ResolvedOutcomePolicy {
-  if (task.overrideOutcomes) return resolveOutcomePolicy(task, null)
+  if (task.overrideOutcomes) return resolveOutcomePolicy(task, null, ctx.staffPolicy)
 
+  const dayOfWeek = weekdayOf(ctx.today)
   const sorted = [...checklists].sort(
     (a, b) =>
       (a.appearFromTime ?? '').localeCompare(b.appearFromTime ?? '') ||
       a.name.localeCompare(b.name),
   )
-  const open = sorted.filter((c) => isChecklistOpen(c.appearFromTime, c.activatedOn, ctx.today, ctx.nowHHmm))
-  const chosen = open[0] ?? sorted[0] ?? null
-  return resolveOutcomePolicy(task, chosen)
+  const chosen = sorted.find((c) =>
+    isChecklistOpen(
+      c.appearFromTime,
+      c.activatedOn,
+      ctx.today,
+      ctx.nowHHmm,
+      c.schedules,
+      dayOfWeek,
+      c.events,
+    ),
+  ) ?? null
+  return resolveOutcomePolicy(task, chosen, ctx.staffPolicy)
 }
 
 /** Returns an error message, or null when the choice is valid. */

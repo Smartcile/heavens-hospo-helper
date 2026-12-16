@@ -1,0 +1,1248 @@
+# Standard Operating Procedure: SwiftPOS via SwiftDOSnet
+
+> **Status:** PR 1 (contract + identity + URL hardening), PR 2 (observability:
+> health strip, `/api/health` → `/api/status` fallback, daily 04:00 check,
+> dashboard ATTENTION), PR 3 (multi-location / multi-terminal sales reports) and
+> PR 5 (Bearer auth client — token storage, header injection, 401/403 mapping,
+> rotation) are built. **Tailscale (WireGuard-based) is the chosen private
+> transport**; PR 4's WireGuard/SSH design is superseded by the onboarding in
+> §8. #221 stays open only for its own Stage 2 close-out. This file is the HHH
+> half of the integration contract — see **Ownership** below.
+
+---
+
+## 1 · Ownership and the contract split
+
+The integration has two halves, and neither repository commits to the other.
+
+| Owned by SwiftDOSnet | Owned by HOSPO OPS (this repo) |
+|---|---|
+| `docs/hhh-integration.md` — API, payloads, errors, auth, version | This SOP — setup, health, consumer expectations |
+| `GET /api/version` (`service`, `apiVersion`, `authMode`) | `SWIFTPOS_API_VERSION` pinned to `'1'` in `lib/swiftpos-connection.ts` |
+
+- The canonical contract lives **only** in the SwiftDOSnet repo. HHH links to
+  it; it does not keep a copy, so the two cannot drift.
+- Any contract change gets a **paired issue** — one in each repo, linked both
+  ways, both naming the contract version. The contract is **frozen** while the
+  SwiftDOSnet contract PR is open.
+- HHH codes against fixtures. A PR never depends on a live SwiftDOSnet; live
+  checks happen in the joint smoke test only.
+- No shared files, env, credentials or database. The only shared secret is the
+  HHH token: created/validated in SwiftDOSnet, stored **encrypted** in HHH.
+- HHH agents never edit the SwiftDOSnet checkout, and vice versa.
+- **Contract URL:** `https://github.com/Smartcile/SwiftDOSnet/blob/main/docs/hhh-integration.md`
+  (private repo — access required). The canonical copy still lives only in the
+  SwiftDOSnet repo; this link is a pointer, never a mirror.
+
+---
+
+## 2 · Hard rule: HHH is a pure HTTP consumer
+
+HOSPO OPS stores **one** `Venue.swiftPosBaseUrl` (http/https) and talks only to
+SwiftDOSnet's HTTP API. It must never hold a SQL Server driver, host, database
+name, port 1433/1434 or credential — the local test path is always
+**HHH → SwiftDOSnet → sample SQL Server**, never HHH → SQL.
+
+`normaliseSwiftPosBaseUrl` (`lib/swiftpos-connection.ts`) enforces this when a
+URL is saved (`PUT /api/admin/venues/[id]`, **422** on failure):
+
+- `http` / `https` only — `sqlserver:`, `mssql:`, `tcp:` and `file:` are
+  rejected by name.
+- A host is required; a path prefix is allowed (API-only reverse proxy).
+- No username/password, no query string, no fragment.
+- Ports **1433 / 1434** are rejected.
+- Trailing slashes are stripped.
+
+The validator runs on the venue save only (`PUT /api/admin/venues/[id]`,
+**422** on failure). The health and data routes do **not** re-validate: they
+fetch the stored value, so a legacy row saved before this rule simply fails as
+an unreachable target until it is re-saved.
+
+---
+
+## 3 · Contract v1 (what HHH expects)
+
+| Item | Value |
+|---|---|
+| Identity | `GET /api/version` → `{ service: "SwiftDOSNet", apiVersion: "1", authMode: "none" \| "token" }` |
+| Identity auth | Unauthenticated metadata, never touches the DB |
+| Versioning | No `/v1` URL prefix — `apiVersion` is a contract label |
+| Auth staging | `AUTH NONE` or `AUTH TOKEN` (Bearer `sdos_…`). The token is write-only, stored AES-256-GCM encrypted, and sent as `Authorization: Bearer <token>` on every call (#221 PR 5) |
+| Auth errors | `401 { error: "AUTH_REQUIRED" \| "AUTH_INVALID" }`, `403 { error: "SCOPE_DENIED" }` |
+
+Endpoints HHH consumes: `/api/version`, `/api/lookups`, `/api/products`,
+`/api/analytics/sales`, `/api/analytics/covers`, `/api/table-tracking/kitchen-dockets`
+and `/api/timeclock` (#397, paired SwiftDOSnet#64 — live Touch open clocks plus
+committed main-DB clocks in a date range; the additive read-only `finished`
+list of clocked-out Touch clocks awaiting commit is paired SwiftDOSnet#81, #445).
+The connection check additionally probes **`/api/health`** (the vendor's own per-source
+freshness verdict) with **`/api/status`** (`lastSyncAt`) as the fallback.
+For diagnostics only, additive `/api/version` fields (`build`, `loginRequired`,
+`apiTokensConfigured`, `readTokens`, `adminTokens`) are parsed and shown in
+Settings → SWIFT POS (`BUILD <build>` on the identity line, numeric
+`TOKENS: READ n / ADMIN n` counts; no labels/hashes/secrets). The connection
+check also makes one best-effort `GET /api/auth?path=/api/timeclock` probe and
+stores `PATH /api/timeclock: <PASS|SCOPE_DENIED|AUTH_REQUIRED|AUTH_INVALID>`
+(else `DIAGNOSTICS NOT AVAILABLE`) on the cached snapshot. That probe is
+outside the HHH contract, never gates data routes and never affects `ok` or
+tone. `/api/diagnostics` is **not** part of the HHH contract and is never
+called.
+
+> **Older builds:** a SwiftDOSnet build that predates `/api/health` (or answers
+> neither `/api/health` nor `/api/status`) is supported — the strip and snapshot
+> show `HEALTH: NOT AVAILABLE`, and the connection still reads as connected
+> when `/api/lookups` answers. A time-clock 404 or 403 `SCOPE_DENIED` notice
+> ends with `— BUILD <build>` when the identity knows the build, else
+> `— SWIFTDOSNET BUILD UNKNOWN (CHECK v2.2.1 OR NEWER)`; update SwiftDOSnet to
+> v2.2.1 or newer when the time-clock path probe is missing/404 or reports
+> `SCOPE_DENIED`.
+
+### Identity outcomes (one brain: `parseSwiftPosVersion`)
+
+| `/api/version` result | Meaning | Data routes |
+|---|---|---|
+| `OK` | Service matches `SwiftDOSNet` (case-insensitive) and `apiVersion` is `1` | proceed |
+| `MISSING` | Endpoint absent (404 / non-JSON) — an older build | **proceed** (amber warning) |
+| `MISMATCH` | Wrong service, wrong version, or an unsupported `authMode` | **blocked (409)** |
+| `AUTH_REQUIRED` | Vendor says `authMode: "token"` and HHH has **no token that resolves** | **blocked (409)** — `AUTH REQUIRED — TOKEN NOT CONFIGURED`, no doomed 401 |
+| `OK` (token mode) | Vendor `authMode: "token"` and HHH has a token configured | proceed — every call carries the Bearer header |
+| `UNREACHABLE` | Host/network failure | proceed; the data call fails with its normal 502 |
+
+`MISSING` is only acceptable in the local **AUTH NONE** stages. The production
+stage requires `OK`.
+
+---
+
+## 4 · Connection check + observability
+
+`GET /api/admin/swiftpos/health` returns the cached snapshot from
+`Venue.swiftPosLastCheck` (never calls the POS). `POST` runs the check
+(**TEST CONNECTION** in Settings → SWIFT POS):
+
+1. the `/api/version` identity handshake (forced — never the 5-minute cache);
+2. `GET /api/lookups` — proves the API's active read path and counts
+   locations/terminals/clerks;
+3. best-effort `GET /api/health` — reads the vendor's verdict directly:
+   top-level `ok`, `sources[].state` (`fresh | stale | running | unknown |
+   disabled`), `sources[].lastError`, `sources[].watermarkAt` and
+   `sources[].lastSuccess.finishedAt`. If the endpoint is absent,
+   `GET /api/status?limit=1` (`lastSyncAt`), labelled
+   `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK`; if both are absent,
+   `HEALTH: NOT AVAILABLE`.
+4. best-effort diagnostic `GET /api/auth?path=%2Fapi%2Ftimeclock` — parsed to
+   `{ path, pathDecision }` and stored on the cached snapshot as
+   `timeclockPath` (older builds / 404 / non-JSON / unknown shape → `null`,
+   shown as `DIAGNOSTICS NOT AVAILABLE`).
+
+Health detail and the timeclock path diagnostic are **best-effort only** — a
+missing or failing `/api/health`, `/api/status` or `/api/auth` probe never
+makes a reachable link fail and never changes `ok` or tone. `/api/diagnostics`
+is never called. The parser never echoes a raw vendor/ledger message; it names
+the source and its state in plain English.
+
+### Health verdict (`/api/health`)
+
+The pinned v1 shape is:
+
+```json
+{ "checkedAt": "…", "ok": true,
+  "sources": [{ "name": "warehouse", "label": "Warehouse", "state": "fresh",
+                "expected": true, "watermarkAt": "…", "lastSuccess": { "finishedAt": "…" },
+                "lastError": null }],
+  "importer": { "…": "…" } }
+```
+
+`ok` is `false` iff a source is stale. HHH's verdict:
+
+- **degraded** = `ok: false`, **or** any expected source is `stale`, **or** any
+  expected source is `unknown` (never run), with or without a `lastError`;
+- **unreadable** = every expected source is `unknown` with a `lastError`
+  (warehouse unreachable) — the strip goes red, not amber;
+- **running** is a live sync in progress, so it is healthy, not degraded;
+- the age comes from the **newest** `watermarkAt`, falling back to
+  `lastSuccess.finishedAt` and then the legacy `lastSyncAt`;
+- `disabled` sources are never treated as expected.
+
+| Vendor result | Health line | Strip |
+|---|---|---|
+| `ok: true`, expected sources `fresh`/`running`/`disabled` | `HEALTH: OK — WAREHOUSE SYNCED <age>` | green |
+| `ok: false` or an expected source `stale` | `HEALTH: ATTENTION — <SOURCE> STALE — WAREHOUSE SYNCED <age>` | **amber** — `ATTENTION` |
+| an expected source `unknown` (never run) | `HEALTH: ATTENTION — <SOURCE> UNKNOWN — WAREHOUSE SYNCED <age>` | **amber** — `ATTENTION` |
+| some expected sources `unknown` with `lastError` | `HEALTH: ATTENTION — <SOURCE> UNREADABLE — WAREHOUSE SYNCED <age>` | **amber** — `ATTENTION` |
+| every expected source `unknown` with `lastError` | `HEALTH: UNAVAILABLE — <SOURCE> UNREADABLE — WAREHOUSE SYNCED <age>` | red — `DATA UNAVAILABLE` when the identity is `OK` |
+| a cached snapshot written before this parser | its stored `health.message` | old behaviour (no verdict fields) |
+| `/api/status` fallback | `HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK — WAREHOUSE SYNCED <age>` | unaffected |
+| neither endpoint | `HEALTH: NOT AVAILABLE` | unaffected |
+
+The result is cached on the venue:
+
+| Column | Meaning |
+|---|---|
+| `swiftPosLastCheckAt` | When the check ran |
+| `swiftPosLastCheckOk` | `true` when lookups answered and identity is not `MISMATCH`/`AUTH_REQUIRED` |
+| `swiftPosLastCheck` | JSON snapshot (`message`, `identity`, `counts`, `options`, `health`, `latencyMs`, `checkedAt`, `baseUrl`) |
+
+The snapshot also caches the **location and terminal lists** from
+`/api/lookups` (`options`), so the sales/covers filter pickers need no extra POS call.
+A snapshot cached before PR 3 has no `options` key — the picker then says
+`LOCATION/TERMINAL LIST NOT LOADED` until TEST CONNECTION (or the daily check)
+refreshes it.
+
+- A failed check is **also cached** (502/409) so the UI can show the reason.
+- Guard: `ops.inventory.view`. MANAGER is venue-locked to the active venue; an
+  ADMIN may name an accessible venue (with none, `resolveScopedVenueId` falls
+  back to the session's home venue).
+- Identity cache in the app process: 5 minutes (`resolveSwiftPosIdentity`), so
+  the four data routes do not re-fetch per request. The entry carries an auth
+  fingerprint (mode + a hash of the token), so saving a new token/mode misses
+  the cache; the check always forces.
+
+### Settings strip
+
+Under the SWIFT POS heading: the verdict, the last message, `IDENTITY: …`
+(`OK` / `MISSING` / `MISMATCH` / `AUTH_REQUIRED` / `UNREACHABLE`), the lookups
+counts, the health line, `LAST CHECKED <age>` and the effective URL, plus
+**TEST CONNECTION** (POST). `GET` only, until the button is pressed.
+**TEST CONNECTION tests the *saved* URL** — save a new value first
+(`SAVE THE URL FIRST`); it never tests unsaved typing.
+
+| State | Colour |
+|---|---|
+| Identity `OK`, lookups answered and health `ok`/fresh | green — `CONNECTED` |
+| Identity `OK` but the health verdict is degraded (stale/unknown) | **amber** — `ATTENTION`, not `CONNECTED` |
+| Identity `MISSING` **and lookups answered** (older build) | **amber** — `IDENTITY UNVERIFIED`, not a failure |
+| `MISMATCH` / `AUTH_REQUIRED` / `UNREACHABLE`, or `MISSING` with a failed lookup | red |
+| Every expected health source unreadable | red — `DATA UNAVAILABLE` when the identity is `OK` |
+| No check has run | grey — `NOT CHECKED YET` |
+| Venue has no `swiftPosBaseUrl` | grey — `NOT CONFIGURED`, not an outage |
+| No `ops.inventory.view` grant | grey — `NO ACCESS TO SWIFT POS HEALTH`, not an outage |
+
+### Daily check + alert
+
+- The internal cron runs `runSwiftPosHealthChecks` at **04:00** in the app's
+  `DEFAULT_TIMEZONE` (`SWIFTPOS_HEALTH_HOUR`), before parking health at 05:00.
+- Only active, non-demo venues with a `swiftPosBaseUrl` are checked; a venue
+  already checked earlier the same **venue-local** day is skipped. With no
+  configured venue there are **no network calls at all**. One venue throwing
+  never aborts the rest — it is recorded as an errored row and the run
+  continues.
+- Each run updates the same cached snapshot, so the Settings strip and the
+  dashboard see the daily result.
+- The dashboard **ATTENTION** widget shows `SWIFT POS LINK — <message>` when the
+  last check failed or is older than **36 hours**. A venue with no URL never
+  warns.
+
+### Staff sync automation (#311)
+
+- **Settings → SWIFT POS → STAFF SYNC** keeps the manual LINK/UNLINK/CREATE
+  actions and adds a persisted clerk refresh. The internal cron runs the same
+  snapshot daily at **07:00** (`SWIFTPOS_STAFF_SYNC_HOUR`), once per
+  **venue-local** day; `GET/POST /api/cron/swiftpos-staff` (`CRON_SECRET`,
+  `?force=1`) is the external-scheduler fallback. The scheduled run **never
+  links, creates or unlinks staff** — it only stores the clerk snapshot and a
+  change diff for the next run. A venue already refreshed today is skipped
+  unless forced, and one venue's failure never aborts the rest.
+- `SwiftPosStaffSyncRun` holds source (`MANUAL` / `CRON`), status (`OK` /
+  `FAILED`), counts (`NEW` / `RENAMED` / `NO LONGER LISTED`), the last OK clerk
+  snapshot and the stored diff. The first OK run is the baseline; a failed run
+  writes the error and never touches the baseline. A clerk missing from the
+  feed is reported, never auto-unlinked.
+- Suggestions follow **EMAIL → EMPLOYEE NUMBER → EXACT NAME** with a
+  confidence/reason chip. Only active, unlinked staff are considered; an
+  ambiguous signal shows `AMBIGUOUS — n STAFF MATCH` and one person is suggested
+  to only one clerk. The employee-number rung exists only when the vendor lookup
+  actually supplies that field.
+- **Bulk link** (`LINK ALL SUGGESTED`) confirms up to **20** pairs and posts
+  only their `clerkIds`; the server re-resolves suggestions from a fresh lookup,
+  so a stale page skips instead of linking the wrong person.
+- Every manual LINK/UNLINK/CREATE writes `SwiftPosStaffLinkEvent` in the same
+  transaction as the staff write (actor, clerks/staff snapshots, before/after,
+  `pinSet`, plain-English note). The bcrypt hash, encrypted copy and token are
+  never returned or audited.
+- **PIN policy is unchanged:** LINK sets the clerk id as the worker PIN only
+  when the person has no PIN; an existing PIN is never overwritten; a PIN clash
+  (or a clerk number that is not 1–4 digits) links without a PIN and says so.
+- **Ignored clerks (#444).** Non-staff logins (admin API logins, the POS
+  vendor's clerk, etc.) can be ignored from **Settings → SWIFT POS → STAFF
+  SYNC**: each unlinked row has **IGNORE** (confirm + optional reason), and an
+  `IGNORED (n)` section lists them with **UNIGNORE**. Stored per venue in
+  `SwiftPosIgnoredClerk` (`clerkId` trimmed, case-insensitive compare, name
+  snapshot, reason, actor, `@@unique([venueId, clerkId])` spanning soft deletes
+  so re-ignoring revives in place, `@@index([venueId])`). POST actions
+  `IGNORE_CLERK` / `UNIGNORE_CLERK` use the existing `team.staff.edit` guard,
+  `resolveScopedVenueId`, and audit `IGNORE_CLERK` / `UNIGNORE_CLERK` in
+  `SwiftPosStaffLinkEvent` (rendered in RECENT CHANGES). Ignored clerks are
+  excluded from the staff-sync `NEW` / suggestion ladder / bulk link and sync-run
+  change counts (the raw clerk snapshot still stores them for the baseline); an
+  ignored clerk is never marked `LINKED` and can never claim a staff suggestion.
+  The LIVE STAFF unlinked count and the Clocks + LIVE STAFF unmatched-clerk
+  strips also drop ignored codes. All local filters run **after** the vendor
+  caches (~60 s LIVE STAFF lookups, ~15 s timeclock) so an ignore takes effect
+  immediately on the next request.
+- **Security groups + location mapping (#444).** Clerk rows carry additive
+  `groupId` / `groupName` when SwiftDOSnet supplies them — paired
+  **Smartcile/SwiftDOSnet#80** exposes `ClerkTable.Clerk_Group` →
+  `ClerkGroupTable` named groups. HHH tolerates older builds that omit the
+  fields: those clerks read as `UNGROUPED`. STAFF SYNC shows a **GROUP** column
+  (group name, `GROUP <id>` when only an id exists, else `UNGROUPED`), a group
+  filter, and an **UNLINKED BY GROUP** breakdown. A per-venue
+  `Venue.swiftPosClerkGroupMap Json?` (`{ "<locationId>": "<groupKey>" }`) maps
+  SwiftPOS locations to clerk groups, edited in STAFF SYNC (**LOCATION ↔ CLERK
+  GROUP MAPPING**) with name-match suggestions (`Akarana Eatery` → `EATERY`) and
+  saved via `SAVE_CLERK_GROUP_MAP` (`team.staff.edit`). An unmapped location
+  shows all groups; ungrouped clerks show only with no filter. The pure
+  `filterClerksForLocations` helper is ready for the shared dashboard location
+  filter (#443).
+- **Deploy (#444):** additive `prisma db push` only — the `SwiftPosIgnoredClerk`
+  table, the `Venue.swiftPosClerkGroupMap` column and the relation; no backfill
+  or migration script.
+
+Example snapshot health lines:
+
+```
+HEALTH: OK — WAREHOUSE SYNCED 4 MIN AGO
+HEALTH: ATTENTION — SWIFTPOS STALE — WAREHOUSE SYNCED 20 DAYS AGO
+HEALTH: ATTENTION — WAREHOUSE UNKNOWN
+HEALTH: ATTENTION — SWIFTPOS UNREADABLE — WAREHOUSE SYNCED 20 DAYS AGO
+HEALTH: UNAVAILABLE — WAREHOUSE UNREADABLE — WAREHOUSE SYNCED 20 DAYS AGO
+HEALTH ENDPOINT NOT AVAILABLE — STATUS FALLBACK — WAREHOUSE SYNCED 4 MIN AGO
+HEALTH: NOT AVAILABLE
+```
+
+---
+
+## 5 · Auth (Bearer token)
+
+The v1 contract supports `authMode: "none"` (default) and `"token"`. HHH stores
+one credential per venue and sends it on every call; `/api/version` stays
+unauthenticated.
+
+### Creating the token on SwiftDOSnet
+
+1. In SwiftDOSnet, create a token labelled `hhh-a` (its auth admin/CLI — see its
+   `docs/hhh-integration.md`; HHH never edits that repo).
+2. Copy the raw `sdos_…` value **once** — SwiftDOSnet stores only its SHA-256.
+3. Settings → SWIFT POS → **SwiftDOSnet auth**: set `AUTH MODE` to
+   `TOKEN (BEARER)`, paste the token and press **SAVE AUTH**.
+
+The token is write-only in HHH:
+
+- it is stored AES-256-GCM encrypted (`Venue.swiftPosAuthToken`) using
+  `PARKING_SECRET_KEY`, falling back to `NEXTAUTH_SECRET`;
+- `Venue.swiftPosTokenUpdatedAt` records when a non-blank token was last
+  written (rotation audit, #313). It is stamped only on a real token overwrite;
+  a mode-only, blank-token or URL save leaves it untouched, and **CLEAR TOKEN**
+  sets it to null. Legacy rows have no truthful stamp and read `UNKNOWN`;
+- the API returns only `{ authConfigured, authHint: "****1234", tokenUpdatedAt }`
+  — never the token, never the ciphertext;
+- leaving the field blank on a later save keeps the stored token; **CLEAR
+  TOKEN** removes it explicitly;
+- a token that cannot be decrypted (rotated key, legacy row, tampered value) is
+  treated as **not configured**, never thrown or logged. The health strip then
+  reads `AUTH REQUIRED — TOKEN NOT CONFIGURED` if the vendor demands a token;
+- the admin backup (`GET /api/admin/backup`) contains the **encrypted**
+  `swiftPosAuthToken`; restoring it on another instance needs the same
+  `PARKING_SECRET_KEY`/`NEXTAUTH_SECRET`. Rotating either key makes stored
+  tokens undecryptable — they are treated as "not configured", so set a new
+  token.
+
+### Rotation (`hhh-a` / `hhh-b`, no outage)
+
+SwiftDOSnet keeps **two concurrent labelled tokens**. HHH stores **one** at a
+time. Settings → SWIFT POS shows a **TOKEN ROTATION** panel with the same
+runbook, the masked hint (never the raw token) and `LAST UPDATED` from
+`Venue.swiftPosTokenUpdatedAt` (day-first date + whole-days age, e.g.
+`LAST UPDATED: 12-11-2026 (14 DAYS AGO)`). A token older than
+`SWIFTPOS_TOKEN_ROTATION_DAYS` (90 days) shows an amber rotation reminder. A
+token with no stamp (legacy row) reads `UNKNOWN — RE-SAVE THE TOKEN TO START
+TRACKING` rather than a misleading `0 days ago`.
+
+1. Create the second token, `hhh-b`, vendor-side (keep `hhh-a` active).
+2. In HHH, paste `hhh-b` and **SAVE AUTH** (overwrites `hhh-a`; a blank field
+   keeps the old token). The token overwrite stamps `swiftPosTokenUpdatedAt`
+   and invalidates the cached check; the save re-runs TEST CONNECTION, and the
+   identity cache misses on the new token.
+3. Confirm the strip is green / `AUTH TOKEN`.
+4. Remove `hhh-a` on the vendor side.
+
+Never remove the old token first — that is an outage. Reversing the labels next
+time works the same way. The vendor-side token is the only credential HHH ever
+writes; no token is revealed or managed from HHH.
+
+### Auth errors
+
+Every call surfaces a vendor `401 { error: "AUTH_REQUIRED" | "AUTH_INVALID" }`
+or `403 { error: "SCOPE_DENIED" }` as a typed failure. The admin surfaces
+(health, sales, covers, staff, menu-links, dockets, timeclock) return **502**
+`AUTH FAILED — CHECK THE SWIFTPOS TOKEN` with `authFailed: true` (and
+`vendorCode`), never a generic reachability error and never the vendor body.
+DOCKETS stops its auto-refresh (default 5 s; venue setting 5–60 s) on an auth
+failure until **REFRESH** succeeds, so a dead token cannot hammer the POS.
+
+### Boundary: never the GUI, never a Cloudflare sidecar
+
+HHH is an **API-only** consumer:
+
+- never point the base URL at the SwiftDOSnet GUI (`/`) — it exposes Docker
+  controls;
+- never put a Cloudflare Tunnel / Cloudflare sidecar in front of this link.
+  Cloudflare terminates TLS at its edge, so it can see the bearer token and the
+  payload. **Tailscale is the chosen private transport** (WireGuard-based): the
+  payload stays end-to-end encrypted between the two nodes, and the coordination
+  service sees metadata only — run **Headscale** for self-hosted coordination if
+  a third party must not see that metadata. Alternative private paths remain
+  the SSH reverse tunnel + HHH-side API-only proxy or the relay-VPS fallback
+  (packets only);
+- the bearer token remains the credential and the **API-only filter remains
+  mandatory** on every path;
+- the token never goes in a query string, a URL, a log line or an error body.
+
+---
+
+## 6 · Sales reports: dates, locations and completeness
+
+`GET /api/admin/swiftpos/sales?from=&to=&location=&terminal=&drawdown=1`
+(guard `ops.inventory.view`, venue via `resolveScopedVenueId`, identity guard).
+
+### Filters
+
+- `location` is a SwiftPOS **`Location_Number`** (a short), never a name; the
+  labels come from `/api/lookups` (cached on the health snapshot `options`).
+- `location` and `terminal` are **repeatable** (`?location=1&location=2`) and
+  commas are accepted. Values must be positive whole numbers — a typo is a
+  **400**, never a silently dropped location.
+- Blank = ALL (one call with neither value).
+
+### One call per combination, capped
+
+The vendor takes **one** `location` and **one** `terminal` per call, so a
+combined report is the cartesian product:
+
+- **Hard cap: 16 combinations.** Over the cap is **422**
+  `TOO MANY LOCATION/TERMINAL COMBINATIONS (N) — NARROW THE FILTERS (MAX 16)` —
+  the selection is never silently trimmed, because a dropped location would make
+  the total lie.
+- **Concurrency 4** (`mapWithConcurrency`) — at most four requests in flight.
+- Rows merge by **uppercased `inventoryCode`**: the same product sold at two
+  locations is one line with the summed qty/gross/net.
+- The response carries the combined totals **plus** `groups[]` (one row per
+  call: location/terminal, ok, totalQty, matchedQty, counts, rows, truncation,
+  error) and `calls` + `durationMs`.
+- **Future repeatable `location`:** `buildSalesReportPlan(…, { repeatableLocation:
+  true })` collapses the N-call merge into one call per terminal. The route has
+  one constant to flip; the UI needs no change.
+
+### Partial failure — never a silent "complete"
+
+- A failed combination is reported **per group** (`ok: false`, `error`) and is
+  excluded from the totals; the report sets `partial: true` and `complete: false`.
+- Every combination failing is a **502** with the first problem — there is no
+  honest total.
+- An **auth** failure (401/403) aborts the whole report: auth is global, not per
+  location. The response is `authFailed: true` with
+  `AUTH FAILED — CHECK THE SWIFTPOS TOKEN`.
+
+### Truncation and wide ranges
+
+- `/api/analytics/sales` is capped at **1,000 rows per call** today. `truncated`
+  is an additive vendor field; while it is absent, a full 1,000-row page is
+  treated as truncated. Either way the report sets `truncated: true` and
+  `complete: false` — a truncated total is never labelled complete.
+- A range wider than **31 days** carries a `warnings[]` entry
+  (`WIDE RANGE — N DAYS …`) and the same hint shows before RUN.
+
+### Settings UI
+
+SALES tab: location/terminal chips from the cached lookups (ALL by default,
+`CLEAR FILTERS`), a live combination count (`N CALLS · MAX 16`), a RUN-time
+`PULLING N CALLS…` state, the combined summary with `SCOPE / CALLS / DURATION /
+COMPLETE`, a **BY LOCATION / TERMINAL** table, and the `PARTIAL` / `TRUNCATED`
+banners. The read-only drawdown runs on the merged set. The connection strip
+stays mounted above the section tabs.
+
+### Trading day + scheduled pull (#123, built 2026-12)
+
+The venue trades a **06:00–06:00** day, not a calendar day, and pulls sales
+automatically each morning.
+
+- **Per-venue settings.** `Venue.swiftPosTradingDayStart` (`HH:mm`, default
+  `06:00`) and `Venue.swiftPosSalesPullTime` (`HH:mm`, default `06:05`) are
+  separate, editable per venue in **Settings → SWIFT POS → SALES** (venue PUT;
+  blank falls back to the default, malformed input is a 422 with no write).
+  A saved SwiftDOSnet URL is the opt-in — there is no separate enable toggle.
+- **Trading-day range.** Blank `from`/`to` on `GET /api/admin/swiftpos/sales`
+  resolve to the venue's **current** trading day (venue-local, from
+  `swiftPosTradingDayStart`) instead of the calendar date; explicit dates behave
+  exactly as before. The response adds `tradingDay { date, start, label,
+  defaulted }` and the UI captions it `TRADING DAY <date> · 06:00–06:00`. Pure
+  helpers (`lib/swiftpos-trading-day.ts`) resolve dates and the venue-local clock
+  through `Intl` (`Pacific/Auckland` in tests, clock always injected) so DST and
+  month/year rollovers are handled and the server timezone is never used.
+- **Run log + morning cache.** `SwiftPosSalesRun` (enum `RUNNING | COMPLETE |
+  PARTIAL | FAILED`, unique `[venueId, tradingDay]` spanning soft deletes) stores
+  the exact shaped sales report (`buildSalesReportPayload()` — the same builder
+  the manual route uses, including best-effort drawdown), summary flags,
+  warnings, error, attempts, duration, calls, trigger (`CRON | MANUAL`) and
+  actor. One row per venue + trading day is the idempotency claim: a unique
+  insert, or a conditional `updateMany` reclaim of a stale `RUNNING` row (older
+  than 30 min, fewer than 2 attempts). A manual RETRY re-runs `FAILED`/`PARTIAL`
+  in place and keeps the last good report if it fails again; `COMPLETE` is
+  refused with **409 `ALREADY PULLED`**.
+- **No auto-retry.** A `FAILED` run is never retried automatically. It is
+  recorded on the run row, alerts on the dashboard, and waits for a manager's
+  manual **RETRY** (`POST /api/admin/swiftpos/sales/runs`, guard
+  `ops.inventory.view`, MANAGER venue-locked, actor recorded). Only a crashed
+  `RUNNING` row is reclaimed (and after the attempt cap it is marked `FAILED`).
+- **Scheduler.** `runScheduledSalesPulls({ now })` runs from the internal cron
+  **every tick** (the backup pattern — self-gated per venue from the DB, so every
+  venue's timezone/pull time works). Due once venue-local now ≥
+  `swiftPosSalesPullTime`; it pulls the **just-closed trading day**
+  (`from = to = lastCompletedTradingDayKey`), catching up one missing day per
+  tick within a 7-day window. Active non-demo venues with a URL only; one
+  failure never stops the rest; no network calls when none are configured.
+  External fallback: `GET/POST /api/cron/swiftpos-sales` (`CRON_SECRET`,
+  `?force=1` bypasses only the pull-time gate — never duplicates a day, never
+  auto-retries a FAILED day). The 04:00 health job is unchanged.
+- **UI + dashboard.** The SALES tab shows a **TRADING DAY / SALES PULL TIME**
+  editor, a **LAST PULL** strip (status, trading day, finished age, calls,
+  duration, warnings, error, **RETRY LAST TRADING DAY**) and renders the stored
+  morning report on open with an `AS PULLED <time>` badge.
+  `GET /api/admin/swiftpos/sales/runs?venueId=` feeds it. Dashboard ATTENTION
+  adds one DB-only line: red `SWIFT POS SALES — <error>` for `FAILED`, amber
+  for `PARTIAL`/`TRUNCATED` or a missing expected day once the venue has run
+  history (never on a never-run venue), suppressed while `SWIFT POS LINK`
+  already explains the failure.
+- **Vendor day-boundary caveat.** SwiftDOSnet's `/api/analytics/sales` takes
+  **date-only** `from`/`to` and has no time parameter. HHH chooses which date
+  key to pull, but it **cannot re-bucket 00:00–06:00 lines** into a 06:00
+  trading day. Verify the vendor's boundary against SwiftPOS's 06:00 day-end
+  report as part of the #221 smoke test; if the vendor is calendar-date only,
+  raise a paired SwiftDOSnet issue for a trading-day offset / time params.
+  Until then the `TRADING DAY` label describes the selection only.
+- **No writes.** The run stores only the HHH cache row; nothing is written to
+  SwiftDOSnet and no stock is posted (#116 remains preview-only). Deploy:
+  additive `prisma db push` (`Venue` columns + `SwiftPosSalesRun` + enum), no
+  backfill.
+
+### Guest covers report (#310)
+
+`GET /api/admin/swiftpos/covers` (guard `ops.inventory.view`, venue via
+`resolveScopedVenueId`, identity/token guard before the cache) proxies
+SwiftDOSnet's `GET /api/analytics/covers`.
+
+- **Query:** `from`, `to` (`YYYY-MM-DD`; blank defaults to venue-local today;
+  date-only `to` includes the whole end day), single scalar filters `location`
+  (short 1–32767), `terminal`, `clerk` (int 1–2147483647), `table` (int
+  0–2147483647; 0 = counter/straight sale), `groupBy` (`day` default, `month`,
+  `dow`, `hour`, `location`, `terminal`, `clerk`) and an optional explicit
+  `compareFrom`/`compareTo` pair. Strict 400s: unsupported
+  `media`/`category`/`product` filters, unknown `groupBy`, repeated or comma
+  filters, invalid dates, and a lone, reversed, overlapping or unbounded
+  comparison. Validation runs before any vendor call.
+- **Response:** `{ groupBy, rows, totals, comparison, truncated }`. Rows carry
+  `key, label, adultCovers, childCovers, covers, receipts, coversPerReceipt,
+  gross, avgSpendPerCover`; ratios are `null` (rendered `—`) at a zero
+  denominator, never 0/NaN. `totals` covers the full filtered set independent of
+  the row cap. `truncated` applies only to location/terminal/clerk (cap 1,000,
+  covers-desc); temporal buckets are uncapped. `comparison` is derived by the
+  vendor from the previous window unless an explicit pair is supplied; match
+  rows by `key`.
+- **Covers semantics:** covers are a receipt-header fact. Counter and takeaway
+  receipts carry none, so never invent a head-count. Day/month/dow buckets use
+  the 05:00 trading window; `hour` is the receipt's local hour.
+- **Errors:** vendor 400 `{ error }` passes through as 400; 404 → 502
+  `COVERS REPORT NOT AVAILABLE ON THIS SWIFTDOSNET BUILD`; 500/502/network →
+  502 unavailable (never an empty report); 401/403 → the shared auth mapping.
+- **UI:** Settings → SWIFT POS → COVERS (`SwiftPosCoversPanel`) — date range,
+  groupBy, location/terminal selects from cached lookups, clerk/table inputs,
+  optional compare dates, RUN/REFRESH, summary, comparison block, rows table
+  with previous/delta columns, empty state, truncated warning, LAST UPDATED and
+  inline validation errors. Read-only; no new token.
+
+### Shared vendor response cache (#374)
+
+The vendor data routes wrap only the SwiftDOSnet read in a short in-process TTL
+cache (`lib/server-ttl-cache.ts`, `lib/swiftpos-route-cache.server.ts`):
+
+- **Sales** (`GET /api/admin/swiftpos/sales`): **~60 s**. Partial/truncated
+  reports are cached too so repeated polls do not hammer a degraded POS; their
+  `partial`/`truncated` flags and the original fetch time are preserved.
+- **Covers** (`GET /api/admin/swiftpos/covers` and the dashboard
+  `GET /api/admin/dashboard/covers` reader — same `swiftpos:covers` key scope,
+  so a dashboard read and a Settings read of the same venue/day share one entry):
+  **~60 s**. Only successful reads are cached (vendor 400/404/502 failures are
+  never stored); `truncated` reports are preserved with the original `fetchedAt`
+  and a `cached` flag.
+- **Dockets** (`GET /api/admin/swiftpos/dockets`): **~4 s**; the cached payload
+  keeps its original `from`/`to`/`generatedAt`/`fetchedAt` and its
+  `freshness` marker. The best-effort `/api/health` probe behind `freshness` is
+  cached separately for **~10 s** (see "Docket freshness" below).
+- **Key and de-duplication.** Keyed by resolved venue + normalised query
+  (`refresh` is ignored) + a non-secret connection fingerprint (normalised base
+  URL + auth mode + a truncated SHA-256 of the token; the raw token never
+  appears in a key). Concurrent misses for the same key single-flight one
+  vendor call. Only successful vendor reads are cached — exceptions and
+  `ok: false` / 4xx results are never stored.
+- **Guards still run.** Auth, permission, venue scoping and the
+  `resolveSwiftPosIdentity` check (`MISMATCH` / `AUTH_REQUIRED` → **409**) run
+  before the cache on every request, including cache hits.
+- **Bypass and timestamps.** `?refresh=1` bypasses the cache for a manual
+  refresh. Responses carry the original vendor read time — sales has additive
+  `fetchedAt`; dockets keeps `generatedAt` (plus `from`/`to`) and adds
+  `fetchedAt`, `freshness` and `cached` from the cached read so a cache hit is
+  not presented as a brand-new vendor fetch.
+- **Scope.** In-process only (one cache per app instance; no Redis / new table).
+  Health (`GET /api/admin/swiftpos/health`) is already DB-cache-only and is not
+  double-wrapped.
+
+### Docket freshness (#312)
+
+`GET /api/admin/swiftpos/dockets` returns a `freshness` marker derived from the
+vendor's `GET /api/health` `sources[]` row named `tabletracking` (cached ~10 s,
+best-effort, 5 s probe timeout). Only that row is read — the top-level `ok`
+verdict and the `raw` source must never decide the dockets marker, and docket
+dates are never used to infer freshness.
+
+| `tabletracking.state` | `freshness.level` | UI |
+|---|---|---|
+| `fresh` | `LIVE` | green `● LIVE` + `SYNCED <age>` |
+| `running` | `LIVE` | green `● LIVE · SYNCING` (healthy sync in progress) |
+| `stale` | `STALE` | amber; dockets may be the last mirrored snapshot |
+| `unknown` + `lastError` | `STALE` | amber; conservative (unreadable) |
+| `unknown` (never run) | `UNKNOWN` | amber; freshness unconfirmed |
+| `disabled` | `SNAPSHOT` | amber; mirror only (no live worker/connection) |
+| row missing / `/api/health` unavailable | `UNKNOWN` | amber; dockets still render |
+
+`freshness` carries `{ level, vendorState, checkedAt, lastSuccessAt, message }`;
+the vendor error text is never echoed. A stale/unreadable `raw` source does not
+affect the dockets badge. **Caveat:** `tabletracking` is the mirror sync state,
+not per-call provenance — a sync that finished seconds ago can still coincide
+with a live docket fallback, so the UI guarantees "never snapshot presented as
+confirmed live", not exact provenance. A per-call vendor source field is a
+follow-up.
+
+`Venue.swiftPosDocketRefreshSeconds` (default **5**, whole seconds 5–60,
+validated on `PUT /api/admin/venues/[id]`, clamped on read) is editable in
+Settings → SWIFT POS as **DOCKET REFRESH (S)**. The dockets client polls every
+`refreshSeconds` (default 5 s) via the shared live-refresh hook, pauses while
+the tab is hidden, refreshes on visibility/focus, and its manual **REFRESH**
+sends `?refresh=1` to bypass the server cache. There is no SSE hub — the 4 s
+shared cache keeps several browsers to roughly one vendor read per window.
+
+### Dual-feed KVS dockets — straight/table-0 sales, line states, dietary (#396)
+
+`GET /api/admin/swiftpos/dockets` is now the live KVS board feed:
+
+- **Open-table + straight sales.** Open sales still come from
+  `GET /api/table-tracking/kitchen-dockets` and remain the backward-compatible
+  `dockets` array. Completed table-0 / counter sales are an **additive**
+  `straightDockets` array read from `GET /api/table-tracking/paid-dockets`
+  (paged 100/page to a bounded cap, `truncated` reported; query sends only
+  `from`/`to`/`limit`/`page` — **never** `includeCleared`, `/clear` or
+  `/restore`). Straight tickets are labelled `COUNTER / TAKEAWAY`. `minutes=0`
+  caps paid receipts to a rolling 24 h (venue-local); open-table dockets stay
+  all open. The paid-dockets endpoint is not yet pinned in the SwiftDOSnet v1
+  contract (see Smartcile/SwiftDOSnet#63); the loader treats it tolerantly and
+  **fails soft** — paid 404/500/auth failures return the open dockets plus
+  `straight.available: false` / `straight.error`, and the board shows
+  `STRAIGHT SALES UNAVAILABLE`.
+- **HHH-local KVS states.** SwiftDOSnet has no KVS data and nothing is posted
+  back. Per-dish `COOKING` / `READY` / `SERVED` (buttons COOK / READY / SERVED)
+  live in the additive `SwiftPosDocketLineState` table keyed by
+  `(venueId, source, transactionId, lineKey)` — `lineKey` is the open `detailId`
+  or paid `lineCounter`, ids stored as strings (64-bit transaction numbers).
+  `PATCH /api/admin/swiftpos/dockets/status` requires `orders.orders.status`
+  (reads stay `orders.orders.view`), is venue-scoped, is a no-op when the status
+  is unchanged (timestamp/actor kept), and soft-deletes on `PENDING` (undo)
+  with upsert/revive. States are merged **after** the ~4 s vendor cache. A
+  straight ticket hides once every dish line is `SERVED`; open-table tickets
+  stay visible and show as DONE on the ticket filter.
+- **Dietary badges.** Local venue `MenuItem` rows are matched on `swiftPosId`
+  (trimmed, case-insensitive, live only) and `dietaryInfo` +
+  recipe-derived allergens are unioned across duplicate codes; unknown codes
+  stay neutral. The route returns an additive `dietary` map.
+- **Board.** `KitchenDocketsClient` keeps the freshness badge/refresh setting
+  and 5 s polling, and adds per-line buttons with who/when + waiting age, the
+  ALL/OPEN/DONE ticket filter, a station/print-group filter (blank =
+  UNSTATIONED), ticket age, allergen chips and the unavailable/truncated
+  notices. `canUpdate` reflects `orders.orders.status`.
+- **Deploy:** additive `prisma db push` only (one new table reusing the
+  `KitchenStatus` enum); no backfill or data migration. No SwiftPOS writes and
+  no stock posting.
+
+### Staff clocks in the Clocks tab (#397)
+
+`GET /api/admin/swiftpos/timeclock?venueId=&from=&to=` (guard `team.clocks.view`,
+venue-scoped via `requireScopedVenueId`, connection + identity guard before the
+~15 s fingerprint-keyed cache, `?refresh=1` bypass) reads SwiftDOSnet's
+`GET /api/timeclock` (paired **Smartcile/SwiftDOSnet#64**; the endpoint is not
+live yet, so HHH parses tolerantly and the Clocks UI fails soft with a POS
+status notice while local clocks still work):
+
+- **Live Touch clocks = read-only.** `ClerkTimeClockTable` rows with
+  `ClockOff IS NULL` are matched to staff by `Staff.swiftPosId` (trim/uppercase;
+  a duplicate code is reported **AMBIGUOUS** and never silently picked) and shown
+  in the Clocks tab's **ON SHIFT NOW (SWIFTPOS)** strip with clock-on, elapsed
+  time, location/role, break state and the `Live` / `Snapshot` source marker.
+  A snapshot fallback is labelled `SNAPSHOT — NOT LIVE` so it is never trusted as
+  live data. Live clocks are not date-clipped (an overnight open shift from
+  yesterday still shows).
+- **Finished Touch clocks = read-only awaiting commit (#445).** Touch rows with
+  `ClockOff IS NOT NULL` that have not yet been committed to the main database
+  are returned in an additive `finished` list on the same vendor envelope
+  (paired **Smartcile/SwiftDOSnet#81**; vendor window = shift overlap
+  `ClockOn <= to AND ClockOff >= from`, vendor excludes already-committed rows,
+  `truncated.finished`). HHH parses it tolerantly: an older build that omits
+  `finished` yields `finished: []` and `finishedSupported: false`, and the UI
+  shows a quiet `CLOCKED-OUT TOUCH SHIFTS NOT REPORTED BY THIS SWIFTDOSNET
+  BUILD` line instead of pretending there are none. Matched rows appear
+  read-only under `ON SHIFT NOW (SWIFTPOS)` as **FINISHED — AWAITING COMMIT —
+  n** with staff name, `CLOCK ON HH:mm · CLOCK OFF HH:mm · WORKED <duration>`
+  (same NZ break rule — rest paid, meal unpaid), location/role, `LIVE` /
+  `SNAPSHOT` source badge and `AWAITING COMMIT`. They are **never imported**
+  into `TimeClock` — the committed import stays the single writer. Range uses
+  the overlap rule (the shift's venue-local clock-on **or** clock-off day in the
+  selected range, so an overnight shift clocked in yesterday and out today still
+  shows). **Dedupe:** a finished row is dropped when its non-zero
+  `ClockingGUID` (lowercased) matches any `committed` row (pending/invalid
+  included) or an existing local `TimeClock.swiftPosClockId` (the finished GUIDs
+  are added to the same local lookup — no extra query). Touch `id` is never
+  compared with committed/local ids (different databases). A row with no usable
+  `ClockingGUID` (older Touch schema / zero GUID) is shown flagged **NO GUID —
+  MAY DUPLICATE** and deduped on normalised clerk + clock-on wall clock against
+  committed rows. Unmatched/ambiguous/missing-clerk finished rows go to the
+  UNMATCHED CLERKS strip with the `FINISHED` source label (ignored clerk codes
+  still excluded). `truncated.finished` is surfaced (`finishedTruncated`) with a
+  truncation warning.
+- **Committed clocks = idempotent import into HOSPO `TimeClock`.** Matched
+  closed main-DB rows in the inclusive venue-local range are imported keyed on
+  `TimeClock.swiftPosClockId` = `ClockingGUID` (fallback vendor `ID` when the
+  GUID is absent/empty). New rows are `source: SWIFTPOS`, `approvalStatus:
+  PENDING` (the existing manager approval still gates payroll), `breaksMinutes`
+  from the three break pairs (complete pairs only), `note` from `ShiftNotes`,
+  and the paid role resolved from the day's roster. Existing **PENDING** rows
+  update `clockOut` / breaks / note in place only when they changed; existing
+  **APPROVED** / **REJECTED** / soft-deleted rows and rows with a manager edit
+  (`TimeClockEdit`) are skipped and reported (`EDITED`). A committed row with no
+  `ClockOff` yet is **not** imported as an active session — it is reported as
+  pending / awaiting clock-off and imports once the vendor row closes (the live
+  strip covers it meanwhile). Creates tolerate a concurrent unique-key race
+  (`P2002`) without failing the request. A re-sync never duplicates. Completed
+  SwiftPOS rows appear in the Clocks table from local `TimeClock` with a
+  `SWIFTPOS` source badge and remain editable / approvable like any other clock
+  (ALL / HOSPO / SWIFTPOS source filter). The Clocks tab filters the selected
+  day in the **venue timezone** (`GET /api/admin/timeclock?from=&to=` resolves
+  day bounds via `zonedTimeToUtc`, and the client opens on `localDayKey()`), so
+  an 08:00 NZDT imported clock lands under its venue-local day rather than the
+  previous UTC day. Reads are capped to a 366-day inclusive range.
+- **Unmatched clerks** (live, committed or finished) cannot import; they are
+  returned and shown in an **UNMATCHED CLERKS** strip with clerk number/name and a shortcut
+  to `/admin/settings?tab=swiftpos` (Settings → SWIFT POS → STAFF SYNC). A live
+  row with no clerk number is reported as `MISSING CLERK NUMBER` rather than
+  dropped. Clerk codes ignored in STAFF SYNC (#444) are dropped from the
+  unmatched list after the cached vendor read. `truncated.live` is surfaced
+  (`liveTruncated`) with a truncation note.
+- **Empty / error states.** The route returns the usual friendly 400 (not
+  connected), 409 (identity blocked) and a 200 `AUTH_FAILED` / `NOT_AVAILABLE` /
+  `UNAVAILABLE` envelope; a vendor 404 (older build without `/api/timeclock`)
+  answers `NOT_AVAILABLE` with `SWIFTPOS TIME CLOCK IS NOT AVAILABLE ON THIS
+  SWIFTDOSNET BUILD — BUILD <build>` (or `— SWIFTDOSNET BUILD UNKNOWN (CHECK
+  v2.2.1 OR NEWER)` when the build is unknown), and a 403 `SCOPE_DENIED` notice
+  gets the same build suffix. `AUTH_INVALID` / `AUTH_REQUIRED` copy is unchanged.
+  A local DB/import failure returns a generic 500 (never labelled as a
+  SwiftDOSnet reachability error). The UI shows `NOT CONNECTED` / `AUTH FAILED`
+  / `UNAVAILABLE` without breaking local clocks. Empty committed data shows
+  `NO LIVE CLOCKS - COMMIT IN TOUCH (POS KEY #145)` (Touch commit is POS key
+  #145 + the Sales Processing Service run).
+- **Schema (additive):** `ClockSource` gains `SWIFTPOS`;
+  `TimeClock.swiftPosClockId String?` with `@@unique([venueId, swiftPosClockId])`.
+  Deploy is additive `prisma db push` only — no migration or backfill. Nothing
+  is written to SwiftPOS; local `TimeClock` / approval / payroll behaviour is
+  unchanged, and the dashboard `LIVE_STAFF` widget does not consume live
+  SwiftPOS clocks (imported rows flow through `TimeClock` automatically).
+
+### Dashboard sales by location (#315)
+
+`GET /api/admin/swiftpos/sales/summary` is the read-only feed for the dashboard
+**SALES TODAY — BY LOCATION** widget. It reads
+`GET /api/analytics/sales?groupBy=location&from=<today>&to=<today>` where
+`<today>` is the venue-local **trading day** from `Venue.swiftPosTradingDayStart`
+(default 06:00; date-only vendor bounds, same caveat as §6). Guards run in order:
+session → `ops.inventory.view` → strict `requireScopedVenueId` (MANAGER locked
+to the active venue; ADMIN on ALL VENUES gets `state: 'SELECT_VENUE'`, never the
+home venue) → grant at the resolved venue → venue/trading day → identity check
+BEFORE the shared ~60 s route cache (venue + date + non-secret connection
+fingerprint, success-only, single-flight, `?refresh=1` bypass, original
+`fetchedAt` plus `cached`). Expected states are 200 `{ state }`: `OK`,
+`NOT_CONFIGURED` (no URL), `SELECT_VENUE`, `AUTH_FAILED` (identity blocked or
+vendor 401/403), `ERROR` (contract drift); a vendor 5xx/network failure is 502.
+Rows are normalised from `{ key, label, gross, net, gst, receipts, qty, avg }`;
+the vendor `totals` always win and a truncated 1,000-row location page is never
+summed into a "complete" total (missing vendor totals on a truncated page sets
+`partial: true`). A response whose `groupBy` is not `location` is refused, never
+rendered as locations. `locationOptions` come from the cached health/lookups
+snapshot. No token or base URL leaves the server and nothing is written to
+SwiftPOS.
+
+`Venue.swiftPosSalesRefreshMinutes` (default **5**, whole minutes 1–60, validated
+on `PUT /api/admin/venues/[id]` as **SALES REFRESH (MIN)**, clamped on read) sets
+the widget's poll cadence. The dashboard's #374 coordinator keeps its shared
+60 s tick for local sources and fetches this route only when the venue cadence
+is due, pauses when hidden, and manual **REFRESH** sends `?refresh=1`. The
+slower source stamps the card's own `LAST UPDATED` and does not hold the
+dashboard header clock back. The location selection is the shared dashboard
+filter (#443 — see below), persisted per user in
+`Staff.dashboardLayout.settings.swiftposLocations.locations` with a legacy
+`swiftposSales.locations` fallback; the widget's rows and totals are
+server-filtered via repeated `location=` params and limited to the venue's
+configured locations.
+
+### Dashboard sales vs budget pace + budget achievement (#370, #442)
+
+The same route with `?pace=1` feeds the dashboard **SALES VS BUDGET** widget
+(`SALES_PACE`, half-width). It keeps the #315 guard order and adds a second
+vendor read — `GET /api/analytics/sales?groupBy=hour&from=<today>&to=<today>` —
+cached separately in the same ~60 s #374 cache (key = venue + date +
+`groupBy=hour` + non-secret connection fingerprint, success-only, single-flight,
+`?refresh=1` bypasses both reads; a plain summary request makes no hourly call).
+A plain-half failure is honest: one read failing (or an hourly `groupBy` that is
+not `hour`) returns 200 `OK` with `partial: true` — hourly failure keeps
+location rows/totals with `hourOk: false` and an empty hourly array; location
+failure fills totals from the hourly vendor totals with `locationPartial: true`
+and empty rows. Only both failing returns the #315 `AUTH_FAILED` / `ERROR` /
+502 states. The payload adds `pace: { hourly, hourTruncated, hourPartial,
+hourOk, locationPartial, currentHour, nowClock, elapsedFraction,
+tradingDayStart, budgetAccess, budget, monthToDate }`.
+
+Today's budgeted `REVENUE` comes from local `BudgetDay` +
+`BudgetDayAllocation` rows, **scoped to the resolved venue**
+(`period: { venueId, deletedAt: null }`) and live `REVENUE` categories, and is
+gated separately by `canAccessAtVenue(session, venueId,
+'performance.budget.view')`; without that grant `budgetAccess: false`,
+`budget: null` and `monthToDate: null` (sales still shown), a missing day is
+`budget: null`, and a budget read error degrades to null without failing the
+route. Pace is a stated approximation: expected-to-date = budget × elapsed
+fraction of the 24 h venue trading day from `Venue.swiftPosTradingDayStart`
+(linear — it overstates expected revenue early when trade is evening-heavy);
+variance $/% compare GST-inclusive gross sales against expected-to-date with a
+±5% ON TRACK band. The widget's pace percentage is labelled **`BUDGET
+ACHIEVED`** (#442), and alongside the pace block it shows **TODAY — BUDGET
+ACHIEVEMENT** (today's full budget, actual sales, signed variance, % achieved)
+and **MONTH TO DATE** (`1 DEC – 15 DEC` through today's trading day: budget to
+date = live `REVENUE` allocations from the 1st through today's trading-day key,
+closed days $0; actual sales from one extra read-only `groupBy=day` vendor call
+`from=<monthStart>&to=<tradingDay>`, cached separately in the same #374 cache
+with the range + venue + date + fingerprint, success-only, single-flight,
+`?refresh=1` bypasses all three). The month-to-date range follows the venue-local
+**trading-day** date key, so pre-06:00 on the 1st stays in the prior month;
+the day read is issued only when the viewer has `performance.budget.view` and
+a month budget exists, and its failure or `groupBy` drift only nulls
+`monthToDate.actualGross` (`salesOk: false`, local "month-to-date sales
+unavailable" note) without changing top-level `complete`/`partial` or flipping
+the widget to PARTIAL. A zero-budget month shows variance = actual and `—`;
+a missing month budget shows `NO MONTH BUDGET SET`.
+The widget plots `groupBy=hour` rows as 24 bars with the current venue-local
+hour highlighted, shows COMPLETE/PARTIAL/TRUNCATED + LAST UPDATED, and runs on
+the venue's `swiftPosSalesRefreshMinutes` cadence through the #374 coordinator
+(paused when hidden; manual REFRESH sends `?pace=1&refresh=1`; last good data
+kept on failure). Hidden in the grid and CUSTOMIZE without
+`ops.inventory.view`; ADMIN ALL VENUES sees SELECT A VENUE. Read-only: no
+schema change, no SwiftPOS writes. Same-weekday-last-week hourly comparison is
+deferred (it would add another vendor call).
+
+### Dashboard covers vs bookings (#371)
+
+`GET /api/admin/dashboard/covers` is the read-only feed for the dashboard
+**COVERS VS BOOKINGS** widget (`COVERS`, half-width). It reuses the #310
+`runSwiftPosCoversReport` helper/parser and the **same** `swiftPosCoversCache`
+(~60 s, success-only, single-flight, `swiftpos:covers` key scope + venue +
+today's `{ from, to, groupBy: 'day' }` query + non-secret connection
+fingerprint, `?refresh=1` bypass) — no second covers contract and no second
+cache. Guards: session → `ops.inventory.view` → strict `requireScopedVenueId`
+(MANAGER locked to the active venue; ADMIN on ALL VENUES gets
+`state: 'SELECT_VENUE'`, never the home venue) → `canAccessAtVenue` at the
+resolved venue → venue/trading day → identity check BEFORE the cache.
+
+- **Trading day:** "today" is the venue-local trading day from
+  `Venue.swiftPosTradingDayStart` (default 06:00) via
+  `lib/swiftpos-trading-day`; the vendor query is `from=to=<trading-day>` and
+  local bookings/events match that same date key. (The vendor's day buckets use
+  its 05:00 window — the one-hour boundary difference is acknowledged and
+  stated on the card.) `Venue.swiftPosSalesRefreshMinutes` sets the widget poll
+  cadence through the #374 coordinator (paused when hidden; manual REFRESH
+  sends `?refresh=1`).
+- **Booked pax:** live `Booking.partySize` for the venue + trading-day date,
+  excluding `CANCELLED` / `NO_SHOW` and `source = EVENT` (a BEO pushed into
+  bookings duplicates `Event.guestCount`), plus `Event.guestCount` for
+  `CONFIRMED` / `IN_PROGRESS` / `COMPLETED` only. Soft-deleted rows excluded.
+  If the local read fails the route still returns the POS half as
+  `partial: true` with `bookedPax: null` / `walkIns: null`.
+- **Math (`lib/covers-vs-bookings.ts`):** walk-ins = POS covers − booked pax
+  (signed, never clamped; negative flagged in the UI); spend per cover =
+  gross ÷ covers (`null`/`—` at zero covers); covers are a receipt-header fact
+  so counter/takeaway receipts carry none — a receipts > 0 / covers = 0 day is
+  flagged counter/takeaway-only and never invents heads; truncated reports keep
+  their flag and are not complete. `COMPLETE` / `PARTIAL` / `TRUNCATED` +
+  `LAST UPDATED` use the shared #373 completeness primitive.
+- **States:** expected 200 `{ state }`: `OK`, `NOT_CONFIGURED` (no URL),
+  `SELECT_VENUE`, `AUTH_FAILED` (identity blocked or vendor 401/403), `ERROR`;
+  vendor 400/404/5xx/network failures are **502** `{ state: 'ERROR' }` — never
+  an empty OK report. Token/base URL never leave the server; read-only, no
+  schema change and no SwiftPOS writes. The widget is hidden when SwiftPOS is
+  not connected and without `ops.inventory.view`; failures retain the last good
+  payload with a refresh warning.
+
+### Shared dashboard SwiftPOS location filter (#443)
+
+The dashboard renders one **SWIFT POS LOCATIONS** filter bar (`ALL` + the
+venue's configured locations) above the widget grid. The selection applies to
+every SwiftPOS-backed widget — `SWIFT POS_SALES`, `SALES_PACE`, `COVERS`,
+`LIVE_STAFF`, `LIVE_DOCKETS` and `DATA_HEALTH` — and is persisted per user in
+`Staff.dashboardLayout.settings.swiftposLocations.locations` (legacy
+`swiftposSales.locations` is read as a fallback; a settings-only layout save is
+preserved). Changing the selection updates the source URLs and forces a
+refresh.
+
+- **Venue configured locations.** Additive `Venue.swiftPosLocationIds
+  String[] @default([])` (deploy: additive `prisma db push` only, no backfill)
+  is edited in **Settings → SWIFT POS → SALES → VENUE LOCATIONS** as chips from
+  the cached `/api/lookups`, with **SAVE VENUE LOCATIONS**. Empty = every
+  lookup location (legacy). `PUT /api/admin/venues/[id]` validates whole
+  location numbers 1–32767 (422 on anything else; deduped/sorted).
+  `GET /api/admin/dashboard/widgets` returns `swiftPosLocationOptions` limited
+  to that list; `sales/summary` `locationOptions`, rows and totals are limited
+  the same way. With a non-empty configured list and no `location=` selection,
+  out-of-config vendor rows are dropped and totals are recomputed from the kept
+  rows (a truncated vendor page marks the subset partial); an empty config
+  leaves all vendor rows/totals unchanged. The configured list scopes the
+  returned summary rows/totals even for an explicit `location=` selection (an
+  out-of-config location yields no row); `location=` params are still validated
+  1–32767 on every route. Shared SwiftPOS venues keep their own configured
+  locations (consumer-scoped).
+- **Query contract + fan-out.** Repeated `location=` params (`Location_Number`
+  1–32767, deduped/sorted, max 16) are accepted on
+  `GET /api/admin/swiftpos/sales/summary` (location, hour and month-to-date
+  `groupBy=day` reads), `GET /api/admin/dashboard/covers`,
+  `GET /api/admin/dashboard/live-staff` and `GET /api/admin/swiftpos/dockets`.
+  Blank, non-numeric, out-of-range or over-cap values are a strict **422**
+  (never silently dropped). Because SwiftDOSnet takes one location per call, a
+  multi-location selection fans out one vendor call per location, strictly
+  bounded to **4 concurrent** calls (`mapWithConcurrency` with
+  `SWIFTPOS_REPORT_CONCURRENCY` in the summary, covers and live-staff
+  fan-outs), caches per location/selection, merges rows/totals (averages and
+  ratios recomputed, null at zero denominators) and propagates
+  `partial`/`truncated` — one failed location call never becomes a complete
+  total. Responses add `appliedLocations`.
+- **Scope per widget.** `SALES TODAY — BY LOCATION` and `SALES VS BUDGET` scope
+  sales while the budget stays venue-wide (`SALES: <locations> · BUDGET:
+  VENUE-WIDE (NO PER-LOCATION BUDGET)`); `COVERS VS BOOKINGS` scopes POS covers
+  while local booked pax stays venue-wide (`POS COVERS: <locations> · BOOKED
+  PAX: VENUE-WIDE`); `LIVE STAFF` scopes SwiftPOS clocks, clerk sales, SPLH and
+  unlinked clerks (ignored clerks from #444 and the venue location ↔ clerk
+  group mapping apply; a SwiftPOS clock with no location tag stays visible with
+  a note and is never dropped) while local HOSPO clocks, roster and cost stay
+  venue-wide (the SPLH/labour % caption states the mix); `LIVE DOCKETS` filters
+  paid/straight dockets by `Receipt.LocationNumber` while open-table dockets
+  stay unfiltered with an `OPEN DOCKETS NOT LOCATION-SCOPED` note
+  (SwiftDOSnet#82 adds vendor location to `kitchen-dockets`); `DATA HEALTH` is
+  connection/warehouse-wide with a `CONNECTION HEALTH — VENUE-WIDE` caption
+  when a filter is active. With no location selected and no configured location
+  list the rendering is unchanged; with a configured list the `SALES TODAY — BY
+  LOCATION` rows/totals stay limited to those locations (see above).
+
+---
+
+## 7 · HHH setup
+
+1. **Settings → SWIFT POS** (ADMIN or the venue's own manager).
+2. Enter the SwiftDOSnet **API-only** base URL:
+   `http://<venue-tailnet-ip>:<api-filter-port>` over the Tailscale tailnet
+   (the verified setup used `:8081`). Use
+   `http://host.docker.internal:5080` **only** for the local Docker Stage 0
+   path. Save.
+3. If SwiftDOSnet requires auth (`authMode: token`), set **AUTH MODE** to
+   `TOKEN (BEARER)`, paste the `sdos_…` token and press **SAVE AUTH**. See §5.
+4. Press **TEST CONNECTION** in the status strip and confirm the target
+   identity, the lookups counts and the health line. `LAST CHECKED` should say
+   `JUST NOW`; the daily 04:00 check keeps it fresh afterwards. This also loads
+   the location/terminal filter list.
+5. SALES / COVERS / STAFF SYNC / MENU LINKS / DOCKETS work as before. Optionally set
+   **DOCKET REFRESH (S)** (default 5, range 5–60) for the kitchen dockets poll.
+   Optionally set **SALES REFRESH (MIN)** (default 5, range 1–60) for the dashboard
+   sales-by-location widget.
+6. Rotation: use the **TOKEN ROTATION** panel and follow §5.
+
+There is **no public hostname**. The base URL is the API-only filter endpoint on
+the tailnet; the SwiftDOSnet GUI is never reachable (loopback only,
+`ALLOW_LAN_CONTROL=0`) and the bearer token is the credential.
+
+**Never point HHH at the SwiftDOSnet GUI (`/`).** The GUI exposes
+Docker-socket controls; the base URL must be the API-only endpoint (a
+path-filtered reverse proxy or the API host/port). `localhost` inside the app
+container is the container itself — use `host.docker.internal` (local Stage 0)
+or the venue's tailnet IP.
+
+### Sharing the SwiftPOS connection between venues (#423)
+
+Two venues that use the same SwiftDOSnet database (for example one site with
+two HOSPO OPS venues) can share **one** connection instead of entering the URL
+and token twice.
+
+1. On the **source venue** (the one that owns the connection): **Settings →
+   SHARING**, turn **SHARING ENABLED** on and switch the **SWIFTPOS** scope on
+   (the SWIFTPOS and LOCATION scopes default OFF, including on venues upgraded
+   with legacy all-on scope settings).
+2. On the **receiving venue**: **Settings → SHARING → SWIFTPOS SOURCE**, pick
+   the source venue and save. The source must be active and share the SWIFTPOS
+   scope.
+3. The receiving venue's **Settings → SWIFT POS** now shows a **SHARED FROM
+   &lt;venue&gt;** banner. Every consumer (health, sales, covers, dockets, menu
+   links, staff sync, SwiftPOS clocks, live staff, sales pull, dashboard
+   widgets) resolves the source connection and the shared settings — base URL,
+   auth mode and decrypted token (server-side only; the receiver never sees the
+   token or its masked hint), trading-day start, sales pull time, sales refresh
+   and docket refresh. Editing a shared setting from either venue writes the
+   single source record, so every shared venue sees the change.
+4. **Local per venue:** menu links (`MenuItem.swiftPosId`), staff clerk links
+   (`Staff.swiftPosId`), staff-sync runs/events, sales runs, docket line states,
+   the docket dietary map, SwiftPOS timeclock imports and the health snapshot
+   (`swiftPosLastCheck*`) stay on each venue. Cron runs per venue, so a source
+   and its receivers each pull sales / clerk snapshots into their own rows.
+5. **Shared staff clerks:** a shared staff member (home venue shares the STAFF
+   scope) keeps one `Staff.swiftPosId`, and SwiftPOS clerk matching, clocks and
+   live staff recognise that code at the receiving venue too. Two different
+   people still cannot hold the same clerk code at one venue.
+6. **Fail closed:** if the source disables sharing, switches SWIFTPOS off, is
+   deactivated or is deleted, or if the pointer is a self-link / chain, every
+   consumer returns a clear 409 `… IS NOT SHARING SWIFTPOS …` (or a failed cron
+   run / `UNAVAILABLE` status on dashboard widgets) — never a silent fallback to
+   the receiver's own/blank connection. Clearing **SWIFTPOS SOURCE** (or
+   revoking from either side) is always allowed and clears the receiver's cached
+   health snapshot.
+
+---
+
+## 8 · Networking — Tailscale onboarding
+
+**Tailscale (WireGuard-based) is the deployed private transport.** The link was
+smoke-tested over Tailscale on 2026-12-09 (#221): Tailscale (direct on the LAN)
+→ venue-side API-only nginx filter → SwiftDOSnet with `authMode: token`. There
+is **no public inbound** and no Cloudflare in front of the link.
+
+### Topology and prerequisites
+
+- The HHH node and the venue SwiftDOSnet node (the Windows NUC) join one
+  **dedicated venue tailnet** — not a personal tailnet — so personal devices are
+  never on the POS network.
+- Tailnet traffic prefers a **direct** peer-to-peer path; when a direct path
+  cannot be established, Tailscale relays through **DERP**, which is still
+  end-to-end encrypted between the nodes. `tailscale status` and
+  `tailscale ping` show which path is in use.
+- **Coordination metadata caveat:** Tailscale's coordination service sees
+  connection metadata (node names, IPs, ports, when peers connect), not the
+  payload. For a no-third-party option, run **Headscale** (self-hosted
+  coordination) with the same ACLs.
+- Both nodes need Tailscale installed and **outbound** internet access to join
+  the tailnet. No public inbound is opened on the venue firewall.
+
+### 1. Install and join the tailnet (both nodes)
+
+On the HHH node and on the venue NUC:
+
+1. Install Tailscale and run `tailscale up`.
+2. Read each node's tailnet address with `tailscale ip -4` — a `100.64.0.0/10`
+   address. The venue's address is `<venue-tailnet-ip>`.
+3. Tag the nodes (or join with a **tagged auth key**): `tag:hhh` for the HHH
+   node and `tag:venue-swiftdosnet` for the venue node.
+4. In the tailnet ACL policy, grant HHH → venue **on the API-filter port only**
+   (`tag:hhh` → `tag:venue-swiftdosnet` TCP `<api-filter-port>`). No venue → HHH
+   grant is needed — SwiftDOSnet never connects back to HHH.
+
+### 2. Venue node (SwiftDOSnet + API-only filter)
+
+- Keep the SwiftDOSnet GUI bound to **loopback**; **never** enable
+  `ALLOW_LAN_CONTROL` (leave it at `0`). Do not expose the web port (5080)
+  publicly or on the tailnet.
+- Create the HHH token(s) vendor-side: a **read-scoped (least-privilege)**
+  token labelled `hhh-a` (and `hhh-b` for rotation) — enough for the API reads
+  HHH uses, and explicitly **403 on `/api/settings`** (see §8.5). See §5 for
+  rotation.
+- Run an **API-only nginx filter** container bound to
+  `<venue-tailnet-ip>:<api-filter-port>` (the verified setup used `:8081`) that
+  proxies **only `^/api/`** to SwiftDOSnet and answers **404 for `/` and
+  everything else**. The GUI is never reachable through the filter.
+- Keep the filter's files and compose override **outside the SwiftDOSnet
+  release files** so a kit/release upgrade does not remove them. A kit upgrade
+  or wizard restart can leave the filter container stopped — check it is
+  running after any upgrade (vendor wizard/self-test:
+  `Smartcile/SwiftDOSnet#61`). The auth-capable USB kit rebuild/verification is
+  tracked at `Smartcile/SwiftDOSnet#42` (with `#61` for the wizard/self-test).
+
+### 3. Windows Firewall (venue node)
+
+- **Required** for the verified setup: allow **inbound TCP `<api-filter-port>`**
+  from `100.64.0.0/10` (the Tailscale range) so the HHH node can reach the
+  filter. Do not publish the filter port beyond the tailnet range.
+- **Optional:** allow inbound **UDP 41641** to improve direct peer-to-peer
+  paths. Without it Tailscale relays via DERP (still encrypted) — this is a
+  path-quality hole, not a requirement.
+- Do **not** add an any-source (broad) inbound rule for the filter port — scope
+  it to `100.64.0.0/10` — and add no inbound rule for the SwiftDOSnet web port
+  (5080); never publish either publicly. No public inbound.
+
+### 4. HHH node
+
+- In **Settings → SWIFT POS**, set the base URL to
+  `http://<venue-tailnet-ip>:<api-filter-port>`, `AUTH MODE` to `TOKEN`, paste
+  the `hhh-a` token and **SAVE AUTH**, then **TEST CONNECTION**.
+- Expected on the test venue: identity `OK` with `AUTH TOKEN`; lookups
+  `2 LOCATIONS — 12 TERMINALS — 136 CLERKS`; `HEALTH: OK` (fresh sources); and
+  `GET /` through the filter → **404**. Counts vary by venue; the states are
+  what matter.
+
+### 5. Verification
+
+- From the HHH app container:
+  `wget -qO- --timeout=5 http://<venue-tailnet-ip>:<api-filter-port>/api/version`
+  answers the SwiftDOSnet identity JSON.
+- Through the filter: **no token** → **401** on `/api/lookups`; the **read
+  token** → **200** on `/api/lookups` and **403** on `/api/settings`; `/` →
+  **404**.
+- `/api/health` is fresh and the Settings strip is green / `AUTH TOKEN`.
+- **Failure/recovery:** stop the API-only filter container → TEST CONNECTION
+  shows `UNREACHABLE` and the strip goes red; restart it (or bring Tailscale
+  back up) → the strip returns to green. Tailscale down is also `UNREACHABLE`,
+  never a false `CONNECTED`.
+- **Token rotation:** follow §5 (`hhh-a` / `hhh-b`, save the new token before
+  removing the old one) — the strip stays green throughout.
+
+### Alternatives (fallbacks, not the deployed design)
+
+- **SSH reverse tunnel + HHH-side API-only proxy** — needs an SSH account and
+  host key on the NUC plus a separate HHH-side proxy.
+- **WireGuard hub/spoke** (the original PR 4 sketch) — hand-managed keys and hub
+  routing; superseded by Tailscale's onboarding, NAT traversal and ACLs.
+- **Relay VPS** (packets only, never HTTP termination) — fallback when no direct
+  path is possible.
+- **Cloudflare remains prohibited** (see §5): it terminates TLS at its edge and
+  would see the bearer token and payload.
+
+---
+
+## 9 · Smoke-test checklist
+
+**Stage 0 — direct, AUTH NONE (contract only).**
+- SwiftDOSnet web/postgres/worker + a sample SQL Server (`SalesSource__Provider=sqlserver`),
+  one mirror pass, `HOST_BIND=0.0.0.0` for the test only.
+- HHH points at `http://host.docker.internal:5080`.
+- Identity: `MISSING` is allowed here (amber); an `OK` is better.
+- The strip shows the identity (including `BUILD <build>` when `/api/version`
+  reports it), lookups counts, the health line (`HEALTH: OK — …` when
+  `/api/health` answers; `HEALTH: NOT AVAILABLE` on a build with neither
+  endpoint), the diagnostic `PATH /api/timeclock` line (or `DIAGNOSTICS NOT
+  AVAILABLE`), `TOKENS: READ n / ADMIN n` when the vendor reports token counts,
+  and `LAST CHECKED`; TEST CONNECTION refreshes it.
+  With a stale/unknown `/api/health` source (or only some sources unreadable)
+  the strip is amber `ATTENTION`, never green; every expected source unreadable
+  is red `DATA UNAVAILABLE`.
+- Lookups counts render; STAFF SYNC, MENU LINKS, DOCKETS, SALES and COVERS all
+  answer. COVERS on a short range renders rows/totals with null ratios as `—`;
+  an overlapping compare window is a 400; a missing `/api/analytics/covers`
+  endpoint answers 502 `COVERS REPORT NOT AVAILABLE ON THIS SWIFTDOSNET BUILD`.
+  A negative-quantity docket line (a vendor reversal) is never rendered as an
+  ordered item — the card reports `N REVERSALS HIDDEN`, and a docket with only
+  reversals does not appear. DOCKETS auto-refreshes every 5 s (or the saved
+  `DOCKET REFRESH (S)`), pauses while the tab is hidden, manual REFRESH sends
+  `?refresh=1`, and the header shows `● LIVE` only when the vendor's
+  `tabletracking` health source is fresh/running (`STALE`/`SNAPSHOT`/`UNKNOWN`
+  show an amber warning with the fetched time).
+- Rotation panel: saving a new token stamps `LAST UPDATED` and shows green
+  `AUTH TOKEN`; a >90-day stamp shows the amber rotation reminder; CLEAR TOKEN
+  resets it; the raw token never appears.
+- SALES with **two locations selected** → the report shows `BY LOCATION /
+  TERMINAL`, merged totals, `CALLS` and `COMPLETE`. Pick a range wider than 31
+  days → the `WIDE RANGE` warning. Select enough values to exceed 16
+  combinations → **422** and no request is sent.
+- **Trading day + scheduled pull (#123):** blank dates label the current
+  trading day (`TRADING DAY <date> · 06:00–06:00`; 05:59 is the previous day);
+  the LAST PULL strip shows the stored morning report with `AS PULLED <time>`;
+  a forced failed run alerts in dashboard ATTENTION and its **RETRY** re-runs
+  in place (a complete day returns **409 `ALREADY PULLED`**). Verify SwiftPOS's
+  06:00 day boundary against its own day-end report (vendor `from`/`to` are
+  date-only — see §6).
+- Save `sqlserver://…` and `http://host:1433` → **422**; point at a dummy HTTP
+  service → identity `MISMATCH` and data routes **409**.
+- Break the link (stop SwiftDOSnet) and press TEST CONNECTION → red strip and,
+  after the next dashboard load, a `SWIFT POS LINK — …` ATTENTION row.
+
+**Stage 1 — Tailscale, AUTH NONE.**
+- HHH points at `http://<venue-tailnet-ip>:<api-filter-port>` (API-only filter);
+  `tailscale ping` shows the path and `tailscale status` the peers. Repeat Stage
+  0; capture the in-container `wget` to `/api/version`, `/` → 404 and the
+  no-token 401.
+
+**Stage 2 — production, AUTH ON over the Tailscale API filter.**
+- Requires the SwiftDOSnet auth build, `authMode: token`, a valid Bearer token
+  and the Tailscale API-only filter path (no public hostname). This stage
+  **passed** on 2026-12-09 (#221 smoke test); #221 remains open for its own
+  close-out only.
+- Evidence (2026-12-09 #221 smoke test): identity `OK` with `AUTH TOKEN`;
+  `/api/version`; no-token `401`; read-token scope — `200` on `/api/lookups`,
+  `403` on `/api/settings`; `/api/health` fresh; sales/covers/staff/menu-links/dockets
+  all answer through the token; `/` returns `404` through the filter;
+  failure/recovery (filter stopped → `UNREACHABLE`/red, restarted → green);
+  rotation (`hhh-b` saved before `hhh-a` removed, no outage).
+- Prove the failure path with a wrong token: every surface returns
+  `AUTH FAILED — CHECK THE SWIFTPOS TOKEN` (dockets pauses auto-refresh), not a
+  generic 502 and not the vendor body.
+- Confirm there is **no Cloudflare** in front of this link and the only path is
+  the tailnet API-only filter (no public inbound, GUI not reachable).
+
+Evidence: health JSON, request status codes, and screenshots. Test data only;
+no live venue data leaves the site.
+
+---
+
+## 10 · Read-only and safety notes
+
+- Every POS call is **read-only**. Nothing writes to SwiftPOS or SwiftDOSnet;
+  stock drawdown is a report, never a deduction (#116).
+- **MENU LINKS → IMPORT (#379)** creates local `Recipe` / `InventoryItem` +
+  `MenuItem` rows from the product master already fetched by the menu-links
+  page. It makes **no extra SwiftDOSnet call** and writes nothing to SwiftPOS
+  or WooCommerce; `POST /api/admin/swiftpos/menu-links/import` is local-only,
+  one all-or-nothing transaction with a 409 conflict response and zero writes
+  on any conflict.
+- HHH supports `AUTH NONE` and `AUTH TOKEN`; production requires `AUTH TOKEN`
+  and the vendor's auth build. Keep the link private: Tailscale is the chosen
+  transport, the API-only filter is mandatory, and never expose SwiftDOSnet's
+  web port (5080) or GUI publicly. The token never goes in a query string, URL,
+  log or error body.
+- Tailscale payloads are end-to-end encrypted between the two nodes; the
+  coordination service sees metadata only. Use self-hosted Headscale for the
+  no-third-party option.
+- Sales/docket/covers dates follow SwiftDOSnet's wall clock; the app assumes it matches
+  the venue timezone. Docket freshness is the vendor `tabletracking` mirror
+  state, not per-call provenance (see §6). Covers are a receipt-header fact —
+  counter and takeaway receipts carry none; day/month/dow buckets use the
+  vendor's 05:00 trading window.
+- A multi-location report is capped (16 calls, 4 at a time) and partial-aware.
+  The vendor has no rate limiting in v1, so HHH keeps its own discipline.
+- The dashboard **LIVE STAFF** widget (#369) reads clerk sales
+  (`GET /api/analytics/sales?groupBy=clerk&from=<today>&to=<today>`, default ALL
+  locations/terminals) and `/api/lookups` clerks through
+  `GET /api/admin/dashboard/live-staff`. The vendor pull is cached ~60 s in the
+  shared #374 route cache (venue + local day + location selection + non-secret
+  fingerprint, success-only, `?refresh=1` bypass); the token/base URL stay
+  server-side and wage fields are stripped without `team.payroll.view`. Clerks
+  ignored in STAFF SYNC (#444) are filtered from the cached lookups on every
+  request, so an ignore/unignore applies immediately and the **unlinked
+  clerks** count / unmatched-clerk strip never includes them. With a shared
+  dashboard location filter (#443) active, clerk sales are fetched per selected
+  location and merged (partial-aware), SwiftPOS clocks are filtered by location
+  (untagged clocks stay visible with a note), and unlinked/unmatched clerks are
+  filtered by the venue location ↔ clerk group map; local HOSPO clocks, roster
+  and cost stay venue-wide. No vendor writes.
+- The manager-editable URL is an SSRF surface: validation narrows it (http/
+  https only, no SQL ports), but does not stop an internal address. A network
+  allowlist is out of scope and should be named in reviews.

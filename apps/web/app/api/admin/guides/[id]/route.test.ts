@@ -1,0 +1,217 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest } from 'next/server'
+
+const { prisma, getServerSession, guardAccess, canAccess, previewGuideRetrain } = vi.hoisted(() => ({
+  prisma: {
+    guide: { findUnique: vi.fn(), update: vi.fn() },
+    guideStep: { findMany: vi.fn(async () => [{ id: 's1' }]) },
+    guideTableRow: { findMany: vi.fn(async () => []) },
+    supplier: { updateMany: vi.fn(), count: vi.fn() },
+    $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+  },
+  getServerSession: vi.fn(),
+  guardAccess: vi.fn(),
+  canAccess: vi.fn(),
+  previewGuideRetrain: vi.fn(),
+}))
+
+vi.mock('next-auth', () => ({ getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@hospo-ops/db', () => ({ prisma }))
+vi.mock('@/lib/permissions', () => ({ guardAccess, canAccess }))
+vi.mock('@/lib/guide-retrain.server', () => ({ previewGuideRetrain }))
+vi.mock('@/lib/guide-links.server', () => ({ resolveStepLinks: vi.fn(async () => []) }))
+vi.mock('@/lib/reference-table.server', () => ({ loadMenuItemIndex: vi.fn(async () => new Map()) }))
+vi.mock('@/lib/guides.server', () => ({
+  cleanAudiences: vi.fn((a: unknown) => a),
+  cleanBodyHtml: vi.fn((v: unknown) => v),
+  cleanGuideSteps: vi.fn((s: unknown) => s),
+  cleanTableColumns: vi.fn((c: unknown) => c ?? []),
+  cleanTableRows: vi.fn((r: unknown) => r),
+  cleanTaskGuides: vi.fn((t: unknown) => t),
+  guideStepsWrite: vi.fn(() => ({})),
+  guideTypeValue: vi.fn((v: unknown) => v),
+  loadStepAnnotations: vi.fn(async () => new Map()),
+  scopedFolderId: vi.fn(),
+  scopedMenuId: vi.fn(),
+  stepAnnotationsFor: vi.fn(() => []),
+  stepsManageLinks: vi.fn(() => false),
+  syncStepLinks: vi.fn(),
+  tableRowsWrite: vi.fn(() => ({})),
+}))
+
+import { DELETE, PUT } from './route'
+
+const req = (body: unknown) => ({ json: async () => body } as unknown as NextRequest)
+
+const existing = {
+  id: 'g1',
+  venueId: 'v1',
+  title: 'FOOD SAFETY',
+  status: 'PUBLISHED',
+  departmentId: null,
+  isOnboarding: false,
+  isTracked: true,
+  bodyHtml: null,
+  pdfPath: null,
+  pdfUrl: null,
+  steps: [{ id: 's1', heading: null, content: 'Grind the beans', imageUrls: [], videoUrl: null, videoPath: null, links: [] }],
+  deletedAt: null,
+}
+
+let saved: Record<string, unknown>
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
+  guardAccess.mockResolvedValue(null)
+  canAccess.mockResolvedValue(true)
+  previewGuideRetrain.mockResolvedValue({ canSchedule: true })
+  prisma.guide.findUnique.mockResolvedValue(existing)
+  saved = {
+    ...existing,
+    audiences: [{ kind: 'SECTION', targetId: 's1' }],
+  }
+  prisma.guide.update.mockImplementation(async () => saved)
+  prisma.supplier.updateMany.mockResolvedValue({ count: 1 })
+  prisma.supplier.count.mockResolvedValue(0)
+})
+
+describe('PUT /api/admin/guides/[id] content clock + retraining prompt', () => {
+  it('stamps the content clock and reports a significant change for a changed step', async () => {
+    const res = await PUT(
+      req({ steps: [{ id: 's1', content: 'Grind the beans finely' }] }),
+      { params: { id: 'g1' } },
+    )
+
+    expect(res.status).toBe(200)
+    const call = prisma.guide.update.mock.calls[0][0]
+    expect(call.data.lastContentChangeAt).toBeInstanceOf(Date)
+    expect(call.data).not.toHaveProperty('version')
+    const body = await res.json()
+    expect(body.retrain).toEqual({
+      significant: true,
+      canSchedule: true,
+      summaryText: 'STEP 1 CONTENT CHANGED',
+    })
+    expect(previewGuideRetrain).toHaveBeenCalledWith({ venueId: 'v1', guideId: 'g1' })
+  })
+
+  it('never schedules anything by itself (no version bump, no notice)', async () => {
+    await PUT(
+      req({ requireRetrain: true, changeSummary: 'Added rinse step', steps: [{ id: 's1', content: 'NEW' }] }),
+      { params: { id: 'g1' } },
+    )
+    const call = prisma.guide.update.mock.calls[0][0]
+    expect(call.data).not.toHaveProperty('version')
+  })
+
+  it('does not stamp the clock or prompt on a cosmetic save', async () => {
+    const res = await PUT(
+      req({ title: 'NEW TITLE', audiences: [{ kind: 'SECTION', targetId: 's2' }] }),
+      { params: { id: 'g1' } },
+    )
+
+    const call = prisma.guide.update.mock.calls[0][0]
+    expect(call.data).not.toHaveProperty('lastContentChangeAt')
+    expect(previewGuideRetrain).not.toHaveBeenCalled()
+    const body = await res.json()
+    expect(body.retrain).toEqual({ significant: false, canSchedule: false, summaryText: null })
+  })
+
+  it('never prompts for a DRAFT or an untracked guide', async () => {
+    saved = { ...saved, status: 'DRAFT' }
+    let res = await PUT(req({ steps: [{ id: 's1', content: 'NEW' }] }), { params: { id: 'g1' } })
+    expect((await res.json()).retrain.canSchedule).toBe(false)
+
+    saved = { ...saved, status: 'PUBLISHED', isTracked: false }
+    res = await PUT(req({ steps: [{ id: 's1', content: 'NEW' }] }), { params: { id: 'g1' } })
+    expect((await res.json()).retrain.canSchedule).toBe(false)
+    expect(previewGuideRetrain).not.toHaveBeenCalled()
+  })
+
+  it('does not prompt someone who cannot schedule retraining', async () => {
+    canAccess.mockImplementation(async (_s: unknown, _r: unknown, key: string) => key !== 'training.playbook.assign')
+
+    const res = await PUT(req({ steps: [{ id: 's1', content: 'NEW' }] }), { params: { id: 'g1' } })
+
+    expect((await res.json()).retrain).toEqual({
+      significant: true,
+      canSchedule: false,
+      summaryText: 'STEP 1 CONTENT CHANGED',
+    })
+    expect(previewGuideRetrain).not.toHaveBeenCalled()
+  })
+
+  it('keeps a stored guide PDF in the diff: cosmetic is silent, a real swap is significant', async () => {
+    prisma.guide.findUnique.mockResolvedValue({ ...existing, pdfPath: '/api/upload/old.pdf' })
+
+    // A cosmetic save does not send pdfPath — the stored one must be carried.
+    let res = await PUT(req({ title: 'NEW TITLE' }), { params: { id: 'g1' } })
+    expect((await res.json()).retrain.significant).toBe(false)
+    expect(prisma.guide.update.mock.calls[0][0].data).not.toHaveProperty('lastContentChangeAt')
+
+    saved = { ...saved, pdfPath: '/api/upload/new.pdf' }
+    res = await PUT(req({ pdfPath: '/api/upload/new.pdf' }), { params: { id: 'g1' } })
+    expect((await res.json()).retrain).toMatchObject({
+      significant: true,
+      summaryText: 'GUIDE PDF CHANGED',
+    })
+  })
+})
+
+describe('PUT /api/admin/guides/[id] reference-only supplier guides', () => {
+  it('forces track/sign-off off when the type changes to SUPPLIER_INFO', async () => {
+    await PUT(req({ guideType: 'SUPPLIER_INFO', isTracked: true, requiresSignOff: true }), { params: { id: 'g1' } })
+
+    const call = prisma.guide.update.mock.calls[0][0]
+    expect(call.data).toMatchObject({ guideType: 'SUPPLIER_INFO', isTracked: false, requiresSignOff: false })
+  })
+
+  it('falls back to the stored guideType when the save omits it', async () => {
+    prisma.guide.findUnique.mockResolvedValue({ ...existing, guideType: 'SUPPLIER_INFO' })
+
+    await PUT(req({ title: 'BIDFOOD DROP-OFF', isTracked: true, requiresSignOff: true }), { params: { id: 'g1' } })
+
+    const call = prisma.guide.update.mock.calls[0][0]
+    expect(call.data).toMatchObject({ isTracked: false, requiresSignOff: false })
+    expect(call.data).not.toHaveProperty('guideType')
+  })
+
+  it('refuses to re-type a guide that suppliers still point at', async () => {
+    prisma.guide.findUnique.mockResolvedValue({ ...existing, guideType: 'SUPPLIER_INFO' })
+    prisma.supplier.count.mockResolvedValue(2)
+
+    const res = await PUT(req({ guideType: 'HOW_TO' }), { params: { id: 'g1' } })
+
+    expect(res.status).toBe(409)
+    expect(prisma.supplier.count).toHaveBeenCalledWith({ where: { dropOffGuideId: 'g1' } })
+    expect(prisma.guide.update).not.toHaveBeenCalled()
+  })
+
+  it('allows a re-type when no supplier points at the guide', async () => {
+    prisma.guide.findUnique.mockResolvedValue({ ...existing, guideType: 'SUPPLIER_INFO' })
+    prisma.supplier.count.mockResolvedValue(0)
+
+    const res = await PUT(req({ guideType: 'HOW_TO' }), { params: { id: 'g1' } })
+
+    expect(res.status).toBe(200)
+    expect(prisma.guide.update).toHaveBeenCalled()
+  })
+})
+
+describe('DELETE /api/admin/guides/[id]', () => {
+  it('clears supplier drop-off links in the same transaction as the soft delete', async () => {
+    const res = await DELETE({} as NextRequest, { params: { id: 'g1' } })
+
+    expect(res.status).toBe(200)
+    expect(prisma.supplier.updateMany).toHaveBeenCalledWith({
+      where: { dropOffGuideId: 'g1' },
+      data: { dropOffGuideId: null },
+    })
+    expect(prisma.guide.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ deletedAt: expect.any(Date) }) }),
+    )
+    expect(prisma.$transaction).toHaveBeenCalled()
+  })
+})

@@ -2,11 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
-import { ensureWooCategory, renameWooCategory } from '@/lib/woo-categories'
-import { diffItemIds, syncMenuItemCategory } from '@/lib/menu-sync'
 import { guardAccess } from '@/lib/permissions'
-import { menuInclude, shapeMenuLine } from '@/lib/menu-lines.server'
+import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
 import { cleanSizes } from '@/lib/menu-lines'
+import { liveProductSharesForVenue } from '@/lib/venue-sharing.server'
 
 async function loadScoped(id: string, session: { user: { role: string; venueId: string } }) {
   const menu = await prisma.menu.findFirst({ where: { id, deletedAt: null } })
@@ -15,6 +14,22 @@ async function loadScoped(id: string, session: { user: { role: string; venueId: 
     return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
   }
   return { menu }
+}
+
+/** Shape a menu with the receiving venue's product price overrides (#320). */
+async function shapeMenu(menu: { id: string; venueId: string }) {
+  const withLines = await prisma.menu.findUnique({ where: { id: menu.id }, include: menuInclude })
+  if (!withLines) return null
+  const productIds = withLines.items
+    .map((i) => i.menuItemId)
+    .filter((id): id is string => !!id)
+  const { live, overrides } = await liveProductSharesForVenue(menu.venueId, productIds)
+  return {
+    ...withLines,
+    items: filterVisibleMenuItems(withLines.items, menu.venueId, live).map((i) =>
+      shapeMenuLine(i, i.menuItemId ? overrides.get(i.menuItemId) ?? null : null),
+    ),
+  }
 }
 
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
@@ -26,12 +41,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   const scoped = await loadScoped(params.id, session)
   if (scoped.error) return scoped.error
 
-  const menu = await prisma.menu.findUnique({
-    where: { id: params.id },
-    include: menuInclude,
-  })
-
-  return NextResponse.json(menu ? { ...menu, items: menu.items.map(shapeMenuLine) } : null)
+  return NextResponse.json(await shapeMenu(scoped.menu))
 }
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
@@ -46,24 +56,22 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const body = await req.json()
   const data: Record<string, unknown> = {}
 
+  if (Array.isArray(body.groups) && body.groups.some((g: { minSelect?: unknown; maxSelect?: unknown }) => {
+    const min = toIntOrNull(g?.minSelect)
+    const max = toIntOrNull(g?.maxSelect)
+    return (min != null && min < 0) || (max != null && max < 0)
+  })) {
+    return NextResponse.json({ error: 'minSelect and maxSelect cannot be negative' }, { status: 400 })
+  }
+
   if (body.name !== undefined) data.name = String(body.name).toUpperCase().trim()
   if (body.description !== undefined) data.description = body.description || null
   if (body.minPax !== undefined) data.minPax = toIntOrNull(body.minPax)
   if (body.maxPax !== undefined) data.maxPax = toIntOrNull(body.maxPax)
+  if (body.pricingMode !== undefined) data.pricingMode = menuPricingMode(body.pricingMode)
+  if (body.pricePerPerson !== undefined) data.pricePerPerson = toFloatOrNull(body.pricePerPerson)
   if (body.isActive !== undefined) data.isActive = !!body.isActive
   if (body.sortOrder !== undefined) data.sortOrder = toIntOrNull(body.sortOrder) ?? 0
-
-  // Category resolution — same contract as POST:
-  // '__new__' → match/create a store category named after the menu,
-  // '' / null → local-only (never touches the store), <id> → verbatim.
-  let resolvedCategory: string | null | undefined
-  if (body.wooCategoryId !== undefined) {
-    resolvedCategory =
-      body.wooCategoryId === '__new__'
-        ? await ensureWooCategory(scoped.menu!.venueId, String(data.name ?? scoped.menu!.name))
-        : String(body.wooCategoryId || null)
-    data.wooCategoryId = resolvedCategory
-  }
 
   const minPax = (data.minPax as number | null) ?? scoped.menu!.minPax
   const maxPax = (data.maxPax as number | null) ?? scoped.menu!.maxPax
@@ -75,10 +83,8 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
    * `groups` and `items` are full replacement sets when supplied — diffed
    * rather than deleted-and-recreated so junction ids survive an edit that
    * only changes a limit. A line is a product (`menuItemId`) or a stock item
-   * (`inventoryItemId`); stock lines carry their own `sizeOptions`. Items added
-   * to or removed from the menu get their WooCommerce category re-synced.
+   * (`inventoryItemId`); stock lines carry their own `sizeOptions`.
    */
-  const changedItemIds: string[] = []
   if (Array.isArray(body.groups) || Array.isArray(body.items)) {
     // Maps a group's real id (and any client-generated temp id) to its real id,
     // so items saved in the same request can reference a brand-new group.
@@ -95,21 +101,34 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
         const keep = new Set<string>()
 
         for (let i = 0; i < body.groups.length; i++) {
-          const g = body.groups[i] as { id?: string; _clientId?: string; name?: unknown; sortOrder?: unknown }
+          const g = body.groups[i] as {
+            id?: string
+            _clientId?: string
+            name?: unknown
+            sortOrder?: unknown
+            minSelect?: unknown
+            maxSelect?: unknown
+          }
           const name = String(g.name ?? '').toUpperCase().trim()
           if (!name) continue
+          const groupData = {
+            name,
+            sortOrder: toIntOrNull(g.sortOrder) ?? i,
+            minSelect: toIntOrNull(g.minSelect),
+            maxSelect: toIntOrNull(g.maxSelect),
+          }
           const found = g.id ? byId.get(g.id) : undefined
           if (found) {
             await tx.menuGroup.update({
               where: { id: found.id },
-              data: { name, sortOrder: toIntOrNull(g.sortOrder) ?? i, deletedAt: null },
+              data: { ...groupData, deletedAt: null },
             })
             keep.add(found.id)
             groupKeyToId.set(found.id, found.id)
             if (g._clientId) groupKeyToId.set(String(g._clientId), found.id)
           } else {
             const created = await tx.menuGroup.create({
-              data: { menuId: params.id, name, sortOrder: toIntOrNull(g.sortOrder) ?? i },
+              data: { menuId: params.id, ...groupData },
             })
             keep.add(created.id)
             groupKeyToId.set(created.id, created.id)
@@ -187,58 +206,15 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
         if (remove.length > 0) {
           await tx.menuMenuItem.deleteMany({ where: { id: { in: remove } } })
         }
-
-        const prevMenuItemIds = existing.map((e) => e.menuItemId).filter((x): x is string => !!x)
-        const nextMenuItemIds = (body.items as { menuItemId?: unknown }[])
-          .map((r) => (r.menuItemId ? String(r.menuItemId) : ''))
-          .filter(Boolean)
-        const { added, removed } = diffItemIds(prevMenuItemIds, nextMenuItemIds)
-        changedItemIds.push(...added, ...removed)
       }
     })
   } else if (Object.keys(data).length > 0) {
     await prisma.menu.update({ where: { id: params.id }, data })
   }
 
-  // Menus and categories are the same thing — keep the store category in step.
-  // A rename renames the linked category, but only when the link itself wasn't
-  // also changed in this save (a relink supersedes the old category).
-  const categoryChanged =
-    resolvedCategory !== undefined && resolvedCategory !== scoped.menu!.wooCategoryId
-  if (data.name !== undefined && data.name !== scoped.menu!.name && !categoryChanged) {
-    const renamed = String(data.name)
-    if (scoped.menu!.wooCategoryId) {
-      await renameWooCategory(scoped.menu!.venueId, scoped.menu!.wooCategoryId, renamed)
-    } else {
-      const wooCategoryId = await ensureWooCategory(scoped.menu!.venueId, renamed)
-      if (wooCategoryId) {
-        await prisma.menu.update({ where: { id: params.id }, data: { wooCategoryId } })
-      }
-    }
-  }
+  const updated = await shapeMenu(scoped.menu!)
 
-  // A relink moves the menu's items to the new category on the store.
-  if (categoryChanged) {
-    const itemIds = (await prisma.menuMenuItem.findMany({
-      where: { menuId: params.id, menuItemId: { not: null } },
-      select: { menuItemId: true },
-    })).map((e) => e.menuItemId)
-      .filter((x): x is string => !!x)
-    for (const itemId of itemIds) {
-      await syncMenuItemCategory(itemId)
-    }
-  }
-
-  for (const itemId of changedItemIds) {
-    await syncMenuItemCategory(itemId)
-  }
-
-  const updated = await prisma.menu.findUnique({
-    where: { id: params.id },
-    include: menuInclude,
-  })
-
-  return NextResponse.json(updated ? { ...updated, items: updated.items.map(shapeMenuLine) } : null)
+  return NextResponse.json(updated)
 }
 
 export async function DELETE(_req: NextRequest, { params }: { params: { id: string } }) {
@@ -250,21 +226,10 @@ export async function DELETE(_req: NextRequest, { params }: { params: { id: stri
   const scoped = await loadScoped(params.id, session)
   if (scoped.error) return scoped.error
 
-  const itemIds = (await prisma.menuMenuItem.findMany({
-    where: { menuId: params.id, menuItemId: { not: null } },
-    select: { menuItemId: true },
-  })).map((e) => e.menuItemId)
-    .filter((x): x is string => !!x)
-
   await prisma.menu.update({
     where: { id: params.id },
     data: { deletedAt: new Date() },
   })
-
-  // Items that only lived in this menu lose their category on the store.
-  for (const itemId of itemIds) {
-    await syncMenuItemCategory(itemId)
-  }
 
   return NextResponse.json({ ok: true })
 }
@@ -273,4 +238,17 @@ function toIntOrNull(v: unknown): number | null {
   if (v === null || v === undefined || v === '') return null
   const n = parseInt(String(v), 10)
   return isNaN(n) ? null : n
+}
+
+/** Menu-level pricing mode: EACH (the default) or PER_PERSON (#192). */
+function menuPricingMode(v: unknown): string | null {
+  const raw = String(v ?? '').trim().toUpperCase()
+  if (!raw || raw === 'EACH') return null
+  return raw === 'PER_PERSON' ? 'PER_PERSON' : null
+}
+
+function toFloatOrNull(v: unknown): number | null {
+  if (v === null || v === undefined || v === '') return null
+  const n = parseFloat(String(v))
+  return Number.isFinite(n) && n >= 0 ? n : null
 }

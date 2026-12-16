@@ -56,6 +56,64 @@ describe('WorkerDeliveriesClient', () => {
     expect(screen.getAllByText('FAIL').length).toBeGreaterThan(0)
   })
 
+  it('shows published drop-off instructions for the chosen supplier', async () => {
+    const withGuide = {
+      ...payload,
+      suppliers: [
+        { id: 's1', name: 'BIDFOOD', dropOffGuide: { id: 'g2', title: 'BIDFOOD DROP-OFF', status: 'PUBLISHED' } },
+        { id: 's9', name: 'DRAFT SUPPLIER', dropOffGuide: null },
+      ],
+    }
+    const guide = {
+      id: 'g2',
+      title: 'BIDFOOD DROP-OFF',
+      description: null,
+      category: null,
+      guideType: 'SUPPLIER_INFO',
+      bodyHtml: null,
+      isTracked: false,
+      steps: [
+        { id: 'st1', heading: 'BACK DOOR', content: 'Leave chilled goods in the cool room.', imageUrl: null, imageUrls: [], videoUrl: null, videoPath: null, links: [] },
+      ],
+      tableRows: [],
+    }
+    mockRoutes({ 'guides/g2/read': guide, deliveries: withGuide })
+
+    render(<WorkerDeliveriesClient />)
+
+    await screen.findByText('DELIVERIES')
+    fireEvent.click(screen.getByText('+ RECEIVE'))
+
+    const combos = screen.getAllByRole('combobox')
+    fireEvent.change(combos[0], { target: { value: 's1' } })
+
+    expect(await screen.findByText('DROP-OFF INSTRUCTIONS')).toBeDefined()
+    fireEvent.click(screen.getByText(/BIDFOOD DROP-OFF/))
+
+    expect(await screen.findByText('Leave chilled goods in the cool room.')).toBeDefined()
+    expect(screen.getByText(/BACK DOOR/)).toBeDefined()
+  })
+
+  it('hides drop-off instructions for an unpublished guide', async () => {
+    const withDraft = {
+      ...payload,
+      suppliers: [
+        { id: 's1', name: 'BIDFOOD', dropOffGuide: { id: 'g3', title: 'DRAFT DROP-OFF', status: 'DRAFT' } },
+      ],
+    }
+    mockRoutes({ deliveries: withDraft })
+
+    render(<WorkerDeliveriesClient />)
+
+    await screen.findByText('DELIVERIES')
+    fireEvent.click(screen.getByText('+ RECEIVE'))
+
+    const combos = screen.getAllByRole('combobox')
+    fireEvent.change(combos[0], { target: { value: 's1' } })
+
+    expect(screen.queryByText('DROP-OFF INSTRUCTIONS')).toBeNull()
+  })
+
   it('POSTs the receipt with product, temp and verdict fields', async () => {
     const fetchMock = mockRoutes({ deliveries: payload })
 
@@ -82,12 +140,73 @@ describe('WorkerDeliveriesClient', () => {
     await waitFor(() => {
       const post = fetchMock.mock.calls.find((c) => c[0] === '/api/worker/deliveries' && c[1]?.method === 'POST')
       expect(post).toBeDefined()
-      const body = JSON.parse(post![1].body as string)
+      const body = JSON.parse(post![1]!.body as string)
       expect(body.supplierId).toBe('s1')
       expect(body.items).toHaveLength(1)
       expect(body.items[0].inventoryItemId).toBe('i2')
       expect(body.items[0].temp).toBe(-12)
       expect(body.items[0].storageType).toBe('FROZEN')
     })
+  })
+
+  it('takes camera photos and submits a PENDING quick log with a note', async () => {
+    const fetchMock = mockRoutes({ deliveries: payload })
+
+    render(<WorkerDeliveriesClient />)
+    await screen.findByText('DELIVERIES')
+
+    fireEvent.click(screen.getByText('📷 QUICK LOG'))
+
+    const input = screen.getByLabelText('DELIVERY PHOTOS') as HTMLInputElement
+    expect(input.getAttribute('accept')).toBe('image/*')
+    expect(input.getAttribute('capture')).toBe('environment')
+
+    const file = new File(['x'], 'docket.jpg', { type: 'image/jpeg' })
+    fireEvent.change(input, { target: { files: [file] } })
+    fireEvent.change(screen.getByPlaceholderText('E.G. 3 BOXES, ONE CRUSHED...'), {
+      target: { value: 'THREE BOXES' },
+    })
+
+    fireEvent.click(screen.getByText('SEND CAPTURE'))
+
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(
+        (c) => String(c[0]) === '/api/worker/delivery-captures' && c[1]?.method === 'POST',
+      )
+      expect(post).toBeDefined()
+      const body = post![1]!.body as FormData
+      expect(body.getAll('photos')).toHaveLength(1)
+      expect(body.get('note')).toBe('THREE BOXES')
+    })
+    expect(await screen.findByText('CAPTURE SENT')).toBeDefined()
+  })
+
+  it('lists pending captures with private photo thumbnails (never /api/upload)', async () => {
+    const withCaptures = {
+      ...payload,
+      captures: [
+        {
+          id: 'c1',
+          capturedAt: '2026-08-13T07:30:00Z',
+          supplierName: 'BIDFOOD',
+          supplier: null,
+          staff: { id: 'st1', firstName: 'ALEX', lastName: 'CHEN' },
+          note: 'THREE BOXES',
+          status: 'PENDING',
+          photoCount: 2,
+        },
+      ],
+    }
+    mockRoutes({ deliveries: withCaptures })
+
+    render(<WorkerDeliveriesClient />)
+
+    expect(await screen.findByText(/PENDING CAPTURES \(1\)/)).toBeDefined()
+    const thumbs = screen.getAllByAltText(/Capture photo/)
+    expect(thumbs).toHaveLength(2)
+    expect(thumbs[0].getAttribute('src')).toBe('/api/worker/delivery-captures/c1/photos/0')
+    expect(thumbs[1].getAttribute('src')).toBe('/api/worker/delivery-captures/c1/photos/1')
+    expect(thumbs.every((img) => !img.getAttribute('src')?.includes('/api/upload'))).toBe(true)
+    expect(screen.getByText('THREE BOXES')).toBeDefined()
   })
 })

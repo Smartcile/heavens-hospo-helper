@@ -6,6 +6,16 @@ import { Panel } from '@/components/ui/Panel'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Combobox } from '@/components/ui/Combobox'
+import { ImagePicker } from '@/components/ui/ImagePicker'
+import { FloorplanCalibrationPanel } from '@/components/admin/FloorplanCalibrationPanel'
+import {
+  calibrateUnderlay,
+  formatUnderlayScale,
+  normaliseUnderlay,
+  roomToImage,
+  type UnderlayPoint,
+  type UnderlayState,
+} from '@/lib/floorplan-underlay'
 import { computeSectionSummary, type ElementData } from '@/components/admin/floorplan-elements'
 import type { SetupItemInput, FurnitureView } from '@hospo-ops/types'
 import { FurniturePalette, FURNITURE_DRAG_PREFIX } from '@/components/admin/FurniturePalette'
@@ -28,6 +38,20 @@ import { calculateSetupInventory, unionTablePolygons, computeGroupChairs, comput
 import { defaultEdgeChairs, adjustEdgeChairs, emptyEdgeChairs, type TableEdge } from '@/lib/floorplan-chairs'
 import { pushToast, ToastContainer } from '@/components/ui/Toast'
 import {
+  pushHistory as recordHistory,
+  undoHistory,
+  redoHistory,
+} from '@/lib/floorplan-history'
+import {
+  clampToRoom,
+  zoomAroundCenter,
+  screenToWorld,
+  nudgeDirectionForKey,
+  nudgeStep,
+  nudgeDelta,
+  isTypingTarget,
+} from '@/lib/floorplan-pointer'
+import {
   RoomSetupModal,
   emptyRoomSetupDraft,
   roomSetupDraftFrom,
@@ -35,6 +59,8 @@ import {
   type RoomSetupDraft,
 } from '@/components/RoomSetupModal'
 import { roomSetupLabel } from '@/lib/room-setup'
+import { InUseBlockersModal } from '@/components/ui/InUseBlockersModal'
+import { FLOORPLAN_IN_USE_ERROR, summariseFloorPlanBlockers, type FloorPlanBlocker } from '@/lib/floorplan-usage'
 
 interface SectionZone {
   id: string
@@ -44,12 +70,13 @@ interface SectionZone {
   height: number
   sectionId: string
   label?: string
+  labelScale?: number
 }
 
 interface Section { id: string; name: string; colour: string | null; departmentId: string; department?: { id: string; name: string; colour: string | null } }
 
 interface FullPlan {
-  id: string; name: string; slug: string; isDefault: boolean
+  id: string; venueId: string; name: string; slug: string; isDefault: boolean
   roomWidth: number; roomDepth: number; gridUnit: number
 }
 
@@ -85,6 +112,27 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
   const [showDimensions, setShowDimensions] = useState(false)
   const [textScale, setTextScale] = useState(1)
 
+  // Room dimensions are held locally as well as saved, so calibration and the
+  // top-bar APPLY are visible to the canvas immediately (it reads these, not the
+  // `plan` prop, which only changes when the parent reloads).
+  const [planDims, setPlanDims] = useState({
+    roomWidth: plan.roomWidth,
+    roomDepth: plan.roomDepth,
+    gridUnit: plan.gridUnit,
+  })
+
+  // ── Reference image underlay (editor only) ──
+  const [underlay, setUnderlay] = useState<UnderlayState>(normaliseUnderlay(null))
+  const [underlayVisible, setUnderlayVisible] = useState(true)
+  const [underlayLocked, setUnderlayLocked] = useState(true)
+  const [underlayDirty, setUnderlayDirty] = useState(false)
+  const [bgImageSize, setBgImageSize] = useState<{ width: number; height: number } | null>(null)
+  const [scaleInput, setScaleInput] = useState(normaliseUnderlay(null).scale.toString())
+  const [calibrationOpen, setCalibrationOpen] = useState(false)
+  const [calibrationPoints, setCalibrationPoints] = useState<UnderlayPoint[]>([])
+  const [calibrationDistance, setCalibrationDistance] = useState('')
+  const [calibrationError, setCalibrationError] = useState('')
+
   // ── Setup layer state ──
   type SetupRow = {
     id: string
@@ -112,6 +160,9 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
 
   type HistorySnapshot = { elements: ElementData[]; setupItems: SetupItemInput[]; zones: SectionZone[] }
   const historyRef = useRef<{ past: HistorySnapshot[]; future: HistorySnapshot[] }>({ past: [], future: [] })
+  /** Per-action save feedback: what changed, and whether SAVE has run since. */
+  const [dirty, setDirty] = useState(false)
+  const [lastAction, setLastAction] = useState('')
 
   // Load ghost tables from first setup for base plan preview
   useEffect(() => {
@@ -138,25 +189,132 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     setZones(s.zones)
   }
 
-  function pushHistory() {
-    historyRef.current.past.push(snapshot())
-    historyRef.current.future = []
+  function pushHistory(label?: string) {
+    recordHistory(historyRef.current, snapshot())
+    setDirty(true)
+    setLastAction(label ?? '')
   }
 
   function undo() {
-    const { past, future } = historyRef.current
-    if (past.length === 0) return
-    const prev = past.pop()!
-    future.push(snapshot())
-    restore(prev)
+    const previous = undoHistory(historyRef.current, snapshot())
+    if (!previous) return
+    restore(previous)
+    // Undo is itself an unsaved change: the saved scene no longer matches.
+    setDirty(true)
+    setLastAction('UNDO')
   }
 
   function redo() {
-    const { past, future } = historyRef.current
-    if (future.length === 0) return
-    const next = future.pop()!
-    past.push(snapshot())
+    const next = redoHistory(historyRef.current, snapshot())
+    if (!next) return
     restore(next)
+    setDirty(true)
+    setLastAction('REDO')
+  }
+
+  function updateZones(fn: (prev: SectionZone[]) => SectionZone[]) {
+    setDirty(true)
+    setZones(fn)
+  }
+
+  /** Edit one zone from the inspector; keeps the unsaved indicator honest. */
+  function patchZone(id: string, patch: Partial<SectionZone>) {
+    updateZones((prev) => prev.map((z) => (z.id === id ? { ...z, ...patch } : z)))
+  }
+
+  // ── Reference image underlay ──
+
+  /** Change underlay settings and flag the plan as unsaved. */
+  function patchUnderlay(patch: Partial<UnderlayState>) {
+    setUnderlay((prev) => normaliseUnderlay({ ...prev, ...patch }))
+    setUnderlayDirty(true)
+    setDirty(true)
+    setLastAction('IMAGE UNDERLAY')
+  }
+
+  function handleUnderlayImage(url: string | null) {
+    // Replacing keeps the calibration; removing keeps the geometry.
+    if (url !== underlay.imageUrl) setBgImageSize(null)
+    if (url) setUnderlayVisible(true)
+    patchUnderlay({ imageUrl: url })
+  }
+
+  function openCalibration() {
+    if (!underlay.imageUrl) {
+      pushToast('ADD A REFERENCE IMAGE FIRST.', 'error')
+      return
+    }
+    setUnderlayVisible(true)
+    setCalibrationOpen(true)
+    setCalibrationPoints([])
+    setCalibrationDistance('')
+    setCalibrationError('')
+  }
+
+  function handleCalibrationPoint(x: number, y: number) {
+    // A third click starts a fresh measurement rather than being ignored.
+    setCalibrationPoints((prev) => (prev.length >= 2 ? [{ x, y }] : [...prev, { x, y }]))
+    setCalibrationError('')
+  }
+
+  function applyCalibration() {
+    if (!bgImageSize) { setCalibrationError('IMAGE IS STILL LOADING.'); return }
+    if (calibrationPoints.length < 2) { setCalibrationError('CLICK TWO POINTS ON THE IMAGE.'); return }
+    const real = parseFloat(calibrationDistance)
+    if (!Number.isFinite(real) || real <= 0) { setCalibrationError('ENTER A REAL DISTANCE IN CM.'); return }
+
+    const [p1, p2] = calibrationPoints
+    const result = calibrateUnderlay({
+      p1: roomToImage(p1.x, p1.y, underlay),
+      p2: roomToImage(p2.x, p2.y, underlay),
+      realDistanceCm: real,
+      imageWidthPx: bgImageSize.width,
+      imageHeightPx: bgImageSize.height,
+      offsetX: underlay.offsetX,
+      offsetY: underlay.offsetY,
+    })
+    if (!result) { setCalibrationError('CHECK THE TWO POINTS AND THE DISTANCE.'); return }
+
+    // Round to whole centimetres for a readable plan size; the room never
+    // shrinks below one grid square.
+    const roomWidth = Math.max(planDims.gridUnit, Math.round(result.roomWidth))
+    const roomDepth = Math.max(planDims.gridUnit, Math.round(result.roomDepth))
+    const nextUnderlay = normaliseUnderlay({ ...underlay, scale: result.scale })
+
+    setUnderlay(nextUnderlay)
+    setScaleInput(String(nextUnderlay.scale))
+    setPlanDims((prev) => ({ ...prev, roomWidth, roomDepth }))
+    setEditRoomW(String(roomWidth))
+    setEditRoomD(String(roomDepth))
+    setUnderlayDirty(false)
+    setCalibrationOpen(false)
+    setCalibrationPoints([])
+    setCalibrationDistance('')
+    setRebuildKey((k) => k + 1)
+
+    // Calibration is its own commit: persist the derived scale + room size now.
+    fetch(`/api/admin/floorplan/${plan.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        roomWidth,
+        roomDepth,
+        backgroundImageUrl: nextUnderlay.imageUrl,
+        backgroundOpacity: nextUnderlay.opacity,
+        backgroundOffsetX: nextUnderlay.offsetX,
+        backgroundOffsetY: nextUnderlay.offsetY,
+        backgroundScale: nextUnderlay.scale,
+      }),
+    }).then((r) => {
+      if (!r.ok) {
+        setUnderlayDirty(true)
+        pushToast('CALIBRATION APPLIED — SAVE THE PLAN TO COMMIT IT.', 'error')
+      }
+    }).catch(() => {
+      setUnderlayDirty(true)
+      pushToast('CALIBRATION APPLIED — SAVE THE PLAN TO COMMIT IT.', 'error')
+    })
+    pushToast(`CALIBRATED · ${formatUnderlayScale(result.scale)}`, 'success')
   }
 
   // ── Setup layer functions ──
@@ -230,6 +388,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
   const [setupDraft, setSetupDraft] = useState<RoomSetupDraft>(emptyRoomSetupDraft())
   const [setupSaving, setSetupSaving] = useState(false)
   const [setupError, setSetupError] = useState('')
+  const [deleteBlocked, setDeleteBlocked] = useState<{ name: string; blockers: FloorPlanBlocker[] } | null>(null)
 
   function openNewSetup() {
     setEditingSetupId(null)
@@ -262,7 +421,8 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     const r = await fetch(url, {
       method: isEdit ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      // The plan's own venue makes the setup PUT's photo guard explicit (#353).
+      body: JSON.stringify(isEdit ? { ...payload, venueId: plan.venueId } : payload),
     })
     setSetupSaving(false)
     if (!r.ok) {
@@ -290,6 +450,11 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     const r = await fetch(`/api/admin/floorplan/${plan.id}/setups/${activeSetupId}`, { method: 'DELETE' })
     if (!r.ok) {
       const err = await r.json().catch(() => ({}))
+      if (r.status === 409 && err.error === FLOORPLAN_IN_USE_ERROR && Array.isArray(err.blockers)) {
+        // Still referenced: list what uses it instead of a generic toast.
+        setDeleteBlocked({ name: target?.name ?? '', blockers: err.blockers })
+        return
+      }
       pushToast(err.error ?? 'COULD NOT DELETE THE LAYOUT.', 'error')
       return
     }
@@ -299,14 +464,19 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     handleSetupChange(fallback?.id ?? null)
   }
 
-  function handleSetupItemDragEnd(id: string, x: number, y: number) {
-    pushHistory()
+  function handleSetupItemDragEnd(id: string, x: number, y: number, sectionId?: string | null) {
+    pushHistory('MOVED')
     setSetupItems(prev => {
       const item = prev.find(i => i.id === id)
       if (!item) return prev
       const dx = x - item.x; const dy = y - item.y
       const place = (it: SetupItemInput, nx: number, ny: number): SetupItemInput => ({
-        ...it, x: nx, y: ny, sectionId: sectionForPoint(nx + it.width / 2, ny + it.depth / 2),
+        ...it,
+        x: nx,
+        y: ny,
+        sectionId: it.id === id && sectionId !== undefined
+          ? sectionId
+          : sectionForPoint(nx + it.width / 2, ny + it.depth / 2),
       })
       // Move the whole group as a unit when the dragged table is grouped
       if (item.tableGroupId) {
@@ -319,8 +489,13 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     })
   }
 
-  // Auto-join two same-profile tables dragged flush together (Phase 2).
+  // Join two same-profile tables. Deliberate only: the canvas requires a long
+  // overlap (or Shift), never a small accidental nudge.
   // Uses a temporary group id; real TableGroup rows are materialised on save.
+  //
+  // No snapshot here on purpose: the canvas calls this immediately after
+  // `handleSetupItemDragEnd`, which already pushed one. Coalescing the move and
+  // the join into a single history entry makes undo one meaningful step.
   function handleSetupItemsJoin(draggedId: string, targetId: string) {
     setSetupItems(prev => {
       const dragged = prev.find(i => i.id === draggedId)
@@ -335,10 +510,6 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
         return i
       })
     })
-  }
-
-  function handleSetupItemDropToSection(id: string, sectionId: string) {
-    setSetupItems(prev => prev.map(i => i.id === id ? { ...i, sectionId } : i))
   }
 
   function handleInventoryCheck() {
@@ -368,6 +539,15 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     })
     if (r.ok) {
       const group = await r.json()
+      // Deliberately not pushed to undo: grouping writes a TableGroup row
+      // server-side immediately, while undo only rewrites local `tableGroupId`
+      // values. Reverting it locally would leave items pointing at a
+      // soft-deleted group (or the group orphaned). The whole stack is dropped
+      // instead, because older snapshots still carry the pre-group ids and
+      // restoring one would re-introduce that desync. Group/ungroup is reverted
+      // with UNGROUP, not Ctrl+Z. The drag-join stays undoable because it uses
+      // a `new_group_*` id that is only materialised on SAVE.
+      historyRef.current = { past: [], future: [] }
       setSetupItems(prev => prev.map(i =>
         setupSelectedIds.includes(i.id) ? { ...i, tableGroupId: group.id } : i
       ))
@@ -380,6 +560,10 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     const item = setupItems.find(i => i.id === setupSelectedIds[0])
     if (!item?.tableGroupId) return
     await fetch(`/api/admin/floorplan/${plan.id}/setups/${activeSetupId}/groups/${item.tableGroupId}`, { method: 'DELETE' })
+    // Not pushed to undo for the same reason as GROUP (the delete already
+    // happened server-side); the stack is dropped so an older snapshot cannot
+    // restore the now-deleted group id. Re-group with GROUP.
+    historyRef.current = { past: [], future: [] }
     setSetupItems(prev => prev.map(i =>
       i.tableGroupId === item.tableGroupId ? { ...i, tableGroupId: null } : i
     ))
@@ -433,7 +617,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
       return
     }
 
-    const gu = plan.gridUnit
+    const gu = planDims.gridUnit
     const cx = snapEnabled ? snap(roomX, gu) : roomX
     const cy = snapEnabled ? snap(roomY, gu) : roomY
     const itemX = cx - f.width / 2
@@ -489,6 +673,8 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
 
   /** Drag a chair to a new spot around its table. */
   function handleChairMove(itemId: string, chairId: string, t: number) {
+    // The chair is committed once, on release, so this is a single undo step.
+    pushHistory('MOVED CHAIR')
     updateChairs(itemId, (chairs) => moveChair(chairs, chairId, t))
   }
 
@@ -547,6 +733,26 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             nextIdCounter.current = (data.elements.length || 0) + 1
           }
           if (data.zones) setZones(data.zones)
+          if (typeof data.roomWidth === 'number' && typeof data.roomDepth === 'number') {
+            const nextDims = {
+              roomWidth: data.roomWidth,
+              roomDepth: data.roomDepth,
+              gridUnit: typeof data.gridUnit === 'number' ? data.gridUnit : plan.gridUnit,
+            }
+            setPlanDims(nextDims)
+            setEditRoomW(String(nextDims.roomWidth))
+            setEditRoomD(String(nextDims.roomDepth))
+            setEditGridUnit(String(nextDims.gridUnit))
+          }
+          setUnderlay(normaliseUnderlay({
+            imageUrl: data.backgroundImageUrl ?? null,
+            opacity: data.backgroundOpacity,
+            offsetX: data.backgroundOffsetX,
+            offsetY: data.backgroundOffsetY,
+            scale: data.backgroundScale,
+          }))
+          setScaleInput(String(normaliseUnderlay({ scale: data.backgroundScale }).scale))
+          if (data.backgroundImageUrl) setUnderlayVisible(true)
         }
       } catch (e) {
         console.error('FloorPlanEditor load error:', e)
@@ -575,6 +781,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
   const sectionMap = new Map(sections.map((s) => [s.id, s]))
 
   function updateElement(id: string, patch: Partial<ElementData>) {
+    setDirty(true)
     setElements((prev) => prev.map((e) => e.id === id ? { ...e, ...patch } : e))
   }
 
@@ -586,16 +793,85 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
     setSelectedIds([])
   }
 
+  /**
+   * Fine placement without mouse precision: arrow keys nudge the selection by
+   * one grid unit (Shift = 1 cm). Typing in a dimension field is never hijacked.
+   */
+  function nudgeSelection(direction: 'up' | 'down' | 'left' | 'right', shift: boolean) {
+    const step = nudgeStep(shift, planDims.gridUnit)
+    const delta = nudgeDelta(direction, step)
+
+    if (setupSelectedIds.length > 0) {
+      pushHistory('NUDGED')
+      const ids = new Set(setupSelectedIds)
+      setSetupItems((prev) => prev.map((item) => {
+        if (!ids.has(item.id)) return item
+        return {
+          ...item,
+          x: clampToRoom(item.x + delta.x, item.width, planDims.roomWidth),
+          y: clampToRoom(item.y + delta.y, item.depth, planDims.roomDepth),
+        }
+      }))
+      return
+    }
+
+    if (selectedIds.length > 0) {
+      pushHistory('NUDGED')
+      const ids = new Set(selectedIds)
+      setElements((prev) => prev.map((el) => {
+        if (!ids.has(el.id!)) return el
+        return {
+          ...el,
+          x: clampToRoom(el.x + delta.x, el.width, planDims.roomWidth),
+          y: clampToRoom(el.y + delta.y, el.depth, planDims.roomDepth),
+        }
+      }))
+      return
+    }
+
+    if (zoneDrawing && selectedZoneId) {
+      pushHistory('NUDGED')
+      setZones((prev) => prev.map((z) => z.id === selectedZoneId
+        ? {
+            ...z,
+            x: clampToRoom(z.x + delta.x, z.width, planDims.roomWidth),
+            y: clampToRoom(z.y + delta.y, z.height, planDims.roomDepth),
+          }
+        : z))
+    }
+  }
+
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === 'Escape' && armedFurnitureId) {
       e.preventDefault()
       setArmedFurnitureId(null)
       return
     }
+    if (e.key === 'Escape' && calibrationOpen) {
+      e.preventDefault()
+      setCalibrationOpen(false)
+      setCalibrationPoints([])
+      setCalibrationError('')
+      return
+    }
+    // Arrow keys, Delete and Ctrl+Z belong to the text field while typing.
+    if (isTypingTarget(e.target)) return
+    const direction = nudgeDirectionForKey(e.key)
+    if (direction) {
+      e.preventDefault()
+      nudgeSelection(direction, e.shiftKey)
+      return
+    }
     if (e.key === 'Delete') {
       if (setupSelectedIds.length > 0) { e.preventDefault(); deleteSetupSelected(); return }
       if (selectedIds.length > 0) { e.preventDefault(); deleteSelected(); return }
-      if (zoneDrawing && selectedZoneId) { e.preventDefault(); setZones((prev) => prev.filter((z) => z.id !== selectedZoneId)); setSelectedZoneId(null); return }
+      if (zoneDrawing && selectedZoneId) {
+        e.preventDefault()
+        pushHistory('DELETED')
+        setZones((prev) => prev.filter((z) => z.id !== selectedZoneId))
+        setSelectedZoneId(null)
+        return
+      }
     }
     if (e.ctrlKey || e.metaKey) {
       if (e.key === 'z' && e.shiftKey) {
@@ -633,6 +909,11 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
         zones: zones.length > 0 ? zones : undefined,
       }),
     })
+    if (!r.ok) {
+      setSaving(false)
+      pushToast('COULD NOT SAVE THE PLAN — TRY AGAIN.', 'error')
+      return
+    }
     if (r.ok) {
       const res = await r.json()
       const saved: { id: string; _clientId: string }[] = res.saved ?? []
@@ -646,6 +927,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
       )
     }
     // Save setup items (always when a setup is active, so deletions persist)
+    let failed = false
     if (activeSetupId) {
       try {
         // Collect temp groups (client-side joins not yet materialised as TableGroup rows)
@@ -696,10 +978,53 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             else if (groupId?.startsWith('new_group_')) groupId = null
             return { ...i, id: realId, tableGroupId: groupId }
           }))
+        } else {
+          failed = true
         }
-      } catch {}
+      } catch {
+        failed = true
+      }
+    }
+    // Persist the reference-image settings (and any calibration offsets) in the
+    // same commit as the layout.
+    let underlayFailed = false
+    if (underlayDirty) {
+      try {
+        const ur = await fetch(`/api/admin/floorplan/${plan.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            roomWidth: planDims.roomWidth,
+            roomDepth: planDims.roomDepth,
+            gridUnit: planDims.gridUnit,
+            backgroundImageUrl: underlay.imageUrl,
+            backgroundOpacity: underlay.opacity,
+            backgroundOffsetX: underlay.offsetX,
+            backgroundOffsetY: underlay.offsetY,
+            backgroundScale: underlay.scale,
+          }),
+        })
+        if (ur.ok) setUnderlayDirty(false)
+        else underlayFailed = true
+      } catch {
+        underlayFailed = true
+      }
     }
     setSaving(false)
+    if (underlayFailed) {
+      pushToast('COULD NOT SAVE THE IMAGE SETTINGS - TRY AGAIN.', 'error')
+      return
+    }
+    if (failed) {
+      pushToast('COULD NOT SAVE THE LAYOUT ITEMS — TRY AGAIN.', 'error')
+      return
+    }
+    // SAVE is a commit point: drop the stack so an undo cannot bring a
+    // `new_*` / `new_setup_*` temp id back into a second save.
+    historyRef.current = { past: [], future: [] }
+    setDirty(false)
+    setLastAction('')
+    pushToast('PLAN SAVED', 'success')
   }
 
   const summary = showSummary ? computeSectionSummary(elements, sections) : null
@@ -812,6 +1137,25 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
         saving={setupSaving}
         error={setupError}
       />
+      <InUseBlockersModal
+        open={!!deleteBlocked}
+        title="LAYOUT IS STILL IN USE"
+        name={deleteBlocked?.name ?? ''}
+        summary={deleteBlocked ? summariseFloorPlanBlockers(deleteBlocked.blockers, 'layout') : ''}
+        blockers={deleteBlocked?.blockers ?? []}
+        onClose={() => setDeleteBlocked(null)}
+      />
+      <FloorplanCalibrationPanel
+        isOpen={calibrationOpen}
+        points={calibrationPoints}
+        distance={calibrationDistance}
+        imageSize={bgImageSize}
+        error={calibrationError}
+        onDistanceChange={setCalibrationDistance}
+        onReset={() => { setCalibrationPoints([]); setCalibrationError('') }}
+        onApply={applyCalibration}
+        onCancel={() => { setCalibrationOpen(false); setCalibrationPoints([]); setCalibrationError('') }}
+      />
       {/* ── TOP BAR ── */}
       <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-grey-mid bg-black">
         <div className="flex items-center gap-3">
@@ -828,12 +1172,21 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
               className="w-14 bg-grey-dark border border-grey-mid text-white font-mono text-xs px-1 py-0.5 text-center outline-none focus:border-white" />
             <span className="font-mono text-xs text-grey-light">cm grid</span>
             <button onClick={async () => {
+              const nextDims = {
+                roomWidth: parseFloat(editRoomW) || planDims.roomWidth,
+                roomDepth: parseFloat(editRoomD) || planDims.roomDepth,
+                gridUnit: parseFloat(editGridUnit) || planDims.gridUnit,
+              }
               const r = await fetch(`/api/admin/floorplan/${plan.id}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ roomWidth: parseFloat(editRoomW) || plan.roomWidth, roomDepth: parseFloat(editRoomD) || plan.roomDepth, gridUnit: parseFloat(editGridUnit) || plan.gridUnit }),
+                body: JSON.stringify(nextDims),
               })
-              if (r.ok) setRebuildKey((k) => k + 1)
+              if (r.ok) {
+                // The canvas reads local dimensions, so APPLY is visible at once.
+                setPlanDims(nextDims)
+                setRebuildKey((k) => k + 1)
+              }
             }}
               className="font-mono text-xs text-success hover:text-white uppercase px-1 py-0.5 border border-success">
               APPLY
@@ -841,6 +1194,12 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <span
+            className={`font-mono text-xs uppercase tracking-wider ${dirty ? 'text-warning' : 'text-success'}`}
+            data-testid="save-state"
+          >
+            {dirty ? `UNSAVED${lastAction ? ` · ${lastAction}` : ''}` : 'SAVED'}
+          </span>
           <Button onClick={handleSave} loading={saving} size="sm">SAVE</Button>
           <button onClick={undo} className="font-mono text-xs uppercase text-grey-light hover:text-white border border-grey-mid px-2 py-1">↶</button>
           <button onClick={redo} className="font-mono text-xs uppercase text-grey-light hover:text-white border border-grey-mid px-2 py-1">↷</button>
@@ -919,7 +1278,8 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
 
       {/* ── CONTEXT TOOLBAR ── */}
       <div className="flex items-center gap-2 px-4 py-1.5 border-b border-grey-mid bg-black flex-wrap">
-        <label className="flex items-center gap-1 font-mono text-xs text-grey-light cursor-pointer select-none">
+        <label className="flex items-center gap-1 font-mono text-xs text-grey-light cursor-pointer select-none"
+          title="Snap a released item to the grid and to a flush neighbour. Hold Alt while dragging to ignore it.">
           <input type="checkbox" checked={snapEnabled} onChange={() => setSnapEnabled(!snapEnabled)} className="accent-white" />
           GRID
         </label>
@@ -982,7 +1342,18 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             className="w-16 accent-white" />
           <span className="font-mono text-xs text-grey-light w-5">{textScale.toFixed(1)}×</span>
         </div>
-        <FloorplanToolbar zoom={zoomLevel} onZoomChange={(z) => { setZoomLevel(z); viewRef.current.zoom = z; setRebuildKey((k) => k + 1) }}
+        <FloorplanToolbar zoom={zoomLevel} onZoomChange={(z) => {
+          // Re-anchor the pan on the viewport centre so zooming out does not
+          // step the plan away from where the user is looking.
+          const el = containerRef.current
+          const vs = viewRef.current
+          const next = zoomAroundCenter(vs, z, el?.clientWidth ?? 0, el?.clientHeight ?? 0)
+          vs.zoom = next.zoom
+          vs.panX = next.panX
+          vs.panY = next.panY
+          setZoomLevel(next.zoom)
+          setRebuildKey((k) => k + 1)
+        }}
           showDimensions={showDimensions} onShowDimensionsChange={setShowDimensions} />
       </div>
 
@@ -995,19 +1366,15 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
           onDrop={(e) => {
             e.preventDefault()
             const type = e.dataTransfer.getData('text/plain')
+            if (!type.startsWith(FURNITURE_DRAG_PREFIX)) return
             const rect = containerRef.current!.getBoundingClientRect()
-            const vs = viewRef.current
-            const screenX = e.clientX - rect.left
-            const screenY = e.clientY - rect.top
-            const x = (screenX - vs.ox - vs.panX) / (vs.baseScale * vs.zoom)
-            const y = (screenY - vs.oy - vs.panY) / (vs.baseScale * vs.zoom)
-            if (type.startsWith(FURNITURE_DRAG_PREFIX)) {
-              placeFurniture(type.slice(FURNITURE_DRAG_PREFIX.length), x, y)
-            }
+            // Same conversion as every other pointer path (pan included).
+            const p = screenToWorld(viewRef.current, e.clientX - rect.left, e.clientY - rect.top)
+            placeFurniture(type.slice(FURNITURE_DRAG_PREFIX.length), p.x, p.y)
           }}
         >
           <FloorPlanPixiCanvas
-            roomWidth={plan.roomWidth} roomDepth={plan.roomDepth} gridUnit={plan.gridUnit}
+            roomWidth={planDims.roomWidth} roomDepth={planDims.roomDepth} gridUnit={planDims.gridUnit}
             elements={elements} zones={zones}
             selectedIds={selectedIds} snapEnabled={snapEnabled}
             sectionColours={new Map(sections.filter((s) => s.colour).map((s) => [s.id, s.colour!]))}
@@ -1029,12 +1396,19 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                 setSelectedIds((prev) => prev.length === 1 && prev[0] === id ? prev : [id])
               }
             }}
-            onElementDragEnd={(id, x, y) => { pushHistory(); updateElement(id, { x, y }) }}
+            onElementDragEnd={(id, x, y, sectionId) => {
+              pushHistory('MOVED')
+              updateElement(id, { x, y, ...(sectionId ? { sectionId } : {}) })
+            }}
             onZoneClick={(id) => setSelectedZoneId(id)}
-            onZoneDragEnd={(id, x, y) => setZones((prev) => prev.map((z) => z.id === id ? { ...z, x, y } : z))}
+            onZoneDragEnd={(id, x, y) => {
+              pushHistory('MOVED ZONE')
+              setZones((prev) => prev.map((z) => z.id === id ? { ...z, x, y } : z))
+            }}
+            onZoneResizeStart={() => pushHistory('RESIZED ZONE')}
             onZoneResize={(id, x, y, w, h) => setZones((prev) => prev.map((z) => z.id === id ? { ...z, x, y, width: w, height: h } : z))}
             onZoneDrawStart={(x, y) => {
-              const gu = plan.gridUnit
+              const gu = planDims.gridUnit
               const sx = snap(x, gu); const sy = snap(y, gu)
               zdStartRef.current = { x: sx, y: sy }
               setZoneDrawStart({ x: sx, y: sy }); setZoneDrawRect(null); setSelectedZoneId(null)
@@ -1042,7 +1416,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             onZoneDrawMove={(cx, cy) => {
               const s = zdStartRef.current
               if (!s) return
-              const gu = plan.gridUnit
+              const gu = planDims.gridUnit
               const sx = snap(cx, gu); const sy = snap(cy, gu)
               setZoneDrawRect({ x: Math.min(s.x, sx), y: Math.min(s.y, sy), w: Math.abs(sx - s.x), h: Math.abs(sy - s.y) })
             }}
@@ -1050,13 +1424,19 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
               const s = zdStartRef.current
               zdStartRef.current = null
               if (!s) { setZoneDrawRect(null); return }
-              const gu = plan.gridUnit
+              const gu = planDims.gridUnit
               const sx = snap(cx, gu); const sy = snap(cy, gu)
               const w = Math.abs(sx - s.x); const h = Math.abs(sy - s.y)
               if (w > gu && h > gu) {
+                pushHistory('DREW ZONE')
                 setZones((pz) => [...pz, { id: `zone_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, x: Math.min(s.x, sx), y: Math.min(s.y, sy), width: w, height: h, sectionId: zoneSectionId }])
               }
               setZoneDrawRect(null); setSelectedZoneId(null); setZoneDrawStart(null)
+            }}
+            onZoneDrawCancel={() => {
+              // Escape / pointercancel mid-draw: drop the preview, create nothing.
+              zdStartRef.current = null
+              setZoneDrawRect(null); setZoneDrawStart(null)
             }}
             textScale={textScale}
             onViewChange={(z) => setZoomLevel(z)}
@@ -1118,7 +1498,14 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
             zoneTotals={activeSetupId ? zoneTotals : undefined}
             setupActive={!!activeSetupId}
             sectionBoundaries={activeSetupId ? sectionBoundaries : undefined}
-            onElementDropToSection={activeSetupId ? handleSetupItemDropToSection : undefined}
+            background={underlay}
+            backgroundVisible={underlayVisible}
+            onBackgroundImageLoad={(size) => setBgImageSize((prev) =>
+              prev && prev.width === size.width && prev.height === size.height ? prev : size
+            )}
+            calibrating={calibrationOpen}
+            calibrationPoints={calibrationPoints}
+            onCalibrationPoint={handleCalibrationPoint}
           />
         </div>
 
@@ -1159,8 +1546,108 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
               </div>
             </div>
           )}
-          {/* The palette is the way furniture gets onto a layout — keep it at
-              the top of the panel and out of the way of the inspector below. */}
+          <Panel variant="outline" className="space-y-2" data-testid="underlay-panel">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-mono text-xs text-grey-light uppercase tracking-wider">REFERENCE IMAGE</p>
+              <span className="font-mono text-xs uppercase text-grey-light">
+                {underlay.imageUrl ? (underlayVisible ? 'SHOWN' : 'HIDDEN') : 'NONE'}
+              </span>
+            </div>
+            <ImagePicker
+              value={underlay.imageUrl}
+              onChange={handleUnderlayImage}
+              label="DRAWING"
+            />
+            <p className="font-mono text-xs text-grey-light/70 leading-snug">
+              UPLOADS ARE DOWNSCALED TO 2000 PX. CALIBRATION STAYS ACCURATE, BUT FINE LINE DETAIL MAY BLUR.
+            </p>
+            {underlay.imageUrl && (
+              <>
+                <div className="flex gap-1">
+                  <button
+                    onClick={() => setUnderlayVisible((v) => !v)}
+                    className="font-mono text-xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white"
+                  >
+                    {underlayVisible ? 'HIDE' : 'SHOW'}
+                  </button>
+                  <button
+                    onClick={() => setUnderlayLocked((v) => !v)}
+                    className={`font-mono text-xs uppercase border px-2 py-1 ${
+                      underlayLocked
+                        ? 'border-success text-success'
+                        : 'border-grey-mid text-grey-light hover:border-white hover:text-white'
+                    }`}
+                  >
+                    {underlayLocked ? 'LOCKED' : 'UNLOCKED'}
+                  </button>
+                </div>
+                <p className="font-mono text-xs text-grey-light uppercase">
+                  {formatUnderlayScale(underlay.scale)} · {Math.round(underlay.opacity * 100)}%
+                </p>
+                <Input
+                  label="OPACITY (%)"
+                  type="number"
+                  min="0"
+                  max="100"
+                  disabled={underlayLocked}
+                  value={Math.round(underlay.opacity * 100).toString()}
+                  onChange={(e) => patchUnderlay({ opacity: (parseFloat(e.target.value) || 0) / 100 })}
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <Input
+                    label="OFFSET X CM"
+                    type="number"
+                    step="1"
+                    disabled={underlayLocked}
+                    value={underlay.offsetX.toString()}
+                    onChange={(e) => patchUnderlay({ offsetX: parseFloat(e.target.value) || 0 })}
+                  />
+                  <Input
+                    label="OFFSET Y CM"
+                    type="number"
+                    step="1"
+                    disabled={underlayLocked}
+                    value={underlay.offsetY.toString()}
+                    onChange={(e) => patchUnderlay({ offsetY: parseFloat(e.target.value) || 0 })}
+                  />
+                </div>
+                <Input
+                  label="SCALE (CM/PX)"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  disabled={underlayLocked}
+                  value={scaleInput}
+                  onChange={(e) => {
+                    // Keep the typed string so clearing/typing does not snap
+                    // straight back to the default mid-edit.
+                    setScaleInput(e.target.value)
+                    const next = Number(e.target.value)
+                    if (e.target.value.trim() !== '' && Number.isFinite(next) && next > 0) {
+                      patchUnderlay({ scale: next })
+                    }
+                  }}
+                  onBlur={() => {
+                    const next = normaliseUnderlay({ ...underlay, scale: Number(scaleInput) }).scale
+                    setScaleInput(String(next))
+                    if (next !== underlay.scale) patchUnderlay({ scale: next })
+                  }}
+                />
+                <button
+                  onClick={openCalibration}
+                  className="font-mono text-xs uppercase w-full border border-accent text-accent px-2 py-1"
+                >
+                  CALIBRATE
+                </button>
+                <p className="font-mono text-xs text-grey-light leading-snug">
+                  THE DRAWING SITS UNDER THE GRID AND TABLE LAYOUT. IT NEVER TAKES CLICKS OR DRAGS.
+                </p>
+                {underlayDirty && (
+                  <p className="font-mono text-xs text-warning uppercase">UNSAVED — SAVE THE PLAN TO COMMIT</p>
+                )}
+              </>
+            )}
+          </Panel>
           <FurniturePalette
             furniture={furniture}
             armedId={armedFurnitureId}
@@ -1339,7 +1826,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                     <p className="font-mono text-xs text-grey-light uppercase tracking-wider">ROTATION</p>
                     <div className="flex flex-wrap gap-1">
                       {[0, 45, 90, 135, 180, 270].map((angle) => (
-                        <button key={angle} onClick={() => updateElement(selected.id!, { rotation: angle })}
+                        <button key={angle} onClick={() => { pushHistory('ROTATED'); updateElement(selected.id!, { rotation: angle }) }}
                           className={`font-mono text-xs px-2 py-1 border ${Math.round(selected.rotation ?? 0) === angle ? 'border-white text-white bg-grey-mid' : 'border-grey-mid text-grey-light hover:border-white'} transition-colors`}>
                           {angle}°
                         </button>
@@ -1348,13 +1835,14 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                   </Panel>
                   <Panel variant="outline" className="space-y-2">
                     <p className="font-mono text-xs text-grey-light uppercase tracking-wider">POSITION</p>
+                    <p className="font-mono text-xs text-grey-light">ARROWS NUDGE · SHIFT = 1 CM</p>
                     <div className="grid grid-cols-2 gap-2">
                       <Input label="X (cm)" type="number" step="10" value={Math.round(selected.x).toString()}
                         onChange={(e) => updateElement(selected.id!, { x: parseFloat(e.target.value) || 0 })}
-                        onBlur={() => { if (selected.id) updateElement(selected.id, { x: snap(selected.x, plan.gridUnit) }) }} />
+                        onBlur={() => { if (selected.id) updateElement(selected.id, { x: snap(selected.x, planDims.gridUnit) }) }} />
                       <Input label="Y (cm)" type="number" step="10" value={Math.round(selected.y).toString()}
                         onChange={(e) => updateElement(selected.id!, { y: parseFloat(e.target.value) || 0 })}
-                        onBlur={() => { if (selected.id) updateElement(selected.id, { y: snap(selected.y, plan.gridUnit) }) }} />
+                        onBlur={() => { if (selected.id) updateElement(selected.id, { y: snap(selected.y, planDims.gridUnit) }) }} />
                     </div>
                   </Panel>
                   <Panel variant="outline">
@@ -1505,6 +1993,7 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                       if (zonePolyPoints.length < 3) return
                       const xs = zonePolyPoints.map((p) => p.x); const ys = zonePolyPoints.map((p) => p.y)
                       const id = crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2)
+                      pushHistory('DREW ZONE')
                       setZones((prev) => [...prev, {
                         id, sectionId: zoneSectionId,
                         x: Math.min(...xs), y: Math.min(...ys),
@@ -1558,25 +2047,26 @@ export function FloorPlanEditor({ plan, sections, onBack }: { plan: FullPlan; se
                 return (
                   <div className="border-t border-grey-mid pt-2 space-y-2">
                     <Input label="X (cm)" type="number" step="10" value={Math.round(z.x).toString()}
-                      onChange={(e) => setZones((prev) => prev.map((x) => x.id === z.id ? { ...x, x: parseFloat(e.target.value) || 0 } : x))}
-                      onBlur={() => setZones((prev) => prev.map((x) => x.id === z.id ? { ...x, x: snap(x.x, plan.gridUnit) } : x))} />
+                      onChange={(e) => patchZone(z.id, { x: parseFloat(e.target.value) || 0 })}
+                      onBlur={() => patchZone(z.id, { x: snap(z.x, planDims.gridUnit) })} />
                     <Input label="Y (cm)" type="number" step="10" value={Math.round(z.y).toString()}
-                      onChange={(e) => setZones((prev) => prev.map((x) => x.id === z.id ? { ...x, y: parseFloat(e.target.value) || 0 } : x))}
-                      onBlur={() => setZones((prev) => prev.map((x) => x.id === z.id ? { ...x, y: snap(x.y, plan.gridUnit) } : x))} />
+                      onChange={(e) => patchZone(z.id, { y: parseFloat(e.target.value) || 0 })}
+                      onBlur={() => patchZone(z.id, { y: snap(z.y, planDims.gridUnit) })} />
                     <div className="grid grid-cols-2 gap-2">
                     <Input label="W" type="number" step="10" value={Math.round(z.width).toString()}
-                      onChange={(e) => setZones((prev) => prev.map((x) => x.id === z.id ? { ...x, width: Math.max(parseFloat(e.target.value) || plan.gridUnit, plan.gridUnit) } : x))}
-                      onBlur={() => setZones((prev) => prev.map((x) => x.id === z.id ? { ...x, width: Math.max(snap(x.width, plan.gridUnit), plan.gridUnit) } : x))} />
+                      onChange={(e) => patchZone(z.id, { width: Math.max(parseFloat(e.target.value) || planDims.gridUnit, planDims.gridUnit) })}
+                      onBlur={() => patchZone(z.id, { width: Math.max(snap(z.width, planDims.gridUnit), planDims.gridUnit) })} />
                     <Input label="H" type="number" step="10" value={Math.round(z.height).toString()}
-                      onChange={(e) => setZones((prev) => prev.map((x) => x.id === z.id ? { ...x, height: Math.max(parseFloat(e.target.value) || plan.gridUnit, plan.gridUnit) } : x))}
-                      onBlur={() => setZones((prev) => prev.map((x) => x.id === z.id ? { ...x, height: Math.max(snap(x.height, plan.gridUnit), plan.gridUnit) } : x))} />
+                      onChange={(e) => patchZone(z.id, { height: Math.max(parseFloat(e.target.value) || planDims.gridUnit, planDims.gridUnit) })}
+                      onBlur={() => patchZone(z.id, { height: Math.max(snap(z.height, planDims.gridUnit), planDims.gridUnit) })} />
                     </div>
                     <Input label="Label Scale" type="number" min="0.5" max="3" step="0.1" value={((z as any).labelScale ?? 1).toString()}
-                      onChange={(e) => setZones((prev) => prev.map((x) => x.id === z.id ? { ...x, labelScale: Math.max(0.5, Math.min(3, parseFloat(e.target.value) || 1)) } : x))} />
+                      onChange={(e) => patchZone(z.id, { labelScale: Math.max(0.5, Math.min(3, parseFloat(e.target.value) || 1)) })} />
                     <Select label="Section" value={z.sectionId}
-                      onChange={(e) => setZones((prev) => prev.map((x) => x.id === z.id ? { ...x, sectionId: e.target.value } : x))}
+                      onChange={(e) => patchZone(z.id, { sectionId: e.target.value })}
                       options={sections.map((s) => ({ value: s.id, label: s.name }))} />
                     <button onClick={() => {
+                      pushHistory('DELETED ZONE')
                       setZones((prev) => prev.filter((x) => x.id !== selectedZoneId))
                       setSelectedZoneId(null)
                     }}

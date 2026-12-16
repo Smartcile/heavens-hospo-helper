@@ -1,16 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { deliveryLineVerdict, vehicleVerdict, deliveryAlertSeverity } from '@/lib/food-safety'
+import { withEvidencePhotoCount } from '@/lib/delivery-captures'
 
 // Worker receipt flow: the phone shows recent deliveries + the product catalog
 // + the supplier list in one round trip, then POSTs the receipt. Venue and
 // receiver come from the JWT — staff can only record for their own venue.
 export async function GET(_req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.deliveries.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const [deliveries, catalog, suppliers] = await Promise.all([
+  const [deliveries, catalog, suppliers, captures] = await Promise.all([
     prisma.delivery.findMany({
       where: { venueId: session.venueId, deletedAt: null },
       include: {
@@ -28,16 +32,64 @@ export async function GET(_req: NextRequest) {
     }),
     prisma.supplier.findMany({
       where: { venueId: session.venueId, deletedAt: null, isActive: true },
-      select: { id: true, name: true },
+      select: {
+        id: true,
+        name: true,
+        dropOffGuide: { select: { id: true, title: true, status: true, guideType: true, deletedAt: true } },
+      },
       orderBy: { name: 'asc' },
+    }),
+    // Photo-only goods-in logs still waiting for a manager (#316). The venue
+    // shared-delivery model applies: floor staff see the venue's pending
+    // captures, but never the storage paths (photos are addressed by route).
+    prisma.deliveryCapture.findMany({
+      where: { venueId: session.venueId, status: 'PENDING', deletedAt: null },
+      include: {
+        supplier: { select: { id: true, name: true } },
+        staff: { select: { id: true, firstName: true, lastName: true } },
+      },
+      orderBy: { capturedAt: 'desc' },
+      take: 20,
     }),
   ])
 
-  return NextResponse.json({ deliveries, catalog, suppliers, firstName: session.firstName })
+  // Only a PUBLISHED, live SUPPLIER_INFO guide is exposed to the phone. A draft
+  // assignment stays manager-side until it is published, and a re-typed/other
+  // guide is never treated as drop-off instructions.
+  const supplierOptions = suppliers.map(({ dropOffGuide, ...supplier }) => ({
+    ...supplier,
+    dropOffGuide:
+      dropOffGuide &&
+      dropOffGuide.status === 'PUBLISHED' &&
+      dropOffGuide.guideType === 'SUPPLIER_INFO' &&
+      !dropOffGuide.deletedAt
+        ? { id: dropOffGuide.id, title: dropOffGuide.title, status: dropOffGuide.status }
+        : null,
+  }))
+
+  return NextResponse.json({
+    // Evidence paths stay server-side; the phone gets a count + private route.
+    deliveries: deliveries.map(withEvidencePhotoCount),
+    catalog,
+    suppliers: supplierOptions,
+    captures: captures.map((c) => ({
+      id: c.id,
+      capturedAt: c.capturedAt,
+      supplierName: c.supplierName,
+      supplier: c.supplier,
+      staff: c.staff,
+      note: c.note,
+      status: c.status,
+      photoCount: c.photoUrls.length,
+    })),
+    firstName: session.firstName,
+  })
 }
 
 export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.deliveries.record')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = await req.json()
@@ -119,5 +171,5 @@ export async function POST(req: NextRequest) {
     } catch { /* ignore */ }
   }
 
-  return NextResponse.json(delivery, { status: 201 })
+  return NextResponse.json(withEvidencePhotoCount(delivery), { status: 201 })
 }

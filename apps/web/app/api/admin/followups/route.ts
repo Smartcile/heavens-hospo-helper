@@ -4,6 +4,8 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { generateVenueFollowUps } from '@/lib/followups'
 import { guardAccess } from '@/lib/permissions'
+import { requireScopedVenueId } from '@/lib/venue-scope'
+import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 
 // GET /api/admin/followups?generate=1
 // Lists OPEN follow-ups. When generate=1, first runs the MISSED-task scan for
@@ -21,12 +23,12 @@ export async function GET(req: NextRequest) {
     session.user.role === 'MANAGER' ? session.user.venueId : searchParams.get('venueId') || undefined
 
   if (generate) {
-    const venueIds = venueScope
-      ? [venueScope]
-      : (await prisma.venue.findMany({ where: { deletedAt: null }, select: { id: true } })).map((v) => v.id)
-    for (const id of venueIds) {
-      try { await generateVenueFollowUps(id) } catch { /* best-effort */ }
-    }
+    // A scan writes follow-ups: it needs a concrete venue. ALL VENUES is a
+    // read-only aggregate, and scanning every venue on page open was a silent
+    // cross-venue write (#324).
+    const scoped = requireScopedVenueId(session, req, searchParams.get('venueId'))
+    if ('error' in scoped) return venueScopeErrorResponse(scoped.error)
+    try { await generateVenueFollowUps(scoped.venueId) } catch { /* best-effort */ }
   }
 
   const followUps = await prisma.followUp.findMany({

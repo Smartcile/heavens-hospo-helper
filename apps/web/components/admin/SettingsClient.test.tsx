@@ -24,7 +24,6 @@ describe('SettingsClient tabs', () => {
       const url = String(input)
       const res = (data: unknown) => ({ ok: true, json: async () => data }) as Response
       if (url.includes('/api/admin/venues')) return res([{ id: 'v1', name: 'TEST VENUE' }])
-      if (url.includes('/api/admin/sync/log')) return res([])
       return res([])
     })
   })
@@ -33,11 +32,14 @@ describe('SettingsClient tabs', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders all 9 tab labels with GENERAL active by default', () => {
+  it('renders the settings tab labels with GENERAL active by default', () => {
     render(<SettingsClient {...props} />)
-    for (const label of ['GENERAL', 'STRUCTURE', 'FLOOR PLANS', 'UNITS OF MEASURE', 'SUPPLIERS', 'QR CODES', 'SYNC', 'SWIFT POS', 'FILES']) {
+    for (const label of ['GENERAL', 'STRUCTURE', 'UNITS OF MEASURE', 'SUPPLIERS', 'QR CODES', 'SWIFT POS', 'FILES', 'UPDATES']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy()
     }
+    expect(screen.queryByRole('button', { name: 'SYNC' })).toBeNull()
+    // Floor plans moved to Events → Rooms & Plans.
+    expect(screen.queryByRole('button', { name: 'FLOOR PLANS' })).toBeNull()
     expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
   })
 
@@ -49,7 +51,14 @@ describe('SettingsClient tabs', () => {
     expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
   })
 
-  it('hides FLOOR PLANS from restricted managers without the floorplans grant', () => {
+  it('hides the admin-only UPDATES tab from managers', () => {
+    mocks.params = new URLSearchParams('tab=updates')
+    render(<SettingsClient {...props} role="MANAGER" />)
+    expect(screen.queryByRole('button', { name: 'UPDATES' })).toBeNull()
+    expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
+  })
+
+  it('no longer exposes a FLOOR PLANS tab', () => {
     mocks.params = new URLSearchParams('tab=floorplans')
     render(<SettingsClient {...props} role="MANAGER" grantedAreas={['compliance']} />)
     expect(screen.queryByRole('button', { name: 'FLOOR PLANS' })).toBeNull()
@@ -57,23 +66,31 @@ describe('SettingsClient tabs', () => {
     expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
   })
 
-  it('shows FLOOR PLANS to a restricted manager who holds the grant', () => {
+  it('lets a floorplans-granted manager still open settings (fallback to GENERAL)', () => {
     mocks.params = new URLSearchParams('tab=floorplans')
     render(<SettingsClient {...props} role="MANAGER" grantedAreas={['floorplans']} />)
-    expect(screen.getByRole('button', { name: 'FLOOR PLANS' })).toBeTruthy()
-    expect(screen.getByText('TO-SCALE VENUE LAYOUT EDITOR')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'FLOOR PLANS' })).toBeNull()
+    expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
+  })
+
+  it('generates a readable floor PIN in both fields', () => {
+    render(<SettingsClient {...props} />)
+    const inputs = screen.getAllByPlaceholderText('••••') as HTMLInputElement[]
+    expect(inputs).toHaveLength(2)
+
+    fireEvent.click(screen.getByRole('button', { name: 'GENERATE' }))
+
+    expect(inputs[0].value).toMatch(/^\d{4}$/)
+    expect(inputs[1].value).toBe(inputs[0].value)
+    // The field is masked, so the generated value must also be shown in plain text.
+    const visible = screen.getByText(/GENERATED PIN:/)
+    expect(visible.textContent).toContain(inputs[0].value)
   })
 
   it('switching a tab pushes the settings URL', () => {
     render(<SettingsClient {...props} />)
-    fireEvent.click(screen.getByRole('button', { name: 'SYNC' }))
-    expect(mocks.push).toHaveBeenCalledWith('/admin/settings?tab=sync', { scroll: false })
-  })
-
-  it('mounts the SYNC tab from the URL', async () => {
-    mocks.params = new URLSearchParams('tab=sync')
-    render(<SettingsClient {...props} />)
-    expect(await screen.findByText('WOOCOMMERCE SYNC')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'SWIFT POS' }))
+    expect(mocks.push).toHaveBeenCalledWith('/admin/settings?tab=swiftpos', { scroll: false })
   })
 
   it('mounts the UOMS tab from the URL', async () => {
@@ -82,53 +99,48 @@ describe('SettingsClient tabs', () => {
     expect((await screen.findAllByText('UNITS OF MEASURE')).length).toBeGreaterThan(0)
   })
 
-  it('shows plugin-managed credentials read-only until MANUAL OVERRIDE, then saves the takeover', async () => {
-    vi.mocked(global.fetch).mockImplementation(
-      async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input)
-        const res = (data: unknown) => ({ ok: true, json: async () => data }) as Response
-        if (url.includes('/api/admin/venues')) return res([{ id: 'v1', name: 'TEST VENUE' }])
-        if (url.includes('/api/admin/settings/woocommerce')) {
-          const base = {
-            wcStoreUrl: 'https://shop.example.co.nz',
-            wcConsumerKey: '••••ck_1234',
-            wcConsumerSecret: '••••cs_5678',
-            wcWebhookSecret: '••••whsec_9',
-            wcActive: true,
-            lastSyncAt: null,
-            metaFieldMap: {},
-            metaFieldDefaults: {},
-          }
-          if (init?.method === 'PUT') {
-            const body = JSON.parse(String(init.body))
-            return res({ ...base, managedByPlugin: body.managedByPlugin ?? true, pairedAt: null })
-          }
-          return res({ ...base, managedByPlugin: true, pairedAt: '2026-09-01T00:00:00.000Z' })
-        }
-        return res([])
-      },
-    )
-
+  it('shows the ROOMS tab and mounts it from the URL', async () => {
+    mocks.params = new URLSearchParams('tab=rooms')
     render(<SettingsClient {...props} />)
-
-    expect(await screen.findByText('MANAGED BY PLUGIN')).toBeTruthy()
-    const storeUrl = screen.getByPlaceholderText('https://yourshop.co.nz') as HTMLInputElement
-    expect(storeUrl.disabled).toBe(true)
-
-    fireEvent.click(screen.getByRole('button', { name: 'MANUAL OVERRIDE' }))
-    expect(screen.getByPlaceholderText('https://yourshop.co.nz')).toHaveProperty('disabled', false)
-
-    fireEvent.click(screen.getByRole('button', { name: 'SAVE & TAKE OVER' }))
-    await waitFor(() => {
-      expect(global.fetch).toHaveBeenCalledWith(
-        expect.stringContaining('/api/admin/settings/woocommerce'),
-        expect.objectContaining({
-          method: 'PUT',
-          body: expect.stringContaining('"managedByPlugin":false'),
-        }),
-      )
-    })
+    expect(screen.getByRole('button', { name: 'ROOMS' })).toBeTruthy()
+    expect(await screen.findByText(/A ROOM IS A PHYSICAL EVENT SPACE/)).toBeTruthy()
   })
+
+  it('hides ROOMS from a manager without the team grant', () => {
+    mocks.params = new URLSearchParams('tab=rooms')
+    render(<SettingsClient {...props} role="MANAGER" grantedAreas={['compliance']} />)
+    expect(screen.queryByRole('button', { name: 'ROOMS' })).toBeNull()
+    // Landing on the hidden tab falls back to GENERAL.
+    expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
+  })
+
+  it('hides ROOMS from a floorplans-only manager (the area APIs need team.roster)', () => {
+    mocks.params = new URLSearchParams('tab=rooms')
+    render(<SettingsClient {...props} role="MANAGER" grantedAreas={['floorplans']} />)
+    expect(screen.queryByRole('button', { name: 'ROOMS' })).toBeNull()
+    expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
+  })
+
+  it('shows ROOMS to a manager with the team grant', () => {
+    render(<SettingsClient {...props} role="MANAGER" grantedAreas={['team']} />)
+    expect(screen.getByRole('button', { name: 'ROOMS' })).toBeTruthy()
+  })
+
+  it('shows FTP to an admin and to an unrestricted manager', () => {
+    render(<SettingsClient {...props} />)
+    expect(screen.getByRole('button', { name: 'FTP' })).toBeTruthy()
+
+    render(<SettingsClient {...props} role="MANAGER" canManageFtp />)
+    expect(screen.getAllByRole('button', { name: 'FTP' }).length).toBeGreaterThan(0)
+  })
+
+  it('hides FTP from a restricted manager and falls back to GENERAL', () => {
+    mocks.params = new URLSearchParams('tab=ftp')
+    render(<SettingsClient {...props} role="MANAGER" canManageFtp={false} />)
+    expect(screen.queryByRole('button', { name: 'FTP' })).toBeNull()
+    expect(screen.getByText('INTEGRATIONS')).toBeTruthy()
+  })
+
 })
 
 describe('SettingsClient — worker session timeout', () => {
@@ -144,7 +156,6 @@ describe('SettingsClient — worker session timeout', () => {
     availabilityPresets: null,
     workerSessionTimeoutMinutes: 15,
     sharingEnabled: false,
-    sharedWooVenueId: null,
   }
 
   let fetchMock: ReturnType<typeof installFetchMock>
@@ -172,7 +183,6 @@ describe('SettingsClient — worker session timeout', () => {
         if (url.startsWith('/api/admin/calendar-feeds')) {
           return response({ feeds: [], areas: [], floorPlans: [] })
         }
-        if (url.startsWith('/api/admin/settings/woocommerce')) return response({})
         if (url.startsWith('/api/admin/api-keys')) return response([])
         if (url.startsWith('/api/admin/settings/demo-venue')) return response({ venue: null })
         return response({})
@@ -252,5 +262,484 @@ describe('SettingsClient — worker session timeout', () => {
     await waitFor(() =>
       expect(putBodies()).toContainEqual({ workerSessionTimeoutMinutes: null })
     )
+  })
+
+  it('saves the staff comment-delete toggle from the roster availability block', async () => {
+    await renderSettings()
+
+    const toggle = screen.getByLabelText('Staff may delete their own availability comments')
+    expect(toggle.textContent).toBe('OFF')
+    fireEvent.click(toggle)
+    expect(toggle.textContent).toBe('ON')
+
+    const heading = screen.getByRole('heading', { name: 'ROSTER AVAILABILITY' })
+    const section = heading.closest('div') as HTMLElement
+    fireEvent.click(within(section).getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() =>
+      expect(putBodies()).toContainEqual(
+        expect.objectContaining({ staffCanDeleteAvailabilityComments: true })
+      )
+    )
+  })
+
+  it('saves the quick pick preset sections from the roster availability block', async () => {
+    await renderSettings()
+
+    const heading = screen.getByRole('heading', { name: 'ROSTER AVAILABILITY' })
+    const section = heading.closest('div') as HTMLElement
+    fireEvent.change(within(section).getByLabelText('Section name'), {
+      target: { value: 'STANDARD DAY' },
+    })
+    fireEvent.click(within(section).getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() =>
+      expect(putBodies()).toContainEqual(
+        expect.objectContaining({
+          availabilityPresets: {
+            sections: [
+              expect.objectContaining({
+                name: 'STANDARD DAY',
+                audience: 'BOTH',
+                presets: expect.arrayContaining([
+                  expect.objectContaining({ key: 'MORNING', label: 'MORNING' }),
+                ]),
+              }),
+            ],
+          },
+        })
+      )
+    )
+  })
+})
+
+describe('SettingsClient — licence notification emails (#417)', () => {
+  const VENUE = {
+    id: 'v1',
+    name: 'TEST VENUE',
+    loadedRosterUrl: null,
+    googleCalendarUrl: null,
+    icalFeedUrl: null,
+    calendarImportEnabled: true,
+    externalRefreshMinutes: 0,
+    availabilityLockDays: 0,
+    availabilityCutoff: null,
+    availabilityPresets: null,
+    workerSessionTimeoutMinutes: 15,
+    staffCanDeleteAvailabilityComments: false,
+    sharingEnabled: false,
+    sellsAlcohol: false,
+    dlcNotificationEmail: 'dlc@old.org',
+    policeNotificationEmail: null,
+  }
+
+  function response(body: unknown, status = 200) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    } as Response
+  }
+
+  function installFetchMock(
+    putResponse: { status: number; body: unknown },
+    venueOverrides: Record<string, unknown> = {},
+  ) {
+    const storedVenue = { ...VENUE, ...venueOverrides }
+    return vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url === '/api/admin/venues' && method === 'GET') return response([storedVenue])
+      if (url.startsWith('/api/admin/venues/') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body))
+        if (putResponse.status >= 400) return response(putResponse.body, putResponse.status)
+        return response({ ...storedVenue, ...body })
+      }
+      if (url.startsWith('/api/admin/api-keys')) return response([])
+      if (url.startsWith('/api/admin/settings/demo-venue')) return response({ venue: null })
+      return response({})
+    })
+  }
+
+  function section() {
+    const heading = screen.getByRole('heading', { name: 'ALCOHOL / LICENSING' })
+    return heading.closest('div') as HTMLElement
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('loads and saves the DLC and police notification emails', async () => {
+    const fetchMock = installFetchMock({ status: 200, body: {} })
+    render(<SettingsClient {...props} />)
+    await screen.findByText('ALCOHOL / LICENSING')
+
+    const dlcInput = within(section()).getByLabelText('DLC notification email') as HTMLInputElement
+    const policeInput = within(section()).getByLabelText('Police notification email') as HTMLInputElement
+    await waitFor(() => expect(dlcInput.value).toBe('dlc@old.org'))
+    expect(policeInput.value).toBe('')
+
+    fireEvent.change(dlcInput, { target: { value: 'dlc@new.org' } })
+    fireEvent.change(policeInput, { target: { value: 'police@example.org' } })
+    fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/venues/v1' && (init as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+        sellsAlcohol: false,
+        dlcNotificationEmail: 'dlc@new.org',
+        policeNotificationEmail: 'police@example.org',
+        alcoholContactPhone: '',
+        alcoholContactFax: '',
+        alcoholSignatoryName: '',
+        alcoholSignatoryPosition: '',
+      })
+    })
+    expect(await within(section()).findByText('SAVED')).toBeTruthy()
+  })
+
+  it('saves the sellsAlcohol toggle together with the emails in one save', async () => {
+    const fetchMock = installFetchMock({ status: 200, body: {} })
+    render(<SettingsClient {...props} />)
+    await screen.findByText('ALCOHOL / LICENSING')
+
+    const toggle = within(section()).getByLabelText('Sells alcohol')
+    expect(toggle.textContent).toBe('OFF')
+    fireEvent.click(toggle)
+    expect(toggle.textContent).toBe('ON')
+    fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/venues/v1' && (init as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+        sellsAlcohol: true,
+        dlcNotificationEmail: 'dlc@old.org',
+        policeNotificationEmail: '',
+        alcoholContactPhone: '',
+        alcoholContactFax: '',
+        alcoholSignatoryName: '',
+        alcoholSignatoryPosition: '',
+      })
+    })
+  })
+
+  it('loads and saves the council form contact/signatory fields in the same save', async () => {
+    const fetchMock = installFetchMock(
+      { status: 200, body: {} },
+      {
+        alcoholContactPhone: '09 111 2222',
+        alcoholContactFax: '09 111 2223',
+        alcoholSignatoryName: 'JANE LICENSEE',
+        alcoholSignatoryPosition: 'DIRECTOR',
+      },
+    )
+    render(<SettingsClient {...props} />)
+    await screen.findByText('ALCOHOL / LICENSING')
+
+    const phone = within(section()).getByLabelText('Alcohol contact phone') as HTMLInputElement
+    const fax = within(section()).getByLabelText('Alcohol contact fax') as HTMLInputElement
+    const name = within(section()).getByLabelText('Alcohol signatory name') as HTMLInputElement
+    const position = within(section()).getByLabelText('Alcohol signatory position') as HTMLInputElement
+    await waitFor(() => expect(phone.value).toBe('09 111 2222'))
+    expect(fax.value).toBe('09 111 2223')
+    expect(name.value).toBe('JANE LICENSEE')
+    expect(position.value).toBe('DIRECTOR')
+
+    fireEvent.change(phone, { target: { value: '09 999 0000' } })
+    fireEvent.change(fax, { target: { value: '' } })
+    fireEvent.change(name, { target: { value: 'NEW SIGNATORY' } })
+    fireEvent.change(position, { target: { value: 'PARTNER' } })
+    fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/venues/v1' && (init as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+        sellsAlcohol: false,
+        dlcNotificationEmail: 'dlc@old.org',
+        policeNotificationEmail: '',
+        alcoholContactPhone: '09 999 0000',
+        alcoholContactFax: '',
+        alcoholSignatoryName: 'NEW SIGNATORY',
+        alcoholSignatoryPosition: 'PARTNER',
+      })
+    })
+    expect(await within(section()).findByText('SAVED')).toBeTruthy()
+  })
+
+  it('shows the server validation error instead of claiming success', async () => {
+    installFetchMock({
+      status: 422,
+      body: { error: 'DLC NOTIFICATION EMAIL IS NOT A VALID EMAIL' },
+    })
+    render(<SettingsClient {...props} />)
+    await screen.findByText('ALCOHOL / LICENSING')
+    fireEvent.change(within(section()).getByLabelText('DLC notification email'), {
+      target: { value: 'bad-email' },
+    })
+    fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
+    expect(await within(section()).findByText('DLC NOTIFICATION EMAIL IS NOT A VALID EMAIL')).toBeTruthy()
+  })
+})
+
+describe('SettingsClient — backup download & restore', () => {
+  function response(body: unknown, status = 200, headers: Record<string, string> = {}) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: (name: string) => headers[name] ?? null },
+      json: async () => body,
+      blob: async () => new Blob(['{}']),
+    } as unknown as Response
+  }
+
+  beforeEach(() => {
+    mocks.push.mockClear()
+    mocks.params = new URLSearchParams()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    Object.defineProperty(URL, 'createObjectURL', { value: vi.fn(() => 'blob:backup'), configurable: true, writable: true })
+    Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true, writable: true })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('warns when some tables failed to export', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/backup')) {
+        return response({}, 200, {
+          'Content-Disposition': 'attachment; filename="hospo-ops-backup-2026-12-09.json"',
+          'X-Backup-Failed-Tables': '3',
+        })
+      }
+      if (url.includes('/api/admin/venues')) return response([{ id: 'v1', name: 'TEST VENUE' }])
+      return response([])
+    })
+
+    render(<SettingsClient {...props} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'DOWNLOAD BACKUP' }))
+
+    const warning = await screen.findByText('DOWNLOADED — WARNING: 3 TABLES FAILED')
+    expect(warning.className).toContain('text-warning')
+    expect(warning.className).not.toContain('text-success')
+  })
+
+  it('reports the tables and uploads a restore could not write', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/admin/backup/restore') {
+        return response({
+          success: true,
+          models: 1,
+          restored: ['Venue'],
+          failed: [{ model: 'Task', error: 'x' }],
+          uploads: { written: 1, skipped: [], failed: ['blocked'] },
+        })
+      }
+      if (url.includes('/api/admin/venues')) return response([{ id: 'v1', name: 'TEST VENUE' }])
+      return response([])
+    })
+
+    const { container } = render(<SettingsClient {...props} />)
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['{}'], 'backup.json')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'CONFIRM RESTORE — ADDS MISSING ROWS' }))
+    fireEvent.click(screen.getByRole('button', { name: 'RESTORE DATABASE' }))
+
+    await waitFor(() =>
+      expect(screen.getByText('RESTORED 1 TABLES · FAILED: Task · 1 UPLOADS FAILED')).toBeTruthy()
+    )
+  })
+})
+
+describe('SettingsClient — calendar import', () => {
+  const LINK = 'https://calendar.google.com/calendar/embed?src=abc%40group.calendar.google.com'
+  const ICAL = 'https://example.com/legacy.ics'
+  interface TestVenue {
+    id: string
+    name: string
+    loadedRosterUrl: string | null
+    googleCalendarUrl: string | null
+    icalFeedUrl: string | null
+    calendarImportEnabled: boolean
+    externalRefreshMinutes: number
+    availabilityLockDays: number
+    availabilityCutoff: unknown
+    availabilityPresets: unknown
+    workerSessionTimeoutMinutes: number | null
+    staffCanDeleteAvailabilityComments: boolean
+    sharingEnabled: boolean
+  }
+  const VENUE: TestVenue = {
+    id: 'v1',
+    name: 'TEST VENUE',
+    loadedRosterUrl: 'https://loadedhub.com/App/PublicRoster#/roster/main',
+    googleCalendarUrl: LINK,
+    icalFeedUrl: ICAL,
+    calendarImportEnabled: true,
+    externalRefreshMinutes: 15,
+    availabilityLockDays: 0,
+    availabilityCutoff: null,
+    availabilityPresets: null,
+    workerSessionTimeoutMinutes: 15,
+    staffCanDeleteAvailabilityComments: false,
+    sharingEnabled: false,
+  }
+
+  let fetchMock: ReturnType<typeof installFetchMock>
+
+  function response(body: unknown, status = 200) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body,
+    } as Response
+  }
+
+  function installFetchMock(
+    venueOverride: Partial<TestVenue> = {},
+    extraVenue?: Partial<TestVenue>
+  ) {
+    const venue = { ...VENUE, ...venueOverride }
+    const venues = extraVenue ? [venue, { ...VENUE, ...extraVenue }] : [venue]
+    return vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+
+        if (url === '/api/admin/venues' && method === 'GET') return response(venues)
+        if (url.startsWith('/api/admin/venues/') && method === 'PUT') {
+          const id = url.split('/').pop()
+          const target = venues.find((v) => v.id === id) ?? venue
+          const body = JSON.parse(String(init?.body))
+          return response({ ...target, ...body })
+        }
+        if (url.startsWith('/api/admin/api-keys')) return response([])
+        if (url.startsWith('/api/admin/settings/demo-venue')) return response({ venue: null })
+        return response({})
+      })
+  }
+
+  function putBodies() {
+    return fetchMock.mock.calls
+      .filter(
+        ([url, init]) =>
+          String(url).startsWith('/api/admin/venues/') &&
+          (init as RequestInit | undefined)?.method === 'PUT'
+      )
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)))
+  }
+
+  beforeEach(() => {
+    mocks.push.mockClear()
+    mocks.params = new URLSearchParams()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    fetchMock = installFetchMock()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('renders the saved links and the import switch after load', async () => {
+    fetchMock.mockRestore()
+    fetchMock = installFetchMock({ calendarImportEnabled: false })
+
+    render(<SettingsClient {...props} />)
+
+    expect(await screen.findByDisplayValue(LINK)).toBeTruthy()
+    expect(screen.getByText(ICAL)).toBeTruthy()
+    expect(screen.getByLabelText('Calendar import').textContent).toBe('OFF')
+  })
+
+  it('saves the toggle and the link together', async () => {
+    render(<SettingsClient {...props} />)
+
+    const toggle = await screen.findByLabelText('Calendar import')
+    expect(toggle.textContent).toBe('ON')
+    fireEvent.click(toggle)
+    expect(toggle.textContent).toBe('OFF')
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE INTEGRATIONS' }))
+
+    await waitFor(() =>
+      expect(putBodies()).toContainEqual({
+        loadedRosterUrl: VENUE.loadedRosterUrl,
+        googleCalendarUrl: LINK,
+        calendarImportEnabled: false,
+        externalRefreshMinutes: 15,
+      })
+    )
+  })
+
+  it('confirms, clears both links and keeps the import flag in the remove payload', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<SettingsClient {...props} />)
+
+    await screen.findByDisplayValue(LINK)
+    expect(screen.getByText(ICAL)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'REMOVE GOOGLE CALENDAR LINK' }))
+
+    await waitFor(() =>
+      expect(putBodies()).toContainEqual({
+        loadedRosterUrl: VENUE.loadedRosterUrl,
+        googleCalendarUrl: '',
+        icalFeedUrl: '',
+        calendarImportEnabled: true,
+        externalRefreshMinutes: 15,
+      })
+    )
+    expect(confirmSpy).toHaveBeenCalled()
+    expect(screen.queryByDisplayValue(LINK)).toBeNull()
+    expect(screen.queryByText(ICAL)).toBeNull()
+    expect(screen.getByText('LINK REMOVED')).toBeTruthy()
+  })
+
+  it('does not resurrect removed links when switching venue away and back', async () => {
+    fetchMock.mockRestore()
+    fetchMock = installFetchMock({}, { id: 'v2', name: 'OTHER VENUE', googleCalendarUrl: null, icalFeedUrl: null })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    render(<SettingsClient {...props} />)
+
+    await screen.findByDisplayValue(LINK)
+    fireEvent.click(screen.getByRole('button', { name: 'REMOVE GOOGLE CALENDAR LINK' }))
+    await waitFor(() => expect(screen.getByText('LINK REMOVED')).toBeTruthy())
+
+    const section = screen.getByText('INTEGRATIONS').closest('div') as HTMLElement
+    const venueSelect = within(section).getAllByRole('combobox')[0] as HTMLSelectElement
+
+    fireEvent.change(venueSelect, { target: { value: 'v2' } })
+    await waitFor(() => expect(screen.queryByDisplayValue(LINK)).toBeNull())
+    fireEvent.change(venueSelect, { target: { value: 'v1' } })
+
+    await waitFor(() => expect(screen.queryByDisplayValue(LINK)).toBeNull())
+    expect(screen.queryByText(ICAL)).toBeNull()
+  })
+
+  it('keeps the link when the remove confirm is cancelled', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    render(<SettingsClient {...props} />)
+
+    await screen.findByDisplayValue(LINK)
+    fireEvent.click(screen.getByRole('button', { name: 'REMOVE GOOGLE CALENDAR LINK' }))
+
+    expect(putBodies()).toHaveLength(0)
+    expect(screen.getByDisplayValue(LINK)).toBeTruthy()
   })
 })

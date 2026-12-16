@@ -1,7 +1,20 @@
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+
+const pdfMocks = vi.hoisted(() => ({ PdfViewerModal: vi.fn(), generateRosterPdf: vi.fn() }))
+
+vi.mock('@/components/ui/PdfViewerModal', () => ({
+  PdfViewerModal: (props: Record<string, unknown>) => {
+    pdfMocks.PdfViewerModal(props)
+    return null
+  },
+}))
+
+vi.mock('@/lib/roster-pdf', () => ({
+  generateRosterPdf: pdfMocks.generateRosterPdf,
+}))
 
 import { RosterClient } from '@/components/admin/RosterClient'
 import { keyOfDay, mondayOf, shiftDay } from '@/lib/date-nav'
@@ -46,10 +59,21 @@ const availData = {
   summary: { totalCost: 0, budgetedSales: 0, staffingRatio: 0, totalPaidHours: 0 },
 }
 
+function zIndexOf(el: Element | null): number {
+  if (!el) return -1
+  const match = (el as HTMLElement).className.match(/(?:^|\s)z-(\d+)(?=\s|$)/)
+  return match ? Number(match[1]) : 0
+}
+
 function mockFetch(responses: unknown[]) {
   const spy = vi.spyOn(global, 'fetch')
   let i = 0
-  spy.mockImplementation(async () => {
+  spy.mockImplementation(async (url: unknown) => {
+    // The weather strip is best-effort and off by default; never consume a
+    // sequenced response for it.
+    if (String(url).includes('/api/admin/weather')) {
+      return { ok: true, json: async () => ({ configured: false }) } as Response
+    }
     const r = responses[Math.min(i, responses.length - 1)]
     i += 1
     return { ok: true, json: async () => r } as Response
@@ -58,6 +82,11 @@ function mockFetch(responses: unknown[]) {
 }
 
 describe('RosterClient', () => {
+  beforeEach(() => {
+    pdfMocks.PdfViewerModal.mockReset()
+    pdfMocks.generateRosterPdf.mockReset()
+  })
+
   afterEach(() => {
     vi.restoreAllMocks()
     delete (document as unknown as { elementFromPoint?: unknown }).elementFromPoint
@@ -81,6 +110,42 @@ describe('RosterClient', () => {
     })
   })
 
+  it('pins the day header inside a capped scroll container above the staff column', async () => {
+    mockFetch([[], [], data])
+    const { container } = render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findByText(/LIAM HEAVEN/)
+
+    // The sticky day row only works when its nearest scrollport is the capped
+    // grid box (not <main>), so the class contract is the regression guard.
+    const scroller = container.querySelector('[data-scroll-key="roster-grid"]') as HTMLElement
+    expect(scroller).not.toBeNull()
+    expect(scroller.className).toContain('overflow-auto')
+    expect(scroller.className).toContain('overscroll-contain')
+    expect(scroller.className).toContain('max-h-[70vh]')
+
+    const grid = scroller.firstElementChild as HTMLElement
+    const headerCells = Array.from(grid.children).filter((el) =>
+      (el as HTMLElement).className.includes('sticky top-0')) as HTMLElement[]
+    // TEAM corner + seven day headers.
+    expect(headerCells).toHaveLength(8)
+
+    const corner = headerCells.find((el) => el.textContent === 'TEAM')!
+    const dayHeader = screen.getAllByTitle('PIN THIS DAY — FLOAT WHO IS FREE TO THE TOP')[0].closest('.sticky') as HTMLElement
+    const staffCell = screen.getByText(/LIAM HEAVEN/).parentElement as HTMLElement
+
+    expect(zIndexOf(corner)).toBe(30)
+    expect(zIndexOf(dayHeader)).toBe(20)
+    expect(zIndexOf(staffCell)).toBe(10)
+    // The day row must paint over the horizontally pinned staff column.
+    expect(zIndexOf(dayHeader)).toBeGreaterThan(zIndexOf(staffCell))
+
+    // The header background stays opaque so scrolled rows cannot show through.
+    fireEvent.click(screen.getAllByTitle('PIN THIS DAY — FLOAT WHO IS FREE TO THE TOP')[0])
+    await waitFor(() => expect(screen.getByText('PINNED')).toBeDefined())
+    expect(dayHeader.className).toContain('bg-black')
+  })
+
   it('shows toolbar controls: DAY/WEEK, TODAY, PRINT, PUBLISH, ANALYZE, VISUALIZE', async () => {
     mockFetch([[], [], data])
 
@@ -95,6 +160,40 @@ describe('RosterClient', () => {
     expect(screen.getByText(/PUBLISH/)).toBeDefined()
     // Venue switching lives in the sidebar switcher — no in-page venue select.
     expect(screen.queryByText('Venue')).toBeNull()
+  })
+
+  it('opens the generated roster PDF in the in-app viewer and revokes the blob URL', async () => {
+    mockFetch([[], [], data])
+    const originalCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL')
+    const originalRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL')
+    const createObjectURL = vi.fn(() => 'blob:roster')
+    const revokeObjectURL = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true })
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true })
+    pdfMocks.generateRosterPdf.mockReturnValue({ output: () => new Blob(['%PDF-1.4']) })
+
+    try {
+      const { unmount } = render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+      fireEvent.click(await screen.findByText('PRINT'))
+
+      expect(createObjectURL).toHaveBeenCalledTimes(1)
+      const target = (pdfMocks.PdfViewerModal.mock.calls.at(-1)?.[0] as { target?: { url: string; downloadUrl: string; filename: string } }).target
+      expect(target).toMatchObject({
+        url: 'blob:roster',
+        downloadUrl: 'blob:roster',
+        filename: `ROSTER-${monday}.pdf`,
+      })
+      // Never revoked while the viewer is open.
+      expect(revokeObjectURL).not.toHaveBeenCalled()
+
+      unmount()
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:roster')
+    } finally {
+      if (originalCreate) Object.defineProperty(URL, 'createObjectURL', originalCreate)
+      else delete (URL as unknown as Record<string, unknown>).createObjectURL
+      if (originalRevoke) Object.defineProperty(URL, 'revokeObjectURL', originalRevoke)
+      else delete (URL as unknown as Record<string, unknown>).revokeObjectURL
+    }
   })
 
   it('uses the shared date nav and toggles compact density', async () => {
@@ -358,5 +457,237 @@ describe('RosterClient', () => {
     expect(screen.getByText(/LIAM HEAVEN · 09:00–13:00/)).toBeDefined()
     // Manual events can be edited straight from the staffing modal.
     expect(screen.getByText('EDIT EVENT')).toBeDefined()
+  })
+
+  it('groups rooms of one iVvy booking into one EVENTS chip with OTHER fallback and keeps a blockout separate (#376)', async () => {
+    const eventRow = (overrides: Record<string, unknown>) => ({
+      id: 'ev',
+      areaId: 'ar1',
+      feedId: null,
+      title: 'SMITH WEDDING',
+      description: null,
+      location: 'BALLROOM',
+      source: 'IVVY',
+      uid: 'ivvy-session-55-900',
+      ivvyBookingId: 55,
+      blockout: false,
+      startsAt: `${monday}T18:00:00.000Z`,
+      endsAt: `${monday}T23:00:00.000Z`,
+      allDay: false,
+      pax: 80,
+      pdfPath: null,
+      pdfUrl: null,
+      floorPlanSlug: null,
+      floorPlanName: null,
+      staffing: [],
+      openShifts: [],
+      shifts: [],
+      ...overrides,
+    })
+    const eventData = {
+      areas: [
+        { id: 'ar1', name: 'BALLROOM', colour: '#60A5FA', capacity: 100, floorPlanSlug: null, floorPlanName: null },
+        { id: 'ar2', name: 'TERRACE', colour: null, capacity: 40, floorPlanSlug: null, floorPlanName: null },
+      ],
+      events: [
+        // Later room first in the payload; the chip still shows the earliest first.
+        eventRow({
+          id: 'ev-terrace',
+          areaId: 'ar2',
+          location: 'TERRACE',
+          uid: 'ivvy-session-55-901',
+          startsAt: `${monday}T19:00:00.000Z`,
+          endsAt: `${monday}T22:00:00.000Z`,
+          description: 'TERRACE SESSION DETAIL',
+          pax: 60,
+        }),
+        eventRow({
+          id: 'ev-unknown-room',
+          areaId: null,
+          location: '   ',
+          uid: 'ivvy-session-55-902',
+          startsAt: `${monday}T20:00:00.000Z`,
+          endsAt: `${monday}T21:00:00.000Z`,
+          pax: 50,
+        }),
+        eventRow({
+          id: 'ev-ballroom',
+          description: 'PRIMARY SESSION DETAIL',
+        }),
+        eventRow({
+          id: 'ev-blockout',
+          title: 'BLOCKED — MAINTENANCE',
+          uid: 'ivvy-blockout-9',
+          ivvyBookingId: 55,
+          blockout: true,
+          startsAt: `${monday}T12:00:00.000Z`,
+          endsAt: `${monday}T13:00:00.000Z`,
+        }),
+      ],
+      queue: [],
+      positions: [],
+      lastSyncedAt: null,
+    }
+    vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown) => {
+      const u = String(url)
+      if (u.includes('/api/admin/event-roster')) {
+        return { ok: true, json: async () => eventData } as Response
+      }
+      if (u.includes('/api/admin/venues') || u.includes('/api/admin/positions')) {
+        return { ok: true, json: async () => [] } as Response
+      }
+      return { ok: true, json: async () => data } as Response
+    })
+
+    render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText(/LIAM HEAVEN/)
+    fireEvent.click(screen.getByText('EVENTS'))
+
+    const chipLine = await screen.findByText('18:00 SMITH WEDDING')
+    // One chip for the booking, naming both rooms and their times.
+    expect(screen.getAllByText(/SMITH WEDDING/)).toHaveLength(1)
+    expect(screen.queryByText('19:00 SMITH WEDDING')).toBeNull()
+    expect(screen.getByText('BALLROOM 18:00 · TERRACE 19:00 · OTHER 20:00')).toBeDefined()
+    expect(chipLine.closest('button')?.getAttribute('title')).toBe(
+      'SMITH WEDDING · BALLROOM 18:00 · TERRACE 19:00 · OTHER 20:00',
+    )
+    // The blockout is never folded into the booking chip.
+    expect(screen.getByText('12:00 BLOCKED — MAINTENANCE')).toBeDefined()
+
+    // Clicking the grouped chip opens the existing staffing modal for the
+    // earliest session.
+    fireEvent.click(chipLine)
+    expect(await screen.findByText('REQUIRED STAFF')).toBeDefined()
+    expect(screen.getByText('PRIMARY SESSION DETAIL')).toBeDefined()
+    expect(screen.queryByText('TERRACE SESSION DETAIL')).toBeNull()
+  })
+
+  it('shows weekly hour targets and an under-minimum warning', async () => {
+    const targeted = {
+      ...data,
+      staff: [{ ...data.staff[0], minHoursPerWeek: 10, wantedHoursPerWeek: 20, targetHoursPerWeek: 30 }],
+    }
+    mockFetch([[], [], targeted])
+
+    render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findByText(/LIAM HEAVEN/)
+    // The mocked shift is 8.5 paid hours, so it is below the 10h minimum.
+    expect(screen.getByText('8.5H · 1.5H UNDER MIN')).toBeDefined()
+    expect(screen.getByText('MIN 10H · WANTED 20H · TARGET 30H')).toBeDefined()
+  })
+
+  it('hides weekly hour targets in DAY view because the total is one day only', async () => {
+    const targeted = {
+      ...data,
+      staff: [{ ...data.staff[0], minHoursPerWeek: 10, wantedHoursPerWeek: 20, targetHoursPerWeek: 30 }],
+    }
+    mockFetch([[], [], targeted])
+
+    render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findByText('8.5H · 1.5H UNDER MIN')
+    fireEvent.click(screen.getByText('DAY'))
+
+    await waitFor(() => expect(screen.queryByText('8.5H · 1.5H UNDER MIN')).toBeNull())
+    expect(screen.queryByText('MIN 10H · WANTED 20H · TARGET 30H')).toBeNull()
+  })
+
+  it('aligns the configured weather strip inside the roster grid with the day columns (#446)', async () => {
+    const weekDates = Array.from({ length: 7 }, (_, i) => shiftDay(monday, i))
+    const forecastDay = (date: string, i: number) => ({
+      day: {
+        date,
+        weatherCode: 3,
+        conditionLabel: 'CLOUDY',
+        icon: '☁',
+        tempMinC: 10 + i,
+        tempMaxC: 20 + i,
+        precipitationMm: 0,
+        precipitationProbability: 25,
+        windSpeedMaxKph: 38,
+        windGustKph: 52,
+        windDirectionDeg: 225,
+        windDirection: 'SW',
+        windDirections: ['SW'],
+        windSectorMaxKph: { SW: 38 },
+        windArrowRotation: 45,
+        windArrowGlyph: '↗',
+      },
+      verdict: null,
+      rules: [],
+    })
+    const weatherPayload = {
+      configured: true,
+      venue: { name: 'THE DECK', timezone: 'Pacific/Auckland', locationLabel: 'DEVONPORT' },
+      fetchedAt: '2026-12-05T00:00:00.000Z',
+      stale: false,
+      error: null,
+      current: null,
+      days: weekDates.map((date, i) => forecastDay(date, i)),
+    }
+    vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown) => {
+      const u = String(url)
+      if (u.includes('/api/admin/weather')) {
+        return { ok: true, json: async () => weatherPayload } as Response
+      }
+      if (u.includes('/api/admin/venues') || u.includes('/api/admin/positions')) {
+        return { ok: true, json: async () => [] } as Response
+      }
+      return { ok: true, json: async () => data } as Response
+    })
+
+    const { container } = render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText(/LIAM HEAVEN/)
+    await screen.findByText('WEATHER · DEVONPORT')
+
+    const scroller = container.querySelector('[data-scroll-key="roster-grid"]') as HTMLElement
+    const grid = scroller.firstElementChild as HTMLElement
+    const strip = grid.firstElementChild as HTMLElement
+    expect(strip.style.gridColumn).toBe('1 / -1')
+    expect(strip.className).not.toContain('sticky')
+
+    const stripGrid = strip.firstElementChild as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('220px repeat(7, minmax(140px, 1fr))')
+    expect(grid.style.minWidth).toBe('1200px')
+    expect(stripGrid.style.gridTemplateColumns).toBe(grid.style.gridTemplateColumns)
+    expect(stripGrid.style.minWidth).toBe(grid.style.minWidth)
+
+    const cells = Array.from(stripGrid.children) as HTMLElement[]
+    expect(cells).toHaveLength(8)
+    expect(cells[0].textContent).toContain('WEATHER · DEVONPORT')
+    // Week cells follow the Mon–Sun column order.
+    weekDates.forEach((_, i) => {
+      expect(cells[i + 1].textContent).toContain(`${10 + i}°/${20 + i}°C`)
+    })
+    // The sticky header contract is unchanged by the extra first row.
+    const headerCells = Array.from(grid.children).filter((el) =>
+      (el as HTMLElement).className.includes('sticky top-0'),
+    )
+    expect(headerCells).toHaveLength(8)
+
+    // Day view (1 column) keeps the strip aligned too.
+    fireEvent.click(screen.getByText('DAY'))
+    await waitFor(() => {
+      const dayGrid = container.querySelector('[data-scroll-key="roster-grid"]')?.firstElementChild as HTMLElement | null
+      expect(dayGrid?.style.gridTemplateColumns).toBe('220px repeat(1, minmax(140px, 1fr))')
+    })
+    const dayGrid = container.querySelector('[data-scroll-key="roster-grid"]')!.firstElementChild as HTMLElement
+    const dayStripGrid = dayGrid.firstElementChild!.firstElementChild as HTMLElement
+    expect(dayGrid.style.minWidth).toBe('360px')
+    expect(dayStripGrid.style.gridTemplateColumns).toBe(dayGrid.style.gridTemplateColumns)
+    expect(dayStripGrid.style.minWidth).toBe(dayGrid.style.minWidth)
+    expect(Array.from(dayStripGrid.children)).toHaveLength(2)
+  })
+
+  it('disables TEMPLATES, COPY WEEK and SLOTS under ALL VENUES', async () => {
+    mockFetch([[], []])
+    render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)
+
+    await screen.findByText('ROSTER EDITOR')
+    expect((screen.getByRole('button', { name: 'TEMPLATES' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'COPY WEEK' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'SLOTS' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'PUBLISH' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })

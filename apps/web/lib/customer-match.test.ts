@@ -6,6 +6,7 @@ import {
   findMatch,
   fieldsToEnrich,
   resolveCustomer,
+  safeResolveCustomer,
   type MatchCandidate,
 } from '@/lib/customer-match'
 
@@ -230,5 +231,51 @@ describe('resolveCustomer', () => {
     expect(client.customer.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ name: 'solo@example.com' }) }),
     )
+  })
+})
+
+describe('safeResolveCustomer', () => {
+  function makeClient(existing: MatchCandidate[]) {
+    return {
+      customer: {
+        findMany: vi.fn().mockResolvedValue(existing),
+        create: vi.fn().mockResolvedValue({ id: 'new-id' }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+    }
+  }
+
+  it('returns the resolved customer id on success', async () => {
+    const client = makeClient([
+      { id: 'existing', name: 'JOHN SMITH', emailKey: 'john@example.com', phoneKey: '0215551234' },
+    ])
+    const id = await safeResolveCustomer(client, 'venue-1', { name: 'JOHN SMITH', email: 'john@example.com' })
+    expect(id).toBe('existing')
+  })
+
+  it('swallows a resolver error and returns null', async () => {
+    const client = makeClient([])
+    client.customer.findMany.mockRejectedValue(new Error('P2002 unique constraint'))
+    const id = await safeResolveCustomer(client, 'venue-1', { name: 'JOHN SMITH', email: 'john@example.com' })
+    expect(id).toBeNull()
+  })
+
+  it('swallows a concurrent same-email create failure (P2002)', async () => {
+    const client = makeClient([])
+    client.customer.create.mockRejectedValue(Object.assign(new Error('Unique constraint'), { code: 'P2002' }))
+    const id = await safeResolveCustomer(client, 'venue-1', { name: 'JOHN SMITH', email: 'john@example.com' })
+    expect(id).toBeNull()
+  })
+
+  it('matches on phone after an email miss', async () => {
+    const client = makeClient([
+      { id: 'by-phone', name: 'JANE DOE', emailKey: null, phoneKey: '0215551234' },
+    ])
+    const id = await safeResolveCustomer(client, 'venue-1', {
+      name: 'J DOE',
+      email: 'new@example.com',
+      phone: '+64 21 555 1234',
+    })
+    expect(id).toBe('by-phone')
   })
 })

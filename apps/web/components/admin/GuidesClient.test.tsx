@@ -2,6 +2,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { GuidesClient } from '@/components/admin/GuidesClient'
 
+const pdfMocks = vi.hoisted(() => ({ PdfViewerModal: vi.fn() }))
+
+vi.mock('@/components/ui/PdfViewerModal', () => ({
+  PdfViewerModal: (props: Record<string, unknown>) => {
+    pdfMocks.PdfViewerModal(props)
+    return null
+  },
+}))
+
 vi.mock('@/lib/active-venue', () => ({ getActiveVenueId: () => 'v1' }))
 
 const GUIDES = [
@@ -26,6 +35,45 @@ const RESOLVED_GUIDE = {
   guideType: 'HOW_TO',
   bodyHtml: '<p>Always sanitise.</p>',
   steps: [{ id: 's1', heading: null, content: 'Wash hands thoroughly', imageUrl: null, videoUrl: null, links: [] }],
+}
+
+// A save the server judged significant (and scheduleable), plus the preview the
+// retraining prompt fetches on open.
+function mockFetchWithRetrain(retrain: { significant: boolean; canSchedule: boolean; summaryText: string | null }) {
+  return vi.fn((url: string, init?: RequestInit) => {
+    const json = (data: unknown) => Promise.resolve({
+      ok: true, status: 200,
+      json: () => Promise.resolve(data),
+      blob: () => Promise.resolve(new Blob(['pdf'], { type: 'application/pdf' })),
+      headers: { get: () => null },
+    })
+    const u = String(url)
+    if (u === '/api/admin/guides/g1/retrain') {
+      return json({
+        guideId: 'g1',
+        guideTitle: 'FOOD SAFETY BASICS',
+        guideStatus: 'PUBLISHED',
+        isTracked: true,
+        changeAt: '2026-11-01T00:00:00.000Z',
+        applicable: 6,
+        willAsk: 2,
+        alreadyCompleted: 3,
+        alreadyRequested: 1,
+        canSchedule: retrain.canSchedule,
+        blockedReason: null,
+        canAssign: true,
+      })
+    }
+    if (u === '/api/admin/guides/g1' && init?.method === 'PUT') return json({ ...RESOLVED_GUIDE, retrain })
+    if (u === '/api/admin/guides/g1') return json(RESOLVED_GUIDE)
+    if (u.startsWith('/api/admin/guides?') || u === '/api/admin/guides') return json(GUIDES)
+    if (u.startsWith('/api/admin/guides/link-targets')) return json({ ITEM: [], TASK: [], CHECKLIST: [], GUIDE: [], SECTION: [], RECIPE: [] })
+    if (u.startsWith('/api/admin/positions')) return json([])
+    if (u.startsWith('/api/admin/departments')) return json([])
+    if (u.startsWith('/api/admin/tasks')) return json([])
+    if (u.startsWith('/api/admin/venues')) return json([{ id: 'v1', name: 'DEMO VENUE — AUCKLAND' }])
+    return json(null)
+  }) as unknown as typeof fetch
 }
 
 function mockFetch() {
@@ -115,8 +163,30 @@ function selectWithOptionValue(value: string): HTMLSelectElement | undefined {
   ) as HTMLSelectElement | undefined
 }
 
+// A menu-linked PRODUCT_REFERENCE guide, for the REFERENCE TABLE → shortcut.
+const TABLE_GUIDE = {
+  id: 'g3', title: 'TAP BEER REFERENCE', description: null, category: 'BEVERAGE',
+  guideType: 'PRODUCT_REFERENCE', bodyHtml: null, venueId: 'v1', departmentId: null,
+  folderId: null, sourceMenuId: 'menu1', status: 'DRAFT', isTracked: false,
+  isOnboarding: false, requiresSignOff: false, legacyToolsNote: null,
+  steps: [], taskGuides: [], audiences: [], department: null,
+  tableColumns: [{ key: 'item', label: 'ITEM', type: 'MENU_ITEM' }],
+  tableRows: [], _count: { tableRows: 0 },
+}
+
+function mockFetchWithMenuTable() {
+  const base = mockFetchWithMenu()
+  return vi.fn((url: string) => {
+    const u = String(url)
+    if (u.startsWith('/api/admin/guides?') || u === '/api/admin/guides') {
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([TABLE_GUIDE]) })
+    }
+    return base(url)
+  }) as unknown as typeof fetch
+}
+
 describe('GuidesClient', () => {
-  beforeEach(() => { globalThis.fetch = mockFetch() })
+  beforeEach(() => { globalThis.fetch = mockFetch(); pdfMocks.PdfViewerModal.mockReset() })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
   it('lists guides with status badges', async () => {
@@ -125,14 +195,54 @@ describe('GuidesClient', () => {
     expect(screen.getByText('HOW TO READ THE FRIDGE TEMP LOG')).toBeTruthy()
   })
 
-  it('downloads the single-guide PDF from a card', async () => {
-    vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:fake'), revokeObjectURL: vi.fn() })
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  it('offers SUPPLIER INFO in the guide type dropdown', async () => {
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('+ NEW GUIDE'))
+
+    expect(screen.getByRole('option', { name: 'SUPPLIER INFO' })).toBeTruthy()
+  })
+
+  it('drops the legacy onboarding badge, controls and save payload', async () => {
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+
+    // GUIDES[0] has isOnboarding: true — the card badge must no longer render.
+    expect(screen.queryByText('ONBOARDING')).toBeNull()
+
+    fireEvent.click(screen.getByText('+ NEW GUIDE'))
+    expect(screen.queryByText('Auto-assign to department')).toBeNull()
+    expect(screen.queryByText('PART OF ONBOARDING')).toBeNull()
+
+    fireEvent.change(screen.getByPlaceholderText('HOW TO CLEAN THE COFFEE MACHINE'), {
+      target: { value: 'NEW TIPS GUIDE' },
+    })
+    fireEvent.click(screen.getByText('SAVE GUIDE'))
+
+    await waitFor(() => {
+      const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      const post = calls.find(
+        (c) => String(c[0]) === '/api/admin/guides' && (c[1] as RequestInit | undefined)?.method === 'POST',
+      )
+      expect(post).toBeTruthy()
+      const body = JSON.parse((post![1] as RequestInit).body as string)
+      expect(body).not.toHaveProperty('departmentId')
+      expect(body).not.toHaveProperty('isOnboarding')
+    })
+  })
+
+  it('opens the single-guide PDF in the in-app viewer from a card', async () => {
     render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
     await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
 
     fireEvent.click([...cardFor('FOOD SAFETY BASICS').querySelectorAll('button')].find((b) => b.textContent === '⬇ PDF')!)
-    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/admin/guides/g1/pdf'))
+    const target = (pdfMocks.PdfViewerModal.mock.calls.at(-1)?.[0] as { target?: { url: string; downloadUrl: string } }).target
+    expect(target).toMatchObject({
+      url: '/api/admin/guides/g1/pdf?inline=1',
+      downloadUrl: '/api/admin/guides/g1/pdf',
+    })
+    expect(globalThis.fetch).not.toHaveBeenCalledWith('/api/admin/guides/g1/pdf')
   })
 
   it('bulk downloads the selected guides as one PDF', async () => {
@@ -194,6 +304,58 @@ describe('GuidesClient', () => {
     await waitFor(() => expect(screen.getByText('Items (2)')).toBeTruthy())
     expect(screen.getByText('ASAHI')).toBeTruthy()
     expect(screen.getByText('PERONI')).toBeTruthy()
+  })
+
+  // ?menu=<id> is the menu builder's REFERENCE TABLE → shortcut.
+  it('opens the menu\'s existing reference table for ?menu=<id>', async () => {
+    globalThis.fetch = mockFetchWithMenuTable()
+    const onHandled = vi.fn()
+    // VIEW is enough for an existing table — no CREATE grant needed.
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" initialMenuId="menu1" onInitialMenuHandled={onHandled} canCreateGuides={false} />)
+
+    await waitFor(() => expect(screen.getByText('EDIT GUIDE')).toBeTruthy())
+    expect(screen.getByPlaceholderText('HOW TO CLEAN THE COFFEE MACHINE')).toHaveValue('TAP BEER REFERENCE')
+    await waitFor(() => expect(onHandled).toHaveBeenCalled())
+  })
+
+  it('starts a prefilled reference table when the menu has no table yet', async () => {
+    globalThis.fetch = mockFetchWithMenu()
+    const onHandled = vi.fn()
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" initialMenuId="menu1" onInitialMenuHandled={onHandled} />)
+
+    await waitFor(() => expect(screen.getByText('NEW GUIDE')).toBeTruthy())
+    expect(screen.getByPlaceholderText('HOW TO CLEAN THE COFFEE MACHINE')).toHaveValue('TAP BEER')
+    // PRODUCT_REFERENCE is selected with the default columns and the menu's products.
+    await waitFor(() => expect(screen.getByText('Items (2)')).toBeTruthy())
+    expect(screen.getByText('ASAHI')).toBeTruthy()
+    expect(screen.getByText('PERONI')).toBeTruthy()
+    // The source menu is pinned, so re-sync and provenance keep pointing at it.
+    expect(selectWithOptionValue('menu1')?.value).toBe('menu1')
+    await waitFor(() => expect(onHandled).toHaveBeenCalled())
+
+    fireEvent.click(screen.getByText('SAVE GUIDE'))
+    await waitFor(() => {
+      const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      const post = calls.find(
+        (c) => String(c[0]) === '/api/admin/guides' && (c[1] as RequestInit | undefined)?.method === 'POST',
+      )
+      expect(post).toBeTruthy()
+      const body = JSON.parse((post![1] as RequestInit).body as string)
+      expect(body).toMatchObject({ guideType: 'PRODUCT_REFERENCE', sourceMenuId: 'menu1', title: 'TAP BEER' })
+      expect(body.rows.map((r: { menuItemId: string }) => r.menuItemId)).toEqual(['p1', 'p2'])
+    })
+  })
+
+  it('explains a missing table instead of prefilling it without create access', async () => {
+    globalThis.fetch = mockFetchWithMenu()
+    const onHandled = vi.fn()
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" initialMenuId="menu1" onInitialMenuHandled={onHandled} canCreateGuides={false} />)
+
+    await waitFor(() => expect(screen.getByText('NO REFERENCE TABLE')).toBeTruthy())
+    expect(screen.getByText(/TAP BEER HAS NO REFERENCE TABLE YET/)).toBeTruthy()
+    expect(screen.queryByText('SAVE GUIDE')).toBeNull()
+    expect(screen.queryByText('NEW GUIDE')).toBeNull()
+    await waitFor(() => expect(onHandled).toHaveBeenCalled())
   })
 
   it('files a guide into a folder when its card is dragged onto the folder', async () => {
@@ -321,5 +483,86 @@ describe('GuidesClient', () => {
         { kind: 'DEPARTMENT', targetId: 'd1' },
       ])
     })
+  })
+
+  it('offers SCHEDULE RETRAINING only while editing a published, tracked guide', async () => {
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('+ NEW GUIDE'))
+    expect(screen.queryByText('SCHEDULE RETRAINING')).toBeNull()
+    fireEvent.click(screen.getByText('CANCEL'))
+
+    const card = cardFor('FOOD SAFETY BASICS')
+    fireEvent.click([...card.querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
+    expect(await screen.findByText('SCHEDULE RETRAINING')).toBeTruthy()
+  })
+
+  it('never sends the removed requireRetrain / changeSummary fields', async () => {
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+
+    const card = cardFor('FOOD SAFETY BASICS')
+    fireEvent.click([...card.querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
+    await screen.findByText('SCHEDULE RETRAINING')
+    fireEvent.click(screen.getByText('SAVE GUIDE'))
+
+    await waitFor(() => {
+      const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      const put = calls.find(
+        (c) => String(c[0]) === '/api/admin/guides/g1' && (c[1] as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      const body = JSON.parse((put![1] as RequestInit).body as string)
+      expect(body).not.toHaveProperty('requireRetrain')
+      expect(body).not.toHaveProperty('changeSummary')
+    })
+  })
+
+  it('prompts to schedule retraining after a significant save', async () => {
+    globalThis.fetch = mockFetchWithRetrain({
+      significant: true,
+      canSchedule: true,
+      summaryText: 'STEP 1 CONTENT CHANGED',
+    })
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+
+    const card = cardFor('FOOD SAFETY BASICS')
+    fireEvent.click([...card.querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
+    await screen.findByText('SCHEDULE RETRAINING')
+    fireEvent.click(screen.getByText('SAVE GUIDE'))
+
+    // The prompt appears with the auto "what changed" summary and the counts.
+    expect(await screen.findByText('WILL BE ASKED')).toBeTruthy()
+    expect((screen.getByPlaceholderText(/NEW GLASS-RINSE STEP/) as HTMLTextAreaElement).value).toBe(
+      'STEP 1 CONTENT CHANGED',
+    )
+    expect(screen.getByRole('button', { name: 'NOT NOW' })).toBeTruthy()
+  })
+
+  it('does not prompt on a cosmetic save', async () => {
+    globalThis.fetch = mockFetchWithRetrain({
+      significant: false,
+      canSchedule: false,
+      summaryText: null,
+    })
+    render(<GuidesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY BASICS')).toBeTruthy())
+
+    const card = cardFor('FOOD SAFETY BASICS')
+    fireEvent.click([...card.querySelectorAll('button')].find((b) => b.textContent === 'EDIT')!)
+    await screen.findByText('SCHEDULE RETRAINING')
+    fireEvent.click(screen.getByText('SAVE GUIDE'))
+
+    await waitFor(() => {
+      const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      expect(
+        calls.some(
+          (c) => String(c[0]) === '/api/admin/guides/g1' && (c[1] as RequestInit | undefined)?.method === 'PUT',
+        ),
+      ).toBe(true)
+    })
+    expect(screen.queryByText('WILL BE ASKED')).toBeNull()
   })
 })

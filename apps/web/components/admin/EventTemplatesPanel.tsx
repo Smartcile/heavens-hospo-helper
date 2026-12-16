@@ -13,6 +13,7 @@ import { BeoBlockLibrary, BEO_BLOCK_DRAG_PREFIX } from '@/components/admin/BeoBl
 import { blockLabel, defaultConfigFor, moveBlock } from '@/lib/beo-blocks'
 import { roomSetupLabel } from '@/lib/room-setup'
 import { useBlockLibrary } from '@/lib/use-block-library'
+import { getActiveVenueId } from '@/lib/active-venue'
 
 interface TemplateRow {
   id: string
@@ -70,7 +71,7 @@ export function EventTemplatesPanel({
   defaultVenueId?: string | null
   onApplied: (eventId: string) => void
 }) {
-  const venueId = defaultVenueId || sessionVenueId
+  const venueId = getActiveVenueId('', sessionVenueId, defaultVenueId)
   const library = useBlockLibrary(`/api/admin/beo-block-defs?venueId=${venueId}`)
 
   const [templates, setTemplates] = useState<TemplateRow[]>([])
@@ -253,7 +254,7 @@ export function EventTemplatesPanel({
       <div className="flex items-center gap-2 flex-wrap">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">EVENT TEMPLATES</h1>
         <div className="flex-1" />
-        <Button size="sm" onClick={openCreate}>+ NEW TEMPLATE</Button>
+        <Button size="sm" onClick={openCreate} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW TEMPLATE</Button>
       </div>
 
       {error && <p className="font-mono text-xs text-danger uppercase">{error}</p>}
@@ -286,7 +287,7 @@ export function EventTemplatesPanel({
                 {(Array.isArray(t.blocks) ? t.blocks : []).length} BLOCK(S)
               </div>
               <div className="flex gap-2 pt-1">
-                <Button size="sm" onClick={() => { setApplyTarget(t); setApplyName(''); setApplyDate(todayKey()) }}>
+                <Button size="sm" onClick={() => { setApplyTarget(t); setApplyName(''); setApplyDate(todayKey()) }} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>
                   APPLY
                 </Button>
                 {!t.isBuiltIn && (
@@ -382,7 +383,7 @@ export function EventTemplatesPanel({
           {error && <p className="font-mono text-xs text-danger uppercase">{error}</p>}
           <div className="flex justify-end gap-2">
             <Button size="sm" variant="ghost" onClick={() => setApplyTarget(null)}>CANCEL</Button>
-            <Button size="sm" onClick={apply} loading={applying} disabled={!applyName.trim()}>CREATE EVENT</Button>
+            <Button size="sm" onClick={apply} loading={applying} disabled={!applyName.trim() || !venueId}>CREATE EVENT</Button>
           </div>
         </div>
       </Modal>

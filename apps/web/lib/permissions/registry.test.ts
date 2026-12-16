@@ -103,3 +103,159 @@ describe('resolveAccess', () => {
     expect(resolveAccess({ role: 'MANAGER', restricted: true, grants: [] }, 'ops.inventory.view')).toBe(false)
   })
 })
+
+describe('tips approvals', () => {
+  it('has a tips approve key and grants it in the FOH preset', () => {
+    expect(allPermissionKeys()).toContain('performance.tips.approve')
+    const foh = PERMISSION_PRESETS.find((p) => p.key === 'foh')
+    expect(foh?.keys).toContain('performance.tips.approve')
+  })
+
+  it('has a separate issue grant for marking payouts paid', () => {
+    expect(allPermissionKeys()).toContain('performance.tips.issue')
+    const foh = PERMISSION_PRESETS.find((p) => p.key === 'foh')
+    expect(foh?.keys).toContain('performance.tips.issue')
+    // OWNER inherits every leaf key, including the new grant.
+    const owner = PERMISSION_PRESETS.find((p) => p.key === 'owner')
+    expect(owner?.keys).toContain('performance.tips.issue')
+  })
+
+  it('implies view when approve or issue is granted', () => {
+    expect(completeGrantSet(['performance.tips.issue'])).toContain('performance.tips.view')
+    expect(completeGrantSet(['performance.tips.approve'])).toContain('performance.tips.view')
+    expect(registryErrors()).toEqual([])
+  })
+})
+
+describe('automation grants', () => {
+  it('adds the ops.automation sub-area with view/create/run/approve', () => {
+    for (const key of [
+      'ops.automation.view',
+      'ops.automation.create',
+      'ops.automation.run',
+      'ops.automation.approve',
+    ]) {
+      expect(allPermissionKeys()).toContain(key)
+    }
+    // OWNER inherits every leaf key; no other preset silently gains automation.
+    const owner = PERMISSION_PRESETS.find((p) => p.key === 'owner')
+    expect(owner?.keys).toContain('ops.automation.approve')
+    for (const preset of PERMISSION_PRESETS.filter((p) => p.key !== 'owner')) {
+      expect(preset.keys.some((key) => key.startsWith('ops.automation.'))).toBe(false)
+    }
+  })
+
+  it('implies view when create/run/approve is granted', () => {
+    expect(completeGrantSet(['ops.automation.create'])).toContain('ops.automation.view')
+    expect(completeGrantSet(['ops.automation.run'])).toContain('ops.automation.view')
+    expect(completeGrantSet(['ops.automation.approve'])).toContain('ops.automation.view')
+    expect(registryErrors()).toEqual([])
+  })
+})
+
+describe('staff breaches', () => {
+  it('is separate from the breach-notice queue and granted to the FOH/BAR/KITCHEN presets', () => {
+    // Choosing a breach-notice reviewer must never silently grant the conduct
+    // register as well (and vice versa) — different data, different grants.
+    expect(allPermissionKeys()).toContain('team.staffbreaches.view')
+    expect(allPermissionKeys()).toContain('team.staffbreaches.create')
+    expect(allPermissionKeys()).toContain('team.staffbreaches.resolve')
+    expect(allPermissionKeys()).not.toContain('team.staffbreaches.review')
+
+    for (const key of ['bar', 'kitchen', 'foh']) {
+      const preset = PERMISSION_PRESETS.find((p) => p.key === key)
+      expect(preset?.keys).toContain('team.staffbreaches.view')
+      expect(preset?.keys).toContain('team.staffbreaches.create')
+    }
+  })
+
+  it('implies view when create or resolve is granted', () => {
+    expect(completeGrantSet(['team.staffbreaches.create'])).toContain('team.staffbreaches.view')
+    expect(completeGrantSet(['team.staffbreaches.resolve'])).toContain('team.staffbreaches.view')
+  })
+})
+
+describe('food safety records', () => {
+  it('has its own compliance sub-area with view/create/edit/delete', () => {
+    for (const key of [
+      'compliance.records.view',
+      'compliance.records.create',
+      'compliance.records.edit',
+      'compliance.records.delete',
+    ]) {
+      expect(allPermissionKeys()).toContain(key)
+    }
+  })
+
+  it('grants owner all, kitchen view+create+edit, H&S all four, FOH/BAR view only', () => {
+    const preset = (key: string) => PERMISSION_PRESETS.find((p) => p.key === key)
+    const owner = preset('owner')!
+    expect(owner.keys).toEqual(expect.arrayContaining([
+      'compliance.records.view',
+      'compliance.records.create',
+      'compliance.records.edit',
+      'compliance.records.delete',
+    ]))
+
+    const kitchen = preset('kitchen')!
+    expect(kitchen.keys).toEqual(expect.arrayContaining([
+      'compliance.records.view',
+      'compliance.records.create',
+      'compliance.records.edit',
+    ]))
+    expect(kitchen.keys).not.toContain('compliance.records.delete')
+
+    const hs = preset('hs')!
+    for (const key of [
+      'compliance.records.view',
+      'compliance.records.create',
+      'compliance.records.edit',
+      'compliance.records.delete',
+    ]) {
+      expect(hs.keys).toContain(key)
+    }
+
+    for (const key of ['foh', 'bar']) {
+      const p = preset(key)!
+      expect(p.keys).toContain('compliance.records.view')
+      expect(p.keys).not.toContain('compliance.records.create')
+      expect(p.keys).not.toContain('compliance.records.edit')
+      expect(p.keys).not.toContain('compliance.records.delete')
+    }
+  })
+
+  it('implies view when create/edit/delete is granted', () => {
+    expect(completeGrantSet(['compliance.records.create'])).toContain('compliance.records.view')
+    expect(completeGrantSet(['compliance.records.edit'])).toContain('compliance.records.view')
+    expect(completeGrantSet(['compliance.records.delete'])).toContain('compliance.records.view')
+    expect(registryErrors()).toEqual([])
+  })
+})
+
+describe('staff licences', () => {
+  it('has its own Team sub-area with view/edit', () => {
+    expect(allPermissionKeys()).toContain('team.licences.view')
+    expect(allPermissionKeys()).toContain('team.licences.edit')
+  })
+
+  it('grants view/edit to FOH and KITCHEN and view to H&S', () => {
+    const foh = PERMISSION_PRESETS.find((p) => p.key === 'foh')
+    const kitchen = PERMISSION_PRESETS.find((p) => p.key === 'kitchen')
+    const hs = PERMISSION_PRESETS.find((p) => p.key === 'hs')
+
+    expect(foh?.keys).toContain('team.licences.view')
+    expect(foh?.keys).toContain('team.licences.edit')
+    expect(kitchen?.keys).toContain('team.licences.view')
+    expect(kitchen?.keys).toContain('team.licences.edit')
+    expect(hs?.keys).toContain('team.licences.view')
+    expect(hs?.keys).not.toContain('team.licences.edit')
+    // OWNER inherits every leaf key, including the new sub-area.
+    const owner = PERMISSION_PRESETS.find((p) => p.key === 'owner')
+    expect(owner?.keys).toContain('team.licences.edit')
+  })
+
+  it('implies view when edit is granted', () => {
+    expect(completeGrantSet(['team.licences.edit'])).toContain('team.licences.view')
+    expect(registryErrors()).toEqual([])
+  })
+})

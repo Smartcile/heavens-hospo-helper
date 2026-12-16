@@ -5,6 +5,9 @@ import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Panel } from '@/components/ui/Panel'
 import { PdfCanvasViewer } from '@/components/ui/PdfCanvasViewer'
+import { PdfDocumentView } from '@/components/ui/PdfDocumentView'
+import { remainingBalance } from '@/lib/gift-card-redemption'
+import { formatDateTime } from '@/lib/utils'
 
 // Gift card popup: click any card in the list. Left = the card itself (edit
 // details, status actions, private notes, PDF/email); right = the
@@ -71,9 +74,13 @@ interface CardDetail {
     wooOrderId: string | null
     issuedAt: string | null
     sentAt: string | null
+    expiresAt: string | null
+    redeemedAmount: number | null
+    redeemedAt: string | null
     pdfPath: string | null
     notes: string | null
     createdAt: string
+    updatedAt?: string | null
     history: HistoryEvent[]
   }
   order: CardOrder | null
@@ -98,6 +105,7 @@ const EVENT_LABELS: Record<string, string> = {
   NOTE: 'PRIVATE NOTE',
   AUTO_ISSUED: 'AUTO-ISSUED (WOOCOMMERCE)',
   REDEEMED: 'REDEEMED',
+  PDF_UPDATED: 'PDF UPDATED',
   REPLACED: 'REPLACED (VOIDED)',
   RESET: 'RESET TO DRAFT',
 }
@@ -117,7 +125,7 @@ const ORDER_EVENT_LABELS: Record<string, string> = {
 function fmt(iso: string | null | undefined): string {
   if (!iso) return '—'
   const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString()
+  return Number.isNaN(d.getTime()) ? '—' : formatDateTime(d)
 }
 
 export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; onClose: () => void; onChanged: () => void }) {
@@ -136,6 +144,10 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
   // Replacement popup — the new card starts from the old card's details.
   const [replaceOpen, setReplaceOpen] = useState(false)
   const [replaceDraft, setReplaceDraft] = useState({ reason: '', customerName: '', customerEmail: '', amount: '', message: '' })
+  // Full-screen in-app PDF (share / print / download / back) — no browser tab.
+  const [pdfOpen, setPdfOpen] = useState(false)
+  // Partial redemption — empty means "redeem the full balance".
+  const [redeemInput, setRedeemInput] = useState('')
 
   const load = useCallback(async () => {
     const [r, tR] = await Promise.all([
@@ -228,6 +240,39 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
     setSaving(false)
   }
 
+  async function redeemCard(valueOverride?: number) {
+    if (!card) return
+    const balance = remainingBalance(card)
+    const value = valueOverride ?? (redeemInput.trim() === '' ? balance : parseFloat(redeemInput))
+    if (!value || value <= 0) { setError('ENTER A REDEEM AMOUNT'); return }
+    if (!window.confirm(`REDEEM $${value.toFixed(2)} FROM CARD #${card.number}?`)) return
+    setSaving(true); setError(''); setMessage('')
+    try {
+      const r = await fetch(`/api/admin/gift-cards/${card.id}/redeem`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: value }),
+      })
+      if (r.ok) {
+        const d = await r.json().catch(() => null)
+        setRedeemInput('')
+        setMessage(
+          d?.card?.status === 'REDEEMED'
+            ? 'CARD FULLY REDEEMED — NO BALANCE LEFT'
+            : `REDEEMED $${value.toFixed(2)} — $${Number(d?.balance ?? 0).toFixed(2)} REMAINING`,
+        )
+        onChanged(); load()
+      } else {
+        const e = await r.json().catch(() => null)
+        setError(e?.error ?? 'REDEEM FAILED')
+      }
+    } catch {
+      setError('COULD NOT CONNECT')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   async function resetCard() {
     if (!card) return
     const warning = card.status === 'VOIDED'
@@ -267,6 +312,32 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
     if (r.ok) { setSendOpen(false); setMessage('EMAIL SENT'); onChanged(); load() }
     else { const e = await r.json().catch(() => null); setError(e?.error ?? 'SEND FAILED') }
     setSaving(false)
+  }
+
+  // Reprint the card from its CURRENT row. The stored PDF was written at issue
+  // time, so after a top-up (editing AMOUNT) it still shows the old value —
+  // this rebuilds it with the same design and the current amount.
+  async function updatePdf() {
+    if (!card) return
+    setSaving(true); setError(''); setMessage('')
+    try {
+      const r = await fetch(`/api/admin/gift-cards/${card.id}/pdf`, { method: 'POST' })
+      if (r.ok) {
+        // Apply the RETURNED row (its fresh updatedAt) so the versioned viewer
+        // URL changes and the regenerated PDF is actually reloaded.
+        const updated: CardDetail['card'] | null = await r.json().catch(() => null)
+        if (updated?.id) setDetail((prev) => (prev ? { ...prev, card: updated } : prev))
+        setMessage('PDF UPDATED — SHOWS THE CURRENT AMOUNT')
+        onChanged()
+      } else {
+        const e = await r.json().catch(() => null)
+        setError(e?.error ?? 'PDF UPDATE FAILED')
+      }
+    } catch {
+      setError('COULD NOT CONNECT')
+    } finally {
+      setSaving(false)
+    }
   }
 
   function openReplace() {
@@ -339,11 +410,23 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
   ].sort((a, b) => (a.at < b.at ? 1 : -1))
 
   const usableTemplates = templates.filter((t) => t.filePath)
-  const previewUrl = card?.pdfPath
-    ? `/api/admin/gift-cards/${card.id}/pdf?inline=1`
-    : templateId
-      ? `/api/admin/gift-card-templates/${templateId}/preview`
-      : null
+  // A reprint uses the STORED amount. If the form has unsaved amount edits,
+  // the button is disabled so it can never print the old value while the UI
+  // shows a new one.
+  const typedAmount = parseFloat(draft.amount)
+  const amountDirty = card ? !Number.isFinite(typedAmount) || Math.abs(typedAmount - card.amount) > 0.0001 : false
+  // Version the PDF URLs so the in-app viewer reloads the regenerated file
+  // instead of showing the browser-cached original.
+  const pdfQuery = card?.updatedAt ? `v=${encodeURIComponent(card.updatedAt)}` : ''
+  const inlinePdfUrl = card?.pdfPath
+    ? `/api/admin/gift-cards/${card.id}/pdf?inline=1${pdfQuery ? `&${pdfQuery}` : ''}`
+    : null
+  const downloadPdfUrl = card?.pdfPath
+    ? `/api/admin/gift-cards/${card.id}/pdf${pdfQuery ? `?${pdfQuery}` : ''}`
+    : null
+  const previewUrl = inlinePdfUrl ?? (templateId
+    ? `/api/admin/gift-card-templates/${templateId}/preview`
+    : null)
 
   if (!detail && !loadError) {
     return (
@@ -395,6 +478,38 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
                 </div>
               </div>
               {card?.isInternal && <p className="font-mono text-xs text-warning">INTERNAL — PRINT LATER</p>}
+              {card && (
+                <div className="border-t border-grey-mid pt-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-xs uppercase text-grey-light">REMAINING BALANCE</span>
+                    <span className="font-mono text-sm text-white">${remainingBalance(card).toFixed(2)}</span>
+                  </div>
+                  {(card.status === 'ISSUED' || card.status === 'SENT') && (
+                    <div className="flex items-end gap-2">
+                      <div className="flex-1">
+                        <label className="font-mono text-xs uppercase text-grey-light block mb-1">
+                          REDEEM AMOUNT ($ — BLANK = FULL BALANCE)
+                        </label>
+                        <Input
+                          type="text"
+                          inputMode="decimal"
+                          value={redeemInput}
+                          onChange={(e) => setRedeemInput(e.target.value)}
+                          placeholder={remainingBalance(card).toFixed(2)}
+                          className="text-right"
+                        />
+                      </div>
+                      <Button size="sm" onClick={() => redeemCard()} disabled={saving}>REDEEM</Button>
+                    </div>
+                  )}
+                  {(card.redeemedAmount ?? 0) > 0 && (
+                    <p className="font-mono text-xs text-grey-light">
+                      REDEEMED TO DATE: ${Number(card.redeemedAmount ?? 0).toFixed(2)}
+                      {card.redeemedAt ? ` · LAST ${fmt(card.redeemedAt)}` : ''}
+                    </p>
+                  )}
+                </div>
+              )}
               {card?.status === 'DRAFT' && usableTemplates.length > 0 && (
                 <div>
                   <label className="font-mono text-xs uppercase text-grey-light block mb-1">CARD TEMPLATE</label>
@@ -418,12 +533,25 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
                 )}
                 {card?.pdfPath && (
                   <>
-                    <Button size="sm" variant="ghost" onClick={() => window.open(`/api/admin/gift-cards/${card.id}/pdf`, '_blank')}>DOWNLOAD PDF</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setPdfOpen(true)}>VIEW / PRINT PDF</Button>
+                    {(card.status === 'ISSUED' || card.status === 'SENT') && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={updatePdf}
+                        disabled={saving || amountDirty}
+                        title={amountDirty ? 'SAVE DETAILS FIRST — THE TYPED AMOUNT IS NOT SAVED' : 'Rebuild the PDF from the saved amount'}
+                      >
+                        UPDATE PDF
+                      </Button>
+                    )}
                     <Button size="sm" variant="ghost" onClick={() => { setError(''); setSendOpen(true) }}>SEND EMAIL</Button>
                   </>
                 )}
                 {(card?.status === 'ISSUED' || card?.status === 'SENT') && (
-                  <Button size="sm" variant="ghost" onClick={() => setStatus('REDEEMED')} disabled={saving}>REDEEM</Button>
+                  <Button size="sm" variant="ghost" onClick={() => redeemCard(remainingBalance(card))} disabled={saving}>
+                    REDEEM FULL BALANCE
+                  </Button>
                 )}
                 {(card?.status === 'ISSUED' || card?.status === 'SENT') && (
                   <Button size="sm" variant="ghost" onClick={openReplace} disabled={saving}>REPLACE CARD</Button>
@@ -438,6 +566,9 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
                   <Button size="sm" variant="danger" onClick={deleteCard} disabled={saving}>DELETE</Button>
                 )}
               </div>
+              {amountDirty && card?.pdfPath && (card.status === 'ISSUED' || card.status === 'SENT') && (
+                <p className="font-mono text-xs text-warning">AMOUNT CHANGED — SAVE DETAILS BEFORE UPDATE PDF</p>
+              )}
               {message && <p className="font-mono text-xs text-success">{message}</p>}
               {error && <p className="font-mono text-xs text-danger">{error}</p>}
             </Panel>
@@ -669,6 +800,18 @@ export function GiftCardModal({ cardId, onClose, onChanged }: { cardId: string; 
                 <Button variant="ghost" size="sm" onClick={() => setReplaceOpen(false)}>CANCEL</Button>
               </div>
             </Panel>
+          </div>
+        )}
+        {/* Full-screen in-app PDF viewer — no browser tab dead end */}
+        {pdfOpen && card && (
+          <div className="fixed inset-0 z-50 bg-black" onClick={(e) => e.stopPropagation()}>
+            <PdfDocumentView
+              url={inlinePdfUrl ?? `/api/admin/gift-cards/${card.id}/pdf?inline=1`}
+              downloadUrl={downloadPdfUrl ?? `/api/admin/gift-cards/${card.id}/pdf`}
+              filename={`Gift Card - ${card.number}.pdf`}
+              title={`GIFT CARD ${card.number}`}
+              onBack={() => setPdfOpen(false)}
+            />
           </div>
         )}
       </Panel>

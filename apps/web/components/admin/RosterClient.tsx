@@ -6,19 +6,27 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { DateNav } from '@/components/admin/DateNav'
 import { EventStaffingModal, EventClaimsModal } from '@/components/admin/EventStaffingModal'
+import { SpaceAvailabilityModal } from '@/components/admin/SpaceAvailabilityModal'
 import { CalendarEventFormModal } from '@/components/admin/CalendarEventFormModal'
+import { WeatherWeekStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
+import { RosterTemplatesModal } from '@/components/admin/RosterTemplatesModal'
+import { RosterCopyWeekModal } from '@/components/admin/RosterCopyWeekModal'
+import { RosterSlotsModal } from '@/components/admin/RosterSlotsModal'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { moveItem } from '@/lib/array'
 import { fillRect, fillTargets, inFillRect, type FillCell } from '@/lib/cell-fill'
 import { formatDateLong, keyOfDay, mondayOf, parseDay, shiftDay, weekKeys, type DateRange } from '@/lib/date-nav'
-import { eventsByDay, formatEventTime } from '@/lib/event-roster'
+import { eventsByDay, formatEventTime, type RosterAreaLike } from '@/lib/event-roster'
+import { groupEventsByBooking, type EventGroup } from '@/lib/event-groups'
 import { seatFillStatus } from '@/lib/open-shifts'
-import { useEventRoster } from '@/lib/use-event-roster'
+import { useEventRoster, type EventRosterEvent } from '@/lib/use-event-roster'
 import { nearestIndex, type Rect } from '@/lib/reorder'
 import { useScrollRestore } from '@/lib/use-scroll-restore'
+import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
 import { buildStaffGroups, insertSubset, sortByPinnedAvailability, topPositionId } from '@/lib/staff-groups'
 import { colourForShift, rateForShift, rosterWeekSummary, staffWeekTotals, type RosterShift, type StaffRate } from '@/lib/roster-math'
+import { describeHourTargets, hourStatusTone, hourTargetStatus } from '@/lib/roster-hours'
 import { generateRosterPdf } from '@/lib/roster-pdf'
 import {
   availabilityMeta,
@@ -36,6 +44,9 @@ interface RosterStaff {
   lastName: string
   hourlyRate: number | null
   employmentType: string | null
+  minHoursPerWeek: number | null
+  wantedHoursPerWeek: number | null
+  targetHoursPerWeek: number | null
   departmentName: string | null
   positions: { id: string; name: string; colour: string | null; rate: number | null }[]
 }
@@ -74,7 +85,13 @@ interface RosterData {
 
 interface Venue { id: string; name: string }
 
+type RosterDayEvent = EventRosterEvent & { area: RosterAreaLike | null }
+
 const WEEKDAY = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
+
+// Grid geometry — shared by the grid template and the aligned weather strip (#446).
+const ROSTER_NAME_COL = 220
+const ROSTER_MIN_DAY_COL = 140
 
 // One border colour for every grid line, so rows/columns read clearly.
 const GRID_LINE = 'border-grey-light/50'
@@ -137,25 +154,54 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
   // Analyze / Visualize modals
   const [showAnalyze, setShowAnalyze] = useState(false)
   const [showVisualize, setShowVisualize] = useState(false)
+  const [showTemplates, setShowTemplates] = useState(false)
+  const [showCopyWeek, setShowCopyWeek] = useState(false)
+  const [showSlots, setShowSlots] = useState(false)
 
   // Events tab (same staff grid + event chips in the day headers)
   const [openEventId, setOpenEventId] = useState<string | null>(null)
   const [editEventId, setEditEventId] = useState<string | null>(null)
   const [createEventOpen, setCreateEventOpen] = useState(false)
   const [showQueue, setShowQueue] = useState(false)
+  const [showSpace, setShowSpace] = useState(false)
+  const [pdfTarget, setPdfTarget] = useState<PdfViewerTarget | null>(null)
+  const pdfObjectUrlRef = useRef<string | null>(null)
+
+  // The roster PDF is a client-generated blob, so revoke it when the page
+  // unmounts as well as when the viewer closes (never while it is open).
+  useEffect(() => () => {
+    if (pdfObjectUrlRef.current) URL.revokeObjectURL(pdfObjectUrlRef.current)
+    pdfObjectUrlRef.current = null
+  }, [])
+
+  function closePdf() {
+    const url = pdfObjectUrlRef.current
+    pdfObjectUrlRef.current = null
+    setPdfTarget(null)
+    if (url) URL.revokeObjectURL(url)
+  }
 
   const rootRef = useRef<HTMLDivElement>(null)
 
   const weekDays = useMemo(() => (view === 'week' ? weekKeys(weekStart) : [weekStart]), [view, weekStart])
   const todayKey = keyOfDay(new Date())
   const rangeEnd = useMemo(() => shiftDay(weekStart, view === 'week' ? 6 : 0), [weekStart, view])
+  // Weather is best-effort and invisible until the venue enables it (#234).
+  const { weather } = useWeatherForecast('/api/admin/weather', { venueId, days: 16 })
 
   // Events data loads only on the EVENTS tab (chips overlay the staff grid).
   const eventRoster = useEventRoster(venueId, weekStart, rangeEnd, tab === 'events')
-  const eventCells = useMemo(
-    () => (eventRoster.data ? eventsByDay(eventRoster.data.events, eventRoster.data.areas, weekStart, rangeEnd) : {}),
-    [eventRoster.data, weekStart, rangeEnd],
-  )
+  const eventCells = useMemo(() => {
+    if (!eventRoster.data) return {} as Record<string, EventGroup<RosterDayEvent>[]>
+    const byDay = eventsByDay(eventRoster.data.events, eventRoster.data.areas, weekStart, rangeEnd)
+    const grouped: Record<string, EventGroup<RosterDayEvent>[]> = {}
+    for (const [day, entries] of Object.entries(byDay)) {
+      grouped[day] = groupEventsByBooking(
+        entries.map(({ event, area }) => ({ ...event, area })),
+      )
+    }
+    return grouped
+  }, [eventRoster.data, weekStart, rangeEnd])
   const openEvent = openEventId ? eventRoster.data?.events.find((e) => e.id === openEventId) ?? null : null
   const listedSeats = useMemo(
     () =>
@@ -519,7 +565,7 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
   }
 
   async function handlePublish(published: boolean) {
-    if (!venueId) return
+    if (!venueId) { setError('SELECT A VENUE IN THE LEFT PANEL'); return }
     setBusy(true); setError('')
     const start = weekStart
     const end = shiftDay(weekStart, view === 'week' ? 6 : 0)
@@ -633,7 +679,17 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
       shifts: data.shifts,
       rates: ratesFor(data.staff),
     })
-    doc.save(`ROSTER-${weekStart}.pdf`)
+    // A blob URL keeps the roster in the in-app viewer; there is no route to
+    // hit, so this is the one PDF that does not need ?inline=1.
+    if (pdfObjectUrlRef.current) URL.revokeObjectURL(pdfObjectUrlRef.current)
+    const url = URL.createObjectURL(doc.output('blob'))
+    pdfObjectUrlRef.current = url
+    setPdfTarget({
+      url,
+      downloadUrl: url,
+      filename: `ROSTER-${weekStart}.pdf`,
+      title: 'WEEKLY ROSTER',
+    })
   }
 
   const positionTotals = useMemo(() => {
@@ -676,6 +732,7 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
     const t = totals.byStaff.get(s.id)
     const n = rowNumber.get(s.id) ?? 0
     const ri = n - 1
+    const hourStatus = hourTargetStatus(t?.hours ?? 0, s)
     return (
       <div key={s.id} className="contents">
         {/* Staff cell — sticky left */}
@@ -686,6 +743,19 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
           <div className="font-mono text-2xs text-grey-light mt-0.5">
             {t ? `${t.hours.toFixed(2)}HRS / $${t.cost.toFixed(2)}` : '0HRS / $0.00'}
           </div>
+          {view === 'week' && hourStatus.goals.length > 0 && (
+            <>
+              <span
+                className={`inline-block font-mono text-2xs uppercase px-1 mt-0.5 border ${hourStatusTone(hourStatus.level)}`}
+                title={`${hourStatus.label} · ${describeHourTargets(s)}`}
+              >
+                {hourStatus.label}
+              </span>
+              <div className="font-mono text-2xs uppercase text-grey-light mt-0.5 truncate" title={describeHourTargets(s)}>
+                {describeHourTargets(s)}
+              </div>
+            </>
+          )}
           {s.positions.length > 0 && (
             <div className="font-mono text-2xs text-grey-light mt-0.5 truncate">{s.positions.map((p) => p.name).join(' · ')}</div>
           )}
@@ -828,11 +898,20 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
               options={[{ value: '', label: 'ALL ROLES' }, ...positions.map(p => ({ value: p.id, label: p.name }))]} />
           </div>
           <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="NAME..." className="w-40" />
+          {tab === 'staff' && (
+            <>
+              <Button size="sm" variant="ghost" onClick={() => setShowTemplates(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>TEMPLATES</Button>
+              <Button size="sm" variant="ghost" onClick={() => setShowCopyWeek(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>COPY WEEK</Button>
+              <Button size="sm" variant="ghost" onClick={() => setShowSlots(true)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>SLOTS</Button>
+            </>
+          )}
           <Button size="sm" variant="ghost" onClick={printRoster}>PRINT</Button>
           <Button size="sm" variant="ghost" onClick={toggleFullscreen}>{fullscreen ? 'EXIT FS' : 'FULLSCREEN'}</Button>
           <Button size="sm"
             variant={publishedStatus === 'PUBLISHED' ? 'primary' : 'ghost'}
             onClick={() => handlePublish(publishedStatus !== 'PUBLISHED')}
+            disabled={!venueId}
+            title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}
             loading={busy}>
             {publishedStatus === 'PUBLISHED' ? '✔ PUBLISHED' : publishedStatus === 'MIXED' ? '● MIXED' : 'PUBLISH'}
           </Button>
@@ -842,6 +921,7 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
               <Button size="sm" variant="ghost" onClick={() => setShowQueue(true)}>
                 CLAIMS{eventRoster.data && eventRoster.data.queue.length > 0 ? ` (${eventRoster.data.queue.length})` : ''}
               </Button>
+              <Button size="sm" variant="ghost" onClick={() => setShowSpace(true)}>SPACE</Button>
               <Button size="sm" onClick={() => setCreateEventOpen(true)}>+ NEW EVENT</Button>
               <span className="font-mono text-2xs uppercase text-grey-light">
                 {listedSeats > 0 ? `${listedSeats} LISTED SHIFT${listedSeats === 1 ? '' : 'S'} THIS WEEK` : 'NO LISTED SHIFTS THIS WEEK'}
@@ -877,12 +957,20 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
       {loading ? (
         <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
       ) : data && filteredStaff.length > 0 ? (
-        <div className={`border ${GRID_LINE} overflow-auto max-h-[70vh]`} data-scroll-key="roster-grid">
-          <div className="grid" style={{ gridTemplateColumns: `220px repeat(${weekDays.length}, minmax(140px, 1fr))`, minWidth: 220 + weekDays.length * 140 }}>
+        <div className={`border ${GRID_LINE} overflow-auto overscroll-contain max-h-[70vh]`} data-scroll-key="roster-grid">
+          <div className="grid" style={{ gridTemplateColumns: `${ROSTER_NAME_COL}px repeat(${weekDays.length}, minmax(${ROSTER_MIN_DAY_COL}px, 1fr))`, minWidth: ROSTER_NAME_COL + weekDays.length * ROSTER_MIN_DAY_COL }}>
+            {/* Weather + deck week strip (#234) — aligned with the day columns (#446); hidden until the venue enables it. */}
+            <WeatherWeekStrip
+              weather={weather}
+              days={weekDays}
+              todayKey={todayKey}
+              nameColumnWidth={ROSTER_NAME_COL}
+              minDayColumnWidth={ROSTER_MIN_DAY_COL}
+            />
             {/* Header row */}
-            <div className={`sticky top-0 left-0 z-20 bg-black border-b-2 border-r ${GRID_LINE} font-mono text-2xs uppercase text-white ${compact ? 'px-2 py-1' : 'px-3 py-2'}`}>TEAM</div>
+            <div className={`sticky top-0 left-0 z-30 bg-black border-b-2 border-r ${GRID_LINE} font-mono text-2xs uppercase text-white ${compact ? 'px-2 py-1' : 'px-3 py-2'}`}>TEAM</div>
             {weekDays.map((d, di) => (
-              <div key={d} className={`sticky top-0 z-10 bg-black border-b-2 border-r ${GRID_LINE} ${compact ? 'px-2 py-1' : 'px-3 py-2'} ${d === todayKey ? 'border-l-2 border-l-accent' : ''} ${pinnedDay === d ? 'ring-1 ring-inset ring-accent' : ''}`}>
+              <div key={d} className={`sticky top-0 z-20 bg-black border-b-2 border-r ${GRID_LINE} ${compact ? 'px-2 py-1' : 'px-3 py-2'} ${d === todayKey ? 'border-l-2 border-l-accent' : ''} ${pinnedDay === d ? 'ring-1 ring-inset ring-accent' : ''}`}>
                 <button
                   type="button"
                   onClick={() => setPinnedDay((prev) => (prev === d ? null : d))}
@@ -895,23 +983,55 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
                 </button>
                 {tab === 'events' && (eventCells[d] ?? []).length > 0 && (
                   <div className="mt-1 space-y-0.5">
-                    {(eventCells[d] ?? []).map(({ event, area }) => {
-                      const fill = seatFillStatus(event.openShifts)
+                    {(eventCells[d] ?? []).map((group) => {
+                      if (group.members.length === 1) {
+                        const event = group.members[0]
+                        const area = event.area
+                        const fill = seatFillStatus(event.openShifts)
+                        const blocked =
+                          event.blockout === true ||
+                          (event.source === 'IVVY' && (event.uid ?? '').startsWith('ivvy-blockout-'))
+                        return (
+                          <button
+                            key={event.id}
+                            onClick={() => setOpenEventId(event.id)}
+                            title={[event.title, area?.name, typeof event.pax === 'number' ? `${event.pax} PAX` : null].filter(Boolean).join(' · ')}
+                            className={`block w-full text-left border bg-black/40 hover:border-white px-1 py-0.5 transition-colors ${blocked ? 'border-dashed border-grey-mid' : 'border-grey-mid'}`}
+                            style={area?.colour ? { borderLeft: `3px solid ${area.colour}` } : undefined}
+                          >
+                            <div className={`font-mono text-2xs font-bold truncate leading-tight ${blocked ? 'text-grey-light' : 'text-white'}`}>
+                              {formatEventTime(event)} {event.title}
+                            </div>
+                            <div className="font-mono text-2xs text-grey-light truncate leading-tight">
+                              {area?.name ?? 'OTHER'}
+                              {typeof event.pax === 'number' ? ` · ${event.pax} PAX` : ''}
+                              {fill.total > 0 ? ` · ${fill.filled}/${fill.total}` : ''}
+                            </div>
+                          </button>
+                        )
+                      }
+                      // One chip per iVvy booking (#376) — names every room and
+                      // opens the staffing modal for the earliest session.
+                      const primary = group.members[0]
+                      const roomTimes = group.members
+                        .map((member) => {
+                          const room = member.area?.name?.trim() || member.location?.trim() || 'OTHER'
+                          return `${room} ${formatEventTime(member)}`
+                        })
+                        .join(' · ')
                       return (
                         <button
-                          key={event.id}
-                          onClick={() => setOpenEventId(event.id)}
-                          title={[event.title, area?.name, typeof event.pax === 'number' ? `${event.pax} PAX` : null].filter(Boolean).join(' · ')}
-                          className="block w-full text-left border border-grey-mid bg-black/40 hover:border-white px-1 py-0.5 transition-colors"
-                          style={area?.colour ? { borderLeft: `3px solid ${area.colour}` } : undefined}
+                          key={group.key}
+                          onClick={() => setOpenEventId(primary.id)}
+                          title={[primary.title, roomTimes].filter(Boolean).join(' · ')}
+                          className="block w-full text-left border bg-black/40 hover:border-white px-1 py-0.5 transition-colors border-grey-mid"
+                          style={primary.area?.colour ? { borderLeft: `3px solid ${primary.area.colour}` } : undefined}
                         >
-                          <div className="font-mono text-2xs font-bold text-white truncate leading-tight">
-                            {formatEventTime(event)} {event.title}
+                          <div className="font-mono text-2xs font-bold truncate leading-tight text-white">
+                            {formatEventTime(primary)} {primary.title}
                           </div>
                           <div className="font-mono text-2xs text-grey-light truncate leading-tight">
-                            {area?.name ?? 'OTHER'}
-                            {typeof event.pax === 'number' ? ` · ${event.pax} PAX` : ''}
-                            {fill.total > 0 ? ` · ${fill.filled}/${fill.total}` : ''}
+                            {roomTimes}
                           </div>
                         </button>
                       )
@@ -1155,6 +1275,14 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
         />
       )}
 
+      {showSpace && (
+        <SpaceAvailabilityModal
+          venueId={venueId}
+          initialDate={weekStart}
+          onClose={() => setShowSpace(false)}
+        />
+      )}
+
       {(createEventOpen || editEventId) && (
         <CalendarEventFormModal
           venueId={venueId}
@@ -1162,6 +1290,42 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
           defaultDate={weekStart}
           onClose={() => { setCreateEventOpen(false); setEditEventId(null) }}
           onSaved={() => { setCreateEventOpen(false); setEditEventId(null); eventRoster.reload() }}
+        />
+      )}
+
+      {showTemplates && venueId && (
+        <RosterTemplatesModal
+          venueId={venueId}
+          weekStart={mondayOf(weekStart)}
+          onClose={() => setShowTemplates(false)}
+          onApplied={() => load(true)}
+        />
+      )}
+
+      {showCopyWeek && venueId && (
+        <RosterCopyWeekModal
+          venueId={venueId}
+          sourceStart={mondayOf(weekStart)}
+          onClose={() => setShowCopyWeek(false)}
+          onDone={() => load(true)}
+        />
+      )}
+
+      {showSlots && venueId && (
+        <RosterSlotsModal
+          venueId={venueId}
+          positions={positions}
+          staff={data?.staff ?? []}
+          defaultDate={weekStart}
+          onClose={() => setShowSlots(false)}
+          onPlaced={() => load(true)}
+        />
+      )}
+
+      {pdfTarget && (
+        <PdfViewerModal
+          target={pdfTarget}
+          onClose={closePdf}
         />
       )}
     </div>

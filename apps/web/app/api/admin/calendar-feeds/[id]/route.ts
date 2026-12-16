@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getManagerVenueId, getAccessibleVenueIds } from '@/lib/venue-scope'
+import { canAttachFeedToArea } from '@/lib/room-sharing'
 import { expandRoomFeed } from '@/lib/calendar-feeds'
 
 type SessionLike = {
@@ -74,14 +75,27 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
 
   if (body.areaId !== undefined) {
     if (body.areaId) {
+      // #321: a room may only take feeds from its OWNER. A receiving venue
+      // cannot attach its private calendar to the owner's room (which would
+      // expose its events back to the source).
       const area = await prisma.area.findFirst({
-        where: { id: body.areaId, venueId: feed.venueId, deletedAt: null },
-        select: { id: true },
+        where: { id: body.areaId, deletedAt: null },
+        select: { id: true, venueId: true },
       })
       if (!area) return NextResponse.json({ error: 'UNKNOWN AREA' }, { status: 400 })
+      if (!canAttachFeedToArea(area.venueId, feed.venueId)) {
+        return NextResponse.json(
+          { error: 'THAT ROOM BELONGS TO ANOTHER VENUE — ADD THE CALENDAR IN ITS OWN VENUE' },
+          { status: 403 },
+        )
+      }
       data.areaId = body.areaId
+      data.roomDismissed = false
     } else {
+      // Explicitly unassigned — remember it so the boot migration never
+      // re-creates a room from this feed.
       data.areaId = null
+      data.roomDismissed = true
     }
   }
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerMayManageEvents } from '@/lib/worker-event-access'
 import { buildBeoPdfData } from '@/lib/events.server'
 import { loadBlockLibrary } from '@/lib/beo-block-defs.server'
@@ -17,6 +18,8 @@ function variantFrom(req: NextRequest): BeoPdfVariant {
 /** GET /api/worker/events/[id]/pdf?variant=full|client|kitchen */
 export async function GET(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.events.view')
+  if (guardDenied) return guardDenied
   if (!(await workerMayManageEvents(session))) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }
@@ -31,7 +34,7 @@ export async function GET(req: NextRequest, { params }: Params) {
   return new NextResponse(buffer, {
     headers: {
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="${beoPdfFilename(data.eventName, variant)}"`,
+      'Content-Disposition': `${req.nextUrl.searchParams.get('inline') === '1' ? 'inline' : 'attachment'}; filename="${beoPdfFilename(data.eventName, variant)}"`,
     },
   })
 }

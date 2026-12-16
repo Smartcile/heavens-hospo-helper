@@ -162,6 +162,8 @@ export interface WorkerTaskView {
   completionType: string
   departmentName: string | null
   sectionName: string | null
+  /** Who the task is assigned to (visibility + custom-bucket membership). */
+  assignedToStaffId?: string | null
   assigneeName: string | null
   guide: { id: string; title: string } | null
   isCompleted: boolean
@@ -169,11 +171,17 @@ export interface WorkerTaskView {
   isDone: boolean
   /** True when a terminal outcome (DONE / NOT_REQUIRED / DID_NOT_COMPLETE) settled the day. */
   isSettled: boolean
+  /** True when today's shared completion can be retracted by a worker. */
+  canUndo: boolean
   /** The recorded terminal outcome, if any. */
   outcome: string | null
   /** Outcomes the worker is allowed to pick for this task (always contains DONE). */
   allowedOutcomes: string[]
   requireOutcomeReason: boolean
+  /** Why a non-DONE reason is required. STAFF = the person's own manager-set rule. */
+  reasonSource?: 'TASK' | 'LIST' | 'DEFAULT' | 'STAFF'
+  /** #143 — the open list allows FINISH TOMORROW for this task. */
+  canPushToTomorrow?: boolean
   /** Current PARTIAL state, when the task is in progress. */
   inProgress: {
     note: string | null
@@ -187,11 +195,19 @@ export interface WorkerTaskView {
     photoUrl: string | null
     completedAt: Date
     outcome: string
+    /** Set when a bulk group action wrote the row. */
+    groupActionId?: string | null
   } | null
   isOneOff: boolean
   dueDate: string | null
   rolloverEnabled: boolean
   rolledOverFrom: string | null
+  /** #145 — belongs in the combined CUSTOM TASKS bucket. */
+  custom?: boolean
+  /** #145 Wave B — task thread (comments + sign-off). */
+  isThread?: boolean
+  threadClosedAt?: string | Date | null
+  threadClosedById?: string | null
   // Food Health & Safety READING tasks — capture fields for the worker modal
   readingUnit: string | null
   readingMin: number | null
@@ -199,6 +215,33 @@ export interface WorkerTaskView {
   criticalMin: number | null
   criticalMax: number | null
   linkedItemName: string | null
+  linkedItem?: {
+    id: string
+    name: string
+    unit: string | null
+    storageNotes: string | null
+    deletedAt: Date | string | null
+    storageLocations: {
+      notes: string | null
+      section: {
+        name: string
+        department: { name: string } | null
+      } | null
+    }[]
+  } | null
+  // Linked subtasks (max depth 1)
+  parentTaskId?: string | null
+  parentTitle?: string | null
+  subtaskOrder?: number
+  subtasks?: {
+    id: string
+    title: string
+    isActive: boolean
+    subtaskOrder: number
+    isCompleted: boolean
+    isDone: boolean
+    inProgress: boolean
+  }[]
 }
 
 // ── FLOOR PLAN SPATIAL ENGINE ──

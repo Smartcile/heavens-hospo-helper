@@ -6,6 +6,7 @@
 
 import { prisma } from '@hospo-ops/db'
 import { resolvePathwayForStaff } from '@/lib/pathway-for-staff'
+import { isOperationalWorkProfile, operationalStaffWhere } from '@/lib/staff-profile'
 import {
   combineSectionWorkEvidence,
   describeSectionWorkEvidence,
@@ -64,6 +65,7 @@ export async function reconcileSectionWork(
     select: {
       id: true,
       venueId: true,
+      workProfile: true,
       sections: { select: { sectionId: true } },
     },
   })
@@ -75,6 +77,8 @@ export async function reconcileSectionWork(
     updated: 0,
     dismissed: 0,
   }
+  // #421: ADMIN_ONLY profiles are not rostered and never accrue section work.
+  if (!isOperationalWorkProfile(staff.workProfile)) return result
 
   const held = new Set(staff.sections.map((s) => s.sectionId))
   const sections = await prisma.section.findMany({
@@ -249,7 +253,7 @@ export async function reconcileSectionWork(
 /** Lazy safety net for the board — never allowed to break the page. */
 export async function reconcileVenueSectionWork(venueId: string): Promise<void> {
   const staff = await prisma.staff.findMany({
-    where: { venueId, deletedAt: null, isActive: true },
+    where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
     select: { id: true },
   })
   for (const person of staff) {

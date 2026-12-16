@@ -15,11 +15,13 @@ import { FurnitureForm } from '@/components/admin/FurnitureForm'
 import { MultiImagePicker } from '@/components/ui/MultiImagePicker'
 import { inventoryItemUsageKey } from '@/lib/image-annotations'
 import { getActiveVenueId } from '@/lib/active-venue'
+import { summariseInventoryBlockers, type InventoryBlocker } from '@/lib/inventory-usage'
+import { StockPostingPreviewDrawer } from '@/components/admin/StockPostingPreviewDrawer'
 import type { FurnitureView } from '@hospo-ops/types'
 
 interface Category { id: string; name: string; isBuiltIn: boolean; venueId: string | null; tab: string | null; showDeepFields: boolean; showEquipmentFields: boolean }
 interface Item {
-  id: string; name: string; categoryId: string; unit: string; defaultParLevel: number; totalQty: number; placedCount: number; category: Category
+  id: string; name: string; venueId: string; categoryId: string; unit: string; defaultParLevel: number; totalQty: number; placedCount: number; category: Category
   furnitureType?: string | null; elementWidth?: number | null; elementDepth?: number | null
   elementShape?: string | null; defaultColour?: string | null; defaultChairCount?: number
   countingUnitId?: string | null; orderingUnitId?: string | null; yieldPercentage?: number | null; costPrice?: number | null; expiryDate?: string | null; fallbackCategoryId?: string | null; allergyInfo?: string | null
@@ -48,10 +50,13 @@ interface PantryRef {
   weightPerUnitGrams: number | null; notes: string | null
 }
 
-export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role: string; sessionVenueId: string; defaultVenueId?: string | null }) {
+export function InventoryClient({ role, sessionVenueId, defaultVenueId, canPreviewStock = false }: { role: string; sessionVenueId: string; defaultVenueId?: string | null; canPreviewStock?: boolean }) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const [categories, setCategories] = useState<Category[]>([])
   const [items, setItems] = useState<Item[]>([])
+  // Stock ledger preview (#116 Phase 0) — read-only, nothing is posted.
+  const [showStockPreview, setShowStockPreview] = useState(false)
+  const [venueNames, setVenueNames] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [stock, setStock] = useState<StockSection[]>([])
   const [stockLoading, setStockLoading] = useState(false)
@@ -61,6 +66,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
   const [editingCat, setEditingCat] = useState<Category | null>(null)
   const [showDeleted, setShowDeleted] = useState(false)
   const [deletedItems, setDeletedItems] = useState<Item[]>([])
+  const [deleteBlocked, setDeleteBlocked] = useState<{ name: string; blockers: InventoryBlocker[] } | null>(null)
   const [maintLogs, setMaintLogs] = useState<{ id: string; note: string; createdAt: string; staffName: string | null }[]>([])
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [showCatDropdown, setShowCatDropdown] = useState(false)
@@ -202,7 +208,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
   async function load() {
     setLoading(true)
     const venueParam = venueId ? `?venueId=${venueId}` : ''
-    const [catRes, itemRes, prRes, uomRes, secRes, supRes, refRes, menuRes] = await Promise.all([
+    const [catRes, itemRes, prRes, uomRes, secRes, supRes, refRes, menuRes, venueRes] = await Promise.all([
       fetch(`/api/admin/inventory/categories${venueParam}`),
       fetch(`/api/admin/inventory${venueParam}`),
       fetch(`/api/admin/furniture${venueParam}`),
@@ -211,8 +217,12 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
       fetch(`/api/admin/suppliers${venueParam}`),
       fetch(`/api/admin/ingredient-references${venueParam}`),
       fetch(`/api/admin/menu-items${venueParam}`),
+      venueId ? Promise.resolve(null) : fetch('/api/admin/venues'),
     ])
-    if (catRes.ok) setCategories(await catRes.json())
+    if (venueRes?.ok) {
+      const rows: { id: string; name: string }[] = await venueRes.json()
+      setVenueNames(Object.fromEntries((rows ?? []).map((v) => [v.id, v.name])))
+    }    if (catRes.ok) setCategories(await catRes.json())
     if (itemRes.ok) setItems(await itemRes.json())
     if (prRes.ok) {
       const prs = await prRes.json()
@@ -258,9 +268,16 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
     load(); loadDeleted()
   }
 
-  async function purgeItem(id: string) {
+  async function purgeItem(id: string, name: string) {
     if (!confirm('PERMANENTLY DELETE THIS ITEM? THIS CANNOT BE UNDONE.')) return
-    await fetch(`/api/admin/inventory/${id}?permanent=1`, { method: 'DELETE' })
+    const r = await fetch(`/api/admin/inventory/${id}?permanent=1`, { method: 'DELETE' })
+    if (r.status === 409) {
+      const d = await r.json().catch(() => null)
+      if (Array.isArray(d?.blockers) && d.blockers.length > 0) {
+        setDeleteBlocked({ name, blockers: d.blockers as InventoryBlocker[] })
+        return
+      }
+    }
     load(); loadDeleted()
   }
 
@@ -387,8 +404,15 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
     load()
   }
 
-  async function deleteItem(id: string) {
-    await fetch(`/api/admin/inventory/${id}`, { method: 'DELETE' })
+  async function deleteItem(id: string, name: string) {
+    const r = await fetch(`/api/admin/inventory/${id}`, { method: 'DELETE' })
+    if (r.status === 409) {
+      const d = await r.json().catch(() => null)
+      if (Array.isArray(d?.blockers) && d.blockers.length > 0) {
+        setDeleteBlocked({ name, blockers: d.blockers as InventoryBlocker[] })
+        return
+      }
+    }
     if (selectedItem?.id === id) { setSelectedItem(null); resetForm() }
     load()
   }
@@ -455,6 +479,12 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
             ))}
           </Panel>
           <Button size="sm" onClick={() => { setEditingCat(null); setNewCatName(''); setNewCatTab('FOOD'); setShowCatModal(true) }} variant="ghost">+ CATEGORY</Button>
+          {canPreviewStock && (
+            <Button size="sm" onClick={() => setShowStockPreview(true)} variant="ghost"
+              title="READ-ONLY STOCK LEDGER PREVIEW — NOTHING IS DEDUCTED">
+              STOCK PREVIEW
+            </Button>
+          )}
           <Button size="sm" onClick={() => { if (!showDeleted) loadDeleted(); setShowDeleted(!showDeleted) }} variant="ghost">{showDeleted ? 'HIDE DELETED' : 'SHOW DELETED'}</Button>
         </div>
       </div>
@@ -465,7 +495,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
           {/* Category selector dropdown for + ADD */}
           <div className="flex items-center gap-2 mb-2">
             <div className="relative" onClick={(e) => e.stopPropagation()}>
-              <Button size="sm" variant="ghost" onClick={() => setShowCatDropdown(!showCatDropdown)}>+ ADD ITEM</Button>
+              <Button size="sm" variant="ghost" onClick={() => setShowCatDropdown(!showCatDropdown)} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ ADD ITEM</Button>
               {showCatDropdown && (
                 <Panel variant="outline" padding="none" className="absolute top-full left-0 mt-1 z-50 bg-black p-1 min-w-[200px] shadow-lg">
                   {tabCategories.map((c) => (
@@ -499,7 +529,9 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
                     </div>
                   </button>
                   <button onClick={(e) => { e.stopPropagation(); startCreate(cat.id) }}
-                    className="font-mono text-xs uppercase text-grey-light hover:text-white px-3 py-2 border-l border-grey-mid">
+                    disabled={!venueId}
+                    title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}
+                    className="font-mono text-xs uppercase text-grey-light hover:text-white px-3 py-2 border-l border-grey-mid disabled:opacity-40">
                     {isFurniture ? '+ ADD TABLE' : '+ ADD'}
                   </button>
                   <button onClick={(e) => { e.stopPropagation(); setEditingCat(cat); setNewCatName(cat.name); setNewCatTab(cat.tab ?? 'OTHER'); setShowCatModal(true) }}
@@ -547,6 +579,11 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
                                   <span key={allergen} className="inline-block ml-1 font-mono text-xs text-gold border border-gold px-1 align-middle">{allergen}</span>
                                 ))}
                               </span>
+                              {!venueId && (
+                                <span className="font-mono text-2xs uppercase text-grey-light block truncate">
+                                  {venueNames[item.venueId] ?? item.venueId}
+                                </span>
+                              )}
                               {isFurnitureItem && (
                                 <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
                                   <span className="font-mono text-xs text-grey-light border border-grey-mid px-1.5 py-px">{item.elementWidth}×{item.elementDepth}</span>
@@ -585,7 +622,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
                                 }
                               }}
                                 className="font-mono text-xs text-gold border border-gold px-1.5 py-0.5 hover:text-white hover:border-white uppercase"                                >EDIT</button>
-                              <button onClick={() => deleteItem(item.id)}
+                              <button onClick={() => deleteItem(item.id, item.name)}
                                 className="font-mono text-xs text-danger hover:text-white border border-grey-mid px-1.5 py-0.5">DLT</button>
                             </div>
                           </div>
@@ -616,7 +653,7 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
                     <span className="font-mono text-xs text-grey-light line-through">{item.name}</span>
                     <div className="flex gap-2">
                       <button onClick={() => restoreItem(item.id)} className="font-mono text-xs text-success hover:text-white border border-grey-mid px-1.5 py-0.5">RESTORE</button>
-                      <button onClick={() => purgeItem(item.id)} className="font-mono text-xs text-danger hover:text-white border border-grey-mid px-1.5 py-0.5">PURGE</button>
+                      <button onClick={() => purgeItem(item.id, item.name)} className="font-mono text-xs text-danger hover:text-white border border-grey-mid px-1.5 py-0.5">PURGE</button>
                     </div>
                   </div>
                 ))}
@@ -1109,6 +1146,42 @@ export function InventoryClient({ role, sessionVenueId, defaultVenueId }: { role
             <Button variant="ghost" size="sm" onClick={() => setShowLlmModal(false)}>CLOSE</Button>
           </div>
         </div>
+      </Modal>
+
+      {/* Stock ledger preview (#116 Phase 0) — READ ONLY, no posting. */}
+      <StockPostingPreviewDrawer
+        isOpen={showStockPreview}
+        onClose={() => setShowStockPreview(false)}
+        venueId={venueId}
+        canView={canPreviewStock}
+      />
+
+      {/* Delete protection: the item is still referenced somewhere. */}
+      <Modal isOpen={!!deleteBlocked} onClose={() => setDeleteBlocked(null)} title="ITEM IS STILL IN USE" size="md">
+        {deleteBlocked && (
+          <div className="space-y-3">
+            <p className="font-mono text-xs uppercase text-white">{deleteBlocked.name}</p>
+            <p className="font-mono text-xs text-grey-light leading-relaxed">
+              {summariseInventoryBlockers(deleteBlocked.blockers)}
+            </p>
+            <div className="border border-danger/60 divide-y divide-grey-mid">
+              {deleteBlocked.blockers.map((blocker) => (
+                <div key={blocker.kind} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <span className="font-mono text-xs text-white">{blocker.label}</span>
+                  <a
+                    href={blocker.href}
+                    className="font-mono text-xs uppercase text-gold border border-grey-mid px-1.5 py-0.5 hover:border-white hover:text-white shrink-0"
+                  >
+                    OPEN →
+                  </a>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end">
+              <Button variant="ghost" size="sm" onClick={() => setDeleteBlocked(null)}>CANCEL</Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   )

@@ -1,23 +1,55 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
+import { PermissionTreeChecklist } from '@/components/admin/PermissionTreeChecklist'
 import {
-  PERMISSION_TREE,
   PERMISSION_PRESETS,
   completeGrantSet,
-  type PermissionArea,
 } from '@/lib/permissions/registry'
+import { normaliseWorkProfile, workProfileBadgeLabel } from '@/lib/staff-profile'
+import { describeWorkerProfile } from '@/lib/worker-profiles'
+import {
+  baselineWorkerKeys,
+  intersectWorkerProfileKeys,
+} from '@/lib/worker-access'
+
+interface AccessRoleOption {
+  id: string
+  venueId: string
+  name: string
+  description?: string | null
+  permissionKeys: string[]
+}
+
+interface WorkerProfileOption {
+  id: string
+  venueId: string
+  name: string
+  description?: string | null
+  permissionKeys: string[]
+}
 
 interface AccessData {
   restricted: boolean
+  workProfile?: string | null
   venueId: string
   staffVenues: { venueId: string }[]
   permissions: { venueId: string; permissionKey: string }[]
   /** Default grants from the staff member's roles. */
   roleDefaults?: { venueId: string; permissionKey: string }[]
+  /** Custom access roles for the staff member's venues (#451). */
+  roles?: AccessRoleOption[]
+  /** Live per-venue custom role assignments (#451). */
+  roleByVenue?: { venueId: string; roleId: string }[]
+  /** Worker-app access profiles for the staff member's venues (#450). */
+  workerProfiles?: WorkerProfileOption[]
+  /** Live per-venue worker profile assignments (#450). */
+  workerProfileByVenue?: { venueId: string; profileId: string }[]
+  /** Legacy worker baseline (role/grant) keys per venue for the preview (#450). */
+  workerBaselineKeysByVenue?: { venueId: string; keys: string[] }[]
 }
 
 interface VenueRef { id: string; name: string }
@@ -27,7 +59,11 @@ interface StaffAccessDrawerProps {
   staffName: string
   staffRole: string
   venues: VenueRef[]
+  /** The left panel's active venue; '' means ALL VENUES (read-only). */
+  activeVenueId: string
   onClose: () => void
+  /** Opens the venue's WORKER PROFILES panel (#450). */
+  onOpenWorkerProfiles?: () => void
 }
 
 export function StaffAccessDrawer({
@@ -35,12 +71,20 @@ export function StaffAccessDrawer({
   staffName,
   staffRole,
   venues,
+  activeVenueId,
   onClose,
+  onOpenWorkerProfiles,
 }: StaffAccessDrawerProps) {
   const [data, setData] = useState<AccessData | null>(null)
-  const [selectedVenueId, setSelectedVenueId] = useState('')
+  const [selectedVenueId, setSelectedVenueId] = useState(activeVenueId)
   const [keysByVenue, setKeysByVenue] = useState<Record<string, string[]>>({})
   const [roleDefaultsByVenue, setRoleDefaultsByVenue] = useState<Record<string, string[]>>({})
+  const [roleByVenue, setRoleByVenue] = useState<Record<string, string>>({})
+  const [workerProfileByVenue, setWorkerProfileByVenue] = useState<Record<string, string>>({})
+  const [newRoleOpen, setNewRoleOpen] = useState(false)
+  const [newRoleName, setNewRoleName] = useState('')
+  const [savingRole, setSavingRole] = useState(false)
+  const [roleError, setRoleError] = useState('')
   const [restricted, setRestricted] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -53,7 +97,7 @@ export function StaffAccessDrawer({
         if (cancelled) return
         setData(d)
         setRestricted(d.restricted)
-        setSelectedVenueId(d.venueId)
+        setSelectedVenueId(activeVenueId)
         const byVenue: Record<string, string[]> = {}
         for (const v of [d.venueId, ...d.staffVenues.map((s) => s.venueId)]) {
           byVenue[v] = d.permissions.filter((p) => p.venueId === v).map((p) => p.permissionKey)
@@ -64,6 +108,16 @@ export function StaffAccessDrawer({
           defaults[rd.venueId] = [...(defaults[rd.venueId] ?? []), rd.permissionKey]
         }
         setRoleDefaultsByVenue(defaults)
+        const assigned: Record<string, string> = {}
+        for (const assignment of d.roleByVenue ?? []) {
+          if (assignment.roleId) assigned[assignment.venueId] = assignment.roleId
+        }
+        setRoleByVenue(assigned)
+        const workerAssigned: Record<string, string> = {}
+        for (const assignment of d.workerProfileByVenue ?? []) {
+          if (assignment.profileId) workerAssigned[assignment.venueId] = assignment.profileId
+        }
+        setWorkerProfileByVenue(workerAssigned)
       })
       .catch(() => {
         if (!cancelled) setError('FAILED TO LOAD ACCESS SETTINGS')
@@ -71,70 +125,111 @@ export function StaffAccessDrawer({
     return () => {
       cancelled = true
     }
-  }, [staffId])
+  }, [staffId, activeVenueId])
 
-  const venueOptions = useMemo(() => {
-    if (!data) return []
-    const ids = new Set([data.venueId, ...data.staffVenues.map((s) => s.venueId)])
-    const named = venues.filter((v) => ids.has(v.id))
-    return named.length === ids.size
-      ? named
-      : [
-          ...named,
-          ...[...ids].filter((id) => !named.some((v) => v.id === id)).map((id) => ({ id, name: 'UNKNOWN VENUE' })),
-        ]
-  }, [data, venues])
+  const staffVenueIds = data ? new Set([data.venueId, ...data.staffVenues.map((s) => s.venueId)]) : new Set<string>()
+  const venueTabs = data ? [...new Set([data.venueId, ...data.staffVenues.map((s) => s.venueId)])] : []
+  const canEditScope = !!data && !!activeVenueId && staffVenueIds.has(activeVenueId)
+  const workProfile = normaliseWorkProfile(data?.workProfile)
+  const isAdminAccess = workProfile === 'ADMIN_ONLY'
 
   const activeKeys = keysByVenue[selectedVenueId] ?? []
-  const activeSet = new Set(activeKeys)
-
-  function toggleKey(key: string, on: boolean) {
-    setKeysByVenue((prev) => {
-      const current = prev[selectedVenueId] ?? []
-      if (on) {
-        // Granting any function brings its sub-area's view along.
-        return { ...prev, [selectedVenueId]: completeGrantSet([...current, key]) }
-      }
-      let next = current.filter((k) => k !== key)
-      // Removing a function also drops its sub-area's view when nothing else
-      // in that sub-area remains granted.
-      if (!key.endsWith('.view')) {
-        const subAreaPrefix = key.slice(0, key.lastIndexOf('.'))
-        const viewKey = `${subAreaPrefix}.view`
-        const stillGranted = next.some((k) => k !== viewKey && k.startsWith(`${subAreaPrefix}.`))
-        if (!stillGranted) next = next.filter((k) => k !== viewKey)
-      }
-      return { ...prev, [selectedVenueId]: next }
+  const selectedRoleId = roleByVenue[selectedVenueId] ?? ''
+  const venueRoles = (data?.roles ?? []).filter((role) => role.venueId === selectedVenueId)
+  const selectedRole = venueRoles.find((role) => role.id === selectedRoleId) ?? null
+  const venueWorkerProfiles = (data?.workerProfiles ?? []).filter(
+    (profile) => profile.venueId === selectedVenueId,
+  )
+  const selectedWorkerProfileId = workerProfileByVenue[selectedVenueId] ?? ''
+  const selectedWorkerProfile =
+    venueWorkerProfiles.find((profile) => profile.id === selectedWorkerProfileId) ?? null
+  const baselineKeysForVenue =
+    data?.workerBaselineKeysByVenue?.find((row) => row.venueId === selectedVenueId)?.keys ??
+    baselineWorkerKeys({
+      role: staffRole,
+      restricted: restricted && staffRole === 'MANAGER',
+      grants: selectedRole ? selectedRole.permissionKeys : activeKeys,
     })
+  const effectiveWorkerKeys = selectedWorkerProfile
+    ? intersectWorkerProfileKeys(baselineKeysForVenue, selectedWorkerProfile)
+    : baselineKeysForVenue
+  // Any live role assignment makes the account effectively restricted (even
+  // at a venue where no role is assigned), mirroring effectiveGrants.
+  const hasAssignedRole = Object.values(roleByVenue).some((roleId) => Boolean(roleId))
+  const effectiveRestricted = restricted || (staffRole !== 'STAFF' && hasAssignedRole)
+  const adminOverride = staffRole === 'ADMIN' || (staffRole === 'MANAGER' && !effectiveRestricted)
+
+  function setKeysForVenue(next: string[]) {
+    setKeysByVenue((prev) => ({ ...prev, [selectedVenueId]: next }))
   }
 
   function applyPreset(presetKeys: string[]) {
-    setKeysByVenue((prev) => ({ ...prev, [selectedVenueId]: completeGrantSet(presetKeys) }))
+    setKeysForVenue(completeGrantSet(presetKeys))
   }
 
   function clearVenue() {
-    setKeysByVenue((prev) => ({ ...prev, [selectedVenueId]: [] }))
+    setKeysForVenue([])
   }
 
   // Merge the role's default grants into the active venue and flip RESTRICTED on
   // (defaults only take effect when the person is restricted).
   function applyRoleDefaults() {
     const defaults = roleDefaultsByVenue[selectedVenueId] ?? []
-    setKeysByVenue((prev) => ({
-      ...prev,
-      [selectedVenueId]: completeGrantSet([...(prev[selectedVenueId] ?? []), ...defaults]),
-    }))
+    setKeysForVenue(completeGrantSet([...activeKeys, ...defaults]))
     setRestricted(true)
+  }
+
+  async function saveAsNewRole() {
+    const name = newRoleName.trim()
+    if (!name) {
+      setRoleError('ROLE NAME IS REQUIRED')
+      return
+    }
+    setSavingRole(true)
+    setRoleError('')
+    const res = await fetch('/api/admin/access-roles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        venueId: selectedVenueId,
+        name,
+        permissionKeys: activeKeys,
+      }),
+    })
+    const body = await res.json().catch(() => null)
+    setSavingRole(false)
+    if (!res.ok) {
+      setRoleError(body?.error ?? 'COULD NOT SAVE ROLE')
+      return
+    }
+    const created = body as AccessRoleOption
+    setData((prev) =>
+      prev ? { ...prev, roles: [...(prev.roles ?? []), created] } : prev,
+    )
+    setRoleByVenue((prev) => ({ ...prev, [selectedVenueId]: created.id }))
+    setNewRoleOpen(false)
+    setNewRoleName('')
   }
 
   async function save() {
     setSaving(true)
     setError('')
     const grants = Object.entries(keysByVenue).map(([venueId, keys]) => ({ venueId, keys }))
+    const payload: Record<string, unknown> = { restricted, grants }
+    if (staffRole !== 'STAFF') {
+      payload.roleByVenue = venueTabs.map((venueId) => ({
+        venueId,
+        roleId: roleByVenue[venueId] || null,
+      }))
+    }
+    payload.workerProfileByVenue = venueTabs.map((venueId) => ({
+      venueId,
+      profileId: workerProfileByVenue[venueId] || null,
+    }))
     const res = await fetch(`/api/admin/staff/${staffId}/permissions`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ restricted, grants }),
+      body: JSON.stringify(payload),
     })
     setSaving(false)
     if (!res.ok) {
@@ -145,24 +240,44 @@ export function StaffAccessDrawer({
     onClose()
   }
 
-  function subAreaGranted(area: PermissionArea): boolean {
-    return area.subAreas.some((sub) => sub.functions.some((fn) => activeSet.has(`${area.key}.${sub.key}.${fn.key}`)))
-  }
-
   return (
     <Modal isOpen onClose={onClose} title={`ACCESS — ${staffName}`} size="xl">
       {!data ? (
         <p className="font-mono text-xs text-grey-light loading-cursor">
           {error || 'LOADING'}
         </p>
+      ) : !canEditScope ? (
+        <div className="border border-warning px-3 py-2 space-y-1">
+          <p className="font-mono text-xs uppercase text-warning">
+            {!activeVenueId
+              ? 'SELECT A VENUE IN THE LEFT PANEL'
+              : 'THIS PERSON IS NOT ASSIGNED TO THE ACTIVE VENUE'}
+          </p>
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            STAFF ACCESS IS EDITED PER VENUE. PICK THE VENUE IN THE LEFT PANEL (THE ONLY VENUE SELECTOR).
+          </p>
+        </div>
       ) : (
         <div className="space-y-4">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <Badge variant={staffRole === 'ADMIN' ? 'warning' : 'default'}>{staffRole}</Badge>
-            <Badge variant={restricted ? 'danger' : 'success'}>
-              {restricted ? 'RESTRICTED' : 'FULL ACCESS'}
+            <Badge variant={effectiveRestricted ? 'danger' : 'success'}>
+              {effectiveRestricted ? 'RESTRICTED' : 'FULL ACCESS'}
             </Badge>
+            {selectedRole && (
+              <Badge variant="warning">{`ROLE: ${selectedRole.name}`}</Badge>
+            )}
+            {isAdminAccess && (
+              <Badge variant="warning">{workProfileBadgeLabel(workProfile)}</Badge>
+            )}
           </div>
+
+          {isAdminAccess && (
+            <p className="font-mono text-xs text-grey-light">
+              ADMIN ACCESS ONLY — NOT ROSTERED. EXCLUDED FROM ROSTER, AVAILABILITY, CLOCKS, PAYROLL,
+              TRAINING, TASKS, TIPS AND STAFF EVENTS. PERMISSION GRANTS STILL APPLY PER VENUE.
+            </p>
+          )}
 
           {staffRole === 'ADMIN' && (
             <p className="font-mono text-xs text-grey-light">
@@ -199,20 +314,170 @@ export function StaffAccessDrawer({
             </p>
           </div>
 
-          {venueOptions.length > 1 && (
-            <div className="flex items-center gap-3">
-              <label className="font-mono text-xs uppercase text-grey-light tracking-wider">VENUE</label>
-              <select
-                value={selectedVenueId}
-                onChange={(e) => setSelectedVenueId(e.target.value)}
-                className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white flex-1"
-              >
-                {venueOptions.map((v) => (
-                  <option key={v.id} value={v.id}>{v.name.toUpperCase()}</option>
+          {venueTabs.length > 0 && (
+            <div className="space-y-1">
+              <div className="flex flex-wrap gap-1" role="tablist" aria-label="Venue access">
+                {venueTabs.map((venueId) => (
+                  <button
+                    key={venueId}
+                    type="button"
+                    role="tab"
+                    aria-selected={selectedVenueId === venueId}
+                    onClick={() => {
+                      setSelectedVenueId(venueId)
+                      setNewRoleOpen(false)
+                      setRoleError('')
+                    }}
+                    className={`font-mono text-xs uppercase px-2 py-1 border transition-colors ${
+                      selectedVenueId === venueId
+                        ? 'bg-white text-black border-white'
+                        : 'bg-transparent text-grey-light border-grey-mid hover:border-white hover:text-white'
+                    }`}
+                  >
+                    {venues.find((v) => v.id === venueId)?.name ?? venueId}
+                  </button>
                 ))}
-              </select>
+              </div>
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                VENUE ACCESS IS THE HOME VENUE PLUS ANY SHARED VENUES ON THE STAFF RECORD. JWT VENUE ACCESS UPDATES AT NEXT LOGIN.
+              </p>
             </div>
           )}
+
+          {venues.find((v) => v.id === selectedVenueId) && (
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              WORKING IN: <span className="text-white">{venues.find((v) => v.id === selectedVenueId)?.name}</span>
+            </p>
+          )}
+
+          {staffRole !== 'STAFF' && (
+            <div className="border border-grey-mid p-4 space-y-2">
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">
+                CUSTOM ROLE — THIS VENUE
+              </div>
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                ASSIGN A REUSABLE USER ROLE BUILT FROM PERMISSIONS. ROLE KEYS APPLY AUTOMATICALLY AND
+                COMBINE WITH THE MANUAL GRANTS BELOW. A ROLE MAKES THIS ACCOUNT RESTRICTED EVEN WHEN
+                THE RESTRICTED TOGGLE IS OFF.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="ROLE"
+                  value={selectedRoleId}
+                  onChange={(e) => {
+                    const value = e.target.value
+                    setRoleByVenue((prev) => ({ ...prev, [selectedVenueId]: value }))
+                  }}
+                  className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
+                >
+                  <option value="">NONE — MANUAL GRANTS ONLY</option>
+                  {venueRoles.map((role) => (
+                    <option key={role.id} value={role.id}>
+                      {role.name}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setNewRoleOpen((open) => !open)
+                    setRoleError('')
+                  }}
+                >
+                  SAVE AS NEW ROLE
+                </Button>
+              </div>
+              {selectedRole && (
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  ROLE KEYS: <span className="text-white">{selectedRole.permissionKeys.length}</span> +
+                  MANUAL GRANTS BELOW (UNION).
+                  {selectedRole.description ? ` — ${selectedRole.description}` : ''}
+                </p>
+              )}
+              {newRoleOpen && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <input
+                    aria-label="NEW ROLE NAME"
+                    placeholder="NEW ROLE NAME"
+                    value={newRoleName}
+                    onChange={(e) => setNewRoleName(e.target.value)}
+                    className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
+                  />
+                  <Button size="sm" onClick={saveAsNewRole} loading={savingRole}>
+                    SAVE ROLE
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setNewRoleOpen(false)
+                      setNewRoleName('')
+                      setRoleError('')
+                    }}
+                  >
+                    CANCEL
+                  </Button>
+                </div>
+              )}
+              {roleError && <p className="font-mono text-xs text-danger">{roleError}</p>}
+            </div>
+          )}
+
+          <div className="border border-grey-mid p-4 space-y-2" aria-label="Worker app access">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">
+                WORKER APP ACCESS
+              </div>
+              {onOpenWorkerProfiles && (
+                <Button size="sm" variant="ghost" onClick={onOpenWorkerProfiles}>
+                  WORKER PROFILES
+                </Button>
+              )}
+            </div>
+            <p className="font-mono text-2xs uppercase text-grey-light">
+              ONE PROFILE PER STAFF MEMBER PER VENUE. PROFILES ONLY NARROW THE EXISTING ROLE/GRANT
+              ACCESS FOR THE WORKER APP; ADMIN AND UNRESTRICTED MANAGERS ALWAYS KEEP FULL WORKER
+              ACCESS.
+            </p>
+            <select
+              aria-label="WORKER APP PROFILE"
+              value={selectedWorkerProfileId}
+              onChange={(e) => {
+                const value = e.target.value
+                setWorkerProfileByVenue((prev) => ({ ...prev, [selectedVenueId]: value }))
+              }}
+              className="bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
+            >
+              <option value="">DEFAULT — ALL ALLOWED</option>
+              {venueWorkerProfiles.map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name}
+                </option>
+              ))}
+            </select>
+            {selectedWorkerProfile ? (
+              <div className="space-y-1">
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  PROFILE: <span className="text-white">{selectedWorkerProfile.name}</span>
+                  {selectedWorkerProfile.description ? ` — ${selectedWorkerProfile.description}` : ''}
+                </p>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  PROFILE ALLOWS: <span className="text-white">{describeWorkerProfile(selectedWorkerProfile.permissionKeys)}</span>
+                </p>
+                <p className="font-mono text-2xs uppercase text-grey-light">
+                  EFFECTIVE KEYS: <span className="text-white">{effectiveWorkerKeys.length}</span>
+                  {adminOverride ? ' — ADMIN / UNRESTRICTED MANAGER OVERRIDE (ALL WORKER FUNCTIONS)' : ''}
+                </p>
+              </div>
+            ) : (
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                DEFAULT — ALL ALLOWED (EXISTING ROLE/GRANT ACCESS UNCHANGED). EFFECTIVE KEYS:{' '}
+                <span className="text-white">{effectiveWorkerKeys.length}</span>
+                {adminOverride ? ' — ADMIN / UNRESTRICTED MANAGER OVERRIDE (ALL WORKER FUNCTIONS)' : ''}
+              </p>
+            )}
+          </div>
 
           <div className="flex flex-wrap gap-2">
             {PERMISSION_PRESETS.map((preset) => (
@@ -231,46 +496,7 @@ export function StaffAccessDrawer({
             )}
           </div>
 
-          <div className="space-y-3">
-            {PERMISSION_TREE.map((area) => {
-              const granted = subAreaGranted(area)
-              return (
-                <div key={area.key} className={`border p-3 ${granted ? 'border-white/40' : 'border-grey-mid'}`}>
-                  <h3 className="font-mono text-xs uppercase tracking-wider text-grey-light mb-2">
-                    {area.label}
-                    {granted && <span className="text-success ml-2">✓</span>}
-                  </h3>
-                  <div className="space-y-2">
-                    {area.subAreas.map((sub) => (
-                      <div key={sub.key} className="border-l border-grey-mid ml-2 pl-3">
-                        <div className="font-mono text-xs uppercase text-grey-light tracking-wider mb-1">{sub.label}</div>
-                        <div className="flex flex-wrap gap-x-4 gap-y-1">
-                          {sub.functions.map((fn) => {
-                            const key = `${area.key}.${sub.key}.${fn.key}`
-                            const checked = activeSet.has(key)
-                            return (
-                              <label
-                                key={key}
-                                className={`flex items-center gap-1.5 font-mono text-xs uppercase cursor-pointer transition-colors ${checked ? 'text-white' : 'text-grey-light hover:text-white'}`}
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={(e) => toggleKey(key, e.target.checked)}
-                                  className="accent-white"
-                                />
-                                {fn.label}
-                              </label>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )
-            })}
-          </div>
+          <PermissionTreeChecklist selected={activeKeys} onChange={setKeysForVenue} />
 
           {error && <p className="font-mono text-xs text-danger">{error}</p>}
 

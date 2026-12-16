@@ -80,6 +80,12 @@ export interface EventRosterEvent {
   description: string | null
   location: string | null
   source: string
+  /** iVvy stable uid (blockout rows are `ivvy-blockout-<id>`). */
+  uid?: string
+  /** iVvy booking behind this session (own sessions only — stripped for shared rooms). */
+  ivvyBookingId?: number | null
+  /** True for an iVvy room blockout — styled distinctly from a booking. */
+  blockout?: boolean
   startsAt: Date
   endsAt: Date | null
   allDay: boolean

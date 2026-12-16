@@ -17,6 +17,7 @@ import {
 } from '@/lib/beo-blocks'
 import { groupLinksByBlock } from '@/lib/beo-links'
 import { BlockLinksModal } from '@/components/admin/BlockLinksModal'
+import { getActiveVenueId } from '@/lib/active-venue'
 
 interface CustomDef {
   id: string
@@ -96,7 +97,7 @@ export function BlockLibraryPanel({ sessionVenueId, defaultVenueId }: {
   sessionVenueId: string
   defaultVenueId?: string | null
 }) {
-  const venueId = defaultVenueId || sessionVenueId
+  const venueId = getActiveVenueId('', sessionVenueId, defaultVenueId)
 
   const [defs, setDefs] = useState<CustomDef[]>([])
   const [loading, setLoading] = useState(true)
@@ -233,7 +234,7 @@ export function BlockLibraryPanel({ sessionVenueId, defaultVenueId }: {
       <div className="flex items-center gap-2 flex-wrap">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest text-white">BLOCK LIBRARY</h1>
         <div className="flex-1" />
-        <Button size="sm" onClick={openCreate}>+ NEW BLOCK</Button>
+        <Button size="sm" onClick={openCreate} disabled={!venueId} title={!venueId ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW BLOCK</Button>
       </div>
 
       <p className="font-mono text-xs uppercase text-grey-light">
@@ -428,7 +429,7 @@ export function BlockLibraryPanel({ sessionVenueId, defaultVenueId }: {
           {error && <p className="font-mono text-xs text-danger uppercase">{error}</p>}
           <div className="flex justify-end gap-2">
             <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>CANCEL</Button>
-            <Button size="sm" onClick={save} loading={saving} disabled={!label.trim() || !key.trim()}>SAVE BLOCK</Button>
+            <Button size="sm" onClick={save} loading={saving} disabled={!label.trim() || !key.trim() || !venueId}>SAVE BLOCK</Button>
           </div>
         </div>
       </Modal>

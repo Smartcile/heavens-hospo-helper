@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
 import { keyOfDay } from '@/lib/date-nav'
-import { resolveAvailabilityPresets, parseAvailabilityCutoff } from '@/lib/availability'
+import { resolveAvailabilityPresets, parseAvailabilityCutoff, venueNow, WORKER_EDIT_SCOPES } from '@/lib/availability'
 import {
   loadPendingRequests,
   loadSeriesSummaries,
@@ -20,26 +21,13 @@ function venueTodayKey(timezone?: string | null): string {
   return formatDateKey(getTodayDate(timezone ?? undefined))
 }
 
-function venueNow(timezone?: string | null): { key: string; minutes: number } {
-  const now = new Date()
-  const tz = timezone || 'Pacific/Auckland'
-  const dateFmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' })
-  const timeFmt = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false })
-  const p = dateFmt.formatToParts(now)
-  const t = timeFmt.formatToParts(now)
-  const y = p.find((x) => x.type === 'year')?.value
-  const m = p.find((x) => x.type === 'month')?.value
-  const d = p.find((x) => x.type === 'day')?.value
-  const hh = Number(t.find((x) => x.type === 'hour')?.value ?? '0') % 24
-  const mm = Number(t.find((x) => x.type === 'minute')?.value ?? '0')
-  return { key: `${y}-${m}-${d}`, minutes: hh * 60 + mm }
-}
-
 // The worker's own availability: employment type (drives the casual UNSET
 // hint), the venue's lock-out + quick-pick presets, every entry in range,
 // series summaries and any pending edit requests the worker has filed.
 export async function GET(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.availability.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const url = req.nextUrl
@@ -75,7 +63,7 @@ export async function GET(req: NextRequest) {
     lockDays: venue?.availabilityLockDays ?? 0,
     cutoff: parseAvailabilityCutoff(venue?.availabilityCutoff),
     today: venueTodayKey(venue?.timezone),
-    presets: resolveAvailabilityPresets(venue?.availabilityPresets),
+    presets: resolveAvailabilityPresets(venue?.availabilityPresets, 'WORKER'),
     entries,
     series,
     requests,
@@ -88,6 +76,8 @@ export async function GET(req: NextRequest) {
 // server-side.
 export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.availability.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = await req.json().catch(() => null) as {
@@ -97,6 +87,9 @@ export async function POST(req: NextRequest) {
     scope?: unknown
     seriesId?: string | null
     reason?: string | null
+    confirmOverlap?: boolean
+    overlapAction?: unknown
+    confirmUnlock?: boolean
   } | null
 
   const dateKey = body?.date
@@ -110,6 +103,11 @@ export async function POST(req: NextRequest) {
   })
   const now = venueNow(venue?.timezone)
 
+  // FROM edits are anchored on the clicked day and must never reach backwards.
+  if (dateKey < now.key) {
+    return NextResponse.json({ error: 'THAT DAY IS IN THE PAST' }, { status: 400 })
+  }
+
   const out = await saveAvailability(
     {
       staffId: session.staffId,
@@ -120,6 +118,11 @@ export async function POST(req: NextRequest) {
       scope: parseScope(body?.scope),
       seriesId: typeof body?.seriesId === 'string' && body.seriesId ? body.seriesId : null,
       reason: typeof body?.reason === 'string' ? body.reason : null,
+      confirmOverlap: body?.confirmOverlap === true,
+      // A worker may take over or cancel; MERGE stays with a manager.
+      overlapAction: body?.overlapAction === 'KEEP_BOTH' ? 'KEEP_BOTH' : null,
+      // Workers never unlock a manager's lock.
+      confirmUnlock: false,
     },
     {
       todayKey: now.key,
@@ -127,13 +130,31 @@ export async function POST(req: NextRequest) {
       cutoff: parseAvailabilityCutoff(venue?.availabilityCutoff),
       nowMinutes: now.minutes,
       bypass: false,
-      // A worker can never widen an edit to later occurrences: the server
-      // detaches just the clicked day even if an old client sends FROM/ALL.
-      forceScopeThis: true,
+      // Workers may edit one day (THIS, which detaches it) or the series from
+      // the clicked day onwards (FROM). ALL is excluded — a stale client that
+      // sends it is clamped to THIS rather than widening the edit.
+      allowedScopes: WORKER_EDIT_SCOPES,
+      canMerge: false,
     },
   )
 
   if ('error' in out) return NextResponse.json({ error: out.error }, { status: 400 })
+  if (out.mode === 'CONFLICT') {
+    return NextResponse.json(
+      {
+        error: 'OVERLAPPING SERIES',
+        conflicts: out.conflicts,
+        takeoverDates: out.takeoverDates,
+        locked: out.locked,
+        needs: out.needs,
+      },
+      { status: 409 },
+    )
+  }
+  if (out.mode === 'UNLOCKED') {
+    // Workers never unlock; keep the union exhaustive for the JSON shape.
+    return NextResponse.json({ mode: 'UNLOCKED', unlocked: out.unlocked })
+  }
   return NextResponse.json({
     mode: out.mode,
     requestId: out.mode === 'REQUEST' ? out.requestId : null,
