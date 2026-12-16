@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { prisma } from '@hospo-ops/db'
+import { resolveFtpContext } from '@/lib/ftp-source.server'
 import { isValidPlate, normalisePlate } from '@/lib/parking'
 import {
   submitGuestEntryPlate,
@@ -36,11 +36,14 @@ export async function POST(req: NextRequest) {
       return noStore({ error: 'NUMBER PLATE MUST BE 1–6 LETTERS OR DIGITS' }, 422)
     }
 
-    const venue = await prisma.venue.findUnique({
-      where: { id: credential.venueId },
-      select: { timezone: true },
-    })
-    const timezone = venue?.timezone || 'Pacific/Auckland'
+    // #424: the token keeps the CONSUMER venue id; resolve the effective
+    // source and fail closed when the share is broken. The effective timezone
+    // governs claim windows/date keys.
+    const resolved = await resolveFtpContext(credential.venueId)
+    if (!resolved.ok) {
+      return noStore({ error: resolved.error, full: false }, 403)
+    }
+    const timezone = resolved.context.timezone
 
     const result = await submitGuestEntryPlate({
       venueId: credential.venueId,

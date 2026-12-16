@@ -5,6 +5,7 @@ import { prisma } from '@hospo-ops/db'
 import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseFtpTypeInput } from '@/lib/ftp-parking'
+import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 import { hashAdminPin } from '@/lib/ftp-credentials.server'
 import { encryptSecret } from '@/lib/secret-encryption.server'
 import { ftpTypeAdminView } from '@/lib/ftp-admin-views'
@@ -18,11 +19,21 @@ async function load(req: NextRequest, id: string) {
   if (denied) return { error: denied }
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return { error: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) {
+    return { error: NextResponse.json({ error: resolved.error }, { status: resolved.status }) }
+  }
+  // Owner-only writes on a shared receiver (#424).
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) {
+    return { error: NextResponse.json({ error: readOnly.error }, { status: readOnly.status }) }
+  }
+  const venueId = resolved.context.effectiveVenueId
   const row = await prisma.ftpParkingType.findFirst({
-    where: { id, venueId: scoped.venueId, deletedAt: null },
+    where: { id, venueId, deletedAt: null },
   })
   if (!row) return { error: NextResponse.json({ error: 'NOT FOUND' }, { status: 404 }) }
-  return { session, venueId: scoped.venueId, row }
+  return { session, venueId, row }
 }
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {

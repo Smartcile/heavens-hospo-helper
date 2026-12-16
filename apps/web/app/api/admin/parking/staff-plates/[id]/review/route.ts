@@ -9,6 +9,7 @@ import {
   reviewTransitionError,
   validateReviewAction,
 } from '@/lib/staff-parking'
+import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 
 // Manager approves or rejects a staff plate request. Approval retires the
 // specific plate being replaced (if any) and creates the new ACTIVE plate with
@@ -27,8 +28,14 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     return NextResponse.json({ error: 'REQUEST NOT FOUND' }, { status: 404 })
   }
 
-  const scoped = resolveScopedVenueId(session, req, request.venueId)
-  if ('error' in scoped || scoped.venueId !== request.venueId) {
+  const scoped = resolveScopedVenueId(session, req)
+  if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  // Owner-only admin writes on a shared receiver (#424).
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) return NextResponse.json({ error: readOnly.error }, { status: readOnly.status })
+  if (resolved.context.effectiveVenueId !== request.venueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 

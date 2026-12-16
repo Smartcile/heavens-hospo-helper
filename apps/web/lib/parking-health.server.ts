@@ -5,6 +5,7 @@
 // FULL additionally submits the fake plate end-to-end.
 
 import { prisma } from '@hospo-ops/db'
+import { FTP_OWNING_VENUE_WHERE } from './ftp-source.server'
 import {
   normaliseCheckMode,
   parkingHealthState,
@@ -180,7 +181,9 @@ export async function runParkingHealthChecks(args?: {
 }): Promise<ParkingHealthRunResult[]> {
   const now = args?.now ?? new Date()
   const configs = await prisma.parkingConfig.findMany({
-    where: { enabled: true, deletedAt: null },
+    // #424: only live owning venues — a shared source is probed once and a
+    // receiver's legacy rows are skipped.
+    where: { enabled: true, deletedAt: null, venue: FTP_OWNING_VENUE_WHERE },
     include: { venue: { select: { timezone: true } } },
   })
 

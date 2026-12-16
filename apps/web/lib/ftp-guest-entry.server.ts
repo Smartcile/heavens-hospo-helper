@@ -8,6 +8,11 @@ import { SignJWT, jwtVerify } from 'jose'
 import { venueNow } from './availability'
 import { submitFtpClaim } from './ftp-claims.server'
 import {
+  FTP_OWNING_VENUE_WHERE,
+  resolveFtpContext,
+  type FtpContext,
+} from './ftp-source.server'
+import {
   DEFAULT_GUEST_ENTRY_LABEL,
   GUEST_CLAIM_CREDENTIAL_KIND,
   GUEST_TOKEN_TTL_MINUTES,
@@ -66,7 +71,7 @@ export interface GuestEntryToken {
 }
 
 export type ResolvedGuestType =
-  | { ok: true; type: FtpParkingType }
+  | { ok: true; type: FtpParkingType; context: FtpContext }
   | { ok: false; status: number; error: string }
 
 function appUrl(): string {
@@ -77,19 +82,24 @@ export async function resolveGuestEntryType(
   venueId: string,
   typeId: string,
 ): Promise<ResolvedGuestType> {
-  const [type, venue] = await Promise.all([
-    prisma.ftpParkingType.findFirst({
-      where: {
-        id: typeId,
-        venueId,
-        guestEntryEnabled: true,
-        isActive: true,
-        deletedAt: null,
-        claimUrl: { not: null },
-      },
-    }),
-    prisma.venue.findUnique({ where: { id: venueId }, select: { timezone: true } }),
-  ])
+  // The venueId is the CONSUMER venue (kept in the URL/token). Resolve the
+  // effective FTP source and load the type under it (#424); fail closed when
+  // the share is broken.
+  const resolved = await resolveFtpContext(venueId)
+  if (!resolved.ok) {
+    return { ok: false, status: 403, error: resolved.error }
+  }
+  const { context } = resolved
+  const type = await prisma.ftpParkingType.findFirst({
+    where: {
+      id: typeId,
+      venueId: context.effectiveVenueId,
+      guestEntryEnabled: true,
+      isActive: true,
+      deletedAt: null,
+      claimUrl: { not: null },
+    },
+  })
   if (!type) {
     return { ok: false, status: 404, error: 'THIS CUSTOMER ENTRY LINK IS NOT AVAILABLE' }
   }
@@ -97,11 +107,11 @@ export async function resolveGuestEntryType(
     return { ok: false, status: 409, error: 'THE PIN HAS NOT BEEN SET FOR THIS LINK' }
   }
   // A one-off type dies with its window, so a shared link cannot outlive the
-  // event day it was created for.
-  if (!parkingTypeAvailableOn(type, venueNow(venue?.timezone).key)) {
+  // event day it was created for. The effective (source) timezone governs.
+  if (!parkingTypeAvailableOn(type, venueNow(context.timezone).key)) {
     return { ok: false, status: 409, error: 'THIS PARKING TYPE IS NOT AVAILABLE TODAY' }
   }
-  return { ok: true, type }
+  return { ok: true, type, context }
 }
 
 async function claimsForType(
@@ -136,6 +146,8 @@ export function guestEntryLinkView(
   type: FtpParkingType,
   state: ReturnType<typeof guestSlotState>,
   now = new Date(),
+  /** Consumer venue id (#424): links point at the receiver for fail-closed revocation. */
+  venueIdOverride?: string,
 ): GuestEntryLinkView {
   return {
     id: type.id,
@@ -150,7 +162,7 @@ export function guestEntryLinkView(
     full: state.full,
     nextFreeAt: state.nextFreeAt ? state.nextFreeAt.toISOString() : null,
     pinSet: Boolean(type.guestEntryPinHash),
-    entryUrl: guestEntryUrlFor(appUrl(), type.venueId, type.id),
+    entryUrl: guestEntryUrlFor(appUrl(), venueIdOverride ?? type.venueId, type.id),
   }
 }
 
@@ -167,12 +179,40 @@ export async function loadGuestEntryBootstrap(
     links: [],
   }
 
-  const settings = requestedVenue
-    ? await prisma.ftpSettings.findUnique({ where: { venueId: requestedVenue } })
-    : await prisma.ftpSettings.findFirst({
-        where: { customerEntryEnabled: true, deletedAt: null },
-        orderBy: { updatedAt: 'desc' },
-      })
+  let context: FtpContext
+  let settings: Awaited<ReturnType<typeof prisma.ftpSettings.findUnique>> = null
+
+  if (requestedVenue) {
+    const resolved = await resolveFtpContext(requestedVenue)
+    if (!resolved.ok) {
+      return { ...fallback, message: resolved.error }
+    }
+    context = resolved.context
+    settings = await prisma.ftpSettings.findUnique({
+      where: { venueId: context.effectiveVenueId },
+    })
+  } else {
+    // No venue given: most recently updated enabled guest-entry settings on a
+    // live OWNING venue (a shared receiver's legacy rows are excluded).
+    const candidate = await prisma.ftpSettings.findFirst({
+      where: {
+        customerEntryEnabled: true,
+        deletedAt: null,
+        venue: FTP_OWNING_VENUE_WHERE,
+      },
+      orderBy: { updatedAt: 'desc' },
+    })
+    if (!candidate) {
+      return {
+        ...fallback,
+        message: 'CUSTOMER ENTRY IS NOT ENABLED FOR THIS VENUE',
+      }
+    }
+    const resolved = await resolveFtpContext(candidate.venueId)
+    if (!resolved.ok) return { ...fallback, message: resolved.error }
+    context = resolved.context
+    settings = candidate
+  }
 
   if (!settings || settings.deletedAt || !settings.customerEntryEnabled) {
     return {
@@ -181,27 +221,24 @@ export async function loadGuestEntryBootstrap(
     }
   }
 
-  const [venue, types] = await Promise.all([
-    prisma.venue.findUnique({
-      where: { id: settings.venueId },
-      select: { name: true, timezone: true },
-    }),
-    prisma.ftpParkingType.findMany({
-      where: {
-        venueId: settings.venueId,
-        guestEntryEnabled: true,
-        isActive: true,
-        deletedAt: null,
-        claimUrl: { not: null },
-      },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-    }),
-  ])
+  const consumerVenueId = context.consumerVenueId
+  const consumerVenueName = context.consumerVenueName
+  const timezone = context.timezone
+  const types = await prisma.ftpParkingType.findMany({
+    where: {
+      venueId: context.effectiveVenueId,
+      guestEntryEnabled: true,
+      isActive: true,
+      deletedAt: null,
+      claimUrl: { not: null },
+    },
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+  })
 
   const usable = types.filter(
     (type) =>
       Boolean(type.guestEntryPinHash) &&
-      parkingTypeAvailableOn(type, venueNow(venue?.timezone).key),
+      parkingTypeAvailableOn(type, venueNow(timezone).key),
   )
   let chosen = usable
   if (requestedType) {
@@ -209,10 +246,10 @@ export async function loadGuestEntryBootstrap(
     if (!match) {
       return {
         ...fallback,
-        venueId: settings.venueId,
-        venueName: venue?.name ?? '',
+        venueId: consumerVenueId,
+        venueName: consumerVenueName,
         label: guestEntryLabel(settings.customerEntryLabel),
-        timezone: venue?.timezone || 'Pacific/Auckland',
+        timezone,
         message: 'THIS CUSTOMER ENTRY LINK IS NOT AVAILABLE',
       }
     }
@@ -223,16 +260,16 @@ export async function loadGuestEntryBootstrap(
   const links = await Promise.all(
     chosen.map(async (type) => {
       const state = await guestSlotStateForType(type, now)
-      return guestEntryLinkView(type, state, now)
+      return guestEntryLinkView(type, state, now, consumerVenueId)
     }),
   )
 
   return {
     enabled: links.length > 0,
-    venueId: settings.venueId,
-    venueName: venue?.name ?? '',
+    venueId: consumerVenueId,
+    venueName: consumerVenueName,
     label: guestEntryLabel(settings.customerEntryLabel),
-    timezone: venue?.timezone || 'Pacific/Auckland',
+    timezone,
     links,
     message: links.length > 0 ? undefined : 'NO CUSTOMER ENTRY LINKS ARE SET UP',
   }
@@ -307,13 +344,15 @@ export async function submitGuestEntryPlate(
     }
   }
 
+  const effectiveVenueId = resolved.context.effectiveVenueId
+  const timezone = resolved.context.timezone || args.timezone
   const before = await guestSlotStateForType(resolved.type)
   if (before.full) {
     // The guest sub-limit can be tighter than the type pool, so its refusal is
     // logged as a soft-limit hit too (never as a vPermit failure).
     try {
       await recordSlotLimitRefusal({
-        venueId: args.venueId,
+        venueId: effectiveVenueId,
         type: resolved.type,
         memberId: null,
         membershipNumber: null,
@@ -332,12 +371,14 @@ export async function submitGuestEntryPlate(
   }
 
   const claim = await submitFtpClaim({
-    venueId: args.venueId,
+    venueId: effectiveVenueId,
     typeId: args.typeId,
     memberId: null,
     credentialKind: GUEST_CLAIM_CREDENTIAL_KIND,
     plate: args.plate,
-    timezone: args.timezone,
+    timezone,
+    // Keep the consumer venue in the manual fallback token (#424).
+    consumerVenueId: args.venueId,
   })
 
   const after = await guestSlotStateForType(resolved.type)

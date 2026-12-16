@@ -266,6 +266,30 @@ describe('StaffPlatesPanel', () => {
     expect(screen.getAllByRole('button', { name: 'MOVE' })).toHaveLength(1)
   })
 
+  it('shows the shared-from banner and disables writes for a shared receiver (#424)', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      const u = String(url)
+      if (u.includes('/staff-areas')) return jsonResponse(AREAS)
+      return jsonResponse({
+        ...DATA,
+        shared: true,
+        canEdit: false,
+        sharedFrom: { venueId: 'SRC', venueName: 'SOURCE VENUE' },
+      })
+    })
+    render(<StaffPlatesPanel venueId="v1" />)
+    expect(
+      await screen.findByText('SHARED FROM SOURCE VENUE - MANAGE FREE THE PARKING IN SOURCE VENUE'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '+ ADD AREA' })).toBeDisabled()
+    expect(screen.getAllByRole('button', { name: 'EDIT' })[0]).toBeDisabled()
+    expect(screen.getAllByRole('button', { name: 'DELETE' })[0]).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'APPROVE' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'REJECT' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'TO ENTER (1)' }))
+    expect(screen.getByRole('checkbox', { name: 'ENTERED OLD1' })).toBeDisabled()
+  })
+
   it('shows the delete 409 message', async () => {
     render(<StaffPlatesPanel venueId="v1" />)
     await screen.findAllByText('BASEMENT')

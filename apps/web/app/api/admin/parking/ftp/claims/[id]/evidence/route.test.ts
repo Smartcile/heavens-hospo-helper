@@ -21,6 +21,26 @@ vi.mock('@hospo-ops/db', () => ({
 }))
 vi.mock('node:fs/promises', () => ({ readFile }))
 
+const { resolveFtpContext } = vi.hoisted(() => ({ resolveFtpContext: vi.fn() }))
+vi.mock('@/lib/ftp-source.server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ftp-source.server')>()
+  return { ...actual, resolveFtpContext }
+})
+
+function ownFtpContext(venueId: string) {
+  return {
+    consumerVenueId: venueId,
+    consumerVenueName: venueId,
+    effectiveVenueId: venueId,
+    effectiveVenueName: venueId,
+    shared: false,
+    sourceVenueId: null,
+    sourceVenueName: null,
+    sourceVenue: null,
+    timezone: 'Pacific/Auckland',
+    sharedFrom: null,
+  }
+}
 import { GET } from './route'
 
 function req(query = '?format=pdf') {
@@ -36,6 +56,10 @@ const CLAIM = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resolveFtpContext.mockImplementation(async (venueId: string) => ({
+    ok: true,
+    context: ownFtpContext(venueId),
+  }))
   getServerSession.mockResolvedValue({ user: { role: 'ADMIN' } })
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   claimFindFirst.mockResolvedValue(CLAIM)

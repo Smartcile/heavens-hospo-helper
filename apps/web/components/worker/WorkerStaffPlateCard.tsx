@@ -40,6 +40,8 @@ interface StaffPlateData {
   plates?: StaffPlate[]
   requests?: StaffPlateRequest[]
   settings?: { name: string; notes: string | null }
+  /** #424: set when this venue shares another venue's FTP configuration. */
+  sharedFrom?: { venueId: string; venueName: string } | null
 }
 
 interface FormState {
@@ -151,6 +153,14 @@ export function WorkerStaffPlateCard() {
         <h2 className="font-mono text-xs uppercase tracking-wider text-grey-light">
           MY NUMBER PLATE
         </h2>
+        {data.sharedFrom?.venueName && (
+          <p
+            data-testid="worker-staff-plate-shared"
+            className="mt-1 font-mono text-2xs uppercase text-grey-light"
+          >
+            SHARED FROM {data.sharedFrom.venueName}
+          </p>
+        )}
       </div>
 
       {areas.length === 0 ? (

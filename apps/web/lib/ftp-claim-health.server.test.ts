@@ -62,7 +62,12 @@ describe('runFtpClaimPipelineHealthChecks', () => {
 
     expect(typeFindMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { isActive: true, deletedAt: null },
+        where: {
+          isActive: true,
+          deletedAt: null,
+          // #424: shared receivers are skipped so the source is probed once.
+          venue: { deletedAt: null, isActive: true, sharedFtpVenueId: null },
+        },
       }),
     )
     expect(transaction).toHaveBeenCalledTimes(1)

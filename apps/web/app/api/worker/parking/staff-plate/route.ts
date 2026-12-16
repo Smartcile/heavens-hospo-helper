@@ -4,6 +4,7 @@ import { getWorkerSession } from '@/lib/worker-session'
 import { normalisePlate } from '@/lib/parking'
 import { plateSubmissionError } from '@/lib/staff-parking'
 import { ftpSettingsView } from '@/lib/ftp-settings'
+import { ftpSharedFrom, resolveFtpContext } from '@/lib/ftp-source.server'
 
 // Staff number plates are worker-app only (their own phone/PIN session), never
 // the shared customer kiosk. Every add/change becomes a manager-approved
@@ -15,26 +16,33 @@ export async function GET() {
   const session = await getWorkerSession()
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
+  // #424: resolve the worker's venue to the effective FTP source; fail closed
+  // by hiding the card when the share is broken.
+  const resolved = await resolveFtpContext(session.venueId)
+  if (!resolved.ok) return NextResponse.json({ enabled: false })
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
+
   const settings = await prisma.ftpSettings.findUnique({
-    where: { venueId: session.venueId },
+    where: { venueId: effectiveVenueId },
   })
   const enabled = Boolean(settings && !settings.deletedAt && settings.staffParkingEnabled)
   if (!enabled) return NextResponse.json({ enabled: false })
 
   const [areas, plates, requests] = await Promise.all([
     prisma.staffParkingArea.findMany({
-      where: { venueId: session.venueId, deletedAt: null },
+      where: { venueId: effectiveVenueId, deletedAt: null },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       select: { id: true, name: true, notes: true, isActive: true, sortOrder: true },
     }),
     prisma.staffParkingPlate.findMany({
-      where: { venueId: session.venueId, staffId: session.staffId, deletedAt: null },
+      where: { venueId: effectiveVenueId, staffId: session.staffId, deletedAt: null },
       orderBy: { createdAt: 'desc' },
       take: 50,
       include: { area: areaSelect },
     }),
     prisma.staffParkingPlateRequest.findMany({
-      where: { venueId: session.venueId, staffId: session.staffId, deletedAt: null },
+      where: { venueId: effectiveVenueId, staffId: session.staffId, deletedAt: null },
       orderBy: { createdAt: 'desc' },
       take: 50,
       include: { area: areaSelect },
@@ -100,6 +108,7 @@ export async function GET() {
       name: view.staffCarparkName,
       notes: view.staffCarparkNotes,
     },
+    sharedFrom: ftpSharedFrom(ctx),
   })
 }
 
@@ -107,8 +116,15 @@ export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
+  const resolved = await resolveFtpContext(session.venueId)
+  if (!resolved.ok) {
+    return NextResponse.json({ error: resolved.error }, { status: 403 })
+  }
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
+
   const settings = await prisma.ftpSettings.findUnique({
-    where: { venueId: session.venueId },
+    where: { venueId: effectiveVenueId },
   })
   if (!settings || settings.deletedAt || !settings.staffParkingEnabled) {
     return NextResponse.json({ error: 'STAFF PARKING IS NOT ENABLED' }, { status: 403 })
@@ -127,7 +143,7 @@ export async function POST(req: NextRequest) {
       : null
   if (!areaId) {
     const first = await prisma.staffParkingArea.findFirst({
-      where: { venueId: session.venueId, deletedAt: null, isActive: true },
+      where: { venueId: effectiveVenueId, deletedAt: null, isActive: true },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       select: { id: true },
     })
@@ -144,7 +160,7 @@ export async function POST(req: NextRequest) {
     where: { id: areaId },
     select: { id: true, name: true, venueId: true, isActive: true, deletedAt: true },
   })
-  if (!area || area.deletedAt || area.venueId !== session.venueId) {
+  if (!area || area.deletedAt || area.venueId !== effectiveVenueId) {
     return NextResponse.json({ error: 'PARKING AREA NOT FOUND' }, { status: 422 })
   }
   if (!area.isActive) {
@@ -153,7 +169,7 @@ export async function POST(req: NextRequest) {
 
   const [activePlates, pending, owners] = await Promise.all([
     prisma.staffParkingPlate.findMany({
-      where: { venueId: session.venueId, staffId: session.staffId, deletedAt: null },
+      where: { venueId: effectiveVenueId, staffId: session.staffId, deletedAt: null },
       select: {
         id: true,
         plate: true,
@@ -164,7 +180,7 @@ export async function POST(req: NextRequest) {
     }),
     prisma.staffParkingPlateRequest.findMany({
       where: {
-        venueId: session.venueId,
+        venueId: effectiveVenueId,
         staffId: session.staffId,
         status: 'PENDING',
         deletedAt: null,
@@ -173,7 +189,7 @@ export async function POST(req: NextRequest) {
     }),
     // Venue-wide: another staff member cannot own the same plate in any area.
     prisma.staffParkingPlate.findMany({
-      where: { venueId: session.venueId, plate, status: 'ACTIVE', deletedAt: null },
+      where: { venueId: effectiveVenueId, plate, status: 'ACTIVE', deletedAt: null },
       select: { staffId: true, plate: true },
     }),
   ])
@@ -218,7 +234,8 @@ export async function POST(req: NextRequest) {
 
   const request = await prisma.staffParkingPlateRequest.create({
     data: {
-      venueId: session.venueId,
+      // Shared operational rows are stamped at the effective venue (#424).
+      venueId: effectiveVenueId,
       staffId: session.staffId,
       staffParkingAreaId: area.id,
       plate,

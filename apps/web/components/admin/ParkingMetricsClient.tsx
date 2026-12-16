@@ -220,6 +220,22 @@ export function ParkingMetricsClient() {
   const [liveError, setLiveError] = useState('')
   const [plateQuery, setPlateQuery] = useState('')
   const [liveTypeId, setLiveTypeId] = useState<string | null>(null)
+  const [shared, setShared] = useState(false)
+  const [canEdit, setCanEdit] = useState(true)
+  const [sharedFrom, setSharedFrom] = useState<{ venueId: string; venueName: string } | null>(null)
+
+  const applyFlags = useCallback(
+    (body: {
+      shared?: boolean
+      canEdit?: boolean
+      sharedFrom?: { venueId: string; venueName: string } | null
+    }) => {
+      if (typeof body.shared === 'boolean') setShared(body.shared)
+      if (typeof body.canEdit === 'boolean') setCanEdit(body.canEdit)
+      if (body.sharedFrom !== undefined) setSharedFrom(body.sharedFrom)
+    },
+    [],
+  )
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -233,13 +249,14 @@ export function ParkingMetricsClient() {
         setError(body.error || 'COULD NOT LOAD PARKING METRICS')
         return
       }
+      applyFlags(body)
       setData(body as MetricsResponse)
     } catch {
       setError('COULD NOT CONNECT — TRY AGAIN')
     } finally {
       setLoading(false)
     }
-  }, [range])
+  }, [range, applyFlags])
 
   useEffect(() => {
     void load()
@@ -254,6 +271,7 @@ export function ParkingMetricsClient() {
         setLiveError(body.error || 'COULD NOT LOAD THE LIVE PARKING BOARD')
         return
       }
+      applyFlags(body)
       setLive(body as ParkingLiveBoard)
       setLiveError('')
     } catch {
@@ -261,7 +279,7 @@ export function ParkingMetricsClient() {
     } finally {
       setLiveLoading(false)
     }
-  }, [])
+  }, [applyFlags])
 
   useEffect(() => {
     if (tab === 'LIVE') void loadLive()
@@ -283,6 +301,11 @@ export function ParkingMetricsClient() {
     ? filterLiveBoardTypes(live.types, { query: plateQuery, typeId: liveTypeId })
     : []
   const searching = plateQuery.trim() !== ''
+  const readOnly = shared || canEdit === false
+  const sharedBanner =
+    readOnly && sharedFrom?.venueName
+      ? `SHARED FROM ${sharedFrom.venueName} - MANAGE FREE THE PARKING IN ${sharedFrom.venueName}`
+      : null
 
   return (
     <div className="space-y-4">
@@ -302,6 +325,15 @@ export function ParkingMetricsClient() {
           FTP SETTINGS →
         </a>
       </div>
+
+      {sharedBanner && (
+        <div
+          data-testid="parking-metrics-shared-banner"
+          className="border border-warning/50 bg-warning/10 px-3 py-2 font-mono text-xs uppercase text-warning"
+        >
+          {sharedBanner}
+        </div>
+      )}
 
       <div className="flex border border-grey-mid">
         {(

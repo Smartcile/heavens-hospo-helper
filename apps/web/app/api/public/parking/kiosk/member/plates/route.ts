@@ -35,6 +35,7 @@ export async function POST(req: NextRequest) {
 
   const access = await resolveKioskAccess({ venueId: credential.venueId })
   if (!access.ok) return noStore({ error: access.error }, access.status)
+  const effectiveVenueId = access.effectiveVenueId ?? access.venueId
 
   const action = typeof body.action === 'string' ? body.action : ''
   if (action !== 'SET_DEFAULT' && action !== 'REMOVE') {
@@ -46,7 +47,7 @@ export async function POST(req: NextRequest) {
   const type = await prisma.ftpParkingType.findFirst({
     where: {
       id: credential.typeId,
-      venueId: credential.venueId,
+      venueId: effectiveVenueId,
       isActive: true,
       deletedAt: null,
     },
@@ -57,7 +58,7 @@ export async function POST(req: NextRequest) {
   const member = await prisma.member.findFirst({
     where: {
       id: credential.memberId,
-      venueId: credential.venueId,
+      venueId: effectiveVenueId,
       parkingTypeId: type.id,
       isActive: true,
       deletedAt: null,
@@ -82,7 +83,7 @@ export async function POST(req: NextRequest) {
   }
 
   const result = await applyMemberPlateAction({
-    venueId: credential.venueId,
+    venueId: effectiveVenueId,
     memberId: member.id,
     plateId,
     action: action as MemberPlateAction,

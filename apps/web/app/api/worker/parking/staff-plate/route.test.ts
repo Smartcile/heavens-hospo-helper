@@ -5,6 +5,7 @@ const { getWorkerSession, prisma } = vi.hoisted(() => ({
   getWorkerSession: vi.fn(),
   prisma: {
     ftpSettings: { findUnique: vi.fn() },
+    venue: { findFirst: vi.fn() },
     staffParkingArea: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn() },
     staffParkingPlate: { findMany: vi.fn() },
     staffParkingPlateRequest: { findMany: vi.fn(), create: vi.fn() },
@@ -37,6 +38,16 @@ function post(body: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks()
   getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'v1', role: 'STAFF' })
+  prisma.venue.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+    id: where.id,
+    name: 'VENUE ONE',
+    timezone: 'Pacific/Auckland',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: false,
+    sharingScopes: null,
+    sharedFtpVenueId: null,
+  }))
   prisma.ftpSettings.findUnique.mockResolvedValue(SETTINGS)
   prisma.staffParkingArea.findMany.mockResolvedValue([
     { id: 'a1', name: 'BACK LOT', notes: null, isActive: true, sortOrder: 0 },
@@ -192,6 +203,64 @@ describe('POST /api/worker/parking/staff-plate', () => {
     const res = await POST(post({ licensePlate: 'ABC123', staffParkingAreaId: 'a1' }))
     expect(res.status).toBe(422)
     expect((await res.json()).error).toContain('NOT ACTIVE')
+  })
+
+  it('reads and writes a shared receiver at the source venue and returns sharedFrom (#424)', async () => {
+    getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'REC', role: 'STAFF' })
+    prisma.venue.findFirst.mockResolvedValue({
+      id: 'REC',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+      sharedFtpVenueId: 'SRC',
+      sharedFtpVenue: {
+        id: 'SRC',
+        name: 'SOURCE VENUE',
+        timezone: 'Pacific/Auckland',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: { ftp: true },
+        sharedFtpVenueId: null,
+      },
+    })
+    prisma.staffParkingArea.findUnique.mockResolvedValue({ ...AREA, venueId: 'SRC' })
+    prisma.staffParkingArea.findFirst.mockResolvedValue({ id: 'a1' })
+
+    const body = await (await GET()).json()
+    expect(body.sharedFrom).toEqual({ venueId: 'SRC', venueName: 'SOURCE VENUE' })
+    expect(prisma.ftpSettings.findUnique).toHaveBeenCalledWith({ where: { venueId: 'SRC' } })
+    expect(prisma.staffParkingArea.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: 'SRC', deletedAt: null } }),
+    )
+
+    const res = await POST(post({ licensePlate: 'ABC123', staffParkingAreaId: 'a1' }))
+    expect(res.status).toBe(200)
+    expect(prisma.staffParkingPlateRequest.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ venueId: 'SRC', staffId: 's1', plate: 'ABC123' }),
+    })
+  })
+
+  it('fails closed when the shared link is broken (#424)', async () => {
+    getWorkerSession.mockResolvedValue({ staffId: 's1', venueId: 'REC', role: 'STAFF' })
+    prisma.venue.findFirst.mockResolvedValue({
+      id: 'REC',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: false,
+      sharingScopes: null,
+      sharedFtpVenueId: 'SRC',
+      sharedFtpVenue: null,
+    })
+    expect(await (await GET()).json()).toEqual({ enabled: false })
+    const res = await POST(post({ licensePlate: 'ABC123' }))
+    expect(res.status).toBe(403)
+    expect(prisma.staffParkingPlateRequest.create).not.toHaveBeenCalled()
   })
 
   it('rejects a cross-venue area', async () => {

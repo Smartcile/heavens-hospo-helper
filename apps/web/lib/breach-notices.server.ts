@@ -5,6 +5,7 @@
 
 import { prisma, type BreachNotice } from '@hospo-ops/db'
 import { staffVenueIsLive } from '@/lib/staff-venues.server'
+import { resolveFtpContext } from '@/lib/ftp-source.server'
 import { normalisePlate } from './parking'
 import { PLATE_REASON_MAX, plateSubmissionError } from './staff-parking'
 import {
@@ -67,9 +68,16 @@ export async function autoFileBreachPlateRequest(input: {
     const plate = normalisePlate(input.plate)
     if (!plate) return false
 
+    // #424: staff parking plates are shared with the FTP source. Resolve the
+    // effective venue first; a broken share fails closed without writing any
+    // consumer-venue rows.
+    const resolved = await resolveFtpContext(input.venueId)
+    if (!resolved.ok) return false
+    const effectiveVenueId = resolved.context.effectiveVenueId
+
     const [plates, pending, otherOwners, firstArea] = await Promise.all([
       prisma.staffParkingPlate.findMany({
-        where: { venueId: input.venueId, staffId: input.staffId, deletedAt: null },
+        where: { venueId: effectiveVenueId, staffId: input.staffId, deletedAt: null },
         select: {
           id: true,
           plate: true,
@@ -79,7 +87,12 @@ export async function autoFileBreachPlateRequest(input: {
         },
       }),
       prisma.staffParkingPlateRequest.findMany({
-        where: { venueId: input.venueId, staffId: input.staffId, status: 'PENDING', deletedAt: null },
+        where: {
+          venueId: effectiveVenueId,
+          staffId: input.staffId,
+          status: 'PENDING',
+          deletedAt: null,
+        },
         select: {
           plate: true,
           staffParkingAreaId: true,
@@ -88,7 +101,7 @@ export async function autoFileBreachPlateRequest(input: {
       }),
       prisma.staffParkingPlate.findMany({
         where: {
-          venueId: input.venueId,
+          venueId: effectiveVenueId,
           plate,
           status: 'ACTIVE',
           staffId: { not: input.staffId },
@@ -98,7 +111,7 @@ export async function autoFileBreachPlateRequest(input: {
       }),
       // One area per plate: file the request into the venue's first active area.
       prisma.staffParkingArea.findFirst({
-        where: { venueId: input.venueId, deletedAt: null, isActive: true },
+        where: { venueId: effectiveVenueId, deletedAt: null, isActive: true },
         orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
         select: { id: true },
       }),
@@ -108,7 +121,7 @@ export async function autoFileBreachPlateRequest(input: {
     // area would break the one-area-per-plate rule.
     if (!firstArea) {
       console.warn(
-        `[breach-notices] no active staff parking area for venue ${input.venueId}; plate request not filed`,
+        `[breach-notices] no active staff parking area for venue ${effectiveVenueId}; plate request not filed`,
       )
       return false
     }
@@ -142,7 +155,7 @@ export async function autoFileBreachPlateRequest(input: {
 
     await prisma.staffParkingPlateRequest.create({
       data: {
-        venueId: input.venueId,
+        venueId: effectiveVenueId,
         staffId: input.staffId,
         staffParkingAreaId: firstArea.id,
         plate,

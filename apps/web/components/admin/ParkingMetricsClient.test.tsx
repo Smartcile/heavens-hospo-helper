@@ -227,6 +227,30 @@ describe('ParkingMetricsClient', () => {
     ).toBeInTheDocument()
   })
 
+  it('shows the shared-from banner for a shared receiver metrics response (#424)', async () => {
+    fetchMock.mockImplementation((url: string) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () =>
+          String(url) === '/api/admin/parking/live'
+            ? LIVE
+            : {
+                metrics: METRICS,
+                range: RANGE,
+                shared: true,
+                canEdit: false,
+                sharedFrom: { venueId: 'SRC', venueName: 'SOURCE VENUE' },
+              },
+      } as Response),
+    )
+    render(<ParkingMetricsClient />)
+    expect(
+      await screen.findByText('SHARED FROM SOURCE VENUE - MANAGE FREE THE PARKING IN SOURCE VENUE'),
+    ).toBeInTheDocument()
+    expect(await screen.findByText('PARKING METRICS')).toBeInTheDocument()
+  })
+
   it('stops polling when the tab is hidden', async () => {
     vi.useFakeTimers()
     render(<ParkingMetricsClient />)

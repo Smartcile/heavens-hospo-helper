@@ -237,7 +237,16 @@ function PinValue({ label, value, set }: { label: string; value: string | null; 
   )
 }
 
-export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: string }) {
+export function FtpFourHourPanel({
+  venueId,
+  role,
+  readOnly: readOnlyProp = false,
+}: {
+  venueId: string
+  role: string
+  /** #424: shared receiver — enforced by the API response too. */
+  readOnly?: boolean
+}) {
   const [tab, setTab] = useState<PanelTab>('types')
   const [types, setTypes] = useState<FtpType[]>([])
   const [claims, setClaims] = useState<FtpClaim[]>([])
@@ -246,6 +255,15 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [shared, setShared] = useState(false)
+  const [canEdit, setCanEdit] = useState(true)
+  const [sharedFrom, setSharedFrom] = useState<{ venueId: string; venueName: string } | null>(null)
+
+  const readOnly = readOnlyProp || shared || canEdit === false
+  const sharedBanner =
+    readOnly && sharedFrom?.venueName
+      ? `SHARED FROM ${sharedFrom.venueName} - MANAGE FREE THE PARKING IN ${sharedFrom.venueName}`
+      : null
 
   const [typeForm, setTypeForm] = useState<TypeForm>(EMPTY_TYPE)
   const [editingType, setEditingType] = useState<string | null>(null)
@@ -291,6 +309,9 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
       const body = await res.json()
       setTypes(body.types ?? [])
       setTimezone(body.timezone || 'Pacific/Auckland')
+      if (typeof body.shared === 'boolean') setShared(body.shared)
+      if (typeof body.canEdit === 'boolean') setCanEdit(body.canEdit)
+      if (body.sharedFrom !== undefined) setSharedFrom(body.sharedFrom)
       setError('')
     } catch {
       setError('COULD NOT LOAD PARKING TYPES')
@@ -318,6 +339,9 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
       setClaims(body.claims ?? [])
       setClaimTotal(body.total ?? 0)
       setTimezone(body.timezone || 'Pacific/Auckland')
+      if (typeof body.shared === 'boolean') setShared(body.shared)
+      if (typeof body.canEdit === 'boolean') setCanEdit(body.canEdit)
+      if (body.sharedFrom !== undefined) setSharedFrom(body.sharedFrom)
       setSelected(new Set())
       setNoteDraft(
         Object.fromEntries((body.claims ?? []).map((c: FtpClaim) => [c.id, c.note ?? ''])),
@@ -355,6 +379,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
   // ----- types -----
 
   function openNewType() {
+    if (readOnly) return
     setEditingType(null)
     setTypeForm(EMPTY_TYPE)
     setTypeOpen(true)
@@ -367,6 +392,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
   }
 
   function openEditType(type: FtpType) {
+    if (readOnly) return
     setEditingType(type.id)
     setTypeForm(typeFormFrom(type))
     setTypeOpen(true)
@@ -386,6 +412,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     (typeForm.adminPin.trim().length > 0 || Boolean(editingTypeRow?.adminPinSet))
 
   async function saveType() {
+    if (readOnly) return
     if (typeForm.plateRemovalRequiresPin && !plateRemovalPinReady) {
       setMessage('')
       setError('SET AN ADMIN PIN BEFORE REQUIRING IT FOR PLATE REMOVAL')
@@ -459,6 +486,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
   }
 
   async function deleteType(type: FtpType) {
+    if (readOnly) return
     if (!window.confirm(`DELETE ${type.name}? CLAIMS AND MEMBERS ARE KEPT.`)) return
     setBusy(type.id)
     setError('')
@@ -489,6 +517,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
     pin: string,
     label: string,
   ) {
+    if (readOnly) return
     const wanted = pin.trim()
     if (!wanted) {
       setMessage('')
@@ -527,6 +556,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
   }
 
   async function revealPins(type: FtpType) {
+    if (readOnly) return
     setBusy(`${type.id}-reveal`)
     setError('')
     try {
@@ -563,6 +593,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
   // ----- plate log -----
 
   async function saveNote(claim: FtpClaim) {
+    if (readOnly) return
     const note = noteDraft[claim.id] ?? ''
     setBusy(`${claim.id}-note`)
     try {
@@ -628,6 +659,14 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
 
   return (
     <div className="space-y-3" id="ftp-four-hour-panel">
+      {sharedBanner && (
+        <div
+          data-testid="ftp-four-hour-shared-banner"
+          className="border border-warning/50 bg-warning/10 px-3 py-2 font-mono text-xs uppercase text-warning"
+        >
+          {sharedBanner}
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
         {(
           [
@@ -660,7 +699,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
               TYPE ASKS FOR ONE EVENT PIN INSTEAD. EACH TYPE HAS ITS OWN VPERMIT CLAIM URL,
               PLATE LOG, OPTIONAL DATE WINDOW AND SLOT POOL.
             </p>
-            <Button size="sm" onClick={openNewType}>
+            <Button size="sm" onClick={openNewType} disabled={readOnly}>
               + ADD PARKING TYPE
             </Button>
           </div>
@@ -1290,7 +1329,12 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                 </div>
               )}
               <div className="flex flex-wrap gap-2 border-t border-grey-mid pt-3">
-                <Button size="sm" onClick={() => void saveType()} loading={busy === 'type-save'}>
+                <Button
+                  size="sm"
+                  onClick={() => void saveType()}
+                  loading={busy === 'type-save'}
+                  disabled={readOnly}
+                >
                   SAVE TYPE
                 </Button>
                 <Button
@@ -1440,7 +1484,12 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                     </p>
                   )}
                   <div className="flex flex-wrap gap-2">
-                    <Button size="sm" variant="ghost" onClick={() => openEditType(type)}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => openEditType(type)}
+                      disabled={readOnly}
+                    >
                       EDIT
                     </Button>
                     {role === 'ADMIN' && (
@@ -1449,11 +1498,17 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                         variant="ghost"
                         onClick={() => void revealPins(type)}
                         loading={busy === `${type.id}-reveal`}
+                        disabled={readOnly}
                       >
                         REVEAL PINS
                       </Button>
                     )}
-                    <Button size="sm" variant="danger" onClick={() => void deleteType(type)}>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => void deleteType(type)}
+                      disabled={readOnly}
+                    >
                       DELETE
                     </Button>
                   </div>
@@ -1659,7 +1714,8 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                                 [claim.id]: e.target.value,
                               }))
                             }
-                            className="w-40 border border-grey-mid bg-black px-2 py-1 font-mono text-2xs text-white outline-none focus:border-white"
+                            disabled={readOnly}
+                            className="w-40 border border-grey-mid bg-black px-2 py-1 font-mono text-2xs text-white outline-none focus:border-white disabled:opacity-40"
                             placeholder="NOTE"
                           />
                           <Button
@@ -1667,6 +1723,7 @@ export function FtpFourHourPanel({ venueId, role }: { venueId: string; role: str
                             variant="ghost"
                             onClick={() => void saveNote(claim)}
                             loading={busy === `${claim.id}-note`}
+                            disabled={readOnly}
                           >
                             SAVE
                           </Button>

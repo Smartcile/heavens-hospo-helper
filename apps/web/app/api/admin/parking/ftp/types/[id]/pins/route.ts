@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 import { decryptSecret } from '@/lib/secret-encryption.server'
 
 // Reveal a parking type's stored PINs (admin PIN, event PIN, customer-entry
@@ -22,8 +23,20 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  // Pin reveal is blocked on a shared receiver even for ADMIN (#424).
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) {
+    return NextResponse.json(
+      { error: readOnly.error },
+      { status: readOnly.status, headers: NO_STORE },
+    )
+  }
+  const effectiveVenueId = resolved.context.effectiveVenueId
+
   const row = await prisma.ftpParkingType.findFirst({
-    where: { id: params.id, venueId: scoped.venueId, deletedAt: null },
+    where: { id: params.id, venueId: effectiveVenueId, deletedAt: null },
     select: {
       adminPinEncrypted: true,
       kioskPinEncrypted: true,

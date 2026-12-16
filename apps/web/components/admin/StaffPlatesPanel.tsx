@@ -55,6 +55,10 @@ interface StaffPlatesData {
   plates: StaffPlate[]
   counts: { pending: number; toEnter: number; active: number }
   timezone: string
+  /** #424: shared receiver flags + source label. */
+  shared?: boolean
+  canEdit?: boolean
+  sharedFrom?: { venueId: string; venueName: string } | null
 }
 
 interface AreaForm {
@@ -110,7 +114,14 @@ function groupByArea<T extends { id: string; area?: AreaRef | null }>(
 
 type PanelTab = 'approve' | 'enter' | 'all'
 
-export function StaffPlatesPanel({ venueId }: { venueId: string }) {
+export function StaffPlatesPanel({
+  venueId,
+  readOnly: readOnlyProp = false,
+}: {
+  venueId: string
+  /** #424: shared receiver — owner-only admin writes are disabled. */
+  readOnly?: boolean
+}) {
   const [data, setData] = useState<StaffPlatesData | null>(null)
   const [areas, setAreas] = useState<StaffArea[]>([])
   const [loading, setLoading] = useState(true)
@@ -124,6 +135,14 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
   const [deleteAreaId, setDeleteAreaId] = useState<string | null>(null)
   const [movePlateId, setMovePlateId] = useState<string | null>(null)
   const [moveTarget, setMoveTarget] = useState('')
+
+  const readOnly =
+    readOnlyProp || data?.shared === true || data?.canEdit === false
+  const sharedName = data?.sharedFrom?.venueName ?? null
+  const sharedBanner =
+    readOnly && sharedName
+      ? `SHARED FROM ${sharedName} - MANAGE FREE THE PARKING IN ${sharedName}`
+      : null
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -153,6 +172,7 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
   }, [load])
 
   async function review(id: string, action: 'APPROVE' | 'REJECT') {
+    if (readOnly) return
     setBusy(id)
     setError('')
     setMessage('')
@@ -177,6 +197,7 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
   }
 
   async function toggleEntered(plate: StaffPlate) {
+    if (readOnly) return
     setBusy(plate.id)
     setError('')
     setMessage('')
@@ -200,7 +221,7 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
   }
 
   async function saveArea() {
-    if (!areaForm) return
+    if (readOnly || !areaForm) return
     setBusy('area')
     setError('')
     setMessage('')
@@ -237,6 +258,7 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
   }
 
   async function deleteArea(id: string) {
+    if (readOnly) return
     setBusy('area')
     setError('')
     setMessage('')
@@ -258,7 +280,7 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
   }
 
   async function movePlate(id: string) {
-    if (!moveTarget) return
+    if (readOnly || !moveTarget) return
     setBusy(id)
     setError('')
     setMessage('')
@@ -300,6 +322,7 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
   function renderMove(plate: StaffPlate) {
     // Retired rows keep their historical area.
     if (plate.status !== 'ACTIVE') return null
+    if (readOnly) return null
     if (movePlateId !== plate.id) {
       const hasOther = moveOptions.some((area) => area.id !== plate.area?.id)
       if (!hasOther) return null
@@ -361,6 +384,14 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
 
   return (
     <div className="space-y-3" id="staff-plates-panel">
+      {sharedBanner && (
+        <div
+          data-testid="staff-plates-shared-banner"
+          className="border border-warning/50 bg-warning/10 px-3 py-2 font-mono text-xs uppercase text-warning"
+        >
+          {sharedBanner}
+        </div>
+      )}
       <div className="flex items-center gap-2 flex-wrap">
         <h3 className="font-mono text-xs uppercase tracking-wider text-grey-light">
           STAFF NUMBER PLATES
@@ -381,12 +412,13 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
           </h4>
           <button
             type="button"
+            disabled={readOnly}
             onClick={() => {
               setAreaForm({ ...EMPTY_AREA_FORM })
               setError('')
               setMessage('')
             }}
-            className="border border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-white hover:border-white"
+            className="border border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-white hover:border-white disabled:opacity-40"
           >
             + ADD AREA
           </button>
@@ -425,6 +457,7 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
                   <div className="flex shrink-0 items-center gap-2">
                     <button
                       type="button"
+                      disabled={readOnly}
                       onClick={() => {
                         setAreaForm({
                           id: area.id,
@@ -436,7 +469,7 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
                         setError('')
                         setMessage('')
                       }}
-                      className="border border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-white hover:border-white"
+                      className="border border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-white hover:border-white disabled:opacity-40"
                     >
                       EDIT
                     </button>
@@ -461,8 +494,9 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
                     ) : (
                       <button
                         type="button"
+                        disabled={readOnly}
                         onClick={() => setDeleteAreaId(area.id)}
-                        className="border border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-danger hover:border-danger"
+                        className="border border-grey-mid px-2 py-1 font-mono text-2xs uppercase text-danger hover:border-danger disabled:opacity-40"
                       >
                         DELETE
                       </button>
@@ -481,11 +515,12 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
             </p>
             <input
               value={areaForm.name}
+              disabled={readOnly}
               onChange={(e) =>
                 setAreaForm((current) => (current ? { ...current, name: e.target.value } : current))
               }
               placeholder="BACK LOT"
-              className="w-full border border-grey-mid bg-black px-2 py-1.5 font-mono text-xs text-white outline-none focus:border-white"
+              className="w-full border border-grey-mid bg-black px-2 py-1.5 font-mono text-xs text-white outline-none focus:border-white disabled:opacity-40"
             />
             <input
               value={areaForm.notes}
@@ -528,7 +563,7 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
             <div className="flex gap-2">
               <button
                 type="button"
-                disabled={busy === 'area' || !areaForm.name.trim()}
+                disabled={readOnly || busy === 'area' || !areaForm.name.trim()}
                 onClick={() => void saveArea()}
                 className="border border-white bg-white px-3 py-1.5 font-mono text-2xs font-bold uppercase text-black disabled:opacity-40"
               >
@@ -619,17 +654,18 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
                         )}
                         <input
                           value={notes[row.id] ?? ''}
+                          disabled={readOnly}
                           onChange={(e) =>
                             setNotes((current) => ({ ...current, [row.id]: e.target.value }))
                           }
                           placeholder="NOTE (OPTIONAL)"
-                          className="w-full border border-grey-mid bg-black px-2 py-1.5 font-mono text-xs text-white outline-none focus:border-white"
+                          className="w-full border border-grey-mid bg-black px-2 py-1.5 font-mono text-xs text-white outline-none focus:border-white disabled:opacity-40"
                         />
                         <div className="grid grid-cols-2 gap-2">
                           <button
                             type="button"
                             onClick={() => void review(row.id, 'APPROVE')}
-                            disabled={busy === row.id}
+                            disabled={readOnly || busy === row.id}
                             className="border border-success py-2 font-mono text-xs font-bold uppercase text-success disabled:opacity-40"
                           >
                             APPROVE
@@ -637,7 +673,7 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
                           <button
                             type="button"
                             onClick={() => void review(row.id, 'REJECT')}
-                            disabled={busy === row.id}
+                            disabled={readOnly || busy === row.id}
                             className="border border-danger py-2 font-mono text-xs font-bold uppercase text-danger disabled:opacity-40"
                           >
                             REJECT
@@ -673,8 +709,8 @@ export function StaffPlatesPanel({ venueId }: { venueId: string }) {
                               type="checkbox"
                               checked={plate.enteredInSystem}
                               onChange={() => void toggleEntered(plate)}
-                              disabled={busy === plate.id || plate.status !== 'ACTIVE'}
-                              className="h-5 w-5 accent-white"
+                              disabled={readOnly || busy === plate.id || plate.status !== 'ACTIVE'}
+                              className="h-5 w-5 accent-white disabled:opacity-40"
                               aria-label={`ENTERED ${plate.plate}`}
                             />
                             <span className="min-w-0 flex-1">

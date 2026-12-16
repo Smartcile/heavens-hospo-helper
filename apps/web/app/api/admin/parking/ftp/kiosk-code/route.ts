@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { ftpReadOnlyError, resolveFtpContext } from '@/lib/ftp-source.server'
 import { kioskCodeError, normaliseKioskCode } from '@/lib/parking-kiosk'
 import { generateKioskCode, hashKioskCode, kioskCodeHint } from '@/lib/parking-kiosk.server'
 import { decryptSecret, encryptSecret } from '@/lib/secret-encryption.server'
@@ -30,6 +31,12 @@ export async function POST(req: NextRequest) {
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) return NextResponse.json({ error: readOnly.error }, { status: readOnly.status })
+  const effectiveVenueId = resolved.context.effectiveVenueId
+
   const wanted = typeof body.code === 'string' ? body.code.trim() : ''
   const generate = body.generate === true
   if (!wanted && !generate) {
@@ -48,8 +55,8 @@ export async function POST(req: NextRequest) {
   }
 
   await prisma.ftpSettings.upsert({
-    where: { venueId: scoped.venueId },
-    create: { venueId: scoped.venueId, ...data },
+    where: { venueId: effectiveVenueId },
+    create: { venueId: effectiveVenueId, ...data },
     update: data,
   })
 
@@ -66,8 +73,20 @@ export async function GET(req: NextRequest) {
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  // Reveal endpoints are blocked for a shared receiver even for ADMIN (#424).
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) {
+    return NextResponse.json(
+      { error: readOnly.error },
+      { status: readOnly.status, headers: NO_STORE },
+    )
+  }
+  const effectiveVenueId = resolved.context.effectiveVenueId
+
   const row = await prisma.ftpSettings.findFirst({
-    where: { venueId: scoped.venueId, deletedAt: null },
+    where: { venueId: effectiveVenueId, deletedAt: null },
     select: { kioskCodeEncrypted: true, kioskCodeHash: true },
   })
   const code = decryptSecret(row?.kioskCodeEncrypted)

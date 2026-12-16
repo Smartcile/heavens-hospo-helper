@@ -6,6 +6,7 @@ import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { ftpClaimWhere } from '@/lib/ftp-claims.server'
 import { ftpClaimAdminView } from '@/lib/ftp-admin-views'
+import { ftpContextFlags, resolveFtpContext } from '@/lib/ftp-source.server'
 
 // Admin plate log for the 4-hour claim flow. The rows are the evidence trail
 // when an infringement needs following up.
@@ -24,13 +25,18 @@ export async function GET(req: NextRequest) {
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
+
   const sp = req.nextUrl.searchParams
   const limitRaw = Number(sp.get('limit') ?? 100)
   const limit = Number.isFinite(limitRaw) ? Math.min(500, Math.max(1, Math.round(limitRaw))) : 100
   const offsetRaw = Number(sp.get('offset') ?? 0)
   const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.round(offsetRaw)) : 0
 
-  const where = ftpClaimWhere(scoped.venueId, {
+  const where = ftpClaimWhere(effectiveVenueId, {
     typeId: sp.get('typeId'),
     status: sp.get('status'),
     from: dateParam(sp.get('from')),
@@ -46,14 +52,15 @@ export async function GET(req: NextRequest) {
       skip: offset,
     }),
     prisma.ftpClaim.count({ where }),
-    prisma.venue.findUnique({ where: { id: scoped.venueId }, select: { timezone: true } }),
+    prisma.venue.findUnique({ where: { id: effectiveVenueId }, select: { timezone: true } }),
   ])
 
   return NextResponse.json({
-    claims: claims.map(ftpClaimAdminView),
+    claims: claims.map((row) => ftpClaimAdminView(row, { redactSecrets: ctx.shared })),
     total,
     limit,
     offset,
-    timezone: venue?.timezone || 'Pacific/Auckland',
+    timezone: venue?.timezone || ctx.timezone,
+    ...ftpContextFlags(ctx),
   })
 }

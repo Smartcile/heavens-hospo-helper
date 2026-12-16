@@ -101,6 +101,7 @@ describe('/api/admin/venue-shares', () => {
           woo: true,
           ivvy: true,
           swiftpos: false,
+          ftp: false,
           location: false,
         },
       },
@@ -151,6 +152,7 @@ describe('/api/admin/venue-shares', () => {
           woo: true,
           ivvy: true,
           swiftpos: false,
+          ftp: false,
           location: false,
         },
       },
@@ -167,6 +169,19 @@ describe('/api/admin/venue-shares', () => {
     })
     expect(recordVenueShareEvent).not.toHaveBeenCalledWith(
       expect.objectContaining({ scope: 'MASTER' }),
+    )
+  })
+
+  it('turning the FTP scope on saves scopes including ftp and audits FTP ON (#424)', async () => {
+    prisma.venue.findUnique.mockResolvedValue({ sharingEnabled: true, sharingScopes: null })
+    const res = await PUT(req('PUT', { venueId: 'v1', scopes: { ftp: true } }) as NextRequest)
+    expect(res.status).toBe(200)
+    const data = prisma.venue.update.mock.calls[0]?.[0]?.data as {
+      sharingScopes?: Record<string, boolean>
+    }
+    expect(data.sharingScopes).toMatchObject({ ftp: true, swiftpos: false, location: false })
+    expect(recordVenueShareEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'FTP', action: 'SCOPE', reason: 'FTP ON' }),
     )
   })
 

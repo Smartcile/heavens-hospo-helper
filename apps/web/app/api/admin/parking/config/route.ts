@@ -15,6 +15,11 @@ import {
 } from '@/lib/parking'
 import { fetchCarparkName } from '@/lib/scan2pay.server'
 import { parkingHealthForVenue } from '@/lib/parking-health.server'
+import {
+  ftpContextFlags,
+  ftpReadOnlyError,
+  resolveFtpContext,
+} from '@/lib/ftp-source.server'
 
 // Per-venue Scan2Pay config. Disabled and silent by default; the worker tile
 // and cron only activate once enabled here with a valid carpark URL.
@@ -45,14 +50,20 @@ export async function GET(req: NextRequest) {
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
+
   const [config, health] = await Promise.all([
-    prisma.parkingConfig.findUnique({ where: { venueId: scoped.venueId } }),
-    parkingHealthForVenue(scoped.venueId),
+    prisma.parkingConfig.findUnique({ where: { venueId: effectiveVenueId } }),
+    parkingHealthForVenue(effectiveVenueId),
   ])
 
   return NextResponse.json({
-    config: config && !config.deletedAt ? config : emptyConfig(scoped.venueId),
+    config: config && !config.deletedAt ? config : emptyConfig(effectiveVenueId),
     health,
+    ...ftpContextFlags(ctx),
   })
 }
 
@@ -69,6 +80,13 @@ export async function PUT(req: NextRequest) {
     typeof body.venueId === 'string' ? body.venueId : undefined,
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) return NextResponse.json({ error: readOnly.error }, { status: readOnly.status })
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
 
   const enabled = body.enabled === true
   const entryUrlInput = typeof body.entryUrl === 'string' ? body.entryUrl.trim() : ''
@@ -126,12 +144,17 @@ export async function PUT(req: NextRequest) {
   }
 
   const existing = await prisma.parkingConfig.findUnique({
-    where: { venueId: scoped.venueId },
+    where: { venueId: effectiveVenueId },
     select: { id: true },
   })
   const config = existing
-    ? await prisma.parkingConfig.update({ where: { venueId: scoped.venueId }, data })
-    : await prisma.parkingConfig.create({ data: { venueId: scoped.venueId, ...data } })
+    ? await prisma.parkingConfig.update({ where: { venueId: effectiveVenueId }, data })
+    : await prisma.parkingConfig.create({ data: { venueId: effectiveVenueId, ...data } })
 
-  return NextResponse.json({ config, health: await parkingHealthForVenue(scoped.venueId), warning })
+  return NextResponse.json({
+    config,
+    health: await parkingHealthForVenue(effectiveVenueId),
+    warning,
+    ...ftpContextFlags(ctx),
+  })
 }

@@ -33,13 +33,29 @@ function formatDateTime(value: string | null, timezone: string): string {
   }).format(date)
 }
 
-export function FtpHealthPanel({ venueId }: { venueId: string }) {
+export function FtpHealthPanel({
+  venueId,
+  readOnly: readOnlyProp = false,
+}: {
+  venueId: string
+  /** #424: shared receiver — manual health checks are owner-only. */
+  readOnly?: boolean
+}) {
   const [types, setTypes] = useState<FtpHealthType[]>([])
   const [timezone, setTimezone] = useState('Pacific/Auckland')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [shared, setShared] = useState(false)
+  const [canEdit, setCanEdit] = useState(true)
+  const [sharedFrom, setSharedFrom] = useState<{ venueId: string; venueName: string } | null>(null)
+
+  const readOnly = readOnlyProp || shared || canEdit === false
+  const sharedBanner =
+    readOnly && sharedFrom?.venueName
+      ? `SHARED FROM ${sharedFrom.venueName} - MANAGE FREE THE PARKING IN ${sharedFrom.venueName}`
+      : null
 
   const load = useCallback(async () => {
     try {
@@ -53,6 +69,9 @@ export function FtpHealthPanel({ venueId }: { venueId: string }) {
       const body = await res.json()
       setTypes(body.types ?? [])
       setTimezone(body.timezone || 'Pacific/Auckland')
+      if (typeof body.shared === 'boolean') setShared(body.shared)
+      if (typeof body.canEdit === 'boolean') setCanEdit(body.canEdit)
+      if (body.sharedFrom !== undefined) setSharedFrom(body.sharedFrom)
       setError('')
     } catch {
       setError('COULD NOT LOAD PARKING TYPES')
@@ -68,6 +87,7 @@ export function FtpHealthPanel({ venueId }: { venueId: string }) {
   }, [load])
 
   async function runHealth(typeId: string | null, mode: 'BROWSER' | 'FULL') {
+    if (readOnly) return
     if (mode === 'FULL' && !window.confirm('FULL CHECK USES ONE REAL PARKING SLOT. CONTINUE?')) {
       return
     }
@@ -110,6 +130,14 @@ export function FtpHealthPanel({ venueId }: { venueId: string }) {
 
   return (
     <div className="space-y-3" id="ftp-health-panel">
+      {sharedBanner && (
+        <div
+          data-testid="ftp-health-shared-banner"
+          className="border border-warning/50 bg-warning/10 px-3 py-2 font-mono text-xs uppercase text-warning"
+        >
+          {sharedBanner}
+        </div>
+      )}
       <p className="font-mono text-xs text-grey-light">
         BROWSER CHECKS LOAD THE CLAIM PAGE (NO SLOT). FULL CHECKS SUBMIT A REAL TEST CLAIM AND
         USE ONE SLOT. THE CLAIM PIPELINE RUNS EVERY 5 MINUTES AND CHECKS THE APP&apos;S OWN CLAIM
@@ -121,6 +149,7 @@ export function FtpHealthPanel({ venueId }: { venueId: string }) {
           variant="ghost"
           onClick={() => void runHealth(null, 'BROWSER')}
           loading={busy === 'health-all-BROWSER'}
+          disabled={readOnly}
         >
           CHECK ALL (BROWSER)
         </Button>
@@ -129,6 +158,7 @@ export function FtpHealthPanel({ venueId }: { venueId: string }) {
           variant="danger"
           onClick={() => void runHealth(null, 'FULL')}
           loading={busy === 'health-all-FULL'}
+          disabled={readOnly}
         >
           CHECK ALL (FULL — USES SLOTS)
         </Button>
@@ -181,6 +211,7 @@ export function FtpHealthPanel({ venueId }: { venueId: string }) {
                   variant="ghost"
                   onClick={() => void runHealth(type.id, 'BROWSER')}
                   loading={busy === `health-${type.id}-BROWSER`}
+                  disabled={readOnly}
                 >
                   BROWSER CHECK
                 </Button>
@@ -189,6 +220,7 @@ export function FtpHealthPanel({ venueId }: { venueId: string }) {
                   variant="danger"
                   onClick={() => void runHealth(type.id, 'FULL')}
                   loading={busy === `health-${type.id}-FULL`}
+                  disabled={readOnly}
                 >
                   FULL CHECK (USES A SLOT)
                 </Button>

@@ -82,23 +82,28 @@ export function normaliseFtpInput(body: Record<string, unknown>): NormaliseFtpRe
   }
 }
 
-export function ftpSettingsView(row: {
-  contactEmail?: string | null
-  kioskEnabled?: boolean | null
-  kioskRequireCode?: boolean | null
-  kioskCodeHint?: string | null
-  kioskAutoResetSeconds?: number | null
-  customerEntryEnabled?: boolean | null
-  customerEntryLabel?: string | null
-  staffParkingEnabled?: boolean | null
-  staffCarparkName?: string | null
-  staffCarparkNotes?: string | null
-} | null) {
+export function ftpSettingsView(
+  row: {
+    contactEmail?: string | null
+    kioskEnabled?: boolean | null
+    kioskRequireCode?: boolean | null
+    kioskCodeHint?: string | null
+    kioskAutoResetSeconds?: number | null
+    customerEntryEnabled?: boolean | null
+    customerEntryLabel?: string | null
+    staffParkingEnabled?: boolean | null
+    staffCarparkName?: string | null
+    staffCarparkNotes?: string | null
+  } | null,
+  options: { redactSecrets?: boolean } = {},
+) {
   return {
     contactEmail: row?.contactEmail ?? null,
     kioskEnabled: Boolean(row?.kioskEnabled),
     kioskRequireCode: row?.kioskRequireCode === true,
-    kioskCodeHint: row?.kioskCodeHint ?? null,
+    // A shared receiver must never see even the last-two hint of the source
+    // kiosk code (#424).
+    kioskCodeHint: options.redactSecrets ? null : (row?.kioskCodeHint ?? null),
     kioskAutoResetSeconds: clampKioskResetSeconds(row?.kioskAutoResetSeconds),
     customerEntryEnabled: Boolean(row?.customerEntryEnabled),
     customerEntryLabel: row?.customerEntryLabel ?? DEFAULT_CUSTOMER_ENTRY_LABEL,

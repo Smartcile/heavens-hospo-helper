@@ -5,6 +5,11 @@ import { prisma } from '@hospo-ops/db'
 import { guardFtpManage } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
 import { normaliseStaffAreaInput } from '@/lib/staff-parking'
+import {
+  ftpContextFlags,
+  ftpReadOnlyError,
+  resolveFtpContext,
+} from '@/lib/ftp-source.server'
 
 // Staff parking areas (#240 PR 2): named places a staff plate can belong to.
 // One area per plate; this route only manages the places themselves.
@@ -18,9 +23,14 @@ export async function GET(req: NextRequest) {
   const scoped = resolveScopedVenueId(session, req)
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const ctx = resolved.context
+  const effectiveVenueId = ctx.effectiveVenueId
+
   const [areas, plateCounts, pendingCounts] = await Promise.all([
     prisma.staffParkingArea.findMany({
-      where: { venueId: scoped.venueId, deletedAt: null },
+      where: { venueId: effectiveVenueId, deletedAt: null },
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
       select: {
         id: true,
@@ -32,12 +42,12 @@ export async function GET(req: NextRequest) {
     }),
     prisma.staffParkingPlate.groupBy({
       by: ['staffParkingAreaId'],
-      where: { venueId: scoped.venueId, deletedAt: null, status: 'ACTIVE' },
+      where: { venueId: effectiveVenueId, deletedAt: null, status: 'ACTIVE' },
       _count: { _all: true },
     }),
     prisma.staffParkingPlateRequest.groupBy({
       by: ['staffParkingAreaId'],
-      where: { venueId: scoped.venueId, deletedAt: null, status: 'PENDING' },
+      where: { venueId: effectiveVenueId, deletedAt: null, status: 'PENDING' },
       _count: { _all: true },
     }),
   ])
@@ -53,6 +63,7 @@ export async function GET(req: NextRequest) {
       plateCount: plateMap.get(area.id) ?? 0,
       pendingCount: pendingMap.get(area.id) ?? 0,
     })),
+    ...ftpContextFlags(ctx),
   })
 }
 
@@ -70,11 +81,17 @@ export async function POST(req: NextRequest) {
   )
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
+  const resolved = await resolveFtpContext(scoped.venueId)
+  if (!resolved.ok) return NextResponse.json({ error: resolved.error }, { status: resolved.status })
+  const readOnly = ftpReadOnlyError(resolved.context)
+  if (readOnly) return NextResponse.json({ error: readOnly.error }, { status: readOnly.status })
+  const effectiveVenueId = resolved.context.effectiveVenueId
+
   const parsed = normaliseStaffAreaInput(body)
   if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
 
   const existing = await prisma.staffParkingArea.findFirst({
-    where: { venueId: scoped.venueId, name: parsed.value.name },
+    where: { venueId: effectiveVenueId, name: parsed.value.name },
     select: { id: true, deletedAt: true },
   })
 
@@ -93,7 +110,7 @@ export async function POST(req: NextRequest) {
   }
 
   const area = await prisma.staffParkingArea.create({
-    data: { venueId: scoped.venueId, ...parsed.value },
+    data: { venueId: effectiveVenueId, ...parsed.value },
   })
   return NextResponse.json({ area }, { status: 201 })
 }

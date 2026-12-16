@@ -155,11 +155,12 @@ evaluate the app immediately. On an existing install with real venues it is crea
 
 Venues can opt into sharing via **Settings → SHARING**. That page is the control surface: a master
 **SHARING ENABLED** gate plus per-scope switches (**STAFF / PRODUCTS / ROOMS / WOO / IVVY /
-SWIFTPOS / LOCATION**), every outgoing and incoming share (venue, item count, status, last action)
-with **REVOKE** / **MUTE**, and an append-only audit of grants, revokes and mutes. The **SWIFTPOS**
-and **LOCATION** scopes default **OFF** when a venue has never saved scope switches (the five
-original scopes keep the legacy default ON), so an upgraded venue never starts sharing its POS
-connection or coordinates by accident. When enabled:
+SWIFTPOS / FREE THE PARKING / LOCATION**), every outgoing and incoming share (venue, item count,
+status, last action) with **REVOKE** / **MUTE** / **DETACH**, and an append-only audit of grants,
+revokes and mutes. The **SWIFTPOS**, **FREE THE PARKING** and **LOCATION** scopes default **OFF**
+when a venue has never saved scope switches (the five original scopes keep the legacy default ON),
+so an upgraded venue never starts sharing its POS connection, parking setup or coordinates by
+accident. When enabled:
 
 - **Staff** can be assigned to multiple venues (**Team → STAFF → Edit → SHARED VENUES**; for
   operational staff both venues need the master gate on and the home venue must enable the
@@ -215,6 +216,21 @@ connection or coordinates by accident. When enabled:
   A source that disables sharing, turns the SWIFTPOS scope off, is deactivated or is deleted
   fails closed (409 / clear error, never a silent fallback), while clearing the link is always
   allowed. Revoking from either side detaches the receiver and clears its cached health.
+- **Free the Parking (FTP)** uses the same **source-venue link model** (**Settings → SHARING →
+  FREE THE PARKING SOURCE**; single hop only). The receiver resolves the owner's whole FTP setup
+  live on every request: kiosk settings and code, 90-minute Scan2Pay config, 4-hour parking types,
+  members, guest links, staff parking areas/plates and health checks. The owner remains the only
+  writer — the receiver shows a `SHARED FROM <venue> - MANAGE FREE THE PARKING IN <venue>` banner,
+  every admin write/reveal/health-run returns 409, and secret fields (claim URL/code, kiosk code
+  hint, PIN hints) are redacted for receivers even for admins. Public kiosk URLs, guest links,
+  credential/guest/manual tokens and the kiosk cookie keep the **receiving venue's id** while claims,
+  registrations, staff plates and health rows are stamped at the owner; the owner's timezone, slot
+  pools, daily claim limits and same-plate duplicate/overlap guards are shared by every receiver
+  (a plate cannot register or claim twice by hopping between venues). Clearing the link or detaching falls
+  back to the receiver's own FTP setup; disabling sharing, turning the scope off, deactivating or
+  deleting the owner fails closed (a broken link never falls back). Daily parking health and
+  claim-pipeline probes run only for live owning venues, and customer-group parking sync/link is
+  refused on a shared receiver.
 - **Location** (for weather sync) shares only the source venue's **latitude, longitude and
   location label** (**Settings → SHARING → LOCATION SOURCE**). `WEATHER ENABLED`, deck rules,
   timezone and alerts stay per venue; the receiving venue's weather fetch uses the source
@@ -831,7 +847,10 @@ use it · credential · public surfaces · configured — **SET / NOT SET** only
 a secret), then **KIOSK · 90 MINUTE · 4 HOUR PARKING TYPES · GUEST LINKS · STAFF
 PLATES · HEALTH**. FTP settings are **ADMIN + unrestricted managers only**; a
 restricted manager does not see the tab (no new permission key) and the parking
-routes return 403.
+routes return 403. A venue can share FTP from another venue via **Settings →
+SHARING → FREE THE PARKING / FREE THE PARKING SOURCE** (#424); a receiving venue
+is read-only and shows the `SHARED FROM <venue> - MANAGE FREE THE PARKING IN
+<venue>` banner.
 
 - **Customer kiosk** — run `/park` on an iPad. The small **car icon** on the
   landing page opens it. Unlock the iPad once with the kiosk code (an admin sets

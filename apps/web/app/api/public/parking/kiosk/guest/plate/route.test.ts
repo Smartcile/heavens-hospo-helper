@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { verifyGuestEntryToken, submitGuestEntryPlate, venueFindUnique } = vi.hoisted(() => ({
+const { verifyGuestEntryToken, submitGuestEntryPlate, venueFindFirst } = vi.hoisted(() => ({
   verifyGuestEntryToken: vi.fn(),
   submitGuestEntryPlate: vi.fn(),
-  venueFindUnique: vi.fn(),
+  venueFindFirst: vi.fn(),
 }))
 
 vi.mock('@/lib/ftp-guest-entry.server', () => ({
@@ -12,7 +12,7 @@ vi.mock('@/lib/ftp-guest-entry.server', () => ({
   submitGuestEntryPlate,
 }))
 vi.mock('@hospo-ops/db', () => ({
-  prisma: { venue: { findUnique: venueFindUnique } },
+  prisma: { venue: { findFirst: venueFindFirst } },
 }))
 
 import { POST } from './route'
@@ -36,7 +36,16 @@ const slots = { used: 1, limit: 5, remaining: 4, full: false, nextFreeAt: null }
 beforeEach(() => {
   vi.clearAllMocks()
   verifyGuestEntryToken.mockResolvedValue({ venueId: 'v1', typeId: 't1' })
-  venueFindUnique.mockResolvedValue({ timezone: 'Pacific/Auckland' })
+  venueFindFirst.mockResolvedValue({
+    id: 'v1',
+    name: 'VENUE ONE',
+    timezone: 'Pacific/Auckland',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: false,
+    sharingScopes: null,
+    sharedFtpVenueId: null,
+  })
 })
 
 describe('POST /api/public/parking/kiosk/guest/plate', () => {
@@ -56,6 +65,70 @@ describe('POST /api/public/parking/kiosk/guest/plate', () => {
     const res = await POST(req({ token: 'good', plate: 'ABC123' }))
     expect(res.status).toBe(409)
     expect((await res.json()).full).toBe(true)
+  })
+
+  it('uses the shared source venue timezone for the claim (#424)', async () => {
+    verifyGuestEntryToken.mockResolvedValue({ venueId: 'REC', typeId: 't1' })
+    venueFindFirst.mockResolvedValueOnce({
+      id: 'REC',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+      sharedFtpVenueId: 'SRC',
+      sharedFtpVenue: {
+        id: 'SRC',
+        name: 'SOURCE',
+        timezone: 'Australia/Sydney',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: { ftp: true },
+        sharedFtpVenueId: null,
+      },
+    })
+    submitGuestEntryPlate.mockResolvedValue({
+      ok: true,
+      claim: { claimId: 'claim-1', status: 'CONFIRMED', ok: true, message: 'OK', plate: 'ABC123', typeName: 'RAYC', validFrom: null, validUntil: null, locations: [], fallbackUrl: null, manualToken: null },
+      slots,
+    })
+
+    const res = await POST(req({ token: 'good', plate: 'ABC123' }))
+    expect(res.status).toBe(200)
+    expect(submitGuestEntryPlate).toHaveBeenCalledWith({
+      venueId: 'REC',
+      typeId: 't1',
+      plate: 'ABC123',
+      timezone: 'Australia/Sydney',
+    })
+  })
+
+  it('fails closed with 403 when the shared link is revoked or the scope is off (#424)', async () => {
+    venueFindFirst.mockResolvedValueOnce({
+      id: 'REC',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+      sharedFtpVenueId: 'SRC',
+      sharedFtpVenue: {
+        id: 'SRC',
+        name: 'SOURCE',
+        timezone: 'Pacific/Auckland',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: null,
+        sharedFtpVenueId: null,
+      },
+    })
+    const res = await POST(req({ token: 'good', plate: 'ABC123' }))
+    expect(res.status).toBe(403)
+    expect(submitGuestEntryPlate).not.toHaveBeenCalled()
   })
 
   it('returns the same clear 503 and logs an unexpected claim failure', async () => {
