@@ -73,7 +73,8 @@ an unreachable target until it is re-saved.
 Endpoints HHH consumes: `/api/version`, `/api/lookups`, `/api/products`,
 `/api/analytics/sales`, `/api/analytics/covers`, `/api/table-tracking/kitchen-dockets`
 and `/api/timeclock` (#397, paired SwiftDOSnet#64 — live Touch open clocks plus
-committed main-DB clocks in a date range).
+committed main-DB clocks in a date range; the additive read-only `finished`
+list of clocked-out Touch clocks awaiting commit is paired SwiftDOSnet#81, #445).
 The connection check additionally probes **`/api/health`** (the vendor's own per-source
 freshness verdict) with **`/api/status`** (`lastSyncAt`) as the fallback.
 For diagnostics only, additive `/api/version` fields (`build`, `loginRequired`,
@@ -686,6 +687,33 @@ status notice while local clocks still work):
   A snapshot fallback is labelled `SNAPSHOT — NOT LIVE` so it is never trusted as
   live data. Live clocks are not date-clipped (an overnight open shift from
   yesterday still shows).
+- **Finished Touch clocks = read-only awaiting commit (#445).** Touch rows with
+  `ClockOff IS NOT NULL` that have not yet been committed to the main database
+  are returned in an additive `finished` list on the same vendor envelope
+  (paired **Smartcile/SwiftDOSnet#81**; vendor window = shift overlap
+  `ClockOn <= to AND ClockOff >= from`, vendor excludes already-committed rows,
+  `truncated.finished`). HHH parses it tolerantly: an older build that omits
+  `finished` yields `finished: []` and `finishedSupported: false`, and the UI
+  shows a quiet `CLOCKED-OUT TOUCH SHIFTS NOT REPORTED BY THIS SWIFTDOSNET
+  BUILD` line instead of pretending there are none. Matched rows appear
+  read-only under `ON SHIFT NOW (SWIFTPOS)` as **FINISHED — AWAITING COMMIT —
+  n** with staff name, `CLOCK ON HH:mm · CLOCK OFF HH:mm · WORKED <duration>`
+  (same NZ break rule — rest paid, meal unpaid), location/role, `LIVE` /
+  `SNAPSHOT` source badge and `AWAITING COMMIT`. They are **never imported**
+  into `TimeClock` — the committed import stays the single writer. Range uses
+  the overlap rule (the shift's venue-local clock-on **or** clock-off day in the
+  selected range, so an overnight shift clocked in yesterday and out today still
+  shows). **Dedupe:** a finished row is dropped when its non-zero
+  `ClockingGUID` (lowercased) matches any `committed` row (pending/invalid
+  included) or an existing local `TimeClock.swiftPosClockId` (the finished GUIDs
+  are added to the same local lookup — no extra query). Touch `id` is never
+  compared with committed/local ids (different databases). A row with no usable
+  `ClockingGUID` (older Touch schema / zero GUID) is shown flagged **NO GUID —
+  MAY DUPLICATE** and deduped on normalised clerk + clock-on wall clock against
+  committed rows. Unmatched/ambiguous/missing-clerk finished rows go to the
+  UNMATCHED CLERKS strip with the `FINISHED` source label (ignored clerk codes
+  still excluded). `truncated.finished` is surfaced (`finishedTruncated`) with a
+  truncation warning.
 - **Committed clocks = idempotent import into HOSPO `TimeClock`.** Matched
   closed main-DB rows in the inclusive venue-local range are imported keyed on
   `TimeClock.swiftPosClockId` = `ClockingGUID` (fallback vendor `ID` when the
@@ -707,8 +735,8 @@ status notice while local clocks still work):
   day bounds via `zonedTimeToUtc`, and the client opens on `localDayKey()`), so
   an 08:00 NZDT imported clock lands under its venue-local day rather than the
   previous UTC day. Reads are capped to a 366-day inclusive range.
-- **Unmatched clerks** (live or committed) cannot import; they are returned and
-  shown in an **UNMATCHED CLERKS** strip with clerk number/name and a shortcut
+- **Unmatched clerks** (live, committed or finished) cannot import; they are
+  returned and shown in an **UNMATCHED CLERKS** strip with clerk number/name and a shortcut
   to `/admin/settings?tab=swiftpos` (Settings → SWIFT POS → STAFF SYNC). A live
   row with no clerk number is reported as `MISSING CLERK NUMBER` rather than
   dropped. Clerk codes ignored in STAFF SYNC (#444) are dropped from the

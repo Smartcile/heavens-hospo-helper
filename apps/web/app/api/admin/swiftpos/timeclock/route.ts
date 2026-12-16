@@ -36,6 +36,9 @@ const NO_STORE = { 'Cache-Control': 'no-store' }
 //   - `committed` main-DB clocks in the inclusive range — matched clerks are
 //                 imported idempotently into HOSPO `TimeClock` (source
 //                 SWIFTPOS, approval PENDING) keyed on the vendor identity.
+//   - `finished`  additive closed Touch clocks awaiting commit (#445) —
+//                 read-only, never imported; older vendor builds omit the
+//                 field (`finishedSupported: false`).
 // Unmatched clerks are returned, never dropped. Uses the existing SwiftPOS
 // connection / identity / auth stack and a short fingerprint-keyed vendor cache
 // (the local import runs after the cache on every request). Nothing is written
@@ -165,6 +168,9 @@ export async function GET(req: NextRequest) {
     touch: loaded.touch,
     live: loaded.live,
     liveTruncated: loaded.liveTruncated,
+    finished: loaded.finished,
+    finishedTruncated: loaded.finishedTruncated,
+    finishedSupported: loaded.finishedSupported,
     unmatchedClerks: loaded.unmatchedClerks,
     import: loaded.importSummary,
   }
