@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { getTodayDate } from '@/lib/utils'
 import { KITCHEN_STATUSES, kitchenCounts } from '@/lib/kitchen-status'
 
@@ -26,6 +27,8 @@ interface KitchenLine {
 
 export async function GET() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.kitchen.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const venue = await prisma.venue.findUnique({

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerMayManageEvents } from '@/lib/worker-event-access'
 import { resolveReferences } from '@/lib/beo-references.server'
 
@@ -10,6 +11,8 @@ import { resolveReferences } from '@/lib/beo-references.server'
  */
 export async function GET(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.events.manage')
+  if (guardDenied) return guardDenied
   if (!(await workerMayManageEvents(session))) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }

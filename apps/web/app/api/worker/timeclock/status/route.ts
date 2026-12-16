@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 
 export async function GET() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.timeclock.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const active = await prisma.timeClock.findFirst({

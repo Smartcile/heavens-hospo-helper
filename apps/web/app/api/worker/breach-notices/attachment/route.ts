@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { mkdir, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { saveImageUpload } from '@/lib/upload-image.server'
 import { BREACH_ATTACHMENT_MAX_BYTES } from '@/lib/breach-notices'
 import { storageRoot } from '@/lib/storage'
@@ -11,6 +12,8 @@ import { storageRoot } from '@/lib/storage'
 // root and are served by the existing /api/upload/[filename] route.
 export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.breach-notices.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const form = await req.formData().catch(() => null)

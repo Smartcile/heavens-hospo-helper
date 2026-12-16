@@ -3,9 +3,11 @@ import type { WorkerSession } from '@hospo-ops/types'
 
 const mocks = vi.hoisted(() => ({
   effectiveGrants: vi.fn(),
+  workerProfileAllows: vi.fn(),
 }))
 
 vi.mock('./permissions', () => ({ effectiveGrants: mocks.effectiveGrants }))
+vi.mock('./worker-access.server', () => ({ workerProfileAllows: mocks.workerProfileAllows }))
 
 import { workerMayIssueGiftCards, workerMayManageGiftCards } from './worker-gift-access'
 
@@ -23,6 +25,7 @@ function session(role: WorkerSession['role']): WorkerSession {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.effectiveGrants.mockResolvedValue({ restricted: false, grants: [] })
+  mocks.workerProfileAllows.mockResolvedValue(true)
 })
 
 describe('workerMayManageGiftCards', () => {
@@ -91,5 +94,18 @@ describe('workerMayIssueGiftCards', () => {
       grants: ['performance.giftcards.issue'],
     })
     expect(await workerMayIssueGiftCards(session('MANAGER'))).toBe(true)
+  })
+
+  it('narrows with the worker profile issue key (#450)', async () => {
+    mocks.effectiveGrants.mockResolvedValue({
+      restricted: true,
+      grants: ['performance.giftcards.issue'],
+    })
+    mocks.workerProfileAllows.mockResolvedValueOnce(false)
+    expect(await workerMayIssueGiftCards(session('MANAGER'))).toBe(false)
+    expect(mocks.workerProfileAllows).toHaveBeenCalledWith(
+      expect.objectContaining({ staffId: 's1' }),
+      'worker.giftcards.issue',
+    )
   })
 })

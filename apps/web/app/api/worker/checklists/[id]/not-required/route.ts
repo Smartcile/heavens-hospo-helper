@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { bulkNotRequiredGroup } from '@/lib/task-groups.server'
 
 interface Params {
@@ -11,6 +12,8 @@ interface Params {
 // follow-ups stay consistent with settling the tasks one at a time.
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = await req.json().catch(() => ({}))

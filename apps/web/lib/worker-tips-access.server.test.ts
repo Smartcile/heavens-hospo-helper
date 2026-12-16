@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkerSession } from '@hospo-ops/types'
 
-const { effectiveGrants } = vi.hoisted(() => ({ effectiveGrants: vi.fn() }))
+const { effectiveGrants, resolveWorkerAccessForSession } = vi.hoisted(() => ({
+  effectiveGrants: vi.fn(),
+  resolveWorkerAccessForSession: vi.fn(),
+}))
 vi.mock('@/lib/permissions', () => ({ effectiveGrants }))
+vi.mock('@/lib/worker-access.server', () => ({ resolveWorkerAccessForSession }))
 
 import { workerTipsAccess } from './worker-tips-access.server'
 
@@ -20,6 +24,12 @@ function session(role: WorkerSession['role']): WorkerSession {
 beforeEach(() => {
   vi.clearAllMocks()
   effectiveGrants.mockResolvedValue({ restricted: false, grants: [] })
+  resolveWorkerAccessForSession.mockResolvedValue({
+    allowedKeys: ['worker.tips.view', 'worker.tips.approve', 'worker.tips.issue'],
+    profileName: null,
+    isDefault: true,
+    isAdminOverride: false,
+  })
 })
 
 describe('workerTipsAccess', () => {
@@ -53,6 +63,24 @@ describe('workerTipsAccess', () => {
     expect(await workerTipsAccess(null)).toEqual({
       allowed: false,
       canApprove: false,
+      canIssue: false,
+    })
+  })
+
+  it('intersects the restricted manager capabilities with the worker profile (#450)', async () => {
+    effectiveGrants.mockResolvedValue({
+      restricted: true,
+      grants: ['performance.tips.view', 'performance.tips.approve', 'performance.tips.issue'],
+    })
+    resolveWorkerAccessForSession.mockResolvedValue({
+      allowedKeys: ['worker.tips.view', 'worker.tips.approve'],
+      profileName: 'TIPS + APPROVE',
+      isDefault: false,
+      isAdminOverride: false,
+    })
+    expect(await workerTipsAccess(session('MANAGER'))).toEqual({
+      allowed: true,
+      canApprove: true,
       canIssue: false,
     })
   })

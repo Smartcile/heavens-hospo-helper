@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerMayManageEvents } from '@/lib/worker-event-access'
 import { BEO_STATUS_VALUES, convertEnquiry } from '@/lib/enquiries.server'
 import { findSetupForVenue } from '@/lib/floorplan-scope.server'
@@ -12,6 +13,8 @@ type Params = { params: { id: string } }
 /** POST /api/worker/events/[id]/convert — turn the worker venue's enquiry into a BEO. */
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.events.manage')
+  if (guardDenied) return guardDenied
   if (!(await workerMayManageEvents(session))) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { cleanNoticeAudiences } from '@/lib/notice-audience'
 import { validateNoticeTargets } from '@/lib/notice-audiences.server'
 import { workerNoticeAccess } from '@/lib/worker-notice-access.server'
@@ -23,6 +24,8 @@ function cleanPriority(value: unknown, fallback: Priority): Priority {
 // it returns 409 and points at the event.
 export async function PUT(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.notices.manage')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const access = await workerNoticeAccess(session)
@@ -82,6 +85,8 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
 export async function DELETE(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.notices.manage')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const access = await workerNoticeAccess(session)

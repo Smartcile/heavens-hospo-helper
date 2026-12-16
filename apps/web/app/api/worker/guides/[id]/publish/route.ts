@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerGuideAccess } from '@/lib/worker-guide-access'
 import { prisma } from '@hospo-ops/db'
 
@@ -10,6 +11,8 @@ interface Params {
 // Toggle DRAFT ↔ PUBLISHED from the worker app (publish grant required).
 export async function PATCH(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const access = await workerGuideAccess(session)
   if (!access.canPublish) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

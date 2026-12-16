@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { pushTaskToTomorrow, undoTaskPush } from '@/lib/task-push.server'
 
 interface Params {
@@ -10,6 +11,8 @@ interface Params {
 // Writes no TaskCompletion — the task is deferred, not done.
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   let note: string | null = null
@@ -37,6 +40,8 @@ export async function POST(req: NextRequest, { params }: Params) {
 // Undo today's push and put the task back on the floor.
 export async function DELETE(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const result = await undoTaskPush({ taskId: params.id, venueId: session.venueId })

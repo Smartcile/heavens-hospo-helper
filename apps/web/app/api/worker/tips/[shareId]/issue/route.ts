@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma, TipsShareStatus } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerTipsAccess } from '@/lib/worker-tips-access.server'
 import { maybeFullyIssuePeriod } from '@/lib/tips.server'
 
@@ -19,6 +20,8 @@ interface Params {
  */
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tips.issue')
+  if (guardDenied) return guardDenied
   const access = await workerTipsAccess(session)
   if (!access.canIssue) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })

@@ -2,12 +2,15 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { sanitiseRichText } from '@/lib/rich-text'
 import { parseDueDate } from '@/lib/custom-tasks'
 import { validateWorkerTaskRefs } from '@/lib/worker-task-refs.server'
 
 export async function POST(req: Request) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tasks.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = await req.json()

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { resolveStaffGuides } from '@/lib/guides'
 import { guideTrainingState } from '@/lib/guide-warnings'
 import { workerGuideAccess, workerMayAssignTraining } from '@/lib/worker-guide-access'
@@ -20,6 +21,8 @@ import {
 
 export async function GET(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   // Task authoring (or guide authoring) — return all guides for the venue
@@ -131,6 +134,8 @@ export async function GET(req: NextRequest) {
 // Create a guide from the worker app (managers / granted staff only).
 export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const access = await workerGuideAccess(session)
   if (!access.canEdit) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

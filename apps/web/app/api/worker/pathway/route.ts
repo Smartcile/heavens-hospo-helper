@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { resolvePathwayForStaff } from '@/lib/pathway-for-staff'
 import { prisma } from '@hospo-ops/db'
 
@@ -7,6 +8,8 @@ import { prisma } from '@hospo-ops/db'
 // pathway that targets them: position → section → department → venue-wide.
 export async function GET() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const staff = await prisma.staff.findUnique({

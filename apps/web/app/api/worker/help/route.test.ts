@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('@/lib/worker-route-guard', () => ({ requireWorkerKey: vi.fn(async () => null) }))
 
 const { db, getWorkerSession } = vi.hoisted(() => ({
   db: { helpArticle: { findMany: vi.fn() } },

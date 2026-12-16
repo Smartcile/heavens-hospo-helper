@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerBreachAccess } from '@/lib/worker-breach-access'
 
 type Params = { params: { id: string } }
@@ -11,6 +12,8 @@ const name = (person: { firstName: string; lastName: string } | null | undefined
 /** GET /api/worker/breach-notices/[id] — own row for staff, venue for managers. */
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.breach-notices.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const access = await workerBreachAccess(session)

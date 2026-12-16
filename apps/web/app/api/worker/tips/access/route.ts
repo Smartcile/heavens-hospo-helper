@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerTipsAccess } from '@/lib/worker-tips-access.server'
 
 /**
@@ -7,6 +8,9 @@ import { workerTipsAccess } from '@/lib/worker-tips-access.server'
  * additive capabilities: view (`allowed`), approve and issue.
  */
 export async function GET() {
-  const access = await workerTipsAccess(await getWorkerSession())
+  const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tips.view')
+  if (guardDenied) return guardDenied
+  const access = await workerTipsAccess(session)
   return NextResponse.json(access)
 }

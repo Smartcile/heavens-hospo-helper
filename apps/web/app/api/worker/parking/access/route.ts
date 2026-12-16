@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { parkingHealthForVenue } from '@/lib/parking-health.server'
 import { ftpSharedFrom, resolveFtpContext } from '@/lib/ftp-source.server'
 
@@ -8,6 +9,8 @@ import { ftpSharedFrom, resolveFtpContext } from '@/lib/ftp-source.server'
 // are enabled. The health warning only applies to the guest automation.
 export async function GET() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.parking.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   // #424: resolve the effective FTP source; fail closed by hiding the tile.

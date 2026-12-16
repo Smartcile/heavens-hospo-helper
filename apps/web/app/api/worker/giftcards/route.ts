@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerMayIssueGiftCards, workerMayManageGiftCards } from '@/lib/worker-gift-access'
 import { prisma } from '@hospo-ops/db'
 import { issuePremade, issueSpecificPremade, nextPremadeNumber } from '@/lib/gift-cards'
@@ -40,6 +41,8 @@ const LIST_SELECT = {
  */
 export async function GET(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.giftcards.view')
+  if (guardDenied) return guardDenied
   if (!(await workerMayIssueGiftCards(session))) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }
@@ -102,6 +105,8 @@ export async function GET(req: NextRequest) {
  */
 export async function POST(req: NextRequest) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.giftcards.view')
+  if (guardDenied) return guardDenied
   if (!(await workerMayIssueGiftCards(session))) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
   }

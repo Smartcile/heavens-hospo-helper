@@ -1,5 +1,6 @@
 import type { WorkerSession } from '@hospo-ops/types'
 import { effectiveGrants } from '@/lib/permissions'
+import { resolveWorkerAccessForSession } from '@/lib/worker-access.server'
 import {
   EMPTY_WORKER_STAFF_BREACH_ACCESS,
   resolveWorkerStaffBreachAccess,
@@ -31,18 +32,33 @@ export async function workerStaffBreachAccess(
 
   if (session.role === 'MANAGER') {
     const access = await effectiveGrants(session.staffId, session.venueId)
-    return resolveWorkerStaffBreachAccess({
+    const baseline = resolveWorkerStaffBreachAccess({
       role: 'MANAGER',
       restricted: access.restricted,
       grants: access.grants,
       hasOwnRecord,
     })
+    if (!access.restricted) return baseline
+    if (!baseline.allowed && !baseline.canViewAll && !baseline.canCreate && !baseline.canResolve) {
+      return baseline
+    }
+    const profile = await resolveWorkerAccessForSession(session)
+    if (!profile.allowedKeys.includes('worker.breaches.view')) {
+      return { ...EMPTY_WORKER_STAFF_BREACH_ACCESS, hasOwnRecord }
+    }
+    return baseline
   }
 
-  return resolveWorkerStaffBreachAccess({
+  const baseline = resolveWorkerStaffBreachAccess({
     role: session.role,
     restricted: false,
     grants: [],
     hasOwnRecord,
   })
+  if (!baseline.allowed) return baseline
+  const profile = await resolveWorkerAccessForSession(session)
+  if (!profile.allowedKeys.includes('worker.breaches.view')) {
+    return { ...EMPTY_WORKER_STAFF_BREACH_ACCESS, hasOwnRecord }
+  }
+  return baseline
 }

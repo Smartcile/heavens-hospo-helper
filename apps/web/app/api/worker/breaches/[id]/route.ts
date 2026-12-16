@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import {
   acknowledgeStaffBreach,
   transitionStaffBreach,
@@ -17,6 +18,8 @@ import { workerStaffBreachAccess } from '@/lib/worker-staff-breach-access.server
  */
 export async function PATCH(req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.breaches.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const body = (await req.json().catch(() => null)) as

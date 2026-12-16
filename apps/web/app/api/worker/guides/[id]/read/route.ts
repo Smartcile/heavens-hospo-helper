@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerGuideAccess } from '@/lib/worker-guide-access'
 import { resolveStepLinks } from '@/lib/guide-links.server'
 import { loadStepAnnotations, stepAnnotationsFor } from '@/lib/guides.server'
@@ -16,6 +17,8 @@ interface Params {
 // Drafts stay hidden unless the caller can edit.
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.view')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const guide = await prisma.guide.findUnique({

@@ -1,11 +1,14 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { isWithinGeoFence } from '@/lib/geo'
 import { resolveClockPosition } from '@/lib/clock-position.server'
 
 export async function POST(req: Request) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.timeclock.punch')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const existing = await prisma.timeClock.findFirst({

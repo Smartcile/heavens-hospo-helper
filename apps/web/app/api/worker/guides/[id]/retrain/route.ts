@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerMayAssignTraining } from '@/lib/worker-guide-access'
 import { previewGuideRetrain, scheduleGuideRetrain } from '@/lib/guide-retrain.server'
 
@@ -13,6 +14,8 @@ interface Params {
 // floor editor can save content and is never shown a dead prompt or this list.
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   if (!(await workerMayAssignTraining(session))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
@@ -25,6 +28,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   if (!(await workerMayAssignTraining(session))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerGuideAccess } from '@/lib/worker-guide-access'
 import { loadGuideLinkTargets } from '@/lib/guide-link-targets.server'
 import { prisma } from '@hospo-ops/db'
@@ -13,6 +14,8 @@ const EMPTY_LINK_TARGETS = {
 // not hold them). Empty lists when the caller cannot edit.
 export async function GET() {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.guides.author')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const access = await workerGuideAccess(session)

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerBreachAccess } from '@/lib/worker-breach-access'
 import { reviewBreachNotice } from '@/lib/breach-notices.server'
 
@@ -8,6 +9,8 @@ type Params = { params: { id: string } }
 /** POST /api/worker/breach-notices/[id]/review — WAIVE / DECLINE / MARK PAID. */
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.breach-notices.review')
+  if (guardDenied) return guardDenied
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const access = await workerBreachAccess(session)

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { requireWorkerKey } from '@/lib/worker-route-guard'
 import { workerTipsAccess } from '@/lib/worker-tips-access.server'
 import { approveAllTipsShares } from '@/lib/tips.server'
 
@@ -19,6 +20,8 @@ interface Params {
  */
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await getWorkerSession()
+  const guardDenied = await requireWorkerKey(session, 'worker.tips.approve')
+  if (guardDenied) return guardDenied
   const access = await workerTipsAccess(session)
   if (!access.canApprove) {
     return NextResponse.json({ error: 'ACCESS DENIED' }, { status: 403 })
