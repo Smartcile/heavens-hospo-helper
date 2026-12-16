@@ -146,6 +146,23 @@ export async function fetchSwiftPosTimeClockReport(
   }
 }
 
+/**
+ * Best-effort ignored clerk codes for the venue (#444). Loaded AFTER the
+ * vendor cache so an ignore takes effect immediately; a local read failure
+ * returns [] instead of breaking the clock read.
+ */
+async function loadVenueIgnoredClerkCodes(venueId: string): Promise<string[]> {
+  try {
+    const rows = await prisma.swiftPosIgnoredClerk.findMany({
+      where: { venueId, deletedAt: null },
+      select: { clerkId: true },
+    })
+    return (rows ?? []).map((row) => String(row.clerkId ?? '').trim()).filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
 export interface LoadSwiftPosLiveStaffClocksInput {
   venueId: string
   /** Null when the venue has no SwiftDOSnet URL configured. */
@@ -209,6 +226,7 @@ export async function loadSwiftPosLiveStaffClocks(
       force: input.force === true,
     })
     const now = input.now ?? new Date()
+    const ignoredClerkIds = await loadVenueIgnoredClerkCodes(input.venueId)
     const classification = classifyTimeClockReport({
       report,
       staff: input.staff,
@@ -216,6 +234,7 @@ export async function loadSwiftPosLiveStaffClocks(
       from: input.dayKey,
       to: input.dayKey,
       now,
+      ignoredClerkIds,
     })
 
     const clocks: LiveStaffSwiftPosClockInput[] = []
@@ -328,6 +347,7 @@ export async function loadSwiftPosTimeClock(
     })
 
     const now = input.now ?? new Date()
+    const ignoredClerkIds = await loadVenueIgnoredClerkCodes(input.venueId)
     const classification = classifyTimeClockReport({
       report,
       staff,
@@ -335,6 +355,7 @@ export async function loadSwiftPosTimeClock(
       from: input.from,
       to: input.to,
       now,
+      ignoredClerkIds,
     })
 
     const keys = classification.committed.map((row) => row.swiftPosClockId)

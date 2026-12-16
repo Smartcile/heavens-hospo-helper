@@ -9,10 +9,11 @@ const {
   decryptSecret,
 } = vi.hoisted(() => ({
   prisma: {
-    venue: { findUnique: vi.fn(), findMany: vi.fn() },
+    venue: { findUnique: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     staff: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
     swiftPosStaffSyncRun: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
     swiftPosStaffLinkEvent: { findMany: vi.fn(), create: vi.fn() },
+    swiftPosIgnoredClerk: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     $transaction: vi.fn(),
   },
   bcrypt: { hash: vi.fn(), compare: vi.fn() },
@@ -32,11 +33,18 @@ vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
 vi.mock('@/lib/swiftpos-identity.server', () => ({ resolveSwiftPosIdentity }))
 
 import {
+  bulkLinkSuggested,
   createStaffFromClerk,
+  ignoreClerk,
   linkClerkToStaff,
+  loadIgnoredClerkKeys,
+  loadIgnoredClerks,
+  loadVenueClerkGroupMap,
   recordStaffSyncRun,
   runSwiftPosStaffSyncAll,
   runVenueStaffSync,
+  saveClerkGroupMap,
+  unignoreClerk,
   unlinkStaff,
 } from './swiftpos-staff.server'
 
@@ -102,6 +110,32 @@ beforeEach(() => {
   )
   prisma.swiftPosStaffLinkEvent.findMany.mockResolvedValue([])
   prisma.swiftPosStaffLinkEvent.create.mockResolvedValue({ id: 'event1' })
+  prisma.venue.update.mockImplementation(
+    async ({ data }: { data: Record<string, unknown> }) => ({ ...VENUE, ...data }),
+  )
+  prisma.swiftPosIgnoredClerk.findMany.mockResolvedValue([])
+  prisma.swiftPosIgnoredClerk.findFirst.mockResolvedValue(null)
+  prisma.swiftPosIgnoredClerk.create.mockImplementation(
+    async ({ data }: { data: Record<string, unknown> }) => ({
+      id: 'ign-1',
+      ...data,
+      createdAt: new Date('2026-12-15T18:00:00.000Z'),
+      deletedAt: null,
+    }),
+  )
+  prisma.swiftPosIgnoredClerk.update.mockImplementation(
+    async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
+      id: where.id,
+      clerkId: '9',
+      clerkName: null,
+      reason: null,
+      createdById: null,
+      createdByName: null,
+      createdAt: new Date('2026-12-15T18:00:00.000Z'),
+      deletedAt: null,
+      ...data,
+    }),
+  )
   prisma.$transaction.mockImplementation(async (handler: unknown) => {
     if (typeof handler === 'function') {
       return (handler as (tx: typeof prisma) => Promise<unknown>)(prisma)
@@ -556,5 +590,206 @@ describe('shared SwiftPOS source + shared staff (#423)', () => {
     })
     expect(clash).toMatchObject({ ok: false, status: 409 })
     expect(clash.ok ? '' : clash.error).toContain('BEA HORAN')
+  })
+})
+
+describe('ignored clerks + location/group map (#444)', () => {
+  it('ignores a clerk, revives a soft-deleted row in place and audits IGNORE_CLERK', async () => {
+    prisma.swiftPosIgnoredClerk.findFirst.mockResolvedValue({
+      id: 'ign-old',
+      clerkId: '99',
+      clerkName: 'OLD NAME',
+      reason: null,
+      createdById: null,
+      createdByName: null,
+      createdAt: new Date('2026-12-10T00:00:00.000Z'),
+      deletedAt: new Date('2026-12-11T00:00:00.000Z'),
+    })
+
+    const result = await ignoreClerk({
+      venueId: 'v1',
+      clerkId: ' 99 ',
+      clerkName: 'POS VENDOR',
+      reason: 'Vendor login',
+      actorId: 'u1',
+      actorName: 'ADMIN ONE',
+    })
+
+    expect(result).toMatchObject({
+      ok: true,
+      ignored: { clerkId: '99', clerkName: 'POS VENDOR', reason: 'Vendor login' },
+    })
+    expect(prisma.swiftPosIgnoredClerk.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'ign-old' },
+        data: expect.objectContaining({
+          clerkId: '99',
+          clerkName: 'POS VENDOR',
+          reason: 'Vendor login',
+          deletedAt: null,
+          createdById: 'u1',
+          createdByName: 'ADMIN ONE',
+        }),
+      }),
+    )
+    expect(prisma.swiftPosIgnoredClerk.create).not.toHaveBeenCalled()
+    expect(prisma.swiftPosStaffLinkEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'IGNORE_CLERK',
+          clerkId: '99',
+          clerkName: 'POS VENDOR',
+          actorId: 'u1',
+          actorName: 'ADMIN ONE',
+          note: 'Vendor login',
+        }),
+      }),
+    )
+  })
+
+  it('requires a clerk id and creates a new ignore row when none exists', async () => {
+    expect(await ignoreClerk({ venueId: 'v1', clerkId: '  ' })).toMatchObject({
+      ok: false,
+      status: 400,
+    })
+    const result = await ignoreClerk({ venueId: 'v1', clerkId: '7', clerkName: 'API LOGIN' })
+    expect(result).toMatchObject({ ok: true, ignored: { clerkId: '7', clerkName: 'API LOGIN' } })
+    expect(prisma.swiftPosIgnoredClerk.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ venueId: 'v1', clerkId: '7', clerkName: 'API LOGIN' }),
+      }),
+    )
+  })
+
+  it('unignores by soft delete + UNIGNORE_CLERK audit and 404s when not ignored', async () => {
+    prisma.swiftPosIgnoredClerk.findFirst.mockResolvedValue(null)
+    expect(await unignoreClerk({ venueId: 'v1', clerkId: '7' })).toMatchObject({
+      ok: false,
+      status: 404,
+    })
+
+    prisma.swiftPosIgnoredClerk.findFirst.mockResolvedValue({
+      id: 'ign-1',
+      clerkId: '7',
+      clerkName: 'API LOGIN',
+      reason: 'old',
+      createdById: 'u1',
+      createdByName: 'ADMIN ONE',
+      createdAt: new Date('2026-12-15T00:00:00.000Z'),
+      deletedAt: null,
+    })
+    const result = await unignoreClerk({
+      venueId: 'v1',
+      clerkId: '7',
+      actorId: 'u2',
+      actorName: 'ADMIN TWO',
+    })
+    expect(result).toEqual({ ok: true, clerkId: '7' })
+    expect(prisma.swiftPosIgnoredClerk.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'ign-1' },
+        data: expect.objectContaining({ deletedAt: expect.any(Date) }),
+      }),
+    )
+    expect(prisma.swiftPosStaffLinkEvent.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'UNIGNORE_CLERK',
+          clerkId: '7',
+          actorId: 'u2',
+          actorName: 'ADMIN TWO',
+        }),
+      }),
+    )
+  })
+
+  it('loads live ignored clerks and their uppercase key set', async () => {
+    prisma.swiftPosIgnoredClerk.findMany.mockResolvedValue([
+      {
+        id: 'ign-1',
+        clerkId: 'ab',
+        clerkName: 'API',
+        reason: 'login',
+        createdById: 'u1',
+        createdByName: 'ADMIN',
+        createdAt: new Date('2026-12-15T00:00:00.000Z'),
+        deletedAt: null,
+      },
+    ])
+    expect(await loadIgnoredClerks('v1')).toEqual([
+      {
+        id: 'ign-1',
+        clerkId: 'ab',
+        clerkName: 'API',
+        reason: 'login',
+        createdById: 'u1',
+        createdByName: 'ADMIN',
+        createdAt: '2026-12-15T00:00:00.000Z',
+      },
+    ])
+    expect(await loadIgnoredClerkKeys('v1')).toEqual(new Set(['AB']))
+    expect(prisma.swiftPosIgnoredClerk.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { venueId: 'v1', deletedAt: null } }),
+    )
+  })
+
+  it('excludes ignored clerks from sync run NEW counts/changes while keeping the raw snapshot', async () => {
+    prisma.swiftPosStaffSyncRun.findFirst.mockResolvedValue({
+      clerks: [{ clerkId: '1', name: 'Jane Doe' }],
+    })
+    prisma.swiftPosIgnoredClerk.findMany.mockResolvedValue([{ clerkId: '3' }])
+
+    await recordStaffSyncRun({
+      venueId: 'v1',
+      source: 'MANUAL',
+      clerks: [
+        { clerkId: '1', name: 'Jane Doe' },
+        { clerkId: '3', name: 'API LOGIN' },
+      ],
+    })
+
+    const data = prisma.swiftPosStaffSyncRun.create.mock.calls[0][0].data
+    expect(data).toMatchObject({ status: 'OK', clerkCount: 2, newCount: 0 })
+    expect(data.changes).toEqual({ added: [], renamed: [], missing: [] })
+    expect(data.clerks).toEqual([
+      { clerkId: '1', name: 'Jane Doe' },
+      { clerkId: '3', name: 'API LOGIN' },
+    ])
+  })
+
+  it('saves the normalised location -> group map and reloads it', async () => {
+    const saved = await saveClerkGroupMap({
+      venueId: 'v1',
+      clerkGroupMap: { ' 1 ': ' 3 ', '2': '' },
+    })
+    expect(saved).toEqual({ ok: true, clerkGroupMap: { '1': '3' } })
+    expect(prisma.venue.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'v1' },
+        data: { swiftPosClerkGroupMap: { '1': '3' } },
+      }),
+    )
+    prisma.venue.findUnique.mockResolvedValue({ swiftPosClerkGroupMap: { '1': '3' } })
+    expect(await loadVenueClerkGroupMap('v1')).toEqual({ '1': '3' })
+  })
+
+  it('bulk link skips an ignored clerk with reason IGNORED', async () => {
+    fetchLookups.mockResolvedValue({ clerks: [{ value: '2', text: 'Jane Doe' }] })
+    prisma.staff.findMany.mockResolvedValue([
+      staffRow({ id: 's1', firstName: 'JANE', lastName: 'DOE', swiftPosId: null }),
+    ])
+    prisma.swiftPosIgnoredClerk.findMany.mockResolvedValue([{ clerkId: '2' }])
+
+    const result = await bulkLinkSuggested({ venueId: 'v1', clerkIds: ['2'] })
+
+    expect(result).toMatchObject({ ok: true, linked: 0, skipped: 1 })
+    if (result.ok) {
+      expect(result.results[0]).toMatchObject({
+        clerkId: '2',
+        status: 'SKIPPED',
+        reason: 'IGNORED',
+      })
+    }
+    expect(prisma.staff.update).not.toHaveBeenCalled()
   })
 })

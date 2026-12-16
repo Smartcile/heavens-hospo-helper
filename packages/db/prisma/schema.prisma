@@ -530,6 +530,11 @@ model Venue {
   // resolve to the defaults on read; HH:mm validated on PUT /api/admin/venues/[id].
   swiftPosTradingDayStart String  @default("06:00")
   swiftPosSalesPullTime   String  @default("06:05")
+  // Per-venue SwiftPOS location -> security group mapping (#444): JSON object
+  // `{ "<locationId>": "<groupId>" }`. Null / empty = unmapped (dashboard
+  // location filtering shows all clerk groups). Edited in Settings → SWIFT POS
+  // → STAFF SYNC; consumed by the shared dashboard location filter (#443).
+  swiftPosClerkGroupMap   Json?
   externalRefreshMinutes Int       @default(0) // 0 = manual refresh only
   lastExternalSyncAt     DateTime? // last successful calendar import
   // Roster availability cut-off: staff cannot add/edit availability on dates
@@ -709,6 +714,7 @@ model Venue {
   automationRecordClaims  AutomationRecordClaim[]
   swiftPosStaffSyncRuns   SwiftPosStaffSyncRun[]
   swiftPosStaffLinkEvents SwiftPosStaffLinkEvent[]
+  swiftPosIgnoredClerks   SwiftPosIgnoredClerk[]
   swiftPosSalesRuns       SwiftPosSalesRun[]
   swiftPosDocketLineStates SwiftPosDocketLineState[]
 }
@@ -7065,6 +7071,30 @@ model SwiftPosSalesRun {
   @@index([venueId, startedAt])
 }
 
+// Per-venue list of SwiftPOS clerks to ignore (#444) — admin API logins, POS
+// vendor clerks and other non-staff logins. Ignored clerks are excluded from
+// every unmatched/unlinked clerk count and from staff-sync NEW/suggestion rows;
+// the clerk snapshot still keeps them for the baseline. The unique key spans
+// soft-deleted rows, so re-ignoring revives the row in place. `clerkName` is a
+// snapshot for the IGNORED list / audit (clerk numbers can be reused).
+model SwiftPosIgnoredClerk {
+  id            String    @id @default(uuid())
+  venueId       String
+  clerkId       String // trimmed clerk number (case-insensitive compare)
+  clerkName     String?
+  reason        String?
+  createdById   String? // attribution only (a plain Staff id)
+  createdByName String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, clerkId])
+  @@index([venueId])
+}
+
 // Append-only audit of every manual staff link change (LINK | UNLINK | CREATE),
 // written in the same transaction as the Staff write. Ids/names are attribution
 // snapshots (no FK) so a soft-deleted person still resolves; the PIN is only
@@ -7076,7 +7106,7 @@ model SwiftPosStaffLinkEvent {
   staffName  String?
   clerkId    String?
   clerkName  String?
-  action     String // LINK | UNLINK | CREATE
+  action     String // LINK | UNLINK | CREATE | IGNORE_CLERK | UNIGNORE_CLERK
   actorId    String? // attribution only (a plain Staff id)
   actorName  String?
   pinSet     Boolean   @default(false)

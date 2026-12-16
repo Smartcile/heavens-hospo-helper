@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     timeClock: { findMany: vi.fn() },
     shift: { findMany: vi.fn() },
     staff: { findMany: vi.fn() },
+    swiftPosIgnoredClerk: { findMany: vi.fn() },
   },
 }))
 
@@ -162,6 +163,7 @@ beforeEach(() => {
   mocks.prisma.shift.findMany.mockResolvedValue([])
   mocks.prisma.venue.findMany.mockResolvedValue([])
   mocks.prisma.staff.findMany.mockResolvedValue([])
+  mocks.prisma.swiftPosIgnoredClerk.findMany.mockResolvedValue([])
   mocks.resolveSwiftPosIdentity.mockResolvedValue(IDENTITY_OK)
   mocks.fetchClerkSales.mockResolvedValue({ rows: [], totals: null, truncated: false })
   mocks.fetchLookups.mockResolvedValue({ clerks: [] })
@@ -335,6 +337,19 @@ describe('GET /api/admin/dashboard/live-staff data + permissions', () => {
     const serialised = JSON.stringify(body)
     expect(serialised).not.toContain('swift-a')
     expect(serialised).not.toContain('http://')
+  })
+
+  it('excludes ignored clerks from the unlinked count immediately after the cached vendor lookup (#444)', async () => {
+    loadFullData()
+    const first = await GET(request('/api/admin/dashboard/live-staff'))
+    expect((await first.json()).unlinkedClerks).toBe(1)
+    expect(mocks.fetchLookups).toHaveBeenCalledTimes(1)
+
+    // Same 60 s vendor cache hit — the ignore still applies on the next request.
+    mocks.prisma.swiftPosIgnoredClerk.findMany.mockResolvedValue([{ clerkId: '99' }])
+    const second = await GET(request('/api/admin/dashboard/live-staff'))
+    expect((await second.json()).unlinkedClerks).toBe(0)
+    expect(mocks.fetchLookups).toHaveBeenCalledTimes(1)
   })
 
   it('strips all wage fields, sales and lookups for a viewer without payroll/POS/staff grants', async () => {

@@ -523,6 +523,26 @@ describe('classifyTimeClockReport', () => {
     ])
   })
 
+  it('drops ignored clerk codes from unmatched clerks while keeping other unmatched rows (#444)', () => {
+    const report = parseTimeClockReport({
+      live: [{ id: 1, clerk: 55, clerkName: 'IGNORED PERSON', clockOn: '2026-12-16 08:00:00' }],
+      committed: [
+        { id: 2, clerk: 55, clerkName: 'IGNORED PERSON', clockOn: '2026-12-16 08:00:00' },
+        { id: 3, clerk: 99, clerkName: 'DUP PERSON', clockOn: '2026-12-16 08:00:00' },
+      ],
+    })
+    const out = classifyTimeClockReport({ ...baseArgs, ignoredClerkIds: [' 55 '], report })
+    expect(out.unmatchedClerks).toEqual([
+      {
+        clerk: '99',
+        clerkName: 'DUP PERSON',
+        sources: ['committed'],
+        reason: 'AMBIGUOUS',
+        candidateCount: 2,
+      },
+    ])
+  })
+
   it('dedupes committed rows by vendor identity, preferring the closed row', () => {
     const report = parseTimeClockReport({
       committed: [

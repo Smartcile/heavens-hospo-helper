@@ -1,17 +1,29 @@
 import { describe, it, expect } from 'vitest'
 import {
   BULK_LINK_MAX,
+  buildClerkGroupOptions,
   buildClerkRows,
   clerkCodeConflict,
+  clerkGroupKey,
+  clerkGroupLabel,
+  codeKey,
   diffClerks,
+  filterClerksByGroup,
+  filterClerksForLocations,
+  findClerkGroupMapSuggestions,
   findPinClash,
   forecastLinkPin,
+  ignoredClerkKeySet,
+  isIgnoredClerkId,
+  normaliseClerkGroupMap,
   normaliseName,
   parseClerks,
   planBulkLinkPairs,
   resolveClerkPin,
   resolveCreatedName,
   splitClerkName,
+  summariseClerkGroups,
+  suggestClerkGroupForLocation,
   validClerkPin,
   type ClerkLinkRow,
   type SwiftPosClerk,
@@ -77,6 +89,22 @@ describe('parseClerks', () => {
         clerks: [{ value: '9', text: 'John Smith', email: 'not an email', EmployeeNo: '  ' }],
       }),
     ).toEqual([{ clerkId: '9', name: 'John Smith' }])
+  })
+
+  it('reads optional clerk group fields tolerantly and omits them on old builds (#444)', () => {
+    expect(
+      parseClerks({
+        clerks: [
+          { value: '1', text: 'Jane Doe', groupId: 3, groupName: 'EATERY' },
+          { Value: '2', Text: 'John Smith', GroupId: ' 4 ', GroupName: ' EVENTS ' },
+          { value: '3', text: 'Old Build Clerk' },
+        ],
+      }),
+    ).toEqual([
+      { clerkId: '1', name: 'Jane Doe', groupId: '3', groupName: 'EATERY' },
+      { clerkId: '2', name: 'John Smith', groupId: '4', groupName: 'EVENTS' },
+      { clerkId: '3', name: 'Old Build Clerk' },
+    ])
   })
 })
 
@@ -252,6 +280,39 @@ describe('buildClerkRows', () => {
       suggestNote: null,
     })
   })
+
+  it('marks ignored clerks IGNORED and never lets them claim a staff suggestion (#444)', () => {
+    const rows = buildClerkRows(
+      [
+        { clerkId: 'Ab12', name: 'Jane Doe', groupId: '1', groupName: 'EATERY' },
+        { clerkId: '22', name: 'Jane Doe' },
+      ],
+      [staff({ id: 's1' })],
+      { ignoredClerkIds: [' ab12 '] },
+    )
+    expect(rows[0]).toMatchObject({
+      status: 'IGNORED',
+      clerkId: 'Ab12',
+      groupId: '1',
+      groupName: 'EATERY',
+      staffId: null,
+      suggestedStaffId: null,
+      suggestConfidence: null,
+      suggestReason: null,
+      suggestNote: null,
+    })
+    // The ignored clerk did not claim s1, so the second clerk gets the suggestion.
+    expect(rows[1]).toMatchObject({ status: 'SUGGESTED', suggestedStaffId: 's1' })
+  })
+
+  it('keeps a linked clerk LINKED even if its code is on the ignore list', () => {
+    const rows = buildClerkRows(
+      [{ clerkId: '12', name: 'Jane Doe' }],
+      [staff({ id: 's1', swiftPosId: '12' })],
+      { ignoredClerkIds: ['12'] },
+    )
+    expect(rows[0]).toMatchObject({ status: 'LINKED', staffId: 's1' })
+  })
 })
 
 describe('diffClerks', () => {
@@ -284,6 +345,21 @@ describe('diffClerks', () => {
     expect(
       diffClerks([clerk('1', 'jane  doe')], [clerk('1', 'JANE DOE')]),
     ).toEqual({ baseline: false, added: [], renamed: [], missing: [] })
+  })
+
+  it('excludes ignored clerks from added/renamed/missing while the raw snapshot stays (caller stores it)', () => {
+    expect(
+      diffClerks(
+        [clerk('1', 'Jane Doe'), clerk('4', 'Ignored Old'), clerk('2', 'Gone Person')],
+        [clerk('1', 'Jane Doe'), clerk('3', 'Ignored New'), clerk('4', 'Ignored Renamed')],
+        { ignoredClerkIds: ['3', '4'] },
+      ),
+    ).toEqual({
+      baseline: false,
+      added: [],
+      renamed: [],
+      missing: [{ clerkId: '2', name: 'Gone Person' }],
+    })
   })
 })
 
@@ -340,6 +416,15 @@ describe('planBulkLinkPairs', () => {
 
   it('defaults to the 20-pair cap', () => {
     expect(BULK_LINK_MAX).toBe(20)
+  })
+
+  it('skips IGNORED rows with a plain reason (#444)', () => {
+    const plan = planBulkLinkPairs([
+      row({ clerkId: '1', status: 'IGNORED', suggestedStaffId: null }),
+      row({ clerkId: '2', suggestedStaffId: 's2' }),
+    ])
+    expect(plan.pairs.map((p) => p.clerkId)).toEqual(['2'])
+    expect(plan.skipped).toEqual([{ clerkId: '1', clerkName: 'JANE DOE', reason: 'IGNORED' }])
   })
 })
 
@@ -425,5 +510,123 @@ describe('findPinClash (PIN clash handling)', () => {
 
   it('returns null when nothing matches', async () => {
     expect(await findPinClash([venueStaff({ id: 's1', pin: 'h:1111' })], '2222', compare)).toBeNull()
+  })
+})
+
+describe('ignored clerk + security group helpers (#444)', () => {
+  it('builds an uppercase key set and checks membership case-insensitively', () => {
+    const keys = ignoredClerkKeySet([' ab ', '', 'CD', 'ab'])
+    expect([...keys]).toEqual(['AB', 'CD'])
+    expect(isIgnoredClerkId('aB', keys)).toBe(true)
+    expect(isIgnoredClerkId('z', keys)).toBe(false)
+    expect(isIgnoredClerkId('  ', keys)).toBe(false)
+    expect(codeKey(' ab12 ')).toBe('AB12')
+  })
+
+  it('derives group key + label with groupId first, then groupName, else UNGROUPED', () => {
+    expect(clerkGroupKey({ groupId: '3', groupName: 'EATERY' })).toBe('3')
+    expect(clerkGroupKey({ groupId: null, groupName: 'EATERY' })).toBe('EATERY')
+    expect(clerkGroupKey({})).toBeNull()
+    expect(clerkGroupLabel({ groupId: '3', groupName: 'EATERY' })).toBe('EATERY')
+    expect(clerkGroupLabel({ groupId: '3' })).toBe('GROUP 3')
+    expect(clerkGroupLabel({})).toBe('UNGROUPED')
+  })
+
+  it('normalises a stored location -> group map and drops blanks', () => {
+    expect(normaliseClerkGroupMap({ ' 1 ': ' 3 ', '2': '', '': '3', '3': null })).toEqual({ '1': '3' })
+    expect(normaliseClerkGroupMap(null)).toEqual({})
+    expect(normaliseClerkGroupMap(['nope'])).toEqual({})
+  })
+
+  it('summarises groups with counts (UNGROUPED last) and builds the mapping options', () => {
+    const clerks: SwiftPosClerk[] = [
+      { clerkId: '1', name: 'A', groupId: '1', groupName: 'EATERY' },
+      { clerkId: '2', name: 'B', groupId: '1', groupName: 'EATERY' },
+      { clerkId: '3', name: 'C', groupId: '2', groupName: 'EVENTS' },
+      { clerkId: '4', name: 'D' },
+      { clerkId: '5', name: 'E' },
+    ]
+    expect(summariseClerkGroups(clerks)).toEqual([
+      { key: '1', label: 'EATERY', count: 2 },
+      { key: '2', label: 'EVENTS', count: 1 },
+      { key: null, label: 'UNGROUPED', count: 2 },
+    ])
+    expect(buildClerkGroupOptions(clerks)).toEqual([
+      { key: '1', name: 'EATERY' },
+      { key: '2', name: 'EVENTS' },
+    ])
+  })
+
+  it('filters clerks by group key, ALL and UNGROUPED', () => {
+    const clerks = [
+      { clerkId: '1', groupId: '1', groupName: 'EATERY' },
+      { clerkId: '2', groupId: '2', groupName: 'EVENTS' },
+      { clerkId: '3' },
+    ]
+    expect(filterClerksByGroup(clerks, 'ALL').map((c) => c.clerkId)).toEqual(['1', '2', '3'])
+    expect(filterClerksByGroup(clerks, '').map((c) => c.clerkId)).toEqual(['1', '2', '3'])
+    expect(filterClerksByGroup(clerks, '1').map((c) => c.clerkId)).toEqual(['1'])
+    expect(filterClerksByGroup(clerks, 'UNGROUPED').map((c) => c.clerkId)).toEqual(['3'])
+    expect(filterClerksByGroup(clerks, '2').map((c) => c.clerkId)).toEqual(['2'])
+  })
+
+  it('filters clerks for selected locations: unmapped = all groups, mapped filter, ungrouped excluded', () => {
+    const clerks = [
+      { clerkId: '1', groupId: '1', groupName: 'EATERY' },
+      { clerkId: '2', groupId: '2', groupName: 'EVENTS' },
+      { clerkId: '3' },
+    ]
+    const map = { '1': '1', '2': '2' }
+    expect(filterClerksForLocations(clerks, map, []).map((c) => c.clerkId)).toEqual(['1', '2', '3'])
+    expect(filterClerksForLocations(clerks, map, ['1']).map((c) => c.clerkId)).toEqual(['1'])
+    expect(filterClerksForLocations(clerks, map, ['1', '2']).map((c) => c.clerkId)).toEqual(['1', '2'])
+    // Unmapped selected location → show all groups.
+    expect(filterClerksForLocations(clerks, map, ['9']).map((c) => c.clerkId)).toEqual(['1', '2', '3'])
+    // No map at all → show all groups.
+    expect(filterClerksForLocations(clerks, null, ['1']).map((c) => c.clerkId)).toEqual(['1', '2', '3'])
+  })
+
+  it('suggests location -> group mappings by name and skips already-mapped locations', () => {
+    const groups = [
+      { key: '1', name: 'EATERY' },
+      { key: '2', name: 'EVENTS' },
+      { key: '3', name: 'BAR' },
+    ]
+    expect(
+      suggestClerkGroupForLocation({ id: '1', name: 'Akarana Eatery' }, groups),
+    ).toMatchObject({ locationId: '1', groupKey: '1', confidence: 'NAME' })
+    expect(suggestClerkGroupForLocation({ id: '1', name: 'Events' }, groups)).toMatchObject({
+      groupKey: '2',
+      confidence: 'EXACT',
+    })
+    expect(suggestClerkGroupForLocation({ id: '1', name: 'Main Bar' }, groups)).toMatchObject({
+      groupKey: '3',
+      confidence: 'NAME',
+    })
+    expect(suggestClerkGroupForLocation({ id: '1', name: 'Upstairs' }, groups)).toBeNull()
+    // Two groups matching equally is ambiguous → no suggestion.
+    expect(
+      suggestClerkGroupForLocation(
+        { id: '1', name: 'Bar Eatery' },
+        [
+          { key: '1', name: 'EATERY' },
+          { key: '3', name: 'BAR' },
+        ],
+      ),
+    ).toBeNull()
+
+    const locations = [
+      { id: '1', name: 'Akarana Eatery' },
+      { id: '2', name: 'Main Events Hall' },
+      { id: '3', name: 'Upstairs' },
+    ]
+    expect(findClerkGroupMapSuggestions(locations, groups)).toEqual([
+      expect.objectContaining({ locationId: '1', groupKey: '1' }),
+      expect.objectContaining({ locationId: '2', groupKey: '2' }),
+    ])
+    // Already-mapped locations are not suggested again.
+    expect(
+      findClerkGroupMapSuggestions(locations, groups, { '1': '2' }).map((s) => s.locationId),
+    ).not.toContain('1')
   })
 })

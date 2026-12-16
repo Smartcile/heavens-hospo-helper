@@ -47,6 +47,7 @@ import {
 } from '@/lib/swiftpos.server'
 import { SWIFTPOS_AUTH_FAILED_MESSAGE } from '@/lib/swiftpos-connection'
 import { parseClerks } from '@/lib/swiftpos-staff'
+import { loadIgnoredClerkKeys } from '@/lib/swiftpos-staff.server'
 import { buildCacheKey } from '@/lib/server-ttl-cache'
 import {
   SWIFTPOS_LIVE_STAFF_CACHE_TTL_MS,
@@ -354,7 +355,13 @@ export async function loadLiveStaffDashboard(
   const needStaff = access.wages || access.pos || access.staff || access.clocks
 
   const staffRowsPromise = needStaff ? loadStaffRows(venue.id) : Promise.resolve(null)
-  const [clockRows, shiftRows, staffRows, pos, timeClockRead] = await Promise.all([
+  // Ignored clerks (#444) load fresh on EVERY request (never cached) so an
+  // ignore/unignore applies immediately after the ~60 s vendor cache read.
+  const ignoredKeysPromise =
+    access.staff || access.clocks
+      ? loadIgnoredClerkKeys(venue.id)
+      : Promise.resolve(new Set<string>())
+  const [clockRows, shiftRows, staffRows, pos, timeClockRead, ignoredKeys] = await Promise.all([
     needClocks ? loadClockRows(venue.id, dayStart, dayEnd) : Promise.resolve(null),
     needRoster ? loadShiftRows(venue.id, todayDate) : Promise.resolve(null),
     staffRowsPromise,
@@ -375,6 +382,7 @@ export async function loadLiveStaffDashboard(
           }),
         )
       : Promise.resolve(null),
+    ignoredKeysPromise,
   ])
 
   const staffPeople: LiveStaffPerson[] = (staffRows ?? []).map((person) => ({
@@ -431,6 +439,18 @@ export async function loadLiveStaffDashboard(
       : null,
   }))
 
+  // Filter ignored clerks AFTER the cached POS read so a change takes effect
+  // immediately; never mutate the cached lookup array.
+  const visibleLookups =
+    access.staff && Array.isArray(pos.lookups)
+      ? pos.lookups.filter((clerk) => {
+          const key = String(clerk.clerkId ?? '').trim().toUpperCase()
+          return key === '' || !ignoredKeys.has(key)
+        })
+      : access.staff
+        ? pos.lookups
+        : null
+
   const built = buildLiveStaffView({
     venueId: venue.id,
     venueName: venue.name,
@@ -440,10 +460,11 @@ export async function loadLiveStaffDashboard(
     shifts,
     staff: staffPeople,
     sales: access.pos ? pos.sales : null,
-    lookups: access.staff ? pos.lookups : null,
+    lookups: visibleLookups,
     access,
     swiftPosClocks: access.clocks ? (timeClockRead?.clocks ?? []) : [],
     timeClock: access.clocks ? (timeClockRead?.timeClock ?? null) : null,
+    ignoredClerkIds: [...ignoredKeys],
   })
   const stripped = stripLiveStaffView(built, access)
   const result: LiveStaffView = {

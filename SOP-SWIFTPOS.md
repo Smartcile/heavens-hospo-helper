@@ -261,6 +261,40 @@ counts, the health line, `LAST CHECKED <age>` and the effective URL, plus
 - **PIN policy is unchanged:** LINK sets the clerk id as the worker PIN only
   when the person has no PIN; an existing PIN is never overwritten; a PIN clash
   (or a clerk number that is not 1–4 digits) links without a PIN and says so.
+- **Ignored clerks (#444).** Non-staff logins (admin API logins, the POS
+  vendor's clerk, etc.) can be ignored from **Settings → SWIFT POS → STAFF
+  SYNC**: each unlinked row has **IGNORE** (confirm + optional reason), and an
+  `IGNORED (n)` section lists them with **UNIGNORE**. Stored per venue in
+  `SwiftPosIgnoredClerk` (`clerkId` trimmed, case-insensitive compare, name
+  snapshot, reason, actor, `@@unique([venueId, clerkId])` spanning soft deletes
+  so re-ignoring revives in place, `@@index([venueId])`). POST actions
+  `IGNORE_CLERK` / `UNIGNORE_CLERK` use the existing `team.staff.edit` guard,
+  `resolveScopedVenueId`, and audit `IGNORE_CLERK` / `UNIGNORE_CLERK` in
+  `SwiftPosStaffLinkEvent` (rendered in RECENT CHANGES). Ignored clerks are
+  excluded from the staff-sync `NEW` / suggestion ladder / bulk link and sync-run
+  change counts (the raw clerk snapshot still stores them for the baseline); an
+  ignored clerk is never marked `LINKED` and can never claim a staff suggestion.
+  The LIVE STAFF unlinked count and the Clocks + LIVE STAFF unmatched-clerk
+  strips also drop ignored codes. All local filters run **after** the vendor
+  caches (~60 s LIVE STAFF lookups, ~15 s timeclock) so an ignore takes effect
+  immediately on the next request.
+- **Security groups + location mapping (#444).** Clerk rows carry additive
+  `groupId` / `groupName` when SwiftDOSnet supplies them — paired
+  **Smartcile/SwiftDOSnet#80** exposes `ClerkTable.Clerk_Group` →
+  `ClerkGroupTable` named groups. HHH tolerates older builds that omit the
+  fields: those clerks read as `UNGROUPED`. STAFF SYNC shows a **GROUP** column
+  (group name, `GROUP <id>` when only an id exists, else `UNGROUPED`), a group
+  filter, and an **UNLINKED BY GROUP** breakdown. A per-venue
+  `Venue.swiftPosClerkGroupMap Json?` (`{ "<locationId>": "<groupKey>" }`) maps
+  SwiftPOS locations to clerk groups, edited in STAFF SYNC (**LOCATION ↔ CLERK
+  GROUP MAPPING**) with name-match suggestions (`Akarana Eatery` → `EATERY`) and
+  saved via `SAVE_CLERK_GROUP_MAP` (`team.staff.edit`). An unmapped location
+  shows all groups; ungrouped clerks show only with no filter. The pure
+  `filterClerksForLocations` helper is ready for the shared dashboard location
+  filter (#443).
+- **Deploy (#444):** additive `prisma db push` only — the `SwiftPosIgnoredClerk`
+  table, the `Venue.swiftPosClerkGroupMap` column and the relation; no backfill
+  or migration script.
 
 Example snapshot health lines:
 
@@ -677,7 +711,9 @@ status notice while local clocks still work):
   shown in an **UNMATCHED CLERKS** strip with clerk number/name and a shortcut
   to `/admin/settings?tab=swiftpos` (Settings → SWIFT POS → STAFF SYNC). A live
   row with no clerk number is reported as `MISSING CLERK NUMBER` rather than
-  dropped. `truncated.live` is surfaced (`liveTruncated`) with a truncation note.
+  dropped. Clerk codes ignored in STAFF SYNC (#444) are dropped from the
+  unmatched list after the cached vendor read. `truncated.live` is surfaced
+  (`liveTruncated`) with a truncation note.
 - **Empty / error states.** The route returns the usual friendly 400 (not
   connected), 409 (identity blocked) and a 200 `AUTH_FAILED` / `NOT_AVAILABLE` /
   `UNAVAILABLE` envelope; a vendor 404 (older build without `/api/timeclock`)
@@ -1109,7 +1145,10 @@ no live venue data leaves the site.
   `GET /api/admin/dashboard/live-staff`. The vendor pull is cached ~60 s in the
   shared #374 route cache (venue + local day + non-secret fingerprint,
   success-only, `?refresh=1` bypass); the token/base URL stay server-side and
-  wage fields are stripped without `team.payroll.view`. No vendor writes.
+  wage fields are stripped without `team.payroll.view`. Clerks ignored in STAFF
+  SYNC (#444) are filtered from the cached lookups on every request, so an
+  ignore/unignore applies immediately and the **unlinked clerks** count /
+  unmatched-clerk strip never includes them. No vendor writes.
 - The manager-editable URL is an SSRF surface: validation narrows it (http/
   https only, no SQL ports), but does not stop an internal address. A network
   allowlist is out of scope and should be named in reviews.
