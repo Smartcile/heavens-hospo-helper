@@ -16,6 +16,7 @@ import {
   type SwiftPosConsumerVenueRow,
 } from '@/lib/swiftpos-source.server'
 import { matchSalesToItems, salesRangeWarning } from '@/lib/swiftpos'
+import { rollupSalesByLedgerCategory } from '@/lib/swiftpos-category-rollup'
 import { computeSwiftPosConsumption } from '@/lib/swiftpos-consumption.server'
 import { summariseServes } from '@/lib/menu-serves'
 import {
@@ -223,6 +224,7 @@ export async function buildSalesReportPayload(options: {
       id: true,
       name: true,
       swiftPosId: true,
+      ledgerCategory: true,
       serves: {
         where: { deletedAt: null },
         orderBy: { sortOrder: 'asc' },
@@ -240,6 +242,17 @@ export async function buildSalesReportPayload(options: {
 
   const match = matchSalesToItems(combined.sales, items)
   const servesById = new Map(items.map((i) => [i.id, summariseServes(i.serves)]))
+  // Ledger-category rollup from the same matched sale set (#465) — no extra
+  // vendor call, computed on request. Unmatched/ambiguous rows stay visible so
+  // the buckets reconcile to the overall total.
+  const categoryByItemId = new Map(items.map((i) => [i.id, i.ledgerCategory ?? null]))
+  const categoryRollups = rollupSalesByLedgerCategory(
+    match.matched,
+    match.unmatched,
+    match.ambiguous,
+    categoryByItemId,
+    { partial: combined.partial, truncated: combined.truncated },
+  )
 
   // Per-call rows stay separate for the UI; only the merged set feeds the match
   // and the drawdown, so a sold-everywhere product is never double-counted.
@@ -295,6 +308,8 @@ export async function buildSalesReportPayload(options: {
     // resolved by silently picking one (the MENU LINKS rule).
     duplicates: match.duplicates,
     ambiguous: match.ambiguous,
+    // Sales grouped by the local products' ledger category (#465).
+    categoryRollups,
     // Multi-location detail (PR 3). `complete` is false whenever a combination
     // failed or a call was truncated, so the total is never presented as whole.
     filter: { locations, terminals },

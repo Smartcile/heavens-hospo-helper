@@ -9,6 +9,7 @@ import {
   recordVenueShareEvent,
   validateProductShareTargets,
 } from '@/lib/venue-sharing.server'
+import { normaliseLedgerCategory } from '@/lib/ledger-category'
 
 export async function GET(_req: NextRequest, { params }: { params: { id: string } }) {
   const session = await getServerSession(authOptions)
@@ -69,6 +70,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     minQty,
     leadTimeDays,
     sharedVenueIds,
+    ledgerCategory,
   } = await req.json()
 
   const nextServesMin = servesMin !== undefined ? toIntOrNull(servesMin) : item.servesMin
@@ -130,6 +132,8 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   if (servesMax !== undefined) data.servesMax = toIntOrNull(servesMax)
   if (minQty !== undefined) data.minQty = toIntOrNull(minQty)
   if (leadTimeDays !== undefined) data.leadTimeDays = toIntOrNull(leadTimeDays)
+  // Free-text financial ledger classification (#465): blank/null clears.
+  if (ledgerCategory !== undefined) data.ledgerCategory = normaliseLedgerCategory(ledgerCategory)
 
   const updated = await prisma.menuItem.update({
     where: { id: params.id },

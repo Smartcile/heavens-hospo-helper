@@ -209,6 +209,82 @@ describe('SwiftPosImportModal', () => {
     expect(Array.from(target.options).map((o) => o.value)).toEqual(['STOCK'])
   })
 
+  it('offers RETAIL and ALL RETAIL only when canCreateRetail is granted', () => {
+    renderModal([product('BAIT', 'Bait pack', 'BEER')], {
+      importContext: { canCreateRetail: true },
+    })
+
+    const target = screen.getByLabelText('TARGET FOR BAIT') as HTMLSelectElement
+    expect(Array.from(target.options).map((o) => o.value)).toEqual(['RECIPE', 'STOCK', 'RETAIL'])
+    expect(Array.from(target.options).map((o) => o.textContent)).toContain(
+      'RETAIL — STOCK ITEM + 1:1 SERVE',
+    )
+
+    fireEvent.click(screen.getByLabelText('SELECT BAIT'))
+    fireEvent.click(screen.getByRole('button', { name: 'ALL RETAIL' }))
+
+    return waitFor(() => {
+      expect((screen.getByLabelText('TARGET FOR BAIT') as HTMLSelectElement).value).toBe('RETAIL')
+      expect(screen.getByText('1 READY · 0 CONFLICT')).toBeTruthy()
+      expect(screen.getByLabelText('CATEGORY FOR BAIT')).toBeTruthy()
+    })
+  })
+
+  it('posts edited local name, price and per-row category for RETAIL rows', async () => {
+    const fetchMock = mockFetch({
+      ok: true,
+      created: { recipes: 0, inventoryItems: 2, menuItems: 2, serves: 2 },
+      rows: [],
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+    renderModal([product('BAIT', 'Bait pack', 'BEER'), product('WORMS', 'Worms', 'WINE')], {
+      importContext: { canCreateRetail: true },
+    })
+
+    fireEvent.click(screen.getByLabelText('SELECT BAIT'))
+    fireEvent.click(screen.getByLabelText('SELECT WORMS'))
+    fireEvent.click(screen.getByRole('button', { name: 'ALL RETAIL' }))
+
+    await waitFor(() => expect(screen.getByText('2 READY · 0 CONFLICT')).toBeTruthy())
+    fireEvent.change(screen.getByLabelText('LOCAL NAME FOR BAIT'), {
+      target: { value: '  live   bait ' },
+    })
+    fireEvent.change(screen.getByLabelText('PRICE FOR BAIT'), { target: { value: '14.5' } })
+
+    const wormsCategory = screen.getByLabelText('CATEGORY FOR WORMS')
+    fireEvent.focus(wormsCategory)
+    fireEvent.click(screen.getByRole('option', { name: 'WINE' }))
+
+    expect(screen.getByText('2 READY · 0 CONFLICT')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'APPLY' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('/api/admin/swiftpos/menu-links/import')
+    const posted = JSON.parse(String(init.body)) as { rows: Record<string, unknown>[] }
+    expect(posted.rows).toHaveLength(2)
+    expect(posted.rows[0]).toMatchObject({
+      inventoryCode: 'BAIT',
+      localName: '  live   bait ',
+      price: 14.5,
+      target: 'RETAIL',
+      categoryId: 'cat-beer',
+    })
+    expect(posted.rows[1]).toMatchObject({
+      inventoryCode: 'WORMS',
+      localName: null,
+      price: 12,
+      target: 'RETAIL',
+      categoryId: 'cat-wine',
+    })
+    await waitFor(() =>
+      expect(pushToast).toHaveBeenCalledWith(
+        'IMPORT APPLIED — 2 STOCK ITEMS · 2 MENU ITEMS · 2 SERVES',
+        'success',
+      ),
+    )
+  })
+
   it('posts the selected rows and reloads on success', async () => {
     const fetchMock = mockFetch({
       ok: true,
@@ -233,6 +309,7 @@ describe('SwiftPosImportModal', () => {
         {
           inventoryCode: 'HEINEKEN',
           description: 'Heineken',
+          localName: null,
           price: 12,
           category: 'BEER',
           masterGroupName: 'BEVERAGE',

@@ -19,6 +19,7 @@ import {
 } from '@/lib/venue-sharing.server'
 import { normaliseImportKey } from '@/lib/import/similarity'
 import { codeConflictMessage, findCodeHolder } from '@/lib/swiftpos-link-planner'
+import { normaliseLedgerCategory } from '@/lib/ledger-category'
 
 class MenuItemLinkConflictError extends Error {}
 
@@ -197,6 +198,8 @@ export async function GET(req: NextRequest) {
       description: s.menuItem.description,
       dietaryInfo: s.menuItem.dietaryInfo,
       swiftPosId: s.menuItem.swiftPosId,
+      // Source-owned: the receiving venue sees the source venue's grouping.
+      ledgerCategory: s.menuItem.ledgerCategory ?? null,
       tastingNotes: s.menuItem.tastingNotes,
       vintage: s.menuItem.vintage,
       howToServe: s.menuItem.howToServe,
@@ -254,6 +257,7 @@ export async function POST(req: NextRequest) {
     minQty,
     leadTimeDays,
     swiftPosId: bodySwiftPosId,
+    ledgerCategory,
   } = await req.json()
   if (!name?.trim()) {
     return NextResponse.json({ error: 'name is required' }, { status: 400 })
@@ -312,6 +316,7 @@ export async function POST(req: NextRequest) {
     variations: variations || null,
     description: description || null,
     dietaryInfo: dietaryInfo || null,
+    ledgerCategory: normaliseLedgerCategory(ledgerCategory),
     pricingMode: productPricingMode(pricingMode),
     servesMin: serveMin,
     servesMax: serveMax,

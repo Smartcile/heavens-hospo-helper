@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   resolveSwiftPosIdentity: vi.fn(),
   prisma: {
     venue: { findUnique: vi.fn() },
+    menuItem: { findMany: vi.fn() },
   },
 }))
 
@@ -17,7 +18,11 @@ vi.mock('@/lib/swiftpos-identity.server', () => ({
   resolveSwiftPosIdentity: mocks.resolveSwiftPosIdentity,
 }))
 
-import { runSwiftPosSalesReport } from '@/lib/swiftpos-sales.server'
+import {
+  buildSalesReportPayload,
+  runSwiftPosSalesReport,
+  type SwiftPosSalesReportSuccess,
+} from '@/lib/swiftpos-sales.server'
 import { SwiftPosHttpError } from '@/lib/swiftpos.server'
 
 const venue = (overrides: Record<string, unknown> = {}) => ({
@@ -50,7 +55,37 @@ beforeEach(() => {
   mocks.prisma.venue.findUnique.mockResolvedValue(venue())
   mocks.resolveSwiftPosIdentity.mockResolvedValue(OK_IDENTITY)
   mocks.fetchProductSales.mockResolvedValue({ sales: [], truncated: false })
+  mocks.prisma.menuItem.findMany.mockResolvedValue([])
 })
+
+function reportSuccess(overrides: {
+  sales?: ReturnType<typeof sale>[]
+  partial?: boolean
+  truncated?: boolean
+} = {}): SwiftPosSalesReportSuccess {
+  const partial = overrides.partial === true
+  const truncated = overrides.truncated === true
+  return {
+    ok: true,
+    venue: {
+      id: 'v1',
+      name: 'VENUE',
+      swiftPosBaseUrl: 'http://swift:5080',
+      timezone: 'Pacific/Auckland',
+      swiftPosLastCheck: null,
+    },
+    results: [],
+    combined: {
+      sales: overrides.sales ?? [],
+      groups: [],
+      calls: 1,
+      partial,
+      truncated,
+      complete: !partial && !truncated,
+    },
+    durationMs: 5,
+  }
+}
 
 describe('runSwiftPosSalesReport', () => {
   it('returns the not-connected error without calling the vendor', async () => {
@@ -145,5 +180,65 @@ describe('runSwiftPosSalesReport', () => {
       expect(result.body.vendorCode).toBe('AUTH_INVALID')
       expect(result.body.failures).toBeUndefined()
     }
+  })
+})
+
+describe('buildSalesReportPayload — ledger category rollup (#465)', () => {
+  it('adds categoryRollups from the existing item read without another vendor call', async () => {
+    mocks.prisma.menuItem.findMany.mockResolvedValue([
+      { id: 'm1', name: 'BAIT PACK', swiftPosId: 'BAIT', ledgerCategory: 'BAIT', serves: [] },
+      { id: 'm2', name: 'PLAIN', swiftPosId: 'PLAIN', ledgerCategory: null, serves: [] },
+    ])
+    const payload = await buildSalesReportPayload({
+      venueId: 'v1',
+      from: '2026-12-01',
+      to: '2026-12-01',
+      report: reportSuccess({
+        sales: [sale('BAIT', 2), sale('PLAIN', 1), sale('MYSTERY', 3)],
+      }),
+    })
+
+    expect(mocks.fetchProductSales).not.toHaveBeenCalled()
+    expect(mocks.prisma.menuItem.findMany).toHaveBeenCalledTimes(1)
+    expect(mocks.prisma.menuItem.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ ledgerCategory: true }),
+      }),
+    )
+    const rollup = payload.categoryRollups
+    expect(rollup.complete).toBe(true)
+    expect(rollup.rows).toEqual([
+      { ledgerCategory: 'BAIT', qty: 2, gross: 20, net: 18, productCount: 1, sharePct: 33.3 },
+      {
+        ledgerCategory: 'UNCATEGORISED',
+        qty: 1,
+        gross: 10,
+        net: 9,
+        productCount: 1,
+        sharePct: 16.7,
+      },
+      {
+        ledgerCategory: 'UNMATCHED',
+        qty: 3,
+        gross: 30,
+        net: 27,
+        productCount: 1,
+        sharePct: 50,
+      },
+    ])
+    expect(rollup.totals).toEqual({ qty: 6, gross: 60, net: 54, productCount: 3 })
+  })
+
+  it('marks the rollup incomplete when the report is partial or truncated', async () => {
+    mocks.prisma.menuItem.findMany.mockResolvedValue([
+      { id: 'm1', name: 'BAIT PACK', swiftPosId: 'BAIT', ledgerCategory: 'BAIT', serves: [] },
+    ])
+    const payload = await buildSalesReportPayload({
+      venueId: 'v1',
+      from: '2026-12-01',
+      to: '2026-12-01',
+      report: reportSuccess({ sales: [sale('BAIT', 2)], truncated: true }),
+    })
+    expect(payload.categoryRollups.complete).toBe(false)
   })
 })

@@ -66,7 +66,7 @@ export async function GET(req: NextRequest) {
 
   const menuItems = await prisma.menuItem.findMany({
     where: { venueId, deletedAt: null },
-    select: { id: true, name: true, swiftPosId: true },
+    select: { id: true, name: true, swiftPosId: true, ledgerCategory: true },
     orderBy: { name: 'asc' },
   })
 
@@ -166,6 +166,9 @@ export async function GET(req: NextRequest) {
     import: {
       canCreateRecipe: canMenusCreate && canRecipesCreate,
       canCreateStock: canMenusCreate && canInventoryCreate,
+      // RETAIL also links the new product to its stock item (like the per-row
+      // product modal), so it needs the linking grant too (#465).
+      canCreateRetail: canMenusCreate && canInventoryCreate && canMenusEdit,
       canCreateProduct: canMenusCreate,
       recipes,
       inventoryItems,

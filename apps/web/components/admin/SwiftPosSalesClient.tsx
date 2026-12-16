@@ -184,6 +184,15 @@ interface GroupRow {
   rows: number
 }
 
+interface CategoryRollupRow {
+  ledgerCategory: string
+  qty: number
+  gross: number
+  net: number
+  productCount: number
+  sharePct: number
+}
+
 interface Report {
   from: string
   to: string
@@ -193,6 +202,12 @@ interface Report {
   matchedQty: number
   matched: SaleRow[]
   unmatched: SaleRow[]
+  /** Additive ledger-category rollup (#465); absent on older stored reports. */
+  categoryRollups?: {
+    rows: CategoryRollupRow[]
+    totals: { qty: number; gross: number; net: number; productCount: number }
+    complete: boolean
+  }
   filter?: { locations: number[]; terminals: number[] }
   calls?: number
   durationMs?: number
@@ -217,6 +232,10 @@ interface Report {
 
 function fmt(n: number): string {
   return Number.isInteger(n) ? String(n) : n.toFixed(2)
+}
+
+function money(n: number): string {
+  return `$${n.toFixed(2)}`
 }
 
 function formatPulledAt(value: string | null | undefined): string {
@@ -1559,6 +1578,11 @@ export function SwiftPosSalesClient({
             )}
           </Section>
 
+          {/* Sales by ledger category (#465) — computed on request, never stored. */}
+          {report.categoryRollups && (
+            <CategoryRollupSection rollup={report.categoryRollups} />
+          )}
+
           {/* Drawdown */}
           <Section
             title={`STOCK DRAWDOWN (${consumption?.drawdown.length ?? 0})`}
@@ -1666,6 +1690,52 @@ function FilterRow({
         </div>
       )}
     </div>
+  )
+}
+
+function CategoryRollupSection({
+  rollup,
+}: {
+  rollup: NonNullable<Report['categoryRollups']>
+}) {
+  const named = rollup.rows.filter(
+    (row) =>
+      row.ledgerCategory !== 'UNCATEGORISED' &&
+      row.ledgerCategory !== 'UNMATCHED' &&
+      row.ledgerCategory !== 'AMBIGUOUS',
+  )
+  return (
+    <Section
+      title="SALES BY LEDGER CATEGORY"
+      hint="Matched products grouped by their ledger category. Unmatched and ambiguous sales stay visible so the rollup reconciles to the overall total."
+    >
+      {rollup.rows.length === 0 ? (
+        <p className="font-mono text-xs text-grey-light px-3 py-2">NO SALES TO GROUP FOR THIS RANGE.</p>
+      ) : named.length === 0 ? (
+        <p className="font-mono text-xs text-grey-light px-3 py-2">
+          NO LEDGER CATEGORIES SET — ASSIGN ONE UNDER PRODUCT INFO OR MENU ITEMS TO GROUP SALES BY LEDGER LINE.
+        </p>
+      ) : (
+        <>
+          {rollup.complete === false && (
+            <p className="font-mono text-xs uppercase text-danger px-3 py-2 border-b border-grey-mid">
+              INCOMPLETE — THIS ROLLUP EXCLUDES FAILED OR TRUNCATED CALLS AND IS NOT THE WHOLE TOTAL.
+            </p>
+          )}
+          <Table
+            head={['LEDGER CATEGORY', 'PRODUCTS', 'UNITS', 'GROSS', 'NET', '% OF TOTAL']}
+            rows={rollup.rows.map((row) => [
+              row.ledgerCategory,
+              String(row.productCount),
+              fmt(row.qty),
+              money(row.gross),
+              money(row.net),
+              `${row.sharePct.toFixed(1)}%`,
+            ])}
+          />
+        </>
+      )}
+    </Section>
   )
 }
 

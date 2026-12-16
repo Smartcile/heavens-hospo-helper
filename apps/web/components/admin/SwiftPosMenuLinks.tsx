@@ -12,6 +12,7 @@ import { pushToast } from '@/components/ui/Toast'
 import { SwiftPosBulkLinkModal } from '@/components/admin/SwiftPosBulkLinkModal'
 import { SwiftPosCreateProductModal } from '@/components/admin/SwiftPosCreateProductModal'
 import { SwiftPosCreateRecipeModal } from '@/components/admin/SwiftPosCreateRecipeModal'
+import { MenuItemDetailsModal } from '@/components/admin/MenuItemDetailsModal'
 import {
   SwiftPosImportModal,
   type SwiftPosImportContext,
@@ -20,6 +21,7 @@ import {
   UNCATEGORISED,
   groupProductsByCategory,
   type CodeGroup,
+  type LinkedMenuItem,
   type MenuItemRef,
   type ProductLinkRow,
 } from '@/lib/swiftpos-products'
@@ -60,6 +62,7 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
   const [importOpen, setImportOpen] = useState(false)
   const [createProductRow, setCreateProductRow] = useState<ProductLinkRow | null>(null)
   const [createRecipeRow, setCreateRecipeRow] = useState<ProductLinkRow | null>(null)
+  const [detailsItem, setDetailsItem] = useState<LinkedMenuItem | null>(null)
   const [unmatchedOpen, setUnmatchedOpen] = useState(true)
 
   const load = useCallback(async () => {
@@ -156,6 +159,7 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
   const importInfo: SwiftPosImportContext = data?.import ?? {
     canCreateRecipe: false,
     canCreateStock: false,
+    canCreateRetail: false,
     canCreateProduct: false,
     recipes: [],
     inventoryItems: [],
@@ -396,16 +400,32 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
                                   {row.linked.length > 0 ? (
                                     <div className="flex flex-wrap gap-1.5">
                                       {row.linked.map((item) => (
-                                        <Button
-                                          key={item.id}
-                                          size="sm"
-                                          variant="danger"
-                                          aria-label={`UNLINK ${row.inventoryCode} FROM ${item.name}`}
-                                          onClick={() => setLink(item.id, null)}
-                                          loading={busy === `UNLINK:${item.id}`}
-                                        >
-                                          UNLINK {item.name}
-                                        </Button>
+                                        <div key={item.id} className="flex flex-wrap items-center gap-1.5">
+                                          <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            aria-label={`OPEN PRODUCT FOR ${row.inventoryCode} — ${item.name}`}
+                                            onClick={() => setDetailsItem(item)}
+                                          >
+                                            PRODUCT INFO
+                                          </Button>
+                                          <a
+                                            href={`/admin/ops?tab=inventory&sub=menu-items&product=${encodeURIComponent(item.id)}`}
+                                            aria-label={`OPEN IN MENU ITEMS FOR ${row.inventoryCode} — ${item.name}`}
+                                            className="font-mono text-xs font-semibold uppercase tracking-wider border border-grey-mid px-3 py-1.5 text-white hover:border-white"
+                                          >
+                                            OPEN IN MENU ITEMS
+                                          </a>
+                                          <Button
+                                            size="sm"
+                                            variant="danger"
+                                            aria-label={`UNLINK ${row.inventoryCode} FROM ${item.name}`}
+                                            onClick={() => setLink(item.id, null)}
+                                            loading={busy === `UNLINK:${item.id}`}
+                                          >
+                                            UNLINK {item.name}
+                                          </Button>
+                                        </div>
                                       ))}
                                     </div>
                                   ) : (
@@ -531,6 +551,21 @@ export function SwiftPosMenuLinks({ venueId }: { venueId: string }) {
                 setCreateRecipeRow(null)
                 await load()
               }}
+            />
+          )}
+          {detailsItem && (
+            <MenuItemDetailsModal
+              menuItemId={detailsItem.id}
+              menuItemName={detailsItem.name}
+              venueId={venueId}
+              readOnly={!canLink}
+              ledgerCategories={data.menuItems
+                .map((item) => item.ledgerCategory?.trim().toUpperCase() ?? '')
+                .filter((name) => name.length > 0)
+                .filter((name, index, all) => all.indexOf(name) === index)
+                .sort()}
+              onClose={() => setDetailsItem(null)}
+              onSaved={load}
             />
           )}
         </>

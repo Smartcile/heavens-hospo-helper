@@ -16,10 +16,11 @@ import {
 import { ensureBuiltInInventoryCategories } from '@/lib/inventory-category-defaults.server'
 import { resolveYieldUnit } from '@/lib/uom-builtins.server'
 
-// Import SwiftPOS products as local recipes or stock items (plus a MenuItem
-// carrying the SwiftPOS code for both). Local-only: never calls SwiftDOSnet and
-// never pushes to WooCommerce. One transaction, all-or-nothing — any conflict
-// 409s `IMPORT CONFLICTS` with zero writes. See MENUS.md §8.
+// Import SwiftPOS products as local recipes, stock items or retail products
+// (plus a MenuItem carrying the SwiftPOS code for all three; RETAIL also gets
+// a 1:1 EACH serve to the new stock item). Local-only: never calls SwiftDOSnet
+// and never pushes to WooCommerce. One transaction, all-or-nothing — any
+// conflict 409s `IMPORT CONFLICTS` with zero writes. See MENUS.md §8.
 
 class ImportConflictError extends Error {
   readonly conflicts: ProductImportConflictRow[]
@@ -36,6 +37,7 @@ interface CreatedImportRow {
   menuItemId: string
   recipeId?: string
   inventoryItemId?: string
+  serveId?: string
 }
 
 function invalid(error: string) {
@@ -69,6 +71,7 @@ export async function POST(req: NextRequest) {
   const rows: ProductImportRowInput[] = []
   let anyRecipe = false
   let anyStock = false
+  let anyRetail = false
   for (const raw of body.rows) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       return invalid('INVALID ROW')
@@ -77,21 +80,23 @@ export async function POST(req: NextRequest) {
     const inventoryCode = typeof entry.inventoryCode === 'string' ? entry.inventoryCode.trim() : ''
     if (!inventoryCode) return invalid('SWIFTPOS CODE REQUIRED')
     const target = entry.target
-    if (target !== 'RECIPE' && target !== 'STOCK') {
+    if (target !== 'RECIPE' && target !== 'STOCK' && target !== 'RETAIL') {
       return invalid('INVALID IMPORT TARGET')
     }
     const typedTarget: ProductImportTarget = target
     if (typedTarget === 'RECIPE') anyRecipe = true
     else anyStock = true
+    if (typedTarget === 'RETAIL') anyRetail = true
 
     const categoryId = typeof entry.categoryId === 'string' ? entry.categoryId.trim() : ''
-    if (typedTarget === 'STOCK' && !categoryId) {
+    if (typedTarget !== 'RECIPE' && !categoryId) {
       return invalid('INVENTORY CATEGORY REQUIRED')
     }
 
     rows.push({
       inventoryCode,
       description: optionalString(entry.description),
+      localName: typeof entry.localName === 'string' ? entry.localName : null,
       price: normaliseImportPrice(entry.price),
       category: optionalString(entry.category),
       masterGroupName: optionalString(entry.masterGroupName),
@@ -99,7 +104,7 @@ export async function POST(req: NextRequest) {
       active: typeof entry.active === 'boolean' ? entry.active : undefined,
       discontinued: typeof entry.discontinued === 'boolean' ? entry.discontinued : undefined,
       target: typedTarget,
-      categoryId: typedTarget === 'STOCK' ? categoryId : null,
+      categoryId: typedTarget !== 'RECIPE' ? categoryId : null,
     })
   }
 
@@ -110,6 +115,12 @@ export async function POST(req: NextRequest) {
   if (anyStock) {
     const deniedInventory = await guardAccess(session, req, 'ops.inventory.create')
     if (deniedInventory) return deniedInventory
+  }
+  // RETAIL creates the product + stock link like the per-row product modal, so
+  // it also requires the linking grant (`ops.menus.edit`, owner decision #465).
+  if (anyRetail) {
+    const deniedMenusEdit = await guardAccess(session, req, 'ops.menus.edit')
+    if (deniedMenusEdit) return deniedMenusEdit
   }
 
   const scoped = requireScopedVenueId(
@@ -154,13 +165,16 @@ export async function POST(req: NextRequest) {
       })
       if (!plan.canApply) throw new ImportConflictError(plan.conflicts)
 
-      const needsYieldUnit = plan.rows.some((row) => row.target === 'RECIPE')
+      const needsYieldUnit = plan.rows.some(
+        (row) => row.target === 'RECIPE' || row.target === 'RETAIL',
+      )
       const yieldUnitId = needsYieldUnit ? (await resolveYieldUnit(tx, venueId)).id : null
 
       const createdRows: CreatedImportRow[] = []
       let recipeCount = 0
       let inventoryCount = 0
       let menuItemCount = 0
+      let serveCount = 0
 
       for (const row of plan.rows) {
         if (row.target === 'RECIPE') {
@@ -225,10 +239,31 @@ export async function POST(req: NextRequest) {
           })
           inventoryCount += 1
           menuItemCount += 1
+          let serveId: string | undefined
+          if (row.target === 'RETAIL') {
+            if (!yieldUnitId) throw new Error('EACH YIELD UNIT COULD NOT BE CREATED')
+            const serve = await tx.menuItemServe.create({
+              data: {
+                menuItemId: menuItem.id,
+                venueId,
+                label: null,
+                method: 'OTHER',
+                recipeId: null,
+                inventoryItemId: inventoryItem.id,
+                qty: 1,
+                uomId: yieldUnitId,
+                sortOrder: 0,
+              },
+              select: { id: true },
+            })
+            serveId = serve.id
+            serveCount += 1
+          }
           createdRows.push({
             inventoryCode: row.inventoryCode,
             menuItemId: menuItem.id,
             inventoryItemId: inventoryItem.id,
+            ...(serveId ? { serveId } : {}),
           })
         }
       }
@@ -238,6 +273,7 @@ export async function POST(req: NextRequest) {
           recipes: recipeCount,
           inventoryItems: inventoryCount,
           menuItems: menuItemCount,
+          serves: serveCount,
         },
         rows: createdRows,
       }

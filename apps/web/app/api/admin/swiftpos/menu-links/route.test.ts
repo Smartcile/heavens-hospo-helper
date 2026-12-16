@@ -251,6 +251,7 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
     expect(body.import).toEqual({
       canCreateRecipe: true,
       canCreateStock: true,
+      canCreateRetail: true,
       canCreateProduct: true,
       recipes: [{ id: 'r1', name: 'HOUSE SAUCE', yieldUnit: { kind: 'VOLUME' } }],
       inventoryItems: [
@@ -355,6 +356,7 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
     expect(body.canLink).toBe(true)
     expect(body.import.canCreateRecipe).toBe(true)
     expect(body.import.canCreateStock).toBe(false)
+    expect(body.import.canCreateRetail).toBe(false)
     expect(body.import.canCreateProduct).toBe(true)
   })
 
@@ -384,6 +386,7 @@ describe('GET /api/admin/swiftpos/menu-links venue scoping', () => {
     expect(body.import.canCreateProduct).toBe(false)
     expect(body.import.canCreateRecipe).toBe(false)
     expect(body.import.canCreateStock).toBe(false)
+    expect(body.import.canCreateRetail).toBe(false)
   })
 })
 

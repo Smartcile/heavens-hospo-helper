@@ -15,6 +15,10 @@ interface Props {
   menuItemId: string
   menuItemName: string
   venueId?: string | null
+  /** View-only when the viewer lacks `ops.menus.edit` (the server still enforces). */
+  readOnly?: boolean
+  /** Existing venue ledger categories for the datalist suggestions (#465). */
+  ledgerCategories?: string[]
   onClose: () => void
   onSaved?: () => void
 }
@@ -22,12 +26,21 @@ interface Props {
 const textareaClass =
   'w-full bg-black border border-grey-mid text-white font-sans text-sm px-3 py-2 outline-none focus:border-white placeholder:text-grey-light resize-y'
 
-export function MenuItemDetailsModal({ menuItemId, menuItemName, venueId, onClose, onSaved }: Props) {
+export function MenuItemDetailsModal({
+  menuItemId,
+  menuItemName,
+  venueId,
+  readOnly = false,
+  ledgerCategories = [],
+  onClose,
+  onSaved,
+}: Props) {
   const [tastingNotes, setTastingNotes] = useState('')
   const [vintage, setVintage] = useState('')
   const [howToServe, setHowToServe] = useState('')
   const [swiftPosId, setSwiftPosId] = useState('')
   const [swiftPosDirty, setSwiftPosDirty] = useState(false)
+  const [ledgerCategory, setLedgerCategory] = useState('')
   // Event / catering pricing metadata (#192).
   const [pricingMode, setPricingMode] = useState('')
   const [servesMin, setServesMin] = useState('')
@@ -39,7 +52,7 @@ export function MenuItemDetailsModal({ menuItemId, menuItemName, venueId, onClos
   const [message, setMessage] = useState('')
   const [messageTone, setMessageTone] = useState<'success' | 'error'>('success')
   const { dirty, markClean } = useDirty(
-    { tastingNotes, vintage, howToServe, swiftPosId, pricingMode, servesMin, servesMax, minQty, leadTimeDays },
+    { tastingNotes, vintage, howToServe, swiftPosId, ledgerCategory, pricingMode, servesMin, servesMax, minQty, leadTimeDays },
     { enabled: !loading },
   )
 
@@ -61,6 +74,7 @@ export function MenuItemDetailsModal({ menuItemId, menuItemName, venueId, onClos
       setVintage(item.vintage ?? '')
       setHowToServe(item.howToServe ?? '')
       setSwiftPosId(item.swiftPosId ?? '')
+      setLedgerCategory(item.ledgerCategory ?? '')
       setPricingMode(item.pricingMode ?? '')
       setServesMin(item.servesMin != null ? String(item.servesMin) : '')
       setServesMax(item.servesMax != null ? String(item.servesMax) : '')
@@ -77,6 +91,7 @@ export function MenuItemDetailsModal({ menuItemId, menuItemName, venueId, onClos
   }
 
   async function save() {
+    if (readOnly) return
     setSaving(true)
     setMessage('')
     try {
@@ -87,6 +102,7 @@ export function MenuItemDetailsModal({ menuItemId, menuItemName, venueId, onClos
           tastingNotes: tastingNotes || null,
           vintage: vintage || null,
           howToServe: howToServe || null,
+          ledgerCategory: ledgerCategory.trim() || null,
           pricingMode: pricingMode || null,
           servesMin: servesMin === '' ? null : Number(servesMin),
           servesMax: servesMax === '' ? null : Number(servesMax),
@@ -133,6 +149,7 @@ export function MenuItemDetailsModal({ menuItemId, menuItemName, venueId, onClos
         <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
       ) : (
         <div className="space-y-4">
+          <fieldset disabled={readOnly} className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="md:col-span-3">
               <label className="font-mono text-xs uppercase text-grey-light block mb-1">TASTING NOTES</label>
@@ -170,6 +187,29 @@ export function MenuItemDetailsModal({ menuItemId, menuItemName, venueId, onClos
               <label className="font-mono text-xs uppercase text-grey-light block mb-1">POS MATCH</label>
               <p className="font-mono text-2xs uppercase text-grey-light leading-tight pt-1">
                 LINKS THIS PRODUCT TO ITS SWIFTPOS SALES. SEE SETTINGS → SWIFT POS → MENU LINKS FOR THE FULL MAP.
+              </p>
+            </div>
+            <div className="md:col-span-3">
+              <label className="font-mono text-xs uppercase text-grey-light block mb-1">
+                LEDGER CATEGORY (FINANCIAL / BUDGET)
+              </label>
+              <input
+                aria-label="LEDGER CATEGORY"
+                list={ledgerCategories.length > 0 ? 'product-ledger-categories' : undefined}
+                value={ledgerCategory}
+                onChange={(e) => setLedgerCategory(e.target.value.toUpperCase())}
+                placeholder="e.g. BAIT"
+                className="w-full bg-black border border-grey-mid text-white font-mono text-xs px-3 py-2 outline-none focus:border-white placeholder:text-grey-light"
+              />
+              {ledgerCategories.length > 0 && (
+                <datalist id="product-ledger-categories">
+                  {ledgerCategories.map((category) => (
+                    <option key={category} value={category} />
+                  ))}
+                </datalist>
+              )}
+              <p className="font-mono text-2xs uppercase text-grey-light leading-tight mt-1">
+                FREE-TEXT GROUP FOR THE SALES BY LEDGER CATEGORY ROLLUP. OVERALL SALES ARE UNCHANGED.
               </p>
             </div>
             <div className="md:col-span-3">
@@ -258,9 +298,12 @@ export function MenuItemDetailsModal({ menuItemId, menuItemName, venueId, onClos
             </label>
             <MenuItemEquipmentEditor menuItemId={menuItemId} venueId={venueId} />
           </div>
+          </fieldset>
 
           <div className="flex items-center gap-2 border-t border-grey-mid pt-3">
-            <Button onClick={save} disabled={saving}>{saving ? 'SAVING…' : 'SAVE'}</Button>
+            {!readOnly && (
+              <Button onClick={save} disabled={saving}>{saving ? 'SAVING…' : 'SAVE'}</Button>
+            )}
             <Button variant="ghost" onClick={onClose}>CLOSE</Button>
             {message && (
               <span className={`font-mono text-xs uppercase ${messageTone === 'error' ? 'text-danger' : 'text-success'}`}>

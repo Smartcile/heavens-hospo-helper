@@ -460,6 +460,18 @@ COMPLETE`, a **BY LOCATION / TERMINAL** table, and the `PARTIAL` / `TRUNCATED`
 banners. The read-only drawdown runs on the merged set. The connection strip
 stays mounted above the section tabs.
 
+**Ledger category rollup (#465):** products carry an optional free-text
+`MenuItem.ledgerCategory` (edited in MENU ITEMS or PRODUCT INFO; source-owned on
+shared products). `buildSalesReportPayload` adds an additive `categoryRollups`
+block computed from the same matched sale set (no extra vendor call, nothing
+stored): each row is a ledger category with qty/gross/net, product count and
+`sharePct`, plus `UNCATEGORISED`, `UNMATCHED` and `AMBIGUOUS` buckets so the
+rows reconcile to the overall total; `complete` is false when the report is
+partial or truncated. The SALES tab renders **SALES BY LEDGER CATEGORY** under
+SOLD - MATCHED, shows a no-categories notice when no product has one, and
+hides the section on older stored reports without the field. Per-category
+budget comparison is a later follow-up.
+
 ### Trading day + scheduled pull (#123, built 2026-12)
 
 The venue trades a **06:00–06:00** day, not a calendar day, and pulls sales
@@ -1207,12 +1219,16 @@ no live venue data leaves the site.
 
 - Every POS call is **read-only**. Nothing writes to SwiftPOS or SwiftDOSnet;
   stock drawdown is a report, never a deduction (#116).
-- **MENU LINKS → IMPORT (#379)** creates local `Recipe` / `InventoryItem` +
-  `MenuItem` rows from the product master already fetched by the menu-links
-  page. It makes **no extra SwiftDOSnet call** and writes nothing to SwiftPOS
-  or WooCommerce; `POST /api/admin/swiftpos/menu-links/import` is local-only,
-  one all-or-nothing transaction with a 409 conflict response and zero writes
-  on any conflict.
+- **MENU LINKS → IMPORT (#379, #465)** creates local `Recipe` /
+  `InventoryItem` + `MenuItem` rows from the product master already fetched by
+  the menu-links page; the `RETAIL` target (#465) also creates a 1:1 EACH
+  `MenuItemServe` linking the new product to its new stock item and requires
+  `ops.menus.edit` alongside the create grants. Per-row local name, price and
+  inventory category are editable before APPLY. The linked-product actions
+  (`PRODUCT INFO`, `OPEN IN MENU ITEMS`) read/write local records only. It makes
+  **no extra SwiftDOSnet call** and writes nothing to SwiftPOS or WooCommerce;
+  `POST /api/admin/swiftpos/menu-links/import` is local-only, one all-or-nothing
+  transaction with a 409 conflict response and zero writes on any conflict.
 - HHH supports `AUTH NONE` and `AUTH TOKEN`; production requires `AUTH TOKEN`
   and the vendor's auth build. Keep the link private: Tailscale is the chosen
   transport, the API-only filter is mandatory, and never expose SwiftDOSnet's

@@ -27,6 +27,8 @@ export interface MenuItemRef {
   id: string
   name: string
   swiftPosId: string | null
+  /** Financial ledger classification (#465); optional for older payloads. */
+  ledgerCategory?: string | null
 }
 
 export interface LinkedMenuItem {

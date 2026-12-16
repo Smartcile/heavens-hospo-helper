@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   normaliseImportPrice,
   planProductImports,
+  resolveImportLocalName,
   suggestInventoryCategoryId,
   suggestLocalName,
   type ProductImportContext,
@@ -72,7 +73,7 @@ describe('planProductImports — ready rows', () => {
       conflicts: [],
       warnings: [],
     })
-    expect(plan.counts).toEqual({ total: 1, ready: 1, conflict: 0, recipes: 1, stock: 0 })
+    expect(plan.counts).toEqual({ total: 1, ready: 1, conflict: 0, recipes: 1, stock: 0, retail: 0 })
     expect(plan.conflicts).toEqual([])
     expect(plan.canApply).toBe(true)
   })
@@ -96,8 +97,69 @@ describe('planProductImports — ready rows', () => {
       status: 'READY',
       conflicts: [],
     })
-    expect(plan.counts).toEqual({ total: 1, ready: 1, conflict: 0, recipes: 0, stock: 1 })
+    expect(plan.counts).toEqual({ total: 1, ready: 1, conflict: 0, recipes: 0, stock: 1, retail: 0 })
     expect(plan.canApply).toBe(true)
+  })
+
+  it('plans a RETAIL import as READY with a valid category and counts it', () => {
+    const plan = planProductImports(
+      [
+        row({
+          inventoryCode: 'BAIT',
+          description: 'Bait pack',
+          target: 'RETAIL',
+          categoryId: 'cat-beer',
+        }),
+      ],
+      ctx(),
+    )
+    expect(plan.rows[0]).toMatchObject({
+      localName: 'BAIT PACK',
+      target: 'RETAIL',
+      categoryId: 'cat-beer',
+      status: 'READY',
+      conflicts: [],
+    })
+    expect(plan.counts).toEqual({ total: 1, ready: 1, conflict: 0, recipes: 0, stock: 0, retail: 1 })
+    expect(plan.canApply).toBe(true)
+  })
+
+  it('uses an edited localName (trimmed/UPPERCASE) and falls back to the suggestion when blank', () => {
+    expect(
+      resolveImportLocalName({ localName: '  custom   name ', description: 'Ignored', inventoryCode: 'X' }),
+    ).toBe('CUSTOM NAME')
+    expect(
+      resolveImportLocalName({ localName: '   ', description: 'fallback name', inventoryCode: 'X' }),
+    ).toBe('FALLBACK NAME')
+
+    const plan = planProductImports(
+      [
+        row({ inventoryCode: 'BAIT', description: 'Bait', localName: '  live   bait ', target: 'RETAIL', categoryId: 'cat-beer' }),
+        row({ inventoryCode: 'TACKLE', description: 'Tackle box', localName: '', target: 'RECIPE' }),
+      ],
+      ctx(),
+    )
+    expect(plan.rows[0].localName).toBe('LIVE BAIT')
+    expect(plan.rows[1].localName).toBe('TACKLE BOX')
+    // An edited name drives the name conflicts too.
+    const conflict = planProductImports(
+      [row({ inventoryCode: 'NEW', description: 'Something', localName: 'side salad', target: 'RETAIL', categoryId: 'cat-beer' })],
+      ctx({ inventoryItems: [{ id: 'i1', name: 'SIDE SALAD' }] }),
+    )
+    expect(conflict.rows[0].conflicts.map((c) => c.code)).toEqual(['INVENTORY_NAME_EXISTS'])
+  })
+
+  it('flags duplicate edited names across rows', () => {
+    const plan = planProductImports(
+      [
+        row({ inventoryCode: 'A', localName: 'Same Name', target: 'RETAIL', categoryId: 'cat-beer' }),
+        row({ inventoryCode: 'B', localName: ' same  name ', target: 'RECIPE' }),
+      ],
+      ctx(),
+    )
+    expect(plan.rows[0].conflicts.map((c) => c.code)).toContain('NAME_REPEATED')
+    expect(plan.rows[1].conflicts.map((c) => c.code)).toContain('NAME_REPEATED')
+    expect(plan.canApply).toBe(false)
   })
 
   it('treats an empty batch as not applicable', () => {
@@ -262,6 +324,27 @@ describe('planProductImports — categories & warnings', () => {
       }),
     )
     expect(inactive.rows[0].conflicts.map((c) => c.code)).toEqual(['UNKNOWN_CATEGORY'])
+  })
+
+  it('requires a valid category for RETAIL rows and flags its name conflicts', () => {
+    const required = planProductImports(
+      [row({ inventoryCode: 'BAIT', target: 'RETAIL' })],
+      ctx(),
+    )
+    expect(required.rows[0].conflicts.map((c) => c.code)).toEqual(['CATEGORY_REQUIRED'])
+
+    const unknown = planProductImports(
+      [row({ inventoryCode: 'BAIT', target: 'RETAIL', categoryId: 'nope' })],
+      ctx(),
+    )
+    expect(unknown.rows[0].conflicts.map((c) => c.code)).toEqual(['UNKNOWN_CATEGORY'])
+
+    const menuName = planProductImports(
+      [row({ inventoryCode: 'BAIT', description: 'Bait', target: 'RETAIL', categoryId: 'cat-beer' })],
+      ctx({ menuItems: [{ id: 'm1', name: 'BAIT', swiftPosId: null }] }),
+    )
+    expect(menuName.rows[0].conflicts.map((c) => c.code)).toContain('MENU_ITEM_NAME_EXISTS')
+    expect(menuName.canApply).toBe(false)
   })
 
   it('ignores categoryId for recipe rows', () => {
