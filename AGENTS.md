@@ -4234,6 +4234,26 @@ budget/actual/variance/pace, hourly SVG chart with current hour highlighted,
 no-budget/no-access/zero-budget/error states, stated trading-day + linear-pace
 assumptions. No schema change; no SwiftPOS writes.
 
+### Budget achievement + month-to-date on the sales vs budget widget (#442)
+
+`BUDGET USED` renamed `BUDGET ACHIEVED` (`budgetUsedPercent` →
+`budgetAchievedPercent`); the existing `computeSalesPace` variance is unchanged.
+`lib/sales-pace.ts` gains `computeBudgetAchievement` (today's full-budget
+achievement: budget / actual / variance / % achieved, with `NO_BUDGET` /
+`ZERO_BUDGET` rules) and `monthToDateCaption`; `SalesPaceWidget` adds `TODAY
+— BUDGET ACHIEVEMENT` and `MONTH TO DATE` blocks. Month-to-date budget =
+live `REVENUE` allocations from the venue-local trading-day month start
+(`monthStartKeyForTradingDay` — pre-06:00 on the 1st stays in the prior
+month) through today (closed days $0; `loadSwiftPosBudgetMonthToDate`). MTD
+actual = one additive cached (~60 s, single-flight, success-only) read-only
+`GET /api/admin/analytics/sales?groupBy=day&from=<monthStart>&to=<tradingDay>`
+(`runSwiftPosDaySales`), issued only when `pace=1`, the viewer has
+`performance.budget.view`, and a month budget exists. Failure/drift sets
+`pace.monthToDate.actualGross: null` (`salesOk: false`) and shows a local
+`MONTH-TO-DATE SALES UNAVAILABLE` note without flipping the widget to PARTIAL.
+`?refresh=1` bypasses all three cached reads; `parseSalesPacePayload` tolerates
+an absent/malformed `monthToDate` (null). No schema change.
+
 ### Customers page on real Customer records + merge/unlink/backfill (#119 — PR #393)
 
 **Schema (additive):** `Booking.customerId String?` + `Customer.bookings` +
@@ -5534,6 +5554,17 @@ view renderers on `/admin/orders` (see "Orders Rework — Phase 4"), fed by
   scope now previews the resulting `ENDS dd MON yyyy` date, as a new series does.
   While CHANGE SERIES END is armed, JUST THIS DAY is disabled and the scope
   auto-moves to FROM — a single-day edit cannot carry an end change.
+
+### Weather week strip aligned with the grids (#446)
+
+`WeatherWeekStrip` (`components/admin/WeatherStrip.tsx`) supports an aligned
+mode (`nameColumnWidth`, `minDayColumnWidth`): a full-width first grid row
+(`gridColumn: '1 / -1'`) whose inner grid uses the host grid's template and
+minWidth, non-sticky, so each day cell lines up with its Mon—Sun column
+inside the existing capped scroller. Rendered as the first grid child in
+`RosterClient` (220/140) and `AvailabilityAdminClient` (`NAME_COL`/`MIN_DAY_COL`);
+out-of-forecast days show `—`; hidden when weather is unconfigured;
+worker `/w/availability` unchanged. No schema/API change.
 
 ## 2026-10-27 TASKS AUTHORING PASS (#8, #19, #4 gaps, #16 — built)
 
