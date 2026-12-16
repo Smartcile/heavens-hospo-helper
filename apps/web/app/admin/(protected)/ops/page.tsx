@@ -2,7 +2,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { cookies } from 'next/headers'
 import { prisma } from '@hospo-ops/db'
-import { resolveAccess } from '@/lib/permissions'
+import { effectiveGrants, resolveAccess } from '@/lib/permissions'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { OpsClient } from '@/components/admin/OpsClient'
 
@@ -18,21 +18,15 @@ export default async function OpsPage() {
   // The menu builder's REFERENCE TABLE → shortcut opens the playbook: VIEW is
   // enough to open an existing table, but starting a new one needs CREATE (its
   // SAVE would 403). A restricted manager's grants decide both.
-  const staff =
-    session.user.role === 'MANAGER'
-      ? await prisma.staff.findUnique({ where: { id: session.user.id }, select: { restricted: true } })
-      : null
   const effectiveVenueId = activeVenueId
-  const grants = staff?.restricted
-    ? await prisma.staffPermission.findMany({
-        where: { staffId: session.user.id, venueId: effectiveVenueId, deletedAt: null },
-        select: { permissionKey: true },
-      })
-    : []
+  const effective =
+    session.user.role === 'MANAGER'
+      ? await effectiveGrants(session.user.id, effectiveVenueId)
+      : { restricted: false, grants: [] }
   const access = {
     role: session.user.role,
-    restricted: staff?.restricted ?? false,
-    grants: grants.map((g) => g.permissionKey),
+    restricted: effective.restricted,
+    grants: effective.grants,
   }
   const canViewGuides = resolveAccess(access, 'training.playbook.view')
   const canCreateGuides = resolveAccess(access, 'training.playbook.create')
@@ -48,10 +42,10 @@ export default async function OpsPage() {
   const canApplyAutomation =
     resolveAccess(access, 'ops.automation.run') && resolveAccess(access, 'ops.purchasing.edit')
   // Match canManageFtp (lib/permissions): ADMIN + unrestricted managers only.
-  // Derived from the staff row already loaded above, so no extra query.
+  // A custom access role makes the account effectively restricted too (#451).
   const canManageFtp =
     session.user.role === 'ADMIN' ||
-    (session.user.role === 'MANAGER' && staff?.restricted === false)
+    (session.user.role === 'MANAGER' && !effective.restricted)
 
   // Which saved menus already have a reference table? Only a view-only manager
   // needs the list (to hide a shortcut that could not create one); anyone with

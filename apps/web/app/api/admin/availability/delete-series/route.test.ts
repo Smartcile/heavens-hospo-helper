@@ -54,8 +54,12 @@ describe('POST /api/admin/availability/delete-series', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'u1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    db.staff.findUnique.mockResolvedValue({ restricted: true })
-    db.staffPermission.findUnique.mockResolvedValue({ id: 'g1' })
+    db.staff.findUnique.mockResolvedValue({
+      role: 'MANAGER',
+      restricted: true,
+      permissions: [{ permissionKey: 'team.availability.edit' }],
+      accessRoles: [],
+    })
 
     const res = await POST(req(body))
     expect(res.status).toBe(200)
@@ -66,7 +70,12 @@ describe('POST /api/admin/availability/delete-series', () => {
     getServerSession.mockResolvedValue({
       user: { id: 'u1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
     })
-    db.staff.findUnique.mockResolvedValue({ restricted: true })
+    db.staff.findUnique.mockResolvedValue({
+      role: 'MANAGER',
+      restricted: true,
+      permissions: [],
+      accessRoles: [],
+    })
 
     const res = await POST(req(body))
     expect(res.status).toBe(403)

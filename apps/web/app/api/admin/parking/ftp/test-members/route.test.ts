@@ -209,7 +209,7 @@ describe('/api/admin/parking/ftp/test-members', () => {
     // The guard runs before scope resolution and any member read/write.
     expect(staffFindUnique).toHaveBeenCalledWith({
       where: { id: 'm1' },
-      select: { restricted: true },
+      select: expect.objectContaining({ restricted: true, role: true }),
     })
     expect(memberFindMany).not.toHaveBeenCalled()
     expect(memberCreate).not.toHaveBeenCalled()

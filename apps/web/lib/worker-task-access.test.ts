@@ -11,6 +11,11 @@ describe('resolveWorkerTaskAccess', () => {
     expect(resolveWorkerTaskAccess('MANAGER', [])).toEqual(FULL_WORKER_TASK_ACCESS)
   })
 
+  it('gates a restricted MANAGER (e.g. a custom role) by the same grants as STAFF', () => {
+    expect(resolveWorkerTaskAccess('MANAGER', [], true)).toEqual(EMPTY_WORKER_TASK_ACCESS)
+    expect(resolveWorkerTaskAccess('MANAGER', ['execution.tasks.edit'], true).canEditTask).toBe(true)
+  })
+
   it('gives a STAFF member with no grants nothing', () => {
     expect(resolveWorkerTaskAccess('STAFF', [])).toEqual(EMPTY_WORKER_TASK_ACCESS)
   })

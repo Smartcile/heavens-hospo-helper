@@ -1,13 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const { db } = vi.hoisted(() => ({
-  db: {
-    staff: { findUnique: vi.fn() },
-    staffPermission: { findMany: vi.fn() },
-  },
-}))
+const { effectiveGrants } = vi.hoisted(() => ({ effectiveGrants: vi.fn() }))
 
-vi.mock('@hospo-ops/db', () => ({ prisma: db }))
+vi.mock('@/lib/permissions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/permissions')>()
+  return { ...actual, effectiveGrants }
+})
 
 import { meetingAccessFor } from '@/lib/meetings-access.server'
 
@@ -17,8 +15,7 @@ function session(role: 'ADMIN' | 'MANAGER' | 'STAFF', id = 'staff-1') {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  db.staff.findUnique.mockResolvedValue({ restricted: false })
-  db.staffPermission.findMany.mockResolvedValue([])
+  effectiveGrants.mockResolvedValue({ restricted: false, grants: [] })
 })
 
 describe('meetingAccessFor', () => {
@@ -30,12 +27,11 @@ describe('meetingAccessFor', () => {
       canCreateTask: true,
     })
     expect(access.can('anything.at.all')).toBe(true)
-    expect(db.staff.findUnique).not.toHaveBeenCalled()
-    expect(db.staffPermission.findMany).not.toHaveBeenCalled()
+    expect(effectiveGrants).not.toHaveBeenCalled()
   })
 
   it('gives an unrestricted MANAGER every flag', async () => {
-    db.staff.findUnique.mockResolvedValue({ restricted: false })
+    effectiveGrants.mockResolvedValue({ restricted: false, grants: [] })
     const access = await meetingAccessFor(session('MANAGER'), 'v1')
     expect(access).toMatchObject({
       canView: true,
@@ -43,33 +39,27 @@ describe('meetingAccessFor', () => {
       canCreateTask: true,
     })
     expect(access.can('team.meetings.manage')).toBe(true)
-    expect(db.staffPermission.findMany).not.toHaveBeenCalled()
+    expect(effectiveGrants).toHaveBeenCalledWith('staff-1', 'v1')
   })
 
-  it('limits a restricted MANAGER to their venue grants', async () => {
-    db.staff.findUnique.mockResolvedValue({ restricted: true })
-    db.staffPermission.findMany.mockResolvedValue([
-      { permissionKey: 'team.meetings.view' },
-      { permissionKey: 'team.meetings.manage' },
-    ])
+  it('limits a restricted MANAGER (or custom-role holder) to their effective venue grants', async () => {
+    effectiveGrants.mockResolvedValue({
+      restricted: true,
+      grants: ['team.meetings.view', 'team.meetings.manage'],
+    })
     const access = await meetingAccessFor(session('MANAGER'), 'v1')
     expect(access.canView).toBe(true)
     expect(access.canManage).toBe(true)
     expect(access.canCreateTask).toBe(false)
     expect(access.can('team.meetings.manage')).toBe(true)
     expect(access.can('execution.tasks.create')).toBe(false)
-    expect(db.staffPermission.findMany).toHaveBeenCalledWith({
-      where: { staffId: 'staff-1', venueId: 'v1', deletedAt: null },
-      select: { permissionKey: true },
-    })
   })
 
   it('grants the task-create flag only when that key is present', async () => {
-    db.staff.findUnique.mockResolvedValue({ restricted: true })
-    db.staffPermission.findMany.mockResolvedValue([
-      { permissionKey: 'team.meetings.view' },
-      { permissionKey: 'execution.tasks.create' },
-    ])
+    effectiveGrants.mockResolvedValue({
+      restricted: true,
+      grants: ['team.meetings.view', 'execution.tasks.create'],
+    })
     const access = await meetingAccessFor(session('MANAGER'), 'v1')
     expect(access.canView).toBe(true)
     expect(access.canManage).toBe(false)
@@ -77,8 +67,7 @@ describe('meetingAccessFor', () => {
   })
 
   it('denies a restricted MANAGER with no meeting grants', async () => {
-    db.staff.findUnique.mockResolvedValue({ restricted: true })
-    db.staffPermission.findMany.mockResolvedValue([{ permissionKey: 'team.roster.view' }])
+    effectiveGrants.mockResolvedValue({ restricted: true, grants: ['team.roster.view'] })
     const access = await meetingAccessFor(session('MANAGER'), 'v1')
     expect(access).toMatchObject({
       canView: false,
@@ -98,7 +87,7 @@ describe('meetingAccessFor', () => {
       canManage: false,
       canCreateTask: false,
     })
-    expect(db.staffPermission.findMany).not.toHaveBeenCalled()
+    expect(effectiveGrants).not.toHaveBeenCalled()
   })
 
   it('denies a null session', async () => {

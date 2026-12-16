@@ -1,5 +1,5 @@
-import { prisma } from '@hospo-ops/db'
 import type { WorkerSession } from '@hospo-ops/types'
+import { effectiveGrants } from '@/lib/permissions'
 import {
   EMPTY_WORKER_STAFF_BREACH_ACCESS,
   resolveWorkerStaffBreachAccess,
@@ -30,21 +30,11 @@ export async function workerStaffBreachAccess(
   }
 
   if (session.role === 'MANAGER') {
-    const staff = await prisma.staff.findUnique({
-      where: { id: session.staffId },
-      select: { restricted: true },
-    })
-    const restricted = !!staff?.restricted
-    const grants = restricted
-      ? await prisma.staffPermission.findMany({
-          where: { staffId: session.staffId, venueId: session.venueId, deletedAt: null },
-          select: { permissionKey: true },
-        })
-      : []
+    const access = await effectiveGrants(session.staffId, session.venueId)
     return resolveWorkerStaffBreachAccess({
       role: 'MANAGER',
-      restricted,
-      grants: grants.map((grant) => grant.permissionKey),
+      restricted: access.restricted,
+      grants: access.grants,
       hasOwnRecord,
     })
   }

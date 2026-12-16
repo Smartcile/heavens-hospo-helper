@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { POST } from '@/app/api/admin/swiftpos/menu-links/create-recipe/route'
+import { allPermissionKeys } from '@/lib/permissions/registry'
 
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
@@ -63,16 +64,12 @@ const LIVE_UOMS = [
 ]
 
 function grantKeys(...keys: string[]) {
-  mocks.prisma.staffPermission.findUnique.mockImplementation(
-    async ({
-      where,
-    }: {
-      where: { staffId_venueId_permissionKey: { permissionKey: string } }
-    }) =>
-      keys.includes(where.staffId_venueId_permissionKey.permissionKey)
-        ? { id: 'grant' }
-        : null,
-  )
+  mocks.prisma.staff.findUnique.mockResolvedValue({
+    role: 'MANAGER',
+    restricted: true,
+    permissions: keys.map((permissionKey) => ({ permissionKey })),
+    accessRoles: [],
+  })
 }
 
 let idCounter = 0
@@ -84,8 +81,12 @@ function nextId(prefix: string): string {
 beforeEach(() => {
   vi.clearAllMocks()
   idCounter = 0
-  mocks.prisma.staff.findUnique.mockResolvedValue({ restricted: true })
-  mocks.prisma.staffPermission.findUnique.mockResolvedValue({ id: 'grant' })
+  mocks.prisma.staff.findUnique.mockResolvedValue({
+    role: 'MANAGER',
+    restricted: true,
+    permissions: allPermissionKeys().map((permissionKey) => ({ permissionKey })),
+    accessRoles: [],
+  })
   mocks.checkRecipeLineUnits.mockResolvedValue(null)
   mocks.resolveYieldUnit.mockResolvedValue({ id: 'uom-each-fallback' })
   mocks.prisma.menuItem.findMany.mockResolvedValue([])

@@ -2,7 +2,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { cookies } from 'next/headers'
 import { prisma } from '@hospo-ops/db'
-import { resolveAccess } from '@/lib/permissions'
+import { effectiveGrants, resolveAccess } from '@/lib/permissions'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
@@ -16,23 +16,14 @@ export default async function TeamPage() {
   const pageVenueId = resolveActiveVenuePageId(session, cookies().get(ACTIVE_VENUE_COOKIE)?.value ?? null)
   const effectiveVenueId = activeVenueId
 
-  const staff = session.user.role === 'MANAGER'
-    ? await prisma.staff.findUnique({ where: { id: session.user.id }, select: { restricted: true } })
-    : null
-  const grants = staff?.restricted
-    ? await prisma.staffPermission.findMany({
-        where: { staffId: session.user.id, venueId: effectiveVenueId, deletedAt: null },
-        select: { permissionKey: true },
-      })
-    : []
-  const canEditAvailability = resolveAccess(
-    { role: session.user.role, restricted: staff?.restricted ?? false, grants: grants.map((g) => g.permissionKey) },
-    'team.availability.edit',
-  )
+  const effective = session.user.role === 'MANAGER'
+    ? await effectiveGrants(session.user.id, effectiveVenueId)
+    : { restricted: false, grants: [] }
+  const canEditAvailability = resolveAccess({ role: session.user.role, ...effective }, 'team.availability.edit')
   const access = {
     role: session.user.role,
-    restricted: staff?.restricted ?? false,
-    grants: grants.map((g) => g.permissionKey),
+    restricted: effective.restricted,
+    grants: effective.grants,
   }
 
   // Venue-local today for the Clocks tab (#419). Absent under ALL VENUES so the
