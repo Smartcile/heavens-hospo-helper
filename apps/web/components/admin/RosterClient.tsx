@@ -89,6 +89,10 @@ type RosterDayEvent = EventRosterEvent & { area: RosterAreaLike | null }
 
 const WEEKDAY = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN']
 
+// Grid geometry — shared by the grid template and the aligned weather strip (#446).
+const ROSTER_NAME_COL = 220
+const ROSTER_MIN_DAY_COL = 140
+
 // One border colour for every grid line, so rows/columns read clearly.
 const GRID_LINE = 'border-grey-light/50'
 
@@ -946,9 +950,6 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
         <span className="font-mono text-2xs uppercase text-grey-light">HOVER A BADGE FOR FREE TIME · CLICK A DAY HEADER TO FLOAT WHO IS FREE TO THE TOP</span>
       </div>
 
-      {/* Weather + deck week strip (#234) — hidden until the venue enables it. */}
-      <WeatherWeekStrip weather={weather} days={weekDays} todayKey={todayKey} />
-
       {/* Grid */}
       {refreshing && !loading && (
         <p className="font-mono text-2xs uppercase text-grey-light loading-cursor">REFRESHING…</p>
@@ -957,7 +958,15 @@ export function RosterClient({ role, sessionVenueId, defaultVenueId }: { role: s
         <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
       ) : data && filteredStaff.length > 0 ? (
         <div className={`border ${GRID_LINE} overflow-auto overscroll-contain max-h-[70vh]`} data-scroll-key="roster-grid">
-          <div className="grid" style={{ gridTemplateColumns: `220px repeat(${weekDays.length}, minmax(140px, 1fr))`, minWidth: 220 + weekDays.length * 140 }}>
+          <div className="grid" style={{ gridTemplateColumns: `${ROSTER_NAME_COL}px repeat(${weekDays.length}, minmax(${ROSTER_MIN_DAY_COL}px, 1fr))`, minWidth: ROSTER_NAME_COL + weekDays.length * ROSTER_MIN_DAY_COL }}>
+            {/* Weather + deck week strip (#234) — aligned with the day columns (#446); hidden until the venue enables it. */}
+            <WeatherWeekStrip
+              weather={weather}
+              days={weekDays}
+              todayKey={todayKey}
+              nameColumnWidth={ROSTER_NAME_COL}
+              minDayColumnWidth={ROSTER_MIN_DAY_COL}
+            />
             {/* Header row */}
             <div className={`sticky top-0 left-0 z-30 bg-black border-b-2 border-r ${GRID_LINE} font-mono text-2xs uppercase text-white ${compact ? 'px-2 py-1' : 'px-3 py-2'}`}>TEAM</div>
             {weekDays.map((d, di) => (

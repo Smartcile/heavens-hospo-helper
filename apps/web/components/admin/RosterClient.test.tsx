@@ -593,6 +593,93 @@ describe('RosterClient', () => {
     expect(screen.queryByText('MIN 10H · WANTED 20H · TARGET 30H')).toBeNull()
   })
 
+  it('aligns the configured weather strip inside the roster grid with the day columns (#446)', async () => {
+    const weekDates = Array.from({ length: 7 }, (_, i) => shiftDay(monday, i))
+    const forecastDay = (date: string, i: number) => ({
+      day: {
+        date,
+        weatherCode: 3,
+        conditionLabel: 'CLOUDY',
+        icon: '☁',
+        tempMinC: 10 + i,
+        tempMaxC: 20 + i,
+        precipitationMm: 0,
+        precipitationProbability: 25,
+        windSpeedMaxKph: 38,
+        windGustKph: 52,
+        windDirectionDeg: 225,
+        windDirection: 'SW',
+        windDirections: ['SW'],
+        windSectorMaxKph: { SW: 38 },
+        windArrowRotation: 45,
+        windArrowGlyph: '↗',
+      },
+      verdict: null,
+      rules: [],
+    })
+    const weatherPayload = {
+      configured: true,
+      venue: { name: 'THE DECK', timezone: 'Pacific/Auckland', locationLabel: 'DEVONPORT' },
+      fetchedAt: '2026-12-05T00:00:00.000Z',
+      stale: false,
+      error: null,
+      current: null,
+      days: weekDates.map((date, i) => forecastDay(date, i)),
+    }
+    vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown) => {
+      const u = String(url)
+      if (u.includes('/api/admin/weather')) {
+        return { ok: true, json: async () => weatherPayload } as Response
+      }
+      if (u.includes('/api/admin/venues') || u.includes('/api/admin/positions')) {
+        return { ok: true, json: async () => [] } as Response
+      }
+      return { ok: true, json: async () => data } as Response
+    })
+
+    const { container } = render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+    await screen.findByText(/LIAM HEAVEN/)
+    await screen.findByText('WEATHER · DEVONPORT')
+
+    const scroller = container.querySelector('[data-scroll-key="roster-grid"]') as HTMLElement
+    const grid = scroller.firstElementChild as HTMLElement
+    const strip = grid.firstElementChild as HTMLElement
+    expect(strip.style.gridColumn).toBe('1 / -1')
+    expect(strip.className).not.toContain('sticky')
+
+    const stripGrid = strip.firstElementChild as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('220px repeat(7, minmax(140px, 1fr))')
+    expect(grid.style.minWidth).toBe('1200px')
+    expect(stripGrid.style.gridTemplateColumns).toBe(grid.style.gridTemplateColumns)
+    expect(stripGrid.style.minWidth).toBe(grid.style.minWidth)
+
+    const cells = Array.from(stripGrid.children) as HTMLElement[]
+    expect(cells).toHaveLength(8)
+    expect(cells[0].textContent).toContain('WEATHER · DEVONPORT')
+    // Week cells follow the Mon–Sun column order.
+    weekDates.forEach((_, i) => {
+      expect(cells[i + 1].textContent).toContain(`${10 + i}°/${20 + i}°C`)
+    })
+    // The sticky header contract is unchanged by the extra first row.
+    const headerCells = Array.from(grid.children).filter((el) =>
+      (el as HTMLElement).className.includes('sticky top-0'),
+    )
+    expect(headerCells).toHaveLength(8)
+
+    // Day view (1 column) keeps the strip aligned too.
+    fireEvent.click(screen.getByText('DAY'))
+    await waitFor(() => {
+      const dayGrid = container.querySelector('[data-scroll-key="roster-grid"]')?.firstElementChild as HTMLElement | null
+      expect(dayGrid?.style.gridTemplateColumns).toBe('220px repeat(1, minmax(140px, 1fr))')
+    })
+    const dayGrid = container.querySelector('[data-scroll-key="roster-grid"]')!.firstElementChild as HTMLElement
+    const dayStripGrid = dayGrid.firstElementChild!.firstElementChild as HTMLElement
+    expect(dayGrid.style.minWidth).toBe('360px')
+    expect(dayStripGrid.style.gridTemplateColumns).toBe(dayGrid.style.gridTemplateColumns)
+    expect(dayStripGrid.style.minWidth).toBe(dayGrid.style.minWidth)
+    expect(Array.from(dayStripGrid.children)).toHaveLength(2)
+  })
+
   it('disables TEMPLATES, COPY WEEK and SLOTS under ALL VENUES', async () => {
     mockFetch([[], []])
     render(<RosterClient role="ADMIN" sessionVenueId="v1" defaultVenueId="" />)

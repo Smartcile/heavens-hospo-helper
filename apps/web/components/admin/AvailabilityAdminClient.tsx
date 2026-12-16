@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { DateNav } from '@/components/admin/DateNav'
+import { WeatherWeekStrip, useWeatherForecast } from '@/components/admin/WeatherStrip'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { AvailabilityBar } from '@/components/availability/AvailabilityBar'
 import { AvailabilityCommentThread } from '@/components/availability/AvailabilityCommentThread'
@@ -147,6 +148,8 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
   canEdit?: boolean
 }) {
   const [venueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
+  // Weather is best-effort and invisible until the venue enables it (#234/#446).
+  const { weather } = useWeatherForecast('/api/admin/weather', { venueId, days: 16 })
   const [range, setRange] = useState<DateRange>(() => {
     const monday = mondayOf(localDayKey())
     return { start: monday, end: shiftDay(monday, 6) }
@@ -1840,6 +1843,14 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
               minWidth: NAME_COL + days.length * MIN_DAY_COL,
             }}
           >
+            {/* Weather strip aligned with the day columns (#446); hidden until the venue enables it. */}
+            <WeatherWeekStrip
+              weather={weather}
+              days={days}
+              todayKey={today}
+              nameColumnWidth={NAME_COL}
+              minDayColumnWidth={MIN_DAY_COL}
+            />
             <div className="sticky top-0 left-0 z-30 bg-black border-b border-r border-grey-mid font-mono text-2xs uppercase text-white px-3 py-2">TEAM</div>
             {days.map((d) => {
               const dobj = parseDay(d)

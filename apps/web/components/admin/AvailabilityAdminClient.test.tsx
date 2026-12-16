@@ -41,9 +41,12 @@ function zIndexOf(el: Element | null): number {
   return match ? Number(match[1]) : 0
 }
 
-function mockFetch(payload: unknown = data) {
-  const spy = vi.spyOn(global, 'fetch').mockImplementation(async (_url: unknown, init?: RequestInit) => {
+function mockFetch(payload: unknown = data, weather: unknown = { configured: false }) {
+  const spy = vi.spyOn(global, 'fetch').mockImplementation(async (url: unknown, init?: RequestInit) => {
     if (init?.method === 'POST') return { ok: true, status: 200, json: async () => ({ success: true }) } as Response
+    if (String(url).includes('/api/admin/weather')) {
+      return { ok: true, status: 200, json: async () => weather } as Response
+    }
     return { ok: true, status: 200, json: async () => payload } as Response
   })
   return spy
@@ -114,6 +117,66 @@ describe('AvailabilityAdminClient', () => {
     expect(dayHeader.className).toContain('bg-black')
     expect(dayHeader.className).not.toContain('bg-success/20')
     expect(dayHeader.className).toContain('border-t-success')
+  })
+
+  it('shows the weather strip aligned inside the availability grid when configured (#446)', async () => {
+    const weekDates = Array.from({ length: 7 }, (_, i) => shiftDay(monday, i))
+    const forecastDay = (date: string, i: number) => ({
+      day: {
+        date,
+        weatherCode: 3,
+        conditionLabel: 'CLOUDY',
+        icon: '☁',
+        tempMinC: 12 + i,
+        tempMaxC: 21 + i,
+        precipitationMm: 0,
+        precipitationProbability: 25,
+        windSpeedMaxKph: 38,
+        windGustKph: 52,
+        windDirectionDeg: 225,
+        windDirection: 'SW',
+        windDirections: ['SW'],
+        windSectorMaxKph: { SW: 38 },
+        windArrowRotation: 45,
+        windArrowGlyph: '↗',
+      },
+      verdict: null,
+      rules: [],
+    })
+    const weather = {
+      configured: true,
+      venue: { name: 'THE DECK', timezone: 'Pacific/Auckland', locationLabel: 'DEVONPORT' },
+      fetchedAt: '2026-12-05T00:00:00.000Z',
+      stale: false,
+      error: null,
+      current: null,
+      // Only two of the seven displayed days have a forecast; the rest fall back to —.
+      days: weekDates.slice(0, 2).map((date, i) => forecastDay(date, i)),
+    }
+    mockFetch(data, weather)
+    const { container } = render(<AvailabilityAdminClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    await screen.findAllByText('TAYLOR REED')
+    await screen.findByText('WEATHER · DEVONPORT')
+
+    const scroller = container.querySelector('[data-scroll-key="availability-grid"]') as HTMLElement
+    const grid = scroller.querySelector('.grid') as HTMLElement
+    const strip = grid.firstElementChild as HTMLElement
+    expect(strip.style.gridColumn).toBe('1 / -1')
+    expect(strip.className).not.toContain('sticky')
+
+    const stripGrid = strip.firstElementChild as HTMLElement
+    expect(grid.style.gridTemplateColumns).toBe('200px repeat(7, minmax(96px, 1fr))')
+    expect(grid.style.minWidth).toBe('872px')
+    expect(stripGrid.style.gridTemplateColumns).toBe(grid.style.gridTemplateColumns)
+    expect(stripGrid.style.minWidth).toBe(grid.style.minWidth)
+
+    const cells = Array.from(stripGrid.children) as HTMLElement[]
+    expect(cells).toHaveLength(8)
+    expect(cells[0].textContent).toContain('WEATHER · DEVONPORT')
+    expect(cells[1].textContent).toContain('12°/21°C')
+    expect(cells[2].textContent).toContain('13°/22°C')
+    expect(cells[3].textContent).toContain('—')
   })
 
   it('warns that an edit request removes time off (#266)', async () => {
