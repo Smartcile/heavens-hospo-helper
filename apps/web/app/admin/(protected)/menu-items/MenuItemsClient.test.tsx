@@ -82,6 +82,43 @@ describe('MenuItemsClient', () => {
     })
   })
 
+  it('saves the ledger category in its normalised form (#465)', async () => {
+    vi.mocked(global.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/menu-items') && init?.method === 'PUT') return json({ ...ITEM })
+      if (url.startsWith('/api/admin/menu-items')) {
+        return json([{ ...ITEM, ledgerCategory: 'BAIT' }])
+      }
+      if (url.startsWith('/api/admin/recipes')) return json([{ id: 'r1', name: 'BATTER' }])
+      return json([])
+    })
+    const fetchMock = vi.mocked(global.fetch)
+    render(<MenuItemsClient sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('FISH & CHIPS')).toBeTruthy())
+    fireEvent.click(screen.getByText('FISH & CHIPS'))
+    await waitFor(() =>
+      expect((screen.getByLabelText('LEDGER CATEGORY') as HTMLInputElement).value).toBe('BAIT'),
+    )
+
+    fireEvent.change(screen.getByLabelText('LEDGER CATEGORY'), { target: { value: 'tackle' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) => String(url) === '/api/admin/menu-items/m1' && init?.method === 'PUT',
+      )
+      expect(put).toBeDefined()
+      const body = JSON.parse(String((put![1] as RequestInit).body))
+      expect(body.ledgerCategory).toBe('TACKLE')
+    })
+  })
+
+  it('selects the deep-linked product once the list loads (#465)', async () => {
+    render(<MenuItemsClient sessionVenueId="v1" initialProductId="m1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('FISH & CHIPS')).toBeTruthy())
+    expect(screen.getByText('PROPERTIES')).toBeTruthy()
+  })
+
   it('clears the attached recipe back to recipeId: null', async () => {
     vi.mocked(global.fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)

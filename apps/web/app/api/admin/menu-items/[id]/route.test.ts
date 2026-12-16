@@ -94,6 +94,30 @@ describe('/api/admin/menu-items/[id] PUT', () => {
     )
   })
 
+  it('saves a normalised ledgerCategory, clears it when blank and leaves it untouched when omitted (#465)', async () => {
+    await PUT(req({ ledgerCategory: '  bait   shop ' }), params)
+    expect(prisma.menuItem.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ ledgerCategory: 'BAIT SHOP' }),
+      }),
+    )
+
+    await PUT(req({ ledgerCategory: '' }), params)
+    expect(prisma.menuItem.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ ledgerCategory: null }),
+      }),
+    )
+
+    prisma.menuItem.update.mockClear()
+    await PUT(req({ name: 'CANAPE' }), params)
+    expect(prisma.menuItem.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.not.objectContaining({ ledgerCategory: expect.anything() }),
+      }),
+    )
+  })
+
   it('grants only the ADDITIONS and audits each one (#351)', async () => {
     prisma.menuItemVenue.findMany.mockResolvedValue([{ venueId: 'v3' }])
 

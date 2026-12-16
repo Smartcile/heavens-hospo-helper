@@ -21,6 +21,7 @@ interface MenuItem {
   venueId?: string
   imageUrl: string | null; shortDescription: string | null; description: string | null; isActive: boolean
   dietaryInfo: string | null
+  ledgerCategory?: string | null
   isVariable?: boolean
   variations?: Variation[] | null
   recipeAllergens?: AllergenSource[]
@@ -50,10 +51,13 @@ export function MenuItemsClient({
   role = 'ADMIN',
   sessionVenueId = '',
   defaultVenueId,
+  initialProductId = null,
 }: {
   role?: string
   sessionVenueId?: string
   defaultVenueId?: string | null
+  /** `?product=<id>` deep link from Settings → SWIFT POS → MENU LINKS (#465). */
+  initialProductId?: string | null
 } = {}) {
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
   const venueParam = venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''
@@ -82,6 +86,7 @@ export function MenuItemsClient({
   const imageFileRef = useRef<HTMLInputElement | null>(null)
   const [formShortDescription, setFormShortDescription] = useState('')
   const [formDietaryInfo, setFormDietaryInfo] = useState('')
+  const [formLedgerCategory, setFormLedgerCategory] = useState('')
   const [formInherited, setFormInherited] = useState<AllergenSource[]>([])
   const [formIsVariable, setFormIsVariable] = useState(false)
   const [formVariations, setFormVariations] = useState<Variation[]>([])
@@ -89,10 +94,12 @@ export function MenuItemsClient({
   const [servesOpen, setServesOpen] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
+  const [pendingProductId, setPendingProductId] = useState<string | null>(initialProductId)
 
   function resetForm() {
     setFormName(''); setFormRecipeId(''); setFormPrice('0')
     setFormDescription(''); setFormShortDescription(''); setFormDietaryInfo('')
+    setFormLedgerCategory('')
     setFormInherited([]); setFormIsVariable(false); setFormVariations([])
     setFormSharedPriceOverride(''); setSelectedIsShared(false); setFormImageUrl(null)
     setShareVenueIds([]); setPrefilledShareVenueIds([])
@@ -104,6 +111,7 @@ export function MenuItemsClient({
     setFormPrice(String(m.sharedPriceOverride ?? m.price))
     setFormDescription(m.description ?? ''); setFormShortDescription(m.shortDescription ?? '')
     setFormDietaryInfo(m.dietaryInfo ?? '')
+    setFormLedgerCategory(m.ledgerCategory ?? '')
     setFormInherited(m.recipeAllergens ?? [])
     setFormIsVariable(!!m.isVariable)
     setFormVariations(Array.isArray(m.variations) ? m.variations : [])
@@ -161,11 +169,34 @@ export function MenuItemsClient({
   useEffect(() => { load() }, [venueId])
 
   useEffect(() => {
+    setPendingProductId(initialProductId)
+  }, [initialProductId])
+
+  // Deep link from MENU LINKS (#465): select the product once the list loads.
+  useEffect(() => {
+    if (!pendingProductId || loading) return
+    const match = items.find((m) => m.id === pendingProductId)
+    setPendingProductId(null)
+    if (match) {
+      setIsCreating(false)
+      setSelectedId(match.id)
+    }
+  }, [pendingProductId, loading, items])
+
+  useEffect(() => {
     if (selectedId && !isCreating) {
       const m = items.find((x) => x.id === selectedId)
       if (m) populateForm(m)
     }
   }, [selectedId])
+
+  const ledgerCategories = Array.from(
+    new Set(
+      items
+        .map((m) => m.ledgerCategory?.trim().toUpperCase() ?? '')
+        .filter((name) => name.length > 0),
+    ),
+  ).sort()
 
   const selectedItem = selectedId ? items.find((x) => x.id === selectedId) : undefined
   const shareSourceVenueId = (isCreating ? venueId : selectedItem?.venueId) ?? venueId
@@ -207,6 +238,7 @@ export function MenuItemsClient({
       shortDescription: formShortDescription || null,
       description: formDescription || null,
       dietaryInfo: formDietaryInfo || null,
+      ledgerCategory: formLedgerCategory.trim() || null,
       isVariable: formIsVariable,
       variations: formVariations.length > 0 ? formVariations : null,
       ...(venueId ? { venueId } : {}),
@@ -342,6 +374,32 @@ export function MenuItemsClient({
                       <Input type="number" step="0.01" value={formSharedPriceOverride} onChange={(e) => setFormSharedPriceOverride(e.target.value)} placeholder="LEAVE BLANK FOR SOURCE PRICE" />
                     </div>
                   )}
+                  <div className="md:col-span-2">
+                    <label className="font-mono text-xs uppercase text-grey-light block mb-1">
+                      LEDGER CATEGORY{selectedIsShared ? ' (SOURCE OWNED)' : ''}
+                    </label>
+                    <input
+                      aria-label="LEDGER CATEGORY"
+                      list={!selectedIsShared && ledgerCategories.length > 0 ? 'menu-item-ledger-categories' : undefined}
+                      value={formLedgerCategory}
+                      onChange={(e) => setFormLedgerCategory(e.target.value.toUpperCase())}
+                      disabled={selectedIsShared}
+                      placeholder="e.g. BAIT"
+                      className="w-full bg-black border border-grey-mid text-white font-mono text-xs px-3 py-2 outline-none focus:border-white placeholder:text-grey-light disabled:opacity-40"
+                    />
+                    {!selectedIsShared && ledgerCategories.length > 0 && (
+                      <datalist id="menu-item-ledger-categories">
+                        {ledgerCategories.map((category) => (
+                          <option key={category} value={category} />
+                        ))}
+                      </datalist>
+                    )}
+                    <p className="font-mono text-2xs uppercase text-grey-light leading-tight mt-1">
+                      {selectedIsShared
+                        ? 'SET ON THE SOURCE VENUE — RECEIVING VENUES SEE ITS GROUPING.'
+                        : 'FREE-TEXT FINANCIAL / BUDGET GROUP FOR THE SALES BY LEDGER CATEGORY ROLLUP. OVERALL SALES ARE UNCHANGED.'}
+                    </p>
+                  </div>
                   {canEditShares && (
                     <div className="md:col-span-2 border border-grey-mid p-3">
                       <label className="font-mono text-xs uppercase text-grey-light block mb-2">
@@ -528,7 +586,15 @@ export function MenuItemsClient({
         </Modal>
       )}
       {detailsOpen && selectedId && (
-        <MenuItemDetailsModal menuItemId={selectedId} menuItemName={formName} venueId={venueId} onClose={() => setDetailsOpen(false)} onSaved={load} />
+        <MenuItemDetailsModal
+          menuItemId={selectedId}
+          menuItemName={formName}
+          venueId={venueId}
+          readOnly={selectedIsShared}
+          ledgerCategories={ledgerCategories}
+          onClose={() => setDetailsOpen(false)}
+          onSaved={load}
+        />
       )}
       {importOpen && (
         <ImportModal<MenuItemImportValues>

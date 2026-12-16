@@ -538,6 +538,50 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   `recipes` (`yieldUnit.kind`). It also lazily ensures built-in UOMs alongside
   the built-in categories. Existing keys/flags are unchanged.
 
+### Built (richer product create, retail import, ledger category + edit link, 2026-12 - #465)
+
+- **Edit a linked product from MENU LINKS:** each linked row item now carries
+  `PRODUCT INFO` (opens `MenuItemDetailsModal` for that product; view-only with
+  no SAVE when the viewer lacks `ops.menus.edit`) and `OPEN IN MENU ITEMS` (opens
+  `/admin/ops?tab=inventory&sub=menu-items&product=<id>`, where `MenuItemsClient`
+  selects the product once loaded). Duplicate linked products get one set of
+  actions per product; unlinked rows are unchanged.
+- **Batch IMPORT (`POST /api/admin/swiftpos/menu-links/import` + `SwiftPosImportModal`):**
+  - New per-row target `RETAIL` - creates an `InventoryItem` (`unit: 'EA'`,
+    category, `totalQty: 0`) + a recipe-less `MenuItem` + a 1:1
+    `MenuItemServe` (`method: 'OTHER'`, `inventoryItemId`, `qty: 1`, `uomId`
+    EACH from `resolveYieldUnit`, `sortOrder: 0`) so a retail sale draws stock.
+    `STOCK` is unchanged (no serve). RETAIL uses the same conflict rules and
+    required category as STOCK and additionally requires `ops.menus.edit` in
+    addition to `ops.menus.create` + `ops.inventory.create`; the GET payload
+    adds `import.canCreateRetail`.
+  - Per-row `localName` (trimmed/whitespace-collapsed/UPPERCASE; blank falls
+    back to `suggestLocalName`), editable `price`, and a per-row inventory
+    category (`categoryId`) for STOCK/RETAIL; the batch category selector is the
+    fill-all default. The modal offers `RETAIL — STOCK ITEM + 1:1 SERVE` and
+    `ALL RETAIL` only when `canCreateRetail`, and posts the edited name/price/
+    category. Response adds `created.serves` and row `serveId` for RETAIL rows.
+  - All-or-nothing transaction, 409 `IMPORT CONFLICTS` with zero writes, no
+    SwiftDOSnet call, no Woo push. Per-row `CREATE PRODUCT` retail stock/serve
+    stays a follow-up (batch-only for now).
+- **Product ledger category (`MenuItem.ledgerCategory String?`, additive
+  `db push`):** free text, stored trimmed/UPPERCASE (whitespace collapsed, max
+  80). Edited on the product form in MENU ITEMS and in PRODUCT INFO (datalist
+  of existing venue categories). Accepted by `POST /api/admin/menu-items` and
+  `PUT /api/admin/menu-items/[id]` (empty/null clears); returned on local and
+  shared items (shared items are source-owned and read-only in MENU ITEMS).
+- **Sales by ledger category:** `lib/swiftpos-category-rollup.ts`
+  (`rollupSalesByLedgerCategory`) groups matched sales by the product's
+  `ledgerCategory` with `UNCATEGORISED` / `UNMATCHED` / `AMBIGUOUS` buckets so
+  rows reconcile to the overall total, plus `totals` and `complete` (false when
+  the report is partial or truncated). `buildSalesReportPayload` adds
+  `categoryRollups` from the existing item read (no extra vendor call, computed
+  on request, nothing stored). Settings -> SWIFT POS -> SALES renders
+  `SALES BY LEDGER CATEGORY` (category, products, units, gross, net, % of
+  total) under SOLD - MATCHED; a notice shows when no products carry a category;
+  older stored reports without the field hide the section. Per-category budget
+  pace is a later follow-up (`BudgetCategory`/`BudgetLine` unchanged).
+
 ### Built (kitchen dockets, 2026-10-27)
 
 - **Ops → Orders → DOCKETS** (`/admin/ops?tab=orders&sub=dockets`): live open

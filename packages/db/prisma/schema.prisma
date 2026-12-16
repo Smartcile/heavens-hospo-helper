@@ -4784,6 +4784,10 @@ model MenuItem {
   // (EJItemsTable.InventoryCode) maps to this product so selling it consumes
   // stock via the product's serves. Null = unmapped. See MENUS.md §8.
   swiftPosId       String?
+  // Financial / budget ledger classification for the product (#465). Free text,
+  // stored trimmed/UPPERCASE (max 80). SwiftPOS sales roll up by this category
+  // on read while overall sales totals stay untouched. Source-owned when shared.
+  ledgerCategory   String?
   wooProductId     String?   @unique
   wooCategoryId    String?
   imageUrl         String?

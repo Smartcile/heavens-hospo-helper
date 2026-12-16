@@ -1552,3 +1552,86 @@ describe('SwiftPosSalesClient', () => {
     })
   })
 })
+
+describe('SwiftPosSalesClient — sales by ledger category (#465)', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('renders the SALES BY LEDGER CATEGORY table beside the overall totals', async () => {
+    useFetch({
+      report: {
+        ...REPORT,
+        categoryRollups: {
+          rows: [
+            { ledgerCategory: 'BAIT', qty: 4, gross: 60, net: 52.17, productCount: 1, sharePct: 75 },
+            { ledgerCategory: 'UNCATEGORISED', qty: 1, gross: 10, net: 8.7, productCount: 1, sharePct: 12.5 },
+            { ledgerCategory: 'UNMATCHED', qty: 2, gross: 10, net: 8.7, productCount: 1, sharePct: 12.5 },
+          ],
+          totals: { qty: 7, gross: 80, net: 69.57, productCount: 3 },
+          complete: true,
+        },
+      },
+    })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+    fireEvent.click(screen.getByText('↻ RUN — PULL + DRAWDOWN'))
+
+    await waitFor(() => expect(screen.getByText('SALES BY LEDGER CATEGORY')).toBeTruthy())
+    expect(screen.getByText('BAIT')).toBeTruthy()
+    expect(screen.getByText('75.0%')).toBeTruthy()
+    expect(screen.getByText('$60.00')).toBeTruthy()
+    expect(screen.getByText('UNMATCHED')).toBeTruthy()
+    expect(screen.queryByText(/INCOMPLETE/)).toBeNull()
+  })
+
+  it('shows a notice when no ledger categories are set', async () => {
+    useFetch({
+      report: {
+        ...REPORT,
+        categoryRollups: {
+          rows: [
+            { ledgerCategory: 'UNCATEGORISED', qty: 15, gross: 168, net: 146, productCount: 1, sharePct: 100 },
+          ],
+          totals: { qty: 15, gross: 168, net: 146, productCount: 1 },
+          complete: true,
+        },
+      },
+    })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+    fireEvent.click(screen.getByText('↻ RUN — PULL + DRAWDOWN'))
+
+    await waitFor(() => expect(screen.getByText('SALES BY LEDGER CATEGORY')).toBeTruthy())
+    expect(screen.getByText(/NO LEDGER CATEGORIES SET/)).toBeTruthy()
+  })
+
+  it('flags the rollup when the report is partial or truncated', async () => {
+    useFetch({
+      report: {
+        ...REPORT,
+        categoryRollups: {
+          rows: [
+            { ledgerCategory: 'BAIT', qty: 4, gross: 60, net: 52.17, productCount: 1, sharePct: 100 },
+          ],
+          totals: { qty: 4, gross: 60, net: 52.17, productCount: 1 },
+          complete: false,
+        },
+      },
+    })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+    fireEvent.click(screen.getByText('↻ RUN — PULL + DRAWDOWN'))
+
+    await waitFor(() => expect(screen.getByText('SALES BY LEDGER CATEGORY')).toBeTruthy())
+    expect(screen.getByText(/INCOMPLETE/)).toBeTruthy()
+  })
+
+  it('hides the rollup section for a stored report without categoryRollups', async () => {
+    useFetch({ report: REPORT })
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+    await waitFor(() => expect(screen.getByDisplayValue('http://swift:5080')).toBeTruthy())
+    fireEvent.click(screen.getByText('↻ RUN — PULL + DRAWDOWN'))
+
+    await waitFor(() => expect(screen.getByText('ASAHI TAP')).toBeTruthy())
+    expect(screen.queryByText('SALES BY LEDGER CATEGORY')).toBeNull()
+  })
+})

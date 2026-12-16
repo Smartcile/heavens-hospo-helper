@@ -43,6 +43,7 @@ const PAYLOAD = {
   import: {
     canCreateRecipe: true,
     canCreateStock: true,
+    canCreateRetail: true,
     canCreateProduct: true,
     recipes: [],
     inventoryItems: [],
@@ -59,25 +60,44 @@ let puts: Record<string, unknown>[] = []
 let posts: { url: string; body: Record<string, unknown> }[] = []
 let menuLinkGets = 0
 
-function mockFetch() {
+function mockFetch(payload: typeof PAYLOAD = PAYLOAD) {
   return vi.fn((url: string, init?: RequestInit) => {
+    const u = String(url)
     const json = (d: unknown, status = 200) =>
       Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(d) })
-    if (String(url).startsWith('/api/admin/swiftpos/menu-links') && init?.method === 'PUT') {
+    if (u.startsWith('/api/admin/swiftpos/menu-links') && init?.method === 'PUT') {
       puts.push(JSON.parse(String(init.body)))
       return json({ ok: true })
     }
     if (init?.method === 'POST') {
-      posts.push({ url: String(url), body: JSON.parse(String(init.body)) })
-      if (String(url) === '/api/admin/menu-items') return json({ id: 'm9' }, 201)
-      if (String(url) === '/api/admin/swiftpos/menu-links/create-recipe') {
+      posts.push({ url: u, body: JSON.parse(String(init.body)) })
+      if (u === '/api/admin/menu-items') return json({ id: 'm9' }, 201)
+      if (u === '/api/admin/swiftpos/menu-links/create-recipe') {
         return json({ ok: true, recipeId: 'r1', menuItemId: 'm9' })
       }
       return json({ ok: true })
     }
-    if (String(url).startsWith('/api/admin/swiftpos/menu-links')) {
+    if (u === '/api/admin/menu-items/m1' && init?.method === 'PUT') {
+      return json({ ok: true })
+    }
+    if (u === '/api/admin/menu-items/m1') {
+      return json({
+        tastingNotes: '',
+        vintage: '',
+        howToServe: '',
+        swiftPosId: 'TAP ASAHI',
+        ledgerCategory: 'BAIT',
+        pricingMode: null,
+        servesMin: null,
+        servesMax: null,
+        minQty: null,
+        leadTimeDays: null,
+      })
+    }
+    if (u.endsWith('/equipment') || u.startsWith('/api/admin/inventory')) return json([])
+    if (u.startsWith('/api/admin/swiftpos/menu-links')) {
       menuLinkGets += 1
-      return json(PAYLOAD)
+      return json(payload)
     }
     return json(null)
   }) as unknown as typeof fetch
@@ -337,6 +357,45 @@ describe('SwiftPosMenuLinks', () => {
     )
     expect(screen.queryByLabelText('CREATE PRODUCT FOR BTL HEINEKEN')).toBeNull()
     expect(screen.queryByLabelText('CREATE RECIPE FOR BTL HEINEKEN')).toBeNull()
+  })
+
+  it('shows PRODUCT INFO + OPEN IN MENU ITEMS per linked item and opens the product info modal (#465)', async () => {
+    render(<SwiftPosMenuLinks venueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByLabelText('OPEN PRODUCT FOR TAP ASAHI — ASAHI TAP')).toBeTruthy(),
+    )
+    // Duplicate linked products each get their own actions.
+    expect(screen.getByLabelText('OPEN PRODUCT FOR DUP — DUP ONE')).toBeTruthy()
+    expect(screen.getByLabelText('OPEN PRODUCT FOR DUP — DUP TWO')).toBeTruthy()
+    const link = screen.getByLabelText(
+      'OPEN IN MENU ITEMS FOR TAP ASAHI — ASAHI TAP',
+    ) as HTMLAnchorElement
+    expect(link.getAttribute('href')).toBe(
+      '/admin/ops?tab=inventory&sub=menu-items&product=m1',
+    )
+    // Unlinked rows keep LINK / CREATE only.
+    expect(screen.queryByLabelText('OPEN PRODUCT FOR BTL HEINEKEN — HEINEKEN')).toBeNull()
+
+    fireEvent.click(screen.getByLabelText('OPEN PRODUCT FOR TAP ASAHI — ASAHI TAP'))
+    await waitFor(() =>
+      expect(screen.getByRole('heading', { name: 'PRODUCT INFO — ASAHI TAP' })).toBeTruthy(),
+    )
+    await waitFor(() =>
+      expect((screen.getByLabelText('LEDGER CATEGORY') as HTMLInputElement).value).toBe('BAIT'),
+    )
+    expect(screen.getByRole('button', { name: 'SAVE' })).toBeTruthy()
+  })
+
+  it('opens the product info modal read-only when the viewer lacks ops.menus.edit (#465)', async () => {
+    globalThis.fetch = mockFetch({ ...PAYLOAD, canLink: false }) as unknown as typeof fetch
+    render(<SwiftPosMenuLinks venueId="v1" />)
+    await waitFor(() =>
+      expect(screen.getByLabelText('OPEN PRODUCT FOR TAP ASAHI — ASAHI TAP')).toBeTruthy(),
+    )
+    fireEvent.click(screen.getByLabelText('OPEN PRODUCT FOR TAP ASAHI — ASAHI TAP'))
+    await waitFor(() => expect(screen.getByLabelText('LEDGER CATEGORY')).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'SAVE' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'CLOSE' })).toBeTruthy()
   })
 
   it('opens the prefilled product modal, creates the product, toasts and reloads (#420)', async () => {

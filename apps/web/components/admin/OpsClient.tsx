@@ -60,6 +60,8 @@ export function OpsClient({
   const router = useRouter()
   const searchParams = useSearchParams()
   const { area, sub } = resolveOps(searchParams.get('tab'), searchParams.get('sub'))
+  // `?product=<id>` deep link from Settings → SWIFT POS → MENU LINKS (#465).
+  const productParam = searchParams.get('product')
 
   function go(nextSub: string) {
     router.push(hubUrl('/admin/ops', area, nextSub), { scroll: false })
@@ -99,7 +101,9 @@ export function OpsClient({
           <InventoryClient {...venueProps} canPreviewStock={canPreviewStock} />
         )}
         {area === 'inventory' && sub === 'recipes' && <RecipesClient {...venueProps} />}
-        {area === 'inventory' && sub === 'menu-items' && <MenuItemsClient {...venueProps} />}
+        {area === 'inventory' && sub === 'menu-items' && (
+          <MenuItemsClient {...venueProps} initialProductId={productParam} />
+        )}
         {area === 'inventory' && sub === 'pantry' && <PantryBibleClient {...venueProps} />}
         {area === 'inventory' && sub === 'stocktake' && <StocktakeClient {...venueProps} />}
         {area === 'inventory' && sub === 'purchasing' && <PurchaseOrdersClient {...venueProps} />}

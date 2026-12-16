@@ -9,11 +9,13 @@ import {
   findCodeHolder,
 } from '@/lib/swiftpos-link-planner'
 
-export type ProductImportTarget = 'RECIPE' | 'STOCK'
+export type ProductImportTarget = 'RECIPE' | 'STOCK' | 'RETAIL'
 
 export interface ProductImportRowInput {
   inventoryCode: string
   description?: string | null
+  /** Edited local name; blank falls back to `suggestLocalName(row)`. */
+  localName?: string | null
   price?: number | string | null
   category?: string | null
   masterGroupName?: string | null
@@ -95,6 +97,7 @@ export interface ProductImportCounts {
   conflict: number
   recipes: number
   stock: number
+  retail: number
 }
 
 export interface ProductImportPlan {
@@ -110,6 +113,15 @@ export function suggestLocalName(product: {
   inventoryCode?: string | null
 }): string {
   return normaliseImportKey(product.description) || normaliseImportKey(product.inventoryCode)
+}
+
+/** Local name for a row: the edited name when supplied, else `suggestLocalName`. */
+export function resolveImportLocalName(row: {
+  localName?: string | null
+  description?: string | null
+  inventoryCode?: string | null
+}): string {
+  return normaliseImportKey(row.localName) || suggestLocalName(row)
 }
 
 /** POS price copied as-is when finite and non-negative, else 0. */
@@ -209,7 +221,8 @@ export function planProductImports(
   const normalized = rows.map((row, index) => {
     const inventoryCode = String(row.inventoryCode ?? '').trim()
     const key = codeKey(inventoryCode)
-    const localName = suggestLocalName(row)
+    const localName = resolveImportLocalName(row)
+    const needsCategory = row.target === 'STOCK' || row.target === 'RETAIL'
     return {
       index,
       row,
@@ -218,7 +231,8 @@ export function planProductImports(
       localName,
       nameKey: normaliseImportKey(localName),
       target: row.target,
-      categoryId: row.target === 'STOCK' ? String(row.categoryId ?? '').trim() : '',
+      needsCategory,
+      categoryId: needsCategory ? String(row.categoryId ?? '').trim() : '',
     }
   })
 
@@ -239,7 +253,7 @@ export function planProductImports(
   )
 
   const planned: PlannedProductImportRow[] = normalized.map((entry) => {
-    const { row, inventoryCode, key, localName, nameKey, target, categoryId } = entry
+    const { row, inventoryCode, key, localName, nameKey, target, needsCategory, categoryId } = entry
     const conflicts: ProductImportConflict[] = []
     const addConflict = (
       code: ProductImportConflictCode,
@@ -277,7 +291,7 @@ export function planProductImports(
             name: existingRecipe.name,
           })
         }
-      } else if (target === 'STOCK') {
+      } else if (needsCategory) {
         const existingItem = inventoryItemByName.get(nameKey)
         if (existingItem) {
           addConflict('INVENTORY_NAME_EXISTS', {
@@ -288,7 +302,7 @@ export function planProductImports(
       }
     }
 
-    if (target === 'STOCK') {
+    if (needsCategory) {
       if (!categoryId) {
         addConflict('CATEGORY_REQUIRED')
       } else {
@@ -307,7 +321,7 @@ export function planProductImports(
       localName,
       target,
       price: normaliseImportPrice(row.price),
-      categoryId: target === 'STOCK' ? categoryId || null : null,
+      categoryId: needsCategory ? categoryId || null : null,
       status: conflicts.length > 0 ? 'CONFLICT' : 'READY',
       conflicts,
       warnings,
@@ -335,6 +349,7 @@ export function planProductImports(
     conflict: planned.filter((r) => r.status === 'CONFLICT').length,
     recipes: planned.filter((r) => r.target === 'RECIPE').length,
     stock: planned.filter((r) => r.target === 'STOCK').length,
+    retail: planned.filter((r) => r.target === 'RETAIL').length,
   }
 
   return {

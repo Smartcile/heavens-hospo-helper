@@ -30,6 +30,7 @@ function mockFetch() {
         vintage: '',
         howToServe: '',
         swiftPosId: 'TAP ASAHI',
+        ledgerCategory: 'BAIT',
         pricingMode: 'PER_PLATTER',
         servesMin: 4,
         servesMax: 6,
@@ -119,6 +120,33 @@ describe('MenuItemDetailsModal', () => {
 
     await waitFor(() => expect(screen.getByText('SAVED')).toBeTruthy())
     expect(links).toHaveLength(0)
+  })
+
+  it('loads and saves the ledger category, uppercasing edits (#465)', async () => {
+    renderModal()
+
+    await waitFor(() =>
+      expect((screen.getByLabelText('LEDGER CATEGORY') as HTMLInputElement).value).toBe('BAIT'),
+    )
+    fireEvent.change(screen.getByLabelText('LEDGER CATEGORY'), { target: { value: 'tackle' } })
+    fireEvent.click(screen.getByText('SAVE'))
+
+    await waitFor(() => expect(itemPuts).toHaveLength(1))
+    expect(itemPuts[0]).toMatchObject({ ledgerCategory: 'TACKLE' })
+  })
+
+  it('is view-only (no SAVE) when readOnly is set (#465)', async () => {
+    render(
+      <MenuItemDetailsModal
+        menuItemId="m1"
+        menuItemName="ASAHI TAP"
+        readOnly
+        onClose={() => {}}
+      />,
+    )
+    await waitFor(() => expect(screen.getByLabelText('LEDGER CATEGORY')).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'SAVE' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'CLOSE' })).toBeTruthy()
   })
 
   it('surfaces a link error without implying the detail save failed', async () => {

@@ -153,6 +153,63 @@ describe('/api/admin/menu-items POST', () => {
     expect(prisma.menuItem.create.mock.calls[0][0].data).not.toHaveProperty('swiftPosId')
   })
 
+  it('normalises ledgerCategory on create and clears a blank value (#465)', async () => {
+    const res = await POST(
+      req({ name: 'BAIT PACK', recipeId: null, price: 12, ledgerCategory: '  bait   shop ' }),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.menuItem.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ ledgerCategory: 'BAIT SHOP' }),
+      }),
+    )
+
+    prisma.menuItem.create.mockClear()
+    const blank = await POST(req({ name: 'BAIT PACK', recipeId: null, price: 12, ledgerCategory: '   ' }))
+    expect(blank.status).toBe(201)
+    expect(prisma.menuItem.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ ledgerCategory: null }),
+      }),
+    )
+  })
+
+  it('includes the source-owned ledgerCategory on shared items (#465)', async () => {
+    prisma.menuItem.findMany.mockResolvedValue([])
+    prisma.menuItemVenue.findMany.mockResolvedValue([
+      {
+        id: 'mv1',
+        priceOverride: null,
+        menuItem: {
+          id: 'm2',
+          venueId: 'v2',
+          name: 'SHARED DISH',
+          recipe: null,
+          wooCategoryId: null,
+          ledgerCategory: 'RETAIL',
+          optionGroups: [],
+          venue: {
+            id: 'v2',
+            name: 'TWO',
+            isActive: true,
+            deletedAt: null,
+            sharingEnabled: true,
+            sharingScopes: null,
+          },
+        },
+      },
+    ])
+    prisma.venue.findMany.mockResolvedValue([
+      { id: 'v1', giftCardWooCategoryId: null },
+      { id: 'v2', giftCardWooCategoryId: null },
+    ])
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/menu-items?venueId=v1'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.find((row: { id: string }) => row.id === 'm2').ledgerCategory).toBe('RETAIL')
+  })
+
   it('writes swiftPosId and links it in the same transaction when provided (#420)', async () => {
     const res = await POST(
       req({ name: 'Heineken', price: 12, swiftPosId: '  BTL HEINEKEN  ' }),

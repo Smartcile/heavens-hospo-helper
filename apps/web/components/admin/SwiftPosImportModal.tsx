@@ -8,12 +8,14 @@
 
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/Button'
+import { Input } from '@/components/ui/Input'
 import { Modal } from '@/components/ui/Modal'
 import { SearchSelect } from '@/components/ui/SearchSelect'
 import { Select } from '@/components/ui/Select'
 import { pushToast } from '@/components/ui/Toast'
 import { MAX_BULK_LINKS, codeKey } from '@/lib/swiftpos-link-planner'
 import {
+  normaliseImportPrice,
   planProductImports,
   suggestInventoryCategoryId,
   suggestLocalName,
@@ -44,6 +46,11 @@ export interface SwiftPosImportInventoryRef extends ProductImportNamedRef {
 export interface SwiftPosImportContext {
   canCreateRecipe: boolean
   canCreateStock: boolean
+  /**
+   * RETAIL creates a stock item + product + 1:1 serve; needs the stock create
+   * grants plus `ops.menus.edit` (same linking grant as the per-row modals).
+   */
+  canCreateRetail?: boolean
   /** Whether the session has `ops.menus.create` (CREATE PRODUCT gate). */
   canCreateProduct?: boolean
   recipes: SwiftPosImportRecipeRef[]
@@ -75,6 +82,10 @@ export function SwiftPosImportModal({
 }: SwiftPosImportModalProps) {
   const [selected, setSelected] = useState<Record<string, boolean>>({})
   const [targets, setTargets] = useState<Record<string, ProductImportTarget>>({})
+  // Per-row edits (keyed by codeKey): local name, price and inventory category.
+  const [localNames, setLocalNames] = useState<Record<string, string>>({})
+  const [prices, setPrices] = useState<Record<string, string>>({})
+  const [rowCategories, setRowCategories] = useState<Record<string, string>>({})
   const [showDiscontinued, setShowDiscontinued] = useState(false)
   const [categoryId, setCategoryId] = useState('')
   const [categoryTouched, setCategoryTouched] = useState(false)
@@ -86,6 +97,9 @@ export function SwiftPosImportModal({
     if (!isOpen) return
     setSelected({})
     setTargets({})
+    setLocalNames({})
+    setPrices({})
+    setRowCategories({})
     setShowDiscontinued(false)
     setCategoryId('')
     setCategoryTouched(false)
@@ -99,15 +113,22 @@ export function SwiftPosImportModal({
     if (error) setError('')
   }
 
+  const canCreateRetail = importContext.canCreateRetail === true
+
   function targetOptions(): { value: string; label: string }[] {
     const options: { value: string; label: string }[] = []
     if (importContext.canCreateRecipe) options.push({ value: 'RECIPE', label: 'CREATE RECIPE' })
     if (importContext.canCreateStock) options.push({ value: 'STOCK', label: 'CREATE STOCK ITEM' })
+    if (canCreateRetail) {
+      options.push({ value: 'RETAIL', label: 'RETAIL — STOCK ITEM + 1:1 SERVE' })
+    }
     return options
   }
 
   function targetAllowed(target: ProductImportTarget): boolean {
-    return target === 'RECIPE' ? importContext.canCreateRecipe : importContext.canCreateStock
+    if (target === 'RECIPE') return importContext.canCreateRecipe
+    if (target === 'STOCK') return importContext.canCreateStock
+    return canCreateRetail
   }
 
   function targetFor(row: ProductLinkRow): ProductImportTarget {
@@ -115,7 +136,20 @@ export function SwiftPosImportModal({
     if (chosen && targetAllowed(chosen)) return chosen
     if (importContext.canCreateRecipe) return 'RECIPE'
     if (importContext.canCreateStock) return 'STOCK'
+    if (canCreateRetail) return 'RETAIL'
     return 'RECIPE'
+  }
+
+  function rowLocalName(row: ProductLinkRow): string {
+    return localNames[codeKey(row.inventoryCode)] ?? suggestLocalName(row)
+  }
+
+  function rowPrice(row: ProductLinkRow): string {
+    return prices[codeKey(row.inventoryCode)] ?? String(row.price ?? 0)
+  }
+
+  function rowCategory(row: ProductLinkRow): string {
+    return rowCategories[codeKey(row.inventoryCode)] ?? categoryId
   }
 
   const unlinkedRows = rows.filter((row) => row.linked.length === 0)
@@ -126,9 +160,9 @@ export function SwiftPosImportModal({
 
   const selectedRows = visibleRows.filter((row) => selected[codeKey(row.inventoryCode)] === true)
   const categories = importContext.categories.filter((c) => c.isActive !== false)
-  const stockRows = selectedRows.filter((row) => targetFor(row) === 'STOCK')
-  const needsCategory = stockRows.length > 0
-  const suggestedCategory = suggestInventoryCategoryId(stockRows, categories)
+  const inventoryRows = selectedRows.filter((row) => targetFor(row) !== 'RECIPE')
+  const needsCategory = inventoryRows.length > 0
+  const suggestedCategory = suggestInventoryCategoryId(inventoryRows, categories)
 
   useEffect(() => {
     if (!needsCategory) return
@@ -137,17 +171,19 @@ export function SwiftPosImportModal({
 
   const planInputs: ProductImportRowInput[] = selectedRows.map((row) => {
     const target = targetFor(row)
+    const key = codeKey(row.inventoryCode)
     return {
       inventoryCode: row.inventoryCode,
       description: row.description,
-      price: row.price,
+      localName: localNames[key] ?? null,
+      price: normaliseImportPrice(rowPrice(row)),
       category: row.category,
       masterGroupName: row.masterGroupName,
       printGroupName: row.printGroupName,
       active: row.active,
       discontinued: row.discontinued,
       target,
-      categoryId: target === 'STOCK' ? categoryId || null : null,
+      categoryId: target === 'RECIPE' ? null : rowCategory(row) || null,
     }
   })
 
@@ -169,8 +205,8 @@ export function SwiftPosImportModal({
     serverConflictByKey.set(key, list)
   }
 
-  const targetsAvailable = importContext.canCreateRecipe || importContext.canCreateStock
-  const categoryOk = !needsCategory || Boolean(categoryId)
+  const targetsAvailable = importContext.canCreateRecipe || importContext.canCreateStock || canCreateRetail
+  const categoryOk = inventoryRows.every((row) => Boolean(rowCategory(row)))
   const overCap = planInputs.length > MAX_BULK_LINKS
   const hasServerConflict = serverConflicts.length > 0
   const canApply =
@@ -221,12 +257,13 @@ export function SwiftPosImportModal({
         return
       }
       const created = body.created as
-        | { recipes?: number; inventoryItems?: number; menuItems?: number }
+        | { recipes?: number; inventoryItems?: number; menuItems?: number; serves?: number }
         | undefined
       const parts: string[] = []
       if (created?.recipes) parts.push(`${created.recipes} RECIPES`)
       if (created?.inventoryItems) parts.push(`${created.inventoryItems} STOCK ITEMS`)
       if (created?.menuItems) parts.push(`${created.menuItems} MENU ITEMS`)
+      if (created?.serves) parts.push(`${created.serves} SERVES`)
       pushToast(`IMPORT APPLIED${parts.length ? ` — ${parts.join(' · ')}` : ''}`, 'success')
       await onApplied?.()
     } catch {
@@ -240,9 +277,10 @@ export function SwiftPosImportModal({
     <Modal isOpen={isOpen} onClose={onClose} title="IMPORT SWIFTPOS PRODUCTS" size="xl">
       <div className="space-y-3">
         <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
-          TICK UNLINKED SWIFTPOS PRODUCTS AND PICK RECIPE OR STOCK ITEM PER ROW. EACH IMPORT
-          CREATES THE CHOSEN RECORD PLUS A LOCAL PRODUCT CARRYING THE SWIFTPOS CODE. NOTHING IS
-          WRITTEN UNTIL APPLY.
+          TICK UNLINKED SWIFTPOS PRODUCTS AND PICK RECIPE, STOCK ITEM OR RETAIL PER ROW. EACH IMPORT
+          CREATES THE CHOSEN RECORD PLUS A LOCAL PRODUCT CARRYING THE SWIFTPOS CODE. RETAIL ALSO
+          CREATES A 1:1 EACH SERVE SO SALES DRAW STOCK; STOCK CREATES NO SERVE. NOTHING IS WRITTEN
+          UNTIL APPLY.
         </p>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -272,6 +310,11 @@ export function SwiftPosImportModal({
               </Button>
             </>
           )}
+          {canCreateRetail && (
+            <Button size="sm" variant="ghost" onClick={() => applyBatchTarget('RETAIL')}>
+              ALL RETAIL
+            </Button>
+          )}
         </div>
 
         {needsCategory && (
@@ -283,6 +326,8 @@ export function SwiftPosImportModal({
               onChange={(v) => {
                 setCategoryId(v)
                 setCategoryTouched(true)
+                // The batch selector is the fill-all default; per-row overrides clear.
+                setRowCategories({})
                 clearServerFeedback()
               }}
               options={categories.map((category) => ({ value: category.id, label: category.name }))}
@@ -290,7 +335,9 @@ export function SwiftPosImportModal({
               className="max-w-sm"
             />
             <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
-              REQUIRED FOR STOCK ITEMS. NO SERVE IS CREATED — ADD ONE FROM THE PRODUCT LATER.
+              REQUIRED FOR STOCK / RETAIL ITEMS; SETS THE DEFAULT FOR EVERY ROW (OVERRIDE PER ROW
+              BELOW). RETAIL CREATES THE STOCK ITEM, PRODUCT AND A 1:1 EACH SERVE SO SALES DRAW
+              STOCK; STOCK CREATES NO SERVE — ADD ONE FROM THE PRODUCT LATER.
             </p>
           </div>
         )}
@@ -355,11 +402,48 @@ export function SwiftPosImportModal({
 
                   {isSelected && planRow && (
                     <div className="min-w-[16rem] flex-[2] space-y-1">
-                      <div className="font-mono text-xs text-white">
-                        {suggestLocalName(row)}
-                        <span className="ml-2 font-mono text-2xs uppercase text-grey-light">
-                          LOCAL NAME
-                        </span>
+                      <div className="flex flex-wrap items-end gap-2">
+                        <Input
+                          aria-label={`LOCAL NAME FOR ${row.inventoryCode}`}
+                          label="LOCAL NAME"
+                          value={rowLocalName(row)}
+                          onChange={(e) => {
+                            const value = e.target.value
+                            setLocalNames((prev) => ({ ...prev, [key]: value }))
+                            clearServerFeedback()
+                          }}
+                          className="min-w-[12rem] flex-1"
+                        />
+                        <Input
+                          aria-label={`PRICE FOR ${row.inventoryCode}`}
+                          label="PRICE"
+                          type="number"
+                          step="0.01"
+                          value={rowPrice(row)}
+                          onChange={(e) => {
+                            const value = e.target.value
+                            setPrices((prev) => ({ ...prev, [key]: value }))
+                            clearServerFeedback()
+                          }}
+                          className="w-24"
+                        />
+                        {target !== 'RECIPE' && (
+                          <SearchSelect
+                            aria-label={`CATEGORY FOR ${row.inventoryCode}`}
+                            label="INVENTORY CATEGORY"
+                            value={rowCategory(row)}
+                            onChange={(v) => {
+                              setRowCategories((prev) => ({ ...prev, [key]: v }))
+                              clearServerFeedback()
+                            }}
+                            options={categories.map((category) => ({
+                              value: category.id,
+                              label: category.name,
+                            }))}
+                            placeholder="CHOOSE CATEGORY"
+                            className="min-w-[10rem] flex-1"
+                          />
+                        )}
                       </div>
                       {planRow.status === 'READY' && messages.length === 0 ? (
                         <p className="font-mono text-2xs uppercase text-success">READY</p>
