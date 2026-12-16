@@ -5560,7 +5560,7 @@ view renderers on `/admin/orders` (see "Orders Rework — Phase 4"), fed by
 `WeatherWeekStrip` (`components/admin/WeatherStrip.tsx`) supports an aligned
 mode (`nameColumnWidth`, `minDayColumnWidth`): a full-width first grid row
 (`gridColumn: '1 / -1'`) whose inner grid uses the host grid's template and
-minWidth, non-sticky, so each day cell lines up with its Mon—Sun column
+minWidth, non-sticky, so each day cell lines up with its Mon–Sun column
 inside the existing capped scroller. Rendered as the first grid child in
 `RosterClient` (220/140) and `AvailabilityAdminClient` (`NAME_COL`/`MIN_DAY_COL`);
 out-of-forecast days show `—`; hidden when weather is unconfigured;
