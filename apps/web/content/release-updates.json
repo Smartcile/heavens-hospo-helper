@@ -1,6 +1,6 @@
 {
   "version": "1022",
-  "generatedAt": "2026-11-26T12:16:10.940Z",
+  "generatedAt": "2026-12-16T08:06:50.146Z",
   "repo": "Smartcile/heavens-hospo-helper",
   "issues": [
     {
@@ -765,13 +765,16 @@
     },
     {
       "number": 114,
-      "title": "[TRAINING] Notify only the people a guide is assigned to",
-      "state": "OPEN",
+      "title": "[GUIDES] Schedule retraining only for people a guide applies to",
+      "state": "CLOSED",
       "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/114",
-      "closedAt": null,
+      "closedAt": "2026-11-30T09:55:27Z",
       "labels": [
         "enhancement",
-        "agent:blocked"
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
       ]
     },
     {
@@ -793,6 +796,8 @@
       "closedAt": null,
       "labels": [
         "enhancement",
+        "agent:planned",
+        "agent:approved",
         "agent:blocked"
       ]
     },
@@ -826,23 +831,29 @@
     {
       "number": 119,
       "title": "[ORDERS] Move the Customers page onto the real customer record",
-      "state": "OPEN",
+      "state": "CLOSED",
       "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/119",
-      "closedAt": null,
+      "closedAt": "2026-12-15T10:38:59Z",
       "labels": [
         "enhancement",
-        "agent:blocked"
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
       ]
     },
     {
       "number": 120,
-      "title": "[ORDERS] Add live kitchen mode (cooking, ready, served)",
-      "state": "OPEN",
+      "title": "[ORDERS] Add cooking, ready and served to the kitchen view",
+      "state": "CLOSED",
       "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/120",
-      "closedAt": null,
+      "closedAt": "2026-11-30T08:06:24Z",
       "labels": [
         "enhancement",
-        "agent:blocked"
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
       ]
     },
     {
@@ -862,23 +873,29 @@
     {
       "number": 122,
       "title": "[EVENTS] Stop a floor plan or room setup being deleted while in use",
-      "state": "OPEN",
+      "state": "CLOSED",
       "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/122",
-      "closedAt": null,
+      "closedAt": "2026-12-09T06:06:08Z",
       "labels": [
         "enhancement",
-        "agent:blocked"
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
       ]
     },
     {
       "number": 123,
       "title": "[SWIFTPOS] Use the 06:00 trading day and schedule the sales pull",
-      "state": "OPEN",
+      "state": "CLOSED",
       "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/123",
-      "closedAt": null,
+      "closedAt": "2026-12-15T08:36:58Z",
       "labels": [
         "enhancement",
-        "agent:blocked"
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
       ]
     },
     {
@@ -897,24 +914,30 @@
     },
     {
       "number": 125,
-      "title": "[TASKS] Bulk undo or reopen a task group",
-      "state": "OPEN",
+      "title": "[TASKS] Reopen a whole not-required task group in one action",
+      "state": "CLOSED",
       "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/125",
-      "closedAt": null,
+      "closedAt": "2026-11-30T08:05:53Z",
       "labels": [
         "enhancement",
-        "agent:blocked"
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
       ]
     },
     {
       "number": 126,
-      "title": "[TASKS] Set per-person rules for requiring a reason on non-done outcomes",
-      "state": "OPEN",
+      "title": "[TASKS] Set per-person reason rules for non-done outcomes",
+      "state": "CLOSED",
       "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/126",
-      "closedAt": null,
+      "closedAt": "2026-11-30T08:05:58Z",
       "labels": [
         "enhancement",
-        "agent:blocked"
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
       ]
     },
     {
@@ -930,13 +953,16 @@
     },
     {
       "number": 128,
-      "title": "[INVENTORY] Add recipe-build and per-size price columns to product reference tables",
-      "state": "OPEN",
+      "title": "[GUIDES] Add recipe build and size prices to reference tables",
+      "state": "CLOSED",
       "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/128",
-      "closedAt": null,
+      "closedAt": "2026-11-29T09:39:16Z",
       "labels": [
         "enhancement",
-        "agent:blocked"
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
       ]
     },
     {
@@ -1381,6 +1407,1801 @@
         "agent:approved",
         "agent:review",
         "agent:merged"
+      ]
+    },
+    {
+      "number": 213,
+      "title": "[OTHER] Record staff breaches from the admin and worker apps",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/213",
+      "closedAt": "2026-11-29T09:37:24Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 214,
+      "title": "[OTHER] Add one-off PIN parking types for event days",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/214",
+      "closedAt": "2026-11-29T09:19:20Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 215,
+      "title": "[OTHER] Add a live parking board for slot use and limits",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/215",
+      "closedAt": "2026-12-08T05:35:37Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 221,
+      "title": "[SWIFTPOS] Close out the live SwiftDOSnet link over Tailscale",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/221",
+      "closedAt": "2026-12-15T03:12:04Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 228,
+      "title": "[OTHER] Add staff-event attendance PDF and import end date",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/228",
+      "closedAt": "2026-11-30T22:17:37Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 230,
+      "title": "[OTHER] Show multi-day staff event ranges in worker notices and ICS",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/230",
+      "closedAt": "2026-11-30T23:56:33Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 231,
+      "title": "[INVENTORY] Supplier-document automation with plan, approve and apply",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/231",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:blocked"
+      ]
+    },
+    {
+      "number": 233,
+      "title": "[EVENTS] Read-only iVvy sync: bookings, room holds and BEO documents",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/233",
+      "closedAt": "2026-12-02T12:55:35Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 234,
+      "title": "[VENUE] Weather and wind on calendar and roster, with deck alerts",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/234",
+      "closedAt": "2026-12-02T11:47:41Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 235,
+      "title": "[DOCS] Menu setup and product training - end-to-end guide",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/235",
+      "closedAt": "2026-12-02T11:02:00Z",
+      "labels": [
+        "documentation",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 236,
+      "title": "[DOCS] Heavenly Help: product fields feed training + retrain caveat",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/236",
+      "closedAt": "2026-12-02T11:02:05Z",
+      "labels": [
+        "documentation",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 240,
+      "title": "[FTP] Simplify car park PINs and access settings",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/240",
+      "closedAt": "2026-12-08T08:25:40Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 241,
+      "title": "[OTHER] Fix 4-hour claim 500 and add a pipeline health check",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/241",
+      "closedAt": "2026-12-02T23:35:40Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 242,
+      "title": "[OTHER] PINs and kiosk code: manual set, reveal and optional generate",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/242",
+      "closedAt": "2026-12-03T00:19:39Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 244,
+      "title": "[EVENTS] Fix iVvy request signing (401 / specificCode 23002)",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/244",
+      "closedAt": "2026-12-03T00:26:03Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 245,
+      "title": "[UI] Split the FTP settings page into two panels on wide screens",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/245",
+      "closedAt": "2026-12-03T00:39:30Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 249,
+      "title": "[AVAILABILITY] Stack quick picks, sectioned presets and audiences",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/249",
+      "closedAt": "2026-12-08T05:41:13Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 250,
+      "title": "[AVAILABILITY] Revert a declined declaration to its previous state",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/250",
+      "closedAt": "2026-12-08T00:31:19Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 251,
+      "title": "[EVENTS] Fix the iVvy sync for the real API (perPage, fields, times)",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/251",
+      "closedAt": "2026-12-03T11:45:32Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 252,
+      "title": "[EVENTS] Stop Google calendar ids creating junk rooms",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/252",
+      "closedAt": "2026-12-03T11:37:57Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 253,
+      "title": "[EVENTS] Create a room from an unmapped iVvy space",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/253",
+      "closedAt": "2026-12-03T12:29:56Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 254,
+      "title": "[EVENTS] Add a switch to disable Google Calendar import and room creation",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/254",
+      "closedAt": "2026-12-03T12:23:13Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 255,
+      "title": "[SWIFTPOS] Read the vendor health verdict and freshness from /api/health",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/255",
+      "closedAt": "2026-12-03T12:29:30Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 256,
+      "title": "[SWIFTPOS] Stop rendering negative-quantity docket lines as items",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/256",
+      "closedAt": "2026-12-03T12:29:35Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 264,
+      "title": "[AVAILABILITY] Show all locked days and the dates skipped",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/264",
+      "closedAt": "2026-12-08T04:15:44Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 265,
+      "title": "[UI] Sticky day-of-week headers on roster and availability grids",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/265",
+      "closedAt": "2026-12-08T04:37:29Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 266,
+      "title": "[AVAILABILITY] Force time off to block availability",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/266",
+      "closedAt": "2026-12-08T01:09:10Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 267,
+      "title": "[TIPS] Approve and issue tips from the worker view on a phone",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/267",
+      "closedAt": "2026-12-08T00:20:44Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 268,
+      "title": "[OTHER] Edit notices and view responses in the worker view",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/268",
+      "closedAt": "2026-12-09T08:07:11Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 269,
+      "title": "[OTHER] Calendar notifications and manager meetings",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/269",
+      "closedAt": "2026-12-09T08:07:53Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 270,
+      "title": "[AVAILABILITY] Track approved time off until pay or an external entry is logged",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/270",
+      "closedAt": "2026-12-08T01:57:18Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 290,
+      "title": "[EVENTS] Count a setup's linked calendar event as a deletion blocker",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/290",
+      "closedAt": "2026-12-14T10:37:53Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 291,
+      "title": "[EVENTS] Restore a deleted floor plan as active",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/291",
+      "closedAt": "2026-12-14T10:37:58Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 292,
+      "title": "[EVENTS] Remove a booking's calendar event when the booking is deleted",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/292",
+      "closedAt": "2026-12-14T10:38:03Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 295,
+      "title": "[UI] Budget day closures, labels, pins and area events",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/295",
+      "closedAt": "2026-12-09T21:03:58Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 296,
+      "title": "[OTHER] Fix backup downloads and add scheduled backups with retention",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/296",
+      "closedAt": "2026-12-11T05:19:28Z",
+      "labels": [
+        "bug",
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 304,
+      "title": "[EVENTS] Add combined rooms for iVvy space mapping",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/304",
+      "closedAt": "2026-12-10T00:49:45Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 305,
+      "title": "[EVENTS] Block bookings and BEOs in occupied rooms",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/305",
+      "closedAt": "2026-12-10T02:28:07Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 306,
+      "title": "[EVENTS] Alert when an iVvy sync clashes with a local booking",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/306",
+      "closedAt": "2026-12-10T04:26:40Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 307,
+      "title": "[UI] SwiftPOS save/test buttons dead under ALL VENUES",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/307",
+      "closedAt": "2026-12-11T09:40:18Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 308,
+      "title": "[SWIFTPOS] Update SOP to use Tailscale as the transport",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/308",
+      "closedAt": "2026-12-15T03:11:43Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 309,
+      "title": "[SWIFTPOS] Bulk-link menu codes and report unmatched products",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/309",
+      "closedAt": "2026-12-15T07:52:56Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 310,
+      "title": "[SWIFTPOS] Add a covers report from the vendor analytics API",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/310",
+      "closedAt": "2026-12-15T05:39:31Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 311,
+      "title": "[SWIFTPOS] Automate staff sync and improve link suggestions",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/311",
+      "closedAt": "2026-12-15T07:09:30Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 312,
+      "title": "[SWIFTPOS] Near-real-time kitchen dockets with a freshness marker",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/312",
+      "closedAt": "2026-12-15T04:28:45Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 313,
+      "title": "[SWIFTPOS] Token rotation UI and audit trail",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/313",
+      "closedAt": "2026-12-15T04:28:41Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 314,
+      "title": "[SWIFTPOS] Venue onboarding: Tailscale, firewall and portable kit",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/314",
+      "closedAt": "2026-12-15T03:11:48Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 315,
+      "title": "[DASHBOARD] SwiftPOS sales-by-location widget with configurable refresh",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/315",
+      "closedAt": "2026-12-15T09:34:05Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 316,
+      "title": "[INVENTORY] Photo-log a delivery and complete the data later",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/316",
+      "closedAt": "2026-12-14T12:28:58Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 317,
+      "title": "[SECURITY] Staff routes allow cross-venue edits and password resets",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/317",
+      "closedAt": "2026-12-11T06:51:02Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 318,
+      "title": "[SECURITY] Scope floor-plan and booking setup ids to the acting venue",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/318",
+      "closedAt": "2026-12-13T10:39:00Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 319,
+      "title": "[SECURITY] Gate product shares and add a real revoke",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/319",
+      "closedAt": "2026-12-13T09:01:03Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 320,
+      "title": "[SHARING] Apply shared product price overrides in menus and orders",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/320",
+      "closedAt": "2026-12-13T09:01:07Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 321,
+      "title": "[SHARING] Stop area sharing leaking staffing, contacts and feed URLs",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/321",
+      "closedAt": "2026-12-13T09:01:11Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 322,
+      "title": "[SHARING] Add a venue sharing control surface and enforce scopes",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/322",
+      "closedAt": "2026-12-13T09:01:15Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 323,
+      "title": "[SECURITY] Active venue is not sent to the API (cookie Path=/admin)",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/323",
+      "closedAt": "2026-12-11T06:51:11Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 324,
+      "title": "[UI] Require a specific venue for every venue-scoped write",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/324",
+      "closedAt": "2026-12-11T09:40:07Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 325,
+      "title": "[UI] Remove per-page venue selectors so only the left panel selects",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/325",
+      "closedAt": "2026-12-11T09:40:22Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 326,
+      "title": "[SECURITY] MANAGER can write to another venue via unscoped routes",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/326",
+      "closedAt": "2026-12-11T06:51:07Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 327,
+      "title": "[UI] Make the left panel the only venue selector",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/327",
+      "closedAt": "2026-12-11T09:40:27Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 330,
+      "title": "[UI] Highlight today in the date picker popover",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/330",
+      "closedAt": "2026-12-10T02:25:45Z",
+      "labels": [
+        "enhancement",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 334,
+      "title": "[UI] Round budget days to the nearest $100",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/334",
+      "closedAt": "2026-12-10T03:59:45Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 339,
+      "title": "[UI] Harden the budget test against the departments fetch flake",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/339",
+      "closedAt": "2026-12-11T05:40:12Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 340,
+      "title": "[EVENTS] Validate the iVvy write/push end to end",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/340",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:blocked"
+      ]
+    },
+    {
+      "number": 341,
+      "title": "[OTHER] Add a staff licence register with expiry alerts",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/341",
+      "closedAt": "2026-12-14T10:35:38Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 345,
+      "title": "[TIPS] Revert a tip back to the approved state",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/345",
+      "closedAt": "2026-12-14T06:43:28Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 346,
+      "title": "[OTHER] FTP: pay-for-remaining and extend-session options",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/346",
+      "closedAt": "2026-12-14T05:01:12Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 350,
+      "title": "[OTHER] Scope share actions to the acting venue",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/350",
+      "closedAt": "2026-12-14T10:36:18Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 351,
+      "title": "[INVENTORY] Allow re-sharing a revoked product",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/351",
+      "closedAt": "2026-12-14T11:40:29Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 352,
+      "title": "[OTHER] Preserve the master gate when only scopes are saved",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/352",
+      "closedAt": "2026-12-14T10:36:24Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 353,
+      "title": "[EVENTS] Trim the shared-area payload to the documented contract",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/353",
+      "closedAt": "2026-12-14T10:37:05Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 354,
+      "title": "[EVENTS] Redact room blockers by the blocker's own venue",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/354",
+      "closedAt": "2026-12-14T10:37:10Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 369,
+      "title": "[DASHBOARD] Live staff-on-floor widget with wage cost and SPLH",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/369",
+      "closedAt": "2026-12-15T06:36:58Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 370,
+      "title": "[DASHBOARD] Show today's sales vs budget pace and hourly trend",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/370",
+      "closedAt": "2026-12-15T10:22:13Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 371,
+      "title": "[DASHBOARD] Add covers vs bookings widget",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/371",
+      "closedAt": "2026-12-15T11:02:17Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 372,
+      "title": "[SWIFTPOS] Add a live kitchen dockets dashboard widget",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/372",
+      "closedAt": "2026-12-15T04:48:41Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 373,
+      "title": "[SWIFTPOS] Show data freshness and sync health on the dashboard",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/373",
+      "closedAt": "2026-12-15T04:48:45Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 374,
+      "title": "[DASHBOARD] Auto-refresh live widgets and show last updated",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/374",
+      "closedAt": "2026-12-15T03:33:03Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 375,
+      "title": "[OTHER] Add 3CX voicemail inbox, transcription and caller ID",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/375",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 376,
+      "title": "[EVENTS] Treat iVvy sessions from one booking as one event",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/376",
+      "closedAt": "2026-12-15T09:15:51Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 379,
+      "title": "[SWIFTPOS] Import SwiftPOS products as recipes or stock items",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/379",
+      "closedAt": "2026-12-15T08:25:03Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 384,
+      "title": "[OTHER] Stabilise flaky StaffAccessDrawer and DeliveriesClient tests",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/384",
+      "closedAt": "2026-12-15T07:06:27Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 396,
+      "title": "[SWIFTPOS] Fix live dockets, add table-0 sales and KVS confirmations",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/396",
+      "closedAt": "2026-12-15T13:15:26Z",
+      "labels": [
+        "bug",
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 397,
+      "title": "[SWIFTPOS] Show SwiftPOS staff clocks in the Clocks tab",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/397",
+      "closedAt": "2026-12-15T14:47:23Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 398,
+      "title": "[OTHER] Food safety records, supplier certs, methods and PDF reports",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/398",
+      "closedAt": "2026-12-15T14:15:38Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 402,
+      "title": "[OTHER] Fix MPI register lookup ViewState handling",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/402",
+      "closedAt": "2026-12-15T15:16:37Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 406,
+      "title": "[OTHER] Add a worker screen for food safety records",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/406",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 407,
+      "title": "[INVENTORY] Track supplier certificate files in file usage",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/407",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 408,
+      "title": "[OTHER] Add CSV and JSON export for food safety records",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/408",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 409,
+      "title": "[OTHER] Raise CRITICAL notice for food safety record failures",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/409",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 410,
+      "title": "[OTHER] Harden MPI recalls matching and register lookup",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/410",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 411,
+      "title": "[OTHER] Expand Food Standards Code guidance in compliance",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/411",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 412,
+      "title": "[UI] Add screenshots to food safety records help article",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/412",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 413,
+      "title": "[OTHER] Resolve recipe links in food safety import",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/413",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 414,
+      "title": "[SWIFTPOS] Verify live dockets and clocks against the v1 contract",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/414",
+      "closedAt": null,
+      "labels": [
+        "bug",
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 415,
+      "title": "[SWIFTPOS] Harden the live dockets KVS board and status route",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/415",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 416,
+      "title": "[SWIFTPOS] Polish SwiftPOS clocks import edge states",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/416",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 417,
+      "title": "[OTHER] Extend licence register: extraction, import, report, emails",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/417",
+      "closedAt": "2026-12-16T01:18:23Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 418,
+      "title": "[OTHER] Duty manager change notices, council form and status",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/418",
+      "closedAt": "2026-12-16T03:28:55Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 419,
+      "title": "[SWIFTPOS] Show live SwiftPOS clocks in LIVE_STAFF and Clocks",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/419",
+      "closedAt": "2026-12-15T22:22:23Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 420,
+      "title": "[SWIFTPOS] Create product or recipe from a menu-links row",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/420",
+      "closedAt": "2026-12-16T00:07:05Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 421,
+      "title": "[OTHER] Add non-rostered multi-venue admin staff profile",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/421",
+      "closedAt": "2026-12-16T04:28:55Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 422,
+      "title": "[UI] Scope venue setup departments to the selected venue",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/422",
+      "closedAt": "2026-12-15T22:44:13Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 423,
+      "title": "[OTHER] Share SwiftPOS, location and staff across venues",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/423",
+      "closedAt": "2026-12-15T23:15:10Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 424,
+      "title": "[OTHER] Share Free the Parking (FTP) across venues",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/424",
+      "closedAt": "2026-12-16T07:05:25Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 427,
+      "title": "[SWIFTPOS] Surface vendor auth code for SwiftPOS time clock errors",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/427",
+      "closedAt": "2026-12-15T23:34:21Z",
+      "labels": [
+        "bug",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 431,
+      "title": "[OTHER] Add venue-wide liquor licence, four types and calendar lane",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/431",
+      "closedAt": "2026-12-16T01:18:18Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 434,
+      "title": "[OTHER] Add council notice PDF and manager change calendar lane",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/434",
+      "closedAt": "2026-12-16T03:28:50Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 435,
+      "title": "[SWIFTPOS] Surface SwiftDOSnet build and timeclock path diagnostics",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/435",
+      "closedAt": "2026-12-16T02:21:50Z",
+      "labels": [
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 438,
+      "title": "[OTHER] Show duty manager change dates and deadlines on calendar",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/438",
+      "closedAt": "2026-12-16T03:28:46Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 442,
+      "title": "[DASHBOARD] Show daily and month-to-date budget achievement",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/442",
+      "closedAt": "2026-12-16T05:36:35Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 443,
+      "title": "[SWIFTPOS] Filter dashboard widgets by SwiftPOS location",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/443",
+      "closedAt": "2026-12-16T07:49:37Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 444,
+      "title": "[SWIFTPOS] Ignore and group unmatched clerks by security group",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/444",
+      "closedAt": "2026-12-16T06:42:16Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 445,
+      "title": "[SWIFTPOS] Show clocked-off Touch shifts awaiting commit in clocks",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/445",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:working"
+      ]
+    },
+    {
+      "number": 446,
+      "title": "[UI] Align weather strip with roster and availability day columns",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/446",
+      "closedAt": "2026-12-16T05:40:17Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 447,
+      "title": "[AVAILABILITY] Improve month view scroll with fit-to-screen and zoom",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/447",
+      "closedAt": "2026-12-16T06:04:13Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 448,
+      "title": "[UI] Improve date nav popover today marker, stepping and shading",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/448",
+      "closedAt": "2026-12-16T05:46:45Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 449,
+      "title": "[OTHER] Clear positions and sections when a staff member becomes ADMIN",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/449",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 450,
+      "title": "[OTHER] Add worker access profiles and per-staff worker app permissions",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/450",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 451,
+      "title": "[OTHER] Allow customizable user roles built from permissions",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/451",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 452,
+      "title": "[OTHER] Order staff list by first name and allow custom staff order",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/452",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 453,
+      "title": "[OTHER] Hide a staff member's pay from view but keep it in totals",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/453",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 454,
+      "title": "[OTHER] Handle duplicate staff email on create without a 500",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/454",
+      "closedAt": null,
+      "labels": [
+        "bug",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 455,
+      "title": "[OTHER] Show what has been shared with this venue and from which venue",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/455",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 456,
+      "title": "[EVENTS] Show shared-in rooms and BEOs in the iVvy room map",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/456",
+      "closedAt": "2026-12-16T07:12:22Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 457,
+      "title": "[UI] Add a clear per-room SHARE button on the room list row",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/457",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 458,
+      "title": "[EVENTS] Transfer room ownership between venues",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/458",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 459,
+      "title": "[EVENTS] Open a room form when creating a room from an iVvy space",
+      "state": "CLOSED",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/459",
+      "closedAt": "2026-12-16T06:35:19Z",
+      "labels": [
+        "enhancement",
+        "agent:planned",
+        "agent:approved",
+        "agent:review",
+        "agent:merged"
+      ]
+    },
+    {
+      "number": 461,
+      "title": "[SWIFTPOS] Link set-menu products to $0 component POS buttons",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/461",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 463,
+      "title": "[EVENTS] Carry menu item equipment and consumables into BEOs and events",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/463",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 464,
+      "title": "[SWIFTPOS] Show courses, holds, instructions and allergens in the KVS",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/464",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 465,
+      "title": "[INVENTORY] Richer POS product create, retail ledger and edit link",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/465",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 466,
+      "title": "[INVENTORY] Make recipe and inventory pickers searchable",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/466",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 467,
+      "title": "[INVENTORY] Model custom dishes from $0 modifiers for KVS totals",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/467",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 470,
+      "title": "[INVENTORY] Add serving days and hours to menus",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/470",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
+      ]
+    },
+    {
+      "number": 471,
+      "title": "[INVENTORY] Attach menus to services as availability restrictions",
+      "state": "OPEN",
+      "url": "https://github.com/Smartcile/heavens-hospo-helper/issues/471",
+      "closedAt": null,
+      "labels": [
+        "enhancement",
+        "agent:planned"
       ]
     }
   ]
