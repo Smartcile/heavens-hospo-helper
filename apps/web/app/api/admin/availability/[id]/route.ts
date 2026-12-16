@@ -7,6 +7,7 @@ import { guardAccess } from '@/lib/permissions'
 import { leaveProcessedCommentBody, normaliseLeaveNote } from '@/lib/availability-leave'
 import { recordAvailabilityLockEvents } from '@/lib/availability.server'
 import { formatDateKey } from '@/lib/scheduling'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 // Notes, review note + day-level lock for one availability row, plus the
 // approved-leave "paid / entered externally" marker (#270).
@@ -38,6 +39,18 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   const managerVenueId = getManagerVenueId(session, req)
   if (managerVenueId && row.venueId !== managerVenueId) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  // #421: ADMIN_ONLY profiles are not rostered — their availability rows are
+  // historical and cannot be edited from the roster side.
+  if (row.staffId) {
+    const staff = await prisma.staff.findFirst({
+      where: { id: row.staffId, deletedAt: null },
+      select: { workProfile: true },
+    })
+    if (staff && !isOperationalWorkProfile(staff.workProfile)) {
+      return NextResponse.json({ error: 'ADMIN ACCESS ONLY PROFILES ARE NOT ROSTERED' }, { status: 400 })
+    }
   }
 
   const data: {

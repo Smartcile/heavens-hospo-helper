@@ -6,6 +6,7 @@ import { prisma, type Prisma } from '@hospo-ops/db'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
 import { venueSharesScope } from '@/lib/venue-sharing'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import {
   normaliseRecordInput,
   parseRecordFilters,
@@ -129,7 +130,7 @@ export async function loadFoodSafetyRecordOptions(venueId: string): Promise<Food
       take: 1000,
     }),
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null, isActive: true },
+      where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: { id: true, firstName: true, lastName: true },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
       take: 1000,

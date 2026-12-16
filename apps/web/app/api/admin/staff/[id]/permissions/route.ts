@@ -16,6 +16,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     where: { id: params.id, deletedAt: null },
     select: {
       restricted: true,
+      workProfile: true,
       venueId: true,
       staffVenues: { where: { deletedAt: null }, select: { venueId: true } },
       permissions: {

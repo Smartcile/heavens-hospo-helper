@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { getWorkerSession } from '@/lib/worker-session'
 import { getTodayDate } from '@/lib/utils'
 import { isTaskDueOnDate, formatDateKey } from '@/lib/scheduling'
@@ -505,7 +506,7 @@ export async function POST(req: NextRequest) {
   }
   if (assignedToStaffId) {
     const assignee = await prisma.staff.count({
-      where: { id: assignedToStaffId, venueId: session.venueId, deletedAt: null },
+      where: { id: assignedToStaffId, venueId: session.venueId, deletedAt: null, ...operationalStaffWhere() },
     })
     if (assignee !== 1) {
       return NextResponse.json({ error: 'ASSIGNEE IS NOT IN THIS VENUE' }, { status: 400 })

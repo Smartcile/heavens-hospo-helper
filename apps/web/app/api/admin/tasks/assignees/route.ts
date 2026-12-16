@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getAccessibleVenueIds } from '@/lib/venue-scope'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 // Searchable "assigned to" options for the task editor. Guarded by task view
 // (not team.staff.view) so a restricted manager with task access can still
@@ -22,7 +23,7 @@ export async function GET(req: NextRequest) {
   }
 
   const staff = await prisma.staff.findMany({
-    where: { venueId, deletedAt: null, isActive: true },
+    where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
     select: { id: true, firstName: true, lastName: true, role: true },
     orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
   })

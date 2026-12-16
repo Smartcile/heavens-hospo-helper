@@ -1,4 +1,5 @@
 import { prisma } from '@hospo-ops/db'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { formatDateKey } from '@/lib/scheduling'
 import { resolveStaffRate } from '@/lib/staff-rate'
 import {
@@ -101,7 +102,7 @@ export async function generatePayPeriod(
       select: { staffId: true, clockIn: true, clockOut: true, breaksMinutes: true, positionId: true },
     }),
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null },
+      where: { venueId, deletedAt: null, ...operationalStaffWhere() },
       select: {
         id: true,
         hourlyRate: true,

@@ -12,6 +12,7 @@ import {
   workerSessionExpiresAt,
 } from '@/lib/worker-session-timeout'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 // Sliding idle session: re-mint the current worker JWT with a fresh expiry.
 // Throttled server-side — a token with more than one refresh window left is
@@ -39,6 +40,7 @@ export async function POST() {
       id: session.staffId,
       deletedAt: null,
       isActive: true,
+      ...operationalStaffWhere(),
       ...staffVenueAccessWhere([session.venueId], sourceVenueIds),
     },
     select: { departmentId: true, firstName: true, role: true },

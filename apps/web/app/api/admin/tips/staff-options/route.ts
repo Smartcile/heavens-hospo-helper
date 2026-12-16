@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 /**
  * GET /api/admin/tips/staff-options?venueId=
@@ -26,7 +27,7 @@ export async function GET(req: NextRequest) {
   if ('error' in scoped) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   const staff = await prisma.staff.findMany({
-    where: { venueId: scoped.venueId, deletedAt: null, isActive: true },
+    where: { venueId: scoped.venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
     orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
     select: {
       id: true,

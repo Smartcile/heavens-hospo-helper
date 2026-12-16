@@ -6,6 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { cleanNoticeAudiences, noticeAppliesTo, type NoticeAudienceKind } from '@/lib/notice-audience'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -41,7 +42,7 @@ export async function GET(req: NextRequest) {
 
   // How many staff each notice applies to (for "x of y acknowledged").
   const staff = await prisma.staff.findMany({
-    where: { deletedAt: null, isActive: true, ...(venueScope ? { venueId: venueScope } : {}) },
+    where: { deletedAt: null, isActive: true, ...operationalStaffWhere(), ...(venueScope ? { venueId: venueScope } : {}) },
     select: {
       id: true,
       venueId: true,

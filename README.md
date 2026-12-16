@@ -161,8 +161,16 @@ and **LOCATION** scopes default **OFF** when a venue has never saved scope switc
 original scopes keep the legacy default ON), so an upgraded venue never starts sharing its POS
 connection or coordinates by accident. When enabled:
 
-- **Staff** can be assigned to multiple venues (**Team → STAFF → Edit → SHARED VENUES**; both
-  venues need the master gate on and the home venue must enable the **STAFF** scope). The shared
+- **Staff** can be assigned to multiple venues (**Team → STAFF → Edit → SHARED VENUES**; for
+  operational staff both venues need the master gate on and the home venue must enable the
+  **STAFF** scope). A staff member can instead be given the **ADMIN ACCESS ONLY — NOT ROSTERED**
+  work profile (ADMIN or MANAGER role): they use the admin panel and their per-venue permission
+  grants across their home and shared venues, are excluded from every operational surface (roster,
+  availability, clocks, payroll, live staff, training, tasks, tips, staff events and the worker app)
+  and can be linked to extra venues without enabling staff sharing — admin-access links are not
+  counted or revoked by Settings → SHARING. The staff list shows an `ADMIN ACCESS` badge, shared
+  venue chips and an ALL / OPERATIONAL / ADMIN ACCESS filter. Switching someone to admin access
+  keeps their existing operational records in history. The shared
   person can then sign in with their PIN at either venue, use the worker app (tasks, clocks) there,
   and a manager with access to both venues sees them in the venue's staff list (marked shared with
   their home venue). Roster, availability, payroll and shift planning stay venue-scoped — a shared

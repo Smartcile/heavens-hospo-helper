@@ -19,6 +19,7 @@ import {
   type ShareScope,
   type SharingScopes,
 } from '@/lib/venue-sharing'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 type SessionLike =
   | {
@@ -450,12 +451,22 @@ export async function buildVenueShareSummary(venueId: string): Promise<VenueShar
     locationLinks,
     events,
   ] = await Promise.all([
+      // #421: STAFF share counts cover OPERATIONAL staff only — an ADMIN_ONLY
+      // admin-access link is not a staff share.
       prisma.staffVenue.findMany({
-        where: { deletedAt: null, venueId: { not: venueId }, staff: { venueId, deletedAt: null } },
+        where: {
+          deletedAt: null,
+          venueId: { not: venueId },
+          staff: { venueId, deletedAt: null, ...operationalStaffWhere() },
+        },
         select: { venueId: true },
       }),
       prisma.staffVenue.findMany({
-        where: { deletedAt: null, venueId, staff: { venueId: { not: venueId }, deletedAt: null } },
+        where: {
+          deletedAt: null,
+          venueId,
+          staff: { venueId: { not: venueId }, deletedAt: null, ...operationalStaffWhere() },
+        },
         select: { staff: { select: { venueId: true } } },
       }),
       prisma.menuItemVenue.findMany({
@@ -728,11 +739,13 @@ export async function applyVenueShareAction(args: {
       // share. REMOVE clears the extra-venue assignment; re-sharing in the
       // staff editor revives the row.
       if (action === 'REVOKE') {
+        // #421: only operational staff shares are revoked; an ADMIN_ONLY link
+        // is admin access and must survive a sharing revoke.
         const result = await prisma.staffVenue.updateMany({
           where: {
             venueId: targetVenueId,
             deletedAt: null,
-            staff: { venueId: sourceVenueId, deletedAt: null },
+            staff: { venueId: sourceVenueId, deletedAt: null, ...operationalStaffWhere() },
           },
           data: { deletedAt: now },
         })

@@ -7,6 +7,7 @@ import { planSlotPlacement } from '@/lib/roster-slot'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { guardAccess } from '@/lib/permissions'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 interface Params {
   params: { id: string }
@@ -36,7 +37,7 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   const [staff, position] = await Promise.all([
     prisma.staff.findMany({
-      where: { id: { in: Array.isArray(staffIds) ? staffIds : [] }, venueId: slot.venueId, deletedAt: null, isActive: true },
+      where: { id: { in: Array.isArray(staffIds) ? staffIds : [] }, venueId: slot.venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: { id: true, departmentId: true },
     }),
     slot.positionId

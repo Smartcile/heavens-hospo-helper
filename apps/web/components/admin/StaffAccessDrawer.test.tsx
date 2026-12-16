@@ -95,5 +95,28 @@ describe('StaffAccessDrawer', () => {
     expect(await screen.findByText('SELECT A VENUE IN THE LEFT PANEL')).toBeTruthy()
     expect(screen.queryByText('SAVE ACCESS')).toBeNull()
   })
+
+  it('shows the admin-access profile badge/explainer and venue tabs with a venue-access hint (#421)', async () => {
+    const data = {
+      ...ACCESS_DATA,
+      workProfile: 'ADMIN_ONLY',
+      staffVenues: [{ venueId: 'v2' }],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(data) } as Response)),
+    )
+    const venues = [{ id: 'v1', name: 'THE TESTURANT' }, { id: 'v2', name: 'SECOND VENUE' }]
+    render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={venues} activeVenueId="v1" onClose={() => {}} />)
+
+    expect(await screen.findByText('ADMIN ACCESS')).toBeTruthy()
+    expect(screen.getByText(/ADMIN ACCESS ONLY — NOT ROSTERED/)).toBeTruthy()
+    expect(screen.getByRole('tab', { name: 'THE TESTURANT' })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: 'SECOND VENUE' })).toBeTruthy()
+    expect(screen.getByText(/JWT VENUE ACCESS UPDATES AT NEXT LOGIN/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'SECOND VENUE' }))
+    expect(document.body.textContent).toContain('WORKING IN: SECOND VENUE')
+  })
 })
 

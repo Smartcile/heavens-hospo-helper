@@ -240,6 +240,11 @@ describe('reads', () => {
       { id: 's1', name: 'JANE DOE' },
       { id: 's2', name: 'BEN SMITH' },
     ])
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ workProfile: 'OPERATIONAL' }),
+      }),
+    )
     expect(pickers.licenceOptions).toEqual([
       { id: 'l1', staffId: 's1', label: 'NZ MANAGERS CERTIFICATE — DM-1 — expires 05-06-2027' },
     ])

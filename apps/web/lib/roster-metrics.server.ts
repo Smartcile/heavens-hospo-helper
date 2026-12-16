@@ -10,6 +10,7 @@ import { prisma } from '@hospo-ops/db'
 import { formatDateKey } from '@/lib/scheduling'
 import { rosterWeekSummary, type RosterShift, type RosterWeekSummary } from '@/lib/roster-math'
 import { resolveStaffRate } from '@/lib/staff-rate'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 export interface RosterWeekMetrics {
   /** Shifts in the range, mapped to the grid payload shape. */
@@ -36,7 +37,7 @@ export async function loadRosterWeekMetrics(
       orderBy: { startTime: 'asc' },
     }),
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null, isActive: true },
+      where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: {
         id: true,
         hourlyRate: true,

@@ -6,6 +6,7 @@ import { getManagerVenueId } from '@/lib/venue-scope'
 import { guardAccess } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
 import { clearAvailability, parseScope } from '@/lib/availability.server'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/
 
@@ -31,9 +32,12 @@ export async function POST(req: NextRequest) {
 
   const staff = await prisma.staff.findFirst({
     where: { id: body.staffId, venueId, deletedAt: null },
-    select: { id: true },
+    select: { id: true, workProfile: true },
   })
   if (!staff) return NextResponse.json({ error: 'STAFF NOT FOUND' }, { status: 404 })
+  if (!isOperationalWorkProfile(staff.workProfile)) {
+    return NextResponse.json({ error: 'ADMIN ACCESS ONLY PROFILES ARE NOT ROSTERED' }, { status: 400 })
+  }
 
   const out = await clearAvailability(
     {

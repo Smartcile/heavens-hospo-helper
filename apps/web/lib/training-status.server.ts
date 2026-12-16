@@ -5,6 +5,7 @@
 // Prisma-backed: never import from a client component.
 
 import { prisma } from '@hospo-ops/db'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { guideSource, type GuideAudienceRow, type StaffContext } from '@/lib/guides'
 import { getTodayDate } from '@/lib/utils'
 import { sortTrainingRows, trainingLevel, type TrainingLevel } from '@/lib/training-status'
@@ -46,7 +47,7 @@ export async function trainingStatusForVenue(venueId: string): Promise<VenueTrai
   const today = getTodayDate(venue.timezone ?? 'Pacific/Auckland')
 
   const staff = await prisma.staff.findMany({
-    where: { venueId, deletedAt: null, isActive: true },
+    where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
     select: {
       id: true,
       firstName: true,

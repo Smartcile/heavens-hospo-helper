@@ -69,6 +69,15 @@ describe('GET /api/admin/staff/[id]/pin', () => {
                 },
               },
             },
+            {
+              staffVenues: {
+                some: {
+                  venueId: { in: ['v1', 'v2'] },
+                  deletedAt: null,
+                  staff: { workProfile: 'ADMIN_ONLY' },
+                },
+              },
+            },
           ],
         }),
       }),

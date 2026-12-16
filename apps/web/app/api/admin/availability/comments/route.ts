@@ -6,6 +6,7 @@ import { canAccess, guardAccess } from '@/lib/permissions'
 import { getAccessibleVenueIds, getManagerVenueId, resolveScopedVenueId } from '@/lib/venue-scope'
 import { AVAILABILITY_COMMENT_MAX_LENGTH, isAvailabilityDateKey } from '@/lib/availability-comments'
 import { mirrorAvailabilityCommentNotes } from '@/lib/availability-comments.server'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 type SessionLike = {
   user: { id: string; role: string; venueId: string; availableVenueIds: string[] }
@@ -126,9 +127,12 @@ export async function POST(req: NextRequest) {
 
   const staff = await prisma.staff.findFirst({
     where: { id: body.staffId, venueId, deletedAt: null },
-    select: { id: true },
+    select: { id: true, workProfile: true },
   })
   if (!staff) return NextResponse.json({ error: 'STAFF NOT FOUND' }, { status: 404 })
+  if (!isOperationalWorkProfile(staff.workProfile)) {
+    return NextResponse.json({ error: 'ADMIN ACCESS ONLY PROFILES ARE NOT ROSTERED' }, { status: 400 })
+  }
 
   const created = await prisma.availabilityComment.create({
     data: {

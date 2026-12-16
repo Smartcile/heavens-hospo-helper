@@ -6,6 +6,7 @@ import { canAccessAtVenue, guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { normaliseImportKey } from '@/lib/import/similarity'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import {
   FOOD_SAFETY_RECORD_TYPES,
   isFoodSafetyDayKey,
@@ -90,7 +91,7 @@ export async function GET(req: NextRequest) {
       take: 1000,
     }),
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null, isActive: true },
+      where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: { id: true, firstName: true, lastName: true },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
       take: 1000,
@@ -202,7 +203,7 @@ export async function POST(req: NextRequest) {
             take: 2000,
           }),
           tx.staff.findMany({
-            where: { venueId, deletedAt: null, isActive: true },
+            where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
             select: { id: true, firstName: true, lastName: true },
             take: 2000,
           }),

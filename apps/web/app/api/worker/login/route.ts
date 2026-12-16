@@ -7,6 +7,7 @@ import {
 } from '@/lib/worker-session'
 import { resolveWorkerSessionMinutes } from '@/lib/worker-session-timeout'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 export async function POST(req: NextRequest) {
   const body = await req.json()
@@ -32,6 +33,7 @@ export async function POST(req: NextRequest) {
   const staffList = await prisma.staff.findMany({
     where: {
       ...staffVenueAccessWhere([venueId], sourceVenueIds),
+      ...operationalStaffWhere(),
       isActive: true,
       deletedAt: null,
       pin: { not: null },

@@ -7,6 +7,7 @@ import { releaseSeatForShift, syncShiftSeatLinks } from '@/lib/open-shifts.serve
 import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 interface Params {
   params: { id: string }
@@ -32,9 +33,12 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (body.staffId !== undefined && body.staffId !== existing.staffId) {
     const target = await prisma.staff.findUnique({
       where: { id: body.staffId },
-      select: { id: true, venueId: true, departmentId: true },
+      select: { id: true, venueId: true, departmentId: true, workProfile: true },
     })
     if (!target) return NextResponse.json({ error: 'Staff not found' }, { status: 404 })
+    if (!isOperationalWorkProfile(target.workProfile)) {
+      return NextResponse.json({ error: 'ADMIN ACCESS ONLY PROFILES CANNOT BE ROSTERED' }, { status: 400 })
+    }
     if (target.venueId !== existing.venueId) {
       return NextResponse.json({ error: 'That staff member is at another venue' }, { status: 400 })
     }

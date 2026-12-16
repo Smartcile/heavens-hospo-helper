@@ -42,7 +42,7 @@ describe('GET /api/admin/tips/staff-options', () => {
       { id: 's1', name: 'ALEX CHEN', departmentName: 'BOH' },
     ])
     expect(prisma.staff.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ venueId: 'v1', isActive: true }) }),
+      expect.objectContaining({ where: expect.objectContaining({ venueId: 'v1', isActive: true, workProfile: 'OPERATIONAL' }) }),
     )
   })
 

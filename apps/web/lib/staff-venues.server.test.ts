@@ -112,6 +112,34 @@ describe('validateStaffVenueAssignments', () => {
       validateStaffVenueAssignments({ session: null, requestedVenueIds: ['v2'], homeVenueId: 'v1' }),
     ).resolves.toEqual({ ok: false, status: 401, error: 'Unauthorized' })
   })
+
+  it('ADMIN_ONLY bypasses the home-venue sharing gate but still requires live accessible target venues (#421)', async () => {
+    prisma.venue.findFirst.mockResolvedValue({ id: 'v1', name: 'ONE', sharingEnabled: false })
+    const allowed = await validateStaffVenueAssignments({
+      session,
+      requestedVenueIds: ['v2'],
+      homeVenueId: 'v1',
+      workProfile: 'ADMIN_ONLY',
+    })
+    expect(allowed).toEqual({ ok: true, venueIds: ['v2'] })
+    // OPERATIONAL is unchanged: sharing disabled still fails.
+    const blocked = await validateStaffVenueAssignments({
+      session,
+      requestedVenueIds: ['v2'],
+      homeVenueId: 'v1',
+      workProfile: 'OPERATIONAL',
+    })
+    expect(blocked.ok).toBe(false)
+    // Unknown/inactive targets are still refused.
+    prisma.venue.findMany.mockResolvedValue([])
+    const unknown = await validateStaffVenueAssignments({
+      session,
+      requestedVenueIds: ['v2'],
+      homeVenueId: 'v1',
+      workProfile: 'ADMIN_ONLY',
+    })
+    expect(unknown).toEqual({ ok: false, status: 422, error: 'ONE OR MORE VENUES ARE UNKNOWN OR INACTIVE' })
+  })
 })
 
 describe('staff share read helpers (#322 B1)', () => {
@@ -125,6 +153,15 @@ describe('staff share read helpers (#322 B1)', () => {
               venueId: { in: ['v2'] },
               deletedAt: null,
               staff: { venueId: { in: ['v1', 'v3'] } },
+            },
+          },
+        },
+        {
+          staffVenues: {
+            some: {
+              venueId: { in: ['v2'] },
+              deletedAt: null,
+              staff: { workProfile: 'ADMIN_ONLY' },
             },
           },
         },
@@ -145,9 +182,25 @@ describe('staff share read helpers (#322 B1)', () => {
     prisma.staff.findFirst.mockResolvedValue({
       id: 's1',
       venueId: 'v1',
+      workProfile: 'OPERATIONAL',
       venue: { id: 'v1', isActive: true, deletedAt: null, sharingEnabled: false, sharingScopes: null },
     })
     await expect(liveSharedVenueIdsForStaff('s1')).resolves.toEqual([])
+
+    // ADMIN_ONLY links bypass the home sharing gate (#421).
+    prisma.staffVenue.findMany.mockResolvedValue([{ venueId: 'v2' }])
+    prisma.staff.findFirst.mockResolvedValue({
+      id: 's1',
+      venueId: 'v1',
+      workProfile: 'ADMIN_ONLY',
+      venue: { id: 'v1', isActive: true, deletedAt: null, sharingEnabled: false, sharingScopes: null },
+    })
+    await expect(liveSharedVenueIdsForStaff('s1')).resolves.toEqual(['v2'])
+    expect(prisma.staffVenue.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ deletedAt: null, venue: { deletedAt: null, isActive: true } }),
+      }),
+    )
   })
 
   it('lists only venues whose master gate and STAFF scope are on', async () => {

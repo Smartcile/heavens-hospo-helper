@@ -7,6 +7,7 @@ import { guardAccess } from '@/lib/permissions'
 import { formatDateKey } from '@/lib/scheduling'
 import { clearAvailability, parseScope, unlockAvailabilityDays } from '@/lib/availability.server'
 import { SERIES_DELETED_NOTE } from '@/lib/availability-history'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/
 
@@ -50,9 +51,12 @@ export async function POST(req: NextRequest) {
 
   const staff = await prisma.staff.findFirst({
     where: { id: body.staffId, venueId, deletedAt: null },
-    select: { id: true },
+    select: { id: true, workProfile: true },
   })
   if (!staff) return NextResponse.json({ error: 'STAFF NOT FOUND' }, { status: 404 })
+  if (!isOperationalWorkProfile(staff.workProfile)) {
+    return NextResponse.json({ error: 'ADMIN ACCESS ONLY PROFILES ARE NOT ROSTERED' }, { status: 400 })
+  }
 
   // Only unlock what the requested scope will actually remove: a day outside
   // the scope cannot be deleted, so unlocking it would leave a surprising

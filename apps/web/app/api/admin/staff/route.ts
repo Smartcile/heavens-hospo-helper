@@ -15,6 +15,10 @@ import {
   staffShareSourceVenueIds,
   staffVenueAccessWhere,
 } from '@/lib/staff-venues.server'
+import {
+  normaliseWorkProfile,
+  validateStaffProfileChange,
+} from '@/lib/staff-profile'
 
 const STAFF_SELECT = {
   id: true,
@@ -22,6 +26,7 @@ const STAFF_SELECT = {
   lastName: true,
   email: true,
   role: true,
+  workProfile: true,
   venueId: true,
   departmentId: true,
   profilePhotoUrl: true,
@@ -48,7 +53,10 @@ const STAFF_SELECT = {
       position: { select: { id: true, name: true, hourlyRate: true } },
     },
   },
-  staffVenues: { where: { deletedAt: null }, select: { venueId: true } },
+  staffVenues: {
+    where: { deletedAt: null },
+    select: { venueId: true, venue: { select: { id: true, name: true } } },
+  },
 } as const
 
 export async function GET(req: NextRequest) {
@@ -112,6 +120,7 @@ export async function POST(req: NextRequest) {
     email,
     password,
     role,
+    workProfile,
     venueId,
     departmentId,
     hourlyRate,
@@ -135,6 +144,20 @@ export async function POST(req: NextRequest) {
   if (!firstName?.trim() || !lastName?.trim() || !venueId) {
     return NextResponse.json({ error: 'First name, last name and venue are required' }, { status: 400 })
   }
+
+  // #421: the work profile is an ADMIN-only write. A manager can only create
+  // floor STAFF (checked below), so any explicit non-operational profile is
+  // refused before validation.
+  if (workProfile !== undefined && session.user.role !== 'ADMIN') {
+    if (normaliseWorkProfile(workProfile) !== 'OPERATIONAL') {
+      return NextResponse.json({ error: 'ONLY AN ADMIN CAN CHANGE THE WORK PROFILE' }, { status: 403 })
+    }
+  }
+  const profileCheck = validateStaffProfileChange({ role: finalRole, workProfile })
+  if (!profileCheck.ok) {
+    return NextResponse.json({ error: profileCheck.error }, { status: 422 })
+  }
+  const finalWorkProfile = profileCheck.workProfile
 
   // Admin/manager profiles log into the web panel → need email + password.
   // Floor staff log in via QR + PIN → need a PIN.
@@ -182,6 +205,7 @@ export async function POST(req: NextRequest) {
       session,
       requestedVenueIds: venueIds,
       homeVenueId: venueId,
+      workProfile: finalWorkProfile,
     })
     if (!checked.ok) {
       return NextResponse.json({ error: checked.error }, { status: checked.status })
@@ -235,6 +259,7 @@ export async function POST(req: NextRequest) {
       email: normalisedEmail,
       password: password ? await bcrypt.hash(String(password), 10) : null,
       role: finalRole,
+      workProfile: finalWorkProfile,
       venueId,
       departmentId: departmentId ?? null,
       hourlyRate: hourlyRate != null ? Number(hourlyRate) : null,
@@ -259,7 +284,7 @@ export async function POST(req: NextRequest) {
   if (checkedVenueIds && checkedVenueIds.length > 0) {
     const changes = await syncStaffVenues(staff.id, checkedVenueIds)
     if (changes?.grantedVenueIds?.length || changes?.revokedVenueIds?.length) {
-      await auditStaffVenueChanges({ session, homeVenueId: venueId, changes })
+      await auditStaffVenueChanges({ session, homeVenueId: venueId, changes, workProfile: finalWorkProfile })
     }
   }
 

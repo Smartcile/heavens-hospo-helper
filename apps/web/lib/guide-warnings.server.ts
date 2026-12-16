@@ -5,6 +5,7 @@
 
 import { prisma } from '@hospo-ops/db'
 import { guideSource, type GuideAudienceRow, type StaffContext } from '@/lib/guides'
+import { isOperationalWorkProfile, operationalStaffWhere } from '@/lib/staff-profile'
 import { getTodayDate } from '@/lib/utils'
 import {
   buildWarnings,
@@ -54,6 +55,7 @@ export async function guideWarningsForVenue(
       venueId,
       deletedAt: null,
       isActive: true,
+      ...operationalStaffWhere(),
       ...(opts.staffId ? { id: opts.staffId } : {}),
     },
     select: {
@@ -287,10 +289,13 @@ export async function createRetrainRequests(args: {
 
   const staff = await prisma.staff.findFirst({
     where: { id: args.staffId, venueId: args.venueId, deletedAt: null },
-    select: { id: true, isActive: true },
+    select: { id: true, isActive: true, workProfile: true },
   })
   if (!staff) return { ok: false, status: 404, error: 'STAFF NOT FOUND' }
   if (!staff.isActive) return { ok: false, status: 400, error: 'STAFF IS INACTIVE' }
+  if (!isOperationalWorkProfile(staff.workProfile)) {
+    return { ok: false, status: 400, error: 'STAFF IS ADMIN ACCESS ONLY' }
+  }
 
   const guides = await prisma.guide.findMany({
     where: { id: { in: guideIds }, venueId: args.venueId, deletedAt: null },

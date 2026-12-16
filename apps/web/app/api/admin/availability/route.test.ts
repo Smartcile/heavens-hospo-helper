@@ -45,6 +45,20 @@ beforeEach(() => {
 })
 
 describe('GET /api/admin/availability (off-range edit requests)', () => {
+  it('limits the staff list to OPERATIONAL profiles (#421)', async () => {
+    db.venue.findUnique.mockResolvedValue({ availabilityPresets: null })
+    db.staff.findMany.mockResolvedValue([])
+    db.position.findMany.mockResolvedValue([])
+    db.staffAvailability.findMany.mockResolvedValue([])
+    db.availabilityEditRequest.findMany.mockResolvedValue([])
+
+    await GET(new NextRequest('http://localhost/api/admin/availability?venueId=v1'))
+
+    expect(db.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ workProfile: 'OPERATIONAL' }) }),
+    )
+  })
+
   it('includes the current day for a request outside the visible range', async () => {
     db.venue.findUnique.mockResolvedValue({ availabilityPresets: null })
     db.staff.findMany.mockResolvedValue([
@@ -192,6 +206,20 @@ describe('GET /api/admin/availability (preset audiences)', () => {
 
     expect(res.status).toBe(200)
     expect(body.presets.map((section: { id: string }) => section.id)).toEqual(['both', 'admin'])
+  })
+})
+
+describe('POST /api/admin/availability (admin-only target)', () => {
+  it('rejects an ADMIN_ONLY target with a 400 (#421)', async () => {
+    db.staff.findFirst.mockResolvedValueOnce({ id: 'st1', workProfile: 'ADMIN_ONLY' })
+    const res = await POST(req({
+      staffId: 'st1',
+      date: '2026-10-08',
+      availability: { isAllDay: true, type: 'UNAVAILABLE' },
+    }))
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'ADMIN ACCESS ONLY PROFILES ARE NOT ROSTERED' })
+    expect(saveAvailability).not.toHaveBeenCalled()
   })
 })
 

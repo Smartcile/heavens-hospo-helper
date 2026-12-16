@@ -3,6 +3,7 @@ import type { NextRequest } from 'next/server'
 
 const { db, getServerSession, guardAccess, getManagerVenueId, recordAvailabilityLockEvents } = vi.hoisted(() => ({
   db: {
+    staff: { findFirst: vi.fn() },
     staffAvailability: {
       findUnique: vi.fn(),
       update: vi.fn(),
@@ -36,6 +37,7 @@ beforeEach(() => {
   })
   guardAccess.mockResolvedValue(null)
   getManagerVenueId.mockReturnValue('v1')
+  db.staff.findFirst.mockResolvedValue({ workProfile: 'OPERATIONAL' })
   db.staffAvailability.findUnique.mockResolvedValue({
     id: 'row1',
     venueId: 'v1',

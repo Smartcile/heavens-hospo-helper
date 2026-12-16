@@ -124,7 +124,15 @@ describe('GET /api/admin/availability/locks', () => {
     // Soft-deleted staff never appear in the picker, and the lock actor lookup
     // still resolves historical names by id.
     expect(db.staff.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { venueId: 'v1', deletedAt: null } }),
+      expect.objectContaining({
+        where: { venueId: 'v1', deletedAt: null, workProfile: 'OPERATIONAL' },
+      }),
+    )
+    // Historical row/actor names are resolved by id without a profile filter.
+    expect(db.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: { in: ['st1', 'm1'] } },
+      }),
     )
   })
 

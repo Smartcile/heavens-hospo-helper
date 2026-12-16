@@ -87,6 +87,18 @@ describe('PUT /api/admin/shifts/[id]', () => {
     expect(res.status).toBe(200)
   })
 
+  it('rejects reassigning a shift to an ADMIN_ONLY profile with a 400 (#421)', async () => {
+    prisma.staff.findUnique.mockResolvedValue({
+      id: 's2',
+      venueId: 'v1',
+      departmentId: 'd1',
+      workProfile: 'ADMIN_ONLY',
+    })
+    const res = await PUT(put({ staffId: 's2' }), params)
+    expect(res.status).toBe(400)
+    expect(prisma.shift.update).not.toHaveBeenCalled()
+  })
+
   it('refuses an admin editing an inaccessible venue shift', async () => {
     prisma.shift.findUnique.mockResolvedValue(shift('v9'))
     const res = await PUT(put({ note: 'CHANGED' }), params)

@@ -3,6 +3,7 @@
 // step with the event's audiences.
 
 import { prisma } from '@hospo-ops/db'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import {
   resolveStaffEventTargets,
   staffEventRangeLabel,
@@ -49,7 +50,7 @@ export async function cleanStaffEventStaffIds(venueId: string, raw: unknown): Pr
   if (!Array.isArray(raw)) return []
   const ids = [...new Set(raw.filter((v): v is string => typeof v === 'string' && v.trim() !== '').map((v) => v.trim()))]
   if (ids.length === 0) return []
-  const count = await prisma.staff.count({ where: { id: { in: ids }, venueId, deletedAt: null, isActive: true } })
+  const count = await prisma.staff.count({ where: { id: { in: ids }, venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() } })
   return count === ids.length ? ids : null
 }
 
@@ -73,7 +74,7 @@ export function staffEventNoticeBody(event: Pick<StaffEventWithAudiences, 'start
 
 async function loadAudienceStaff(tx: Tx, venueId: string): Promise<AudienceStaffMember[]> {
   const staff = await tx.staff.findMany({
-    where: { venueId, deletedAt: null, isActive: true },
+    where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
     select: {
       id: true,
       departmentId: true,

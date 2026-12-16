@@ -79,4 +79,12 @@ describe('POST /api/admin/shifts', () => {
     expect(res.status).toBe(403)
     expect(prisma.shift.create).not.toHaveBeenCalled()
   })
+
+  it('rejects an ADMIN_ONLY target with a 400 (#421)', async () => {
+    prisma.staff.findUnique.mockResolvedValue({ venueId: 'v1', departmentId: null, workProfile: 'ADMIN_ONLY' })
+    const res = await POST(post('s1'))
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'ADMIN ACCESS ONLY PROFILES CANNOT BE ROSTERED' })
+    expect(prisma.shift.create).not.toHaveBeenCalled()
+  })
 })

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 /**
  * Picker options for the worker quick-task form. Quick tasks are deliberately
@@ -24,7 +25,7 @@ export async function GET() {
       orderBy: { name: 'asc' },
     }),
     prisma.staff.findMany({
-      where: { venueId: session.venueId, deletedAt: null, isActive: true },
+      where: { venueId: session.venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: { id: true, firstName: true, lastName: true },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
     }),

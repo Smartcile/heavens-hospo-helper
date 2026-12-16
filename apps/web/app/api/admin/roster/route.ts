@@ -9,6 +9,7 @@ import { resolveStaffRate } from '@/lib/staff-rate'
 import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 // The week grid payload for the Roster Editor: staff (with rates, positions,
 // departments), their shifts (with position colours), approved time-off that
@@ -34,7 +35,7 @@ export async function GET(req: NextRequest) {
 
   const [staff, availability, metrics] = await Promise.all([
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null, isActive: true },
+      where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: {
         id: true,
         firstName: true,

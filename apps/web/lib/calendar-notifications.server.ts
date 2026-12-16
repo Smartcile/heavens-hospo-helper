@@ -3,11 +3,12 @@
 
 import { prisma } from '@hospo-ops/db'
 import type { NotificationAudienceStaff } from '@/lib/calendar-notifications'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 /** Active staff + their section/position memberships, for target resolution. */
 export async function loadNotificationStaff(venueId: string): Promise<NotificationAudienceStaff[]> {
   const rows = await prisma.staff.findMany({
-    where: { venueId, deletedAt: null, isActive: true },
+    where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
     select: {
       id: true,
       role: true,

@@ -15,6 +15,7 @@ import {
   parseScope,
   saveAvailability,
 } from '@/lib/availability.server'
+import { isOperationalWorkProfile, operationalStaffWhere } from '@/lib/staff-profile'
 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/
 
@@ -51,7 +52,7 @@ export async function GET(req: NextRequest) {
       select: { availabilityPresets: true, availabilityCutoff: true, timezone: true },
     }),
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null, isActive: true },
+      where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: {
         id: true,
         firstName: true,
@@ -186,9 +187,12 @@ export async function POST(req: NextRequest) {
 
   const staff = await prisma.staff.findFirst({
     where: { id: body.staffId, venueId, deletedAt: null },
-    select: { id: true },
+    select: { id: true, workProfile: true },
   })
   if (!staff) return NextResponse.json({ error: 'STAFF NOT FOUND' }, { status: 404 })
+  if (!isOperationalWorkProfile(staff.workProfile)) {
+    return NextResponse.json({ error: 'ADMIN ACCESS ONLY PROFILES ARE NOT ROSTERED' }, { status: 400 })
+  }
 
   const out = await saveAvailability(
     {

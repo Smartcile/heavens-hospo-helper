@@ -44,6 +44,7 @@ import {
   licenceDashboardWarnings,
   licenceExpiryLane,
   licenceFileForDownload,
+  licencePickerOptions,
   licenceStaffIdsForVenue,
   licenceTodayForVenue,
   listLicences,
@@ -198,6 +199,33 @@ describe('visibility', () => {
     // The strip stays the venue total, not the filtered count.
     expect(result.summary.total).toBe(2)
     expect(result.summary.expired).toBe(1)
+  })
+
+  it('excludes ADMIN_ONLY profiles from the licence picker and new-record validation (#421)', async () => {
+    prisma.licenceType.findMany.mockResolvedValue([])
+    await licencePickerOptions('v1')
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ workProfile: 'OPERATIONAL' }),
+      }),
+    )
+    await createLicence({
+      venueId: 'v1',
+      actorId: 'm1',
+      input: {
+        staffId: 's1',
+        licenceTypeId: 't1',
+        licenceNumber: 'LCQ-1',
+        issuedOn: '2025-01-10',
+        expiresOn: '2026-01-10',
+      },
+      today: TODAY,
+    })
+    expect(prisma.staff.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 's1', workProfile: 'OPERATIONAL' }),
+      }),
+    )
   })
 
   it('hides a licence outside the person’s venues', async () => {

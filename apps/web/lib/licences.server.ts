@@ -18,6 +18,7 @@ import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { prisma, type Prisma } from '@hospo-ops/db'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { resolveWithinRoot, storageRoot } from '@/lib/storage'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
@@ -189,7 +190,11 @@ export function toLicenceRow(
 export async function licenceStaffIdsForVenue(venueId: string): Promise<string[]> {
   const sourceVenueIds = await staffShareSourceVenueIds()
   const staff = await prisma.staff.findMany({
-    where: { deletedAt: null, ...staffVenueAccessWhere([venueId], sourceVenueIds) },
+    where: {
+      deletedAt: null,
+      ...operationalStaffWhere(),
+      ...staffVenueAccessWhere([venueId], sourceVenueIds),
+    },
     select: { id: true },
     take: 5000,
   })
@@ -430,6 +435,7 @@ export async function licencePickerOptions(venueId: string): Promise<{
       where: {
         deletedAt: null,
         isActive: true,
+        ...operationalStaffWhere(),
         ...staffVenueAccessWhere([venueId], sourceVenueIds),
       },
       select: { id: true, firstName: true, lastName: true },
@@ -457,7 +463,12 @@ export async function licencePickerOptions(venueId: string): Promise<{
 async function staffWorksAtVenue(staffId: string, venueId: string): Promise<boolean> {
   const sourceVenueIds = await staffShareSourceVenueIds()
   const found = await prisma.staff.findFirst({
-    where: { id: staffId, deletedAt: null, ...staffVenueAccessWhere([venueId], sourceVenueIds) },
+    where: {
+      id: staffId,
+      deletedAt: null,
+      ...operationalStaffWhere(),
+      ...staffVenueAccessWhere([venueId], sourceVenueIds),
+    },
     select: { id: true },
   })
   return !!found
@@ -748,7 +759,7 @@ export async function licenceExpiryLane(args: {
     where: {
       deletedAt: null,
       expiresOn: { gte: args.first, lte: args.last },
-      staff: { deletedAt: null, isActive: true },
+      staff: { deletedAt: null, isActive: true, ...operationalStaffWhere() },
       OR: [
         { venueId: args.venueId },
         ...(subjectIds.length > 0 ? [{ staffId: { in: subjectIds } }] : []),
@@ -804,7 +815,7 @@ export async function licenceDashboardWarnings(venueId: string): Promise<Licence
     where: {
       deletedAt: null,
       expiresOn: { not: null },
-      staff: { deletedAt: null, isActive: true },
+      staff: { deletedAt: null, isActive: true, ...operationalStaffWhere() },
       OR: [
         { venueId },
         ...(subjectIds.length > 0 ? [{ staffId: { in: subjectIds } }] : []),

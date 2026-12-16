@@ -6,6 +6,7 @@ import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { licenceDayKey, normaliseLicenceInput } from '@/lib/licences'
 import { normaliseImportKey } from '@/lib/import/similarity'
 import { licenceImportDuplicateKey, type LicenceImportValues } from '@/lib/import/licence'
@@ -66,6 +67,7 @@ export async function GET(req: NextRequest) {
       where: {
         deletedAt: null,
         isActive: true,
+        ...operationalStaffWhere(),
         ...staffVenueAccessWhere([venueId], sourceVenueIds),
       },
       select: { id: true, firstName: true, lastName: true },
@@ -151,6 +153,7 @@ export async function POST(req: NextRequest) {
             where: {
               deletedAt: null,
               isActive: true,
+              ...operationalStaffWhere(),
               ...staffVenueAccessWhere([venueId], sourceVenueIds),
             },
             select: { id: true, firstName: true, lastName: true },

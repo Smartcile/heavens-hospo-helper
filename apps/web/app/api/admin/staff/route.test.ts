@@ -135,6 +135,68 @@ describe('POST /api/admin/staff', () => {
     )
     expect(syncStaffVenueAssignments).toHaveBeenCalledWith('s1', ['v2'])
   })
+
+  it('creates an ADMIN_ONLY manager profile without a PIN and passes the profile to venue validation (#421)', async () => {
+    const res = await POST(
+      post({
+        firstName: 'Bea',
+        lastName: 'Admin',
+        venueId: 'v1',
+        role: 'MANAGER',
+        email: 'bea@example.com',
+        password: 'supersecret',
+        workProfile: 'ADMIN_ONLY',
+        venueIds: ['v2'],
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.staff.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          workProfile: 'ADMIN_ONLY',
+          role: 'MANAGER',
+          pin: null,
+        }),
+      }),
+    )
+    expect(validateStaffVenueAssignments).toHaveBeenCalledWith(
+      expect.objectContaining({ workProfile: 'ADMIN_ONLY', requestedVenueIds: ['v2'] }),
+    )
+  })
+
+  it('422s ADMIN_ONLY with a floor STAFF role (#421)', async () => {
+    const res = await POST(
+      post({
+        firstName: 'Bea',
+        lastName: 'Admin',
+        venueId: 'v1',
+        role: 'STAFF',
+        pin: '1234',
+        workProfile: 'ADMIN_ONLY',
+      }),
+    )
+    expect(res.status).toBe(422)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses a manager creating an ADMIN_ONLY profile (#421)', async () => {
+    getServerSession.mockResolvedValue({
+      user: { id: 'm1', role: 'MANAGER', venueId: 'v1', availableVenueIds: ['v1'] },
+    })
+    const res = await POST(
+      post({
+        firstName: 'Bea',
+        lastName: 'Admin',
+        venueId: 'v1',
+        role: 'MANAGER',
+        email: 'bea@example.com',
+        password: 'supersecret',
+        workProfile: 'ADMIN_ONLY',
+      }),
+    )
+    expect(res.status).toBe(403)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+  })
 })
 
 describe('GET /api/admin/staff', () => {

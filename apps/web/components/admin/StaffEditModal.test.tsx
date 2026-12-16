@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, waitFor, fireEvent } from '@testing-library/react'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
 
-function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; outcomeReasonPolicy?: string } = {}) {
+function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; outcomeReasonPolicy?: string; workProfile?: string; role?: string; email?: string | null; venues?: { id: string; name: string }[] } = {}) {
   return vi.spyOn(global, 'fetch').mockImplementation((url: string | URL | Request, init?: RequestInit) => {
     const u = String(url)
     let body: unknown = []
@@ -10,8 +10,9 @@ function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; ou
       body = { pin: '4321' }
     } else if (/\/api\/admin\/staff\/[^/]+$/.test(u) && (init?.method ?? 'GET') === 'GET') {
       body = {
-        id: 's1', firstName: 'JANE', lastName: 'SMITH', email: null, role: 'STAFF', venueId: 'v1',
-        departmentId: null, isActive: true, hourlyRate: null, employmentType: null,
+        id: 's1', firstName: 'JANE', lastName: 'SMITH', email: overrides.email ?? null, role: overrides.role ?? 'STAFF',
+        workProfile: overrides.workProfile ?? 'OPERATIONAL', venueId: 'v1',
+        departmentId: 'd1', isActive: true, hourlyRate: 25, employmentType: 'PART_TIME',
         outcomeReasonPolicy: overrides.outcomeReasonPolicy ?? 'INHERIT',
         swiftPosId: null, employeeNumber: 'E4102', myHrId: null, loadedReportsId: null, sections: [],
         sectionWorkReviews: overrides.sectionWorkReviews ?? [],
@@ -19,7 +20,7 @@ function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; ou
         pinSet: true,
       }
     } else if (u.includes('/api/admin/venues')) {
-      body = [{ id: 'v1', name: 'MAIN' }]
+      body = overrides.venues ?? [{ id: 'v1', name: 'MAIN' }]
     } else if (u.includes('/api/admin/sections')) {
       body = [{ id: 'sec1', name: 'BAR', venueId: 'v1', departmentId: 'd1' }]
     } else if (u.includes('/api/admin/positions')) {
@@ -138,6 +139,45 @@ describe('StaffEditModal', () => {
     fireEvent.click(getByText('REVEAL'))
 
     expect(await findByText('4321')).toBeTruthy()
+  })
+
+  it('shows the WORK PROFILE selector, hides operational fields for ADMIN_ONLY and sends workProfile while preserving stored values', async () => {
+    const spy = mockFetch({
+      role: 'MANAGER',
+      email: 'bea@example.com',
+      workProfile: 'ADMIN_ONLY',
+      venues: [{ id: 'v1', name: 'MAIN' }, { id: 'v2', name: 'TWO' }],
+    })
+    const { getByText, getByDisplayValue, queryByText, findByDisplayValue } = render(
+      <StaffEditModal staffId="s1" role="ADMIN" onClose={() => {}} onSaved={() => {}} />,
+    )
+
+    await waitFor(() => expect(getByDisplayValue('JANE')).toBeTruthy())
+    expect(getByDisplayValue('ADMIN ACCESS ONLY — NOT ROSTERED')).toBeTruthy()
+    expect(getByText(/ADMIN PANEL ONLY — NOT ROSTERED/)).toBeTruthy()
+    // Operational fields are hidden for admin-access-only profiles.
+    expect(queryByText('Department')).toBeNull()
+    expect(queryByText('Hourly Rate ($)')).toBeNull()
+    expect(queryByText('NZ PAYROLL')).toBeNull()
+    expect(queryByText('Positions held (optional)')).toBeNull()
+    expect(queryByText('Sections worked (optional)')).toBeNull()
+    expect(queryByText('Floor PIN — optional (leave blank to keep)')).toBeNull()
+    // Shared venues and sync ids remain available.
+    expect(getByText('SHARED VENUES (OPTIONAL)')).toBeTruthy()
+    expect(getByText(/ADMIN ACCESS VENUES DO NOT NEED VENUE SHARING ENABLED/)).toBeTruthy()
+    expect(await findByDisplayValue('E4102')).toBeTruthy()
+
+    fireEvent.click(getByText('SAVE'))
+    await waitFor(() => {
+      const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
+      expect(put).toBeDefined()
+      const body = JSON.parse((put![1] as RequestInit).body as string)
+      expect(body.workProfile).toBe('ADMIN_ONLY')
+      // Stored operational values are preserved (not blanked) even though hidden.
+      expect(body.positions).toEqual([{ positionId: 'p1', hourlyRate: 30 }])
+      expect(body.departmentId).toBe('d1')
+      expect(body.hourlyRate).toBe(25)
+    })
   })
 
   it('does not offer REVEAL to a manager', async () => {

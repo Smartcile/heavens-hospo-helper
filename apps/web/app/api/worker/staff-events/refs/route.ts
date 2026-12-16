@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { getWorkerSession } from '@/lib/worker-session'
 import { workerNoticeAccess } from '@/lib/worker-notice-access.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 /**
  * GET /api/worker/staff-events/refs — the picker data the worker staff-event
@@ -34,7 +35,7 @@ export async function GET() {
       orderBy: { name: 'asc' },
     }),
     prisma.staff.findMany({
-      where: { venueId, deletedAt: null, isActive: true },
+      where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
       select: {
         id: true,
         firstName: true,

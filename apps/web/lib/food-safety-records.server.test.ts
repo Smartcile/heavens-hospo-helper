@@ -225,5 +225,10 @@ describe('shared-product visibility (fail closed)', () => {
 
     const options = await loadFoodSafetyRecordOptions('v1')
     expect(options.menuItems.map((m) => m.id)).toEqual(['local', 'shared'])
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ venueId: 'v1', workProfile: 'OPERATIONAL' }),
+      }),
+    )
   })
 })

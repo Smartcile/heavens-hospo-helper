@@ -11,6 +11,7 @@ import {
 import { validateNoticeTargets } from '@/lib/notice-audiences.server'
 import { workerNoticeAccess } from '@/lib/worker-notice-access.server'
 import { allowedResponses, isResponseOpen, isStaffEventOver, responseDeadlineAt, wallClockNow } from '@/lib/staff-events'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 const PRIORITIES = ['INFO', 'IMPORTANT', 'URGENT'] as const
 type Priority = (typeof PRIORITIES)[number]
@@ -75,7 +76,7 @@ export async function GET(req: NextRequest) {
 
     const [venueStaff, departments, sections, positions] = await Promise.all([
       prisma.staff.findMany({
-        where: { venueId: session.venueId, deletedAt: null, isActive: true },
+        where: { venueId: session.venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() },
         select: {
           id: true,
           firstName: true,

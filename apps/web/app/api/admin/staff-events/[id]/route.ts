@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { cleanNoticeAudiences } from '@/lib/notice-audience'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { attendanceFor, buildStaffEventFields } from '@/lib/staff-events'
 import {
   materialiseStaffEventInvites,
@@ -116,7 +117,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (Array.isArray(body.staffIds)) {
     const ids = [...new Set(body.staffIds.filter((v): v is string => typeof v === 'string' && v.trim() !== '').map((v) => v.trim()))]
     if (ids.length) {
-      const count = await prisma.staff.count({ where: { id: { in: ids }, venueId: existing.venueId, deletedAt: null, isActive: true } })
+      const count = await prisma.staff.count({ where: { id: { in: ids }, venueId: existing.venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() } })
       if (count !== ids.length) return NextResponse.json({ error: 'ONE OR MORE INVITEES ARE NOT ACTIVE STAFF AT THIS VENUE' }, { status: 400 })
     }
     staffIds = ids

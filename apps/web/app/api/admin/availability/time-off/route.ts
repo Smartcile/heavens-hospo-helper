@@ -14,6 +14,7 @@ import {
   type LeaveProcessedFilter,
 } from '@/lib/availability-leave'
 import { mapAvailabilityEntry } from '@/lib/availability.server'
+import { isOperationalWorkProfile } from '@/lib/staff-profile'
 
 /** Default window: last 90 → next 90 days, venue-local today. */
 const LEAVE_WINDOW_PAST_DAYS = 90
@@ -103,7 +104,7 @@ export async function GET(req: NextRequest) {
   const [staffRows, leaveRows] = await Promise.all([
     prisma.staff.findMany({
       where: { venueId },
-      select: { id: true, firstName: true, lastName: true, isActive: true, deletedAt: true },
+      select: { id: true, firstName: true, lastName: true, isActive: true, deletedAt: true, workProfile: true },
     }),
     prisma.staffAvailability.findMany({
       where: {
@@ -123,8 +124,14 @@ export async function GET(req: NextRequest) {
   const windowRows = truncated ? leaveRows.slice(0, LEAVE_ROW_CAP) : leaveRows
   const nameById = new Map(staffRows.map((row) => [row.id, `${row.firstName} ${row.lastName}`.trim()]))
   const referencedStaff = new Set(windowRows.map((row) => row.staffId))
+  // #421: ADMIN_ONLY staff are not a picker option unless they are already
+  // referenced by existing leave history (historical names stay readable).
   const staff = staffRows
-    .filter((row) => (row.isActive && !row.deletedAt) || referencedStaff.has(row.id))
+    .filter(
+      (row) =>
+        (row.isActive && !row.deletedAt && isOperationalWorkProfile(row.workProfile)) ||
+        referencedStaff.has(row.id),
+    )
     .map((row) => ({ id: row.id, name: nameById.get(row.id) ?? '' }))
     .sort((a, b) => a.name.localeCompare(b.name))
 

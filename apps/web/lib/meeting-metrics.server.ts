@@ -8,6 +8,7 @@
 // block a meeting save.
 
 import { prisma } from '@hospo-ops/db'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { wallClockNow } from '@/lib/staff-events'
 import { formatDateKey } from '@/lib/scheduling'
 import { computeMissedTasks } from '@/lib/missed-tasks'
@@ -98,7 +99,7 @@ export async function captureRosterGroup(
 ): Promise<MeetingMetricGroup> {
   const [roster, activeStaff] = await Promise.all([
     loadRosterWeekMetrics(venueId, from, to),
-    prisma.staff.count({ where: { venueId, deletedAt: null, isActive: true } }),
+    prisma.staff.count({ where: { venueId, deletedAt: null, isActive: true, ...operationalStaffWhere() } }),
   ])
   const rosteredHeadcount = new Set(roster.shifts.map((s) => s.staffId)).size
   return statusGroup('ROSTER', capturedAt, 'OK', [

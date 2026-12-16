@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import { postRetrainNotice } from '@/lib/retrain'
 import { guardAccess } from '@/lib/permissions'
 import { normaliseOutcomes } from '@/lib/task-outcomes'
@@ -89,7 +90,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
   if (body.assignedToStaffId !== undefined) {
     if (body.assignedToStaffId) {
       const assignee = await prisma.staff.count({
-        where: { id: body.assignedToStaffId, venueId: existing.venueId, deletedAt: null },
+        where: { id: body.assignedToStaffId, venueId: existing.venueId, deletedAt: null, ...operationalStaffWhere() },
       })
       if (assignee !== 1) {
         return NextResponse.json({ error: 'ASSIGNEE IS NOT IN THIS VENUE' }, { status: 400 })

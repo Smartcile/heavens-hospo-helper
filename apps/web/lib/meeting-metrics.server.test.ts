@@ -118,6 +118,11 @@ describe('captureMeetingMetrics', () => {
       'TRAINING',
     ])
     expect(snapshot.groups.every((g) => g.status === 'OK')).toBe(true)
+    expect(db.staff.count).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ venueId: 'venue-1', workProfile: 'OPERATIONAL' }),
+      }),
+    )
 
     const byKey = new Map(snapshot.groups.map((g) => [g.key, g]))
     expect(byKey.get('ROSTER')?.values.map((v) => v.value)).toEqual([47.25, 900.5, 12.5, 2, 8])

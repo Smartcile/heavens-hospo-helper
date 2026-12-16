@@ -195,7 +195,7 @@ describe('/api/admin/tasks/[id]', () => {
     expect(res.status).toBe(400)
     expect(await res.json()).toEqual({ error: 'ASSIGNEE IS NOT IN THIS VENUE' })
     expect(prisma.staff.count).toHaveBeenCalledWith({
-      where: { id: 'other-venue-staff', venueId: 'v1', deletedAt: null },
+      where: { id: 'other-venue-staff', venueId: 'v1', deletedAt: null, workProfile: 'OPERATIONAL' },
     })
     expect(prisma.task.update).not.toHaveBeenCalled()
   })

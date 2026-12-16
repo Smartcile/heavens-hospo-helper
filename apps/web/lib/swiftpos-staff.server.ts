@@ -16,6 +16,7 @@ import {
   resolveSwiftPosVenue,
   type SwiftPosConsumerVenueRow,
 } from './swiftpos-source.server'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 import {
   staffShareSourceVenueIds,
   staffVenueAccessWhere,
@@ -216,7 +217,11 @@ export function toPublicStaffRow(staff: {
  */
 async function venueStaffWhere(venueId: string) {
   const sourceVenueIds = await staffShareSourceVenueIds()
-  return { deletedAt: null, ...staffVenueAccessWhere([venueId], sourceVenueIds) } as const
+  return {
+    deletedAt: null,
+    ...operationalStaffWhere(),
+    ...staffVenueAccessWhere([venueId], sourceVenueIds),
+  } as const
 }
 
 /** Every live venue staff row (incl. shared staff), public fields only (never a PIN hash). */

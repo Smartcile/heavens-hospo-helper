@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { operationalStaffWhere } from '@/lib/staff-profile'
 
 // GET /api/admin/structure/graph
 // Returns a flat node + edge list describing how every entity links together
@@ -37,7 +38,7 @@ export async function GET(req: NextRequest) {
       orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
     }),
     prisma.staff.findMany({
-      where: { deletedAt: null, venueId: { in: venueIds } },
+      where: { deletedAt: null, venueId: { in: venueIds }, ...operationalStaffWhere() },
       select: { id: true, firstName: true, lastName: true, role: true, venueId: true, departmentId: true },
       orderBy: [{ firstName: 'asc' }],
     }),

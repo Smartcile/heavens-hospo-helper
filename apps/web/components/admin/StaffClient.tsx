@@ -11,6 +11,7 @@ import { StaffAccessDrawer } from '@/components/admin/StaffAccessDrawer'
 import { StaffLicencesModal } from '@/components/admin/StaffLicencesModal'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { generateStaffPin } from '@/lib/secret-codes'
+import { normaliseWorkProfile, WORK_PROFILE_LABELS, workProfileBadgeLabel } from '@/lib/staff-profile'
 
 interface StaffMember {
   id: string
@@ -18,6 +19,7 @@ interface StaffMember {
   lastName: string
   email: string | null
   role: string
+  workProfile?: string | null
   venueId: string
   departmentId: string | null
   isActive: boolean
@@ -43,6 +45,7 @@ interface StaffMember {
     position: { id: string; name: string; hourlyRate: number | null }
   }[]
   pinSet?: boolean
+  staffVenues?: { venueId: string; venue?: { id: string; name: string } }[]
   /** Home venue for a shared staff member (#423). */
   homeVenueId?: string | null
   shared?: boolean
@@ -60,7 +63,9 @@ interface FormState {
   email: string
   password: string
   role: string
+  workProfile: string
   venueId: string
+  sharedVenueIds: string[]
   departmentId: string
   hourlyRate: string
   employmentType: string
@@ -86,7 +91,9 @@ const EMPTY_FORM: FormState = {
   email: '',
   password: '',
   role: 'STAFF',
+  workProfile: 'OPERATIONAL',
   venueId: '',
+  sharedVenueIds: [],
   departmentId: '',
   hourlyRate: '',
   employmentType: '',
@@ -121,6 +128,18 @@ const ROLE_OPTIONS = [
   { value: 'ADMIN', label: 'ADMIN' },
 ]
 
+const WORK_PROFILE_OPTIONS = [
+  { value: 'OPERATIONAL', label: WORK_PROFILE_LABELS.OPERATIONAL },
+  { value: 'ADMIN_ONLY', label: WORK_PROFILE_LABELS.ADMIN_ONLY },
+]
+
+type ProfileFilter = 'ALL' | 'OPERATIONAL' | 'ADMIN_ONLY'
+const PROFILE_FILTERS: { value: ProfileFilter; label: string }[] = [
+  { value: 'ALL', label: 'ALL' },
+  { value: 'OPERATIONAL', label: 'OPERATIONAL' },
+  { value: 'ADMIN_ONLY', label: 'ADMIN ACCESS' },
+]
+
 export function StaffClient({
   role,
   sessionVenueId,
@@ -151,8 +170,12 @@ export function StaffClient({
   const [revealedPin, setRevealedPin] = useState('')
   const [generatedPin, setGeneratedPin] = useState('')
   const [revealBusy, setRevealBusy] = useState(false)
+  const [profileFilter, setProfileFilter] = useState<ProfileFilter>('ALL')
 
   const isAdmin = role === 'ADMIN'
+  const visibleStaff = staff.filter((s) =>
+    profileFilter === 'ALL' ? true : normaliseWorkProfile(s.workProfile) === profileFilter,
+  )
 
   async function load() {
     const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
@@ -195,7 +218,9 @@ export function StaffClient({
       email: s.email ?? '',
       password: '',
       role: s.role,
+      workProfile: normaliseWorkProfile(s.workProfile),
       venueId: s.venueId,
+      sharedVenueIds: (s.staffVenues ?? []).map((v) => v.venueId).filter((id) => id !== s.venueId),
       departmentId: s.departmentId ?? '',
       swiftPosId: s.swiftPosId ?? '',
       myHrId: s.myHrId ?? '',
@@ -243,7 +268,12 @@ export function StaffClient({
 
   async function handleSave() {
     const isWebUser = form.role === 'ADMIN' || form.role === 'MANAGER'
+    const isAdminAccess = form.workProfile === 'ADMIN_ONLY'
 
+    if (isAdminAccess && !isWebUser) {
+      setError('ADMIN ACCESS ONLY REQUIRES AN ADMIN OR MANAGER ROLE')
+      return
+    }
     if (!form.firstName.trim() || !form.lastName.trim() || !form.venueId) {
       setError('FIRST NAME, LAST NAME AND VENUE ARE REQUIRED')
       return
@@ -301,7 +331,11 @@ export function StaffClient({
     if (form.pin) body.pin = form.pin
     if (form.password) body.password = form.password
     if (!editing) body.role = form.role
-    if (isAdmin) body.role = form.role
+    if (isAdmin) {
+      body.role = form.role
+      body.workProfile = form.workProfile
+      body.venueIds = form.sharedVenueIds
+    }
 
     const r = await fetch(url, {
       method,
@@ -344,6 +378,7 @@ export function StaffClient({
   ]
   const formSections = sections.filter((s) => s.venueId === form.venueId)
   const isWebUser = form.role === 'ADMIN' || form.role === 'MANAGER'
+  const isAdminAccess = form.workProfile === 'ADMIN_ONLY'
   // Roles for the chosen venue + department. A department-less role (e.g. DUTY
   // MANAGER, which spans every section) stays available under any department.
   const positionInDept = (p: Position, deptId: string | null) =>
@@ -379,9 +414,28 @@ export function StaffClient({
 
   return (
     <div className="p-6 space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-mono text-xl font-bold uppercase tracking-widest">STAFF</h1>
-        <Button onClick={openCreate} size="sm" disabled={!getActiveVenueId(role, sessionVenueId, defaultVenueId)} title={!getActiveVenueId(role, sessionVenueId, defaultVenueId) ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW STAFF</Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1" role="group" aria-label="Work profile filter">
+            {PROFILE_FILTERS.map((f) => (
+              <button
+                key={f.value}
+                type="button"
+                aria-pressed={profileFilter === f.value}
+                onClick={() => setProfileFilter(f.value)}
+                className={`font-mono text-xs uppercase px-2 py-1 border transition-colors ${
+                  profileFilter === f.value
+                    ? 'bg-white text-black border-white'
+                    : 'bg-transparent text-grey-light border-grey-mid hover:border-white hover:text-white'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <Button onClick={openCreate} size="sm" disabled={!getActiveVenueId(role, sessionVenueId, defaultVenueId)} title={!getActiveVenueId(role, sessionVenueId, defaultVenueId) ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW STAFF</Button>
+        </div>
       </div>
 
       {loading ? (
@@ -399,18 +453,23 @@ export function StaffClient({
               </tr>
             </thead>
             <tbody className="divide-y divide-grey-mid">
-              {staff.length === 0 ? (
+              {visibleStaff.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-4 font-mono text-xs text-grey-light">
                     NO STAFF FOUND.
                   </td>
                 </tr>
               ) : (
-                staff.map((s) => (
+                visibleStaff.map((s) => (
                   <tr key={s.id} className="hover:bg-black/20 transition-colors">
                     <td className="px-4 py-2.5 font-mono text-xs font-semibold text-white uppercase">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span>{s.lastName}, {s.firstName}</span>
+                        {normaliseWorkProfile(s.workProfile) === 'ADMIN_ONLY' && (
+                          <span title={WORK_PROFILE_LABELS.ADMIN_ONLY}>
+                            <Badge variant="warning">{workProfileBadgeLabel(s.workProfile)}</Badge>
+                          </span>
+                        )}
                         {s.shared && (
                           <span
                             title={`SHARED FROM ${s.venue.name}`}
@@ -437,7 +496,28 @@ export function StaffClient({
                         )}
                       </div>
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-xs text-grey-light">{s.venue.name}</td>
+                    <td className="px-4 py-2.5 font-mono text-xs text-grey-light">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span>{s.venue.name}</span>
+                        {(s.staffVenues ?? [])
+                          .filter((v) => v.venueId !== s.venueId)
+                          .map((v) => {
+                            const venueName =
+                              v.venue?.name ??
+                              venues.find((venue) => venue.id === v.venueId)?.name ??
+                              v.venueId
+                            return (
+                              <span
+                                key={v.venueId}
+                                title={`SHARED VENUE · ${venueName}`}
+                                className="font-mono text-2xs uppercase tracking-wider text-info border border-grey-mid px-1 py-0.5"
+                              >
+                                + {venueName}
+                              </span>
+                            )
+                          })}
+                      </div>
+                    </td>
                     <td className="px-4 py-2.5 font-mono text-xs text-grey-light">{s.department?.name ?? '—'}</td>
                     <td className="px-4 py-2.5">
                       <Badge variant={s.isActive ? 'success' : 'danger'}>
@@ -517,6 +597,26 @@ export function StaffClient({
               options={ROLE_OPTIONS}
             />
           )}
+          {isAdmin ? (
+            <div className="space-y-2">
+              <Select
+                label="Work Profile"
+                value={form.workProfile}
+                onChange={(e) => setForm({ ...form, workProfile: e.target.value })}
+                options={WORK_PROFILE_OPTIONS}
+              />
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                {isAdminAccess
+                  ? 'ADMIN PANEL ONLY — NOT ROSTERED. EXCLUDED FROM ROSTER, AVAILABILITY, CLOCKS, PAYROLL, TRAINING, TASKS, TIPS, STAFF EVENTS AND THE WORKER APP. EXISTING RECORDS ARE KEPT BUT FUTURE PICKERS AND AUTO-ADDS WILL SKIP THIS PERSON.'
+                  : 'ROSTERED STAFF — APPEARS IN ROSTER, AVAILABILITY, CLOCKS, PAYROLL, TRAINING, TASKS AND THE WORKER APP.'}
+              </p>
+            </div>
+          ) : (
+            <div>
+              <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Work Profile</div>
+              <div className="font-mono text-xs text-white uppercase">{WORK_PROFILE_LABELS[normaliseWorkProfile(form.workProfile)]}</div>
+            </div>
+          )}
           {(isAdmin || !editing) && (
             <div>
               <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Venue</div>
@@ -525,14 +625,47 @@ export function StaffClient({
               </div>
             </div>
           )}
-          <Select
-            label="Department"
-            value={form.departmentId}
-            onChange={(e) => setDepartment(e.target.value)}
-            options={deptOptions}
-          />
+          {isAdmin && venues.length > 1 && (
+            <div className="flex flex-col gap-1">
+              <label className="font-mono text-xs uppercase text-grey-light tracking-wider">SHARED VENUES (OPTIONAL)</label>
+              <div className="flex flex-wrap gap-1">
+                {venues.filter((v) => v.id !== form.venueId).map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => setForm((f) => ({
+                      ...f,
+                      sharedVenueIds: f.sharedVenueIds.includes(v.id)
+                        ? f.sharedVenueIds.filter((id) => id !== v.id)
+                        : [...f.sharedVenueIds, v.id],
+                    }))}
+                    className={`font-mono text-xs px-2 py-1.5 border transition-colors ${
+                      form.sharedVenueIds.includes(v.id)
+                        ? 'bg-white text-black border-white'
+                        : 'bg-transparent text-grey-light border-grey-mid hover:border-white hover:text-white'
+                    }`}
+                  >
+                    {v.name}
+                  </button>
+                ))}
+              </div>
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                {isAdminAccess
+                  ? 'ADMIN ACCESS VENUES DO NOT NEED VENUE SHARING ENABLED. VENUE ACCESS UPDATES AT NEXT LOGIN.'
+                  : 'VENUE SHARING MUST BE ENABLED FOR THE HOME VENUE TO SHARE OPERATIONAL STAFF.'}
+              </p>
+            </div>
+          )}
+          {!isAdminAccess && (
+            <Select
+              label="Department"
+              value={form.departmentId}
+              onChange={(e) => setDepartment(e.target.value)}
+              options={deptOptions}
+            />
+          )}
 
-          {formPositions.length > 0 && (
+          {!isAdminAccess && formPositions.length > 0 && (
             <div className="flex flex-col gap-1">
               <label className="font-mono text-xs uppercase text-grey-light tracking-wider">
                 Positions{form.departmentId ? ' in this department' : ''} (optional)
@@ -585,6 +718,7 @@ export function StaffClient({
             </div>
           )}
 
+          {!isAdminAccess && (
           <div className="grid grid-cols-2 gap-3">
             <Input
               label="Hourly Rate ($)"
@@ -607,7 +741,9 @@ export function StaffClient({
               ]}
             />
           </div>
+          )}
 
+          {!isAdminAccess && (
           <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
             <p className="font-mono text-xs uppercase tracking-wider text-grey-light">ROSTER HOURS PER WEEK</p>
             <div className="grid grid-cols-3 gap-3">
@@ -617,7 +753,9 @@ export function StaffClient({
             </div>
             <p className="font-mono text-2xs uppercase text-grey-light">PLANNING ONLY — THESE DO NOT AFFECT PAYROLL.</p>
           </div>
+          )}
 
+          {!isAdminAccess && (
           <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
             <p className="font-mono text-xs uppercase tracking-wider text-grey-light">NZ PAYROLL</p>
             <div className="grid grid-cols-2 gap-3">
@@ -639,8 +777,9 @@ export function StaffClient({
               STUDENT LOAN (12% WITHHELD)
             </label>
           </div>
+          )}
 
-          {formSections.length > 0 && (
+          {!isAdminAccess && formSections.length > 0 && (
             <div className="flex flex-col gap-1">
               <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Sections worked (optional)</label>
               <div className="flex flex-wrap gap-1">
@@ -686,6 +825,7 @@ export function StaffClient({
           )}
 
           {/* Worker PIN (floor login via QR + numpad) */}
+          {!isAdminAccess && (
           <div className="space-y-2">
             <Input
               label={
@@ -749,6 +889,7 @@ export function StaffClient({
               </p>
             )}
           </div>
+          )}
 
           {/* One profile, linked across systems */}
           <div className="border-l-4 border-l-grey-mid pl-3 space-y-3">
