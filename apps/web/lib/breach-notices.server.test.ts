@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { prisma } = vi.hoisted(() => ({
   prisma: {
+    venue: { findFirst: vi.fn() },
     staff: { findFirst: vi.fn(), findUnique: vi.fn() },
     staffVenue: { findFirst: vi.fn(), findMany: vi.fn() },
     breachNotice: { findFirst: vi.fn(), create: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
@@ -35,6 +36,16 @@ function notice(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  prisma.venue.findFirst.mockResolvedValue({
+    id: 'v1',
+    name: 'VENUE ONE',
+    timezone: 'Pacific/Auckland',
+    isActive: true,
+    deletedAt: null,
+    sharingEnabled: true,
+    sharingScopes: null,
+    sharedFtpVenueId: null,
+  })
   prisma.staff.findFirst.mockResolvedValue({
     id: 's1',
     role: 'STAFF',
@@ -306,6 +317,116 @@ describe('autoFileBreachPlateRequest', () => {
     expect(prisma.staffParkingPlateRequest.create).not.toHaveBeenCalled()
     expect(warn).toHaveBeenCalled()
     warn.mockRestore()
+  })
+
+  it('files a shared receiver plate request at the source venue against the source area (#424)', async () => {
+    const source = {
+      id: 'SRC',
+      name: 'SOURCE VENUE',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { ftp: true },
+      sharedFtpVenueId: null,
+    }
+    prisma.venue.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) => {
+      if (where.id === 'REC') {
+        return {
+          id: 'REC',
+          name: 'RECEIVER VENUE',
+          timezone: 'Pacific/Auckland',
+          isActive: true,
+          deletedAt: null,
+          sharingEnabled: true,
+          sharingScopes: null,
+          sharedFtpVenueId: 'SRC',
+          sharedFtpVenue: source,
+        }
+      }
+      return null
+    })
+    prisma.staffParkingPlate.findMany.mockResolvedValue([])
+    prisma.staffParkingPlateRequest.findMany.mockResolvedValue([])
+    // A receiver legacy area exists too; the shared query must only use SRC's.
+    prisma.staffParkingArea.findFirst.mockImplementation(
+      async ({ where }: { where: { venueId: string } }) =>
+        where.venueId === 'SRC' ? { id: 'area-src' } : { id: 'area-rec-legacy' },
+    )
+
+    const result = await autoFileBreachPlateRequest({
+      venueId: 'REC',
+      staffId: 's1',
+      plate: 'ab 123',
+    })
+
+    expect(result).toBe(true)
+    for (const query of [
+      prisma.staffParkingPlate.findMany.mock.calls[0][0],
+      prisma.staffParkingPlate.findMany.mock.calls[1][0],
+      prisma.staffParkingPlateRequest.findMany.mock.calls[0][0],
+      prisma.staffParkingArea.findFirst.mock.calls[0][0],
+    ]) {
+      expect(query.where.venueId).toBe('SRC')
+    }
+    expect(prisma.staffParkingPlateRequest.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        venueId: 'SRC',
+        staffId: 's1',
+        staffParkingAreaId: 'area-src',
+        plate: 'AB123',
+        status: 'PENDING',
+      }),
+    })
+  })
+
+  it('writes nothing and returns false when the shared FTP link is broken (#424)', async () => {
+    for (const source of [
+      {
+        id: 'SRC',
+        name: 'SOURCE VENUE',
+        timezone: 'Pacific/Auckland',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: { ftp: false },
+        sharedFtpVenueId: null,
+      },
+      {
+        id: 'SRC',
+        name: 'SOURCE VENUE',
+        timezone: 'Pacific/Auckland',
+        isActive: false,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: { ftp: true },
+        sharedFtpVenueId: null,
+      },
+    ]) {
+      prisma.venue.findFirst.mockResolvedValue({
+        id: 'REC',
+        name: 'RECEIVER VENUE',
+        timezone: 'Pacific/Auckland',
+        isActive: true,
+        deletedAt: null,
+        sharingEnabled: true,
+        sharingScopes: null,
+        sharedFtpVenueId: 'SRC',
+        sharedFtpVenue: source,
+      })
+
+      const result = await autoFileBreachPlateRequest({
+        venueId: 'REC',
+        staffId: 's1',
+        plate: 'AB123',
+      })
+
+      expect(result).toBe(false)
+      expect(prisma.staffParkingPlate.findMany).not.toHaveBeenCalled()
+      expect(prisma.staffParkingPlateRequest.findMany).not.toHaveBeenCalled()
+      expect(prisma.staffParkingArea.findFirst).not.toHaveBeenCalled()
+      expect(prisma.staffParkingPlateRequest.create).not.toHaveBeenCalled()
+    }
   })
 })
 

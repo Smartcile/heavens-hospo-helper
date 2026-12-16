@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
 
     const plate = normalisePlate(typeof body.plate === 'string' ? body.plate : '')
     if (!isValidPlate(plate)) {
-      return noStore({ error: 'NUMBER PLATE MUST BE 1—6 LETTERS OR DIGITS' }, 422)
+      return noStore({ error: 'NUMBER PLATE MUST BE 1–6 LETTERS OR DIGITS' }, 422)
     }
 
     const venue = await prisma.venue.findUnique({

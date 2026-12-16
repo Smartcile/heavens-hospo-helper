@@ -541,7 +541,7 @@ export function FtpSettingsClient({
 
             <div className="grid gap-3 md:grid-cols-2">
               <Input
-                label={`Auto-reset seconds (${MIN_KIOSK_RESET_SECONDS}—${MAX_KIOSK_RESET_SECONDS})`}
+                label={`Auto-reset seconds (${MIN_KIOSK_RESET_SECONDS}–${MAX_KIOSK_RESET_SECONDS})`}
                 type="number"
                 min={MIN_KIOSK_RESET_SECONDS}
                 max={MAX_KIOSK_RESET_SECONDS}
@@ -580,7 +580,7 @@ export function FtpSettingsClient({
                     <div className="flex flex-wrap items-end gap-2 border-t border-grey-mid pt-2">
                       <div className="min-w-[12rem] flex-1">
                         <Input
-                          label="New kiosk code (6—24 letters/numbers)"
+                          label="New kiosk code (6–24 letters/numbers)"
                           value={codeInput}
                           onChange={(e) => setCodeInput(e.target.value)}
                           placeholder="ABCD2345"
@@ -786,7 +786,7 @@ export function FtpSettingsClient({
                 label="Note for staff (optional)"
                 value={form.staffCarparkNotes ?? ''}
                 onChange={(e) => patch('staffCarparkNotes', e.target.value || null)}
-                placeholder="REAR GATE — SPACES 1—6"
+                placeholder="REAR GATE — SPACES 1–6"
                 disabled={readOnly}
               />
             </div>

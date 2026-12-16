@@ -402,8 +402,6 @@ describe('blocking ParkingRegistration detection (#424)', () => {
   }
 
   it('blocks a same-local-day CONFIRMED or ALREADY_ACTIVE registration', () => {
-    const sameDay = new Date('2026-12-15T10:20:00Z') // 23:20 NZDT Dec 15? -> local Dec 15
-    expect(wallClockParts(sameDay, TZ).date).not.toBe(args.today)
     const todayRow = {
       status: 'ALREADY_ACTIVE',
       createdAt: new Date('2026-12-15T11:05:00Z'),

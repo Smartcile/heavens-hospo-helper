@@ -165,8 +165,31 @@ describe('POST /api/public/parking/kiosk/unlock', () => {
   })
 
   it('rotating the source kiosk code invalidates a receiver cookie (hash mismatch) (#424)', async () => {
+    prisma.venue.findFirst.mockResolvedValue({
+      id: 'REC',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: null,
+      sharedFtpVenueId: 'SRC',
+      sharedFtpVenue: ownerVenue('SRC', {
+        name: 'SOURCE',
+        sharingEnabled: true,
+        sharingScopes: { ftp: true },
+      }),
+    })
     prisma.ftpSettings.findFirst.mockResolvedValue(null)
     const res = await POST(req({ code: 'NEWCODE' }, '?venue=REC'))
     expect(res.status).toBe(401)
+    expect(prisma.ftpSettings.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          venueId: 'SRC',
+          kioskCodeHash: 'hash:NEWCODE',
+        }),
+      }),
+    )
   })
 })
