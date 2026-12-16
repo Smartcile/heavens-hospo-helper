@@ -199,6 +199,7 @@ export async function loadFoodSafetyReport(args: LoadFoodSafetyReportArgs): Prom
 
   return buildFoodSafetyReportModel({
     venueName,
+    timezone: venue?.timezone ?? 'Pacific/Auckland',
     from: args.from,
     to: args.to,
     generatedAt,

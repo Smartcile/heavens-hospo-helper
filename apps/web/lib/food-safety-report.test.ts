@@ -125,6 +125,7 @@ describe('buildFoodSafetyReportModel', () => {
       alerts: ALERTS,
     })
     expect(model.title).toBe('FOOD SAFETY INSPECTION REPORT')
+    expect(model.timezone).toBe('Pacific/Auckland')
     expect(model.recordCount).toBe(2) // r3 is out of range
     const keys = model.sections.map((s) => s.key)
     expect(keys).toContain('category_TEMPERATURES')
@@ -152,7 +153,13 @@ describe('buildFoodSafetyReportModel', () => {
 
     const certs = model.sections.find((s) => s.key === 'certificates')!
     expect(certs.certificates).toHaveLength(1)
-    expect(certs.certificates![0]).toMatchObject({ supplierName: 'BIDFOOD', reference: 'FIMP000345', statusLabel: 'VALID' })
+    expect(certs.certificates![0]).toMatchObject({
+      supplierName: 'BIDFOOD',
+      reference: 'FIMP000345',
+      statusLabel: 'VALID',
+      issuedOn: null,
+      expiresOn: '2027-08-02',
+    })
     expect(model.sections.find((s) => s.key === 'alerts')!.alerts).toEqual(ALERTS)
   })
 
