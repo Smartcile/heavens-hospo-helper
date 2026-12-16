@@ -197,10 +197,14 @@ export function DateNav({ date, range, today, onChange }: DateNavProps) {
   function cellClass(key: string, inMonth: boolean): string {
     const base = 'w-7 h-7 flex items-center justify-center font-mono text-2xs'
     if (!inMonth) return `${base} text-transparent`
-    const todayMark = key === todayKey ? ' border border-dotted border-current' : ''
-    if (key === start || key === end) return `${base} bg-info text-black font-bold${todayMark}`
-    if (start && end && key > start && key < end) return `${base} bg-info/25 text-white${todayMark}`
-    if (key === todayKey) return `${base} text-white font-bold${todayMark}`
+    const isToday = key === todayKey
+    if (key === start || key === end) {
+      return `${base} bg-info text-black font-bold${isToday ? ' ring-2 ring-inset ring-warning' : ''}`
+    }
+    if (start && end && key > start && key < end) {
+      return `${base} bg-info/25 text-white${isToday ? ' ring-2 ring-inset ring-warning' : ''}`
+    }
+    if (isToday) return `${base} bg-white/10 text-white font-bold ring-1 ring-inset ring-warning`
     return `${base} text-grey-light hover:text-white`
   }
 
@@ -238,54 +242,60 @@ export function DateNav({ date, range, today, onChange }: DateNavProps) {
           <div className="flex gap-5">
             {/* Left: three months side by side */}
             <div className="min-w-0 flex-1">
-              <div className="mb-2 flex items-center">
+              <div className="flex items-start gap-1">
                 <button
-                  onClick={() => setAnchor(shiftMonth(anchor.year, anchor.month, -3))}
-                  className="px-1 font-mono text-lg text-grey-light hover:text-white"
+                  onClick={() => setAnchor(shiftMonth(anchor.year, anchor.month, -1))}
+                  aria-label="PREVIOUS MONTH"
+                  title="PREVIOUS MONTH"
+                  className="mt-1 px-1 font-mono text-lg leading-none text-grey-light hover:text-white"
                 >
                   ‹
                 </button>
-                <div className="flex flex-1 justify-around font-mono text-xs uppercase text-white">
-                  {months.map((m) => (
-                    <span key={`${m.year}-${m.month}`}>
-                      {MONTH_ABBR[m.month - 1]} {m.year}
-                    </span>
+                <div className="flex gap-2">
+                  {months.map((m, i) => (
+                    <div
+                      key={`${m.year}-${m.month}`}
+                      data-month-index={i}
+                      className={`shrink-0 px-2 py-1 ${i % 2 === 0 ? 'bg-grey-dark/50' : 'bg-grey-dark/20'}`}
+                    >
+                      <div className="mb-2 text-center font-mono text-xs uppercase text-white">
+                        {MONTH_ABBR[m.month - 1]} {m.year}
+                      </div>
+                      <div className="mb-1 grid grid-cols-7">
+                        {WEEKDAY_ABBR.map((w) => (
+                          <div key={w} className="w-7 text-center font-mono text-2xs text-grey-light">
+                            {w}
+                          </div>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-7 gap-y-0.5">
+                        {monthGrid(m.year, m.month).map((c, ci) =>
+                          c.inMonth ? (
+                            <button
+                              key={c.key}
+                              onClick={() => pick(c.key)}
+                              className={cellClass(c.key, true)}
+                              aria-current={c.key === todayKey ? 'date' : undefined}
+                              title={c.key === todayKey ? 'TODAY' : undefined}
+                            >
+                              {c.day}
+                            </button>
+                          ) : (
+                            <div key={ci} className="w-7 h-7" />
+                          ),
+                        )}
+                      </div>
+                    </div>
                   ))}
                 </div>
                 <button
-                  onClick={() => setAnchor(shiftMonth(anchor.year, anchor.month, 3))}
-                  className="px-1 font-mono text-lg text-grey-light hover:text-white"
+                  onClick={() => setAnchor(shiftMonth(anchor.year, anchor.month, 1))}
+                  aria-label="NEXT MONTH"
+                  title="NEXT MONTH"
+                  className="mt-1 px-1 font-mono text-lg leading-none text-grey-light hover:text-white"
                 >
                   ›
                 </button>
-              </div>
-              <div className="flex gap-5">
-                {months.map((m) => (
-                  <div key={`${m.year}-${m.month}`} className="shrink-0">
-                    <div className="mb-1 grid grid-cols-7">
-                      {WEEKDAY_ABBR.map((w) => (
-                        <div key={w} className="w-7 text-center font-mono text-2xs text-grey-light">
-                          {w}
-                        </div>
-                      ))}
-                    </div>
-                    <div className="grid grid-cols-7 gap-y-0.5">
-                      {monthGrid(m.year, m.month).map((c, i) =>
-                        c.inMonth ? (
-                          <button
-                            key={c.key}
-                            onClick={() => pick(c.key)}
-                            className={cellClass(c.key, true)}
-                          >
-                            {c.day}
-                          </button>
-                        ) : (
-                          <div key={i} className="w-7 h-7" />
-                        ),
-                      )}
-                    </div>
-                  </div>
-                ))}
               </div>
             </div>
 
