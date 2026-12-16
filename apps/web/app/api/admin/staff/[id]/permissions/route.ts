@@ -4,6 +4,8 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { completeGrantSet, registryErrors } from '@/lib/permissions/registry'
 import { parseRoleByVenue } from '@/lib/access-roles'
+import { baselineWorkerKeys } from '@/lib/worker-access'
+import { parseWorkerProfileByVenue } from '@/lib/worker-profiles'
 
 // Access-control management — ADMIN only. Grants are per venue; the `restricted`
 // flag is per staff member (when false the staff member keeps legacy full access).
@@ -17,6 +19,7 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
   const staff = await prisma.staff.findUnique({
     where: { id: params.id, deletedAt: null },
     select: {
+      role: true,
       restricted: true,
       workProfile: true,
       venueId: true,
@@ -33,6 +36,14 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
           role: { select: { deletedAt: true, isActive: true } },
         },
       },
+      workerProfileAssignments: {
+        where: { deletedAt: null },
+        select: {
+          venueId: true,
+          profileId: true,
+          profile: { select: { deletedAt: true, isActive: true } },
+        },
+      },
       // Default grants from the staff member's roles, offered as a one-click
       // "apply role defaults" in the drawer.
       positions: {
@@ -45,7 +56,13 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
     },
   })
   if (!staff) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  const { positions, accessRoles, ...rest } = staff
+  const {
+    positions,
+    accessRoles,
+    workerProfileAssignments,
+    role: staffRole,
+    ...rest
+  } = staff as typeof staff & { role?: string | null; workerProfileAssignments?: unknown[] }
   const venueIds = [...new Set([staff.venueId, ...staff.staffVenues.map((venue) => venue.venueId)])]
   const roles = venueIds.length
     ? await prisma.accessRole.findMany({
@@ -60,12 +77,53 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
         },
       })
     : []
+  const workerProfiles = venueIds.length
+    ? await prisma.workerProfile.findMany({
+        where: { venueId: { in: venueIds }, deletedAt: null, isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+        select: {
+          id: true,
+          venueId: true,
+          name: true,
+          description: true,
+          permissions: {
+            where: { deletedAt: null },
+            select: { permissionKey: true },
+          },
+        },
+      })
+    : []
+  const liveRoleAssignments = (accessRoles ?? []).filter(
+    (assignment) => assignment.role && assignment.role.deletedAt === null && assignment.role.isActive,
+  )
+  const roleKeysById = new Map(
+    roles.map((role) => [role.id, role.permissions.map((permission) => permission.permissionKey)]),
+  )
+  const effectiveRestricted =
+    staff.restricted || (staffRole !== 'STAFF' && liveRoleAssignments.length > 0)
+  const workerBaselineKeysByVenue = venueIds.map((venueId) => {
+    const manual = (staff.permissions ?? [])
+      .filter((permission) => permission.venueId === venueId)
+      .map((permission) => permission.permissionKey)
+    const roleKeys = liveRoleAssignments
+      .filter((assignment) => assignment.venueId === venueId)
+      .flatMap((assignment) => roleKeysById.get(assignment.roleId) ?? [])
+    return {
+      venueId,
+      keys: baselineWorkerKeys({
+        role: staffRole,
+        restricted: effectiveRestricted,
+        grants: [...new Set([...roleKeys, ...manual])],
+      }),
+    }
+  })
   return NextResponse.json({
     ...rest,
     roleDefaults: positions.flatMap((p) => p.position.permissions),
-    roleByVenue: (accessRoles ?? [])
-      .filter((assignment) => assignment.role && assignment.role.deletedAt === null && assignment.role.isActive)
-      .map((assignment) => ({ venueId: assignment.venueId, roleId: assignment.roleId })),
+    roleByVenue: liveRoleAssignments.map((assignment) => ({
+      venueId: assignment.venueId,
+      roleId: assignment.roleId,
+    })),
     roles: roles.map((role) => ({
       id: role.id,
       venueId: role.venueId,
@@ -73,6 +131,26 @@ export async function GET(_req: NextRequest, { params }: { params: { id: string 
       description: role.description,
       permissionKeys: role.permissions.map((permission) => permission.permissionKey),
     })),
+    workerProfiles: workerProfiles.map((profile) => ({
+      id: profile.id,
+      venueId: profile.venueId,
+      name: profile.name,
+      description: profile.description,
+      permissionKeys: profile.permissions.map((permission) => permission.permissionKey),
+    })),
+    workerProfileByVenue: ((workerProfileAssignments ?? []) as {
+      venueId: string
+      profileId: string
+      profile?: { deletedAt: Date | null; isActive: boolean } | null
+    }[])
+      .filter(
+        (assignment) =>
+          assignment.profile &&
+          assignment.profile.deletedAt === null &&
+          assignment.profile.isActive !== false,
+      )
+      .map((assignment) => ({ venueId: assignment.venueId, profileId: assignment.profileId })),
+    workerBaselineKeysByVenue,
   })
 }
 
@@ -94,6 +172,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     restricted?: boolean
     grants?: { venueId: string; keys: string[] }[]
     roleByVenue?: { venueId: string; roleId: string | null }[]
+    workerProfileByVenue?: unknown
   }
 
   const target = await prisma.staff.findUnique({
@@ -156,6 +235,50 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     }
   }
 
+  // Optional per-venue worker profile assignments (#450). Validate everything
+  // BEFORE writing so an invalid assignment never partially applies.
+  let workerProfileEntries: { venueId: string; profileId: string | null }[] = []
+  if (body.workerProfileByVenue !== undefined) {
+    const parsed = parseWorkerProfileByVenue(body.workerProfileByVenue)
+    if (parsed.error) return NextResponse.json({ error: parsed.error }, { status: 422 })
+    workerProfileEntries = parsed.entries
+    for (const entry of workerProfileEntries) {
+      if (entry.profileId && !allowedVenues.has(entry.venueId)) {
+        return NextResponse.json(
+          { error: "PROFILE VENUE IS NOT THIS STAFF MEMBER'S VENUE" },
+          { status: 422 },
+        )
+      }
+    }
+    const profileIds = [
+      ...new Set(
+        workerProfileEntries
+          .map((entry) => entry.profileId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ]
+    const profileRows = profileIds.length
+      ? await prisma.workerProfile.findMany({
+          where: { id: { in: profileIds }, deletedAt: null, isActive: true },
+          select: { id: true, venueId: true },
+        })
+      : []
+    const profileVenues = new Map(profileRows.map((profile) => [profile.id, profile.venueId]))
+    for (const entry of workerProfileEntries) {
+      if (!entry.profileId) continue
+      const profileVenueId = profileVenues.get(entry.profileId)
+      if (!profileVenueId) {
+        return NextResponse.json({ error: 'UNKNOWN PROFILE' }, { status: 422 })
+      }
+      if (profileVenueId !== entry.venueId) {
+        return NextResponse.json(
+          { error: 'PROFILE DOES NOT BELONG TO THIS VENUE' },
+          { status: 422 },
+        )
+      }
+    }
+  }
+
   const now = new Date()
   await prisma.$transaction(async (tx) => {
     await tx.staff.update({
@@ -182,6 +305,22 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
         })
       } else {
         await tx.staffAccessRole.updateMany({
+          where: { staffId: params.id, venueId: entry.venueId, deletedAt: null },
+          data: { deletedAt: now },
+        })
+      }
+    }
+
+    for (const entry of workerProfileEntries) {
+      if (!allowedVenues.has(entry.venueId)) continue
+      if (entry.profileId) {
+        await tx.staffWorkerProfile.upsert({
+          where: { staffId_venueId: { staffId: params.id, venueId: entry.venueId } },
+          create: { staffId: params.id, venueId: entry.venueId, profileId: entry.profileId },
+          update: { profileId: entry.profileId, deletedAt: null },
+        })
+      } else {
+        await tx.staffWorkerProfile.updateMany({
           where: { staffId: params.id, venueId: entry.venueId, deletedAt: null },
           data: { deletedAt: now },
         })

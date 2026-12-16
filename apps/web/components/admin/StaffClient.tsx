@@ -10,6 +10,7 @@ import { StaffGuidesModal } from '@/components/admin/StaffGuidesModal'
 import { StaffAccessDrawer } from '@/components/admin/StaffAccessDrawer'
 import { StaffLicencesModal } from '@/components/admin/StaffLicencesModal'
 import { AccessRolesPanel } from '@/components/admin/AccessRolesPanel'
+import { WorkerProfilesPanel } from '@/components/admin/WorkerProfilesPanel'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { generateStaffPin } from '@/lib/secret-codes'
 import { normaliseWorkProfile, WORK_PROFILE_LABELS, workProfileBadgeLabel } from '@/lib/staff-profile'
@@ -147,12 +148,14 @@ export function StaffClient({
   defaultVenueId,
   canViewLicences = false,
   canEditLicences = false,
+  canManageWorkerProfiles = false,
 }: {
   role: string
   sessionVenueId: string
   defaultVenueId?: string
   canViewLicences?: boolean
   canEditLicences?: boolean
+  canManageWorkerProfiles?: boolean
 }) {
   const [staff, setStaff] = useState<StaffMember[]>([])
   const [venues, setVenues] = useState<Venue[]>([])
@@ -165,6 +168,7 @@ export function StaffClient({
   const [licencesFor, setLicencesFor] = useState<StaffMember | null>(null)
   const [accessFor, setAccessFor] = useState<StaffMember | null>(null)
   const [rolesOpen, setRolesOpen] = useState(false)
+  const [workerProfilesOpen, setWorkerProfilesOpen] = useState(false)
   const [editing, setEditing] = useState<StaffMember | null>(null)
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
@@ -443,6 +447,15 @@ export function StaffClient({
               variant="ghost"
             >
               ACCESS ROLES
+            </Button>
+          )}
+          {canManageWorkerProfiles && (
+            <Button
+              onClick={() => setWorkerProfilesOpen(true)}
+              size="sm"
+              variant="ghost"
+            >
+              WORKER PROFILES
             </Button>
           )}
           <Button onClick={openCreate} size="sm" disabled={!getActiveVenueId(role, sessionVenueId, defaultVenueId)} title={!getActiveVenueId(role, sessionVenueId, defaultVenueId) ? 'SELECT A VENUE IN THE LEFT PANEL' : undefined}>+ NEW STAFF</Button>
@@ -966,6 +979,14 @@ export function StaffClient({
           venues={venues}
           activeVenueId={getActiveVenueId(role, sessionVenueId, defaultVenueId)}
           onClose={() => setAccessFor(null)}
+          onOpenWorkerProfiles={
+            canManageWorkerProfiles
+              ? () => {
+                  setAccessFor(null)
+                  setWorkerProfilesOpen(true)
+                }
+              : undefined
+          }
         />
       )}
 
@@ -974,6 +995,14 @@ export function StaffClient({
           venueId={getActiveVenueId(role, sessionVenueId, defaultVenueId) || null}
           venues={venues}
           onClose={() => setRolesOpen(false)}
+        />
+      )}
+
+      {workerProfilesOpen && (
+        <WorkerProfilesPanel
+          venueId={getActiveVenueId(role, sessionVenueId, defaultVenueId) || null}
+          venues={venues}
+          onClose={() => setWorkerProfilesOpen(false)}
         />
       )}
     </div>

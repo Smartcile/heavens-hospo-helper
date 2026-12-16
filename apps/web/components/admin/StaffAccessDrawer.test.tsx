@@ -221,5 +221,85 @@ describe('StaffAccessDrawer', () => {
     expect(screen.queryByLabelText('ROLE')).toBeNull()
     expect(screen.queryByText('SAVE AS NEW ROLE')).toBeNull()
   })
+
+  it('assigns a worker app profile per venue and saves the assignment (#450)', async () => {
+    const data = {
+      ...ACCESS_DATA,
+      workerProfiles: [
+        {
+          id: 'p1',
+          venueId: 'v1',
+          name: 'TASKS ONLY',
+          description: 'FLOOR BASICS',
+          permissionKeys: ['worker.tasks.view'],
+        },
+      ],
+      workerProfileByVenue: [],
+      workerBaselineKeysByVenue: [
+        { venueId: 'v1', keys: ['worker.tasks.view', 'worker.kitchen.view'] },
+      ],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              String(url).includes('/permissions') && init?.method === 'PUT' ? { success: true } : data,
+            ),
+        } as Response),
+      ),
+    )
+    const onClose = vi.fn()
+    render(
+      <StaffAccessDrawer
+        staffId="s1"
+        staffName="JANE SMITH"
+        staffRole="STAFF"
+        venues={VENUES}
+        activeVenueId="v1"
+        onClose={onClose}
+      />,
+    )
+
+    expect(await screen.findByText('WORKER APP ACCESS')).toBeTruthy()
+    const select = screen.getByLabelText('WORKER APP PROFILE') as HTMLSelectElement
+    expect(select.value).toBe('')
+    expect(document.body.textContent).toContain('DEFAULT — ALL ALLOWED')
+    expect(document.body.textContent).toContain('EFFECTIVE KEYS: 2')
+
+    fireEvent.change(select, { target: { value: 'p1' } })
+    expect(document.body.textContent).toContain('PROFILE: TASKS ONLY')
+    expect(document.body.textContent).toContain('PROFILE ALLOWS:')
+    // Profile ∩ baseline narrows the effective keys to one.
+    expect(document.body.textContent).toContain('EFFECTIVE KEYS: 1')
+
+    fireEvent.click(screen.getByText('SAVE ACCESS'))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+
+    const putCall = vi.mocked(fetch).mock.calls.find(
+      ([u, init]) => String(u).includes('/permissions') && (init as RequestInit)?.method === 'PUT',
+    )!
+    const body = JSON.parse(String((putCall[1] as RequestInit).body))
+    expect(body.workerProfileByVenue).toEqual([{ venueId: 'v1', profileId: 'p1' }])
+  })
+
+  it('opens the worker profiles panel from the drawer when allowed (#450)', async () => {
+    const onOpenWorkerProfiles = vi.fn()
+    render(
+      <StaffAccessDrawer
+        staffId="s1"
+        staffName="JANE SMITH"
+        staffRole="STAFF"
+        venues={VENUES}
+        activeVenueId="v1"
+        onClose={() => {}}
+        onOpenWorkerProfiles={onOpenWorkerProfiles}
+      />,
+    )
+    fireEvent.click(await screen.findByText('WORKER PROFILES'))
+    expect(onOpenWorkerProfiles).toHaveBeenCalled()
+  })
 })
 
