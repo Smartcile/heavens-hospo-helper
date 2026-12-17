@@ -352,6 +352,61 @@ describe('PUT /api/admin/staff/[id]', () => {
     )
     expect(dismissPendingSectionWorkForGrant).toHaveBeenCalledWith('s1', ['sec1'], 'm1')
   })
+
+  describe('email clashes (#454)', () => {
+    const webTarget = { ...TARGET, role: 'MANAGER', email: 'old@example.com' }
+    const clashRow = {
+      id: 's9',
+      firstName: 'OTHER',
+      lastName: 'PERSON',
+      venueId: 'v2',
+      deletedAt: null,
+      venue: { id: 'v2', name: 'TWO' },
+    }
+
+    it('409s an admin changing email to a live staff email with existingStaff metadata', async () => {
+      getServerSession.mockResolvedValue(admin())
+      prisma.staff.findFirst.mockResolvedValueOnce(webTarget).mockResolvedValueOnce(clashRow)
+      const res = await PUT(request('PUT', { email: 'taken@example.com' }), params)
+      expect(res.status).toBe(409)
+      expect(prisma.staff.update).not.toHaveBeenCalled()
+      const clashWhere = (prisma.staff.findFirst.mock.calls[1][0] as { where: Record<string, unknown> }).where
+      expect(clashWhere).toEqual({ email: 'taken@example.com', NOT: { id: 's1' } })
+      const body = await res.json()
+      expect(body).toMatchObject({
+        code: 'EMAIL_TAKEN',
+        existingStaff: { id: 's9', name: 'OTHER PERSON', venueId: 'v2', venueName: 'TWO' },
+      })
+    })
+
+    it('409s a soft-deleted email clash on update with EMAIL_TAKEN_DELETED and writes nothing', async () => {
+      getServerSession.mockResolvedValue(admin())
+      prisma.staff.findFirst
+        .mockResolvedValueOnce(webTarget)
+        .mockResolvedValueOnce({ ...clashRow, deletedAt: new Date('2026-01-01T00:00:00Z') })
+      const res = await PUT(request('PUT', { email: 'taken@example.com' }), params)
+      expect(res.status).toBe(409)
+      expect(prisma.staff.update).not.toHaveBeenCalled()
+      const body = await res.json()
+      expect(body).toMatchObject({ code: 'EMAIL_TAKEN_DELETED' })
+      expect(body.error).toContain('deleted staff member')
+      expect(body.existingStaff).toBeUndefined()
+    })
+
+    it('converts a P2002 race on update into a 409 instead of a 500', async () => {
+      getServerSession.mockResolvedValue(admin())
+      prisma.staff.findFirst.mockResolvedValueOnce(webTarget).mockResolvedValueOnce(null)
+      prisma.staff.update.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed on the fields: (`email`)'), { code: 'P2002' }),
+      )
+      const res = await PUT(request('PUT', { email: 'taken@example.com' }), params)
+      expect(res.status).toBe(409)
+      const body = await res.json()
+      expect(body).toMatchObject({ code: 'EMAIL_TAKEN' })
+      expect(body.existingStaff).toBeUndefined()
+      expect(dismissPendingSectionWorkForGrant).not.toHaveBeenCalled()
+    })
+  })
 })
 
 describe('GET /api/admin/staff/[id]', () => {

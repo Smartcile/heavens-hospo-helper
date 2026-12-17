@@ -13,6 +13,7 @@ import { validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVen
 import { normaliseWorkProfile, validateStaffProfileChange } from '@/lib/staff-profile'
 import { canViewHiddenPay } from '@/lib/pay-visibility.server'
 import { isPayHiddenFromViewer, stripStaffPayFields } from '@/lib/pay-visibility'
+import { isPrismaUniqueViolation, staffEmailClashBody } from '@/lib/staff-email'
 
 interface Params {
   params: { id: string }
@@ -288,12 +289,25 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   if (normalisedEmail !== undefined) {
     if (normalisedEmail) {
+      // #454: align the pre-check with the global unique index — soft-deleted
+      // rows keep blocking the email too (no `deletedAt: null` filter here).
       const clash = await prisma.staff.findFirst({
-        where: { email: normalisedEmail, deletedAt: null, NOT: { id: params.id } },
-        select: { id: true },
+        where: { email: normalisedEmail, NOT: { id: params.id } },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          venueId: true,
+          deletedAt: true,
+          venue: { select: { id: true, name: true } },
+        },
       })
       if (clash) {
-        return NextResponse.json({ error: 'That email is already in use' }, { status: 409 })
+        return NextResponse.json(
+          // MANAGER gets the generic message only — no cross-venue name leak.
+          staffEmailClashBody(clash, { includeExisting: isAdmin }),
+          { status: 409 },
+        )
       }
     }
     updates.email = normalisedEmail
@@ -350,35 +364,50 @@ export async function PUT(req: NextRequest, { params }: Params) {
     checkedVenueIds = checked.venueIds
   }
 
-  const staff = await prisma.staff.update({
-    where: { id: params.id },
-    data: updates,
-    select: {
-      id: true,
-      firstName: true,
-      lastName: true,
-      email: true,
-      role: true,
-      workProfile: true,
-      venueId: true,
-      departmentId: true,
-      profilePhotoUrl: true,
-      isActive: true,
-      swiftPosId: true,
-      employeeNumber: true,
-      myHrId: true,
-      loadedReportsId: true,
-      hourlyRate: true,
-      payHidden: true,
-      employmentType: true,
-      outcomeReasonPolicy: true,
-      minHoursPerWeek: true,
-      wantedHoursPerWeek: true,
-      targetHoursPerWeek: true,
-      defaultVenueId: true,
-      staffVenues: { where: { deletedAt: null }, select: { venueId: true } },
-    },
-  })
+  let staff
+  try {
+    staff = await prisma.staff.update({
+      where: { id: params.id },
+      data: updates,
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        role: true,
+        workProfile: true,
+        venueId: true,
+        departmentId: true,
+        profilePhotoUrl: true,
+        isActive: true,
+        swiftPosId: true,
+        employeeNumber: true,
+        myHrId: true,
+        loadedReportsId: true,
+        hourlyRate: true,
+        payHidden: true,
+        employmentType: true,
+        outcomeReasonPolicy: true,
+        minHoursPerWeek: true,
+        wantedHoursPerWeek: true,
+        targetHoursPerWeek: true,
+        defaultVenueId: true,
+        staffVenues: { where: { deletedAt: null }, select: { venueId: true } },
+      },
+    })
+  } catch (err) {
+    // #454: on Staff, `email` is the only unique scalar (id is a generated
+    // uuid), so a P2002 here is the email clash — e.g. a concurrent save or a
+    // legacy uppercase email that bypassed the pre-check. Nothing was written
+    // when the update threw.
+    if (isPrismaUniqueViolation(err)) {
+      return NextResponse.json(
+        staffEmailClashBody(null, { includeExisting: false }),
+        { status: 409 },
+      )
+    }
+    throw err
+  }
 
   // A manual grant from the Staff modal supersedes a pending review. An ADMIN
   // target is force-cleared instead of granted (#449).

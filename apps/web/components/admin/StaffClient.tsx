@@ -7,6 +7,7 @@ import { Select } from '@/components/ui/Select'
 import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
 import { StaffGuidesModal } from '@/components/admin/StaffGuidesModal'
+import { StaffEditModal } from '@/components/admin/StaffEditModal'
 import { StaffAccessDrawer } from '@/components/admin/StaffAccessDrawer'
 import { StaffLicencesModal } from '@/components/admin/StaffLicencesModal'
 import { AccessRolesPanel } from '@/components/admin/AccessRolesPanel'
@@ -183,6 +184,15 @@ export function StaffClient({
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  // #454: a 409 email clash for an ADMIN carries the existing record so the
+  // create modal can jump straight to editing it (add the venue there).
+  const [existingStaff, setExistingStaff] = useState<{
+    id: string
+    name: string
+    venueId: string
+    venueName: string | null
+  } | null>(null)
+  const [existingEditId, setExistingEditId] = useState<string | null>(null)
   const [revealedPin, setRevealedPin] = useState('')
   const [generatedPin, setGeneratedPin] = useState('')
   const [revealBusy, setRevealBusy] = useState(false)
@@ -310,6 +320,7 @@ export function StaffClient({
     setEditing(null)
     setForm({ ...EMPTY_FORM, venueId: activeVenueId })
     setError('')
+    setExistingStaff(null)
     setRevealedPin('')
     setGeneratedPin('')
     setModalOpen(true)
@@ -352,6 +363,7 @@ export function StaffClient({
       ),
     })
     setError('')
+    setExistingStaff(null)
     setRevealedPin('')
     setGeneratedPin('')
     setModalOpen(true)
@@ -412,6 +424,7 @@ export function StaffClient({
 
     setSaving(true)
     setError('')
+    setExistingStaff(null)
 
     const canToggleHiddenPay = canViewHiddenPay ?? editing?.canViewHiddenPay ?? isAdmin
     const hidePay = form.payHidden && !canToggleHiddenPay
@@ -466,8 +479,9 @@ export function StaffClient({
     })
 
     if (!r.ok) {
-      const data = await r.json()
+      const data = await r.json().catch(() => ({}))
       setError(data.error ?? 'SAVE FAILED')
+      setExistingStaff(data.existingStaff ?? null)
       setSaving(false)
       return
     }
@@ -1126,12 +1140,43 @@ export function StaffClient({
           </div>
 
           {error && <p className="font-mono text-xs text-danger">{error}</p>}
+          {!editing && isAdmin && existingStaff && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                EXISTING STAFF: {existingStaff.name}
+                {existingStaff.venueName ? ` · ${existingStaff.venueName}` : ''}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setModalOpen(false)
+                  setExistingEditId(existingStaff.id)
+                }}
+              >
+                OPEN EXISTING STAFF
+              </Button>
+            </div>
+          )}
           <div className="flex gap-2 pt-2">
             <Button onClick={handleSave} loading={saving}>SAVE</Button>
             <Button variant="ghost" onClick={() => setModalOpen(false)}>CANCEL</Button>
           </div>
         </div>
       </Modal>
+
+      {existingEditId && (
+        <StaffEditModal
+          staffId={existingEditId}
+          role={role}
+          onClose={() => setExistingEditId(null)}
+          onSaved={() => {
+            setExistingEditId(null)
+            load()
+          }}
+        />
+      )}
 
       {guidesFor && (
         <StaffGuidesModal
