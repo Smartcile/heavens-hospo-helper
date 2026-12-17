@@ -691,3 +691,174 @@ describe('RoomsPanel — transfer room ownership (#458)', () => {
     })
   })
 })
+
+// ── Per-room SHARE on the room row (#457) ──────────────────────────────────
+
+const SHARE_VENUES = [
+  { id: 'v1', name: 'VENUE ONE' },
+  { id: 'v9', name: 'VENUE NINE' },
+]
+
+const SHARED_ROOM_AREAS = [
+  {
+    ...AREAS[0],
+    ownerVenueId: 'v1',
+    ownerVenueName: 'VENUE ONE',
+    isOwner: true,
+    sharedWith: [{ venueId: 'v9', name: 'VENUE NINE' }],
+  },
+  {
+    ...AREAS[1],
+    ownerVenueId: 'v1',
+    ownerVenueName: 'VENUE ONE',
+    isOwner: true,
+  },
+]
+
+function installShareFetchMock(opts: {
+  areas?: Array<Record<string, unknown>>
+  venues?: { id: string; name: string }[]
+  putResponse?: { ok: boolean; body: unknown }
+} = {}) {
+  const posts: { url: string; method: string; body: unknown }[] = []
+  let feedLoads = 0
+  const mock = vi.spyOn(global, 'fetch').mockImplementation(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.startsWith('/api/admin/calendar-feeds') && method === 'GET') {
+        feedLoads += 1
+        return json({
+          areas: opts.areas ?? AREAS,
+          feeds: FEEDS,
+          floorPlans: [{ id: 'p1', name: 'MAIN PLAN' }],
+          venues: opts.venues ?? SHARE_VENUES,
+        })
+      }
+      if (url.startsWith('/api/admin/areas/cleanup') && method === 'GET') {
+        return json({ rooms: [] })
+      }
+      if (method !== 'GET') {
+        posts.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null })
+        const response = opts.putResponse ?? { ok: true, body: { area: {} } }
+        return { ok: response.ok, json: async () => response.body } as Response
+      }
+      return json({})
+    },
+  )
+  return { mock, posts, feedLoadCount: () => feedLoads }
+}
+
+describe('RoomsPanel — per-room SHARE on the room row (#457)', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('opens the row SHARE picker, excludes the owner venue, saves only sharedVenueIds and reloads', async () => {
+    const { posts, feedLoadCount } = installShareFetchMock()
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (2)')
+    const row = roomsTable().getByText('FUNCTION ROOM').closest('tr') as HTMLElement
+    fireEvent.click(within(row).getByText('SHARE'))
+
+    expect(await screen.findByText('SHARE FUNCTION ROOM')).toBeTruthy()
+    expect(screen.queryByLabelText('Share with VENUE ONE')).toBeNull()
+    const checkbox = screen.getByLabelText('Share with VENUE NINE') as HTMLInputElement
+    expect(checkbox.checked).toBe(false)
+    fireEvent.click(checkbox)
+    fireEvent.click(screen.getByText('SAVE SHARING'))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({ url: '/api/admin/areas/a1', method: 'PUT' })
+    expect(posts[0].body).toEqual({ sharedVenueIds: ['v9'] })
+    expect(feedLoadCount()).toBeGreaterThanOrEqual(2)
+    await waitFor(() => expect(screen.queryByText('SAVE SHARING')).toBeNull())
+  })
+
+  it('labels a shared row SHARED (n), pre-ticks it and confirms before un-sharing', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const { posts } = installShareFetchMock({ areas: SHARED_ROOM_AREAS })
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (2)')
+    const row = roomsTable().getByText('FUNCTION ROOM').closest('tr') as HTMLElement
+    expect(within(row).getByText('SHARED WITH VENUE NINE')).toBeTruthy()
+    fireEvent.click(within(row).getByText('SHARED (1)'))
+
+    const checkbox = (await screen.findByLabelText('Share with VENUE NINE')) as HTMLInputElement
+    expect(checkbox.checked).toBe(true)
+
+    fireEvent.click(checkbox)
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(String(confirmSpy.mock.calls[0][0])).toContain('STOP SHARING THIS ROOM WITH VENUE NINE?')
+    expect(checkbox.checked).toBe(true)
+    expect(posts).toHaveLength(0)
+
+    confirmSpy.mockReturnValue(true)
+    fireEvent.click(checkbox)
+    expect(checkbox.checked).toBe(false)
+    fireEvent.click(screen.getByText('SAVE SHARING'))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({ url: '/api/admin/areas/a1', method: 'PUT' })
+    expect(posts[0].body).toEqual({ sharedVenueIds: [] })
+  })
+
+  it('shows a shared-in room read-only with no SHARE, EDIT, COMBINE or remove', async () => {
+    installShareFetchMock({
+      areas: [
+        {
+          id: 'a3',
+          name: 'SHARED HALL',
+          colour: null,
+          capacity: null,
+          floorPlanId: null,
+          notes: null,
+          sortOrder: 0,
+          isActive: true,
+          feedCount: 0,
+          ownerVenueId: 'v9',
+          ownerVenueName: 'VENUE NINE',
+          isOwner: false,
+        },
+      ],
+    })
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (1)')
+    const row = roomsTable().getByText('SHARED HALL').closest('tr') as HTMLElement
+    expect(within(row).getByText('SHARED FROM VENUE NINE')).toBeTruthy()
+    expect(within(row).queryByText('SHARE')).toBeNull()
+    expect(within(row).queryByText(/^SHARED \(/)).toBeNull()
+    expect(within(row).queryByText('EDIT')).toBeNull()
+    expect(within(row).queryByText('COMBINE')).toBeNull()
+    expect(within(row).queryByText('✕')).toBeNull()
+  })
+
+  it('shows the server error uppercased in the share modal and keeps it open', async () => {
+    const { posts } = installShareFetchMock({
+      putResponse: { ok: false, body: { error: 'rooms sharing is off for this venue' } },
+    })
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (2)')
+    const row = roomsTable().getByText('FUNCTION ROOM').closest('tr') as HTMLElement
+    fireEvent.click(within(row).getByText('SHARE'))
+    fireEvent.click(await screen.findByLabelText('Share with VENUE NINE'))
+    fireEvent.click(screen.getByText('SAVE SHARING'))
+
+    expect(await screen.findByText('ROOMS SHARING IS OFF FOR THIS VENUE')).toBeTruthy()
+    expect(screen.getByText('SAVE SHARING')).toBeTruthy()
+    await waitFor(() => expect(posts).toHaveLength(1))
+  })
+
+  it('hides SHARE when there are no other live venues to share with', async () => {
+    installShareFetchMock({ venues: [{ id: 'v1', name: 'VENUE ONE' }] })
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (2)')
+    const row = roomsTable().getByText('FUNCTION ROOM').closest('tr') as HTMLElement
+    expect(within(row).queryByText('SHARE')).toBeNull()
+    expect(within(row).queryByText(/^SHARED \(/)).toBeNull()
+    expect(within(row).getByText('EDIT')).toBeTruthy()
+  })
+})

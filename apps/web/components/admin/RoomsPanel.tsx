@@ -78,6 +78,12 @@ interface JunkRoom { id: string; name: string; feedCount: number; eventCount: nu
 const PICK_ROOM = '__pick__'
 const UNASSIGNED = '__unassigned__'
 
+// A room can be shared with any live venue except its owner — used by both the
+// row SHARE modal and the room edit modal so the venue list cannot drift.
+function shareOptionsFor(venues: VenueOption[], ownerVenueId: string): VenueOption[] {
+  return venues.filter((v) => v.id !== ownerVenueId)
+}
+
 export function RoomsPanel({ venueId, role = '' }: { venueId: string; role?: string }) {
   const [areas, setAreas] = useState<RoomArea[]>([])
   const [feeds, setFeeds] = useState<RoomFeed[]>([])
@@ -89,6 +95,7 @@ export function RoomsPanel({ venueId, role = '' }: { venueId: string; role?: str
 
   const [editing, setEditing] = useState<RoomArea | 'new' | null>(null)
   const [transferring, setTransferring] = useState<RoomArea | null>(null)
+  const [sharingRoom, setSharingRoom] = useState<RoomArea | null>(null)
 
   const [newFeedName, setNewFeedName] = useState('')
   const [newFeedUrl, setNewFeedUrl] = useState('')
@@ -372,7 +379,7 @@ export function RoomsPanel({ venueId, role = '' }: { venueId: string; role?: str
                   <td className="px-3 py-2">{planName(a.floorPlanId)}</td>
                   <td className="px-3 py-2">{a.feedCount}</td>
                   <td className="px-3 py-2">
-                    <div className="flex items-center justify-end gap-1">
+                    <div className="flex flex-wrap items-center justify-end gap-1">
                       <button
                         aria-label={`Move ${a.name} up`}
                         onClick={() => void moveRoom(a.id, -1)}
@@ -387,6 +394,11 @@ export function RoomsPanel({ venueId, role = '' }: { venueId: string; role?: str
                       >↓</button>
                       {a.isOwner !== false && (
                         <>
+                          {shareOptionsFor(venues, a.ownerVenueId ?? venueId).length > 0 && (
+                            <Button size="sm" variant="ghost" onClick={() => setSharingRoom(a)} disabled={busy}>
+                              {(a.sharedWith?.length ?? 0) > 0 ? `SHARED (${a.sharedWith!.length})` : 'SHARE'}
+                            </Button>
+                          )}
                           {(a.components?.length ?? 0) > 0 ? (
                             <Button size="sm" variant="ghost" onClick={() => setEditing(a)}>
                               EDIT COMPONENTS
@@ -547,7 +559,122 @@ export function RoomsPanel({ venueId, role = '' }: { venueId: string; role?: str
           }}
         />
       )}
+
+      {sharingRoom && (
+        <RoomShareModal
+          key={sharingRoom.id}
+          venueId={venueId}
+          room={sharingRoom}
+          venues={venues}
+          onClose={() => setSharingRoom(null)}
+          onSaved={() => {
+            setSharingRoom(null)
+            setMessage('SHARING SAVED')
+            void load()
+          }}
+        />
+      )}
     </div>
+  )
+}
+
+// Shared by the row SHARE modal and the room edit modal so the venue list and
+// the stop-sharing confirm copy stay identical.
+function RoomSharePicker({
+  venues,
+  ownerVenueId,
+  selected,
+  onChange,
+}: {
+  venues: VenueOption[]
+  ownerVenueId: string
+  selected: string[]
+  onChange: (next: string[]) => void
+}) {
+  const options = shareOptionsFor(venues, ownerVenueId)
+  if (options.length === 0) return null
+
+  function toggleShare(id: string, on: boolean) {
+    if (!on && selected.includes(id)) {
+      const name = venues.find((v) => v.id === id)?.name ?? 'THIS VENUE'
+      if (!confirm(`STOP SHARING THIS ROOM WITH ${name}? THEY LOSE ACCESS; THEIR EXISTING BOOKINGS STAY.`)) return
+    }
+    onChange(on ? [...new Set([...selected, id])] : selected.filter((x) => x !== id))
+  }
+
+  return (
+    <div className="border border-grey-mid p-3 space-y-2">
+      <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">SHARE THIS ROOM WITH</h3>
+      <p className="font-mono text-2xs uppercase text-grey-light">
+        SHARED VENUES CAN BOOK THIS ROOM AND SEE ITS EVENTS. ONLY THIS VENUE CAN EDIT IT, AND SHARING NEVER WIDENS STAFF ACCESS.
+      </p>
+      {options.map((v) => (
+        <label key={v.id} className="flex items-center gap-2 font-mono text-xs uppercase text-white">
+          <input
+            type="checkbox"
+            aria-label={`Share with ${v.name}`}
+            checked={selected.includes(v.id)}
+            onChange={(e) => toggleShare(v.id, e.target.checked)}
+            className="accent-white"
+          />
+          {v.name}
+        </label>
+      ))}
+    </div>
+  )
+}
+
+// Per-room SHARE from the ROOMS row — saves only the shared-venue replace-set
+// through the existing partial PUT, so the rest of the room is untouched.
+function RoomShareModal({
+  venueId,
+  room,
+  venues,
+  onClose,
+  onSaved,
+}: {
+  venueId: string
+  room: RoomArea
+  venues: VenueOption[]
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const [sharedVenueIds, setSharedVenueIds] = useState<string[]>(
+    () => (room.sharedWith ?? []).map((v) => v.venueId),
+  )
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function save() {
+    setBusy(true)
+    setError('')
+    const r = await fetch(`/api/admin/areas/${room.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sharedVenueIds }),
+    })
+    const d = await r.json().catch(() => ({}))
+    setBusy(false)
+    if (!r.ok) { setError((d.error ?? 'SAVE FAILED').toUpperCase()); return }
+    onSaved()
+  }
+
+  return (
+    <Modal isOpen onClose={onClose} title={`SHARE ${room.name}`} size="md">
+      <div className="space-y-3">
+        <RoomSharePicker
+          venues={venues}
+          ownerVenueId={room.ownerVenueId ?? venueId}
+          selected={sharedVenueIds}
+          onChange={setSharedVenueIds}
+        />
+        {error && <p className="font-mono text-xs text-danger">{error}</p>}
+        <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
+          <Button size="sm" onClick={() => void save()} loading={busy}>SAVE SHARING</Button>
+          <Button size="sm" variant="ghost" onClick={onClose}>CANCEL</Button>
+        </div>
+      </div>
+    </Modal>
   )
 }
 
@@ -589,17 +716,8 @@ function RoomEditorModal({
   const { dirty, markClean } = useDirty({ name, capacity, floorPlanId, colour, notes, sharedVenueIds, componentAreaIds })
   useBeforeUnload(dirty)
 
-  const shareOptions = venues.filter((v) => v.id !== (room?.ownerVenueId ?? venueId))
   const partOf = room?.usedIn ?? []
   const canCombine = partOf.length === 0
-
-  function toggleShare(id: string, on: boolean) {
-    if (!on && sharedVenueIds.includes(id)) {
-      const name = venues.find((v) => v.id === id)?.name ?? 'THIS VENUE'
-      if (!confirm(`STOP SHARING THIS ROOM WITH ${name}? THEY LOSE ACCESS; THEIR EXISTING BOOKINGS STAY.`)) return
-    }
-    setSharedVenueIds((prev) => (on ? [...new Set([...prev, id])] : prev.filter((x) => x !== id)))
-  }
 
   async function save() {
     if (!name.trim()) { setError('ROOM NAME IS REQUIRED'); return }
@@ -678,25 +796,13 @@ function RoomEditorModal({
             PART OF {partOf.map((c) => c.name).join(', ')} — A COMBINATION CANNOT BE A COMPONENT.
           </p>
         )}
-        {room && shareOptions.length > 0 && (
-          <div className="border border-grey-mid p-3 space-y-2">
-            <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">SHARE THIS ROOM WITH</h3>
-            <p className="font-mono text-2xs uppercase text-grey-light">
-              SHARED VENUES CAN BOOK THIS ROOM AND SEE ITS EVENTS. ONLY THIS VENUE CAN EDIT IT, AND SHARING NEVER WIDENS STAFF ACCESS.
-            </p>
-            {shareOptions.map((v) => (
-              <label key={v.id} className="flex items-center gap-2 font-mono text-xs uppercase text-white">
-                <input
-                  type="checkbox"
-                  aria-label={`Share with ${v.name}`}
-                  checked={sharedVenueIds.includes(v.id)}
-                  onChange={(e) => toggleShare(v.id, e.target.checked)}
-                  className="accent-white"
-                />
-                {v.name}
-              </label>
-            ))}
-          </div>
+        {room && (
+          <RoomSharePicker
+            venues={venues}
+            ownerVenueId={room.ownerVenueId ?? venueId}
+            selected={sharedVenueIds}
+            onChange={setSharedVenueIds}
+          />
         )}
         {error && <p className="font-mono text-xs text-danger">{error}</p>}
         <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
