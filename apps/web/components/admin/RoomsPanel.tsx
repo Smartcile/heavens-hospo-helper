@@ -21,6 +21,7 @@ import {
   isIncompleteCombination,
 } from '@/lib/area-combinations'
 import { AreaComponentPicker } from '@/components/admin/AreaComponentPicker'
+import { RoomTransferModal } from '@/components/admin/RoomTransferModal'
 
 interface RoomComponent {
   id: string
@@ -77,7 +78,7 @@ interface JunkRoom { id: string; name: string; feedCount: number; eventCount: nu
 const PICK_ROOM = '__pick__'
 const UNASSIGNED = '__unassigned__'
 
-export function RoomsPanel({ venueId }: { venueId: string }) {
+export function RoomsPanel({ venueId, role = '' }: { venueId: string; role?: string }) {
   const [areas, setAreas] = useState<RoomArea[]>([])
   const [feeds, setFeeds] = useState<RoomFeed[]>([])
   const [floorPlans, setFloorPlans] = useState<PlanOption[]>([])
@@ -87,6 +88,7 @@ export function RoomsPanel({ venueId }: { venueId: string }) {
   const [message, setMessage] = useState('')
 
   const [editing, setEditing] = useState<RoomArea | 'new' | null>(null)
+  const [transferring, setTransferring] = useState<RoomArea | null>(null)
 
   const [newFeedName, setNewFeedName] = useState('')
   const [newFeedUrl, setNewFeedUrl] = useState('')
@@ -518,8 +520,31 @@ export function RoomsPanel({ venueId }: { venueId: string }) {
           rooms={areas}
           floorPlans={floorPlans}
           venues={venues}
+          role={role}
           onClose={() => setEditing(null)}
           onSaved={() => { setEditing(null); setMessage('SAVED'); void load() }}
+          onTransfer={
+            editing === 'new'
+              ? undefined
+              : () => {
+                  const room = editing
+                  setEditing(null)
+                  setTransferring(room)
+                }
+          }
+        />
+      )}
+
+      {transferring && (
+        <RoomTransferModal
+          room={transferring}
+          venues={venues}
+          onClose={() => setTransferring(null)}
+          onTransferred={() => {
+            setTransferring(null)
+            setMessage('ROOM TRANSFERRED')
+            void load()
+          }}
         />
       )}
     </div>
@@ -532,16 +557,20 @@ function RoomEditorModal({
   rooms,
   floorPlans,
   venues,
+  role,
   onClose,
   onSaved,
+  onTransfer,
 }: {
   venueId: string
   room: RoomArea | null
   rooms: RoomArea[]
   floorPlans: PlanOption[]
   venues: VenueOption[]
+  role: string
   onClose: () => void
   onSaved: () => void
+  onTransfer?: () => void
 }) {
   const [name, setName] = useState(room?.name ?? '')
   const [capacity, setCapacity] = useState(room?.capacity == null ? '' : String(room.capacity))
@@ -673,6 +702,11 @@ function RoomEditorModal({
         <div className="border-t border-grey-mid pt-3 flex items-center gap-2">
           <Button size="sm" onClick={() => void save()} loading={busy}>SAVE ROOM</Button>
           <Button size="sm" variant="ghost" onClick={onClose}>CANCEL</Button>
+          {room && role === 'ADMIN' && onTransfer && (
+            <Button size="sm" variant="ghost" onClick={onTransfer} className="ml-auto">
+              TRANSFER OWNERSHIP →
+            </Button>
+          )}
         </div>
       </div>
     </Modal>

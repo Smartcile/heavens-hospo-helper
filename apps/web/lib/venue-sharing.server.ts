@@ -144,7 +144,7 @@ export async function recordVenueShareEvent(args: {
   sourceVenueId: string
   targetVenueId: string
   scope: ShareScope | 'MASTER'
-  action: 'GRANT' | 'REVOKE' | 'MUTE' | 'UNMUTE' | 'SCOPE'
+  action: 'GRANT' | 'REVOKE' | 'MUTE' | 'UNMUTE' | 'SCOPE' | 'TRANSFER'
   itemCount?: number
   reason?: string | null
   session?: SessionLike

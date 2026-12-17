@@ -475,3 +475,219 @@ describe('RoomsPanel (Settings rooms)', () => {
     expect(String(confirmSpy.mock.calls[1][0])).toContain('PART OF RESTAURANT')
   })
 })
+
+// ── Room ownership transfer (#458) ─────────────────────────────────────────
+
+const TRANSFER_AREAS = [
+  {
+    ...AREAS[0],
+    ownerVenueId: 'v1',
+    ownerVenueName: 'VENUE ONE',
+    isOwner: true,
+  },
+  {
+    ...AREAS[1],
+    ownerVenueId: 'v1',
+    ownerVenueName: 'VENUE ONE',
+    isOwner: true,
+  },
+  {
+    id: 'a3',
+    name: 'SHARED HALL',
+    colour: null,
+    capacity: null,
+    floorPlanId: null,
+    notes: null,
+    sortOrder: 2,
+    isActive: true,
+    feedCount: 0,
+    ownerVenueId: 'v9',
+    ownerVenueName: 'VENUE NINE',
+    isOwner: false,
+  },
+]
+
+const TRANSFER_PLAN = {
+  summary:
+    'TRANSFER FUNCTION ROOM FROM VENUE ONE TO VENUE NINE.\nVENUE NINE BECOMES OWNER. VENUE ONE LOSES ACCESS.',
+  warnings: [] as string[],
+  blockers: [] as { code: string; message: string }[],
+  ivvy: {
+    spaceId: null as number | null,
+    decision: 'NONE',
+    conflictRoomId: null,
+    conflictRoomName: null,
+    staleTargetRoomId: null,
+  },
+  sourceVenue: { id: 'v1', name: 'VENUE ONE' },
+  targetVenue: { id: 'v9', name: 'VENUE NINE' },
+}
+
+function installTransferFetchMock(opts: {
+  preview?: (url: URL) => unknown
+  post?: { ok: boolean; body: unknown }
+} = {}) {
+  const previewCalls: string[] = []
+  const posts: { url: string; method: string; body: unknown }[] = []
+  const mock = vi.spyOn(global, 'fetch').mockImplementation(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.startsWith('/api/admin/calendar-feeds') && method === 'GET') {
+        return json({
+          areas: TRANSFER_AREAS,
+          feeds: FEEDS,
+          floorPlans: [{ id: 'p1', name: 'MAIN PLAN' }],
+          venues: [
+            { id: 'v1', name: 'VENUE ONE' },
+            { id: 'v9', name: 'VENUE NINE' },
+          ],
+        })
+      }
+      if (url.startsWith('/api/admin/areas/cleanup') && method === 'GET') {
+        return json({ rooms: [] })
+      }
+      if (url.startsWith('/api/admin/areas/a1/transfer') && method === 'GET') {
+        previewCalls.push(url)
+        const parsed = new URL(url, 'http://localhost')
+        const plan = opts.preview ? opts.preview(parsed) : TRANSFER_PLAN
+        return json({ plan })
+      }
+      if (method !== 'GET') {
+        posts.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null })
+        const response = opts.post ?? { ok: true, body: { success: true } }
+        return { ok: response.ok, json: async () => response.body } as Response
+      }
+      return json({})
+    },
+  )
+  return { mock, posts, previewCalls }
+}
+
+async function openTransferModal() {
+  await screen.findByText('ROOMS (3)')
+  const row = roomsTable().getByText('FUNCTION ROOM').closest('tr') as HTMLElement
+  fireEvent.click(within(row).getByText('EDIT'))
+  fireEvent.click(screen.getByText('TRANSFER OWNERSHIP →'))
+  await screen.findByText('TRANSFER FUNCTION ROOM')
+}
+
+describe('RoomsPanel — transfer room ownership (#458)', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('hides TRANSFER OWNERSHIP from a non-ADMIN', async () => {
+    installTransferFetchMock()
+    render(<RoomsPanel venueId="v1" />)
+
+    await screen.findByText('ROOMS (3)')
+    const row = roomsTable().getByText('FUNCTION ROOM').closest('tr') as HTMLElement
+    fireEvent.click(within(row).getByText('EDIT'))
+    expect(screen.queryByText('TRANSFER OWNERSHIP →')).toBeNull()
+  })
+
+  it('shows TRANSFER OWNERSHIP for an ADMIN owner and never on a shared-in room', async () => {
+    installTransferFetchMock()
+    render(<RoomsPanel venueId="v1" role="ADMIN" />)
+
+    await screen.findByText('ROOMS (3)')
+    const sharedRow = roomsTable().getByText('SHARED HALL').closest('tr') as HTMLElement
+    expect(within(sharedRow).queryByText('EDIT')).toBeNull()
+    expect(screen.queryByText('TRANSFER OWNERSHIP →')).toBeNull()
+
+    const row = roomsTable().getByText('FUNCTION ROOM').closest('tr') as HTMLElement
+    fireEvent.click(within(row).getByText('EDIT'))
+    expect(screen.getByText('TRANSFER OWNERSHIP →')).toBeTruthy()
+  })
+
+  it('previews, posts the transfer body and reloads on success', async () => {
+    const { posts, previewCalls, mock } = installTransferFetchMock()
+    render(<RoomsPanel venueId="v1" role="ADMIN" />)
+
+    await openTransferModal()
+    fireEvent.change(screen.getByLabelText('Transfer target venue'), { target: { value: 'v9' } })
+
+    expect(await screen.findByText(/VENUE NINE BECOMES OWNER/)).toBeTruthy()
+    expect(previewCalls.some((url) => url.includes('targetVenueId=v9'))).toBe(true)
+    fireEvent.click(screen.getByText('CONFIRM TRANSFER'))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({
+      url: '/api/admin/areas/a1/transfer',
+      method: 'POST',
+      body: { targetVenueId: 'v9', keepSourceAsShare: false, clearIvvyMapping: false },
+    })
+    await waitFor(() => expect(screen.getByText('ROOM TRANSFERRED')).toBeTruthy())
+    expect(screen.queryByText('CONFIRM TRANSFER')).toBeNull()
+    const feedLoads = mock.mock.calls.filter(
+      (call) =>
+        String(call[0]).startsWith('/api/admin/calendar-feeds') &&
+        ((call[1] as RequestInit | undefined)?.method ?? 'GET') === 'GET',
+    )
+    expect(feedLoads.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('shows the server error inline when the transfer fails', async () => {
+    installTransferFetchMock({
+      post: {
+        ok: false,
+        body: { error: 'SPACE #5 IS ALREADY MAPPED TO BALLROOM IN VENUE NINE' },
+      },
+    })
+    render(<RoomsPanel venueId="v1" role="ADMIN" />)
+
+    await openTransferModal()
+    fireEvent.change(screen.getByLabelText('Transfer target venue'), { target: { value: 'v9' } })
+    await screen.findByText(/VENUE NINE BECOMES OWNER/)
+    fireEvent.click(screen.getByText('CONFIRM TRANSFER'))
+
+    expect(
+      await screen.findByText('SPACE #5 IS ALREADY MAPPED TO BALLROOM IN VENUE NINE'),
+    ).toBeTruthy()
+    expect(screen.getByText('CONFIRM TRANSFER')).toBeTruthy()
+  })
+
+  it('disables confirm while blocked and sends keep/clear flags when checked', async () => {
+    const { posts } = installTransferFetchMock({
+      preview: (url) => {
+        if (url.searchParams.get('clearIvvyMapping') === '1') {
+          return {
+            ...TRANSFER_PLAN,
+            blockers: [],
+            ivvy: { ...TRANSFER_PLAN.ivvy, spaceId: 5, decision: 'CLEAR' },
+          }
+        }
+        return {
+          ...TRANSFER_PLAN,
+          blockers: [
+            {
+              code: 'IVVY_SPACE_CONFLICT',
+              message: 'SPACE #5 IS ALREADY MAPPED TO BALLROOM IN VENUE NINE',
+            },
+          ],
+          ivvy: { ...TRANSFER_PLAN.ivvy, spaceId: 5, decision: 'CONFLICT' },
+        }
+      },
+    })
+    render(<RoomsPanel venueId="v1" role="ADMIN" />)
+
+    await openTransferModal()
+    fireEvent.change(screen.getByLabelText('Transfer target venue'), { target: { value: 'v9' } })
+    expect(
+      await screen.findByText('SPACE #5 IS ALREADY MAPPED TO BALLROOM IN VENUE NINE'),
+    ).toBeTruthy()
+    const confirm = () => screen.getByText('CONFIRM TRANSFER') as HTMLButtonElement
+    expect(confirm().disabled).toBe(true)
+
+    fireEvent.click(screen.getByLabelText('CLEAR IVVY MAPPING (SPACE #5)'))
+    fireEvent.click(screen.getByLabelText('KEEP VENUE ONE AS A SHARED VENUE'))
+    await waitFor(() => expect(confirm().disabled).toBe(false))
+    fireEvent.click(confirm())
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0].body).toEqual({
+      targetVenueId: 'v9',
+      keepSourceAsShare: true,
+      clearIvvyMapping: true,
+    })
+  })
+})

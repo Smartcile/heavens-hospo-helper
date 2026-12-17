@@ -1101,7 +1101,7 @@ export function SettingsClient({
         )}
         {tab === 'structure' && <StructureClient role={role} venueId={venueId} />}
         {tab === 'rooms' && (!grantedAreas || grantedAreas.includes('team')) && (
-          venueId ? <RoomsPanel venueId={venueId} /> : <VenueScopeNotice />
+          venueId ? <RoomsPanel venueId={venueId} role={role} /> : <VenueScopeNotice />
         )}
         {tab === 'floorplans' && (!grantedAreas || grantedAreas.includes('floorplans')) && (
           venueId ? <FloorPlansClient role={role} venueId={venueId} /> : <VenueScopeNotice />
