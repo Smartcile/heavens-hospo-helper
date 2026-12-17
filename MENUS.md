@@ -1173,6 +1173,54 @@ yet**:
   fail + cache + post-cache state merge, PATCH scoping/no-op/undo/revive,
   dietary unions, and the KVS component.
 
+### Built (KVS course headers, instruction chips, allergens + HHH-local holds, 2026-12 — #464)
+
+- **Course / print-group sections.** `lib/swiftpos-dockets.ts`
+  `docketCourseSections` groups lines into ordered print-group sections
+  (first-seen print-group order, vendor order preserved inside each section,
+  raw first-seen print-group label + per-section dish count; headers hidden when
+  a ticket has one group). Instructions stay attached to the dish above when
+  their print group is blank or matches the dish above; a different print group
+  joins its own section. Pure `docketSplitHints` flags 2+ open-table tickets at
+  the same table/booking sharing a print group with an
+  `SPLIT HINT · N TICKETS · <GROUPS>` card badge (HHH-local heuristic; straight
+  tickets excluded).
+- **Line-level STATION filter.** Ticket inclusion is unchanged
+  (`docketMatchesStation`), but other-station lines inside a shown ticket render
+  dimmed with an `OTHER STATION` tag; `UNSTATIONED` behaves the same for blank
+  print groups (`docketStationMatches` / `docketLineMatchesStation`).
+- **Instruction chips + allergen union.** `lib/docket-instructions.ts`
+  `parseDocketInstruction` conservatively classifies plate counts (`N`,
+  `N PLATES`, `PLATES N`, `N X PLATES`, 1–99), hold phrases (LINE vs TICKET
+  scope) and exact `ALLERGENS` lexicon names; everything else is GENERIC and
+  the raw description is always rendered verbatim (`GLUTEN FREE` / `NUTS` stay
+  generic). `annotateDocketInstructionLines` stamps additive `DocketLine` fields
+  (`instructionKind`, `plateCount`, `instructionHoldScope`,
+  `instructionAllergens`). Instruction rows show a `PLATES ×N` badge and a
+  `HOLD` / `HOLD · WHOLE DOCKET` chip, and their recognised allergens merge
+  onto the dish chip row (`mergeDocketAllergenChips`,
+  `docketDishInstructionAllergens`) in warning style while local menu allergens
+  stay gold; orphan allergen instructions show their own chip.
+- **HHH-local holds.** Additive `prisma db push` only, no backfill:
+  `SwiftPosDocketLineState.heldAt`/`heldById` (line hold) and
+  `SwiftPosDocketHold` keyed `(venueId, source, transactionId)` (unique across
+  soft deletes) for whole-ticket `HOLD ALL`. `PATCH
+  /api/admin/swiftpos/dockets/status` accepts `action: HOLD|UNHOLD`,
+  `target: LINE|TICKET` with the same guard (`orders.orders.status`), venue
+  scope, caps, no-op, and P2002 retry as status writes; status writes never
+  clear the hold, a PENDING status undo on a held line keeps it live, and
+  UNHOLD on a hold-only row soft-deletes it. `loadDocketLineStates` keeps held
+  PENDING rows; `loadDocketTicketHolds` merges ticket holds after the vendor
+  cache; the daily prune also soft-deletes stale ticket holds. Board: dish
+  `HOLD`/`UNHOLD`, header `HOLD ALL`/`UNHOLD ALL`, `HELD` chip + dim on held
+  lines, `ON HOLD` chip, held lines excluded from the waiting-age alert, and a
+  held straight ticket stays visible after every dish is SERVED.
+- **Deploy:** additive `prisma db push` only (two nullable columns + one table);
+  no backfill or migration. No SwiftPOS writes, no stock posting. Tests cover
+  course grouping/attachments, station matching, split hints, instruction
+  parser, allergen union, hold derivation/alert/straight-completion exclusion,
+  loader/prune, PATCH hold scoping/no-op/undo/revive, and the KVS component.
+
 ### Built (shared vendor response cache, 2026-12 — #374)
 
 - **Server-side short cache** (`lib/server-ttl-cache.ts`,

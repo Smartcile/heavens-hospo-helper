@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   fetchPaidDockets: vi.fn(),
   fetchSwiftPosProbe: vi.fn(),
   loadDocketLineStates: vi.fn(),
+  loadDocketTicketHolds: vi.fn(),
   loadDocketDietaryMap: vi.fn(),
 }))
 
@@ -20,6 +21,7 @@ vi.mock('@/lib/swiftpos.server', async (importOriginal) => {
 
 vi.mock('@/lib/docket-kvs.server', () => ({
   loadDocketLineStates: mocks.loadDocketLineStates,
+  loadDocketTicketHolds: mocks.loadDocketTicketHolds,
 }))
 
 vi.mock('@/lib/docket-dietary.server', () => ({
@@ -77,6 +79,7 @@ beforeEach(() => {
   })
   mocks.fetchSwiftPosProbe.mockResolvedValue({ httpStatus: 200, body: FRESH_HEALTH })
   mocks.loadDocketLineStates.mockResolvedValue(new Map())
+  mocks.loadDocketTicketHolds.mockResolvedValue(new Map())
   mocks.loadDocketDietaryMap.mockResolvedValue({})
 })
 
@@ -147,10 +150,17 @@ describe('loadKitchenDockets cache (#312 + #374)', () => {
 
     resolveDockets([{ transactionId: 1, lines: [] }])
     const results = await Promise.all([first, second])
-    expect(results.map((r) => r.dockets)).toEqual([
-      [{ transactionId: 1, source: 'OPEN_TABLE', transactionKey: '1', lines: [] }],
-      [{ transactionId: 1, source: 'OPEN_TABLE', transactionKey: '1', lines: [] }],
-    ])
+    const plainDocket = {
+      transactionId: 1,
+      source: 'OPEN_TABLE',
+      transactionKey: '1',
+      held: false,
+      heldAt: null,
+      heldById: null,
+      heldByName: null,
+      lines: [],
+    }
+    expect(results.map((r) => r.dockets)).toEqual([[plainDocket], [plainDocket]])
   })
 
   it('force (manual refresh) bypasses both caches', async () => {
@@ -432,6 +442,66 @@ describe('loadKitchenDockets dual feed (#396)', () => {
       statusById: 'staff-1',
       statusByName: 'JANE COOK',
     })
+  })
+
+  it('merges line holds and whole-ticket holds after the vendor cache (#464)', async () => {
+    mocks.fetchPaidDockets.mockResolvedValue({
+      rows: [straightReceipt()],
+      clearedBefore: null,
+      truncated: false,
+      pages: 1,
+      total: 1,
+    })
+    const heldAt = new Date(nowMs).toISOString()
+    mocks.loadDocketLineStates.mockResolvedValue(
+      new Map([
+        [
+          'STRAIGHT:501:1',
+          {
+            status: 'PENDING',
+            statusAt: null,
+            statusById: null,
+            statusByName: null,
+            held: true,
+            heldAt,
+            heldById: 'staff-2',
+            heldByName: 'SAM CHEF',
+          },
+        ],
+      ]),
+    )
+    mocks.loadDocketTicketHolds.mockResolvedValue(
+      new Map([
+        ['STRAIGHT:501', { heldAt, heldById: 'staff-2', heldByName: 'SAM CHEF' }],
+      ]),
+    )
+
+    const first = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(first.straightDockets[0]).toMatchObject({
+      held: true,
+      heldAt,
+      heldById: 'staff-2',
+      heldByName: 'SAM CHEF',
+    })
+    expect(first.straightDockets[0].lines[0]).toMatchObject({
+      status: 'PENDING',
+      held: true,
+      heldAt,
+      heldById: 'staff-2',
+      heldByName: 'SAM CHEF',
+    })
+    // Untouched open dockets default to not held.
+    expect(first.dockets[0]).toMatchObject({ held: false, heldAt: null, heldByName: null })
+
+    // Holds are re-read after the cache like the line states.
+    mocks.loadDocketLineStates.mockResolvedValue(new Map())
+    mocks.loadDocketTicketHolds.mockResolvedValue(new Map())
+    advance(1_000)
+    const second = await loadKitchenDockets({ ...baseInput, now: () => nowMs })
+    expect(second.cached).toBe(true)
+    expect(mocks.loadDocketTicketHolds).toHaveBeenCalledTimes(2)
+    expect(second.straightDockets[0]).toMatchObject({ held: false, heldAt: null })
+    expect(second.straightDockets[0].lines[0]).toMatchObject({ held: false, heldAt: null })
   })
 
   it('keeps a completed straight ticket in straightDockets so the client can show it under DONE for undo (#415)', async () => {

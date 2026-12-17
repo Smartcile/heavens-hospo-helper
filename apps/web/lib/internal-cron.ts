@@ -260,9 +260,9 @@ async function tick(state: CronState) {
     try {
       const { pruneDocketLineStates } = await import('@/lib/docket-kvs.server')
       const result = await pruneDocketLineStates({ now })
-      if (result.pruned > 0) {
+      if (result.pruned + result.holdsPruned > 0) {
         console.log(
-          `[internal-cron] docket line state prune: ${result.pruned} stale row(s) soft-deleted (older than ${result.olderThanDays} days)`,
+          `[internal-cron] docket state prune: ${result.pruned} stale line state(s) and ${result.holdsPruned} ticket hold(s) soft-deleted (older than ${result.olderThanDays} days)`,
         )
       }
     } catch (e) {

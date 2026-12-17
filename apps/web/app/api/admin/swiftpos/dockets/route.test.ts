@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     staff: { findUnique: vi.fn(), findMany: vi.fn() },
     staffPermission: { findUnique: vi.fn() },
     swiftPosDocketLineState: { findMany: vi.fn() },
+    swiftPosDocketHold: { findMany: vi.fn() },
     menuItem: { findMany: vi.fn() },
   },
 }))
@@ -99,6 +100,7 @@ beforeEach(() => {
   })
   mocks.prisma.staff.findMany.mockResolvedValue([])
   mocks.prisma.swiftPosDocketLineState.findMany.mockResolvedValue([])
+  mocks.prisma.swiftPosDocketHold.findMany.mockResolvedValue([])
   mocks.prisma.menuItem.findMany.mockResolvedValue([])
   mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
     Promise.resolve(venue(where.id)),
@@ -450,6 +452,16 @@ describe('GET /api/admin/swiftpos/dockets dual feed + KVS (#396)', () => {
         status: 'READY',
         statusAt: new Date('2026-12-15T11:57:00.000Z'),
         statusById: 'staff-2',
+        heldAt: new Date('2026-12-15T11:58:00.000Z'),
+        heldById: 'staff-2',
+      },
+    ])
+    mocks.prisma.swiftPosDocketHold.findMany.mockResolvedValue([
+      {
+        source: 'STRAIGHT',
+        transactionId: '501',
+        heldAt: new Date('2026-12-15T11:58:30.000Z'),
+        heldById: 'staff-2',
       },
     ])
     mocks.prisma.staff.findMany.mockResolvedValue([
@@ -467,12 +479,20 @@ describe('GET /api/admin/swiftpos/dockets dual feed + KVS (#396)', () => {
       source: 'STRAIGHT',
       transactionKey: '501',
       tableNumber: 0,
+      held: true,
+      heldAt: '2026-12-15T11:58:30.000Z',
+      heldById: 'staff-2',
+      heldByName: 'JANE COOK',
     })
     expect(body.straightDockets[0].lines[0]).toMatchObject({
       lineKey: '1',
       status: 'READY',
       statusById: 'staff-2',
       statusByName: 'JANE COOK',
+      held: true,
+      heldAt: '2026-12-15T11:58:00.000Z',
+      heldById: 'staff-2',
+      heldByName: 'JANE COOK',
     })
     expect(body.straight).toMatchObject({
       available: true,

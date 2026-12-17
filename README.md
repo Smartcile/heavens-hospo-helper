@@ -873,10 +873,20 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   / ALL LINES windows, with ALL LINES capped to the last 24 h for paid
   receipts). Each dish can be moved COOK → READY → SERVED with who/when and a
   waiting age; state lives in HOSPO OPS only (nothing is posted back to
-  SwiftPOS). A straight ticket hides once every dish line is SERVED. Allergen
-  badges come from matching the local menu item by SwiftPOS code, and the pass
-  can be filtered by ALL/OPEN/DONE and station/print group. If the straight
-  sales feed is unavailable the open dockets still render with a clear
+  SwiftPOS). Lines are grouped into print-group (course) sections with a header
+  and dish count when a ticket has more than one group (raw print-group label),
+  and a heuristic `SPLIT HINT` flags two open tickets at the same table sharing
+  a print group. Instruction text is preserved verbatim and common patterns get
+  additive chips (plate counts, hold phrases, allergen names merged onto the
+  dish's allergen badges in warning style beside the gold local menu
+  allergens). The pass can be filtered by ALL/OPEN/DONE and STATION/print
+  group: the filter keeps any ticket with a line in that group and dims its
+  other-station lines with an `OTHER STATION` tag (`UNSTATIONED` for blank
+  groups). Dish rows have a `HOLD` button and ticket headers `HOLD ALL`
+  (HHH-local, independent of SwiftPOS; held lines dim, skip the waiting-age
+  alert and keep a held straight ticket visible). A straight ticket hides once
+  every dish line is SERVED and unheld. If the straight sales feed is
+  unavailable the open dockets still render with a clear
   `STRAIGHT SALES UNAVAILABLE` notice.
 
 ### IVVY (READ-ONLY)

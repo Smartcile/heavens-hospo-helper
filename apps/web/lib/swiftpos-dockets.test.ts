@@ -12,19 +12,29 @@ import {
   PAID_DOCKETS_MAX_PAGES,
   STRAIGHT_DOCKET_ALL_LINES_HOURS,
   STRAIGHT_DOCKET_LABEL,
+  annotateDocketInstructionLines,
   clampDocketRefreshSeconds,
   describeDocketsFreshness,
+  docketCourseSections,
+  docketDishInstructionAllergens,
   docketFreshness,
   docketLineKey,
+  docketLineMatchesStation,
   docketMatchesStation,
   docketSourceOf,
-  docketStations,
+  docketSplitHints,
   docketStateKey,
+  docketStationMatches,
+  docketStations,
+  docketTicketKey,
   docketTicketLabel,
   docketTransactionKey,
   docketWindow,
   formatDocketAge,
+  isDocketLineHeld,
+  isDocketLineWaitingTooLong,
   isDocketTicketDone,
+  isDocketTicketHeld,
   matchesDocketTicketFilter,
   normaliseDocketMinutes,
   normaliseWallClock,
@@ -39,6 +49,7 @@ import {
   summariseDockets,
   wallClockMinutes,
   wallClockNow,
+  type DocketLine,
   type KitchenDocket,
 } from '@/lib/swiftpos-dockets'
 
@@ -1157,5 +1168,247 @@ describe('paid receipt locationNumber (#443)', () => {
         lines: [{ description: 'Water', quantity: 1, salesInc: 3, lineCounter: 1 }],
       })?.locationNumber,
     ).toBeNull()
+  })
+})
+
+describe('KVS course sections, station filter, instructions, splits and holds (#464)', () => {
+  function line(overrides: Partial<DocketLine> = {}): DocketLine {
+    return {
+      detailId: 1,
+      addedAt: '2026-12-16 10:00:00',
+      inventoryCode: 'ITEM',
+      description: 'Item',
+      quantity: 1,
+      value: 10,
+      seat: null,
+      clerk: null,
+      printGroup: 'GRILL',
+      pluText: '',
+      system: false,
+      instruction: false,
+      ...overrides,
+    }
+  }
+
+  function ticket(
+    transactionId: number,
+    lines: DocketLine[],
+    overrides: Partial<KitchenDocket> = {},
+  ): KitchenDocket {
+    return {
+      transactionId,
+      transactionKey: String(transactionId),
+      source: 'OPEN_TABLE',
+      tableNumber: transactionId,
+      tableName: `Table ${transactionId}`,
+      booking: '',
+      covers: 2,
+      clerk: '7',
+      terminal: 'BAR',
+      opened: '2026-12-16 10:52:00',
+      lines,
+      ...overrides,
+    }
+  }
+
+  it('groups lines into ordered print-group sections, preserving vendor order and attaching instructions', () => {
+    const sections = docketCourseSections(
+      ticket(1, [
+        line({ detailId: 1, description: 'ENTREE', printGroup: 'Entrees' }),
+        line({ detailId: 2, description: 'NO SAUCE', instruction: true, printGroup: 'ENTREES' }),
+        line({ detailId: 3, description: 'MAIN', printGroup: 'Mains' }),
+        line({ detailId: 4, description: 'SIDE', printGroup: 'Entrees' }),
+      ]),
+    )
+    // First-seen print-group order; the Entrees section keeps vendor line order;
+    // the header label is the raw first-seen print-group text.
+    expect(sections.map((section) => [section.station, section.label, section.dishCount])).toEqual([
+      ['ENTREES', 'Entrees', 2],
+      ['MAINS', 'Mains', 1],
+    ])
+    expect(sections[0].lines.map((l) => l.description)).toEqual(['ENTREE', 'NO SAUCE', 'SIDE'])
+    expect(sections[1].lines.map((l) => [l.description, l.detailId])).toEqual([['MAIN', 3]])
+  })
+
+  it('attaches a blank-print-group instruction to the dish above and keeps a different print group apart', () => {
+    const blankInstruction = docketCourseSections(
+      ticket(1, [
+        line({ detailId: 1, description: 'STEAK', printGroup: 'GRILL' }),
+        line({ detailId: 2, description: 'NO SAUCE', instruction: true, printGroup: '  ' }),
+        line({ detailId: 3, description: 'BEER', printGroup: 'BAR' }),
+      ]),
+    )
+    expect(
+      blankInstruction.map((s) => [s.station, s.label, s.lines.map((l) => l.description)]),
+    ).toEqual([
+      ['GRILL', 'GRILL', ['STEAK', 'NO SAUCE']],
+      ['BAR', 'BAR', ['BEER']],
+    ])
+
+    const mismatched = docketCourseSections(
+      ticket(1, [
+        line({ detailId: 1, description: 'STEAK', printGroup: 'GRILL' }),
+        line({ detailId: 2, description: 'COFFEE', printGroup: 'CAFE' }),
+        line({ detailId: 3, description: 'GLUTEN', instruction: true, printGroup: 'GRILL' }),
+      ]),
+    )
+    // The instruction's print group (GRILL) differs from the dish above (CAFE):
+    // it joins its own existing print-group section, not the dish above.
+    expect(mismatched.map((s) => [s.station, s.lines.map((l) => l.description)])).toEqual([
+      ['GRILL', ['STEAK', 'GLUTEN']],
+      ['CAFE', ['COFFEE']],
+    ])
+  })
+
+  it('handles blank print groups, leading instructions, system rows, raw labels and empty tickets', () => {
+    expect(docketCourseSections(ticket(1, []))).toEqual([])
+    const sections = docketCourseSections(
+      ticket(1, [
+        line({ detailId: 1, description: 'COMMENTS', printGroup: '  ', system: true }),
+        line({ detailId: 2, description: '2 PLATES', instruction: true, printGroup: '' }),
+        line({ detailId: 3, description: 'BEER', printGroup: 'bar' }),
+        line({ detailId: 4, description: 'BAR NOTES', instruction: true, printGroup: 'bar' }),
+      ]),
+    )
+    expect(
+      sections.map((s) => [s.station, s.label, s.dishCount, s.lines.map((l) => l.description)]),
+    ).toEqual([
+      ['', '', 0, ['COMMENTS', '2 PLATES']],
+      ['BAR', 'bar', 1, ['BEER', 'BAR NOTES']],
+    ])
+    // One print group (even mixed case) is a single section so the UI hides headers.
+    expect(docketCourseSections(ticket(1, [line({ printGroup: 'grill' }), line({ detailId: 2, printGroup: 'GRILL' })]))).toHaveLength(1)
+  })
+
+  it('filters lines by station with UNSTATIONED (line-level filter)', () => {
+    const grill = line({ printGroup: 'GRILL' })
+    const blank = line({ printGroup: '  ' })
+    expect(docketTicketKey('STRAIGHT', '501')).toBe('STRAIGHT:501')
+    expect(docketLineMatchesStation(grill, DOCKET_ALL_STATIONS)).toBe(true)
+    expect(docketLineMatchesStation(grill, 'grill')).toBe(true)
+    expect(docketLineMatchesStation(grill, DOCKET_UNSTATIONED)).toBe(false)
+    expect(docketLineMatchesStation(blank, DOCKET_UNSTATIONED)).toBe(true)
+    expect(docketLineMatchesStation(blank, 'GRILL')).toBe(false)
+    expect(docketStationMatches('', DOCKET_UNSTATIONED)).toBe(true)
+    expect(docketStationMatches('BAR', 'bar')).toBe(true)
+    // A ticket is included when any dish matches; other-station dishes stay visible.
+    const mixed = ticket(1, [grill, line({ detailId: 2, printGroup: 'BAR', description: 'BEER' })])
+    expect(docketMatchesStation(mixed, 'GRILL')).toBe(true)
+    expect(docketMatchesStation(mixed, DOCKET_UNSTATIONED)).toBe(false)
+  })
+
+  it('detects print-group splits heuristically for the same table/booking sharing a print group', () => {
+    const a = ticket(9001, [line({ detailId: 1, printGroup: 'GRILL', description: 'STEAK' })], {
+      tableNumber: 12,
+      booking: 'SMITH',
+    })
+    const b = ticket(9002, [line({ detailId: 2, printGroup: 'GRILL', description: 'FISH' })], {
+      tableNumber: 12,
+      booking: 'SMITH',
+    })
+    const c = ticket(9003, [line({ detailId: 3, printGroup: 'GRILL', description: 'MAIN' })], {
+      tableNumber: 13,
+      booking: 'JONES',
+    })
+    const straight = ticket(501, [line({ detailId: 4, printGroup: 'GRILL' })], {
+      source: 'STRAIGHT',
+      tableNumber: 0,
+      booking: '',
+    })
+    const hints = docketSplitHints([a, b, c, straight])
+    expect(hints['OPEN_TABLE:9001']).toEqual({
+      groupKey: 'T:12',
+      label: 'SMITH',
+      ticketCount: 2,
+      sharedStations: ['GRILL'],
+    })
+    expect(hints['OPEN_TABLE:9002']).toEqual(hints['OPEN_TABLE:9001'])
+    expect(hints['OPEN_TABLE:9003']).toBeUndefined()
+    expect(hints['STRAIGHT:501']).toBeUndefined()
+
+    // Same table/booking without a shared print-group label is not a split hint.
+    const pairA = ticket(20, [line({ detailId: 1, printGroup: 'GRILL' })], { tableNumber: 20 })
+    const pairB = ticket(21, [line({ detailId: 2, printGroup: 'BAR' })], { tableNumber: 20 })
+    expect(docketSplitHints([pairA, pairB])).toEqual({})
+  })
+
+  it('annotates instruction lines with derived fields without touching raw text or dishes', () => {
+    const lines = annotateDocketInstructionLines([
+      line({ detailId: 1, description: 'STEAK', printGroup: 'GRILL' }),
+      line({ detailId: 2, description: '2 PLATES', instruction: true }),
+      line({ detailId: 3, description: 'WHOLE DOCKET ON HOLD', instruction: true }),
+      line({ detailId: 4, description: 'No ice', instruction: true }),
+      line({ detailId: 5, description: 'GLUTEN', instruction: true }),
+    ])
+    expect(lines[0].instructionKind).toBeUndefined()
+    expect(lines[0].description).toBe('STEAK')
+    expect(lines[1]).toMatchObject({
+      description: '2 PLATES',
+      instructionKind: 'PLATE_COUNT',
+      plateCount: 2,
+      instructionAllergens: [],
+    })
+    expect(lines[2]).toMatchObject({
+      description: 'WHOLE DOCKET ON HOLD',
+      instructionKind: 'HOLD',
+      instructionHoldScope: 'TICKET',
+    })
+    expect(lines[3]).toMatchObject({
+      description: 'No ice',
+      instructionKind: 'GENERIC',
+      plateCount: null,
+      instructionAllergens: [],
+    })
+    expect(lines[4]).toMatchObject({
+      description: 'GLUTEN',
+      instructionKind: 'ALLERGEN',
+      instructionAllergens: ['GLUTEN'],
+    })
+  })
+
+  it('collects the instruction allergens attached below each dish', () => {
+    const lines = annotateDocketInstructionLines([
+      line({ detailId: 1, description: 'STEAK' }),
+      line({ detailId: 2, description: 'GLUTEN', instruction: true }),
+      line({ detailId: 3, description: 'MILK / EGG', instruction: true }),
+      line({ detailId: 4, description: 'SALAD' }),
+      line({ detailId: 5, description: 'SESAME', instruction: true }),
+      line({ detailId: 6, description: 'COMMENTS', system: true }),
+      line({ detailId: 7, description: 'PEANUT', instruction: true }),
+    ])
+    expect(docketDishInstructionAllergens(lines)).toEqual({
+      0: ['GLUTEN', 'EGG', 'MILK'],
+      3: ['SESAME'],
+    })
+  })
+
+  it('derives line/ticket holds and excludes held lines from waiting-age alerts and straight completion', () => {
+    const oldIso = '2026-12-16T10:00:00.000Z'
+    const lateLine = line({ status: 'COOKING', statusAt: oldIso, printGroup: 'GRILL' })
+    const now = new Date('2026-12-16T10:30:00.000Z')
+    expect(isDocketLineWaitingTooLong(lateLine, now)).toBe(true)
+    expect(isDocketLineWaitingTooLong({ ...lateLine, held: true }, now)).toBe(false)
+    expect(isDocketLineWaitingTooLong(lateLine, now, true)).toBe(false)
+    // Instructions never alert, held or not.
+    expect(isDocketLineWaitingTooLong({ ...lateLine, instruction: true }, now)).toBe(false)
+
+    expect(isDocketLineHeld({ held: true })).toBe(true)
+    expect(isDocketLineHeld({ held: false })).toBe(false)
+    expect(isDocketTicketHeld({ lines: [line(), line({ held: true })] })).toBe(true)
+    expect(isDocketTicketHeld({ lines: [line()], held: true })).toBe(true)
+    expect(isDocketTicketHeld({ lines: [line()], held: false })).toBe(false)
+
+    const served = ticket(501, [line({ status: 'SERVED' })], {
+      source: 'STRAIGHT',
+      tableNumber: 0,
+    })
+    expect(shouldHideStraightDocket(served)).toBe(true)
+    expect(shouldHideStraightDocket({ ...served, held: true })).toBe(false)
+    expect(
+      shouldHideStraightDocket({
+        ...served,
+        lines: [line({ status: 'SERVED', held: true })],
+      }),
+    ).toBe(false)
   })
 })

@@ -748,6 +748,7 @@ model Venue {
   swiftPosIgnoredClerks   SwiftPosIgnoredClerk[]
   swiftPosSalesRuns       SwiftPosSalesRun[]
   swiftPosDocketLineStates SwiftPosDocketLineState[]
+  swiftPosDocketHolds     SwiftPosDocketHold[]
 }
 
 // One read-only iVvy connection per HHH venue (#233). HHH only ever reads
@@ -7368,6 +7369,10 @@ model SwiftPosDocketLineState {
   status        KitchenStatus @default(PENDING)
   statusAt      DateTime?
   statusById    String? // attribution only (a plain Staff id)
+  // HHH-local line hold (#464): independent of `status` — a hold can live on a
+  // PENDING-status row, and clearing the status never clears the hold.
+  heldAt        DateTime?
+  heldById      String? // attribution only (a plain Staff id)
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
   deletedAt     DateTime?
@@ -7377,5 +7382,26 @@ model SwiftPosDocketLineState {
   @@unique([venueId, source, transactionId, lineKey])
   @@index([venueId, source, transactionId])
   @@index([venueId, updatedAt])
+}
+
+// --- SWIFTPOS KVS TICKET HOLDS (#464) ---
+// HHH-local whole-ticket ("HOLD ALL") hold for a live SwiftDOSnet docket. Never
+// posted back to the POS. `transactionId` is the exact vendor id string; the
+// unique key spans soft-deleted rows, so holding a ticket again revives the row
+// in place and UNHOLD soft-deletes it.
+model SwiftPosDocketHold {
+  id            String    @id @default(uuid())
+  venueId       String
+  source        String // OPEN_TABLE | STRAIGHT
+  transactionId String
+  heldAt        DateTime  @default(now())
+  heldById      String? // attribution only (a plain Staff id)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@unique([venueId, source, transactionId])
 }
 
