@@ -9,6 +9,8 @@ const { prisma } = vi.hoisted(() => ({
     staffVenue: { updateMany: vi.fn(), findMany: vi.fn() },
     venueShareEvent: { create: vi.fn(), findMany: vi.fn() },
     weatherCache: { updateMany: vi.fn() },
+    staff: { findMany: vi.fn() },
+    notice: { create: vi.fn() },
   },
 }))
 
@@ -20,6 +22,7 @@ import {
   buildVenueShareSummary,
   liveProductSharesForVenue,
   loadPricedMenuItemsForVenue,
+  recordVenueShareEvent,
   resolveSharedIntegrationSource,
   validateProductShareTargets,
 } from './venue-sharing.server'
@@ -60,6 +63,8 @@ beforeEach(() => {
   prisma.venueShareEvent.create.mockResolvedValue({})
   prisma.venueShareEvent.findMany.mockResolvedValue([])
   prisma.weatherCache.updateMany.mockResolvedValue({ count: 1 })
+  prisma.staff.findMany.mockResolvedValue([])
+  prisma.notice.create.mockResolvedValue({})
 })
 
 describe('validateProductShareTargets', () => {
@@ -341,6 +346,91 @@ describe('buildVenueShareSummary', () => {
     // New scopes sort after the legacy five + SwiftPOS/LOCATION.
     const scopes = summary.outgoing.map((r) => r.scope)
     expect(scopes.indexOf('FTP')).toBeGreaterThan(scopes.indexOf('LOCATION'))
+  })
+
+  it('includes recent incoming cross-venue GRANT events from their own query (#455)', async () => {
+    prisma.venue.findMany.mockResolvedValue([venueRow({ id: 'v2', name: 'TWO' })])
+    prisma.venueShareEvent.findMany.mockImplementation(
+      async ({ where }: { where?: Record<string, unknown> }) => {
+        if (where?.targetVenueId === 'v1') {
+          return [
+            {
+              id: 'e2',
+              sourceVenueId: 'v2',
+              targetVenueId: 'v1',
+              scope: 'PRODUCTS',
+              action: 'GRANT',
+              itemCount: 3,
+              actorName: 'ADMIN',
+              createdAt: new Date('2026-12-10T12:00:00.000Z'),
+              sourceVenue: { name: 'TWO' },
+            },
+            {
+              id: 'e1',
+              sourceVenueId: 'v2',
+              targetVenueId: 'v1',
+              scope: 'PRODUCTS',
+              action: 'GRANT',
+              itemCount: 1,
+              actorName: null,
+              createdAt: new Date('2026-12-09T12:00:00.000Z'),
+              sourceVenue: { name: 'TWO' },
+            },
+          ]
+        }
+        return [
+          {
+            id: 'a1',
+            scope: 'PRODUCTS',
+            action: 'MUTE',
+            sourceVenueId: 'v2',
+            targetVenueId: 'v1',
+            itemCount: 1,
+            reason: null,
+            actorName: 'ADMIN',
+            createdAt: new Date('2026-12-11T12:00:00.000Z'),
+            sourceVenue: { name: 'TWO' },
+            targetVenue: { name: 'ONE' },
+          },
+        ]
+      },
+    )
+
+    const summary = await buildVenueShareSummary('v1')
+    expect(summary.incomingGrants).toEqual([
+      {
+        id: 'e2',
+        sourceVenueId: 'v2',
+        sourceVenueName: 'TWO',
+        scope: 'PRODUCTS',
+        itemCount: 3,
+        actorName: 'ADMIN',
+        createdAt: '2026-12-10T12:00:00.000Z',
+      },
+      {
+        id: 'e1',
+        sourceVenueId: 'v2',
+        sourceVenueName: 'TWO',
+        scope: 'PRODUCTS',
+        itemCount: 1,
+        actorName: null,
+        createdAt: '2026-12-09T12:00:00.000Z',
+      },
+    ])
+    expect(summary.audit).toHaveLength(1)
+    expect(prisma.venueShareEvent.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          targetVenueId: 'v1',
+          sourceVenueId: { not: 'v1' },
+          action: 'GRANT',
+          scope: { in: expect.arrayContaining(['STAFF', 'PRODUCTS', 'ROOMS', 'WOO', 'FTP']) },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+        include: { sourceVenue: { select: { name: true } } },
+      }),
+    )
   })
 
   it('reports deleted and inactive sources as SOURCE_DELETED / SOURCE_INACTIVE', async () => {
@@ -880,5 +970,139 @@ describe('resolveSharedIntegrationSource', () => {
     })
     expect(resolved.sourceVenueId).toBeNull()
     expect(resolved.shared).toBe(false)
+  })
+})
+
+describe('recordVenueShareEvent grant notices (#455)', () => {
+  const actor = {
+    user: { id: 'u1', name: 'ADMIN', role: 'ADMIN', venueId: 'v1', availableVenueIds: ['v1', 'v2'] },
+  }
+
+  it('creates a recipient-only INFO notice on the target venue for a cross-venue GRANT', async () => {
+    prisma.venue.findFirst.mockResolvedValue(venueRow({ id: 'v2', name: 'TWO' }))
+    prisma.staff.findMany.mockResolvedValue([{ id: 'a1' }, { id: 'a2' }, { id: 'u1' }])
+
+    await recordVenueShareEvent({
+      sourceVenueId: 'v2',
+      targetVenueId: 'v1',
+      scope: 'PRODUCTS',
+      action: 'GRANT',
+      itemCount: 3,
+      session: actor,
+    })
+
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledTimes(1)
+    expect(prisma.staff.findMany).toHaveBeenCalledTimes(1)
+    const staffWhere = prisma.staff.findMany.mock.calls[0][0].where
+    expect(staffWhere).toMatchObject({
+      venueId: 'v1',
+      deletedAt: null,
+      isActive: true,
+    })
+    expect(staffWhere.OR).toEqual([
+      { role: 'ADMIN' },
+      expect.objectContaining({
+        role: 'MANAGER',
+        restricted: false,
+        accessRoles: {
+          none: {
+            deletedAt: null,
+            role: { deletedAt: null, isActive: true },
+          },
+        },
+      }),
+    ])
+    expect(prisma.notice.create).toHaveBeenCalledTimes(1)
+    expect(prisma.notice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        venueId: 'v1',
+        departmentId: null,
+        title: 'TWO SHARED 3 PRODUCTS WITH YOU',
+        priority: 'INFO',
+        pinned: false,
+        requiresAck: false,
+        createdById: 'u1',
+        recipients: { create: [{ staffId: 'a1' }, { staffId: 'a2' }] },
+      }),
+    })
+  })
+
+  it('does not notify on REVOKE, MUTE, UNMUTE, self-scoped or MASTER events', async () => {
+    prisma.staff.findMany.mockResolvedValue([{ id: 'a1' }])
+    const cases = [
+      { sourceVenueId: 'v2', targetVenueId: 'v1', scope: 'PRODUCTS' as const, action: 'REVOKE' as const },
+      { sourceVenueId: 'v2', targetVenueId: 'v1', scope: 'PRODUCTS' as const, action: 'MUTE' as const },
+      { sourceVenueId: 'v2', targetVenueId: 'v1', scope: 'PRODUCTS' as const, action: 'UNMUTE' as const },
+      { sourceVenueId: 'v2', targetVenueId: 'v1', scope: 'PRODUCTS' as const, action: 'SCOPE' as const },
+      { sourceVenueId: 'v1', targetVenueId: 'v1', scope: 'PRODUCTS' as const, action: 'GRANT' as const },
+      { sourceVenueId: 'v1', targetVenueId: 'v1', scope: 'MASTER' as const, action: 'GRANT' as const },
+      { sourceVenueId: 'v2', targetVenueId: 'v1', scope: 'MASTER' as const, action: 'GRANT' as const },
+    ]
+    for (const c of cases) {
+      await recordVenueShareEvent({ ...c, itemCount: 1, session: actor })
+    }
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledTimes(cases.length)
+    expect(prisma.staff.findMany).not.toHaveBeenCalled()
+    expect(prisma.notice.create).not.toHaveBeenCalled()
+  })
+
+  it('skips the notice when there are no eligible recipients or only the actor', async () => {
+    prisma.venue.findFirst.mockResolvedValue(venueRow({ id: 'v2', name: 'TWO' }))
+    prisma.staff.findMany.mockResolvedValue([])
+    await recordVenueShareEvent({
+      sourceVenueId: 'v2',
+      targetVenueId: 'v1',
+      scope: 'ROOMS',
+      action: 'GRANT',
+      itemCount: 2,
+      session: actor,
+    })
+    expect(prisma.venueShareEvent.create).toHaveBeenCalledTimes(1)
+    expect(prisma.notice.create).not.toHaveBeenCalled()
+
+    prisma.staff.findMany.mockResolvedValue([{ id: 'u1' }])
+    await recordVenueShareEvent({
+      sourceVenueId: 'v2',
+      targetVenueId: 'v1',
+      scope: 'ROOMS',
+      action: 'GRANT',
+      itemCount: 2,
+      session: actor,
+    })
+    expect(prisma.notice.create).not.toHaveBeenCalled()
+  })
+
+  it('swallows notice failures so the share write still succeeds', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      prisma.venue.findFirst.mockResolvedValue(venueRow({ id: 'v2', name: 'TWO' }))
+      prisma.staff.findMany.mockResolvedValue([{ id: 'a1' }])
+      prisma.notice.create.mockRejectedValueOnce(new Error('notice boom'))
+      await expect(
+        recordVenueShareEvent({
+          sourceVenueId: 'v2',
+          targetVenueId: 'v1',
+          scope: 'STAFF',
+          action: 'GRANT',
+          itemCount: 1,
+          session: actor,
+        }),
+      ).resolves.toBeUndefined()
+
+      prisma.staff.findMany.mockRejectedValueOnce(new Error('staff lookup boom'))
+      await expect(
+        recordVenueShareEvent({
+          sourceVenueId: 'v2',
+          targetVenueId: 'v1',
+          scope: 'STAFF',
+          action: 'GRANT',
+          itemCount: 1,
+          session: actor,
+        }),
+      ).resolves.toBeUndefined()
+      expect(prisma.venueShareEvent.create).toHaveBeenCalledTimes(2)
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
