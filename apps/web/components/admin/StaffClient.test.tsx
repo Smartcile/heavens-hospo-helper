@@ -382,6 +382,89 @@ describe('StaffClient — custom staff order (#452)', () => {
   })
 })
 
+describe('StaffClient — duplicate staff email on create (#454)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows the 409 inline and opens the existing staff member from OPEN EXISTING STAFF', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/admin/staff' && init?.method === 'POST') {
+        return Promise.resolve({
+          ok: false,
+          json: async () => ({
+            error: 'That email belongs to an existing staff member — add the other venue under SHARED VENUES instead of creating a second account',
+            code: 'EMAIL_TAKEN',
+            existingStaff: { id: 's9', name: 'OTHER PERSON', venueId: 'v2', venueName: 'TWO' },
+          }),
+        } as Response)
+      }
+      if (url === '/api/admin/staff/s9') {
+        return jsonResponse({
+          id: 's9',
+          firstName: 'OTHER',
+          lastName: 'PERSON',
+          email: 'taken@example.com',
+          role: 'MANAGER',
+          workProfile: 'OPERATIONAL',
+          venueId: 'v2',
+          departmentId: null,
+          isActive: true,
+          hourlyRate: null,
+          payHidden: false,
+          canViewHiddenPay: true,
+          employmentType: null,
+          outcomeReasonPolicy: 'INHERIT',
+          minHoursPerWeek: null,
+          wantedHoursPerWeek: null,
+          targetHoursPerWeek: null,
+          taxCode: null,
+          kiwiSaverRate: null,
+          studentLoan: false,
+          swiftPosId: null,
+          employeeNumber: null,
+          myHrId: null,
+          loadedReportsId: null,
+          sections: [],
+          sectionWorkReviews: [],
+          positions: [],
+          staffVenues: [],
+          pinSet: false,
+        })
+      }
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([STAFF])
+      if (url.startsWith('/api/admin/venues')) {
+        return jsonResponse([{ id: 'v1', name: 'MAIN' }, { id: 'v2', name: 'TWO' }])
+      }
+      return jsonResponse([])
+    })
+
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('JANE SMITH')
+    fireEvent.click(screen.getByRole('button', { name: '+ NEW STAFF' }))
+
+    fireEvent.change(screen.getByDisplayValue('STAFF'), { target: { value: 'MANAGER' } })
+    fireEvent.change(screen.getByPlaceholderText('JANE'), { target: { value: 'NEW' } })
+    fireEvent.change(screen.getByPlaceholderText('SMITH'), { target: { value: 'HIRE' } })
+    fireEvent.change(screen.getByPlaceholderText('name@venue.com'), {
+      target: { value: 'taken@example.com' },
+    })
+    fireEvent.change(screen.getByPlaceholderText('••••••••'), { target: { value: 'supersecret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+
+    expect(await screen.findByText(/belongs to an existing staff member/)).toBeTruthy()
+    expect(screen.getByText('EXISTING STAFF: OTHER PERSON · TWO')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'OPEN EXISTING STAFF' }))
+    await screen.findByDisplayValue('OTHER')
+    expect(screen.getByText('EDIT STAFF')).toBeTruthy()
+    expect(screen.queryByText('NEW STAFF')).toBeNull()
+    // The admin lands on the existing record where SHARED VENUES adds the new venue.
+    expect(screen.getByText('SHARED VENUES (OPTIONAL)')).toBeTruthy()
+  })
+})
+
 describe('StaffClient — hidden pay (#453)', () => {
   afterEach(() => {
     vi.restoreAllMocks()

@@ -21,6 +21,7 @@ import {
 } from '@/lib/staff-profile'
 import { canViewHiddenPay } from '@/lib/pay-visibility.server'
 import { isPayHiddenFromViewer, stripStaffPayFields } from '@/lib/pay-visibility'
+import { isPrismaUniqueViolation, staffEmailClashBody } from '@/lib/staff-email'
 
 const STAFF_SELECT = {
   id: true,
@@ -283,45 +284,73 @@ export async function POST(req: NextRequest) {
 
   const normalisedEmail = email?.trim().toLowerCase() || null
   if (normalisedEmail) {
+    // #454: align the pre-check with the global unique index — soft-deleted
+    // rows keep blocking the email too (no `deletedAt: null` filter here).
     const clash = await prisma.staff.findFirst({
-      where: { email: normalisedEmail, deletedAt: null },
-      select: { id: true },
+      where: { email: normalisedEmail },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        venueId: true,
+        deletedAt: true,
+        venue: { select: { id: true, name: true } },
+      },
     })
     if (clash) {
-      return NextResponse.json({ error: 'That email is already in use' }, { status: 409 })
+      return NextResponse.json(
+        // MANAGER gets the generic message only — no cross-venue name leak.
+        staffEmailClashBody(clash, { includeExisting: session.user.role === 'ADMIN' }),
+        { status: 409 },
+      )
     }
   }
 
-  const staff = await prisma.staff.create({
-    data: {
-      firstName: String(firstName).toUpperCase().trim(),
-      lastName: String(lastName).toUpperCase().trim(),
-      pin: pin ? await bcrypt.hash(String(pin), 10) : null,
-      pinEncrypted: pin ? encryptSecret(String(pin)) : null,
-      email: normalisedEmail,
-      password: password ? await bcrypt.hash(String(password), 10) : null,
-      role: finalRole,
-      workProfile: finalWorkProfile,
-      venueId,
-      departmentId: departmentId ?? null,
-      hourlyRate: hourlyRate != null ? Number(hourlyRate) : null,
-      payHidden: finalPayHidden,
-      employmentType: employmentType || null,
-      outcomeReasonPolicy: outcomeReasonPolicy ?? 'INHERIT',
-      minHoursPerWeek: minHours.value,
-      wantedHoursPerWeek: wantedHours.value,
-      targetHoursPerWeek: targetHours.value,
-      swiftPosId: swiftPosId?.trim() || null,
-      employeeNumber: employeeNumber?.trim() || null,
-      myHrId: myHrId?.trim() || null,
-      loadedReportsId: loadedReportsId?.trim() || null,
-      sections: finalRole !== 'ADMIN' && Array.isArray(sectionIds) && sectionIds.length
-        ? { create: sectionIds.map((sectionId: string) => ({ sectionId })) }
-        : undefined,
-      positions: finalRole !== 'ADMIN' && positionRows.length ? { create: positionRows } : undefined,
-    },
-    select: STAFF_SELECT,
-  })
+  let staff
+  try {
+    staff = await prisma.staff.create({
+      data: {
+        firstName: String(firstName).toUpperCase().trim(),
+        lastName: String(lastName).toUpperCase().trim(),
+        pin: pin ? await bcrypt.hash(String(pin), 10) : null,
+        pinEncrypted: pin ? encryptSecret(String(pin)) : null,
+        email: normalisedEmail,
+        password: password ? await bcrypt.hash(String(password), 10) : null,
+        role: finalRole,
+        workProfile: finalWorkProfile,
+        venueId,
+        departmentId: departmentId ?? null,
+        hourlyRate: hourlyRate != null ? Number(hourlyRate) : null,
+        payHidden: finalPayHidden,
+        employmentType: employmentType || null,
+        outcomeReasonPolicy: outcomeReasonPolicy ?? 'INHERIT',
+        minHoursPerWeek: minHours.value,
+        wantedHoursPerWeek: wantedHours.value,
+        targetHoursPerWeek: targetHours.value,
+        swiftPosId: swiftPosId?.trim() || null,
+        employeeNumber: employeeNumber?.trim() || null,
+        myHrId: myHrId?.trim() || null,
+        loadedReportsId: loadedReportsId?.trim() || null,
+        sections: finalRole !== 'ADMIN' && Array.isArray(sectionIds) && sectionIds.length
+          ? { create: sectionIds.map((sectionId: string) => ({ sectionId })) }
+          : undefined,
+        positions: finalRole !== 'ADMIN' && positionRows.length ? { create: positionRows } : undefined,
+      },
+      select: STAFF_SELECT,
+    })
+  } catch (err) {
+    // #454: on Staff, `email` is the only unique scalar (id is a generated
+    // uuid), so a P2002 here is the email clash — e.g. a concurrent double
+    // submit or a legacy uppercase email that bypassed the pre-check. Nothing
+    // was written before the create threw, so no partial row exists.
+    if (isPrismaUniqueViolation(err)) {
+      return NextResponse.json(
+        staffEmailClashBody(null, { includeExisting: false }),
+        { status: 409 },
+      )
+    }
+    throw err
+  }
 
   // Sync additional venue assignments (already validated above).
   if (checkedVenueIds && checkedVenueIds.length > 0) {

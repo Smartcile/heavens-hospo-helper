@@ -243,6 +243,88 @@ describe('POST /api/admin/staff', () => {
     expect(res.status).toBe(403)
     expect(prisma.staff.create).not.toHaveBeenCalled()
   })
+
+  describe('email clashes (#454)', () => {
+    const clashRow = {
+      id: 's9',
+      firstName: 'OTHER',
+      lastName: 'PERSON',
+      venueId: 'v2',
+      deletedAt: null,
+      venue: { id: 'v2', name: 'TWO' },
+    }
+    const webCreateBody = {
+      firstName: 'Jane',
+      lastName: 'Smith',
+      venueId: 'v1',
+      role: 'MANAGER',
+      email: 'taken@example.com',
+      password: 'supersecret',
+    }
+
+    it('409s a live clash, skips create, and gives an ADMIN the existing staff metadata', async () => {
+      prisma.staff.findFirst.mockResolvedValue(clashRow)
+      const res = await POST(post(webCreateBody))
+      expect(res.status).toBe(409)
+      expect(prisma.staff.create).not.toHaveBeenCalled()
+      // Aligned with the DB constraint: soft-deleted rows are included too.
+      expect(prisma.staff.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { email: 'taken@example.com' } }),
+      )
+      const body = await res.json()
+      expect(body).toMatchObject({
+        code: 'EMAIL_TAKEN',
+        existingStaff: { id: 's9', name: 'OTHER PERSON', venueId: 'v2', venueName: 'TWO' },
+      })
+      expect(body.error).toContain('existing staff member')
+    })
+
+    it('returns only the generic message to a MANAGER (no cross-venue leak)', async () => {
+      getServerSession.mockResolvedValue(MANAGER)
+      prisma.staff.findFirst.mockResolvedValue(clashRow)
+      const res = await POST(
+        post(
+          { firstName: 'Jane', lastName: 'Smith', venueId: 'v1', role: 'STAFF', pin: '1234', email: 'taken@example.com' },
+          'admin-active-venue=v1',
+        ),
+      )
+      expect(res.status).toBe(409)
+      expect(prisma.staff.create).not.toHaveBeenCalled()
+      const body = await res.json()
+      expect(body.error).toContain('existing staff member')
+      expect(body.existingStaff).toBeUndefined()
+    })
+
+    it('409s a soft-deleted clash with EMAIL_TAKEN_DELETED and never leaks existingStaff', async () => {
+      prisma.staff.findFirst.mockResolvedValue({
+        ...clashRow,
+        firstName: 'OLD',
+        lastName: 'STAFF',
+        deletedAt: new Date('2026-01-01T00:00:00Z'),
+      })
+      const res = await POST(post(webCreateBody))
+      expect(res.status).toBe(409)
+      expect(prisma.staff.create).not.toHaveBeenCalled()
+      const body = await res.json()
+      expect(body).toMatchObject({ code: 'EMAIL_TAKEN_DELETED' })
+      expect(body.error).toContain('deleted staff member')
+      expect(body.existingStaff).toBeUndefined()
+    })
+
+    it('converts a P2002 race on create into a 409 instead of a 500', async () => {
+      prisma.staff.findFirst.mockResolvedValue(null)
+      prisma.staff.create.mockRejectedValueOnce(
+        Object.assign(new Error('Unique constraint failed on the fields: (`email`)'), { code: 'P2002' }),
+      )
+      const res = await POST(post({ ...webCreateBody, venueIds: ['v2'] }))
+      expect(res.status).toBe(409)
+      const body = await res.json()
+      expect(body).toMatchObject({ code: 'EMAIL_TAKEN' })
+      expect(body.error).toBeTruthy()
+      expect(body.existingStaff).toBeUndefined()
+      expect(syncStaffVenueAssignments).not.toHaveBeenCalled()
+    })
+  })
 })
 
 describe('GET /api/admin/staff', () => {
