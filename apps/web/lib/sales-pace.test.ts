@@ -7,6 +7,7 @@ import {
   monthToDateCaption,
   parseHourBucket,
   parseSalesPacePayload,
+  summariseFutureHours,
   tradingDayElapsedFraction,
 } from './sales-pace'
 
@@ -307,6 +308,75 @@ describe('buildHourlySalesSeries', () => {
     expect(parseHourBucket('-1')).toBeNull()
     expect(parseHourBucket('abc')).toBeNull()
     expect(parseHourBucket(null)).toBeNull()
+  })
+
+  it('flags only hours after currentHour as future, and none when currentHour is null', () => {
+    const series = buildHourlySalesSeries([], { currentHour: 11 })
+    expect(series.filter((b) => b.isFuture).map((b) => b.hour)).toEqual([
+      12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+    ])
+    expect(series[11].isCurrent).toBe(true)
+    expect(series[11].isFuture).toBe(false)
+
+    const midnight = buildHourlySalesSeries([], { currentHour: 0 })
+    expect(midnight[0].isFuture).toBe(false)
+    expect(midnight[1].isFuture).toBe(true)
+    expect(midnight.filter((b) => b.isFuture)).toHaveLength(23)
+
+    const late = buildHourlySalesSeries([], { currentHour: 23 })
+    expect(late.some((b) => b.isFuture)).toBe(false)
+
+    const open = buildHourlySalesSeries([], { currentHour: null })
+    expect(open.some((b) => b.isFuture)).toBe(false)
+    const absent = buildHourlySalesSeries([])
+    expect(absent.some((b) => b.isFuture)).toBe(false)
+  })
+})
+
+describe('summariseFutureHours', () => {
+  it('lists non-zero future buckets in order with gross and receipts totals', () => {
+    const series = buildHourlySalesSeries(
+      [
+        { key: '9', label: '09', gross: 100, net: 87, receipts: 2, qty: 3 },
+        { key: '12', label: '12', gross: 50, net: 43, receipts: 1, qty: 1 },
+        { key: '16', label: '16', gross: 80.25, net: 70, receipts: 2, qty: 4 },
+        { key: '18', label: '18', gross: 20, net: 17, receipts: 1, qty: 1 },
+      ],
+      { currentHour: 11 },
+    )
+    const summary = summariseFutureHours(series)
+    expect(summary.hours).toEqual([
+      { hour: 12, label: '12', gross: 50, receipts: 1 },
+      { hour: 16, label: '16', gross: 80.25, receipts: 2 },
+      { hour: 18, label: '18', gross: 20, receipts: 1 },
+    ])
+    expect(summary.gross).toBe(150.25)
+    expect(summary.receipts).toBe(4)
+  })
+
+  it('ignores zero-valued future rows and elapsed hours', () => {
+    const series = buildHourlySalesSeries(
+      [
+        { key: '6', label: '06', gross: 90, net: 78, receipts: 3, qty: 3 },
+        { key: '12', label: '12', gross: 300, net: 260, receipts: 5, qty: 8 },
+      ],
+      { currentHour: 11 },
+    )
+    const summary = summariseFutureHours(series)
+    expect(summary.hours).toEqual([{ hour: 12, label: '12', gross: 300, receipts: 5 }])
+    expect(summary.gross).toBe(300)
+    expect(summary.receipts).toBe(5)
+
+    const noFuture = summariseFutureHours(buildHourlySalesSeries([], { currentHour: null }))
+    expect(noFuture).toEqual({ hours: [], gross: 0, receipts: 0 })
+
+    const zeroFuture = summariseFutureHours(
+      buildHourlySalesSeries(
+        [{ key: '20', label: '20', gross: 0, net: 0, receipts: 0, qty: 0 }],
+        { currentHour: 11 },
+      ),
+    )
+    expect(zeroFuture).toEqual({ hours: [], gross: 0, receipts: 0 })
   })
 })
 

@@ -27,6 +27,8 @@ import {
   computeBudgetAchievement,
   computeSalesPace,
   monthToDateCaption,
+  summariseFutureHours,
+  type SalesFutureHourSummary,
   type SalesPaceStatus,
 } from '@/lib/sales-pace'
 import {
@@ -36,6 +38,8 @@ import {
 } from '@/lib/swiftpos-sales-summary'
 
 const SETTINGS_HREF = '/admin/settings?tab=swiftpos'
+/** Max future-hour buckets named individually in the out-of-elapsed note (#496). */
+const FUTURE_HOURS_SHOWN = 4
 
 function money(value: number | null | undefined): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
@@ -164,6 +168,25 @@ function achievementPercentLabel(achievedPercent: number | null | undefined): st
   return `${achievedPercent.toFixed(1)}%`
 }
 
+/**
+ * Amber note for non-zero future-hour buckets (#496). The vendor buckets by
+ * sold time while its range filter is receipt time, so date-only bounds can
+ * return sales for hours after the venue clock; those rows are not charted but
+ * the money stays in today's gross and is named here (never silently dropped).
+ */
+function futureHoursNote(
+  summary: SalesFutureHourSummary,
+  currentHour: number | null,
+): string | null {
+  if (currentHour === null || summary.hours.length === 0) return null
+  const cutoff = String(currentHour).padStart(2, '0')
+  const shown = summary.hours.slice(0, FUTURE_HOURS_SHOWN)
+  const extra = summary.hours.length - shown.length
+  const list = shown.map((bucket) => `${bucket.label}:00 ${money(bucket.gross)}`).join(' · ')
+  const more = extra > 0 ? ` · +${extra} MORE` : ''
+  return `POS RETURNED SALES FOR HOURS AFTER ${cutoff}:00 (${list}${more}) — NOT CHARTED; LINES SOLD EARLIER AND RECEIPTED TODAY. ${money(summary.gross)} REMAINS IN TODAY'S GROSS.`
+}
+
 export function SalesPaceWidget({
   result,
   error,
@@ -255,7 +278,12 @@ export function SalesPaceWidget({
   const hourly = pace
     ? buildHourlySalesSeries(pace.hourly, { currentHour: pace.currentHour })
     : []
-  const maxHourlyGross = hourly.reduce((max, bucket) => Math.max(max, bucket.gross), 0)
+  // Scale to charted (elapsed) hours only; future-hour buckets never draw (#496).
+  const maxHourlyGross = hourly.reduce(
+    (max, bucket) => (bucket.isFuture ? max : Math.max(max, bucket.gross)),
+    0,
+  )
+  const futureNote = futureHoursNote(summariseFutureHours(hourly), pace?.currentHour ?? null)
   const paceResult =
     pace && pace.budgetAccess && pace.budget
       ? computeSalesPace({
@@ -547,12 +575,14 @@ export function SalesPaceWidget({
               >
                 {hourly.map((bucket) => {
                   const height = maxHourlyGross > 0 ? (bucket.gross / maxHourlyGross) * 44 : 0
-                  const drawnHeight = bucket.gross > 0 ? Math.max(1, height) : 0
+                  const drawnHeight =
+                    !bucket.isFuture && bucket.gross > 0 ? Math.max(1, height) : 0
                   return (
                     <rect
                       key={bucket.hour}
                       data-hour={bucket.hour}
                       data-current={bucket.isCurrent ? 'true' : 'false'}
+                      data-future={bucket.isFuture ? 'true' : 'false'}
                       x={bucket.hour * 10 + 1}
                       y={46 - drawnHeight}
                       width={8}
@@ -572,6 +602,11 @@ export function SalesPaceWidget({
                 <span>18:00</span>
                 <span>23:00</span>
               </div>
+              {futureNote && (
+                <p role="note" className="font-mono text-2xs uppercase text-warning">
+                  {futureNote}
+                </p>
+              )}
             </>
           )}
           {pace.hourTruncated && (
