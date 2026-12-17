@@ -625,6 +625,8 @@ model Venue {
 
   departments         Department[]
   staff               Staff[]
+  // Permanent staff purge audit (#485). No FK to Staff — the row is gone.
+  staffPurgeEvents    StaffPurgeEvent[]
   tasks               Task[]
   qrCodes             QRCode[]
   budgetPeriods       BudgetPeriod[]
@@ -814,6 +816,32 @@ model IvvyBeo {
 
   @@unique([venueId, ivvyBeoId])
   @@index([venueId, ivvyBookingId])
+}
+
+// Audit row for a permanent staff purge (#485). Written in the same
+// transaction as the hard delete; no FK to Staff (the row is gone), venue
+// relation only. A purge is blocked while ANY Staff FK record exists except
+// the cascade membership rows listed here — StaffSection, StaffPosition and
+// StaffVenue are removed by `onDelete: Cascade` and their counts are captured
+// in `removed`. A future Staff FK added to the schema must be reviewed here.
+model StaffPurgeEvent {
+  id         String    @id @default(uuid())
+  venueId    String
+  staffId    String
+  staffName  String
+  staffEmail String?
+  staffRole  String
+  actorId    String
+  actorName  String
+  removed    Json?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  deletedAt  DateTime?
+
+  venue Venue @relation(fields: [venueId], references: [id])
+
+  @@index([venueId, createdAt])
+  @@index([staffId])
 }
 
 model Department {

@@ -542,3 +542,194 @@ describe('StaffClient — hidden pay (#453)', () => {
     })
   })
 })
+
+describe('StaffClient — SHOW DELETED restore / permanent delete (#485)', () => {
+  const DELETED_OWN = {
+    ...STAFF,
+    id: 'd1',
+    firstName: 'OLD',
+    lastName: 'OWNER',
+    isActive: false,
+    deletedAt: '2026-12-01T00:00:00.000Z',
+  }
+  const DELETED_SHARED = {
+    ...DELETED_OWN,
+    id: 'd2',
+    firstName: 'SHARED',
+    lastName: 'GONE',
+    venueId: 'v2',
+    venue: { id: 'v2', name: 'HOME VENUE' },
+    shared: true,
+    homeVenueId: 'v2',
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function venueResponses(url: string) {
+    if (url.startsWith('/api/admin/venues')) {
+      return jsonResponse([{ id: 'v1', name: 'MAIN' }, { id: 'v2', name: 'HOME VENUE' }])
+    }
+    if (url.startsWith('/api/admin/positions')) return jsonResponse([])
+    return jsonResponse([])
+  }
+
+  it('SHOW DELETED fetches deleted staff and renders the panel; a manager gets RESTORE only, with shared rows read-only', async () => {
+    const urls: string[] = []
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      urls.push(url)
+      if (url === '/api/admin/staff?deleted=1') return jsonResponse([DELETED_OWN, DELETED_SHARED])
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([STAFF])
+      return venueResponses(url)
+    })
+
+    render(<StaffClient role="MANAGER" sessionVenueId="v1" />)
+    await screen.findByText('JANE SMITH')
+    fireEvent.click(screen.getByRole('button', { name: 'SHOW DELETED' }))
+
+    expect(await screen.findByText('DELETED STAFF')).toBeTruthy()
+    expect(await screen.findByText('OLD OWNER')).toBeTruthy()
+    expect(screen.getByText('SHARED GONE')).toBeTruthy()
+    expect(urls).toContain('/api/admin/staff?deleted=1')
+    expect(screen.getAllByText('DELETED')).toHaveLength(2)
+    expect(screen.getAllByText('DELETED 01-12-2026')).toHaveLength(2)
+    expect(screen.getByText('SHARED · HOME VENUE')).toBeTruthy()
+    // Own deleted row has RESTORE; shared deleted row is read-only.
+    expect(screen.getAllByRole('button', { name: 'RESTORE' })).toHaveLength(1)
+    expect(screen.getByText('RESTORE AT HOME VENUE')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'PERMANENT DELETE' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'HIDE DELETED' })).toBeTruthy()
+  })
+
+  it('ADMIN sees RESTORE and PERMANENT DELETE on a deleted row', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/admin/staff?venueId=v1&deleted=1') return jsonResponse([DELETED_OWN])
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([STAFF])
+      return venueResponses(url)
+    })
+
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('JANE SMITH')
+    fireEvent.click(screen.getByRole('button', { name: 'SHOW DELETED' }))
+    await screen.findByText('OLD OWNER')
+
+    expect(screen.getByRole('button', { name: 'RESTORE' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'PERMANENT DELETE' })).toBeTruthy()
+  })
+
+  it('RESTORE confirms, POSTs to the restore route and reloads active + deleted lists', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const calls: { url: string; method: string }[] = []
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      calls.push({ url, method: init?.method ?? 'GET' })
+      if (url === '/api/admin/staff?deleted=1') return jsonResponse([DELETED_OWN])
+      if (url === '/api/admin/staff/d1/restore' && init?.method === 'POST') return jsonResponse({ ok: true })
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([STAFF])
+      return venueResponses(url)
+    })
+
+    render(<StaffClient role="MANAGER" sessionVenueId="v1" />)
+    await screen.findByText('JANE SMITH')
+    fireEvent.click(screen.getByRole('button', { name: 'SHOW DELETED' }))
+    await screen.findByText('OLD OWNER')
+    fireEvent.click(screen.getByRole('button', { name: 'RESTORE' }))
+
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === '/api/admin/staff/d1/restore' && c.method === 'POST')).toBe(true)
+    })
+    expect(confirmSpy).toHaveBeenCalledWith('RESTORE OLD OWNER AS INACTIVE?')
+    await waitFor(() => {
+      expect(calls.filter((c) => c.url === '/api/admin/staff?deleted=1').length).toBeGreaterThanOrEqual(2)
+      expect(calls.filter((c) => c.url === '/api/admin/staff').length).toBeGreaterThanOrEqual(2)
+    })
+  })
+
+  it('PERMANENT DELETE opens a warning modal naming the person, CANCEL closes without a request, confirm calls DELETE ?permanent=1', async () => {
+    const calls: { url: string; method: string }[] = []
+    let purged = false
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      calls.push({ url, method: init?.method ?? 'GET' })
+      if (url === '/api/admin/staff?venueId=v1&deleted=1') return jsonResponse(purged ? [] : [DELETED_OWN])
+      if (url === '/api/admin/staff/d1?permanent=1' && init?.method === 'DELETE') {
+        purged = true
+        return jsonResponse({ ok: true })
+      }
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([STAFF])
+      return venueResponses(url)
+    })
+
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('JANE SMITH')
+    fireEvent.click(screen.getByRole('button', { name: 'SHOW DELETED' }))
+    await screen.findByText('OLD OWNER')
+    fireEvent.click(screen.getByRole('button', { name: 'PERMANENT DELETE' }))
+
+    expect(await screen.findByText('PERMANENTLY DELETE STAFF')).toBeTruthy()
+    expect(screen.getByText(/THIS PERMANENTLY DELETES OLD OWNER\. IT CANNOT BE UNDONE\./)).toBeTruthy()
+    expect(screen.getByText(/THEIR EMAIL BECOMES AVAILABLE AGAIN/)).toBeTruthy()
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'CANCEL' }))
+    expect(screen.queryByText('PERMANENTLY DELETE STAFF')).toBeNull()
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'PERMANENT DELETE' }))
+    await screen.findByText('PERMANENTLY DELETE STAFF')
+    const confirmButtons = screen.getAllByRole('button', { name: 'PERMANENT DELETE' })
+    fireEvent.click(confirmButtons[confirmButtons.length - 1])
+
+    await waitFor(() => {
+      expect(calls.some((c) => c.url === '/api/admin/staff/d1?permanent=1' && c.method === 'DELETE')).toBe(true)
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('PERMANENTLY DELETE STAFF')).toBeNull()
+    })
+  })
+
+  it('a 409 with blockers opens InUseBlockersModal with the labelled references', async () => {
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/admin/staff/d1?permanent=1' && init?.method === 'DELETE') {
+        return Promise.resolve({
+          ok: false,
+          status: 409,
+          json: async () => ({
+            error: 'IN USE',
+            blockers: [
+              { kind: 'SHIFTS', count: 2, label: 'Has 2 shift records', href: '/admin/team?tab=roster' },
+              { kind: 'CLOCKS', count: 1, label: 'Has 1 clock session', href: '/admin/team?tab=clocks' },
+            ],
+          }),
+        } as Response)
+      }
+      if (url === '/api/admin/staff?venueId=v1&deleted=1') return jsonResponse([DELETED_OWN])
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([STAFF])
+      return venueResponses(url)
+    })
+
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('JANE SMITH')
+    fireEvent.click(screen.getByRole('button', { name: 'SHOW DELETED' }))
+    await screen.findByText('OLD OWNER')
+    fireEvent.click(screen.getByRole('button', { name: 'PERMANENT DELETE' }))
+    await screen.findByText('PERMANENTLY DELETE STAFF')
+    const confirmButtons = screen.getAllByRole('button', { name: 'PERMANENT DELETE' })
+    fireEvent.click(confirmButtons[confirmButtons.length - 1])
+
+    expect(await screen.findByText('STAFF IS STILL IN USE')).toBeTruthy()
+    expect(screen.getByText('Has 2 shift records')).toBeTruthy()
+    expect(screen.getByText('Has 1 clock session')).toBeTruthy()
+    expect(screen.getByText(/still has history \(3 records\)/)).toBeTruthy()
+    expect(screen.queryByText('PERMANENTLY DELETE STAFF')).toBeNull()
+    const links = screen.getAllByText('OPEN →')
+    expect(links.map((el) => el.closest('a')?.getAttribute('href'))).toEqual([
+      '/admin/team?tab=roster',
+      '/admin/team?tab=clocks',
+    ])
+  })
+})

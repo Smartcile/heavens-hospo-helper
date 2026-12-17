@@ -9,7 +9,10 @@ import { dismissPendingSectionWorkForGrant } from '@/lib/section-work.server'
 import { parseHourTarget } from '@/lib/roster-hours'
 import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 import { encryptSecret } from '@/lib/secret-encryption.server'
-import { validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
+import { validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds } from '@/lib/staff-venues.server'
+import { staffScopeWhere } from '@/lib/staff-scope.server'
+import { findStaffBlockers } from '@/lib/staff-usage.server'
+import { STAFF_IN_USE_ERROR } from '@/lib/staff-usage'
 import { normaliseWorkProfile, validateStaffProfileChange } from '@/lib/staff-profile'
 import { canViewHiddenPay } from '@/lib/pay-visibility.server'
 import { isPayHiddenFromViewer, stripStaffPayFields } from '@/lib/pay-visibility'
@@ -19,22 +22,12 @@ interface Params {
   params: { id: string }
 }
 
-type SessionLike = Parameters<typeof getAccessibleVenueIds>[0]
-
-/**
- * A staff member is inside the session's scope when their home venue OR one of
- * their shared venue assignments is a venue the session can access (#317) —
- * the same rule the ADMIN PIN reveal uses.
- */
-function staffScopeWhere(
-  session: SessionLike,
-  sourceVenueIds: string[],
-): Record<string, unknown> {
-  const accessible = getAccessibleVenueIds(session)
-  return {
-    deletedAt: null,
-    ...staffVenueAccessWhere(accessible, sourceVenueIds),
-  }
+function isPrismaForeignKeyViolation(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === 'P2003'
+  )
 }
 
 export async function GET(_req: NextRequest, { params }: Params) {
@@ -449,6 +442,59 @@ export async function DELETE(req: NextRequest, { params }: Params) {
   if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const denied = await guardAccess(session, req, 'team.staff.delete')
   if (denied) return denied
+
+  // #485: permanent delete is a deliberate hard-delete exception — ADMIN only,
+  // only for an already soft-deleted row, and refused while history exists.
+  if (req.nextUrl.searchParams.get('permanent') === '1') {
+    if (session.user.role !== 'ADMIN') {
+      return NextResponse.json({ error: 'ONLY AN ADMIN CAN PERMANENTLY DELETE STAFF' }, { status: 403 })
+    }
+    const sourceVenueIds = await staffShareSourceVenueIds()
+    const target = await prisma.staff.findFirst({
+      where: { id: params.id, ...staffScopeWhere(session, sourceVenueIds, { includeDeleted: true }) },
+      select: { id: true, firstName: true, lastName: true, email: true, role: true, venueId: true, deletedAt: true },
+    })
+    if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    if (!target.deletedAt) {
+      return NextResponse.json({ error: 'SOFT-DELETE THIS STAFF MEMBER FIRST' }, { status: 409 })
+    }
+
+    const blockers = await findStaffBlockers(params.id)
+    if (blockers.length > 0) {
+      return NextResponse.json({ error: STAFF_IN_USE_ERROR, blockers }, { status: 409 })
+    }
+
+    const actorName = session.user.name || session.user.email || session.user.id
+    try {
+      await prisma.$transaction(async (tx) => {
+        const [staffSections, staffPositions, staffVenues] = await Promise.all([
+          tx.staffSection.count({ where: { staffId: params.id } }),
+          tx.staffPosition.count({ where: { staffId: params.id } }),
+          tx.staffVenue.count({ where: { staffId: params.id } }),
+        ])
+        await tx.staff.delete({ where: { id: params.id } })
+        await tx.staffPurgeEvent.create({
+          data: {
+            venueId: target.venueId,
+            staffId: target.id,
+            staffName: `${target.firstName} ${target.lastName}`.trim(),
+            staffEmail: target.email,
+            staffRole: target.role,
+            actorId: session.user.id,
+            actorName,
+            removed: { staffSections, staffPositions, staffVenues },
+          },
+        })
+      })
+    } catch (err) {
+      // A referenced row added between the check and delete still blocks.
+      if (isPrismaForeignKeyViolation(err)) {
+        return NextResponse.json({ error: STAFF_IN_USE_ERROR, blockers: [] }, { status: 409 })
+      }
+      throw err
+    }
+    return NextResponse.json({ ok: true })
+  }
 
   const sourceVenueIds = await staffShareSourceVenueIds()
   const target = await prisma.staff.findFirst({
