@@ -29,6 +29,7 @@ import { serializeVenueForAdmin } from '@/lib/venue-admin-serialization.server'
 import { parseLicenceNotificationEmail } from '@/lib/licence-email'
 import { parseAlcoholVenueSettings } from '@/lib/alcohol-settings'
 import { parseVenueLocationIdsInput } from '@/lib/swiftpos-location-filter'
+import { parseMasterGroupLocationMapInput } from '@/lib/swiftpos-master-groups'
 import { parseTemperaturePickerSetting } from '@/lib/food-safety-temperature'
 
 interface Params {
@@ -88,6 +89,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     swiftPosTradingDayStart,
     swiftPosSalesPullTime,
     swiftPosLocationIds,
+    swiftPosMasterGroupLocationMap,
     externalRefreshMinutes,
     availabilityLockDays,
     availabilityCutoff,
@@ -448,6 +450,18 @@ export async function PUT(req: NextRequest, { params }: Params) {
     const parsed = parseVenueLocationIdsInput(swiftPosLocationIds)
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
     data.swiftPosLocationIds = parsed.ids
+  }
+  // SwiftPOS master-group → venue location attribution map (#482) — CONSUMER-
+  // scoped like swiftPosLocationIds (never written to a shared SwiftPOS
+  // source). Validated strictly: a bad shape, blank key or group mapped to more
+  // than one location is a 422, never silently dropped. Null / {} clears.
+  if (swiftPosMasterGroupLocationMap !== undefined) {
+    const parsed = parseMasterGroupLocationMapInput(swiftPosMasterGroupLocationMap)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 422 })
+    data.swiftPosMasterGroupLocationMap =
+      Object.keys(parsed.map).length === 0
+        ? Prisma.DbNull
+        : (parsed.map as unknown as Prisma.InputJsonValue)
   }
   if (swiftPosInvalidateCheck) {
     swiftPosData.swiftPosLastCheckAt = null

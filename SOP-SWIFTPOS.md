@@ -1105,6 +1105,50 @@ refresh.
   list the rendering is unchanged; with a configured list the `SALES TODAY — BY
   LOCATION` rows/totals stay limited to those locations (see above).
 
+### Master group attribution — Phase 1 storage + editor (#482)
+
+SwiftPOS master groups (`MasterProductGroupTable.MasterGroup` /
+`MasterGroupDescription`) are the real ownership boundary, not the POS
+`Location_Number`. **Phase 1 ships the mapping editor + storage only — sales
+counts do not change yet.** Counting switches over when the SwiftDOSnet
+companion adds attributed-location support to `/api/analytics/sales`; covers,
+clocks, dockets and the scheduled sales pull stay POS-location/venue-wide.
+
+- **Schema:** additive `Venue.swiftPosMasterGroupLocationMap Json?` —
+  `{ "<locationId>": ["<masterGroupKey>", ...] }`; null / empty = today's
+  behaviour. Consumer-scoped like `swiftPosLocationIds` (stays on the consuming
+  venue even when SwiftPOS is shared; never written to the shared source).
+  Deploy: `prisma db push` only, no backfill.
+- **Key identity:** numeric `MasterGroup` id as text when present, else the
+  uppercased master-group name (mirrors `clerkGroupKey`); one master group may
+  belong to at most one location. Products with no master group (`(unassigned)`)
+  cannot be mapped and fall back to the receipt's POS location.
+- **Write:** `PUT /api/admin/venues/[id]` accepts
+  `swiftPosMasterGroupLocationMap` — strict 422 on a bad shape, invalid location
+  id (1–32767), blank key or a group mapped to more than one location; values
+  are deduped/sorted; `null` / `{}` clears.
+- **Options:** `GET /api/admin/swiftpos/master-groups` (session +
+  `ops.inventory.view`, venue-scoped, identity guard) returns distinct
+  `{ key, name }` master groups from the cached paged `/api/products` read
+  (~5 min per venue + connection fingerprint, `?refresh=1` bypass). Fails soft
+  with `state: NOT_CONFIGURED | AUTH_FAILED | ERROR` and an error message —
+  never a fake OK list. If the list is unavailable saved keys still render (as
+  `UNKNOWN MASTER GROUP`).
+- **Editor:** Settings → SWIFT POS → SALES → **MASTER GROUP ATTRIBUTION**
+  beneath VENUE LOCATIONS — one row per configured location (fallback: numeric
+  lookup locations) plus saved rows for locations removed from the config
+  (`LOCATION n`, NOT SELECTED); add/remove chips and **SAVE MASTER GROUP
+  ATTRIBUTION**. Copy states it applies to dashboard sales attribution only,
+  needs the matching SwiftDOSnet build, and that covers/clocks/dockets stay
+  POS-location.
+- **Pure brain:** `lib/swiftpos-master-groups.ts` — map normalise/validate,
+  key/label/option helpers, editor row builder, reverse lookup and the tested
+  attribution planner (`planMasterGroupAttribution`: mapped groups move to the
+  owning location, unmapped/no-group rows fall back to the POS location, a
+  mixed-group receipt is counted in each bucket (matches grouped SQL), and
+  partial/truncated/complete flags propagate). Renamed groups keep their id
+  key; removed keys stay saved and render `UNKNOWN MASTER GROUP`.
+
 ---
 
 ## 7 · HHH setup

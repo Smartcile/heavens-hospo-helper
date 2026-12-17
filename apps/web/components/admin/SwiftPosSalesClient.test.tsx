@@ -78,9 +78,24 @@ function mockFetch(options: {
   runsPost?: unknown
   runsPostOk?: boolean
   runsPostStatus?: number
+  masterGroups?: unknown
+  masterGroupsOk?: boolean
+  masterGroupsStatus?: number
 } = {}) {
   return vi.fn((url: string, init?: RequestInit) => {
     const u = String(url)
+    if (u.startsWith('/api/admin/swiftpos/master-groups')) {
+      return healthResponse(
+        options.masterGroups ?? {
+          venueId: 'v1',
+          state: 'NOT_CONFIGURED',
+          groups: [],
+          error: 'SWIFT POS NOT CONNECTED',
+        },
+        options.masterGroupsOk ?? true,
+        options.masterGroupsStatus ?? 200,
+      )
+    }
     if (u.startsWith('/api/admin/swiftpos/health')) {
       if (init?.method === 'POST') {
         const next = options.postResponses?.length ? options.postResponses.shift() : undefined
@@ -1498,6 +1513,141 @@ describe('SwiftPosSalesClient', () => {
       })
     })
     await waitFor(() => expect(screen.getByText('2 CONFIGURED')).toBeTruthy())
+  })
+
+  it('loads and saves the master-group → venue location attribution map (#482)', async () => {
+    const fetchMock = useFetch({
+      health: { snapshot: snapshot('OK') },
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosLocationIds: ['1', '2'],
+          swiftPosMasterGroupLocationMap: { '1': ['10'] },
+        },
+      ],
+      masterGroups: {
+        venueId: 'v1',
+        state: 'OK',
+        groups: [
+          { key: '10', name: 'Food' },
+          { key: '11', name: 'Coffee' },
+        ],
+        truncated: false,
+      },
+      putResponses: [
+        { id: 'v1', swiftPosMasterGroupLocationMap: { '1': ['10'], '2': ['11'] } },
+      ],
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() => expect(screen.getByText('MASTER GROUP ATTRIBUTION')).toBeTruthy())
+    // Saved chip on location 1 (MAIN BAR).
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'REMOVE Food FROM LOCATION 1' }),
+      ).toBeTruthy(),
+    )
+    // Location 2 (UPSTAIRS) offers the unmapped Coffee group; add it and save.
+    const picker = screen.getByLabelText('ADD MASTER GROUP FOR LOCATION 2') as HTMLSelectElement
+    fireEvent.change(picker, { target: { value: '11' } })
+    expect(
+      screen.getByRole('button', { name: 'REMOVE Coffee FROM LOCATION 2' }),
+    ).toBeTruthy()
+    fireEvent.click(screen.getByText('SAVE MASTER GROUP ATTRIBUTION'))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/venues/v1' &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+        swiftPosMasterGroupLocationMap: { '1': ['10'], '2': ['11'] },
+      })
+    })
+    await waitFor(() =>
+      expect(pushToast).toHaveBeenCalledWith('MASTER GROUP ATTRIBUTION SAVED', 'success'),
+    )
+  })
+
+  it('keeps unknown saved master groups and renders them as UNKNOWN MASTER GROUP (#482)', async () => {
+    useFetch({
+      health: { snapshot: snapshot('OK') },
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosLocationIds: ['1'],
+          swiftPosMasterGroupLocationMap: { '1': ['777'] },
+        },
+      ],
+      masterGroups: {
+        venueId: 'v1',
+        state: 'OK',
+        groups: [{ key: '10', name: 'Food' }],
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'REMOVE UNKNOWN MASTER GROUP FROM LOCATION 1' }),
+      ).toBeTruthy(),
+    )
+    expect(screen.getByText('UNKNOWN MASTER GROUPS STAY SAVED UNTIL REMOVED.')).toBeTruthy()
+  })
+
+  it('shows a soft unavailable note when the master-group list cannot be read (#482)', async () => {
+    useFetch({
+      health: { snapshot: snapshot('OK') },
+      venues: [
+        {
+          id: 'v1',
+          name: 'DEMO',
+          swiftPosBaseUrl: 'http://swift:5080',
+          swiftPosLocationIds: ['1'],
+          swiftPosMasterGroupLocationMap: { '1': ['10'] },
+        },
+      ],
+      masterGroups: {
+        venueId: 'v1',
+        state: 'NOT_CONFIGURED',
+        groups: [],
+        error: 'SWIFT POS NOT CONNECTED — SET THE SWIFTDOSNET URL IN SETTINGS → SWIFT POS',
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() =>
+      expect(screen.getByText(/MASTER GROUPS UNAVAILABLE —.*SWIFT POS NOT CONNECTED/)).toBeTruthy(),
+    )
+    expect(screen.getByText('MASTER GROUP ATTRIBUTION')).toBeTruthy()
+  })
+
+  it('falls back to the numeric lookup locations for the attribution rows (#482)', async () => {
+    useFetch({
+      health: { snapshot: snapshot('OK') },
+      venues: [{ id: 'v1', name: 'DEMO', swiftPosBaseUrl: 'http://swift:5080' }],
+      masterGroups: {
+        venueId: 'v1',
+        state: 'OK',
+        groups: [{ key: '10', name: 'Food' }],
+      },
+    })
+
+    render(<SwiftPosSalesClient role="ADMIN" sessionVenueId="v1" />)
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('ADD MASTER GROUP FOR LOCATION 1')).toBeTruthy(),
+    )
+    expect(screen.getByLabelText('ADD MASTER GROUP FOR LOCATION 2')).toBeTruthy()
   })
 
   it('shows the SHARED FROM banner with synced editable settings and no source token state (#423)', async () => {

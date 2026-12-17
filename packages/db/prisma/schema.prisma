@@ -548,6 +548,15 @@ model Venue {
   // Consumer-scoped: edited in Settings → SWIFT POS → SALES; limits the
   // dashboard location filter + SALES TODAY — BY LOCATION rows. Additive.
   swiftPosLocationIds     String[]  @default([])
+  // Per-venue SwiftPOS master group → venue location attribution map (#482):
+  // JSON object `{ "<locationId>": ["<masterGroupKey>", ...] }`. Master-group
+  // key = numeric MasterGroup id string, else the uppercased master-group name;
+  // each group belongs to at most one location. Null / empty = today's
+  // POS-location behaviour. Consumer-scoped like swiftPosLocationIds (stays on
+  // the consuming venue even when SwiftPOS is shared) and additive. Storage/UI
+  // only for now — sales counting switches over when SwiftDOSnet ships
+  // attributed-location support on /api/analytics/sales.
+  swiftPosMasterGroupLocationMap Json?
   externalRefreshMinutes Int       @default(0) // 0 = manual refresh only
   lastExternalSyncAt     DateTime? // last successful calendar import
   // Roster availability cut-off: staff cannot add/edit availability on dates

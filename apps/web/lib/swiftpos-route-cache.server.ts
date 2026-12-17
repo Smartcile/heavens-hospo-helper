@@ -24,6 +24,8 @@ export const SWIFTPOS_TIMECLOCK_CACHE_TTL_MS = 15_000
  * source state still updates on the next docket cache miss.
  */
 export const SWIFTPOS_DOCKETS_HEALTH_CACHE_TTL_MS = 10_000
+/** SwiftPOS master-group options for the attribution editor (#482); the product master rarely changes. */
+export const SWIFTPOS_MASTER_GROUPS_CACHE_TTL_MS = 5 * 60_000
 
 export const swiftPosSalesCache = createTtlCache()
 export const swiftPosCoversCache = createTtlCache()
@@ -31,6 +33,7 @@ export const swiftPosDocketsCache = createTtlCache()
 export const swiftPosDocketsHealthCache = createTtlCache()
 export const swiftPosLiveStaffCache = createTtlCache()
 export const swiftPosTimeClockCache = createTtlCache()
+export const swiftPosMasterGroupsCache = createTtlCache()
 
 /** Test helper — module-level caches must not leak between route tests. */
 export function resetSwiftPosRouteCaches(): void {
@@ -40,4 +43,5 @@ export function resetSwiftPosRouteCaches(): void {
   swiftPosDocketsHealthCache.clear()
   swiftPosLiveStaffCache.clear()
   swiftPosTimeClockCache.clear()
+  swiftPosMasterGroupsCache.clear()
 }

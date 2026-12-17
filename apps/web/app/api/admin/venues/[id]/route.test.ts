@@ -1406,3 +1406,131 @@ describe('PUT /api/admin/venues/[id] SwiftPOS configured locations (#443)', () =
     expect(mocks.venueUpdate).not.toHaveBeenCalled()
   })
 })
+
+describe('PUT /api/admin/venues/[id] SwiftPOS master group mapping (#482)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('saves a normalised, deduped, sorted map (numeric ids, uppercased names)', async () => {
+    const res = await PUT(
+      request({ swiftPosMasterGroupLocationMap: { '2': ['11', 10, '10'], '1': ['Coffee', '2'] } }),
+      params,
+    )
+    expect(res.status).toBe(200)
+    expect(lastData()).toMatchObject({
+      swiftPosMasterGroupLocationMap: {
+        '1': ['2', 'COFFEE'],
+        '2': ['10', '11'],
+      },
+    })
+  })
+
+  it('clears the map with {} or null', async () => {
+    const empty = await PUT(request({ swiftPosMasterGroupLocationMap: {} }), params)
+    expect(empty.status).toBe(200)
+    expect(lastData()).toEqual({ swiftPosMasterGroupLocationMap: 'DbNull' })
+
+    const cleared = await PUT(request({ swiftPosMasterGroupLocationMap: null }), params)
+    expect(cleared.status).toBe(200)
+    expect(lastData()).toEqual({ swiftPosMasterGroupLocationMap: 'DbNull' })
+  })
+
+  it('rejects bad shapes, invalid locations and blank keys with 422 and writes nothing', async () => {
+    for (const bad of [
+      'nope',
+      [],
+      { '0': ['10'] },
+      { '32768': ['10'] },
+      { abc: ['10'] },
+      { '1': 'Food' },
+      { '1': [''] },
+      { '1': [0] },
+    ]) {
+      const res = await PUT(request({ swiftPosMasterGroupLocationMap: bad }), params)
+      expect(res.status).toBe(422)
+      expect((await res.json()).error.length).toBeGreaterThan(0)
+    }
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('rejects a master group mapped to more than one location with 422', async () => {
+    const res = await PUT(
+      request({ swiftPosMasterGroupLocationMap: { '1': ['10'], '2': ['10'] } }),
+      params,
+    )
+    expect(res.status).toBe(422)
+    expect((await res.json()).error).toBe(
+      'MASTER GROUP 10 IS MAPPED TO MORE THAN ONE LOCATION (1 AND 2)',
+    )
+    expect(mocks.venueUpdate).not.toHaveBeenCalled()
+  })
+
+  it('is consumer-scoped: a receiver keeps its own map and never writes it to the shared source', async () => {
+    const SOURCE = {
+      id: 'venue-2',
+      name: 'SOURCE VENUE',
+      isActive: true,
+      deletedAt: null,
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedSwiftPosVenueId: null,
+      swiftPosBaseUrl: 'http://source:5080',
+      swiftPosAuthMode: 'NONE',
+      swiftPosAuthToken: null,
+      swiftPosTokenUpdatedAt: null,
+      swiftPosTradingDayStart: '06:00',
+      swiftPosSalesPullTime: '06:05',
+      swiftPosSalesRefreshMinutes: 5,
+      swiftPosDocketRefreshSeconds: 5,
+    }
+    const receiver = {
+      id: 'venue-1',
+      name: 'RECEIVER',
+      timezone: 'Pacific/Auckland',
+      sharingEnabled: true,
+      sharingScopes: { swiftpos: true },
+      sharedWooVenueId: null,
+      sharedIvvyVenueId: null,
+      sharedSwiftPosVenueId: 'venue-2',
+      sharedSwiftPosVenue: SOURCE,
+      sharedLocationVenueId: null,
+      sharedLocationVenue: null,
+      swiftPosBaseUrl: null,
+      swiftPosAuthMode: 'NONE',
+      swiftPosAuthToken: null,
+      swiftPosTokenUpdatedAt: null,
+      swiftPosTradingDayStart: '06:00',
+      swiftPosSalesPullTime: '06:05',
+      swiftPosSalesRefreshMinutes: 5,
+      swiftPosDocketRefreshSeconds: 5,
+    }
+    mocks.venueFindUnique.mockResolvedValue(receiver)
+    mocks.venueUpdate.mockImplementation(
+      async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => ({
+        ...(where.id === 'venue-2' ? SOURCE : receiver),
+        id: where.id,
+        ...data,
+      }),
+    )
+
+    const res = await PUT(
+      request({
+        swiftPosBaseUrl: 'http://new-source:5080',
+        swiftPosMasterGroupLocationMap: { '1': ['10'] },
+      }),
+      params,
+    )
+
+    expect(res.status).toBe(200)
+    const sourceCall = mocks.venueUpdate.mock.calls.find((c) => c[0].where.id === 'venue-2')
+    expect(sourceCall).toBeTruthy()
+    expect(sourceCall![0].data).not.toHaveProperty('swiftPosMasterGroupLocationMap')
+    expect(sourceCall![0].data).toMatchObject({ swiftPosBaseUrl: 'http://new-source:5080' })
+    const receiverCall = mocks.venueUpdate.mock.calls.find((c) => c[0].where.id === 'venue-1')
+    expect(receiverCall![0].data).toEqual({ swiftPosMasterGroupLocationMap: { '1': ['10'] } })
+    const body = await res.json()
+    expect(body.swiftPosMasterGroupLocationMap).toEqual({ '1': ['10'] })
+  })
+})

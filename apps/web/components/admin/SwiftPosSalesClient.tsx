@@ -29,6 +29,14 @@ import {
   parseSwiftPosRefreshMinutes,
 } from '@/lib/dashboard-refresh'
 import { salesRangeWarning } from '@/lib/swiftpos'
+import {
+  masterGroupDisplayLabel,
+  masterGroupLocationRows,
+  normaliseMasterGroupLocationMap,
+  normaliseMasterGroupOptions,
+  type MasterGroupOption,
+  type SwiftPosMasterGroupLocationMap,
+} from '@/lib/swiftpos-master-groups'
 import type { SalesCompositionRollup } from '@/lib/swiftpos-composition'
 import {
   DOCKET_REFRESH_MAX_SECONDS,
@@ -77,6 +85,8 @@ interface VenueRow {
   swiftPosSalesPullTime?: string | null
   /** Configured SwiftPOS locations for the dashboard filter (#443); empty = all lookups. */
   swiftPosLocationIds?: string[] | null
+  /** Master-group → venue location attribution map (#482); null/empty = unmapped. */
+  swiftPosMasterGroupLocationMap?: unknown
   /** #423: this venue resolves a shared SwiftPOS source venue. */
   sharedSwiftPosVenueId?: string | null
   sharedSwiftPosVenueName?: string | null
@@ -333,6 +343,15 @@ export function SwiftPosSalesClient({
   // Venue configured locations for the shared dashboard filter (#443).
   const [venueLocations, setVenueLocations] = useState<string[]>([])
   const [savingVenueLocations, setSavingVenueLocations] = useState(false)
+  // SwiftPOS master-group → venue location attribution (#482). Storage/UI only
+  // for now — sales counting switches over when SwiftDOSnet ships attributed
+  // locations on /api/analytics/sales.
+  const [masterGroupMap, setMasterGroupMap] = useState<SwiftPosMasterGroupLocationMap>({})
+  const [masterGroupOptions, setMasterGroupOptions] = useState<MasterGroupOption[]>([])
+  const [masterGroupsStatus, setMasterGroupsStatus] = useState<'idle' | 'OK' | 'ERROR'>('idle')
+  const [masterGroupsNote, setMasterGroupsNote] = useState<string | null>(null)
+  const [masterGroupsTruncated, setMasterGroupsTruncated] = useState(false)
+  const [savingMasterGroupMap, setSavingMasterGroupMap] = useState(false)
 
   const healthUrl = `/api/admin/swiftpos/health${venueId ? `?venueId=${encodeURIComponent(venueId)}` : ''}`
 
@@ -348,6 +367,7 @@ export function SwiftPosSalesClient({
       setTradingDayStart(DEFAULT_SWIFTPOS_TRADING_DAY_START)
       setSalesPullTime(DEFAULT_SWIFTPOS_SALES_PULL_TIME)
       setVenueLocations([])
+      setMasterGroupMap({})
       setRunsState(null)
       setSharedFrom(null)
       setLoaded(true)
@@ -377,9 +397,66 @@ export function SwiftPosSalesClient({
             ? row.swiftPosLocationIds.map((id) => String(id)).filter(Boolean)
             : [],
         )
+        setMasterGroupMap(normaliseMasterGroupLocationMap(row?.swiftPosMasterGroupLocationMap))
         setLoaded(true)
       })
       .catch(() => setLoaded(true))
+  }, [venueId, noVenue])
+
+  // Master-group options for the attribution editor (#482). Fails soft: saved
+  // keys still render (as UNKNOWN MASTER GROUP) with a visible note.
+  useEffect(() => {
+    if (noVenue) {
+      setMasterGroupOptions([])
+      setMasterGroupsStatus('idle')
+      setMasterGroupsNote(null)
+      setMasterGroupsTruncated(false)
+      return
+    }
+    let alive = true
+    setMasterGroupsStatus('idle')
+    setMasterGroupsNote(null)
+    fetch(`/api/admin/swiftpos/master-groups?venueId=${encodeURIComponent(venueId)}`)
+      .then(async (r) => (r.ok ? await r.json().catch(() => null) : null))
+      .then((body) => {
+        if (!alive) return
+        if (!body || typeof body !== 'object') {
+          setMasterGroupOptions([])
+          setMasterGroupsStatus('ERROR')
+          setMasterGroupsTruncated(false)
+          setMasterGroupsNote('COULD NOT READ THE MASTER GROUP LIST')
+          return
+        }
+        const payload = body as {
+          state?: unknown
+          groups?: unknown
+          truncated?: unknown
+          error?: unknown
+        }
+        if (String(payload.state ?? '').toUpperCase() === 'OK') {
+          setMasterGroupOptions(normaliseMasterGroupOptions(payload.groups))
+          setMasterGroupsStatus('OK')
+          setMasterGroupsTruncated(payload.truncated === true)
+          return
+        }
+        setMasterGroupOptions([])
+        setMasterGroupsStatus('ERROR')
+        setMasterGroupsTruncated(false)
+        setMasterGroupsNote(
+          typeof payload.error === 'string' && payload.error.trim()
+            ? payload.error.trim()
+            : 'MASTER GROUPS UNAVAILABLE',
+        )
+      })
+      .catch(() => {
+        if (!alive) return
+        setMasterGroupOptions([])
+        setMasterGroupsStatus('ERROR')
+        setMasterGroupsNote('COULD NOT REACH THE SERVER')
+      })
+    return () => {
+      alive = false
+    }
   }, [venueId, noVenue])
 
   // Last pull state + stored morning report (#123). Best-effort; a failure
@@ -697,6 +774,65 @@ export function SwiftPosSalesClient({
     }
   }
 
+  /** Add (or move) a master group onto a venue location (#482). One location per group. */
+  function addMasterGroupToLocation(locationId: string, key: string) {
+    if (!key) return
+    setMasterGroupMap((current) => {
+      const next: SwiftPosMasterGroupLocationMap = {}
+      for (const [id, groups] of Object.entries(normaliseMasterGroupLocationMap(current))) {
+        const kept = groups.filter((group) => group !== key)
+        if (kept.length > 0) next[id] = kept
+      }
+      const existing = next[locationId] ?? []
+      if (!existing.includes(key)) next[locationId] = [...existing, key].sort()
+      return next
+    })
+  }
+
+  function removeMasterGroupFromLocation(locationId: string, key: string) {
+    setMasterGroupMap((current) => {
+      const next: SwiftPosMasterGroupLocationMap = {}
+      for (const [id, groups] of Object.entries(normaliseMasterGroupLocationMap(current))) {
+        const kept = id === locationId ? groups.filter((group) => group !== key) : groups
+        if (kept.length > 0) next[id] = kept
+      }
+      return next
+    })
+  }
+
+  /** Save the master-group → venue location attribution map (#482). */
+  async function saveMasterGroupMap() {
+    if (!venueId) {
+      pushToast('SELECT A VENUE IN THE LEFT PANEL', 'error')
+      return
+    }
+    setSavingMasterGroupMap(true)
+    try {
+      const r = await fetch(`/api/admin/venues/${venueId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          swiftPosMasterGroupLocationMap: normaliseMasterGroupLocationMap(masterGroupMap),
+        }),
+      })
+      const body = (await r.json().catch(() => null)) as (VenueRow & { error?: string }) | null
+      if (!r.ok) {
+        pushToast(String(body?.error ?? 'SAVE FAILED'), 'error')
+        return
+      }
+      if (body && 'swiftPosMasterGroupLocationMap' in body) {
+        setMasterGroupMap(normaliseMasterGroupLocationMap(body.swiftPosMasterGroupLocationMap))
+      } else {
+        setMasterGroupMap(normaliseMasterGroupLocationMap(masterGroupMap))
+      }
+      pushToast('MASTER GROUP ATTRIBUTION SAVED', 'success')
+    } catch {
+      pushToast('COULD NOT REACH THE SERVER', 'error')
+    } finally {
+      setSavingMasterGroupMap(false)
+    }
+  }
+
   /** Save the venue's trading-day start + scheduled pull time (#123). */
   async function saveSchedule() {
     if (!venueId) {
@@ -892,6 +1028,15 @@ export function SwiftPosSalesClient({
   // no extra POS call. A snapshot from before PR 3 (or no check yet) has none.
   const lookupOptions = snapshot?.options ?? EMPTY_LOOKUP_OPTIONS
   const filterReady = lookupOptions.locations.length > 0 || lookupOptions.terminals.length > 0
+  const masterGroupRows = masterGroupLocationRows({
+    configuredLocationIds: venueLocations,
+    lookupLocations: lookupOptions.locations,
+    map: masterGroupMap,
+  })
+  const mappedMasterGroupCount = masterGroupRows.reduce(
+    (total, row) => total + row.groups.length,
+    0,
+  )
   const plan = buildSalesReportPlan(locations, terminals, { repeatableLocation })
   const combinations = plan.ok ? plan.targets.length : plan.combinations
   const rangeWarning = from && to ? salesRangeWarning(from, to) : null
@@ -1425,6 +1570,141 @@ export function SwiftPosSalesClient({
             {!filterReady
               ? 'DASHBOARD LOCATIONS UNAVAILABLE — RUN TEST CONNECTION ABOVE.'
               : 'EMPTY SELECTION = ALL LOCATIONS.'}
+          </span>
+        </div>
+      </div>
+
+      {/* Master-group → venue location attribution (#482). Storage/UI only for
+          now — counting switches over when SwiftDOSnet ships attributed
+          locations on /api/analytics/sales. */}
+      <div className="border border-grey-mid p-3 space-y-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">
+            MASTER GROUP ATTRIBUTION
+          </h3>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {mappedMasterGroupCount === 0 ? 'NOT CONFIGURED' : `${mappedMasterGroupCount} MAPPED`}
+          </span>
+        </div>
+        <p className="font-mono text-2xs uppercase text-grey-light leading-tight">
+          MAP SWIFTPOS MASTER GROUPS TO THE VENUE LOCATION THAT OWNS THEM (E.G. EATERY → FOOD,
+          COFFEE). APPLIES TO DASHBOARD SALES ATTRIBUTION ONLY — COVERS, CLOCKS AND DOCKETS STAY
+          POS-LOCATION. REQUIRES THE MATCHING SWIFTDOSNET ATTRIBUTED-LOCATION BUILD; SAVING THE
+          MAPPING DOES NOT CHANGE ANY NUMBERS UNTIL THAT BUILD IS CONNECTED. UNMAPPED MASTER
+          GROUPS FALL BACK TO THE RECEIPT&apos;S POS LOCATION. LOCAL TO THIS VENUE EVEN WHEN
+          SWIFTPOS IS SHARED.
+        </p>
+        {masterGroupsStatus === 'ERROR' && masterGroupsNote && (
+          <p className="font-mono text-2xs uppercase text-warning">
+            MASTER GROUPS UNAVAILABLE — {masterGroupsNote}
+          </p>
+        )}
+        {masterGroupsTruncated && masterGroupsStatus === 'OK' && (
+          <p className="font-mono text-2xs uppercase text-warning">
+            MASTER GROUP LIST TRUNCATED — SOME GROUPS ARE NOT LISTED.
+          </p>
+        )}
+        {masterGroupRows.length === 0 ? (
+          <p className="font-mono text-2xs uppercase text-grey-light">
+            NO SWIFTPOS LOCATIONS CONFIGURED OR IN THE LOOKUPS.
+          </p>
+        ) : (
+          <div className="divide-y divide-grey-mid border border-grey-mid">
+            {masterGroupRows.map((row) => {
+              const takenElsewhere = new Map<string, string>()
+              for (const other of masterGroupRows) {
+                if (other.id === row.id) continue
+                for (const key of other.groups) takenElsewhere.set(key, other.label)
+              }
+              const available = masterGroupOptions.filter(
+                (option) => !row.groups.includes(option.key) && !takenElsewhere.has(option.key),
+              )
+              return (
+                <div key={row.id} className="px-3 py-2 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-mono text-xs uppercase text-white">
+                        {row.label}
+                        {!row.selected && (
+                          <span className="ml-2 font-mono text-2xs uppercase text-warning">
+                            NOT SELECTED
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-2xs uppercase text-grey-light">
+                        LOCATION {row.id} · {row.groups.length}{' '}
+                        {row.groups.length === 1 ? 'GROUP' : 'GROUPS'}
+                      </div>
+                    </div>
+                    <Select
+                      aria-label={`ADD MASTER GROUP FOR LOCATION ${row.id}`}
+                      value=""
+                      disabled={noVenue || available.length === 0}
+                      onChange={(e) => addMasterGroupToLocation(row.id, e.target.value)}
+                      options={[
+                        {
+                          value: '',
+                          label:
+                            masterGroupOptions.length === 0
+                              ? 'NO MASTER GROUPS AVAILABLE'
+                              : 'ADD MASTER GROUP…',
+                        },
+                        ...available.map((option) => ({
+                          value: option.key,
+                          label: option.name,
+                        })),
+                      ]}
+                    />
+                  </div>
+                  {row.groups.length === 0 ? (
+                    <p className="font-mono text-2xs uppercase text-grey-light">
+                      NO MASTER GROUPS — SALES AT THIS LOCATION STAY POS-LOCATION.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {row.groups.map((key) => {
+                        const label = masterGroupDisplayLabel(key, masterGroupOptions)
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            disabled={noVenue}
+                            aria-label={`REMOVE ${label} FROM LOCATION ${row.id}`}
+                            title={key}
+                            onClick={() => removeMasterGroupFromLocation(row.id, key)}
+                            className="border border-grey-mid px-2 py-1 font-mono text-2xs uppercase tracking-wider text-white hover:border-danger hover:text-danger disabled:opacity-40"
+                          >
+                            {label} ×
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                  {row.groups.some(
+                    (key) => !masterGroupOptions.some((option) => option.key === key),
+                  ) && (
+                    <p className="font-mono text-2xs uppercase text-warning">
+                      UNKNOWN MASTER GROUPS STAY SAVED UNTIL REMOVED.
+                    </p>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            onClick={saveMasterGroupMap}
+            loading={savingMasterGroupMap}
+            disabled={noVenue}
+          >
+            SAVE MASTER GROUP ATTRIBUTION
+          </Button>
+          <span className="font-mono text-2xs uppercase text-grey-light">
+            {!filterReady
+              ? 'LOCATION LIST UNAVAILABLE — RUN TEST CONNECTION ABOVE.'
+              : 'ONE MASTER GROUP CAN ONLY BELONG TO ONE LOCATION.'}
           </span>
         </div>
       </div>
