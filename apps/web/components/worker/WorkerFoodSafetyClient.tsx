@@ -14,6 +14,13 @@ import {
   type FoodSafetyRecordType,
   type RecordFieldDef,
 } from '@/lib/food-safety-records'
+import {
+  quickTemperatureValues,
+  resolveTemperaturePickerSetting,
+  temperaturePickerFor,
+  type FoodSafetyTemperaturePickerSetting,
+  type TemperaturePickerRange,
+} from '@/lib/food-safety-temperature'
 import { cn } from '@/lib/utils'
 
 interface WorkerFoodSafetyRecord {
@@ -45,6 +52,7 @@ interface WorkerFoodSafetyData {
   types: string[]
   today: string
   options: WorkerFoodSafetyOptions
+  temperaturePicker?: FoodSafetyTemperaturePickerSetting | null
 }
 
 const EMPTY_OPTIONS: WorkerFoodSafetyOptions = {}
@@ -53,6 +61,17 @@ function verdictTone(result: string): string {
   if (result === 'PASS') return 'text-success border-success/50'
   if (result === 'FAIL') return 'text-danger border-danger/50'
   return 'text-grey-light border-grey-mid'
+}
+
+function parseTemperatureValue(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value !== 'string' || !value.trim()) return null
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+function roundTemperature(value: number): number {
+  return Math.round(value * 100) / 100
 }
 
 /**
@@ -101,6 +120,11 @@ export function WorkerFoodSafetyClient() {
   useEffect(() => { load() }, [load])
 
   const allowedTypes = useMemo(() => new Set(data?.types ?? []), [data])
+  // Resolved venue picker setting (#498) — the server block, never a local default.
+  const pickerSetting = useMemo<FoodSafetyTemperaturePickerSetting>(
+    () => resolveTemperaturePickerSetting(data?.temperaturePicker),
+    [data],
+  )
 
   const typeGroups = useMemo(
     () =>
@@ -144,7 +168,15 @@ export function WorkerFoodSafetyClient() {
 
   function chooseType(next: FoodSafetyRecordType) {
     setType(next)
-    setFields({})
+    // Seed a new FRIDGE_TEMP record with the chilled default (#498) so a normal
+    // fridge check is one tap; every other type starts empty.
+    const nextFields: Record<string, unknown> = {}
+    const tempField = RECORD_TYPE_DEFS[next].fields.find((field) => field.key === 'temperatureC')
+    if (tempField) {
+      const picker = temperaturePickerFor(next, tempField, {}, pickerSetting)
+      if (picker) nextFields.temperatureC = picker.defaultValueC
+    }
+    setFields(nextFields)
     setRecordDate(data?.today ?? '')
     setRecordTime('')
     setNotes('')
@@ -158,7 +190,31 @@ export function WorkerFoodSafetyClient() {
   }
 
   function setField(field: RecordFieldDef, value: unknown) {
+    if (type === 'FRIDGE_TEMP' && field.key === 'storageKind') {
+      setFields((prev) => {
+        const tempField = RECORD_TYPE_DEFS.FRIDGE_TEMP.fields.find((fd) => fd.key === 'temperatureC')
+        if (!tempField) return { ...prev, storageKind: value }
+        const prevPicker = temperaturePickerFor('FRIDGE_TEMP', tempField, prev, pickerSetting)
+        const nextPicker = temperaturePickerFor('FRIDGE_TEMP', tempField, { ...prev, storageKind: value }, pickerSetting)
+        const current = parseTemperatureValue(prev.temperatureC)
+        // Swap CHILLED <-> FREEZER bands only while the value is still the
+        // previous band's default (or blank) — never overwrite a typed reading.
+        const stillDefault =
+          current == null || (prevPicker != null && Math.abs(current - prevPicker.defaultValueC) < 1e-9)
+        if (prevPicker && nextPicker && stillDefault) {
+          return { ...prev, storageKind: value, temperatureC: nextPicker.defaultValueC }
+        }
+        return { ...prev, storageKind: value }
+      })
+      return
+    }
     setFields((prev) => ({ ...prev, [field.key]: value }))
+  }
+
+  function stepTemperature(field: RecordFieldDef, picker: TemperaturePickerRange, direction: 1 | -1) {
+    const current = parseTemperatureValue(fields[field.key]) ?? picker.defaultValueC
+    const clamped = Math.min(picker.maxC, Math.max(picker.minC, current + direction * picker.stepC))
+    setField(field, roundTemperature(clamped))
   }
 
   async function submit() {
@@ -390,6 +446,73 @@ export function WorkerFoodSafetyClient() {
                             className="w-full bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
                           />
                         </label>
+                      )
+                    }
+                    // Quick temperature picker (#498) — FRIDGE_TEMP temperatureC only.
+                    const picker = temperaturePickerFor(type, field, fields, pickerSetting)
+                    if (picker) {
+                      const numeric = parseTemperatureValue(raw)
+                      const chips = quickTemperatureValues(picker)
+                      return (
+                        <div key={field.key} className="space-y-2">
+                          <div className="flex items-end gap-2">
+                            <label className="block flex-1 min-w-0">
+                              <span className="font-mono text-xs uppercase text-grey-light block mb-1">
+                                {field.label}{field.unit ? ` (${field.unit})` : ''}{field.required ? ' *' : ''}
+                              </span>
+                              <input
+                                aria-label={field.label}
+                                type="number"
+                                inputMode="decimal"
+                                step="any"
+                                value={raw == null ? '' : String(raw)}
+                                onChange={(e) => setField(field, e.target.value)}
+                                className="w-full bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 outline-none focus:border-white"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              aria-label="Decrease temperature"
+                              onClick={() => stepTemperature(field, picker, -1)}
+                              className="h-9 w-11 border border-grey-mid text-white font-mono text-base leading-none hover:border-white transition-colors"
+                            >
+                              −
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Increase temperature"
+                              onClick={() => stepTemperature(field, picker, 1)}
+                              className="h-9 w-11 border border-grey-mid text-white font-mono text-base leading-none hover:border-white transition-colors"
+                            >
+                              +
+                            </button>
+                          </div>
+                          <div
+                            className="flex gap-1.5 overflow-x-auto pb-1"
+                            role="group"
+                            aria-label="Quick temperature values"
+                          >
+                            {chips.map((value) => {
+                              const selected = numeric != null && Math.abs(numeric - value) < 1e-9
+                              return (
+                                <button
+                                  key={value}
+                                  type="button"
+                                  aria-pressed={selected}
+                                  onClick={() => setField(field, value)}
+                                  className={cn(
+                                    'shrink-0 min-w-11 px-2.5 py-2 font-mono text-xs border transition-colors',
+                                    selected
+                                      ? 'border-success text-success bg-success/10'
+                                      : 'border-grey-mid text-grey-light hover:border-white hover:text-white',
+                                  )}
+                                >
+                                  {value}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        </div>
                       )
                     }
                     const inputType =

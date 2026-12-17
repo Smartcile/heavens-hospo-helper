@@ -110,6 +110,13 @@ export interface RecordFieldDef {
   unit?: string
   placeholder?: string
   required?: boolean
+  /** Opt-in quick picker metadata (#498): currently only the FRIDGE_TEMP temperature field. */
+  picker?: 'temperature'
+  /** Declared band defaults for the picker (degrees C) — the venue setting overrides chilled. */
+  min?: number
+  max?: number
+  step?: number
+  defaultValue?: number
 }
 
 export interface RecordTypeDef {
@@ -243,7 +250,15 @@ export const RECORD_TYPE_DEFS: Record<FoodSafetyRecordType, RecordTypeDef> = {
           { value: 'FREEZER', label: 'FREEZER' },
         ],
       }),
-      f('temperatureC', 'TEMPERATURE', 'number', { required: true, unit: '\u00b0C' }),
+      f('temperatureC', 'TEMPERATURE', 'number', {
+        required: true,
+        unit: '\u00b0C',
+        picker: 'temperature',
+        min: 0,
+        max: 10,
+        step: 0.5,
+        defaultValue: 4.5,
+      }),
       initials,
     ],
     summaryFields: ['fridgeName', 'temperatureC'],

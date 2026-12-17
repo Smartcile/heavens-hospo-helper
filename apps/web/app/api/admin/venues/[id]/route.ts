@@ -29,6 +29,7 @@ import { serializeVenueForAdmin } from '@/lib/venue-admin-serialization.server'
 import { parseLicenceNotificationEmail } from '@/lib/licence-email'
 import { parseAlcoholVenueSettings } from '@/lib/alcohol-settings'
 import { parseVenueLocationIdsInput } from '@/lib/swiftpos-location-filter'
+import { parseTemperaturePickerSetting } from '@/lib/food-safety-temperature'
 
 interface Params {
   params: { id: string }
@@ -107,6 +108,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     policeNotificationEmail,
     sellsAlcohol,
     workerFoodSafetyEnabled,
+    foodSafetyTemperaturePicker,
   } = body
 
   // Sharing settings are ADMIN + unrestricted MANAGER only (same rule as
@@ -180,6 +182,18 @@ export async function PUT(req: NextRequest, { params }: Params) {
   // real boolean writes, omitted leaves it untouched, non-boolean is ignored.
   if (typeof workerFoodSafetyEnabled === 'boolean') {
     data.workerFoodSafetyEnabled = workerFoodSafetyEnabled
+  }
+  // Worker food-safety quick temperature picker (#498): null clears back to the
+  // defaults; malformed/out-of-range is rejected before anything is written.
+  // Omitted leaves the stored setting untouched.
+  if (foodSafetyTemperaturePicker !== undefined) {
+    const parsed = parseTemperaturePickerSetting(foodSafetyTemperaturePicker)
+    if (!parsed.ok) {
+      return NextResponse.json({ error: parsed.error }, { status: 422 })
+    }
+    data.foodSafetyTemperaturePicker = parsed.value
+      ? (parsed.value as unknown as Prisma.InputJsonValue)
+      : Prisma.DbNull
   }
   // Council Notice of Management Change form settings (#434): trim, cap,
   // blank -> null, omitted untouched. Same admin / own-manager access as the

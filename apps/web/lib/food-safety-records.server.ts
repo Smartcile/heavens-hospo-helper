@@ -19,6 +19,10 @@ import {
   type FoodSafetyRecordType,
   type FoodSafetyVerdict,
 } from './food-safety-records'
+import {
+  resolveTemperaturePickerSetting,
+  type FoodSafetyTemperaturePickerSetting,
+} from './food-safety-temperature'
 
 export type FoodSafetyFailure = { ok: false; status: number; error: string }
 
@@ -93,19 +97,26 @@ export async function foodSafetyTodayForVenue(venueId: string): Promise<string> 
 }
 
 /**
- * Worker food-safety screen gate + venue-local today (#406). Off by default;
- * a missing/deleted venue fails closed.
+ * Worker food-safety screen gate + venue-local today (#406) + the resolved
+ * quick temperature picker setting (#498: null/garbage -> chilled defaults).
+ * Off by default; a missing/deleted venue fails closed.
  */
 export async function workerFoodSafetyAccessForVenue(
   venueId: string,
-): Promise<{ enabled: boolean; today: string }> {
+): Promise<{ enabled: boolean; today: string; temperaturePicker: FoodSafetyTemperaturePickerSetting }> {
   const venue = await prisma.venue.findUnique({
     where: { id: venueId },
-    select: { workerFoodSafetyEnabled: true, timezone: true, deletedAt: true },
+    select: {
+      workerFoodSafetyEnabled: true,
+      timezone: true,
+      deletedAt: true,
+      foodSafetyTemperaturePicker: true,
+    },
   })
   return {
     enabled: Boolean(venue && !venue.deletedAt && venue.workerFoodSafetyEnabled === true),
     today: formatDateKey(getTodayDate(venue?.timezone ?? 'Pacific/Auckland')),
+    temperaturePicker: resolveTemperaturePickerSetting(venue?.foodSafetyTemperaturePicker),
   }
 }
 

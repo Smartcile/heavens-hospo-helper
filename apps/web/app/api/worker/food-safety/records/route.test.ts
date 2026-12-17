@@ -32,6 +32,7 @@ vi.mock('@/lib/food-safety-records.server', async (importOriginal) => {
 
 import { GET, POST } from './route'
 import { WORKER_FOOD_SAFETY_RECORD_TYPES } from '@/lib/food-safety-records'
+import { DEFAULT_FOOD_SAFETY_TEMPERATURE_PICKER } from '@/lib/food-safety-temperature'
 
 const getReq = (qs = '') =>
   ({ nextUrl: { searchParams: new URLSearchParams(qs) } } as unknown as NextRequest)
@@ -72,7 +73,11 @@ beforeEach(() => {
     expiresAt: 0,
   })
   mocks.requireWorkerKey.mockResolvedValue(null)
-  mocks.workerFoodSafetyAccessForVenue.mockResolvedValue({ enabled: true, today: '2026-12-15' })
+  mocks.workerFoodSafetyAccessForVenue.mockResolvedValue({
+    enabled: true,
+    today: '2026-12-15',
+    temperaturePicker: DEFAULT_FOOD_SAFETY_TEMPERATURE_PICKER,
+  })
   mocks.workerActorName.mockResolvedValue('ALEX CHEN')
   mocks.listFoodSafetyRecords.mockResolvedValue([RECORD])
   mocks.createFoodSafetyRecord.mockResolvedValue({ ok: true, record: RECORD })
@@ -118,6 +123,23 @@ describe('GET /api/worker/food-safety/records', () => {
       types: [...WORKER_FOOD_SAFETY_RECORD_TYPES],
       today: '2026-12-15',
       options: OPTIONS,
+      temperaturePicker: DEFAULT_FOOD_SAFETY_TEMPERATURE_PICKER,
+    })
+  })
+
+  it('returns the resolved venue temperature picker block (#498)', async () => {
+    mocks.workerFoodSafetyAccessForVenue.mockResolvedValue({
+      enabled: true,
+      today: '2026-12-15',
+      temperaturePicker: { defaultC: 2.5, minC: 1, maxC: 6, stepC: 0.25 },
+    })
+    const res = await GET(getReq())
+    expect(res.status).toBe(200)
+    expect((await res.json()).temperaturePicker).toEqual({
+      defaultC: 2.5,
+      minC: 1,
+      maxC: 6,
+      stepC: 0.25,
     })
   })
 })

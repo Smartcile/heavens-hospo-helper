@@ -651,7 +651,16 @@ having a **PASS band** and a wider **critical danger band**.
   temperature, opening check, closing check, daily cleaning task, trusted
   supplier delivery note, staff sickness, thermometer calibration, incident),
   see the live PASS/FAIL verdict and save; the recent list shows result badges
-  and who recorded it. Venue and actor always come from the worker session, FAIL
+  and who recorded it. A FRIDGE / CHILLER TEMPERATURE CHECK opens with the
+  chilled default preselected (4.5 °C) and a quick temperature picker — chips
+  from 0 to 10 °C in 0.5 °C steps, minus/plus step buttons and the numeric
+  input as a free-typing fallback (any value, even off-step, still saves and
+  the verdict is unchanged). Choosing FREEZER swaps the picker to the fixed
+  -25 to -15 °C band (default -18 °C) and only swaps an untouched default.
+  **Settings → GENERAL → FOOD SAFETY TEMPERATURE** changes the chilled default,
+  min, max and step; the worker GET returns the resolved picker block and the
+  default is never prefilled on an edit. Venue and actor always come from the
+  worker session, FAIL
   raises the same RECORD_FAIL alert (CRITICAL plus a pinned URGENT notice past
   the danger limit), and only those eight types ever reach the phone. No PROOF
   RUN, edit or delete on the phone. Turning the setting off hides the tile and

@@ -28,6 +28,7 @@ import {
   type FoodSafetyRecordRow,
 } from './food-safety-records.server'
 import { WORKER_FOOD_SAFETY_RECORD_TYPES } from './food-safety-records'
+import { DEFAULT_FOOD_SAFETY_TEMPERATURE_PICKER } from './food-safety-temperature'
 import { formatDateKey } from '@/lib/scheduling'
 import { getTodayDate } from '@/lib/utils'
 
@@ -293,6 +294,53 @@ describe('createFoodSafetyRecord', () => {
     expect(data.recordedByName).toBe('ACTOR NAME')
   })
 
+  it('keeps the fridge verdict unchanged: 4.5 stores PASS and 8 stores FAIL (#498)', async () => {
+    prisma.foodSafetyRecord.create.mockResolvedValue(baseRow())
+
+    const pass = await createFoodSafetyRecord({
+      venueId: 'v1',
+      input: {
+        type: 'FRIDGE_TEMP',
+        recordDate: '2026-12-10',
+        data: { fridgeName: 'F1', storageKind: 'CHILLED', temperatureC: 4.5 },
+      },
+      actorId: 'u9',
+      defaultDate: '2026-12-15',
+    })
+    expect(pass.ok).toBe(true)
+    const passData = prisma.foodSafetyRecord.create.mock.calls[0][0].data
+    expect(passData.result).toBe('PASS')
+    expect(passData.temperatureC).toBe(4.5)
+    expect(passData.data).toEqual({ fridgeName: 'F1', storageKind: 'CHILLED', temperatureC: 4.5 })
+
+    await createFoodSafetyRecord({
+      venueId: 'v1',
+      input: {
+        type: 'FRIDGE_TEMP',
+        recordDate: '2026-12-10',
+        data: { fridgeName: 'F1', storageKind: 'CHILLED', temperatureC: 8 },
+      },
+      actorId: 'u9',
+      defaultDate: '2026-12-15',
+    })
+    const failData = prisma.foodSafetyRecord.create.mock.calls[1][0].data
+    expect(failData.result).toBe('FAIL')
+    expect(failData.temperatureC).toBe(8)
+
+    // A freezer check seeded with -18 is a PASS, never the 4.5 instant FAIL.
+    await createFoodSafetyRecord({
+      venueId: 'v1',
+      input: {
+        type: 'FRIDGE_TEMP',
+        recordDate: '2026-12-10',
+        data: { fridgeName: 'FREEZER 1', storageKind: 'FREEZER', temperatureC: -18 },
+      },
+      actorId: 'u9',
+      defaultDate: '2026-12-15',
+    })
+    expect(prisma.foodSafetyRecord.create.mock.calls[2][0].data.result).toBe('PASS')
+  })
+
   it('rejects linking an ADMIN_ONLY staff member (#421)', async () => {
     // Emulate the query filter: an ADMIN_ONLY row is excluded by the where.
     prisma.staff.findFirst.mockImplementation(async ({ where }: { where: Record<string, unknown> }) => {
@@ -473,26 +521,30 @@ describe('listFoodSafetyRecords type restriction (#406)', () => {
   })
 })
 
-describe('workerFoodSafetyAccessForVenue / workerActorName (#406)', () => {
+describe('workerFoodSafetyAccessForVenue / workerActorName (#406, #498)', () => {
   it('is disabled by default and enabled only when the venue setting is on', async () => {
     prisma.venue.findUnique.mockResolvedValue({
       workerFoodSafetyEnabled: false,
       timezone: 'Pacific/Auckland',
       deletedAt: null,
+      foodSafetyTemperaturePicker: null,
     })
     expect(await workerFoodSafetyAccessForVenue('v1')).toEqual({
       enabled: false,
       today: formatDateKey(getTodayDate('Pacific/Auckland')),
+      temperaturePicker: DEFAULT_FOOD_SAFETY_TEMPERATURE_PICKER,
     })
 
     prisma.venue.findUnique.mockResolvedValue({
       workerFoodSafetyEnabled: true,
       timezone: 'Australia/Sydney',
       deletedAt: null,
+      foodSafetyTemperaturePicker: null,
     })
     expect(await workerFoodSafetyAccessForVenue('v1')).toEqual({
       enabled: true,
       today: formatDateKey(getTodayDate('Australia/Sydney')),
+      temperaturePicker: DEFAULT_FOOD_SAFETY_TEMPERATURE_PICKER,
     })
 
     prisma.venue.findUnique.mockResolvedValue(null)
@@ -504,6 +556,36 @@ describe('workerFoodSafetyAccessForVenue / workerActorName (#406)', () => {
       deletedAt: new Date(),
     })
     expect((await workerFoodSafetyAccessForVenue('v1')).enabled).toBe(false)
+  })
+
+  it('returns the venue temperature picker setting, falling back to the defaults when null/garbage (#498)', async () => {
+    prisma.venue.findUnique.mockResolvedValue({
+      workerFoodSafetyEnabled: true,
+      timezone: 'Pacific/Auckland',
+      deletedAt: null,
+      foodSafetyTemperaturePicker: { defaultC: 2.5, minC: 1, maxC: 6, stepC: 0.25 },
+    })
+    expect((await workerFoodSafetyAccessForVenue('v1')).temperaturePicker).toEqual({
+      defaultC: 2.5,
+      minC: 1,
+      maxC: 6,
+      stepC: 0.25,
+    })
+    expect(prisma.venue.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ foodSafetyTemperaturePicker: true }),
+      }),
+    )
+
+    prisma.venue.findUnique.mockResolvedValue({
+      workerFoodSafetyEnabled: true,
+      timezone: 'Pacific/Auckland',
+      deletedAt: null,
+      foodSafetyTemperaturePicker: { defaultC: 'junk' },
+    })
+    expect((await workerFoodSafetyAccessForVenue('v1')).temperaturePicker).toEqual(
+      DEFAULT_FOOD_SAFETY_TEMPERATURE_PICKER,
+    )
   })
 
   it('resolves the actor full name and falls back to the session first name', async () => {

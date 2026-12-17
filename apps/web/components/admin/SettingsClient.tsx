@@ -35,6 +35,7 @@ import {
   describeAvailabilityCutoff,
   type AvailabilityPresetSection,
 } from '@/lib/availability'
+import { resolveTemperaturePickerSetting } from '@/lib/food-safety-temperature'
 
 interface Venue {
   id: string
@@ -50,6 +51,7 @@ interface Venue {
   workerSessionTimeoutMinutes: number | null
   staffCanDeleteAvailabilityComments: boolean
   workerFoodSafetyEnabled?: boolean
+  foodSafetyTemperaturePicker?: unknown
   dlcNotificationEmail?: string | null
   policeNotificationEmail?: string | null
   sellsAlcohol?: boolean
@@ -68,6 +70,13 @@ const REFRESH_OPTIONS = [
   { value: '30', label: 'EVERY 30 MIN' },
   { value: '60', label: 'EVERY 60 MIN' },
 ]
+
+function numericOrNull(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (trimmed === '') return null
+  const n = Number(trimmed)
+  return Number.isFinite(n) ? n : null
+}
 
 export function SettingsClient({
   staffId,
@@ -140,6 +149,14 @@ export function SettingsClient({
   const [workerFoodSafetyOn, setWorkerFoodSafetyOn] = useState(false)
   const [workerFoodSafetySaving, setWorkerFoodSafetySaving] = useState(false)
   const [workerFoodSafetyMessage, setWorkerFoodSafetyMessage] = useState('')
+
+  // Worker food-safety quick temperature picker (#498) — chilled defaults 4.5 / 0 / 10 / 0.5.
+  const [tempPickerDefault, setTempPickerDefault] = useState('4.5')
+  const [tempPickerMin, setTempPickerMin] = useState('0')
+  const [tempPickerMax, setTempPickerMax] = useState('10')
+  const [tempPickerStep, setTempPickerStep] = useState('0.5')
+  const [tempPickerSaving, setTempPickerSaving] = useState(false)
+  const [tempPickerMessage, setTempPickerMessage] = useState('')
 
   // Alcohol / licensing: venue liquor tracking + notification template recipients (#417, #431)
   // + council Notice of Management Change form contact/signatory settings (#434).
@@ -230,6 +247,12 @@ export function SettingsClient({
     setWorkerSessionMinutes(String(v.workerSessionTimeoutMinutes ?? 0))
     setWorkerFoodSafetyOn(v.workerFoodSafetyEnabled === true)
     setWorkerFoodSafetyMessage('')
+    const tempPicker = resolveTemperaturePickerSetting(v.foodSafetyTemperaturePicker)
+    setTempPickerDefault(String(tempPicker.defaultC))
+    setTempPickerMin(String(tempPicker.minC))
+    setTempPickerMax(String(tempPicker.maxC))
+    setTempPickerStep(String(tempPicker.stepC))
+    setTempPickerMessage('')
     setSellsAlcohol(v.sellsAlcohol === true)
     setDlcNotificationEmail(v.dlcNotificationEmail ?? '')
     setPoliceNotificationEmail(v.policeNotificationEmail ?? '')
@@ -438,6 +461,51 @@ export function SettingsClient({
       setWorkerFoodSafetyMessage('SAVED')
     } else {
       setWorkerFoodSafetyMessage('SAVE FAILED')
+    }
+  }
+
+  async function saveTemperaturePicker() {
+    if (!requireVenue()) return
+    const defaultC = numericOrNull(tempPickerDefault)
+    const minC = numericOrNull(tempPickerMin)
+    const maxC = numericOrNull(tempPickerMax)
+    const stepC = numericOrNull(tempPickerStep)
+    if (defaultC === null || minC === null || maxC === null || stepC === null) {
+      setTempPickerMessage('ENTER NUMBERS FOR DEFAULT, MIN, MAX AND STEP')
+      return
+    }
+    if (minC >= maxC) {
+      setTempPickerMessage('MIN MUST BE BELOW MAX')
+      return
+    }
+    if (stepC <= 0) {
+      setTempPickerMessage('STEP MUST BE GREATER THAN 0')
+      return
+    }
+    if (defaultC < minC || defaultC > maxC) {
+      setTempPickerMessage('DEFAULT MUST BE WITHIN MIN AND MAX')
+      return
+    }
+    setTempPickerSaving(true)
+    setTempPickerMessage('')
+    const r = await fetch(`/api/admin/venues/${venueId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ foodSafetyTemperaturePicker: { defaultC, minC, maxC, stepC } }),
+    })
+    setTempPickerSaving(false)
+    if (r.ok) {
+      const v = await r.json()
+      setVenues((prev) => prev.map((x) => (x.id === v.id ? { ...x, ...v } : x)))
+      const resolved = resolveTemperaturePickerSetting(v.foodSafetyTemperaturePicker)
+      setTempPickerDefault(String(resolved.defaultC))
+      setTempPickerMin(String(resolved.minC))
+      setTempPickerMax(String(resolved.maxC))
+      setTempPickerStep(String(resolved.stepC))
+      setTempPickerMessage('SAVED')
+    } else {
+      const d = await r.json().catch(() => ({}))
+      setTempPickerMessage(String(d.error ?? 'SAVE FAILED').toUpperCase())
     }
   }
 
@@ -834,6 +902,58 @@ export function SettingsClient({
             </p>
           )}
           <Button onClick={saveWorkerFoodSafety} loading={workerFoodSafetySaving} size="sm" disabled={!venueId}>
+            SAVE
+          </Button>
+        </div>
+      </div>
+
+      {/* Worker food-safety quick temperature picker (#498) */}
+      <div className="max-w-2xl border-l-4 border-l-grey-mid pl-4">
+        <h2 className="font-mono text-sm uppercase tracking-widest text-white mb-1">FOOD SAFETY TEMPERATURE</h2>
+        <p className="font-mono text-xs text-grey-light mb-3">
+          QUICK TEMPERATURE PICKER FOR THE WORKER FRIDGE / CHILLER CHECK (DEGREES C): DEFAULT 4.5, MIN 0, MAX 10, STEP 0.5. FREEZER CHECKS USE A FIXED -25 TO -15 BAND (DEFAULT -18). THE NUMERIC INPUT STILL ACCEPTS ANY VALUE AND THE PASS / FAIL VERDICT IS UNCHANGED. NEW RECORDS START AT THE DEFAULT; EXISTING RECORDS ARE NEVER PREFILLED.
+        </p>
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <Input
+              label="Default (°C)"
+              aria-label="Default temperature"
+              type="number"
+              step="0.5"
+              value={tempPickerDefault}
+              onChange={(e) => setTempPickerDefault(e.target.value)}
+            />
+            <Input
+              label="Min (°C)"
+              aria-label="Minimum temperature"
+              type="number"
+              step="0.5"
+              value={tempPickerMin}
+              onChange={(e) => setTempPickerMin(e.target.value)}
+            />
+            <Input
+              label="Max (°C)"
+              aria-label="Maximum temperature"
+              type="number"
+              step="0.5"
+              value={tempPickerMax}
+              onChange={(e) => setTempPickerMax(e.target.value)}
+            />
+            <Input
+              label="Step (°C)"
+              aria-label="Temperature step"
+              type="number"
+              step="0.1"
+              value={tempPickerStep}
+              onChange={(e) => setTempPickerStep(e.target.value)}
+            />
+          </div>
+          {tempPickerMessage && (
+            <p className={`font-mono text-xs ${tempPickerMessage === 'SAVED' ? 'text-success' : 'text-danger'}`}>
+              {tempPickerMessage}
+            </p>
+          )}
+          <Button onClick={saveTemperaturePicker} loading={tempPickerSaving} size="sm" disabled={!venueId}>
             SAVE
           </Button>
         </div>
