@@ -17,6 +17,7 @@
 import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { Panel } from '@/components/ui/Panel'
+import { MetricLabel } from '@/components/ui/InfoTip'
 import { DataFreshness } from '@/components/admin/DataFreshness'
 import { formatRefreshFailed } from '@/lib/dashboard-refresh'
 import type { CoversVsBookingsResult, CoversVsBookingsView } from '@/lib/covers-vs-bookings'
@@ -213,15 +214,30 @@ export function CoversWidget({
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">BOOKED PAX</div>
+          <MetricLabel
+            helpId="COVERS.BOOKED_PAX"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            BOOKED PAX
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{count(bookedPax)}</div>
         </div>
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">POS COVERS</div>
+          <MetricLabel
+            helpId="COVERS.POS_COVERS"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            POS COVERS
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{count(posCovers)}</div>
         </div>
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">WALK-INS</div>
+          <MetricLabel
+            helpId="COVERS.WALK_INS"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            WALK-INS
+          </MetricLabel>
           <div
             className={`font-mono text-sm font-bold ${
               view.walkIns !== null && view.walkIns < 0 ? 'text-warning' : 'text-white'
@@ -231,11 +247,21 @@ export function CoversWidget({
           </div>
         </div>
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">RECEIPTS</div>
+          <MetricLabel
+            helpId="COVERS.RECEIPTS"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            RECEIPTS
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{count(view.receipts)}</div>
         </div>
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">SPEND / COVER</div>
+          <MetricLabel
+            helpId="COVERS.SPEND_PER_COVER"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            SPEND / COVER
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{money(view.spendPerCover)}</div>
         </div>
       </div>

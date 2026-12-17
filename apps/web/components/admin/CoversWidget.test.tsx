@@ -1,8 +1,9 @@
 import type { ComponentProps } from 'react'
 import { describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { CoversWidget } from '@/components/admin/CoversWidget'
 import type { CoversVsBookingsView } from '@/lib/covers-vs-bookings'
+import { WIDGET_HELP } from '@/lib/widget-help'
 
 const NOW = new Date('2026-12-15T01:06:00.000Z')
 
@@ -169,6 +170,26 @@ describe('CoversWidget — OK state', () => {
     })
     expect(screen.getByText('BOOKED PAX')).toBeTruthy()
     expect(screen.getByText('REFRESH FAILED — SHOWING 01:05 DATA')).toBeTruthy()
+  })
+
+  it('opens the plain-English explanations for the covers metrics (#497)', () => {
+    renderOk()
+
+    for (const name of [
+      'WHAT IS BOOKED PAX?',
+      'WHAT IS POS COVERS?',
+      'WHAT IS WALK-INS?',
+      'WHAT IS RECEIPTS?',
+      'WHAT IS SPEND / COVER?',
+    ]) {
+      expect(screen.getByRole('button', { name })).toBeTruthy()
+    }
+
+    const button = screen.getByRole('button', { name: 'WHAT IS WALK-INS?' })
+    fireEvent.click(button)
+    const tip = screen.getByRole('tooltip')
+    expect(tip.id).toBe(button.getAttribute('aria-controls'))
+    expect(tip.textContent).toContain(WIDGET_HELP['COVERS.WALK_INS'].body)
   })
 })
 
