@@ -19,6 +19,7 @@
 import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { Panel } from '@/components/ui/Panel'
+import { InfoTip, MetricLabel } from '@/components/ui/InfoTip'
 import { formatVenueClock } from '@/lib/data-health'
 import { formatClockTime, formatRefreshFailed } from '@/lib/dashboard-refresh'
 import {
@@ -344,12 +345,14 @@ export function SalesPaceWidget({
         {locationLabel && (
           <p className="font-mono text-2xs uppercase text-grey-light">
             SALES: {locationLabel} · BUDGET: VENUE-WIDE (NO PER-LOCATION BUDGET)
+            <InfoTip helpId="SALES_PACE.LOCATION_NOTE" className="ml-1" />
           </p>
         )}
         {!closedToday && (
           <p className="font-mono text-2xs uppercase text-grey-light">
             {salesPaceAssumption(openHours)}
             {elapsedCaption ? ` — ${elapsedCaption}` : ''}
+            <InfoTip helpId="SALES_PACE.LINEAR_PACE" className="ml-1" />
           </p>
         )}
         {fallbackPace && (
@@ -364,19 +367,39 @@ export function SalesPaceWidget({
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">GROSS (GST INCL)</div>
+          <MetricLabel
+            helpId="SALES_PACE.GROSS"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            GROSS (GST INCL)
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{money(view.totals.gross)}</div>
         </div>
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">NET</div>
+          <MetricLabel
+            helpId="SALES_PACE.NET"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            NET
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{money(view.totals.net)}</div>
         </div>
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">RECEIPTS</div>
+          <MetricLabel
+            helpId="SALES_PACE.RECEIPTS"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            RECEIPTS
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{count(view.totals.receipts)}</div>
         </div>
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">AVG</div>
+          <MetricLabel
+            helpId="SALES_PACE.AVG"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            AVG
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{money(avg)}</div>
         </div>
       </div>
@@ -401,10 +424,13 @@ export function SalesPaceWidget({
               BUDGET vs PACE
             </span>
             {paceResult && !closedToday && (
-              <span
-                className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${paceBadgeClass(paceResult.status)}`}
-              >
-                {paceBadgeLabel(paceResult.status)}
+              <span className="inline-flex items-center gap-1">
+                <span
+                  className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${paceBadgeClass(paceResult.status)}`}
+                >
+                  {paceBadgeLabel(paceResult.status)}
+                </span>
+                <InfoTip helpId="SALES_PACE.BAND" />
               </span>
             )}
           </div>
@@ -419,26 +445,40 @@ export function SalesPaceWidget({
           ) : !pace.budget || !paceResult ? (
             <p className="font-mono text-2xs uppercase text-grey-light">
               NO BUDGET SET FOR {pace.budget?.date || view.date}.
+              <InfoTip helpId="SALES_PACE.NO_BUDGET" className="ml-1" />
             </p>
           ) : (
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 <div>
-                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">BUDGET</div>
+                  <MetricLabel
+                    helpId="SALES_PACE.BUDGET"
+                    className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+                  >
+                    BUDGET
+                  </MetricLabel>
                   <div className="font-mono text-sm text-white font-bold">
                     {money(paceResult.budget)}
                   </div>
                 </div>
                 <div>
-                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">
+                  <MetricLabel
+                    helpId="SALES_PACE.EXPECTED_TO_DATE"
+                    className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+                  >
                     EXPECTED TO DATE
-                  </div>
+                  </MetricLabel>
                   <div className="font-mono text-sm text-white font-bold">
                     {money(paceResult.expectedToDate)}
                   </div>
                 </div>
                 <div>
-                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">VARIANCE</div>
+                  <MetricLabel
+                    helpId="SALES_PACE.VARIANCE"
+                    className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+                  >
+                    VARIANCE
+                  </MetricLabel>
                   <div
                     className={`font-mono text-sm font-bold ${
                       paceResult.status === 'AHEAD'
@@ -455,7 +495,12 @@ export function SalesPaceWidget({
                   </div>
                 </div>
                 <div>
-                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">BUDGET ACHIEVED</div>
+                  <MetricLabel
+                    helpId="SALES_PACE.BUDGET_ACHIEVED"
+                    className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+                  >
+                    BUDGET ACHIEVED
+                  </MetricLabel>
                   <div className="font-mono text-sm text-white font-bold">
                     {paceResult.budgetAchievedPercent !== null
                       ? `${paceResult.budgetAchievedPercent.toFixed(1)}%`
@@ -466,6 +511,7 @@ export function SalesPaceWidget({
               {paceResult.status === 'ZERO_BUDGET' && (
                 <p className="font-mono text-2xs uppercase text-grey-light">
                   ZERO BUDGET FOR THIS DAY — NO PACE TO COMPARE.
+                  <InfoTip helpId="SALES_PACE.ZERO_BUDGET" className="ml-1" />
                 </p>
               )}
             </>
@@ -475,26 +521,40 @@ export function SalesPaceWidget({
 
       {pace && todayAchievement && (
         <div className="border border-grey-mid p-3 space-y-2">
-          <span className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+          <span className="inline-flex items-center gap-1 font-mono text-2xs uppercase tracking-wider text-grey-light">
             TODAY — BUDGET ACHIEVEMENT
+            <InfoTip helpId="SALES_PACE.TODAY_ACHIEVEMENT" />
           </span>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div>
-              <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">
+              <MetricLabel
+                helpId="SALES_PACE.TODAY_BUDGET"
+                className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+              >
                 TODAY&apos;S BUDGET
-              </div>
+              </MetricLabel>
               <div className="font-mono text-sm text-white font-bold">
                 {money(todayAchievement.budget)}
               </div>
             </div>
             <div>
-              <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">ACTUAL SALES</div>
+              <MetricLabel
+                helpId="SALES_PACE.ACTUAL_SALES"
+                className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+              >
+                ACTUAL SALES
+              </MetricLabel>
               <div className="font-mono text-sm text-white font-bold">
                 {money(todayAchievement.actual)}
               </div>
             </div>
             <div>
-              <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">VARIANCE</div>
+              <MetricLabel
+                helpId="SALES_PACE.VARIANCE"
+                className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+              >
+                VARIANCE
+              </MetricLabel>
               <div
                 className={`font-mono text-sm font-bold ${achievementVarianceClass(todayAchievement.variance)}`}
               >
@@ -502,7 +562,12 @@ export function SalesPaceWidget({
               </div>
             </div>
             <div>
-              <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">ACHIEVED</div>
+              <MetricLabel
+                helpId="SALES_PACE.ACHIEVED"
+                className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+              >
+                ACHIEVED
+              </MetricLabel>
               <div className="font-mono text-sm text-white font-bold">
                 {achievementPercentLabel(todayAchievement.achievedPercent)}
               </div>
@@ -514,8 +579,9 @@ export function SalesPaceWidget({
       {pace && monthToDate && (
         <div className="border border-grey-mid p-3 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-mono text-2xs uppercase tracking-wider text-grey-light">
+            <span className="inline-flex items-center gap-1 font-mono text-2xs uppercase tracking-wider text-grey-light">
               MONTH TO DATE
+              <InfoTip helpId="SALES_PACE.MONTH_TO_DATE" />
             </span>
             <span className="font-mono text-2xs uppercase text-grey-light">
               {monthToDateCaption(monthToDate.from, monthToDate.to)}
@@ -530,23 +596,34 @@ export function SalesPaceWidget({
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 <div>
-                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">
+                  <MetricLabel
+                    helpId="SALES_PACE.BUDGET_TO_DATE"
+                    className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+                  >
                     BUDGET TO DATE
-                  </div>
+                  </MetricLabel>
                   <div className="font-mono text-sm text-white font-bold">
                     {money(monthToDate.budgetAmount)}
                   </div>
                 </div>
                 <div>
-                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">
+                  <MetricLabel
+                    helpId="SALES_PACE.ACTUAL_SALES"
+                    className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+                  >
                     ACTUAL SALES
-                  </div>
+                  </MetricLabel>
                   <div className="font-mono text-sm text-white font-bold">
                     {money(monthAchievement?.actual ?? monthToDate.actualGross)}
                   </div>
                 </div>
                 <div>
-                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">VARIANCE</div>
+                  <MetricLabel
+                    helpId="SALES_PACE.VARIANCE"
+                    className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+                  >
+                    VARIANCE
+                  </MetricLabel>
                   <div
                     className={`font-mono text-sm font-bold ${achievementVarianceClass(monthAchievement?.variance)}`}
                   >
@@ -554,7 +631,12 @@ export function SalesPaceWidget({
                   </div>
                 </div>
                 <div>
-                  <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">ACHIEVED</div>
+                  <MetricLabel
+                    helpId="SALES_PACE.ACHIEVED"
+                    className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+                  >
+                    ACHIEVED
+                  </MetricLabel>
                   <div className="font-mono text-sm text-white font-bold">
                     {achievementPercentLabel(monthAchievement?.achievedPercent)}
                   </div>

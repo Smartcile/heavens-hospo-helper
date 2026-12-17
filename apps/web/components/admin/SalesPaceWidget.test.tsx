@@ -1,9 +1,10 @@
 import type { ComponentProps } from 'react'
 import { describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { SalesPaceWidget } from '@/components/admin/SalesPaceWidget'
 import type { SalesPaceOpenHours, SalesPacePayload } from '@/lib/sales-pace'
 import type { SwiftPosSalesSummaryView } from '@/lib/swiftpos-sales-summary'
+import { WIDGET_HELP } from '@/lib/widget-help'
 
 function pace(overrides: Partial<SalesPacePayload> = {}): SalesPacePayload {
   return {
@@ -646,5 +647,65 @@ describe('SalesPaceWidget — service opening hours (#495)', () => {
     expect(screen.queryByText('CLOSED — NO SERVICE HOURS TODAY — NO PACE')).toBeNull()
     expect(container.querySelectorAll('rect[data-service-window]')).toHaveLength(0)
     expect(container.querySelector('svg[data-chart-framing="TRADING_DAY"]')).toBeTruthy()
+  })
+})
+
+describe('SalesPaceWidget — metric explanations (#497)', () => {
+  it('adds a ? button beside every metric label and opens EXPECTED TO DATE on click', () => {
+    renderOk()
+
+    for (const name of [
+      'WHAT IS GROSS (GST INCL)?',
+      'WHAT IS NET?',
+      'WHAT IS RECEIPTS?',
+      'WHAT IS AVG?',
+      'WHAT IS BUDGET?',
+      'WHAT IS EXPECTED TO DATE?',
+      'WHAT IS BUDGET ACHIEVED?',
+      'WHAT IS PACE BAND?',
+      'WHAT IS LINEAR PACE?',
+      'WHAT IS TODAY — BUDGET ACHIEVEMENT?',
+      "WHAT IS TODAY'S BUDGET?",
+      'WHAT IS BUDGET TO DATE?',
+      'WHAT IS MONTH TO DATE?',
+    ]) {
+      expect(screen.getByRole('button', { name })).toBeTruthy()
+    }
+    expect(screen.getAllByRole('button', { name: 'WHAT IS VARIANCE?' })).toHaveLength(3)
+    expect(screen.getAllByRole('button', { name: 'WHAT IS ACTUAL SALES?' })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: 'WHAT IS ACHIEVED?' })).toHaveLength(2)
+
+    const expectedTip = screen.getByRole('button', { name: 'WHAT IS EXPECTED TO DATE?' })
+    expect(expectedTip.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(screen.queryByText(WIDGET_HELP['SALES_PACE.EXPECTED_TO_DATE'].body)).toBeNull()
+
+    fireEvent.click(expectedTip)
+    expect(expectedTip.getAttribute('aria-expanded')).toBe('true')
+    const tip = screen.getByRole('tooltip')
+    expect(tip.id).toBe(expectedTip.getAttribute('aria-controls'))
+    expect(tip.textContent).toContain(WIDGET_HELP['SALES_PACE.EXPECTED_TO_DATE'].body)
+  })
+
+  it('explains the NO BUDGET, ZERO BUDGET and location-filter notes', () => {
+    renderOk({ pace: pace({ budget: null, budgetAccess: true }) })
+    fireEvent.click(screen.getByRole('button', { name: 'WHAT IS NO BUDGET?' }))
+    expect(screen.getByRole('tooltip').textContent).toContain(WIDGET_HELP['SALES_PACE.NO_BUDGET'].body)
+  })
+
+  it('explains the zero-budget state', () => {
+    renderOk({ pace: pace({ budget: { date: '2026-12-15', amount: 0 } }) })
+    fireEvent.click(screen.getByRole('button', { name: 'WHAT IS ZERO BUDGET?' }))
+    expect(screen.getByRole('tooltip').textContent).toContain(
+      WIDGET_HELP['SALES_PACE.ZERO_BUDGET'].body,
+    )
+  })
+
+  it('explains the location filter caption', () => {
+    renderOk({}, { locationLabel: 'AKARANA EATERY' })
+    fireEvent.click(screen.getByRole('button', { name: 'WHAT IS LOCATION FILTER?' }))
+    expect(screen.getByRole('tooltip').textContent).toContain(
+      WIDGET_HELP['SALES_PACE.LOCATION_NOTE'].body,
+    )
   })
 })

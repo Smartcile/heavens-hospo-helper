@@ -1,8 +1,9 @@
 import type { ComponentProps } from 'react'
 import { describe, expect, it } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { SwiftPosSalesWidget } from '@/components/admin/SwiftPosSalesWidget'
 import type { SwiftPosSalesSummaryView } from '@/lib/swiftpos-sales-summary'
+import { WIDGET_HELP } from '@/lib/widget-help'
 
 function view(overrides: Partial<SwiftPosSalesSummaryView> = {}): SwiftPosSalesSummaryView {
   return {
@@ -171,6 +172,25 @@ describe('SwiftPosSalesWidget — OK state', () => {
     renderOk({}, { error: 'HTTP 502' })
     expect(screen.getAllByText('MAIN BAR').length).toBeGreaterThan(0)
     expect(screen.getByText('REFRESH FAILED — SHOWING 01:05 DATA')).toBeTruthy()
+  })
+
+  it('opens the plain-English explanations for the sales metrics (#497)', () => {
+    renderOk()
+
+    for (const name of [
+      'WHAT IS GROSS (GST INCL)?',
+      'WHAT IS NET?',
+      'WHAT IS RECEIPTS?',
+      'WHAT IS AVG?',
+    ]) {
+      expect(screen.getByRole('button', { name })).toBeTruthy()
+    }
+
+    const button = screen.getByRole('button', { name: 'WHAT IS AVG?' })
+    fireEvent.click(button)
+    const tip = screen.getByRole('tooltip')
+    expect(tip.id).toBe(button.getAttribute('aria-controls'))
+    expect(tip.textContent).toContain(WIDGET_HELP['SALES_PACE.AVG'].body)
   })
 })
 

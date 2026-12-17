@@ -15,6 +15,7 @@
 import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { Panel } from '@/components/ui/Panel'
+import { MetricLabel } from '@/components/ui/InfoTip'
 import { formatVenueClock } from '@/lib/data-health'
 import { formatClockTime, formatRefreshFailed } from '@/lib/dashboard-refresh'
 import {
@@ -238,21 +239,41 @@ export function SwiftPosSalesWidget({
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">GROSS (GST INCL)</div>
+          <MetricLabel
+            helpId="SALES_PACE.GROSS"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            GROSS (GST INCL)
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{money(selection.totals.gross)}</div>
         </div>
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">NET</div>
+          <MetricLabel
+            helpId="SALES_PACE.NET"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            NET
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{money(selection.totals.net)}</div>
         </div>
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">RECEIPTS</div>
+          <MetricLabel
+            helpId="SALES_PACE.RECEIPTS"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            RECEIPTS
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">
             {count(selection.totals.receipts)}
           </div>
         </div>
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">AVG</div>
+          <MetricLabel
+            helpId="SALES_PACE.AVG"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            AVG
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{money(avg)}</div>
         </div>
       </div>

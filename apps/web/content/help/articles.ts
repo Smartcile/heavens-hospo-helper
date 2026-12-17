@@ -63,6 +63,7 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<li><strong>MISSED TASKS — 7 DAYS</strong> — jobs that were due but never completed.</li>',
       '<li><strong>RECENT ACTIVITY</strong> and <strong>BY DEPARTMENT</strong> — the latest changes and a department-by-department progress split.</li>',
       '</ul>',
+      '<p>Metric labels on the SwiftPOS dashboard blocks carry a small <strong>?</strong> button that opens a plain-English explanation of what the number means and how it is calculated. Hover or focus it to peek, click or tap to pin it open, and press Escape or tap elsewhere to close.</p>',
       '<img src="/help/dashboard-widgets.png" alt="Admin dashboard with the attention, progress and bookings widgets on screen">',
       '<p>The dashboard at the start of a service day, with attention and progress near the top.</p>',
       '<h3>SwiftPOS location filter</h3>',

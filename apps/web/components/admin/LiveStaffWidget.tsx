@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { Button } from '@/components/ui/Button'
 import { Panel } from '@/components/ui/Panel'
+import { MetricLabel } from '@/components/ui/InfoTip'
 import { formatVenueClock } from '@/lib/data-health'
 import type {
   LiveStaffFeedResult,
@@ -160,15 +161,30 @@ function PosSection({ view }: { view: LiveStaffView }) {
       )}
       <div className="grid grid-cols-3 gap-3">
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">SALES</div>
+          <MetricLabel
+            helpId="LIVE_STAFF.SALES"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            SALES
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{money(sales.gross)}</div>
         </div>
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">ATTRIBUTED</div>
+          <MetricLabel
+            helpId="LIVE_STAFF.ATTRIBUTED"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            ATTRIBUTED
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">{money(sales.attributedGross)}</div>
         </div>
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">SPLH</div>
+          <MetricLabel
+            helpId="LIVE_STAFF.SPLH"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            SPLH
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">
             {sales.splh === null ? '—' : `${money(sales.splh)}/H`}
           </div>
@@ -394,7 +410,12 @@ function TotalsSection({ view }: { view: LiveStaffView }) {
     <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
       {totals.rosteredHours !== undefined && (
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">ROSTERED</div>
+          <MetricLabel
+            helpId="LIVE_STAFF.ROSTERED"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            ROSTERED
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">
             {formatHours(totals.rosteredHours)}
           </div>
@@ -407,7 +428,12 @@ function TotalsSection({ view }: { view: LiveStaffView }) {
       )}
       {totals.actualHours !== undefined && (
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">ACTUAL</div>
+          <MetricLabel
+            helpId="LIVE_STAFF.ACTUAL"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            ACTUAL
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">
             {formatHours(totals.actualHours)}
           </div>
@@ -420,7 +446,12 @@ function TotalsSection({ view }: { view: LiveStaffView }) {
       )}
       {totals.varianceHours !== undefined && (
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">VARIANCE</div>
+          <MetricLabel
+            helpId="LIVE_STAFF.VARIANCE"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            VARIANCE
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">
             {signedHours(totals.varianceHours)}
           </div>
@@ -433,7 +464,12 @@ function TotalsSection({ view }: { view: LiveStaffView }) {
       )}
       {totals.labourPercent !== undefined && (
         <div>
-          <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">LABOUR %</div>
+          <MetricLabel
+            helpId="LIVE_STAFF.LABOUR_PCT"
+            className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+          >
+            LABOUR %
+          </MetricLabel>
           <div className="font-mono text-sm text-white font-bold">
             {totals.labourPercent === null ? '—' : `${totals.labourPercent.toFixed(1)}%`}
           </div>
@@ -442,11 +478,21 @@ function TotalsSection({ view }: { view: LiveStaffView }) {
       {showSales && view.sales && (
         <>
           <div>
-            <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">SALES</div>
+            <MetricLabel
+              helpId="LIVE_STAFF.SALES"
+              className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+            >
+              SALES
+            </MetricLabel>
             <div className="font-mono text-sm text-white font-bold">{money(view.sales.gross)}</div>
           </div>
           <div>
-            <div className="font-mono text-2xs uppercase text-grey-light mb-0.5">SPLH</div>
+            <MetricLabel
+              helpId="LIVE_STAFF.SPLH"
+              className="font-mono text-2xs uppercase text-grey-light mb-0.5"
+            >
+              SPLH
+            </MetricLabel>
             <div className="font-mono text-sm text-white font-bold">
               {view.sales.splh === null ? '—' : `${money(view.sales.splh)}/H`}
             </div>

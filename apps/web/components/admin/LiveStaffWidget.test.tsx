@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { LiveStaffWidget } from '@/components/admin/LiveStaffWidget'
 import type { LiveStaffFeedResult, LiveStaffView } from '@/lib/live-staff'
+import { WIDGET_HELP } from '@/lib/widget-help'
 
 function makeView(overrides: Partial<LiveStaffView> = {}): LiveStaffView {
   return {
@@ -596,5 +597,29 @@ describe('LiveStaffWidget location filter caption (#443)', () => {
     render(<LiveStaffWidget result={{ status: 'OK', view: FULL }} />)
     expect(screen.queryByText(/SWIFTPOS CLOCKS:/)).toBeNull()
     expect(screen.queryByText(/SPLH \/ LABOUR % MIX/)).toBeNull()
+  })
+})
+
+describe('LiveStaffWidget — metric explanations (#497)', () => {
+  it('adds a ? button to the labour and sales metrics and opens LABOUR %', () => {
+    render(<LiveStaffWidget result={{ status: 'OK', view: FULL }} />)
+
+    for (const name of [
+      'WHAT IS ROSTERED?',
+      'WHAT IS ACTUAL?',
+      'WHAT IS VARIANCE?',
+      'WHAT IS LABOUR %?',
+      'WHAT IS ATTRIBUTED?',
+    ]) {
+      expect(screen.getByRole('button', { name })).toBeTruthy()
+    }
+    expect(screen.getAllByRole('button', { name: 'WHAT IS SALES?' })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: 'WHAT IS SPLH?' })).toHaveLength(2)
+
+    const button = screen.getByRole('button', { name: 'WHAT IS LABOUR %?' })
+    fireEvent.click(button)
+    const tip = screen.getByRole('tooltip')
+    expect(tip.id).toBe(button.getAttribute('aria-controls'))
+    expect(tip.textContent).toContain(WIDGET_HELP['LIVE_STAFF.LABOUR_PCT'].body)
   })
 })
