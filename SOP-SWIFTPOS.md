@@ -719,6 +719,71 @@ shared cache keeps several browsers to roughly one vendor read per window.
   `KitchenStatus` enum); no backfill or data migration. No SwiftPOS writes and
   no stock posting.
 
+### KVS courses, instruction chips, allergens and HHH-local holds (#464)
+
+- **Course / print-group sections.** Pure `docketCourseSections` in
+  `lib/swiftpos-dockets.ts` groups a ticket's lines into ordered print-group
+  sections: first-seen print-group order, vendor line order preserved inside
+  each section, the **raw first-seen print-group label** as the header (no
+  course-name mapping) and a per-section dish count. Instruction lines stay
+  attached to the dish above them when they carry no print group of their own
+  or their `printGroup` matches the dish above — across a print-group boundary
+  they only follow the dish above when the print group matches, otherwise they
+  join their own print-group section. `KitchenDocketsClient` renders the
+  headers only when a ticket has more than one group.
+- **Line-level STATION filter.** The STATION dropdown still includes a ticket
+  when any of its dish lines matches (blank = `UNSTATIONED`), but inside a shown
+  ticket the other-station lines are dimmed and carry an `OTHER STATION` tag so
+  a cook still sees the whole ticket (`docketStationMatches` /
+  `docketLineMatchesStation` / `docketMatchesStation`).
+- **Split hint (heuristic, HHH-local).** `docketSplitHints` flags every ticket
+  when 2+ **open-table** tickets share a table/booking AND a print-group label
+  (straight/counter tickets excluded). The card shows
+  `SPLIT HINT · N TICKETS · <GROUPS>` with a tooltip stating it is an HHH-local
+  heuristic — SwiftPOS does not report splits (vendor companion request
+  **Smartcile/SwiftDOSnet#83** asks for explicit course index / split id /
+  parent line id / hold / plate fields).
+- **Instruction chips.** Pure `lib/docket-instructions.ts`
+  `parseDocketInstruction` conservatively classifies SwiftPOS instruction text:
+  plate counts (`N`, `N PLATES`, `PLATES N`, `N X PLATES`, 1–99), hold phrases
+  (the word `HOLD`; `WHOLE`/`ALL`/`DOCKET`/`ORDER`/`TABLE`/`EVERYTHING`/
+  `ENTIRE`/`TICKET` → TICKET scope, else LINE) and exact `ALLERGENS` lexicon
+  names (optionally an `ALLERGEN:` prefix / `ALLERGY` suffix, or a delimited
+  list where every part is an allergen name). Everything else stays `GENERIC`;
+  the raw description is ALWAYS rendered verbatim and never rewritten
+  (`GLUTEN FREE` and `NUTS` are deliberately generic).
+  `annotateDocketInstructionLines` stamps the additive derived `DocketLine`
+  fields (`instructionKind`, `plateCount`, `instructionHoldScope`,
+  `instructionAllergens`).
+- **Instruction rendering + allergen union.** Instruction rows keep no status
+  buttons; they render a `PLATES ×N` badge, a `HOLD` / `HOLD · WHOLE DOCKET`
+  chip and amber raw text for holds/allergens. Allergen names recognised from
+  attached instruction lines merge onto the dish's allergen chips
+  (`mergeDocketAllergenChips` / `docketDishInstructionAllergens`): local menu
+  allergens stay gold, instruction-only allergens are warning-styled with a
+  `FROM A SWIFT POS ALLERGEN INSTRUCTION` tooltip. An unmatched allergen
+  instruction (no dish above in its section) shows its chip inline.
+- **HHH-local holds.** Additive schema (`prisma db push` only, no backfill):
+  `SwiftPosDocketLineState.heldAt` / `heldById` for a per-line hold, plus a new
+  `SwiftPosDocketHold` table keyed `(venueId, source, transactionId)` (unique
+  spanning soft-deleted rows) for a whole-ticket (`HOLD ALL`) hold. Both live in
+  HOSPO OPS only — nothing is written to SwiftPOS. The existing
+  `PATCH /api/admin/swiftpos/dockets/status` route accepts
+  `{ action: 'HOLD' | 'UNHOLD', target: 'LINE' | 'TICKET', source,
+  transactionId, lineKey? }` with the same `orders.orders.status` guard, venue
+  scope, key caps, no-op-keeps-stamp and P2002 retry-once-then-409 semantics as
+  the status action. Status writes never touch `heldAt`/`heldById`; a PENDING
+  status undo on a held line keeps the row live with PENDING status, while
+  UNHOLD on a hold-only (PENDING) row soft-deletes it. `loadDocketLineStates`
+  keeps held PENDING rows and resolves `heldByName`; `loadDocketTicketHolds`
+  merges ticket holds after the ~4 s vendor cache like the line states; the
+  daily prune also soft-deletes stale ticket holds (`holdsPruned`). On the
+  board, dish rows gain `HOLD` / `UNHOLD` and the card header `HOLD ALL` /
+  `UNHOLD ALL` (hidden without `orders.orders.status`), held lines (or lines on
+  a held ticket) are dimmed with a `HELD` chip, a held ticket shows `ON HOLD`,
+  held lines are excluded from the waiting-age alert, and a held straight
+  ticket stays visible even when every dish line is SERVED.
+
 ### Staff clocks in the Clocks tab (#397)
 
 `GET /api/admin/swiftpos/timeclock?venueId=&from=&to=` (guard `team.clocks.view`,

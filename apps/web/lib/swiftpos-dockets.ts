@@ -12,7 +12,13 @@ import {
   parseHealthSources,
 } from '@/lib/swiftpos-connection'
 import { formatVenueClock } from './data-health'
-import type { KitchenStatusValue } from './kitchen-status'
+import { isWaitingTooLong, type KitchenStatusValue } from './kitchen-status'
+import {
+  deriveDocketInstructionFields,
+  parseDocketInstruction,
+  type DocketInstructionHoldScope,
+  type DocketInstructionKind,
+} from './docket-instructions'
 
 export type DocketSource = 'OPEN_TABLE' | 'STRAIGHT'
 
@@ -63,6 +69,20 @@ export interface DocketLine {
   statusAt?: string | null
   statusById?: string | null
   statusByName?: string | null
+  /** HHH-local line hold (#464) — independent of the kitchen status. */
+  held?: boolean
+  /** ISO instant of the hold (null when not held). */
+  heldAt?: string | null
+  heldById?: string | null
+  heldByName?: string | null
+  /**
+   * Derived from the instruction text (#464) — cosmetic classification only;
+   * the raw `description` is never rewritten and stays the source of truth.
+   */
+  instructionKind?: DocketInstructionKind
+  plateCount?: number | null
+  instructionHoldScope?: DocketInstructionHoldScope | null
+  instructionAllergens?: string[]
 }
 
 export interface KitchenDocket {
@@ -84,6 +104,11 @@ export interface KitchenDocket {
   /** Paid receipts: `Receipt.LocationNumber` (`Location_Number`) for #443 filtering. */
   locationNumber?: number | null
   lines: DocketLine[]
+  /** HHH-local whole-ticket hold (#464) — merged after the vendor read. */
+  held?: boolean
+  heldAt?: string | null
+  heldById?: string | null
+  heldByName?: string | null
   /**
    * Negative-quantity vendor lines (reversals/voids) excluded from `lines`.
    * The raw payload keeps them for diagnostics; the kitchen never sees them
@@ -949,14 +974,49 @@ export function docketDishLines(
   return (docket.lines ?? []).filter(isDocketDishLine)
 }
 
+/** True when this line has an HHH-local hold (#464). */
+export function isDocketLineHeld(line: Pick<DocketLine, 'held'>): boolean {
+  return line.held === true
+}
+
+/**
+ * True when the ticket is effectively on hold (#464): either the whole ticket
+ * is held (`HOLD ALL`) or any dish line carries a line hold. Instructions and
+ * system rows never hold a ticket on their own.
+ */
+export function isDocketTicketHeld(
+  docket: Pick<KitchenDocket, 'lines' | 'held'>,
+): boolean {
+  if (docket.held === true) return true
+  return docketDishLines(docket).some((line) => isDocketLineHeld(line))
+}
+
+/**
+ * Waiting-age alert rule (#464): a held line — or any line on a held ticket —
+ * is never flagged as waiting too long. Instructions/system rows never alert.
+ */
+export function isDocketLineWaitingTooLong(
+  line: Pick<DocketLine, 'status' | 'statusAt' | 'held' | 'instruction' | 'system'>,
+  now: Date | string | number = Date.now(),
+  ticketHeld = false,
+): boolean {
+  if (line.instruction || line.system) return false
+  if (ticketHeld || isDocketLineHeld(line)) return false
+  return isWaitingTooLong(line.status ?? 'PENDING', line.statusAt, now)
+}
+
 /**
  * A straight-sale ticket is complete once every dish line is SERVED (instructions
  * ignored). The client hides completed straight tickets from ALL/OPEN and shows
  * them under DONE so SERVED can be tapped again to undo; the server returns them
  * so the undo affordance exists. A receipt with no dish lines has nothing to
- * cook and is treated as complete too.
+ * cook and is treated as complete too. A held straight ticket (whole-ticket
+ * hold or a held dish line) is never hidden — it stays visible until unheld.
  */
-export function shouldHideStraightDocket(docket: Pick<KitchenDocket, 'lines'>): boolean {
+export function shouldHideStraightDocket(
+  docket: Pick<KitchenDocket, 'lines' | 'held'>,
+): boolean {
+  if (isDocketTicketHeld(docket)) return false
   const dishes = docketDishLines(docket)
   return dishes.every((line) => (line.status ?? 'PENDING') === 'SERVED')
 }
@@ -1008,17 +1068,240 @@ export function docketStations(
   return options
 }
 
+/**
+ * Does a normalised station value match the STATION filter? `ALL` / blank
+ * matches everything; `UNSTATIONED` matches only blank print groups; anything
+ * else matches its trimmed upper-cased station. Used line-level (#464) — the
+ * ticket still shows other-station lines dimmed with an OTHER STATION tag.
+ */
+export function docketStationMatches(stationValue: string, station: string): boolean {
+  if (!station || station === DOCKET_ALL_STATIONS) return true
+  const value = (stationValue ?? '').trim().toUpperCase()
+  if (station === DOCKET_UNSTATIONED) return value === ''
+  return value === station.trim().toUpperCase()
+}
+
+/** Line-level station filter: does this line's print group match the filter? */
+export function docketLineMatchesStation(
+  line: Pick<DocketLine, 'printGroup'>,
+  station: string,
+): boolean {
+  return docketStationMatches(docketLineStation(line), station)
+}
+
+/**
+ * Ticket inclusion for the STATION filter: a ticket is shown when at least one
+ * of its dish lines matches the selected station; inside a shown ticket the
+ * other-station lines are dimmed and tagged OTHER STATION (#464).
+ */
 export function docketMatchesStation(
   docket: Pick<KitchenDocket, 'lines'>,
   station: string,
 ): boolean {
   if (!station || station === DOCKET_ALL_STATIONS) return true
-  const dishes = docketDishLines(docket)
-  if (station === DOCKET_UNSTATIONED) {
-    return dishes.some((line) => !docketLineStation(line))
+  return docketDishLines(docket).some((line) => docketLineMatchesStation(line, station))
+}
+
+export interface DocketCourseSection {
+  /** Normalised station key: trimmed upper-cased print group; '' when blank. */
+  station: string
+  /** First-seen raw print-group label (trimmed); '' when blank. */
+  label: string
+  /** Lines in vendor order — instructions stay attached under their dish. */
+  lines: DocketLine[]
+  /** Dish rows in this section (excludes instruction and system rows). */
+  dishCount: number
+}
+
+/**
+ * Group a ticket's lines into ordered print-group / course sections (#464).
+ *
+ * - Sections are ordered by first-seen print group; vendor line order is
+ *   preserved inside each section.
+ * - A dish/system line joins the section for its own print group.
+ * - An instruction line stays attached to the dish above it in the section of
+ *   that dish when it carries no print group of its own, or when its print
+ *   group matches the dish above. Across a print-group boundary an instruction
+ *   only follows the dish above when its `printGroup` matches; otherwise it
+ *   joins its own print-group section (creating it in first-seen order).
+ * - The first-seen raw label is kept for the header; the UI hides headers when
+ *   a ticket has one section.
+ */
+export function docketCourseSections(
+  docket: Pick<KitchenDocket, 'lines'>,
+): DocketCourseSection[] {
+  const rawLines = Array.isArray(docket.lines) ? docket.lines : []
+  if (rawLines.length === 0) return []
+  const sections = new Map<string, DocketCourseSection>()
+  const ensureSection = (station: string, rawLabel: string): DocketCourseSection => {
+    const existing = sections.get(station)
+    if (existing) return existing
+    const created: DocketCourseSection = {
+      station,
+      label: rawLabel.trim(),
+      lines: [],
+      dishCount: 0,
+    }
+    sections.set(station, created)
+    return created
   }
-  const wanted = station.trim().toUpperCase()
-  return dishes.some((line) => docketLineStation(line) === wanted)
+
+  // Station of the dish above (the most recent dish row) and its section key.
+  let lastDishStation: string | null = null
+  for (const line of rawLines) {
+    const station = docketLineStation(line)
+    const rawLabel = (line.printGroup ?? '').trim()
+    if (line.instruction) {
+      const attachesToDishAbove =
+        lastDishStation !== null && (!station || station === lastDishStation)
+      const targetStation = attachesToDishAbove ? (lastDishStation as string) : station
+      const section = ensureSection(targetStation, attachesToDishAbove ? '' : rawLabel)
+      section.lines.push(line)
+      continue
+    }
+    const section = ensureSection(station, rawLabel)
+    section.lines.push(line)
+    if (isDocketDishLine(line)) {
+      section.dishCount += 1
+      lastDishStation = station
+    }
+  }
+  return [...sections.values()]
+}
+
+/**
+ * Attach the derived instruction classification fields to instruction lines
+ * (#464). Returns new line objects; the raw `description` is never changed and
+ * non-instruction lines pass through untouched.
+ */
+export function annotateDocketInstructionLines(
+  lines: readonly DocketLine[],
+): DocketLine[] {
+  return lines.map((line) => {
+    if (!line.instruction) return line
+    return { ...line, ...deriveDocketInstructionFields(line.description) }
+  })
+}
+
+/**
+ * For each dish row in `lines`, collect the SwiftPOS allergen names recognised
+ * from the instruction rows attached directly below it (in section order).
+ * Keyed by the dish row's index in `lines`.
+ */
+export function docketDishInstructionAllergens(
+  lines: readonly DocketLine[],
+): Record<number, string[]> {
+  const out: Record<number, string[]> = {}
+  let currentDish: number | null = null
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+    if (isDocketDishLine(line)) {
+      currentDish = index
+      continue
+    }
+    if (!line.instruction) {
+      currentDish = null
+      continue
+    }
+    if (currentDish === null) continue
+    const allergens =
+      line.instructionAllergens ?? parseDocketInstruction(line.description).allergens
+    if (allergens.length === 0) continue
+    const existing = out[currentDish] ?? []
+    out[currentDish] = [...new Set([...existing, ...allergens])]
+  }
+  return out
+}
+
+/**
+ * Stable ticket-level key (`source:transactionId`) used for HHH-local ticket
+ * holds (#464), split hints and override maps. Distinct from `docketStateKey`
+ * which adds the line key.
+ */
+export function docketTicketKey(source: DocketSource, transactionId: string): string {
+  return `${source}:${transactionId}`
+}
+
+export interface DocketSplitHint {
+  /** Shared table/booking key used to group the open tickets. */
+  groupKey: string
+  /** Display label for the shared table/booking. */
+  label: string
+  /** Number of open tickets at the same table/booking. */
+  ticketCount: number
+  /** Normalised print groups present on 2+ of the tickets, sorted. */
+  sharedStations: string[]
+}
+
+function docketSplitGroup(
+  docket: KitchenDocket,
+): { key: string; label: string } | null {
+  if (docketSourceOf(docket) !== 'OPEN_TABLE') return null
+  const booking = (docket.booking ?? '').trim().toUpperCase()
+  const tableName = (docket.tableName ?? '').trim().toUpperCase()
+  if (docket.tableNumber > 0) {
+    return {
+      key: `T:${docket.tableNumber}`,
+      label: booking || tableName || `TABLE ${docket.tableNumber}`,
+    }
+  }
+  if (booking) return { key: `B:${booking}`, label: booking }
+  if (tableName) return { key: `N:${tableName}`, label: tableName }
+  return null
+}
+
+/**
+ * Heuristic split hint (#464): a print-group split in SwiftPOS creates another
+ * open transaction at the same table/booking. When 2+ open tickets share a
+ * table/booking AND a print-group label, every one of them is flagged so the
+ * pass can see it. Presentation hint only — clearly HHH-local, never a promise;
+ * straight/counter tickets are excluded.
+ */
+export function docketSplitHints(
+  dockets: readonly KitchenDocket[],
+): Record<string, DocketSplitHint> {
+  const groups = new Map<
+    string,
+    { label: string; tickets: { key: string; stations: Set<string> }[] }
+  >()
+  for (const docket of dockets) {
+    const group = docketSplitGroup(docket)
+    if (!group) continue
+    const key = docketTicketKey(docketSourceOf(docket), docketTransactionKey(docket))
+    const stations = new Set(
+      docketDishLines(docket)
+        .map((line) => docketLineStation(line))
+        .filter(Boolean),
+    )
+    const entry = groups.get(group.key) ?? { label: group.label, tickets: [] }
+    entry.label = entry.label || group.label
+    entry.tickets.push({ key, stations })
+    groups.set(group.key, entry)
+  }
+  const hints: Record<string, DocketSplitHint> = {}
+  for (const [groupKey, entry] of groups) {
+    if (entry.tickets.length < 2) continue
+    const stationCounts = new Map<string, number>()
+    for (const ticket of entry.tickets) {
+      for (const station of ticket.stations) {
+        stationCounts.set(station, (stationCounts.get(station) ?? 0) + 1)
+      }
+    }
+    const sharedStations = [...stationCounts.entries()]
+      .filter(([, count]) => count >= 2)
+      .map(([station]) => station)
+      .sort()
+    if (sharedStations.length === 0) continue
+    for (const ticket of entry.tickets) {
+      hints[ticket.key] = {
+        groupKey,
+        label: entry.label,
+        ticketCount: entry.tickets.length,
+        sharedStations,
+      }
+    }
+  }
+  return hints
 }
 
 export type DocketsFreshnessKind =

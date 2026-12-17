@@ -14,6 +14,11 @@ const mocks = vi.hoisted(() => ({
       update: vi.fn(),
       upsert: vi.fn(),
     },
+    swiftPosDocketHold: {
+      findUnique: vi.fn(),
+      update: vi.fn(),
+      upsert: vi.fn(),
+    },
   },
 }))
 
@@ -77,6 +82,12 @@ beforeEach(() => {
   mocks.prisma.swiftPosDocketLineState.upsert.mockResolvedValue({
     status: 'READY',
     statusAt: new Date('2026-12-16T10:00:00.000Z'),
+  })
+  mocks.prisma.swiftPosDocketHold.findUnique.mockResolvedValue(null)
+  mocks.prisma.swiftPosDocketHold.update.mockResolvedValue({ id: 'hold-1' })
+  mocks.prisma.swiftPosDocketHold.upsert.mockResolvedValue({
+    heldAt: new Date('2026-12-16T10:00:00.000Z'),
+    heldById: 'staff-1',
   })
 })
 
@@ -420,5 +431,333 @@ describe('PATCH /api/admin/swiftpos/dockets/status', () => {
 
     await expect(PATCH(request(url, validBody))).rejects.toThrow('db down')
     expect(mocks.prisma.swiftPosDocketLineState.update).not.toHaveBeenCalled()
+  })
+})
+
+describe('PATCH /api/admin/swiftpos/dockets/status — holds (#464)', () => {
+  const lineHoldBody = {
+    venueId: 'A',
+    action: 'HOLD',
+    target: 'LINE',
+    source: 'OPEN_TABLE',
+    transactionId: 9001,
+    lineKey: 1,
+  }
+  const ticketHoldBody = {
+    venueId: 'A',
+    action: 'HOLD',
+    target: 'TICKET',
+    source: 'STRAIGHT',
+    transactionId: 501,
+  }
+  const heldAtIso = '2026-12-16T10:00:00.000Z'
+
+  it('HOLD on a LINE upserts a hold-only row and never writes the status fields', async () => {
+    mocks.prisma.swiftPosDocketLineState.findUnique.mockResolvedValue({
+      id: 'row-1',
+      status: 'READY',
+      heldAt: null,
+      heldById: null,
+      deletedAt: null,
+    })
+    mocks.prisma.swiftPosDocketLineState.upsert.mockResolvedValue({
+      heldAt: new Date(heldAtIso),
+      heldById: 'staff-1',
+    })
+
+    const res = await PATCH(request(url, lineHoldBody))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toContain('no-store')
+    expect(body).toEqual({
+      action: 'HOLD',
+      target: 'LINE',
+      source: 'OPEN_TABLE',
+      transactionId: '9001',
+      lineKey: '1',
+      held: true,
+      heldAt: heldAtIso,
+      byName: 'JANE COOK',
+    })
+    expect(mocks.prisma.swiftPosDocketLineState.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          venueId_source_transactionId_lineKey: {
+            venueId: 'A',
+            source: 'OPEN_TABLE',
+            transactionId: '9001',
+            lineKey: '1',
+          },
+        },
+        create: expect.objectContaining({
+          venueId: 'A',
+          source: 'OPEN_TABLE',
+          transactionId: '9001',
+          lineKey: '1',
+          status: 'PENDING',
+          heldById: 'staff-1',
+        }),
+        update: expect.objectContaining({ heldById: 'staff-1', deletedAt: null }),
+      }),
+    )
+    const updateArg =
+      mocks.prisma.swiftPosDocketLineState.upsert.mock.calls.at(-1)?.[0]?.update
+    expect(updateArg).not.toHaveProperty('status')
+    expect(updateArg).not.toHaveProperty('statusAt')
+    expect(updateArg).not.toHaveProperty('statusById')
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+  })
+
+  it('HOLD on an already-held LINE is a no-op that keeps the original stamp and actor', async () => {
+    mocks.prisma.swiftPosDocketLineState.findUnique.mockResolvedValue({
+      id: 'row-1',
+      status: 'PENDING',
+      heldAt: new Date('2026-12-16T09:30:00.000Z'),
+      heldById: 'staff-2',
+      deletedAt: null,
+    })
+    mocks.prisma.staff.findMany.mockResolvedValue([
+      { id: 'staff-2', firstName: 'SAM', lastName: 'CHEF' },
+    ])
+
+    const res = await PATCH(request(url, lineHoldBody))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({
+      action: 'HOLD',
+      held: true,
+      heldAt: '2026-12-16T09:30:00.000Z',
+      byName: 'SAM CHEF',
+    })
+    expect(mocks.prisma.swiftPosDocketLineState.upsert).not.toHaveBeenCalled()
+    expect(mocks.prisma.swiftPosDocketLineState.update).not.toHaveBeenCalled()
+  })
+
+  it('UNHOLD on a LINE with an active status clears only the hold fields', async () => {
+    mocks.prisma.swiftPosDocketLineState.findUnique.mockResolvedValue({
+      id: 'row-1',
+      status: 'READY',
+      heldAt: new Date(heldAtIso),
+      heldById: 'staff-1',
+      deletedAt: null,
+    })
+
+    const res = await PATCH(request(url, { ...lineHoldBody, action: 'UNHOLD' }))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({
+      action: 'UNHOLD',
+      target: 'LINE',
+      lineKey: '1',
+      held: false,
+      heldAt: null,
+      byName: null,
+    })
+    expect(mocks.prisma.swiftPosDocketLineState.update).toHaveBeenCalledWith({
+      where: { id: 'row-1' },
+      data: { heldAt: null, heldById: null },
+    })
+    expect(mocks.prisma.swiftPosDocketLineState.update).toHaveBeenCalledTimes(1)
+  })
+
+  it('UNHOLD on a hold-only (PENDING status) LINE soft-deletes the row', async () => {
+    mocks.prisma.swiftPosDocketLineState.findUnique.mockResolvedValue({
+      id: 'row-1',
+      status: 'PENDING',
+      heldAt: new Date(heldAtIso),
+      heldById: 'staff-1',
+      deletedAt: null,
+    })
+
+    const res = await PATCH(request(url, { ...lineHoldBody, action: 'UNHOLD' }))
+    expect(res.status).toBe(200)
+    expect(mocks.prisma.swiftPosDocketLineState.update).toHaveBeenCalledWith({
+      where: { id: 'row-1' },
+      data: { heldAt: null, heldById: null, deletedAt: expect.any(Date) },
+    })
+  })
+
+  it('UNHOLD with no live hold is a no-op', async () => {
+    const res = await PATCH(request(url, { ...lineHoldBody, action: 'UNHOLD' }))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ held: false, heldAt: null, byName: null })
+    expect(mocks.prisma.swiftPosDocketLineState.update).not.toHaveBeenCalled()
+    expect(mocks.prisma.swiftPosDocketLineState.upsert).not.toHaveBeenCalled()
+  })
+
+  it('PENDING status undo on a held line keeps the row live with PENDING status', async () => {
+    mocks.prisma.swiftPosDocketLineState.findUnique.mockResolvedValue({
+      id: 'row-1',
+      status: 'COOKING',
+      statusAt: new Date('2026-12-16T09:30:00.000Z'),
+      statusById: 'staff-1',
+      heldAt: new Date(heldAtIso),
+      deletedAt: null,
+    })
+
+    const res = await PATCH(request(url, { ...validBody, status: 'PENDING' }))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ status: 'PENDING', statusAt: null, byName: null })
+    expect(mocks.prisma.swiftPosDocketLineState.update).toHaveBeenCalledWith({
+      where: { id: 'row-1' },
+      data: { status: 'PENDING', statusAt: null, statusById: null },
+    })
+    expect(mocks.prisma.swiftPosDocketLineState.upsert).not.toHaveBeenCalled()
+  })
+
+  it('a status write keeps the hold fields untouched (update never clears heldAt)', async () => {
+    mocks.prisma.swiftPosDocketLineState.findUnique.mockResolvedValue({
+      id: 'row-1',
+      status: 'COOKING',
+      statusAt: new Date('2026-12-16T09:30:00.000Z'),
+      statusById: 'staff-1',
+      heldAt: new Date(heldAtIso),
+      deletedAt: null,
+    })
+
+    const res = await PATCH(request(url, validBody))
+    expect(res.status).toBe(200)
+    const updateArg =
+      mocks.prisma.swiftPosDocketLineState.upsert.mock.calls.at(-1)?.[0]?.update
+    expect(updateArg).not.toHaveProperty('heldAt')
+    expect(updateArg).not.toHaveProperty('heldById')
+  })
+
+  it('HOLD on a TICKET upserts a SwiftPosDocketHold row', async () => {
+    const res = await PATCH(request(url, ticketHoldBody))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      action: 'HOLD',
+      target: 'TICKET',
+      source: 'STRAIGHT',
+      transactionId: '501',
+      held: true,
+      heldAt: heldAtIso,
+      byName: 'JANE COOK',
+    })
+    expect(mocks.prisma.swiftPosDocketHold.upsert).toHaveBeenCalledWith({
+      where: {
+        venueId_source_transactionId: {
+          venueId: 'A',
+          source: 'STRAIGHT',
+          transactionId: '501',
+        },
+      },
+      create: expect.objectContaining({
+        venueId: 'A',
+        source: 'STRAIGHT',
+        transactionId: '501',
+        heldById: 'staff-1',
+      }),
+      update: expect.objectContaining({ heldById: 'staff-1', deletedAt: null }),
+      select: { heldAt: true, heldById: true },
+    })
+    expect(mocks.prisma.swiftPosDocketLineState.upsert).not.toHaveBeenCalled()
+  })
+
+  it('HOLD on an already-held TICKET is a no-op that keeps the original stamp', async () => {
+    mocks.prisma.swiftPosDocketHold.findUnique.mockResolvedValue({
+      id: 'hold-1',
+      heldAt: new Date('2026-12-16T09:30:00.000Z'),
+      heldById: 'staff-2',
+      deletedAt: null,
+    })
+    mocks.prisma.staff.findMany.mockResolvedValue([
+      { id: 'staff-2', firstName: 'SAM', lastName: 'CHEF' },
+    ])
+
+    const res = await PATCH(request(url, ticketHoldBody))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({
+      held: true,
+      heldAt: '2026-12-16T09:30:00.000Z',
+      byName: 'SAM CHEF',
+    })
+    expect(mocks.prisma.swiftPosDocketHold.upsert).not.toHaveBeenCalled()
+    expect(mocks.prisma.swiftPosDocketHold.update).not.toHaveBeenCalled()
+  })
+
+  it('UNHOLD on a TICKET soft-deletes the live hold row; no live row is a no-op', async () => {
+    mocks.prisma.swiftPosDocketHold.findUnique.mockResolvedValue({
+      id: 'hold-1',
+      heldAt: new Date(heldAtIso),
+      heldById: 'staff-1',
+      deletedAt: null,
+    })
+    const res = await PATCH(request(url, { ...ticketHoldBody, action: 'UNHOLD' }))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ action: 'UNHOLD', held: false, heldAt: null })
+    expect(mocks.prisma.swiftPosDocketHold.update).toHaveBeenCalledWith({
+      where: { id: 'hold-1' },
+      data: { deletedAt: expect.any(Date) },
+    })
+
+    mocks.prisma.swiftPosDocketHold.update.mockClear()
+    mocks.prisma.swiftPosDocketHold.findUnique.mockResolvedValue(null)
+    const noop = await PATCH(request(url, { ...ticketHoldBody, action: 'UNHOLD' }))
+    expect(noop.status).toBe(200)
+    expect(await noop.json()).toMatchObject({ held: false, heldAt: null, byName: null })
+    expect(mocks.prisma.swiftPosDocketHold.update).not.toHaveBeenCalled()
+  })
+
+  it('validates target, line key and action before touching the database', async () => {
+    const cases: Array<{ body: Record<string, unknown>; message: string }> = [
+      { body: { ...lineHoldBody, action: 'FLIP' }, message: 'UNKNOWN DOCKET ACTION' },
+      { body: { ...lineHoldBody, target: 'TABLE' }, message: 'UNKNOWN HOLD TARGET' },
+      { body: { ...lineHoldBody, target: undefined }, message: 'UNKNOWN HOLD TARGET' },
+      { body: { ...lineHoldBody, lineKey: '  ' }, message: 'MISSING LINE KEY' },
+      {
+        body: { ...lineHoldBody, lineKey: 'y'.repeat(DOCKET_LINE_KEY_MAX_LENGTH + 1) },
+        message: `LINE KEY TOO LONG (MAX ${DOCKET_LINE_KEY_MAX_LENGTH} CHARACTERS)`,
+      },
+    ]
+    for (const entry of cases) {
+      const res = await PATCH(request(url, entry.body))
+      expect(res.status).toBe(400)
+      expect((await res.json()).error).toBe(entry.message)
+    }
+    expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
+    expect(mocks.prisma.swiftPosDocketLineState.upsert).not.toHaveBeenCalled()
+    expect(mocks.prisma.swiftPosDocketHold.upsert).not.toHaveBeenCalled()
+  })
+
+  it('requires orders.orders.status and scopes the venue for hold actions too', async () => {
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A']))
+    mocks.prisma.staff.findUnique.mockResolvedValue({
+      role: 'MANAGER',
+      restricted: true,
+      permissions: [{ permissionKey: 'orders.orders.view' }],
+      accessRoles: [],
+    })
+    const denied = await PATCH(request(url, lineHoldBody))
+    expect(denied.status).toBe(403)
+    expect(mocks.prisma.swiftPosDocketHold.upsert).not.toHaveBeenCalled()
+
+    mocks.getServerSession.mockResolvedValue(session('MANAGER', 'A', ['A', 'B']))
+    const wrongVenue = await PATCH(
+      request(url, { ...lineHoldBody, venueId: 'B' }, { 'admin-active-venue': 'A' }),
+    )
+    expect(wrongVenue.status).toBe(403)
+    expect(mocks.prisma.swiftPosDocketLineState.upsert).not.toHaveBeenCalled()
+  })
+
+  it('retries a concurrent-create P2002 hold upsert once as an update, else 409', async () => {
+    mocks.prisma.swiftPosDocketLineState.upsert.mockRejectedValueOnce(
+      Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
+    )
+    mocks.prisma.swiftPosDocketLineState.update.mockResolvedValueOnce({
+      heldAt: new Date(heldAtIso),
+      heldById: 'staff-1',
+    })
+    const retried = await PATCH(request(url, lineHoldBody))
+    expect(retried.status).toBe(200)
+    expect(await retried.json()).toMatchObject({ held: true, heldAt: heldAtIso })
+
+    mocks.prisma.swiftPosDocketHold.upsert.mockRejectedValueOnce(
+      Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
+    )
+    mocks.prisma.swiftPosDocketHold.update.mockRejectedValueOnce(new Error('retry failed'))
+    const failed = await PATCH(request(url, ticketHoldBody))
+    expect(failed.status).toBe(409)
+    expect((await failed.json()).error).toBe('HOLD CHANGED — TRY AGAIN')
   })
 })

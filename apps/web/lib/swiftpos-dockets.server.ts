@@ -9,11 +9,12 @@
 //   multiply vendor calls. A thrown open-dockets error is never cached. Open
 //   dockets, paid paging (bounded page cap + overall deadline) and the health
 //   probe run concurrently.
-// - HHH-local KVS line states (`SwiftPosDocketLineState`) and the local dietary
-//   map are merged AFTER the vendor cache on every call, so a status bump is
-//   visible on the next poll. Completed straight tickets stay in
-//   `straightDockets`; the client hides them from ALL/OPEN and shows them under
-//   DONE so SERVED can be tapped again to undo.
+// - HHH-local KVS line states (`SwiftPosDocketLineState`), whole-ticket holds
+//   (`SwiftPosDocketHold`, #464) and the local dietary map are merged AFTER the
+//   vendor cache on every call, so a status or hold bump is visible on the next
+//   poll. Completed straight tickets stay in `straightDockets`; the client
+//   hides them from ALL/OPEN and shows them under DONE so SERVED can be tapped
+//   again to undo (a held straight ticket stays visible).
 // - The best-effort `/api/health` probe that supplies the `tabletracking`
 //   freshness marker is cached separately (~10 s) and never fails the dockets
 //   read: a missing endpoint/timeout simply yields UNKNOWN.
@@ -34,6 +35,7 @@ import {
   docketFreshness,
   docketLineKey,
   docketStateKey,
+  docketTicketKey,
   docketTransactionKey,
   docketWindow,
   paidDocketWindow,
@@ -59,7 +61,9 @@ import type { DocketDietaryMap } from '@/lib/docket-dietary'
 import { loadDocketDietaryMap } from '@/lib/docket-dietary.server'
 import {
   loadDocketLineStates,
+  loadDocketTicketHolds,
   type DocketLineStateView,
+  type DocketTicketHoldView,
 } from '@/lib/docket-kvs.server'
 
 export interface LoadKitchenDocketsInput {
@@ -133,9 +137,11 @@ function decorateDocket(
   docket: KitchenDocket,
   source: DocketSource,
   states: Map<string, DocketLineStateView>,
+  ticketHolds: Map<string, DocketTicketHoldView>,
 ): KitchenDocket {
   const transactionKey = docketTransactionKey(docket)
   const rawLines = Array.isArray(docket.lines) ? docket.lines : []
+  const ticketHold = ticketHolds.get(docketTicketKey(source, transactionKey)) ?? null
   const lines = rawLines.map((line, index) => {
     const lineKey = docketLineKey(line, index)
     const state = states.get(docketStateKey(source, transactionKey, lineKey))
@@ -146,9 +152,22 @@ function decorateDocket(
       statusAt: state?.statusAt ?? null,
       statusById: state?.statusById ?? null,
       statusByName: state?.statusByName ?? null,
+      held: state?.held ?? false,
+      heldAt: state?.heldAt ?? null,
+      heldById: state?.heldById ?? null,
+      heldByName: state?.heldByName ?? null,
     }
   })
-  return { ...docket, source, transactionKey, lines }
+  return {
+    ...docket,
+    source,
+    transactionKey,
+    held: Boolean(ticketHold),
+    heldAt: ticketHold?.heldAt ?? null,
+    heldById: ticketHold?.heldById ?? null,
+    heldByName: ticketHold?.heldByName ?? null,
+    lines,
+  }
 }
 
 /** Load dockets + freshness, sharing the ~4 s vendor cache across managers. */
@@ -258,25 +277,28 @@ export async function loadKitchenDockets(
   // Accepted trade-off (#415 item 8, won't-fix): a transient DB error here
   // degrades to PENDING / no badges, so a served straight ticket can briefly
   // reappear until the next successful read; revisit only if it causes noise.
-  let states = new Map<string, DocketLineStateView>()
-  try {
-    states = await loadDocketLineStates(input.venueId, {
-      openTableTransactionIds: value.openDockets.map((docket) =>
-        docketTransactionKey(docket),
-      ),
-      straightTransactionIds: scopedStraightBase.map((docket) =>
-        docketTransactionKey(docket),
-      ),
-    })
-  } catch {
-    states = new Map()
+  const stateQuery = {
+    openTableTransactionIds: value.openDockets.map((docket) =>
+      docketTransactionKey(docket),
+    ),
+    straightTransactionIds: scopedStraightBase.map((docket) =>
+      docketTransactionKey(docket),
+    ),
   }
+  const [statesResult, holdsResult] = await Promise.allSettled([
+    loadDocketLineStates(input.venueId, stateQuery),
+    loadDocketTicketHolds(input.venueId, stateQuery),
+  ])
+  const states =
+    statesResult.status === 'fulfilled' ? statesResult.value : new Map<string, DocketLineStateView>()
+  const ticketHolds =
+    holdsResult.status === 'fulfilled' ? holdsResult.value : new Map<string, DocketTicketHoldView>()
 
   const dockets = value.openDockets.map((docket) =>
-    decorateDocket(docket, 'OPEN_TABLE', states),
+    decorateDocket(docket, 'OPEN_TABLE', states, ticketHolds),
   )
   const straightDockets = scopedStraightBase.map((docket) =>
-    decorateDocket(docket, 'STRAIGHT', states),
+    decorateDocket(docket, 'STRAIGHT', states, ticketHolds),
   )
 
   let dietary: DocketDietaryMap = {}
