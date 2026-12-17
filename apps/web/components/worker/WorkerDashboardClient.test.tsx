@@ -141,6 +141,32 @@ describe('WorkerDashboardClient chrome', () => {
     expect(screen.getByText('DELIVERIES')).toBeDefined()
   })
 
+  it('shows the FOOD SAFETY tile only when the venue enables it and opens /w/food-safety', async () => {
+    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      if (u === '/api/worker/food-safety/access') return json({ enabled: true })
+      return json({})
+    })
+
+    const { unmount } = render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('FOOD SAFETY')).toBeDefined())
+    fireEvent.click(screen.getByText('FOOD SAFETY'))
+    await waitFor(() => expect(screen.getByText(/BACK TO DASHBOARD/)).toBeDefined())
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/w/food-safety')
+    unmount()
+
+    vi.mocked(global.fetch).mockImplementation(async (url: string | URL | Request) => {
+      const u = String(url)
+      if (u === '/api/worker/tasks') return json({ tasks: [], firstName: 'ALEX' })
+      if (u === '/api/worker/food-safety/access') return json({ enabled: false })
+      return json({})
+    })
+    render(<WorkerDashboardClient role="STAFF" />)
+    await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
+    expect(screen.queryByText('FOOD SAFETY')).toBeNull()
+  })
+
   it('shows the Training Status tile only to managers', async () => {
     const { unmount } = render(<WorkerDashboardClient role="MANAGER" />)
     await waitFor(() => expect(screen.getByText('TASKS')).toBeDefined())
@@ -503,6 +529,7 @@ describe('WorkerDashboardClient worker profile tiles (#450)', () => {
 
     for (const hidden of [
       'KITCHEN',
+      'FOOD SAFETY',
       'MY AVAILABILITY',
       'AVAILABLE SHIFTS',
       'MY GUIDES',
@@ -534,6 +561,7 @@ describe('WorkerDashboardClient worker profile tiles (#450)', () => {
       '/api/worker/parking/access',
       '/api/worker/breach-notices/access',
       '/api/worker/breaches/access',
+      '/api/worker/food-safety/access',
       '/api/worker/tips?status=1',
     ]) {
       expect(called).not.toContain(skipped)

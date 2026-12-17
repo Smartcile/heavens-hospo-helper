@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useLiveRefresh } from '@/lib/use-live-refresh'
 import { progressScope } from '@/lib/progress-scope'
 
-type Widget = 'dashboard' | 'notices' | 'tasks' | 'calendar' | 'availability' | 'shifts' | 'guides' | 'floorplan' | 'stocktake' | 'timeclock' | 'events' | 'deliveries' | 'kitchen' | 'giftcards' | 'parking' | 'breach-notices' | 'breaches' | 'training-status' | 'tips' | 'help'
+type Widget = 'dashboard' | 'notices' | 'tasks' | 'calendar' | 'availability' | 'shifts' | 'guides' | 'floorplan' | 'stocktake' | 'timeclock' | 'events' | 'deliveries' | 'kitchen' | 'food-safety' | 'giftcards' | 'parking' | 'breach-notices' | 'breaches' | 'training-status' | 'tips' | 'help'
 
 interface DashData {
   firstName: string
@@ -26,6 +26,8 @@ interface DashData {
   eventsAllowed: boolean
   /** Floor staff with the gift-card issue grant can open the issue screen. */
   giftcardsAllowed: boolean
+  /** The venue has turned on the worker food-safety records screen (#406). */
+  foodSafetyAllowed: boolean
   /** Guest parking OR staff plates are enabled for the venue. */
   parkingAllowed: boolean
   /** Guest parking automation is enabled (drives the tile wording). */
@@ -152,7 +154,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
     const mayRequestTips =
       (role === 'ADMIN' || role === 'MANAGER') && keyAllowed('worker.tips.view')
     const mayRequestCalendar = keyAllowed('worker.calendar.view') || keyAllowed('worker.shifts.view')
-    const [tasksR, noticesR, calR, guidesR, pathwayR, stocktakeR, clockR, eventsR, giftCardsR, parkingR, breachAccessR, staffBreachAccessR, tipsR] = await Promise.all([
+    const [tasksR, noticesR, calR, guidesR, pathwayR, stocktakeR, clockR, eventsR, giftCardsR, parkingR, breachAccessR, staffBreachAccessR, foodSafetyR, tipsR] = await Promise.all([
       keyAllowed('worker.tasks.view')
         ? fetch('/api/worker/tasks').catch(() => ({ ok: false, status: 500 } as Response))
         : Promise.resolve(null),
@@ -190,6 +192,9 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
       keyAllowed('worker.breaches.view')
         ? fetch('/api/worker/breaches/access').catch(() => ({ ok: false } as Response))
         : Promise.resolve(null),
+      keyAllowed('worker.food-safety.view')
+        ? fetch('/api/worker/food-safety/access').catch(() => ({ ok: false } as Response))
+        : Promise.resolve(null),
       // Tips are never requested for floor staff. The payload is status-only
       // here; no monetary value ever reaches this screen.
       mayRequestTips
@@ -225,6 +230,9 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
     const staffBreachAccess = staffBreachAccessR && staffBreachAccessR.ok
       ? await staffBreachAccessR.json().catch(() => ({ allowed: false, canViewAll: false }))
       : { allowed: false, canViewAll: false }
+    const foodSafetyAccess = foodSafetyR && foodSafetyR.ok
+      ? await foodSafetyR.json().catch(() => ({ enabled: false }))
+      : { enabled: false }
     const tipsData = tipsR && tipsR.ok ? await tipsR.json().catch(() => ({ periods: [] })) : { periods: [] }
     const latestTips = Array.isArray(tipsData?.periods) ? tipsData.periods[0] : null
 
@@ -260,6 +268,7 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
       isClockedIn: clock.isClockedIn ?? false,
       eventsAllowed: !!eventsAccess.allowed,
       giftcardsAllowed: !!giftCardsAccess.allowed,
+      foodSafetyAllowed: !!foodSafetyAccess.enabled,
       parkingAllowed: !!parkingAccess.enabled || !!parkingAccess.staffParkingEnabled,
       parkingGuestEnabled: !!parkingAccess.enabled,
       parkingWarning:
@@ -587,6 +596,18 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
           'text-grey-light',
           'border-grey-mid',
           () => openView('deliveries')
+        )}
+
+        {keyAllowed('worker.food-safety.view') && data?.foodSafetyAllowed && card(
+          'FOOD SAFETY',
+          'TEMPERATURE & DAILY CHECKS',
+          <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="square" strokeWidth={1.5} d="M12 3v18M5 8h14M5 8l-2 6a2.5 2.5 0 005 0L6 8zm14 0l-2 6a2.5 2.5 0 005 0l-2-6zM9 3h6" />
+          </svg>,
+          null,
+          'text-grey-light',
+          'border-grey-mid',
+          () => openView('food-safety')
         )}
 
         {keyAllowed('worker.parking.view') && data?.parkingAllowed && card(

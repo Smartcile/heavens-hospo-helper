@@ -492,6 +492,32 @@ describe('SettingsClient — licence notification emails (#417)', () => {
     fireEvent.click(within(section()).getByRole('button', { name: 'SAVE' }))
     expect(await within(section()).findByText('DLC NOTIFICATION EMAIL IS NOT A VALID EMAIL')).toBeTruthy()
   })
+
+  it('loads and saves the worker food-safety screen toggle', async () => {
+    const fetchMock = installFetchMock({ status: 200, body: {} })
+    render(<SettingsClient {...props} />)
+    await screen.findByText('WORKER FOOD SAFETY')
+    const heading = screen.getByRole('heading', { name: 'WORKER FOOD SAFETY' })
+    const box = heading.closest('div') as HTMLElement
+    const toggle = within(box).getByLabelText('Worker food safety screen')
+    expect(toggle.textContent).toBe('OFF')
+
+    fireEvent.click(toggle)
+    expect(toggle.textContent).toBe('ON')
+    fireEvent.click(within(box).getByRole('button', { name: 'SAVE' }))
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url) === '/api/admin/venues/v1' && (init as RequestInit | undefined)?.method === 'PUT',
+      )
+      expect(put).toBeTruthy()
+      expect(JSON.parse(String((put?.[1] as RequestInit).body))).toEqual({
+        workerFoodSafetyEnabled: true,
+      })
+    })
+    expect(await within(box).findByText('SAVED')).toBeTruthy()
+  })
 })
 
 describe('SettingsClient — backup download & restore', () => {

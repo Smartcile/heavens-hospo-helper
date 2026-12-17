@@ -16,6 +16,7 @@ import {
   verdictLabel,
   type FoodSafetyRecordFilters,
   type FoodSafetyRecordInput,
+  type FoodSafetyRecordType,
   type FoodSafetyVerdict,
 } from './food-safety-records'
 
@@ -89,6 +90,46 @@ export async function foodSafetyTodayForVenue(venueId: string): Promise<string> 
     select: { timezone: true },
   })
   return formatDateKey(getTodayDate(venue?.timezone ?? 'Pacific/Auckland'))
+}
+
+/**
+ * Worker food-safety screen gate + venue-local today (#406). Off by default;
+ * a missing/deleted venue fails closed.
+ */
+export async function workerFoodSafetyAccessForVenue(
+  venueId: string,
+): Promise<{ enabled: boolean; today: string }> {
+  const venue = await prisma.venue.findUnique({
+    where: { id: venueId },
+    select: { workerFoodSafetyEnabled: true, timezone: true, deletedAt: true },
+  })
+  return {
+    enabled: Boolean(venue && !venue.deletedAt && venue.workerFoodSafetyEnabled === true),
+    today: formatDateKey(getTodayDate(venue?.timezone ?? 'Pacific/Auckland')),
+  }
+}
+
+/**
+ * Full actor name for a worker food-safety record. Worker sessions only carry
+ * `firstName`; fall back to it when the staff row is missing or the lookup
+ * fails — never throws.
+ */
+export async function workerActorName(
+  staffId: string,
+  fallbackFirstName?: string | null,
+): Promise<string | null> {
+  try {
+    const staff = await prisma.staff.findFirst({
+      where: { id: staffId, deletedAt: null },
+      select: { firstName: true, lastName: true },
+    })
+    const name = staff ? `${staff.firstName} ${staff.lastName}`.trim() : ''
+    if (name) return name
+  } catch {
+    // Fall through to the session's first name.
+  }
+  const fallback = typeof fallbackFirstName === 'string' ? fallbackFirstName.trim() : ''
+  return fallback || null
 }
 
 export function toFoodSafetyRecordRow(row: RecordWithRelations): FoodSafetyRecordRow {
@@ -284,6 +325,8 @@ async function validateRecordLinks(
 export async function listFoodSafetyRecords(args: {
   venueId: string
   filters?: FoodSafetyRecordFilters
+  /** Restrict to these record types (the worker allow-list) — fail closed on unknown values. */
+  types?: readonly string[]
   take?: number
 }): Promise<FoodSafetyRecordRow[]> {
   const filters = args.filters ?? {}
@@ -291,15 +334,25 @@ export async function listFoodSafetyRecords(args: {
     venueId: args.venueId,
     deletedAt: null,
   }
+  let allowedTypes: FoodSafetyRecordType[] | null = null
   if (filters.category) {
     const inCategory = typesInCategory(filters.category)
     if (filters.type) {
-      where.type = inCategory.includes(filters.type) ? filters.type : { in: [] }
+      allowedTypes = inCategory.includes(filters.type) ? [filters.type] : []
     } else {
-      where.type = { in: inCategory }
+      allowedTypes = [...inCategory]
     }
   } else if (filters.type) {
-    where.type = filters.type
+    allowedTypes = [filters.type]
+  }
+  if (args.types) {
+    const allowed = new Set(args.types.filter(isFoodSafetyRecordType))
+    allowedTypes = allowedTypes === null
+      ? [...allowed]
+      : allowedTypes.filter((type) => allowed.has(type))
+  }
+  if (allowedTypes !== null) {
+    where.type = allowedTypes.length === 1 ? allowedTypes[0] : { in: allowedTypes }
   }
   if (filters.from || filters.to) {
     where.recordDate = {

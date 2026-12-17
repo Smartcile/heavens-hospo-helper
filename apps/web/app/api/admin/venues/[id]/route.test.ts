@@ -429,6 +429,46 @@ describe('PUT /api/admin/venues/[id] — sells alcohol toggle (#431)', () => {
   })
 })
 
+describe('PUT /api/admin/venues/[id] — worker food-safety screen toggle (#406)', () => {
+  function lastData(): Record<string, unknown> {
+    const calls = mocks.venueUpdate.mock.calls
+    return calls[calls.length - 1][0].data as Record<string, unknown>
+  }
+
+  it('saves a boolean workerFoodSafetyEnabled', async () => {
+    const res = await PUT(request({ workerFoodSafetyEnabled: true }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ workerFoodSafetyEnabled: true })
+  })
+
+  it('can turn workerFoodSafetyEnabled off', async () => {
+    const res = await PUT(request({ workerFoodSafetyEnabled: false }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ workerFoodSafetyEnabled: false })
+  })
+
+  it('leaves workerFoodSafetyEnabled untouched when omitted', async () => {
+    await PUT(request({ loadedRosterUrl: 'https://example.org/roster' }), params)
+    expect(lastData()).not.toHaveProperty('workerFoodSafetyEnabled')
+  })
+
+  it('ignores a non-boolean workerFoodSafetyEnabled value without writing', async () => {
+    for (const invalid of ['yes', 1, null]) {
+      await PUT(request({ workerFoodSafetyEnabled: invalid }), params)
+      expect(lastData()).not.toHaveProperty('workerFoodSafetyEnabled')
+    }
+  })
+
+  it("lets the venue's own manager save workerFoodSafetyEnabled", async () => {
+    mocks.getServerSession.mockResolvedValue({
+      user: { role: 'MANAGER', venueId: 'venue-1', availableVenueIds: [] },
+    })
+    const res = await PUT(request({ workerFoodSafetyEnabled: true }), params)
+    expect(res.status).toBe(200)
+    expect(lastData()).toEqual({ workerFoodSafetyEnabled: true })
+  })
+})
+
 describe('PUT /api/admin/venues/[id] — council form contact/signatory settings (#434)', () => {
   function lastData(): Record<string, unknown> {
     const calls = mocks.venueUpdate.mock.calls

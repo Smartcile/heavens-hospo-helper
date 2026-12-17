@@ -106,6 +106,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     dlcNotificationEmail,
     policeNotificationEmail,
     sellsAlcohol,
+    workerFoodSafetyEnabled,
   } = body
 
   // Sharing settings are ADMIN + unrestricted MANAGER only (same rule as
@@ -175,6 +176,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
   // the setting untouched and a non-boolean value is ignored. Turning it off
   // never deletes existing venue licences.
   if (typeof sellsAlcohol === 'boolean') data.sellsAlcohol = sellsAlcohol
+  // Worker food-safety records screen switch (#406): off by default; only a
+  // real boolean writes, omitted leaves it untouched, non-boolean is ignored.
+  if (typeof workerFoodSafetyEnabled === 'boolean') {
+    data.workerFoodSafetyEnabled = workerFoodSafetyEnabled
+  }
   // Council Notice of Management Change form settings (#434): trim, cap,
   // blank -> null, omitted untouched. Same admin / own-manager access as the
   // rest of the ALCOHOL / LICENSING block.
