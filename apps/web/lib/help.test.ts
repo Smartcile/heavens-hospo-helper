@@ -79,6 +79,18 @@ describe('content pack', () => {
     expect(workerArticle?.bodyHtml).toContain('Worker access profile')
   })
 
+  it('documents MPI recalls matching and register lookup diagnostics (#410)', () => {
+    const article = HELP_ARTICLES.find((a) => a.slug === 'mpi-recalls-register')
+    expect(article?.audience).toBe('EVERYONE')
+    expect(article?.bodyHtml).toContain('RECALL WATCH')
+    expect(article?.bodyHtml).toContain('LOW CONFIDENCE')
+    expect(article?.bodyHtml).toContain('NO RESULTS')
+    expect(article?.bodyHtml).toContain('Diagnostics')
+    const records = HELP_ARTICLES.find((a) => a.slug === 'food-safety-records')
+    expect(records?.bodyHtml).toContain('LOW CONFIDENCE')
+    expect(records?.bodyHtml).toContain('changed layout')
+  })
+
   it('documents the locked-days pop-up instead of UNLOCK SERIES (#264)', () => {
     const article = HELP_ARTICLES.find((a) => a.slug === 'team-roster-availability')
     expect(article?.bodyHtml).toContain('LOCKED NOW')

@@ -4,7 +4,7 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { resolveScopedVenueId } from '@/lib/venue-scope'
-import { matchRecalls } from '@/lib/mpi-recalls'
+import { matchRecalls, type RecallPageStatus } from '@/lib/mpi-recalls'
 import { fetchMpiRecalls } from '@/lib/mpi-recalls.server'
 
 /**
@@ -48,10 +48,13 @@ export async function GET(req: NextRequest) {
     menuItems,
   })
   const checkedAt = new Date().toISOString()
+  const status: RecallPageStatus =
+    fetched.status ?? (fetched.error ? 'UNEXPECTED' : fetched.recalls.length > 0 ? 'OK' : 'EMPTY')
 
   return NextResponse.json(
     {
       checkedAt,
+      status,
       recallCount: fetched.recalls.length,
       recalls: fetched.recalls.map((entry) => ({
         title: entry.title,
@@ -60,6 +63,7 @@ export async function GET(req: NextRequest) {
       })),
       matches,
       ...(fetched.error ? { error: fetched.error } : {}),
+      ...(fetched.warning ? { warning: fetched.warning } : {}),
     },
     { headers: { 'Cache-Control': 'private, no-store' } },
   )

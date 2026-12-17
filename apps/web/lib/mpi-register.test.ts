@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MPI_REGISTER_CHANGED_MARKUP_HTML,
+  MPI_REGISTER_EMPTY_RESULTS_HTML,
+  MPI_REGISTER_FCP_FORM_HTML,
+  MPI_REGISTER_FCP_RESULTS_HTML,
+  MPI_REGISTER_IMPORTER_FORM_HTML,
+  MPI_REGISTER_IMPORTER_RESULTS_HTML,
+} from './__fixtures__/mpi-pages'
+import {
   MPI_REGISTER_LINKS,
+  MPI_REGISTER_LAYOUT_ERROR,
   MPI_RESOURCE_LINKS,
   buildRegisterPostPairs,
+  classifyRegisterResponse,
   decodeHtmlEntities,
   extractRegisterForm,
   findKeywordInputName,
@@ -232,5 +242,106 @@ describe('MPI register result parsing', () => {
 
   it('decodes HTML entities', () => {
     expect(decodeHtmlEntities('A &amp; B &#39;C&#x27; &lt;d&gt; &rsquo;')).toBe("A & B 'C' <d> '")
+  })
+})
+
+describe('captured MPI register fixtures', () => {
+  it('extracts the live FCP form (keyword, submit, selects and out-of-form ViewState)', () => {
+    const form = extractRegisterForm(MPI_REGISTER_FCP_FORM_HTML)
+    expect(form.action).toBe('/publicregister/PublicRegisterSearch')
+    expect(findKeywordInputName(form.inputs)).toBe('j_id0:j_id2:searchParams:j_id7:j_id10:keyword')
+    const map = Object.fromEntries(form.inputs.map((i) => [i.name, i.value]))
+    expect(map['j_id0:j_id2:searchParams:j_id4:j_id5']).toBe('Search')
+    expect(map['j_id0:j_id2:searchParams:j_id7:j_id15:RegistrationType']).toBe('')
+    expect(map['com.salesforce.visualforce.ViewState']).toBe('FCP-VIEWSTATE')
+    expect(map['com.salesforce.visualforce.ViewStateVersion']).toBe('202612152056450000')
+    expect(map['com.salesforce.visualforce.ViewStateMAC']).toBe('FCP-VIEWSTATEMAC')
+
+    const keywordName = findKeywordInputName(form.inputs)!
+    const pairs = buildRegisterPostPairs(form.inputs, keywordName, 'Tasti')
+    const posted = Object.fromEntries(pairs)
+    expect(posted[keywordName]).toBe('Tasti')
+    expect(posted.AJAXREQUEST).toBe('_viewRoot')
+    expect(posted['com.salesforce.visualforce.ViewState']).toBe('FCP-VIEWSTATE')
+    expect(posted['j_id0:j_id2:searchParams:j_id4:j_id5']).toBe('Search')
+    // Multi-selects post one blank "Any …" value, matching the live POST.
+    expect(posted['j_id0:j_id2:searchParams:j_id7:j_id12:RegistrationAuthority']).toBe('')
+    expect(posted['j_id0:j_id2:searchParams:j_id7:j_id15:RegistrationType']).toBe('')
+  })
+
+  it('extracts the live Food Importer form (keyword, submit and out-of-form ViewState)', () => {
+    const form = extractRegisterForm(MPI_REGISTER_IMPORTER_FORM_HTML)
+    expect(form.action).toBe('/publicregister/FoodImporterSearch')
+    expect(findKeywordInputName(form.inputs)).toBe('j_id0:j_id2:searchParams:searchcriteria:j_id10:keyword')
+    const map = Object.fromEntries(form.inputs.map((i) => [i.name, i.value]))
+    expect(map['j_id0:j_id2:searchParams:j_id5:j_id6']).toBe('Search')
+    expect(map['com.salesforce.visualforce.ViewState']).toBe('IMP-VIEWSTATE')
+    expect(map['com.salesforce.visualforce.ViewStateVersion']).toBe('202612152056450000')
+    expect(map['com.salesforce.visualforce.ViewStateMAC']).toBe('IMP-VIEWSTATEMAC')
+
+    const keywordName = findKeywordInputName(form.inputs)!
+    const posted = Object.fromEntries(buildRegisterPostPairs(form.inputs, keywordName, 'Tasti'))
+    expect(posted[keywordName]).toBe('Tasti')
+    expect(posted.AJAXREQUEST).toBe('_viewRoot')
+    expect(posted['com.salesforce.visualforce.ViewState']).toBe('IMP-VIEWSTATE')
+  })
+
+  it('parses the captured Food Importer Tasti results and classifies them OK', () => {
+    const rows = parseRegisterResults(MPI_REGISTER_IMPORTER_RESULTS_HTML, 'FOOD_IMPORTER')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toMatchObject({
+      register: 'FOOD_IMPORTER',
+      registrationNumber: 'FIMP000345',
+      status: 'Registered',
+      expiryDate: '02/08/2027',
+      expiresOn: '2027-08-02',
+      legalName: 'Tasti Products Limited',
+      tradingName: null,
+      nzbn: '9429000002356',
+      physicalLocation: '753 Te Atatu Road Te Atatu Peninsula',
+      townCity: 'Auckland',
+      suspensionType: null,
+    })
+    expect(rows[1]).toMatchObject({ registrationNumber: 'FIMP011053', legalName: 'Tradetastic International Limited' })
+    expect(rows[2]).toMatchObject({ registrationNumber: 'FIMP014160', legalName: 'Fantastic Foods Limited' })
+    expect(classifyRegisterResponse(MPI_REGISTER_IMPORTER_RESULTS_HTML, rows)).toBe('OK')
+  })
+
+  it('parses the captured FCP Tasti results and classifies them OK', () => {
+    const rows = parseRegisterResults(MPI_REGISTER_FCP_RESULTS_HTML, 'FOOD_CONTROL_PLAN')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toMatchObject({
+      register: 'FOOD_CONTROL_PLAN',
+      registrationNumber: 'AKC001793/1',
+      registrationType: 'Template FCP',
+      fcpTemplateType: 'MPI Issued Template (s.39)',
+      status: 'Registered',
+      legalName: 'Madaan Food Services Limited',
+      tradingName: 'Tasti Hut',
+      physicalLocation: '30 Fair Mall Otara',
+      townCity: 'Auckland',
+      expiresOn: null,
+      expiryDate: null,
+    })
+    expect(rows[1]).toMatchObject({
+      registrationNumber: 'AKC009669/1',
+      legalName: "Man O'War Vineyards Limited",
+      tradingName: "Man O' War Vineyard's Tasting Room",
+    })
+    expect(rows[2]).toMatchObject({ registrationNumber: 'AKC010053/1', registrationType: 'NP Level 1' })
+    expect(classifyRegisterResponse(MPI_REGISTER_FCP_RESULTS_HTML, rows)).toBe('OK')
+  })
+
+  it('classifies a genuine empty result page as EMPTY', () => {
+    const rows = parseRegisterResults(MPI_REGISTER_EMPTY_RESULTS_HTML, 'FOOD_CONTROL_PLAN')
+    expect(rows).toEqual([])
+    expect(classifyRegisterResponse(MPI_REGISTER_EMPTY_RESULTS_HTML, rows)).toBe('EMPTY')
+  })
+
+  it('classifies changed markup and empty bodies as UNEXPECTED', () => {
+    expect(parseRegisterResults(MPI_REGISTER_CHANGED_MARKUP_HTML, 'FOOD_IMPORTER')).toEqual([])
+    expect(classifyRegisterResponse(MPI_REGISTER_CHANGED_MARKUP_HTML, [])).toBe('UNEXPECTED')
+    expect(classifyRegisterResponse('', [])).toBe('UNEXPECTED')
+    expect(MPI_REGISTER_LAYOUT_ERROR).toContain('LAYOUT UNEXPECTED')
   })
 })
