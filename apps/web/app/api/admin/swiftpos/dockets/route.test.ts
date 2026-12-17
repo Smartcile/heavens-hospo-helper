@@ -486,6 +486,7 @@ describe('GET /api/admin/swiftpos/dockets dual feed + KVS (#396)', () => {
       expect.objectContaining({ baseUrl: 'http://swift-a:5080' }),
       expect.any(String),
       expect.any(String),
+      expect.objectContaining({ signal: expect.anything() }),
     )
   })
 

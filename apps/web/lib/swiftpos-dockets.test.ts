@@ -1,10 +1,15 @@
 import { describe, it, expect } from 'vitest'
 import {
   DOCKET_ALL_STATIONS,
+  DOCKET_LINE_KEY_MAX_LENGTH,
+  DOCKET_LINE_STATE_RETENTION_DAYS,
   DOCKET_REFRESH_DEFAULT_SECONDS,
   DOCKET_REFRESH_MAX_SECONDS,
   DOCKET_REFRESH_MIN_SECONDS,
+  DOCKET_TRANSACTION_ID_MAX_LENGTH,
   DOCKET_UNSTATIONED,
+  PAID_DOCKETS_DEADLINE_MS,
+  PAID_DOCKETS_MAX_PAGES,
   STRAIGHT_DOCKET_ALL_LINES_HOURS,
   STRAIGHT_DOCKET_LABEL,
   clampDocketRefreshSeconds,
@@ -30,6 +35,7 @@ import {
   parsePaidDocketsPage,
   parsePaidReceipt,
   shouldHideStraightDocket,
+  sortDocketsOldestFirst,
   summariseDockets,
   wallClockMinutes,
   wallClockNow,
@@ -110,6 +116,68 @@ describe('parseKitchenDockets', () => {
   it('returns an empty list for non-array payloads', () => {
     expect(parseKitchenDockets({ dockets: [] })).toEqual([])
     expect(parseKitchenDockets(null)).toEqual([])
+  })
+
+  it('keeps the exact quoted string transactionKey for >2^53 ids while transactionId stays numeric', () => {
+    const bigId = '9223372036854775807'
+    const dockets = parseKitchenDockets([
+      {
+        transactionId: bigId,
+        tableNumber: 7,
+        lines: [
+          {
+            detailId: 1,
+            addedAt: '2026-10-27 18:04:00',
+            description: 'STEAK',
+            quantity: 1,
+          },
+        ],
+      },
+    ])
+    expect(dockets).toHaveLength(1)
+    expect(dockets[0].transactionKey).toBe(bigId)
+    expect(typeof dockets[0].transactionId).toBe('number')
+    expect(dockets[0].transactionId).toBe(Number(bigId))
+  })
+})
+
+describe('docket KVS hardening constants (#415)', () => {
+  it('locks the paid page cap/deadline and PATCH key caps / retention', () => {
+    expect(PAID_DOCKETS_MAX_PAGES).toBe(5)
+    expect(PAID_DOCKETS_DEADLINE_MS).toBeGreaterThanOrEqual(8000)
+    expect(PAID_DOCKETS_DEADLINE_MS).toBeLessThanOrEqual(10000)
+    expect(DOCKET_TRANSACTION_ID_MAX_LENGTH).toBe(64)
+    expect(DOCKET_LINE_KEY_MAX_LENGTH).toBe(32)
+    expect(DOCKET_LINE_STATE_RETENTION_DAYS).toBe(7)
+  })
+})
+
+describe('sortDocketsOldestFirst (#415 item 7)', () => {
+  it('merges open and straight tickets oldest-first by anchor, invalid last, stable tiebreak', () => {
+    const openNewer = docket(11, '2026-12-15 18:00:00')
+    const straightOlder = {
+      ...docket(22, '2026-12-15 17:30:00'),
+      source: 'STRAIGHT' as const,
+      transactionKey: '22',
+    }
+    const fallback = docket(33, '', [{ addedAt: '2026-12-15 17:45:00' }])
+    const invalid = docket(44, 'not a time')
+    // Same anchor as the straight ticket: OPEN_TABLE sorts before STRAIGHT.
+    const openSameAnchor = docket(10, '2026-12-15 17:30:00')
+    const sorted = sortDocketsOldestFirst([
+      openNewer,
+      straightOlder,
+      fallback,
+      invalid,
+      openSameAnchor,
+    ])
+    expect(sorted.map((d) => d.transactionId)).toEqual([10, 22, 33, 11, 44])
+  })
+
+  it('does not parse unzoned wall-clock stamps with new Date()', () => {
+    const a = docket(1, '2026-12-15 23:50:00')
+    const b = docket(2, '2026-12-16 00:10:00')
+    expect(sortDocketsOldestFirst([b, a]).map((d) => d.transactionId)).toEqual([1, 2])
   })
 })
 

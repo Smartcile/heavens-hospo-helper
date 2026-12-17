@@ -664,9 +664,13 @@ shared cache keeps several browsers to roughly one vendor read per window.
   `GET /api/table-tracking/kitchen-dockets` and remain the backward-compatible
   `dockets` array. Completed table-0 / counter sales are an **additive**
   `straightDockets` array read from `GET /api/table-tracking/paid-dockets`
-  (paged 100/page to a bounded cap, `truncated` reported; query sends only
-  `from`/`to`/`limit`/`page` — **never** `includeCleared`, `/clear` or
-  `/restore`). Straight tickets are labelled `COUNTER / TAKEAWAY`. `minutes=0`
+  (paged 100/page to a cap of 5 with an overall ~9 s deadline, `truncated`
+  reported; duplicate `transactionKey`s skipped and paging stops when a page
+  yields no new keys; query sends only `from`/`to`/`limit`/`page` — **never**
+  `includeCleared`, `/clear` or `/restore`). Open dockets, paid paging and the
+  health probe run concurrently; open failures still reject (never cached) and
+  paid failures still fail soft. Straight tickets are labelled `COUNTER /
+  TAKEAWAY`. `minutes=0`
   caps paid receipts to a rolling 24 h (venue-local); open-table dockets stay
   all open. `paid-dockets` is **live** in the SwiftDOSnet v1 contract (§5.6,
   Smartcile/SwiftDOSnet#63): its rows are raw unfiltered `Receipt` records with
@@ -691,11 +695,15 @@ shared cache keeps several browsers to roughly one vendor read per window.
   `(venueId, source, transactionId, lineKey)` — `lineKey` is the open `detailId`
   or paid `lineCounter`, ids stored as strings (64-bit transaction numbers).
   `PATCH /api/admin/swiftpos/dockets/status` requires `orders.orders.status`
-  (reads stay `orders.orders.view`), is venue-scoped, is a no-op when the status
-  is unchanged (timestamp/actor kept), and soft-deletes on `PENDING` (undo)
-  with upsert/revive. States are merged **after** the ~4 s vendor cache. A
-  straight ticket hides once every dish line is `SERVED`; open-table tickets
-  stay visible and show as DONE on the ticket filter.
+  (reads stay `orders.orders.view`), is venue-scoped, caps `transactionId` (64)
+  and `lineKey` (32) after trim, retries a concurrent-create `P2002` once as an
+  update (else 409), is a no-op when the status is unchanged (timestamp/actor
+  kept), and soft-deletes on `PENDING` (undo) with upsert/revive. States are
+  merged **after** the ~4 s vendor cache; the daily 08:00 internal-cron job
+  soft-deletes stale states older than 7 days. Completed straight tickets stay
+  in `straightDockets` and the client shows them under DONE (hidden in ALL/OPEN)
+  so SERVED can be tapped again to undo; open-table tickets show as DONE on the
+  ticket filter.
 - **Dietary badges.** Local venue `MenuItem` rows are matched on `swiftPosId`
   (trimmed, case-insensitive, live only) and `dietaryInfo` +
   recipe-derived allergens are unioned across duplicate codes; unknown codes
@@ -704,7 +712,9 @@ shared cache keeps several browsers to roughly one vendor read per window.
   and 5 s polling, and adds per-line buttons with who/when + waiting age, the
   ALL/OPEN/DONE ticket filter, a station/print-group filter (blank =
   UNSTATIONED), ticket age, allergen chips and the unavailable/truncated
-  notices. `canUpdate` reflects `orders.orders.status`.
+  notices. Open and straight tickets merge oldest-first by their wall-clock
+  anchor; a straight ticket's completion is judged from confirmed state so an
+  in-flight PATCH never hides it. `canUpdate` reflects `orders.orders.status`.
 - **Deploy:** additive `prisma db push` only (one new table reusing the
   `KitchenStatus` enum); no backfill or data migration. No SwiftPOS writes and
   no stock posting.

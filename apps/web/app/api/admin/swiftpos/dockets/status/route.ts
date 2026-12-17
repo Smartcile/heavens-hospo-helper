@@ -5,8 +5,12 @@ import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
-import { isKitchenStatus } from '@/lib/kitchen-status'
-import { isDocketSource } from '@/lib/swiftpos-dockets'
+import { isKitchenStatus, type KitchenStatusValue } from '@/lib/kitchen-status'
+import {
+  DOCKET_LINE_KEY_MAX_LENGTH,
+  DOCKET_TRANSACTION_ID_MAX_LENGTH,
+  isDocketSource,
+} from '@/lib/swiftpos-dockets'
 
 // HHH-local KVS line status (#396): COOKING / READY / SERVED / PENDING for one
 // dish line on a live SwiftPOS docket. Nothing is written to SwiftDOSnet — the
@@ -15,13 +19,23 @@ import { isDocketSource } from '@/lib/swiftpos-dockets'
 // write requires `orders.orders.status` (CHANGE STATUS). Repeating the current
 // status is a no-op that keeps the existing timestamp (the waiting clock never
 // resets). PENDING undoes the status (soft-deletes the row); setting a status
-// again revives it in place. No schema/FK to Staff: `statusById` is a plain
-// Staff id for attribution, mirroring `WooOrderItem.kitchenStatusById`.
+// again revives it in place. Keys are capped (transactionId 64, lineKey 32) and
+// a concurrent-create P2002 upsert retries once as an update, else 409. No
+// schema/FK to Staff: `statusById` is a plain Staff id for attribution,
+// mirroring `WooOrderItem.kitchenStatusById`.
 
 function isoOrNull(value: Date | string | null | undefined): string | null {
   if (!value) return null
   const date = value instanceof Date ? value : new Date(value)
   return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return Boolean(
+    error &&
+      typeof error === 'object' &&
+      (error as { code?: unknown }).code === 'P2002',
+  )
 }
 
 async function loadStaffNames(ids: readonly (string | null | undefined)[]): Promise<Map<string, string>> {
@@ -71,6 +85,12 @@ export async function PATCH(req: NextRequest) {
   if (!transactionId) {
     return NextResponse.json({ error: 'MISSING TRANSACTION ID' }, { status: 400 })
   }
+  if (transactionId.length > DOCKET_TRANSACTION_ID_MAX_LENGTH) {
+    return NextResponse.json(
+      { error: `TRANSACTION ID TOO LONG (MAX ${DOCKET_TRANSACTION_ID_MAX_LENGTH} CHARACTERS)` },
+      { status: 400 },
+    )
+  }
 
   const lineKey =
     typeof raw.lineKey === 'string' || typeof raw.lineKey === 'number'
@@ -78,6 +98,12 @@ export async function PATCH(req: NextRequest) {
       : ''
   if (!lineKey) {
     return NextResponse.json({ error: 'MISSING LINE KEY' }, { status: 400 })
+  }
+  if (lineKey.length > DOCKET_LINE_KEY_MAX_LENGTH) {
+    return NextResponse.json(
+      { error: `LINE KEY TOO LONG (MAX ${DOCKET_LINE_KEY_MAX_LENGTH} CHARACTERS)` },
+      { status: 400 },
+    )
   }
 
   if (!isKitchenStatus(raw.status)) {
@@ -152,25 +178,47 @@ export async function PATCH(req: NextRequest) {
   const actorId = typeof session.user?.id === 'string' ? session.user.id : null
   const names = await loadStaffNames([actorId])
   const statusAt = new Date()
-  const saved = await prisma.swiftPosDocketLineState.upsert({
-    where: keyWhere,
-    create: {
-      venueId,
-      source,
-      transactionId,
-      lineKey,
-      status,
-      statusAt,
-      statusById: actorId,
-    },
-    update: {
-      status,
-      statusAt,
-      statusById: actorId,
-      deletedAt: null,
-    },
-    select: { status: true, statusAt: true },
-  })
+  const writeSelect = { status: true, statusAt: true }
+  const writeUpdate = {
+    status,
+    statusAt,
+    statusById: actorId,
+    deletedAt: null,
+  }
+  let saved: { status: KitchenStatusValue; statusAt: Date | null }
+  try {
+    saved = await prisma.swiftPosDocketLineState.upsert({
+      where: keyWhere,
+      create: {
+        venueId,
+        source,
+        transactionId,
+        lineKey,
+        status,
+        statusAt,
+        statusById: actorId,
+      },
+      update: writeUpdate,
+      select: writeSelect,
+    })
+  } catch (error) {
+    // Concurrent create race on the unique key: retry once as an update
+    // (last-write-wins, same as the normal update path); if the retry still
+    // fails return 409 rather than a 500.
+    if (!isUniqueConstraintError(error)) throw error
+    try {
+      saved = await prisma.swiftPosDocketLineState.update({
+        where: keyWhere,
+        data: writeUpdate,
+        select: writeSelect,
+      })
+    } catch {
+      return NextResponse.json(
+        { error: 'STATUS CHANGED — TRY AGAIN' },
+        { status: 409, headers: { 'Cache-Control': 'no-store' } },
+      )
+    }
+  }
 
   return NextResponse.json(
     {

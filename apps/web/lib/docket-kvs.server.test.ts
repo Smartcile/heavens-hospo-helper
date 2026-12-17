@@ -2,18 +2,19 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   prisma: {
-    swiftPosDocketLineState: { findMany: vi.fn() },
+    swiftPosDocketLineState: { findMany: vi.fn(), updateMany: vi.fn() },
     staff: { findMany: vi.fn() },
   },
 }))
 
 vi.mock('@hospo-ops/db', () => ({ prisma: mocks.prisma }))
 
-import { loadDocketLineStates } from '@/lib/docket-kvs.server'
+import { loadDocketLineStates, pruneDocketLineStates } from '@/lib/docket-kvs.server'
 
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.prisma.swiftPosDocketLineState.findMany.mockResolvedValue([])
+  mocks.prisma.swiftPosDocketLineState.updateMany.mockResolvedValue({ count: 0 })
   mocks.prisma.staff.findMany.mockResolvedValue([])
 })
 
@@ -106,5 +107,31 @@ describe('loadDocketLineStates (#396)', () => {
     expect(where.OR).toEqual([{ source: 'OPEN_TABLE', transactionId: { in: ['9001'] } }])
     expect(map.size).toBe(0)
     expect(mocks.prisma.staff.findMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('pruneDocketLineStates (#415 item 4)', () => {
+  it('soft-deletes live rows updated more than 7 days ago (never a hard delete)', async () => {
+    mocks.prisma.swiftPosDocketLineState.updateMany.mockResolvedValue({ count: 3 })
+    const now = new Date('2026-12-16T10:00:00.000Z')
+
+    const result = await pruneDocketLineStates({ now })
+
+    const cutoff = new Date('2026-12-09T10:00:00.000Z')
+    expect(mocks.prisma.swiftPosDocketLineState.updateMany).toHaveBeenCalledWith({
+      where: { deletedAt: null, updatedAt: { lt: cutoff } },
+      data: { deletedAt: now },
+    })
+    expect(result).toEqual({ pruned: 3, olderThanDays: 7, cutoff })
+  })
+
+  it('honours a custom olderThanDays and clamps invalid values', async () => {
+    const now = new Date('2026-12-16T10:00:00.000Z')
+    const custom = await pruneDocketLineStates({ olderThanDays: 10, now })
+    expect(custom.olderThanDays).toBe(10)
+    expect(custom.cutoff).toEqual(new Date('2026-12-06T10:00:00.000Z'))
+
+    const clamped = await pruneDocketLineStates({ olderThanDays: 0, now })
+    expect(clamped.olderThanDays).toBe(1)
   })
 })

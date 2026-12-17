@@ -1101,9 +1101,16 @@ yet**:
   SwiftDOSnet `GET /api/table-tracking/kitchen-dockets` (`dockets`, unchanged)
   and adds completed table-0 / straight sales from
   `GET /api/table-tracking/paid-dockets` (`straightDockets`, additive). The paid
-  source pages 100/page to a bounded cap (`truncated` reported), sends no
-  `includeCleared`, and **never** calls `/clear` or `/restore` — read-only GETs
-  only. `minutes=0` (`ALL LINES`) caps paid receipts to a rolling 24 h
+  source pages 100/page to a bounded cap of **5 pages** with an overall ~9 s
+  deadline (`truncated` reported; partial rows returned on deadline), dedupes
+  receipts by `transactionKey` and stops paging when a page yields no new keys
+  (guards a vendor ignoring `page`). Open dockets, paid paging and the health
+  probe run concurrently (`Promise.allSettled`); an open-feed error still
+  rejects and is never cached, paid still fails soft. Open-table
+  `transactionKey` keeps the exact vendor id string (64-bit safe past 2^53)
+  while numeric `transactionId` stays for compatibility. The paid
+  source sends no `includeCleared`, and **never** calls `/clear` or `/restore` —
+  read-only GETs only. `minutes=0` (`ALL LINES`) caps paid receipts to a rolling 24 h
   (venue-local) while open-table dockets stay all open. Straight tickets are
   normalised into the same client shape with `source: STRAIGHT` and labelled
   **`COUNTER / TAKEAWAY`**, never `TABLE 0`; the parser is tolerant
@@ -1130,12 +1137,17 @@ yet**:
   attribution, soft delete and a unique key spanning deleted rows
   (upsert/revive). New `PATCH /api/admin/swiftpos/dockets/status`
   (`orders.orders.status`; reads stay `orders.orders.view`) is venue-scoped,
-  stores nothing in SwiftPOS, validates source/ids/status, keeps the existing
-  timestamp/actor on a same-status repeat, and soft-deletes the row on
+  stores nothing in SwiftPOS, validates source/ids/status, caps
+  `transactionId` at 64 and `lineKey` at 32 characters (400, after trim),
+  retries a concurrent-create `P2002` once as an update (else 409), keeps the
+  existing timestamp/actor on a same-status repeat, and soft-deletes the row on
   `PENDING` (undo). States are joined **after** the ~4 s vendor cache so a bump
-  is visible on the next 5 s poll; a straight ticket hides once every dish line
-  is `SERVED` (anti-reshow; instructions ignored), with no separate ticket
-  bump. A state/dietary DB hiccup degrades gracefully (board still renders).
+  is visible on the next 5 s poll; the daily 08:00 internal-cron job soft-deletes
+  stale line states older than 7 days (no hard delete; safely beyond the 24 h
+  paid cap). Completed straight tickets stay in `straightDockets` (no server
+  hide): the client hides them in ALL/OPEN and shows them under DONE with the
+  highlighted SERVED button tappable to undo. A state/dietary DB hiccup degrades
+  gracefully (accepted trade-off, #415 item 8; board still renders).
 - **Dietary/allergen map.** `lib/docket-dietary.ts` (+ `.server.ts`) batch-loads
   the local venue's live `MenuItem` rows with `swiftPosId`, matches them to
   docket `inventoryCode` trim + case-insensitively in memory, and unions
@@ -1148,8 +1160,13 @@ yet**:
   who/when + waiting age), ALL/OPEN/DONE ticket filter, station/print-group
   filter (blank = UNSTATIONED), ticket age from the wall-clock anchor, allergen
   badges, indented instruction lines without status buttons, and
-  unavailable/truncated notices. `canUpdate` hides the buttons when the viewer
-  lacks `orders.orders.status`.
+  unavailable/truncated notices. Open and straight tickets merge oldest-first by
+  the wall-clock anchor (`opened`, else earliest line `addedAt`, invalid last,
+  stable tiebreak). A straight ticket only counts as done from confirmed state
+  (payload or saved PATCH response), so it never vanishes while a SERVED PATCH
+  is in flight; tapping SERVED under DONE posts `PENDING` and returns it to
+  OPEN. `canUpdate` hides the buttons when the viewer lacks
+  `orders.orders.status`.
 - **Deploy:** additive `prisma db push` only (new table + enum reuse
   `KitchenStatus`); no backfill, no local data migration, no SwiftPOS writes,
   no stock posting. Tests cover paid parsing/paging/refunds, dual-fetch soft

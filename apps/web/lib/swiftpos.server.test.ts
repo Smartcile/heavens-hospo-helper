@@ -384,6 +384,116 @@ describe('fetchPaidDockets (#396)', () => {
       fetchPaidDockets('http://swift:5080', '2026-12-16 09:00', '2026-12-16 10:00'),
     ).rejects.toThrow(/SQL DOWN/)
   })
+
+  function paidRow(transactionNumber: number, description = 'COFFEE') {
+    return {
+      transactionNumber,
+      lines: [
+        { lineCounter: 1, description, quantity: 1, salesInc: 6, printGroupNumber: 4 },
+      ],
+    }
+  }
+
+  it('dedupes repeated receipts and stops paging when a page yields no new keys (#415)', async () => {
+    let calls = 0
+    globalThis.fetch = vi.fn(() => {
+      calls += 1
+      return Promise.resolve(
+        jsonResponse({
+          page: calls,
+          pageSize: 100,
+          total: 500,
+          hasMore: true,
+          rows: [paidRow(501)],
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const result = await fetchPaidDockets('http://swift:5080', '2026-12-16 09:00', '2026-12-16 10:00')
+
+    // Page 2 repeats page 1 (vendor ignoring `page`): stop after one repeat, not at the cap.
+    expect(calls).toBe(2)
+    expect(result.rows.map((row) => row.transactionKey)).toEqual(['501'])
+    expect(result.pages).toBe(2)
+    expect(result.truncated).toBe(false)
+    expect(result.total).toBe(500)
+  })
+
+  it('skips duplicate transactionKeys across pages while keeping new receipts (#415)', async () => {
+    globalThis.fetch = vi.fn((url: string) => {
+      const page = Number(new URL(String(url)).searchParams.get('page'))
+      return Promise.resolve(
+        jsonResponse({
+          page,
+          pageSize: 100,
+          total: 3,
+          hasMore: page < 2,
+          rows:
+            page === 1
+              ? [paidRow(501, 'A'), paidRow(501, 'A DUP'), paidRow(502, 'B')]
+              : [paidRow(502, 'B AGAIN'), paidRow(503, 'C')],
+        }),
+      )
+    }) as unknown as typeof fetch
+
+    const result = await fetchPaidDockets('http://swift:5080', '2026-12-16 09:00', '2026-12-16 10:00')
+
+    expect(result.rows.map((row) => row.transactionKey)).toEqual(['501', '502', '503'])
+    expect(result.pages).toBe(2)
+    expect(result.truncated).toBe(false)
+  })
+
+  it('returns collected rows truncated when the deadline signal aborts mid-paging (#415)', async () => {
+    const controller = new AbortController()
+    let calls = 0
+    globalThis.fetch = vi.fn((_url: string, init?: RequestInit) => {
+      calls += 1
+      if (calls === 1) {
+        return Promise.resolve(
+          jsonResponse({
+            page: 1,
+            pageSize: 100,
+            total: 2,
+            hasMore: true,
+            rows: [paidRow(501)],
+          }),
+        )
+      }
+      controller.abort()
+      expect((init?.signal as AbortSignal | undefined)?.aborted).toBe(true)
+      return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'))
+    }) as unknown as typeof fetch
+
+    const result = await fetchPaidDockets(
+      'http://swift:5080',
+      '2026-12-16 09:00',
+      '2026-12-16 10:00',
+      { signal: controller.signal },
+    )
+
+    expect(result.rows.map((row) => row.transactionKey)).toEqual(['501'])
+    expect(result.pages).toBe(1)
+    expect(result.truncated).toBe(true)
+  })
+
+  it('returns no rows truncated without calling the vendor when the deadline is already aborted (#415)', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const fetchMock = vi.fn()
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    const result = await fetchPaidDockets(
+      'http://swift:5080',
+      '2026-12-16 09:00',
+      '2026-12-16 10:00',
+      { signal: controller.signal },
+    )
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(result.rows).toEqual([])
+    expect(result.pages).toBe(0)
+    expect(result.truncated).toBe(true)
+  })
 })
 
 describe('fetchSwiftPosProbe', () => {

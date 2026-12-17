@@ -5,10 +5,13 @@
 // 5 s, venue setting 5–60 s) only while the tab is visible, with a manual
 // REFRESH (cache-bypass) and a line-window selector. Each dish can be moved
 // COOK → READY → SERVED through the HHH-local status route (who/when/waiting
-// age); a straight-sale ticket hides once every dish line is SERVED, and
-// dietary/allergen badges come from the local menu-item map. The server returns
-// a freshness marker from the vendor's `tabletracking` health source so the
-// pass never mistakes the mirrored snapshot for confirmed-live data.
+// age); a straight-sale ticket moves to DONE once every dish line is SERVED
+// (confirmed by the PATCH response or payload), where SERVED can be tapped
+// again to undo, and dietary/allergen badges come from the local menu-item
+// map. Open and straight tickets merge oldest-first by their wall-clock anchor.
+// The server returns a freshness marker from the vendor's `tabletracking`
+// health source so the pass never mistakes the mirrored snapshot for
+// confirmed-live data.
 // See MENUS.md §8.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -37,6 +40,7 @@ import {
   isDocketDishLine,
   matchesDocketTicketFilter,
   shouldHideStraightDocket,
+  sortDocketsOldestFirst,
   wallClockMinutes,
   type DocketFreshness,
   type DocketLine,
@@ -181,17 +185,28 @@ export function KitchenDocketsClient({
   const [ticketFilter, setTicketFilter] = useState<DocketTicketFilter>('ALL')
   const [station, setStation] = useState<string>(DOCKET_ALL_STATIONS)
   const [lineStates, setLineStates] = useState<Record<string, LineState>>({})
+  // Confirmed subset of `lineStates` (saved PATCH responses only): used to
+  // decide whether a straight ticket is complete so an optimistic SERVED never
+  // hides the ticket before the PATCH confirms.
+  const [confirmedLineStates, setConfirmedLineStates] = useState<Record<string, LineState>>({})
 
   // Local line-state writes layered over the polled payload, keyed by
   // source:transactionId:lineKey. A poll that started before the PATCH cannot
   // flip a button back; once the server payload catches up the override drops.
-  const overridesRef = useRef(new Map<string, { state: LineState; atMs: number }>())
+  const overridesRef = useRef(
+    new Map<string, { state: LineState; atMs: number; confirmed: boolean }>(),
+  )
   const inflightRef = useRef(new Set<string>())
 
   const syncLineStates = useCallback(() => {
     const next: Record<string, LineState> = {}
-    for (const [key, override] of overridesRef.current) next[key] = override.state
+    const confirmed: Record<string, LineState> = {}
+    for (const [key, override] of overridesRef.current) {
+      next[key] = override.state
+      if (override.confirmed) confirmed[key] = override.state
+    }
     setLineStates(next)
+    setConfirmedLineStates(confirmed)
   }, [])
 
   const load = useCallback(
@@ -275,8 +290,8 @@ export function KitchenDocketsClient({
       statusAt: new Date().toISOString(),
       byName: null,
     }
-    overridesRef.current.set(key, { state: optimistic, atMs: Date.now() })
-    setLineStates((prev) => ({ ...prev, [key]: optimistic }))
+    overridesRef.current.set(key, { state: optimistic, atMs: Date.now(), confirmed: false })
+    syncLineStates()
     inflightRef.current.add(key)
     setUpdateError('')
     let failureMessage = 'COULD NOT UPDATE — TRY AGAIN'
@@ -312,17 +327,13 @@ export function KitchenDocketsClient({
       overridesRef.current.set(key, {
         state: saved,
         atMs: timestamp(saved.statusAt),
+        confirmed: true,
       })
-      setLineStates((prev) => ({ ...prev, [key]: saved }))
+      syncLineStates()
     } catch {
       if (previous) overridesRef.current.set(key, previous)
       else overridesRef.current.delete(key)
-      setLineStates((prev) => {
-        const nextStates = { ...prev }
-        if (previous) nextStates[key] = previous.state
-        else delete nextStates[key]
-        return nextStates
-      })
+      syncLineStates()
       setUpdateError(failureMessage)
     } finally {
       inflightRef.current.delete(key)
@@ -340,12 +351,15 @@ export function KitchenDocketsClient({
   const openDockets = data?.dockets ?? []
   const straightDockets = data?.straightDockets ?? []
 
-  const withLocalStates = (docket: KitchenDocket): KitchenDocket => {
+  const applyStates = (
+    docket: KitchenDocket,
+    states: Record<string, LineState>,
+  ): KitchenDocket => {
     const source = docketSourceOf(docket)
     const transactionKey = docketTransactionKey(docket)
     const lines = (docket.lines ?? []).map((line, index) => {
       const lineKey = docketLineKey(line, index)
-      const override = lineStates[docketStateKey(source, transactionKey, lineKey)]
+      const override = states[docketStateKey(source, transactionKey, lineKey)]
       if (!override) return line
       return {
         ...line,
@@ -356,19 +370,40 @@ export function KitchenDocketsClient({
     })
     return { ...docket, lines }
   }
+  const withLocalStates = (docket: KitchenDocket): KitchenDocket =>
+    applyStates(docket, lineStates)
+  const withConfirmedStates = (docket: KitchenDocket): KitchenDocket =>
+    applyStates(docket, confirmedLineStates)
 
-  const visibleTickets = [...openDockets, ...straightDockets]
-    .map(withLocalStates)
-    .filter(
-      (docket) =>
-        !(docketSourceOf(docket) === 'STRAIGHT' && shouldHideStraightDocket(docket)),
-    )
-  const stationOptions = docketStations(visibleTickets)
-  const tickets = visibleTickets.filter(
-    (docket) =>
-      matchesDocketTicketFilter(docket, ticketFilter) &&
-      docketMatchesStation(docket, station),
+  // Completed straight tickets are hidden from ALL/OPEN and shown under DONE
+  // (so SERVED can be tapped again to undo). Completion is judged from
+  // confirmed states, so an in-flight optimistic SERVED never hides a ticket
+  // before its PATCH succeeds.
+  const visibleTickets = sortDocketsOldestFirst(
+    [...openDockets, ...straightDockets]
+      .map((docket) => {
+        const source = docketSourceOf(docket)
+        const straightComplete =
+          source === 'STRAIGHT' && shouldHideStraightDocket(withConfirmedStates(docket))
+        return { source, straightComplete, docket: withLocalStates(docket) }
+      })
+      .filter((entry) => {
+        if (entry.source !== 'STRAIGHT') return true
+        return ticketFilter === 'DONE' ? entry.straightComplete : !entry.straightComplete
+      })
+      .map((entry) => entry.docket),
   )
+  const stationOptions = docketStations(visibleTickets)
+  const tickets = visibleTickets.filter((docket) => {
+    const source = docketSourceOf(docket)
+    // Straight tickets were already matched to the filter via confirmed
+    // completion above (visible only under DONE when complete, else ALL/OPEN).
+    if (source === 'STRAIGHT') return docketMatchesStation(docket, station)
+    return (
+      matchesDocketTicketFilter(docket, ticketFilter) &&
+      docketMatchesStation(docket, station)
+    )
+  })
   const straightCount = visibleTickets.filter(
     (docket) => docketSourceOf(docket) === 'STRAIGHT',
   ).length

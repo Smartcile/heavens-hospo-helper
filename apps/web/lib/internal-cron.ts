@@ -13,6 +13,7 @@
 //                     per call, so it must never run more often than daily)
 //   SWIFTPOS STAFF  — daily at 07:00, once per venue-local day (#311; snapshots
 //                     clerks only — it never links, creates or unlinks staff)
+//   DOCKET PRUNE    — daily at 08:00 (soft-delete stale KVS line states, #415)
 //   SWIFTPOS SALES  — every tick, self-gated per venue from the DB (#123; at
 //                     the venue's swiftPosSalesPullTime, just-closed trading day)
 //   BACKUP          — daily at the admin-set time (02:00 default), global
@@ -28,6 +29,7 @@ export const SWIFTPOS_HEALTH_HOUR = 4
 export const PARKING_HEALTH_HOUR = 5
 export const IVVY_SYNC_HOUR = 6
 export const SWIFTPOS_STAFF_SYNC_HOUR = 7
+export const DOCKET_PRUNE_HOUR = 8
 /** The FTP claim-pipeline probe runs once per bucket of this many minutes. */
 export const CLAIM_PIPELINE_INTERVAL_MINUTES = 5
 
@@ -43,6 +45,8 @@ export interface CronState {
   lastIvvySyncDate: string | null
   /** `YYYY-MM-DD` in DEFAULT_TIMEZONE — the once-a-day SwiftPOS staff sync marker. */
   lastSwiftPosStaffSyncDate: string | null
+  /** `YYYY-MM-DD` in DEFAULT_TIMEZONE — the once-a-day docket state prune marker. */
+  lastDocketPruneDate: string | null
 }
 
 export interface DueJobs {
@@ -53,6 +57,7 @@ export interface DueJobs {
   weatherSync: boolean
   ivvySync: boolean
   swiftPosStaffSync: boolean
+  docketPrune: boolean
 }
 
 // Local calendar date key, hour and minute for a timezone,
@@ -101,6 +106,7 @@ export function dueJobs(state: CronState, now: Date, timezone: string): DueJobs 
   const ivvySync = hour >= IVVY_SYNC_HOUR && state.lastIvvySyncDate !== dateKey
   const swiftPosStaffSync =
     hour >= SWIFTPOS_STAFF_SYNC_HOUR && state.lastSwiftPosStaffSyncDate !== dateKey
+  const docketPrune = hour >= DOCKET_PRUNE_HOUR && state.lastDocketPruneDate !== dateKey
 
   return {
     expiryScan,
@@ -110,6 +116,7 @@ export function dueJobs(state: CronState, now: Date, timezone: string): DueJobs 
     weatherSync,
     ivvySync,
     swiftPosStaffSync,
+    docketPrune,
   }
 }
 
@@ -246,6 +253,23 @@ async function tick(state: CronState) {
     }
   }
 
+  if (due.docketPrune) {
+    // Soft-delete stale KVS line states (#415): keeps the table bounded without
+    // a hard-delete exception; the 7-day threshold is beyond the 24 h paid cap.
+    state.lastDocketPruneDate = localParts(now, timezone).dateKey
+    try {
+      const { pruneDocketLineStates } = await import('@/lib/docket-kvs.server')
+      const result = await pruneDocketLineStates({ now })
+      if (result.pruned > 0) {
+        console.log(
+          `[internal-cron] docket line state prune: ${result.pruned} stale row(s) soft-deleted (older than ${result.olderThanDays} days)`,
+        )
+      }
+    } catch (e) {
+      console.error('[internal-cron] docket line state prune failed:', e)
+    }
+  }
+
   // Scheduled SwiftPOS sales pull (#123). Self-gated per venue from the DB
   // (venue-local pull time + the trading-day row), so every minute is safe and
   // restarts/second instances never double-pull. No network calls when no venue
@@ -300,11 +324,12 @@ export function startInternalCron() {
     lastWeatherSyncHour: null,
     lastIvvySyncDate: null,
     lastSwiftPosStaffSyncDate: null,
+    lastDocketPruneDate: null,
   }
   globalThis.__hospoInternalCron = { started: true, state }
 
   console.log(
-    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, SwiftPOS staff sync 07:00, SwiftPOS sales pull per venue pull time, weather hourly, FTP claim pipeline every 5 minutes, scheduled backup per BackupSettings',
+    '[internal-cron] started — expiry scan 03:00, SwiftPOS health 04:00, parking health 05:00, iVvy sync 06:00, SwiftPOS staff sync 07:00, docket state prune 08:00, SwiftPOS sales pull per venue pull time, weather hourly, FTP claim pipeline every 5 minutes, scheduled backup per BackupSettings',
   )
   setInterval(() => {
     tick(state).catch((e) => console.error('[internal-cron] tick failed:', e))

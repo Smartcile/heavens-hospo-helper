@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { PATCH } from '@/app/api/admin/swiftpos/dockets/status/route'
+import { DOCKET_LINE_KEY_MAX_LENGTH, DOCKET_TRANSACTION_ID_MAX_LENGTH } from '@/lib/swiftpos-dockets'
 
 const mocks = vi.hoisted(() => ({
   getServerSession: vi.fn(),
@@ -112,11 +113,19 @@ describe('PATCH /api/admin/swiftpos/dockets/status', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled()
   })
 
-  it('validates source, ids and status', async () => {
+  it('validates source, ids, key caps and status', async () => {
     const cases: Array<{ body: Record<string, unknown>; message: string }> = [
       { body: { ...validBody, source: 'NOPE' }, message: 'UNKNOWN DOCKET SOURCE' },
       { body: { ...validBody, transactionId: '' }, message: 'MISSING TRANSACTION ID' },
+      {
+        body: { ...validBody, transactionId: 'x'.repeat(DOCKET_TRANSACTION_ID_MAX_LENGTH + 1) },
+        message: `TRANSACTION ID TOO LONG (MAX ${DOCKET_TRANSACTION_ID_MAX_LENGTH} CHARACTERS)`,
+      },
       { body: { ...validBody, lineKey: '  ' }, message: 'MISSING LINE KEY' },
+      {
+        body: { ...validBody, lineKey: 'y'.repeat(DOCKET_LINE_KEY_MAX_LENGTH + 1) },
+        message: `LINE KEY TOO LONG (MAX ${DOCKET_LINE_KEY_MAX_LENGTH} CHARACTERS)`,
+      },
       { body: { ...validBody, status: 'BURNED' }, message: 'UNKNOWN KITCHEN STATUS' },
     ]
     for (const entry of cases) {
@@ -126,6 +135,41 @@ describe('PATCH /api/admin/swiftpos/dockets/status', () => {
     }
     expect(mocks.prisma.venue.findUnique).not.toHaveBeenCalled()
     expect(mocks.prisma.swiftPosDocketLineState.upsert).not.toHaveBeenCalled()
+  })
+
+  it('accepts boundary-length ids after trimming and rejects one character more', async () => {
+    const transactionId = 't'.repeat(DOCKET_TRANSACTION_ID_MAX_LENGTH)
+    const lineKey = 'l'.repeat(DOCKET_LINE_KEY_MAX_LENGTH)
+
+    const ok = await PATCH(
+      request(url, {
+        ...validBody,
+        transactionId: `  ${transactionId}  `,
+        lineKey: ` ${lineKey} `,
+      }),
+    )
+    expect(ok.status).toBe(200)
+    expect(mocks.prisma.swiftPosDocketLineState.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          venueId_source_transactionId_lineKey: {
+            venueId: 'A',
+            source: 'OPEN_TABLE',
+            transactionId,
+            lineKey,
+          },
+        },
+      }),
+    )
+
+    const tooLongTxn = await PATCH(
+      request(url, { ...validBody, transactionId: `${transactionId}x` }),
+    )
+    expect(tooLongTxn.status).toBe(400)
+    const tooLongLine = await PATCH(
+      request(url, { ...validBody, lineKey: `${lineKey}x` }),
+    )
+    expect(tooLongLine.status).toBe(400)
   })
 
   it('upserts (revives) a line state with who/when and never calls the vendor', async () => {
@@ -316,5 +360,65 @@ describe('PATCH /api/admin/swiftpos/dockets/status', () => {
     const res = await PATCH(request(url, validBody))
     expect(res.status).toBe(404)
     expect(mocks.prisma.swiftPosDocketLineState.findUnique).not.toHaveBeenCalled()
+  })
+
+  it('retries a concurrent-create P2002 upsert once as an update and returns 200 (#415)', async () => {
+    mocks.prisma.swiftPosDocketLineState.upsert.mockRejectedValueOnce(
+      Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
+    )
+    mocks.prisma.swiftPosDocketLineState.update.mockResolvedValueOnce({
+      status: 'READY',
+      statusAt: new Date('2026-12-16T10:00:00.000Z'),
+    })
+
+    const res = await PATCH(request(url, validBody))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body).toEqual({
+      source: 'OPEN_TABLE',
+      transactionId: '9001',
+      lineKey: '1',
+      status: 'READY',
+      statusAt: '2026-12-16T10:00:00.000Z',
+      byName: 'JANE COOK',
+    })
+    expect(mocks.prisma.swiftPosDocketLineState.update).toHaveBeenCalledWith({
+      where: {
+        venueId_source_transactionId_lineKey: {
+          venueId: 'A',
+          source: 'OPEN_TABLE',
+          transactionId: '9001',
+          lineKey: '1',
+        },
+      },
+      data: expect.objectContaining({
+        status: 'READY',
+        statusById: 'staff-1',
+        deletedAt: null,
+      }),
+      select: { status: true, statusAt: true },
+    })
+  })
+
+  it('returns 409 when the P2002 retry-as-update also fails (#415)', async () => {
+    mocks.prisma.swiftPosDocketLineState.upsert.mockRejectedValueOnce(
+      Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }),
+    )
+    mocks.prisma.swiftPosDocketLineState.update.mockRejectedValueOnce(new Error('retry failed'))
+
+    const res = await PATCH(request(url, validBody))
+    const body = await res.json()
+
+    expect(res.status).toBe(409)
+    expect(body.error).toBe('STATUS CHANGED — TRY AGAIN')
+    expect(res.headers.get('cache-control')).toContain('no-store')
+  })
+
+  it('does not swallow a non-P2002 upsert failure', async () => {
+    mocks.prisma.swiftPosDocketLineState.upsert.mockRejectedValueOnce(new Error('db down'))
+
+    await expect(PATCH(request(url, validBody))).rejects.toThrow('db down')
+    expect(mocks.prisma.swiftPosDocketLineState.update).not.toHaveBeenCalled()
   })
 })
