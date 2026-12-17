@@ -60,7 +60,12 @@ export async function GET(req: NextRequest) {
         employmentType: true,
         positions: { select: { position: { select: { id: true, name: true, colour: true } } } },
       },
-      orderBy: { firstName: 'asc' },
+      // #452: follow the Team → Staff custom order (then first name, last name).
+      orderBy: [
+        { sortOrder: { sort: 'asc', nulls: 'last' } },
+        { firstName: 'asc' },
+        { lastName: 'asc' },
+      ],
     }),
     prisma.position.findMany({
       where: { venueId, deletedAt: null, isActive: true },

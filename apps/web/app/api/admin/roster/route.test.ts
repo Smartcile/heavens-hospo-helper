@@ -110,6 +110,20 @@ describe('GET /api/admin/roster (shared week reader regression)', () => {
     expect(body.staff[0].positions[0].rate).toBe(28)
   })
 
+  it('follows the custom staff order (sortOrder nulls last, then first name) (#452)', async () => {
+    const res = await GET(req('?start=2026-11-02&end=2026-11-02'))
+    expect(res.status).toBe(200)
+    expect(prisma.staff.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [
+          { sortOrder: { sort: 'asc', nulls: 'last' } },
+          { firstName: 'asc' },
+          { lastName: 'asc' },
+        ],
+      }),
+    )
+  })
+
   it('requires a session', async () => {
     getServerSession.mockResolvedValue(null)
     expect((await GET(req())).status).toBe(401)

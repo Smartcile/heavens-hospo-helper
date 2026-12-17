@@ -28,17 +28,17 @@ const RANK: Record<TrainingLevel, number> = { RED: 0, YELLOW: 1, GREEN: 2 }
 export interface TrainingStatusRowLike {
   onShift: boolean
   level: TrainingLevel
-  name: string
 }
 
 /**
- * On shift today first, then most urgent colour first, then name. Pure so the
- * board and any export render the same order.
+ * On shift today first, then most urgent colour first. The sort is stable, so
+ * rows in the same bucket keep the caller's order — the server pre-sorts by the
+ * custom staff order (then first/last name) and the board re-applies this per
+ * position group without overriding it.
  */
 export function sortTrainingRows<T extends TrainingStatusRowLike>(rows: T[]): T[] {
   return [...rows].sort((a, b) => {
     if (a.onShift !== b.onShift) return a.onShift ? -1 : 1
-    if (a.level !== b.level) return RANK[a.level] - RANK[b.level]
-    return a.name.localeCompare(b.name)
+    return RANK[a.level] - RANK[b.level]
   })
 }

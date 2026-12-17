@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
@@ -14,6 +14,8 @@ import { WorkerProfilesPanel } from '@/components/admin/WorkerProfilesPanel'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { generateStaffPin } from '@/lib/secret-codes'
 import { normaliseWorkProfile, WORK_PROFILE_LABELS, workProfileBadgeLabel } from '@/lib/staff-profile'
+import { nearestIndex, type Rect } from '@/lib/reorder'
+import { reorderSubset } from '@/lib/staff-groups'
 
 interface StaffMember {
   id: string
@@ -38,6 +40,7 @@ interface StaffMember {
   swiftPosId: string | null
   myHrId: string | null
   loadedReportsId: string | null
+  sortOrder?: number | null
   venue: { id: string; name: string }
   department: { id: string; name: string } | null
   sections: { sectionId: string }[]
@@ -177,6 +180,13 @@ export function StaffClient({
   const [generatedPin, setGeneratedPin] = useState('')
   const [revealBusy, setRevealBusy] = useState(false)
   const [profileFilter, setProfileFilter] = useState<ProfileFilter>('ALL')
+  const [reorderError, setReorderError] = useState('')
+  const [draggingId, setDraggingId] = useState<string | null>(null)
+  const [overId, setOverId] = useState<string | null>(null)
+  const rowRefs = useRef(new Map<string, HTMLTableRowElement>())
+  const rowDragRef = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null)
+  const overRowRef = useRef<string | null>(null)
+  const reorderBusyRef = useRef(false)
 
   const isAdmin = role === 'ADMIN'
   const visibleStaff = staff.filter((s) =>
@@ -203,6 +213,89 @@ export function StaffClient({
   }
 
   useEffect(() => { load() }, [])
+
+  function collectRowRects(): Rect[] {
+    return visibleStaff
+      .map((s) => rowRefs.current.get(s.id))
+      .filter((el): el is HTMLTableRowElement => !!el)
+      .map((el) => {
+        const r = el.getBoundingClientRect()
+        return { left: r.left, top: r.top, width: r.width, height: r.height }
+      })
+  }
+
+  function onRowPointerDown(e: React.PointerEvent, id: string) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    // One optimistic reorder at a time so an in-flight POST cannot race.
+    if (reorderBusyRef.current) return
+    e.stopPropagation()
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+    rowDragRef.current = { id, x: e.clientX, y: e.clientY, moved: false }
+    setDraggingId(id)
+    setReorderError('')
+  }
+
+  function onRowPointerMove(e: React.PointerEvent) {
+    const drag = rowDragRef.current
+    if (!drag) return
+    if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6) drag.moved = true
+    if (!drag.moved) return
+    const idx = nearestIndex(collectRowRects(), e.clientX, e.clientY)
+    const target = idx == null ? null : visibleStaff[idx]?.id ?? null
+    overRowRef.current = target
+    setOverId(target)
+  }
+
+  function onRowPointerUp() {
+    const drag = rowDragRef.current
+    rowDragRef.current = null
+    setDraggingId(null)
+    const target = overRowRef.current
+    overRowRef.current = null
+    setOverId(null)
+    if (!drag || !drag.moved || !target || target === drag.id) return
+    applyStaffOrder(drag.id, target)
+  }
+
+  function onRowPointerCancel() {
+    rowDragRef.current = null
+    overRowRef.current = null
+    setDraggingId(null)
+    setOverId(null)
+  }
+
+  // Move one staff row over another. Hidden rows (profile filter) keep their
+  // slots via `insertSubset`; the full order is persisted on `Staff.sortOrder`.
+  function applyStaffOrder(fromId: string, toId: string) {
+    const visibleBefore = visibleStaff.map((s) => s.id)
+    const fullBefore = staff.map((s) => s.id)
+    const fullAfter = reorderSubset(fullBefore, visibleBefore, fromId, toId)
+    if (fullAfter === fullBefore) return
+    const byId = new Map(staff.map((s) => [s.id, s]))
+    const next = fullAfter.map((id) => byId.get(id)).filter((s): s is StaffMember => !!s)
+    const prev = staff
+    setStaff(next)
+    reorderBusyRef.current = true
+    const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
+    void fetch('/api/admin/staff/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ venueId: activeVenueId || undefined, order: fullAfter }),
+    })
+      .then(async (r) => {
+        if (r.ok) return
+        setStaff(prev)
+        const d = await r.json().catch(() => ({}))
+        setReorderError((d.error ?? 'COULD NOT REORDER STAFF').toUpperCase())
+      })
+      .catch(() => {
+        setStaff(prev)
+        setReorderError('COULD NOT REORDER STAFF')
+      })
+      .finally(() => {
+        reorderBusyRef.current = false
+      })
+  }
 
   function openCreate() {
     const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
@@ -475,6 +568,8 @@ export function StaffClient({
         </div>
       </div>
 
+      {reorderError && <p className="font-mono text-xs text-danger">{reorderError}</p>}
+
       {loading ? (
         <p className="font-mono text-xs text-grey-light loading-cursor">LOADING</p>
       ) : (
@@ -498,10 +593,32 @@ export function StaffClient({
                 </tr>
               ) : (
                 visibleStaff.map((s) => (
-                  <tr key={s.id} className="hover:bg-black/20 transition-colors">
+                  <tr
+                    key={s.id}
+                    ref={(el) => {
+                      if (el) rowRefs.current.set(s.id, el)
+                      else rowRefs.current.delete(s.id)
+                    }}
+                    className={`hover:bg-black/20 transition-colors ${
+                      draggingId === s.id ? 'opacity-40' : ''
+                    } ${overId === s.id && draggingId && draggingId !== s.id ? 'bg-white/10' : ''}`}
+                  >
                     <td className="px-4 py-2.5 font-mono text-xs font-semibold text-white uppercase">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span>{s.lastName}, {s.firstName}</span>
+                        <span
+                          aria-label={`DRAG TO REORDER ${s.firstName} ${s.lastName}`}
+                          title="DRAG TO REORDER"
+                          onPointerDown={(e) => onRowPointerDown(e, s.id)}
+                          onPointerMove={onRowPointerMove}
+                          onPointerUp={onRowPointerUp}
+                          onPointerCancel={onRowPointerCancel}
+                          className={`touch-none cursor-grab select-none font-mono text-xs font-normal text-grey-light ${
+                            draggingId === s.id ? 'cursor-grabbing' : ''
+                          }`}
+                        >
+                          ⠿
+                        </span>
+                        <span>{s.firstName} {s.lastName}</span>
                         {normaliseWorkProfile(s.workProfile) === 'ADMIN_ONLY' && (
                           <span title={WORK_PROFILE_LABELS.ADMIN_ONLY}>
                             <Badge variant="warning">{workProfileBadgeLabel(s.workProfile)}</Badge>

@@ -880,6 +880,10 @@ model Staff {
   employeeNumber  String?
   myHrId          String? // MyHR id
   loadedReportsId String? // LoadedReports id
+  // Custom Team → Staff display order (#452). Null = not manually ranked —
+  // ranked staff sort first by this value, then everyone by first name, last
+  // name. One global order per person (shared staff included).
+  sortOrder       Int?
   hourlyRate      Float? // pay rate per hour
   employmentType  String? // FULL_TIME | PART_TIME | CASUAL
   // Weekly hour targets for roster planning visibility only. No payroll effect.

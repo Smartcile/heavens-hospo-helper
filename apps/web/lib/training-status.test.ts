@@ -28,13 +28,14 @@ describe('sortTrainingRows', () => {
     expect(sorted.map((r) => r.name)).toEqual(['AMY', 'ZED'])
   })
 
-  it('orders by urgency within a group and then by name', () => {
+  it('orders by urgency within a group and keeps the incoming order on ties (#452)', () => {
     const sorted = sortTrainingRows([
       row('BEA', 'GREEN', true),
       row('CAL', 'RED', true),
       row('DAN', 'YELLOW', true),
       row('ANN', 'YELLOW', true),
     ])
-    expect(sorted.map((r) => r.name)).toEqual(['CAL', 'ANN', 'DAN', 'BEA'])
+    // YELLOW tie keeps input order (DAN before ANN) — no name re-sort.
+    expect(sorted.map((r) => r.name)).toEqual(['CAL', 'DAN', 'ANN', 'BEA'])
   })
 })
