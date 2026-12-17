@@ -16,6 +16,7 @@ import { Select } from '@/components/ui/Select'
 import { Button } from '@/components/ui/Button'
 import { RoomSetupCard, type RoomSetupOption } from '@/components/RoomSetupCard'
 import { roomSetupLabel } from '@/lib/room-setup'
+import { describeMenuServing, type MenuServingWindowLike } from '@/lib/menu-availability'
 import {
   PRICING_UNITS,
   describeLineUnit,
@@ -37,6 +38,8 @@ export interface BeoMenuOption {
   servesMax?: number | null
   minQty?: number | null
   leadTimeDays?: number | null
+  // Weekly serving windows (#470) — present on menu options, label-only here.
+  servingWindows?: MenuServingWindowLike[]
 }
 
 /** One choice group of the event's bound menu, with its member dishes. */
@@ -560,7 +563,13 @@ export function BeoBlockEditor({
                     onConfigChange(next)
                   }
                 }}
-                options={[{ value: '', label: '— NONE —' }, ...menus.map((m) => ({ value: m.id, label: m.name }))]}
+                options={[
+                  { value: '', label: '— NONE —' },
+                  ...menus.map((m) => {
+                    const serving = describeMenuServing(m.servingWindows ?? [])
+                    return { value: m.id, label: serving ? `${m.name} (${serving})` : m.name }
+                  }),
+                ]}
               />
             )}
             {field.kind === 'setup' && (

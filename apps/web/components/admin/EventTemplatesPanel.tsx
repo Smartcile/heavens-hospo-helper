@@ -12,6 +12,7 @@ import { BeoBlockEditor, type BeoSetupOption } from '@/components/admin/BeoBlock
 import { BeoBlockLibrary, BEO_BLOCK_DRAG_PREFIX } from '@/components/admin/BeoBlockLibrary'
 import { blockLabel, defaultConfigFor, moveBlock } from '@/lib/beo-blocks'
 import { roomSetupLabel } from '@/lib/room-setup'
+import { describeMenuServing, type MenuServingWindowLike } from '@/lib/menu-availability'
 import { useBlockLibrary } from '@/lib/use-block-library'
 import { getActiveVenueId } from '@/lib/active-venue'
 
@@ -38,7 +39,7 @@ interface BlockRow {
   sortOrder: number
 }
 
-interface Option { id: string; name: string }
+interface Option { id: string; name: string; servingWindows?: MenuServingWindowLike[] }
 
 function newId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -312,7 +313,18 @@ export function EventTemplatesPanel({
             <Input label="Category" value={category} placeholder="WEDDING" onChange={(e) => setCategory(e.target.value)} />
             <Input label="Default guests" type="number" value={pax} onChange={(e) => setPax(e.target.value)} />
             <Input label="Default style" value={style} placeholder="PLATED" onChange={(e) => setStyle(e.target.value)} />
-            <Select label="Default menu" value={defaultMenuId} options={[{ value: '', label: '— NONE —' }, ...refs.menus.map((m) => ({ value: m.id, label: m.name }))]} onChange={(e) => setDefaultMenuId(e.target.value)} />
+            <Select
+              label="Default menu"
+              value={defaultMenuId}
+              options={[
+                { value: '', label: '— NONE —' },
+                ...refs.menus.map((m) => {
+                  const serving = describeMenuServing(m.servingWindows ?? [])
+                  return { value: m.id, label: serving ? `${m.name} (${serving})` : m.name }
+                }),
+              ]}
+              onChange={(e) => setDefaultMenuId(e.target.value)}
+            />
             <Select label="Default service" value={defaultServiceId} options={[{ value: '', label: '— NONE —' }, ...refs.services.map((s) => ({ value: s.id, label: s.name }))]} onChange={(e) => setDefaultServiceId(e.target.value)} />
             <Select label="Default layout" value={defaultSetupId} options={[{ value: '', label: '— NONE —' }, ...refs.setups.map((s) => ({ value: s.id, label: roomSetupLabel(s) }))]} onChange={(e) => setDefaultSetupId(e.target.value)} />
           </div>

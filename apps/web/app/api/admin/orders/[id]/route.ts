@@ -13,6 +13,8 @@ import {
   type OrderLineOption,
 } from '@/lib/order-options'
 import { loadOptionGroupsForItems } from '@/lib/order-options.server'
+import { menuServingViolation } from '@/lib/menu-availability'
+import { dayOfWeekForDate } from '@/lib/service-schedule'
 
 const VALID_STATUSES: OrderStatus[] = ['PENDING', 'PROCESSING', 'COMPLETED', 'CANCELLED']
 const VALID_OP_STATUSES: OrderOpStatus[] = [
@@ -104,6 +106,45 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       return NextResponse.json({ error: 'serviceDate must be YYYY-MM-DD' }, { status: 400 })
     }
     data.serviceDate = body.serviceDate ? new Date(`${body.serviceDate}T00:00:00.000Z`) : null
+  }
+
+  // Menu serving hours apply to a reschedule/retime edit too (#470 D3) — the
+  // same rule as POST /api/admin/orders. A cleared date (null) or an order
+  // without a menu is skipped.
+  if ((body.serviceDate !== undefined || body.serviceTime !== undefined) && order.menuId) {
+    const clearedDate = body.serviceDate !== undefined && !body.serviceDate
+    const effectiveDateKey =
+      body.serviceDate !== undefined
+        ? String(body.serviceDate)
+        : order.serviceDate
+          ? order.serviceDate.toISOString().slice(0, 10)
+          : null
+    const effectiveTime =
+      body.serviceTime !== undefined
+        ? body.serviceTime
+          ? String(body.serviceTime)
+          : null
+        : order.serviceTime ?? null
+    if (!clearedDate && effectiveDateKey) {
+      const menu = await prisma.menu.findFirst({
+        where: { id: order.menuId, venueId: order.venueId, deletedAt: null },
+        include: { servingWindows: { orderBy: [{ dayOfWeek: 'asc' }, { fromTime: 'asc' }] } },
+      })
+      if (menu) {
+        const violation = menuServingViolation(
+          menu.name,
+          menu.servingWindows ?? [],
+          dayOfWeekForDate(effectiveDateKey),
+          effectiveTime,
+        )
+        if (violation) {
+          return NextResponse.json(
+            { error: 'Order breaks the menu rules', violations: [violation] },
+            { status: 422 },
+          )
+        }
+      }
+    }
   }
 
   // Contact edits re-run dedupe so a corrected phone number links the order to

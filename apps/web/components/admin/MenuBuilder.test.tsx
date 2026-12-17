@@ -171,3 +171,100 @@ describe('MenuBuilder', () => {
     expect(onOpenReferenceTable).toHaveBeenCalledWith('m1')
   })
 })
+
+describe('MenuBuilder serving hours (#470)', () => {
+  beforeEach(() => { globalThis.fetch = mockFetch() })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  function savedBody(): { servingWindows?: unknown[] } {
+    const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+    const put = calls.find((c) => (c[1] as { method?: string } | undefined)?.method === 'PUT' && String(c[0]).includes('/api/admin/menus/m1'))
+    return JSON.parse((put![1] as { body: string }).body)
+  }
+
+  it('defaults to ALWAYS AVAILABLE when the menu has no serving windows', () => {
+    renderBuilder(MENU)
+    expect(screen.getByText('ALWAYS AVAILABLE: ON')).toBeTruthy()
+    expect(screen.queryByLabelText('SERVING DAY MON')).toBeNull()
+    expect(screen.getByTestId('serving-state').textContent).toBe('AVAILABLE NOW')
+  })
+
+  it('adds a day window and sends servingWindows on save', async () => {
+    renderBuilder(MENU)
+    fireEvent.click(screen.getByText('ALWAYS AVAILABLE: ON'))
+    expect(screen.getByText('ALWAYS AVAILABLE: OFF')).toBeTruthy()
+
+    fireEvent.click(screen.getByLabelText('SERVING DAY MON'))
+    fireEvent.change(screen.getByLabelText('SERVING FROM MON 0'), { target: { value: '11:30' } })
+    fireEvent.change(screen.getByLabelText('SERVING TO MON 0'), { target: { value: '14:30' } })
+    fireEvent.click(screen.getByText('SAVE MENU'))
+
+    await waitFor(() => {
+      const body = savedBody()
+      expect(body.servingWindows).toEqual([{ dayOfWeek: 1, fromTime: '11:30', toTime: '14:30' }])
+    })
+  })
+
+  it('sends the existing serving windows on save', async () => {
+    renderBuilder({
+      ...MENU,
+      servingWindows: [{ dayOfWeek: 1, fromTime: '11:30', toTime: '14:30' }],
+    })
+    expect(screen.getByText('ALWAYS AVAILABLE: OFF')).toBeTruthy()
+    expect((screen.getByLabelText('SERVING FROM MON 0') as HTMLInputElement).value).toBe('11:30')
+
+    fireEvent.click(screen.getByText('SAVE MENU'))
+    await waitFor(() => {
+      expect(savedBody().servingWindows).toEqual([
+        { dayOfWeek: 1, fromTime: '11:30', toTime: '14:30' },
+      ])
+    })
+  })
+
+  it('clears the serving windows when ALWAYS AVAILABLE is turned back on', async () => {
+    renderBuilder({
+      ...MENU,
+      servingWindows: [{ dayOfWeek: 1, fromTime: '11:30', toTime: '14:30' }],
+    })
+    fireEvent.click(screen.getByText('ALWAYS AVAILABLE: OFF'))
+    expect(screen.getByText('ALWAYS AVAILABLE: ON')).toBeTruthy()
+    expect(screen.queryByLabelText('SERVING DAY MON')).toBeNull()
+
+    fireEvent.click(screen.getByText('SAVE MENU'))
+    await waitFor(() => {
+      expect(savedBody().servingWindows).toEqual([])
+    })
+  })
+
+  it('picks a non-duplicate fromTime when adding a fourth window', () => {
+    renderBuilder({
+      ...MENU,
+      servingWindows: [
+        { dayOfWeek: 1, fromTime: '08:00', toTime: null },
+        { dayOfWeek: 1, fromTime: '12:00', toTime: null },
+        { dayOfWeek: 1, fromTime: '17:00', toTime: null },
+      ],
+    })
+    fireEvent.click(screen.getByLabelText('ADD SERVING WINDOW MON'))
+    const inputs = [0, 1, 2, 3].map(
+      (i) => (screen.getByLabelText(`SERVING FROM MON ${i}`) as HTMLInputElement).value,
+    )
+    expect(new Set(inputs).size).toBe(4)
+  })
+
+  it('shows NOT AVAILABLE NOW with the next opening when closed (frozen clock)', () => {
+    // Thursday 20:00 UTC.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-12T20:00:00.000Z'))
+    renderBuilder(
+      { ...MENU, servingWindows: [{ dayOfWeek: 4, fromTime: '11:30', toTime: '14:30' }] },
+      { venueTimezone: 'UTC' },
+    )
+    expect(screen.getByTestId('serving-state').textContent).toBe(
+      'NOT AVAILABLE NOW — OPENS THU 11:30',
+    )
+  })
+})

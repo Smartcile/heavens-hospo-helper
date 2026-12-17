@@ -1278,6 +1278,39 @@ now editable + saved through the recipe route) and the **serve spec**
 | `/api/admin/menus/cogs` | POST | Batch COGS per product (`{ menuItemIds }` → `{ cogs }`) for the builder |
 | `/api/admin/menu-items/[id]/sizes` | PUT | Save a product's shared size/price options (merges `wooVariationId`, pushes) |
 
+### Serving days & hours (#470, built 2026-12)
+
+A menu can declare optional weekly serving windows in **`MenuServingWindow`**
+(`menuId`, `dayOfWeek` 0=Sun..6=Sat, `fromTime` "HH:mm", nullable `toTime`
+"HH:mm", unique `[menuId, dayOfWeek, fromTime]`; rows replaced wholesale on save,
+no soft delete). **Zero windows = always available**, so existing menus are
+unchanged. Times are venue-local wall clock, no overnight wrap (`toTime` must
+be after `fromTime`; blank `toTime` = end of day).
+
+- Pure brain **`lib/menu-availability.ts`** — `validateServingWindows`,
+  `isMenuServedAt` (inclusive boundaries; empty = served), `describeMenuServing`
+  (`MON–FRI 11:30–14:30 · SAT–SUN 09:00–14:00`), `describeNextMenuServing`
+  (`OPENS THU 11:30`), `menuServingViolation` (timed or date-only). Adds
+  `OUTSIDE_SERVING_HOURS` to `ViolationKind` in `lib/menu-rules.ts`.
+- `POST/PUT /api/admin/menus` accept `servingWindows` (invalid → 400; PUT
+  omitted = untouched, `[]` = clear, array = replace, handled even when
+  `groups`/`items` are omitted). `menuInclude` returns the ordered windows.
+- Menu list shows the serving summary (`ALWAYS AVAILABLE` when none) and an
+  amber `CLOSED NOW · OPENS …` badge for an active menu outside its hours
+  (venue timezone). The builder has a `SERVING HOURS` section (`ALWAYS
+  AVAILABLE` default, per-day toggles + FROM/TO rows, live `AVAILABLE NOW` /
+  `NOT AVAILABLE NOW — OPENS …` line).
+- **Orders hard-block:** `POST /api/admin/orders` appends the
+  `OUTSIDE_SERVING_HOURS` violation to the existing 422 `violations[]` shape;
+  `NewOrderModal` shows it in MENU RULES and disables CREATE ORDER. A
+  missing/unparseable `serviceTime` falls back to the date-only check.
+- **Events/BEO warn only** (`EventBuilder`, `WorkerEventsClient`, menu pickers in
+  `BeoBlockEditor` / `EventTemplatesPanel`) — serving labels + an amber warning,
+  never blocking save/push or `event-booking`. Guides show the label in the
+  source-menu picker only. Public API filtering belongs with the `Menu`↔
+  `Service` link (#471).
+- Deploy: additive `prisma db push` only (`MenuServingWindow`); no backfill.
+
 ### Inventory deep form
 
 The dead `QTY` inputs beside COUNTING UOM / ORDERING UOM were removed — the

@@ -5,6 +5,7 @@ import { prisma, Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
 import { cleanSizes } from '@/lib/menu-lines'
+import { validateServingWindows } from '@/lib/menu-availability'
 import { liveProductSharesForVenue } from '@/lib/venue-sharing.server'
 
 async function loadScoped(id: string, session: { user: { role: string; venueId: string } }) {
@@ -56,6 +57,13 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
   const body = await req.json()
   const data: Record<string, unknown> = {}
 
+  const servingValidation =
+    body.servingWindows !== undefined ? validateServingWindows(body.servingWindows) : null
+  if (servingValidation && !servingValidation.ok) {
+    return NextResponse.json({ error: servingValidation.error }, { status: 400 })
+  }
+  const replaceServingWindows = servingValidation !== null
+
   if (Array.isArray(body.groups) && body.groups.some((g: { minSelect?: unknown; maxSelect?: unknown }) => {
     const min = toIntOrNull(g?.minSelect)
     const max = toIntOrNull(g?.maxSelect)
@@ -85,7 +93,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
    * only changes a limit. A line is a product (`menuItemId`) or a stock item
    * (`inventoryItemId`); stock lines carry their own `sizeOptions`.
    */
-  if (Array.isArray(body.groups) || Array.isArray(body.items)) {
+  if (Array.isArray(body.groups) || Array.isArray(body.items) || replaceServingWindows) {
     // Maps a group's real id (and any client-generated temp id) to its real id,
     // so items saved in the same request can reference a brand-new group.
     const groupKeyToId = new Map<string, string>()
@@ -205,6 +213,20 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
         const remove = existing.filter((e) => !keep.has(e.id)).map((e) => e.id)
         if (remove.length > 0) {
           await tx.menuMenuItem.deleteMany({ where: { id: { in: remove } } })
+        }
+      }
+
+      if (servingValidation) {
+        await tx.menuServingWindow.deleteMany({ where: { menuId: params.id } })
+        if (servingValidation.windows.length > 0) {
+          await tx.menuServingWindow.createMany({
+            data: servingValidation.windows.map((w) => ({
+              menuId: params.id,
+              dayOfWeek: w.dayOfWeek,
+              fromTime: w.fromTime,
+              toTime: w.toTime,
+            })),
+          })
         }
       }
     })

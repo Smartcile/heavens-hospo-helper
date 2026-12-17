@@ -5124,9 +5124,30 @@ model Menu {
   events Event[]
   eventLinks EventMenu[]
   guides Guide[]        @relation("GuideSourceMenu")
+  servingWindows MenuServingWindow[]
 
   @@unique([venueId, name])
   @@index([venueId])
+}
+
+// One weekly serving window for a menu (#470). dayOfWeek 0=Sun..6=Sat (same
+// convention as ServiceSlot / ChecklistSchedule), times are venue-local wall
+// clock. Zero rows on a menu = always available. Rows are replaced wholesale on
+// save with deleteMany + createMany (a deliberate no-deletedAt exception, like
+// ServiceSlot — ChecklistSchedule keeps deletedAt).
+model MenuServingWindow {
+  id        String   @id @default(uuid())
+  menuId    String
+  dayOfWeek Int      // 0 = Sunday .. 6 = Saturday
+  fromTime  String   // "HH:mm" venue-local
+  toTime    String?  // "HH:mm" venue-local; null = open to end of day
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  menu Menu @relation(fields: [menuId], references: [id], onDelete: Cascade)
+
+  @@unique([menuId, dayOfWeek, fromTime])
+  @@index([menuId])
 }
 
 // A grouping inside a menu — "TAP BEER", "PIZZA", "MAINS". Purely presentational:

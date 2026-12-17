@@ -60,12 +60,21 @@ export default async function OpsPage() {
       })
     : []
   const linkedMenuIds = [...new Set(linked.map((g) => g.sourceMenuId).filter((id): id is string => !!id))]
+  // The menu list reads a MANAGER's home venue and an ADMIN's page venue
+  // (falling back to the home venue under ALL VENUES), so derive the serving-
+  // hours timezone from that same venue.
+  const servingVenueId =
+    session.user.role === 'MANAGER' ? session.user.venueId : pageVenueId || session.user.venueId
+  const venueTimezone = servingVenueId
+    ? (await prisma.venue.findUnique({ where: { id: servingVenueId }, select: { timezone: true } }))?.timezone ?? null
+    : null
 
   return (
     <OpsClient
       role={session.user.role}
       sessionVenueId={session.user.venueId}
       defaultVenueId={pageVenueId}
+      venueTimezone={venueTimezone}
       canViewGuides={canViewGuides}
       canCreateGuides={canCreateGuides}
       linkedMenuIds={linkedMenuIds}

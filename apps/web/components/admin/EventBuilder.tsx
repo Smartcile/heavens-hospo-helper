@@ -28,6 +28,8 @@ import {
   type BlockState,
 } from '@/lib/beo-blocks'
 import { computeEventTotals, type EventBlockLike } from '@/lib/event-pricing'
+import { describeMenuServing, menuServingViolation, type MenuServingWindowLike } from '@/lib/menu-availability'
+import { dayOfWeekForDate } from '@/lib/service-schedule'
 import { venueNow } from '@/lib/availability'
 import { localDayKey } from '@/lib/date-nav'
 import { PdfViewerModal, type PdfViewerTarget } from '@/components/ui/PdfViewerModal'
@@ -99,6 +101,7 @@ export interface BeoRefs {
   menus: (Option & {
     pricingMode?: string | null
     pricePerPerson?: number | null
+    servingWindows?: MenuServingWindowLike[]
     groups?: {
       id: string
       name: string
@@ -491,6 +494,19 @@ export function EventBuilder({
     draft.menuId && !boundMenu && menuDataAvailable === false
       ? 'MENU DETAILS UNAVAILABLE — EVENT TOTAL MAY BE INCOMPLETE'
       : null
+  // Serving hours are advisory on events (#470) — quoted bookings are often
+  // deliberately off-schedule, so this warns and never blocks save/push.
+  const boundMenuServingWindows = boundMenu?.servingWindows ?? []
+  const boundMenuServingLabel = describeMenuServing(boundMenuServingWindows)
+  const boundMenuServingViolation =
+    boundMenu && boundMenuServingWindows.length > 0
+      ? menuServingViolation(
+          boundMenu.name,
+          boundMenuServingWindows,
+          dayOfWeekForDate(draft.eventDate.slice(0, 10)),
+          draft.startTime ?? null,
+        )
+      : null
 
   // A menu line's own minQty is authoritative over the product's.
   const minQtyByItem: Record<string, number | null> = {}
@@ -616,7 +632,13 @@ export function EventBuilder({
           <Select
             label="Menu"
             value={draft.menuId ?? ''}
-            options={[{ value: '', label: '— NONE —' }, ...refs.menus.map((m) => ({ value: m.id, label: m.name }))]}
+            options={[
+              { value: '', label: '— NONE —' },
+              ...refs.menus.map((m) => {
+                const serving = describeMenuServing(m.servingWindows ?? [])
+                return { value: m.id, label: serving ? `${m.name} (${serving})` : m.name }
+              }),
+            ]}
             onChange={(e) => changeMenu(e.target.value || null)}
           />
           <Select
@@ -641,6 +663,21 @@ export function EventBuilder({
             PUSH TO BOOKINGS / CALENDAR
           </label>
         </div>
+
+        {boundMenuServingWindows.length > 0 && (
+          <div className="space-y-0.5" data-testid="menu-serving">
+            {boundMenuServingLabel && (
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                SERVING {boundMenuServingLabel}
+              </p>
+            )}
+            {boundMenuServingViolation && (
+              <p className="font-mono text-2xs uppercase text-warning" data-testid="menu-serving-warning">
+                {boundMenuServingViolation.message}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="flex items-center gap-2 flex-wrap">
           <Button size="sm" variant="ghost" onClick={push} loading={pushing}>PUSH NOW</Button>

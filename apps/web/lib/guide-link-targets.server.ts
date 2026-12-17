@@ -4,6 +4,7 @@
 
 import { prisma } from '@hospo-ops/db'
 import { REFERENCE_MENU_ITEM_SELECT, toReferenceMenuItem } from '@/lib/reference-table.server'
+import { describeMenuServing } from '@/lib/menu-availability'
 
 export interface GuideLinkTargetOption {
   value: string
@@ -56,6 +57,7 @@ export async function loadGuideLinkTargets(venueId: string) {
       select: {
         id: true,
         name: true,
+        servingWindows: { orderBy: [{ dayOfWeek: 'asc' }, { fromTime: 'asc' }] },
         items: {
           where: { menuItem: { deletedAt: null, isActive: true } },
           orderBy: { sortOrder: 'asc' },
@@ -82,13 +84,17 @@ export async function loadGuideLinkTargets(venueId: string) {
     // Products for a product-reference table's linked-product column. The full
     // derived-cell shape (not just id/name/price) so the editor's columns render.
     MENU_ITEM: menuItems.map((m) => ({ ...toReferenceMenuItem(m), value: m.id, label: m.price ? `${m.name} — $${m.price.toFixed(2)}` : m.name })),
-    // Menus a reference table can source its rows from.
-    MENU: menus.map((m) => ({
-      value: m.id,
-      label: m.name,
-      // Only product lines — a reference table sources MenuItems, not stock.
-      itemIds: m.items.map((i) => i.menuItemId).filter((id): id is string => !!id),
-    })),
+    // Menus a reference table can source its rows from. Serving hours are
+    // display-only here (#470) — guides are never gated by a menu's window.
+    MENU: menus.map((m) => {
+      const serving = describeMenuServing(m.servingWindows)
+      return {
+        value: m.id,
+        label: serving ? `${m.name} (${serving})` : m.name,
+        // Only product lines — a reference table sources MenuItems, not stock.
+        itemIds: m.items.map((i) => i.menuItemId).filter((id): id is string => !!id),
+      }
+    }),
   }
 }
 

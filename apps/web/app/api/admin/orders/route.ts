@@ -3,7 +3,9 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma, Prisma } from '@hospo-ops/db'
 import { resolveCustomer } from '@/lib/customer-match'
-import { validateOrderAgainstMenu } from '@/lib/menu-rules'
+import { validateOrderAgainstMenu, type Violation } from '@/lib/menu-rules'
+import { menuServingViolation } from '@/lib/menu-availability'
+import { dayOfWeekForDate } from '@/lib/service-schedule'
 import { autoLinkBooking } from '@/lib/order-booking-link'
 import type { OrderView, OrderLineView } from '@/lib/order-views'
 import { guardAccess } from '@/lib/permissions'
@@ -406,11 +408,14 @@ export async function POST(req: NextRequest) {
   if (body.menuId) {
     const menu = await prisma.menu.findFirst({
       where: { id: body.menuId, venueId, deletedAt: null },
-      include: { items: { where: { menuItemId: { not: null } }, include: { menuItem: { select: { name: true } } } } },
+      include: {
+        items: { where: { menuItemId: { not: null } }, include: { menuItem: { select: { name: true } } } },
+        servingWindows: { orderBy: [{ dayOfWeek: 'asc' }, { fromTime: 'asc' }] },
+      },
     })
     if (!menu) return NextResponse.json({ error: 'Menu not found' }, { status: 404 })
 
-    const violations = validateOrderAgainstMenu(
+    const violations: Violation[] = validateOrderAgainstMenu(
       { name: menu.name, minPax: menu.minPax, maxPax: menu.maxPax },
       menu.items
         .filter((i) => i.menuItemId && i.menuItem)
@@ -423,6 +428,13 @@ export async function POST(req: NextRequest) {
       lines.map((l) => ({ menuItemId: l.menuItemId, qty: Number(l.qty) || 0 })),
       partySize,
     )
+    const servingViolation = menuServingViolation(
+      menu.name,
+      menu.servingWindows ?? [],
+      dayOfWeekForDate(body.serviceDate),
+      body.serviceTime || null,
+    )
+    if (servingViolation) violations.push(servingViolation)
 
     if (violations.length > 0) {
       return NextResponse.json(

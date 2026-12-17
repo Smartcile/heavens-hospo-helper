@@ -160,3 +160,50 @@ describe('NewOrderModal menu-selected lines', () => {
     expect(screen.getByText('$21.00')).toBeTruthy()
   })
 })
+
+describe('NewOrderModal serving hours (#470)', () => {
+  // 2026-11-12 is a Thursday (dayOfWeek 4).
+  const SERVING_MENU = {
+    ...MENU,
+    servingWindows: [{ dayOfWeek: 4, fromTime: '11:30', toTime: '14:30' }],
+  }
+
+  beforeEach(() => {
+    mockFetch([SERVING_MENU], [PRODUCT])
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('shows the serving summary in the menu option label', async () => {
+    render(<NewOrderModal date="2026-11-12" onClose={() => {}} onCreated={() => {}} />)
+    await waitFor(() => expect(screen.getByPlaceholderText('SEARCH...')).toBeTruthy())
+
+    const menuSelect = screen.getAllByRole('combobox')[0] as HTMLSelectElement
+    const option = Array.from(menuSelect.options).find((o) => o.value === 'menu1')
+    expect(option?.textContent).toBe('DINNER (THU 11:30–14:30)')
+  })
+
+  it('shows a MENU RULES violation and disables CREATE ORDER outside the serving window', async () => {
+    render(<NewOrderModal date="2026-11-12" onClose={() => {}} onCreated={() => {}} />)
+    await waitFor(() => expect(screen.getByPlaceholderText('SEARCH...')).toBeTruthy())
+
+    const menuSelect = screen.getAllByRole('combobox')[0]
+    fireEvent.change(menuSelect, { target: { value: 'menu1' } })
+    await addItemFromSearch('FISH & CHIPS')
+
+    // No time yet: the date-only check passes because Thursday has a window.
+    expect(screen.queryByText('MENU RULES')).toBeNull()
+
+    fireEvent.change(inputByLabel('TIME'), { target: { value: '15:00' } })
+    expect(await screen.findByText('MENU RULES')).toBeTruthy()
+    expect(screen.getByText('DINNER IS NOT SERVED AT 15:00 (THU 11:30–14:30)')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'CREATE ORDER' }) as HTMLButtonElement).disabled).toBe(true)
+
+    fireEvent.change(inputByLabel('TIME'), { target: { value: '12:00' } })
+    await waitFor(() => expect(screen.queryByText('MENU RULES')).toBeNull())
+    expect((screen.getByRole('button', { name: 'CREATE ORDER' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+})

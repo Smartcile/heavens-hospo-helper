@@ -6,6 +6,9 @@ import { Button } from '@/components/ui/Button'
 import { Modal } from '@/components/ui/Modal'
 import { pushToast } from '@/components/ui/Toast'
 import { describePaxRange } from '@/lib/menu-rules'
+import { fromMinutes, venueNow } from '@/lib/availability'
+import { dayOfWeekForDate } from '@/lib/service-schedule'
+import { describeMenuServing, describeNextMenuServing, isMenuServedAt } from '@/lib/menu-availability'
 import { getActiveVenueId } from '@/lib/active-venue'
 import { MenuItemServesEditor } from '@/components/admin/MenuItemServesEditor'
 import { MenuBuilder, type MenuOptionProduct, type MenuOptionStock } from '@/components/admin/MenuBuilder'
@@ -19,6 +22,7 @@ export function MenusClient({
   canViewGuides = true,
   canCreateGuides = true,
   linkedMenuIds = [],
+  venueTimezone,
 }: {
   role: string
   sessionVenueId: string
@@ -26,6 +30,7 @@ export function MenusClient({
   canViewGuides?: boolean
   canCreateGuides?: boolean
   linkedMenuIds?: string[]
+  venueTimezone?: string | null
 }) {
   const router = useRouter()
   const venueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
@@ -72,6 +77,9 @@ export function MenusClient({
   }
 
   const editingMenu = selectedId && selectedId !== 'new' ? menus.find((m) => m.id === selectedId) ?? null : null
+  const now = venueNow(venueTimezone)
+  const nowDow = dayOfWeekForDate(now.key)
+  const nowHHmm = fromMinutes(now.minutes)
 
   return (
     <div className="p-4 md:p-6 space-y-4">
@@ -105,6 +113,11 @@ export function MenusClient({
             ) : (
               menus.map((m) => {
                 const range = describePaxRange(m)
+                const windows = m.servingWindows ?? []
+                const servingLabel = describeMenuServing(windows)
+                const outsideHours =
+                  m.isActive && windows.length > 0 && !isMenuServedAt(windows, nowDow, nowHHmm)
+                const nextOpening = outsideHours ? describeNextMenuServing(windows, nowDow, nowHHmm) : null
                 return (
                   <button
                     key={m.id}
@@ -114,6 +127,11 @@ export function MenusClient({
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-xs text-white uppercase truncate">{m.name}</span>
                       <div className="flex items-center gap-2 shrink-0">
+                        {outsideHours && (
+                          <span className="font-mono text-xs uppercase border border-warning text-warning px-1">
+                            CLOSED NOW{nextOpening ? ` · ${nextOpening}` : ''}
+                          </span>
+                        )}
                         {range && <span className="font-mono text-xs text-grey-light border border-grey-mid px-1">{range}</span>}
                         <span className={`font-mono text-xs uppercase border px-1 ${m.isActive ? 'text-success border-success' : 'text-grey-light border-grey-mid'}`}>
                           {m.isActive ? 'ACTIVE' : 'OFF'}
@@ -124,6 +142,9 @@ export function MenusClient({
                       {m.items.length} ITEM{m.items.length === 1 ? '' : 'S'}
                       {m.groups.length > 0 ? ` · ${m.groups.length} GROUP${m.groups.length === 1 ? '' : 'S'}` : ''}
                       {m.description ? ` · ${m.description}` : ''}
+                    </p>
+                    <p className="font-mono text-xs uppercase text-grey-light mt-0.5">
+                      {servingLabel ? `SERVING ${servingLabel}` : 'ALWAYS AVAILABLE'}
                     </p>
                   </button>
                 )
@@ -137,6 +158,7 @@ export function MenusClient({
         <MenuBuilder
           menu={editingMenu}
           venueId={venueId ?? ''}
+          venueTimezone={venueTimezone}
           products={products}
           inventory={inventory}
           onClose={() => setSelectedId(null)}

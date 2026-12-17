@@ -41,6 +41,8 @@ interface OpsClientProps {
   canApproveAutomation?: boolean
   /** Apply an approved set (ops.automation.run AND ops.purchasing.edit). */
   canApplyAutomation?: boolean
+  /** Venue timezone for the menu serving-hours "now" badge (#470). */
+  venueTimezone?: string | null
 }
 
 export function OpsClient({
@@ -56,6 +58,7 @@ export function OpsClient({
   canPreviewStock = true,
   canApproveAutomation = true,
   canApplyAutomation = true,
+  venueTimezone = null,
 }: OpsClientProps) {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -85,6 +88,7 @@ export function OpsClient({
         {area === 'menu' && sub === 'menus' && (
           <MenusClient
             {...venueProps}
+            venueTimezone={venueTimezone}
             canViewGuides={canViewGuides}
             canCreateGuides={canCreateGuides}
             linkedMenuIds={linkedMenuIds}

@@ -1,0 +1,130 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { NextRequest, NextResponse } from 'next/server'
+
+const { prisma, getServerSession, guardAccess, liveProductSharesForVenue } = vi.hoisted(() => ({
+  prisma: {
+    menu: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+    menuServingWindow: { deleteMany: vi.fn(), createMany: vi.fn() },
+  },
+  getServerSession: vi.fn(),
+  guardAccess: vi.fn(),
+  liveProductSharesForVenue: vi.fn(),
+}))
+
+vi.mock('next-auth', () => ({ getServerSession }))
+vi.mock('@/lib/auth', () => ({ authOptions: {} }))
+vi.mock('@hospo-ops/db', () => ({ prisma }))
+vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/menu-lines.server', () => ({
+  menuInclude: {},
+  shapeMenuLine: (l: unknown) => l,
+  filterVisibleMenuItems: (items: unknown[]) => items,
+}))
+vi.mock('@/lib/venue-sharing.server', () => ({ liveProductSharesForVenue }))
+
+import { POST } from './route'
+
+function req(body: unknown) {
+  return {
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => body,
+    nextUrl: new URL('http://localhost/api/admin/menus'),
+  } as unknown as NextRequest
+}
+
+const SESSION = { user: { id: 'st1', role: 'ADMIN', venueId: 'v1' } }
+
+describe('/api/admin/menus POST servingWindows (#470)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue(SESSION)
+    guardAccess.mockResolvedValue(null)
+    prisma.menu.findFirst.mockResolvedValue(null)
+    prisma.menu.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: 'm1',
+      ...data,
+    }))
+    liveProductSharesForVenue.mockResolvedValue({ live: new Set(), overrides: new Map() })
+  })
+
+  it('creates nested MenuServingWindow rows from servingWindows', async () => {
+    const res = await POST(
+      req({
+        name: 'lunch',
+        servingWindows: [
+          { dayOfWeek: 5, fromTime: '17:00', toTime: null },
+          { dayOfWeek: 1, fromTime: '11:30', toTime: '14:30' },
+        ],
+      }),
+    )
+
+    expect(res.status).toBe(201)
+    expect(prisma.menu.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        name: 'LUNCH',
+        servingWindows: {
+          create: [
+            { dayOfWeek: 1, fromTime: '11:30', toTime: '14:30' },
+            { dayOfWeek: 5, fromTime: '17:00', toTime: null },
+          ],
+        },
+      }),
+    })
+  })
+
+  it('rejects invalid servingWindows with 400 and creates nothing', async () => {
+    const res = await POST(
+      req({
+        name: 'LUNCH',
+        servingWindows: [{ dayOfWeek: 1, fromTime: '14:30', toTime: '11:30' }],
+      }),
+    )
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('SERVING TO TIME MUST BE AFTER FROM TIME')
+    expect(prisma.menu.create).not.toHaveBeenCalled()
+  })
+
+  it('creates no serving window rows when servingWindows is absent', async () => {
+    const res = await POST(req({ name: 'LUNCH' }))
+
+    expect(res.status).toBe(201)
+    const data = prisma.menu.create.mock.calls[0][0].data
+    expect(data).not.toHaveProperty('servingWindows')
+  })
+
+  it('revives a soft-deleted menu and replaces its windows only when supplied', async () => {
+    prisma.menu.findFirst.mockResolvedValue({ id: 'old1', deletedAt: new Date('2026-01-01') })
+    prisma.menu.update.mockResolvedValue({ id: 'old1', name: 'LUNCH' })
+
+    const res = await POST(
+      req({
+        name: 'LUNCH',
+        servingWindows: [{ dayOfWeek: 2, fromTime: '09:00', toTime: '' }],
+      }),
+    )
+
+    expect(res.status).toBe(201)
+    expect(prisma.menu.update).toHaveBeenCalledWith({
+      where: { id: 'old1' },
+      data: expect.objectContaining({
+        servingWindows: {
+          deleteMany: {},
+          create: [{ dayOfWeek: 2, fromTime: '09:00', toTime: null }],
+        },
+      }),
+    })
+
+    prisma.menu.update.mockClear()
+    await POST(req({ name: 'LUNCH' }))
+    expect(prisma.menu.update.mock.calls[0][0].data).not.toHaveProperty('servingWindows')
+  })
+
+  it('keeps the create guard before any serving window validation', async () => {
+    guardAccess.mockResolvedValue(NextResponse.json({ error: 'Forbidden' }, { status: 403 }))
+
+    const res = await POST(req({ name: 'LUNCH', servingWindows: 'bad' }))
+    expect(res.status).toBe(403)
+    expect(prisma.menu.create).not.toHaveBeenCalled()
+  })
+})
