@@ -60,10 +60,13 @@ export async function GET(req: NextRequest) {
 
   const scoped = requireScopedVenueId(session, req, req.nextUrl.searchParams.get('venueId'))
   if ('error' in scoped) {
-    return NextResponse.json(
-      { error: scoped.error === 'VENUE_REQUIRED' ? 'VENUE IS REQUIRED' : 'Forbidden' },
-      { status: scoped.error === 'VENUE_REQUIRED' ? 400 : 403, headers: NO_STORE },
-    )
+    if (scoped.error === 'VENUE_REQUIRED') {
+      return NextResponse.json(
+        { error: 'VENUE IS REQUIRED', code: 'VENUE_REQUIRED' },
+        { status: 400, headers: NO_STORE },
+      )
+    }
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: NO_STORE })
   }
   const venueId = scoped.venueId
 
@@ -82,7 +85,10 @@ export async function GET(req: NextRequest) {
     today,
   )
   if (!range.ok) {
-    return NextResponse.json({ error: range.error }, { status: 400, headers: NO_STORE })
+    return NextResponse.json(
+      { error: range.error, code: 'INVALID_RANGE' },
+      { status: 400, headers: NO_STORE },
+    )
   }
 
   const resolved = await resolveSwiftPosVenue(venueId, {
@@ -96,7 +102,10 @@ export async function GET(req: NextRequest) {
   }
   if (!resolved.context.connection) {
     return NextResponse.json(
-      { error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE' },
+      {
+        error: 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE',
+        code: 'NOT_CONNECTED',
+      },
       { status: 400, headers: NO_STORE },
     )
   }

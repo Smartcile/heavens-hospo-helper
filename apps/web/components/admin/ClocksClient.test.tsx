@@ -50,6 +50,7 @@ const EMPTY_SWIFTPOS: SwiftPosTimeClockResponse = {
     created: 0,
     updated: 0,
     unchanged: 0,
+    raceSkipped: 0,
     skipped: [],
     pending: [],
     truncated: false,
@@ -368,7 +369,7 @@ describe('ClocksClient', () => {
     expect(screen.getByText(/COULD NOT REACH SWIFTDOSNET/)).toBeDefined()
   })
 
-  it('shows the import summary + skipped rows and refreshes local clocks after a new import', async () => {
+  it('shows the import summary + collapsed skipped rows and refreshes local clocks after a new import', async () => {
     const swiftpos: SwiftPosTimeClockResponse = {
       ...EMPTY_SWIFTPOS,
       import: {
@@ -376,6 +377,7 @@ describe('ClocksClient', () => {
         created: 1,
         updated: 0,
         unchanged: 0,
+        raceSkipped: 0,
         skipped: [
           {
             swiftPosClockId: 'guid-app',
@@ -396,13 +398,93 @@ describe('ClocksClient', () => {
     expect(
       await screen.findByText(/IMPORT — 1 NEW · 0 UPDATED · 0 UNCHANGED · 1 SKIPPED \(1 APPROVED\)/),
     ).toBeDefined()
+    // Skipped-row detail is collapsed behind a toggle by default.
+    expect(screen.queryByText(/SKIPPED APPROVED — JOHN SMITH/)).toBeNull()
+    fireEvent.click(screen.getByText('SHOW SKIPPED (1)'))
     expect(screen.getByText(/SKIPPED APPROVED — JOHN SMITH/)).toBeDefined()
+    expect(screen.getByText('HIDE SKIPPED')).toBeDefined()
+    fireEvent.click(screen.getByText('HIDE SKIPPED'))
+    expect(screen.queryByText(/SKIPPED APPROVED — JOHN SMITH/)).toBeNull()
+    expect(screen.getByText('SHOW SKIPPED (1)')).toBeDefined()
 
     await waitFor(() => {
       const localCalls = fetchSpy.mock.calls.filter(([url]) =>
         String(url).includes('/api/admin/timeclock?'),
       )
       expect(localCalls.length).toBeGreaterThanOrEqual(2)
+    })
+  })
+
+  it('reloads local clocks when a raced create is skipped (raceSkipped) with no created/updated rows', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      import: {
+        ...EMPTY_SWIFTPOS.import,
+        committed: 1,
+        created: 0,
+        updated: 0,
+        unchanged: 0,
+        raceSkipped: 1,
+      },
+    }
+    const fetchSpy = mockFetch(routes([row], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(
+      await screen.findByText(/IMPORT — 0 NEW · 0 UPDATED · 0 UNCHANGED/),
+    ).toBeDefined()
+    await waitFor(() => {
+      const localCalls = fetchSpy.mock.calls.filter(([url]) =>
+        String(url).includes('/api/admin/timeclock?'),
+      )
+      expect(localCalls.length).toBeGreaterThanOrEqual(2)
+    })
+  })
+
+  it('does not reload local clocks when a resync is entirely unchanged', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      import: {
+        ...EMPTY_SWIFTPOS.import,
+        committed: 1,
+        created: 0,
+        updated: 0,
+        unchanged: 1,
+        raceSkipped: 0,
+      },
+    }
+    const fetchSpy = mockFetch(routes([row], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(
+      await screen.findByText(/IMPORT — 0 NEW · 0 UPDATED · 1 UNCHANGED/),
+    ).toBeDefined()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const localCalls = fetchSpy.mock.calls.filter(([url]) =>
+      String(url).includes('/api/admin/timeclock?'),
+    )
+    expect(localCalls.length).toBe(1)
+  })
+
+  it('labels a non-connect 400 (invalid range) as REQUEST REJECTED, not NOT CONNECTED', async () => {
+    mockFetch(
+      routes(
+        [row],
+        [],
+        reply(400, { error: 'DATE RANGE TOO WIDE — MAX 366 DAYS', code: 'INVALID_RANGE' }),
+      ),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('REQUEST REJECTED')).toBeDefined()
+    expect(screen.getByText('DATE RANGE TOO WIDE — MAX 366 DAYS')).toBeDefined()
+    expect(screen.queryByText('NOT CONNECTED')).toBeNull()
+    expect(screen.getByText(/LOCAL HOSPO CLOCKS ARE UNAFFECTED/)).toBeDefined()
+    await waitFor(() => {
+      expect(screen.getByText(/LIAM HEAVEN/)).toBeDefined()
     })
   })
 
@@ -499,6 +581,7 @@ describe('ClocksClient', () => {
         created: 0,
         updated: 0,
         unchanged: 0,
+        raceSkipped: 0,
         skipped: [],
         pending: [
           {

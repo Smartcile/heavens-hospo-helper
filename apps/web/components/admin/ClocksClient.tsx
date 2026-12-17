@@ -72,7 +72,7 @@ const FIELD_LABELS: Record<string, string> = {
   note: 'NOTE',
 }
 
-type PosErrorKind = 'NOT_CONNECTED' | 'AUTH_FAILED' | 'UNAVAILABLE'
+type PosErrorKind = 'NOT_CONNECTED' | 'BAD_REQUEST' | 'AUTH_FAILED' | 'UNAVAILABLE'
 interface PosError {
   kind: PosErrorKind
   message: string
@@ -113,9 +113,19 @@ function posErrorFrom(
     return { kind: 'UNAVAILABLE', message: raw || 'COULD NOT REACH SWIFTDOSNET' }
   }
   if (status === 400) {
+    const bodyCode = typeof body.code === 'string' ? body.code.trim().toUpperCase() : ''
+    const isNotConnected = bodyCode
+      ? bodyCode === 'NOT_CONNECTED'
+      : raw.toUpperCase().startsWith('SWIFTPOS NOT CONNECTED')
+    if (isNotConnected) {
+      return {
+        kind: 'NOT_CONNECTED',
+        message: raw || 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE',
+      }
+    }
     return {
-      kind: 'NOT_CONNECTED',
-      message: raw || 'SWIFTPOS NOT CONNECTED — SET THE SWIFTDOSNET URL ON THE VENUE',
+      kind: 'BAD_REQUEST',
+      message: raw || 'REQUEST REJECTED — CHECK THE DATE RANGE',
     }
   }
   if (status === 502 && body.authFailed === true) {
@@ -167,6 +177,7 @@ function normalisePosPayload(
       created: importRaw?.created ?? 0,
       updated: importRaw?.updated ?? 0,
       unchanged: importRaw?.unchanged ?? 0,
+      raceSkipped: importRaw?.raceSkipped ?? 0,
       skipped: Array.isArray(importRaw?.skipped) ? importRaw.skipped : [],
       pending: Array.isArray(importRaw?.pending) ? importRaw.pending : [],
       truncated: importRaw?.truncated === true,
@@ -198,6 +209,7 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
   const [posData, setPosData] = useState<SwiftPosTimeClockResponse | null>(null)
   const [posError, setPosError] = useState<PosError | null>(null)
   const [posLoading, setPosLoading] = useState(false)
+  const [showSkipped, setShowSkipped] = useState(false)
   const posInFlightRef = useRef(false)
   const swiftPosKeyRef = useRef('')
   const [groupByPosition, setGroupByPosition] = useState(true)
@@ -282,8 +294,13 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
       setPosData(payload)
       setPosError(null)
       // Newly imported committed rows are local TimeClock rows now — refresh
-      // the table so they appear without a manual reload.
-      if (payload.import.created + payload.import.updated > 0) await load()
+      // the table so they appear without a manual reload. A raced create
+      // (P2002) was created by the winning request, so reload for it too.
+      if (
+        payload.import.created + payload.import.updated + payload.import.raceSkipped > 0
+      ) {
+        await load()
+      }
     } catch {
       setPosData(null)
       setPosError(emptyPosError('UNAVAILABLE', 'COULD NOT REACH SWIFTDOSNET'))
@@ -300,6 +317,7 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
     const key = `${venueId}|${date}`
     if (swiftPosKeyRef.current === key) return
     swiftPosKeyRef.current = key
+    setShowSkipped(false)
     void loadSwiftPos(false)
   }, [venueId, date, loadSwiftPos])
 
@@ -673,7 +691,7 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
             <div className="border border-grey-mid p-2 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`font-mono text-2xs uppercase border px-1.5 py-0.5 ${posError.kind === 'NOT_CONNECTED' ? 'border-grey-mid text-grey-light' : posError.kind === 'AUTH_FAILED' ? 'border-danger text-danger' : 'border-warning text-warning'}`}>
-                  {posError.kind === 'NOT_CONNECTED' ? 'NOT CONNECTED' : posError.kind === 'AUTH_FAILED' ? 'AUTH FAILED' : 'UNAVAILABLE'}
+                  {posError.kind === 'NOT_CONNECTED' ? 'NOT CONNECTED' : posError.kind === 'AUTH_FAILED' ? 'AUTH FAILED' : posError.kind === 'BAD_REQUEST' ? 'REQUEST REJECTED' : 'UNAVAILABLE'}
                 </span>
                 <span className="font-mono text-xs uppercase text-grey-light">{posError.message}</span>
               </div>
@@ -831,16 +849,28 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
                 </p>
               )}
               {posData.import.skipped.length > 0 && (
-                <ul className="space-y-0.5">
-                  {posData.import.skipped.map((row, index) => (
-                    <li
-                      key={`${row.swiftPosClockId ?? row.clerk ?? 'row'}-${index}`}
-                      className="font-mono text-2xs uppercase text-grey-light"
-                    >
-                      SKIPPED {row.reason} — {row.staffName || row.clerkName || (row.clerk ? `CLERK #${row.clerk}` : 'UNKNOWN CLOCK')}
-                    </li>
-                  ))}
-                </ul>
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowSkipped((open) => !open)}
+                    aria-expanded={showSkipped}
+                    className="font-mono text-2xs uppercase text-grey-light hover:text-white border border-grey-mid px-2 py-1 transition-colors"
+                  >
+                    {showSkipped ? 'HIDE SKIPPED' : `SHOW SKIPPED (${posData.import.skipped.length})`}
+                  </button>
+                  {showSkipped && (
+                    <ul className="space-y-0.5">
+                      {posData.import.skipped.map((row, index) => (
+                        <li
+                          key={`${row.swiftPosClockId ?? row.clerk ?? 'row'}-${index}`}
+                          className="font-mono text-2xs uppercase text-grey-light"
+                        >
+                          SKIPPED {row.reason} — {row.staffName || row.clerkName || (row.clerk ? `CLERK #${row.clerk}` : 'UNKNOWN CLOCK')}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
               )}
               {posData.import.pending.length > 0 && (
                 <ul className="space-y-0.5">

@@ -152,7 +152,9 @@ describe('GET /api/admin/swiftpos/timeclock guards + venue scope', () => {
       }),
     )
     expect(all.status).toBe(400)
-    expect((await all.json()).error).toBe('VENUE IS REQUIRED')
+    const allBody = await all.json()
+    expect(allBody.error).toBe('VENUE IS REQUIRED')
+    expect(allBody.code).toBe('VENUE_REQUIRED')
 
     const inaccessible = await GET(
       request('/api/admin/swiftpos/timeclock?venueId=C&from=2026-12-16&to=2026-12-16'),
@@ -166,11 +168,24 @@ describe('GET /api/admin/swiftpos/timeclock guards + venue scope', () => {
       request('/api/admin/swiftpos/timeclock?venueId=A&from=2026-12-32&to=2026-12-16'),
     )
     expect(bad.status).toBe(400)
+    expect(await bad.json()).toMatchObject({
+      error: 'FROM AND TO MUST BE YYYY-MM-DD DATES',
+      code: 'INVALID_RANGE',
+    })
 
     const reversed = await GET(
       request('/api/admin/swiftpos/timeclock?venueId=A&from=2026-12-17&to=2026-12-16'),
     )
     expect(reversed.status).toBe(400)
+    expect((await reversed.json()).code).toBe('INVALID_RANGE')
+
+    const tooWide = await GET(
+      request('/api/admin/swiftpos/timeclock?venueId=A&from=2025-01-01&to=2026-12-16'),
+    )
+    expect(tooWide.status).toBe(400)
+    const tooWideBody = await tooWide.json()
+    expect(tooWideBody.error).toBe('DATE RANGE TOO WIDE — MAX 366 DAYS')
+    expect(tooWideBody.code).toBe('INVALID_RANGE')
     expect(mocks.fetchTimeClock).not.toHaveBeenCalled()
 
     mocks.prisma.venue.findUnique.mockResolvedValue(null)
@@ -183,7 +198,9 @@ describe('GET /api/admin/swiftpos/timeclock guards + venue scope', () => {
     const notConnected = await GET(request(URL_BASE))
     expect(notConnected.status).toBe(400)
     expect(notConnected.headers.get('cache-control')).toContain('no-store')
-    expect((await notConnected.json()).error).toContain('SWIFTPOS NOT CONNECTED')
+    const notConnectedBody = await notConnected.json()
+    expect(notConnectedBody.error).toContain('SWIFTPOS NOT CONNECTED')
+    expect(notConnectedBody.code).toBe('NOT_CONNECTED')
 
     mocks.prisma.venue.findUnique.mockResolvedValue(venue('A'))
     mocks.resolveSwiftPosIdentity.mockResolvedValue({
@@ -725,7 +742,13 @@ describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () 
     const body = await res.json()
 
     expect(res.status).toBe(200)
-    expect(body.import).toMatchObject({ committed: 1, created: 0, updated: 0, unchanged: 1 })
+    expect(body.import).toMatchObject({
+      committed: 1,
+      created: 0,
+      updated: 0,
+      unchanged: 0,
+      raceSkipped: 1,
+    })
     expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
   })
 
@@ -845,7 +868,7 @@ describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () 
 
     const second = await GET(request(URL_BASE))
     const secondBody = await second.json()
-    expect(secondBody.import).toMatchObject({ created: 0, updated: 0, unchanged: 1 })
+    expect(secondBody.import).toMatchObject({ created: 0, updated: 0, unchanged: 1, raceSkipped: 0 })
     expect(mocks.prisma.timeClock.create).toHaveBeenCalledTimes(1)
     expect(mocks.prisma.timeClock.update).not.toHaveBeenCalled()
     expect(mocks.prisma.$transaction).not.toHaveBeenCalled()
