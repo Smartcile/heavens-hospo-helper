@@ -115,20 +115,57 @@ export function parseClerks(raw: unknown): SwiftPosClerk[] {
       ),
     )
     // Additive (#444): old SwiftDOSnet builds omit these → clerk is UNGROUPED.
-    const groupId = optionalText(
-      pick(r, 'groupId', 'GroupId', 'group_id', 'Group_ID', 'clerkGroupId', 'ClerkGroupId'),
-    )
-    const groupName = optionalText(
-      pick(
-        r,
-        'groupName',
-        'GroupName',
-        'group_name',
-        'Group_Name',
-        'clerkGroupName',
-        'ClerkGroupName',
-      ),
-    )
+    // Reads the flat Smartcile/SwiftDOSnet#80 fields and tolerates a nested
+    // group object (`group` / `clerkGroup`: `{ value|id, text|name }`).
+    const nestedGroupRaw = pick(r, 'group', 'Group', 'clerkGroup', 'ClerkGroup')
+    const nestedGroup =
+      nestedGroupRaw && typeof nestedGroupRaw === 'object' && !Array.isArray(nestedGroupRaw)
+        ? (nestedGroupRaw as Record<string, unknown>)
+        : null
+    const groupId =
+      optionalText(
+        pick(r, 'groupId', 'GroupId', 'group_id', 'Group_ID', 'clerkGroupId', 'ClerkGroupId'),
+      ) ??
+      (nestedGroup
+        ? optionalText(
+            pick(
+              nestedGroup,
+              'value',
+              'Value',
+              'id',
+              'Id',
+              'groupId',
+              'GroupId',
+              'group_id',
+              'Group_ID',
+            ),
+          )
+        : undefined)
+    const groupName =
+      optionalText(
+        pick(
+          r,
+          'groupName',
+          'GroupName',
+          'group_name',
+          'Group_Name',
+          'clerkGroupName',
+          'ClerkGroupName',
+        ),
+      ) ??
+      (nestedGroup
+        ? optionalText(
+            pick(
+              nestedGroup,
+              'text',
+              'Text',
+              'name',
+              'Name',
+              'groupName',
+              'GroupName',
+            ),
+          )
+        : undefined)
     out.push({
       clerkId,
       name: str(pick(r, 'text', 'Text')),
@@ -185,7 +222,8 @@ export function isIgnoredClerkId(clerkId: string, ignoredKeys: ReadonlySet<strin
 
 // ── Clerk security groups + location mapping (#444) ─────────────────────
 
-export type SwiftPosClerkGroupMap = Record<string, string>
+/** Location id -> clerk security group keys (one or more groups per location, #484). */
+export type SwiftPosClerkGroupMap = Record<string, string[]>
 
 /**
  * The group key used for filtering/mapping: `groupId` when present, else
@@ -206,15 +244,31 @@ export function clerkGroupLabel(clerk: Pick<SwiftPosClerk, 'groupId' | 'groupNam
   return id ? `GROUP ${id}` : 'UNGROUPED'
 }
 
-/** Normalise a stored location -> group map (`{ locationId: groupId }`); drops blanks. */
+/**
+ * Normalise a stored location -> groups map (`{ locationId: groupKey[] }`).
+ * A legacy single string/number value upgrades to a one-item array; arrays are
+ * trimmed, blanks dropped, deduped and canonically sorted (stable dirty-check);
+ * locations with no groups left are dropped.
+ */
 export function normaliseClerkGroupMap(raw: unknown): SwiftPosClerkGroupMap {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const source = raw as Record<string, unknown>
   const out: SwiftPosClerkGroupMap = {}
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+  for (const key of Object.keys(source).sort()) {
     const locationId = String(key ?? '').trim()
-    const groupKey =
-      typeof value === 'string' || typeof value === 'number' ? String(value).trim() : ''
-    if (locationId && groupKey) out[locationId] = groupKey
+    if (!locationId) continue
+    const value = source[key]
+    const entries: unknown[] = Array.isArray(value) ? value : [value]
+    const groups = [
+      ...new Set(
+        entries
+          .map((entry) =>
+            typeof entry === 'string' || typeof entry === 'number' ? String(entry).trim() : '',
+          )
+          .filter(Boolean),
+      ),
+    ].sort()
+    if (groups.length > 0) out[locationId] = groups
   }
   return out
 }
@@ -261,11 +315,12 @@ export function filterClerksByGroup<T extends Pick<SwiftPosClerk, 'groupId' | 'g
 }
 
 /**
- * Location selection -> clerk group filtering (#444, consumed by the shared
- * dashboard location filter in #443). No locations selected, or any selected
- * location unmapped, shows every group. When mapped, only clerks whose group
- * matches a selected location's mapped group are kept; ungrouped clerks have
- * no group to match and therefore show only with no filter.
+ * Location selection -> clerk group filtering (#444/#484, consumed by the
+ * shared dashboard location filter in #443). No locations selected, or any
+ * selected location unmapped, shows every group. When mapped, only clerks
+ * whose group matches ANY mapped group of a selected location are kept;
+ * ungrouped clerks have no group to match and therefore show only with no
+ * filter.
  */
 export function filterClerksForLocations<T extends Pick<SwiftPosClerk, 'groupId' | 'groupName'>>(
   clerks: readonly T[],
@@ -277,9 +332,9 @@ export function filterClerksForLocations<T extends Pick<SwiftPosClerk, 'groupId'
   const normalised = normaliseClerkGroupMap(map)
   const wanted = new Set<string>()
   for (const location of locations) {
-    const group = normalised[location]
-    if (!group) return [...clerks]
-    wanted.add(group.toUpperCase())
+    const groups = normalised[location]
+    if (!groups || groups.length === 0) return [...clerks]
+    for (const group of groups) wanted.add(group.toUpperCase())
   }
   return clerks.filter((clerk) => {
     const key = clerkGroupKey(clerk)
@@ -365,7 +420,7 @@ export function findClerkGroupMapSuggestions(
   const map = normaliseClerkGroupMap(currentMap)
   const out: ClerkGroupSuggestion[] = []
   for (const location of locations) {
-    if (map[location.id]) continue
+    if (map[location.id]?.length) continue
     const suggestion = suggestClerkGroupForLocation(location, groups)
     if (suggestion) out.push(suggestion)
   }

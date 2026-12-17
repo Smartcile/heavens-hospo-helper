@@ -385,11 +385,172 @@ describe('SwiftPosStaffSync', () => {
     expect(posts.find((p) => p.action === 'SAVE_CLERK_GROUP_MAP')).toMatchObject({
       venueId: 'v1',
       action: 'SAVE_CLERK_GROUP_MAP',
-      clerkGroupMap: { '10': '1', '11': '2' },
+      clerkGroupMap: { '10': ['1'], '11': ['2'] },
     })
     await waitFor(() =>
       expect(pushToast).toHaveBeenCalledWith('CLERK GROUP MAPPING SAVED', 'success'),
     )
+  })
+
+  it('toggles multiple groups per location and saves the map as arrays (#484)', async () => {
+    globalThis.fetch = mockFetch({
+      payload: {
+        ...PAYLOAD,
+        rows: [
+          { ...PAYLOAD.rows[0], groupId: '1', groupName: 'EATERY' },
+          { ...PAYLOAD.rows[1], groupId: '2', groupName: 'EVENTS' },
+          { ...PAYLOAD.rows[2], groupId: '3', groupName: 'BAR' },
+        ],
+        locations: [{ id: '10', name: 'Akarana Eatery' }],
+        clerkGroupMap: {},
+      },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('LOCATION ↔ CLERK GROUP MAPPING')).toBeTruthy())
+
+    const eatery = screen.getByLabelText('GROUP EATERY FOR LOCATION 10')
+    const events = screen.getByLabelText('GROUP EVENTS FOR LOCATION 10')
+    expect(eatery.getAttribute('aria-pressed')).toBe('false')
+    expect(events.getAttribute('aria-pressed')).toBe('false')
+
+    fireEvent.click(eatery)
+    fireEvent.click(events)
+    expect(eatery.getAttribute('aria-pressed')).toBe('true')
+    expect(events.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText(/MAPPED: EATERY \+ EVENTS/)).toBeTruthy()
+
+    // Deselect then reselect so the saved array carries both groups.
+    fireEvent.click(eatery)
+    expect(eatery.getAttribute('aria-pressed')).toBe('false')
+    expect(events.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(eatery)
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE MAPPING' }))
+    await waitFor(() => expect(posts.some((p) => p.action === 'SAVE_CLERK_GROUP_MAP')).toBe(true))
+    expect(posts.find((p) => p.action === 'SAVE_CLERK_GROUP_MAP')).toMatchObject({
+      venueId: 'v1',
+      clerkGroupMap: { '10': ['1', '2'] },
+    })
+  })
+
+  it('renders a legacy single-string map as one selected chip and resets a location to unmapped (#484)', async () => {
+    globalThis.fetch = mockFetch({
+      payload: {
+        ...PAYLOAD,
+        rows: [
+          { ...PAYLOAD.rows[0], groupId: '1', groupName: 'EATERY' },
+          { ...PAYLOAD.rows[1], groupId: '2', groupName: 'EVENTS' },
+          PAYLOAD.rows[2],
+        ],
+        locations: [{ id: '10', name: 'Akarana Eatery' }],
+        clerkGroupMap: { '10': '1' },
+      },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('LOCATION ↔ CLERK GROUP MAPPING')).toBeTruthy())
+
+    const eatery = screen.getByLabelText('GROUP EATERY FOR LOCATION 10')
+    const events = screen.getByLabelText('GROUP EVENTS FOR LOCATION 10')
+    expect(eatery.getAttribute('aria-pressed')).toBe('true')
+    expect(events.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByText(/LOCATION 10 · MAPPED: EATERY/)).toBeTruthy()
+
+    fireEvent.click(events)
+    expect(events.getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.click(screen.getByLabelText('UNMAPPED — SHOW ALL GROUPS FOR LOCATION 10'))
+    expect(eatery.getAttribute('aria-pressed')).toBe('false')
+    expect(events.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByText(/LOCATION 10 · UNMAPPED/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE MAPPING' }))
+    await waitFor(() => expect(posts.some((p) => p.action === 'SAVE_CLERK_GROUP_MAP')).toBe(true))
+    expect(posts.find((p) => p.action === 'SAVE_CLERK_GROUP_MAP')).toMatchObject({
+      clerkGroupMap: {},
+    })
+  })
+
+  it('shows the missing-clerk-group notice and disables the mapping controls when the vendor build has no groups (#484)', async () => {
+    globalThis.fetch = mockFetch({
+      payload: {
+        ...PAYLOAD,
+        rows: PAYLOAD.rows.map((row) => ({ ...row, groupId: null, groupName: null })),
+        locations: [{ id: '10', name: 'Akarana Eatery' }],
+        clerkGroupMap: {},
+      },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('LOCATION ↔ CLERK GROUP MAPPING')).toBeTruthy())
+
+    expect(
+      screen.getByText(/NO SWIFT POS CLERK GROUPS RETURNED BY THIS SWIFTDOSNET BUILD/),
+    ).toBeTruthy()
+    expect(screen.getByText(/Smartcile\/SwiftDOSnet#80/)).toBeTruthy()
+    expect(screen.getByText(/LOCATION 10 · UNMAPPED/)).toBeTruthy()
+    const reset = screen.getByLabelText(
+      'UNMAPPED — SHOW ALL GROUPS FOR LOCATION 10',
+    ) as HTMLButtonElement
+    expect(reset.disabled).toBe(true)
+    expect(screen.queryByLabelText(/^GROUP .* FOR LOCATION 10$/)).toBeNull()
+  })
+
+  it('does not show the no-group notice when the vendor lookup failed (#484)', async () => {
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve({
+        ok: false,
+        status: 502,
+        json: () =>
+          Promise.resolve({
+            error: 'COULD NOT REACH SWIFTDOSNET',
+            staff: [],
+            ignored: [],
+            clerkGroupMap: {},
+            lastRun: null,
+            runs: [],
+            recentEvents: [],
+          }),
+      }),
+    ) as unknown as typeof fetch
+
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText(/COULD NOT REACH SWIFTDOSNET/)).toBeTruthy())
+    expect(screen.queryByText(/NO SWIFT POS CLERK GROUPS RETURNED/)).toBeNull()
+  })
+
+  it('derives mapping options from all rows so an ignored-only group stays selectable (#484)', async () => {
+    globalThis.fetch = mockFetch({
+      payload: {
+        ...PAYLOAD,
+        ignored: [
+          {
+            id: 'ig1',
+            clerkId: '7',
+            clerkName: 'Event Clerk',
+            reason: null,
+            createdById: null,
+            createdByName: null,
+            createdAt: '2026-12-15T18:10:00.000Z',
+          },
+        ],
+        rows: [
+          { ...PAYLOAD.rows[0], groupId: '1', groupName: 'EATERY' },
+          {
+            ...PAYLOAD.rows[2],
+            clerkId: '7',
+            name: 'Event Clerk',
+            status: 'IGNORED',
+            groupId: '2',
+            groupName: 'EVENTS',
+          },
+        ],
+        locations: [{ id: '10', name: 'Akarana Eatery' }],
+        clerkGroupMap: {},
+      },
+    })
+    render(<SwiftPosStaffSync venueId="v1" />)
+    await waitFor(() => expect(screen.getByText('LOCATION ↔ CLERK GROUP MAPPING')).toBeTruthy())
+    expect(screen.getByLabelText('GROUP EATERY FOR LOCATION 10')).toBeTruthy()
+    expect(screen.getByLabelText('GROUP EVENTS FOR LOCATION 10')).toBeTruthy()
   })
 
   it('renders IGNORE_CLERK / UNIGNORE_CLERK audit events with the clerk name (#444)', async () => {

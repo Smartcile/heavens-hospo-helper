@@ -1325,6 +1325,48 @@ describe('GET /api/admin/dashboard/live-staff location filter (#443)', () => {
       { location: 2 },
     )
   })
+
+  it('keeps unlinked clerks from ANY mapped group and shows all for an unmapped location (#484)', async () => {
+    withLocationData()
+    mocks.fetchLookups.mockResolvedValue({
+      clerks: [
+        { value: 'CL1', text: 'Jane Doe', groupId: 'G1' },
+        { value: 'CL2', text: 'Bob Smith', groupId: 'G2' },
+        { value: '55', text: 'Unlinked Two', groupId: 'G2' },
+        { value: '56', text: 'Unlinked One', groupId: 'G1' },
+        { value: '57', text: 'Unlinked Three', groupId: 'G3' },
+      ],
+    })
+    mocks.prisma.venue.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
+      Promise.resolve(
+        venue(where.id, {
+          ...LOC_VENUE_OVERRIDES,
+          swiftPosClerkGroupMap: { '1': ['G1', 'G2'], '2': ['G2'] },
+        }),
+      ),
+    )
+
+    // Location 1 maps to G1 + G2: keeps 55 (G2) and 56 (G1), drops 57 (G3).
+    let res = await GET(request('/api/admin/dashboard/live-staff?location=1'))
+    let body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.unlinkedClerks).toBe(2)
+
+    // Location 2 maps to G2 only.
+    res = await GET(request('/api/admin/dashboard/live-staff?location=2'))
+    body = await res.json()
+    expect(body.unlinkedClerks).toBe(1)
+
+    // Locations 1 + 2 → union of both mapped group sets.
+    res = await GET(request('/api/admin/dashboard/live-staff?location=1&location=2'))
+    body = await res.json()
+    expect(body.unlinkedClerks).toBe(2)
+
+    // Unmapped location 3 → show all groups.
+    res = await GET(request('/api/admin/dashboard/live-staff?location=3'))
+    body = await res.json()
+    expect(body.unlinkedClerks).toBe(3)
+  })
 })
 
 describe('GET /api/admin/dashboard/live-staff hidden pay (#453)', () => {

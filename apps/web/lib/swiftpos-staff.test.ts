@@ -106,6 +106,34 @@ describe('parseClerks', () => {
       { clerkId: '3', name: 'Old Build Clerk' },
     ])
   })
+
+  it('pins the paired SwiftDOSnet#80 flat group fixture and tolerates nested group objects (#484)', () => {
+    expect(
+      parseClerks({
+        clerks: [
+          { value: '17', text: 'Jane Doe', groupId: '3', groupName: 'EATERY' },
+          { value: '18', text: 'Nested Clerk', group: { value: 5, text: 'BAR' } },
+          { value: '19', text: 'Alias Clerk', clerkGroup: { id: '6', name: 'KITCHEN' } },
+          {
+            value: '20',
+            text: 'Flat Wins',
+            groupId: '7',
+            groupName: 'FLOOR',
+            group: { value: 99, text: 'WRONG' },
+          },
+          { value: '21', text: 'Nested Id Only', group: { id: '8' } },
+          { value: '22', text: 'Old Build Clerk' },
+        ],
+      }),
+    ).toEqual([
+      { clerkId: '17', name: 'Jane Doe', groupId: '3', groupName: 'EATERY' },
+      { clerkId: '18', name: 'Nested Clerk', groupId: '5', groupName: 'BAR' },
+      { clerkId: '19', name: 'Alias Clerk', groupId: '6', groupName: 'KITCHEN' },
+      { clerkId: '20', name: 'Flat Wins', groupId: '7', groupName: 'FLOOR' },
+      { clerkId: '21', name: 'Nested Id Only', groupId: '8' },
+      { clerkId: '22', name: 'Old Build Clerk' },
+    ])
+  })
 })
 
 describe('splitClerkName', () => {
@@ -533,9 +561,24 @@ describe('ignored clerk + security group helpers (#444)', () => {
   })
 
   it('normalises a stored location -> group map and drops blanks', () => {
-    expect(normaliseClerkGroupMap({ ' 1 ': ' 3 ', '2': '', '': '3', '3': null })).toEqual({ '1': '3' })
+    expect(normaliseClerkGroupMap({ ' 1 ': ' 3 ', '2': '', '': '3', '3': null })).toEqual({
+      '1': ['3'],
+    })
     expect(normaliseClerkGroupMap(null)).toEqual({})
+    expect(normaliseClerkGroupMap('nope')).toEqual({})
     expect(normaliseClerkGroupMap(['nope'])).toEqual({})
+  })
+
+  it('normalises multi-group maps: legacy string to one-item array, arrays trimmed/deduped/sorted, empty locations dropped (#484)', () => {
+    expect(
+      normaliseClerkGroupMap({
+        ' 10 ': [' 2 ', '1', '2', '', '  ', null],
+        '11': [],
+        '12': ' 4 ',
+        '13': ['5', 6],
+        '14': [null, undefined, {}],
+      }),
+    ).toEqual({ '10': ['1', '2'], '12': ['4'], '13': ['5', '6'] })
   })
 
   it('summarises groups with counts (UNGROUPED last) and builds the mapping options', () => {
@@ -586,6 +629,39 @@ describe('ignored clerk + security group helpers (#444)', () => {
     expect(filterClerksForLocations(clerks, null, ['1']).map((c) => c.clerkId)).toEqual(['1', '2', '3'])
   })
 
+  it('keeps clerks in ANY mapped group for a location and across multiple selected locations (#484)', () => {
+    const clerks = [
+      { clerkId: '1', groupId: '1', groupName: 'EATERY' },
+      { clerkId: '2', groupId: '2', groupName: 'EVENTS' },
+      { clerkId: '3', groupId: '3', groupName: 'SUPERVISOR' },
+      { clerkId: '4' },
+    ]
+    const map = { '1': ['1', '3'], '2': ['2'] }
+    expect(filterClerksForLocations(clerks, map, ['1']).map((c) => c.clerkId)).toEqual(['1', '3'])
+    expect(filterClerksForLocations(clerks, map, ['1', '2']).map((c) => c.clerkId)).toEqual([
+      '1',
+      '2',
+      '3',
+    ])
+    // Legacy single-string map entries still filter.
+    expect(
+      filterClerksForLocations(clerks, { '1': '1', '2': '2' }, ['1']).map((c) => c.clerkId),
+    ).toEqual(['1'])
+    // Any selected location unmapped (missing or empty) → show all groups.
+    expect(filterClerksForLocations(clerks, map, ['1', '9']).map((c) => c.clerkId)).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+    ])
+    expect(filterClerksForLocations(clerks, { '1': [] }, ['1']).map((c) => c.clerkId)).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+    ])
+  })
+
   it('suggests location -> group mappings by name and skips already-mapped locations', () => {
     const groups = [
       { key: '1', name: 'EATERY' },
@@ -624,9 +700,16 @@ describe('ignored clerk + security group helpers (#444)', () => {
       expect.objectContaining({ locationId: '1', groupKey: '1' }),
       expect.objectContaining({ locationId: '2', groupKey: '2' }),
     ])
-    // Already-mapped locations are not suggested again.
+    // Already-mapped locations are not suggested again (legacy string or array).
     expect(
       findClerkGroupMapSuggestions(locations, groups, { '1': '2' }).map((s) => s.locationId),
     ).not.toContain('1')
+    expect(
+      findClerkGroupMapSuggestions(locations, groups, { '1': ['2', '3'] }).map((s) => s.locationId),
+    ).not.toContain('1')
+    // An empty array counts as unmapped → still suggested.
+    expect(
+      findClerkGroupMapSuggestions(locations, groups, { '1': [] }).map((s) => s.locationId),
+    ).toContain('1')
   })
 })
