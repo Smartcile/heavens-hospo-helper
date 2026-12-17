@@ -106,10 +106,13 @@ export function TrainingStatusClient({
   role,
   sessionVenueId,
   defaultVenueId,
+  initialStaffId,
 }: {
   role: string
   sessionVenueId: string
   defaultVenueId?: string
+  /** Deep-link prefilter (?staffId=) — narrows the board + warnings to one person. */
+  initialStaffId?: string
 }) {
   const [venueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
   const [data, setData] = useState<Payload | null>(null)
@@ -132,7 +135,8 @@ export function TrainingStatusClient({
   const [kindFilter, setKindFilter] = useState<WarningKind | 'ALL'>('ALL')
   const [severityFilter, setSeverityFilter] = useState<WarningSeverity | 'ALL'>('ALL')
   const [folderFilter, setFolderFilter] = useState<string>('ALL')
-  const [personFilter, setPersonFilter] = useState<string>('ALL')
+  const [personFilter, setPersonFilter] = useState<string>(() => initialStaffId || 'ALL')
+  const [staffFocus, setStaffFocus] = useState<string>(() => initialStaffId || '')
   const [warningSort, setWarningSort] = useState<WarningSort>('severity')
   const [retrainModal, setRetrainModal] = useState<{ staffId?: string; guideIds?: string[] } | null>(null)
   const [expandedStaff, setExpandedStaff] = useState<Set<string>>(new Set())
@@ -459,9 +463,15 @@ export function TrainingStatusClient({
 
   // Same derived-position grouping as availability/roster. The server already
   // sorts on-shift first; re-apply it per group so the order holds inside each
-  // position bucket too.
+  // position bucket too. A ?staffId= deep link narrows the board to one person.
+  const boardStaff = staffFocus
+    ? data.staff.filter((s) => s.id === staffFocus)
+    : data.staff
+  const focusName = staffFocus
+    ? data.staff.find((s) => s.id === staffFocus)?.name ?? 'ONE STAFF MEMBER'
+    : null
   const groups = groupByPosition(
-    data.staff,
+    boardStaff,
     data.positions ?? [],
     (s) => s.positionIds,
   ).map((g) => ({ ...g, items: sortTrainingRows(g.items) }))
@@ -615,6 +625,22 @@ export function TrainingStatusClient({
         <span className="font-mono text-xs uppercase border border-warning px-2 py-1 text-warning">{data.summary.yellow} NEEDS ATTENTION</span>
         <span className="font-mono text-xs uppercase border border-danger px-2 py-1 text-danger">{data.summary.red} ACTION NEEDED</span>
       </div>
+
+      {staffFocus && (
+        <div className="border border-info/60 px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+          <span className="font-mono text-xs uppercase text-info">FILTERED TO {focusName}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setStaffFocus('')
+              setPersonFilter('ALL')
+            }}
+            className="font-mono text-xs uppercase border border-grey-mid px-2 py-1 text-grey-light hover:border-white hover:text-white transition-colors"
+          >
+            SHOW ALL
+          </button>
+        </div>
+      )}
 
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -804,7 +830,9 @@ export function TrainingStatusClient({
       </div>
 
       {groups.length === 0 ? (
-        <p className="font-mono text-xs text-grey-light">NO ACTIVE STAFF FOR THIS VENUE.</p>
+        <p className="font-mono text-xs text-grey-light">
+          {staffFocus ? 'THIS PERSON IS NOT ON THE TRAINING BOARD.' : 'NO ACTIVE STAFF FOR THIS VENUE.'}
+        </p>
       ) : (
         <div className="space-y-4">
           {groups.map((g) => (

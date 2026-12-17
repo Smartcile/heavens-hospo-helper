@@ -148,12 +148,20 @@ function payloadSummary(req: AdminEditRequest): string {
   return describeHistoryRequest(req)
 }
 
-export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, canEdit = true }: {
+export function AvailabilityAdminClient({
+  role,
+  sessionVenueId,
+  defaultVenueId,
+  canEdit = true,
+  initialStaffId,
+}: {
   role: string
   sessionVenueId: string
   defaultVenueId?: string | null
-  /** `team.availability.edit` — gates the bulk-lock action. */
+  /** `team.availability.edit` - gates the bulk-lock action. */
   canEdit?: boolean
+  /** Deep-link prefill (?staffId=) — pre-select the person filter once. */
+  initialStaffId?: string
 }) {
   const [venueId] = useState(() => getActiveVenueId(role, sessionVenueId, defaultVenueId))
   // Weather is best-effort and invisible until the venue enables it (#234/#446).
@@ -196,7 +204,9 @@ export function AvailabilityAdminClient({ role, sessionVenueId, defaultVenueId, 
   const [locksOpen, setLocksOpen] = useState(false)
   const [timeOffOpen, setTimeOffOpen] = useState(false)
   const [filterOpen, setFilterOpen] = useState(false)
-  const [visibleStaffIds, setVisibleStaffIds] = useState<Set<string> | null>(null)
+  const [visibleStaffIds, setVisibleStaffIds] = useState<Set<string> | null>(() =>
+    initialStaffId ? new Set([initialStaffId]) : null,
+  )
   const [editStaffId, setEditStaffId] = useState<string | null>(null)
   const [pinnedDay, setPinnedDay] = useState<string | null>(null)
   const [groupByPosition, setGroupByPosition] = useState(true)

@@ -63,6 +63,9 @@ export function TeamClient({
   }
 
   const venueProps = { role, sessionVenueId, defaultVenueId: defaultVenueId ?? undefined }
+  // Staff summary deep links carry ?staffId= — passed through once to the tab
+  // client so it can pre-select the person.
+  const initialStaffId = searchParams.get('staffId') ?? undefined
 
   return (
     <div className="min-h-screen bg-black flex flex-col">
@@ -86,14 +89,23 @@ export function TeamClient({
             {...venueProps}
             canView={canViewLicences}
             canEdit={canEditLicences}
+            initialStaffId={initialStaffId}
           />
         )}
-        {tab === 'roster' && <RosterClient {...venueProps} />}
+        {tab === 'roster' && <RosterClient {...venueProps} initialStaffId={initialStaffId} />}
         {tab === 'meetings' && (
           <MeetingsClient {...venueProps} canManage={canManageMeetings} />
         )}
-        {tab === 'availability' && <AvailabilityAdminClient {...venueProps} canEdit={canEditAvailability} />}
-        {tab === 'clocks' && <ClocksClient {...venueProps} venueToday={venueToday} />}
+        {tab === 'availability' && (
+          <AvailabilityAdminClient
+            {...venueProps}
+            canEdit={canEditAvailability}
+            initialStaffId={initialStaffId}
+          />
+        )}
+        {tab === 'clocks' && (
+          <ClocksClient {...venueProps} venueToday={venueToday} initialStaffId={initialStaffId} />
+        )}
         {tab === 'breaches' && <BreachNoticesPanel {...venueProps} />}
         {tab === 'staff-breaches' && (
           <StaffBreachesPanel
@@ -101,6 +113,7 @@ export function TeamClient({
             canView={canViewStaffBreaches}
             canCreate={canCreateStaffBreaches}
             canResolve={canResolveStaffBreaches}
+            initialStaffId={initialStaffId}
           />
         )}
         {tab === 'payroll' && <PayrollClient {...venueProps} />}

@@ -732,4 +732,44 @@ describe('StaffClient — SHOW DELETED restore / permanent delete (#485)', () =>
       '/admin/team?tab=clocks',
     ])
   })
+
+  it('opens the shared staff summary drawer from the SUMMARY action (row + ADMIN)', async () => {
+    const summary = {
+      venueId: 'v1',
+      venueName: 'MAIN',
+      today: '2026-12-18',
+      generatedAt: '2026-12-18T00:00:00.000Z',
+      person: {
+        id: 's1',
+        firstName: 'JANE',
+        lastName: 'SMITH',
+        name: 'JANE SMITH',
+        role: 'STAFF',
+        workProfile: 'OPERATIONAL',
+        isActive: true,
+        venueId: 'v1',
+        venueName: 'MAIN',
+        shared: false,
+        positions: [],
+      },
+      boxes: [],
+    }
+    const summaryCalls: string[] = []
+    vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/staff/s1/summary')) {
+        summaryCalls.push(url)
+        return jsonResponse(summary)
+      }
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([STAFF])
+      return venueResponses(url)
+    })
+
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('JANE SMITH')
+    fireEvent.click(screen.getByRole('button', { name: 'SUMMARY' }))
+    expect(await screen.findByTestId('staff-summary-panel')).toBeTruthy()
+    expect(summaryCalls[0]).toBe('/api/admin/staff/s1/summary?venueId=v1')
+    fireEvent.click(screen.getByRole('button', { name: '[ESC]' }))
+  })
 })

@@ -13,7 +13,7 @@ import {
   type WorkerDashboardLayout,
 } from '@/lib/worker-dashboard-layout'
 
-type Widget = 'dashboard' | 'notices' | 'tasks' | 'calendar' | 'availability' | 'shifts' | 'guides' | 'floorplan' | 'stocktake' | 'timeclock' | 'events' | 'deliveries' | 'kitchen' | 'food-safety' | 'giftcards' | 'parking' | 'breach-notices' | 'breaches' | 'training-status' | 'tips' | 'help'
+type Widget = 'dashboard' | 'notices' | 'tasks' | 'calendar' | 'availability' | 'shifts' | 'guides' | 'floorplan' | 'stocktake' | 'timeclock' | 'events' | 'deliveries' | 'kitchen' | 'food-safety' | 'giftcards' | 'parking' | 'breach-notices' | 'breaches' | 'training-status' | 'team' | 'tips' | 'help'
 
 interface DashboardTile {
   id: string
@@ -579,6 +579,22 @@ export function WorkerDashboardClient({ role = 'STAFF' }: { role?: string }) {
       badgeColor: 'text-grey-light',
       borderColor: 'border-grey-mid',
       onClick: () => openView('training-status'),
+    },
+    {
+      id: 'team',
+      visible: keyAllowed('worker.team.view') && (role === 'ADMIN' || role === 'MANAGER'),
+      title: 'STAFF DIRECTORY',
+      shortLabel: 'STAFF',
+      subtitle: 'TEAM SUMMARY & ACCESS',
+      icon: (
+        <svg className="w-4 h-4 text-grey-light" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="square" strokeWidth={1.5} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+        </svg>
+      ),
+      badge: null,
+      badgeColor: 'text-grey-light',
+      borderColor: 'border-grey-mid',
+      onClick: () => openView('team'),
     },
     {
       id: 'tips',

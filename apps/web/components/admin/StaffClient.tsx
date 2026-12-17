@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/Badge'
 import { StaffGuidesModal } from '@/components/admin/StaffGuidesModal'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
 import { StaffAccessDrawer } from '@/components/admin/StaffAccessDrawer'
+import { StaffSummaryModal } from '@/components/admin/StaffSummaryModal'
 import { StaffLicencesModal } from '@/components/admin/StaffLicencesModal'
 import { AccessRolesPanel } from '@/components/admin/AccessRolesPanel'
 import { WorkerProfilesPanel } from '@/components/admin/WorkerProfilesPanel'
@@ -182,6 +183,7 @@ export function StaffClient({
   const [modalOpen, setModalOpen] = useState(false)
   const [guidesFor, setGuidesFor] = useState<StaffMember | null>(null)
   const [licencesFor, setLicencesFor] = useState<StaffMember | null>(null)
+  const [summaryFor, setSummaryFor] = useState<StaffMember | null>(null)
   const [accessFor, setAccessFor] = useState<StaffMember | null>(null)
   const [rolesOpen, setRolesOpen] = useState(false)
   const [workerProfilesOpen, setWorkerProfilesOpen] = useState(false)
@@ -816,6 +818,9 @@ export function StaffClient({
                     </td>
                     <td className="px-4 py-2.5">
                       <div className="flex gap-3">
+                        <button onClick={() => setSummaryFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
+                          SUMMARY
+                        </button>
                         {isAdmin && (
                           <button onClick={() => setAccessFor(s)} className="font-mono text-xs uppercase text-grey-light hover:text-white transition-colors">
                             {s.restricted ? 'ACCESS ●' : 'ACCESS'}
@@ -1369,6 +1374,24 @@ export function StaffClient({
           defaultVenueId={defaultVenueId}
           canEdit={canEditLicences}
           onClose={() => setLicencesFor(null)}
+        />
+      )}
+
+      {summaryFor && (
+        <StaffSummaryModal
+          staffId={summaryFor.id}
+          staffName={`${summaryFor.firstName} ${summaryFor.lastName}`}
+          venueId={getActiveVenueId(role, sessionVenueId, defaultVenueId) || summaryFor.venueId}
+          onClose={() => setSummaryFor(null)}
+          onOpenAccessControls={
+            isAdmin
+              ? () => {
+                  const target = summaryFor
+                  setSummaryFor(null)
+                  setAccessFor(target)
+                }
+              : undefined
+          }
         />
       )}
 

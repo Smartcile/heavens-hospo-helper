@@ -6,7 +6,7 @@ import {
   resolveWorkerAccess,
   workerAccessAllows,
 } from './worker-access'
-import { allWorkerPermissionKeys, WORKER_PERMISSION_KEYS } from './worker-permissions/registry'
+import { allWorkerPermissionKeys, WORKER_PERMISSION_KEYS, WORKER_PROFILE_PRESETS } from './worker-permissions/registry'
 
 const ALL = allWorkerPermissionKeys()
 
@@ -68,6 +68,7 @@ describe('resolveWorkerAccess', () => {
     expect(access.profileName).toBeNull()
     expect(access.allowedKeys).not.toContain('worker.tips.view')
     expect(access.allowedKeys).not.toContain('worker.training-status.view')
+    expect(access.allowedKeys).not.toContain('worker.team.view')
     expect(access.allowedKeys).toContain('worker.tasks.view')
     expect(access.allowedKeys).toContain('worker.kitchen.view')
   })
@@ -98,7 +99,22 @@ describe('resolveWorkerAccess', () => {
     expect(access.allowedKeys).not.toContain('worker.tips.approve')
     expect(access.allowedKeys).not.toContain('worker.tips.issue')
     expect(access.allowedKeys).not.toContain('worker.training-status.view')
+    expect(access.allowedKeys).not.toContain('worker.team.view')
     expect(access.allowedKeys).toContain('worker.tasks.view')
+  })
+
+  it('manager-only keys are in the restricted manager baseline and presets never grant them', () => {
+    const manager = resolveWorkerAccess({ role: 'MANAGER', restricted: true, grants: [], profile: null })
+    expect(manager.allowedKeys).toContain('worker.team.view')
+    expect(manager.allowedKeys).toContain('worker.training-status.view')
+    const full = WORKER_PROFILE_PRESETS.find((p) => p.key === 'full')
+    expect(full?.keys).toContain('worker.team.view')
+    for (const key of ['floor-essentials', 'kitchen-crew']) {
+      const preset = WORKER_PROFILE_PRESETS.find((p) => p.key === key)
+      expect(preset?.keys).not.toContain('worker.team.view')
+    }
+    const admin = resolveWorkerAccess({ role: 'ADMIN', restricted: false, profile: null })
+    expect(admin.allowedKeys).toContain('worker.team.view')
   })
 
   it('unknown profile keys are ignored and action keys imply view', () => {

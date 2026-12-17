@@ -282,4 +282,28 @@ describe('WorkerBreachesClient', () => {
     render(<WorkerBreachesClient />)
     expect(await screen.findByText('NOTHING HAS BEEN RECORDED AGAINST YOU.')).toBeInTheDocument()
   })
+
+  it('passes an initial ?staffId= filter to the breaches API for managers and can clear it', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      if (String(url).startsWith('/api/worker/breaches')) {
+        return json({
+          access: managerAccess,
+          items: [row({ staffId: 's2', staffName: 'ANN ROB' })],
+          staffOptions: [],
+          guideOptions: [],
+          ownStaffId: 'm1',
+          timezone: 'Pacific/Auckland',
+        })
+      }
+      return json({})
+    })
+    render(<WorkerBreachesClient initialStaffId="s2" />)
+    expect(await screen.findByText('STAFF BREACHES')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/worker/breaches?staffId=s2')).toBe(true)
+    expect(await screen.findByText('FILTERED TO ANN ROB')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'SHOW ALL' }))
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([url]) => url === '/api/worker/breaches')).toBe(true),
+    )
+  })
 })

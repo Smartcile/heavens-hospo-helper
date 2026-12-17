@@ -24,6 +24,8 @@ export function TrainingClient({ role, sessionVenueId, defaultVenueId, canCreate
   // `?menu=<id>` is the menu builder's REFERENCE TABLE → shortcut. GuidesClient
   // consumes it once, then we drop it so a reload cannot reopen the popup.
   const initialMenuId = searchParams.get('menu')
+  // ?staffId= prefills the training board to one person (Staff summary deep link).
+  const initialStaffId = searchParams.get('staffId') ?? undefined
 
   function go(nextTab: string) {
     router.push(hubUrl('/admin/training', nextTab), { scroll: false })
@@ -52,7 +54,9 @@ export function TrainingClient({ role, sessionVenueId, defaultVenueId, canCreate
           />
         )}
         {tab === 'pathways' && <PathwaysClient {...venueProps} />}
-        {tab === 'status' && <TrainingStatusClient {...venueProps} />}
+        {tab === 'status' && (
+          <TrainingStatusClient {...venueProps} initialStaffId={initialStaffId} />
+        )}
       </div>
     </div>
   )

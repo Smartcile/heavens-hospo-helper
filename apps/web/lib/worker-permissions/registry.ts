@@ -152,6 +152,11 @@ export const WORKER_PERMISSION_TREE: WorkerPermissionArea[] = [
     functions: [{ key: 'view', label: 'VIEW THE TRAINING BOARD (MANAGERS)' }],
   },
   {
+    key: 'team',
+    label: 'STAFF DIRECTORY',
+    functions: [{ key: 'view', label: 'VIEW THE STAFF DIRECTORY (MANAGERS)' }],
+  },
+  {
     key: 'tips',
     label: 'TIPS',
     functions: [

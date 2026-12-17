@@ -119,10 +119,12 @@ export interface LicenceRegisterClientProps {
   role: string
   sessionVenueId: string
   defaultVenueId?: string
-  /** `team.licences.view` — false renders the NO ACCESS state. */
+  /** `team.licences.view` - false renders the NO ACCESS state. */
   canView: boolean
-  /** `team.licences.edit` — catalogue + record writes. */
+  /** `team.licences.edit` - catalogue + record writes. */
   canEdit: boolean
+  /** Deep-link prefill (?staffId=) - pre-selects the person filter once. */
+  initialStaffId?: string
 }
 
 /**
@@ -137,6 +139,7 @@ export function LicenceRegisterClient({
   defaultVenueId,
   canView,
   canEdit,
+  initialStaffId,
 }: LicenceRegisterClientProps) {
   const searchParams = useSearchParams()
   const [items, setItems] = useState<LicenceRow[]>([])
@@ -148,7 +151,10 @@ export function LicenceRegisterClient({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
-  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS)
+  const [filters, setFilters] = useState<Filters>(() => ({
+    ...EMPTY_FILTERS,
+    staffId: initialStaffId || 'ALL',
+  }))
   const [sort, setSort] = useState<'EXPIRY' | 'PERSON'>('EXPIRY')
   /** Venue-licence type facet (controlled by VenueLicencePanel, also sent to the report). */
   const [venueLicenceType, setVenueLicenceType] = useState('')
