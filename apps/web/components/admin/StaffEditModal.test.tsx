@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, waitFor, fireEvent } from '@testing-library/react'
 import { StaffEditModal } from '@/components/admin/StaffEditModal'
 
-function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; outcomeReasonPolicy?: string; workProfile?: string; role?: string; email?: string | null; venues?: { id: string; name: string }[]; sections?: { sectionId: string }[]; positions?: { positionId: string; hourlyRate: number | null }[] } = {}) {
+function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; outcomeReasonPolicy?: string; workProfile?: string; role?: string; email?: string | null; venues?: { id: string; name: string }[]; sections?: { sectionId: string }[]; positions?: { positionId: string; hourlyRate: number | null }[]; hourlyRate?: number | null; payHidden?: boolean; canViewHiddenPay?: boolean } = {}) {
   return vi.spyOn(global, 'fetch').mockImplementation((url: string | URL | Request, init?: RequestInit) => {
     const u = String(url)
     let body: unknown = []
@@ -12,7 +12,10 @@ function mockFetch(overrides: { sectionWorkReviews?: { sectionId: string }[]; ou
       body = {
         id: 's1', firstName: 'JANE', lastName: 'SMITH', email: overrides.email ?? null, role: overrides.role ?? 'STAFF',
         workProfile: overrides.workProfile ?? 'OPERATIONAL', venueId: 'v1',
-        departmentId: 'd1', isActive: true, hourlyRate: 25, employmentType: 'PART_TIME',
+        departmentId: 'd1', isActive: true, hourlyRate: overrides.hourlyRate !== undefined ? overrides.hourlyRate : 25,
+        payHidden: overrides.payHidden ?? false,
+        canViewHiddenPay: overrides.canViewHiddenPay,
+        employmentType: 'PART_TIME',
         outcomeReasonPolicy: overrides.outcomeReasonPolicy ?? 'INHERIT',
         swiftPosId: null, employeeNumber: 'E4102', myHrId: null, loadedReportsId: null,
         sections: overrides.sections ?? [],
@@ -262,6 +265,63 @@ describe('StaffEditModal', () => {
       expect(body.role).toBe('ADMIN')
       expect(body.sectionIds).toBeUndefined()
       expect(body.positions).toBeUndefined()
+    })
+  })
+
+  it('shows PAY HIDDEN and omits pay fields from the save for a manager without the key (#453)', async () => {
+    const spy = mockFetch({
+      hourlyRate: null,
+      payHidden: true,
+      canViewHiddenPay: false,
+      positions: [{ positionId: 'p1', hourlyRate: null }],
+    })
+    const { getByText, getByDisplayValue, queryByText, queryByPlaceholderText } = render(
+      <StaffEditModal staffId="s1" role="MANAGER" onClose={() => {}} onSaved={() => {}} />,
+    )
+
+    await waitFor(() => expect(getByDisplayValue('JANE')).toBeTruthy())
+    expect(getByText('PAY HIDDEN — POSITION RATES KEPT AS STORED')).toBeTruthy()
+    expect(queryByText('Per-position rate (blank = position rate, then base)')).toBeNull()
+    expect(queryByPlaceholderText('23.50')).toBeNull()
+    expect(queryByText('HIDE PAY')).toBeNull()
+
+    fireEvent.click(getByText('SAVE'))
+    await waitFor(() => {
+      const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
+      expect(put).toBeDefined()
+      const body = JSON.parse((put![1] as RequestInit).body as string)
+      expect(body.hourlyRate).toBeUndefined()
+      expect(body.positions).toBeUndefined()
+      expect(body.positionIds).toEqual(['p1'])
+      expect(body.payHidden).toBeUndefined()
+    })
+  })
+
+  it('shows the visible rates and sends the toggle for an ADMIN hidden-pay viewer (#453)', async () => {
+    const spy = mockFetch({
+      hourlyRate: 30,
+      payHidden: true,
+      canViewHiddenPay: true,
+      positions: [{ positionId: 'p1', hourlyRate: 28 }],
+    })
+    const { getByText, getByDisplayValue } = render(
+      <StaffEditModal staffId="s1" role="ADMIN" onClose={() => {}} onSaved={() => {}} />,
+    )
+
+    await waitFor(() => expect(getByDisplayValue('JANE')).toBeTruthy())
+    expect(getByDisplayValue('30')).toBeTruthy()
+    expect(getByDisplayValue('28')).toBeTruthy()
+    const toggle = getByText('HIDE PAY').closest('label')!.querySelector('input') as HTMLInputElement
+    expect(toggle.checked).toBe(true)
+    fireEvent.click(toggle)
+    fireEvent.click(getByText('SAVE'))
+    await waitFor(() => {
+      const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
+      expect(put).toBeDefined()
+      const body = JSON.parse((put![1] as RequestInit).body as string)
+      expect(body.payHidden).toBe(false)
+      expect(body.hourlyRate).toBe(30)
+      expect(body.positions).toEqual([{ positionId: 'p1', hourlyRate: 28 }])
     })
   })
 })

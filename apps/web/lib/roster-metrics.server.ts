@@ -8,7 +8,15 @@
 
 import { prisma } from '@hospo-ops/db'
 import { formatDateKey } from '@/lib/scheduling'
-import { rosterWeekSummary, type RosterShift, type RosterWeekSummary } from '@/lib/roster-math'
+import {
+  positionWeekTotals,
+  rosterWeekSummary,
+  staffWeekTotals,
+  type RosterShift,
+  type RosterWeekSummary,
+  type StaffPositionTotal,
+  type StaffWeekTotal,
+} from '@/lib/roster-math'
 import { resolveStaffRate } from '@/lib/staff-rate'
 import { operationalStaffWhere } from '@/lib/staff-profile'
 
@@ -18,6 +26,10 @@ export interface RosterWeekMetrics {
   /** Budget module REVENUE allocation per date, for the footer ratio. */
   budgetedSalesByDate: Record<string, number>
   summary: RosterWeekSummary
+  /** Server-computed per-staff totals keyed by staffId (real rates). */
+  staffTotals: Record<string, StaffWeekTotal>
+  /** Server-computed per-position totals (anonymous aggregates, real rates). */
+  positionTotals: StaffPositionTotal[]
 }
 
 /**
@@ -103,5 +115,7 @@ export async function loadRosterWeekMetrics(
     shifts: shiftsOut,
     budgetedSalesByDate,
     summary: rosterWeekSummary(shiftsOut, rates, budgetedSalesByDate),
+    staffTotals: Object.fromEntries(staffWeekTotals(shiftsOut, rates)),
+    positionTotals: positionWeekTotals(shiftsOut, rates),
   }
 }

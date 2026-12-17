@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, canViewHiddenPay } = vi.hoisted(() => ({
   prisma: {
     staff: { findMany: vi.fn() },
     shift: { findMany: vi.fn() },
@@ -10,12 +10,14 @@ const { prisma, getServerSession, guardAccess } = vi.hoisted(() => ({
   },
   getServerSession: vi.fn(),
   guardAccess: vi.fn(),
+  canViewHiddenPay: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
 vi.mock('@/lib/auth', () => ({ authOptions: {} }))
 vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
+vi.mock('@/lib/pay-visibility.server', () => ({ canViewHiddenPay }))
 
 import { GET } from './route'
 
@@ -29,6 +31,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'MANAGER', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
+  canViewHiddenPay.mockResolvedValue(false)
   prisma.staff.findMany.mockResolvedValue([
     {
       id: 's1',
@@ -168,5 +171,49 @@ describe('GET /api/admin/roster venue scoping (#326/B3)', () => {
     })
     const res = await GET(req('?venueId=v9'))
     expect(res.status).toBe(403)
+  })
+})
+
+describe('hidden pay on the roster week (#453)', () => {
+  const staffRow = {
+    id: 's1',
+    firstName: 'AMY',
+    lastName: 'SMITH',
+    hourlyRate: 25,
+    payHidden: true,
+    employmentType: 'FULL_TIME',
+    minHoursPerWeek: 20,
+    wantedHoursPerWeek: null,
+    targetHoursPerWeek: 30,
+    department: { name: 'BAR' },
+    positions: [
+      { positionId: 'p1', hourlyRate: null, position: { id: 'p1', name: 'BARISTA', colour: '#fff', hourlyRate: 28 } },
+    ],
+  }
+
+  it('strips rates and the person\'s cost for an unauthorised viewer but keeps real totals', async () => {
+    canViewHiddenPay.mockResolvedValue(false)
+    prisma.staff.findMany.mockResolvedValue([staffRow])
+    const res = await GET(req('?start=2026-11-02&end=2026-11-02'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    // Per-person pay is withheld.
+    expect(body.staff[0]).toMatchObject({ payHidden: true, payVisible: false, hourlyRate: null })
+    expect(body.staff[0].positions[0].rate).toBeNull()
+    expect(body.staffTotals.s1).toMatchObject({ hours: 7.5, cost: null, shiftCount: 1 })
+    // Aggregate totals still include the real rate ($28 × 7.5h = $210).
+    expect(body.summary.totalCost).toBe(210)
+    expect(body.positionTotals[0]).toMatchObject({ name: 'BARISTA', hours: 7.5, cost: 210 })
+  })
+
+  it('returns the hidden person\'s rates and cost to ADMIN or a grant holder', async () => {
+    canViewHiddenPay.mockResolvedValue(true)
+    prisma.staff.findMany.mockResolvedValue([staffRow])
+    const res = await GET(req('?start=2026-11-02&end=2026-11-02'))
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(body.staff[0]).toMatchObject({ payHidden: true, payVisible: true, hourlyRate: 25 })
+    expect(body.staff[0].positions[0].rate).toBe(28)
+    expect(body.staffTotals.s1).toMatchObject({ hours: 7.5, cost: 210, shiftCount: 1 })
   })
 })

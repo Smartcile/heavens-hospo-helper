@@ -16,6 +16,7 @@
 import { prisma } from '@hospo-ops/db'
 import type { Session } from 'next-auth'
 import { canAccessAtVenue } from '@/lib/permissions'
+import { canViewHiddenPay } from '@/lib/pay-visibility.server'
 import { localDateKey, zonedTimeToUtc } from '@/lib/weather'
 import {
   buildLiveStaffView,
@@ -145,6 +146,7 @@ async function loadStaffRows(venueId: string) {
       firstName: true,
       lastName: true,
       hourlyRate: true,
+      payHidden: true,
       swiftPosId: true,
       positions: {
         select: {
@@ -405,6 +407,7 @@ export async function loadLiveStaffDashboard(
     .filter((value) => Number.isSafeInteger(value) && value >= 1)
     .sort((a, b) => a - b)
   const access = await getLiveStaffAccess(input.session, venue.id)
+  const canSeeHiddenPay = await canViewHiddenPay(input.session, venue.id)
   const resolved = await resolveSwiftPosVenue(venue.id, {
     venue: venue as unknown as SwiftPosConsumerVenueRow,
   })
@@ -464,6 +467,7 @@ export async function loadLiveStaffDashboard(
     firstName: person.firstName,
     lastName: person.lastName,
     hourlyRate: person.hourlyRate,
+    payHidden: person.payHidden === true,
     swiftPosId: person.swiftPosId,
     positions: person.positions.map((sp) => ({
       positionId: sp.positionId,
@@ -598,7 +602,7 @@ export async function loadLiveStaffDashboard(
     appliedLocations: locations,
     untaggedSwiftPosClocks,
   })
-  const stripped = stripLiveStaffView(built, access)
+  const stripped = stripLiveStaffView(built, access, { canViewHiddenPay: canSeeHiddenPay })
   const result: LiveStaffView = {
     ...stripped,
     posStatus: access.pos ? pos.posStatus : 'NO_ACCESS',

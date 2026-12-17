@@ -30,6 +30,8 @@ interface StaffMember {
   restricted: boolean
   profilePhotoUrl: string | null
   hourlyRate: number | null
+  payHidden?: boolean
+  canViewHiddenPay?: boolean
   employmentType: string | null
   minHoursPerWeek: number | null
   wantedHoursPerWeek: number | null
@@ -73,6 +75,7 @@ interface FormState {
   sharedVenueIds: string[]
   departmentId: string
   hourlyRate: string
+  payHidden: boolean
   employmentType: string
   minHoursPerWeek: string
   wantedHoursPerWeek: string
@@ -101,6 +104,7 @@ const EMPTY_FORM: FormState = {
   sharedVenueIds: [],
   departmentId: '',
   hourlyRate: '',
+  payHidden: false,
   employmentType: '',
   minHoursPerWeek: '',
   wantedHoursPerWeek: '',
@@ -152,6 +156,7 @@ export function StaffClient({
   canViewLicences = false,
   canEditLicences = false,
   canManageWorkerProfiles = false,
+  canViewHiddenPay,
 }: {
   role: string
   sessionVenueId: string
@@ -159,6 +164,8 @@ export function StaffClient({
   canViewLicences?: boolean
   canEditLicences?: boolean
   canManageWorkerProfiles?: boolean
+  /** ADMIN or a manager explicitly granted team.payroll.viewhidden (#453). */
+  canViewHiddenPay?: boolean
 }) {
   const [staff, setStaff] = useState<StaffMember[]>([])
   const [venues, setVenues] = useState<Venue[]>([])
@@ -327,6 +334,7 @@ export function StaffClient({
       myHrId: s.myHrId ?? '',
       loadedReportsId: s.loadedReportsId ?? '',
       hourlyRate: s.hourlyRate != null ? String(s.hourlyRate) : '',
+      payHidden: s.payHidden === true,
       employmentType: s.employmentType ?? '',
       minHoursPerWeek: s.minHoursPerWeek != null ? String(s.minHoursPerWeek) : '',
       wantedHoursPerWeek: s.wantedHoursPerWeek != null ? String(s.wantedHoursPerWeek) : '',
@@ -405,6 +413,8 @@ export function StaffClient({
     setSaving(true)
     setError('')
 
+    const canToggleHiddenPay = canViewHiddenPay ?? editing?.canViewHiddenPay ?? isAdmin
+    const hidePay = form.payHidden && !canToggleHiddenPay
     const url = editing ? `/api/admin/staff/${editing.id}` : '/api/admin/staff'
     const method = editing ? 'PUT' : 'POST'
     const body: Record<string, unknown> = {
@@ -416,7 +426,6 @@ export function StaffClient({
       swiftPosId: form.swiftPosId || null,
       myHrId: form.myHrId || null,
       loadedReportsId: form.loadedReportsId || null,
-      hourlyRate: form.hourlyRate ? Number(form.hourlyRate) : null,
       employmentType: form.employmentType || null,
       minHoursPerWeek: form.minHoursPerWeek ? Number(form.minHoursPerWeek) : null,
       wantedHoursPerWeek: form.wantedHoursPerWeek ? Number(form.wantedHoursPerWeek) : null,
@@ -425,13 +434,21 @@ export function StaffClient({
       kiwiSaverRate: form.kiwiSaverRate ? Number(form.kiwiSaverRate) : null,
       studentLoan: form.studentLoan,
     }
+    // #453: never send pay fields for a hidden person the actor cannot see;
+    // the server also preserves stored rates. The toggle is admin/grant-gated.
+    if (!hidePay) body.hourlyRate = form.hourlyRate ? Number(form.hourlyRate) : null
+    if (canToggleHiddenPay) body.payHidden = form.payHidden
     // #449: an ADMIN holds no positions or sections — omit stale relation values.
     if (!isSoftwareAdmin) {
       body.sectionIds = form.sectionIds
-      body.positions = form.positionIds.map((positionId) => ({
-        positionId,
-        hourlyRate: form.positionRates[positionId]?.trim() ? Number(form.positionRates[positionId]) : null,
-      }))
+      if (hidePay) {
+        body.positionIds = form.positionIds
+      } else {
+        body.positions = form.positionIds.map((positionId) => ({
+          positionId,
+          hourlyRate: form.positionRates[positionId]?.trim() ? Number(form.positionRates[positionId]) : null,
+        }))
+      }
     }
     if (form.pin) body.pin = form.pin
     if (form.password) body.password = form.password
@@ -485,6 +502,8 @@ export function StaffClient({
   const isWebUser = form.role === 'ADMIN' || form.role === 'MANAGER'
   const isSoftwareAdmin = form.role === 'ADMIN'
   const isAdminAccess = form.workProfile === 'ADMIN_ONLY'
+  const canToggleHiddenPay = canViewHiddenPay ?? editing?.canViewHiddenPay ?? isAdmin
+  const hidePay = form.payHidden && !canToggleHiddenPay
   // Roles for the chosen venue + department. A department-less role (e.g. DUTY
   // MANAGER, which spans every section) stays available under any department.
   const positionInDept = (p: Position, deptId: string | null) =>
@@ -631,6 +650,9 @@ export function StaffClient({
                           >
                             SHARED · {s.venue.name}
                           </span>
+                        )}
+                        {s.payHidden && (
+                          <Badge variant="warning">PAY HIDDEN</Badge>
                         )}
                       </div>
                     </td>
@@ -842,28 +864,34 @@ export function StaffClient({
               </div>
               {form.positionIds.length > 0 && (
                 <div className="space-y-1.5 mt-2 border-t border-grey-mid pt-2">
-                  <div className="font-mono text-xs uppercase text-grey-light">
-                    Per-position rate (blank = position rate, then base rate)
-                  </div>
-                  {form.positionIds.map((pid) => {
-                    const p = positions.find((x) => x.id === pid)
-                    if (!p) return null
-                    return (
-                      <div key={pid} className="flex items-center gap-2">
-                        <span className="font-mono text-xs uppercase text-grey-light w-36 truncate" title={p.name}>{p.name}</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={form.positionRates[pid] ?? ''}
-                          onChange={(e) => setForm((f) => ({ ...f, positionRates: { ...f.positionRates, [pid]: e.target.value } }))}
-                          placeholder={p.hourlyRate != null ? String(p.hourlyRate) : 'BASE'}
-                          className="w-24 bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 text-right outline-none focus:border-white placeholder:text-grey-light"
-                        />
-                        <span className="font-mono text-xs text-grey-light">/HR</span>
+                  {hidePay ? (
+                    <div className="font-mono text-xs uppercase text-grey-light">PAY HIDDEN — POSITION RATES KEPT AS STORED</div>
+                  ) : (
+                    <>
+                      <div className="font-mono text-xs uppercase text-grey-light">
+                        Per-position rate (blank = position rate, then base rate)
                       </div>
-                    )
-                  })}
+                      {form.positionIds.map((pid) => {
+                        const p = positions.find((x) => x.id === pid)
+                        if (!p) return null
+                        return (
+                          <div key={pid} className="flex items-center gap-2">
+                            <span className="font-mono text-xs uppercase text-grey-light w-36 truncate" title={p.name}>{p.name}</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={form.positionRates[pid] ?? ''}
+                              onChange={(e) => setForm((f) => ({ ...f, positionRates: { ...f.positionRates, [pid]: e.target.value } }))}
+                              placeholder={p.hourlyRate != null ? String(p.hourlyRate) : 'BASE'}
+                              className="w-24 bg-black border border-grey-mid text-white font-mono text-xs px-2 py-1.5 text-right outline-none focus:border-white placeholder:text-grey-light"
+                            />
+                            <span className="font-mono text-xs text-grey-light">/HR</span>
+                          </div>
+                        )
+                      })}
+                    </>
+                  )}
                 </div>
               )}
               <p className="font-mono text-xs text-grey-light">
@@ -874,15 +902,22 @@ export function StaffClient({
 
           {!isAdminAccess && (
           <div className="grid grid-cols-2 gap-3">
-            <Input
-              label="Hourly Rate ($)"
-              type="number"
-              min="0"
-              step="0.01"
-              value={form.hourlyRate}
-              onChange={(e) => setForm({ ...form, hourlyRate: e.target.value })}
-              placeholder="23.50"
-            />
+            {hidePay ? (
+              <div>
+                <div className="font-mono text-xs uppercase text-grey-light tracking-wider">Hourly Rate ($)</div>
+                <div className="font-mono text-xs uppercase text-white border border-grey-mid px-2 py-1.5">PAY HIDDEN</div>
+              </div>
+            ) : (
+              <Input
+                label="Hourly Rate ($)"
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.hourlyRate}
+                onChange={(e) => setForm({ ...form, hourlyRate: e.target.value })}
+                placeholder="23.50"
+              />
+            )}
             <Select
               label="Employment Type"
               value={form.employmentType}
@@ -895,6 +930,23 @@ export function StaffClient({
               ]}
             />
           </div>
+          )}
+
+          {!isAdminAccess && canToggleHiddenPay && (
+            <div className="border-l-4 border-l-grey-mid pl-3 space-y-1">
+              <label className="flex items-center gap-2 font-mono text-xs uppercase text-grey-light cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.payHidden}
+                  onChange={(e) => setForm({ ...form, payHidden: e.target.checked })}
+                  className="accent-white"
+                />
+                HIDE PAY
+              </label>
+              <p className="font-mono text-2xs uppercase text-grey-light">
+                HIDES THIS PERSON&apos;S RATE AND PER-PERSON PAY FROM VIEWERS WITHOUT HIDDEN-PAY ACCESS. TOTALS STILL INCLUDE THE REAL RATE.
+              </p>
+            </div>
           )}
 
           {!isAdminAccess && (

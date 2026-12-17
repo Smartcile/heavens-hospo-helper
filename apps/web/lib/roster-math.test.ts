@@ -4,6 +4,7 @@ import {
   shiftCost,
   rateForShift,
   staffWeekTotals,
+  positionWeekTotals,
   rosterWeekSummary,
   colourForShift,
   formatStaffTotal,
@@ -84,6 +85,27 @@ describe('staffWeekTotals', () => {
     )
     const t = totals.get('st1')!
     expect(t.cost).toBe(356)
+  })
+})
+
+describe('positionWeekTotals', () => {
+  it('aggregates hours and cost by role, sorted by hours', () => {
+    const shifts = [
+      shift({ id: 'a', positionName: 'BARISTA', positionId: 'p1' }), // 8h @ 32 = 256
+      shift({ id: 'b', staffId: 'st2', positionName: 'FLOOR', positionId: null, startTime: '09:00', endTime: '13:00' }), // 4h @ 22 = 88
+      shift({ id: 'c', staffId: 'st2', positionName: 'BARISTA', positionId: 'p1', startTime: '09:00', endTime: '17:00', breakMinutes: 30 }), // 7.5h @ 32 = 240
+    ]
+    const totals = positionWeekTotals(shifts, [
+      { staffId: 'st1', hourlyRate: 25, positions: [{ positionId: 'p1', rate: 32 }] },
+      { staffId: 'st2', hourlyRate: 22, positions: [{ positionId: 'p1', rate: 32 }] },
+    ])
+    expect(totals[0]).toEqual({ name: 'BARISTA', hours: 15.5, cost: 496, count: 2 })
+    expect(totals[1]).toEqual({ name: 'FLOOR', hours: 4, cost: 88, count: 1 })
+  })
+
+  it('falls back to GENERAL for role-less shifts', () => {
+    const totals = positionWeekTotals([shift()], [{ staffId: 'st1', hourlyRate: 25 }])
+    expect(totals).toEqual([{ name: 'GENERAL', hours: 8, cost: 200, count: 1 }])
   })
 })
 

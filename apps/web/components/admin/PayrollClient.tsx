@@ -23,22 +23,24 @@ interface Entry {
   id: string
   staffId: string
   totalHours: number
-  hourlyRate: number
-  totalPay: number
+  hourlyRate: number | null
+  totalPay: number | null
   ordinaryHours: number
   overtimeHours: number
   publicHolidayHours: number
-  grossPay: number
-  holidayPay: number
+  grossPay: number | null
+  holidayPay: number | null
   annualLeaveAccruedHours: number
   alternativeDaysOwed: number
-  paye: number
-  accLevy: number
-  kiwiSaverEmployee: number
-  kiwiSaverEmployer: number
-  studentLoan: number
-  netPay: number
-  employerCost: number
+  paye: number | null
+  accLevy: number | null
+  kiwiSaverEmployee: number | null
+  kiwiSaverEmployer: number | null
+  studentLoan: number | null
+  netPay: number | null
+  employerCost: number | null
+  /** True when this person's pay is hidden from the viewer (#453). */
+  payHidden?: boolean
   breakdown: {
     dateKey: string
     clockIn: string
@@ -128,6 +130,7 @@ export function PayrollClient({ role, sessionVenueId, defaultVenueId }: { role: 
   // Expanded period
   const [openPeriod, setOpenPeriod] = useState<{ id: string; startDate: string; endDate: string; status: string; paidAt: string | null } | null>(null)
   const [entries, setEntries] = useState<Entry[]>([])
+  const [periodTotals, setPeriodTotals] = useState<{ gross: number; paye: number; kiwi: number; net: number; cost: number; hours: number } | null>(null)
   const [payslip, setPayslip] = useState<Entry | null>(null)
 
   // Settings form
@@ -313,6 +316,9 @@ export function PayrollClient({ role, sessionVenueId, defaultVenueId }: { role: 
     if (!r.ok) { setError(d.error ?? 'FAILED'); return }
     setOpenPeriod({ id, startDate: d.period.startDate, endDate: d.period.endDate, status: d.period.status, paidAt: d.period.paidAt })
     setEntries(d.entries)
+    // Period totals come from the server (computed from the real entries) so a
+    // hidden person's dashes never reduce the grand total (#453).
+    setPeriodTotals(d.totals ?? null)
   }
 
   async function saveSettings() {
@@ -357,9 +363,9 @@ export function PayrollClient({ role, sessionVenueId, defaultVenueId }: { role: 
     if (r.ok) loadAltDays()
   }
 
-  const totals = entries.reduce(
+  const localTotals = entries.reduce(
     (t, e) => ({
-      gross: t.gross + (e.grossPay ?? e.totalPay),
+      gross: t.gross + (e.grossPay ?? e.totalPay ?? 0),
       paye: t.paye + (e.paye ?? 0),
       kiwi: t.kiwi + (e.kiwiSaverEmployee ?? 0),
       net: t.net + (e.netPay ?? 0),
@@ -368,12 +374,19 @@ export function PayrollClient({ role, sessionVenueId, defaultVenueId }: { role: 
     }),
     { gross: 0, paye: 0, kiwi: 0, net: 0, cost: 0, hours: 0 }
   )
+  const totals = periodTotals ?? localTotals
 
   function renderEntryRow(e: Entry) {
+    const hidden = e.payHidden === true
     return (
       <tr key={e.id} className="hover:bg-black/20">
         <td className="px-3 py-2">
-          <div className="font-mono text-xs text-white">{e.staff.firstName} {e.staff.lastName}</div>
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-white">
+            <span>{e.staff.firstName} {e.staff.lastName}</span>
+            {hidden && (
+              <span className="font-mono text-2xs uppercase text-warning border border-warning/60 px-1 py-0.5">PAY HIDDEN</span>
+            )}
+          </div>
           <div className="font-mono text-xs text-grey-light">{e.staff.employmentType ?? '—'}{e.staff.taxCode ? ` · ${e.staff.taxCode}` : ''}</div>
         </td>
         <td className="px-3 py-2 font-mono text-xs text-grey-light">
@@ -662,6 +675,9 @@ export function PayrollClient({ role, sessionVenueId, defaultVenueId }: { role: 
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4" onClick={() => setPayslip(null)}>
           <Panel padding="lg" className="w-full max-w-lg max-h-[85vh] overflow-y-auto space-y-3" onClick={(e) => e.stopPropagation()}>
             <h2 className="font-mono text-sm font-bold uppercase tracking-widest text-white">PAYSLIP — {payslip.staff.firstName} {payslip.staff.lastName}</h2>
+            {payslip.payHidden && (
+              <p className="font-mono text-xs uppercase text-warning">PAY HIDDEN — INDIVIDUAL AMOUNTS AND PAYSLIP LINES ARE NOT SHOWN. PERIOD TOTALS STILL INCLUDE THIS PERSON.</p>
+            )}
             <p className="font-mono text-xs text-grey-light uppercase">
               {openPeriod?.startDate} → {openPeriod?.endDate} · {payslip.staff.employmentType ?? '—'} · TAX CODE {payslip.staff.taxCode ?? 'M'} · KIWI {payslip.staff.kiwiSaverRate ? `${payslip.staff.kiwiSaverRate}%` : 'NO'} · SL {payslip.staff.studentLoan ? 'YES' : 'NO'}
             </p>

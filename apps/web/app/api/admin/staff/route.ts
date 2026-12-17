@@ -19,6 +19,8 @@ import {
   normaliseWorkProfile,
   validateStaffProfileChange,
 } from '@/lib/staff-profile'
+import { canViewHiddenPay } from '@/lib/pay-visibility.server'
+import { isPayHiddenFromViewer, stripStaffPayFields } from '@/lib/pay-visibility'
 
 const STAFF_SELECT = {
   id: true,
@@ -34,6 +36,7 @@ const STAFF_SELECT = {
   restricted: true,
   outcomeReasonPolicy: true,
   hourlyRate: true,
+  payHidden: true,
   employmentType: true,
   minHoursPerWeek: true,
   wantedHoursPerWeek: true,
@@ -95,16 +98,31 @@ export async function GET(req: NextRequest) {
   })
 
   const scopeVenueId = venueId ?? (session.user.role === 'MANAGER' ? session.user.venueId : null)
+  const viewerVenueId =
+    session.user.role === 'MANAGER'
+      ? getManagerVenueId(session, req) ?? session.user.venueId
+      : venueId
+  const canSeeHiddenPay = await canViewHiddenPay(session, viewerVenueId)
 
   // Never return the PIN hash; the UI only needs to know whether one is set
-  // (and therefore whether REVEAL can be offered).
+  // (and therefore whether REVEAL can be offered). A hidden person's rate and
+  // per-position overrides are stripped unless the viewer may see hidden pay.
   return NextResponse.json(
-    staff.map(({ pin, ...row }) => ({
-      ...row,
-      pinSet: Boolean(pin),
-      homeVenueId: row.venueId,
-      shared: Boolean(scopeVenueId && row.venueId !== scopeVenueId),
-    })),
+    staff.map(({ pin, ...row }) => {
+      const payHidden = row.payHidden === true
+      const stripped = stripStaffPayFields(
+        row,
+        isPayHiddenFromViewer(payHidden, canSeeHiddenPay),
+      )
+      return {
+        ...stripped,
+        payHidden,
+        canViewHiddenPay: canSeeHiddenPay,
+        pinSet: Boolean(pin),
+        homeVenueId: row.venueId,
+        shared: Boolean(scopeVenueId && row.venueId !== scopeVenueId),
+      }
+    }),
   )
 }
 
@@ -130,6 +148,7 @@ export async function POST(req: NextRequest) {
     venueId,
     departmentId,
     hourlyRate,
+    payHidden,
     employmentType,
     outcomeReasonPolicy,
     minHoursPerWeek,
@@ -203,6 +222,20 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'VENUE IS UNKNOWN OR INACTIVE' }, { status: 422 })
   }
 
+  // #453: payHidden defaults false. Only ADMIN / explicit hidden-pay viewers
+  // may create a person with pay hidden.
+  if (payHidden !== undefined && typeof payHidden !== 'boolean') {
+    return NextResponse.json({ error: 'INVALID PAY VISIBILITY' }, { status: 422 })
+  }
+  const canSeeHiddenPay = await canViewHiddenPay(session, venueId)
+  if (payHidden === true && !canSeeHiddenPay) {
+    return NextResponse.json(
+      { error: 'ONLY AN ADMIN OR A HIDDEN-PAY VIEWER CAN HIDE PAY' },
+      { status: 403 },
+    )
+  }
+  const finalPayHidden = payHidden === true
+
   // Extra venue assignments are ADMIN-only and validated (exists, active,
   // accessible, source venue sharing enabled) before the create (#317).
   let checkedVenueIds: string[] | null = null
@@ -272,6 +305,7 @@ export async function POST(req: NextRequest) {
       venueId,
       departmentId: departmentId ?? null,
       hourlyRate: hourlyRate != null ? Number(hourlyRate) : null,
+      payHidden: finalPayHidden,
       employmentType: employmentType || null,
       outcomeReasonPolicy: outcomeReasonPolicy ?? 'INHERIT',
       minHoursPerWeek: minHours.value,
@@ -297,5 +331,14 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  return NextResponse.json(staff, { status: 201 })
+  return NextResponse.json(
+    {
+      ...stripStaffPayFields(
+        staff,
+        isPayHiddenFromViewer(staff.payHidden === true, canSeeHiddenPay),
+      ),
+      canViewHiddenPay: canSeeHiddenPay,
+    },
+    { status: 201 },
+  )
 }

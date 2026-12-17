@@ -11,6 +11,8 @@ import { isStaffReasonPolicy } from '@/lib/task-outcomes'
 import { encryptSecret } from '@/lib/secret-encryption.server'
 import { validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
 import { normaliseWorkProfile, validateStaffProfileChange } from '@/lib/staff-profile'
+import { canViewHiddenPay } from '@/lib/pay-visibility.server'
+import { isPayHiddenFromViewer, stripStaffPayFields } from '@/lib/pay-visibility'
 
 interface Params {
   params: { id: string }
@@ -45,7 +47,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
     where: { id: params.id, ...staffScopeWhere(session, sourceVenueIds) },
     select: {
       id: true, firstName: true, lastName: true, email: true, role: true, workProfile: true, venueId: true,
-      departmentId: true, isActive: true, hourlyRate: true, employmentType: true,
+      departmentId: true, isActive: true, hourlyRate: true, payHidden: true, employmentType: true,
       outcomeReasonPolicy: true,
       minHoursPerWeek: true, wantedHoursPerWeek: true, targetHoursPerWeek: true,
       taxCode: true, kiwiSaverRate: true, studentLoan: true,
@@ -62,7 +64,21 @@ export async function GET(_req: NextRequest, { params }: Params) {
   })
   if (!staff) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   const { pin: pinHash, ...rest } = staff
-  return NextResponse.json({ ...rest, pinSet: Boolean(pinHash) })
+  const viewerVenueId =
+    session.user.role === 'MANAGER'
+      ? getManagerVenueId(session, _req) ?? staff.venueId
+      : staff.venueId
+  const canSeeHiddenPay = await canViewHiddenPay(session, viewerVenueId)
+  const payHidden = rest.payHidden === true
+  const visible = stripStaffPayFields(
+    { ...rest, payHidden },
+    isPayHiddenFromViewer(payHidden, canSeeHiddenPay),
+  )
+  return NextResponse.json({
+    ...visible,
+    canViewHiddenPay: canSeeHiddenPay,
+    pinSet: Boolean(pinHash),
+  })
 }
 
 export async function PUT(req: NextRequest, { params }: Params) {
@@ -74,15 +90,24 @@ export async function PUT(req: NextRequest, { params }: Params) {
   const sourceVenueIds = await staffShareSourceVenueIds()
   const target = await prisma.staff.findFirst({
     where: { id: params.id, ...staffScopeWhere(session, sourceVenueIds) },
-    select: { id: true, role: true, workProfile: true, email: true, venueId: true, isActive: true },
+    select: {
+      id: true,
+      role: true,
+      workProfile: true,
+      email: true,
+      venueId: true,
+      isActive: true,
+      payHidden: true,
+      positions: { select: { positionId: true, hourlyRate: true } },
+    },
   })
   if (!target) return NextResponse.json({ error: 'Not found' }, { status: 404 })
 
   const isAdmin = session.user.role === 'ADMIN'
+  const actingVenueId = getManagerVenueId(session, req)
   // #423: receiving-venue edits to shared staff are read-only — only the home
   // venue (or an ADMIN) may change the profile.
   if (!isAdmin) {
-    const actingVenueId = getManagerVenueId(session, req)
     if (target.venueId !== actingVenueId) {
       return NextResponse.json(
         { error: 'SHARED STAFF CAN ONLY BE EDITED AT THEIR HOME VENUE OR BY AN ADMIN' },
@@ -90,6 +115,13 @@ export async function PUT(req: NextRequest, { params }: Params) {
       )
     }
   }
+  // #453: hidden-pay access is graded at the venue being acted on (ADMIN
+  // always; a manager at their active/home venue).
+  const canSeeHiddenPay = await canViewHiddenPay(
+    session,
+    isAdmin ? target.venueId : actingVenueId,
+  )
+  const targetPayHidden = target.payHidden === true
   const body = await req.json()
   const {
     firstName,
@@ -103,6 +135,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
     departmentId,
     isActive,
     hourlyRate,
+    payHidden,
     employmentType,
     defaultVenueId,
     swiftPosId,
@@ -150,6 +183,22 @@ export async function PUT(req: NextRequest, { params }: Params) {
 
   const updates: Record<string, unknown> = {}
 
+  // #453: only ADMIN or an explicit hidden-pay viewer may change pay visibility.
+  if (payHidden !== undefined) {
+    if (typeof payHidden !== 'boolean') {
+      return NextResponse.json({ error: 'INVALID PAY VISIBILITY' }, { status: 422 })
+    }
+    if (payHidden !== targetPayHidden) {
+      if (!canSeeHiddenPay) {
+        return NextResponse.json(
+          { error: 'ONLY AN ADMIN OR A HIDDEN-PAY VIEWER CAN CHANGE PAY VISIBILITY' },
+          { status: 403 },
+        )
+      }
+      updates.payHidden = payHidden
+    }
+  }
+
   if (firstName !== undefined) updates.firstName = String(firstName).toUpperCase().trim()
   if (lastName !== undefined) updates.lastName = String(lastName).toUpperCase().trim()
   // Only ADMIN can move a staff member to another venue — and only to a venue
@@ -162,7 +211,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
   if (departmentId !== undefined) updates.departmentId = departmentId ?? null
   if (isActive !== undefined) updates.isActive = isActive
-  if (hourlyRate !== undefined) updates.hourlyRate = hourlyRate != null ? Number(hourlyRate) : null
+  // #453 PUT-wipe guard: an actor who cannot see a hidden person's pay must
+  // not overwrite the stored base rate with a null/blank form value.
+  if (hourlyRate !== undefined && !(targetPayHidden && !canSeeHiddenPay)) {
+    updates.hourlyRate = hourlyRate != null ? Number(hourlyRate) : null
+  }
   if (employmentType !== undefined) updates.employmentType = employmentType || null
   for (const field of ['minHoursPerWeek', 'wantedHoursPerWeek', 'targetHoursPerWeek'] as const) {
     if (body[field] !== undefined) {
@@ -195,8 +248,18 @@ export async function PUT(req: NextRequest, { params }: Params) {
   }
 
   // Roles — a person can hold several, each with an optional per-role rate.
-  // `positions` (objects) supersedes `positionIds`.
+  // `positions` (objects) supersedes `positionIds`. For a hidden person the
+  // actor who cannot see hidden pay cannot change (or wipe) any existing
+  // per-position override: memberships may change, stored rates are preserved.
   if (body.positions !== undefined || body.positionIds !== undefined) {
+    const preserveStoredRates = targetPayHidden && !canSeeHiddenPay
+    const existingRates = new Map(
+      (target.positions ?? []).map((position) => [position.positionId, position.hourlyRate]),
+    )
+    const rateFor = (positionId: string, incoming?: unknown): number | null => {
+      if (preserveStoredRates) return existingRates.get(positionId) ?? null
+      return typeof incoming === 'number' ? incoming : null
+    }
     const rows: { positionId: string; hourlyRate: number | null }[] = []
     if (Array.isArray(body.positions)) {
       const seen = new Set<string>()
@@ -204,11 +267,11 @@ export async function PUT(req: NextRequest, { params }: Params) {
         const positionId = typeof p?.positionId === 'string' ? p.positionId : null
         if (!positionId || seen.has(positionId)) continue
         seen.add(positionId)
-        rows.push({ positionId, hourlyRate: typeof p?.hourlyRate === 'number' ? p.hourlyRate : null })
+        rows.push({ positionId, hourlyRate: rateFor(positionId, p?.hourlyRate) })
       }
     } else if (Array.isArray(body.positionIds)) {
       for (const positionId of [...new Set(body.positionIds as string[])]) {
-        if (positionId) rows.push({ positionId, hourlyRate: null })
+        if (positionId) rows.push({ positionId, hourlyRate: rateFor(positionId) })
       }
     }
     updates.positions = { deleteMany: {}, create: rows }
@@ -306,6 +369,7 @@ export async function PUT(req: NextRequest, { params }: Params) {
       myHrId: true,
       loadedReportsId: true,
       hourlyRate: true,
+      payHidden: true,
       employmentType: true,
       outcomeReasonPolicy: true,
       minHoursPerWeek: true,
@@ -340,7 +404,15 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
-  return NextResponse.json(staff)
+  return NextResponse.json(
+    {
+      ...stripStaffPayFields(
+        staff,
+        isPayHiddenFromViewer(staff.payHidden === true, canSeeHiddenPay),
+      ),
+      canViewHiddenPay: canSeeHiddenPay,
+    },
+  )
 }
 
 export async function DELETE(req: NextRequest, { params }: Params) {

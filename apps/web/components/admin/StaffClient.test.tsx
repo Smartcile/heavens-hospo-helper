@@ -381,3 +381,81 @@ describe('StaffClient — custom staff order (#452)', () => {
     expect(renderedNames()).toEqual(['ALICE ADAMS', 'BOB BROWN'])
   })
 })
+
+describe('StaffClient — hidden pay (#453)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('shows PAY HIDDEN and omits pay fields from the save for a manager without the key', async () => {
+    const hidden = {
+      ...STAFF,
+      hourlyRate: null,
+      payHidden: true,
+      canViewHiddenPay: false,
+      positions: [
+        { positionId: 'p1', hourlyRate: null, position: { id: 'p1', name: 'BARISTA', hourlyRate: 25 } },
+      ],
+    }
+    const spy = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/staff/s1') && init?.method === 'PUT') return jsonResponse({ id: 's1' })
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([hidden])
+      if (url.startsWith('/api/admin/venues')) return jsonResponse([{ id: 'v1', name: 'MAIN' }])
+      if (url.startsWith('/api/admin/positions')) {
+        return jsonResponse([{ id: 'p1', name: 'BARISTA', venueId: 'v1', departmentId: null, departmentIds: [], hourlyRate: 25 }])
+      }
+      return jsonResponse([])
+    })
+
+    render(<StaffClient role="MANAGER" sessionVenueId="v1" />)
+    await screen.findByText('JANE SMITH')
+    fireEvent.click(screen.getByRole('button', { name: 'EDIT' }))
+
+    expect((await screen.findAllByText('PAY HIDDEN')).length).toBeGreaterThan(0)
+    expect(screen.getByText('PAY HIDDEN — POSITION RATES KEPT AS STORED')).toBeTruthy()
+    expect(screen.queryByPlaceholderText('23.50')).toBeNull()
+    expect(screen.queryByText('HIDE PAY')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => {
+      const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
+      expect(put).toBeDefined()
+      const body = JSON.parse(String((put![1] as RequestInit).body))
+      expect(body.hourlyRate).toBeUndefined()
+      expect(body.positions).toBeUndefined()
+      expect(body.positionIds).toEqual(['p1'])
+      expect(body.payHidden).toBeUndefined()
+    })
+  })
+
+  it('offers the HIDE PAY toggle to an ADMIN and sends payHidden', async () => {
+    const visible = {
+      ...STAFF,
+      hourlyRate: 25,
+      payHidden: false,
+      canViewHiddenPay: true,
+    }
+    const spy = vi.spyOn(global, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith('/api/admin/staff/s1') && init?.method === 'PUT') return jsonResponse({ id: 's1' })
+      if (url.startsWith('/api/admin/staff')) return jsonResponse([visible])
+      if (url.startsWith('/api/admin/venues')) return jsonResponse([{ id: 'v1', name: 'MAIN' }])
+      return jsonResponse([])
+    })
+
+    render(<StaffClient role="ADMIN" sessionVenueId="v1" />)
+    await screen.findByText('JANE SMITH')
+    fireEvent.click(screen.getByRole('button', { name: 'EDIT' }))
+    const toggle = (await screen.findByText('HIDE PAY')).closest('label')!.querySelector('input')!
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE' }))
+    await waitFor(() => {
+      const put = spy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')
+      expect(put).toBeDefined()
+      const body = JSON.parse(String((put![1] as RequestInit).body))
+      expect(body.payHidden).toBe(true)
+      expect(body.hourlyRate).toBe(25)
+    })
+  })
+})

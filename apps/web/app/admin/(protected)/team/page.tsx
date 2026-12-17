@@ -4,6 +4,7 @@ import { cookies } from 'next/headers'
 import { prisma } from '@hospo-ops/db'
 import { effectiveGrants, resolveAccess } from '@/lib/permissions'
 import { ACTIVE_VENUE_COOKIE, resolveActiveVenueId, resolveActiveVenuePageId } from '@/lib/active-venue'
+import { canViewHiddenPay } from '@/lib/pay-visibility.server'
 import { getTodayDate } from '@/lib/utils'
 import { formatDateKey } from '@/lib/scheduling'
 import { TeamClient } from '@/components/admin/TeamClient'
@@ -52,6 +53,7 @@ export default async function TeamPage() {
       canViewLicences={resolveAccess(access, 'team.licences.view')}
       canEditLicences={resolveAccess(access, 'team.licences.edit')}
       canManageWorkerProfiles={resolveAccess(access, 'team.staff.access')}
+      canViewHiddenPay={await canViewHiddenPay(session, effectiveVenueId)}
     />
   )
 }

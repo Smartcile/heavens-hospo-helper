@@ -133,6 +133,50 @@ describe('PayrollClient', () => {
     expect(screen.getByText('GROUP')).toBeDefined()
   })
 
+  it('shows PAY HIDDEN for a hidden person while the server period totals stay real (#453)', async () => {
+    const hidden = {
+      ...entry,
+      hourlyRate: null,
+      totalPay: null,
+      grossPay: null,
+      holidayPay: null,
+      paye: null,
+      accLevy: null,
+      kiwiSaverEmployee: null,
+      kiwiSaverEmployer: null,
+      studentLoan: null,
+      netPay: null,
+      employerCost: null,
+      breakdown: null,
+      payHidden: true,
+      staff: { ...entry.staff, hourlyRate: null },
+    }
+    mockFetch({
+      '/api/admin/payroll/periods?venueId=': [period],
+      '/api/admin/payroll/periods/pp1': {
+        period,
+        entries: [hidden],
+        totals: { gross: 200, paye: 30, kiwi: 6, net: 161.06, cost: 206, hours: 8 },
+      },
+      '/api/admin/payroll/settings': settings,
+      '/api/admin/public-holidays': [],
+      '/api/admin/payroll/alt-days': [],
+      '/api/admin/positions': [{ id: 'p1', name: 'BARISTA', colour: '#60A5FA' }],
+    })
+
+    render(<PayrollClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    fireEvent.click(await screen.findByText('ENTRIES'))
+    expect(await screen.findByText('PAY HIDDEN')).toBeDefined()
+    // Individual amounts are dashed; the footer totals use the server values.
+    expect(screen.getAllByText('—').length).toBeGreaterThan(0)
+    expect(screen.getByText('$200.00')).toBeDefined()
+    expect(screen.getByText('$161.06')).toBeDefined()
+
+    fireEvent.click(screen.getByText('PAYSLIP'))
+    expect(await screen.findByText(/PAY HIDDEN — INDIVIDUAL AMOUNTS AND PAYSLIP LINES ARE NOT SHOWN/)).toBeDefined()
+  })
+
   it('shows the paid/unpaid break split on the payslip', async () => {
     const withSplit = {
       ...entry,

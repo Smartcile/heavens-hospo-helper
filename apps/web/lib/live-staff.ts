@@ -118,6 +118,8 @@ export interface LiveStaffClockedRow {
   /** Wage fields — omitted by `stripLiveStaffView` without team.payroll.view. */
   hourlyRate?: number | null
   estimatedCost?: number | null
+  /** True when the person's pay is hidden from this viewer (#453). */
+  payHidden?: boolean
   flags: LiveStaffClockFlag[]
 }
 
@@ -132,6 +134,8 @@ export interface LiveStaffRosterRow {
   /** Wage fields — omitted by `stripLiveStaffView` without team.payroll.view. */
   hourlyRate?: number | null
   plannedCost?: number | null
+  /** True when the person's pay is hidden from this viewer (#453). */
+  payHidden?: boolean
   flags: LiveStaffShiftFlag[]
 }
 
@@ -209,6 +213,8 @@ export interface LiveStaffPerson {
   firstName: string
   lastName: string
   hourlyRate?: number | null
+  /** Person-level hidden-pay flag (#453). */
+  payHidden?: boolean
   swiftPosId?: string | null
   positions?: LiveStaffPositionRef[]
 }
@@ -440,6 +446,7 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
       firstName: existing.firstName || person.firstName,
       lastName: existing.lastName || person.lastName,
       hourlyRate: existing.hourlyRate ?? person.hourlyRate ?? null,
+      payHidden: existing.payHidden === true || person.payHidden === true,
       swiftPosId: existing.swiftPosId ?? person.swiftPosId ?? null,
       positions: existing.positions ?? person.positions,
     })
@@ -714,6 +721,7 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
         paidHours: info.paidHours,
         hourlyRate: info.rate,
         plannedCost: info.plannedCostRaw === null ? null : round2(info.plannedCostRaw),
+        ...(info.staff?.payHidden === true ? { payHidden: true } : {}),
         flags,
       }
     })
@@ -749,6 +757,7 @@ export function buildLiveStaffView(input: BuildLiveStaffInput): LiveStaffView {
         flags,
         hourlyRate: session.rate,
         estimatedCost: session.rate === null ? null : round2((paidMs / HOUR_MS) * session.rate),
+        ...(staff?.payHidden === true ? { payHidden: true } : {}),
       }
       if (session.source === 'SWIFTPOS') {
         row.posSource = session.posSource
@@ -926,8 +935,17 @@ function copyTimeClockState(state: LiveStaffTimeClockState): LiveStaffTimeClockS
  *                       labour %
  * - ops.inventory.view → POS sales/SPLH section
  * - team.staff.view   → unlinked clerk count
+ *
+ * Per-person hidden pay (#453): a `payHidden` row loses its own wage fields
+ * unless `options.canViewHiddenPay` is true; aggregate totals still include
+ * the real rate.
  */
-export function stripLiveStaffView(view: LiveStaffView, access: LiveStaffAccess): LiveStaffView {
+export function stripLiveStaffView(
+  view: LiveStaffView,
+  access: LiveStaffAccess,
+  options: { canViewHiddenPay?: boolean } = {},
+): LiveStaffView {
+  const canViewHiddenPay = options.canViewHiddenPay === true
   const clockedIn: LiveStaffClockedRow[] = access.clocks
     ? view.clockedIn.map((row) => {
         const base: LiveStaffClockedRow = {
@@ -946,7 +964,11 @@ export function stripLiveStaffView(view: LiveStaffView, access: LiveStaffAccess)
         if ('breakState' in row) base.breakState = row.breakState ?? null
         if ('breakSinceLocal' in row) base.breakSinceLocal = row.breakSinceLocal ?? null
         if ('locationName' in row) base.locationName = row.locationName ?? null
-        if (access.wages) {
+        if (row.payHidden === true) base.payHidden = true
+        // A hidden person's per-row wage figures stay hidden even when the
+        // viewer has team.payroll.view; aggregate totals still include them.
+        const rowHidden = row.payHidden === true && !canViewHiddenPay
+        if (access.wages && !rowHidden) {
           base.hourlyRate = row.hourlyRate ?? null
           base.estimatedCost = row.estimatedCost ?? null
         }
@@ -966,7 +988,9 @@ export function stripLiveStaffView(view: LiveStaffView, access: LiveStaffAccess)
           paidHours: row.paidHours,
           flags: [...row.flags],
         }
-        if (access.wages) {
+        if (row.payHidden === true) base.payHidden = true
+        const rowHidden = row.payHidden === true && !canViewHiddenPay
+        if (access.wages && !rowHidden) {
           base.hourlyRate = row.hourlyRate ?? null
           base.plannedCost = row.plannedCost ?? null
         }
@@ -1232,6 +1256,7 @@ function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
         }
         if ('hourlyRate' in entry) row.hourlyRate = numOrNull(entry.hourlyRate)
         if ('estimatedCost' in entry) row.estimatedCost = numOrNull(entry.estimatedCost)
+        if (entry.payHidden === true) row.payHidden = true
         return [row]
       })
     : []
@@ -1254,6 +1279,7 @@ function normaliseLiveStaffView(o: Record<string, unknown>): LiveStaffView {
         }
         if ('hourlyRate' in entry) row.hourlyRate = numOrNull(entry.hourlyRate)
         if ('plannedCost' in entry) row.plannedCost = numOrNull(entry.plannedCost)
+        if (entry.payHidden === true) row.payHidden = true
         return [row]
       })
     : []

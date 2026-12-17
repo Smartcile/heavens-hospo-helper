@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 
-const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret, validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere } = vi.hoisted(() => ({
+const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret, validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere, canViewHiddenPay } = vi.hoisted(() => ({
   prisma: {
     staff: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
     staffVenue: { deleteMany: vi.fn(), createMany: vi.fn() },
@@ -16,6 +16,7 @@ const { prisma, getServerSession, guardAccess, bcrypt, encryptSecret, validateSt
   auditStaffVenueChanges: vi.fn(),
   staffShareSourceVenueIds: vi.fn(async () => []),
   staffVenueAccessWhere: vi.fn(() => ({})),
+  canViewHiddenPay: vi.fn(),
 }))
 
 vi.mock('next-auth', () => ({ getServerSession }))
@@ -24,6 +25,7 @@ vi.mock('@hospo-ops/db', () => ({ prisma }))
 vi.mock('bcryptjs', () => ({ default: bcrypt }))
 vi.mock('@/lib/permissions', () => ({ guardAccess }))
 vi.mock('@/lib/secret-encryption.server', () => ({ encryptSecret }))
+vi.mock('@/lib/pay-visibility.server', () => ({ canViewHiddenPay }))
 vi.mock('@/lib/staff-venues.server', () => ({ validateStaffVenueAssignments, syncStaffVenueAssignments, auditStaffVenueChanges, staffShareSourceVenueIds, staffVenueAccessWhere }))
 
 import { GET, POST } from './route'
@@ -57,6 +59,7 @@ beforeEach(() => {
   bcrypt.hash.mockResolvedValue('hashed-pin')
   validateStaffVenueAssignments.mockResolvedValue({ ok: true, venueIds: ['v2'] })
   syncStaffVenueAssignments.mockResolvedValue({ revoked: 0, granted: 1 })
+  canViewHiddenPay.mockResolvedValue(false)
 })
 
 describe('POST /api/admin/staff', () => {
@@ -297,5 +300,96 @@ describe('GET /api/admin/staff', () => {
       expect.objectContaining({ id: 's1', homeVenueId: 'v1', shared: false }),
       expect.objectContaining({ id: 's2', homeVenueId: 'v2', shared: true }),
     ])
+  })
+})
+
+describe('hidden pay on the staff list (#453)', () => {
+  const hiddenRow = {
+    id: 's1',
+    firstName: 'HIDDEN',
+    lastName: 'PAY',
+    pin: null,
+    venueId: 'v1',
+    hourlyRate: 30,
+    payHidden: true,
+    positions: [
+      { positionId: 'p1', hourlyRate: 28, position: { id: 'p1', name: 'BARISTA', hourlyRate: 25 } },
+    ],
+  }
+
+  it('strips a hidden person\'s rate and overrides for an unauthorised viewer', async () => {
+    prisma.staff.findMany.mockResolvedValue([hiddenRow])
+    canViewHiddenPay.mockResolvedValue(false)
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body[0]).toMatchObject({
+      id: 's1',
+      hourlyRate: null,
+      payHidden: true,
+      canViewHiddenPay: false,
+    })
+    expect(body[0].positions[0]).toMatchObject({ positionId: 'p1', hourlyRate: null })
+    // Role default configuration stays visible.
+    expect(body[0].positions[0].position.hourlyRate).toBe(25)
+  })
+
+  it('returns the real rates to ADMIN or a hidden-pay grant holder', async () => {
+    prisma.staff.findMany.mockResolvedValue([hiddenRow])
+    canViewHiddenPay.mockResolvedValue(true)
+
+    const res = await GET(new NextRequest('http://localhost/api/admin/staff'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body[0]).toMatchObject({
+      id: 's1',
+      hourlyRate: 30,
+      payHidden: true,
+      canViewHiddenPay: true,
+    })
+    expect(body[0].positions[0].hourlyRate).toBe(28)
+  })
+
+  it('gates setting payHidden on create and defaults it false', async () => {
+    const createBody = {
+      firstName: 'Jane',
+      lastName: 'Smith',
+      venueId: 'v1',
+      role: 'STAFF',
+      pin: '1234',
+    }
+    canViewHiddenPay.mockResolvedValue(false)
+    const denied = await POST(post({ ...createBody, payHidden: true }))
+    expect(denied.status).toBe(403)
+    expect(prisma.staff.create).not.toHaveBeenCalled()
+
+    const res = await POST(post(createBody))
+    expect(res.status).toBe(201)
+    expect(prisma.staff.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ payHidden: false }),
+      }),
+    )
+  })
+
+  it('lets an authorised viewer create with payHidden true', async () => {
+    canViewHiddenPay.mockResolvedValue(true)
+    const res = await POST(
+      post({
+        firstName: 'Jane',
+        lastName: 'Smith',
+        venueId: 'v1',
+        role: 'STAFF',
+        pin: '1234',
+        payHidden: true,
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.staff.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ payHidden: true }) }),
+    )
   })
 })

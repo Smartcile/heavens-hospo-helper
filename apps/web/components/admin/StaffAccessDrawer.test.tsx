@@ -47,6 +47,25 @@ describe('StaffAccessDrawer', () => {
     expect(checked.length).toBe(13)
   })
 
+  it('grants VIEW HIDDEN PAY to an unrestricted manager (#453)', async () => {
+    const onClose = vi.fn()
+    render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={VENUES} activeVenueId="v1" onClose={onClose} />)
+    const hidePayLabel = await screen.findByText('VIEW HIDDEN PAY')
+    fireEvent.click(hidePayLabel.closest('label')!.querySelector('input')!)
+    fireEvent.click(screen.getByText('SAVE ACCESS'))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+
+    const fetchMock = vi.mocked(fetch)
+    const putCall = fetchMock.mock.calls.find(
+      ([u, init]) => String(u).includes('/permissions') && (init as RequestInit)?.method === 'PUT',
+    )!
+    const body = JSON.parse(String((putCall[1] as RequestInit).body))
+    expect(body.restricted).toBe(false)
+    expect(body.grants[0].keys).toEqual(
+      expect.arrayContaining(['team.payroll.viewhidden', 'team.payroll.view']),
+    )
+  })
+
   it('saves the restricted flag and grants per venue', async () => {
     const onClose = vi.fn()
     render(<StaffAccessDrawer staffId="s1" staffName="JANE SMITH" staffRole="MANAGER" venues={VENUES} activeVenueId="v1" onClose={onClose} />)

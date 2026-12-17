@@ -224,6 +224,38 @@ describe('RosterClient', () => {
     })
   })
 
+  it('shows hours only for a hidden person while the server totals include their real cost (#453)', async () => {
+    const hiddenData = {
+      ...data,
+      staff: [
+        {
+          ...data.staff[0],
+          hourlyRate: null,
+          payHidden: true,
+          payVisible: false,
+          positions: [{ id: 'p1', name: 'BARISTA', colour: '#60A5FA', rate: null }],
+        },
+      ],
+      staffTotals: { st1: { hours: 8.5, cost: null, shiftCount: 1 } },
+      positionTotals: [{ name: 'BARISTA', hours: 8.5, cost: 212.5, count: 1 }],
+      summary: { totalCost: 212.5, budgetedSales: 1000, staffingRatio: 21.25, totalPaidHours: 8.5 },
+    }
+    mockFetch([[], [], hiddenData])
+
+    render(<RosterClient role="MANAGER" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    const hours = await screen.findByText('8.50HRS')
+    // The member's own cell must not print the hidden dollar figure.
+    const cell = hours.closest('div.sticky') as HTMLElement
+    expect(cell.textContent).not.toContain('$')
+    // The footer summary still includes the hidden person's real cost.
+    await waitFor(() => {
+      expect(screen.getByText(/TOTAL COST/)).toBeDefined()
+      expect(screen.getByText('$212.50')).toBeDefined()
+      expect(screen.getByText('21.25%')).toBeDefined()
+    })
+  })
+
   it('overlays availability badges on the grid and shows the legend', async () => {
     mockFetch([[], [], availData])
 

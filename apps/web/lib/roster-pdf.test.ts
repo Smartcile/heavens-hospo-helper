@@ -29,4 +29,22 @@ describe('generateRosterPdf', () => {
     })
     expect(doc.getNumberOfPages()).toBe(2)
   })
+
+  it('prints hours only for a pay-hidden person while visible people keep cost (#453)', () => {
+    const doc = generateRosterPdf({
+      venueName: 'THE VENUE',
+      weekLabel: 'WEEK',
+      weekDates: ['2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08', '2026-10-09', '2026-10-10', '2026-10-11'],
+      staff: [
+        { id: 's1', name: 'HIDDEN PAY', payVisible: false, hours: 8.5, cost: null },
+        { id: 's2', name: 'VISIBLE PAY', payVisible: true, hours: 4, cost: 100 },
+      ],
+      shifts: [],
+      rates: [],
+    })
+    const stream = JSON.stringify((doc as unknown as { internal: { pages: unknown } }).internal.pages)
+    expect(stream).toContain('(8.50HRS)')
+    expect(stream).not.toContain('8.50HRS /')
+    expect(stream).toContain('4.00HRS / $100.00')
+  })
 })

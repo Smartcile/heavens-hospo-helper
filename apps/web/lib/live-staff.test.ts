@@ -1244,3 +1244,117 @@ describe('live staff location filter fields (#443)', () => {
     }
   })
 })
+
+describe('hidden pay on the live staff view (#453)', () => {
+  function keys(value: unknown, out: string[] = []): string[] {
+    if (!value || typeof value !== 'object') return out
+    if (Array.isArray(value)) {
+      for (const item of value) keys(item, out)
+      return out
+    }
+    for (const [key, child] of Object.entries(value)) {
+      out.push(key)
+      keys(child, out)
+    }
+    return out
+  }
+
+  const HIDDEN_JANE: LiveStaffPerson = { ...JANE, payHidden: true }
+  const fullAccess: LiveStaffAccess = {
+    clocks: true,
+    roster: true,
+    wages: true,
+    pos: true,
+    staff: true,
+  }
+  const view = base({
+    staff: [HIDDEN_JANE, BOB],
+    clocks: [
+      {
+        id: 'c1',
+        staffId: 's1',
+        positionId: 'p1',
+        clockIn: '2026-12-15T08:00:00.000Z',
+        clockOut: null,
+        isActive: true,
+        breaksMinutes: 0,
+      },
+    ],
+    shifts: [{ id: 'sh1', staffId: 's1', positionId: 'p1', startTime: '08:00', endTime: '16:00' }],
+    sales: {
+      rows: [{ clerkId: 'CL1', label: 'Jane', gross: 100, net: 87, receipts: 2 }],
+      totals: { gross: 100, net: 87, receipts: 2 },
+    },
+  })
+
+  it('builds the real wages and totals before stripping', () => {
+    expect(view.clockedIn[0]).toMatchObject({ hourlyRate: 25, estimatedCost: 50, payHidden: true })
+    expect(view.roster[0]).toMatchObject({ hourlyRate: 25, plannedCost: 200, payHidden: true })
+    expect(view.totals.actualCost).toBe(50)
+    expect(view.totals.rosteredCost).toBe(200)
+    expect(view.totals.labourPercent).toBe(50)
+  })
+
+  it('strips per-row wages of a hidden person without changing the real totals', () => {
+    const stripped = stripLiveStaffView(view, fullAccess)
+    const clock = stripped.clockedIn[0]
+    expect(clock.payHidden).toBe(true)
+    const clockKeys = keys(clock)
+    expect(clockKeys).not.toContain('hourlyRate')
+    expect(clockKeys).not.toContain('estimatedCost')
+    const shift = stripped.roster[0]
+    expect(shift.payHidden).toBe(true)
+    const shiftKeys = keys(shift)
+    expect(shiftKeys).not.toContain('hourlyRate')
+    expect(shiftKeys).not.toContain('plannedCost')
+    // Aggregate totals still include the hidden person's real rate.
+    expect(stripped.totals).toMatchObject({
+      rosteredCost: 200,
+      actualCost: 50,
+      varianceCost: -150,
+      labourPercent: 50,
+    })
+  })
+
+  it('keeps the hidden person\'s row wages for ADMIN or a hidden-pay grant holder', () => {
+    const stripped = stripLiveStaffView(view, fullAccess, { canViewHiddenPay: true })
+    expect(stripped.clockedIn[0].hourlyRate).toBe(25)
+    expect(stripped.clockedIn[0].estimatedCost).toBe(50)
+    expect(stripped.roster[0].hourlyRate).toBe(25)
+    expect(stripped.roster[0].plannedCost).toBe(200)
+  })
+
+  it('preserves the payHidden marker through parseLiveStaffResponse', () => {
+    const parsed = parseLiveStaffResponse(200, {
+      venueId: 'v1',
+      venueName: 'TEST VENUE',
+      date: '2026-12-15',
+      timezone: 'UTC',
+      generatedAt: '2026-12-15T10:00:00.000Z',
+      posStatus: 'OK',
+      access: { clocks: true, roster: true, wages: true, pos: true, staff: true },
+      clockedIn: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          name: 'JANE DOE',
+          role: 'BARISTA',
+          clockInAt: '2026-12-15T08:00:00.000Z',
+          clockInLocal: '08:00',
+          elapsedHours: 2,
+          paidHours: 2,
+          payHidden: true,
+          flags: [],
+        },
+      ],
+      roster: [],
+      totals: { actualHours: 2, actualCost: 50 },
+      sales: null,
+    })
+    expect(parsed.status).toBe('OK')
+    if (parsed.status === 'OK') {
+      expect(parsed.view.clockedIn[0].payHidden).toBe(true)
+      expect(parsed.view.clockedIn[0].estimatedCost).toBeUndefined()
+    }
+  })
+})

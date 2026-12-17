@@ -98,6 +98,52 @@ const FULL = makeView({
 })
 
 describe('LiveStaffWidget', () => {
+  it('shows PAY HIDDEN on a hidden person\'s rows while totals remain visible (#453)', () => {
+    const hiddenView = makeView({
+      clockedIn: [
+        {
+          id: 'c1',
+          staffId: 's1',
+          name: 'JANE DOE',
+          role: 'BARISTA',
+          clockInAt: '2026-12-15T08:00:00.000Z',
+          clockInLocal: '08:00',
+          elapsedHours: 2,
+          paidHours: 1.5,
+          source: 'HOSPO',
+          payHidden: true,
+          flags: [],
+        },
+      ],
+      roster: [
+        {
+          id: 'sh1',
+          staffId: 's1',
+          name: 'JANE DOE',
+          role: 'BARISTA',
+          startTime: '08:00',
+          endTime: '16:00',
+          paidHours: 7.5,
+          payHidden: true,
+          flags: [],
+        },
+      ],
+      totals: {
+        rosteredHours: 7.5,
+        rosteredCost: 187.5,
+        actualHours: 1.5,
+        actualCost: 37.5,
+        varianceHours: -6,
+        varianceCost: -150,
+      },
+    })
+    render(<LiveStaffWidget result={{ status: 'OK', view: hiddenView }} />)
+    expect(screen.getByText('PAY HIDDEN')).toBeTruthy()
+    expect(screen.getByText(/7\.5H · PAY HIDDEN/)).toBeTruthy()
+    expect(screen.getByText('$187.50')).toBeTruthy()
+    expect(screen.getByText('$37.50')).toBeTruthy()
+  })
+
   it('renders clocked-in rows, roster flags, totals, clerk sales/SPLH and the unlinked shortcut', () => {
     render(<LiveStaffWidget result={{ status: 'OK', view: FULL }} />)
 
