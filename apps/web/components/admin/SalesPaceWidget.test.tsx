@@ -250,7 +250,7 @@ describe('SalesPaceWidget — OK state', () => {
     ).toBeTruthy()
   })
 
-  it('renders the 24-hour series with the current hour highlighted', () => {
+  it('renders the 24-hour series with the current hour highlighted and future hours zero-height', () => {
     const { container } = renderOk()
     const bars = Array.from(container.querySelectorAll('rect[data-hour]'))
     expect(bars).toHaveLength(24)
@@ -259,6 +259,91 @@ describe('SalesPaceWidget — OK state', () => {
     expect(container.querySelectorAll('rect[data-current="true"]')).toHaveLength(1)
     expect(screen.getByText('NOW 12:00')).toBeTruthy()
     expect(screen.getByRole('img', { name: 'HOURLY SALES' })).toBeTruthy()
+    // Bars after 12:00 are future slots: zero height and flagged (#496).
+    for (const bar of bars) {
+      const hour = Number(bar.getAttribute('data-hour'))
+      if (hour > 12) {
+        expect(bar.getAttribute('data-future')).toBe('true')
+        expect(bar.getAttribute('height')).toBe('0')
+      } else {
+        expect(bar.getAttribute('data-future')).toBe('false')
+      }
+    }
+    expect(Number(bars[12].getAttribute('height'))).toBeGreaterThan(0)
+    // The default fixture has no non-zero future rows → no out-of-elapsed note.
+    expect(screen.queryByRole('note')).toBeNull()
+  })
+
+  it('never charts a non-zero future bucket and shows an amber note naming hours and amount', () => {
+    const { container } = renderOk({
+      pace: pace({
+        currentHour: 12,
+        hourly: [
+          { key: '9', label: '09', gross: 100, net: 86.96, gst: 13.04, receipts: 2, qty: 3, avg: 50 },
+          { key: '12', label: '12', gross: 300, net: 260.87, gst: 39.13, receipts: 6, qty: 9, avg: 50 },
+          { key: '16', label: '16', gross: 80.25, net: 69.78, gst: 10.47, receipts: 2, qty: 4, avg: 40.13 },
+          { key: '18', label: '18', gross: 20, net: 17.39, gst: 2.61, receipts: 1, qty: 1, avg: 20 },
+          { key: '20', label: '20', gross: 0, net: 0, gst: 0, receipts: 0, qty: 0, avg: null },
+        ],
+      }),
+    })
+    const futureBar = container.querySelector('rect[data-hour="16"]')
+    expect(futureBar?.getAttribute('data-future')).toBe('true')
+    expect(futureBar?.getAttribute('height')).toBe('0')
+    expect(container.querySelector('rect[data-hour="18"]')?.getAttribute('height')).toBe('0')
+    // Elapsed bars still scale against elapsed hours only.
+    expect(container.querySelector('rect[data-hour="12"]')?.getAttribute('height')).toBe('44')
+    expect(Number(container.querySelector('rect[data-hour="9"]')?.getAttribute('height'))).toBeGreaterThan(0)
+
+    const note = screen.getByRole('note')
+    expect(note.className).toContain('text-warning')
+    expect(note.textContent).toBe(
+      'POS RETURNED SALES FOR HOURS AFTER 12:00 (16:00 $80.25 · 18:00 $20.00) — NOT CHARTED; LINES SOLD EARLIER AND RECEIPTED TODAY. $100.25 REMAINS IN TODAY\'S GROSS.',
+    )
+    // Money stays in today's gross — nothing is silently dropped.
+    expect(screen.getAllByText('$5000.00')).toHaveLength(2)
+  })
+
+  it('caps the future-hour note list with +N MORE', () => {
+    const futureRows = [13, 14, 15, 16, 17].map((hour) => ({
+      key: String(hour),
+      label: String(hour),
+      gross: 10,
+      net: 8.7,
+      gst: 1.3,
+      receipts: 1,
+      qty: 1,
+      avg: 10,
+    }))
+    renderOk({
+      pace: pace({
+        currentHour: 12,
+        hourly: futureRows,
+      }),
+    })
+    expect(screen.getByRole('note').textContent).toBe(
+      'POS RETURNED SALES FOR HOURS AFTER 12:00 (13:00 $10.00 · 14:00 $10.00 · 15:00 $10.00 · 16:00 $10.00 · +1 MORE) — NOT CHARTED; LINES SOLD EARLIER AND RECEIPTED TODAY. $50.00 REMAINS IN TODAY\'S GROSS.',
+    )
+  })
+
+  it('draws all bars with no future guard when currentHour is null (legacy payload)', () => {
+    const { container } = renderOk({
+      pace: pace({
+        currentHour: null,
+        hourly: [
+          { key: '9', label: '09', gross: 100, net: 86.96, gst: 13.04, receipts: 2, qty: 3, avg: 50 },
+          { key: '20', label: '20', gross: 200, net: 173.91, gst: 26.09, receipts: 4, qty: 6, avg: 50 },
+        ],
+      }),
+    })
+    const bars = Array.from(container.querySelectorAll('rect[data-hour]'))
+    expect(bars).toHaveLength(24)
+    expect(bars.every((bar) => bar.getAttribute('data-future') === 'false')).toBe(true)
+    expect(Number(container.querySelector('rect[data-hour="20"]')?.getAttribute('height'))).toBe(44)
+    expect(Number(container.querySelector('rect[data-hour="9"]')?.getAttribute('height'))).toBeGreaterThan(0)
+    expect(container.querySelectorAll('rect[data-current="true"]')).toHaveLength(0)
+    expect(screen.queryByText('NOW 12:00')).toBeNull()
+    expect(screen.queryByRole('note')).toBeNull()
   })
 
   it('shows BEHIND and ON TRACK pace states', () => {

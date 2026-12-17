@@ -10,7 +10,8 @@
 //    day budget, or month-to-date budget through the venue-local trading-day
 //    date key) with `computeBudgetAchievement`.
 // 3. Hourly series: turn `groupBy=hour` vendor rows into a deterministic 24
-//    bucket (00..23) series with the venue-local current hour highlighted.
+//    bucket (00..23) series with the venue-local current hour highlighted and
+//    post-current hours flagged `isFuture` (#496).
 //
 // All money is rounded to 2dp; numbers are deterministic for a given input.
 
@@ -319,6 +320,22 @@ export interface SalesHourlyBucket {
   receipts: number
   qty: number
   isCurrent: boolean
+  /** Hour is after the venue-local current hour (`currentHour !== null`); never charted (#496). */
+  isFuture: boolean
+}
+
+export interface SalesFutureHour {
+  hour: number
+  label: string
+  gross: number
+  receipts: number
+}
+
+export interface SalesFutureHourSummary {
+  /** Non-zero future buckets in chronological order. */
+  hours: SalesFutureHour[]
+  gross: number
+  receipts: number
 }
 
 /**
@@ -338,7 +355,8 @@ export function parseHourBucket(value: unknown): number | null {
 /**
  * Fill a deterministic 24-hour series (00..23) from `groupBy=hour` rows.
  * Rows whose key/label is not an hour are dropped; duplicate hours are summed.
- * `currentHour` (0-23) marks exactly one bucket as current.
+ * `currentHour` (0-23) marks exactly one bucket as current and flags every
+ * later hour as `isFuture`; a null/absent `currentHour` flags none.
  */
 export function buildHourlySalesSeries(
   rows: readonly Pick<SwiftPosGroupedSalesRow, 'key' | 'label' | 'gross' | 'net' | 'receipts' | 'qty'>[],
@@ -367,7 +385,31 @@ export function buildHourlySalesSeries(
     receipts: round2(bucket.receipts),
     qty: round2(bucket.qty),
     isCurrent: currentHour !== null && hour === currentHour,
+    isFuture: currentHour !== null && hour > currentHour,
   }))
+}
+
+/**
+ * Collect non-zero future-hour buckets (#496). The vendor buckets by sold time
+ * while its range filter is receipt time, so date-only `from`/`to` bounds can
+ * return sales for hours after the venue clock (e.g. yesterday's tabs receipted
+ * today). Those amounts are inside `totals.gross`; the widget surfaces them in
+ * a note instead of charting them or dropping them silently.
+ */
+export function summariseFutureHours(series: readonly SalesHourlyBucket[]): SalesFutureHourSummary {
+  const hours = series
+    .filter((bucket) => bucket.isFuture && (bucket.gross !== 0 || bucket.receipts !== 0))
+    .map((bucket) => ({
+      hour: bucket.hour,
+      label: bucket.label,
+      gross: bucket.gross,
+      receipts: bucket.receipts,
+    }))
+  return {
+    hours,
+    gross: round2(hours.reduce((sum, bucket) => sum + bucket.gross, 0)),
+    receipts: round2(hours.reduce((sum, bucket) => sum + bucket.receipts, 0)),
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

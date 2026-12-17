@@ -1083,8 +1083,17 @@ a month budget exists, and its failure or `groupBy` drift only nulls
 unavailable" note) without changing top-level `complete`/`partial` or flipping
 the widget to PARTIAL. A zero-budget month shows variance = actual and `—`;
 a missing month budget shows `NO MONTH BUDGET SET`.
-The widget plots `groupBy=hour` rows as 24 bars with the current venue-local
-hour highlighted, shows COMPLETE/PARTIAL/TRUNCATED + LAST UPDATED, and runs on
+The widget plots `groupBy=hour` rows as 24 bars showing **elapsed hours only**:
+buckets after the current venue-local hour render zero-height and the current
+hour is highlighted (#496). The vendor buckets by the line's sold time while
+its range filter is receipt time, and date-only bounds cover the whole end day,
+so the response can carry a bucket after the venue clock (e.g. open tabs sold
+earlier and receipted today). A non-zero future-hour bucket is never charted
+and shows an amber note naming the hidden hours + amount (list capped,
+`+N MORE`) and stating the money remains in today's gross — never silently
+dropped; `currentHour: null` falls back to drawing all 24 bars. The hourly
+vendor query stays date-only here (an elapsed-window read belongs to #495). The
+widget shows COMPLETE/PARTIAL/TRUNCATED + LAST UPDATED, and runs on
 the venue's `swiftPosSalesRefreshMinutes` cadence through the #374 coordinator
 (paused when hidden; manual REFRESH sends `?pace=1&refresh=1`; last good data
 kept on failure). Hidden in the grid and CUSTOMIZE without

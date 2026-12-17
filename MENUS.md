@@ -739,9 +739,14 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   failure shows a local `MONTH-TO-DATE SALES UNAVAILABLE` note without flipping
   the widget to PARTIAL). Month-to-date follows the venue-local **trading-day**
   date key so pre-06:00 on the 1st stays in the prior month. Also renders the
-  vendor `groupBy=hour` intraday series as 24 bars with the current
-  venue-local hour highlighted, plus COMPLETE / PARTIAL / TRUNCATED and LAST
-  UPDATED. The budget reads are local DB only, scoped to
+  vendor `groupBy=hour` intraday series as 24 bars showing elapsed hours only
+  (#496; buckets after the current venue-local hour render zero-height, current
+  hour highlighted). The vendor buckets by sold time while its range filter is
+  receipt time, so date-only bounds can return sales for later hours; a
+  non-zero future-hour bucket is not charted and shows an amber note naming the
+  hidden hours + amount (capped, `+N MORE`) with the money still in today's
+  gross, never silently dropped (`currentHour: null` draws all 24). Plus
+  COMPLETE / PARTIAL / TRUNCATED and LAST UPDATED. The budget reads are local DB only, scoped to
   `period: { venueId, deletedAt: null }` and live `REVENUE` categories; no
   schema change and no SwiftPOS writes.
 - **Route extension `GET /api/admin/swiftpos/sales/summary?pace=1`**: same
@@ -771,8 +776,10 @@ POS sale line ── InventoryCode ──► MenuItem.swiftPosId ──► serve
   variancePercent, achievedPercent, remaining, NO_BUDGET/ZERO_BUDGET rules),
   `monthToDateCaption` (`1 DEC – 15 DEC`),
   `tradingDayElapsedFraction(now, tz, start)` (injectable clock),
-  `buildHourlySalesSeries` / `parseHourBucket` (24 buckets 00..23, tolerant
-  `6`/`06`/`06:00`/range keys, duplicate hours summed, current hour flagged)
+  `buildHourlySalesSeries` / `parseHourBucket` / `summariseFutureHours`
+  (24 buckets 00..23, tolerant `6`/`06`/`06:00`/range keys, duplicate hours
+  summed, current hour flagged, hours after `currentHour` flagged `isFuture`,
+  non-zero future buckets summarised for the amber note)
   and `parseSalesPacePayload` (tolerant `monthToDate` → null when
   absent/malformed). `lib/swiftpos-trading-day.ts` exports
   `monthStartKeyForTradingDay`. `lib/swiftpos-sales-summary.ts` parses the
