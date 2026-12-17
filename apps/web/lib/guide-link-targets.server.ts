@@ -5,6 +5,8 @@
 import { prisma } from '@hospo-ops/db'
 import { REFERENCE_MENU_ITEM_SELECT, toReferenceMenuItem } from '@/lib/reference-table.server'
 import { describeMenuServing } from '@/lib/menu-availability'
+import { describeMenuServices, menuServiceRefs } from '@/lib/service-menus'
+import { menuServicesAdminInclude } from '@/lib/service-menus.server'
 
 export interface GuideLinkTargetOption {
   value: string
@@ -58,6 +60,7 @@ export async function loadGuideLinkTargets(venueId: string) {
         id: true,
         name: true,
         servingWindows: { orderBy: [{ dayOfWeek: 'asc' }, { fromTime: 'asc' }] },
+        services: menuServicesAdminInclude,
         items: {
           where: { menuItem: { deletedAt: null, isActive: true } },
           orderBy: { sortOrder: 'asc' },
@@ -84,13 +87,16 @@ export async function loadGuideLinkTargets(venueId: string) {
     // Products for a product-reference table's linked-product column. The full
     // derived-cell shape (not just id/name/price) so the editor's columns render.
     MENU_ITEM: menuItems.map((m) => ({ ...toReferenceMenuItem(m), value: m.id, label: m.price ? `${m.name} — $${m.price.toFixed(2)}` : m.name })),
-    // Menus a reference table can source its rows from. Serving hours are
-    // display-only here (#470) — guides are never gated by a menu's window.
+    // Menus a reference table can source its rows from. Serving hours (#470)
+    // and service restrictions (#471) are display-only here — guides are never
+    // gated by a menu's window or service.
     MENU: menus.map((m) => {
       const serving = describeMenuServing(m.servingWindows)
+      const services = describeMenuServices(menuServiceRefs(m.services ?? []))
+      const meta = [serving, services].filter(Boolean).join(' · ')
       return {
         value: m.id,
-        label: serving ? `${m.name} (${serving})` : m.name,
+        label: meta ? `${m.name} (${meta})` : m.name,
         // Only product lines — a reference table sources MenuItems, not stock.
         itemIds: m.items.map((i) => i.menuItemId).filter((id): id is string => !!id),
       }

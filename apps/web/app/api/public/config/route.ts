@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@hospo-ops/db'
 import { venueFromApiKey } from '@/lib/public-api'
+import { publicServiceMenus } from '@/lib/service-menus'
+import { serviceMenusPublicInclude } from '@/lib/service-menus.server'
 
 /**
  * Venue config for the WooCommerce plugin: venue basics + every active
@@ -14,7 +16,7 @@ export async function GET(req: NextRequest) {
   const [services, giftCardVenue] = await Promise.all([
     prisma.service.findMany({
       where: { venueId: venue.id, isActive: true, deletedAt: null },
-      include: { slots: true, exceptions: true },
+      include: { slots: true, exceptions: true, menus: serviceMenusPublicInclude },
       orderBy: { sortOrder: 'asc' },
     }),
     prisma.venue.findUnique({
@@ -49,6 +51,9 @@ export async function GET(req: NextRequest) {
         endTime: e.endTime,
         maxCovers: e.maxCovers,
       })),
+      // Attached live menus (#471) — additive; service menus are only offered
+      // while this service runs (see /api/public/availability).
+      menus: publicServiceMenus(s.menus ?? [], venue.id),
     })),
   })
 }

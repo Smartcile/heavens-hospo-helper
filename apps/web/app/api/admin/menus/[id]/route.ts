@@ -6,6 +6,8 @@ import { guardAccess } from '@/lib/permissions'
 import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
 import { cleanSizes } from '@/lib/menu-lines'
 import { validateServingWindows } from '@/lib/menu-availability'
+import { menuServiceRefs } from '@/lib/service-menus'
+import { menuServicesAdminInclude } from '@/lib/service-menus.server'
 import { liveProductSharesForVenue } from '@/lib/venue-sharing.server'
 
 async function loadScoped(id: string, session: { user: { role: string; venueId: string } }) {
@@ -19,7 +21,10 @@ async function loadScoped(id: string, session: { user: { role: string; venueId: 
 
 /** Shape a menu with the receiving venue's product price overrides (#320). */
 async function shapeMenu(menu: { id: string; venueId: string }) {
-  const withLines = await prisma.menu.findUnique({ where: { id: menu.id }, include: menuInclude })
+  const withLines = await prisma.menu.findUnique({
+    where: { id: menu.id },
+    include: { ...menuInclude, services: menuServicesAdminInclude },
+  })
   if (!withLines) return null
   const productIds = withLines.items
     .map((i) => i.menuItemId)
@@ -27,6 +32,7 @@ async function shapeMenu(menu: { id: string; venueId: string }) {
   const { live, overrides } = await liveProductSharesForVenue(menu.venueId, productIds)
   return {
     ...withLines,
+    services: menuServiceRefs(withLines.services ?? []),
     items: filterVisibleMenuItems(withLines.items, menu.venueId, live).map((i) =>
       shapeMenuLine(i, i.menuItemId ? overrides.get(i.menuItemId) ?? null : null),
     ),

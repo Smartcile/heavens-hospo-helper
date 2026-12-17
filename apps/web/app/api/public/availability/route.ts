@@ -23,12 +23,15 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json({
     date: dateKey,
-    services: rows.map(({ service, resolved, totals }) => ({
+    services: rows.map(({ service, resolved, totals, menus }) => ({
       serviceId: service.id,
       serviceName: service.name,
       menuName: service.wooCategoryName,
       requiresBooking: service.requiresBooking,
       closed: resolved.closed,
+      // Hard service restriction (#471): attached menus are only offered while
+      // the service runs — a closed date offers none of its menus.
+      menus: resolved.closed ? [] : (menus ?? []),
       slots: totals.map((t) => ({
         startTime: t.startTime,
         endTime: t.endTime,

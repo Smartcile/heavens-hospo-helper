@@ -1,5 +1,7 @@
 import { prisma } from '@hospo-ops/db'
 import { computeCoverTotals, slotsForDate, type ServiceScheduleInput } from './service-schedule'
+import { publicServiceMenus } from './service-menus'
+import { serviceMenusPublicInclude } from './service-menus.server'
 
 /**
  * Server half of the availability math: loads the venue's active services,
@@ -9,7 +11,7 @@ import { computeCoverTotals, slotsForDate, type ServiceScheduleInput } from './s
 export async function availabilityForDate(venueId: string, dateKey: string, partySize: number) {
   const services = await prisma.service.findMany({
     where: { venueId, isActive: true, deletedAt: null },
-    include: { slots: true, exceptions: true },
+    include: { slots: true, exceptions: true, menus: serviceMenusPublicInclude },
     orderBy: { sortOrder: 'asc' },
   })
 
@@ -62,6 +64,6 @@ export async function availabilityForDate(venueId: string, dateKey: string, part
         .map((o) => ({ serviceTime: o.serviceTime as string, partySize: o.partySize ?? 1 })),
       bookings.map((b) => ({ startTime: b.startTime, partySize: b.partySize })),
     )
-    return { service: svc, resolved, totals }
+    return { service: svc, resolved, totals, menus: publicServiceMenus(svc.menus ?? [], venueId) }
   })
 }

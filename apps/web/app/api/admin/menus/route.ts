@@ -7,6 +7,8 @@ import { requireScopedVenueId } from '@/lib/venue-scope'
 import { venueScopeErrorResponse } from '@/lib/venue-guard.server'
 import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
 import { validateServingWindows } from '@/lib/menu-availability'
+import { menuServiceRefs } from '@/lib/service-menus'
+import { menuServicesAdminInclude } from '@/lib/service-menus.server'
 import { liveProductSharesForVenue } from '@/lib/venue-sharing.server'
 
 export async function GET(req: NextRequest) {
@@ -21,7 +23,7 @@ export async function GET(req: NextRequest) {
 
   const menus = await prisma.menu.findMany({
     where: { venueId, deletedAt: null },
-    include: menuInclude,
+    include: { ...menuInclude, services: menuServicesAdminInclude },
     orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
   })
 
@@ -35,6 +37,7 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     menus.map((m) => ({
       ...m,
+      services: menuServiceRefs(m.services ?? []),
       items: filterVisibleMenuItems(m.items, venueId, live).map((i) =>
         shapeMenuLine(i, i.menuItemId ? overrides.get(i.menuItemId) ?? null : null),
       ),

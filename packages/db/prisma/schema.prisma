@@ -5130,6 +5130,7 @@ model Menu {
   eventLinks EventMenu[]
   guides Guide[]        @relation("GuideSourceMenu")
   servingWindows MenuServingWindow[]
+  services ServiceMenu[]
 
   @@unique([venueId, name])
   @@index([venueId])
@@ -5273,6 +5274,7 @@ model Service {
   bookings       Booking[]
   tablePlanSetup FloorPlanSetup?    @relation(fields: [tablePlanSetupId], references: [id])
   events         Event[]
+  menus          ServiceMenu[]
 
   @@index([venueId])
 }
@@ -5311,6 +5313,26 @@ model ServiceException {
 
   @@unique([serviceId, date])
   @@index([serviceId])
+}
+
+// A local menu attached to a service (#471). A menu attached to >=1 active
+// service is only offered while one of those services runs (public API);
+// unattached menus stay unrestricted. Soft link revived in place on re-add —
+// the unique pair spans deleted rows, same convention as ChecklistEvent /
+// MenuItemVenue.
+model ServiceMenu {
+  id        String    @id @default(uuid())
+  serviceId String
+  menuId    String
+  sortOrder Int       @default(0)
+  createdAt DateTime  @default(now())
+  deletedAt DateTime?
+
+  service Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  menu    Menu    @relation(fields: [menuId], references: [id], onDelete: Cascade)
+
+  @@unique([serviceId, menuId])
+  @@index([menuId])
 }
 
 // Venue-scoped API keys for the public API (WooCommerce plugin + booking-only

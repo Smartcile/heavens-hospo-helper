@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
+import { adminServiceMenus } from '@/lib/service-menus'
+import { serviceMenusAdminInclude } from '@/lib/service-menus.server'
 
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
@@ -27,12 +29,18 @@ export async function GET(req: NextRequest) {
       slots: { orderBy: [{ dayOfWeek: 'asc' }, { startTime: 'asc' }] },
       exceptions: { orderBy: { date: 'asc' } },
       tablePlanSetup: { select: { id: true, name: true, floorPlan: { select: { id: true, name: true } } } },
+      menus: serviceMenusAdminInclude,
       _count: { select: { orders: true } },
     },
     orderBy: [{ venueId: 'asc' }, { sortOrder: 'asc' }, { name: 'asc' }],
   })
 
-  return NextResponse.json(services)
+  return NextResponse.json(
+    services.map((service) => ({
+      ...service,
+      menus: adminServiceMenus(service.menus ?? []),
+    })),
+  )
 }
 
 export async function POST(req: NextRequest) {
