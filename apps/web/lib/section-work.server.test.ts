@@ -92,6 +92,20 @@ describe('reconcileSectionWork', () => {
     expect(db.sectionWorkReview.findMany).not.toHaveBeenCalled()
   })
 
+  it('early-returns for a role-ADMIN staff member without touching sections or reviews (#449)', async () => {
+    db.staff.findFirst.mockResolvedValue({
+      id: 's1',
+      venueId: 'v1',
+      role: 'ADMIN',
+      workProfile: 'OPERATIONAL',
+      sections: [],
+    })
+    const result = await reconcileSectionWork('s1')
+    expect(result).toMatchObject({ created: 0, reopened: 0, updated: 0, dismissed: 0 })
+    expect(db.section.findMany).not.toHaveBeenCalled()
+    expect(db.sectionWorkReview.findMany).not.toHaveBeenCalled()
+  })
+
   it('does not create a review for a section with zero guides', async () => {
     db.guideAudience.findMany.mockResolvedValue([])
     const result = await reconcileSectionWork('s1')
@@ -257,6 +271,7 @@ describe('reviewSectionWork', () => {
       staffId: 's1',
       sectionId: 'sec1',
       status: 'PENDING',
+      staff: { role: 'STAFF' },
     })
   })
 
@@ -346,6 +361,20 @@ describe('reviewSectionWork', () => {
     const result = await reviewSectionWork({ reviewId: 'nope', action: 'CONFIRM', reviewerId: 'm1' })
     expect(result).toMatchObject({ ok: false, status: 404 })
     expect(db.staffSection.upsert).not.toHaveBeenCalled()
+  })
+
+  it('refuses CONFIRM for a role-ADMIN staff member without granting the section (#449)', async () => {
+    db.sectionWorkReview.findFirst.mockResolvedValue({
+      id: 'r1',
+      staffId: 's1',
+      sectionId: 'sec1',
+      status: 'PENDING',
+      staff: { role: 'ADMIN' },
+    })
+    const result = await reviewSectionWork({ reviewId: 'r1', action: 'CONFIRM', reviewerId: 'm1' })
+    expect(result).toMatchObject({ ok: false, status: 409 })
+    expect(db.staffSection.upsert).not.toHaveBeenCalled()
+    expect(db.sectionWorkReview.update).not.toHaveBeenCalled()
   })
 })
 

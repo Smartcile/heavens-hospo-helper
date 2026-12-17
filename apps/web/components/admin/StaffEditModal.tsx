@@ -95,9 +95,11 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
     ]).then(([s, v, d, sec, pos]) => {
       if (!active) return
       setStaff(s)
-      setSectionIds((s.sections ?? []).map((x: { sectionId: string }) => x.sectionId))
-      setPositionIds((s.positions ?? []).map((x: { positionId: string }) => x.positionId))
-      setPositionRates(Object.fromEntries(
+      // #449: an ADMIN holds no positions or sections — always start blank.
+      const isAdminTarget = s.role === 'ADMIN'
+      setSectionIds(isAdminTarget ? [] : (s.sections ?? []).map((x: { sectionId: string }) => x.sectionId))
+      setPositionIds(isAdminTarget ? [] : (s.positions ?? []).map((x: { positionId: string }) => x.positionId))
+      setPositionRates(isAdminTarget ? {} : Object.fromEntries(
         (s.positions ?? [])
           .filter((x: { hourlyRate: number | null }) => x.hourlyRate != null)
           .map((x: { positionId: string; hourlyRate: number }) => [x.positionId, String(x.hourlyRate)]),
@@ -115,6 +117,16 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
   function patch(p: Partial<StaffData>) {
     setStaff((prev) => (prev ? { ...prev, ...p } : prev))
   }
+  function changeRole(nextRole: string) {
+    patch({ role: nextRole })
+    // #449: switching to ADMIN clears the relation state so an ADMIN → STAFF
+    // switch in the same modal starts blank.
+    if (nextRole === 'ADMIN') {
+      setSectionIds([])
+      setPositionIds([])
+      setPositionRates({})
+    }
+  }
   function toggleSection(id: string) {
     setSectionIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
@@ -126,6 +138,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
   }
 
   const isWebUser = staff ? (staff.role === 'ADMIN' || staff.role === 'MANAGER') : false
+  const isSoftwareAdmin = staff?.role === 'ADMIN'
   const workProfile = normaliseWorkProfile(staff?.workProfile)
   const isAdminAccess = workProfile === 'ADMIN_ONLY'
   // Credential changes for a web-login profile are ADMIN-only (the server
@@ -169,11 +182,14 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
       taxCode: staff.taxCode || null, kiwiSaverRate: staff.kiwiSaverRate, studentLoan: staff.studentLoan,
       swiftPosId: staff.swiftPosId || null, employeeNumber: staff.employeeNumber || null,
       myHrId: staff.myHrId || null, loadedReportsId: staff.loadedReportsId || null,
-      sectionIds,
-      positions: positionIds.map((positionId) => ({
+    }
+    // #449: an ADMIN holds no positions or sections — omit stale relation values.
+    if (!isSoftwareAdmin) {
+      body.sectionIds = sectionIds
+      body.positions = positionIds.map((positionId) => ({
         positionId,
         hourlyRate: positionRates[positionId]?.trim() ? Number(positionRates[positionId]) : null,
-      })),
+      }))
     }
     // Venue access is ADMIN-only on the server; a manager never sends it.
     if (isAdmin) body.venueIds = venueIds
@@ -211,7 +227,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
             <Input label="Last Name" value={staff.lastName} onChange={(e) => patch({ lastName: e.target.value })} placeholder="SMITH" />
           </div>
           {isAdmin && (
-            <Select label="Software Role" value={staff.role} onChange={(e) => patch({ role: e.target.value })} options={ROLE_OPTIONS} />
+            <Select label="Software Role" value={staff.role} onChange={(e) => changeRole(e.target.value)} options={ROLE_OPTIONS} />
           )}
           {isAdmin ? (
             <div className="space-y-2">
@@ -293,7 +309,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
           </div>
           )}
 
-          {!isAdminAccess && formSections.length > 0 && (
+          {!isAdminAccess && !isSoftwareAdmin && formSections.length > 0 && (
             <div className="flex flex-col gap-1">
               <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Sections worked (optional)</label>
               <div className="flex flex-wrap gap-1">
@@ -315,7 +331,7 @@ export function StaffEditModal({ staffId, role, onClose, onSaved }: { staffId: s
             </div>
           )}
 
-          {!isAdminAccess && formPositions.length > 0 && (
+          {!isAdminAccess && !isSoftwareAdmin && formPositions.length > 0 && (
             <div className="flex flex-col gap-1">
               <div className="flex items-baseline justify-between gap-2">
                 <label className="font-mono text-xs uppercase text-grey-light tracking-wider">Positions held (optional)</label>

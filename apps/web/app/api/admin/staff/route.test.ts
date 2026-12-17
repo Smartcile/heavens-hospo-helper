@@ -164,6 +164,49 @@ describe('POST /api/admin/staff', () => {
     )
   })
 
+  it('creates an ADMIN without position or section rows even when relations are sent (#449)', async () => {
+    const res = await POST(
+      post({
+        firstName: 'Ada',
+        lastName: 'Admin',
+        venueId: 'v1',
+        role: 'ADMIN',
+        email: 'ada@example.com',
+        password: 'supersecret',
+        sectionIds: ['sec1'],
+        positions: [{ positionId: 'p1', hourlyRate: 30 }],
+      }),
+    )
+    expect(res.status).toBe(201)
+    const data = (prisma.staff.create.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    expect(data.role).toBe('ADMIN')
+    expect(data.sections).toBeUndefined()
+    expect(data.positions).toBeUndefined()
+  })
+
+  it('still creates positions and sections for a non-ADMIN staff member (#449 regression)', async () => {
+    const res = await POST(
+      post({
+        firstName: 'Jane',
+        lastName: 'Smith',
+        venueId: 'v1',
+        role: 'STAFF',
+        pin: '1234',
+        sectionIds: ['sec1'],
+        positions: [{ positionId: 'p1', hourlyRate: 30 }],
+      }),
+    )
+    expect(res.status).toBe(201)
+    expect(prisma.staff.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          sections: { create: [{ sectionId: 'sec1' }] },
+          positions: { create: [{ positionId: 'p1', hourlyRate: 30 }] },
+        }),
+      }),
+    )
+  })
+
   it('422s ADMIN_ONLY with a floor STAFF role (#421)', async () => {
     const res = await POST(
       post({
