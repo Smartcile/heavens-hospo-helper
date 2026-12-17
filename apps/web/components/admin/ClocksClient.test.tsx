@@ -430,6 +430,67 @@ describe('ClocksClient', () => {
     expect(await screen.findByText(/LIVE CLOCK LIST TRUNCATED/)).toBeDefined()
   })
 
+  it('shows the committed truncation warning even when no committed rows were imported', async () => {
+    mockFetch(
+      routes([], [], {
+        ...EMPTY_SWIFTPOS,
+        import: { ...EMPTY_SWIFTPOS.import, committed: 0, created: 0, truncated: true },
+      }),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(
+      await screen.findByText(
+        'COMMITTED CLOCK LIST TRUNCATED — NARROW THE DATE RANGE TO FETCH THE REST.',
+      ),
+    ).toBeDefined()
+    // The warning sits outside the import-summary line (which is hidden here).
+    expect(screen.queryByText(/IMPORT —/)).toBeNull()
+  })
+
+  it('renders the Touch unavailable partial notice while still importing committed clocks', async () => {
+    const swiftpos: SwiftPosTimeClockResponse = {
+      ...EMPTY_SWIFTPOS,
+      touch: {
+        state: 'unavailable',
+        note: 'Live Table Tracking is not configured — showing the last mirrored snapshot.',
+      },
+    }
+    mockFetch(routes([], [], swiftpos))
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('TOUCH UNAVAILABLE')).toBeDefined()
+    expect(
+      screen.getByText(/LIVE TOUCH UNAVAILABLE — LIVE TABLE TRACKING IS NOT CONFIGURED/),
+    ).toBeDefined()
+    expect(screen.getByText(/COMMITTED CLOCKS STILL IMPORT/)).toBeDefined()
+  })
+
+  it('shows UNAVAILABLE for a committed ProblemDetails 500 envelope and keeps local clocks', async () => {
+    mockFetch(
+      routes(
+        [row],
+        [],
+        reply(200, {
+          state: 'UNAVAILABLE',
+          error:
+            'COULD NOT REACH SWIFTDOSNET: SwiftDOSnet returned 500 Internal Server Error — Time clock is unavailable: SALES DB OFFLINE',
+        }),
+      ),
+    )
+
+    render(<ClocksClient role="ADMIN" sessionVenueId="v1" defaultVenueId="v1" />)
+
+    expect(await screen.findByText('UNAVAILABLE')).toBeDefined()
+    expect(screen.getByText(/SALES DB OFFLINE/)).toBeDefined()
+    expect(screen.getByText(/LOCAL HOSPO CLOCKS ARE UNAFFECTED/)).toBeDefined()
+    await waitFor(() => {
+      expect(screen.getByText(/LIAM HEAVEN/)).toBeDefined()
+    })
+  })
+
   it('reports committed rows still awaiting ClockOff as pending', async () => {
     const swiftpos: SwiftPosTimeClockResponse = {
       ...EMPTY_SWIFTPOS,

@@ -472,6 +472,11 @@ export function KitchenDocketsClient({
           STRAIGHT SALES TRUNCATED — ONLY THE NEWEST RECEIPTS ARE SHOWN.
         </p>
       )}
+      {data?.straight && data.straight.available !== false && data.straight.clearedBefore && (
+        <p className="font-mono text-2xs uppercase text-grey-light border border-grey-mid p-2">
+          CLEARED BEFORE {data.straight.clearedBefore}
+        </p>
+      )}
 
       {error && <p className="font-mono text-xs text-danger border border-danger p-2">{error}</p>}
       {updateError && <p className="font-mono text-xs text-danger border border-danger p-2">{updateError}</p>}

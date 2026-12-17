@@ -1107,11 +1107,19 @@ yet**:
   (venue-local) while open-table dockets stay all open. Straight tickets are
   normalised into the same client shape with `source: STRAIGHT` and labelled
   **`COUNTER / TAKEAWAY`**, never `TABLE 0`; the parser is tolerant
-  (camel/Pascal, bare-array fallback, refunds/negative-qty lines hidden,
-  `lineCounter` as `lineKey`). SwiftDOSnet contract v1 currently excludes
-  `paid-dockets` (paired issue Smartcile/SwiftDOSnet#63); the paid source
-  **fails soft** — a 404/500/auth failure still returns the open dockets plus
-  `straight.available=false`/`straight.error` and a clear
+  (camel/Pascal, bare-array fallback, `lineCounter` as `lineKey`, additive
+  `totalValue`, effective `pageSize`, page beyond the last). `paid-dockets` is
+  **live** in the SwiftDOSnet v1 contract §5.6 (Smartcile/SwiftDOSnet#63):
+  `lines[]` are raw unfiltered `EJItemsTable` journal rows, so HHH classifies
+  them before rendering — `Ø`/`COMMENTS` system/comment rows, cleared/void text
+  (`[CLEARED]`, `Cleared…`, `Item moved…`, `Transfer…`), zero-quantity cleared
+  rows, discounts and negative-quantity reversals are dropped (reversals still
+  counted in `hiddenReversals`), genuine modifiers (print group 0 / null / 20)
+  survive as indented `instruction` rows, and the rest are sorted by numeric
+  `lineCounter`. A receipt left with no surviving rows is dropped.
+  `straight.clearedBefore` is rendered as a compact `CLEARED BEFORE <time>`
+  notice. The paid source still **fails soft** — a 404/500/auth failure returns
+  the open dockets plus `straight.available=false`/`straight.error` and a clear
   `STRAIGHT SALES UNAVAILABLE` notice on the board. `dockets` stays
   backward-compatible for the dashboard widget.
 - **HHH-local KVS line states.** Additive model `SwiftPosDocketLineState`

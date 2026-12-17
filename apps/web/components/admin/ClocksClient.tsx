@@ -699,6 +699,11 @@ export function ClocksClient({ role, sessionVenueId, defaultVenueId, venueToday 
                   SOURCE UNCONFIRMED — LIVE CLOCKS MAY NOT BE LIVE.
                 </p>
               )}
+              {posData.import.truncated && (
+                <p className="font-mono text-2xs uppercase text-warning">
+                  COMMITTED CLOCK LIST TRUNCATED — NARROW THE DATE RANGE TO FETCH THE REST.
+                </p>
+              )}
 
               <div>
                 <h3 className="font-mono text-2xs uppercase tracking-wider text-grey-light">

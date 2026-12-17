@@ -102,6 +102,11 @@ export interface PaidDocketsPage {
   page: number
   pageSize: number
   total: number
+  /**
+   * Additive §5.6: `SUM(saleTotal)` over the whole filtered match (not just the
+   * page), or `null` when the response omits it. Not rendered by HHH.
+   */
+  totalValue: number | null
   totalPages: number
   hasMore: boolean
 }
@@ -339,37 +344,116 @@ export function normaliseWallClock(value: unknown): string {
   return `${match[1]} ${match[2]}:${match[3] ?? '00'}`
 }
 
-function parsePaidLine(
+function rawNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const n = typeof value === 'number' ? value : parseFloat(String(value))
+  return Number.isFinite(n) ? n : null
+}
+
+function findOwnKey(o: Record<string, unknown>, keys: readonly string[]): string | null {
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(o, key) && o[key] !== undefined) return key
+  }
+  return null
+}
+
+type PaidLineParse =
+  | { kind: 'keep'; line: DocketLine; lineCounter: number; index: number }
+  | { kind: 'reversal' }
+  | { kind: 'drop' }
+
+/**
+ * Classify one raw `EJItemsTable` line from `paid-dockets` (§5.6). The vendor
+ * returns every journal row unfiltered:
+ *   - `Ø`-prefixed / `COMMENTS` system/comment lines are dropped;
+ *   - cleared/void bookkeeping text (`[CLEARED]`, `Cleared…`, `Item moved…`,
+ *     `Transfer…`) and zero-quantity cleared rows are dropped;
+ *   - discounts (named `…discount` or zero-qty negative) are dropped;
+ *   - negative-quantity reversals are dropped and counted for `hiddenReversals`;
+ *   - genuine modifiers (print group 0 / null / 20) are kept as indented
+ *     `instruction` rows; everything else is a dish row.
+ */
+function classifyPaidLine(
   raw: unknown,
   fallbackAddedAt: string,
   index: number,
-): DocketLine | null {
-  if (!raw || typeof raw !== 'object') return null
+): PaidLineParse {
+  if (!raw || typeof raw !== 'object') return { kind: 'drop' }
   const r = raw as Record<string, unknown>
   const description = str(pick(r, 'description', 'Description'))
   const inventoryCode = str(pick(r, 'inventoryCode', 'InventoryCode'))
-  if (!description && !inventoryCode) return null
+  if (!description && !inventoryCode) return { kind: 'drop' }
+
+  const quantity = num(pick(r, 'quantity', 'Quantity', 'qty', 'Qty'))
+  const salesInc = num(pick(r, 'salesInc', 'SalesInc', 'value', 'Value'))
+  const descriptionLower = description.trim().toLowerCase()
+  const codeUpper = inventoryCode.trim().toUpperCase()
+
+  // Reversals/voids (negative quantity) are never ordered items.
+  if (quantity < 0) return { kind: 'reversal' }
+
+  // `Ø` system products and `COMMENTS` free-text lines.
+  if (codeUpper.startsWith('Ø') || descriptionLower === 'comments') return { kind: 'drop' }
+
+  // POS bookkeeping text (clears, moves, transfers).
+  if (
+    descriptionLower.includes('[cleared]') ||
+    descriptionLower.startsWith('cleared') ||
+    descriptionLower.startsWith('item moved') ||
+    descriptionLower.startsWith('transfer')
+  ) {
+    return { kind: 'drop' }
+  }
+
+  // Discounts: named discount products (incl. positive reversals) or a
+  // zero-quantity negative-value line.
+  if (
+    (description || inventoryCode).toLowerCase().includes('discount') ||
+    (quantity === 0 && salesInc < 0)
+  ) {
+    return { kind: 'drop' }
+  }
+
+  // Zero-quantity rows are cleared/voided lines (the vendor docket builder
+  // skips them outright; genuine modifiers carry a non-zero quantity).
+  if (quantity === 0) return { kind: 'drop' }
+
   const rawCounter = Math.trunc(num(pick(r, 'lineCounter', 'LineCounter')))
   const lineCounter = rawCounter > 0 ? rawCounter : index + 1
   const soldAt = normaliseWallClock(pick(r, 'soldDateTime', 'SoldDateTime')) || fallbackAddedAt
   const stringValue = str(pick(r, 'stringValue', 'StringValue', 'pluText', 'PluText'))
   const stringPlu = str(pick(r, 'stringPlu', 'StringPlu'))
+
+  // Modifier / instruction rows: print group 0 or explicit null per
+  // DocketBuilder.IsModifier, plus print group 20 (Global Instructions). A
+  // legacy fixture with no print group field at all stays a dish.
+  const printGroupKey = findOwnKey(r, ['printGroupNumber', 'PrintGroupNumber'])
+  const printGroupValue = printGroupKey ? rawNumber(r[printGroupKey]) : null
+  const instruction =
+    printGroupKey !== null &&
+    (printGroupValue === null || printGroupValue === 0 || printGroupValue === 20)
+
   return {
-    detailId: lineCounter,
-    lineKey: String(lineCounter),
-    addedAt: soldAt,
-    inventoryCode,
-    description,
-    quantity: num(pick(r, 'quantity', 'Quantity', 'qty', 'Qty')),
-    value: num(pick(r, 'salesInc', 'SalesInc', 'value', 'Value')),
-    seat: nullableInt(pick(r, 'seat', 'Seat')),
-    clerk: nullableInt(pick(r, 'clerk', 'Clerk', 'clerkNumber', 'ClerkNumber')),
-    printGroup: str(
-      pick(r, 'printGroupDescription', 'PrintGroupDescription', 'printGroup', 'PrintGroup'),
-    ),
-    pluText: stringValue || stringPlu,
-    system: bool(pick(r, 'system', 'System')),
-    instruction: bool(pick(r, 'instruction', 'Instruction')),
+    kind: 'keep',
+    lineCounter,
+    index,
+    line: {
+      detailId: lineCounter,
+      lineKey: String(lineCounter),
+      addedAt: soldAt,
+      inventoryCode,
+      description,
+      quantity,
+      value: salesInc,
+      seat: nullableInt(pick(r, 'seat', 'Seat')),
+      clerk: nullableInt(pick(r, 'clerk', 'Clerk', 'clerkNumber', 'ClerkNumber')),
+      printGroup: str(
+        pick(r, 'printGroupDescription', 'PrintGroupDescription', 'printGroup', 'PrintGroup'),
+      ),
+      pluText: stringValue || stringPlu,
+      system: false,
+      instruction,
+    },
   }
 }
 
@@ -414,15 +498,23 @@ export function parsePaidReceipt(raw: unknown): KitchenDocket | null {
 
   const rawLines = pick(r, 'lines', 'Lines')
   const parsedLines = Array.isArray(rawLines)
-    ? rawLines.flatMap((l, index) => {
-        const line = parsePaidLine(l, opened || receiptDateTime, index)
-        return line ? [line] : []
-      })
+    ? rawLines.map((l, index) => classifyPaidLine(l, opened || receiptDateTime, index))
     : []
-  // Same reversal rule as open dockets: negative-qty lines are never ordered
-  // items, and a receipt left with nothing to cook (missing lines, refund-only)
-  // is dropped.
-  const lines = parsedLines.filter((line) => line.quantity >= 0)
+  let hiddenReversals = 0
+  const kept: { line: DocketLine; lineCounter: number; index: number }[] = []
+  for (const parsed of parsedLines) {
+    if (parsed.kind === 'reversal') {
+      hiddenReversals += 1
+      continue
+    }
+    if (parsed.kind === 'keep') kept.push(parsed)
+  }
+  // `lines` order is not guaranteed (§5.6 — no ORDER BY); sort by numeric
+  // lineCounter, preserving original order for duplicate/missing counters.
+  kept.sort((a, b) => a.lineCounter - b.lineCounter || a.index - b.index)
+  const lines = kept.map((entry) => entry.line)
+  // A receipt left with nothing to cook (missing lines, refund-only, or only
+  // filtered system/cleared/discount rows) is dropped.
   if (lines.length === 0) return null
 
   return {
@@ -442,7 +534,7 @@ export function parsePaidReceipt(raw: unknown): KitchenDocket | null {
     receiptNumber: nullableInt(pick(r, 'receiptNumber', 'ReceiptNumber')),
     locationNumber: nullableInt(pick(r, 'locationNumber', 'LocationNumber')),
     lines,
-    hiddenReversals: parsedLines.length - lines.length,
+    hiddenReversals,
   }
 }
 
@@ -476,6 +568,8 @@ export function parsePaidDocketsPage(raw: unknown): PaidDocketsPage {
   const totalRaw = pick(meta, 'total', 'Total')
   const total =
     totalRaw !== undefined ? Math.max(0, Math.trunc(num(totalRaw))) : rows.length
+  const totalValueRaw = pick(meta, 'totalValue', 'TotalValue')
+  const totalValue = totalValueRaw !== undefined ? num(totalValueRaw) : null
   const totalPagesRaw = Math.trunc(num(pick(meta, 'totalPages', 'TotalPages')))
   const totalPages =
     totalPagesRaw > 0 ? totalPagesRaw : pageSize > 0 ? Math.ceil(total / pageSize) : 0
@@ -486,7 +580,7 @@ export function parsePaidDocketsPage(raw: unknown): PaidDocketsPage {
       : total > page * pageSize && rows.length > 0
   const clearedBefore = normaliseWallClock(pick(meta, 'clearedBefore', 'ClearedBefore')) || null
 
-  return { rows, clearedBefore, page, pageSize, total, totalPages, hasMore }
+  return { rows, clearedBefore, page, pageSize, total, totalValue, totalPages, hasMore }
 }
 
 /** Rows-only helper around `parsePaidDocketsPage`. */

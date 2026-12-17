@@ -270,6 +270,131 @@ describe('parseTimeClockReport', () => {
   })
 })
 
+describe('timeclock §5.7 contract verification', () => {
+  it('parses the pinned §5.7 example shape (space-separated times, lowercase GUID, sources wrapper)', () => {
+    const report = parseTimeClockReport({
+      sources: {
+        touch: { state: 'live', note: null },
+        sales: { provider: 'sqlserver' },
+      },
+      live: [
+        {
+          id: 12,
+          clockingGuid: '3f0cd2a1-0000-4000-8000-00000000abcd',
+          clerk: 17,
+          clerkName: 'Jane Doe',
+          clockOn: '2026-12-16 08:02:11',
+          clockOff: null,
+          breaks: [{ start: '2026-12-16 12:05:00', end: null }],
+          location: 1,
+          locationName: 'Akarana Eatery',
+          roleId: 2,
+          role: null,
+          payRate: 24.5,
+          shiftNotes: '',
+          source: 'live',
+        },
+      ],
+      committed: [
+        {
+          id: 9001,
+          clockingGuid: '3f0cd2a1-0000-4000-8000-00000000abcd',
+          clerk: 17,
+          clerkName: 'Jane Doe',
+          clockOn: '2026-12-15 08:00:00',
+          clockOff: '2026-12-15 16:30:00',
+          breaks: [{ start: '2026-12-15 12:00:00', end: '2026-12-15 12:30:00' }],
+          location: 1,
+          locationName: 'Akarana Eatery',
+          roleId: 2,
+          role: 'Supervisor',
+          payRate: 24.5,
+          shiftNotes: '',
+          source: 'committed',
+        },
+      ],
+      truncated: { live: false, committed: false },
+    })
+
+    expect(report.touchState).toBe('live')
+    expect(report.touchNote).toBeNull()
+    expect(report.salesProvider).toBe('sqlserver')
+    expect(report.truncated).toEqual({ live: false, committed: false, finished: false })
+    expect(report.live[0]).toMatchObject({
+      id: '12',
+      clockingGuid: '3f0cd2a1-0000-4000-8000-00000000abcd',
+      source: 'live',
+      clerk: '17',
+      clerkName: 'Jane Doe',
+      clockOn: '2026-12-16 08:02:11',
+      clockOff: null,
+      location: '1',
+      locationName: 'Akarana Eatery',
+      roleId: '2',
+      role: null,
+      payRate: 24.5,
+      shiftNotes: null,
+    })
+    expect(report.live[0].breaks).toEqual([{ start: '2026-12-16 12:05:00', end: null }])
+    expect(report.committed[0]).toMatchObject({
+      id: '9001',
+      clockingGuid: '3f0cd2a1-0000-4000-8000-00000000abcd',
+      source: 'committed',
+      clerk: '17',
+      clockOn: '2026-12-15 08:00:00',
+      clockOff: '2026-12-15 16:30:00',
+      role: 'Supervisor',
+      payRate: 24.5,
+      shiftNotes: null,
+    })
+    expect(report.committed[0].breaks).toEqual([
+      { start: '2026-12-15 12:00:00', end: '2026-12-15 12:30:00' },
+    ])
+  })
+
+  it('tolerates live rows with clockingGuid null and a Touch-unavailable partial 200', () => {
+    const noGuid = parseTimeClockReport({
+      sources: { touch: { state: 'live', note: null }, sales: { provider: 'sqlserver' } },
+      live: [
+        {
+          id: 13,
+          clockingGuid: null,
+          clerk: 17,
+          clerkName: 'Jane Doe',
+          clockOn: '2026-12-16 08:02:11',
+          clockOff: null,
+          breaks: [],
+          source: 'live',
+        },
+      ],
+      committed: [],
+      truncated: { live: false, committed: false },
+    })
+    expect(noGuid.touchState).toBe('live')
+    expect(noGuid.live).toHaveLength(1)
+    expect(noGuid.live[0]).toMatchObject({ id: '13', clockingGuid: null, source: 'live' })
+
+    const partial = parseTimeClockReport({
+      sources: {
+        touch: {
+          state: 'unavailable',
+          note: 'Live Table Tracking is not configured — showing the last mirrored snapshot.',
+        },
+        sales: { provider: 'sqlserver' },
+      },
+      live: [],
+      committed: [],
+      truncated: { live: false, committed: true },
+    })
+    expect(partial.touchState).toBe('unavailable')
+    expect(partial.touchNote).toBe(
+      'Live Table Tracking is not configured — showing the last mirrored snapshot.',
+    )
+    expect(partial.live).toEqual([])
+    expect(partial.truncated.committed).toBe(true)
+  })
+})
+
 describe('parseWallClockInstant', () => {
   it('resolves unzoned NZ wall-clock strings against the venue timezone (NZDT +13)', () => {
     const instant = parseWallClockInstant('2026-12-16 08:02:11', TZ)
@@ -628,6 +753,40 @@ describe('classifyTimeClockReport', () => {
         reason: 'AMBIGUOUS',
         candidateCount: 2,
       },
+    ])
+  })
+
+  it('keys committed rows by lowercased ClockingGUID with zero-GUID and missing-GUID vendor id fallbacks', () => {
+    const report = parseTimeClockReport({
+      committed: [
+        {
+          id: 9001,
+          clockingGuid: 'ABCDEF00-0000-0000-0000-000000000001',
+          clerk: 17,
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 12:00:00',
+        },
+        {
+          id: 9002,
+          clockingGuid: '00000000-0000-0000-0000-000000000000',
+          clerk: 17,
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 12:00:00',
+        },
+        {
+          id: 9003,
+          clockingGuid: null,
+          clerk: 18,
+          clockOn: '2026-12-16 08:00:00',
+          clockOff: '2026-12-16 12:00:00',
+        },
+      ],
+    })
+    const out = classifyTimeClockReport({ report, ...baseArgs })
+    expect(out.committed.map((row) => row.swiftPosClockId)).toEqual([
+      'abcdef00-0000-0000-0000-000000000001',
+      '9002',
+      '9003',
     ])
   })
 

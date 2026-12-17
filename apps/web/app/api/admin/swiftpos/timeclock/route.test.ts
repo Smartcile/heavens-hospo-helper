@@ -480,6 +480,140 @@ describe('GET /api/admin/swiftpos/timeclock live + committed import (#397)', () 
     expect(body.import.skipped[0]).not.toHaveProperty('id')
   })
 
+  it('handles a Touch-unavailable partial 200 and still imports committed rows', async () => {
+    const note = 'Live Table Tracking is not configured — showing the last mirrored snapshot.'
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: {
+          touch: { state: 'unavailable', note },
+          sales: { provider: 'sqlserver' },
+        },
+        live: [],
+        committed: [
+          {
+            id: 9001,
+            clockingGuid: 'GUID-PARTIAL',
+            clerk: 17,
+            clockOn: '2026-12-16 08:00:00',
+            clockOff: '2026-12-16 16:00:00',
+            breaks: [],
+          },
+        ],
+        truncated: { live: false, committed: false },
+      }),
+    )
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toContain('no-store')
+    expect(body.touch).toEqual({ state: 'unavailable', note })
+    expect(body.live).toEqual([])
+    expect(body.liveTruncated).toBe(false)
+    expect(body.import).toMatchObject({
+      committed: 1,
+      created: 1,
+      updated: 0,
+      unchanged: 0,
+      pending: [],
+      truncated: false,
+    })
+    expect(mocks.prisma.timeClock.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        swiftPosClockId: 'guid-partial',
+        source: 'SWIFTPOS',
+        approvalStatus: 'PENDING',
+      }),
+    })
+  })
+
+  it('surfaces committed truncation in the import summary even when no rows were returned', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'live', note: null } },
+        live: [],
+        committed: [],
+        truncated: { live: false, committed: true },
+      }),
+    )
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.import).toMatchObject({
+      committed: 0,
+      created: 0,
+      updated: 0,
+      unchanged: 0,
+      pending: [],
+      truncated: true,
+    })
+  })
+
+  it('keys committed rows by lowercased GUID with zero-GUID and missing-GUID vendor id fallbacks', async () => {
+    mocks.fetchTimeClock.mockResolvedValue(
+      parseTimeClockReport({
+        sources: { touch: { state: 'live', note: null } },
+        committed: [
+          {
+            id: 9010,
+            clockingGuid: 'ABCDEF00-0000-0000-0000-000000000001',
+            clerk: 17,
+            clockOn: '2026-12-16 08:00:00',
+            clockOff: '2026-12-16 12:00:00',
+          },
+          {
+            id: 9011,
+            clockingGuid: '00000000-0000-0000-0000-000000000000',
+            clerk: 18,
+            clockOn: '2026-12-16 08:00:00',
+            clockOff: '2026-12-16 12:00:00',
+          },
+          {
+            id: 9012,
+            clockingGuid: null,
+            clerk: 18,
+            clockOn: '2026-12-16 09:00:00',
+            clockOff: '2026-12-16 13:00:00',
+          },
+        ],
+      }),
+    )
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.import).toMatchObject({ committed: 3, created: 3 })
+    const created = mocks.prisma.timeClock.create.mock.calls as Array<
+      [{ data: { swiftPosClockId: string } }]
+    >
+    expect(created.map(([arg]) => arg.data.swiftPosClockId)).toEqual([
+      'abcdef00-0000-0000-0000-000000000001',
+      '9011',
+      '9012',
+    ])
+  })
+
+  it('maps a committed ProblemDetails 500 to a 200 UNAVAILABLE envelope with detail and no-store', async () => {
+    mocks.fetchTimeClock.mockRejectedValueOnce(
+      new SwiftPosHttpError(
+        500,
+        'SwiftDOSnet returned 500 Internal Server Error — Time clock is unavailable: SALES DB OFFLINE',
+      ),
+    )
+
+    const res = await GET(request(URL_BASE))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toContain('no-store')
+    expect(body.state).toBe('UNAVAILABLE')
+    expect(body.error).toContain('Time clock is unavailable: SALES DB OFFLINE')
+  })
+
   it('does not import a committed row still open — reports it as pending until ClockOff', async () => {
     mocks.fetchTimeClock.mockResolvedValue(
       parseTimeClockReport({

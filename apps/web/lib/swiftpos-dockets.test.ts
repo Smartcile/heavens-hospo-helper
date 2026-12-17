@@ -768,6 +768,301 @@ describe('paid docket window + ticket helpers (#396)', () => {
   })
 })
 
+describe('paid-dockets §5.6 raw-line filtering + envelope verification', () => {
+  const CONTRACT_PAID_DOCKET = {
+    page: 1,
+    pageSize: 100,
+    total: 1,
+    totalValue: 22.0,
+    totalPages: 1,
+    hasMore: false,
+    clearedBefore: null,
+    includeCleared: false,
+    source: 'sqlserver',
+    rows: [
+      {
+        transactionNumber: 455321,
+        registerId: 2,
+        receiptNumber: 77891,
+        locationNumber: 1,
+        venueId: 1,
+        receiptDateTime: '2026-11-30T18:02:11',
+        clerkNumber: 17,
+        clerkName: 'Jane Doe',
+        terminalName: 'Bar 1',
+        memberNumber: 0,
+        memberName: null,
+        saleTotal: 22.0,
+        saleTotalEx: 20.0,
+        taxTotal: 2.0,
+        totalCost: 7.2,
+        tableNumber: 0,
+        saleType: 0,
+        orderTypeId: 0,
+        adultCovers: 0,
+        childCovers: 0,
+        tableName: null,
+        tableDisplay: null,
+        saleStart: null,
+        paymentStart: null,
+        saleCompleted: null,
+        opened: '2026-11-30T18:02:11',
+        openedFrom: 'receipt',
+        splitCovers: null,
+        lines: [
+          // Shuffled on purpose — `lines` order is not guaranteed (§5.6).
+          {
+            lineCounter: 12,
+            inventoryCode: 'SIDE-MAYO',
+            description: 'Mayo',
+            quantity: 1,
+            salesInc: 0,
+            printGroupNumber: 0,
+            printGroupDescription: 'Modifiers',
+            soldDateTime: '2026-11-30T18:02:11',
+          },
+          {
+            lineCounter: 1,
+            inventoryCode: 'PIZZA-MARG',
+            description: 'Margherita',
+            quantity: 1,
+            salesInc: 22.0,
+            printGroupNumber: 4,
+            printGroupDescription: 'Pizzas',
+            categoryDescription: 'Pizzas',
+            stringPlu: 0,
+            stringValue: null,
+            soldDateTime: '2026-11-30T18:02:11',
+          },
+          {
+            lineCounter: 2,
+            inventoryCode: 'ØCOMMENTS',
+            description: 'COMMENTS',
+            quantity: 1,
+            salesInc: 0,
+            printGroupNumber: null,
+            stringValue: 'Table 4',
+          },
+          {
+            lineCounter: 3,
+            inventoryCode: 'PIZZA-MARG',
+            description: '[CLEARED] Margherita',
+            quantity: 1,
+            salesInc: 22.0,
+            printGroupNumber: 4,
+          },
+          {
+            lineCounter: 4,
+            inventoryCode: 'PIZZA-MARG',
+            description: 'Margherita',
+            quantity: 0,
+            salesInc: 22.0,
+            printGroupNumber: 4,
+          },
+          {
+            lineCounter: 5,
+            inventoryCode: 'CREW',
+            description: 'Cleared 1 Item.',
+            quantity: 1,
+            salesInc: 0,
+            printGroupNumber: 4,
+          },
+          {
+            lineCounter: 6,
+            inventoryCode: 'CREW',
+            description: 'Item moved to Table 4',
+            quantity: 1,
+            salesInc: 0,
+            printGroupNumber: 4,
+          },
+          {
+            lineCounter: 7,
+            inventoryCode: 'CREW',
+            description: 'Transfer from Table 2',
+            quantity: 1,
+            salesInc: 0,
+            printGroupNumber: 4,
+          },
+          {
+            lineCounter: 8,
+            inventoryCode: 'DISC-10',
+            description: '10% Discount',
+            quantity: 1,
+            salesInc: -2.0,
+            printGroupNumber: null,
+          },
+          {
+            lineCounter: 10,
+            inventoryCode: 'DISC-BILL',
+            description: 'Bill discount',
+            quantity: 0,
+            salesInc: -5.0,
+            printGroupNumber: null,
+          },
+          {
+            lineCounter: 11,
+            inventoryCode: 'PIZZA-MARG',
+            description: 'Margherita',
+            quantity: -1,
+            salesInc: -22.0,
+            printGroupNumber: 4,
+          },
+          {
+            lineCounter: 9,
+            inventoryCode: 'COFFEE',
+            description: 'Coffee',
+            quantity: 1,
+            salesInc: 5.0,
+            printGroupNumber: 10,
+            printGroupDescription: 'Coffee',
+            soldDateTime: '2026-11-30T18:02:12',
+          },
+        ],
+        tenders: [
+          {
+            transactionNumber: 455321,
+            mediaType: 1,
+            mediaDescription: 'CASH',
+            amount: 22.0,
+            accountNumber: 0,
+            cardPrefix: null,
+            externalId: null,
+          },
+        ],
+      },
+    ],
+  }
+
+  it('filters system/cleared/discount/reversal rows, keeps modifiers as instructions and sorts by lineCounter', () => {
+    const page = parsePaidDocketsPage(CONTRACT_PAID_DOCKET)
+    expect(page).toMatchObject({
+      page: 1,
+      pageSize: 100,
+      total: 1,
+      totalValue: 22,
+      totalPages: 1,
+      hasMore: false,
+      clearedBefore: null,
+    })
+    expect(page.rows).toHaveLength(1)
+    const receipt = page.rows[0]
+    expect(receipt).toMatchObject({
+      transactionId: 455321,
+      transactionKey: '455321',
+      source: 'STRAIGHT',
+      tableNumber: 0,
+      receiptNumber: 77891,
+      locationNumber: 1,
+      clerk: 'Jane Doe',
+      terminal: 'Bar 1',
+      opened: '2026-11-30 18:02:11',
+      saleCompleted: null,
+      hiddenReversals: 1,
+    })
+    expect(
+      receipt.lines.map((line) => [line.lineKey, line.description, line.instruction]),
+    ).toEqual([
+      ['1', 'Margherita', false],
+      ['9', 'Coffee', false],
+      ['12', 'Mayo', true],
+    ])
+    expect(receipt.lines[0]).toMatchObject({
+      addedAt: '2026-11-30 18:02:11',
+      printGroup: 'Pizzas',
+      system: false,
+    })
+    expect(receipt.lines[1].addedAt).toBe('2026-11-30 18:02:12')
+    // No raw filtered text ever reaches the parsed receipt lines.
+    const rendered = receipt.lines.map((line) => `${line.inventoryCode} ${line.description}`).join('|')
+    expect(rendered).not.toContain('COMMENTS')
+    expect(rendered).not.toContain('CLEARED')
+    expect(rendered).not.toContain('Item moved')
+    expect(rendered).not.toContain('Transfer')
+    expect(rendered).not.toContain('discount')
+  })
+
+  it('drops a receipt left with no dish/modifier lines after filtering raw journal rows', () => {
+    expect(
+      parsePaidReceipt({
+        transactionNumber: 701,
+        lines: [
+          { lineCounter: 1, inventoryCode: 'ØCOMMENTS', description: 'COMMENTS', quantity: 1, salesInc: 0 },
+          { lineCounter: 2, inventoryCode: 'STEAK', description: '[CLEARED] STEAK', quantity: 1, salesInc: 30, printGroupNumber: 4 },
+          { lineCounter: 3, inventoryCode: 'STEAK', description: 'STEAK', quantity: 0, salesInc: 30, printGroupNumber: 4 },
+          { lineCounter: 4, inventoryCode: 'DISC', description: 'Discount', quantity: 1, salesInc: -3, printGroupNumber: null },
+        ],
+      }),
+    ).toBeNull()
+  })
+
+  it('keeps original order for duplicate or missing lineCounters and falls back to index + 1', () => {
+    const receipt = parsePaidReceipt({
+      transactionNumber: 600,
+      lines: [
+        { lineCounter: 5, inventoryCode: 'B', description: 'B', quantity: 1, printGroupNumber: 4 },
+        { inventoryCode: 'A', description: 'A', quantity: 1, printGroupNumber: 4 },
+        { lineCounter: 5, inventoryCode: 'C', description: 'C', quantity: 1, printGroupNumber: 4 },
+      ],
+    })
+    expect(receipt?.lines.map((line) => [line.description, line.lineKey])).toEqual([
+      ['A', '2'],
+      ['B', '5'],
+      ['C', '5'],
+    ])
+  })
+
+  it('reads totalValue (including 0/null) and effective pageSize and tolerates a page beyond the last', () => {
+    const beyond = parsePaidDocketsPage({
+      page: 4,
+      pageSize: 50,
+      total: 201,
+      totalValue: 4218240.5,
+      totalPages: 5,
+      hasMore: false,
+      clearedBefore: '2026-11-30T18:02:11',
+      rows: [],
+    })
+    expect(beyond).toEqual({
+      rows: [],
+      clearedBefore: '2026-11-30 18:02:11',
+      page: 4,
+      pageSize: 50,
+      total: 201,
+      totalValue: 4218240.5,
+      totalPages: 5,
+      hasMore: false,
+    })
+    expect(
+      parsePaidDocketsPage({
+        page: 1,
+        pageSize: 100,
+        total: 0,
+        totalValue: 0,
+        totalPages: 0,
+        hasMore: false,
+        rows: [],
+      }).totalValue,
+    ).toBe(0)
+    expect(parsePaidDocketsPage({ rows: [], page: 1 }).totalValue).toBeNull()
+
+    const clamped = parsePaidDocketsPage({
+      page: 1,
+      pageSize: 5000,
+      total: 12000,
+      hasMore: true,
+      rows: [
+        {
+          transactionNumber: 1,
+          lines: [{ lineCounter: 1, description: 'A', quantity: 1, printGroupNumber: 4 }],
+        },
+      ],
+    })
+    expect(clamped.pageSize).toBe(5000)
+    expect(clamped.totalPages).toBe(3)
+    expect(clamped.totalValue).toBeNull()
+  })
+})
+
 describe('paid receipt locationNumber (#443)', () => {
   const receipt = {
     transactionNumber: 501,
