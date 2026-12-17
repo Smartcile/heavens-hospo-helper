@@ -11,6 +11,8 @@ export interface SwiftPosProduct {
   description: string
   category: string
   printGroupName: string
+  /** Numeric `MasterGroup` id as text (empty when absent) — map key (#482). */
+  masterGroup?: string
   masterGroupName: string
   active: boolean
   discontinued: boolean
@@ -98,6 +100,7 @@ function one(raw: unknown): SwiftPosProduct | null {
     description: str(pick(r, 'description', 'Description', 'label', 'Label')),
     category: str(pick(r, 'category', 'Category')),
     printGroupName: str(pick(r, 'printGroupName', 'PrintGroupName')),
+    masterGroup: str(pick(r, 'masterGroup', 'MasterGroup')),
     masterGroupName: str(pick(r, 'masterGroupName', 'MasterGroupName')),
     active: bool(pick(r, 'active', 'Active')),
     discontinued: bool(pick(r, 'discontinued', 'Discontinued')),

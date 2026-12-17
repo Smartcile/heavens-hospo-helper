@@ -39,11 +39,23 @@ describe('parseProducts', () => {
       description: 'Asahi',
       category: 'BEER',
       printGroupName: 'BAR',
+      masterGroup: '',
       masterGroupName: 'BEV',
       active: false,
       discontinued: false,
       price: 12.5,
     })
+  })
+
+  it('reads the numeric masterGroup id alongside masterGroupName (camel/Pascal, #482)', () => {
+    const page = parseProducts({
+      rows: [
+        { inventoryCode: 'FOOD 1', masterGroup: 12, masterGroupName: 'Food' },
+        { inventoryCode: 'FOOD 2', MasterGroup: '7', MasterGroupName: 'Coffee' },
+      ],
+    })
+    expect(page.rows[0]).toMatchObject({ masterGroup: '12', masterGroupName: 'Food' })
+    expect(page.rows[1]).toMatchObject({ masterGroup: '7', masterGroupName: 'Coffee' })
   })
 
   it('reads PascalCase rows and coerces short flags/price strings', () => {

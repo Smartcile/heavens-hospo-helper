@@ -833,6 +833,16 @@ smoke-test runbook live in [SOP-SWIFTPOS.md](SOP-SWIFTPOS.md).
   Settings → SWIFT POS (default 5, 1–60 minutes); manual REFRESH bypasses the
   ~60 s server cache and the widget shows PARTIAL/TRUNCATED honestly. Hidden
   without `ops.inventory.view`; ADMIN on ALL VENUES sees SELECT A VENUE.
+- **Master group attribution** — Settings → SWIFT POS → SALES → **VENUE
+  LOCATIONS** also has a **MASTER GROUP ATTRIBUTION** block: map SwiftPOS
+  master groups (from the product master via `GET /api/admin/swiftpos/master-groups`)
+  to the venue location that owns them, saved as the consumer-scoped
+  `Venue.swiftPosMasterGroupLocationMap` (additive `prisma db push`). A master
+  group can belong to one location only; unknown saved keys stay and render
+  `UNKNOWN MASTER GROUP`; unmapped groups fall back to the receipt's POS
+  location. **Storage/editor only for now** — counting switches over when
+  SwiftDOSnet ships attributed-location support on `/api/analytics/sales`;
+  covers, clocks and dockets stay POS-location.
 - **STAFF SYNC** — pull the POS clerks and LINK them to staff (setting
   `Staff.swiftPosId`, and the worker PIN from the clerk id when the staff has no
   PIN) or CREATE a floor profile (clerk number as the PIN). A daily 07:00

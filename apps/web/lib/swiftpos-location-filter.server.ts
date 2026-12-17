@@ -10,6 +10,10 @@ import {
   normaliseLocationIdList,
   selectVenueSwiftPosLocations,
 } from '@/lib/swiftpos-location-filter'
+import {
+  normaliseMasterGroupLocationMap,
+  type SwiftPosMasterGroupLocationMap,
+} from '@/lib/swiftpos-master-groups'
 
 /** Location labels cached by the last SwiftPOS connection check. */
 export function venueSwiftPosLookupLocations(venue: {
@@ -38,4 +42,16 @@ export function venueSwiftPosLocations(venue: {
     venue.swiftPosLocationIds,
     venueSwiftPosLookupLocations(venue),
   )
+}
+
+/**
+ * The venue's SwiftPOS master-group → location attribution map (#482),
+ * normalised. Consumer-scoped like the configured location ids; empty when
+ * unset. Stored for the upcoming attributed-location reads — sales counts do
+ * not use it yet.
+ */
+export function venueMasterGroupLocationMap(venue: {
+  swiftPosMasterGroupLocationMap?: unknown
+}): SwiftPosMasterGroupLocationMap {
+  return normaliseMasterGroupLocationMap(venue.swiftPosMasterGroupLocationMap)
 }

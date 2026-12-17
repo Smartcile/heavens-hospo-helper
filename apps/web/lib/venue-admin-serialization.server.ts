@@ -37,6 +37,7 @@ export interface AdminVenueSerializable {
   swiftPosSalesPullTime?: string | null
   swiftPosSalesRefreshMinutes?: number | null
   swiftPosDocketRefreshSeconds?: number | null
+  swiftPosMasterGroupLocationMap?: unknown
 }
 
 export async function serializeVenueForAdmin<T extends AdminVenueSerializable>(
