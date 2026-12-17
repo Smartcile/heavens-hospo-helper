@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 
 const { prisma, getServerSession, guardAccess, liveProductSharesForVenue } = vi.hoisted(() => ({
   prisma: {
-    menu: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+    menu: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     menuServingWindow: { deleteMany: vi.fn(), createMany: vi.fn() },
   },
   getServerSession: vi.fn(),
@@ -22,7 +22,7 @@ vi.mock('@/lib/menu-lines.server', () => ({
 }))
 vi.mock('@/lib/venue-sharing.server', () => ({ liveProductSharesForVenue }))
 
-import { POST } from './route'
+import { GET, POST } from './route'
 
 function req(body: unknown) {
   return {
@@ -126,5 +126,40 @@ describe('/api/admin/menus POST servingWindows (#470)', () => {
     const res = await POST(req({ name: 'LUNCH', servingWindows: 'bad' }))
     expect(res.status).toBe(403)
     expect(prisma.menu.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('/api/admin/menus GET attached services (#471)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    getServerSession.mockResolvedValue(SESSION)
+    guardAccess.mockResolvedValue(null)
+    liveProductSharesForVenue.mockResolvedValue({ live: new Set(), overrides: new Map() })
+  })
+
+  it('shapes each menu services as [{ id, name }] for live active services', async () => {
+    prisma.menu.findMany.mockResolvedValue([
+      {
+        id: 'm1',
+        name: 'LUNCH',
+        items: [],
+        services: [
+          { sortOrder: 0, service: { id: 's2', name: 'DINNER SERVICE', isActive: true, deletedAt: null } },
+          { sortOrder: 1, service: { id: 's1', name: 'ALCOVE', isActive: true, deletedAt: null } },
+          { sortOrder: 2, service: { id: 's3', name: 'OFF SERVICE', isActive: false, deletedAt: null } },
+        ],
+      },
+    ])
+
+    const res = await GET({
+      nextUrl: new URL('http://localhost/api/admin/menus?venueId=v1'),
+    } as unknown as NextRequest)
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body[0].services).toEqual([
+      { id: 's1', name: 'ALCOVE' },
+      { id: 's2', name: 'DINNER SERVICE' },
+    ])
   })
 })

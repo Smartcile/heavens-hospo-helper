@@ -29,6 +29,7 @@ import {
 } from '@/lib/beo-blocks'
 import { computeEventTotals, type EventBlockLike } from '@/lib/event-pricing'
 import { describeMenuServing, menuServingViolation, type MenuServingWindowLike } from '@/lib/menu-availability'
+import { describeMenuServices } from '@/lib/service-menus'
 import { dayOfWeekForDate } from '@/lib/service-schedule'
 import { venueNow } from '@/lib/availability'
 import { localDayKey } from '@/lib/date-nav'
@@ -102,6 +103,8 @@ export interface BeoRefs {
     pricingMode?: string | null
     pricePerPerson?: number | null
     servingWindows?: MenuServingWindowLike[]
+    /** Live active services this menu is attached to (#471) — badge only here. */
+    services?: { id: string; name: string }[]
     groups?: {
       id: string
       name: string
@@ -636,7 +639,9 @@ export function EventBuilder({
               { value: '', label: '— NONE —' },
               ...refs.menus.map((m) => {
                 const serving = describeMenuServing(m.servingWindows ?? [])
-                return { value: m.id, label: serving ? `${m.name} (${serving})` : m.name }
+                const services = describeMenuServices(m.services ?? [])
+                const meta = [serving, services].filter(Boolean).join(' · ')
+                return { value: m.id, label: meta ? `${m.name} (${meta})` : m.name }
               }),
             ]}
             onChange={(e) => changeMenu(e.target.value || null)}

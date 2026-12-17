@@ -218,6 +218,8 @@ export const HELP_ARTICLES: HelpArticleSeed[] = [
       '<h3>Serving days &amp; hours</h3>',
       '<p>Serving hours are optional. Leave <strong>ALWAYS AVAILABLE: ON</strong> (the default) and the menu behaves as it always has. Turn it off to tick the days it is served and set FROM/TO times; leave TO blank to serve to the end of the day. Times are venue-local and a window must end after it starts — there are no overnight windows.</p>',
       '<p>The menu list shows the serving summary and marks an active menu that is currently outside its hours with an amber <strong>CLOSED NOW · OPENS …</strong> badge for the venue timezone. Placing a manual order on an out-of-hours menu is blocked with a MENU RULES warning; events and BEOs show a soft warning and never block saving.</p>',
+      '<h3>Service menus</h3>',
+      '<p>Open a service under <strong>Ops → Menu &amp; Services → SERVICES</strong> and tick menus in the MENUS checklist to attach them. A menu attached to a service is only offered while that service runs — the public config and availability endpoints list it with the service and return none for a closed date. A service card shows how many menus are attached; menus with no service attachment stay available as before.</p>',
       '<h3>Add a product or stock line</h3>',
       '<p>Type in the search box and pick from the results. A product pulls in its sizes and options from the MENU ITEMS record, so editing it there updates every menu. A stock line is only on this menu and carries its own sizes and price.</p>',
       '<h3>Import a menu from a document</h3>',

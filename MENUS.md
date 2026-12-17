@@ -1307,9 +1307,47 @@ be after `fromTime`; blank `toTime` = end of day).
 - **Events/BEO warn only** (`EventBuilder`, `WorkerEventsClient`, menu pickers in
   `BeoBlockEditor` / `EventTemplatesPanel`) — serving labels + an amber warning,
   never blocking save/push or `event-booking`. Guides show the label in the
-  source-menu picker only. Public API filtering belongs with the `Menu`↔
-  `Service` link (#471).
+  source-menu picker only. Public API filtering is handled by the service link
+  (#471, below).
 - Deploy: additive `prisma db push` only (`MenuServingWindow`); no backfill.
+
+### Service menus — availability restrictions (#471, built 2026-12)
+
+A `Service` can attach zero or more local menus through the additive
+**`ServiceMenu`** junction (`serviceId`, `menuId`, `sortOrder`, `createdAt`,
+`deletedAt`; unique `[serviceId, menuId]`, index `[menuId]`; soft link revived
+in place on re-add). Existing services have zero attachments, so nothing
+changes until a menu is attached.
+
+- **Rule (D1)** — a menu attached to at least one live (active, not deleted)
+  service is offered only while one of those services runs on the date (union;
+  `ServiceSlot` + `ServiceException` honoured). A menu attached to no live
+  service stays unrestricted; inactive/soft-deleted services count as not
+  running. Pure brain **`lib/service-menus.ts`**: `normaliseMenuIds`,
+  `serviceRunsOnDate`, `menuAvailabilityOnDate`, `describeMenuServices`,
+  `menuRestrictionWarning` and the read-shape helpers; server glue
+  `lib/service-menus.server.ts` holds the shared includes, live-venue menu
+  validation and the transactional link replace.
+- **Admin API** — `GET /api/admin/services` and `[id]` include
+  `menus: [{ id, name }]`; `PUT /api/admin/services/[id]` accepts optional
+  `menuIds` (omitted = untouched, `[]` = clear, array = replace; every id must
+  be a live menu in the service's venue, else 400). `GET /api/admin/menus` and
+  `[id]` (plus `/api/worker/events/refs` and guide link targets) add
+  `services: [{ id, name }]` for live active services.
+- **Public API** — `/api/public/config` and `/api/public/availability` add per
+  service `menus: [{ id, name, description, minPax, maxPax, pricingMode,
+  pricePerPerson }]` from live attached menus in the service's venue ordered by
+  `Menu.sortOrder, name`; inactive/deleted/cross-venue menus are excluded.
+  `/api/public/availability` returns `menus: []` for a closed service date.
+  `wooCategoryId` / `wooCategoryName` / `menuName` are unchanged.
+- **Admin UI** — `ServicesClient` modal has a MENUS checklist (fail-soft: a 403
+  on the venue menu list leaves existing attachments untouched and omits
+  `menuIds` from the save); service cards show `n MENUS: …`.
+- **Advisory elsewhere (D2/D3)** — `NewOrderModal` labels services and shows an
+  advisory warning when a restricted menu's services are not running on the
+  order date (never 422s/blocks save); event/BEO/worker-event menu pickers and
+  the guide source-menu picker badge restricted menus (`SERVICES: …`).
+- Deploy: additive `prisma db push` only (`ServiceMenu`); no backfill.
 
 ### Inventory deep form
 

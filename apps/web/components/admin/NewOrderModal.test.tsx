@@ -207,3 +207,60 @@ describe('NewOrderModal serving hours (#470)', () => {
     expect((screen.getByRole('button', { name: 'CREATE ORDER' }) as HTMLButtonElement).disabled).toBe(false)
   })
 })
+
+describe('NewOrderModal service restrictions (#471)', () => {
+  // 2026-12-14 is a Monday; 2026-12-15 is a Tuesday.
+  const RESTRICTED_MENU = {
+    ...MENU,
+    services: [{ id: 'svc1', name: 'TUESDAY MENU' }],
+  }
+  const SERVICE = {
+    id: 'svc1',
+    name: 'TUESDAY MENU',
+    isActive: true,
+    deletedAt: null,
+    slots: [{ dayOfWeek: 1, startTime: '17:00', endTime: '21:00', maxCovers: 20 }],
+    exceptions: [],
+    menus: [{ id: 'menu1', name: 'DINNER' }],
+  }
+
+  function mockWithServices(services: unknown[]) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.startsWith('/api/admin/menus')) return jsonResponse([RESTRICTED_MENU])
+        if (url.startsWith('/api/admin/menu-items')) return jsonResponse([PRODUCT])
+        if (url.startsWith('/api/admin/services')) return jsonResponse(services)
+        if (url === '/api/admin/orders' && init?.method === 'POST') return jsonResponse({ id: 'o1' })
+        return { ok: false, json: async () => ({}) } as unknown as Response
+      }),
+    )
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('badges the services in the menu label and warns (without blocking) when the service is not running', async () => {
+    mockWithServices([SERVICE])
+    render(<NewOrderModal date="2026-12-14" onClose={() => {}} onCreated={() => {}} />)
+    await waitFor(() => expect(screen.getByPlaceholderText('SEARCH...')).toBeTruthy())
+
+    const menuSelect = screen.getAllByRole('combobox')[0] as HTMLSelectElement
+    const option = Array.from(menuSelect.options).find((o) => o.value === 'menu1')
+    expect(option?.textContent).toBe('DINNER (SERVICES: TUESDAY MENU)')
+
+    fireEvent.change(menuSelect, { target: { value: 'menu1' } })
+    fireEvent.change(inputByLabel('DATE'), { target: { value: '2026-12-15' } })
+
+    const warning = await screen.findByTestId('menu-service-warning')
+    expect(warning.textContent).toBe('DINNER IS RESTRICTED TO TUESDAY MENU — NOT RUNNING ON 2026-12-15')
+    // Advisory only — CREATE ORDER is not blocked by the service restriction.
+    expect((screen.getByRole('button', { name: 'CREATE ORDER' }) as HTMLButtonElement).disabled).toBe(false)
+
+    // The service runs on Monday — the advisory warning clears.
+    fireEvent.change(inputByLabel('DATE'), { target: { value: '2026-12-14' } })
+    await waitFor(() => expect(screen.queryByTestId('menu-service-warning')).toBeNull())
+  })
+})

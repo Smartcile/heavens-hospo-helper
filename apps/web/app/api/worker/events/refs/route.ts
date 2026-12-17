@@ -6,6 +6,8 @@ import { workerMayManageEvents } from '@/lib/worker-event-access'
 import { isGiftCardCategorized } from '@/lib/gift-cards-woo'
 import { loadCustomDefRows } from '@/lib/beo-block-defs.server'
 import { menuInclude, shapeMenuLine, filterVisibleMenuItems } from '@/lib/menu-lines.server'
+import { menuServiceRefs } from '@/lib/service-menus'
+import { menuServicesAdminInclude } from '@/lib/service-menus.server'
 import {
   liveProductSharesForVenue,
   loadPricedMenuItemsForVenue,
@@ -30,7 +32,7 @@ export async function GET() {
   const [rawMenus, itemRows, services, setups, venue, blockDefs] = await Promise.all([
     prisma.menu.findMany({
       where: { venueId, deletedAt: null },
-      include: menuInclude,
+      include: { ...menuInclude, services: menuServicesAdminInclude },
       orderBy: { name: 'asc' },
     }),
     loadPricedMenuItemsForVenue(venueId),
@@ -74,6 +76,7 @@ export async function GET() {
   const { live, overrides } = await liveProductSharesForVenue(venueId, menuProductIds)
   const menus = rawMenus.map((m) => ({
     ...m,
+    services: menuServiceRefs(m.services ?? []),
     items: filterVisibleMenuItems(m.items, venueId, live).map((i) =>
       shapeMenuLine(i, i.menuItemId ? overrides.get(i.menuItemId) ?? null : null),
     ),

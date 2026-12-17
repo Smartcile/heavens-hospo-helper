@@ -47,6 +47,8 @@ interface Service {
   bookableTimes: string[] | null
   slots: ServiceSlot[]
   exceptions: ServiceException[]
+  /** Attached local menus (#471) — present on GET; optional for older payloads. */
+  menus?: { id: string; name: string }[]
   tablePlanSetup: { id: string; name: string; floorPlan: { id: string; name: string } } | null
   venue: { id: string; name: string }
   _count: { orders: number }
@@ -80,8 +82,11 @@ export function ServicesClient({ role, sessionVenueId, defaultVenueId }: { role:
   const [bookableTimeInput, setBookableTimeInput] = useState('')
   const [slots, setSlots] = useState<DraftSlot[]>([])
   const [exceptions, setExceptions] = useState<DraftException[]>([])
+  const [menuIds, setMenuIds] = useState<string[]>([])
 
   const [setups, setSetups] = useState<SetupLite[]>([])
+  const [venueMenus, setVenueMenus] = useState<{ id: string; name: string }[]>([])
+  const [menusStatus, setMenusStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading')
   const [newDay, setNewDay] = useState('')
 
   const load = useCallback(async () => {
@@ -105,6 +110,41 @@ export function ServicesClient({ role, sessionVenueId, defaultVenueId }: { role:
       .then((data: SetupLite[]) => setSetups(Array.isArray(data) ? data : []))
   }, [venueId])
 
+  // Venue menus for the MENUS checklist (#471). Fail soft: a restricted
+  // manager without ops.menus.view gets a 403 — the picker becomes read-only
+  // and SAVE leaves existing attachments untouched (never sends menuIds).
+  useEffect(() => {
+    if (!venueId) {
+      setVenueMenus([])
+      setMenusStatus('unavailable')
+      return
+    }
+    let alive = true
+    setMenusStatus('loading')
+    fetch(`/api/admin/menus?venueId=${encodeURIComponent(venueId)}`)
+      .then(async (r) => (r.ok ? ((await r.json()) as { id?: unknown; name?: unknown }[]) : null))
+      .then((data) => {
+        if (!alive) return
+        if (Array.isArray(data)) {
+          setVenueMenus(
+            data
+              .filter((m) => typeof m?.id === 'string' && typeof m?.name === 'string')
+              .map((m) => ({ id: m.id as string, name: m.name as string })),
+          )
+          setMenusStatus('ready')
+        } else {
+          setVenueMenus([])
+          setMenusStatus('unavailable')
+        }
+      })
+      .catch(() => {
+        if (!alive) return
+        setVenueMenus([])
+        setMenusStatus('unavailable')
+      })
+    return () => { alive = false }
+  }, [venueId])
+
   function openService(s: Service) {
     setSelectedId(s.id)
     setName(s.name)
@@ -115,6 +155,7 @@ export function ServicesClient({ role, sessionVenueId, defaultVenueId }: { role:
     setBookingIntervalMinutes(String(s.bookingIntervalMinutes ?? 15))
     setBookableTimes(Array.isArray(s.bookableTimes) ? s.bookableTimes : [])
     setBookableTimeInput('')
+    setMenuIds((s.menus ?? []).map((m) => m.id))
     setSlots(s.slots.map((x) => ({ dayOfWeek: x.dayOfWeek, startTime: x.startTime, endTime: x.endTime, maxCovers: String(x.maxCovers) })))
     setExceptions(s.exceptions.map((x) => ({
       date: x.date.slice(0, 10),
@@ -130,7 +171,7 @@ export function ServicesClient({ role, sessionVenueId, defaultVenueId }: { role:
     setName(''); setDescription('')
     setRequiresBooking(false); setIsActive(true); setTablePlanSetupId('')
     setBookingIntervalMinutes('15'); setBookableTimes([]); setBookableTimeInput('')
-    setSlots([]); setExceptions([])
+    setSlots([]); setExceptions([]); setMenuIds([])
   }
 
   function closeEditor() {
@@ -190,6 +231,9 @@ export function ServicesClient({ role, sessionVenueId, defaultVenueId }: { role:
       tablePlanSetupId: tablePlanSetupId || null,
       bookingIntervalMinutes: parseInt(bookingIntervalMinutes, 10) || 15,
       bookableTimes: bookableTimes.length > 0 ? bookableTimes : null,
+      // Only send attached menus when the picker actually loaded — a 403 on
+      // the venue menu list must never wipe existing attachments.
+      ...(menusStatus === 'ready' ? { menuIds } : {}),
       slots: slots.map((s) => ({
         dayOfWeek: s.dayOfWeek,
         startTime: s.startTime,
@@ -298,6 +342,10 @@ export function ServicesClient({ role, sessionVenueId, defaultVenueId }: { role:
                 <p className="font-mono text-2xs text-grey-light mt-1">
                   {!venueId && <span>{s.venue.name.toUpperCase()} · </span>}
                   {s.slots.length} SLOT{s.slots.length === 1 ? '' : 'S'}
+                  {(() => {
+                    const menus = s.menus ?? []
+                    return ` · ${menus.length} MENU${menus.length === 1 ? '' : 'S'}${menus.length ? `: ${menus.map((m) => m.name).join(', ')}` : ''}`
+                  })()}
                   {s.tablePlanSetup ? ` · PLAN: ${s.tablePlanSetup.floorPlan.name.toUpperCase()} / ${s.tablePlanSetup.name.toUpperCase()}` : ''}
                   {s.requiresBooking ? ' · BOOKING REQUIRED' : ''}
                 </p>
@@ -412,6 +460,68 @@ export function ServicesClient({ role, sessionVenueId, defaultVenueId }: { role:
           <p className="font-mono text-2xs text-grey-light -mt-2">
             BOOKING REQUIRED = CUSTOMERS MUST BOOK A TABLE WHEN ORDERING THIS SERVICE.
           </p>
+
+          {/* Attached menus — availability restriction on the public API (#471). */}
+          <div className="border-t border-grey-mid pt-3 space-y-2">
+            <h3 className="font-mono text-xs uppercase text-grey-light tracking-wider">MENUS ({menuIds.length})</h3>
+            {menusStatus === 'loading' && (
+              <p className="font-mono text-xs text-grey-light uppercase">LOADING MENUS…</p>
+            )}
+            {menusStatus === 'unavailable' && (() => {
+              const editing = selectedId && selectedId !== 'new' ? services.find((s) => s.id === selectedId) : null
+              const attached = editing?.menus ?? []
+              return (
+                <div data-testid="menus-unavailable" className="space-y-1">
+                  <p className="font-mono text-xs text-warning uppercase">
+                    VENUE MENUS UNAVAILABLE — YOU NEED MENU VIEW ACCESS.
+                  </p>
+                  <p className="font-mono text-2xs text-grey-light uppercase">
+                    EXISTING MENU LINKS ARE LEFT UNCHANGED
+                    {attached.length > 0 ? `: ${attached.map((m) => m.name).join(', ')}` : '.'}
+                  </p>
+                </div>
+              )
+            })()}
+            {menusStatus === 'ready' && (() => {
+              const editing = selectedId && selectedId !== 'new' ? services.find((s) => s.id === selectedId) : null
+              const attached = editing?.menus ?? []
+              const options = [...venueMenus]
+              for (const attachedMenu of attached) {
+                if (!options.some((m) => m.id === attachedMenu.id)) options.push(attachedMenu)
+              }
+              if (options.length === 0) {
+                return <p className="font-mono text-xs text-grey-light uppercase">NO MENUS IN THIS VENUE YET</p>
+              }
+              return (
+                <div className="border border-grey-mid divide-y divide-grey-mid max-h-48 overflow-y-auto">
+                  {options.map((m) => (
+                    <label
+                      key={m.id}
+                      className="flex items-center gap-2 px-2 py-1.5 font-mono text-xs uppercase text-white cursor-pointer hover:bg-grey-mid/10"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={menuIds.includes(m.id)}
+                        onChange={(e) =>
+                          setMenuIds(
+                            e.target.checked
+                              ? [...menuIds, m.id]
+                              : menuIds.filter((id) => id !== m.id),
+                          )
+                        }
+                        className="accent-success"
+                      />
+                      <span className="truncate">{m.name}</span>
+                    </label>
+                  ))}
+                </div>
+              )
+            })()}
+            <p className="font-mono text-2xs text-grey-light">
+              A MENU ATTACHED TO A SERVICE IS ONLY OFFERED WHILE THIS SERVICE RUNS (PUBLIC API).
+              UNATTACHED MENUS STAY AVAILABLE AS BEFORE.
+            </p>
+          </div>
 
           {/* Weekly slots */}
           <div className="border-t border-grey-mid pt-3 space-y-2">

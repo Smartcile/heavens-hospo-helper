@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/Button'
 import { RoomSetupCard, type RoomSetupOption } from '@/components/RoomSetupCard'
 import { roomSetupLabel } from '@/lib/room-setup'
 import { describeMenuServing, type MenuServingWindowLike } from '@/lib/menu-availability'
+import { describeMenuServices } from '@/lib/service-menus'
 import {
   PRICING_UNITS,
   describeLineUnit,
@@ -40,6 +41,8 @@ export interface BeoMenuOption {
   leadTimeDays?: number | null
   // Weekly serving windows (#470) — present on menu options, label-only here.
   servingWindows?: MenuServingWindowLike[]
+  // Service attachments (#471) — badge-only in pickers, never blocks save.
+  services?: { id: string; name: string }[]
 }
 
 /** One choice group of the event's bound menu, with its member dishes. */
@@ -567,7 +570,9 @@ export function BeoBlockEditor({
                   { value: '', label: '— NONE —' },
                   ...menus.map((m) => {
                     const serving = describeMenuServing(m.servingWindows ?? [])
-                    return { value: m.id, label: serving ? `${m.name} (${serving})` : m.name }
+                    const services = describeMenuServices(m.services ?? [])
+                    const meta = [serving, services].filter(Boolean).join(' · ')
+                    return { value: m.id, label: meta ? `${m.name} (${meta})` : m.name }
                   }),
                 ]}
               />

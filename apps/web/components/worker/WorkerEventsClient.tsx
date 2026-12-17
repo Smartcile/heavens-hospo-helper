@@ -70,6 +70,7 @@ interface Refs {
     pricingMode?: string | null
     pricePerPerson?: number | null
     servingWindows?: MenuServingWindowLike[]
+    services?: { id: string; name: string }[]
     groups?: {
       id: string
       name: string

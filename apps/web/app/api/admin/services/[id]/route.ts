@@ -4,6 +4,12 @@ import { authOptions } from '@/lib/auth'
 import { prisma } from '@hospo-ops/db'
 import { jsonOrNull } from '@/lib/furniture-server'
 import { guardAccess } from '@/lib/permissions'
+import { adminServiceMenus, normaliseMenuIds } from '@/lib/service-menus'
+import {
+  loadLiveVenueMenuIds,
+  replaceServiceMenuLinks,
+  serviceMenusAdminInclude,
+} from '@/lib/service-menus.server'
 
 interface Params { params: { id: string } }
 
@@ -34,11 +40,17 @@ export async function GET(_req: NextRequest, { params }: Params) {
     include: {
       slots: { orderBy: [{ dayOfWeek: 'asc' }, { startTime: 'asc' }] },
       exceptions: { orderBy: { date: 'asc' } },
+      menus: serviceMenusAdminInclude,
       _count: { select: { orders: true } },
     },
   })
 
-  return NextResponse.json(service)
+  if (!service) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  return NextResponse.json({
+    ...service,
+    menus: adminServiceMenus(service.menus ?? []),
+  })
 }
 
 interface SlotInput { dayOfWeek: number; startTime: string; endTime: string; maxCovers: number }
@@ -113,6 +125,24 @@ export async function PUT(req: NextRequest, { params }: Params) {
     }
   }
 
+  // Optional attached menus (#471): omitted = untouched, [] = clear, array =
+  // replace set. Every id must be a live menu in the service's own venue.
+  let menuIds: string[] | null = null
+  if (body.menuIds !== undefined) {
+    const parsed = normaliseMenuIds(body.menuIds)
+    if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
+    menuIds = parsed.menuIds
+    if (menuIds.length > 0) {
+      const live = await loadLiveVenueMenuIds(scoped.service.venueId, menuIds)
+      if (menuIds.some((id) => !live.has(id))) {
+        return NextResponse.json(
+          { error: 'MENUS MUST BELONG TO THE SERVICE VENUE' },
+          { status: 400 },
+        )
+      }
+    }
+  }
+
   // Slots and exceptions are replaced wholesale — nothing hangs off them.
   const service = await prisma.$transaction(async (tx) => {
     const updated = await tx.service.update({
@@ -154,6 +184,10 @@ export async function PUT(req: NextRequest, { params }: Params) {
       })
     }
 
+    if (menuIds !== null) {
+      await replaceServiceMenuLinks(tx, params.id, menuIds)
+    }
+
     return updated
   })
 
@@ -172,6 +206,10 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   await prisma.$transaction([
     prisma.serviceSlot.deleteMany({ where: { serviceId: params.id } }),
     prisma.serviceException.deleteMany({ where: { serviceId: params.id } }),
+    prisma.serviceMenu.updateMany({
+      where: { serviceId: params.id, deletedAt: null },
+      data: { deletedAt: new Date() },
+    }),
     prisma.service.update({
       where: { id: params.id },
       data: { deletedAt: new Date(), isActive: false },

@@ -13,6 +13,7 @@ import { BeoBlockLibrary, BEO_BLOCK_DRAG_PREFIX } from '@/components/admin/BeoBl
 import { blockLabel, defaultConfigFor, moveBlock } from '@/lib/beo-blocks'
 import { roomSetupLabel } from '@/lib/room-setup'
 import { describeMenuServing, type MenuServingWindowLike } from '@/lib/menu-availability'
+import { describeMenuServices } from '@/lib/service-menus'
 import { useBlockLibrary } from '@/lib/use-block-library'
 import { getActiveVenueId } from '@/lib/active-venue'
 
@@ -39,7 +40,12 @@ interface BlockRow {
   sortOrder: number
 }
 
-interface Option { id: string; name: string; servingWindows?: MenuServingWindowLike[] }
+interface Option {
+  id: string
+  name: string
+  servingWindows?: MenuServingWindowLike[]
+  services?: { id: string; name: string }[]
+}
 
 function newId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -320,7 +326,9 @@ export function EventTemplatesPanel({
                 { value: '', label: '— NONE —' },
                 ...refs.menus.map((m) => {
                   const serving = describeMenuServing(m.servingWindows ?? [])
-                  return { value: m.id, label: serving ? `${m.name} (${serving})` : m.name }
+                  const services = describeMenuServices(m.services ?? [])
+                  const meta = [serving, services].filter(Boolean).join(' · ')
+                  return { value: m.id, label: meta ? `${m.name} (${meta})` : m.name }
                 }),
               ]}
               onChange={(e) => setDefaultMenuId(e.target.value)}

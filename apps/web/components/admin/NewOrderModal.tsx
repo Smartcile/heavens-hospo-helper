@@ -6,7 +6,12 @@ import { Input } from '@/components/ui/Input'
 import { pushToast } from '@/components/ui/Toast'
 import { validateOrderAgainstMenu, describePaxRange } from '@/lib/menu-rules'
 import { describeMenuServing, menuServingViolation, type MenuServingWindowLike } from '@/lib/menu-availability'
-import { dayOfWeekForDate } from '@/lib/service-schedule'
+import {
+  describeMenuServices,
+  menuAvailabilityOnDate,
+  menuRestrictionWarning,
+} from '@/lib/service-menus'
+import { dayOfWeekForDate, type ServiceScheduleInput } from '@/lib/service-schedule'
 import { normaliseOptionGroups, type MenuOptionGroup } from '@/lib/menu-options'
 import {
   optionPriceDelta,
@@ -41,6 +46,16 @@ interface Menu {
   id: string; name: string; minPax: number | null; maxPax: number | null
   isActive: boolean; items: MenuLine[]
   servingWindows?: MenuServingWindowLike[]
+  /** Live active services this menu is attached to (#471) — advisory here. */
+  services?: { id: string; name: string }[]
+}
+
+interface ServiceRow extends ServiceScheduleInput {
+  id: string
+  name: string
+  isActive?: boolean
+  deletedAt?: string | null
+  menus?: { id: string; name: string }[]
 }
 
 interface DraftLine {
@@ -66,6 +81,7 @@ export function NewOrderModal({
 }: { date: string; venueId?: string; onClose: () => void; onCreated: () => void }) {
   const [menus, setMenus] = useState<Menu[]>([])
   const [allItems, setAllItems] = useState<MenuItemRef[]>([])
+  const [services, setServices] = useState<ServiceRow[]>([])
   const [saving, setSaving] = useState(false)
 
   const [menuId, setMenuId] = useState('')
@@ -83,9 +99,19 @@ export function NewOrderModal({
 
   useEffect(() => {
     const venueParam = venueId ? `?venueId=${venueId}` : ''
-    Promise.all([fetch(`/api/admin/menus${venueParam}`), fetch(`/api/admin/menu-items${venueParam}`)]).then(async ([m, i]) => {
+    Promise.all([
+      fetch(`/api/admin/menus${venueParam}`),
+      fetch(`/api/admin/menu-items${venueParam}`),
+      // Fail soft — an order creator may lack ops.services.view; the picker
+      // still works and only the service-restriction warning is skipped.
+      fetch(`/api/admin/services${venueParam}`),
+    ]).then(async ([m, i, s]) => {
       if (m.ok) setMenus(await m.json())
       if (i.ok) setAllItems(await i.json())
+      if (s.ok) {
+        const rows = await s.json().catch(() => [])
+        setServices(Array.isArray(rows) ? (rows as ServiceRow[]) : [])
+      }
     })
   }, [venueId])
 
@@ -132,6 +158,27 @@ export function NewOrderModal({
     if (serving) result.push(serving)
     return result
   }, [selectedMenu, lines, partySize, serviceDate, serviceTime])
+
+  // Advisory only (#471 D2): a menu attached to services is offered only while
+  // one of those services runs on the order date. Warn in the picker; never
+  // block save here (the server gate stays off for now).
+  const serviceRestrictionWarning = useMemo(() => {
+    if (!selectedMenu || !/^\d{4}-\d{2}-\d{2}$/.test(serviceDate)) return null
+    if ((selectedMenu.services ?? []).length === 0) return null
+    // The menu payload names its attached services; the service list supplies
+    // their schedules. Tag the attached ones so the pure rule can run.
+    const attachedIds = new Set((selectedMenu.services ?? []).map((s) => s.id))
+    const linked = services.map((s) => ({
+      ...s,
+      menus: attachedIds.has(s.id) ? [{ id: selectedMenu.id }] : [],
+    }))
+    const availability = menuAvailabilityOnDate({
+      menuId: selectedMenu.id,
+      dateKey: serviceDate,
+      services: linked,
+    })
+    return menuRestrictionWarning(selectedMenu.name, availability, serviceDate)
+  }, [selectedMenu, services, serviceDate])
 
   function addLine(item: MenuItemRef, groups: MenuOptionGroup[]) {
     if (lines.some((l) => l.menuItemId === item.id)) return
@@ -232,12 +279,21 @@ export function NewOrderModal({
               {menus.filter((m) => m.isActive).map((m) => {
                 const range = describePaxRange(m)
                 const serving = describeMenuServing(m.servingWindows ?? [])
-                const sub = [range, serving].filter(Boolean).join(' · ')
+                const servicesLabel = describeMenuServices(m.services ?? [])
+                const sub = [range, serving, servicesLabel].filter(Boolean).join(' · ')
                 return (
                   <option key={m.id} value={m.id}>{m.name}{sub ? ` (${sub})` : ''}</option>
                 )
               })}
             </select>
+            {serviceRestrictionWarning && (
+              <p
+                data-testid="menu-service-warning"
+                className="font-mono text-2xs uppercase text-warning mt-1"
+              >
+                {serviceRestrictionWarning}
+              </p>
+            )}
           </div>
 
           {/* Service */}
