@@ -692,3 +692,86 @@ describe('GET /api/admin/swiftpos/dockets location filter (#443)', () => {
     expect(body3.straightDockets).toHaveLength(3)
   })
 })
+
+describe('GET /api/admin/swiftpos/dockets composition map (#467 PR4)', () => {
+  it('returns the additive composition map from local option groups with no extra vendor call', async () => {
+    mocks.getServerSession.mockResolvedValue(session('ADMIN', 'A', ['A', 'B']))
+    mocks.fetchKitchenDockets.mockResolvedValue([
+      {
+        transactionId: 9001,
+        tableNumber: 12,
+        lines: [
+          {
+            detailId: 1,
+            addedAt: '2026-12-15 11:55:00',
+            inventoryCode: 'CATCH',
+            description: "TODAY'S CATCH",
+            quantity: 1,
+            value: 22.7,
+            seat: null,
+            clerk: 1,
+            printGroup: 'GRILL',
+            pluText: '',
+            system: false,
+            instruction: false,
+          },
+        ],
+      },
+    ])
+    mocks.prisma.menuItem.findMany.mockImplementation(
+      ({ select }: { select?: Record<string, unknown> }) => {
+        if (select && 'optionGroups' in select) {
+          return Promise.resolve([
+            {
+              id: 'catch',
+              name: "TODAY'S CATCH",
+              swiftPosId: 'CATCH',
+              optionGroups: [
+                {
+                  id: 'g1',
+                  name: 'SIDE',
+                  quantityBasis: 'PER_COVER',
+                  choices: [
+                    {
+                      id: 'c1',
+                      name: 'HALF-FRY',
+                      swiftPosCode: 'HALF-FRY',
+                      componentQty: 1,
+                      menuItemId: null,
+                      recipeId: null,
+                      inventoryItemId: null,
+                      menuItem: null,
+                    },
+                  ],
+                },
+              ],
+            },
+          ])
+        }
+        return Promise.resolve([{ swiftPosId: 'CATCH', dietaryInfo: null, recipe: null }])
+      },
+    )
+
+    const res = await GET(request('/api/admin/swiftpos/dockets?venueId=A&minutes=60'))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toContain('no-store')
+    expect(body.composition).toMatchObject({
+      CATCH: {
+        role: 'PARENT',
+        productName: "TODAY'S CATCH",
+        choiceName: null,
+        parent: null,
+      },
+      'HALF-FRY': {
+        role: 'COMPONENT',
+        productName: 'HALF-FRY',
+        choiceName: 'HALF-FRY',
+        parent: { itemId: 'catch', productName: "TODAY'S CATCH" },
+      },
+    })
+    expect(mocks.fetchKitchenDockets).toHaveBeenCalledTimes(1)
+    expect(mocks.fetchPaidDockets).toHaveBeenCalledTimes(1)
+  })
+})

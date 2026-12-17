@@ -10,9 +10,10 @@
 //   dockets, paid paging (bounded page cap + overall deadline) and the health
 //   probe run concurrently.
 // - HHH-local KVS line states (`SwiftPosDocketLineState`), whole-ticket holds
-//   (`SwiftPosDocketHold`, #464) and the local dietary map are merged AFTER the
-//   vendor cache on every call, so a status or hold bump is visible on the next
-//   poll. Completed straight tickets stay in `straightDockets`; the client
+//   (`SwiftPosDocketHold`, #464), the local dietary map and the composition
+//   map (#467 PR4) are merged AFTER the vendor cache on every call, so a status
+//   or hold bump is visible on the next poll. Completed straight tickets stay in
+//   `straightDockets`; the client
 //   hides them from ALL/OPEN and shows them under DONE so SERVED can be tapped
 //   again to undo (a held straight ticket stays visible).
 // - The best-effort `/api/health` probe that supplies the `tabletracking`
@@ -59,6 +60,8 @@ import {
 } from '@/lib/swiftpos.server'
 import type { DocketDietaryMap } from '@/lib/docket-dietary'
 import { loadDocketDietaryMap } from '@/lib/docket-dietary.server'
+import type { KvsCompositionMap } from '@/lib/kvs-prep-totals'
+import { loadKvsCompositionMap } from '@/lib/kvs-prep-totals.server'
 import {
   loadDocketLineStates,
   loadDocketTicketHolds,
@@ -105,6 +108,8 @@ export interface KitchenDocketsResult {
   straight: StraightDocketsInfo
   /** Normalised inventory code -> local menu allergens (additive). */
   dietary: DocketDietaryMap
+  /** Normalised code / PLU text -> local composition role (#467 PR4, additive). */
+  composition: KvsCompositionMap
   from: string | null
   to: string
   /** The original vendor fetch time (ms since epoch) — preserved across hits. */
@@ -301,15 +306,27 @@ export async function loadKitchenDockets(
     decorateDocket(docket, 'STRAIGHT', states, ticketHolds),
   )
 
-  let dietary: DocketDietaryMap = {}
-  try {
-    const codes = [...dockets, ...straightDockets].flatMap((docket) =>
-      (docket.lines ?? []).map((line) => line.inventoryCode),
-    )
-    dietary = await loadDocketDietaryMap(input.venueId, codes)
-  } catch {
-    dietary = {}
-  }
+  // Dietary + composition are both post-cache, best-effort local joins — a
+  // local DB hiccup must not blank the live pass.
+  const [dietary, composition] = await Promise.all([
+    (async (): Promise<DocketDietaryMap> => {
+      try {
+        const codes = [...dockets, ...straightDockets].flatMap((docket) =>
+          (docket.lines ?? []).map((line) => line.inventoryCode),
+        )
+        return await loadDocketDietaryMap(input.venueId, codes)
+      } catch {
+        return {}
+      }
+    })(),
+    (async (): Promise<KvsCompositionMap> => {
+      try {
+        return await loadKvsCompositionMap(input.venueId)
+      } catch {
+        return {}
+      }
+    })(),
+  ])
 
   return {
     dockets,
@@ -323,6 +340,7 @@ export async function loadKitchenDockets(
       to: value.paidTo,
     },
     dietary,
+    composition,
     from: value.from,
     to: value.to,
     fetchedAt: value.fetchedAt,

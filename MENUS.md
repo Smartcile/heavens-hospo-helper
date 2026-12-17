@@ -1221,6 +1221,49 @@ yet**:
   parser, allergen union, hold derivation/alert/straight-completion exclusion,
   loader/prune, PATCH hold scoping/no-op/undo/revive, and the KVS component.
 
+### Built (KVS cook totals — $0 modifiers + component portions, 2026-12 — #467 PR4)
+
+- **Additive `composition` map on `GET /api/admin/swiftpos/dockets`.** Pure
+  `lib/kvs-prep-totals.ts` `buildKvsCompositionMap` (with the server loader
+  `lib/kvs-prep-totals.server.ts` reading the local venue's live `MenuItem`
+  option groups/choices/child products) maps normalised keys to
+  `{ role: PARENT | COMPONENT, productName, choiceName, parent: { itemId,
+  productName } | null, componentQty?, quantityBasis?, choiceId? }`:
+  the parent product's `swiftPosId` -> PARENT, each choice's `swiftPosCode`
+  ($0 PLU / instruction text) and child product `swiftPosId` -> COMPONENT.
+  A component entry wins when a key is shared with a parent product code (a
+  standalone sale still counts as its own dish). Loaded **post-cache**
+  alongside `dietary` (best-effort — a local DB error degrades to `{}`), never
+  cached with the vendor read. No schema change, no SwiftPOS writes.
+- **Pure `buildKvsCookTotals`.** Attaches instruction / `$0` component lines to
+  the nearest preceding dish in the same print group (blank instruction print
+  group follows the dish above; a different print group never attaches, as in
+  #464 `docketCourseSections`); matches choices by `swiftPosCode` against the
+  line's PLU text / description / code and child products by `swiftPosId`;
+  aggregates open-table + in-window straight tickets into parent dish rows and
+  modifier/component portion rows (e.g. `FRIES ×12`, `HALF-FRY ×3`, set-menu
+  mains/desserts/platters). A component portion contributes `parent line qty ×
+  componentQty` (same documented basis rule as the sales rollup: `PER_COVER` =
+  parent sold qty, `PER_ITEM` = one per set sale). A component line with no
+  preceding dish is counted as its own dish row. **SERVED lines are excluded**
+  (including a SERVED parent's attached instructions/component lines). The
+  STATION filter is respected (attached lines ride their parent's station).
+  Unrecognised instruction text is listed separately as `UNMATCHED MODIFIERS`
+  (count weighted by parent line qty), never silently dropped. System rows are
+  ignored.
+- **Board.** `KitchenDocketsClient` renders a read-only **COOK TOTALS** panel
+  computed client-side from the same 5 s poll (`DISHES` + `MODIFIERS /
+  PORTIONS`, plus `UNMATCHED MODIFIERS`); no printing, no new route. Caption
+  states `OPEN + PAID IN WINDOW · SERVED EXCLUDED` and
+  `STATION FILTER APPLIED` when a station is selected. Attribution is an
+  HHH-local heuristic (SwiftPOS reports no vendor parent-line id).
+- **Tests:** `lib/kvs-prep-totals.test.ts` (map build, attribution, basis
+  expansion, print-group boundary, SERVED exclusion, station filter, unmatched,
+  standalone component), `lib/kvs-prep-totals.server.test.ts`,
+  `swiftpos-dockets.server.test.ts` (post-cache composition + failure),
+  dockets route `composition`, and the `KitchenDocketsClient` cook-totals
+  panel.
+
 ### Built (shared vendor response cache, 2026-12 — #374)
 
 - **Server-side short cache** (`lib/server-ttl-cache.ts`,
@@ -1632,7 +1675,8 @@ parent total. Computed on request in `buildSalesReportPayload`
 (`compositionRollups`, from the same local item read — no extra vendor call, no
 persistence) and shown by `SwiftPosSalesClient` as a **SET MENU / COMPOSITION**
 section (hidden when there are no groups). Per-receipt "where sold" is deferred
-until the SwiftDOSnet endpoint; KVS cook totals wait on #464.
+until the SwiftDOSnet endpoint; KVS cook totals (#467 PR4, after #464) are
+built — see the KVS cook-totals section under §8.
 
 ### Import mapping & demo data (Phases 3–4, built 2026-11)
 
@@ -1644,9 +1688,10 @@ demo rows instead of duplicating them.
 ### Not in Phases 2–4
 
 Order/POS selection, kitchen modifiers, per-choice recipe/stock drawdown and
-WooCommerce pushes remain out of scope (Phase 5, deferred). Component targets and
-the SwiftPOS composition rollup landed later in #461/#467; KVS cook totals
-(PR 4, after #464) and persisted receipts (PR 3) remain deferred.
+WooCommerce pushes remain out of scope (Phase 5, deferred). Component targets,
+the SwiftPOS composition rollup and KVS cook totals landed later in
+#461/#467; persisted receipts (PR 3) remain deferred until the SwiftDOSnet
+historical receipt-lines endpoint.
 
 ## 13 — Event menu pricing: units, yields, minimums and lead times (#192, built 2026-11)
 
