@@ -1,18 +1,25 @@
-// Server lookup for the two MPI public registers (#398). Plain fetch (no
-// browser): GET the Visualforce page, extract the form + cookies, POST the
-// search keyword form-encoded, parse the dataRow results. Each register is
-// isolated — a timeout or network failure returns an error for that register
-// only and never throws. Short in-memory cache to avoid hammering the site.
+// Server lookup for the two MPI public registers (#398, hardened #410). Plain
+// fetch (no browser): GET the Visualforce page, extract the form + cookies,
+// POST the search keyword form-encoded, parse the dataRow results. Each
+// register is isolated — a timeout or network failure returns an error for
+// that register only and never throws. Short in-memory cache to avoid
+// hammering the site; only healthy parses (OK/EMPTY) are cached. A per-register
+// in-memory diagnostic (last success/failure, last status, count) is returned
+// with every lookup.
 
 import {
   MPI_REGISTER_LINKS,
+  MPI_REGISTER_LAYOUT_ERROR,
   buildRegisterPostPairs,
+  classifyRegisterResponse,
   extractRegisterForm,
   findKeywordInputName,
   parseRegisterResults,
   registerPostBody,
+  type MpiRegisterDiagnostic,
   type MpiRegisterName,
   type MpiRegisterRow,
+  type RegisterResponseStatus,
 } from './mpi-register'
 
 export const MPI_LOOKUP_TIMEOUT_MS = 12_000
@@ -25,11 +32,15 @@ export interface MpiRegisterLookupResult {
   register: MpiRegisterName
   results: MpiRegisterRow[]
   error?: string
+  status: RegisterResponseStatus
+  fetchedAt: string
+  cached: boolean
 }
 
 export interface MpiLookupResult {
   query: string
   registers: MpiRegisterLookupResult[]
+  diagnostics: MpiRegisterDiagnostic[]
   links: { fcpRegister: string; importerRegister: string }
 }
 
@@ -40,8 +51,42 @@ interface CacheEntry {
 
 const registerCache = new Map<string, CacheEntry>()
 
+interface DiagnosticState {
+  lastSuccessAt: string | null
+  lastErrorAt: string | null
+  lastStatus: RegisterResponseStatus | null
+  lastError: string | null
+  resultCount: number | null
+}
+
+const registerDiagnostics = new Map<MpiRegisterName, DiagnosticState>()
+
 export function resetMpiRegisterCache(): void {
   registerCache.clear()
+  registerDiagnostics.clear()
+}
+
+function diagnosticsFor(register: MpiRegisterName): DiagnosticState {
+  return (
+    registerDiagnostics.get(register) ?? {
+      lastSuccessAt: null,
+      lastErrorAt: null,
+      lastStatus: null,
+      lastError: null,
+      resultCount: null,
+    }
+  )
+}
+
+function recordDiagnostic(register: MpiRegisterName, patch: Partial<DiagnosticState>): void {
+  registerDiagnostics.set(register, { ...diagnosticsFor(register), ...patch })
+}
+
+function allDiagnostics(): MpiRegisterDiagnostic[] {
+  return (['FOOD_IMPORTER', 'FOOD_CONTROL_PLAN'] as const).map((register) => ({
+    register,
+    ...diagnosticsFor(register),
+  }))
 }
 
 function cacheKeyFor(register: MpiRegisterName, keyword: string): string {
@@ -98,6 +143,15 @@ function errorMessage(err: unknown): string {
   return 'COULD NOT CONTACT THE MPI REGISTER - TRY AGAIN'
 }
 
+function registerFailure(
+  register: MpiRegisterName,
+  error: string,
+  fetchedAt: string,
+): MpiRegisterLookupResult {
+  recordDiagnostic(register, { lastErrorAt: fetchedAt, lastStatus: 'UNEXPECTED', lastError: error })
+  return { register, results: [], error, status: 'UNEXPECTED', fetchedAt, cached: false }
+}
+
 async function lookupOneRegister(
   register: MpiRegisterName,
   keyword: string,
@@ -105,8 +159,9 @@ async function lookupOneRegister(
 ): Promise<MpiRegisterLookupResult> {
   const key = cacheKeyFor(register, keyword)
   const cached = registerCache.get(key)
-  if (cached && now - cached.at < MPI_CACHE_TTL_MS) return cached.value
+  if (cached && now - cached.at < MPI_CACHE_TTL_MS) return { ...cached.value, cached: true }
 
+  const fetchedAt = new Date(now).toISOString()
   const registerUrl: string = register === 'FOOD_IMPORTER' ? MPI_REGISTER_LINKS.importerRegister : MPI_REGISTER_LINKS.fcpRegister
   try {
     const getRes = await fetchWithTimeout(registerUrl, {
@@ -117,14 +172,13 @@ async function lookupOneRegister(
       },
     })
     if (!getRes.ok) {
-      const value: MpiRegisterLookupResult = { register, results: [], error: `THE REGISTER RETURNED HTTP ${getRes.status}` }
-      return value
+      return registerFailure(register, `THE REGISTER RETURNED HTTP ${getRes.status}`, fetchedAt)
     }
     const html = await getRes.text()
     const form = extractRegisterForm(html)
     const keywordInputName = findKeywordInputName(form.inputs)
     if (!keywordInputName) {
-      return { register, results: [], error: 'COULD NOT FIND THE REGISTER SEARCH FORM' }
+      return registerFailure(register, 'COULD NOT FIND THE REGISTER SEARCH FORM', fetchedAt)
     }
 
     let actionUrl = registerUrl
@@ -163,17 +217,30 @@ async function lookupOneRegister(
       body: registerPostBody(pairs),
     })
     if (!postRes.ok) {
-      return { register, results: [], error: `THE REGISTER RETURNED HTTP ${postRes.status}` }
+      return registerFailure(register, `THE REGISTER RETURNED HTTP ${postRes.status}`, fetchedAt)
     }
     const resultHtml = await postRes.text()
+    const rows = parseRegisterResults(resultHtml, register)
+    const status = classifyRegisterResponse(resultHtml, rows)
+    if (status === 'UNEXPECTED') {
+      return registerFailure(register, MPI_REGISTER_LAYOUT_ERROR, fetchedAt)
+    }
     const value: MpiRegisterLookupResult = {
       register,
-      results: parseRegisterResults(resultHtml, register),
+      results: rows,
+      status,
+      fetchedAt,
+      cached: false,
     }
+    recordDiagnostic(register, {
+      lastSuccessAt: fetchedAt,
+      lastStatus: status,
+      resultCount: rows.length,
+    })
     remember(key, value, now)
     return value
   } catch (err) {
-    return { register, results: [], error: errorMessage(err) }
+    return registerFailure(register, errorMessage(err), fetchedAt)
   }
 }
 
@@ -187,6 +254,7 @@ export async function lookupMpiRegister(keyword: string): Promise<MpiLookupResul
   return {
     query: keyword,
     registers: [foodImporter, foodControlPlan],
+    diagnostics: allDiagnostics(),
     links: {
       fcpRegister: MPI_REGISTER_LINKS.fcpRegister,
       importerRegister: MPI_REGISTER_LINKS.importerRegister,

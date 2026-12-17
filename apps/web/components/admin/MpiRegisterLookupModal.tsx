@@ -5,16 +5,34 @@ import { Modal } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import {
   MPI_REGISTER_LINKS,
+  MPI_REGISTER_LAYOUT_ERROR,
   registerNameLabel,
   registerResultToCertificate,
+  type MpiRegisterDiagnostic,
   type MpiRegisterName,
   type MpiRegisterRow,
+  type RegisterResponseStatus,
 } from '@/lib/mpi-register'
+
+interface LookupRegisterGroup {
+  register: MpiRegisterName
+  results: MpiRegisterRow[]
+  error?: string
+  status?: RegisterResponseStatus
+  fetchedAt?: string
+  cached?: boolean
+}
 
 interface LookupResponse {
   query: string
-  registers: { register: MpiRegisterName; results: MpiRegisterRow[]; error?: string }[]
+  registers: LookupRegisterGroup[]
+  diagnostics?: MpiRegisterDiagnostic[]
   links: { fcpRegister: string; importerRegister: string }
+}
+
+function formatDiagnosticTime(value: string | null | undefined): string {
+  if (!value) return 'NEVER'
+  return value.slice(0, 16).replace('T', ' ')
 }
 
 interface Props {
@@ -182,62 +200,83 @@ export function MpiRegisterLookupModal({
 
         {results && (
           <div className="space-y-3 max-h-[45vh] overflow-y-auto">
-            {results.registers.map((group) => (
-              <div key={group.register} className="border border-grey-mid">
-                <div className="px-2 py-1.5 border-b border-grey-mid bg-grey-dark/30 flex items-center justify-between gap-2">
-                  <h3 className="font-mono text-xs uppercase text-white">{registerNameLabel(group.register)}</h3>
-                  <span className="font-mono text-2xs uppercase text-grey-light">
-                    {group.error ? 'ERROR' : `${group.results.length} RESULT${group.results.length === 1 ? '' : 'S'}`}
-                  </span>
-                </div>
-                {group.error && (
-                  <p className="p-2 font-mono text-xs uppercase text-warning">{group.error}</p>
-                )}
-                {!group.error && group.results.length === 0 && (
-                  <p className="p-2 font-mono text-xs text-grey-light uppercase">NO MATCHES</p>
-                )}
-                {group.results.length > 0 && (
-                  <div className="divide-y divide-grey-mid">
-                    {group.results.map((row) => {
-                      const key = resultKey(group.register, row)
-                      const checked = selected.includes(key)
-                      return (
-                        <label key={key} className="flex items-start gap-2 p-2 cursor-pointer hover:bg-grey-dark/20">
-                          <input
-                            type="checkbox"
-                            aria-label={`SELECT ${row.registrationNumber}`}
-                            checked={checked}
-                            onChange={() => toggle(key)}
-                            className="mt-0.5 accent-white"
-                          />
-                          <span className="min-w-0 flex-1">
-                            <span className="block font-mono text-xs uppercase text-white">
-                              {row.registrationNumber}
-                              {row.status ? ` · ${row.status}` : ''}
-                            </span>
-                            <span className="block font-mono text-xs text-grey-light">
-                              {[row.legalName, row.tradingName && row.tradingName !== row.legalName ? `TRADING: ${row.tradingName}` : null]
-                                .filter(Boolean)
-                                .join(' · ') || 'NAME NOT LISTED'}
-                            </span>
-                            <span className="block font-mono text-2xs uppercase text-grey-light">
-                              {[
-                                row.expiryDate ? `EXPIRES ${row.expiryDate}` : group.register === 'FOOD_CONTROL_PLAN' ? 'NO EXPIRY LISTED' : null,
-                                row.registrationType,
-                                row.fcpTemplateType,
-                                [row.physicalLocation, row.townCity].filter(Boolean).join(', '),
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </span>
-                          </span>
-                        </label>
-                      )
-                    })}
+            {results.registers.map((group) => {
+              const diagnostic = results.diagnostics?.find((d) => d.register === group.register)
+              const unexpected = group.status === 'UNEXPECTED'
+              const failed = !!group.error || unexpected
+              const statusLabel = failed
+                ? 'ERROR'
+                : group.status === 'EMPTY'
+                  ? 'NO RESULTS'
+                  : `${group.results.length} RESULT${group.results.length === 1 ? '' : 'S'}`
+              return (
+                <div key={group.register} className="border border-grey-mid">
+                  <div className="px-2 py-1.5 border-b border-grey-mid bg-grey-dark/30 flex items-center justify-between gap-2">
+                    <h3 className="font-mono text-xs uppercase text-white">{registerNameLabel(group.register)}</h3>
+                    <span className="font-mono text-2xs uppercase text-grey-light">
+                      {statusLabel}
+                      {group.cached ? ' · CACHED' : ''}
+                    </span>
                   </div>
-                )}
-              </div>
-            ))}
+                  {group.error ? (
+                    <p className="p-2 font-mono text-xs uppercase text-warning">{group.error}</p>
+                  ) : unexpected ? (
+                    <p className="p-2 font-mono text-xs uppercase text-warning">{MPI_REGISTER_LAYOUT_ERROR}</p>
+                  ) : null}
+                  {!failed && group.results.length === 0 && (
+                    <p className="p-2 font-mono text-xs text-grey-light uppercase">NO MATCHES</p>
+                  )}
+                  {group.results.length > 0 && (
+                    <div className="divide-y divide-grey-mid">
+                      {group.results.map((row) => {
+                        const key = resultKey(group.register, row)
+                        const checked = selected.includes(key)
+                        return (
+                          <label key={key} className="flex items-start gap-2 p-2 cursor-pointer hover:bg-grey-dark/20">
+                            <input
+                              type="checkbox"
+                              aria-label={`SELECT ${row.registrationNumber}`}
+                              checked={checked}
+                              onChange={() => toggle(key)}
+                              className="mt-0.5 accent-white"
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="block font-mono text-xs uppercase text-white">
+                                {row.registrationNumber}
+                                {row.status ? ` · ${row.status}` : ''}
+                              </span>
+                              <span className="block font-mono text-xs text-grey-light">
+                                {[row.legalName, row.tradingName && row.tradingName !== row.legalName ? `TRADING: ${row.tradingName}` : null]
+                                  .filter(Boolean)
+                                  .join(' · ') || 'NAME NOT LISTED'}
+                              </span>
+                              <span className="block font-mono text-2xs uppercase text-grey-light">
+                                {[
+                                  row.expiryDate ? `EXPIRES ${row.expiryDate}` : group.register === 'FOOD_CONTROL_PLAN' ? 'NO EXPIRY LISTED' : null,
+                                  row.registrationType,
+                                  row.fcpTemplateType,
+                                  [row.physicalLocation, row.townCity].filter(Boolean).join(', '),
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                            </span>
+                          </label>
+                        )
+                      })}
+                    </div>
+                  )}
+                  {diagnostic && (
+                    <p className="px-2 py-1 border-t border-grey-mid font-mono text-2xs uppercase text-grey-light">
+                      LAST SUCCESS {formatDiagnosticTime(diagnostic.lastSuccessAt)}
+                      {' · '}LAST FAILURE {formatDiagnosticTime(diagnostic.lastErrorAt)}
+                      {' · '}LAST STATUS {diagnostic.lastStatus ?? 'NEVER'}
+                      {diagnostic.resultCount !== null ? ` · ${diagnostic.resultCount} RESULT${diagnostic.resultCount === 1 ? '' : 'S'}` : ''}
+                    </p>
+                  )}
+                </div>
+              )
+            })}
           </div>
         )}
 

@@ -31,6 +31,7 @@ beforeEach(() => {
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
   fetchMpiRecalls.mockResolvedValue({
     recalls: [{ title: 'Tasti sesame snack recalled', url: 'https://www.mpi.govt.nz/recalled-food-products/tasti', year: '2026' }],
+    status: 'OK',
   })
   prisma.supplier.findMany.mockResolvedValue([{ id: 's1', name: 'Tasti Products Limited' }])
   prisma.inventoryItem.findMany.mockResolvedValue([{ id: 'i1', name: 'House Sauce' }])
@@ -59,6 +60,7 @@ describe('GET /api/admin/food-safety/recalls/check', () => {
     }))
     const body = await res.json()
     expect(typeof body.checkedAt).toBe('string')
+    expect(body.status).toBe('OK')
     expect(body.recallCount).toBe(1)
     expect(body.recalls).toEqual([{ title: 'Tasti sesame snack recalled', url: 'https://www.mpi.govt.nz/recalled-food-products/tasti', year: '2026' }])
     expect(body.matches).toHaveLength(1)
@@ -67,8 +69,11 @@ describe('GET /api/admin/food-safety/recalls/check', () => {
       id: 's1',
       name: 'Tasti Products Limited',
       recallTitle: 'Tasti sesame snack recalled',
+      reason: 'BRAND',
+      confidence: 'HIGH',
     })
     expect(body.error).toBeUndefined()
+    expect(body.warning).toBeUndefined()
   })
 
   it('returns the fetch error with an empty match list and still 200s', async () => {
@@ -76,9 +81,38 @@ describe('GET /api/admin/food-safety/recalls/check', () => {
     const res = await GET(req())
     expect(res.status).toBe(200)
     const body = await res.json()
+    expect(body.status).toBe('UNEXPECTED')
     expect(body.recallCount).toBe(0)
     expect(body.matches).toEqual([])
     expect(body.error).toContain('TIMED OUT')
+  })
+
+  it('returns UNEXPECTED status + warning for an unexpected recalls page (still 200, no-store)', async () => {
+    fetchMpiRecalls.mockResolvedValue({
+      recalls: [],
+      status: 'UNEXPECTED',
+      warning: 'MPI RECALLS PAGE LAYOUT CHANGED - 0 RECALLS PARSED - CHECK THE MPI LIST DIRECTLY',
+    })
+    const res = await GET(req('venueId=v1'))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store')
+    const body = await res.json()
+    expect(body.status).toBe('UNEXPECTED')
+    expect(body.recallCount).toBe(0)
+    expect(body.matches).toEqual([])
+    expect(body.warning).toContain('LAYOUT CHANGED')
+    expect(body.error).toBeUndefined()
+  })
+
+  it('returns EMPTY status for a healthy recalls page with no entries', async () => {
+    fetchMpiRecalls.mockResolvedValue({ recalls: [], status: 'EMPTY' })
+    const res = await GET(req('venueId=v1'))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.status).toBe('EMPTY')
+    expect(body.recallCount).toBe(0)
+    expect(body.matches).toEqual([])
+    expect(body.warning).toBeUndefined()
   })
 
   it('uses the scoped venue for all three entity queries', async () => {

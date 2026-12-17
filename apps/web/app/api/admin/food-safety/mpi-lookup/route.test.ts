@@ -18,19 +18,51 @@ import { GET } from './route'
 
 const req = (qs = '') => ({ nextUrl: { searchParams: new URLSearchParams(qs) } } as unknown as NextRequest)
 
+const OK_RESULT = {
+  query: 'Tasti',
+  registers: [
+    {
+      register: 'FOOD_IMPORTER',
+      results: [{ registrationNumber: 'FIMP000345' }],
+      status: 'OK',
+      fetchedAt: '2026-12-17T01:00:00.000Z',
+      cached: false,
+    },
+    {
+      register: 'FOOD_CONTROL_PLAN',
+      results: [],
+      status: 'EMPTY',
+      fetchedAt: '2026-12-17T01:00:00.000Z',
+      cached: false,
+    },
+  ],
+  diagnostics: [
+    {
+      register: 'FOOD_IMPORTER',
+      lastSuccessAt: '2026-12-17T01:00:00.000Z',
+      lastErrorAt: null,
+      lastStatus: 'OK',
+      lastError: null,
+      resultCount: 1,
+    },
+    {
+      register: 'FOOD_CONTROL_PLAN',
+      lastSuccessAt: '2026-12-17T01:00:00.000Z',
+      lastErrorAt: null,
+      lastStatus: 'EMPTY',
+      lastError: null,
+      resultCount: 0,
+    },
+  ],
+  links: { fcpRegister: 'https://fcp', importerRegister: 'https://imp' },
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   getServerSession.mockResolvedValue({ user: { id: 'u1', role: 'ADMIN', venueId: 'v1' } })
   guardAccess.mockResolvedValue(null)
   resolveScopedVenueId.mockReturnValue({ venueId: 'v1' })
-  lookupMpiRegister.mockResolvedValue({
-    query: 'Tasti',
-    registers: [
-      { register: 'FOOD_IMPORTER', results: [{ registrationNumber: 'FIMP000345' }] },
-      { register: 'FOOD_CONTROL_PLAN', results: [] },
-    ],
-    links: { fcpRegister: 'https://fcp', importerRegister: 'https://imp' },
-  })
+  lookupMpiRegister.mockResolvedValue(OK_RESULT)
 })
 
 describe('GET /api/admin/food-safety/mpi-lookup', () => {
@@ -53,18 +85,60 @@ describe('GET /api/admin/food-safety/mpi-lookup', () => {
     expect(lookupMpiRegister).not.toHaveBeenCalled()
   })
 
-  it('looks up both registers and returns results + links with no-store', async () => {
+  it('looks up both registers and returns results, statuses, diagnostics + links with no-store', async () => {
     const res = await GET(req('q=%20Tasti%20&venueId=v1'))
     expect(res.status).toBe(200)
     expect(lookupMpiRegister).toHaveBeenCalledWith('Tasti')
     expect(res.headers.get('Cache-Control')).toBe('private, no-store')
-    expect(await res.json()).toEqual({
+    expect(await res.json()).toEqual(OK_RESULT)
+  })
+
+  it('passes through per-register UNEXPECTED errors with diagnostics and still 200s', async () => {
+    lookupMpiRegister.mockResolvedValue({
       query: 'Tasti',
       registers: [
-        { register: 'FOOD_IMPORTER', results: [{ registrationNumber: 'FIMP000345' }] },
-        { register: 'FOOD_CONTROL_PLAN', results: [] },
+        {
+          register: 'FOOD_IMPORTER',
+          results: [],
+          error: 'MPI REGISTER RESPONSE LAYOUT UNEXPECTED - CHECK THE REGISTER MANUALLY',
+          status: 'UNEXPECTED',
+          fetchedAt: '2026-12-17T01:00:00.000Z',
+          cached: false,
+        },
+        {
+          register: 'FOOD_CONTROL_PLAN',
+          results: [],
+          error: 'THE REGISTER RETURNED HTTP 503',
+          status: 'UNEXPECTED',
+          fetchedAt: '2026-12-17T01:00:00.000Z',
+          cached: false,
+        },
+      ],
+      diagnostics: [
+        {
+          register: 'FOOD_IMPORTER',
+          lastSuccessAt: null,
+          lastErrorAt: '2026-12-17T01:00:00.000Z',
+          lastStatus: 'UNEXPECTED',
+          lastError: 'MPI REGISTER RESPONSE LAYOUT UNEXPECTED - CHECK THE REGISTER MANUALLY',
+          resultCount: null,
+        },
+        {
+          register: 'FOOD_CONTROL_PLAN',
+          lastSuccessAt: null,
+          lastErrorAt: '2026-12-17T01:00:00.000Z',
+          lastStatus: 'UNEXPECTED',
+          lastError: 'THE REGISTER RETURNED HTTP 503',
+          resultCount: null,
+        },
       ],
       links: { fcpRegister: 'https://fcp', importerRegister: 'https://imp' },
     })
+    const res = await GET(req('q=Tasti&venueId=v1'))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store')
+    const body = await res.json()
+    expect(body.registers[0]).toMatchObject({ status: 'UNEXPECTED', error: expect.stringContaining('LAYOUT UNEXPECTED') })
+    expect(body.diagnostics[0]).toMatchObject({ lastStatus: 'UNEXPECTED', resultCount: null })
   })
 })

@@ -12,6 +12,16 @@ export interface RecallEntry {
   year: string | null
 }
 
+export type RecallPageStatus = 'OK' | 'EMPTY' | 'UNEXPECTED'
+
+export const MPI_RECALLS_LAYOUT_WARNING =
+  'MPI RECALLS PAGE LAYOUT CHANGED - 0 RECALLS PARSED - CHECK THE MPI LIST DIRECTLY'
+
+const RECALL_CHALLENGE_RE =
+  /_incapsula_resource|incapsula|request unsuccessful|captcha|cf-challenge|just a moment/i
+const RECALL_PAGE_MARKER_RE =
+  /(recalled food products|food recalls and complaints|food-recalls-and-complaints)/i
+
 function clean(html: string): string {
   return decodeHtmlEntities(html.replace(/<[^>]*>/g, ' '))
     .replace(/\s+/g, ' ')
@@ -90,6 +100,22 @@ export function parseRecallEntries(html: string): RecallEntry[] {
   return out
 }
 
+/**
+ * Classify a fetched recalls page so a layout change, bot challenge or empty
+ * response is never shown as a healthy "no matches" result. `OK` means at
+ * least one recall parsed, `EMPTY` means the real page shell with no entries,
+ * and `UNEXPECTED` means the page did not look like the recalls list.
+ */
+export function classifyRecallPage(html: string, entries: readonly RecallEntry[]): RecallPageStatus {
+  if (entries.length > 0) return 'OK'
+  const body = String(html ?? '').trim()
+  if (!body) return 'UNEXPECTED'
+  if (RECALL_CHALLENGE_RE.test(body)) return 'UNEXPECTED'
+  const text = body.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+  if (text.length < 40) return 'UNEXPECTED'
+  return RECALL_PAGE_MARKER_RE.test(body) ? 'EMPTY' : 'UNEXPECTED'
+}
+
 // ─── Conservative matching ───────────────────────────────────────────────────
 
 const STOPWORDS = new Set([
@@ -101,32 +127,98 @@ const STOPWORDS = new Set([
   'made', 'sold', 'store', 'stores', 'purchase', 'return', 'refund', 'selected', 'some',
 ])
 
+// Generic food/product words that can appear in a recall title without naming a
+// brand. A match driven only by these is still listed, but flagged as a product
+// match (and low confidence when only one generic word matched).
+const GENERIC_PRODUCT_WORDS = new Set([
+  'allergen', 'almond', 'apple', 'avocado', 'bacon', 'bagel', 'banana', 'bar', 'bean',
+  'beef', 'beer', 'berry', 'berrie', 'biscuit', 'bite', 'bread', 'breast', 'broccoli',
+  'broth', 'bun', 'burger', 'butter', 'cabbage', 'cake', 'candy', 'caramel', 'carrot',
+  'cashew', 'cereal', 'cheese', 'chicken', 'chilli', 'chili', 'chip', 'chocolate', 'coconut',
+  'coffee', 'cookie', 'corn', 'cream', 'crisp', 'cucumber', 'curry', 'cutlet', 'dairy',
+  'dessert', 'dip', 'dish', 'dough', 'dressing', 'drink', 'drumstick', 'egg', 'fillet',
+  'fish', 'flavour', 'flavor', 'flour', 'fruit', 'garlic', 'ginger', 'gluten', 'granola',
+  'gravy', 'ham', 'honey', 'hummus', 'ice', 'jam', 'juice', 'ketchup', 'kumara', 'lamb',
+  'lentil', 'lettuce', 'lime', 'lolly', 'lollie', 'macaroni', 'mango', 'marinade', 'mayo',
+  'mayonnaise', 'meal', 'meat', 'milk', 'mince', 'mint', 'mix', 'muesli', 'mushroom',
+  'mustard', 'noodle', 'nut', 'oat', 'oil', 'onion', 'orange', 'pasta', 'pastry', 'pate',
+  'patty', 'peanut', 'pepper', 'pesto', 'pie', 'piece', 'pizza', 'pork', 'potato', 'powder',
+  'prawn', 'pumpkin', 'puree', 'rice', 'salad', 'salmon', 'salsa', 'salt', 'sandwich',
+  'sauce', 'sausage', 'seasoning', 'seed', 'sesame', 'shrimp', 'slice', 'snack', 'soup',
+  'soy', 'spice', 'spinach', 'spread', 'stock', 'strawberry', 'strip', 'sugar', 'sushi',
+  'tea', 'thigh', 'tofu', 'tomato', 'tuna', 'vanilla', 'vegetable', 'vinegar', 'wafer',
+  'walnut', 'water', 'wheat', 'wine', 'wing', 'wrap', 'yoghurt', 'yogurt',
+])
+
+function stripDiacritics(value: string): string {
+  return value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+}
+
+function normaliseRecallText(name: string): string {
+  return stripDiacritics(String(name ?? '').toLowerCase())
+    .replace(/[\u2019']s\b/g, '')
+    .replace(/&/g, ' ')
+}
+
 export function recallTokens(name: string): string[] {
-  return String(name ?? '')
-    .toLowerCase()
+  return normaliseRecallText(name)
     .replace(/[^a-z0-9]+/g, ' ')
     .split(' ')
     .map((token) => (token.length > 4 && token.endsWith('s') ? token.slice(0, -1) : token))
     .filter((token) => token.length >= 3 && !STOPWORDS.has(token) && !/^\d+$/.test(token))
 }
 
-export function recallNameMatches(entityName: string, recallTitle: string): boolean {
+export type RecallMatchReason = 'BRAND' | 'PRODUCT'
+export type RecallMatchConfidence = 'HIGH' | 'LOW'
+
+export interface RecallNameMatch {
+  reason: RecallMatchReason
+  confidence: RecallMatchConfidence
+}
+
+function classifyRecallMatch(matchedTokens: readonly string[]): RecallNameMatch {
+  if (matchedTokens.some((token) => !GENERIC_PRODUCT_WORDS.has(token))) {
+    return { reason: 'BRAND', confidence: 'HIGH' }
+  }
+  return {
+    reason: 'PRODUCT',
+    confidence: matchedTokens.length >= 2 ? 'HIGH' : 'LOW',
+  }
+}
+
+export function recallNameMatch(entityName: string, recallTitle: string): RecallNameMatch | null {
   const entityTokens = [...new Set(recallTokens(entityName))]
-  if (entityTokens.length === 0) return false
-  const recallTokenSet = new Set(recallTokens(recallTitle))
-  if (recallTokenSet.size === 0) return false
+  if (entityTokens.length === 0) return null
+  const recallTokenList = recallTokens(recallTitle)
+  const recallTokenSet = new Set(recallTokenList)
+  if (recallTokenSet.size === 0) return null
 
   const shared = entityTokens.filter((token) => recallTokenSet.has(token))
-  if (shared.length === 0) return false
-
-  if (entityTokens.length === 1) {
-    const token = entityTokens[0]
-    return token.length >= 4 && recallTokenSet.has(token)
+  let matchedByTokens = false
+  if (shared.length > 0) {
+    if (entityTokens.length === 1) {
+      const token = entityTokens[0]
+      matchedByTokens = token.length >= 4 && recallTokenSet.has(token)
+    } else {
+      const ratio = shared.length / entityTokens.length
+      matchedByTokens =
+        ratio >= 0.5 && (shared.length >= 2 || Math.max(...shared.map((token) => token.length)) >= 6)
+    }
   }
-  const ratio = shared.length / entityTokens.length
-  if (ratio < 0.5) return false
-  if (shared.length >= 2) return true
-  return Math.max(...shared.map((token) => token.length)) >= 6
+  if (matchedByTokens) return classifyRecallMatch(shared)
+
+  // Brand variants ("Tip Top" / "TipTop", possessive or punctuation splits):
+  // tokens are already normalised, so compare the compact joined form too.
+  const entityCompact = entityTokens.join('')
+  if (entityCompact.length >= 4) {
+    const recallCompact = recallTokenList.join('')
+    if (recallCompact.includes(entityCompact)) return classifyRecallMatch(entityTokens)
+  }
+  return null
+}
+
+export function recallNameMatches(entityName: string, recallTitle: string): boolean {
+  return recallNameMatch(entityName, recallTitle) !== null
 }
 
 export interface RecallEntity {
@@ -142,6 +234,8 @@ export interface RecallMatch {
   kind: RecallMatchKind
   id: string
   name: string
+  reason: RecallMatchReason
+  confidence: RecallMatchConfidence
 }
 
 const MAX_MATCHES = 100
@@ -163,7 +257,8 @@ export function matchRecalls(args: {
     for (const group of groups) {
       for (const entity of group.entities) {
         if (!entity?.name || !entity.id) continue
-        if (!recallNameMatches(entity.name, recall.title)) continue
+        const matchInfo = recallNameMatch(entity.name, recall.title)
+        if (!matchInfo) continue
         const key = `${recall.url}|${group.kind}|${entity.id}`
         if (seen.has(key)) continue
         seen.add(key)
@@ -173,6 +268,8 @@ export function matchRecalls(args: {
           kind: group.kind,
           id: entity.id,
           name: entity.name,
+          reason: matchInfo.reason,
+          confidence: matchInfo.confidence,
         })
         if (matches.length >= MAX_MATCHES) return matches
       }
@@ -185,4 +282,12 @@ export function recallMatchKindLabel(kind: RecallMatchKind): string {
   if (kind === 'SUPPLIER') return 'SUPPLIER'
   if (kind === 'INVENTORY_ITEM') return 'INVENTORY ITEM'
   return 'MENU ITEM'
+}
+
+export function recallMatchReasonLabel(reason: RecallMatchReason): string {
+  return reason === 'BRAND' ? 'BRAND MATCH' : 'PRODUCT MATCH'
+}
+
+export function recallMatchConfidenceLabel(confidence: RecallMatchConfidence): string {
+  return confidence === 'LOW' ? 'LOW CONFIDENCE' : 'HIGH CONFIDENCE'
 }

@@ -674,7 +674,10 @@ having a **PASS band** and a wider **critical danger band**.
   tracking (EXPIRED / EXPIRES TODAY / EXPIRING / VALID / NO EXPIRY), private PDF
   or image storage (25 MB, served only to signed-in staff), a supplier register
   summary, **MPI LOOKUP** searching the MPI Food Importer and FCP/NP public
-  registers (multi-select adds one certificate per registration), and a
+  registers (multi-select adds one certificate per registration; read-only —
+  each register shows its status and last success/failure diagnostics in
+  memory, a genuine empty search shows NO MATCHES while an unexpected page
+  shows a clear error and is never cached), and a
   **PDF / CSV / JSON** export (`scope=suppliers`, one CSV row per certificate
   with supplier contact columns). The same FOOD SAFETY CERTIFICATES panel is
   embedded against each supplier under **Settings → SUPPLIERS** (no export
@@ -690,7 +693,12 @@ their phone — the verdict is computed on the server, so nothing can be silentl
 recorded as a pass. The RECORDS tab also carries a **RECALL WATCH** panel that
 cross-checks suppliers, inventory and menu items against the live MPI
 recalled-food-products list (read-only — the MPI list is the authority) and links
-to the MPI registers and the Australia NZ Food Standards Code. Each add/edit
+to the MPI registers and the Australia NZ Food Standards Code. Matches are
+labelled BRAND or PRODUCT (a generic single-word match is flagged LOW
+CONFIDENCE, kept listed for review); an unexpected page, bot challenge or
+layout change shows an amber warning with 0 recalls instead of a green
+all-clear, and is never cached. See Heavenly Help → **MPI RECALLS & REGISTER
+LOOKUP** for the full guide. Each add/edit
 record form shows curated Food Standards Code guidance links from
 foodstandards.gov.au for the selected type under its description, and the
 RESOURCES block adds a **FOOD STANDARDS CODE - GUIDANCE ONLY** group covering

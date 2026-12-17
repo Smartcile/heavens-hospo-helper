@@ -23,6 +23,11 @@ export const MPI_RESOURCE_LINKS: { key: string; label: string; url: string }[] =
 export const MPI_REGISTER_NAMES = ['FOOD_IMPORTER', 'FOOD_CONTROL_PLAN'] as const
 export type MpiRegisterName = (typeof MPI_REGISTER_NAMES)[number]
 
+export type RegisterResponseStatus = 'OK' | 'EMPTY' | 'UNEXPECTED'
+
+export const MPI_REGISTER_LAYOUT_ERROR =
+  'MPI REGISTER RESPONSE LAYOUT UNEXPECTED - CHECK THE REGISTER MANUALLY'
+
 export function registerNameLabel(register: MpiRegisterName): string {
   return register === 'FOOD_IMPORTER' ? 'MPI FOOD IMPORTER REGISTER' : 'MPI FOOD CONTROL PLAN / NATIONAL PROGRAMME REGISTER'
 }
@@ -240,6 +245,16 @@ export interface MpiRegisterRow {
   fcpTemplateType: string | null
 }
 
+/** Per-register last-attempt metadata (in memory only, per app process). */
+export interface MpiRegisterDiagnostic {
+  register: MpiRegisterName
+  lastSuccessAt: string | null
+  lastErrorAt: string | null
+  lastStatus: RegisterResponseStatus | null
+  lastError: string | null
+  resultCount: number | null
+}
+
 function isEmptyCell(value: string | undefined): boolean {
   return value == null || value.trim() === '' || value.trim() === '-'
 }
@@ -330,6 +345,24 @@ export function parseRegisterResults(html: string, register: MpiRegisterName): M
     }
   }
   return rows
+}
+
+function hasRegisterResultsMarker(html: string): boolean {
+  if (/searchResultsTable/i.test(html)) return true
+  return /data2Col/i.test(html) && /<h3[^>]*>\s*Search Results\s*<\/h3>/i.test(html)
+}
+
+/**
+ * Classify a register POST response so a changed Visualforce layout is never
+ * mistaken for a genuine "no matches" result. `OK` has parsed rows, `EMPTY` is
+ * the real Search Results table with an empty tbody, and `UNEXPECTED` is
+ * anything else (changed markup, login/maintenance page, empty body).
+ */
+export function classifyRegisterResponse(html: string, rows: readonly MpiRegisterRow[]): RegisterResponseStatus {
+  if (rows.length > 0) return 'OK'
+  const body = String(html ?? '').trim()
+  if (!body) return 'UNEXPECTED'
+  return hasRegisterResultsMarker(body) ? 'EMPTY' : 'UNEXPECTED'
 }
 
 export function mpiCertificateTitle(register: MpiRegisterName): string {

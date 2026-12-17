@@ -144,4 +144,69 @@ describe('MpiRegisterLookupModal', () => {
     expect(addButton.disabled).toBe(true)
     expect(fetchMock.mock.calls.some((c) => String(c[0]) === '/api/admin/supplier-certificates')).toBe(false)
   })
+
+  it('shows per-register status + last success/failure and never renders NO MATCHES for an unexpected response', async () => {
+    const response = {
+      query: 'Tasti',
+      registers: [
+        {
+          register: 'FOOD_IMPORTER',
+          results: [],
+          status: 'UNEXPECTED',
+          error: 'MPI REGISTER RESPONSE LAYOUT UNEXPECTED - CHECK THE REGISTER MANUALLY',
+          fetchedAt: '2026-12-17T01:00:00.000Z',
+          cached: false,
+        },
+        {
+          register: 'FOOD_CONTROL_PLAN',
+          results: [],
+          status: 'EMPTY',
+          fetchedAt: '2026-12-17T01:00:00.000Z',
+          cached: true,
+        },
+      ],
+      diagnostics: [
+        {
+          register: 'FOOD_IMPORTER',
+          lastSuccessAt: null,
+          lastErrorAt: '2026-12-17T01:00:00.000Z',
+          lastStatus: 'UNEXPECTED',
+          lastError: 'MPI REGISTER RESPONSE LAYOUT UNEXPECTED - CHECK THE REGISTER MANUALLY',
+          resultCount: null,
+        },
+        {
+          register: 'FOOD_CONTROL_PLAN',
+          lastSuccessAt: '2026-12-16T23:00:00.000Z',
+          lastErrorAt: null,
+          lastStatus: 'EMPTY',
+          lastError: null,
+          resultCount: 0,
+        },
+      ],
+      links: {
+        fcpRegister: 'https://mpi.my.salesforce-sites.com/publicregister/',
+        importerRegister: 'https://mpi.my.salesforce-sites.com/publicregister/FoodImporterSearch',
+      },
+    }
+    vi.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.includes('/api/admin/food-safety/mpi-lookup')) {
+        return { ok: true, json: async () => response } as Response
+      }
+      return { ok: true, json: async () => ({}) } as Response
+    })
+
+    render(<MpiRegisterLookupModal venueId="v1" supplierId="s1" supplierName="Tasti" onClose={vi.fn()} onAdded={vi.fn()} />)
+    fireEvent.change(screen.getByLabelText('SEARCH MPI REGISTERS'), { target: { value: 'Tasti' } })
+    fireEvent.click(screen.getByText('SEARCH'))
+
+    expect(await screen.findByText('MPI REGISTER RESPONSE LAYOUT UNEXPECTED - CHECK THE REGISTER MANUALLY')).toBeDefined()
+    expect(screen.getAllByText('NO MATCHES')).toHaveLength(1)
+    expect(screen.getAllByText('ERROR')).toHaveLength(1)
+    expect(screen.getByText(/NO RESULTS · CACHED/)).toBeDefined()
+    expect(screen.getByText(/LAST SUCCESS NEVER/)).toBeDefined()
+    expect(screen.getByText(/LAST FAILURE 2026-12-17 01:00/)).toBeDefined()
+    expect(screen.getByText(/LAST STATUS UNEXPECTED/)).toBeDefined()
+    expect(screen.getByText(/LAST STATUS EMPTY · 0 RESULTS/)).toBeDefined()
+  })
 })
