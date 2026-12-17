@@ -58,4 +58,16 @@ describe('trainingStatusForVenue (#421)', () => {
       }),
     )
   })
+
+  it('keeps the returned staff order within an on-shift/urgency bucket (#452)', async () => {
+    // Both staff are off-shift and GREEN. Old last-name alphabetical tiebreak
+    // would put ADAMS first; the custom order (BLACK ranked first) must win.
+    prisma.staff.findMany.mockResolvedValue([
+      { id: 's2', firstName: 'AMY', lastName: 'BLACK', departmentId: null, positions: [], sections: [] },
+      { id: 's1', firstName: 'ZOE', lastName: 'ADAMS', departmentId: null, positions: [], sections: [] },
+    ])
+    const out = await trainingStatusForVenue('v1')
+    expect(out).not.toBeNull()
+    expect(out!.staff.map((r) => r.id)).toEqual(['s2', 's1'])
+  })
 })

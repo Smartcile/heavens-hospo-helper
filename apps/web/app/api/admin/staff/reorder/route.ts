@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
-import { prisma } from '@hospo-ops/db'
+import { prisma, type Prisma } from '@hospo-ops/db'
 import { guardAccess } from '@/lib/permissions'
 import { getAccessibleVenueIds, getManagerVenueId } from '@/lib/venue-scope'
 import { staffShareSourceVenueIds, staffVenueAccessWhere } from '@/lib/staff-venues.server'
@@ -17,15 +17,17 @@ export async function POST(req: NextRequest) {
   if (denied) return denied
 
   const body = await req.json().catch(() => null) as { venueId?: string; order?: unknown } | null
-  const order = Array.isArray(body?.order)
+  const rawOrder = Array.isArray(body?.order)
     ? body!.order.filter((x): x is string => typeof x === 'string')
     : []
+  // Dedupe ids (first occurrence wins) so one person gets one sortOrder.
+  const order = [...new Set(rawOrder)]
   if (order.length === 0) return NextResponse.json({ error: 'order is required' }, { status: 400 })
 
   const accessibleVenueIds = getAccessibleVenueIds(session)
   const sourceVenueIds = await staffShareSourceVenueIds()
 
-  let scopeWhere: Record<string, unknown>
+  let scopeWhere: Prisma.StaffWhereInput
   if (session.user.role === 'MANAGER') {
     const venueId = getManagerVenueId(session, req) ?? session.user.venueId
     if (!venueId) return NextResponse.json({ error: 'venueId is required' }, { status: 400 })
@@ -45,10 +47,11 @@ export async function POST(req: NextRequest) {
   })
   const liveSet = new Set(live.map((s) => s.id))
 
+  // Assign compact 0..n-1 indices to the ids actually written (out-of-scope /
+  // stale ids are ignored without leaving holes).
   const updates = order
-    .map((id, index) => ({ id, index }))
-    .filter((x) => liveSet.has(x.id))
-    .map((x) => prisma.staff.update({ where: { id: x.id }, data: { sortOrder: x.index } }))
+    .filter((id) => liveSet.has(id))
+    .map((id, index) => prisma.staff.update({ where: { id }, data: { sortOrder: index } }))
 
   if (updates.length > 0) await prisma.$transaction(updates)
   return NextResponse.json({ success: true })

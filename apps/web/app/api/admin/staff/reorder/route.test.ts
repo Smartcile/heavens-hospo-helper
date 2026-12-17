@@ -104,7 +104,16 @@ describe('POST /api/admin/staff/reorder (#452)', () => {
     })
     expect(prisma.staff.update).toHaveBeenCalledTimes(2)
     expect(prisma.staff.update).toHaveBeenNthCalledWith(1, { where: { id: 's2' }, data: { sortOrder: 0 } })
-    expect(prisma.staff.update).toHaveBeenNthCalledWith(2, { where: { id: 's1' }, data: { sortOrder: 2 } })
+    expect(prisma.staff.update).toHaveBeenNthCalledWith(2, { where: { id: 's1' }, data: { sortOrder: 1 } })
+  })
+
+  it('dedupes repeated ids and assigns compact indices to the written ids', async () => {
+    prisma.staff.findMany.mockResolvedValue([{ id: 's1' }, { id: 's2' }])
+    const res = await POST(post({ order: ['s2', 's2', 'ghost', 's1'] }))
+    expect(res.status).toBe(200)
+    expect(prisma.staff.update).toHaveBeenCalledTimes(2)
+    expect(prisma.staff.update).toHaveBeenNthCalledWith(1, { where: { id: 's2' }, data: { sortOrder: 0 } })
+    expect(prisma.staff.update).toHaveBeenNthCalledWith(2, { where: { id: 's1' }, data: { sortOrder: 1 } })
   })
 
   it('refuses an admin naming a venue they cannot access', async () => {

@@ -186,6 +186,7 @@ export function StaffClient({
   const rowRefs = useRef(new Map<string, HTMLTableRowElement>())
   const rowDragRef = useRef<{ id: string; x: number; y: number; moved: boolean } | null>(null)
   const overRowRef = useRef<string | null>(null)
+  const reorderBusyRef = useRef(false)
 
   const isAdmin = role === 'ADMIN'
   const visibleStaff = staff.filter((s) =>
@@ -225,6 +226,8 @@ export function StaffClient({
 
   function onRowPointerDown(e: React.PointerEvent, id: string) {
     if (e.pointerType === 'mouse' && e.button !== 0) return
+    // One optimistic reorder at a time so an in-flight POST cannot race.
+    if (reorderBusyRef.current) return
     e.stopPropagation()
     e.currentTarget.setPointerCapture?.(e.pointerId)
     rowDragRef.current = { id, x: e.clientX, y: e.clientY, moved: false }
@@ -272,6 +275,7 @@ export function StaffClient({
     const next = fullAfter.map((id) => byId.get(id)).filter((s): s is StaffMember => !!s)
     const prev = staff
     setStaff(next)
+    reorderBusyRef.current = true
     const activeVenueId = getActiveVenueId(role, sessionVenueId, defaultVenueId)
     void fetch('/api/admin/staff/reorder', {
       method: 'POST',
@@ -287,6 +291,9 @@ export function StaffClient({
       .catch(() => {
         setStaff(prev)
         setReorderError('COULD NOT REORDER STAFF')
+      })
+      .finally(() => {
+        reorderBusyRef.current = false
       })
   }
 
